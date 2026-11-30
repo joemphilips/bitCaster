@@ -74,7 +74,7 @@ Node 22+ is required. Node 20's ESM named-export validation breaks `@cashu/cashu
 
 ## kormir-wasm (DLC oracle)
 
-The become-oracle flow depends on a WASM build of kormir. The generated package is committed at `src/lib/kormir-wasm-pkg/` so normal builds and CI don't need a Rust toolchain. Rebuild whenever the `kormir/` submodule changes:
+The become-oracle flow depends on a WASM build of kormir. The generated package is committed at `src/lib/kormir-wasm-pkg/` so normal builds and CI don't need a Rust toolchain. Rebuild whenever the kormir source in the `dlcdevkit/` submodule changes:
 
 ```bash
 ./tools/build-kormir-wasm.sh          # release (default)
