@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
+import { chromiumLaunchOptions } from '../../scripts/playwright-launch.mjs'
 
 const deadline = 30000
 const SEED = 'abandon ability able about above absent absorb abstract absurd abuse access accident'
@@ -79,7 +80,7 @@ async function stopServer() {
   await exit
 }
 
-const browser = await chromium.launch()
+const browser = await chromium.launch(chromiumLaunchOptions())
 after(async () => {
   await browser.close()
   await stopServer()

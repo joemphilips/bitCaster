@@ -24,6 +24,9 @@ export function BitCasterLogo({
         fontWeight={700}
         fontSize="24"
         letterSpacing="-0.01em"
+        // Every system font then fills the same width, so a wide fallback font is not clipped.
+        textLength="117"
+        lengthAdjust="spacingAndGlyphs"
         fill="currentColor"
       >
         bitCaster
