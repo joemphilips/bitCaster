@@ -181,15 +181,6 @@ test('the API host serves the API, and the stopped page for every other path', a
   assert.equal(upstreamPaths.length, 3)
 })
 
-test('the app host sends no referrer', async () => {
-  assert.equal((await get('/', APP_HOST)).headers['referrer-policy'], 'no-referrer')
-})
-
-test('every host sends the noindex header', async () => {
-  for (const host of [STOPPED_HOST, APP_HOST, API_HOST])
-    assert.equal((await get('/', host)).headers['x-robots-tag'], 'noindex', host)
-})
-
 test('the app host keeps the app document and its policy', async () => {
   const document = await get('/markets/some-market', APP_HOST)
   assert.equal(document.status, 200)

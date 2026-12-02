@@ -25,12 +25,6 @@ const BACKEND_URL = process.env.BACKEND_URL;
 app.disable("x-powered-by");
 app.use(compression());
 
-// Search engines do not index any host of this server.
-app.use((_req, res, next) => {
-  res.setHeader("X-Robots-Tag", "noindex");
-  next();
-});
-
 const firstHeaderValue = (value) => {
   const raw = Array.isArray(value) ? value[0] : value;
   return raw?.split(",")[0]?.trim();
@@ -93,8 +87,7 @@ app.use((_req, res, next) => {
   res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
-  // A request to another site carries no referrer.
-  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   // The deposit QR scanner reads the camera. Only this origin can use it.
   res.setHeader("Permissions-Policy", "camera=(self), microphone=(), geolocation=()");
   next();
