@@ -22,7 +22,7 @@
     "build": "tsc -p tsconfig.build.json",
     "postbuild": "node ../scripts/rewrite-dts-imports.mjs dist",
     "prepack": "npm run build",
-    "pretest": "npm run build --workspace @bitcaster-market/daemon",
+    "pretest": "npm run build",
     "test": "node --experimental-strip-types --import ../bitcaster-daemon/test/dataDirTestSetup.ts --test test/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
