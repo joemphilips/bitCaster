@@ -75,7 +75,7 @@ export interface paths {
         put?: never;
         /**
          * Submit a signed oracle attestation directly to the engine
-         * @description Accepts a Nostr kind-89 DLC oracle attestation event and closes any open market identified by conditionId when the event and embedded kormir/rust-dlc attestation verify against that market's registered oracle. Nostr relay publication is optional: this endpoint is the direct closure path for bitCaster markets. The payload is self-authenticating, so no NIP-98 header is required.
+         * @description Accepts a Nostr kind-89 DLC oracle attestation event for the market identified by conditionId. The event and its embedded kormir/rust-dlc attestation must verify against the registered oracle of the market. The engine submits the oracle signature to the mint and answers with success only after the mint recorded the result. The mint record is the result of the market. Nostr relay publication is optional. The payload is self-authenticating, so no NIP-98 header is required.
          */
         post: operations["submitOracleAttestation"];
         delete?: never;
@@ -133,7 +133,7 @@ export interface paths {
         };
         /**
          * Fetch the verified oracle witness for a closed condition
-         * @description Returns the oracle witness persisted when the engine closed the market from a verified DLC oracle attestation. Clients use this witness as input to the mint's `POST /v1/redeem_outcome` endpoint. The mint still verifies the witness before paying out; this endpoint is a convenience cache for already-closed bitCaster conditions, not the payout authority.
+         * @description Returns the verified oracle witness of the result of a closed market. The mint record of the condition is the payout authority; this endpoint is a convenience cache, not the payout authority.
          */
         get: operations["getConditionAttestation"];
         put?: never;
@@ -1320,8 +1320,8 @@ export interface components {
             attestedOutcome: string;
             oracleWitness: components["schemas"]["OracleWitness"];
             registeredAuthority: components["schemas"]["RegisteredConditionAuthority"];
-            /** @description Exact signed kind-89 event retained with the verified resolution. Its createdAt field carries the original NIP-01 created_at value. */
-            attestationEvent: components["schemas"]["OracleNostrEvent"];
+            /** @description Exact signed kind-89 event retained with the verified resolution. Its createdAt field carries the original NIP-01 created_at value. Null when the engine took the result from the mint record without a kind-89 event; the oracle witness still verifies the result. */
+            attestationEvent: components["schemas"]["OracleNostrEvent"] | null;
         };
         RegisteredConditionAuthority: {
             eventId: string;
@@ -2332,6 +2332,24 @@ export interface operations {
                     "application/json": components["schemas"]["OracleAttestationResponse"];
                 };
             };
+            /** @description The mint recorded another outcome for this condition. The market follows the mint record. The problem type is `/errors/oracle-attestation-conflict`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The mint did not record the result yet, or the engine could not read the mint record. Retry later. The problem type is `/errors/oracle-attestation-unavailable`. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     getMarketPriceHistory: {
@@ -2445,13 +2463,22 @@ export interface operations {
                     "application/json": components["schemas"]["ConditionAttestationProblem"];
                 };
             };
-            /** @description Market not found, market not closed by oracle resolution, or no redeemable oracle witness is stored for the closed market. */
+            /** @description Market not found, or the market has no result and the mint showed no result (`pending`) at its last status read. */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["ConditionAttestationProblem"];
+                };
+            };
+            /** @description No witness is served now: the mint shows a result that the engine has not recorded yet, the stored result differs from the mint record, or the mint status is unknown. Do not treat this answer as "no result". Retry later. The problem type is `/errors/oracle-attestation-unavailable`. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
         };

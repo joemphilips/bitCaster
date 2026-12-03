@@ -1746,7 +1746,7 @@ namespace BitCaster.MatchingEngine.Contracts
     public partial class ConditionAttestationResponse
     {
         [System.Text.Json.Serialization.JsonConstructor]
-        public ConditionAttestationResponse(OracleNostrEvent @attestationEvent, string @attestedOutcome, string @conditionId, OracleWitness @oracleWitness, RegisteredConditionAuthority @registeredAuthority)
+        public ConditionAttestationResponse(OracleNostrEvent? @attestationEvent, string @attestedOutcome, string @conditionId, OracleWitness @oracleWitness, RegisteredConditionAuthority @registeredAuthority)
         {
             this.ConditionId = @conditionId;
             this.AttestedOutcome = @attestedOutcome;
@@ -1774,11 +1774,11 @@ namespace BitCaster.MatchingEngine.Contracts
         public RegisteredConditionAuthority RegisteredAuthority { get; }
 
         /// <summary>
-        /// Exact signed kind-89 event retained with the verified resolution. Its createdAt field carries the original NIP-01 created_at value.
+        /// Exact signed kind-89 event retained with the verified resolution. Its createdAt field carries the original NIP-01 created_at value. Null when the engine took the result from the mint record without a kind-89 event; the oracle witness still verifies the result.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("attestationEvent")]
-        public OracleNostrEvent AttestationEvent { get; }
+        public OracleNostrEvent? AttestationEvent { get; }
 
         private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
 
