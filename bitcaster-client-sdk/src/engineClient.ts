@@ -177,7 +177,8 @@ export interface ConditionAttestationResponse {
   readonly attestedOutcome: string
   readonly oracleWitness: unknown
   readonly registeredAuthority: unknown
-  readonly attestationEvent: components['schemas']['OracleNostrEvent']
+  /** Null when the engine took the result from the mint record without a kind-89 event. */
+  readonly attestationEvent: components['schemas']['OracleNostrEvent'] | null
 }
 
 export interface SettlementCapabilityResultResponse {
@@ -1027,7 +1028,10 @@ export class BitcasterEngineClient {
       attestedOutcome: value.attestedOutcome,
       oracleWitness: value.oracleWitness,
       registeredAuthority: value.registeredAuthority,
-      attestationEvent: decodeConditionAttestationEvent(value.attestationEvent),
+      attestationEvent:
+        value.attestationEvent === null
+          ? null
+          : decodeConditionAttestationEvent(value.attestationEvent),
     }
   }
 

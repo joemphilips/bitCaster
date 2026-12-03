@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { finalizeEvent } from 'nostr-tools/pure'
+import { bytesToHex } from '@noble/hashes/utils.js'
+import { readMintConditionResolution, recordedConditionResult } from '../src/conditionResolution.ts'
 import {
   assertOracleFirstSigningAllowed,
+  mintRecordPublicationEvidence,
   OracleFirstSigningRefusedError,
+  savedAttestationWitness,
   oraclePublicationDeliveryPending,
   oraclePublicationState,
   oraclePublicationTerminal,
@@ -20,6 +24,96 @@ import {
   otherOracleTestKey,
   signedExplanation,
 } from './fixtures/oraclePublication.ts'
+import {
+  attestableCtfConditionFixture,
+  fixtureOracleKey,
+  signedCtfAttestationEventFixture,
+} from './support/ctfAnnouncementFixture.ts'
+
+/** A native oracle publication of YES whose condition the mint registered. */
+function mintRecordedPublication() {
+  const eventId = 'mint-recorded-publication'
+  const oracle = attestableCtfConditionFixture({ outcomes: ['YES', 'NO'], eventId, winner: 'YES' })
+  const key = fixtureOracleKey()
+  const announcement = finalizeEvent(
+    { kind: 88, created_at: 1_700_000_000, tags: [], content: 'announcement' },
+    key,
+  )
+  const content = signedCtfAttestationEventFixture({
+    eventId,
+    outcome: 'YES',
+    signature: oracle.signature,
+  }).content
+  const attestation = finalizeEvent(
+    { kind: 89, created_at: 1_700_000_001, tags: [['e', announcement.id]], content },
+    key,
+  )
+  const binding = {
+    conditionId: oracle.registration.condition_id,
+    oracleEventId: eventId,
+    oraclePubkey: oracle.oraclePublicKey,
+    outcomes: ['YES', 'NO'],
+    announcementEventJson: JSON.stringify(announcement),
+  }
+  const artifact = {
+    attestationHex: bytesToHex(Uint8Array.from(atob(content), (char) => char.charCodeAt(0))),
+    eventJson: JSON.stringify(attestation),
+  }
+  const oracleSig = {
+    oracle_pubkey: oracle.oraclePublicKey,
+    oracle_sig: oracle.signature,
+    outcome: 'YES',
+  }
+  const record = (attestationRecord?: unknown) =>
+    readMintConditionResolution({
+      condition: {
+        ...oracle.registration,
+        registered_at: 1_700_000_000,
+        keysets: {},
+        ...(attestationRecord === undefined ? {} : { attestation: attestationRecord }),
+      },
+      mintUrl: 'https://mint.example',
+      conditionId: binding.conditionId,
+      allowInsecureLoopbackHttp: false,
+    })
+  return { binding, artifact, announcement, attestation, oracleSig, record }
+}
+
+test('a saved attestation becomes the NUT-CTF witness of its decoded oracle signature', () => {
+  const { binding, artifact, oracleSig } = mintRecordedPublication()
+  assert.deepEqual(savedAttestationWitness(binding, artifact, 'YES'), { oracle_sigs: [oracleSig] })
+  // The saved event attests YES. It is not evidence for another outcome.
+  assert.throws(() => savedAttestationWitness(binding, artifact, 'NO'), /saved attestation/)
+})
+
+test('mint record evidence publishes only a record that holds the saved signature', () => {
+  const { binding, artifact, announcement, attestation, oracleSig, record } =
+    mintRecordedPublication()
+  const recorded = record({ status: 'attested', winning_outcome: 'YES', oracle_sigs: [oracleSig] })
+  assert.deepEqual(mintRecordPublicationEvidence(binding, artifact, 'YES', recorded), {
+    conditionId: binding.conditionId,
+    oracleEventId: binding.oracleEventId,
+    oraclePubkey: binding.oraclePubkey,
+    outcome: 'YES',
+    announcementEventId: announcement.id,
+    attestationEventId: attestation.id,
+  })
+  for (const refused of [
+    record(),
+    // The mint reports YES, but without signatures it does not hold the saved one.
+    record({ status: 'attested', winning_outcome: 'YES' }),
+    record({ status: 'expired' }),
+  ])
+    assert.throws(
+      () => mintRecordPublicationEvidence(binding, artifact, 'YES', refused),
+      /does not hold the saved attestation/,
+    )
+  assert.throws(() => mintRecordPublicationEvidence(binding, artifact, 'NO', recorded))
+  // The first signature needs a condition without a mint result.
+  assert.equal(recordedConditionResult(record()), null)
+  assert.equal(recordedConditionResult(recorded)?.status, 'resolved')
+  assert.equal(recordedConditionResult(record({ status: 'violation' }))?.status, 'refused')
+})
 
 test('first signing accepts only an explicit absent result and masks read errors', async () => {
   await assertOracleFirstSigningAllowed(async () => null)

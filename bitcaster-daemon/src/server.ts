@@ -41,6 +41,7 @@ import {
   type NativeOraclePublicationPorts,
 } from './nativeOraclePublicationCoordinator.ts'
 import { publishNativeOracleEvent } from './nativeOraclePublication.ts'
+import { MintConditionAttestationRefusedError } from '@bitcaster-market/client-sdk/conditionResolution'
 import { type Proof } from '@cashu/cashu-ts'
 import { boundedMintAnswer } from './mintErrorText.ts'
 import {
@@ -78,7 +79,6 @@ import {
   isKind89NostrEvent,
   parseMarketOutcomes,
   validateMarketCreateEngineUrl,
-  submitOracleAttestationViaEngine,
   type CreateMarketOutcome,
 } from '@bitcaster-market/client-sdk'
 import {
@@ -207,6 +207,9 @@ import {
 } from './managedConditionRetirement.ts'
 import { claimDaemonPosition, recoverDaemonPositionClaims } from './nativePositionClaim.ts'
 import {
+  CONDITION_RESOLUTION_READ_TIMEOUT_MS,
+  SuppliedAttestationInvalidError,
+  closeConditionWithAttestation,
   createDaemonConditionResolution,
   daemonOracleRelayUrls,
   PositionClaimResultUnavailableError,
@@ -828,7 +831,8 @@ async function dispatchCommand(
           chosenOutcome: saved.chosenOutcome,
           attestationPrepared: saved.attestation !== null,
           relayPublished: saved.relayPublished,
-          engineSynchronized: saved.engineEvidence !== null,
+          // The native resolution saves the evidence of the mint record in `engineEvidence`.
+          mintRecorded: saved.engineEvidence !== null,
           explanationPrepared: saved.explanationEventJson !== null,
           explanationDraftSaved: saved.explanationDraft !== null,
           explanationRelayPublished: saved.explanationRelayPublished,
@@ -845,8 +849,6 @@ async function dispatchCommand(
     case 'market.attestation-retry': {
       try {
         if (command.method === 'market.attest' && 'republish' in command.params) throw new Error()
-        if (command.params.relayOnly !== undefined && typeof command.params.relayOnly !== 'boolean')
-          throw new Error()
         if (
           command.method === 'market.attestation-retry' &&
           command.params.republish !== undefined &&
@@ -861,17 +863,12 @@ async function dispatchCommand(
         if (creation?.announcement == null)
           return { ok: false, error: 'Local oracle authority is unavailable.' }
         const destination = nativeOracleDestinations(creation)
-        const relayOnly = command.params.relayOnly === true
-        if (!relayOnly) {
-          const validation = validateMarketCreateEngineUrl(destination.engineUrl, true)
-          if (!validation.ok) return { ok: false, error: validation.error, code: validation.code }
+        // The result goes to the mint of this profile, never to the engine.
+        const mint = async () => {
+          const secrets = await readSecrets()
+          if (!secrets) throw new Error('daemon secrets are not initialized')
+          return dispatchConditionResolution(profile, secrets, deps)
         }
-        // Constructing this adapter makes no request. Relay-only execution never calls it.
-        const client = new BitcasterEngineClient({
-          baseUrl: destination.engineUrl,
-          fetchImpl: (input, init) =>
-            fetch(input, { ...init, signal: AbortSignal.timeout(10_000) }),
-        })
         const ports: NativeOraclePublicationPorts = deps.nativeOraclePublicationPorts ?? {
           store,
           helper: deps.nativeOracleHelper ?? createNativeOracleHelperAdapter(),
@@ -895,20 +892,22 @@ async function dispatchCommand(
               attestationEventJson: saved.attestation.attestationNostrEventJson,
             })
           },
-          async submitEvent(conditionId, eventJson) {
-            const { created_at, ...event } = JSON.parse(eventJson)
-            const wireEvent = { ...event, createdAt: created_at }
-            if (!isKind89NostrEvent(wireEvent)) throw new Error()
-            return submitOracleAttestationViaEngine(client, conditionId, wireEvent)
-          },
-          readResolution: (conditionId) => client.getConditionAttestation(conditionId),
+          readMintRecord: async (conditionId) =>
+            (await mint()).read(conditionId, {
+              signal: AbortSignal.timeout(CONDITION_RESOLUTION_READ_TIMEOUT_MS),
+              readRelays: () => false,
+            }),
+          submitMintAttestation: async (conditionId, witness) =>
+            (await mint()).submit(
+              conditionId,
+              witness,
+              AbortSignal.timeout(CONDITION_RESOLUTION_READ_TIMEOUT_MS),
+            ),
         }
-        const options = {
-          engineDelivery: relayOnly ? ('relay-only' as const) : ('synchronize' as const),
-          ...(command.method === 'market.attestation-retry' && command.params.republish === true
+        const options =
+          command.method === 'market.attestation-retry' && command.params.republish === true
             ? { republishAttestation: true }
-            : {}),
-        }
+            : {}
         const result =
           command.method === 'market.attestation-retry'
             ? await retryNativeMarketPublication(ports, command.params.conditionId, options)
@@ -947,34 +946,47 @@ async function dispatchCommand(
       }
     }
     case 'market.close': {
-      if ('relayOnly' in command.params || 'republish' in command.params)
+      if ('republish' in command.params)
         return {
           ok: false,
           code: 'invalid-oracle-publication-options',
           error: 'Supplied wire attestations do not accept native publication options.',
         }
       const profile = await readProfile()
-      if (!profile) {
-        return { ok: false, error: 'daemon profile is not initialized' }
-      }
-      const engineUrlValidation = validateMarketCreateEngineUrl(profile.engineBaseUrl, true)
-      if (!engineUrlValidation.ok) {
-        return {
-          ok: false,
-          error: engineUrlValidation.error,
-          code: engineUrlValidation.code,
-        }
-      }
+      if (!profile) return { ok: false, error: 'daemon profile is not initialized' }
+      const secrets = await readSecrets()
+      if (!secrets) return { ok: false, error: 'daemon secrets are not initialized' }
       if (!isKind89NostrEvent(command.params.attestationEvent)) {
         return { ok: false, error: 'attestationEvent must be a kind-89 Nostr event' }
       }
-      const client = new BitcasterEngineClient({ baseUrl: profile.engineBaseUrl })
-      const response = await submitOracleAttestationViaEngine(
-        client,
-        command.params.conditionId,
-        command.params.attestationEvent,
-      )
-      return { ok: true, result: response }
+      const { createdAt, ...signed } = command.params.attestationEvent
+      const conditionId = command.params.conditionId
+      try {
+        // The mint and the relays close the market. The engine is not contacted.
+        const relayUrls = daemonOracleRelayUrls(
+          () => activeNativeConfig().config.daemon.nostrRelays,
+        )
+        return {
+          ok: true,
+          result: await closeConditionWithAttestation({
+            conditionId,
+            eventJson: JSON.stringify({ ...signed, created_at: createdAt }),
+            resolution: dispatchConditionResolution(profile, secrets, deps),
+            publishRelay: async (eventJson) =>
+              publishNativeOracleEvent(await relayUrls(conditionId), eventJson),
+          }),
+        }
+      } catch (error) {
+        if (error instanceof SuppliedAttestationInvalidError)
+          return { ok: false, code: error.code, error: error.message }
+        if (error instanceof MintConditionAttestationRefusedError)
+          return { ok: false, code: 'oracle-attestation-refused', error: error.message }
+        return {
+          ok: false,
+          code: 'oracle-attestation-incomplete',
+          error: 'The mint did not record the attestation. Retry the same command.',
+        }
+      }
     }
     case 'wallet.balance':
       if (!(await readProfile())) {

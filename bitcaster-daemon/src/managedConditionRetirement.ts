@@ -172,7 +172,7 @@ export async function retireResolvedDaemonConditions(input: {
             conditionId,
             acknowledge: true,
             intentKind: 'daemon-standing-policy',
-            resolution: { read: async () => read },
+            resolution: { ...input.resolution, read: async () => read },
           })
           results.push({ conditionId, error: null })
           break
@@ -483,12 +483,12 @@ async function redeemRetirementPage(input: {
     | readonly DurableCustodyMintKeysetAuthority[]
     | undefined
   if (existing === null) {
-    // Prepare a new page only when the mint can redeem it. An unreadable mint record throws here.
+    // Prepare a new page only when the mint records the frozen outcome. An unreadable mint
+    // record throws here.
     const current = await input.currentResolution()
+    assertMintRecordsOutcome(current.state, resolution.resolvedOutcome)
     context = frozenRetirementContext(input, current.registeredAuthority)
-    if (context === undefined) {
-      assertMintRecordsOutcome(current.state, resolution.resolvedOutcome)
-    } else {
+    if (context !== undefined) {
       inputKeysets = [
         await readNativePositionClaimInputKeyset(
           input.profile.mintUrl,
@@ -510,12 +510,8 @@ async function redeemRetirementPage(input: {
       outcomeSetId: input.page.outcomeSetId,
       outcomeKeysetId: input.page.keysetId,
       unit: 'msat',
-      oracleWitness:
-        existing === null
-          ? context === undefined
-            ? ''
-            : input.persisted.oracleWitness
-          : (existing.metadata.oracleWitness as string),
+      // A new page sends no witness: the mint redeems by its record. A saved page keeps its request.
+      oracleWitness: existing === null ? '' : (existing.metadata.oracleWitness as string),
       oracleResolutionContext: context,
       oracleInputKeysets: inputKeysets,
       proofs: input.page.proofs,
@@ -577,8 +573,8 @@ export function isRetiredConditionProofFromDatabase(
 
 /**
  * The redemption context of a started retirement: its frozen witness, verified
- * again against the current mint registration. A witness that does not verify
- * is omitted, so the mint must use its recorded result. A changed authority
+ * again against the current mint registration. The context proves a losing
+ * page. A witness that does not verify gives no context. A changed authority
  * stops the retirement.
  */
 function frozenRetirementContext(
@@ -617,15 +613,15 @@ function frozenRetirementContext(
 }
 
 /**
- * Without a witness the mint redeems only by its recorded result (NUT-CTF
- * redemption rule 4). Prepare such a page only when the mint records the frozen
- * outcome. Otherwise the operation could never finish, and the unfinished
- * retirement would hold the funds commands.
+ * The mint redeems only by its recorded result (NUT-CTF redemption rule 3).
+ * Prepare a page only when the mint records the frozen outcome. Otherwise the
+ * operation could never finish, and the unfinished retirement would hold the
+ * funds commands.
  */
 function assertMintRecordsOutcome(state: ConditionResolution['state'], outcome: string): void {
   switch (state.status) {
     case 'resolved':
-      if (state.source === 'mint' && state.attestedOutcome === outcome) return
+      if (state.attestedOutcome === outcome) return
       break
     case 'unverified':
       if (state.reportedOutcome === outcome) return
@@ -636,7 +632,7 @@ function assertMintRecordsOutcome(state: ConditionResolution['state'], outcome: 
     default:
       assertNever(state)
   }
-  throw new Error('condition retirement has no verified witness and no mint result to redeem')
+  throw new Error('condition retirement has no mint result to redeem')
 }
 
 /**

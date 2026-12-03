@@ -311,17 +311,8 @@ const SUPPORTED: Record<string, { args: Args; method: string }> = {
     args: () => ['market', 'announcement-republish', CONDITION],
     method: 'market.announcement-republish',
   },
-  // --trust-engine-url checks trust. The unchanged data directory proves it is not saved.
   'market close': {
-    args: () => [
-      'market',
-      'close',
-      '--condition-id',
-      CONDITION,
-      '--outcome',
-      'Yes',
-      '--trust-engine-url',
-    ],
+    args: () => ['market', 'close', '--condition-id', CONDITION, '--outcome', 'Yes'],
     method: 'market.attest',
   },
   'market liked': { args: () => ['market', 'liked'], method: 'market.liked' },

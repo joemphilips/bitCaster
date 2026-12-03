@@ -26,7 +26,6 @@ export function resolvedRead(
     maturityEpoch,
     state: {
       status: 'resolved',
-      source: 'mint',
       attestedOutcome: result.attestedOutcome,
       oracleWitness: result.oracleWitness,
     },

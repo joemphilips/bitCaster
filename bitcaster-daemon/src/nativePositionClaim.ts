@@ -54,7 +54,7 @@ import {
   type DaemonConditionResolution,
 } from './nativeConditionResolution.ts'
 
-interface ClaimContext {
+export interface ClaimContext {
   readonly profile: DaemonProfile
   readonly secrets: WalletOpsSecrets
   readonly fence: CustodyScopeFence
@@ -72,7 +72,7 @@ export async function claimDaemonPosition(
   const result: WalletClaimPositionResult = { ...position, legs: [] }
   for await (const operation of preparedClaims()) {
     if (matchesPosition(operation, input.profile.mintUrl, position)) {
-      result.legs.push(await executeLeg(input, operation))
+      result.legs.push(await redeemNativePositionClaimLeg(input, operation))
     }
   }
   if (result.legs.some((leg) => leg.state === 'pending')) return result
@@ -85,7 +85,7 @@ export async function claimDaemonPosition(
       mutation: mutation(input),
     })
     if (records.length === 0) return result
-    // Read before the first new operation. A result that the mint cannot redeem refuses the claim.
+    // Read before the first new operation. Without a mint record the claim saves nothing.
     authority ??= await readDaemonPositionClaimResult({ ...input, ...position })
     const proofs = records.map(({ proof }) => normalizeProof(proof))
     const retainedOperationKey = buildKeysetRedeemOperationId({
@@ -99,7 +99,7 @@ export async function claimDaemonPosition(
       retainedOperationKey,
       binding: { kind: 'wallet', activityId: retainedOperationKey, stage: 'ctf-redeem' },
     })
-    const leg = await executeLeg(input, {
+    const leg = await redeemNativePositionClaimLeg(input, {
       operationId,
       mintUrl: input.profile.mintUrl,
       inputs: proofs,
@@ -108,8 +108,8 @@ export async function claimDaemonPosition(
         outcomeSetId: position.outcomeCollection,
         outcomeKeysetId: proofs[0]!.id,
         outcome: authority.resolvedOutcome,
-        oracleWitness:
-          authority.evidence.status === 'verified' ? authority.evidence.canonicalOracleWitness : '',
+        // The mint redeems by its recorded result. The verified context proves a losing leg.
+        oracleWitness: '',
         ...(authority.evidence.status === 'verified'
           ? { oracleResolutionContext: authority.evidence.context }
           : {}),
@@ -131,7 +131,7 @@ export async function recoverDaemonPositionClaims(
       if (operation.mintUrl !== canonicalProofOperationMintIdentity(input.profile.mintUrl)) {
         throw new Error('claim mint is foreign')
       }
-      const leg = await executeLeg(input, operation)
+      const leg = await redeemNativePositionClaimLeg(input, operation)
       if (leg.state === 'pending') {
         if (pending.length < 100)
           pending.push({
@@ -168,7 +168,11 @@ async function* preparedClaims(): AsyncGenerator<ProofOperationRecord> {
   }
 }
 
-async function executeLeg(
+/**
+ * Redeem one claim leg: a new operation, or a saved one with its exact saved
+ * request. A saved release 6 request keeps its oracle witness. The mint ignores it.
+ */
+export async function redeemNativePositionClaimLeg(
   input: ClaimContext,
   operation: Pick<ProofOperationRecord, 'operationId' | 'mintUrl' | 'metadata' | 'inputs'>,
 ): Promise<WalletClaimPositionResult['legs'][number]> {

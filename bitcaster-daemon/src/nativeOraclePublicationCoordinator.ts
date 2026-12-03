@@ -1,23 +1,28 @@
-import { createHash } from 'node:crypto'
 import { finalizeEvent } from 'nostr-tools/pure'
 import {
   assertOracleFirstSigningAllowed,
   createOracleExplanationTemplate,
   encodeOraclePrivateAuthority,
+  mintRecordPublicationEvidence,
   normalizeMarketCreationInput,
   publishOracleOutcome,
   readSignedOracleEvent,
   retryOraclePublication,
+  savedAttestationWitness,
   verifyOracleResolutionExplanation,
   type MarketCreationInput,
   type OraclePublicationAdapters,
   type OraclePublicationBinding,
   type OraclePublicationRecord,
   type OraclePublicationResult,
-  type OraclePublicationOptions,
   type PreparedOracleAttestation,
   type VerifiedOraclePublicationEvidence,
 } from '@bitcaster-market/client-sdk'
+import {
+  recordedConditionResult,
+  type ConditionOracleWitness,
+  type ConditionResolution,
+} from '@bitcaster-market/client-sdk/conditionResolution'
 import {
   nativeOraclePublicationRecord,
   type NativeOracleCreationStore,
@@ -28,14 +33,28 @@ import {
 import type { NativeOracleHelper, NativeOracleVerifyEnumResponse } from './nativeOracleHelper.ts'
 import { assertNativeOracleCreator } from './nativeMarketOracle.ts'
 
-/** The engine adapter must read the persisted exact event, not interpret a POST status. */
+/**
+ * The native resolution sends the saved result to the mint and the relays. It
+ * never contacts the engine. The mint record, not an HTTP status, confirms it.
+ */
 export interface NativeOraclePublicationPorts {
   readonly store: NativeOracleCreationStore
   readonly helper: NativeOracleHelper
   readonly readSigner: () => Promise<{ secretKeyHex: string; nonceSeedHex: string }>
   readonly publishRelay: (eventJson: string) => Promise<{ eventId: string }>
-  readonly submitEvent: (conditionId: string, eventJson: string) => Promise<unknown>
-  readonly readResolution: (conditionId: string) => Promise<unknown>
+  /** NUT-CTF attestation submission. Answers the verified mint record. */
+  readonly submitMintAttestation: (
+    conditionId: string,
+    witness: ConditionOracleWitness,
+  ) => Promise<ConditionResolution>
+  /** The verified mint record of the condition. It reads no relay. */
+  readonly readMintRecord: (conditionId: string) => Promise<ConditionResolution>
+}
+
+/** The native publication always records the result at the mint. */
+export interface NativeOraclePublicationOptions {
+  /** Send the exact saved kind-89 artifact again. Preserve all retained progress. */
+  readonly republishAttestation?: boolean
 }
 
 export function nativeOraclePublicationBinding(
@@ -201,22 +220,21 @@ export function createNativeOraclePublicationAdapters(
       } else readSignedOracleEvent(eventJson, 89)
       return ports.publishRelay(eventJson)
     },
+    // The shared coordinator names this stage for the engine. The native stage is the mint record.
     async submitEngine(binding, eventJson) {
-      const native = await requireNative(binding.conditionId)
-      const current = requirePublication(native)
+      const current = requirePublication(await requireNative(binding.conditionId))
       if (current.attestation?.eventJson !== eventJson)
-        throw new Error('Engine delivery must use the exact saved event.')
-      await ports.submitEvent(binding.conditionId, eventJson)
-      const observed = await ports.readResolution(binding.conditionId)
-      const verified = await verify(binding, current.chosenOutcome, current.attestation)
-      assertEngineResolution(
-        observed,
-        binding,
-        current,
-        verified,
-        native.announcement!.announcementTlvHex,
+        throw new Error('Mint delivery must use the exact saved event.')
+      const record = await ports.submitMintAttestation(
+        binding.conditionId,
+        savedAttestationWitness(binding, current.attestation, current.chosenOutcome),
       )
-      return publicationEvidence(binding.conditionId, verified)
+      return mintRecordPublicationEvidence(
+        binding,
+        current.attestation,
+        current.chosenOutcome,
+        record,
+      )
     },
     async prepareExplanation(context, content) {
       const signer = await ports.readSigner()
@@ -246,12 +264,19 @@ function publicationEvidence(
   }
 }
 
+/** Only a condition without a mint result permits a first signature. A failed read refuses. */
+function assertFirstSigningAllowed(ports: NativeOraclePublicationPorts, conditionId: string) {
+  return assertOracleFirstSigningAllowed(async () =>
+    recordedConditionResult(await ports.readMintRecord(conditionId)),
+  )
+}
+
 export async function publishNativeMarketOutcome(
   ports: NativeOraclePublicationPorts,
   conditionId: string,
   outcome: string,
   explanation?: string,
-  options?: OraclePublicationOptions,
+  options: NativeOraclePublicationOptions = {},
 ) {
   const record = await ports.store.readAuthorityByConditionId(conditionId)
   if (record === null) throw new Error('Native oracle announcement is missing.')
@@ -259,35 +284,31 @@ export async function publishNativeMarketOutcome(
     throw new Error('Native oracle choice conflicts with the saved outcome.')
   // Validate signed binding and membership before committing the immutable native intent.
   nativeOraclePublicationRecord({ ...record, chosenOutcome: outcome })
-  if (record.attestation === null && (options?.engineDelivery ?? 'synchronize') === 'synchronize')
-    await assertOracleFirstSigningAllowed(() => ports.readResolution(conditionId))
+  if (record.attestation === null) await assertFirstSigningAllowed(ports, conditionId)
   const chosen = await ports.store.chooseAuthorityOutcome(conditionId, outcome, explanation)
   return publishOracleOutcome(
     createNativeOraclePublicationAdapters(ports),
     nativeOraclePublicationBinding(chosen),
     outcome,
     chosen.explanationDraft ?? undefined,
-    options,
+    { ...options, engineDelivery: 'synchronize' },
   )
 }
 
 export async function retryNativeMarketPublication(
   ports: NativeOraclePublicationPorts,
   conditionId: string,
-  options?: OraclePublicationOptions,
+  options: NativeOraclePublicationOptions = {},
 ) {
   const record = await ports.store.readAuthorityByConditionId(conditionId)
   if (record === null) throw new Error('Native oracle announcement is missing.')
   // A saved choice without an artifact still needs first-signing admission on retry.
-  if (
-    record.attestation === null &&
-    record.chosenOutcome !== null &&
-    (options?.engineDelivery ?? 'synchronize') === 'synchronize'
-  )
-    await assertOracleFirstSigningAllowed(() => ports.readResolution(conditionId))
+  if (record.attestation === null && record.chosenOutcome !== null)
+    await assertFirstSigningAllowed(ports, conditionId)
+  const delivery = { ...options, engineDelivery: 'synchronize' as const }
   // An interrupted signing or companion preparation finishes the original saved draft.
   if (
-    options?.republishAttestation !== true &&
+    options.republishAttestation !== true &&
     record.chosenOutcome !== null &&
     record.explanationEventJson === null &&
     record.explanationDraft !== null
@@ -297,85 +318,19 @@ export async function retryNativeMarketPublication(
       nativeOraclePublicationBinding(record),
       record.chosenOutcome,
       record.explanationDraft,
-      options,
+      delivery,
     )
   return retryOraclePublication(
     createNativeOraclePublicationAdapters(ports),
     nativeOraclePublicationBinding(record),
-    options,
+    delivery,
   )
 }
 
-/** Keep the existing native caller status only after exact engine evidence is durable. */
+/** `Closed` only after durable evidence that the mint record holds the exact result. */
 export function nativeOraclePublicationRpcResult(result: OraclePublicationResult) {
   return {
     ...result,
     ...(result.record.engineEvidence === null ? {} : { result: 'Closed' as const }),
   }
-}
-
-function assertEngineResolution(
-  value: unknown,
-  binding: OraclePublicationBinding,
-  current: OraclePublicationRecord,
-  verified: Awaited<ReturnType<NativeOracleHelper['verifyEnum']>>,
-  announcementTlvHex: string,
-): void {
-  if (
-    !object(value) ||
-    value.conditionId !== binding.conditionId ||
-    value.attestedOutcome !== current.chosenOutcome ||
-    !object(value.attestationEvent) ||
-    Object.keys(value.attestationEvent).sort().join(',') !==
-      'content,createdAt,id,kind,pubkey,sig,tags'
-  )
-    throw new Error('Matching engine resolution evidence is unavailable.')
-  const { createdAt, ...wireFields } = value.attestationEvent
-  const event = readSignedOracleEvent(JSON.stringify({ ...wireFields, created_at: createdAt }), 89)
-  const saved = readSignedOracleEvent(current.attestation!.eventJson, 89)
-  // Property order can change in transport. No signed field can change.
-  if (
-    event.id !== saved.id ||
-    event.pubkey !== saved.pubkey ||
-    event.sig !== saved.sig ||
-    event.created_at !== saved.created_at ||
-    event.kind !== saved.kind ||
-    event.content !== saved.content ||
-    JSON.stringify(event.tags) !== JSON.stringify(saved.tags)
-  )
-    throw new Error('Engine attestation differs from the saved event.')
-  const authority = value.registeredAuthority
-  const witness = value.oracleWitness
-  if (
-    !object(authority) ||
-    authority.eventId !== binding.oracleEventId ||
-    authority.threshold !== 1 ||
-    JSON.stringify(authority.outcomes) !== JSON.stringify(binding.outcomes) ||
-    !Array.isArray(authority.oracles) ||
-    authority.oracles.length !== 1 ||
-    !object(authority.oracles[0]) ||
-    !object(witness) ||
-    !Array.isArray(witness.oracle_sigs) ||
-    witness.oracle_sigs.length !== 1 ||
-    !object(witness.oracle_sigs[0])
-  )
-    throw new Error('Registered engine oracle authority is foreign.')
-  const oracle = authority.oracles[0]
-  const signature = witness.oracle_sigs[0]
-  const announcementHash = createHash('sha256')
-    .update(Buffer.from(announcementTlvHex, 'hex'))
-    .digest('hex')
-  if (
-    oracle.oraclePublicKey !== binding.oraclePubkey ||
-    oracle.noncePoint !== verified.noncePointHex ||
-    oracle.announcementIdentity !== announcementHash ||
-    signature.oracle_pubkey !== binding.oraclePubkey ||
-    signature.outcome !== current.chosenOutcome ||
-    signature.oracle_sig !== verified.oracleSignatureHex
-  )
-    throw new Error('Engine DLC evidence differs from the saved artifact.')
-}
-
-function object(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

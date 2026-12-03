@@ -2,7 +2,10 @@ import type { Filter } from 'nostr-tools/filter'
 import { isLoopbackHttpUrl } from '@bitcaster-market/client-sdk/engineUrlSecurity'
 import { normalizeNostrRelayUrls } from '@bitcaster-market/client-sdk/nostrRelays'
 import {
+  createMintAttestationSubmission,
   resolveConditionResult,
+  selectRelayConditionAttestation,
+  submitConditionAttestation,
   type ConditionOracleWitness,
   type ConditionResolution,
   type OracleAttestationRelayFilter,
@@ -36,8 +39,9 @@ export const CONDITION_RESOLUTION_READ_TIMEOUT_MS = 10_000
 export type ConditionRelayQuery = OracleAttestationRelays['query']
 
 /**
- * The result of a condition, read without the matching engine: the mint
- * record first, then the oracle attestation on the relays.
+ * The result of a condition at the mint, without the matching engine. A
+ * pending condition can take a verified oracle attestation from the relays:
+ * the daemon submits it to the mint, and the mint records the result.
  */
 export interface DaemonConditionResolution {
   read(
@@ -48,6 +52,12 @@ export interface DaemonConditionResolution {
       readonly readRelays: (maturityEpoch: number) => boolean
     },
   ): Promise<ConditionResolution>
+  /** Submit oracle signatures to the mint. Answers the verified mint record of that result. */
+  submit(
+    conditionId: string,
+    witness: ConditionOracleWitness,
+    signal: AbortSignal,
+  ): Promise<ConditionResolution>
 }
 
 export function createDaemonConditionResolution(input: {
@@ -56,17 +66,32 @@ export function createDaemonConditionResolution(input: {
   readonly walletDependencies?: WalletOpsDependencies
   readonly relayUrls: (conditionId: string) => Promise<readonly string[]>
   readonly queryRelay?: ConditionRelayQuery
+  /** The HTTP transport of the mint attestation submission. */
+  readonly fetch?: typeof globalThis.fetch
 }): DaemonConditionResolution {
   const queryRelay = input.queryRelay ?? queryOracleRelay
+  const mintUrl = input.profile.mintUrl
+  const allowInsecureLoopbackHttp = isLoopbackHttpUrl(mintUrl)
+  const submission = (conditionId: string, signal: AbortSignal) =>
+    createMintAttestationSubmission({ mintUrl, conditionId, fetch: input.fetch, signal })
   return {
+    submit: (conditionId, witness, signal) =>
+      submitConditionAttestation({
+        conditionId,
+        mintUrl,
+        allowInsecureLoopbackHttp,
+        oracleWitness: witness,
+        submit: submission(conditionId, signal),
+      }),
     read: (conditionId, options) =>
       resolveConditionResult({
         conditionId,
-        mintUrl: input.profile.mintUrl,
-        allowInsecureLoopbackHttp: isLoopbackHttpUrl(input.profile.mintUrl),
+        mintUrl,
+        allowInsecureLoopbackHttp,
+        submitMintAttestation: submission(conditionId, options.signal),
         readMintCondition: async () => {
           const wallet = createWallet(
-            input.profile.mintUrl,
+            mintUrl,
             input.secrets,
             input.walletDependencies ?? {},
             'sat',
@@ -126,6 +151,54 @@ export function daemonOracleRelayUrls(
   }
 }
 
+/** The RPC code of a supplied attestation that does not verify against the mint registration. */
+export const SUPPLIED_ATTESTATION_INVALID_CODE = 'oracle-attestation-invalid'
+
+/** A supplied kind-89 event is not a valid oracle attestation of this condition. */
+export class SuppliedAttestationInvalidError extends Error {
+  readonly code = SUPPLIED_ATTESTATION_INVALID_CODE
+  constructor() {
+    super('the attestation does not verify against the mint registration of this condition')
+  }
+}
+
+/**
+ * Close a market with a supplied kind-89 attestation, without the engine. The
+ * event must verify against the mint registration. The mint records the
+ * result, then the event is copied to the relays. A relay failure does not
+ * undo the mint record.
+ */
+export async function closeConditionWithAttestation(input: {
+  readonly conditionId: string
+  readonly eventJson: string
+  readonly resolution: DaemonConditionResolution
+  readonly publishRelay: (eventJson: string) => Promise<unknown>
+}): Promise<{
+  readonly result: 'Closed'
+  readonly attestedOutcome: string
+  readonly relayPublished: boolean
+}> {
+  const signal = AbortSignal.timeout(CONDITION_RESOLUTION_READ_TIMEOUT_MS)
+  const current = await input.resolution.read(input.conditionId, {
+    signal,
+    readRelays: () => false,
+  })
+  const verified = selectRelayConditionAttestation({
+    registeredAuthority: current.registeredAuthority,
+    events: [JSON.parse(input.eventJson)],
+  })
+  if (verified === null) throw new SuppliedAttestationInvalidError()
+  await input.resolution.submit(input.conditionId, verified.oracleWitness, signal)
+  let relayPublished = false
+  try {
+    await input.publishRelay(input.eventJson)
+    relayPublished = true
+  } catch {
+    // The mint record is the result. A later copy to a relay is optional.
+  }
+  return { result: 'Closed', attestedOutcome: verified.attestedOutcome, relayPublished }
+}
+
 /** Bind verified result evidence to one custody binding, as a redemption context. */
 export function verifiedConditionEvidence(
   binding: ManagedConditionInventoryBinding,
@@ -153,9 +226,9 @@ export class PositionClaimResultUnavailableError extends Error {
 }
 
 /**
- * The result of a position claim. The claim continues with verified oracle
- * evidence, or with a result that the mint recorded: then the mint redeems an
- * input without a witness. Each other state refuses the claim.
+ * The result of a position claim. The claim continues only with a result that
+ * the mint recorded, because the mint redeems by its record. Verified oracle
+ * evidence of that record can prove a losing leg. Each other state refuses the claim.
  */
 export async function readDaemonPositionClaimResult(input: {
   readonly profile: DaemonProfile
@@ -195,8 +268,7 @@ export async function readDaemonPositionClaimResult(input: {
           resolvedOutcome: state.attestedOutcome,
         }
       } catch {
-        // The evidence does not bind this claim. Only a mint record can replace it.
-        if (state.source !== 'mint') throw noVerifiedResult()
+        // The evidence does not bind this claim. The mint still redeems by its record.
         return mintRecordedResult(input.outcomeCollection, state.attestedOutcome, 'invalid')
       }
     case 'unverified':

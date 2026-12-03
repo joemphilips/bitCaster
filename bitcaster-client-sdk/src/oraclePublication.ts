@@ -1,3 +1,9 @@
+import {
+  conditionRecordHoldsSignatures,
+  type ConditionOracleWitness,
+  type ConditionResolution,
+} from './conditionResolution.ts'
+import { decodeCtfEnumAttestation } from './ctfConditionRegistration.ts'
 import { deriveDlcConditionId } from './managedConditionInventory.ts'
 import {
   assertOracleExplanationText,
@@ -122,6 +128,62 @@ export async function assertOracleFirstSigningAllowed(
     observed = undefined
   }
   if (observed !== null) throw new OracleFirstSigningRefusedError()
+}
+
+/**
+ * The NUT-CTF witness of a saved signed attestation: its decoded oracle
+ * signature. The saved event must attest the chosen outcome of its binding.
+ */
+export function savedAttestationWitness(
+  binding: OraclePublicationBinding,
+  artifact: PreparedOracleAttestation,
+  outcome: string,
+): ConditionOracleWitness {
+  const checked = snapshotBinding(binding)
+  assertArtifact(checked, artifact)
+  const decoded = decodeCtfEnumAttestation(artifact.attestationHex)
+  if (
+    decoded.eventId !== checked.oracleEventId ||
+    decoded.oraclePublicKey !== checked.oraclePubkey ||
+    decoded.outcome !== outcome
+  )
+    throw new Error('The saved attestation does not attest this outcome.')
+  return {
+    oracle_sigs: [
+      { oracle_pubkey: decoded.oraclePublicKey, oracle_sig: decoded.signature, outcome },
+    ],
+  }
+}
+
+/**
+ * Publication evidence from the mint record. The record must be verified,
+ * belong to the binding, and hold the saved signature (decoded bytes).
+ */
+export function mintRecordPublicationEvidence(
+  binding: OraclePublicationBinding,
+  artifact: PreparedOracleAttestation,
+  outcome: string,
+  record: ConditionResolution,
+): VerifiedOraclePublicationEvidence {
+  const witness = savedAttestationWitness(binding, artifact, outcome)
+  const authority = record.registeredAuthority
+  if (
+    record.conditionId !== binding.conditionId ||
+    authority.eventId !== binding.oracleEventId ||
+    JSON.stringify(authority.outcomes) !== JSON.stringify(binding.outcomes) ||
+    authority.oracles.length !== 1 ||
+    authority.oracles[0]!.oraclePublicKey !== binding.oraclePubkey ||
+    !conditionRecordHoldsSignatures(record.state, witness)
+  )
+    throw new Error('The mint record does not hold the saved attestation.')
+  return {
+    conditionId: binding.conditionId,
+    oracleEventId: binding.oracleEventId,
+    oraclePubkey: binding.oraclePubkey,
+    outcome,
+    announcementEventId: readSignedOracleEvent(binding.announcementEventJson, 88).id,
+    attestationEventId: readSignedOracleEvent(artifact.eventJson, 89).id,
+  }
 }
 
 /** The user-visible result of a saved choice. Relay copies continue after engine evidence. */

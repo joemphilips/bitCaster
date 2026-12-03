@@ -425,11 +425,13 @@ test('a started retirement prepares no page that the mint cannot redeem', async 
       [unavailableResolution, /mint condition information is unavailable/],
       // The witness does not verify, and the mint has no result to use instead.
       [pendingResolution(changed), /no mint result/],
-      // The mint records another outcome, so it cannot redeem this page without a witness.
+      // The mint records another outcome, so it cannot redeem this page.
       [
         mintRecord(changed, { status: 'unverified', reportedOutcome: 'NO', reason: 'missing' }),
         /no mint result/,
       ],
+      // The frozen witness verifies, but the mint redeems only by its record.
+      [pendingResolution(result), /no mint result/],
     ] as const) {
       await assert.rejects(
         retireDaemonConditionInventory({ ...common, acknowledge: true, resolution }),
@@ -438,14 +440,14 @@ test('a started retirement prepares no page that the mint cannot redeem', async 
       assert.equal(wallet.redeemCalls, 0)
       assert.equal(await retirementRedeemOperations(), 0)
     }
-    // A readable registration verifies the frozen witness again. Each input carries it.
+    // The mint records the frozen outcome. The page sends no witness.
     const retired = await retireDaemonConditionInventory({
       ...common,
       acknowledge: true,
-      resolution: pendingResolution(result),
+      resolution: resolvedResolution(result),
     })
     assert.equal(retired.state, 'retired')
-    assert.deepEqual(wallet.witnesses, [JSON.stringify(result.oracleWitness)])
+    assert.deepEqual(wallet.witnesses, [undefined])
   } finally {
     await dispose()
   }
