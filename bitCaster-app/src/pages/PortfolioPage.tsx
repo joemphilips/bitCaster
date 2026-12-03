@@ -7,6 +7,7 @@ import { WalletSetupModal } from "@/components/shared/WalletSetupModal";
 import { NativeDialog } from "@/components/shared/NativeDialog";
 import { usePortfolioState } from "./usePortfolioState";
 import { useSettingsStore } from "@/stores/settings";
+import { useLoginDialogStore } from "@/stores/loginDialog";
 import { useActivityLogStore } from "@/stores/activity-log";
 import { useWalletStore } from "@/stores/wallet";
 import { claimPortfolioPosition } from "@/lib/browserPortfolioClaim";
@@ -512,9 +513,7 @@ export function PortfolioPage() {
     [state],
   );
 
-  const handleConnectNostr = useCallback(() => {
-    navigate("/settings?category=nostr");
-  }, [navigate]);
+  const handleConnectNostr = useLoginDialogStore((s) => s.openLogin);
 
   const nostrConnectionStatus = useSettingsStore((s) => s.signerConnectionStatus);
   const nostrProfileFetchStatus = useSettingsStore((s) => s.nostrProfileFetchStatus);

@@ -25,8 +25,7 @@ import { useTranslation } from "react-i18next";
 import { normalizeUrl } from "@/lib/url";
 import { MarketDetail } from "@/components/market-detail";
 import { InsufficientBalanceModal } from "@/components/shared/InsufficientBalanceModal";
-import { NostrAuthRequiredModal } from "@/components/shared/NostrAuthRequiredModal";
-import { NostrAccountChooserModal } from "@/components/shared/NostrAccountChooserModal";
+import { LoginModal } from "@/components/login/LoginModal";
 import { BackupSecretsReminderModal } from "@/components/shared/BackupSecretsReminderModal";
 import { TopUpOverlay } from "@/components/market-detail/TopUpOverlay";
 import { ParticipationScoreHelp } from "@/components/shared/ParticipationScoreHelp";
@@ -1491,10 +1490,7 @@ export function MarketDetailPage() {
   const [topUpStage, setTopUpStage] = useState<TopUpStage>("closed");
   const [topUpReason, setTopUpReason] = useState<TopUpReason | null>(null);
   const [balanceAtCheck, setBalanceAtCheck] = useState<number | null>(0);
-  const [showNostrAuthModal, setShowNostrAuthModal] = useState(false);
-  const [showNostrChooser, setShowNostrChooser] = useState(false);
-  const [lazySetupError, setLazySetupError] = useState<string | null>(null);
-  const [lazySetupCreating, setLazySetupCreating] = useState(false);
+  const [showLogin, setShowLogin] = useState(false);
   const [showBackupReminder, setShowBackupReminder] = useState(false);
   const [pendingTopUpComment, setPendingTopUpComment] = useState<string | undefined>();
   const [pendingTopUpIntent, setPendingTopUpIntent] = useState<PendingTopUpOrderIntent | null>(
@@ -1746,10 +1742,7 @@ export function MarketDetailPage() {
     setBalanceAtCheck(0);
     setPendingTopUpComment(undefined);
     setPendingTopUpIntent(null);
-    setShowNostrAuthModal(false);
-    setShowNostrChooser(false);
-    setLazySetupCreating(false);
-    setLazySetupError(null);
+    setShowLogin(false);
     tradeSubmitInFlightRef.current = false;
 
     if (!currentRouteId) {
@@ -2810,7 +2803,7 @@ export function MarketDetailPage() {
           return;
         }
         if (e instanceof Error && e.message.includes("No Nostr signer configured")) {
-          setShowNostrAuthModal(true);
+          setShowLogin(true);
           return;
         }
         // Stop waiting, or a signer change, aborts this controller. The wallet
@@ -2938,17 +2931,13 @@ export function MarketDetailPage() {
         return;
       }
     }
-    setLazySetupError(null);
     if (nostrSignerMode === "none") {
-      setShowNostrChooser(true);
+      setShowLogin(true);
       return;
     }
-    setLazySetupCreating(true);
     const result = await createImplicitWalletAndNostrIdentity();
-    setLazySetupCreating(false);
     if (!result.ok) {
-      setLazySetupError(result.error ?? "Could not create wallet");
-      setShowNostrChooser(true);
+      setTradeSubmitStatus({ kind: "error", message: result.error ?? "Could not create wallet" });
       return;
     }
     invalidateProtectedTradeAttempt();
@@ -2958,30 +2947,17 @@ export function MarketDetailPage() {
     });
   }, [invalidateProtectedTradeAttempt, market, nostrSignerMode]);
 
-  const handleCreateImplicitAccount = useCallback(async () => {
-    const expectedNewIdentity = useSettingsStore.getState().nostrSignerMode === "none";
+  const handleLoggedIn = useCallback(async () => {
     const routeId = currentRouteId;
     const generation = routeGenerationRef.current;
-    setLazySetupCreating(true);
-    setLazySetupError(null);
+    setShowLogin(false);
+    // The login installs the signer. A trade also needs the wallet.
     const result = await createImplicitWalletAndNostrIdentity();
     if (!routeId || !isCurrentRoute(routeId, generation)) return;
-    setLazySetupCreating(false);
-    if (!result.ok) {
-      setLazySetupError(result.error ?? "Could not create wallet");
-      return;
-    }
-    setShowNostrChooser(false);
-    // Setup changes quote ownership. Always invalidate consent, even when the
-    // expected none-to-new transition needs no warning.
+    // A new identity changes quote ownership. Always invalidate consent.
     invalidateProtectedTradeAttempt();
     setTradeSubmitStatus(
-      expectedNewIdentity
-        ? null
-        : {
-            kind: "info",
-            message: "Trading identity changed. Review the new price preview and confirm again.",
-          },
+      result.ok ? null : { kind: "error", message: result.error ?? "Could not create wallet" },
     );
   }, [currentRouteId, invalidateProtectedTradeAttempt, isCurrentRoute]);
 
@@ -3413,17 +3389,8 @@ export function MarketDetailPage() {
           onCancel={handleTopUpCancel}
         />
       )}
-      {showNostrAuthModal && (
-        <NostrAuthRequiredModal onClose={() => setShowNostrAuthModal(false)} />
-      )}
-      {showNostrChooser && (
-        <NostrAccountChooserModal
-          isCreating={lazySetupCreating}
-          error={lazySetupError}
-          onClose={() => setShowNostrChooser(false)}
-          onUseExisting={() => navigate("/settings?category=nostr")}
-          onCreateImplicit={handleCreateImplicitAccount}
-        />
+      {showLogin && (
+        <LoginModal onClose={() => setShowLogin(false)} onLoggedIn={() => void handleLoggedIn()} />
       )}
       {showBackupReminder && (
         <BackupSecretsReminderModal
