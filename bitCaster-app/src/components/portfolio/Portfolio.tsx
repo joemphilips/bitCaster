@@ -219,6 +219,7 @@ export function Portfolio(props: PortfolioProps) {
             totalValueSats={props.stats.totalValueSats}
             totalValueKnown={shownTotalValueKnown(props.stats, positionsRestoring, zeroUnknown)}
             totalValueLoading={props.stats.totalValueLoading}
+            loading={props.plChartLoading}
             onTimeRangeChange={props.onTimeRangeChange}
           />
         </div>

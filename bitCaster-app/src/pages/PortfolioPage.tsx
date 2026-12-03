@@ -531,6 +531,7 @@ export function PortfolioPage() {
           nostrConnectionStatus === "connected" ? nostrProfileFetchStatus : undefined
         }
         plChartData={state.plChartData}
+        plChartLoading={state.plChartLoading}
         stats={state.stats}
         positions={state.positions}
         funds={state.funds}

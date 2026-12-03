@@ -53,6 +53,7 @@ import type {
   AssetMonitoringAssetReference,
   AssetMonitoringAssetResponse,
   AssetMonitoringConditionalAssetReference,
+  AssetMonitoringHistoryResponse,
   AssetMonitoringPortfolioResponse,
 } from "@bitcaster/client-sdk/assetMonitoring";
 import {
@@ -199,6 +200,8 @@ interface PortfolioState {
   selectedTimeRange: PLTimeSelector;
   profile: UserProfile;
   plChartData: PLChartData;
+  /** Only the chart waits: the history of the selected range is loading. */
+  plChartLoading: boolean;
   stats: PortfolioStats;
   positions: Position[];
   funds: Fund[];
@@ -511,7 +514,6 @@ export function mapMonitoringPortfolio(response: AssetMonitoringPortfolioRespons
   stats: PortfolioStats;
   positions: Position[];
   funds: Fund[];
-  chart: PLChartDataPoint[];
   monitoring: Omit<
     PortfolioMonitoringState,
     "error" | "assetPageError" | "hasMoreAssets" | "loadingMoreAssets" | "retainingDisplay"
@@ -547,11 +549,6 @@ export function mapMonitoringPortfolio(response: AssetMonitoringPortfolioRespons
     response.summary.unvaluedAssetCount === 0 &&
     !response.summary.incomplete &&
     !response.summary.building;
-  const historyComplete =
-    !response.history.incomplete &&
-    !response.history.building &&
-    response.history.points.every((point) => point.estimatedTotalValueMsat !== null);
-  const chartComplete = totalValueKnown && historyComplete;
   return {
     stats: {
       positionsValueSats,
@@ -568,12 +565,6 @@ export function mapMonitoringPortfolio(response: AssetMonitoringPortfolioRespons
     },
     positions,
     funds,
-    chart: chartComplete
-      ? response.history.points.map((point) => ({
-          timestamp: point.asOf,
-          cumulativePL: point.estimatedTotalValueMsat!,
-        }))
-      : [],
     monitoring: {
       stale: response.summary.stale || response.assets.stale || response.history.stale,
       incomplete:
@@ -588,6 +579,42 @@ export function mapMonitoringPortfolio(response: AssetMonitoringPortfolioRespons
       liveUpdateCoverageLimited: false,
     },
   };
+}
+
+function historyComplete(history: AssetMonitoringHistoryResponse): boolean {
+  return (
+    !history.incomplete &&
+    !history.building &&
+    history.points.every((point) => point.estimatedTotalValueMsat !== null)
+  );
+}
+
+function historyChart(history: AssetMonitoringHistoryResponse | undefined): PLChartDataPoint[] {
+  if (history === undefined || !historyComplete(history)) return [];
+  return history.points.map((point) => ({
+    timestamp: point.asOf,
+    cumulativePL: point.estimatedTotalValueMsat!,
+  }));
+}
+
+type RangeHistories = {
+  scopeKey: string;
+  entries: Partial<
+    Record<PLTimeSelector, { history: AssetMonitoringHistoryResponse; generation: number }>
+  >;
+} | null;
+
+/** Adds a history read. A read that started before the shown one never replaces it. */
+function withRangeHistory(
+  current: RangeHistories,
+  scopeKey: string,
+  timeframe: PLTimeSelector,
+  history: AssetMonitoringHistoryResponse,
+  generation: number,
+): RangeHistories {
+  const entries = current?.scopeKey === scopeKey ? current.entries : {};
+  if ((entries[timeframe]?.generation ?? -1) > generation) return current;
+  return { scopeKey, entries: { ...entries, [timeframe]: { history, generation } } };
 }
 
 function buildingRetryDelayMs(buildingExtraReadsStarted: number): number {
@@ -608,6 +635,19 @@ export function usePortfolioState(): PortfolioState & {
   const walletState: WalletState = walletSetupComplete ? "ready" : "none";
   const [baseCurrency] = useState<BaseCurrency>("BTC");
   const [selectedTimeRange, setSelectedTimeRange] = useState<PLTimeSelector>("ALL");
+  // A portfolio read takes the range selected when it starts. A range change
+  // alone reads only the history of that range.
+  const selectedTimeRangeRef = useRef<PLTimeSelector>("ALL");
+  const [rangeSelection, setRangeSelection] = useState(0);
+  const handledRangeSelection = useRef(0);
+  // The history of each range of one scope. Every event that refreshes the
+  // page starts a new generation. A history from an older generation stays
+  // on screen until a read replaces it, but a range change reads it again.
+  const [rangeHistories, setRangeHistories] = useState<RangeHistories>(null);
+  const historyGenerationRef = useRef(0);
+  const invalidateRangeHistories = useCallback(() => {
+    historyGenerationRef.current += 1;
+  }, []);
   const [monitoringResponse, setMonitoringResponse] = useState<{
     key: string;
     value: AssetMonitoringPortfolioResponse;
@@ -717,12 +757,13 @@ export function usePortfolioState(): PortfolioState & {
     () => activityItems.filter((item) => walletId !== null && item.walletId === walletId),
     [activityItems, walletId],
   );
-  const monitoringKey = displayScopeKey !== null ? `${displayScopeKey}:${selectedTimeRange}` : null;
+  const monitoringKey = displayScopeKey;
   const monitoringReady = monitoringResponse?.key === monitoringKey;
   const monitoringRateLimited =
     monitoringKey !== null && rateLimitedMonitoringKey === monitoringKey;
   useEffect(() => {
     setLastCompleteDisplay(null);
+    setRangeHistories(null);
     setMonitoringError(null);
     setMonitoringUnavailable(false);
     setRateLimitedMonitoringKey(null);
@@ -762,6 +803,7 @@ export function usePortfolioState(): PortfolioState & {
   const requestAutomaticPortfolioRead = useCallback(
     function request(kind: AutomaticPortfolioReadKind, delayMs: number): void {
       if (monitoringKey === null || walletId === null) return;
+      invalidateRangeHistories();
       if (automaticRefreshScheduled.current) {
         automaticRefreshScheduledKind.current = mergeAutomaticPortfolioReadKinds(
           automaticRefreshScheduledKind.current,
@@ -815,7 +857,7 @@ export function usePortfolioState(): PortfolioState & {
       }
       setPortfolioRefreshEpoch((current) => current + 1);
     },
-    [monitoringKey, walletId],
+    [invalidateRangeHistories, monitoringKey, walletId],
   );
 
   // The notice read keeps its own timer. A wallet change that reads at once
@@ -835,6 +877,7 @@ export function usePortfolioState(): PortfolioState & {
   };
   portfolioObserverRefresh.current = () => {
     if (monitoringKey === null || walletId === null) return;
+    invalidateRangeHistories();
     if (valuationNoticeTimer.current !== null) {
       valuationNoticeJoined.current = true;
       return;
@@ -959,6 +1002,8 @@ export function usePortfolioState(): PortfolioState & {
     const requestId = ++activeMonitoringRequest.current;
     const controller = new AbortController();
     const read = { monitoringKey, requestKey, requestId, controller };
+    const timeframe = selectedTimeRangeRef.current;
+    const generation = historyGenerationRef.current;
     const pendingRepair = portfolioRepairWaiter.current;
     const repairForRead =
       pendingRepair?.key === monitoringKey && requestId >= pendingRepair.minimumRequest
@@ -979,7 +1024,7 @@ export function usePortfolioState(): PortfolioState & {
       spendPortfolioReadPermit(portfolioReadBudget.current, performance.now());
     };
     void createAuthenticatedBrowserEngineClient()
-      .getPortfolio({ walletId, timeframe: selectedTimeRange, pageSize: 200 }, controller.signal)
+      .getPortfolio({ walletId, timeframe, pageSize: 200 }, controller.signal)
       .then((value) => {
         spendPermit();
         if (
@@ -1004,6 +1049,9 @@ export function usePortfolioState(): PortfolioState & {
           return;
         }
         setMonitoringResponse({ key: monitoringKey, value });
+        setRangeHistories((current) =>
+          withRangeHistory(current, monitoringKey, timeframe, value.history, generation),
+        );
         if (
           displayScopeKey !== null &&
           !value.summary.building &&
@@ -1126,9 +1174,59 @@ export function usePortfolioState(): PortfolioState & {
     monitoringKey,
     portfolioRefreshEpoch,
     requestAutomaticPortfolioRead,
-    selectedTimeRange,
     walletId,
     displayScopeKey,
+    signerRevision,
+    walletScopeId,
+  ]);
+
+  // A range selection reads the history of that range only, and only when the
+  // current generation has no complete history of it. A portfolio read in
+  // progress, a 429 wait or an unavailable monitor defers the selection.
+  useEffect(() => {
+    if (
+      handledRangeSelection.current === rangeSelection ||
+      monitoringKey === null ||
+      walletId === null ||
+      monitoringResponse?.key !== monitoringKey ||
+      monitoringUnavailable ||
+      monitoringRateLimited ||
+      loadingMonitoringKey === monitoringKey
+    )
+      return;
+    handledRangeSelection.current = rangeSelection;
+    const timeframe = selectedTimeRange;
+    const generation = historyGenerationRef.current;
+    const entry =
+      rangeHistories?.scopeKey === monitoringKey ? rangeHistories.entries[timeframe] : undefined;
+    if (entry?.generation === generation && historyComplete(entry.history)) return;
+    const isCurrent = () =>
+      activeMonitoringKey.current === monitoringKey &&
+      getNostrSignerRevision() === signerRevision &&
+      activeBrowserWalletScopeId() === walletScopeId;
+    void createAuthenticatedBrowserEngineClient()
+      .getAssetMonitoringHistory({ walletId, timeframe })
+      .then((history) => {
+        spendPortfolioReadPermit(portfolioReadBudget.current, performance.now());
+        if (!isCurrent()) return;
+        setRangeHistories((current) =>
+          withRangeHistory(current, monitoringKey, timeframe, history, generation),
+        );
+      })
+      .catch(() => {
+        spendPortfolioReadPermit(portfolioReadBudget.current, performance.now());
+        if (isCurrent()) setMonitoringError("unavailable");
+      });
+  }, [
+    rangeSelection,
+    selectedTimeRange,
+    monitoringKey,
+    walletId,
+    monitoringResponse,
+    monitoringUnavailable,
+    monitoringRateLimited,
+    loadingMonitoringKey,
+    rangeHistories,
     signerRevision,
     walletScopeId,
   ]);
@@ -1465,21 +1563,27 @@ export function usePortfolioState(): PortfolioState & {
         positions,
       )
     : positions;
-  const plChartData = useMemo(() => {
-    if (
-      !displayMonitoring ||
-      stats.totalValueKnown === false ||
-      (retainingDisplay && cachedDisplay?.value.history.timeframe !== selectedTimeRange)
-    )
-      return EMPTY_PL_CHART_DATA;
-    return { ...EMPTY_PL_CHART_DATA, [selectedTimeRange]: displayMonitoring.chart };
-  }, [
-    selectedTimeRange,
-    stats.totalValueKnown,
-    displayMonitoring,
-    retainingDisplay,
-    cachedDisplay,
-  ]);
+  const rangeHistory =
+    rangeHistories?.scopeKey === displayScopeKey
+      ? rangeHistories.entries[selectedTimeRange]?.history
+      : undefined;
+  // A retained display keeps its own history. Another complete history of
+  // the selected range can take its place, never a history of another range.
+  const retainedHistory =
+    cachedDisplay?.value.history.timeframe === selectedTimeRange
+      ? cachedDisplay.value.history
+      : rangeHistory !== undefined && historyComplete(rangeHistory)
+        ? rangeHistory
+        : undefined;
+  const chartHistory = retainingDisplay ? retainedHistory : rangeHistory;
+  const chartShown = displayMonitoring !== null && stats.totalValueKnown !== false;
+  const plChartData = useMemo(
+    () =>
+      chartShown
+        ? { ...EMPTY_PL_CHART_DATA, [selectedTimeRange]: historyChart(chartHistory) }
+        : EMPTY_PL_CHART_DATA,
+    [selectedTimeRange, chartShown, chartHistory],
+  );
   const monitoring: PortfolioMonitoringState = {
     stale: retainingDisplay || (visibleMonitoring?.monitoring.stale ?? false),
     retainingDisplay,
@@ -1498,7 +1602,9 @@ export function usePortfolioState(): PortfolioState & {
     loadingMoreAssets: visibleAssets !== null && loadingMoreAssets,
   };
   const selectTimeRange = useCallback((range: PLTimeSelector) => {
+    selectedTimeRangeRef.current = range;
     setSelectedTimeRange(range);
+    setRangeSelection((current) => current + 1);
   }, []);
 
   return {
@@ -1507,6 +1613,8 @@ export function usePortfolioState(): PortfolioState & {
     selectedTimeRange,
     profile,
     plChartData,
+    plChartLoading:
+      chartShown && !retainingDisplay && rangeHistory === undefined && monitoringError === null,
     stats,
     positions: visiblePositions,
     funds,
