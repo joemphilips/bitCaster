@@ -686,7 +686,13 @@ for (const firstStatus of ['UNPAID', 'PENDING'] as const) {
           assert.deepEqual(await fixture.coordinator.execute(input), released)
           break
         case 'PENDING':
-          await assert.rejects(fixture.coordinator.execute(input), { code: 11006 })
+          // The refusal without an unpaid status keeps the payment unsettled.
+          await assert.rejects(fixture.coordinator.execute(input), (error: unknown) => {
+            assert.ok(error instanceof Error)
+            assert.equal(error.name, 'DurableWalletMeltUnsettledError')
+            assert.equal((error.cause as { code?: unknown }).code, 11006)
+            return true
+          })
           assert.equal((await fixture.readRows()).predecessorState, 'locked')
           assert.deepEqual(await fixture.availableProofSecrets(), [])
           status = 'UNPAID'

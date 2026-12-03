@@ -752,7 +752,16 @@
     "tapToScan": "アドレスをスキャンするにはタップ",
     "lightningAddressOrInvoice": "Lightningアドレスまたはインボイス",
     "autoClose": "自動的に閉じます...",
-    "autoCloseProgress": "自動遷移のカウントダウン"
+    "autoCloseProgress": "自動遷移のカウントダウン",
+    "meltFailed": "支払いに失敗しました。資金はウォレットに残っています。",
+    "meltRefused": "ミントがこの支払いを拒否しました。支払いは行っていません。資金はウォレットに残っています。",
+    "meltPending": "支払い処理中です。ミントが結果を確認するまで、資金は確保されたままです。",
+    "lnurlInvalidAddress": "有効なLightningアドレスではありません。",
+    "lnurlUnreachable": "Lightningアドレスが応答しません。もう一度お試しください。",
+    "lnurlInvalidResponse": "このLightningアドレスはこの支払いを受け取れません。",
+    "lnurlInvoiceMismatch": "受取人から一致しないインボイスが返されました。支払いは行っていません。",
+    "lnurlAmountRange": "{{min}}〜{{max}} satsを入力してください。",
+    "mintUnavailable": "ミントが応答しません。支払いは行っていません。もう一度お試しください。"
   },
   "creator": {
     "resolveDialogTitle": "このマーケットを閉じる",
@@ -1054,6 +1063,7 @@
     "fees": "取引が完了しなくても、準備手数料や返金手数料がかかる場合があります。"
   },
   "walletRecovery": {
+    "lightningPaymentPending": "Lightningの支払いが処理中です。ミントが結果を確認するまで、その資金は確保されたままです。",
     "title": "ウォレット復旧アラート",
     "orderFailure": "取引が失敗しました",
     "fundsRecovery": "資金の復旧を確認してください",

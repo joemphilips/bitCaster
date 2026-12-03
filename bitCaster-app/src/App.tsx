@@ -8,6 +8,7 @@ import {
 } from "@/components/shell";
 import { SettlementProgress } from "@/components/shell/SettlementProgress";
 import { BetaNotice } from "@/components/shell/BetaNotice";
+import { PendingWalletMelts } from "@/components/shell/PendingWalletMelts";
 import { MarketsPage } from "@/pages/MarketsPage";
 import { MarketDetailPage } from "@/pages/MarketDetailPage";
 import { PortfolioPage } from "@/pages/PortfolioPage";
@@ -151,6 +152,7 @@ export function ShellRoutes({
       <ShellBanners>
         <RecoveryIndexStatus />
         <DurableWalletErrors />
+        <PendingWalletMelts />
         <SettlementProgress
           canReadStatus={canReadOrderStatus}
           onNavigate={(href) => navigate(href)}

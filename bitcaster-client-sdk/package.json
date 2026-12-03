@@ -67,6 +67,10 @@
       "types": "./dist/nip05Verification.d.ts",
       "import": "./dist/nip05Verification.js"
     },
+    "./lnurlPay": {
+      "types": "./dist/lnurlPay.d.ts",
+      "import": "./dist/lnurlPay.js"
+    },
     "./outgoingCashuActivity": {
       "types": "./dist/outgoingCashuActivity.d.ts",
       "import": "./dist/outgoingCashuActivity.js"
@@ -535,7 +539,8 @@
     "@noble/curves": "^2.4.0",
     "@noble/hashes": "^2.4.0",
     "cborg": "5.1.11",
-    "nostr-tools": "2.25.1"
+    "nostr-tools": "2.25.1",
+    "@scure/base": "2.4.0"
   },
   "devDependencies": {
     "esbuild": "0.28.2",

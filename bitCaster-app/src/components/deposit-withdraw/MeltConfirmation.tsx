@@ -6,6 +6,8 @@ interface MeltConfirmationProps {
   feeSats: number;
   invoice: string;
   isPaying: boolean;
+  /** The mint has not confirmed the result. The funds stay reserved. */
+  pending?: boolean;
   onConfirm?: () => void;
   onClose?: () => void;
 }
@@ -15,6 +17,7 @@ export function MeltConfirmation({
   feeSats,
   invoice,
   isPaying,
+  pending = false,
   onConfirm,
   onClose,
 }: MeltConfirmationProps) {
@@ -64,6 +67,16 @@ export function MeltConfirmation({
           </div>
         </div>
 
+        {pending && (
+          <p
+            role="status"
+            data-testid="melt-pending"
+            className="mt-6 rounded-xl border border-amber-700 bg-amber-950/60 px-4 py-3 text-sm text-amber-100"
+          >
+            {t("deposit.meltPending")}
+          </p>
+        )}
+
         {/* Spacer */}
         <div className="flex-1" />
 
@@ -71,7 +84,7 @@ export function MeltConfirmation({
         <div className="py-6">
           <button
             onClick={() => onConfirm?.()}
-            disabled={isPaying}
+            disabled={isPaying || pending}
             className="w-full py-4 rounded-xl text-base font-bold uppercase tracking-wide transition-colors disabled:opacity-40 disabled:cursor-not-allowed bg-slate-200 text-slate-900 hover:bg-white active:bg-slate-300 disabled:hover:bg-slate-200 flex items-center justify-center gap-2"
           >
             {isPaying ? (

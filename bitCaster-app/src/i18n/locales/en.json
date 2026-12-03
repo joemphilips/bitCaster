@@ -757,7 +757,16 @@
     "tapToScan": "Tap to scan an address",
     "lightningAddressOrInvoice": "Lightning address or invoice",
     "autoClose": "Closing automatically...",
-    "autoCloseProgress": "Auto-advance countdown"
+    "autoCloseProgress": "Auto-advance countdown",
+    "meltFailed": "Payment failed. The funds stay in your wallet.",
+    "meltRefused": "The mint refused this payment. Nothing was paid. The funds stay in your wallet.",
+    "meltPending": "Payment in progress. The funds stay reserved until the mint confirms the result.",
+    "lnurlInvalidAddress": "This is not a valid Lightning address.",
+    "lnurlUnreachable": "The Lightning address did not respond. Try again.",
+    "lnurlInvalidResponse": "This Lightning address cannot receive this payment.",
+    "lnurlInvoiceMismatch": "The recipient returned an invoice that does not match. Nothing was paid.",
+    "lnurlAmountRange": "Enter {{min}} to {{max}} sats.",
+    "mintUnavailable": "The mint did not respond. Nothing was paid. Try again."
   },
   "creator": {
     "resolveDialogTitle": "Close this market",
@@ -1061,6 +1070,7 @@
     "fees": "Preparation and refund fees can apply even when no trade completes."
   },
   "walletRecovery": {
+    "lightningPaymentPending": "A Lightning payment is in progress. Its funds stay reserved until the mint confirms the result.",
     "title": "Wallet recovery alerts",
     "orderFailure": "Trade failed",
     "fundsRecovery": "Funds recovery needs attention",

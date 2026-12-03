@@ -182,6 +182,7 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
           feeSats={amountToNumber(meltQuote.fee_reserve) / 1_000}
           invoice={state.lightningInput}
           isPaying={state.meltIsPaying}
+          pending={state.meltPending}
           onConfirm={state.onConfirmMelt}
           onClose={dismiss}
         />
@@ -202,7 +203,9 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
         amountLabel={state.amountLabel}
         depositAmountError={state.depositAmountError}
         lightningInput={state.lightningInput}
+        lightningAddress={state.lightningAddress}
         withdrawalInvoiceError={state.withdrawalInvoiceError}
+        isLoading={state.isLoading}
         onSelectMethod={state.onSelectMethod}
         onNumpadPress={state.onNumpadPress}
         onMintChange={state.onMintChange}
@@ -218,6 +221,8 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
         onRequest={state.onRequest}
         onScanQR={state.onScanQR}
         onLightningInputChange={state.onLightningInputChange}
+        onContinueAddress={state.onContinueAddress}
+        onRequestAddressInvoice={state.onRequestAddressInvoice}
         onBack={state.onBack}
         onClose={dismiss}
       />
