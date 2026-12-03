@@ -2,16 +2,15 @@
 // Mirrors Vite dev proxy (vite.config.ts) so frontend code uses relative URLs everywhere.
 import {
   CONTENT_SECURITY_POLICY,
-  STOPPED_CONTENT_SECURITY_POLICY,
+  OLD_HOST_CONTENT_SECURITY_POLICY,
 } from "./content-security-policy.js";
 import { captureDeploymentIdentity, deploymentIdentityHandler } from "./deployment-identity.js";
 import compression from "compression";
 import express from "express";
 import { createProxyMiddleware } from "http-proxy-middleware";
-import { existsSync } from "node:fs";
 import { isIP } from "node:net";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -30,11 +29,10 @@ const firstHeaderValue = (value) => {
   return raw?.split(",")[0]?.trim();
 };
 
-// A stopped host serves only the stopped page (src/stopped, built into ./stopped). It
-// forwards nothing to the backend or the mint, and its responses name no other host of
-// this site. An API host serves the API paths, and the stopped page for every other path,
-// so that it does not serve the app. Both settings are comma-separated lists of host
-// names without a port.
+// A host move (ADR-048). An old host answers every request with a 307 to the same path and
+// query on the target origin, except /sw.js. It forwards nothing to the backend or the mint.
+// An API host serves the API paths, and gives every other path the same answer. Both host
+// settings are comma-separated lists of host names without a port.
 const hostNames = (value) =>
   new Set(
     (value ?? "")
@@ -42,42 +40,52 @@ const hostNames = (value) =>
       .map((host) => host.trim().toLowerCase())
       .filter(Boolean),
   );
-const STOPPED_HOST_NAMES = hostNames(process.env.STOPPED_HOST_NAMES);
+const OLD_HOST_NAMES = hostNames(process.env.OLD_HOST_NAMES);
 const API_HOST_NAMES = hostNames(process.env.API_HOST_NAMES);
-const STOPPED_ROOT = join(__dirname, "stopped");
-if (
-  STOPPED_HOST_NAMES.size + API_HOST_NAMES.size > 0 &&
-  !existsSync(join(STOPPED_ROOT, "index.html"))
-) {
-  throw new Error(
-    `STOPPED_HOST_NAMES or API_HOST_NAMES is set, but the stopped page ${STOPPED_ROOT}/index.html is missing.`,
-  );
+const TARGET_ORIGIN = process.env.OLD_HOST_TARGET_ORIGIN ?? "";
+if (OLD_HOST_NAMES.size + API_HOST_NAMES.size > 0) {
+  // Only an exact http or https origin of another host. A path, a trailing slash or an old
+  // host as the target is refused.
+  const target = URL.parse(TARGET_ORIGIN);
+  if (
+    !["https:", "http:"].includes(target?.protocol) ||
+    target.origin !== TARGET_ORIGIN ||
+    OLD_HOST_NAMES.has(target.hostname) ||
+    API_HOST_NAMES.has(target.hostname)
+  ) {
+    throw new Error(
+      `OLD_HOST_NAMES or API_HOST_NAMES is set, but OLD_HOST_TARGET_ORIGIN is not the origin of another host: "${TARGET_ORIGIN}".`,
+    );
+  }
 }
 const requestHost = (req) => firstHeaderValue(req.headers.host)?.toLowerCase().replace(/:\d+$/, "");
-const isStoppedHost = (req) => STOPPED_HOST_NAMES.has(requestHost(req));
+const isOldHost = (req) => OLD_HOST_NAMES.has(requestHost(req));
 const isApiHost = (req) => API_HOST_NAMES.has(requestHost(req));
 
-const stopped = express.Router();
-stopped.use((_req, res, next) => {
-  res.setHeader("Content-Security-Policy", STOPPED_CONTENT_SECURITY_POLICY);
+const oldHost = express.Router();
+oldHost.use((_req, res, next) => {
+  // No cache keeps the redirect, so that a later change of the target reaches every browser.
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Content-Security-Policy", OLD_HOST_CONTENT_SECURITY_POLICY);
   res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("X-Frame-Options", "DENY");
-  res.setHeader("Referrer-Policy", "no-referrer");
-  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
   next();
 });
-// A cached app can still call the backend and the mint until its service worker updates.
-// An empty 503 tells it that the service is unavailable, and it reaches no upstream.
-stopped.use(["/api", "/hubs", "/v1"], (_req, res) => res.status(503).end());
-stopped.get("/deployment-identity", deploymentIdentityHandler(identity));
-stopped.use(express.static(STOPPED_ROOT));
-stopped.get("/{*path}", (_req, res) => res.sendFile("index.html", { root: STOPPED_ROOT }));
-// No request of a stopped host continues to the app routes.
-stopped.use((_req, res) => res.status(404).end());
+// A worker update fetch does not follow a redirect. This worker has the URL and the scope of
+// the app worker, so a browser with the cached app installs it at its next update check.
+oldHost.get("/sw.js", (_req, res) =>
+  res.sendFile("retirement-sw.js", { root: __dirname, cacheControl: false }),
+);
+// The Location is the target origin and a path that starts with "/". Thus a path such as
+// "//host" or "/\host" stays on the target host. A request target in absolute form
+// ("http://host/path") or "*" goes to the target root.
+oldHost.use((req, res) => {
+  const path = req.originalUrl.startsWith("/") ? req.originalUrl : "/";
+  res.status(307).location(`${TARGET_ORIGIN}${path}`).end();
+});
 app.use((req, res, next) =>
-  isStoppedHost(req) || (isApiHost(req) && !isPathUnder(req.url, ["/api", "/hubs", "/v1"]))
-    ? stopped(req, res, next)
+  isOldHost(req) || (isApiHost(req) && !isPathUnder(req.url, ["/api", "/hubs", "/v1"]))
+    ? oldHost(req, res, next)
     : next(),
 );
 
@@ -219,9 +227,9 @@ if (BACKEND_URL) {
     changeOrigin: true,
     xfwd: true,
     // The proxy library also listens for upgrades on its own after its first request. This
-    // filter keeps that listener from forwarding an upgrade of a stopped host.
+    // filter keeps that listener from forwarding an upgrade of an old host.
     // "/hubs/**" matches "/hubs" and every path below it, as this prefix test does.
-    pathFilter: (pathname, req) => !isStoppedHost(req) && isPathUnder(pathname, ["/hubs"]),
+    pathFilter: (pathname, req) => !isOldHost(req) && isPathUnder(pathname, ["/hubs"]),
     ws: true,
     on: { error: proxyErrorHandler },
   });
@@ -241,6 +249,7 @@ app.use(
     "/deployment-identity.json",
     "/package.json",
     "/package-lock.json",
+    "/retirement-sw.js",
   ],
   (_req, res) => res.status(404).end(),
 );
@@ -262,7 +271,7 @@ if (hubsProxy) {
   // nothing. A prepended listener sets the headers before that listener runs.
   server.prependListener("upgrade", (req, socket, head) => {
     // Only the hub proxy of an app host accepts an upgrade. Close any other upgrade socket.
-    if (isStoppedHost(req) || !isPathUnder(req.url, ["/hubs"])) {
+    if (isOldHost(req) || !isPathUnder(req.url, ["/hubs"])) {
       socket.destroy();
       return;
     }
