@@ -37,7 +37,6 @@ import {
   seedRestoreResultIsPartial,
   type SeedRestoreKeysetRow,
   type SeedRestoreResyncRow,
-  type SeedRestoreResyncScheduleRow,
   type SeedRestoreStateRow,
 } from "@/stores/seed-restore-db";
 import { useWalletStore } from "@/stores/wallet";
@@ -48,7 +47,6 @@ export interface WalletRecoveryDurableMintRows {
   /** The keysets that the restore or an index read scans. */
   readonly keysets: readonly SeedRestoreKeysetRow[];
   readonly resync: readonly SeedRestoreResyncRow[];
-  readonly schedule: SeedRestoreResyncScheduleRow | null;
   readonly associations: readonly BrowserWalletCounterAssociationRow[];
 }
 
@@ -128,11 +126,10 @@ export async function readWalletRecoveryDurableRows(
     const restoreRuns = await readBrowserSeedRestoreRuns(scopeId, db);
     const mints = new Map<string, WalletRecoveryDurableMintRows>();
     for (const mintUrl of mintUrls) {
-      const [state, keysets, resync, schedule, associations] = await Promise.all([
+      const [state, keysets, resync, associations] = await Promise.all([
         database.states.get([scopeId, mintUrl]),
         database.keysets.where("[scopeId+mintUrl]").equals([scopeId, mintUrl]).toArray(),
         database.resync.where("[scopeId+mintUrl]").equals([scopeId, mintUrl]).toArray(),
-        database.resyncSchedules.get([scopeId, mintUrl]),
         db.walletCounterAssociations
           .where("[scopeId+normalizedMint+unit]")
           .equals([scopeId, mintUrl, REGULAR_COUNTER_UNIT])
@@ -142,7 +139,6 @@ export async function readWalletRecoveryDurableRows(
         state: state ?? null,
         keysets,
         resync: resync.map(readKnownResyncRow),
-        schedule: schedule ?? null,
         associations,
       });
     }
@@ -271,7 +267,7 @@ function regularCounterStage(
   return { stage, state: "pending", reason, retryAtMs };
 }
 
-/** The deferral markers and the evidence-triggered probe of the re-sync (ADR-033). */
+/** The deferral markers (ADR-033). */
 function resyncObservations(
   mintUrl: string,
   rows: WalletRecoveryDurableMintRows,
@@ -311,21 +307,13 @@ function resyncObservations(
         persistentFailures.push({ source, consecutiveFailures: row.failures, retryAtMs });
         break;
       case null:
-        // A marker that a probe hit wrote. The next re-sync admits it.
+        // A marker that a counter-only scan wrote. The next pass admits it.
         pending("scan-continues");
         break;
       default:
         throw new Error(`unknown seed restore deferral wait: ${JSON.stringify(row.waitReason)}`);
     }
   }
-  const schedule = rows.schedule;
-  if (schedule === null) return;
-  const source = `resync probe ${mintUrl}`;
-  const retryAtMs = dueAt(schedule.nextProbeAtMs);
-  if (schedule.evidence > schedule.handledEvidence) {
-    stages.push({ stage: source, state: "pending", reason: "probe-due", retryAtMs });
-  }
-  persistentFailures.push({ source, consecutiveFailures: schedule.probeFailures, retryAtMs });
 }
 
 /**

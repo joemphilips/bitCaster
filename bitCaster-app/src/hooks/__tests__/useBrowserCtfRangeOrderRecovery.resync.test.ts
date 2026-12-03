@@ -35,11 +35,11 @@ import {
   browserWalletIdFromMnemonic,
   setActiveBrowserWalletProfile,
 } from "@/lib/browserWalletProfile";
+import { listenForBrowserCtfRangeRecoveryWake } from "@/lib/browserCtfRangeOrderRecoveryWake";
 import { activateBrowserWalletDatabase, db } from "@/stores/proof-db";
 import { BrowserWalletCounterDexieStore } from "@/stores/browser-wallet-counter-db";
 import {
   recordGeneratedBrowserSeed,
-  requestBrowserKeysetResync,
   SEED_RESTORE_OPERATION_WAITS_SHOWN,
   seedRestoreDatabase,
   type SeedRestoreDB,
@@ -65,9 +65,10 @@ import {
 } from "@/test/seedRestoreFakeMint";
 
 // Another client with the same seed can sign outputs above this browser's
-// cursors (ADR-033, amendment 2026-11-04). The browser re-syncs keysets in
-// use, keeps a deferral marker for every counter-only advance, and admits the
-// skipped outputs later. Network I/O goes to a fake mint.
+// cursors (ADR-033, amendment 2026-11-04). The browser keeps a deferral marker
+// for every counter-only advance and admits the skipped outputs later. It
+// sends no probe above a local cursor (amendment 2026-12-03). Network I/O goes
+// to a fake mint.
 
 const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -134,7 +135,7 @@ vi.mock("@/stores/wallet", () => {
 
 import { useWalletStore } from "@/stores/wallet";
 import {
-  resyncBrowserKeysetsInUse,
+  admitBrowserKeysetDeferrals,
   retryBrowserSeedPositionRestore,
 } from "@/lib/browserSeedPositionRestore";
 import {
@@ -217,9 +218,8 @@ async function amounts(): Promise<number[]> {
 }
 
 function resync(now: number) {
-  return resyncBrowserKeysetsInUse({
+  return admitBrowserKeysetDeferrals({
     scopeId: scopeId(),
-    mnemonic: MNEMONIC,
     mintUrl: MINT_URL,
     now: () => now,
   });
@@ -371,7 +371,7 @@ describe("useBrowserCtfRangeOrderRecovery — keysets that another client used",
     if (seedRestore !== null) for (const table of seedRestore.tables) await table.clear();
   });
 
-  it("re-syncs a keyset in use after evidence that another browser signed past the cursor", async () => {
+  it("sends no probe above the cursor of a keyset in use after a mint refusal 11001", async () => {
     // This browser generated the seed. Its counter recovery checked the msat
     // keyset, so the cursor follows its last signed output.
     await recordGeneratedBrowserSeed(scopeId());
@@ -380,58 +380,21 @@ describe("useBrowserCtfRangeOrderRecovery — keysets that another client used",
     mint.sign({ keyset: regular, counter: 0, amount: 8, state: "UNSPENT" });
     vi.stubGlobal("fetch", mint.fetch);
     await runStartupPass();
-    expect(await associationComplete(regular.id)).toBe(true);
     expect(await cursor(regular.id)).toBe(1);
+    const restores = mint.restoredOutputs().length;
 
-    // Another browser with the same seed signed counters 1 and 2. A mint
-    // refusal is the evidence.
-    mint.sign({ keyset: regular, counter: 1, amount: 2, state: "SPENT" });
-    mint.sign({ keyset: regular, counter: 2, amount: 4, state: "UNSPENT" });
-    await requestBrowserKeysetResync({ scopeId: scopeId(), mintUrl: MINT_URL });
-    await runStartupPass();
-
-    expect(await cursor(regular.id)).toBe(3);
-    expect(await amounts()).toEqual([4, 8]);
-    expect(useToastStore.getState().toasts.map(({ message }) => message)).toContain(
-      "This wallet was used in another browser. Use one browser at a time.",
-    );
-    // A local diagnostic records the finding. Nothing waits for admission.
-    expect(await resyncRow(regular.id)).toMatchObject({
-      findings: 1,
-      lastHighestCounter: 2,
-      pendingFromCounter: null,
-    });
-  });
-
-  it("probes keysets in use only after evidence that another client used the seed", async () => {
-    // The re-sync also runs for a seed that this browser generated.
-    await recordGeneratedBrowserSeed(scopeId());
-    const regular = regularKeyset();
-    const market = binaryMarket("ab".repeat(32));
-    const mint = new FakeMint(regular, [market.yes, market.no]);
-    mint.sign({ keyset: regular, counter: 0, amount: 8, state: "UNSPENT" });
-    vi.stubGlobal("fetch", mint.fetch);
-    // An empty scan of NO left a counter association without a cursor.
-    await usedKeyset(market.no.id, 0);
-    await runStartupPass();
-    const probes = mint.restoredOutputs().length;
-
-    // Another browser signed counter 1. No reload, even days later, probes.
+    // Another browser with the same seed signed counter 1 and spent an input
+    // of this browser, so the mint refused an order with 11001. The refusal
+    // only reads the recovery index again, as the next wallet open does.
     mint.sign({ keyset: regular, counter: 1, amount: 2, state: "UNSPENT" });
-    advanceClock(3 * DAY_MS);
     await runStartupPass();
-    expect(mint.restoredOutputs()).toHaveLength(probes);
-    expect(await amounts()).toEqual([8]);
 
-    // A mint refusal is evidence that another client used the seed.
-    await requestBrowserKeysetResync({ scopeId: scopeId(), mintUrl: MINT_URL });
-    await runStartupPass();
-    expect(await amounts()).toEqual([2, 8]);
-    expect(useToastStore.getState().toasts.map(({ message }) => message)).toContain(
-      "This wallet was used in another browser. Use one browser at a time.",
-    );
-    // A keyset without a cursor holds no output of this browser.
-    expect(mint.restoredOutputs().slice(probes).flat()).not.toContain(blindedOutput(market.no, 0));
+    // Only the output check before an order, or a refusal 11003 or 11008,
+    // finds outputs of another client in a keyset in use (ADR-033).
+    expect(mint.restoredOutputs().slice(restores).flat()).not.toContain(blindedOutput(regular, 1));
+    expect(await cursor(regular.id)).toBe(1);
+    expect(await amounts()).toEqual([8]);
+    expect(useToastStore.getState().toasts).toEqual([]);
     expectNoIdentity(mint);
   });
 
@@ -448,7 +411,7 @@ describe("useBrowserCtfRangeOrderRecovery — keysets that another client used",
     ).not.toBeNull();
     const requests = mint.requests.length;
 
-    // A week later, with no evidence, a reload sends no probe, no keyset
+    // A week later, a reload sends no restore request, no keyset
     // listing, and no catalogue read.
     advanceClock(8 * DAY_MS);
     await runStartupPass();
@@ -467,16 +430,31 @@ describe("useBrowserCtfRangeOrderRecovery — keysets that another client used",
     mint.sign({ keyset: regular, counter: 0, amount: 8, state: "SPENT" });
     vi.stubGlobal("fetch", mint.fetch);
     await runStartupPass();
-    // The mint refused a reused output while an order coordinator held the
-    // custody scope. F13 moved the cursor past the signed outputs, without admission.
-    mint.sign({ keyset: regular, counter: 1, amount: 2, state: "UNSPENT" });
-    mint.sign({ keyset: regular, counter: 2, amount: 4, state: "UNSPENT" });
-    await advanceWalletKeysetCounterPastMint({
-      scopeId: scopeId(),
-      mintUrl: MINT_URL,
-      unit: "msat",
-      keyset: activeKeyset(regular),
+    let wakes = 0;
+    const stopWake = listenForBrowserCtfRangeRecoveryWake(scopeId(), () => {
+      wakes += 1;
     });
+    const advance = () =>
+      advanceWalletKeysetCounterPastMint({
+        scopeId: scopeId(),
+        mintUrl: MINT_URL,
+        unit: "msat",
+        keyset: activeKeyset(regular),
+      });
+    try {
+      // Nothing is signed above the cursor: no marker, so no wake.
+      await advance();
+      expect(wakes).toBe(0);
+      // The mint refused a reused output while an order coordinator held the
+      // custody scope. F13 moved the cursor past the signed outputs, without admission.
+      mint.sign({ keyset: regular, counter: 1, amount: 2, state: "UNSPENT" });
+      mint.sign({ keyset: regular, counter: 2, amount: 4, state: "UNSPENT" });
+      await advance();
+    } finally {
+      stopWake();
+    }
+    // The marker wakes the recovery pass, which admits the outputs.
+    expect(wakes).toBe(1);
     // ADR-051 cursor rule: the next 150 counters after the last signed output stay unused.
     expect(await cursor(regular.id)).toBe(3 + 150);
     expect(await selectableHoldings()).toEqual([]);
@@ -586,7 +564,7 @@ describe("useBrowserCtfRangeOrderRecovery — keysets that another client used",
     await resync(start + 1_000);
     expect(mint.requests).toHaveLength(requests);
 
-    // Later passes retry only the deferral. They probe no other keyset again.
+    // Later passes retry only the deferral. They scan no other keyset.
     const probes = mint.restoredOutputs().length;
     await resync(start + HOUR_MS);
     await resync(start + 2 * HOUR_MS);
@@ -609,7 +587,7 @@ describe("useBrowserCtfRangeOrderRecovery — keysets that another client used",
     ).toMatchObject({ kind: "completed" });
   });
 
-  it("advances the cursor and keeps found outputs for a later pass when admission fails", async () => {
+  it("keeps the skipped outputs for a later pass when admission fails", async () => {
     // This browser generated the seed. Its counter recovery checked the msat
     // keyset, so the cursor follows its last signed output.
     await recordGeneratedBrowserSeed(scopeId());
@@ -618,14 +596,20 @@ describe("useBrowserCtfRangeOrderRecovery — keysets that another client used",
     mint.sign({ keyset: regular, counter: 0, amount: 8, state: "UNSPENT" });
     vi.stubGlobal("fetch", mint.fetch);
     await runStartupPass();
+    // The mint refused a reused output: another browser signed counter 1.
     mint.sign({ keyset: regular, counter: 1, amount: 4, state: "UNSPENT" });
+    await advanceWalletKeysetCounterPastMint({
+      scopeId: scopeId(),
+      mintUrl: MINT_URL,
+      unit: "msat",
+      keyset: activeKeyset(regular),
+    });
     mint.failCheckstate = true;
-    await requestBrowserKeysetResync({ scopeId: scopeId(), mintUrl: MINT_URL });
 
     await runStartupPass();
 
     // The cursor moved past the signed output, so no local output reuses it.
-    expect(await cursor(regular.id)).toBe(2);
+    expect(await cursor(regular.id)).toBe(2 + 150);
     expect(await amounts()).toEqual([8]);
     expect((await resyncRow(regular.id))?.pendingFromCounter).toBe(1);
 
@@ -895,25 +879,6 @@ describe("useBrowserCtfRangeOrderRecovery — keysets that another client used",
     expect(await status()).toMatchObject({ kind: "completed" });
     // The scan ran, so a later marker of this keyset starts a new wait count.
     expect(await resyncRow(regular.id)).toMatchObject({ operationWaits: 0 });
-  });
-
-  it("waits for the probe backoff before it probes again on evidence", async () => {
-    const regular = regularKeyset();
-    const mint = new FakeMint(regular, []);
-    mint.sign({ keyset: regular, counter: 0, amount: 8, state: "UNSPENT" });
-    vi.stubGlobal("fetch", mint.fetch);
-    await runStartupPass();
-    await requestBrowserKeysetResync({ scopeId: scopeId(), mintUrl: MINT_URL });
-    mint.failRestore = true;
-    const start = Date.now();
-
-    const result = await resync(start);
-
-    const schedule = await seedRestore!.resyncSchedules.get([scopeId(), MINT_URL]);
-    expect(schedule?.probeFailures).toBe(1);
-    // The evidence waits for the probe backoff, so the hook does not run every second.
-    expect(result.retryAtMs).toBe(schedule?.nextProbeAtMs);
-    expect(result.retryAtMs).toBeGreaterThan(start + 10_000);
   });
 
   it("keeps the condition of a keyset that an order checks", async () => {

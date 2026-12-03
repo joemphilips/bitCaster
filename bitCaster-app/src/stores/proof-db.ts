@@ -1167,9 +1167,10 @@ export async function restoreProofsAndAdvanceCounter(
     /**
      * `complete` after a scan that covers every lower counter and finds no
      * `PENDING` proof, and after a backup or hint restore: the encrypted
-     * backup needs a complete keyset as its counter authority, and the keyset
-     * re-sync covers a mark that lags the mint. A scan with a `PENDING` proof
-     * leaves it `incomplete`, so a later scan admits the proof (ADR-033).
+     * backup needs a complete keyset as its counter authority. The output
+     * check before an order, or a counter-only scan after a mint refusal,
+     * covers a mark that lags the mint. A scan with a `PENDING` proof leaves
+     * it `incomplete`, so a later scan admits the proof (ADR-033).
      */
     readonly recovery: "complete" | "incomplete";
     /** The NUT-CTF identity of a conditional keyset that the mint keys verified. */

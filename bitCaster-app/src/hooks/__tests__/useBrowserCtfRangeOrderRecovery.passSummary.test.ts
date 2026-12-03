@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
   recoverPendingTokenReceives: vi.fn(),
   recoverPendingWalletMints: vi.fn(),
   uploadIndexAfterRecovery: vi.fn(),
-  resyncBrowserKeysetsInUse: vi.fn(),
+  admitBrowserKeysetDeferrals: vi.fn(),
   runBrowserSeedPositionRestorePass: vi.fn(),
 }));
 
@@ -35,7 +35,7 @@ vi.mock("@/lib/browserCtfRangeOrderSubmission", () => ({
 
 vi.mock("@/lib/browserSeedPositionRestore", () => ({
   publishBrowserSeedPositionRestoreHintsSettled: vi.fn(),
-  resyncBrowserKeysetsInUse: mocks.resyncBrowserKeysetsInUse,
+  admitBrowserKeysetDeferrals: mocks.admitBrowserKeysetDeferrals,
   runBrowserSeedPositionRestorePass: mocks.runBrowserSeedPositionRestorePass,
 }));
 
@@ -66,7 +66,7 @@ describe("useBrowserCtfRangeOrderRecovery pass summary", () => {
     });
     mocks.recoverKeysetCountersForMint.mockResolvedValue({ scannedKeysets: [], complete: true });
     mocks.recoverBrowserCtfRangeOrders.mockResolvedValue({ recovered: 0, pending: [] });
-    mocks.resyncBrowserKeysetsInUse.mockResolvedValue({ usedElsewhere: false, retryAtMs: null });
+    mocks.admitBrowserKeysetDeferrals.mockResolvedValue({ retryAtMs: null });
     mocks.runBrowserSeedPositionRestorePass.mockResolvedValue({
       status: "complete",
       retryAtMs: null,

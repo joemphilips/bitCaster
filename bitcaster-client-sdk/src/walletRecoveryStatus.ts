@@ -41,7 +41,6 @@ export interface WalletRecoveryTag {
  * - `proof-pending`: a proof is PENDING at the mint.
  * - `scan-continues`: a budgeted scan has more work.
  * - `start-limit`: the start limit of the scan denied a start until a time.
- * - `probe-due`: a deferred probe is due at a time.
  * - `backoff`: a stage failed and waits for its retry.
  */
 export type WalletRecoveryPendingReason =
@@ -50,7 +49,6 @@ export type WalletRecoveryPendingReason =
   | 'proof-pending'
   | 'scan-continues'
   | 'start-limit'
-  | 'probe-due'
   | 'backoff'
 
 /** `limited` coverage completes the checks but never permits a final empty display. */

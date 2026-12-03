@@ -16,14 +16,11 @@ import {
   type RecoveryIndexRestoreSource,
 } from "@bitcaster/client-sdk/recoveryIndexRestore";
 import {
-  SEED_POSITION_RESYNC_COUNTERS,
   listSeedRestoreConditionKeysets,
-  probeSeedRestoreKeysets,
   resolveSeedRestoreKeyset,
   seedRestoreHintEntries,
   type SeedRestoreKeysetListing,
   type SeedRestoreKeysetResolution,
-  type SeedRestoreProbeTarget,
 } from "@bitcaster/client-sdk/seedPositionRestore";
 import { canonicalizeMintIdentityUrl } from "@bitcaster/client-sdk/tokenImportValidation";
 import { toSeed } from "@/lib/bip39";
@@ -48,12 +45,10 @@ import {
   type KeysetRecoveryResult,
 } from "@/lib/cashu";
 import { useActivityLogStore } from "@/stores/activity-log";
-import { BrowserWalletCounterDexieStore } from "@/stores/browser-wallet-counter-db";
 import { decodeBrowserCustodyConditionalKeysetRow } from "@/stores/durable-custody-types";
 import { db } from "@/stores/proof-db";
 import {
   browserSeedRestoreRuns,
-  initialSeedRestoreResyncSchedule,
   initialSeedRestoreState,
   postponeSeedRestoreDeferral,
   recordSeedRestoreDeferral,
@@ -73,8 +68,8 @@ import { claimSeedRestoreStart, releaseSeedRestoreStart } from "@/stores/seed-re
 import { useWalletStore } from "@/stores/wallet";
 
 // The automatic seed restore event of ADR-039 (amendment 2026-11-09), the
-// keyset scans after a recovery index read (ADR-033), and the keyset re-sync
-// (ADR-033, amendment 2026-11-04).
+// keyset scans after a recovery index read (ADR-033), and the admission of
+// deferral markers (ADR-033, amendment 2026-11-04).
 //
 // - A seed entry starts the restore: at most four starts per browser in 24
 //   hours, and no scan on a timer. It scans the listed keysets of the
@@ -84,15 +79,17 @@ import { useWalletStore } from "@/stores/wallet";
 //   SDK counter budget.
 // - After an index read, a listed keyset with no local cursor gets the same
 //   scan, also in a browser that generated the seed.
-// - Only evidence of another client starts a re-sync.
+// - No scan runs above the local cursor of a keyset that this browser uses
+//   (ADR-033, amendment 2026-12-03). Only a counter-only scan after a mint
+//   refusal or an output check hit finds outputs of another client there.
 
 /** After this many failures in a row, the UI shows a persistent error. */
 export { SEED_RESTORE_PERSISTENT_FAILURES };
 const ASSET_MONITORING_HINT_PAGES = 4;
 /** Hinted markets that one pass lists at the mint. */
 const PASS_CONDITION_LISTINGS = 8;
-/** Pages of the unfiltered mint listing that the re-sync reads to find one keyset. */
-const RESYNC_RESOLVE_LISTING_PAGES = 20;
+/** Pages of the unfiltered mint listing that a deferral reads to find one keyset. */
+const DEFERRAL_RESOLVE_LISTING_PAGES = 20;
 const MINT_LISTING_PAGE_SIZE = 100;
 const SOURCE_ORDER: Readonly<Record<RecoveryIndexRestoreSource, number>> = {
   listed: 0,
@@ -120,8 +117,6 @@ export interface BrowserSeedPositionRestoreInput {
   readonly mnemonic: string;
   readonly mintUrl: string;
   readonly now?: () => number;
-  /** Yields the main thread between derivation chunks of the re-sync probe. */
-  readonly yieldControl?: () => Promise<void>;
   /** The counters of one restore start. The default is the SDK budget. */
   readonly counterBudget?: number;
 }
@@ -197,13 +192,7 @@ export async function retryBrowserSeedPositionRestore(scopeId: string): Promise<
   const database = seedRestoreDatabase(scopeId);
   await database.transaction(
     "rw",
-    [
-      database.states,
-      database.conditions,
-      database.keysets,
-      database.resync,
-      database.resyncSchedules,
-    ],
+    [database.states, database.conditions, database.keysets, database.resync],
     async () => {
       await ofScope(scopeId, database.states).modify((state: SeedRestoreStateRow) => {
         Object.assign(state, {
@@ -231,9 +220,6 @@ export async function retryBrowserSeedPositionRestore(scopeId: string): Promise<
         if (row.waitReason === "scan-budget") {
           Object.assign(row, { failures: 0, nextAttemptAtMs: 0, scanContinuations: 0 });
         }
-      });
-      await ofScope(scopeId, database.resyncSchedules).modify((row) => {
-        Object.assign(row as object, { probeFailures: 0, nextProbeAtMs: 0 });
       });
     },
   );
@@ -1075,135 +1061,33 @@ async function addActivityLogHints(context: PassContext): Promise<void> {
   await addConditions(context.scopeId, context.mintUrl, conditionIds);
 }
 
-export interface BrowserKeysetResyncResult {
-  /** The mint signed outputs above a local cursor: another client used the seed. */
-  readonly usedElsewhere: boolean;
-  /** The earliest time at which waiting work is due again, or null. */
-  readonly retryAtMs: number | null;
-}
-
 /**
- * Re-syncs the keysets that this browser uses (ADR-033, amendment
- * 2026-11-04). Another client with the same seed can sign outputs above a
- * local cursor, and a later local output at those counters then fails with
- * 11008. Only evidence that another client used the seed (a mint refusal or
- * a hit of the order output check) asks for a probe of every keyset in use; no probe runs on
- * a timer. On a hit, it records a local diagnostic and a deferral marker,
- * then admits the verified UNSPENT proofs. Each deferral has its own backoff.
- * A deferral that cannot be admitted gets a counter-only advance, so a later
- * pass admits it.
+ * Admits the deferral markers of one wallet mint (ADR-033). A counter-only
+ * advance after a mint refusal 11003 or 11008, or after a hit of the order
+ * output check, keeps a marker for the signed outputs that it skipped. A scan
+ * keeps a marker for a PENDING proof. Each marker has its own backoff. No
+ * probe runs above a local cursor (ADR-033, amendment 2026-12-03).
  */
-export async function resyncBrowserKeysetsInUse(input: {
+export async function admitBrowserKeysetDeferrals(input: {
   readonly scopeId: string;
-  readonly mnemonic: string;
   readonly mintUrl: string;
-  readonly yieldControl?: () => Promise<void>;
   readonly now?: () => number;
-}): Promise<BrowserKeysetResyncResult> {
+}): Promise<{ readonly retryAtMs: number | null }> {
   const now = input.now ?? Date.now;
   const mintUrl = normalizeUrl(input.mintUrl);
-  const database = seedRestoreDatabase(input.scopeId);
-  const isCurrentProfile = () => activeBrowserWalletScopeId() === input.scopeId;
-  const startedAtMs = now();
-  const schedule =
-    (await database.resyncSchedules.get([input.scopeId, mintUrl])) ??
-    initialSeedRestoreResyncSchedule(input.scopeId, mintUrl);
-  const probeDue =
-    schedule.evidence > schedule.handledEvidence && startedAtMs >= schedule.nextProbeAtMs;
-  const targets: SeedRestoreProbeTarget[] = [];
-  if (probeDue) {
-    const deferred = new Set(
-      (await resyncRows(input.scopeId, mintUrl))
-        .filter((row) => row.pendingFromCounter !== null)
-        .map(({ keysetId }) => keysetId),
-    );
-    const associations = await db.walletCounterAssociations
-      .where("[scopeId+normalizedMint+unit]")
-      .equals([input.scopeId, mintUrl, "msat"])
-      .toArray();
-    for (const association of associations) {
-      // The deferral of a keyset scans it from its marker.
-      if (association.recoveryComplete !== true || deferred.has(association.keysetId)) continue;
-      // An association without a cursor (an empty scan) holds no output of this browser.
-      const cursor = await db.walletCounterCursors.get([input.scopeId, association.keysetId]);
-      if (cursor === undefined) continue;
-      targets.push({
-        keysetId: association.keysetId,
-        start: cursor.next,
-        count: SEED_POSITION_RESYNC_COUNTERS,
-      });
-    }
-  }
-  const wallet = await walletForMint(mintUrl);
-  let usedElsewhere = false;
-  const highest = new Map<string, number>();
-  let probeRetryAtMs: number | null = null;
-  if (probeDue) {
-    try {
-      const found =
-        targets.length === 0
-          ? new Map<string, number | null>()
-          : await probeSeedRestoreKeysets({
-              seed: toSeed(input.mnemonic.trim().split(/\s+/)),
-              targets,
-              restore: (outputs) => wallet.mint.restore({ outputs }),
-              ...(input.yieldControl === undefined ? {} : { yieldControl: input.yieldControl }),
-            });
-      for (const target of targets) {
-        const last = found.get(target.keysetId) ?? null;
-        if (last === null) continue;
-        usedElsewhere = true;
-        highest.set(target.keysetId, last);
-        // Record first: the scan below can fail, and the outputs must not be lost.
-        await recordSeedRestoreDeferral({
-          scopeId: input.scopeId,
-          mintUrl,
-          keysetId: target.keysetId,
-          fromCounter: target.start,
-          highestCounter: last,
-          condition: null,
-          finding: true,
-          nowMs: now(),
-        });
-      }
-      await database.resyncSchedules.put({
-        ...schedule,
-        ...(await database.resyncSchedules.get([input.scopeId, mintUrl])),
-        handledEvidence: schedule.evidence,
-        probeFailures: 0,
-        nextProbeAtMs: 0,
-      });
-    } catch (error) {
-      if (!isCurrentProfile()) throw error;
-      const current = (await database.resyncSchedules.get([input.scopeId, mintUrl])) ?? schedule;
-      const probeFailures = current.probeFailures + 1;
-      probeRetryAtMs = now() + seedRestoreBackoffMs(probeFailures);
-      await database.resyncSchedules.put({
-        ...current,
-        probeFailures,
-        nextProbeAtMs: probeRetryAtMs,
-      });
-    }
-  }
-  await admitDueDeferrals({ ...input, mintUrl, now, wallet, highest, isCurrentProfile });
+  await admitDueDeferrals({
+    scopeId: input.scopeId,
+    mintUrl,
+    now,
+    isCurrentProfile: () => activeBrowserWalletScopeId() === input.scopeId,
+  });
   const outstanding = (await resyncRows(input.scopeId, mintUrl)).filter(
     (row) => row.pendingFromCounter !== null,
   );
-  const latest = await database.resyncSchedules.get([input.scopeId, mintUrl]);
-  // Evidence that arrived during this run asks for another run soon, but not
-  // before the probe backoff ends.
-  const evidenceRetryAtMs =
-    latest !== undefined && latest.evidence > latest.handledEvidence
-      ? Math.max(now(), latest.nextProbeAtMs)
-      : null;
   return {
-    usedElsewhere,
-    retryAtMs: earliest(
-      earliest(probeRetryAtMs, evidenceRetryAtMs),
-      outstanding.reduce<number | null>(
-        (soonest, row) => earliest(soonest, row.nextAttemptAtMs),
-        null,
-      ),
+    retryAtMs: outstanding.reduce<number | null>(
+      (soonest, row) => earliest(soonest, row.nextAttemptAtMs),
+      null,
     ),
   };
 }
@@ -1212,41 +1096,11 @@ async function admitDueDeferrals(input: {
   readonly scopeId: string;
   readonly mintUrl: string;
   readonly now: () => number;
-  readonly wallet: CashuWallet;
-  readonly highest: ReadonlyMap<string, number>;
   readonly isCurrentProfile: () => boolean;
 }): Promise<void> {
-  const counters = new BrowserWalletCounterDexieStore({
-    database: db,
-    scopeId: input.scopeId,
-    isCurrentProfile: input.isCurrentProfile,
-  });
-  // Move the cursor past the signed outputs of a hit, so the next local
-  // output does not reuse them. The deferral marker keeps the outputs. A
-  // marker records a condition only after the mint keys verified it, so the
-  // association keeps the conditional form for the recovery index.
-  const advancePastHit = async (row: SeedRestoreResyncRow) => {
-    const last = input.highest.get(row.keysetId);
-    if (last === undefined) return;
-    await counters.advanceToAtLeastInContext(
-      {
-        mintUrl: input.mintUrl,
-        unit: "msat",
-        ...(row.condition === null ? {} : { conditional: { ...row.condition } }),
-      },
-      row.keysetId,
-      last + 1,
-      false,
-    );
-  };
-  const deferred = (await resyncRows(input.scopeId, input.mintUrl)).filter(
-    (row) => row.pendingFromCounter !== null,
+  const due = (await resyncRows(input.scopeId, input.mintUrl)).filter(
+    (row) => row.pendingFromCounter !== null && row.nextAttemptAtMs <= input.now(),
   );
-  const due: SeedRestoreResyncRow[] = [];
-  for (const row of deferred) {
-    if (row.nextAttemptAtMs <= input.now()) due.push(row);
-    else await advancePastHit(row);
-  }
   // A scan below the cursor could admit outputs of an operation of this
   // browser before the operation records them. The operation would then stay
   // stuck. A deferral waits for each operation with an output on its keyset.
@@ -1257,7 +1111,6 @@ async function admitDueDeferrals(input: {
       admissible.push(row);
       continue;
     }
-    await advancePastHit(row);
     await postponeSeedRestoreDeferral({
       scopeId: input.scopeId,
       mintUrl: input.mintUrl,
@@ -1266,7 +1119,8 @@ async function admitDueDeferrals(input: {
     });
   }
   if (admissible.length === 0) return;
-  const regularIds = new Set((await input.wallet.mint.getKeySets()).keysets.map(({ id }) => id));
+  const wallet = await walletForMint(input.mintUrl);
+  const regularIds = new Set((await wallet.mint.getKeySets()).keysets.map(({ id }) => id));
   for (const row of admissible) {
     if (!input.isCurrentProfile()) return;
     const start = row.pendingFromCounter!;
@@ -1283,7 +1137,7 @@ async function admitDueDeferrals(input: {
           input.scopeId,
           input.mintUrl,
           row,
-          input.wallet,
+          wallet,
         );
         if (authority !== null) {
           result = await restoreBrowserConditionalKeyset({
@@ -1301,7 +1155,6 @@ async function admitDueDeferrals(input: {
     if (result?.scannedKeysets.includes(row.keysetId) === true) continue;
     if (result?.postponedKeysets?.includes(row.keysetId) === true) {
       // An operation started during the scan. Wait for it; this is no failure.
-      await advancePastHit(row);
       await postponeSeedRestoreDeferral({
         scopeId: input.scopeId,
         mintUrl: input.mintUrl,
@@ -1311,7 +1164,6 @@ async function admitDueDeferrals(input: {
       continue;
     }
     // Admission cannot run now (no keyset authority, or a failed scan).
-    await advancePastHit(row);
     await recordSeedRestoreDeferralFailure({
       scopeId: input.scopeId,
       mintUrl: input.mintUrl,
@@ -1420,7 +1272,7 @@ async function mintListedCondition(
   keysetId: string,
 ): Promise<SeedRestoreCondition | null> {
   let cursor: string | undefined;
-  for (let page = 0; page < RESYNC_RESOLVE_LISTING_PAGES; page += 1) {
+  for (let page = 0; page < DEFERRAL_RESOLVE_LISTING_PAGES; page += 1) {
     const response = await wallet.mint.getConditionalKeysets({
       limit: MINT_LISTING_PAGE_SIZE,
       ...(cursor === undefined ? {} : { cursor }),

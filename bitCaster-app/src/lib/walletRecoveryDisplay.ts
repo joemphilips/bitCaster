@@ -119,7 +119,6 @@ function pendingDisplay(
   switch (reason) {
     case "operation":
     case "scan-continues":
-    case "probe-due":
       return { state: "pending", text: "recovering", retryAtMs: null };
     case "proof-pending":
     case "operation-wait":

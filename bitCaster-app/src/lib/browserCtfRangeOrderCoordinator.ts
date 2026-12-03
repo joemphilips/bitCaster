@@ -463,8 +463,6 @@ export interface BrowserCtfRangeRecoveryPage {
   readonly refused: readonly {
     operationId: string;
     revision: number;
-    /** The mint of the refused request. A refusal can be evidence for its keyset re-sync. */
-    mintUrl: string;
     mintError: BrowserCtfRangeMintError | null;
   }[];
   readonly nextCursor: CtfRangeOrderPreparationPageCursor | null;
@@ -1036,7 +1034,6 @@ export class BrowserCtfRangeOrderCoordinator {
           refused.push({
             operationId,
             revision: current.revision,
-            mintUrl: decodeCtfRangeOrderPreparationFromRecord(current).mintUrl,
             mintError: error.mintError,
           });
           continue;
