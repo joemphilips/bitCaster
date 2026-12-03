@@ -754,6 +754,7 @@
     "autoClose": "自動的に閉じます...",
     "autoCloseProgress": "自動遷移のカウントダウン",
     "meltFailed": "支払いに失敗しました。資金はウォレットに残っています。",
+    "meltRefused": "ミントがこの支払いを拒否しました。支払いは行っていません。資金はウォレットに残っています。",
     "meltPending": "支払い処理中です。ミントが結果を確認するまで、資金は確保されたままです。",
     "lnurlInvalidAddress": "有効なLightningアドレスではありません。",
     "lnurlUnreachable": "Lightningアドレスが応答しません。もう一度お試しください。",

@@ -26,15 +26,15 @@ an LNURL-pay code (`lnurl1…`, also with a `lightning:` prefix). Paste or scan
 it, or type it and continue. The app reads the recipient's service over
 HTTPS, and the service sees your IP address and the amount. Enter an amount
 inside the range that the service accepts. The app then asks the service for
-an invoice and pays it only if the invoice is for the exact amount, is a
-mainnet invoice, and commits to the service's payment description (LUD-06
-description hash). Otherwise nothing is paid. Plain HTTP, local addresses,
+an invoice and pays it only if the invoice is for the exact amount, is for
+the Bitcoin network of the mint, and commits to the service's payment
+description (LUD-06 description hash). Otherwise nothing is paid. Plain HTTP, local addresses,
 and redirects are refused.
 
 A Lightning withdrawal can take time to finish. While the payment is open,
 the wallet reads the payment state from the mint every 3 seconds. If the
-payment fails, the app says so, and the reserved ecash returns to your
-balance. If the mint has no final result yet, the app shows that the payment
+payment fails, or the mint refuses it before the payment starts, the app says
+so, and the reserved ecash returns to your balance. If the mint has no final result yet, the app shows that the payment
 is in progress, and the ecash stays reserved. A notice also shows after a
 reload until the wallet's recovery reads a final result. Recovery can send
 an interrupted payment to the mint once more; the invoice can be paid only

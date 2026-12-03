@@ -91,8 +91,10 @@ const MELT_PENDING_MESSAGE = 'wallet melt remains pending'
  * Why a melt ended as unpaid. `mint-limit`: the mint refused it for its payment
  * limit (11006). `payment-failed`: the mint answered that the quote is unpaid,
  * or that the payment failed (20004) and the quote then read unpaid.
+ * `mint-refused`: the mint refused the request before the payment with a
+ * definite code, and the quote then read unpaid.
  */
-export type DurableWalletMeltUnpaidReason = 'mint-limit' | 'payment-failed'
+export type DurableWalletMeltUnpaidReason = 'mint-limit' | 'payment-failed' | 'mint-refused'
 
 export type DurableWalletMeltExecutionResult =
   | { readonly state: 'paid'; readonly proofs: readonly Proof[] }
@@ -236,7 +238,14 @@ async function recoverMelt(
   operation: DurableWalletMeltOperation,
   preview: MeltPreview<Pick<MeltQuoteResponse, 'quote'>>,
 ): Promise<DurableWalletMeltExecutionResult> {
-  const status = await checkExactQuote(input, operation)
+  let status: Awaited<ReturnType<typeof checkExactQuote>>
+  try {
+    status = await checkExactQuote(input, operation)
+  } catch (error) {
+    // The saved request can already be paid. Without a reading it stays unsettled.
+    if (error instanceof ForeignMeltStatusError) throw error
+    throw unsettled(error)
+  }
   if (status.state === 'PAID') {
     return recoverPaidChange(input, preview, status.change ?? [])
   }
@@ -263,13 +272,12 @@ async function recoverMelt(
 /**
  * Settle a submission without a payment response from a fresh quote status.
  *
- * A limit refusal (11006) says that the mint did not start this payment: the
- * amount is outside its limit, for one payment or for a period. A payment
- * failure (20004) says that the mint tried the payment and it failed. Both
- * are final mint answers to this request, so the request is no longer in
- * progress, and a fresh unpaid status releases the reservation. After every
- * other failure the request can still be in progress, and an unpaid status
- * releases nothing.
+ * A limit refusal (11006) or another definite refusal says that the mint did
+ * not start this payment. A payment failure (20004) says that the mint tried
+ * the payment and it failed. These are final mint answers to this request, so
+ * the request is no longer in progress, and a fresh unpaid status releases the
+ * reservation. After every other failure the request can still be in
+ * progress, and an unpaid status releases nothing.
  */
 async function settleFailedSubmission(
   input: DurableWalletMeltExecutionInput,
@@ -287,20 +295,45 @@ async function settleFailedSubmission(
   if (status.state === 'PAID') {
     return recoverPaidChange(input, preview, status.change ?? [])
   }
-  if (status.state === 'UNPAID' && isMintAmountOutsideLimitError(failure)) {
-    return releaseUnpaid(input, 'mint-limit')
-  }
-  if (status.state === 'UNPAID' && isMintPaymentFailedError(failure)) {
-    return releaseUnpaid(input, 'payment-failed')
-  }
+  const reason = status.state === 'UNPAID' ? finalUnpaidReason(failure) : null
+  if (reason !== null) return releaseUnpaid(input, reason)
   throw unsettled(failure)
 }
 
 /** NUT error 20004: the mint tried the Lightning payment and it failed. */
 const MINT_PAYMENT_FAILED_ERROR_CODE = 20004
 
-function isMintPaymentFailedError(error: unknown): boolean {
-  return isMintOperationError(error) && error.code === MINT_PAYMENT_FAILED_ERROR_CODE
+/**
+ * NUT error codes that the CDK melt handler returns only when it refuses the
+ * request before it dispatches the payment. The mint then rolls back the input
+ * reservation. A few of these codes can also come after a confirmed payment,
+ * but such a quote never reads unpaid, and only an unpaid reading releases.
+ * Codes that can mean that a request still holds the inputs or the quote
+ * (11002, 11004, 20005) and mint-internal codes (50000) are not listed.
+ */
+const DEFINITE_MELT_REFUSAL_CODES: ReadonlySet<number> = new Set([
+  10001, // token not verified
+  11001, // token already spent
+  11005, // transaction unbalanced
+  11007, // duplicate inputs
+  11008, // duplicate outputs
+  11009, // multiple units
+  11010, // unit mismatch
+  11014, // too many inputs
+  11015, // too many outputs
+  12001, // keyset not found
+  12002, // keyset inactive
+  12003, // keyset expired
+  13017, // outputs must use a regular keyset
+  20006, // invoice already paid
+  20008, // witness missing or invalid
+])
+
+function finalUnpaidReason(failure: unknown): DurableWalletMeltUnpaidReason | null {
+  if (isMintAmountOutsideLimitError(failure)) return 'mint-limit'
+  if (!isMintOperationError(failure)) return null
+  if (failure.code === MINT_PAYMENT_FAILED_ERROR_CODE) return 'payment-failed'
+  return DEFINITE_MELT_REFUSAL_CODES.has(failure.code) ? 'mint-refused' : null
 }
 
 function unsettled(failure: unknown): DurableWalletMeltUnsettledError {

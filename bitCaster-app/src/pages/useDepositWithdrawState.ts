@@ -65,6 +65,7 @@ import {
 } from "@bitcaster/client-sdk/lnurlPay";
 import { useMintPaymentAmountLimit } from "@/hooks/useMintPaymentAmountLimit";
 import { assertNever } from "@/lib/enumDiscipline";
+import { configuredLightningNetwork } from "@/lib/lightningNetwork";
 
 export type ExtendedView =
   | DepositWithdrawView
@@ -78,11 +79,8 @@ export type ExtendedView =
 const MELT_UNPAID_KEYS = {
   "mint-limit": "mintLimits.withdrawal.limitReached",
   "payment-failed": "deposit.meltFailed",
+  "mint-refused": "deposit.meltRefused",
 } as const satisfies Record<DurableWalletMeltUnpaidReason, string>;
-
-// The production mint pays mainnet invoices. A Lightning address service
-// must return an invoice for this network.
-const LIGHTNING_ADDRESS_NETWORK = "bitcoin" as const;
 
 interface ResolvedLightningAddress {
   readonly target: LnurlPayTarget;
@@ -695,7 +693,7 @@ export function useDepositWithdrawState(
     setError(null);
     try {
       const invoice = await requestLnurlPayInvoice(resolvedAddress.request, amountMsat, {
-        network: LIGHTNING_ADDRESS_NETWORK,
+        network: configuredLightningNetwork(),
       });
       if (!isWalletScopeActive(walletId)) return;
       const quote = await quoteWithdrawalInvoice(invoice);

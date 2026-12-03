@@ -747,6 +747,10 @@ describe("useDepositWithdrawState", () => {
       ["paid", null],
       ["payment-failed", "Payment failed. The funds stay in your wallet."],
       ["mint-limit", "The mint's payment limit is reached. Try again later."],
+      [
+        "mint-refused",
+        "The mint refused this payment. Nothing was paid. The funds stay in your wallet.",
+      ],
       ["error", "Payment status unavailable"],
     ] as const)(
       "shows melt success only for confirmed payment: %s",
@@ -960,6 +964,10 @@ const INVOICE_2000_SAT =
 const ADDRESS_INVOICE_2000_SAT =
   "lnbc20u1qqqqqqphp562gxtw9zjapczwx2kq0aykj7qdgqn3zwrpvkytv7y4ma9uughh7s8888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888824jna4";
 
+// The same request for signet (lntbs prefix).
+const SIGNET_ADDRESS_INVOICE_2000_SAT =
+  "lntbs20u1qqqqqqphp562gxtw9zjapczwx2kq0aykj7qdgqn3zwrpvkytv7y4ma9uughh7s88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888slkjsh";
+
 describe("useDepositWithdrawState Lightning address", () => {
   const fetchMock = vi.fn<typeof fetch>();
   const payRequest = (minSendable: number, maxSendable: number) => ({
@@ -990,6 +998,7 @@ describe("useDepositWithdrawState Lightning address", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   async function openAmountStep(address: string) {
@@ -1025,6 +1034,77 @@ describe("useDepositWithdrawState Lightning address", () => {
     );
     expect(result.current.currentView).toBe("melt-confirm");
     expect(result.current.error).toBeNull();
+  });
+
+  it.each([
+    ["", ADDRESS_INVOICE_2000_SAT],
+    ["bitcoin", ADDRESS_INVOICE_2000_SAT],
+    ["signet", SIGNET_ADDRESS_INVOICE_2000_SAT],
+  ])("pays an invoice of the configured network %j", async (network, invoice) => {
+    vi.stubEnv("VITE_BITCOIN_NETWORK", network);
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(payRequest(1_000, 100_000_000)))
+      .mockResolvedValueOnce(jsonResponse({ pr: invoice }));
+    const { result } = await openAmountStep("alice@pay.example");
+    act(() => {
+      for (const key of "2000") result.current.onNumpadPress(key);
+    });
+    await act(async () => result.current.onRequestAddressInvoice());
+
+    const cashu = await import("@/lib/cashu");
+    expect(cashu.createMeltQuote).toHaveBeenCalledWith(invoice, "http://localhost:8085");
+    expect(result.current.currentView).toBe("melt-confirm");
+  });
+
+  it.each([
+    ["signet", ADDRESS_INVOICE_2000_SAT],
+    ["bitcoin", SIGNET_ADDRESS_INVOICE_2000_SAT],
+  ])("refuses an invoice of another network than %j", async (network, invoice) => {
+    vi.stubEnv("VITE_BITCOIN_NETWORK", network);
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(payRequest(1_000, 100_000_000)))
+      .mockResolvedValueOnce(jsonResponse({ pr: invoice }));
+    const { result } = await openAmountStep("alice@pay.example");
+    act(() => {
+      for (const key of "2000") result.current.onNumpadPress(key);
+    });
+    await act(async () => result.current.onRequestAddressInvoice());
+
+    const cashu = await import("@/lib/cashu");
+    expect(cashu.createMeltQuote).not.toHaveBeenCalled();
+    expect(result.current.currentView).toBe("pay-lightning-amount");
+    expect(result.current.error).toBe(
+      "The recipient returned an invoice that does not match. Nothing was paid.",
+    );
+  });
+
+  it("refuses a mint quote for another amount and shows no confirm screen", async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(payRequest(1_000, 100_000_000)))
+      .mockResolvedValueOnce(jsonResponse({ pr: ADDRESS_INVOICE_2000_SAT }));
+    const cashu = await import("@/lib/cashu");
+    vi.mocked(cashu.createMeltQuote).mockReset();
+    vi.mocked(cashu.createMeltQuote).mockResolvedValueOnce({
+      quote: "q-other-amount",
+      amount: 2_001_000,
+      fee_reserve: 2_000,
+      unit: "msat",
+      request: ADDRESS_INVOICE_2000_SAT,
+      state: "UNPAID",
+      expiry: 0,
+    } as never);
+    const { result } = await openAmountStep("alice@pay.example");
+    act(() => {
+      for (const key of "2000") result.current.onNumpadPress(key);
+    });
+    await act(async () => result.current.onRequestAddressInvoice());
+
+    expect(cashu.createMeltQuote).toHaveBeenCalledOnce();
+    expect(result.current.meltQuote).toBeNull();
+    expect(result.current.currentView).toBe("pay-lightning-amount");
+    expect(result.current.error).toBe(
+      "The recipient returned an invoice that does not match. Nothing was paid.",
+    );
   });
 
   it("refuses an invoice for another amount and asks the mint for no quote", async () => {

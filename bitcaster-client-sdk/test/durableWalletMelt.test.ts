@@ -504,6 +504,106 @@ test('an earlier request still in flight keeps the reservation of an unpaid quot
   assert.deepEqual(calls, ['check:quote-1', 'complete', 'check:quote-1'])
 })
 
+// NUT codes that the CDK melt handler returns before it dispatches the payment.
+const DEFINITE_REFUSAL_CODES = [
+  10001, 11001, 11005, 11007, 11008, 11009, 11010, 11014, 11015, 12001, 12002, 12003, 13017, 20006,
+  20008,
+] as const
+
+test('a definite mint refusal with an unpaid status releases the reservation', async () => {
+  for (const code of DEFINITE_REFUSAL_CODES) {
+    for (const [mode, expected] of [
+      ['execute', ['complete', 'check:quote-1', 'release-unpaid']],
+      ['recover', ['check:quote-1', 'complete', 'check:quote-1', 'release-unpaid']],
+    ] as const) {
+      const calls: string[] = []
+      const result = await runDurableWalletMeltOperation(
+        meltInput(meltOperation(), {
+          mode,
+          calls,
+          async completeMelt() {
+            throw new MintOperationError(code, 'refused')
+          },
+          async checkMeltQuote(_method, quote) {
+            return { quote, state: 'UNPAID' }
+          },
+        }),
+      )
+      assert.deepEqual(
+        result,
+        { state: 'unpaid', unpaidReason: 'mint-refused', proofs: [] },
+        `${mode} ${code}`,
+      )
+      assert.deepEqual(calls, expected, `${mode} ${code}`)
+    }
+  }
+})
+
+test('a definite mint refusal keeps the reservation while the quote is not unpaid', async () => {
+  for (const code of DEFINITE_REFUSAL_CODES) {
+    const refusal = new MintOperationError(code, 'refused')
+    const calls: string[] = []
+    await assert.rejects(
+      runDurableWalletMeltOperation(
+        meltInput(meltOperation(), {
+          calls,
+          async completeMelt() {
+            throw refusal
+          },
+          async checkMeltQuote(_method, quote) {
+            return { quote, state: 'PENDING' }
+          },
+        }),
+      ),
+      unsettledBy(refusal),
+      String(code),
+    )
+  }
+})
+
+test('an unlisted mint code keeps the reservation of an unpaid quote', async () => {
+  // Pending inputs, outputs already signed, pending outputs, quote pending,
+  // a mint-internal error, and a code unknown to this client.
+  for (const code of [11002, 11003, 11004, 20005, 50000, 19999]) {
+    const refusal = new MintOperationError(code, 'refused')
+    const calls: string[] = []
+    await assert.rejects(
+      runDurableWalletMeltOperation(
+        meltInput(meltOperation(), {
+          calls,
+          async completeMelt() {
+            throw refusal
+          },
+          async checkMeltQuote(_method, quote) {
+            return { quote, state: 'UNPAID' }
+          },
+        }),
+      ),
+      unsettledBy(refusal),
+      String(code),
+    )
+    assert.deepEqual(calls, ['complete', 'check:quote-1'], String(code))
+  }
+})
+
+test('recovery without a first status reading keeps the payment unsettled', async () => {
+  const unavailable = new Error('Request timed out after 60000ms at https://mint.example')
+  const calls: string[] = []
+  await assert.rejects(
+    runDurableWalletMeltOperation(
+      meltInput(meltOperation(), {
+        mode: 'recover',
+        calls,
+        async checkMeltQuote() {
+          throw unavailable
+        },
+      }),
+    ),
+    unsettledBy(unavailable),
+  )
+  assert.deepEqual(calls, ['check:quote-1'])
+})
+
 /** The reservation stays: the error names the submission failure without a final quote state. */
 function unsettledBy(failure: Error) {
   return (error: unknown) => {

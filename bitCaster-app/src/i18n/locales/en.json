@@ -759,6 +759,7 @@
     "autoClose": "Closing automatically...",
     "autoCloseProgress": "Auto-advance countdown",
     "meltFailed": "Payment failed. The funds stay in your wallet.",
+    "meltRefused": "The mint refused this payment. Nothing was paid. The funds stay in your wallet.",
     "meltPending": "Payment in progress. The funds stay reserved until the mint confirms the result.",
     "lnurlInvalidAddress": "This is not a valid Lightning address.",
     "lnurlUnreachable": "The Lightning address did not respond. Try again.",
