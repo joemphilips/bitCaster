@@ -183,3 +183,11 @@ The real-scanner regression runs at both fixture paths. A new adjacent
 credential, changed content, or unrelated path remains actionable. Merge and
 squash tests preserve only an unchanged reviewed blob. Separate boundary tests
 accept the maximum valid row and byte counts and reject one more.
+
+### Release 6 fixture dispositions
+
+The release 6 pull request found two candidates: one line of
+`bitCaster-app/server-tests/stopped-host.node-test.mjs` in two blobs (the topic
+commit and the merge). The line sends the sample `Sec-WebSocket-Key` of RFC
+6455, section 1.3 (`dGhlIHNhbXBsZSBub25jZQ==`, the base64 of "the sample
+nonce"). It is public protocol example data, not a credential.

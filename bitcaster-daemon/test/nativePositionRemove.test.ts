@@ -44,6 +44,7 @@ import {
   readRetainedPositionClaimHistory,
   assertRetainedPositionClaimProof,
 } from '../src/nativePositionClaim.ts'
+import { resolvedResolution } from './support/conditionResolutionStub.ts'
 import {
   recoverAllDaemonWalletFromSeed,
   type AllKeysetSeedRecoveryTransport,
@@ -253,6 +254,62 @@ test('monitoring commit notification failure cannot block local retirement', asy
     assert.equal(notifications, 1)
   } finally {
     unsubscribe()
+    await fixture.dispose()
+  }
+})
+
+test('a removed losing position does not refuse a seed recovery', async () => {
+  const fixture = await createFixture(1)
+  try {
+    const preview = await previewDaemonPositionRemove(fixture.context)
+    await removeDaemonPosition({ ...fixture.context, preview, acknowledge: true })
+    // The mint restores no output, so each scanned range ends empty.
+    const keyset = { id: `01${'a'.repeat(64)}`, unit: 'msat', keys: {} }
+    const transport: AllKeysetSeedRecoveryTransport = {
+      wallet: {
+        async loadMint() {},
+        keyChain: { getKeyset: () => keyset, ensureKeysetKeys: async () => keyset },
+        async checkProofsStates() {
+          throw new Error('a recovery without restored outputs reads no proof state')
+        },
+      },
+      listRegularKeysets: async () => ({ keysets: [{ id: keyset.id, unit: 'msat' }] }),
+      listConditionalKeysets: async () => ({ keysets: [] }),
+      getConditionalKeyset: async () => {
+        throw new Error('a regular recovery reads no conditional keyset')
+      },
+      restoreCandidates: async () => ({ outputs: [], signatures: [] }),
+    }
+    const recover = (recoveryId: string) =>
+      recoverAllDaemonWalletFromSeed(
+        {
+          recoveryId,
+          mintUrl: 'https://mint.example',
+          unit: 'msat',
+          walletSeedHex: '11'.repeat(64),
+          disclosureAcknowledged: true,
+        },
+        { directory: fixture.directory, getFence: () => fixture.context.fence, transport },
+      )
+    const recovered = await recover('after-remove')
+    assert.equal(recovered.state, 'completed')
+    assert.equal(recovered.retainedOutputProofsImported, 0)
+    // A removal marker that does not bind the retained custody proof still refuses.
+    const database = await openDaemonStateSqlite(fixture.directory)
+    try {
+      database
+        .prepare(
+          "UPDATE target_wallet_proofs SET retired_custody_proof_id = ? WHERE state = 'locked'",
+        )
+        .run('ff'.repeat(32))
+    } finally {
+      database.close()
+    }
+    await assert.rejects(
+      recover('after-foreign-marker'),
+      /durable owner blocker target-wallet-proof-reserved/,
+    )
+  } finally {
     await fixture.dispose()
   }
 })
@@ -1017,29 +1074,28 @@ async function createFixture(
             })),
         }) as never,
     },
-    engine: {
-      getConditionAttestation: async () => ({
-        conditionId,
-        attestedOutcome: 'YES',
-        oracleWitness: {
-          oracle_sigs: [{ oracle_pubkey: publicKey, oracle_sig: signature, outcome: 'YES' }],
-        },
-        registeredAuthority: {
-          eventId: 'remove-fixture',
-          outcomes: ['YES', 'NO'],
-          threshold: 1,
-          oracles: [
-            {
-              oraclePublicKey: publicKey,
-              noncePoint: signature.slice(0, 64),
-              announcementIdentity: createHash('sha256')
-                .update(Buffer.from([1]))
-                .digest('hex'),
-            },
-          ],
-        },
-      }),
-    },
+    // Without a mint record the verified result comes from the oracle relays.
+    resolution: resolvedResolution({
+      conditionId,
+      attestedOutcome: 'YES',
+      oracleWitness: {
+        oracle_sigs: [{ oracle_pubkey: publicKey, oracle_sig: signature, outcome: 'YES' }],
+      },
+      registeredAuthority: {
+        eventId: 'remove-fixture',
+        outcomes: ['YES', 'NO'],
+        threshold: 1,
+        oracles: [
+          {
+            oraclePublicKey: publicKey,
+            noncePoint: signature.slice(0, 64),
+            announcementIdentity: createHash('sha256')
+              .update(Buffer.from([1]))
+              .digest('hex'),
+          },
+        ],
+      },
+    }),
   }
   const claim = await claimDaemonPosition(claimInput)
   if (imported) {

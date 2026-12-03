@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { lazyModuleNames } from '../check-cli-archive-imports.mjs'
 import {
   buildInfoJson,
   checksumLine,
@@ -8,8 +14,10 @@ import {
   missingEntryPoints,
   moduleSearchDirs,
   releaseTarget,
+  releaseVersion,
   runtimeDependencies,
   selectWorkspaceFiles,
+  sourceCommitCount,
   stagedPackagePath,
   tarOwnerArguments,
 } from '../package-cli-release.mjs'
@@ -26,6 +34,51 @@ test('a release target is named after the host platform and architecture', bound
   assert.equal(releaseTarget('linux', 'x64'), 'linux-x64')
   assert.equal(releaseTarget('darwin', 'arm64'), 'darwin-arm64')
   assert.throws(() => releaseTarget('win32', 'x64'), /Windows/)
+})
+
+test('a release version is the beta package version and the commit count', bounded, () => {
+  assert.equal(releaseVersion('0.2.0-beta', '1124'), '0.2.0-beta.1124')
+  assert.equal(releaseVersion('1.10.3-beta', '7'), '1.10.3-beta.7')
+  // Every release must be a beta prerelease, so another package version stops the packaging.
+  for (const version of [
+    '0.2.0',
+    '0.2.0-rc',
+    '0.2.0-beta.3',
+    '0.2.0-beta+1',
+    'v0.2.0-beta',
+    '0.2-beta',
+  ]) {
+    assert.throws(() => releaseVersion(version, '1124'), /beta/, version)
+  }
+  // SemVer orders a numeric identifier by its value and does not allow a leading zero.
+  for (const count of ['', '0', '01', '-1', '1.5', '12a', ' 12', '12\n']) {
+    assert.throws(() => releaseVersion('0.2.0-beta', count), /commit count/, JSON.stringify(count))
+  }
+})
+
+test('the commit count needs the full history of the source', bounded, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'bcli-count-'))
+  // An empty configuration keeps the user's signing and hook settings out.
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+  const git = (cwd, ...args) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
+      cwd,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+  try {
+    const source = join(temp, 'source')
+    git(temp, 'init', '--quiet', source)
+    for (const message of ['one', 'two', 'three']) {
+      git(source, 'commit', '--quiet', '--allow-empty', '-m', message)
+    }
+    assert.equal(sourceCommitCount(source), '3')
+    const shallow = join(temp, 'shallow')
+    git(temp, 'clone', '--quiet', '--depth', '1', pathToFileURL(source).href, shallow)
+    assert.throws(() => sourceCommitCount(shallow), /shallow/)
+  } finally {
+    await rm(temp, { recursive: true, force: true })
+  }
 })
 
 test('a dependency keeps its install location in the archive', bounded, () => {
@@ -201,4 +254,80 @@ test('a checksum line uses the sha256sum text format', bounded, () => {
     checksumLine('ab'.repeat(32), 'bitcaster-cli-linux-x64.tar.gz'),
     `${'ab'.repeat(32)}  bitcaster-cli-linux-x64.tar.gz\n`,
   )
+})
+
+test('a lazy load is a literal import or require call outside a comment', bounded, () => {
+  assert.deepEqual(
+    lazyModuleNames(`
+      const jar = new (requireFunc("tough-cookie")).CookieJar()
+      const signalr = require('@microsoft/signalr')
+      await import('./settings.js')
+      // require('in-a-line-comment')
+      /** @type {import('in-a-type')} */
+      this.requireQuote('not-a-module')
+      import fs from 'static-import'
+    `),
+    { import: ['./settings.js'], require: ['tough-cookie', '@microsoft/signalr'] },
+  )
+})
+
+test('the archive check fails when a lazy dependency is not in the archive', bounded, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'bcli-imports-'))
+  try {
+    const write = async (path, source) => {
+      const file = join(temp, 'archive', 'node_modules', path)
+      await mkdir(join(file, '..'), { recursive: true })
+      await writeFile(file, source)
+    }
+    await write('client/package.json', '{"type":"module","bin":{"client":"dist/main.js"}}')
+    await write('client/dist/main.js', "throw new Error('a bin must not run')")
+    // The client loads the transport lazily, and the transport has a dependency
+    // that it does not declare.
+    await write(
+      'client/dist/hub.js',
+      `import { createRequire } from 'node:module'
+      const require = createRequire(import.meta.url)
+      export const connect = () => require('transport')`,
+    )
+    await write('transport/package.json', '{"main":"index.js"}')
+    await write(
+      'transport/index.js',
+      "const requireFunc = require; exports.open = () => requireFunc('cookies')",
+    )
+    const check = () =>
+      spawnSync(
+        process.execPath,
+        [
+          fileURLToPath(new URL('../check-cli-archive-imports.mjs', import.meta.url)),
+          'archive',
+          'client',
+        ],
+        {
+          cwd: temp,
+          encoding: 'utf8',
+          timeout: 5_000,
+          env: { PATH: process.env.PATH, HOME: temp },
+        },
+      )
+
+    const missing = check()
+    assert.equal(missing.status, 1, missing.stdout)
+    assert.match(
+      missing.stderr,
+      /node_modules\/transport\/index\.js loads cookies: Cannot find module 'cookies'/,
+    )
+
+    await write('cookies/package.json', '{"main":"index.js"}')
+    await write('cookies/index.js', 'exports.jar = 1')
+    const complete = check()
+    assert.equal(complete.status, 0, complete.stderr)
+    assert.deepEqual(JSON.parse(complete.stdout), { modules: 4 })
+
+    await write('client/dist/broken.js', "import 'absent'")
+    const broken = check()
+    assert.equal(broken.status, 1, broken.stdout)
+    assert.match(broken.stderr, /broken\.js: Cannot find package 'absent'/)
+  } finally {
+    await rm(temp, { recursive: true, force: true })
+  }
 })

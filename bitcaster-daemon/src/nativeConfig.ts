@@ -22,6 +22,11 @@ import {
   DEFAULT_PUBLIC_NOSTR_RELAYS,
   normalizeNostrRelayUrls,
 } from '@bitcaster-market/client-sdk/nostrRelays'
+import {
+  isRecoveryIndexRealm,
+  RECOVERY_INDEX_REALMS,
+  type RecoveryIndexRealm,
+} from '@bitcaster-market/client-sdk/recoveryIndexEngine'
 
 export const NATIVE_CONFIG_VERSION = 2
 export const DEFAULT_ENGINE_URL = 'http://localhost:5000'
@@ -38,6 +43,11 @@ export interface NativeConfig {
     readonly autoRetireResolvedConditionInventory: boolean
     readonly assetMonitoringEnabled: boolean
     readonly nostrRelays: readonly string[]
+    /**
+     * The recovery index realm of the engine, or `disabled`. It is absent
+     * until a user sets it, and an absent value is the production realm.
+     */
+    readonly recoveryIndexRealm?: RecoveryIndexSetting
   }
   readonly cli: {
     readonly trustedEngineUrls: readonly string[]
@@ -58,6 +68,51 @@ export function nativeConfigPath(directory = dataDir()): string {
   return join(directory, 'config.json')
 }
 
+/** The realm of a config with no recovery index realm. */
+export const DEFAULT_RECOVERY_INDEX_REALM: RecoveryIndexRealm = RECOVERY_INDEX_REALMS.production
+
+/**
+ * The value that turns the daemon writer of the recovery index off (ADR-034
+ * CLI and daemon writer amendment). It is a setting, not a realm of the engine.
+ */
+export const RECOVERY_INDEX_DISABLED = 'disabled'
+export type RecoveryIndexSetting = RecoveryIndexRealm | typeof RECOVERY_INDEX_DISABLED
+export const RECOVERY_INDEX_SETTINGS: readonly RecoveryIndexSetting[] = Object.freeze([
+  ...Object.values(RECOVERY_INDEX_REALMS),
+  RECOVERY_INDEX_DISABLED,
+])
+
+export function isRecoveryIndexSetting(value: unknown): value is RecoveryIndexSetting {
+  return value === RECOVERY_INDEX_DISABLED || isRecoveryIndexRealm(value)
+}
+
+/** The realm that the daemon writer of the recovery index uses, or `disabled`. */
+export function nativeRecoveryIndexRealm(config: NativeConfig): RecoveryIndexSetting {
+  return config.daemon.recoveryIndexRealm ?? DEFAULT_RECOVERY_INDEX_REALM
+}
+
+/**
+ * The daemon signs its requests to the engine. It uses only a trusted engine
+ * URL: the default URL, or a URL in `cli.trustedEngineUrls` of the file.
+ */
+export function isTrustedEngineUrl(config: NativeConfig): boolean {
+  const engineUrl = config.daemon.engineUrl
+  return engineUrl === DEFAULT_ENGINE_URL || config.cli.trustedEngineUrls.includes(engineUrl)
+}
+
+/** The refusal of an untrusted engine URL names the URL and the two ways to trust it. */
+export function untrustedEngineUrlMessage(engineUrl: string, directory = dataDir()): string {
+  return `Engine URL is not trusted: ${engineUrl}. Check the URL. Then add --trust-engine-url to a bitcaster-cli command, or add the URL to cli.trustedEngineUrls in ${nativeConfigPath(directory)}.`
+}
+
+/** Refuse a daemon start with an untrusted engine URL, before the daemon sends a request. */
+export function assertDaemonEngineUrlTrusted(config: NativeConfig): void {
+  if (isTrustedEngineUrl(config)) return
+  throw new Error(
+    `bitcaster-daemon did not start. ${untrustedEngineUrlMessage(config.daemon.engineUrl)}`,
+  )
+}
+
 export function assertNativeConfigSourceAdmissible(directory = dataDir()): void {
   assertLegacyCliConfigAbsent(directory)
 }
@@ -69,7 +124,9 @@ export function defaultNativeConfig(): NativeConfig {
       engineUrl: DEFAULT_ENGINE_URL,
       mintUrl: DEFAULT_MINT_URL,
       mintUrls: [DEFAULT_MINT_URL],
-      autoRetireResolvedConditionInventory: false,
+      // The daemon claims a winning position and retires a resolved condition
+      // without a command. A user turns it off with the setting.
+      autoRetireResolvedConditionInventory: true,
       assetMonitoringEnabled: false,
       nostrRelays: [...DEFAULT_PUBLIC_NOSTR_RELAYS],
     },
@@ -84,8 +141,17 @@ export function readNativeConfig(
   return readNativeConfigFile(allowMissing, directory)
 }
 
-export function freezeNativeConfigAtStartup(): NativeConfigSnapshot {
-  startupConfig ??= readNativeConfigFile(false, dataDir())
+/**
+ * Keep one config for the life of the daemon. `apply` adds the settings that
+ * the starting CLI resolved from its environment and options.
+ */
+export function freezeNativeConfigAtStartup(
+  apply: (config: NativeConfig) => NativeConfig = (config) => config,
+): NativeConfigSnapshot {
+  if (startupConfig === undefined) {
+    const file = readNativeConfigFile(false, dataDir())
+    startupConfig = { config: apply(file.config), revision: file.revision }
+  }
   return startupConfig
 }
 
@@ -169,6 +235,7 @@ export function parseNativeConfig(raw: string): NativeConfig {
       'nostrRelays',
     ],
     'config.daemon',
+    ['recoveryIndexRealm'],
   )
   const cli = strictObject(root.cli, ['trustedEngineUrls'], 'config.cli')
   if (typeof daemon.autoRetireResolvedConditionInventory !== 'boolean') {
@@ -176,6 +243,14 @@ export function parseNativeConfig(raw: string): NativeConfig {
   }
   if (typeof daemon.assetMonitoringEnabled !== 'boolean') {
     throw new Error('config.daemon.assetMonitoringEnabled must be boolean')
+  }
+  if (
+    daemon.recoveryIndexRealm !== undefined &&
+    !isRecoveryIndexSetting(daemon.recoveryIndexRealm)
+  ) {
+    throw new Error(
+      `config.daemon.recoveryIndexRealm must be one of ${RECOVERY_INDEX_SETTINGS.join(', ')}`,
+    )
   }
   if (
     !Array.isArray(daemon.nostrRelays) ||
@@ -198,7 +273,7 @@ export function parseNativeConfig(raw: string): NativeConfig {
   if (typeof daemon.engineUrl !== 'string' || typeof daemon.mintUrl !== 'string') {
     throw new Error('config daemon endpoints must be strings')
   }
-  const mintUrl = normalizeEndpointUrl(daemon.mintUrl, 'mint URL')
+  const mintUrl = normalizeEndpointUrl(daemon.mintUrl, 'config.daemon.mintUrl')
   const mintUrls = parseMintUrls(daemon.mintUrls)
   if (!mintUrls.includes(mintUrl)) {
     throw new Error('config.daemon.mintUrl must be in mintUrls')
@@ -206,12 +281,15 @@ export function parseNativeConfig(raw: string): NativeConfig {
   return {
     version: NATIVE_CONFIG_VERSION,
     daemon: {
-      engineUrl: normalizeEndpointUrl(daemon.engineUrl, 'engine URL'),
+      engineUrl: normalizeEndpointUrl(daemon.engineUrl, 'config.daemon.engineUrl'),
       mintUrl,
       mintUrls,
       autoRetireResolvedConditionInventory: daemon.autoRetireResolvedConditionInventory,
       assetMonitoringEnabled: daemon.assetMonitoringEnabled,
       nostrRelays: normalizeNostrRelayUrls(daemon.nostrRelays),
+      ...(daemon.recoveryIndexRealm === undefined
+        ? {}
+        : { recoveryIndexRealm: daemon.recoveryIndexRealm }),
     },
     cli: { trustedEngineUrls },
   }
@@ -359,17 +437,22 @@ function isFileSystemError(error: unknown, code: string): boolean {
   return error instanceof Error && 'code' in error && error.code === code
 }
 
+/** An object with exactly the required keys and any of the optional keys. */
 function strictObject(
   value: unknown,
   keys: readonly string[],
   name: string,
+  optionalKeys: readonly string[] = [],
 ): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error(`${name} must be an object`)
   }
   const object = value as Record<string, unknown>
   const actual = Object.keys(object)
-  if (actual.length !== keys.length || actual.some((key) => !keys.includes(key))) {
+  if (
+    keys.some((key) => !actual.includes(key)) ||
+    actual.some((key) => !keys.includes(key) && !optionalKeys.includes(key))
+  ) {
     throw new Error(`${name} has missing or unknown keys`)
   }
   return object

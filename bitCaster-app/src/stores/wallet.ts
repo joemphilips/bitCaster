@@ -19,6 +19,7 @@ import {
   browserWalletDatabaseName,
 } from "@/lib/browserWalletProfile";
 import { normalizeUrl } from "@/lib/url";
+import { WALLET_STORAGE_KEY } from "@/lib/persistedWalletSecrets";
 import { requestBrowserWalletStoragePersistence } from "@/lib/browserWalletStoragePersistence";
 import i18n from "@/i18n";
 import {
@@ -38,6 +39,7 @@ import { createActiveBrowserWalletCounterSource } from "./browser-wallet-counter
 import { recordEnteredBrowserSeed, recordGeneratedBrowserSeed } from "./seed-restore-db";
 import type { MintConnectionTestStatus } from "@/types/wallet";
 import { amountToNumber } from "@bitcaster/client-sdk/proofSelection";
+import { selectWalletProofs } from "@bitcaster/client-sdk/walletProofSelection";
 import { readPublicMintMetadata } from "@bitcaster/client-sdk";
 import {
   cashuAmountToMarketSubunits,
@@ -163,6 +165,7 @@ async function createSeedWallet(
     unit,
     bip39seed: seed.slice(),
     counterSource,
+    selectProofs: selectWalletProofs,
   });
   await wallet.loadMint();
   return wallet;
@@ -567,7 +570,7 @@ export const useWalletStore = create<WalletState>()(
       },
     }),
     {
-      name: "bitcaster-wallet",
+      name: WALLET_STORAGE_KEY,
       partialize: (state) => ({
         mnemonic: state.mnemonic,
         setupComplete: state.setupComplete,

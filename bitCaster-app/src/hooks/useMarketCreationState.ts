@@ -13,6 +13,7 @@ import type {
   OutcomeType,
   WizardOutcome,
   MarketBaseAsset,
+  RetainedCreationOwner,
 } from "@/types/market-creation";
 import { useSettingsStore } from "@/stores/settings";
 import { useMarketDraftStore } from "@/stores/marketDraft";
@@ -38,10 +39,15 @@ import {
   assertBrowserMarketCreationCapacity,
   browserMarketCreationSession,
   completeBrowserMarketCreation,
+  discardBrowserSavedCreation,
+  inspectBrowserSavedCreation,
   prepareBrowserMarketCreation,
   type BrowserMarketCreationPointer,
+  type BrowserSavedCreationOwner,
 } from "@/lib/browserMarketCreation";
 import { detectMintCapabilities } from "@/lib/mints";
+import { assertNever } from "@/lib/enumDiscipline";
+import { BrowserOracleMutationError } from "@/lib/kormir";
 import { useWalletStore } from "@/stores/wallet";
 import { refreshMintInfoWithoutActivating } from "@/lib/walletOps";
 import {
@@ -191,6 +197,31 @@ function wizardMarketInput(draft: WizardDraft): MarketCreationInput {
   };
 }
 
+function releaseCreationPointer(creationId: string) {
+  useMarketDraftStore.getState().setDraft((previous) => {
+    if (previous.creation?.creationId !== creationId) return previous;
+    const { creation: _released, ...draft } = previous;
+    return { ...draft, lastModified: new Date().toISOString() };
+  });
+}
+
+/** This browser keeps one oracle key. Another key's retained data refuses a new key. */
+function oracleKeyConflictMessage(error: unknown) {
+  if (!(error instanceof BrowserOracleMutationError)) return null;
+  switch (error.reason) {
+    case "key-conflict":
+      return "marketCreation.creationOracleKeyConflict" as const;
+    case "identity-unavailable":
+    case "identity-changed":
+    case "authority-unavailable":
+    case "import-incomplete":
+    case "expired":
+      return null;
+    default:
+      return assertNever(error.reason);
+  }
+}
+
 function rememberCreationFailure(
   record: MarketCreationRecord | null,
   code: NonNullable<BrowserMarketCreationPointer["failure"]>["code"],
@@ -244,6 +275,23 @@ function isConfirmedCreationProgress(
     case "mint-confirmed":
     case "engine-confirmed":
       return true;
+  }
+}
+
+function retainedCreationOwner(
+  pointer: BrowserMarketCreationPointer,
+  owner: BrowserSavedCreationOwner | null,
+): RetainedCreationOwner {
+  const mismatch = owner?.mismatch ?? null;
+  switch (mismatch) {
+    case null:
+      return { kind: "current" };
+    case "creator":
+      return { kind: "creator", creatorId: pointer.binding.creatorId };
+    case "other":
+      return { kind: "other" };
+    default:
+      return assertNever(mismatch);
   }
 }
 
@@ -314,11 +362,17 @@ export function useMarketCreationState() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [retainedRecord, setRetainedRecord] = useState<MarketCreationRecord | null>(null);
+  const [savedOwner, setSavedOwner] = useState<{
+    readonly pointer: BrowserMarketCreationPointer;
+    readonly owner: BrowserSavedCreationOwner;
+  } | null>(null);
   const [loadedCreation, setLoadedCreation] = useState<typeof draft.creation>(undefined);
   // A retained pointer is pending from its first render, including wallet hydration.
   const isLoadingCreation = draft.creation !== undefined && loadedCreation !== draft.creation;
   const currentRetainedRecord =
     retainedRecord?.creationId === draft.creation?.creationId ? retainedRecord : null;
+  const currentOwner =
+    savedOwner !== null && savedOwner.pointer === draft.creation ? savedOwner.owner : null;
   useEffect(() => {
     if (draft.creation === undefined) {
       setRetainedRecord(null);
@@ -334,12 +388,31 @@ export function useMarketCreationState() {
     const read = async () => {
       if (started || !isCurrent()) return;
       started = true;
+      const inspect = async () => {
+        const owner = await inspectBrowserSavedCreation(pointer);
+        if (isCurrent()) setSavedOwner({ pointer, owner });
+        return owner;
+      };
       try {
-        const record = await browserMarketCreationSession(pointer).store.read(pointer.creationId);
+        let session: ReturnType<typeof browserMarketCreationSession> | null = null;
+        try {
+          session = browserMarketCreationSession(pointer);
+        } catch {
+          // Another Nostr ID, wallet, or mint owns the creation. Name the owner instead.
+        }
+        if (session === null) {
+          if ((await inspect()).mismatch === null)
+            throw new Error("The saved creation is unavailable.");
+          if (isCurrent()) setSubmitError(null);
+          return;
+        }
+        const record = await session.store.read(pointer.creationId);
         if (isCurrent())
           setRetainedRecord(
             (previous) => record ?? (previous?.creationId === pointer.creationId ? previous : null),
           );
+        // The discard action of an unpaid creation does not delay the resume screen.
+        void inspect().catch(() => {});
       } catch {
         if (isCurrent() && !failure?.dismissed)
           setSubmitError(t("marketCreation.creationResumeUnavailable"));
@@ -890,10 +963,13 @@ export function useMarketCreationState() {
         setCreatedMarketDivisibility(snapshotDivisibility);
         setCreatedMarketConditionId(result.conditionId);
       } catch (error) {
+        const oracleKeyError = oracleKeyConflictMessage(error);
         const capacityError =
           error instanceof OracleBackupCapacityError
             ? t("marketCreation.oracleCapacityExceeded")
-            : null;
+            : oracleKeyError === null
+              ? null
+              : t(oracleKeyError);
         const failureCode =
           error instanceof MarketCreationThumbnailMismatchError
             ? "thumbnail-presence-mismatch"
@@ -903,14 +979,21 @@ export function useMarketCreationState() {
         const pointer = useMarketDraftStore.getState().draft.creation;
         if (pointer !== undefined) {
           let retained: MarketCreationRecord | null = null;
+          let absent = false;
           try {
             retained = (await session?.store.read(pointer.creationId)) ?? null;
+            absent = session !== undefined && retained === null;
             if (retained != null) setRetainedRecord(retained);
           } catch {
             /* The original binding can be unavailable. Keep its draft pointer. */
           }
+          // A key conflict refuses every retry with this ID. Without a record nothing
+          // was reserved or paid, so release the pointer. Then the original ID can
+          // create without a saved creation of this ID in the way.
+          const released = absent && oracleKeyError !== null;
+          if (released) releaseCreationPointer(pointer.creationId);
           let dismissed = false;
-          if (retained !== null || pointer.failure !== undefined) {
+          if (!released && (retained !== null || pointer.failure !== undefined)) {
             try {
               dismissed = rememberCreationFailure(retained, failureCode);
             } catch {
@@ -980,6 +1063,25 @@ export function useMarketCreationState() {
     setSubmitError(null);
   }, [setDraft]);
 
+  // Discard only an unpaid creation. The store checks the payment again before it deletes.
+  const onDiscardCreation = useCallback(async () => {
+    const pointer = useMarketDraftStore.getState().draft.creation;
+    if (pointer === undefined || isSubmitting) return;
+    try {
+      await discardBrowserSavedCreation(pointer);
+    } catch {
+      setSavedOwner((previous) =>
+        previous?.pointer === pointer
+          ? { pointer, owner: { ...previous.owner, discardable: false } }
+          : previous,
+      );
+      return;
+    }
+    releaseCreationPointer(pointer.creationId);
+    setRetainedRecord(null);
+    setSubmitError(null);
+  }, [isSubmitting]);
+
   const onConfirmRegistrationFee = useCallback(async () => {
     setRegistrationFeePrompt(null);
     await submitMarket({ registrationFeeConfirmed: true });
@@ -1030,17 +1132,22 @@ export function useMarketCreationState() {
     submitError,
     retainedCreation:
       draft.creation === undefined ||
-      (currentRetainedRecord === null && draft.creation.failure === undefined)
+      (currentRetainedRecord === null &&
+        draft.creation.failure === undefined &&
+        (currentOwner?.mismatch ?? null) === null)
         ? null
         : {
             title: currentRetainedRecord?.metadata.title ?? draft.stepBasicInfo?.title ?? "",
             mintConfirmed:
               currentRetainedRecord?.mintConfirmed ??
               isConfirmedCreationProgress(draft.creation.failure?.progress),
+            owner: retainedCreationOwner(draft.creation, currentOwner),
+            discardable: currentOwner?.discardable ?? false,
           },
     isLoadingCreation,
     onResumeCreation,
     onDismissCreationError,
+    onDiscardCreation,
     registrationFeePrompt,
     registrationFeeTopUp,
     registrationFeeTopUpStage,

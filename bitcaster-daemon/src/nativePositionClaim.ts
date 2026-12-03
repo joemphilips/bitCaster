@@ -1,63 +1,35 @@
 import { createSpeculativeRedeemPreparation } from './speculativeRedeemPreparation.ts'
 import { creditedProofAmountMsat, writeNativeCompletedActivity } from './nativeCompletedActivity.ts'
-import type { Proof, MintKeys } from '@cashu/cashu-ts'
+import type { Proof } from '@cashu/cashu-ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
 import {
   buildKeysetRedeemOperationId,
   canonicalProofOperationMintIdentity,
-  getActiveRegularKeyset,
-  type AuthenticatedCtfRedeemTerminalEvidence,
   type RedeemWallet,
 } from '@bitcaster-market/client-sdk/ctfRedeem'
+import { deriveDurableCustodyOperationId } from '@bitcaster-market/client-sdk/durableCustody'
 import {
-  deserializeOutputGroups,
-  type CtfProofOperationRecord,
-  type CtfProofOperationStore,
-} from '@bitcaster-market/client-sdk/ctfSplit'
-import {
-  applyDurableCustodyTransaction,
-  deriveDurableCustodyOperationId,
-  deriveDurableCustodyArtifactFingerprint,
-  type DurableCustodyRecord,
-} from '@bitcaster-market/client-sdk/durableCustody'
-import {
-  bindDurableCustodyProofOperation,
-  createDurableCustodyProofOperation,
-} from '@bitcaster-market/client-sdk/durableCustodyProofOperationRecord'
-import {
-  assertDurableCustodyMintOperationAuthority,
-  prepareDurableCustodyMintOperationAuthority,
-  prepareDurableCustodyVerifiedMintResult,
-  stageDurableCustodyPreparedMintResult,
-  prepareDurableCustodyAuthenticatedTerminalMintRejection,
-  reconcileDurableCustodyAuthenticatedTerminalMintRejection,
-  readDurableCustodyVerifiedLosingMintRejection,
   readDurableCustodyAuthenticatedTerminalMintRejection,
   type DurableCustodyMintKeysetAuthority,
 } from '@bitcaster-market/client-sdk/durableCustodyMintResult'
-import { deriveRootCtfOutcomeCollectionId } from '@bitcaster-market/client-sdk/durableCtfRangeOperation'
-import { createDurableCustodyProofMaterialRecord } from '@bitcaster-market/client-sdk/durableCustodyProofMaterial'
 import {
-  serializeDurableCustodyProofInput,
-  serializeDurableCustodyOutput,
-} from '@bitcaster-market/client-sdk/durableCustodyProofOperation'
-import { DurableCustodySqliteStore } from './durableCustodySqliteStore.ts'
-import { DurableCustodyTransactionSqlite } from './durableCustodyTransactionSqlite.ts'
-import { createCustodyProofSqliteRowFromMaterial } from './custodyProofSqliteRow.ts'
-import { withDurableCustodyUnitOfWork } from './durableCustodyUnitOfWork.ts'
+  assertCustodyRedeemPredecessors,
+  conditionalRedeemKeysetAuthority,
+  createCustodyRedeemOperationStore,
+  fencedRedeemWallet,
+  mutation,
+  readCustodyRedeemOperation,
+  type CustodyRedeemPurpose,
+} from './custodyRedeemOperation.ts'
 import { amountToNumber } from '@bitcaster-market/client-sdk/proofSelection'
-import { profileDir, type DaemonProfile } from './profile.ts'
+import type { DaemonProfile } from './profile.ts'
 import type { CustodyScopeFence } from './profileFencing.ts'
 import type { WalletClaimPositionParams, WalletClaimPositionResult } from './protocol.ts'
-import type { ManagedConditionRetirementEngine } from './managedConditionRetirement.ts'
 import {
   POSITION_CLAIM_PURPOSE,
-  assertPreparedProofOperationDispatchFenced,
   completePositionClaimRedeemFromDatabase,
   failPositionClaimRedeemFromDatabase,
-  prepareProofOperationWithExactReservation,
-  readProofOperationFenced,
   readPositionClaimProofPageFenced,
   readProofOperationsByPurposePage,
   type ProofOperationRecord,
@@ -65,7 +37,6 @@ import {
   type StoredProofRecord,
 } from './state.ts'
 import {
-  createWallet,
   restoreOutputGroups,
   type WalletOpsDependencies,
   type WalletOpsSecrets,
@@ -78,7 +49,10 @@ import {
   type ConditionOracleEvidenceSummary,
   type ConditionOracleResolutionContext,
 } from '@bitcaster-market/client-sdk/conditionOracleEvidence'
-import { resolveDaemonConditionOracleEvidence } from './nativeConditionOracleEvidence.ts'
+import {
+  readDaemonPositionClaimResult,
+  type DaemonConditionResolution,
+} from './nativeConditionResolution.ts'
 
 interface ClaimContext {
   readonly profile: DaemonProfile
@@ -90,7 +64,8 @@ interface ClaimContext {
 export async function claimDaemonPosition(
   input: ClaimContext &
     WalletClaimPositionParams & {
-      readonly engine: ManagedConditionRetirementEngine
+      /** The mint record, then the oracle relays. The engine is not read. */
+      readonly resolution: DaemonConditionResolution
     },
 ): Promise<WalletClaimPositionResult> {
   const position = canonicalPosition(input)
@@ -102,7 +77,7 @@ export async function claimDaemonPosition(
   }
   if (result.legs.some((leg) => leg.state === 'pending')) return result
   const asset = positionAsset(position)
-  let authority: Awaited<ReturnType<typeof resolveDaemonConditionOracleEvidence>> | undefined
+  let authority: Awaited<ReturnType<typeof readDaemonPositionClaimResult>> | undefined
   while (true) {
     const records = await readPositionClaimProofPageFenced({
       mintUrl: input.profile.mintUrl,
@@ -110,19 +85,8 @@ export async function claimDaemonPosition(
       mutation: mutation(input),
     })
     if (records.length === 0) return result
-    if (authority === undefined) {
-      authority = await resolveDaemonConditionOracleEvidence({
-        ...input,
-        conditionId: position.conditionId,
-        wallet: createWallet(
-          input.profile.mintUrl,
-          input.secrets,
-          input.walletDependencies ?? {},
-          'sat',
-          'msat',
-        ) as unknown as RedeemWallet,
-      })
-    }
+    // Read before the first new operation. A result that the mint cannot redeem refuses the claim.
+    authority ??= await readDaemonPositionClaimResult({ ...input, ...position })
     const proofs = records.map(({ proof }) => normalizeProof(proof))
     const retainedOperationKey = buildKeysetRedeemOperationId({
       mintUrl: input.profile.mintUrl,
@@ -143,7 +107,7 @@ export async function claimDaemonPosition(
         ...position,
         outcomeSetId: position.outcomeCollection,
         outcomeKeysetId: proofs[0]!.id,
-        outcome: authority.resolvedOutcome ?? position.outcomeCollection,
+        outcome: authority.resolvedOutcome,
         oracleWitness:
           authority.evidence.status === 'verified' ? authority.evidence.canonicalOracleWitness : '',
         ...(authority.evidence.status === 'verified'
@@ -218,10 +182,22 @@ async function executeLeg(
     mintUrl: operation.mintUrl,
     seed: Buffer.from(input.secrets.walletSeedHex, 'hex'),
     fence: input.fence,
-    wallet: fencedClaimWallet(input, operation.mintUrl, operation.operationId, asset),
+    wallet: fencedRedeemWallet(
+      input,
+      operation.mintUrl,
+      operation.operationId,
+      claimAuthority(operation.operationId, asset),
+    ),
   })
   const wallet = preparation.wallet
-  const store = claimOperationStore(input, operation.operationId, asset, wallet, preparation)
+  const store = createCustodyRedeemOperationStore(
+    input,
+    operation.operationId,
+    asset,
+    wallet,
+    preparation,
+    positionClaimPurpose(operation.operationId, asset),
+  )
   await store.getProofOperation(operation.operationId)
   try {
     const resolution = operation.metadata.oracleResolutionContext as
@@ -321,388 +297,60 @@ export async function readNativePositionClaimInputKeyset(
     keyset.input_fee_ppk! < 0
   )
     throw new Error('position claim conditional keyset is foreign')
-  return conditionalClaimKeysetAuthority(mintUrl, asset, keyset, keyset.input_fee_ppk!)
+  return conditionalRedeemKeysetAuthority(mintUrl, asset, keyset, keyset.input_fee_ppk!)
 }
 
-function conditionalClaimKeysetAuthority(
-  mintUrl: string,
-  asset: Extract<StoredProofAsset, { kind: 'Outcome' }>,
-  keyset: MintKeys,
-  inputFeePpk: number,
-): DurableCustodyMintKeysetAuthority {
-  return {
-    canonicalMintUrl: mintUrl,
-    id: keyset.id,
-    unit: 'msat',
-    keys: keyset.keys,
-    inputFeePpk,
-    finalExpiry: keyset.final_expiry ?? null,
-    identity: {
-      kind: 'conditional',
-      conditionId: asset.conditionId,
-      outcomeCollection: asset.outcomeSetId,
-      outcomeCollectionId: deriveRootCtfOutcomeCollectionId({
-        conditionId: asset.conditionId,
-        outcomeCollection: asset.outcomeSetId,
-      }),
-    },
-  }
-}
-
-function claimOperationStore(
-  input: ClaimContext,
+/** A claim finds its custody operation through its link row. */
+function positionClaimPurpose(
   operationId: string,
   asset: Extract<StoredProofAsset, { kind: 'Outcome' }>,
-  wallet: RedeemWallet,
-  preparation: ReturnType<typeof createSpeculativeRedeemPreparation>,
-): CtfProofOperationStore {
-  const authority = claimAuthority(operationId, asset)
+): CustodyRedeemPurpose {
   return {
-    getProofOperation: async (id) => {
-      const operation = await readProofOperationFenced(id, mutation(input))
-      if (operation === null) return null
+    label: 'position claim',
+    observeStage: 'claim',
+    admissionPrefix: 'position-claim',
+    authority: claimAuthority(operationId, asset),
+    assertTarget: (operation) => {
       if (operation.kind !== 'ctf-redeem' || operation.metadata.purpose !== POSITION_CLAIM_PURPOSE)
         throw new Error('position claim operation is foreign')
-      await claimUnitOfWork(input, (database, context) => {
-        const { record, store } = readNativePositionClaimCustody(database, context.fence, operation)
-        if (operation.state === 'prepared') {
-          new DurableCustodyTransactionSqlite(
-            database,
-            context.fence.scopeId,
-            context.observedAtMs,
-          ).reserveExactInputs({
-            operationId: record.operation.operationId,
-            expectedRevision: record.revision,
-            reservationId: operationId,
-            proofIds: record.operation.reservation.inputs.map(({ proofId }) => proofId),
-          })
-        } else if (operation.state === 'Failed' && operation.failureCode === 13015) {
-          const reference = record.operation.terminalMintRejection?.exactRejection
-          if (reference === undefined)
-            throw new Error('position claim terminal authority is absent')
-          const artifact = store.getArtifact({
-            scopeId: record.scope.scopeId,
-            operationId: record.operation.operationId,
-            expectedOperationRevision: record.revision,
-            reference,
-          })
-          if (artifact === null) throw new Error('position claim terminal artifact is absent')
-          readDurableCustodyVerifiedLosingMintRejection({
-            record,
-            exactRejection: artifact.artifact,
-            exactAuthority: readNativePositionClaimCustody(database, context.fence, operation)
-              .exactAuthority,
-          })
-        }
-      })
-      if (operation.state === 'prepared')
-        await assertPreparedProofOperationDispatchFenced(id, authority, mutation(input))
-      return operation as CtfProofOperationRecord
     },
-    prepareProofOperation: async (operation) => {
-      const keysets = await claimKeysets(operation, asset, wallet)
-      await input.walletDependencies?.observeRedeemPrepared?.('claim', structuredClone(operation))
-      const context = mutation(input)
-      const prepared = await prepareProofOperationWithExactReservation(
-        {
-          ...operation,
-          reservationId: operationId,
-          asset,
-          metadata: { ...operation.metadata, ...authority },
-        },
-        context,
-        (database, target) => {
-          const mintAuthority = prepareDurableCustodyMintOperationAuthority({
-            operation: claimMintOperation(target, asset),
-            keysets,
-          })
-          const record = createDurableCustodyProofOperation({
-            scope: {
-              scopeKind: 'wallet',
-              scopeId: context.fence.scopeId,
-              walletId: context.fence.scopeId.slice('custody:wallet:'.length),
-            },
-            operation: mintAuthority.authority.operation,
-            facts: mintAuthority.facts,
-            inventoryAccountId: null,
-            reservationId: operationId,
-            exactBoundary: {
-              method: 'POST',
-              path: '/v1/redeem_outcome',
-              idempotencyKey: operationId,
-              requestBody: mintAuthority.exactRequest,
-              output: mintAuthority.exactOutput,
-              privateMaterial: mintAuthority.exactAuthority,
-            },
-          })
-          assertClaimPredecessors(new DurableCustodySqliteStore(database), record, target)
-          applyDurableCustodyTransaction(
-            new DurableCustodyTransactionSqlite(
-              database,
-              context.fence.scopeId,
-              context.observedAtMs,
-            ),
-            {
-              scope: record.scope,
-              owner: claimOwner(context),
-              operationRows: [
-                { operationId: record.operation.operationId, expectedRevision: null },
-              ],
-            },
-            (transaction) =>
-              bindDurableCustodyProofOperation(transaction, record, {
-                requestBody: mintAuthority.exactRequest,
-                output: mintAuthority.exactOutput,
-                privateMaterial: mintAuthority.exactAuthority,
-              }),
-          )
-          database
-            .prepare(
-              `INSERT INTO custody_position_claim_links (scope_id, target_operation_id, custody_operation_id)
+    readCustody: readNativePositionClaimCustody,
+    linkCustody: (database, scopeId, targetOperationId, custodyOperationId) => {
+      database
+        .prepare(
+          `INSERT INTO custody_position_claim_links (scope_id, target_operation_id, custody_operation_id)
              VALUES (?, ?, ?)`,
-            )
-            .run(context.fence.scopeId, operationId, record.operation.operationId)
-        },
-        preparation.beforePrepare,
-        input.walletDependencies?.injectCustodyFault,
-      )
-      preparation.prepared()
-      await assertPreparedProofOperationDispatchFenced(operationId, authority, mutation(input))
-      return prepared as CtfProofOperationRecord
-    },
-    markProofOperationCompleted: async (id, completion) => {
-      const target = await readProofOperationFenced(id, mutation(input))
-      if (target === null) throw new Error('position claim target is absent')
-      return await claimUnitOfWork(input, (database, context) => {
-        const { record, exactAuthority } = readNativePositionClaimCustody(
-          database,
-          context.fence,
-          target,
         )
-        if (record.operation.state !== 'reconciled') {
-          const prepared = prepareDurableCustodyVerifiedMintResult({
-            record,
-            exactAuthority,
-            result: { regular: completion.resultProofs.regular ?? [] },
-          })
-          const transaction = new DurableCustodyTransactionSqlite(
-            database,
-            context.fence.scopeId,
-            context.observedAtMs,
-            [record],
-          )
-          const authorization = claimOwner(context)
-          stageDurableCustodyPreparedMintResult({ transaction, record, prepared, authorization })
-          const staged = transaction.getOperation(record.operation.operationId)!
-          const successors = prepared.proofs.map(({ material, dleqState }) => ({
-            proof: createCustodyProofSqliteRowFromMaterial({
-              scopeId: record.scope.scopeId,
-              normalizedMint: record.operation.custodyContext.normalizedMint,
-              unit: 'msat',
-              material,
-              baseAsset: 'sat',
-              conditionId: null,
-              outcomeSetId: null,
-              productBinding: null,
-              signatureVerified: true,
-              dleqState,
-              nut07State: 'UNSPENT',
-              selectability: 'selectable',
-              reservationOperationId: null,
-              storageClass: record.operation.proofStorage.storageClass,
-              revision: 0,
-              nowMs: context.observedAtMs,
-            }),
-            expectedRevision: null,
-          }))
-          transaction.stageSuccessorProofCas(staged.operation.operationId, successors)
-          transaction.applyVerifiedResult({
-            operationId: staged.operation.operationId,
-            expectedRevision: staged.revision,
-            authorization,
-            outputPlanFingerprint: staged.operation.outputPlan.outputPlanFingerprint,
-            resultHandle: staged.operation.result.resultHandle!,
-            resultFingerprint: staged.operation.result.resultFingerprint!,
-            successorAdmission: {
-              scopeId: staged.scope.scopeId,
-              operationId: staged.operation.operationId,
-              admissionId: `position-claim:${prepared.resultFingerprint}`,
-              proofRows: successors.map(({ proof, expectedRevision }) => ({
-                proofId: proof.proofId,
-                expectedRevision,
-                admittedRevision: proof.revision,
-              })),
-            },
-          })
-          transaction.rebuildActiveWorkIndex({
-            scopeId: record.scope.scopeId,
-            operationRows: [
-              { operationId: record.operation.operationId, expectedRevision: staged.revision + 1 },
-            ],
-          })
-        }
-        const completed = completePositionClaimRedeemFromDatabase(
-          database,
-          id,
-          completion,
-          context.observedAtMs,
-        ) as CtfProofOperationRecord
-        const regular = completed.resultProofs?.regular
-        if (regular === undefined) throw new Error('position claim exact regular payout is missing')
-        writeNativeCompletedActivity(database, {
-          scopeId: context.fence.scopeId,
-          sourceKind: 'position-claim',
-          sourceId: id,
-          type: 'payout_claimed',
-          amountMsat: creditedProofAmountMsat(regular, 'msat'),
-          completedAtMs: context.observedAtMs,
-          txId: id,
-        })
-        return completed
+        .run(scopeId, targetOperationId, custodyOperationId)
+    },
+    completeTarget: completePositionClaimRedeemFromDatabase,
+    afterComplete: (database, { operationId: id, regular, context }) => {
+      writeNativeCompletedActivity(database, {
+        scopeId: context.fence.scopeId,
+        sourceKind: 'position-claim',
+        sourceId: id,
+        type: 'payout_claimed',
+        amountMsat: creditedProofAmountMsat(regular, 'msat'),
+        completedAtMs: context.observedAtMs,
+        txId: id,
       })
     },
-    markProofOperationFailed: async (id, message, evidence) => {
-      const target = await readProofOperationFenced(id, mutation(input))
-      if (target === null) throw new Error('position claim target is absent')
-      return await claimUnitOfWork(input, (database, context) => {
-        const { record, exactAuthority } = readNativePositionClaimCustody(
-          database,
-          context.fence,
-          target,
-        )
-        const prepared = prepareDurableCustodyAuthenticatedTerminalMintRejection({
-          record,
-          exactAuthority,
-          evidence: evidence as AuthenticatedCtfRedeemTerminalEvidence,
-        })
-        const transaction = new DurableCustodyTransactionSqlite(
-          database,
-          context.fence.scopeId,
-          context.observedAtMs,
-          [record],
-        )
-        reconcileDurableCustodyAuthenticatedTerminalMintRejection({
-          transaction,
-          record,
-          prepared,
-          authorization: claimOwner(context),
-        })
-        transaction.rebuildActiveWorkIndex({
-          scopeId: record.scope.scopeId,
-          operationRows: [
-            {
-              operationId: record.operation.operationId,
-              expectedRevision: transaction.getOperation(record.operation.operationId)!.revision,
-            },
-          ],
-        })
-        return failPositionClaimRedeemFromDatabase(
-          database,
-          id,
-          message,
-          evidence as AuthenticatedCtfRedeemTerminalEvidence,
-          context.observedAtMs,
-        ) as CtfProofOperationRecord
-      })
-    },
+    failTarget: failPositionClaimRedeemFromDatabase,
   }
 }
 
-function claimMintOperation(
-  operation: Pick<
-    ProofOperationRecord,
-    'operationId' | 'kind' | 'mintUrl' | 'inputs' | 'outputs' | 'metadata'
-  >,
+function claimAuthority(
+  operationId: string,
   asset: Extract<StoredProofAsset, { kind: 'Outcome' }>,
 ) {
-  if (operation.kind !== 'ctf-redeem') throw new Error('position claim operation kind is foreign')
   return {
-    operationId: operation.operationId,
-    kind: 'ctf-redeem' as const,
-    mintUrl: operation.mintUrl,
-    inputs: operation.inputs.map((proof) => ({
-      ...serializeDurableCustodyProofInput(normalizeProof(proof)),
-      amount: amountToNumber(proof.amount),
-      conditionId: asset.conditionId,
-      outcomeCollection: asset.outcomeSetId,
-    })),
-    outputs: Object.fromEntries(
-      Object.entries(deserializeOutputGroups(operation.outputs)).map(([group, outputs]) => [
-        group,
-        outputs.map((output) => {
-          const serialized = serializeDurableCustodyOutput(output)
-          return {
-            ...serialized,
-            blindedMessage: {
-              ...serialized.blindedMessage,
-              amount: amountToNumber(output.blindedMessage.amount),
-            },
-          }
-        }),
-      ]),
-    ),
-    metadata: operation.metadata,
+    purpose: POSITION_CLAIM_PURPOSE,
+    reservationId: operationId,
+    inputAsset: asset,
+    successorAssets: {
+      regular: { kind: 'sats' as const, baseAsset: 'sat' as const, unit: 'msat' as const },
+    },
   }
-}
-
-async function claimKeysets(
-  operation: Parameters<NonNullable<CtfProofOperationStore['prepareProofOperation']>>[0],
-  asset: Extract<StoredProofAsset, { kind: 'Outcome' }>,
-  wallet: RedeemWallet,
-): Promise<DurableCustodyMintKeysetAuthority[]> {
-  if (wallet.mint === undefined) throw new Error('position claim mint keyset lookup is unavailable')
-  const regularKeyset = await getActiveRegularKeyset(wallet, 'msat')
-  if (regularKeyset.id !== operation.metadata?.regularKeysetId)
-    throw new Error('position claim regular output keyset is foreign')
-  const ids = new Set([
-    ...operation.inputs.map(({ id }) => id!),
-    ...Object.values(operation.outputs).flatMap((outputs) =>
-      outputs.map(({ blindedMessage }) => blindedMessage.id),
-    ),
-  ])
-  return await Promise.all(
-    [...ids].map(async (id) => {
-      const conditional = id === operation.metadata?.outcomeKeysetId
-      const keyset = conditional
-        ? (await wallet.mint!.getKeys(id)).keysets.find((candidate) => candidate.id === id)
-        : regularKeyset
-      if (keyset === undefined || keyset.unit !== 'msat')
-        throw new Error('position claim keyset is foreign')
-      if (
-        !conditional &&
-        (id !== regularKeyset.id || keyset.active === false || keyset.conditional !== undefined)
-      )
-        throw new Error('position claim regular output keyset is foreign')
-      if (conditional)
-        return conditionalClaimKeysetAuthority(
-          operation.mintUrl,
-          asset,
-          keyset,
-          operation.metadata?.outcomeInputFeePpk as number,
-        )
-      return {
-        canonicalMintUrl: operation.mintUrl,
-        id,
-        unit: 'msat',
-        keys: keyset.keys,
-        inputFeePpk: conditional
-          ? (operation.metadata?.outcomeInputFeePpk as number)
-          : (keyset.input_fee_ppk ?? 0),
-        finalExpiry: keyset.final_expiry ?? null,
-        identity: conditional
-          ? {
-              kind: 'conditional' as const,
-              conditionId: asset.conditionId,
-              outcomeCollection: asset.outcomeSetId,
-              outcomeCollectionId: deriveRootCtfOutcomeCollectionId({
-                conditionId: asset.conditionId,
-                outcomeCollection: asset.outcomeSetId,
-              }),
-            }
-          : { kind: 'regular' as const },
-      }
-    }),
-  )
 }
 
 export function readNativePositionClaimCustody(
@@ -710,51 +358,25 @@ export function readNativePositionClaimCustody(
   fence: Pick<CustodyScopeFence, 'scopeId'>,
   target: ProofOperationRecord,
 ) {
+  if (target.metadata.purpose !== POSITION_CLAIM_PURPOSE)
+    throw new Error('position claim custody mapping is absent or foreign')
   const link = database
     .prepare(
       'SELECT custody_operation_id AS operationId FROM custody_position_claim_links WHERE scope_id = ? AND target_operation_id = ?',
     )
     .get(fence.scopeId, target.operationId) as { operationId: string } | undefined
-  const store = new DurableCustodySqliteStore(database)
-  const record = link === undefined ? null : store.getOperation(link.operationId)
-  if (
-    record === null ||
-    record.scope.scopeId !== fence.scopeId ||
-    record.operation.retainedOperationKey !== target.operationId ||
-    record.operation.semanticKind !== 'ctf-redeem' ||
-    target.metadata.purpose !== POSITION_CLAIM_PURPOSE ||
-    record.operation.reservation.reservationId !== target.operationId
-  )
-    throw new Error('position claim custody mapping is absent or foreign')
-  const row = store.getArtifact({
-    scopeId: record.scope.scopeId,
-    operationId: record.operation.operationId,
-    expectedOperationRevision: record.revision,
-    reference: record.operation.privateMaterial.exactPrivateMaterial,
-  })
-  if (row === null) throw new Error('position claim private authority is absent')
-  const authority = assertDurableCustodyMintOperationAuthority(record, row.artifact)
-  const expected = claimMintOperation(
+  return readCustodyRedeemOperation(database, {
+    scopeId: fence.scopeId,
+    custodyOperationId: link?.operationId ?? null,
     target,
-    positionAsset(
+    asset: positionAsset(
       canonicalPosition({
         conditionId: target.metadata.conditionId as string,
         outcomeCollection: target.metadata.outcomeSetId as string,
       }),
     ),
-  )
-  if (
-    deriveDurableCustodyArtifactFingerprint(expected) !==
-      deriveDurableCustodyArtifactFingerprint(authority.operation) ||
-    (target.state === 'completed' && record.operation.state !== 'reconciled') ||
-    (target.state === 'prepared' &&
-      record.operation.state !== 'dispatch-intent' &&
-      record.operation.state !== 'transport-attempted') ||
-    (target.failureCode === 13015 && record.operation.terminalMintRejection === null)
-  )
-    throw new Error('position claim canonical authority differs from target')
-  if (target.state === 'prepared') assertClaimPredecessors(store, record, target)
-  return { store, record, exactAuthority: row.artifact }
+    label: 'position claim',
+  })
 }
 
 /** Valid only within the caller's current synchronous database snapshot/transaction. */
@@ -784,7 +406,7 @@ export function readRetainedPositionClaimHistory(
     record,
     exactRejection: rejection.artifact,
   })
-  assertClaimPredecessors(store, record, target)
+  assertCustodyRedeemPredecessors(store, record, target, 'position claim')
   return { store, record, exactAuthority, target, scopeId }
 }
 
@@ -800,7 +422,7 @@ export function assertRetainedPositionClaimProof(
     proof.state !== 'locked' ||
     proof.reservedBy !== target.operationId ||
     proof.mintUrl !== target.mintUrl ||
-    proof.retirement !== undefined ||
+    (proof.retirement !== undefined && proof.retirement.operationId !== target.operationId) ||
     proof.asset.kind !== 'Outcome' ||
     proof.asset.unit !== 'msat' ||
     proof.asset.conditionId !== target.metadata.conditionId ||
@@ -809,123 +431,13 @@ export function assertRetainedPositionClaimProof(
     throw new Error('retained Claim history binding is invalid')
   const index = target.inputs.findIndex((input) => isDeepStrictEqual(input, proof.proof))
   const input = record.operation.reservation.inputs[index]
-  if (input === undefined || store.getProof(scopeId, input.proofId)?.selectability !== 'retained')
-    throw new Error('retained Claim predecessor is absent or foreign')
-}
-
-function assertClaimPredecessors(
-  store: DurableCustodySqliteStore,
-  record: DurableCustodyRecord,
-  target: ProofOperationRecord,
-): void {
-  for (const [index, { proofId }] of record.operation.reservation.inputs.entries()) {
-    const proof = target.inputs[index]!
-    const expected = createDurableCustodyProofMaterialRecord({
-      scopeId: record.scope.scopeId,
-      normalizedMint: target.mintUrl,
-      unit: 'msat',
-      proof: {
-        id: proof.id!,
-        amount: amountToNumber(proof.amount),
-        secret: proof.secret,
-        C: proof.C,
-        dleq: proof.dleq ?? null,
-        p2pkE: proof.p2pk_e ?? null,
-        witness: proof.witness ?? null,
-      },
-    })
-    const canonical = store.getProof(record.scope.scopeId, proofId)
-    if (
-      canonical === null ||
-      canonical.proofId !== expected.proofId ||
-      canonical.proofFingerprint !== expected.proofFingerprint ||
-      canonical.normalizedMint !== target.mintUrl ||
-      canonical.unit !== 'msat' ||
-      canonical.baseAsset !== 'sat' ||
-      canonical.conditionId !== target.metadata.conditionId ||
-      canonical.outcomeSetId !== target.metadata.outcomeSetId ||
-      canonical.nut07State !== 'UNSPENT' ||
-      !canonical.signatureVerified ||
-      canonical.dleqState !== 'verified'
-    )
-      throw new Error('position claim canonical predecessor is absent or foreign')
-  }
-}
-
-function claimOwner(context: ReturnType<typeof mutation>) {
-  return {
-    incarnationId: context.fence.incarnationId,
-    fencingEpoch: context.fence.fencingEpoch,
-    observedAtMs: context.observedAtMs,
-  }
-}
-
-function claimUnitOfWork<T>(
-  input: ClaimContext,
-  action: (database: DatabaseSync, context: ReturnType<typeof mutation>) => T,
-): Promise<T> {
-  const context = mutation(input)
-  return withDurableCustodyUnitOfWork(
-    profileDir(),
-    context.fence,
-    context.observedAtMs,
-    (database) => action(database, context),
-    input.walletDependencies?.injectCustodyFault === undefined
-      ? {}
-      : { injectFault: input.walletDependencies.injectCustodyFault },
+  // `wallet remove-position` marks a retained input as removed. The marker binds this input.
+  if (
+    input === undefined ||
+    (proof.retirement !== undefined && proof.retirement.custodyProofId !== input.proofId) ||
+    store.getProof(scopeId, input.proofId)?.selectability !== 'retained'
   )
-}
-
-function fencedClaimWallet(
-  input: ClaimContext,
-  mintUrl: string,
-  operationId: string,
-  asset: Extract<StoredProofAsset, { kind: 'Outcome' }>,
-): RedeemWallet {
-  const wallet = createWallet(
-    mintUrl,
-    input.secrets,
-    input.walletDependencies ?? {},
-    'sat',
-    'msat',
-  ) as unknown as RedeemWallet
-  return {
-    mint: wallet.mint,
-    loadMint: () => wallet.loadMint(),
-    checkProofsStates:
-      wallet.checkProofsStates === undefined
-        ? undefined
-        : (proofs) => wallet.checkProofsStates!(proofs),
-    redeemOutcomeProofs: async (request) => {
-      await assertPreparedProofOperationDispatchFenced(
-        operationId,
-        claimAuthority(operationId, asset),
-        mutation(input),
-      )
-      return wallet.redeemOutcomeProofs(request)
-    },
-  }
-}
-
-function claimAuthority(
-  operationId: string,
-  asset: Extract<StoredProofAsset, { kind: 'Outcome' }>,
-) {
-  return {
-    purpose: POSITION_CLAIM_PURPOSE,
-    reservationId: operationId,
-    inputAsset: asset,
-    successorAssets: {
-      regular: { kind: 'sats' as const, baseAsset: 'sat' as const, unit: 'msat' as const },
-    },
-  }
-}
-
-function mutation(input: ClaimContext) {
-  return {
-    fence: input.walletDependencies?.getCustodyFence?.() ?? input.fence,
-    observedAtMs: Date.now(),
-  }
+    throw new Error('retained Claim predecessor is absent or foreign')
 }
 
 function matchesPosition(

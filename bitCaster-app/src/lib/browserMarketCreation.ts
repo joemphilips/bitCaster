@@ -19,13 +19,19 @@ import { assertOracleBackupLifecycleCapacity } from "@bitcaster/client-sdk/oracl
 import { captureBrowserMintPersistenceContext } from "./cashu";
 import { resolveNsecIdentity } from "./identityOps";
 import { useSettingsStore } from "@/stores/settings";
-import { BrowserMarketCreationStore } from "@/stores/market-creation-db";
+import {
+  BrowserMarketCreationStore,
+  discardUnpaidBrowserMarketCreation,
+  readBrowserMarketCreationPayment,
+  type BrowserMarketCreationPayment,
+} from "@/stores/market-creation-db";
 import { withBrowserOracleMutation, prepareEnumAnnouncement } from "./kormir";
 import {
   preflightBrowserOracleCreation,
   preflightLockedBrowserOracleCreation,
 } from "./browserOracleBackup";
 import { buildEventId } from "./slug";
+import { assertNever } from "./enumDiscipline";
 import { publishRetainedOracleEvent } from "./oracleRelayTransport";
 import { createPreparedMarket, fetchMarketRegistrationForRecovery } from "./markets";
 import {
@@ -73,6 +79,106 @@ export function currentBrowserMarketCreationBinding(): MarketCreationBinding {
     mintUrl: context.activeMintUrl,
     engineBaseUrl: window.location.origin,
   };
+}
+
+/** Who owns a saved creation, and whether it can be discarded. */
+export interface BrowserSavedCreationOwner {
+  /** `creator` when another Nostr ID owns it; `other` for another wallet, mint, or engine. */
+  readonly mismatch: "creator" | "other" | null;
+  /** No fee payment can exist, and discarding it lets this ID create a market. */
+  readonly discardable: boolean;
+}
+
+/** Compare a saved creation with the current identity and wallet. It never throws for a mismatch. */
+export async function inspectBrowserSavedCreation(
+  pointer: BrowserMarketCreationPointer,
+): Promise<BrowserSavedCreationOwner> {
+  const settings = useSettingsStore.getState();
+  const creatorId =
+    settings.nostrSignerMode === "nsec"
+      ? (resolveNsecIdentity(settings.nsecSecret)?.publicKey ?? null)
+      : null;
+  const context = savedCreationWalletContext(pointer);
+  const mismatch =
+    pointer.binding.creatorId !== creatorId
+      ? "creator"
+      : context === null ||
+          pointer.binding.mintUrl !== context.activeMintUrl ||
+          pointer.binding.engineBaseUrl !== window.location.origin
+        ? "other"
+        : null;
+  const discardable =
+    context !== null &&
+    savedCreationDiscardable(
+      mismatch,
+      await readBrowserMarketCreationPayment(
+        context.database,
+        pointer.binding.walletScopeId,
+        pointer.creationId,
+      ),
+    );
+  context?.requireCapturedProfile();
+  return { mismatch, discardable };
+}
+
+/**
+ * This browser keeps the oracle data of one Nostr ID, and a prepared creation
+ * leaves that data. Discarding another ID's prepared creation cannot let the
+ * current ID create here, so only its owner discards it. A pointer without a
+ * record prepared nothing, so any ID can release it.
+ */
+function savedCreationDiscardable(
+  mismatch: BrowserSavedCreationOwner["mismatch"],
+  payment: BrowserMarketCreationPayment,
+): boolean {
+  switch (payment) {
+    case "absent":
+      return true;
+    case "paid":
+      return false;
+    case "unpaid":
+      switch (mismatch) {
+        case null:
+        case "other":
+          return true;
+        case "creator":
+          return false;
+        default:
+          return assertNever(mismatch);
+      }
+    default:
+      return assertNever(payment);
+  }
+}
+
+/** Delete an unpaid saved creation of the current wallet. A paid creation stays. */
+export async function discardBrowserSavedCreation(
+  pointer: BrowserMarketCreationPointer,
+): Promise<void> {
+  if (!(await inspectBrowserSavedCreation(pointer)).discardable)
+    throw new Error("This saved creation cannot be discarded here.");
+  const context = savedCreationWalletContext(pointer);
+  if (context === null) throw new Error("The saved creation belongs to another wallet.");
+  await discardUnpaidBrowserMarketCreation(
+    context.database,
+    pointer.binding.walletScopeId,
+    pointer.creationId,
+  );
+  context.requireCapturedProfile();
+}
+
+/** The current wallet context, when it is the wallet that saved the creation. */
+function savedCreationWalletContext(pointer: BrowserMarketCreationPointer) {
+  try {
+    const context = captureBrowserMintPersistenceContext();
+    context.requireCapturedProfile();
+    return context.scopeId === pointer.binding.walletScopeId &&
+      deriveDurableCustodyWalletId(context.seed) === pointer.binding.walletId
+      ? context
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 export function browserMarketCreationSession(pointer?: BrowserMarketCreationPointer) {
@@ -263,6 +369,11 @@ export async function completeBrowserMarketCreation(
       async registerMint(record) {
         session.requireBinding();
         if (fee === null) throw new Error("Registration fee preparation is missing.");
+        // Another tab can discard an unpaid creation until the fee transfer row
+        // exists. That row exists now, so a later discard refuses. Check that no
+        // discard committed first; otherwise the prepared token stays unsent.
+        if ((await session.store.read(record.creationId)) === null)
+          throw new Error("The saved creation was discarded.");
         const result = await deliverPreparedConditionRegistrationFee(fee, feeInput(record));
         session.requireBinding();
         return result;

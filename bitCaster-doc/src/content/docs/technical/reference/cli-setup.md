@@ -57,8 +57,10 @@ gh attestation verify bitcaster-cli-linux-x64.tar.gz --repo joemphilips/bitCaste
   --deny-self-hosted-runners
 ```
 
-`bitcaster-cli --version` prints the version and the source commit of the release, for example
-`0.1.0+0123456789ab`.
+Every CLI release is a beta prerelease. The release version has the form
+`<major>.<minor>.<patch>-beta.<n>`, and a later release has a larger `<n>`. A later release can
+change commands, output, or stored data without a compatibility promise. `bitcaster-cli --version`
+prints the release version and the source commit, for example `0.2.0-beta.1124+0123456789ab`.
 
 You can also build the CLI from a clone of the public repository. You need Git and Node.js 22.15 or
 later. The build needs only the `cashu-ts` submodule.
@@ -77,16 +79,17 @@ bin directory of npm. This build does not include the oracle helper, so it canno
 a release archive to create markets.
 
 The CLI defaults to a local development engine and mint. Set the bitCaster engine URL and mint
-URL. Then create the wallet profile:
+URL. `--trust-engine-url` trusts the engine URL: the daemon starts only with a trusted engine URL,
+and without a terminal the CLI cannot ask you. Then create the wallet profile:
 
 ```bash
-bitcaster-cli config set --engine-url https://api.bitcaster.market --mint-url https://mint.bitcaster.cash
+bitcaster-cli config set --engine-url https://api.bitcaster.market --trust-engine-url --mint-url https://mint.bitcaster.cash
 bitcaster-cli daemon init
 bitcaster-cli wallet invoice create --amount-msat 25000
 ```
 
 `daemon init` creates a new wallet seed and Nostr key in `~/.bitcaster`. To keep the agent's wallet
-apart from other CLI wallets, add `--datadir <path>` to every command. Pay the Lightning invoice
+apart from other CLI wallets, add `--datadir <path>` to every command, or set `BITCASTER_DATADIR`. Pay the Lightning invoice
 from another wallet. Then check it with `bitcaster-cli wallet invoice show <quote-record-id>` and
 `bitcaster-cli wallet balance`. Amounts use msat: 1,000 msat is 1 sat.
 
@@ -127,6 +130,9 @@ bitcaster-cli market create --creation-id <id> \
   --relay <relay-url> --max-wallet-debit-msat <msat>
 ```
 
+To add an image, add `--thumbnail <file>`. The file must be a JPEG, PNG, or WebP image of at most
+5 MiB. A relative path starts at the current directory.
+
 Keep the creation id. Use it with `market creation-status` and `market creation-resume`. The first
 market creation on a new engine URL asks you to confirm the URL. Without a terminal prompt, the CLI
 refuses. Run that first creation yourself, or add `--trust-engine-url` after you check the URL.
@@ -138,6 +144,11 @@ JSON is the default output, and `--json` selects it explicitly. Daemon results h
 code is 1. A usage error exits with code 2. A validation error exits with code 3. Warnings and
 progress messages go to standard error. `market watch` and `wallet watch` print one JSON object on
 each line. A few setup commands, such as `daemon init`, print plain text.
+
+A result can also contain a `warnings` array. The code `conditional-keyset-final-expiry-soon` means
+that a position in the wallet reaches the final expiry of its mint keyset in less than 7 days, or is
+past it. After that time, the mint does not have to honor the position. Tell the agent to sell or
+claim that position first. See [Final expiry warnings](/technical/#final-expiry-warnings).
 
 ## If the mint refuses an order
 
@@ -165,6 +176,51 @@ market with the code `order-sell-preparation-pending` and reserves no funds.
 When another wallet command fails because of a mint answer, the `error` text is fixed. A coded
 refusal shows "mint request was refused (mint code 11001)", with the code and a short detail in
 `mintError`. Another mint HTTP answer shows "mint request failed (HTTP 502)".
+
+## Funds that a command cannot spend
+
+The daemon keeps a custody record of each proof that it can spend. A proof without this record
+still counts in `wallet balance`, but no command spends it. When only such proofs could complete a
+command, the command stops before any effect with the code `custody-repair-required`. The `error`
+text states that custody does not record some available funds and that this command cannot spend
+them. These commands can stop with this code: `wallet send`, `wallet pay quote`,
+`wallet pay execute`, `market fund`, `score buy`, the Score top-up of `order submit`, `wallet split`,
+and `wallet consolidate`. A command that the recorded proofs can pay does not stop.
+
+## Split and consolidate positions
+
+`wallet split <condition-id> <amount-sats>` turns regular funds into the given amount of each
+outcome collection of the market. The amount does not need to match the amounts of the input
+proofs. The split is one convert at the mint, so it pays one input fee for its input proofs. The
+change returns as regular funds. A retry with the same `--operation-id` resumes the saved split or
+returns its result. The daemon refuses an operation id of another split, with another condition,
+amount, or mint.
+
+A split and `wallet consolidate <market-id>` read the condition at the mint before any effect. When
+the mint does not know the condition, the command stops with the code `market-not-found`. When the
+mint records a result for the condition, the command stops with the code `market-not-pending`. These
+refusals reserve no funds.
+
+A split also stops before any effect with these codes:
+
+- `insufficient-funds`: the regular funds cannot pay the amount and the input fee.
+  `result.requiredMsat` is the amount and the input fee. `result.availableMsat` is the regular
+  funds that the split can spend. When proofs without a custody record would complete the split,
+  the code is `custody-repair-required`.
+- `split-input-fee-zero`: the mint charges no input fee, and the mint refuses a convert without a
+  fee.
+- `split-input-limit`: the split needs more than 256 input proofs. Split a smaller amount.
+- `split-group-limit`: the market has more than 15 outcome collections. One convert holds at most
+  16 output groups, and the change uses one of them.
+- `split-output-limit`: the split needs more than 256 outputs. Split a smaller amount.
+
+The mint can record the result after this check. Then the mint refuses the convert, and the split or
+the consolidation stops with the code `market-not-pending`. The daemon then reads the state of each
+input at the mint. When each input is unspent, the daemon releases the funds, and you can use them
+again. Otherwise the funds stay reserved.
+
+`wallet consolidate-proofs` no longer exists. The option `--consolidate-proofs` of
+`order fee-preview` and `order submit` is a different feature.
 
 ## Keep your funds safe
 

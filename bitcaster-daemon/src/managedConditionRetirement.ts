@@ -1,16 +1,31 @@
 import { createSpeculativeRedeemPreparation } from './speculativeRedeemPreparation.ts'
+import { creditedProofAmountMsat, writeNativeCompletedActivity } from './nativeCompletedActivity.ts'
 import { boundedErrorText } from './mintErrorText.ts'
 import { isDeepStrictEqual } from 'node:util'
-import { withDurableCustodyFencedRead } from './durableCustodyUnitOfWork.ts'
+import type { DatabaseSync } from 'node:sqlite'
 import { profileDir } from './profile.ts'
 import { createDaemonStateSqliteSession } from './stateSqlite.ts'
 import {
   bindRegisteredDlcConditionAuthority,
   type ConditionOracleResolutionContext,
 } from '@bitcaster-market/client-sdk/conditionOracleEvidence'
+import type {
+  ConditionResolution,
+  RegisteredConditionAuthority,
+} from '@bitcaster-market/client-sdk/conditionResolution'
 import type { DurableCustodyMintKeysetAuthority } from '@bitcaster-market/client-sdk/durableCustodyMintResult'
-import { resolveDaemonConditionOracleEvidence } from './nativeConditionOracleEvidence.ts'
+import {
+  CONDITION_RESOLUTION_READ_TIMEOUT_MS,
+  verifiedConditionEvidence,
+  type DaemonConditionResolution,
+} from './nativeConditionResolution.ts'
 import { readNativePositionClaimInputKeyset } from './nativePositionClaim.ts'
+import {
+  createCustodyRedeemOperationStore,
+  fencedRedeemWallet,
+  readCustodyRedeemOperation,
+  type CustodyRedeemPurpose,
+} from './custodyRedeemOperation.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Proof } from '@cashu/cashu-ts'
 import {
@@ -22,16 +37,8 @@ import {
 import {
   canonicalProofOperationMintIdentity,
   UneconomicCtfRedeemError,
-  getActiveRegularKeyset,
-  type AuthenticatedCtfRedeemTerminalEvidence,
-  type RedeemWallet,
 } from '@bitcaster-market/client-sdk/ctfRedeem'
-import type {
-  CtfProofOperationRecord,
-  CtfProofOperationStore,
-} from '@bitcaster-market/client-sdk/ctfSplit'
 import { deriveDurableCustodyOperationId } from '@bitcaster-market/client-sdk/durableCustody'
-import type { ConditionAttestationResponse } from '@bitcaster-market/client-sdk/engineClient'
 import {
   amountToNumber,
   computeInputFeeSubunitsForProofs,
@@ -40,25 +47,25 @@ import type { CustodyScopeFence } from './profileFencing.ts'
 import type { DaemonProfile } from './profile.ts'
 import type { WalletRetireConditionResult } from './protocol.ts'
 import {
-  completeManagedConditionRedeemFenced,
+  MANAGED_CONDITION_RETIREMENT_PURPOSE,
+  completeManagedConditionRedeemFromDatabase,
+  custodyHoldsAvailableConditionProofsFromDatabase,
   ensureState,
-  failManagedConditionRedeemFenced,
-  readDaemonProofOperationFromDatabase,
-  assertExactProofReservationFromDatabase,
-  prepareProofOperationWithExactReservation,
+  failManagedConditionRedeemFromDatabase,
   retainUneconomicConditionProofsFenced,
   type ProofOperationRecord,
+  type StoredProofAsset,
   type StoredProofRecord,
 } from './state.ts'
 import {
   completeManagedConditionRetirement,
+  isManagedConditionRetiredFromDatabase,
   listRetiringManagedConditionBindings,
   loadManagedConditionInventory,
   assertManagedConditionMutationFromDatabase,
   startManagedConditionRetirement,
 } from './managedConditionInventorySqlite.ts'
 import {
-  createWallet,
   resolveCtfConsolidationInputFees,
   restoreOutputGroups,
   type WalletOpsDependencies,
@@ -67,51 +74,199 @@ import {
 
 const RETIREMENT_PAGE_PROOF_MAX = 64
 
-export interface ManagedConditionRetirementEngine {
-  getConditionAttestation(
-    conditionId: string,
-    signal?: AbortSignal,
-  ): Promise<ConditionAttestationResponse | null>
+/** The owner of the locked wallet rows of an uneconomic page. No operation has this id. */
+const UNECONOMIC_RETENTION_PREFIX = 'retained:'
+
+/** The RPC code of a condition retirement without a verified result. Nothing is saved. */
+export const CONDITION_RETIREMENT_RESULT_UNAVAILABLE_CODE =
+  'condition-retirement-result-unavailable'
+
+/**
+ * The daemon cannot read a verified result of this condition. A retirement
+ * saves its verified result before the first redeem, so it cannot start
+ * without one. The refusal saves nothing. A later command reads the result again.
+ */
+export class ConditionRetirementResultUnavailableError extends Error {
+  readonly code = CONDITION_RETIREMENT_RESULT_UNAVAILABLE_CODE
 }
 
+/** The RPC code of a condition retirement that custody cannot redeem. Nothing is saved. */
+export const CONDITION_RETIREMENT_CUSTODY_INCOMPLETE_CODE =
+  'condition-retirement-custody-incomplete'
+
+/**
+ * Custody does not hold some available position of this condition. A
+ * retirement redeems only through custody, so it does not start. The
+ * refusal saves nothing.
+ */
+export class ConditionRetirementCustodyIncompleteError extends Error {
+  readonly code = CONDITION_RETIREMENT_CUSTODY_INCOMPLETE_CODE
+  constructor() {
+    super(
+      'custody does not hold every position of this condition, so the retirement does not start',
+    )
+  }
+}
+
+export interface ConditionRetirementResult {
+  readonly conditionId: string
+  readonly error: string | null
+}
+
+export interface ResolvedConditionDiscovery {
+  /** The conditions that the scan retired, or whose started retirement failed. */
+  readonly results: ConditionRetirementResult[]
+  /**
+   * The held conditions whose oracle result is due but not verified yet. The
+   * announced maturity has passed, the engine reported a close, or the mint
+   * reports a result without verifiable evidence. A later scan reads them again.
+   */
+  readonly awaitingAttestation: string[]
+  /**
+   * The conditions that failed before a retirement started, for example
+   * because the mint did not answer. Nothing is unfinished, so they do not
+   * hold the funds commands. A later scan reads them again.
+   */
+  readonly discoveryFailures: ConditionRetirementResult[]
+  /** The earliest announced maturity of a held condition that is not due yet. */
+  readonly nextMaturityMs: number | null
+}
+
+/**
+ * Retire each held condition whose result the daemon can verify without the
+ * engine. The mint record comes first. Then, for a condition that is due,
+ * the oracle attestation on the relays. The engine close event is only a hint
+ * that a condition can be due before its announced maturity.
+ */
 export async function retireResolvedDaemonConditions(input: {
   readonly profile: DaemonProfile
   readonly secrets: WalletOpsSecrets
   readonly fence: CustodyScopeFence
-  readonly engine: ManagedConditionRetirementEngine
+  readonly resolution: DaemonConditionResolution
   readonly walletDependencies?: WalletOpsDependencies
-}): Promise<Array<{ conditionId: string; error: string | null }>> {
-  const conditionIds = [
-    ...new Set(
-      (await ensureState()).wallet.proofs.flatMap((record) =>
-        record.asset.kind === 'Outcome' ? [record.asset.conditionId] : [],
-      ),
-    ),
-  ].sort()
-  const results: Array<{ conditionId: string; error: string | null }> = []
-  for (const conditionId of conditionIds) {
+  readonly resolutionReadTimeoutMs?: number
+  /** The conditions that the engine reported closed. */
+  readonly closedConditionIds?: ReadonlySet<string>
+  readonly nowMs?: number
+}): Promise<ResolvedConditionDiscovery> {
+  const nowMs = input.nowMs ?? Date.now()
+  const results: ConditionRetirementResult[] = []
+  const awaitingAttestation: string[] = []
+  const discoveryFailures: ConditionRetirementResult[] = []
+  let nextMaturityMs: number | null = null
+  for (const conditionId of await heldConditionIds(input.profile.mintUrl)) {
+    const due = (maturityEpoch: number) =>
+      input.closedConditionIds?.has(conditionId) === true || maturityEpoch * 1000 <= nowMs
     try {
-      const attestation = await input.engine.getConditionAttestation(conditionId)
-      if (attestation === null) continue
-      await retireDaemonConditionInventory({
-        ...input,
+      const read = await readResolutionWithin(
+        input.resolution,
         conditionId,
-        acknowledge: true,
-        intentKind: 'daemon-standing-policy',
-        engine: { getConditionAttestation: async () => attestation },
-      })
-      results.push({ conditionId, error: null })
+        input.resolutionReadTimeoutMs ?? CONDITION_RESOLUTION_READ_TIMEOUT_MS,
+        due,
+      )
+      const state = read.state
+      switch (state.status) {
+        case 'resolved':
+          await retireDaemonConditionInventory({
+            ...input,
+            conditionId,
+            acknowledge: true,
+            intentKind: 'daemon-standing-policy',
+            resolution: { read: async () => read },
+          })
+          results.push({ conditionId, error: null })
+          break
+        case 'pending':
+          if (due(read.maturityEpoch)) awaitingAttestation.push(conditionId)
+          else nextMaturityMs = Math.min(nextMaturityMs ?? Infinity, read.maturityEpoch * 1000)
+          break
+        case 'unverified':
+          // The mint reports a result. Its evidence can become readable later.
+          awaitingAttestation.push(conditionId)
+          break
+        case 'refused':
+          // The mint does not redeem this condition by an oracle result. Nothing to retry.
+          break
+        default:
+          assertNever(state)
+      }
     } catch (error) {
-      results.push({ conditionId, error: boundedErrorText(error) })
+      const failure = { conditionId, error: boundedErrorText(error) }
+      if (await retirementStarted(input.fence, input.profile, conditionId)) results.push(failure)
+      else discoveryFailures.push(failure)
     }
   }
-  return results
+  return { results, awaitingAttestation, discoveryFailures, nextMaturityMs }
 }
 
+/** A retirement started when its inventory is `retiring`. Then its work is unfinished. */
+async function retirementStarted(
+  fence: CustodyScopeFence,
+  profile: DaemonProfile,
+  conditionId: string,
+): Promise<boolean> {
+  const inventory = await loadManagedConditionInventory(
+    inventoryBinding(fence, profile, canonicalConditionId(conditionId)),
+  )
+  return inventory?.state.state === 'retiring'
+}
+
+async function readResolutionWithin(
+  resolution: DaemonConditionResolution,
+  conditionId: string,
+  timeoutMs: number,
+  readRelays: (maturityEpoch: number) => boolean,
+): Promise<ConditionResolution> {
+  const controller = new AbortController()
+  const timer = setTimeout(
+    () => controller.abort(new Error('condition resolution read timed out')),
+    timeoutMs,
+  )
+  try {
+    const read = resolution.read(conditionId, { signal: controller.signal, readRelays })
+    // A reader that ignores the signal still cannot hold the scan.
+    return await Promise.race([
+      read,
+      new Promise<never>((_resolve, reject) => {
+        if (controller.signal.aborted) reject(controller.signal.reason)
+        controller.signal.addEventListener('abort', () => reject(controller.signal.reason), {
+          once: true,
+        })
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * The conditions of which the wallet holds an available outcome proof. A
+ * retirement redeems only these proofs. Retired, retained and locked rows are
+ * history, so the scan does not grow with them.
+ */
+async function heldConditionIds(mintUrl: string): Promise<string[]> {
+  const conditionIds = new Set<string>()
+  for (const record of (await ensureState()).wallet.proofs) {
+    if (
+      record.asset.kind === 'Outcome' &&
+      record.state === 'available' &&
+      record.mintUrl === mintUrl
+    ) {
+      conditionIds.add(record.asset.conditionId)
+    }
+  }
+  return [...conditionIds].sort()
+}
+
+/**
+ * Finish the started retirements. Only the mint is read: the frozen
+ * inventory already holds the verified result and its witness.
+ */
 export async function resumeDaemonConditionRetirements(input: {
   readonly profile: DaemonProfile
   readonly secrets: WalletOpsSecrets
   readonly fence: CustodyScopeFence
+  readonly resolution: DaemonConditionResolution
   readonly walletDependencies?: WalletOpsDependencies
 }): Promise<Array<{ conditionId: string; error: string | null }>> {
   const bindings = await listRetiringManagedConditionBindings()
@@ -127,7 +282,6 @@ export async function resumeDaemonConditionRetirements(input: {
         conditionId: binding.conditionId,
         acknowledge: true,
         intentKind: 'explicit-user-command',
-        engine: { getConditionAttestation: async () => null },
       })
       results.push({ conditionId: binding.conditionId, error: null })
     } catch (error) {
@@ -144,17 +298,42 @@ export async function retireDaemonConditionInventory(input: {
   readonly profile: DaemonProfile
   readonly secrets: WalletOpsSecrets
   readonly fence: CustodyScopeFence
-  readonly engine: ManagedConditionRetirementEngine
+  readonly resolution: DaemonConditionResolution
   readonly walletDependencies?: WalletOpsDependencies
 }): Promise<WalletRetireConditionResult> {
   const conditionId = canonicalConditionId(input.conditionId)
   const binding = inventoryBinding(input.fence, input.profile, conditionId)
   const current = await loadManagedConditionInventory(binding)
-  let verified: ReturnType<typeof verifyAttestation> | null = null
+  let verified: ReturnType<typeof verifyResolution> | null = null
+  let currentResolution: () => Promise<ConditionResolution>
   if (current === null) {
-    const attestation = await input.engine.getConditionAttestation(conditionId)
-    if (attestation === null) throw new Error('condition resolution attestation is not available')
-    verified = verifyAttestation(binding, attestation)
+    let read: ConditionResolution
+    try {
+      read = await readResolutionWithin(
+        input.resolution,
+        conditionId,
+        CONDITION_RESOLUTION_READ_TIMEOUT_MS,
+        () => true,
+      )
+    } catch {
+      throw new ConditionRetirementResultUnavailableError(
+        'the condition result could not be read from the mint; try again later',
+      )
+    }
+    if (read.state.status !== 'resolved')
+      throw new ConditionRetirementResultUnavailableError(unavailableResultReason(read.state))
+    verified = verifyResolution(binding, read.registeredAuthority, read.state)
+    currentResolution = async () => read
+  } else {
+    // A started retirement reads only the mint. An unreadable record throws before a new page.
+    currentResolution = once(() =>
+      readResolutionWithin(
+        input.resolution,
+        conditionId,
+        CONDITION_RESOLUTION_READ_TIMEOUT_MS,
+        () => false,
+      ),
+    )
   }
   const resolvedOutcome =
     current === null
@@ -166,13 +345,21 @@ export async function retireDaemonConditionInventory(input: {
     resolvedOutcome,
     input.walletDependencies,
   )
-  if (!input.acknowledge) return result(conditionId, 'preview', preview)
+  const assertStartable = (database: DatabaseSync) => {
+    if (!custodyHoldsAvailableConditionProofsFromDatabase(database, binding))
+      throw new ConditionRetirementCustodyIncompleteError()
+  }
+  if (!input.acknowledge) {
+    if (current === null) await createDaemonStateSqliteSession(profileDir()).read(assertStartable)
+    return result(conditionId, 'preview', preview)
+  }
 
   let persisted = current
   if (persisted === null) {
     persisted = await startManagedConditionRetirement({
       fence: input.fence,
       binding,
+      assertStartable,
       resolution: verified!.resolution,
       intent: createManagedConditionRetirementIntent({
         binding,
@@ -189,11 +376,11 @@ export async function retireDaemonConditionInventory(input: {
   if (persisted.state.state !== 'retiring') {
     throw new Error('managed condition retirement state is invalid')
   }
-  await resumePreparedRetirementOperations({ ...input, persisted })
+  await resumePreparedRetirementOperations({ ...input, persisted, currentResolution })
   while (true) {
     const page = await nextRetirementPage(conditionId, input.profile.mintUrl)
     if (page === null) break
-    await redeemRetirementPage({ ...input, persisted, page })
+    await redeemRetirementPage({ ...input, persisted, page, currentResolution })
   }
   await completeManagedConditionRetirement({
     fence: input.fence,
@@ -203,21 +390,27 @@ export async function retireDaemonConditionInventory(input: {
   return result(conditionId, 'retired', preview)
 }
 
+function once<T>(read: () => Promise<T>): () => Promise<T> {
+  let value: Promise<T> | undefined
+  return () => (value ??= read())
+}
+
 async function resumePreparedRetirementOperations(input: {
-  readonly engine?: ManagedConditionRetirementEngine
   readonly conditionId: string
   readonly profile: DaemonProfile
   readonly secrets: WalletOpsSecrets
   readonly fence: CustodyScopeFence
   readonly walletDependencies?: WalletOpsDependencies
   readonly persisted: NonNullable<Awaited<ReturnType<typeof loadManagedConditionInventory>>>
+  /** The current mint record. A page is prepared only when the mint can redeem it. */
+  readonly currentResolution: () => Promise<ConditionResolution>
 }): Promise<void> {
   const operations = Object.values((await ensureState()).proofOperations)
     .filter((operation) => operation.kind === 'ctf-redeem' && operation.state === 'prepared')
     .sort((left, right) => left.operationId.localeCompare(right.operationId))
   for (const operation of operations) {
     if (
-      operation.metadata.purpose !== 'managed-condition-retirement' ||
+      operation.metadata.purpose !== MANAGED_CONDITION_RETIREMENT_PURPOSE ||
       operation.metadata.conditionId !== input.conditionId
     ) {
       continue
@@ -235,7 +428,6 @@ async function resumePreparedRetirementOperations(input: {
 }
 
 async function redeemRetirementPage(input: {
-  readonly engine?: ManagedConditionRetirementEngine
   readonly conditionId: string
   readonly profile: DaemonProfile
   readonly secrets: WalletOpsSecrets
@@ -243,6 +435,8 @@ async function redeemRetirementPage(input: {
   readonly walletDependencies?: WalletOpsDependencies
   readonly persisted: NonNullable<Awaited<ReturnType<typeof loadManagedConditionInventory>>>
   readonly page: RetirementPage
+  /** The current mint record. A page is prepared only when the mint can redeem it. */
+  readonly currentResolution: () => Promise<ConditionResolution>
 }): Promise<void> {
   const resolution = retirementResolution(input.persisted)
   const operationId = retirementOperationId({
@@ -252,7 +446,6 @@ async function redeemRetirementPage(input: {
     keysetId: input.page.keysetId,
     proofs: input.page.proofs,
   })
-  const reservationId = operationId
   const asset = {
     kind: 'Outcome' as const,
     conditionId: input.conditionId,
@@ -260,31 +453,28 @@ async function redeemRetirementPage(input: {
     baseAsset: 'sat' as const,
     unit: 'msat' as const,
   }
-  const originalWallet = createWallet(
-    input.profile.mintUrl,
-    input.secrets,
-    input.walletDependencies ?? {},
-    'sat',
-    'msat',
-  ) as unknown as RedeemWallet
+  const purpose = retirementPurpose({
+    operationId,
+    asset,
+    fence: input.fence,
+    persisted: input.persisted,
+  })
   const preparation = createSpeculativeRedeemPreparation({
     operationId,
     mintUrl: input.profile.mintUrl,
     seed: Buffer.from(input.secrets.walletSeedHex, 'hex'),
     fence: input.fence,
-    wallet: originalWallet,
+    wallet: fencedRedeemWallet(input, input.profile.mintUrl, operationId, purpose.authority),
   })
   const wallet = preparation.wallet
-  const store = retirementOperationStore({
-    fence: input.fence,
-    reservationId,
+  const store = createCustodyRedeemOperationStore(
+    input,
+    operationId,
     asset,
-    persisted: input.persisted,
     wallet,
     preparation,
-    injectFault: input.walletDependencies?.injectCustodyFault,
-    observe: input.walletDependencies?.observeRedeemPrepared,
-  })
+    purpose,
+  )
   const existing = await store.getProofOperation(operationId)
   let context = existing?.metadata.oracleResolutionContext as
     | ConditionOracleResolutionContext
@@ -293,23 +483,12 @@ async function redeemRetirementPage(input: {
     | readonly DurableCustodyMintKeysetAuthority[]
     | undefined
   if (existing === null) {
-    const optional = await resolveDaemonConditionOracleEvidence({
-      profile: input.profile,
-      fence: input.fence,
-      conditionId: input.conditionId,
-      engine: input.engine ?? { getConditionAttestation: async () => null },
-      wallet,
-    })
-    if (optional.evidence.status === 'verified') {
-      const candidate = optional.evidence.context
-      const verified = verifyDlcConditionResolution(
-        candidate.registered,
-        candidate.registered,
-        candidate.evidence,
-      )
-      if (verified.evidenceFingerprint !== resolution.evidenceFingerprint)
-        throw new Error('retirement current evidence differs from frozen inventory resolution')
-      context = candidate
+    // Prepare a new page only when the mint can redeem it. An unreadable mint record throws here.
+    const current = await input.currentResolution()
+    context = frozenRetirementContext(input, current.registeredAuthority)
+    if (context === undefined) {
+      assertMintRecordsOutcome(current.state, resolution.resolvedOutcome)
+    } else {
       inputKeysets = [
         await readNativePositionClaimInputKeyset(
           input.profile.mintUrl,
@@ -349,125 +528,215 @@ async function redeemRetirementPage(input: {
       proofs: input.page.proofs,
       mintUrl: input.profile.mintUrl,
       asset,
-      retentionId: `retained:${operationId}`,
+      retentionId: `${UNECONOMIC_RETENTION_PREFIX}${operationId}`,
       mutation: { fence: input.fence, observedAtMs: Date.now() },
     })
   }
 }
 
-function retirementOperationStore(input: {
-  readonly wallet: RedeemWallet
-  readonly preparation: ReturnType<typeof createSpeculativeRedeemPreparation>
-  readonly injectFault?: WalletOpsDependencies['injectCustodyFault']
-  readonly observe?: WalletOpsDependencies['observeRedeemPrepared']
+/**
+ * True when a locked wallet row is history of a retired condition: an input of
+ * a losing page or of an uneconomic page. A retired condition has no unfinished
+ * work, so no operation can use the row. Valid only in the caller's
+ * synchronous database snapshot.
+ */
+export function isRetiredConditionProofFromDatabase(
+  database: DatabaseSync,
+  scopeId: string,
+  proof: StoredProofRecord,
+): boolean {
+  const owner = proof.reservedBy
+  if (
+    proof.state !== 'locked' ||
+    owner === undefined ||
+    proof.retirement !== undefined ||
+    proof.asset.kind !== 'Outcome' ||
+    proof.asset.unit !== 'msat'
+  )
+    return false
+  // A losing page locks its exact reserved inputs, so its owner is a failed page.
+  if (
+    !owner.startsWith(UNECONOMIC_RETENTION_PREFIX) &&
+    database
+      .prepare(
+        `SELECT 1 FROM target_proof_operations
+         WHERE scope_id = ? AND operation_id = ? AND normalized_mint = ? AND kind = 'ctf-redeem'
+           AND purpose = ? AND state = 'failed' AND failure_code = 13015`,
+      )
+      .get(scopeId, owner, proof.mintUrl, MANAGED_CONDITION_RETIREMENT_PURPOSE) === undefined
+  )
+    return false
+  return isManagedConditionRetiredFromDatabase(database, {
+    scopeId,
+    normalizedMint: proof.mintUrl,
+    unit: 'msat',
+    conditionId: proof.asset.conditionId,
+    canonicalParentCollectionId: null,
+  })
+}
+
+/**
+ * The redemption context of a started retirement: its frozen witness, verified
+ * again against the current mint registration. A witness that does not verify
+ * is omitted, so the mint must use its recorded result. A changed authority
+ * stops the retirement.
+ */
+function frozenRetirementContext(
+  input: {
+    readonly conditionId: string
+    readonly profile: DaemonProfile
+    readonly fence: CustodyScopeFence
+    readonly persisted: NonNullable<Awaited<ReturnType<typeof loadManagedConditionInventory>>>
+  },
+  registered: RegisteredConditionAuthority,
+): ConditionOracleResolutionContext | undefined {
+  const resolution = retirementResolution(input.persisted)
+  const binding = inventoryBinding(input.fence, input.profile, input.conditionId)
+  let verified: ReturnType<typeof verifiedConditionEvidence>
+  try {
+    verified = verifiedConditionEvidence(
+      binding,
+      registered,
+      resolution.resolvedOutcome,
+      JSON.parse(input.persisted.oracleWitness),
+    )
+  } catch {
+    return undefined
+  }
+  const current = verifyDlcConditionResolution(
+    binding,
+    verified.context.registered,
+    verified.context.evidence,
+  )
+  if (
+    current.evidenceFingerprint !== resolution.evidenceFingerprint ||
+    current.authorityId !== resolution.authorityId
+  )
+    throw new Error('retirement current evidence differs from frozen inventory resolution')
+  return verified.context
+}
+
+/**
+ * Without a witness the mint redeems only by its recorded result (NUT-CTF
+ * redemption rule 4). Prepare such a page only when the mint records the frozen
+ * outcome. Otherwise the operation could never finish, and the unfinished
+ * retirement would hold the funds commands.
+ */
+function assertMintRecordsOutcome(state: ConditionResolution['state'], outcome: string): void {
+  switch (state.status) {
+    case 'resolved':
+      if (state.source === 'mint' && state.attestedOutcome === outcome) return
+      break
+    case 'unverified':
+      if (state.reportedOutcome === outcome) return
+      break
+    case 'pending':
+    case 'refused':
+      break
+    default:
+      assertNever(state)
+  }
+  throw new Error('condition retirement has no verified witness and no mint result to redeem')
+}
+
+/**
+ * A retirement page redeems through the custody redeem path of a claim. It
+ * keeps its own target writers and the authority of its retiring inventory.
+ * The custody operation id comes from the target id, so no link row is saved.
+ */
+function retirementPurpose(input: {
+  readonly operationId: string
+  readonly asset: Extract<StoredProofAsset, { kind: 'Outcome' }>
   readonly fence: CustodyScopeFence
-  readonly reservationId: string
-  readonly asset: Extract<StoredProofRecord['asset'], { kind: 'Outcome' }>
   readonly persisted: NonNullable<Awaited<ReturnType<typeof loadManagedConditionInventory>>>
-}): CtfProofOperationStore {
+}): CustodyRedeemPurpose {
   const state = input.persisted.state
   if (state.state !== 'retiring') throw new Error('retirement operation requires retiring state')
   const managedConditionOperationAuthority = {
-    operationId: input.reservationId,
+    operationId: input.operationId,
     scopeId: input.fence.scopeId,
     inventoryRevisionAtBind: state.revision,
     purpose: 'retirement-redemption' as const,
     resolutionEvidenceFingerprint: state.resolution.evidenceFingerprint,
     retirementIntentId: state.retirementIntent.intentId,
   }
+  const label = 'condition retirement'
   return {
-    getProofOperation: async (operationId) =>
-      withDurableCustodyFencedRead(
-        createDaemonStateSqliteSession(profileDir()),
-        input.fence,
-        Date.now(),
-        (database) => {
-          if (operationId !== input.reservationId)
-            throw new Error('retirement operation identity is foreign')
-          const operation = readDaemonProofOperationFromDatabase(database, operationId)
-          if (operation === null) return null
-          if (
-            operation.mintUrl !== state.normalizedMint ||
-            operation.metadata.conditionId !== input.asset.conditionId ||
-            operation.metadata.outcomeSetId !== input.asset.outcomeSetId ||
-            operation.kind !== 'ctf-redeem' ||
-            operation.metadata.purpose !== 'managed-condition-retirement' ||
-            operation.metadata.reservationId !== input.reservationId ||
-            !isDeepStrictEqual(
-              operation.metadata.managedConditionOperationAuthority,
-              managedConditionOperationAuthority,
-            )
-          )
-            throw new Error('retirement saved owner authority is foreign')
-          assertManagedConditionMutationFromDatabase(
-            database,
-            {
-              scopeId: input.fence.scopeId,
-              normalizedMint: operation.mintUrl,
-              unit: 'msat',
-              conditionId: input.asset.conditionId,
-              canonicalParentCollectionId: null,
-            },
-            { kind: 'retirement-redemption', authority: managedConditionOperationAuthority },
-          )
-          if (operation.state === 'prepared')
-            assertExactProofReservationFromDatabase(database, {
-              ...operation,
-              reservationId: input.reservationId,
-              asset: input.asset,
-            })
-          return operation as CtfProofOperationRecord
-        },
-        { snapshot: true },
-      ),
-    prepareProofOperation: async (operation) => {
-      const keyset = await getActiveRegularKeyset(input.wallet, 'msat')
-      if (keyset.id !== operation.metadata?.regularKeysetId)
-        throw new Error('retirement exact regular keyset is foreign')
-      const regularOutputKeysetAuthority: DurableCustodyMintKeysetAuthority = {
-        canonicalMintUrl: operation.mintUrl,
-        id: keyset.id,
-        unit: 'msat',
-        keys: keyset.keys,
-        inputFeePpk: keyset.input_fee_ppk ?? 0,
-        finalExpiry: keyset.final_expiry ?? null,
-        identity: { kind: 'regular' },
-      }
-      await input.observe?.('retirement', structuredClone(operation))
-      const prepared = (await prepareProofOperationWithExactReservation(
-        {
-          ...operation,
-          reservationId: input.reservationId,
-          asset: input.asset,
-          metadata: {
-            ...operation.metadata,
-            regularOutputKeysetAuthority,
-            purpose: 'managed-condition-retirement',
-            reservationId: input.reservationId,
-            managedConditionOperationAuthority,
-          },
-        },
-        { fence: input.fence, observedAtMs: Date.now() },
-        undefined,
-        input.preparation.beforePrepare,
-        input.injectFault,
-      )) as CtfProofOperationRecord
-      input.preparation.prepared()
-      return prepared
+    label,
+    observeStage: 'retirement',
+    admissionPrefix: 'condition-retirement',
+    authority: {
+      purpose: MANAGED_CONDITION_RETIREMENT_PURPOSE,
+      reservationId: input.operationId,
+      inputAsset: input.asset,
+      successorAssets: { regular: { kind: 'sats', baseAsset: 'sat', unit: 'msat' } },
     },
-    markProofOperationCompleted: async (operationId, completion) =>
-      (await completeManagedConditionRedeemFenced(operationId, completion, {
-        fence: input.fence,
-        observedAtMs: Date.now(),
-      })) as CtfProofOperationRecord,
-    markProofOperationFailed: async (operationId, message, evidence) =>
-      (await failManagedConditionRedeemFenced(
-        operationId,
-        message,
-        evidence as AuthenticatedCtfRedeemTerminalEvidence,
-        { fence: input.fence, observedAtMs: Date.now() },
-      )) as CtfProofOperationRecord,
+    targetMetadata: { managedConditionOperationAuthority },
+    assertTarget: (operation) => {
+      if (
+        operation.operationId !== input.operationId ||
+        operation.kind !== 'ctf-redeem' ||
+        operation.mintUrl !== state.normalizedMint ||
+        operation.metadata.purpose !== MANAGED_CONDITION_RETIREMENT_PURPOSE ||
+        operation.metadata.conditionId !== input.asset.conditionId ||
+        operation.metadata.outcomeSetId !== input.asset.outcomeSetId ||
+        operation.metadata.reservationId !== input.operationId ||
+        !isDeepStrictEqual(
+          operation.metadata.managedConditionOperationAuthority,
+          managedConditionOperationAuthority,
+        )
+      )
+        throw new Error('retirement saved owner authority is foreign')
+    },
+    readCustody: (database, fence, target) => {
+      assertManagedConditionMutationFromDatabase(
+        database,
+        {
+          scopeId: fence.scopeId,
+          normalizedMint: state.normalizedMint,
+          unit: 'msat',
+          conditionId: input.asset.conditionId,
+          canonicalParentCollectionId: null,
+        },
+        { kind: 'retirement-redemption', authority: managedConditionOperationAuthority },
+      )
+      return readCustodyRedeemOperation(database, {
+        scopeId: fence.scopeId,
+        custodyOperationId: retirementCustodyOperationId(fence.scopeId, target.operationId),
+        target,
+        asset: input.asset,
+        label,
+      })
+    },
+    linkCustody: (_database, scopeId, targetOperationId, custodyOperationId) => {
+      if (custodyOperationId !== retirementCustodyOperationId(scopeId, targetOperationId))
+        throw new Error('condition retirement custody operation id is foreign')
+    },
+    completeTarget: completeManagedConditionRedeemFromDatabase,
+    afterComplete: (database, { operationId, regular, context }) => {
+      writeNativeCompletedActivity(database, {
+        scopeId: context.fence.scopeId,
+        sourceKind: 'condition-retirement',
+        sourceId: operationId,
+        type: 'payout_claimed',
+        amountMsat: creditedProofAmountMsat(regular, 'msat'),
+        completedAtMs: context.observedAtMs,
+        txId: operationId,
+      })
+    },
+    failTarget: failManagedConditionRedeemFromDatabase,
   }
+}
+
+/**
+ * The custody operation of a retirement page. The custody record binds the
+ * target id as its retained key and as its activity, as a convert does.
+ */
+function retirementCustodyOperationId(scopeId: string, targetOperationId: string): string {
+  return deriveDurableCustodyOperationId(scopeId, {
+    retainedOperationKey: targetOperationId,
+    binding: { kind: 'wallet', activityId: targetOperationId, stage: 'ctf-redeem' },
+  })
 }
 
 async function nextRetirementPage(
@@ -553,30 +822,29 @@ function proofMatchesOutcome(record: StoredProofRecord, outcome: string): boolea
   return record.asset.kind === 'Outcome' && record.asset.outcomeSetId.split('|').includes(outcome)
 }
 
-export function verifyDaemonConditionAttestation(
-  fence: CustodyScopeFence,
-  profile: DaemonProfile,
-  conditionId: string,
-  response: ConditionAttestationResponse,
-): { resolution: ReturnType<typeof verifyDlcConditionResolution>; oracleWitness: string } {
-  return verifyAttestation(
-    inventoryBinding(fence, profile, canonicalConditionId(conditionId)),
-    response,
-  )
+/** Why a condition has no verified result with which a retirement can start. */
+function unavailableResultReason(
+  state: Exclude<ConditionResolution['state'], { status: 'resolved' }>,
+): string {
+  switch (state.status) {
+    case 'pending':
+      return 'the condition has no verified result yet; try again later'
+    case 'unverified':
+      return 'the mint reports a result without verified oracle evidence; try again later'
+    case 'refused':
+      return `the mint does not redeem this condition by an oracle result (${state.mintStatus})`
+    default:
+      return assertNever(state)
+  }
 }
 
-function verifyAttestation(
+function verifyResolution(
   binding: ManagedConditionInventoryBinding,
-  response: ConditionAttestationResponse,
+  registeredAuthority: RegisteredConditionAuthority,
+  state: Extract<ConditionResolution['state'], { status: 'resolved' }>,
 ): { resolution: ReturnType<typeof verifyDlcConditionResolution>; oracleWitness: string } {
-  if (canonicalConditionId(response.conditionId) !== binding.conditionId) {
-    throw new Error('condition attestation response is foreign')
-  }
-  const prepared = prepareDlcConditionResolutionEvidence(
-    response.attestedOutcome,
-    response.oracleWitness,
-  )
-  const registered = bindRegisteredDlcConditionAuthority(binding, response.registeredAuthority)
+  const prepared = prepareDlcConditionResolutionEvidence(state.attestedOutcome, state.oracleWitness)
+  const registered = bindRegisteredDlcConditionAuthority(binding, registeredAuthority)
   return {
     resolution: verifyDlcConditionResolution(binding, registered, prepared.evidence),
     oracleWitness: prepared.canonicalOracleWitness,
@@ -686,4 +954,8 @@ interface RetirementPreview {
   readonly grossAmountSubunits: number
   readonly retainedAmountSubunits: number
   readonly estimatedInputFeeSubunits: number
+}
+
+function assertNever(value: never): never {
+  throw new Error(`unhandled condition resolution state: ${JSON.stringify(value)}`)
 }

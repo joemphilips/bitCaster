@@ -18,7 +18,10 @@ import {
   type Proof,
   type SerializedBlindedSignature,
 } from "@cashu/cashu-ts";
-import { runDurableWalletMeltOperation } from "@bitcaster/client-sdk/durableWalletMelt";
+import {
+  runDurableWalletMeltOperation,
+  type DurableWalletMeltUnpaidReason,
+} from "@bitcaster/client-sdk/durableWalletMelt";
 import {
   assertDurableCustodyMintOperationAuthority,
   prepareDurableCustodyMintOperationAuthority,
@@ -35,7 +38,7 @@ import {
 } from "@bitcaster/client-sdk/durableCustody";
 import {
   createDurableCustodyProofOperation,
-  bindDurableCustodyProofOperation,
+  bindNewDurableCustodyProofOperation,
 } from "@bitcaster/client-sdk/durableCustodyProofOperationRecord";
 import {
   requireDurableWalletOperationFromCustody,
@@ -54,6 +57,8 @@ import {
   BrowserDurableCustodyAdapter,
   createBrowserCustodyProofRow,
 } from "../stores/durable-custody-db";
+import { assertNewWalletOperationFits } from "@bitcaster/client-sdk/walletOperationSize";
+import { localizedWalletOperationRefusal } from "./walletOperationRefusal";
 import { db, type BitcasterDB, type StoredProof } from "../stores/proof-db";
 
 const SCOPE_LEASE_MS = 10 * 60 * 1_000;
@@ -76,6 +81,11 @@ interface BrowserMeltProtocolInput {
 }
 
 export interface BrowserDurableWalletMeltWallet {
+  selectProofsToSend(
+    proofs: Proof[],
+    amountToSend: Amount,
+    includeFees: boolean,
+  ): { readonly send: Proof[] };
   prepareMelt(
     method: string,
     quote: MeltQuoteResponse,
@@ -131,10 +141,13 @@ export interface BrowserDurableWalletMeltInput {
   readonly context: BrowserDurableWalletMeltContext;
 }
 
-export interface BrowserDurableWalletMeltResult {
-  readonly paid: boolean;
-  readonly change: readonly Proof[];
-}
+export type BrowserDurableWalletMeltResult =
+  | { readonly paid: true; readonly change: readonly Proof[] }
+  | {
+      readonly paid: false;
+      readonly unpaidReason: DurableWalletMeltUnpaidReason;
+      readonly change: readonly [];
+    };
 
 export async function meltBrowserDurableWallet(
   input: BrowserDurableWalletMeltInput,
@@ -271,7 +284,10 @@ async function runMeltWithOwner(
 
   if (snapshot === null) {
     const database = input.context.database ?? db;
-    const canonicalProofs = await canonicalMeltProofs(adapter, scope, input);
+    const canonicalProofs = selectMeltProofs(
+      input,
+      await canonicalMeltProofs(adapter, scope, input),
+    );
     const selected = input.wallet.getKeyset();
     const hasChange =
       canonicalProofs.reduce((sum, proof) => sum + Amount.from(proof.amount).toBigInt(), 0n) >
@@ -502,7 +518,7 @@ async function persistMeltPreparation(input: {
           ],
         },
         (transaction) =>
-          bindDurableCustodyProofOperation(
+          bindNewDurableCustodyProofOperation(
             transaction,
             input.binding.record,
             input.binding.artifacts,
@@ -597,7 +613,14 @@ async function runMeltProtocolWithSnapshot(
         releaseUnpaidMelt({ scope, adapter, owner, now, record: snapshot.record }),
     },
   });
-  return { paid: result.state === "paid", change: result.proofs };
+  switch (result.state) {
+    case "paid":
+      return { paid: true, change: result.proofs };
+    case "unpaid":
+      return { paid: false, unpaidReason: result.unpaidReason, change: [] };
+    default:
+      return assertNever(result);
+  }
 }
 
 async function stageAndApplyMeltChange(input: {
@@ -675,6 +698,25 @@ async function canonicalMeltProofs(
       return deserializeDurableCustodyProofArtifact({ schemaVersion: 1, ...material });
     }),
   );
+}
+
+/** Pay with the proofs that the invoice needs. The rest of the wallet stays selectable. */
+function selectMeltProofs(input: BrowserDurableWalletMeltInput, proofs: Proof[]): Proof[] {
+  const target = Amount.from(input.quote.amount).add(Amount.from(input.quote.fee_reserve));
+  const selected = input.wallet.selectProofsToSend(proofs, target, true).send;
+  if (selected.length === 0) throw new Error("Not enough proofs to cover amount + fee");
+  const overage = selected.reduce(
+    (sum, proof) => sum + Amount.from(proof.amount).toBigInt(),
+    -Amount.from(input.quote.amount).toBigInt(),
+  );
+  // The mint returns an unused reserve in at most one blank output for each bit of the overage.
+  try {
+    assertNewWalletOperationFits(selected, overage.toString(2).length);
+  } catch (error) {
+    throw localizedWalletOperationRefusal(error, "smaller-amount");
+  }
+  const secrets = new Set(selected.map(({ secret }) => secret));
+  return proofs.filter(({ secret }) => secrets.has(secret));
 }
 
 function createMeltBinding(
@@ -1107,4 +1149,8 @@ async function claimOwner(
 
 function ownerAt(owner: DurableCustodyOwnerAuthorization, observedAtMs: number) {
   return { ...owner, observedAtMs };
+}
+
+function assertNever(value: never): never {
+  throw new Error(`unsupported browser wallet melt result: ${JSON.stringify(value)}`);
 }

@@ -52,7 +52,10 @@ import {
   serializeDurableCustodyOutput,
   type DurableCustodyProofOperationInput,
 } from "@bitcaster/client-sdk/durableCustodyProofOperation";
-import { bindDurableCustodyProofOperation } from "@bitcaster/client-sdk/durableCustodyProofOperationRecord";
+import {
+  bindDurableCustodyProofOperation,
+  bindNewDurableCustodyProofOperation,
+} from "@bitcaster/client-sdk/durableCustodyProofOperationRecord";
 import {
   prepareDurableCustodyVerifiedMintResult,
   readDurableCustodyVerifiedMintResult,
@@ -84,7 +87,9 @@ import {
   assertCtfRangeEngineResultMatchesPersistedArtifact,
   CtfRangeRecoveryTransportError,
   CtfRangeMintRecoveryAdapter,
+  checkCtfRangeInputProofStates,
   decodeCtfRangeEngineResult,
+  type CtfRangeProofStateClient,
   readAppliedCtfRangeEngineResult,
   restoreDurableCtfRangeRefundOutputs,
   verifyDurableCtfRangeRefundSignatures,
@@ -121,6 +126,7 @@ import {
   classifyCtfRangeSourceRecovery,
   type CtfRangeSourceRecoveryDecision,
 } from "@bitcaster/client-sdk/ctfRangeSourceRecovery";
+import { classifyExactInputStates } from "@bitcaster/client-sdk/exactInputStates";
 import {
   MINT_OUTPUT_REUSE_REFUSAL_CODES,
   classifyCashuMintFailure,
@@ -152,7 +158,6 @@ import {
   decodeCtfRangeOrderPreparationFromRecord,
   planPersistedCtfRangeOrderAuthorization,
   settlementCapabilityWorkFacts,
-  validateAndProjectCtfRangeSettlementCapabilityResponse,
   type CtfRangeOrderRequest,
   type CtfRangeReviewedMintFacts,
   type PersistedCtfRangeOrderPreparation,
@@ -168,15 +173,14 @@ import {
   recoverCtfRangeOrderRequest,
 } from "@bitcaster/client-sdk/ctfRangeOrderAdmission";
 import {
-  EngineClientError,
   classifyOrderSubmissionFailure,
+  OrderQuoteRefreshWaitStopped,
   type CreateSettlementCapabilityRequest,
   type OrderLookupResponse,
   type NostrKind1Event,
   type OrderStatusResponse,
   type SettlementCapabilityResultResponse,
   type SettlementCapabilityAdmissionPolicyResponse,
-  type SettlementCapabilityResponse,
   type SubmitOrderRequest,
   type SubmitOrderResponse,
   type SubmitOrderOptions,
@@ -203,7 +207,6 @@ import {
   browserMixedSourcePredecessorProofRows,
   type BrowserRangeSourceResult,
   browserRangeJournalIdentity,
-  browserRangeCapabilityRequestFromSnapshot,
   browserRangeConsolidationOperationFromSnapshot,
   browserRangeConsolidationSuccessorProofRows,
   browserRangeOperationFromSnapshot,
@@ -225,7 +228,6 @@ import {
 } from "./browserCtfRangeOrderSource";
 import {
   bindCtfRangePreparationAdmission,
-  bindCtfRangePreparationCapability,
   appendCtfRangePreparationConsolidationInTransaction,
   readPreparedCtfRangeSells,
   insertCtfRangePreparationInTransaction,
@@ -261,6 +263,12 @@ type BrowserCtfRangeWallet = Omit<CtfRangeSourceWallet, "prepareSwapToSend"> & {
       | Parameters<CtfRangeConsolidationWallet["prepareSwapToSend"]>[3],
   ): Promise<SwapPreview>;
   checkProofsStates(proofs: Array<Pick<Proof, "id" | "secret">>): Promise<ProofState[]>;
+  /** The mint client of the wallet. Its NUT-07 check returns the raw mint response. */
+  readonly mint: {
+    check(
+      payload: Parameters<CtfRangeProofStateClient["check"]>[0],
+    ): ReturnType<CtfRangeProofStateClient["check"]>;
+  };
 };
 type BrowserCtfRangeMintRecovery = Pick<
   CtfRangeMintRecoveryAdapter,
@@ -268,10 +276,6 @@ type BrowserCtfRangeMintRecovery = Pick<
 >;
 
 export interface BrowserCtfRangeEngine {
-  /** The old stage route. Only the recovery of a release 4 `capability-requested` record uses it. */
-  createSettlementCapability(
-    request: CreateSettlementCapabilityRequest,
-  ): Promise<SettlementCapabilityResponse>;
   /** Read-only recovery lookup of an `order-requested` record. It never creates an order. */
   lookupOrderByClientOrderId(
     conditionId: string,
@@ -418,12 +422,15 @@ export interface BrowserCtfRangeOrderCoordinatorDependencies {
  * `awaiting-authorization-expiry` is retry work, not an error. The mint shows
  * every authorization input unspent and the refund path opens at expiry.
  * `awaiting-mint-retry` is an operation whose recovery backoff has not ended.
+ * `awaiting-settlement-result` is a submitted order whose engine settlement can
+ * still give a result at any time, so the next pass does not wait for expiry.
  */
 export type BrowserCtfRangeRecoveryPendingCode =
   | BrowserCtfRangeOrderErrorCode
   | "awaiting-authorization-expiry"
   | "awaiting-mint-retry"
-  | "awaiting-order-confirmation";
+  | "awaiting-order-confirmation"
+  | "awaiting-settlement-result";
 
 /** A bounded mint error code and detail. It never holds proofs or blinded messages. */
 export type BrowserCtfRangeMintError = CashuMintRefusal;
@@ -435,6 +442,12 @@ export interface BrowserCtfRangeRecoveryPage {
     revision: number;
     code: BrowserCtfRangeRecoveryPendingCode;
     mintError?: BrowserCtfRangeMintError;
+    /**
+     * The next time that a mint request of this operation can make progress:
+     * authorization expiry or the end of its backoff. Null when a pass can
+     * make progress at any time.
+     */
+    retryAtMs: number | null;
   }[];
   /**
    * Operations whose automatic replay stopped: after repeated identical
@@ -461,7 +474,8 @@ type BrowserCtfRangeRecordRecoveryOutcome =
   | "recovered"
   | "awaiting-authorization-expiry"
   | "awaiting-mint-retry"
-  | "awaiting-order-confirmation";
+  | "awaiting-order-confirmation"
+  | "awaiting-settlement-result";
 
 export const BROWSER_CTF_RANGE_ORDER_ERROR_CODES = [
   "invalid-order-type",
@@ -568,6 +582,8 @@ export class BrowserCtfRangeOrderError extends Error {
   readonly retryAfterMs: number | null;
   /** True when the wallet released the inputs and ended the order attempt. */
   readonly released: boolean;
+  /** The accepted stop cause, fixed before asynchronous journal updates. */
+  readonly stopCause: "user-cancelled" | null;
   /** A halted earlier operation that the user can retry from this refusal. */
   readonly retry: { readonly scopeId: string; readonly operationId: string } | null;
 
@@ -581,6 +597,7 @@ export class BrowserCtfRangeOrderError extends Error {
       readonly halt?: boolean;
       readonly retryAfterMs?: number | null;
       readonly released?: boolean;
+      readonly stopCause?: "user-cancelled" | null;
       readonly retry?: { readonly scopeId: string; readonly operationId: string } | null;
     } = {},
   ) {
@@ -593,6 +610,7 @@ export class BrowserCtfRangeOrderError extends Error {
     this.halt = details.halt === true;
     this.retryAfterMs = details.retryAfterMs ?? null;
     this.released = details.released === true;
+    this.stopCause = details.stopCause ?? null;
     this.retry = details.retry ?? null;
   }
 }
@@ -606,6 +624,13 @@ const REFUSED_SOURCE_RELEASED_MESSAGE =
  * issued authorization, and a cancelled FOK stays locked until this expiry.
  */
 const BROWSER_IMMEDIATE_ORDER_AUTHORIZATION_LIFETIME_SECONDS = 300;
+
+/**
+ * The mint refuses a refund before authorization expiry by its own clock. A
+ * browser clock that runs a little ahead would send the refund too early, and
+ * that refusal shows a funds-recovery alert. Wait this much after expiry.
+ */
+export const BROWSER_RANGE_REFUND_CLOCK_MARGIN_MS = 3_000;
 
 // Each recovery pass builds a new coordinator, so the tab keeps one schedule.
 // It is a load control: losing it on a reload only allows an earlier read.
@@ -927,6 +952,7 @@ export class BrowserCtfRangeOrderCoordinator {
       // hold an engine result read, apply, or acknowledgement, which send no
       // mint request. A settlement notice wakes those at once.
       let mintDue = true;
+      let mintDueAtMs: number | null = null;
       if (schedule !== undefined) {
         const state = schedule.state(scope.scopeId, operationId, this.#now());
         switch (state.kind) {
@@ -934,6 +960,7 @@ export class BrowserCtfRangeOrderCoordinator {
             break;
           case "waiting":
             mintDue = false;
+            mintDueAtMs = state.nextAttemptAtMs;
             break;
           case "halted":
             // Only a manual retry resumes it. Report it on every pass, so its
@@ -952,18 +979,43 @@ export class BrowserCtfRangeOrderCoordinator {
             recoveredOperationIds.push(operationId);
             break;
           case "awaiting-mint-retry":
+            pending.push({
+              operationId,
+              revision: record.revision,
+              code: outcome,
+              retryAtMs: mintDueAtMs,
+            });
+            break;
           // The lookup backoff spaces engine reads; it is not a mint failure.
           case "awaiting-order-confirmation":
-            pending.push({ operationId, revision: record.revision, code: outcome });
-            break;
-          case "awaiting-authorization-expiry": {
-            const current = await this.#currentPreparation(record);
-            schedule?.recordFailure(scope.scopeId, operationId, this.#now(), {
-              mintError: null,
-              retryAfterMs: null,
-              notAfterMs: decodeCtfRangeOrderPreparationFromRecord(current).expiry * 1_000,
+            pending.push({
+              operationId,
+              revision: record.revision,
+              code: outcome,
+              retryAtMs: null,
             });
-            pending.push({ operationId, revision: current.revision, code: outcome });
+            break;
+          // Every input stays UNSPENT until expiry, so an earlier mint check
+          // cannot make progress. After a mint observation, the mint schedule
+          // waits until expiry plus the clock margin, so no refund starts
+          // early. An order that the engine can still settle keeps the normal
+          // pass, which reads only the engine result and the order status. An
+          // order that cannot settle sleeps until the mint can make progress.
+          case "awaiting-authorization-expiry":
+          case "awaiting-settlement-result": {
+            const current = await this.#currentPreparation(record);
+            const refundAtMs =
+              decodeCtfRangeOrderPreparationFromRecord(current).expiry * 1_000 +
+              BROWSER_RANGE_REFUND_CLOCK_MARGIN_MS;
+            // Without a mint observation in this pass (the mint already
+            // waits), keep the existing mint schedule.
+            if (mintDue) schedule?.recordWait(scope.scopeId, operationId, refundAtMs);
+            pending.push({
+              operationId,
+              revision: current.revision,
+              code: outcome,
+              retryAtMs: expiryWaitRetryAtMs(outcome, refundAtMs),
+            });
             break;
           }
           default:
@@ -1011,6 +1063,7 @@ export class BrowserCtfRangeOrderCoordinator {
           revision: current.revision,
           code: error.code,
           ...(error.mintError === null ? {} : { mintError: error.mintError }),
+          retryAtMs: null,
         });
       }
     }
@@ -1071,23 +1124,10 @@ export class BrowserCtfRangeOrderCoordinator {
       // A definitive refusal committed nothing. The refund opens at expiry.
       case "order-request-rejected":
         break;
+      // A release 4 record whose stage response was lost. The engine no longer
+      // serves the stage route or the reference form, so no request can
+      // create its order. The mint check waits for expiry, then refunds.
       case "capability-requested":
-        if (
-          Math.floor(this.#now() / 1_000) >= decodeCtfRangeOrderPreparationFromRecord(record).expiry
-        ) {
-          break;
-        }
-        try {
-          await this.#recoverRequestedCapability(record, scope);
-        } catch (error) {
-          const preparation = decodeCtfRangeOrderPreparationFromRecord(record);
-          if (
-            !(error instanceof BrowserCtfRangeOrderError) ||
-            Math.floor(this.#now() / 1_000) < preparation.expiry
-          ) {
-            throw error;
-          }
-        }
         break;
       case "capability-bound":
         await this.#discoverBoundOrder(record);
@@ -1187,7 +1227,13 @@ export class BrowserCtfRangeOrderCoordinator {
       }
     }
     if (engineResult === null) {
-      if (!mintDue) return "awaiting-mint-retry";
+      // The mint waits, but the engine can still settle the order: the next
+      // pass reads the engine result again and sends no mint request.
+      if (!mintDue) {
+        return (await this.#submittedOrderCanStillSettle(journalRecord))
+          ? "awaiting-settlement-result"
+          : "awaiting-mint-retry";
+      }
       const observed = await this.#pendingOnRecoveryTransport(() =>
         recovery.loadUncertainRecoveryObservation({
           record: snapshot.record,
@@ -1211,8 +1257,13 @@ export class BrowserCtfRangeOrderCoordinator {
       switch (decision.kind) {
         case "confirmed":
           break;
+        // The inputs stay UNSPENT until expiry, unless the engine settles the
+        // order. An order notice wakes recovery only for an order that this
+        // page submitted, so a found order is read here.
         case "waiting":
-          return "awaiting-authorization-expiry";
+          return (await this.#submittedOrderCanStillSettle(journalRecord))
+            ? "awaiting-settlement-result"
+            : "awaiting-authorization-expiry";
         case "reconciling":
           throw rangeError("recovery-pending");
         case "refundable":
@@ -1510,7 +1561,7 @@ export class BrowserCtfRangeOrderCoordinator {
             tx,
             browserCustodySelection(scope, browserOwnerAt(owner, this.#now()), reservationId, null),
             (transaction) =>
-              bindDurableCustodyProofOperation(transaction, binding.record, binding.artifacts),
+              bindNewDurableCustodyProofOperation(transaction, binding.record, binding.artifacts),
             {
               predecessorProofs: { [reservationId]: predecessors },
               conditionalKeysets: Object.fromEntries(
@@ -2046,7 +2097,7 @@ export class BrowserCtfRangeOrderCoordinator {
               null,
             ),
             (transaction) =>
-              bindDurableCustodyProofOperation(transaction, binding.record, binding.artifacts),
+              bindNewDurableCustodyProofOperation(transaction, binding.record, binding.artifacts),
             {
               predecessorProofs: { [custodyOperationId]: predecessors },
               conditionalKeysets: Object.fromEntries(
@@ -2221,7 +2272,7 @@ export class BrowserCtfRangeOrderCoordinator {
     }
     switch (snapshot.record.operation.result.state) {
       case "none": {
-        const { decision, states } = await this.#classifyUncertainSource(preparation, source);
+        const decision = await this.#classifyUncertainSource(preparation, source);
         switch (decision.kind) {
           case "replay-exact-persisted-operation":
             return this.#completeAndBindSource(
@@ -2255,7 +2306,7 @@ export class BrowserCtfRangeOrderCoordinator {
           case "remain-pending":
             // A mixed reading replays, so that the mint answers with a code.
             // Any coded answer settles the request.
-            if (replaysMixedReading(states)) {
+            if (replaysMixedReading(decision)) {
               return this.#completeAndBindSource(
                 preparation,
                 seed,
@@ -2379,14 +2430,11 @@ export class BrowserCtfRangeOrderCoordinator {
       return;
     }
     if (snapshot.record.operation.result.state !== "none") throw rangeError("recovery-pending");
-    const { decision, states } = await this.#classifyUncertainConsolidation(preparation, operation);
+    const decision = await this.#classifyUncertainConsolidation(preparation, operation);
     let proofs: readonly Proof[];
     // A mixed reading replays, so that the mint answers with a code. Any
     // coded answer settles the request.
-    const kind =
-      decision.kind === "remain-pending" && replaysMixedReading(states)
-        ? "replay-exact-persisted-operation"
-        : decision.kind;
+    const kind = replaysMixedReading(decision) ? "replay-exact-persisted-operation" : decision.kind;
     switch (kind) {
       case "replay-exact-persisted-operation":
         await this.#markConsolidationAttemptedForRecovery(scope, owner, operationId);
@@ -2441,22 +2489,20 @@ export class BrowserCtfRangeOrderCoordinator {
   async #classifyUncertainConsolidation(
     preparation: PersistedCtfRangeOrderPreparation,
     operation: DurableCustodyProofOperationInput,
-  ): Promise<{ decision: CtfRangeSourceRecoveryDecision; states: readonly unknown[] }> {
-    let states: readonly unknown[];
+  ): Promise<CtfRangeSourceRecoveryDecision> {
+    let states: readonly ProofState[];
     try {
       states = await this.#observeInputStates(preparation, operation);
     } catch {
       throw rangeError("recovery-pending");
     }
-    return {
-      decision: classifyCtfRangeSourceRecovery({
-        journalKind: "consolidation",
-        journalState: "prepared",
-        inputStates: states,
-        now: Math.floor(this.#now() / 1_000),
-      }),
-      states,
-    };
+    return classifyCtfRangeSourceRecovery({
+      journalKind: "consolidation",
+      journalState: "prepared",
+      inputs: exactInputs(operation),
+      inputStates: states,
+      now: Math.floor(this.#now() / 1_000),
+    });
   }
 
   async #markConsolidationAttemptedForRecovery(
@@ -2505,10 +2551,7 @@ export class BrowserCtfRangeOrderCoordinator {
     scope: DurableCustodyScope;
     owner: DurableCustodyOwnerAuthorization;
   }): Promise<boolean> {
-    const { decision, states } = await this.#classifyUncertainSource(
-      input.preparation,
-      input.source,
-    );
+    const decision = await this.#classifyUncertainSource(input.preparation, input.source);
     switch (decision.kind) {
       case "replay-exact-persisted-operation":
         await this.#completeAndBindSource(
@@ -2544,7 +2587,7 @@ export class BrowserCtfRangeOrderCoordinator {
       case "remain-pending":
         // A mixed reading replays, so that the mint answers with a code.
         // Any coded answer settles the request.
-        if (replaysMixedReading(states)) {
+        if (replaysMixedReading(decision)) {
           await this.#completeAndBindSource(
             input.preparation,
             input.seed,
@@ -2567,39 +2610,37 @@ export class BrowserCtfRangeOrderCoordinator {
   async #classifyUncertainSource(
     preparation: PersistedCtfRangeOrderPreparation,
     source: DurableCustodyProofOperationInput,
-  ): Promise<{ decision: CtfRangeSourceRecoveryDecision; states: readonly unknown[] }> {
-    let states: readonly unknown[];
+  ): Promise<CtfRangeSourceRecoveryDecision> {
+    let states: readonly ProofState[];
     try {
       states = await this.#observeInputStates(preparation, source);
     } catch {
       throw rangeError("recovery-pending");
     }
-    return {
-      decision: classifyCtfRangeSourceRecovery({
-        journalKind: "authorization-source",
-        journalState: "prepared",
-        inputStates: states,
-        now: Math.floor(this.#now() / 1_000),
-        authorizationExpiry: preparation.expiry,
-      }),
-      states,
-    };
+    return classifyCtfRangeSourceRecovery({
+      journalKind: "authorization-source",
+      journalState: "prepared",
+      inputs: exactInputs(source),
+      inputStates: states,
+      now: Math.floor(this.#now() / 1_000),
+      authorizationExpiry: preparation.expiry,
+    });
   }
 
-  /** NUT-07 states in the exact input order of the persisted operation. */
+  /**
+   * One NUT-07 reading of the exact inputs of the persisted operation. The SDK
+   * reads the raw mint response by Y. A missing, extra, duplicate, or foreign
+   * entry throws, and the caller keeps the operation pending.
+   */
   async #observeInputStates(
     preparation: PersistedCtfRangeOrderPreparation,
     operation: DurableCustodyProofOperationInput,
-  ): Promise<readonly unknown[]> {
-    const states: ProofState[] = await (
-      await this.#walletForMint(preparation.mintUrl)
-    ).checkProofsStates(
-      operation.inputs.map(({ id, secret }) => ({ id: requireSourceKeysetId(id), secret })),
+  ): Promise<readonly ProofState[]> {
+    const { mint } = await this.#walletForMint(preparation.mintUrl);
+    return checkCtfRangeInputProofStates(
+      { check: (payload) => mint.check(payload) },
+      exactInputs(operation),
     );
-    if (states.length !== operation.inputs.length) {
-      throw new Error("range source proof-state response is incomplete");
-    }
-    return states.map(({ state }) => state);
   }
 
   /**
@@ -2626,18 +2667,21 @@ export class BrowserCtfRangeOrderCoordinator {
       rangeError(input.uncertainCode, input.refusal, { refusedRequest: input.request });
     const refusal = settlingMintRefusal(classifyCashuMintFailure(input.refusal));
     if (refusal === null) throw pending();
-    let states: readonly unknown[];
+    let states: readonly ProofState[];
     try {
       states = await this.#observeInputStates(input.preparation, input.operation);
     } catch {
       throw pending();
     }
-    const settlement = decideCtfRangeRequestSettlement({ refusal, inputStates: states });
+    const settlement = decideCtfRangeRequestSettlement({
+      refusal,
+      inputs: exactInputs(input.operation),
+      inputStates: states,
+    });
     switch (settlement.kind) {
       case "restore":
         return;
       case "wait":
-      case "replay":
         throw pending();
       case "release":
         break;
@@ -2657,7 +2701,7 @@ export class BrowserCtfRangeOrderCoordinator {
         throw pending();
       }
     }
-    await this.#releaseReservation({ ...input, states });
+    await this.#releaseReservation({ ...input, spentInputIndexes: settlement.spentInputIndexes });
     throw rangeError("order-attempt-ended", input.refusal, {
       released: true,
       message: REFUSED_SOURCE_RELEASED_MESSAGE,
@@ -2674,13 +2718,13 @@ export class BrowserCtfRangeOrderCoordinator {
     readonly owner: DurableCustodyOwnerAuthorization;
     readonly custodyOperationId: string;
     readonly operation: DurableCustodyProofOperationInput;
-    readonly states: readonly unknown[];
+    /** Positions in the exact operation inputs, matched by Y. */
+    readonly spentInputIndexes: readonly number[];
   }): Promise<void> {
     const { scope, preparation, custodyOperationId } = input;
+    const spent = new Set(input.spentInputIndexes);
     const spentSecrets = new Set(
-      input.operation.inputs
-        .filter((_, index) => input.states[index] === "SPENT")
-        .map(({ secret }) => secret),
+      input.operation.inputs.filter((_, index) => spent.has(index)).map(({ secret }) => secret),
     );
     const spentProofIds = input.operation.inputs
       .filter(({ secret }) => spentSecrets.has(secret))
@@ -3078,6 +3122,10 @@ export class BrowserCtfRangeOrderCoordinator {
       );
     } catch (error) {
       const failure = classifyOrderSubmissionFailure(error);
+      const stopCause =
+        error instanceof OrderQuoteRefreshWaitStopped && error.reason === "cancelled"
+          ? "user-cancelled"
+          : null;
       switch (failure.kind) {
         case "uncertain":
           throw rangeError("order-submission-uncertain");
@@ -3097,7 +3145,9 @@ export class BrowserCtfRangeOrderCoordinator {
           } catch {
             throw rangeError("order-submission-uncertain");
           }
-          throw rangeError(rejectedOrderErrorCode(failure.code));
+          throw rangeError(rejectedOrderErrorCode(failure.code), undefined, {
+            stopCause,
+          });
         default:
           return assertNever(failure);
       }
@@ -3184,84 +3234,59 @@ export class BrowserCtfRangeOrderCoordinator {
     }
   }
 
-  async #recoverRequestedCapability(
-    record: Awaited<ReturnType<typeof pageActiveCtfRangePreparations>>["preparations"][number],
-    scope: DurableCustodyScope,
-  ): Promise<void> {
-    const preparation = decodeCtfRangeOrderPreparationFromRecord(record);
-    const snapshot = await this.#custody.readOperationSnapshot(
-      scope,
-      browserCustodyOperationId(scope, preparation.operationId),
-    );
-    if (snapshot === null) throw rangeError("recovery-pending");
-    const operation = browserRangeOperationFromSnapshot(snapshot.record, snapshot.artifacts);
-    const expectedRequest = createCtfRangeSettlementCapabilityRequest(preparation, operation);
-    const request = browserRangeCapabilityRequestFromSnapshot(
-      snapshot.record,
-      snapshot.artifacts,
-      expectedRequest,
-    );
-    let capability: ReturnType<typeof validateAndProjectCtfRangeSettlementCapabilityResponse>;
-    try {
-      capability = await this.#createVerifiedCapability(preparation, operation, request, true);
-    } catch (error) {
-      if (
-        error instanceof BrowserCtfRangeOrderError &&
-        error.code === "capability-creation-failed"
-      ) {
-        throw rangeError("recovery-pending", error);
-      }
-      throw error;
+  /**
+   * Whether the engine can still settle the submitted order of this record, so
+   * that its result can arrive before authorization expiry. An order that ended
+   * without a fill, or that the engine does not know, cannot settle. The answer
+   * chooses only the pass cadence, so it never fails the operation: an
+   * unavailable or foreign status read keeps the normal pass, and the refund
+   * guard decides at expiry.
+   */
+  async #submittedOrderCanStillSettle(
+    journalRecord: NonNullable<Awaited<ReturnType<typeof readCtfRangePreparation>>>,
+  ): Promise<boolean> {
+    switch (journalRecord.lifecycleState) {
+      case "order-submitted":
+        break;
+      case "prepared":
+      case "order-requested":
+      case "order-request-rejected":
+      case "capability-requested":
+      case "capability-bound":
+      case "submission-rejected":
+      case "terminal":
+        return false;
+      default:
+        return assertNever(journalRecord.lifecycleState);
     }
+    const capability = journalRecord.capability;
+    if (capability === null) return true;
+    let status: OrderStatusResponse | null;
     try {
-      await bindCtfRangePreparationCapability(
-        {
-          scopeId: record.scopeId,
-          rangeOperationId: record.rangeOperationId,
-          expectedRevision: record.revision,
-          capability,
-          updatedAtMs: this.#now(),
-        },
-        this.#database,
-      );
-    } catch (error) {
-      throw rangeError("recovery-pending", error);
-    }
-  }
-
-  async #createVerifiedCapability(
-    preparation: PersistedCtfRangeOrderPreparation,
-    operation: DurableCtfRangeOperation,
-    request: CreateSettlementCapabilityRequest,
-    recovering = false,
-  ): Promise<ReturnType<typeof validateAndProjectCtfRangeSettlementCapabilityResponse>> {
-    if (Math.floor(this.#now() / 1_000) >= preparation.expiry) {
-      throw rangeError("order-attempt-ended");
-    }
-    let response: SettlementCapabilityResponse;
-    try {
-      response = await this.#engine.createSettlementCapability(request);
-    } catch (error) {
-      const code =
-        error instanceof EngineClientError && error.code !== undefined ? error.code : undefined;
-      throw rangeError(
-        code !== undefined && isSettlementCapabilityErrorCode(code)
-          ? code
-          : "capability-creation-failed",
-      );
-    }
-    let capability: ReturnType<typeof validateAndProjectCtfRangeSettlementCapabilityResponse>;
-    try {
-      capability = validateAndProjectCtfRangeSettlementCapabilityResponse({
-        capability: response,
-        preparation,
-        operation,
-        recovering,
-      });
+      status = await this.#engine.getOrderStatus(journalRecord.orderRouteId, capability.orderId);
     } catch {
-      throw rangeError("capability-validation-failed");
+      return true;
     }
-    return capability;
+    if (status === null) return false;
+    if (status.orderId !== capability.orderId || status.marketId !== journalRecord.orderRouteId) {
+      return true;
+    }
+    if (status.activeSettlementGroup !== null) return true;
+    switch (status.status) {
+      case "resting":
+      case "matched":
+      case "partially_filled":
+      case "filled":
+        return true;
+      case "cancelled":
+      case "expired":
+      case "evicted_capacity":
+      case "rejected_capacity":
+      case "failed":
+        return false;
+      default:
+        return assertNever(status.status);
+    }
   }
 
   async #discoverBoundOrder(
@@ -3514,9 +3539,7 @@ export class BrowserCtfRangeOrderCoordinator {
     } catch {
       return null;
     }
-    if (states.length !== refund.inputs.length || states.some(({ state }) => state !== "UNSPENT")) {
-      return null;
-    }
+    if (classifyExactInputStates(refund.inputs, states).kind !== "unspent") return null;
     try {
       await this.#recoverOutputCounters?.({
         mintUrl: operation.mintUrl,
@@ -3558,7 +3581,8 @@ export class BrowserCtfRangeOrderCoordinator {
       } catch (error) {
         throw rangeError("recovery-pending", error);
       }
-      if (states.every(({ state }) => state === "UNSPENT")) {
+      const reading = classifyExactInputStates(refund.inputs, states).kind;
+      if (reading === "unspent") {
         const outputs = refund.outputs.refund?.map(deserializeDurableCustodyOutput) ?? [];
         await this.#requireRefundOwner(scope, owner, record);
         let response: { signatures: SerializedBlindedSignature[] };
@@ -3604,17 +3628,17 @@ export class BrowserCtfRangeOrderCoordinator {
           outputs: refund.outputs.refund ?? [],
           signatures: response.signatures,
         });
-      } else if (states.every(({ state }) => state === "SPENT")) {
+      } else if (reading === "spent") {
         const preparation = decodeCtfRangeOrderPreparationFromRecord(journalRecord);
         await this.#requireRefundOwner(scope, owner, record);
         const restored = await this.#pendingOnRecoveryTransport(() =>
           this.#restoreSpentRefund(refund, record, operation, preparation.offerKeyset),
         );
-        // The current plan has zero signatures, and no replaced plan restores
+        // The current plan is empty or incomplete, and no replaced plan restores
         // completely and exactly. A swap signs all of its outputs when it
         // commits, so this refund did not commit: the settlement spent the
         // inputs. The refund admits nothing.
-        if (restored.kind === "unsigned") return "inputs-spent-elsewhere";
+        if (restored.kind !== "refunded") return "inputs-spent-elsewhere";
         proofs = restored.proofs;
       } else {
         throw rangeError("recovery-pending");
@@ -4384,6 +4408,7 @@ function rangeError(
     readonly released?: boolean;
     readonly message?: string;
     readonly refusedRequest?: CtfRangeRefusedRequest;
+    readonly stopCause?: "user-cancelled" | null;
   } = {},
 ): BrowserCtfRangeOrderError {
   const failure = cause === undefined ? null : classifyCashuMintFailure(cause);
@@ -4399,6 +4424,7 @@ function rangeError(
       refusedRequest: options.refusedRequest ?? null,
       retryAfterMs: failure?.kind === "transient" ? failure.retryAfterMs : null,
       released: options.released === true,
+      stopCause: options.stopCause ?? null,
     },
   );
   if (cause !== undefined) Object.defineProperty(error, "cause", { value: cause });
@@ -4418,8 +4444,14 @@ function withRetryAfter(error: unknown, retryAfterMs: number | undefined): unkno
 }
 
 /** A mixed spent-and-unspent reading replays to obtain the mint's answer. */
-function replaysMixedReading(states: readonly unknown[]): boolean {
-  return decideCtfRangeRequestSettlement({ refusal: null, inputStates: states }).kind === "replay";
+function replaysMixedReading(decision: CtfRangeSourceRecoveryDecision): boolean {
+  return decision.kind === "remain-pending" && decision.reason === "mixed-input-states";
+}
+
+function exactInputs(
+  operation: DurableCustodyProofOperationInput,
+): Array<Pick<Proof, "id" | "secret">> {
+  return operation.inputs.map(({ id, secret }) => ({ id: requireSourceKeysetId(id), secret }));
 }
 
 function refundAuthorityFingerprint(row: ProofOperationRecord): string {
@@ -4833,6 +4865,21 @@ function storedRefundOutputGroups(
       }),
     ]),
   );
+}
+
+/** The next pass of an operation whose mint waits for expiry: at once while its order can still settle. */
+function expiryWaitRetryAtMs(
+  outcome: "awaiting-authorization-expiry" | "awaiting-settlement-result",
+  refundAtMs: number,
+): number | null {
+  switch (outcome) {
+    case "awaiting-authorization-expiry":
+      return refundAtMs;
+    case "awaiting-settlement-result":
+      return null;
+    default:
+      return assertNever(outcome);
+  }
 }
 
 function assertNever(value: never): never {

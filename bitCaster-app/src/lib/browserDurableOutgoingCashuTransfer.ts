@@ -20,7 +20,7 @@ import {
 } from "@bitcaster/client-sdk/durableOutgoingCashuTransfer";
 import {
   createDurableCustodyProofOperation,
-  bindDurableCustodyProofOperation,
+  bindNewDurableCustodyProofOperation,
 } from "@bitcaster/client-sdk/durableCustodyProofOperationRecord";
 import {
   assertDurableCustodyMintOperationAuthority,
@@ -690,7 +690,7 @@ async function prepareBrowserOutgoingTransfer(input: {
       ],
     },
     (transaction) =>
-      bindDurableCustodyProofOperation(transaction, binding.record, binding.artifacts),
+      bindNewDurableCustodyProofOperation(transaction, binding.record, binding.artifacts),
     {
       predecessorProofs: { [binding.record.operation.operationId]: predecessors },
       outgoingTransfer: browserOutgoingCashuTransferRow(scope.scopeId, transfer, "reserved"),

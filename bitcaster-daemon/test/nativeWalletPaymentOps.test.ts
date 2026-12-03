@@ -49,9 +49,10 @@ import { DurableCustodySqliteStore } from '../src/durableCustodySqliteStore.ts'
 import { withDaemonStateSqliteTransaction } from '../src/stateSqlite.ts'
 import {
   admitExactAvailableWalletProofsFromDatabase,
-  readAvailableWalletProofsFenced,
+  CustodyRepairRequiredError,
   reserveDaemonKeysetCounter,
 } from '../src/state.ts'
+import { readAvailableWalletProofs } from './support/availableWalletProofs.ts'
 
 const MINT_URL = 'https://mint.example'
 const WALLET_SEED_HEX = '31'.repeat(64)
@@ -105,6 +106,23 @@ test('quote reports exact msat debit facts without preparing outputs or reservin
       counter: 0,
       complete: 0,
     })
+    assert.deepEqual(await fixture.availableSecrets(), ['melt-input'])
+    assert.equal(await fixture.operationCount(), 0)
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('a payment that only a proof outside custody could pay refuses before any reservation', async () => {
+  const fixture = await createFixture(false, false, false, {}, true)
+  try {
+    await assert.rejects(
+      fixture.ops.quote({ invoice: INVOICE }),
+      (error: unknown) =>
+        error instanceof CustodyRepairRequiredError && error.code === 'custody-repair-required',
+    )
+    assert.equal(fixture.calls.select, 1)
+    assert.equal(fixture.calls.prepare, 0)
     assert.deepEqual(await fixture.availableSecrets(), ['melt-input'])
     assert.equal(await fixture.operationCount(), 0)
   } finally {
@@ -333,6 +351,54 @@ test('recovery skips valid mint work and advances the shared active-work cursor'
       counter: 0,
       complete: 0,
     })
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('a limit refusal ends the payment as unpaid and releases its inputs', async () => {
+  const fixture = await createFixture()
+  try {
+    const quote = await fixture.ops.quote({ invoice: INVOICE })
+    fixture.wallet.completeMelt = async () => {
+      fixture.calls.complete += 1
+      throw new MintOperationError(11006, 'Melt outflow budget exceeded; try again later')
+    }
+    const approval = { ...quote, approvedMaxDebitMsat: 1_200 }
+    const unpaid = { operationId: quote.operationId, state: 'unpaid', changeCount: 0 }
+    assert.deepEqual(await fixture.ops.pay(approval), { ...unpaid, unpaidReason: 'mint-limit' })
+    assert.equal((await fixture.ops.status(quote))?.operationState, 'aborted')
+
+    // The ended payment is never sent again: a new payment needs a new quote.
+    // The saved operation does not hold the reason.
+    assert.deepEqual(await fixture.ops.pay(approval), { ...unpaid, unpaidReason: null })
+    assert.equal(fixture.calls.complete, 1)
+    const page = await fixture.ops.recoverActivePage({ cursor: null })
+    assert.deepEqual(page.outcomes, [])
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('recovery of a payment that the mint refuses for its limit leaves no pending work', async () => {
+  const fixture = await createFixture()
+  try {
+    const quote = await fixture.ops.quote({ invoice: INVOICE })
+    fixture.wallet.completeMelt = async () => {
+      fixture.calls.complete += 1
+      throw fixture.calls.complete === 1
+        ? new Error('simulated uncertain transport')
+        : new MintOperationError(11006, 'Melt outflow budget exceeded; try again later')
+    }
+    assert.equal(
+      (await fixture.ops.pay({ ...quote, approvedMaxDebitMsat: 1_200 })).state,
+      'pending',
+    )
+
+    const recovered = await fixture.ops.recoverActivePage({ cursor: null })
+    assert.deepEqual(recovered.outcomes, [{ operationId: quote.operationId, outcome: 'recovered' }])
+    assert.equal(fixture.calls.complete, 2)
+    assert.deepEqual((await fixture.ops.recoverActivePage({ cursor: null })).outcomes, [])
   } finally {
     await fixture.close()
   }
@@ -593,10 +659,10 @@ test('completed real NUT08 change is recovered by production regular-msat seed s
   try {
     const quote = await f.ops.quote({ invoice: INVOICE })
     assert.equal((await f.ops.pay({ ...quote, approvedMaxDebitMsat: 1200 })).state, 'paid')
-    const expected = await readAvailableWalletProofsFenced({
-      mintUrl: MINT_URL,
-      asset: { kind: 'sats', baseAsset: 'sat', unit: 'msat' },
-      mutation: { fence: f.fence, observedAtMs: f.nextTime() },
+    const expected = await readAvailableWalletProofs(MINT_URL, {
+      kind: 'sats',
+      baseAsset: 'sat',
+      unit: 'msat',
     })
     recoveryDirectory = await mkdtemp(join(tmpdir(), 'melt-change-seed-scan-'))
     await bootstrapFreshDaemonProfile({
@@ -653,10 +719,10 @@ test('completed real NUT08 change is recovered by production regular-msat seed s
     )
     assert.equal(result.state, 'completed')
     assert.equal(result.scannedRanges[0]!.keysetId, KEYSET_ID)
-    const actual = await readAvailableWalletProofsFenced({
-      mintUrl: MINT_URL,
-      asset: { kind: 'sats', baseAsset: 'sat', unit: 'msat' },
-      mutation: { fence, observedAtMs: 3 },
+    const actual = await readAvailableWalletProofs(MINT_URL, {
+      kind: 'sats',
+      baseAsset: 'sat',
+      unit: 'msat',
     })
     const identity = (rows: typeof actual) =>
       rows
@@ -685,6 +751,7 @@ async function createFixture(
   noChange = false,
   legacySelection = false,
   mintLimits: FixtureMintLimits = {},
+  inputOutsideCustody = false,
 ) {
   const keysetId = noChange
     ? deriveKeysetId(KEYS, { unit: 'msat', versionByte: 1, input_fee_ppk: 0 })
@@ -811,9 +878,11 @@ async function createFixture(
       revision: 0,
       nowMs,
     })
-    new DurableCustodySqliteStore(database).putProofBatchCas([
-      { proof: row, expectedRevision: null },
-    ])
+    // A released daemon wrote some proofs only to the wallet table.
+    if (!inputOutsideCustody)
+      new DurableCustodySqliteStore(database).putProofBatchCas([
+        { proof: row, expectedRevision: null },
+      ])
     admitExactAvailableWalletProofsFromDatabase(database, {
       mintUrl: MINT_URL,
       proofs: [inputProof],
@@ -992,11 +1061,7 @@ async function createFixture(
     ops,
     availableSecrets: async () =>
       (
-        await readAvailableWalletProofsFenced({
-          mintUrl: MINT_URL,
-          asset: { kind: 'sats', baseAsset: 'sat', unit: 'msat' },
-          mutation: { fence, observedAtMs: ++nowMs },
-        })
+        await readAvailableWalletProofs(MINT_URL, { kind: 'sats', baseAsset: 'sat', unit: 'msat' })
       ).map(({ proof }) => proof.secret),
     operationCount: async () =>
       withDaemonStateSqliteTransaction(

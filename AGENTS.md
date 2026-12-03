@@ -1,6 +1,6 @@
 # bitCaster — Agent Instructions
 
-**Free, anonymous, Bitcoin-native prediction markets powered by Cashu ecash.**
+**Free, privacy-focused, Bitcoin-native prediction markets powered by Cashu ecash.**
 
 Market positions are **Cashu conditional tokens (CTF)** — ecash spendable only when a DLC oracle attests a specific outcome. No accounts, no KYC, no custodians — settlement is enforced cryptographically by the mint. **Nostr** provides identity, oracle announcements, and NWC.
 
@@ -9,13 +9,11 @@ Market positions are **Cashu conditional tokens (CTF)** — ecash spendable only
 ### Shared Logic Lives in the SDK
 
 Any logic used by more than one consumer (bitCaster-app, bitcaster-daemon,
-bitcaster-cli, bitcaster-wallet-service, or any future client) MUST be
+bitcaster-cli, or any future client) must be
 implemented in `bitcaster-client-sdk/` and imported from there. Do not
 duplicate parsing, validation, fee calculation, proof selection, keyset
 resolution, or protocol-level logic across consumers. If you find yourself
 copy-pasting a function into a second consumer, move it to the SDK first.
-This includes the wallet-service — its `CashuWalletService` must not
-reimplement SDK logic that the frontend and daemon already use.
 
 ### Open Protocol First
 
@@ -68,10 +66,11 @@ bitcaster-daemon/     Native client service
 bitCaster-app/       React 19 + Vite PWA frontend
 bitCaster-doc/       Astro Starlight doc site (GitHub Pages)
 bitCaster-design/    Design specs and mockups
-nuts/                Cashu NUT specs (submodule: nuts_for_prediction_markets)
+nuts/                Cashu NUT specs (submodule: joemphilips/nuts)
 nips-protocol/       Nostr NIP specs (submodule: nostr-protocol/nips — upstream, read-only)
-cdk/                 Cashu Development Kit (submodule: joemphilips/cdk, branch bitCaster)
-kormir/              DLC oracle library — WASM + server (submodule: joemphilips/kormir)
+cdk/                 Cashu Development Kit (submodule: joemphilips/cdk, branch ctf-and-atomic-exchange)
+cashu-ts/            Cashu TypeScript library (submodule: joemphilips/cashu-ts, branch ctf-convert)
+dlcdevkit/           DLC dev kit with the kormir oracle library (submodule: joemphilips/dlcdevkit)
 cashu.me/            Reference cashu wallet (no CTF)
 tools/               Dev tooling (seed scripts, worktree-services.sh, build-kormir-wasm.sh)
 ```

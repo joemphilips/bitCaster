@@ -3,6 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { WalletOperationTooLargeError } from '@bitcaster-market/client-sdk/walletOperationSize'
+import { ApprovedWalletDebitExceededError } from '../src/approvedWalletDebit.ts'
 import { bootstrapFreshDaemonProfile } from '../src/profileBootstrap.ts'
 import { createNativeOracleCreationStore } from '../src/nativeOracleCreationStore.ts'
 import { dispatch } from '../src/server.ts'
@@ -109,6 +111,107 @@ test('zero-fee creation quote needs no wallet preparation', async () => {
     assert.deepEqual(response, {
       ok: true,
       result: { requiredFeeMsat: 0, sendPreparationFeeMsat: 0, totalWalletDebitMsat: 0 },
+    })
+  })
+})
+
+test('a fee above the approved debit has its own code and exposes no downstream text', async () => {
+  await withProfile(async (directory) => {
+    const market = {
+      title: 'Saved creation',
+      description: 'Same request',
+      outcomeType: 'yesno',
+      outcomeDetails: [{ name: 'Yes' }, { name: 'No' }],
+      maturityEpoch: 2_000_000_000,
+      categoryTags: [],
+      baseAsset: 'sat',
+    } as const
+    await createNativeOracleCreationStore(directory).reserveCreation({
+      creationId: 'saved',
+      eventId: 'saved-event',
+      canonicalInput: JSON.stringify({
+        market,
+        registration: { requiredFeeMsat: 7 },
+        destination: {
+          engineBaseUrl: 'https://engine.example',
+          mintUrl: 'https://mint.example',
+          relayUrls: ['wss://relay.example/'],
+        },
+      }),
+    })
+    const response = await dispatch(
+      { method: 'market.creation-resume', params: { creationId: 'saved' } },
+      {
+        getCustodyFence() {
+          throw new Error('fixture stops before custody access')
+        },
+        createCashuWallet() {
+          throw new ApprovedWalletDebitExceededError('private-debit-marker')
+        },
+      },
+    )
+    assert.equal(response.ok, false)
+    assert.equal('code' in response && response.code, 'market-creation-debit-exceeded')
+    assert.equal(JSON.stringify(response).includes('private-debit-marker'), false)
+  })
+})
+
+test('a fee that needs too many proofs has its own code', async () => {
+  await withProfile(async (directory) => {
+    const market = {
+      title: 'Saved creation',
+      description: 'Same request',
+      outcomeType: 'yesno',
+      outcomeDetails: [{ name: 'Yes' }, { name: 'No' }],
+      maturityEpoch: 2_000_000_000,
+      categoryTags: [],
+      baseAsset: 'sat',
+    } as const
+    await createNativeOracleCreationStore(directory).reserveCreation({
+      creationId: 'saved',
+      eventId: 'saved-event',
+      canonicalInput: JSON.stringify({
+        market,
+        registration: { requiredFeeMsat: 7 },
+        destination: {
+          engineBaseUrl: 'https://engine.example',
+          mintUrl: 'https://mint.example',
+          relayUrls: ['wss://relay.example/'],
+        },
+      }),
+    })
+    const response = await dispatch(
+      { method: 'market.creation-resume', params: { creationId: 'saved' } },
+      {
+        getCustodyFence() {
+          throw new Error('fixture stops before custody access')
+        },
+        createCashuWallet() {
+          throw new WalletOperationTooLargeError()
+        },
+      },
+    )
+    assert.equal(response.ok, false)
+    assert.equal('code' in response && response.code, 'wallet-operation-too-large')
+    // The fee is fixed, so a smaller amount is no advice.
+    assert.match('error' in response ? response.error : '', /Combine proofs first/)
+  })
+})
+
+test('a payment that needs too many proofs has its own code', async () => {
+  await withProfile(async () => {
+    const refuse = async () => {
+      throw new WalletOperationTooLargeError()
+    }
+    const response = await dispatch(
+      { method: 'wallet.pay.quote', params: { invoice: 'lnbc1invoice' } },
+      { nativeWalletPaymentOps: { quote: refuse, pay: refuse, status: refuse } as never },
+    )
+    assert.deepEqual(response, {
+      ok: false,
+      code: 'wallet-operation-too-large',
+      error:
+        'The operation needs more proofs than one operation can hold. Nothing was sent. Use a smaller amount.',
     })
   })
 })

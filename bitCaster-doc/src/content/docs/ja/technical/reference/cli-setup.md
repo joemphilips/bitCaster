@@ -56,7 +56,10 @@ gh attestation verify bitcaster-cli-linux-x64.tar.gz --repo joemphilips/bitCaste
   --deny-self-hosted-runners
 ```
 
-`bitcaster-cli --version` は、リリースのバージョンとソースのコミットを表示します。例: `0.1.0+0123456789ab`
+CLI のリリースは、すべてベータ版のプレリリースです。
+リリースのバージョンは `<major>.<minor>.<patch>-beta.<n>` の形式で、後のリリースほど `<n>` が大きくなります。
+後のリリースでは、互換性の保証なしに、コマンド、出力、保存データが変わることがあります。
+`bitcaster-cli --version` は、リリースのバージョンとソースのコミットを表示します。例: `0.2.0-beta.1124+0123456789ab`
 
 公開リポジトリのクローンから CLI をビルドすることもできます。
 Git と Node.js 22.15 以降が必要です。ビルドに必要なサブモジュールは `cashu-ts` だけです。
@@ -76,16 +79,18 @@ bitcaster-cli --help
 マーケットを作成するには、リリースのアーカイブを使ってください。
 
 CLI の初期設定は、ローカル開発用のエンジンとミントを指します。
-bitCaster のエンジン URL とミント URL を設定してください。その後、ウォレットのプロファイルを作成します。
+bitCaster のエンジン URL とミント URL を設定してください。
+`--trust-engine-url` はエンジン URL を信頼します。デーモンは信頼済みのエンジン URL でだけ起動し、
+ターミナルがない場合、CLI は確認の質問ができません。その後、ウォレットのプロファイルを作成します。
 
 ```bash
-bitcaster-cli config set --engine-url https://api.bitcaster.market --mint-url https://mint.bitcaster.cash
+bitcaster-cli config set --engine-url https://api.bitcaster.market --trust-engine-url --mint-url https://mint.bitcaster.cash
 bitcaster-cli daemon init
 bitcaster-cli wallet invoice create --amount-msat 25000
 ```
 
 `daemon init` は、新しいウォレットシードと Nostr 鍵を `~/.bitcaster` に作成します。
-エージェントのウォレットを他の CLI ウォレットと分けるには、すべてのコマンドに `--datadir <path>` を付けてください。
+エージェントのウォレットを他の CLI ウォレットと分けるには、すべてのコマンドに `--datadir <path>` を付けるか、`BITCASTER_DATADIR` を設定してください。
 Lightning インボイスは別のウォレットから支払います。
 その後、`bitcaster-cli wallet invoice show <quote-record-id>` と `bitcaster-cli wallet balance` で確認します。
 金額の単位は msat です。1,000 msat が 1 sat です。
@@ -128,6 +133,10 @@ bitcaster-cli market create --creation-id <id> \
   --relay <relay-url> --max-wallet-debit-msat <msat>
 ```
 
+画像を付けるには、`--thumbnail <file>` を指定します。
+ファイルは、5 MiB 以下の JPEG、PNG、WebP 画像にしてください。
+相対パスは、現在のディレクトリを基準にします。
+
 作成 ID は保管してください。
 `market creation-status` と `market creation-resume` で使います。
 新しいエンジン URL で初めてマーケットを作成するとき、CLI は URL の確認を求めます。
@@ -142,6 +151,13 @@ daemon の結果は `{ "ok": true, "result": ... }` の形式です。
 使い方の誤りは終了コード 2、検証エラーは終了コード 3 で終了します。警告と進捗メッセージは標準エラー出力に出ます。
 `market watch` と `wallet watch` は、1 行に 1 つの JSON オブジェクトを出力します。
 `daemon init` など一部の準備用コマンドは、プレーンテキストを出力します。
+
+結果は `warnings` 配列を含むこともあります。
+コード `conditional-keyset-final-expiry-soon` は、保有するポジションのミントのキーセットが
+7 日未満で最終期限になること、または最終期限を過ぎたことを示します。
+この時刻の後、ミントはそのポジションに応じる義務がありません。
+先にそのポジションを売るか償還するよう、エージェントに指示してください。
+[最終期限の警告](/ja/technical/#最終期限の警告)を参照してください。
 
 ## ミントが注文を拒否したとき
 
@@ -167,6 +183,48 @@ daemon はそれらの出力を返金として使いません。
 ほかのウォレットのコマンドがミントの応答で失敗したとき、`error` のテキストは固定です。
 コード付きの拒否では「mint request was refused (mint code 11001)」と表示し、`mintError` にコードと短い詳細を含めます。
 その他のミントの HTTP 応答では「mint request failed (HTTP 502)」と表示します。
+
+## コマンドが使えない資金
+
+daemon は、使える各 proof のカストディ記録を保持します。
+この記録のない proof も `wallet balance` には含まれますが、どのコマンドもその proof を使いません。
+そのような proof でしかコマンドを完了できない場合、コマンドは何も実行せずにコード `custody-repair-required` で停止します。
+`error` のテキストは、利用可能な資金の一部をカストディが記録しておらず、このコマンドではその資金を使えないことを示します。
+このコードで停止することがあるコマンドは、`wallet send`、`wallet pay quote`、`wallet pay execute`、`market fund`、`score buy`、`order submit` の Score 補充、`wallet split`、`wallet consolidate` です。
+記録のある proof で支払えるコマンドは停止しません。
+
+## ポジションを分割・統合する
+
+`wallet split <condition-id> <amount-sats>` は、通常の資金を、マーケットの各アウトカム集合の指定額に変えます。
+金額が入力 proof の額と一致する必要はありません。
+分割はミントでの 1 回の変換なので、入力 proof に対する入力手数料を 1 回だけ支払います。
+おつりは通常の資金として戻ります。
+同じ `--operation-id` で再試行すると、保存された分割を再開するか、その結果を返します。
+条件、金額、ミントのいずれかが異なる別の分割の操作 ID は拒否します。
+
+分割と `wallet consolidate <market-id>` は、何かを実行する前にミントで条件を読みます。
+ミントが条件を知らない場合、コマンドはコード `market-not-found` で停止します。
+ミントが条件の結果を記録している場合、コマンドはコード `market-not-pending` で停止します。
+これらの拒否では資金を予約しません。
+
+分割は、何も実行せずに次のコードで停止することもあります。
+
+- `insufficient-funds`: 通常の資金では、金額と入力手数料を支払えません。
+  `result.requiredMsat` は金額と入力手数料の合計です。`result.availableMsat` は、分割で使える通常の資金です。
+  カストディ記録のない proof があれば分割を完了できる場合、コードは `custody-repair-required` になります。
+- `split-input-fee-zero`: ミントが入力手数料を課さず、手数料のない変換をミントが拒否します。
+- `split-input-limit`: 分割に 256 個を超える入力 proof が必要です。より少ない金額で分割してください。
+- `split-group-limit`: マーケットのアウトカム集合が 15 個を超えています。1 回の変換が持てる出力グループは最大 16 個で、おつりがそのうち 1 個を使います。
+- `split-output-limit`: 分割に 256 個を超える出力が必要です。より少ない金額で分割してください。
+
+この確認の後に、ミントが結果を記録することがあります。
+その場合、ミントは変換を拒否し、分割または統合はコード `market-not-pending` で停止します。
+その後、daemon はミントで各入力の状態を読みます。
+すべての入力が未使用であれば、daemon は資金を解放し、その資金をもう一度使えます。
+それ以外の場合、資金は予約されたままです。
+
+`wallet consolidate-proofs` はなくなりました。
+`order fee-preview` と `order submit` の `--consolidate-proofs` オプションは別の機能です。
 
 ## 資金を安全に保つ
 

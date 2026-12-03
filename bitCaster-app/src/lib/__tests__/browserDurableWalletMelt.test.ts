@@ -1,8 +1,11 @@
 // @vitest-environment node
+import { selectWalletProofs } from "@bitcaster/client-sdk/walletProofSelection";
 import "fake-indexeddb/auto";
+import { NEW_WALLET_OPERATION_INPUT_LIMIT } from "@bitcaster/client-sdk/walletOperationSize";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   Amount,
+  MintOperationError,
   Wallet,
   Mint,
   type CounterSource,
@@ -183,6 +186,58 @@ describe("browser durable wallet melt", () => {
     expect(wallet.completeMelt).toHaveBeenCalledOnce();
   });
 
+  it("pays with the selected proofs and leaves the rest of the wallet selectable", async () => {
+    const database = createDatabase();
+    const input = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "pays", 7n));
+    const other = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "stays", 8n));
+    await seedInput(database, input);
+    await seedInput(database, other);
+    const quote = meltQuote("quote-selected");
+    const wallet = meltWallet(meltPreview(quote, input), { state: "PAID", change: [] });
+    vi.mocked(wallet.selectProofsToSend).mockReturnValue({ send: [input] });
+    await expect(
+      meltBrowserDurableWallet({
+        quote,
+        mintUrl: MINT,
+        proofs: [input, other],
+        wallet,
+        context: meltContext(database),
+      }),
+    ).resolves.toMatchObject({ paid: true });
+    expect(
+      (await getCanonicalSelectableProofs(browserWalletScope(SEED).scopeId, database))?.map(
+        ({ secret }) => secret,
+      ),
+    ).toEqual([other.secret]);
+  });
+
+  it("refuses a payment with too many inputs before it reserves or pays", async () => {
+    const database = createDatabase();
+    const input = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "too-many", 7n));
+    const inputProofId = await seedInput(database, input);
+    const quote = meltQuote("quote-too-many");
+    const wallet = meltWallet(meltPreview(quote, input), { state: "PAID", change: [] });
+    vi.mocked(wallet.selectProofsToSend).mockReturnValue({
+      send: Array<Proof>(NEW_WALLET_OPERATION_INPUT_LIMIT + 1).fill(input),
+    });
+    await expect(
+      meltBrowserDurableWallet({
+        quote,
+        mintUrl: MINT,
+        proofs: [input],
+        wallet,
+        context: meltContext(database),
+      }),
+    ).rejects.toMatchObject({ code: "wallet-operation-too-large" });
+    expect(wallet.prepareMelt).not.toHaveBeenCalled();
+    expect(wallet.completeMelt).not.toHaveBeenCalled();
+    expect(await database.custodyOperations.count()).toBe(0);
+    expect((await database.custodyProofs.toArray())[0]).toMatchObject({
+      proofId: inputProofId,
+      selectability: "selectable",
+    });
+  });
+
   it("keeps a lost-response reservation and retries the exact persisted preview", async () => {
     const database = createDatabase();
     const input = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "retry-input", 7n));
@@ -235,7 +290,32 @@ describe("browser durable wallet melt", () => {
         wallet,
         context: meltContext(database),
       }),
-    ).resolves.toEqual({ paid: false, change: [] });
+    ).resolves.toEqual({ paid: false, unpaidReason: "payment-failed", change: [] });
+    expect((await database.custodyProofs.toArray())[0]?.selectability).toBe("selectable");
+    expect((await database.custodyOperations.toArray())[0]?.record.operation.state).toBe("aborted");
+  });
+
+  it("releases canonical inputs after the mint refuses the melt for its limit", async () => {
+    const database = createDatabase();
+    const input = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "limit-input", 7n));
+    await seedInput(database, input);
+    const quote = meltQuote("quote-limit");
+    const preview = meltPreview(quote, input);
+    const wallet = meltWallet(preview, { state: "UNPAID", change: [] });
+    vi.mocked(wallet.completeMelt).mockRejectedValue(
+      new MintOperationError(11006, "Melt outflow budget exceeded; try again later"),
+    );
+
+    await expect(
+      meltBrowserDurableWallet({
+        quote,
+        mintUrl: MINT,
+        proofs: [input],
+        wallet,
+        context: meltContext(database),
+      }),
+    ).resolves.toEqual({ paid: false, unpaidReason: "mint-limit", change: [] });
+    expect(wallet.checkMeltQuote).toHaveBeenCalledOnce();
     expect((await database.custodyProofs.toArray())[0]?.selectability).toBe("selectable");
     expect((await database.custodyOperations.toArray())[0]?.record.operation.state).toBe("aborted");
   });
@@ -344,7 +424,7 @@ describe("browser durable wallet melt", () => {
         wallet: unpaidWallet,
         context: meltContext(database),
       }),
-    ).resolves.toEqual({ paid: false, change: [] });
+    ).resolves.toEqual({ paid: false, unpaidReason: "payment-failed", change: [] });
 
     const uncertainWallet = meltWallet(preview, { state: "PAID", change: [change] });
     vi.mocked(uncertainWallet.completeMelt).mockRejectedValueOnce(new Error("lost melt response"));
@@ -814,6 +894,7 @@ describe("browser melt real private counter preparation", () => {
 
   it("uses no counter association for inactive V2 no-change withdrawal", async () => {
     const f = await realMeltFixture({ noChange: true });
+    f.quote.fee_reserve = Amount.from(0);
     await f.database.walletCounterAssociations.clear();
     await f.database.walletCounterCursors.clear();
     await expect(f.run()).resolves.toMatchObject({ paid: true, change: [] });
@@ -878,6 +959,33 @@ describe("browser melt real private counter preparation", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("selects inputs with the real selector and prepares the payment with cashu-ts", async () => {
+    const f = await realMeltFixture();
+    const others = Array.from({ length: 6 }, (_, index) =>
+      proofForOutput(
+        OutputData.createSingleData(2, KEYSET_ID, `real-${index}`, BigInt(20 + index)),
+      ),
+    );
+    for (const other of others) await seedInput(f.database, other);
+    // The payment needs 4 of the 14 msat that the wallet holds.
+    f.quote.amount = Amount.from(3);
+    const held = [f.input, ...others];
+    const paid = await meltBrowserDurableWallet({
+      mintUrl: MINT,
+      quote: f.quote,
+      proofs: held,
+      wallet: f.wallet,
+      context: f.context,
+    });
+    expect(paid.paid).toBe(true);
+    const preview = f.complete.mock.calls[0]![0];
+    expect(preview.inputs).toHaveLength(2);
+    const spent = new Set(preview.inputs.map(({ secret }) => secret));
+    const rows = await getCanonicalSelectableProofs(browserWalletScope(SEED).scopeId, f.database);
+    const kept = rows!.map(({ secret }) => secret);
+    for (const proof of held) expect(kept.includes(proof.secret)).toBe(!spent.has(proof.secret));
   });
 
   it("preserves the durable SDK legacy-keyset refusal for no-change", async () => {
@@ -1009,6 +1117,7 @@ async function realMeltFixture(
       bip39seed: SEED,
       counterSource: source,
       keysetId: selectedId,
+      selectProofs: selectWalletProofs,
     });
     await wallet.loadMint();
     const prepare = wallet.prepareMelt.bind(wallet);
@@ -1152,6 +1261,7 @@ function meltWallet(
   response: { state: string; change: Proof[]; quote?: string },
 ): BrowserDurableWalletMeltWallet {
   const wallet: BrowserDurableWalletMeltWallet = {
+    selectProofsToSend: vi.fn((proofs: Proof[]) => ({ send: proofs })),
     prepareMelt: vi.fn(async () => preview),
     completeMelt: vi.fn(async () => ({
       quote: { quote: response.quote ?? preview.quote.quote, state: response.state },

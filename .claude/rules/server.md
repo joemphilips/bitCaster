@@ -46,7 +46,6 @@ Paths below are relative to `BitCaster.MatchingEngine.Contracts/`.
 - `specs/openapi.yaml` — public HTTP contract and DTO generation source
 - `specs/asyncapi.yaml` — public asynchronous contract
 - `Generated/ApiContracts.g.cs` — generated C# DTOs
-- `Domain/ValueTypes.cs` and `Domain/Order.cs` — shared value types
 - `Hubs/` — typed hub client interfaces
 
 After an OpenAPI change, build the contract project.

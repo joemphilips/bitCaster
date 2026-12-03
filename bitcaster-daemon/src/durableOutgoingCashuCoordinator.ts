@@ -1,4 +1,5 @@
 import type { CounterSource } from '@cashu/cashu-ts'
+import { ApprovedWalletDebitExceededError } from './approvedWalletDebit.ts'
 import {
   prepareSpeculativeWalletSend,
   OutgoingPreparationRetryError,
@@ -10,6 +11,7 @@ import {
 import { commitDaemonCounterTranscript, DaemonCounterSnapshotConflictError } from './state.ts'
 import { randomUUID } from 'node:crypto'
 import { getEncodedTokenV4, type Proof, type SwapPreview } from '@cashu/cashu-ts'
+import { prepareOutgoingCashuSwap } from '@bitcaster-market/client-sdk/deterministicOutgoingCashuPreparation'
 import {
   applyDurableCustodyTransaction,
   deriveDurableCustodyArtifactFingerprint,
@@ -27,7 +29,7 @@ import {
   stageDurableCustodyPreparedMintResult,
 } from '@bitcaster-market/client-sdk/durableCustodyMintResult'
 import {
-  bindDurableCustodyProofOperation,
+  bindNewDurableCustodyProofOperation,
   createDurableCustodyProofOperation,
 } from '@bitcaster-market/client-sdk/durableCustodyProofOperationRecord'
 import {
@@ -96,7 +98,9 @@ import {
   admitExactAvailableWalletProofsFromDatabase,
   prepareProofOperationWithExactReservationFromDatabase,
   readDaemonProofOperationFromDatabase,
-  readAvailableWalletProofsFenced,
+  readSpendableWalletProofsFenced,
+  CustodyRepairRequiredError,
+  type SpendableWalletProofs,
   type StoredOutputData,
 } from './state.ts'
 import type { CashuWalletLike, WalletOpsDependencies } from './walletOps.ts'
@@ -1104,7 +1108,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
             new DurableCustodyTransactionSqlite(database, fence.scopeId, nowMs),
             selection(record, owner(fence, nowMs), null),
             (transaction) =>
-              bindDurableCustodyProofOperation(transaction, record, {
+              bindNewDurableCustodyProofOperation(transaction, record, {
                 requestBody: authority.exactRequest,
                 output: authority.exactOutput,
                 privateMaterial: authority.exactAuthority,
@@ -1499,17 +1503,19 @@ export class DaemonDurableOutgoingCashuCoordinator {
       (database) => this.#selectSavedPreparation(database, input),
     )
     if (saved) return { transfer: saved, wallet: input.wallet, mode: 'recover' }
-    const available = await readAvailableWalletProofsFenced({
+    const available = await readSpendableWalletProofsFenced({
       mintUrl: input.mintUrl,
       asset: { kind: 'sats', baseAsset: 'sat', unit: 'msat' },
       mutation: { fence, observedAtMs },
     })
-    const proofs = available.map(({ proof }) => proof as Proof)
+    assertSpendableFundsCanPay(input.wallet, available, input.amountMsat)
+    const proofs = available.proofs.map(({ proof }) => proof as Proof)
     assertV2OutgoingProofs(proofs)
     const { wallet, preparation, transcript } = await prepareSpeculativeWalletSend({
       storage: this.#storage,
       fence,
       nowMs: observedAtMs,
+      operationId: input.transferId,
       mintUrl: input.mintUrl,
       amount: input.amountMsat,
       proofs,
@@ -1526,16 +1532,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
             input.amountMsat,
             input.marketFunding.outcomeCount,
           )
-    if (input.maxWalletDebitMsat !== undefined) {
-      const debit = sendDebitQuote(preview, input.amountMsat)
-      if (
-        !Number.isSafeInteger(input.maxWalletDebitMsat) ||
-        input.maxWalletDebitMsat < 1 ||
-        debit.totalWalletDebitMsat > input.maxWalletDebitMsat
-      ) {
-        throw new Error('outgoing wallet debit exceeds the approved maximum')
-      }
-    }
+    // Check the funding cap first. The RPC reports its refusal to the caller.
     if (input.marketFunding !== undefined) {
       if (
         quote === null ||
@@ -1543,7 +1540,21 @@ export class DaemonDurableOutgoingCashuCoordinator {
         input.marketFunding.maxWalletDebitMsat < 1 ||
         quote.totalWalletDebitMsat > input.marketFunding.maxWalletDebitMsat
       ) {
-        throw new Error('market funding wallet debit exceeds the approved maximum')
+        throw new ApprovedWalletDebitExceededError(
+          'market funding wallet debit exceeds the approved maximum',
+        )
+      }
+    }
+    if (input.maxWalletDebitMsat !== undefined) {
+      const debit = sendDebitQuote(preview, input.amountMsat)
+      if (
+        !Number.isSafeInteger(input.maxWalletDebitMsat) ||
+        input.maxWalletDebitMsat < 1 ||
+        debit.totalWalletDebitMsat > input.maxWalletDebitMsat
+      ) {
+        throw new ApprovedWalletDebitExceededError(
+          'outgoing wallet debit exceeds the approved maximum',
+        )
       }
     }
     const operation = serializeDurableWalletSendOperation({
@@ -1585,7 +1596,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
           amount: amountToNumber(preview.amount),
           fees: amountToNumber(preview.fees),
           keysetId: preview.keysetId,
-          unselectedProofs: preview.unselectedProofs ?? [],
+          unselectedProofs: [],
           unit: 'msat',
         },
         reservationId,
@@ -1615,7 +1626,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
         new DurableCustodyTransactionSqlite(database, fence.scopeId, observedAtMs),
         selection(binding.record, owner(fence, observedAtMs), null),
         (transaction) =>
-          bindDurableCustodyProofOperation(transaction, binding.record, binding.artifacts),
+          bindNewDurableCustodyProofOperation(transaction, binding.record, binding.artifacts),
       )
       this.#deps.injectSendFault?.('journal-bound')
       const selected =
@@ -1799,15 +1810,17 @@ export class DaemonDurableOutgoingCashuCoordinator {
     }
     const fence = this.#getFence()
     const observedAtMs = this.#now()
-    const available = await readAvailableWalletProofsFenced({
+    const available = await readSpendableWalletProofsFenced({
       mintUrl: input.mintUrl,
       asset: { kind: 'sats', baseAsset: 'sat', unit: 'msat' },
       mutation: { fence, observedAtMs },
     })
-    assertV2OutgoingProofs(available.map(({ proof }) => proof))
-    const preview = await input.wallet.prepareSwapToSend(
+    assertSpendableFundsCanPay(input.wallet, available, input.amountMsat)
+    assertV2OutgoingProofs(available.proofs.map(({ proof }) => proof))
+    const preview = await prepareOutgoingCashuSwap(
+      { prepareSwapToSend: input.wallet.prepareSwapToSend.bind(input.wallet) },
       input.amountMsat,
-      available.map(({ proof }) => proof as Proof),
+      available.proofs.map(({ proof }) => proof as Proof),
       undefined,
       { send: { type: 'random' }, keep: { type: 'random' } },
     )
@@ -2164,6 +2177,25 @@ function outgoingKeysets(
       identity: { kind: 'regular' as const },
     }
   })
+}
+
+/**
+ * Refuse a send that the custody funds cannot pay but that the proofs outside
+ * custody would complete. Without a fee-aware selection, compare face amounts.
+ */
+function assertSpendableFundsCanPay(
+  wallet: CashuWalletLike,
+  available: SpendableWalletProofs,
+  amountMsat: number,
+): void {
+  if (available.custodyRepairAmount === 0) return
+  const proofs = available.proofs.map(({ proof }) => proof as Proof)
+  const canonicalMsat = proofs.reduce((sum, proof) => sum + amountToNumber(proof.amount), 0)
+  const canPay = wallet.selectProofsToSend
+    ? wallet.selectProofsToSend(proofs, amountMsat, true).send.length > 0
+    : canonicalMsat >= amountMsat
+  if (!canPay && canonicalMsat + available.custodyRepairAmount >= amountMsat)
+    throw new CustodyRepairRequiredError()
 }
 
 function custodyRevisions(

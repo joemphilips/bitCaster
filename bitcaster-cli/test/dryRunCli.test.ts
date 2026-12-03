@@ -40,6 +40,7 @@ const READ_DAEMON_METHODS = new Set([
   'wallet.positions',
   'wallet.portfolio',
   'wallet.assets',
+  'wallet.backup.status',
   'wallet.invoice.show',
   'wallet.pay.status',
   'wallet.operations',
@@ -408,10 +409,6 @@ const SUPPORTED: Record<string, { args: Args; method: string }> = {
     args: () => ['wallet', 'split', CONDITION, '1'],
     method: 'wallet.splitCompleteSet',
   },
-  'wallet consolidate-proofs': {
-    args: () => ['wallet', 'consolidate-proofs'],
-    method: 'wallet.consolidateProofs',
-  },
   'wallet consolidate': {
     args: () => ['wallet', 'consolidate', MARKET],
     method: 'wallet.consolidateMarket',
@@ -523,6 +520,7 @@ const READ_ONLY: Record<string, Args> = {
   'wallet positions': () => ['wallet', 'positions'],
   'wallet portfolio': () => ['wallet', 'portfolio'],
   'wallet assets': () => ['wallet', 'assets'],
+  'wallet backup status': () => ['wallet', 'backup', 'status'],
   'wallet invoice show': () => ['wallet', 'invoice', 'show', RECORD_ID],
   'wallet pay status': () => ['wallet', 'pay', 'status', `wallet-melt:${RECORD_ID}`],
   'wallet operations': () => ['wallet', 'operations'],

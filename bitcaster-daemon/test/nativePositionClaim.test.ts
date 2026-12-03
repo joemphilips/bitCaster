@@ -16,7 +16,6 @@ import { isDeepStrictEqual } from 'node:util'
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, concatBytes, utf8ToBytes } from '@noble/hashes/utils.js'
-import { finalizeEvent } from 'nostr-tools/pure'
 import {
   Amount,
   CheckStateEnum,
@@ -51,6 +50,18 @@ import { claimCustodyScopeLease } from '../src/profileFencing.ts'
 import { readProfile } from '../src/profile.ts'
 import { openDaemonStateSqlite } from '../src/stateSqlite.ts'
 import { dispatch } from '../src/server.ts'
+import {
+  createDaemonConditionResolution,
+  type DaemonConditionResolution,
+} from '../src/nativeConditionResolution.ts'
+import type { ConditionResolution } from '@bitcaster-market/client-sdk/conditionResolution'
+import {
+  pendingResolution,
+  resolvedRead,
+  resolvedResolution,
+  unavailableResolution,
+  type ConditionResultFixture,
+} from './support/conditionResolutionStub.ts'
 import {
   completePositionClaimRedeemFenced,
   failPositionClaimRedeemFenced,
@@ -425,9 +436,9 @@ test('claim RPC selects only the exact position and charges each historical keys
     const deps = {
       ...fixture.common.walletDependencies,
       getCustodyFence: () => fixture.common.fence,
+      conditionResolution: fixture.common.resolution,
       createEngineClient: () =>
         ({
-          ...fixture.common.engine,
           getAssetMonitoringAssets: async () => {
             monitoringCalls++
             throw new Error('monitoring forbidden')
@@ -535,8 +546,8 @@ test('claim entry recovers a lost response after restart with the exact witness,
         createCashuWallet: () => fixture.wallet,
         getCustodyFence: () => nextFence,
       },
-      engine: {
-        getConditionAttestation: async () => {
+      resolution: {
+        read: async () => {
           throw new Error('fresh witness forbidden')
         },
       },
@@ -588,8 +599,8 @@ test('uncertain and PENDING claims keep reservations and cannot fabricate termin
     const before = await readState()
     const second = await claimDaemonPosition({
       ...fixture.common,
-      engine: {
-        getConditionAttestation: async () => {
+      resolution: {
+        read: async () => {
           throw new Error('fresh witness forbidden')
         },
       },
@@ -641,7 +652,8 @@ test('a committed mint response lost in transit restores exact outputs once thro
       {
         ...fixture.common.walletDependencies,
         getCustodyFence: () => fixture.common.fence,
-        createEngineClient: () => fixture.common.engine as never,
+        conditionResolution: fixture.common.resolution,
+        createEngineClient: () => ({}) as never,
         restoreOutputGroups: async (mintUrl, outputs) => {
           assert.equal(mintUrl, MINT)
           assert.equal(digest(outputs), digest(original.outputs))
@@ -658,8 +670,8 @@ test('a committed mint response lost in transit restores exact outputs once thro
     const count = (await readState())!.wallet.proofs.length
     const repeated = await claimDaemonPosition({
       ...fixture.common,
-      engine: {
-        getConditionAttestation: async () => {
+      resolution: {
+        read: async () => {
           throw new Error('fresh witness forbidden')
         },
       },
@@ -703,8 +715,8 @@ for (const uncertainty of [
       let restores = 0
       const recovered = await claimDaemonPosition({
         ...fixture.common,
-        engine: {
-          getConditionAttestation: async () => {
+        resolution: {
+          read: async () => {
             throw new Error('fresh witness forbidden')
           },
         },
@@ -972,6 +984,67 @@ test('an unavailable target or uneconomic target refuses before preparation with
   }
 })
 
+test('a claim without a result that the mint can redeem refuses before it saves an operation', async () => {
+  const fixture = await createFixture()
+  try {
+    await fixture.add('unresolved-input', CURRENT_ID)
+    const before = await claimFundFacts(fixture.directory)
+    const mintState = (state: ConditionResolution['state']): DaemonConditionResolution => ({
+      read: async (id, options) => ({
+        ...(await pendingResolution(fixture.result).read(id, options)),
+        state,
+      }),
+    })
+    const foreign = resolvedRead({
+      ...fixture.result,
+      registeredAuthority: { ...fixture.result.registeredAuthority, eventId: 'foreign-event' },
+    })
+    for (const [resolution, reason] of [
+      // The mint does not answer.
+      [unavailableResolution, /could not be read/],
+      // The mint has no result, and no relay has a verified attestation.
+      [pendingResolution(fixture.result), /no verified result/],
+      [mintState({ status: 'refused', mintStatus: 'expired' }), /does not redeem/],
+      [mintState({ status: 'refused', mintStatus: 'violation' }), /does not redeem/],
+      // The mint reports NO without verified evidence. It refuses a YES redemption.
+      [
+        mintState({ status: 'unverified', reportedOutcome: 'NO', reason: 'missing' }),
+        /another outcome/,
+      ],
+      // A relay attestation that does not bind this claim. The mint has no result to use.
+      [
+        { read: async () => ({ ...foreign, state: { ...foreign.state, source: 'relay' } }) },
+        /no verified result/,
+      ],
+    ] as const) {
+      await assert.rejects(claimDaemonPosition({ ...fixture.common, resolution }), {
+        code: 'position-claim-result-unavailable',
+        message: reason,
+      })
+      assert.deepEqual(await claimFundFacts(fixture.directory), before)
+      assert.equal(fixture.wallet.requests.length, 0)
+    }
+    const response = await dispatch(
+      {
+        method: 'wallet.claimPosition',
+        params: { conditionId: fixture.conditionId, outcomeCollection: 'YES' },
+      },
+      {
+        ...fixture.common.walletDependencies,
+        getCustodyFence: () => fixture.common.fence,
+        conditionResolution: pendingResolution(fixture.result),
+        createEngineClient: () => ({}) as never,
+      },
+    )
+    assert.equal(response.ok, false)
+    assert.equal(response.code, 'position-claim-result-unavailable')
+    assert.match(response.error!, /no verified result/)
+    assert.deepEqual(await claimFundFacts(fixture.directory), before)
+  } finally {
+    await fixture.dispose()
+  }
+})
+
 test('claim requires ready custody and redacts invalid requests before network I/O', async () => {
   const response = await dispatch(
     {
@@ -986,11 +1059,51 @@ test('claim requires ready custody and redacts invalid requests before network I
     const invalid = await dispatch({ method: 'wallet.claimPosition', params: null } as never, {
       ...fixture.common.walletDependencies,
       getCustodyFence: () => fixture.common.fence,
-      createEngineClient: () => fixture.common.engine as never,
+      conditionResolution: fixture.common.resolution,
+      createEngineClient: () => ({}) as never,
     })
     assert.equal(invalid.code, 'position-claim-refused')
     assert.equal(fixture.wallet.requests.length, 0)
   } finally {
+    await fixture.dispose()
+  }
+})
+
+test('a refused claim logs only the error name and its fixed reason', async () => {
+  const fixture = await createFixture()
+  const lines: string[] = []
+  const write = process.stderr.write
+  try {
+    // Only the local wallet mirror holds this proof. Custody has no canonical record of it.
+    await fixture.add('mirror-only-input', CURRENT_ID, 'YES', fixture.conditionId, 8, false)
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      lines.push(String(chunk))
+      return true
+    }) as typeof process.stderr.write
+    const response = await dispatch(
+      {
+        method: 'wallet.claimPosition',
+        params: { conditionId: fixture.conditionId, outcomeCollection: 'YES' },
+      },
+      {
+        ...fixture.common.walletDependencies,
+        getCustodyFence: () => fixture.common.fence,
+        conditionResolution: fixture.common.resolution,
+        createEngineClient: () => ({}) as never,
+      },
+    )
+    process.stderr.write = write
+    assert.deepEqual(response, {
+      ok: false,
+      code: 'position-claim-refused',
+      error: 'position claim could not use the exact custody target',
+    })
+    assert.deepEqual(lines, [
+      'Position claim refused (Error): position claim canonical predecessor is absent or foreign\n',
+    ])
+    assert.equal(fixture.wallet.requests.length, 0)
+  } finally {
+    process.stderr.write = write
     await fixture.dispose()
   }
 })
@@ -1013,10 +1126,6 @@ async function createFixture(seed = '11'.repeat(64), resolvedOutcome = 'YES') {
   })
   const eventId = 'position-claim-fixture'
   const oraclePublicKey = bytesToHex(schnorr.getPublicKey(PRIVATE_KEY))
-  const { created_at, ...signedEvent } = finalizeEvent(
-    { kind: 89, created_at: 1_900_000_000, tags: [['e', '44'.repeat(32)]], content: 'AQ==' },
-    PRIVATE_KEY,
-  )
   const tag = sha256(utf8ToBytes('DLC/oracle/attestation/v0'))
   const signature = bytesToHex(
     schnorr.sign(
@@ -1047,6 +1156,29 @@ async function createFixture(seed = '11'.repeat(64), resolvedOutcome = 'YES') {
 
   await writeState(emptyDaemonState())
   const profile = (await readProfile())!
+  const result: ConditionResultFixture = {
+    conditionId,
+    attestedOutcome: resolvedOutcome,
+    oracleWitness: {
+      oracle_sigs: [
+        { oracle_pubkey: oraclePublicKey, oracle_sig: signature, outcome: resolvedOutcome },
+      ],
+    },
+    registeredAuthority: {
+      eventId,
+      outcomes: ['YES', 'NO'],
+      threshold: 1,
+      oracles: [
+        {
+          oraclePublicKey,
+          noncePoint: signature.slice(0, 64),
+          announcementIdentity: createHash('sha256')
+            .update(Buffer.from('AQ==', 'base64'))
+            .digest('hex'),
+        },
+      ],
+    },
+  }
   const common = {
     conditionId,
     outcomeCollection: 'YES',
@@ -1054,45 +1186,13 @@ async function createFixture(seed = '11'.repeat(64), resolvedOutcome = 'YES') {
     fence,
     secrets: { walletSeedHex: seed },
     walletDependencies: { createCashuWallet: () => wallet },
-    engine: {
-      getConditionAttestation: async () => ({
-        conditionId,
-        attestedOutcome: resolvedOutcome,
-        attestationEvent: {
-          id: signedEvent.id,
-          pubkey: signedEvent.pubkey,
-          createdAt: created_at,
-          kind: 89 as const,
-          tags: signedEvent.tags,
-          content: signedEvent.content,
-          sig: signedEvent.sig,
-        },
-        oracleWitness: {
-          oracle_sigs: [
-            { oracle_pubkey: oraclePublicKey, oracle_sig: signature, outcome: resolvedOutcome },
-          ],
-        },
-        registeredAuthority: {
-          eventId,
-          outcomes: ['YES', 'NO'],
-          threshold: 1,
-          oracles: [
-            {
-              oraclePublicKey,
-              noncePoint: signature.slice(0, 64),
-              announcementIdentity: createHash('sha256')
-                .update(Buffer.from('AQ==', 'base64'))
-                .digest('hex'),
-            },
-          ],
-        },
-      }),
-    },
+    resolution: resolvedResolution(result),
   }
   return {
     directory,
     wallet,
     conditionId,
+    result,
     common,
     regularMint: new RegularMintTransport(),
     add: async (
@@ -1464,31 +1564,28 @@ function digest(value: unknown): string {
   return createHash('sha256').update(canonical).digest('hex')
 }
 
-for (const evidence of [
-  'unavailable',
-  'missing-registration',
-  'invalid-registration',
-  'foreign-registration',
-  'winning',
-] as const) {
+// A claim without a result that the mint can redeem saves no operation. See the refusal test.
+for (const evidence of ['invalid-registration', 'foreign-registration', 'winning'] as const) {
   test(`native ${evidence} refusal survives SQLite reopen without losing or Remove authority`, async () => {
     const fixture = await createFixture()
     try {
       await fixture.add('refusal-input', CURRENT_ID)
       fixture.wallet.error = new MintOperationError(13015, 'mint refusal')
       const common = { ...fixture.common }
-      if (evidence === 'unavailable') fixture.wallet.evidenceError = new Error('evidence timeout')
-      if (evidence === 'missing-registration')
-        common.engine = { getConditionAttestation: async () => null } as never
+      // The mint reports a result whose signatures do not verify.
       if (evidence === 'invalid-registration')
-        (fixture.wallet.conditionInfo as { announcements: string[] }).announcements = ['02']
-      if (evidence === 'foreign-registration')
-        common.engine = {
-          getConditionAttestation: async () => ({
-            ...(await fixture.common.engine.getConditionAttestation()),
-            conditionId: 'ff'.repeat(32),
+        common.resolution = {
+          read: async (id, options) => ({
+            ...(await pendingResolution(fixture.result).read(id, options)),
+            state: { status: 'unverified', reportedOutcome: 'YES', reason: 'invalid' },
           }),
-        } as never
+        }
+      // The registered announcement belongs to another event.
+      if (evidence === 'foreign-registration')
+        common.resolution = resolvedResolution({
+          ...fixture.result,
+          registeredAuthority: { ...fixture.result.registeredAuthority, eventId: 'foreign-event' },
+        })
       const result = await claimDaemonPosition(common)
       assert.equal(result.legs[0]!.state, 'pending')
       assert.equal(
@@ -1554,12 +1651,9 @@ test('native timeout then unverified refusal restores exact SPENT outputs after 
   }
 })
 
-test('native real producer sat evidence stays unverified for msat Claim while valid payout succeeds', async () => {
+test('native real producer sat registration refuses an msat Claim before it saves an operation', async () => {
   const info = JSON.parse(
     readFileSync(new URL('./fixtures/d4/condition-info.json', import.meta.url), 'utf8'),
-  )
-  const registration = JSON.parse(
-    readFileSync(new URL('./fixtures/d4/registered-authority.json', import.meta.url), 'utf8'),
   )
   assert.equal(
     createHash('sha256')
@@ -1573,29 +1667,24 @@ test('native real producer sat evidence stays unverified for msat Claim while va
     // Native held keys are generated for msat. Captured producer oracle bytes remain sat.
     await fixture.add('real-producer-native', CURRENT_ID, 'YES', info.condition_id)
     fixture.wallet.conditionInfo = info
+    const before = await claimFundFacts(fixture.directory)
     const common = {
       ...fixture.common,
       conditionId: info.condition_id,
-      engine: {
-        getConditionAttestation: async () => ({
-          conditionId: info.condition_id,
-          registeredAuthority: registration,
-        }),
-      },
+      // The real resolution reads this mint record. Its sat registration does not
+      // bind an msat claim, so the daemon cannot read a result that the mint redeems.
+      resolution: createDaemonConditionResolution({
+        profile: fixture.common.profile,
+        secrets: fixture.common.secrets,
+        walletDependencies: fixture.common.walletDependencies,
+        relayUrls: async () => [],
+      }),
     }
-    const result = await claimDaemonPosition(common as never)
-    assert.equal(result.legs[0]!.state, 'completed')
-    assert.equal(result.legs[0]!.oracleEvidence!.status, 'unverified')
-    assert.ok(result.legs[0]!.payoutAmountSubunits > 0)
-    assert.equal((await getProofOperation(result.legs[0]!.operationId))!.metadata.oracleWitness, '')
-    assert.equal(
-      fixture.wallet.requests[0]!.inputs.some((proof) => proof.witness !== undefined),
-      false,
-    )
-    assert.equal(
-      (await inspectClaim(fixture, result.legs[0]!.operationId)).record.operation.state,
-      'reconciled',
-    )
+    await assert.rejects(claimDaemonPosition(common as never), {
+      code: 'position-claim-result-unavailable',
+    })
+    assert.deepEqual(await claimFundFacts(fixture.directory), before)
+    assert.equal(fixture.wallet.requests.length, 0)
   } finally {
     await fixture.dispose()
   }

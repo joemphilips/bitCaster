@@ -83,6 +83,7 @@ import {
   type DaemonCtfRangeOrderCoordinatorDependencies,
 } from '../src/ctfRangeOrderCoordinator.ts'
 import {
+  CtfRangeOrderInsufficientFundsError,
   CtfRangeOrderReleasedError,
   CtfRangeSellPreparationPendingError,
 } from '../src/ctfRangeOrderRelease.ts'
@@ -98,7 +99,6 @@ import {
   prepareCtfRangeRefundProofOperationFromDatabase,
   emptyDaemonState,
   readAvailableCanonicalWalletProofPageFromDatabase,
-  readAvailableWalletProofsFenced,
   readDaemonKeysetCounters,
   readState,
   recordOrderStatus,
@@ -124,6 +124,7 @@ import {
   serializeOutputDataArray,
 } from '../src/walletOps.ts'
 import { DaemonDurableOutgoingCashuCoordinator } from '../src/durableOutgoingCashuCoordinator.ts'
+import { readAvailableWalletProofs } from './support/availableWalletProofs.ts'
 
 const REGISTERED_CONDITION = signedCtfRegistrationFixture(['YES', 'NO'], 'range-coordinator-test')
 const CONDITION_ID = REGISTERED_CONDITION.condition_id
@@ -241,7 +242,6 @@ test('fresh preparation refuses foreign returned binding authority and lost owne
               return value
             },
           )
-          let capabilityCalls = 0
           const ids = ['returned-operation', 'returned-authorization']
           const coordinator = new DaemonCtfRangeOrderCoordinator(
             directory,
@@ -257,16 +257,9 @@ test('fresh preparation refuses foreign returned binding authority and lost owne
             },
           )
           await assert.rejects(
-            coordinator.prepare(
-              orderRequest(),
-              fakeEngineClient((request) => {
-                capabilityCalls++
-                return boundCapability(request)
-              }),
-            ),
+            coordinator.prepare(orderRequest(), fakeEngineClient()),
             mode === 'owner' ? /owner-lost/ : /authority is missing or foreign/,
           )
-          assert.equal(capabilityCalls, 0)
         },
       )
     })
@@ -296,11 +289,7 @@ test('daemon fence takeover during an uncommitted preview prevents source counte
         notifyPreviewStarted()
         await previewGate
       }
-      let capabilityCalls = 0
-      const client = fakeEngineClient((request) => {
-        capabilityCalls += 1
-        return boundCapability(request)
-      })
+      const client = fakeEngineClient()
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => fakeMint(),
         createWallet: () => wallet,
@@ -337,7 +326,6 @@ test('daemon fence takeover during an uncommitted preview prevents source counte
       releasePreview()
       await assert.rejects(preparing, /stale or expired authority/)
       assert.equal(wallet.completeCalls, 0)
-      assert.equal(capabilityCalls, 0)
       const state = await readState()
       assert.equal(state?.wallet.proofs[0]?.state, 'available')
       assert.equal(
@@ -408,7 +396,6 @@ test('daemon discards a failed source draft without committing its counter trans
         countersAtPreview = await readCounters()
         throw new Error('source draft preview failed')
       }
-      let capabilityCalls = 0
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => fakeMint(),
         createWallet: () => wallet,
@@ -416,19 +403,12 @@ test('daemon discards a failed source draft without committing its counter trans
         randomId: randomIds('source-draft-failure'),
       })
       await assert.rejects(
-        coordinator.prepare(
-          orderRequest(),
-          fakeEngineClient((request) => {
-            capabilityCalls += 1
-            return boundCapability(request)
-          }),
-        ),
+        coordinator.prepare(orderRequest(), fakeEngineClient()),
         /source draft preview failed/,
       )
       assert.ok(countersAtPreview)
       assert.deepEqual(await readCounters(), countersAtPreview)
       assert.equal(wallet.completeCalls, 0)
-      assert.equal(capabilityCalls, 0)
       const state = await readState()
       assert.equal(
         state?.proofOperations[(await counterRangeId(directory, 'client-order-1')) + ':source'],
@@ -485,7 +465,7 @@ test('daemon rebuilds a source draft after a counter conflict and commits after 
           { normalizedMint: MINT_URL, unit: 'msat' },
         )
       }
-      const client = fakeEngineClient(boundCapability)
+      const client = fakeEngineClient()
       const preview = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => fakeMint(),
         createWallet: () => {
@@ -600,11 +580,7 @@ test('daemon same-operation source race replays the exact committed journal once
         now: () => 10_000,
         randomId: () => repeatedIds[randomIdCall++ % repeatedIds.length]!,
       })
-      let capabilityCalls = 0
-      const client = fakeEngineClient((request) => {
-        capabilityCalls += 1
-        return boundCapability(request)
-      })
+      const client = fakeEngineClient()
       const databaseBefore = await openDaemonStateSqlite(directory)
       let counterBefore: number
       try {
@@ -643,7 +619,6 @@ test('daemon same-operation source race replays the exact committed journal once
         'the duplicate operation starts from the same snapshot and reconstructs the same draft',
       )
       assert.equal(wallet.completeCalls, 1)
-      assert.equal(capabilityCalls, 0)
 
       const source = (await readState())?.proofOperations[
         `${await counterRangeId(directory)}:source`
@@ -687,7 +662,7 @@ test('daemon same-operation source race replays the exact committed journal once
         randomId: () => repeatedIds[randomIdCall++ % repeatedIds.length]!,
       })
       await assert.rejects(
-        coordinator.prepare(orderRequest(), fakeEngineClient(boundCapability), async () => {
+        coordinator.prepare(orderRequest(), fakeEngineClient(), async () => {
           throw new Error('stop after source commit')
         }),
         /stop after source commit/,
@@ -753,8 +728,6 @@ for (const faultPhase of ['before-commit', 'after-commit'] as const) {
         let countersBeforeSourceTransaction: Awaited<ReturnType<typeof readCounters>> | undefined
         let countersAtLostCommitReply: Awaited<ReturnType<typeof readCounters>> | undefined
         const wallet = new FakeWallet([proof])
-        wallet.checkProofsStates = async (proofs) =>
-          proofs.map(({ secret }) => ({ Y: secret, state: 'UNSPENT' as const }))
         wallet.beforePrepareSwap = async () => {
           countersBeforeSourceTransaction = await readCounters()
         }
@@ -794,7 +767,7 @@ for (const faultPhase of ['before-commit', 'after-commit'] as const) {
             }
           },
         })
-        const client = fakeEngineClient(boundCapability)
+        const client = fakeEngineClient()
 
         if (faultPhase === 'before-commit') {
           await assert.rejects(coordinator.prepare(orderRequest(), client), /before-commit fault/)
@@ -915,14 +888,9 @@ test('daemon commits order-requested before the one request and never resends it
       const callOrder: string[] = []
       const requiredScores: number[] = []
       const phases: import('../src/orderTimeline.ts').OrderTimelineObservation[] = []
-      let createAttempts = 0
       let submitAttempts = 0
       const lookups: Array<[string, string]> = []
       const client = fakeEngineClient(
-        () => {
-          createAttempts += 1
-          throw new Error('the one-step path never stages a capability')
-        },
         async () => {
           submitAttempts += 1
           throw new Error('recovery never sends the order')
@@ -1095,7 +1063,6 @@ test('daemon commits order-requested before the one request and never resends it
         'pending recovery changed retained authority',
       )
       assert.equal(lookups.length, 1)
-      assert.equal(createAttempts, 0)
       assert.equal(submitAttempts, 0)
       await assertSeedAbsentFromArtifacts(directory)
     },
@@ -1118,14 +1085,9 @@ test(
         let nowMs = 10_000
         let orderCalls = 0
         let refundCalls = 0
-        const posted: CreateSettlementCapabilityRequest[] = []
         const lookupTimes: number[] = []
         const wallet = new FakeWallet([sourceProof])
         const client = fakeEngineClient(
-          (request) => {
-            posted.push(structuredClone(request))
-            return boundCapability(request)
-          },
           async () => {
             orderCalls += 1
             return submittedOrder()
@@ -1206,7 +1168,6 @@ test(
             (await counterRangeId(directory, 'client-order-1')) + ':source',
           ])
           assert.equal(timers.length, 0)
-          assert.equal(posted.length, 0)
           assert.equal(wallet.completeCalls, 1)
           assert.equal(orderCalls, 0)
           assert.equal(refundCalls, 1)
@@ -1290,7 +1251,7 @@ test('daemon keeps order-requested when the accepted response holds another arti
         now: () => 10_000,
         randomId: () => ids.shift()!,
       })
-      const prepared = await coordinator.prepare(orderRequest(), fakeEngineClient(boundCapability))
+      const prepared = await coordinator.prepare(orderRequest(), fakeEngineClient())
       const accepted = boundCapability(prepared.admission)
       for (const settlementCapability of [
         { ...accepted, artifactDigest: '00'.repeat(32) },
@@ -1319,11 +1280,7 @@ test('daemon caps a FOK authorization at 300 seconds by default, as the browser 
       asset: regularAsset(),
     },
     async ({ directory, fence }) => {
-      const posted: CreateSettlementCapabilityRequest[] = []
-      const client = fakeEngineClient((request) => {
-        posted.push(structuredClone(request))
-        return boundCapability(request)
-      })
+      const client = fakeEngineClient()
       const ids = ['range-default-lifetime-operation', 'range-default-lifetime-authorization']
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => fakeMint(),
@@ -1336,7 +1293,6 @@ test('daemon caps a FOK authorization at 300 seconds by default, as the browser 
         Buffer.from(prepared.admission.artifact, 'base64'),
       )
       assert.equal(artifact.expiry, 10 + DAEMON_IMMEDIATE_ORDER_AUTHORIZATION_LIFETIME_SECONDS)
-      assert.equal(posted.length, 0)
     },
   )
 })
@@ -1352,16 +1308,8 @@ test('daemon retains a capped authorization after restart with a different cap',
     },
     async ({ directory, fence }) => {
       const wallet = new FakeWallet([sourceProof])
-      const posted: CreateSettlementCapabilityRequest[] = []
       let admission: CreateSettlementCapabilityRequest | undefined
-      const client = fakeEngineClient(
-        (request) => {
-          posted.push(structuredClone(request))
-          return boundCapability(request)
-        },
-        undefined,
-        async () => orderLookupFor(admission!),
-      )
+      const client = fakeEngineClient(undefined, async () => orderLookupFor(admission!))
       const ids = ['range-lifetime-operation', 'range-lifetime-authorization']
       const dependencies = {
         createMint: () => fakeMint(),
@@ -1388,7 +1336,6 @@ test('daemon retains a capped authorization after restart with a different cap',
       assert.deepEqual(recovery.recovered, [])
       assert.equal(recovery.pending.length, 1)
       assert.equal(await journalLifecycle(directory), 'order-submitted')
-      assert.equal(posted.length, 0)
       assert.equal(wallet.completeCalls, 1)
     },
   )
@@ -1407,17 +1354,13 @@ test('daemon does not consolidate fragmented order funds unless the caller opts 
     },
     async ({ directory, fence }) => {
       const wallet = new FakeWallet(sourceProofs)
-      let capabilityCalls = 0
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => fakeMint(3),
         createWallet: () => wallet,
         now: () => 10_000,
         randomId: () => 'range-operation-consolidation-off',
       })
-      const client = fakeEngineClient((request) => {
-        capabilityCalls += 1
-        return boundCapability(request)
-      })
+      const client = fakeEngineClient()
 
       await assert.rejects(
         coordinator.prepare(
@@ -1433,7 +1376,6 @@ test('daemon does not consolidate fragmented order funds unless the caller opts 
       )
 
       assert.equal(wallet.completeCalls, 0)
-      assert.equal(capabilityCalls, 0)
       const state = await readState()
       assert.deepEqual(state?.proofOperations, {})
       assert.deepEqual(await coordinator.recover(WALLET_SEED_HEX, client), {
@@ -1443,6 +1385,89 @@ test('daemon does not consolidate fragmented order funds unless the caller opts 
     },
   )
 })
+
+for (const testCase of [
+  {
+    // A 1-share Buy at 500 reserves 501 msat: 500 msat of trade value and a
+    // 1 msat settlement fee bound. Spending all 11 proofs adds a 2 msat input
+    // fee (11 inputs at 100 ppk, rounded up).
+    name: 'all proofs fit one mint request',
+    maxInputs: 64,
+    proofAmounts: Array.from({ length: 11 }, () => 32),
+    price: 500,
+    requiredMsat: 503,
+    availableMsat: 352,
+  },
+  {
+    // A 1-share Buy at 5 reserves 6 msat. Four inputs add a 1 msat input fee.
+    // Consolidation cannot help, because the proofs hold too little.
+    name: 'the proofs exceed the mint input limit',
+    maxInputs: 3,
+    proofAmounts: [1, 1, 1, 1],
+    price: 5,
+    requiredMsat: 7,
+    availableMsat: 4,
+  },
+]) {
+  test(`daemon names the needed and available msat of a Buy above the wallet when ${testCase.name}`, async () => {
+    const sourceProofs = testCase.proofAmounts.map((amount) =>
+      signedProof(OutputData.createRandomData(Amount.from(amount), mintKeys())[0]!),
+    )
+    await withDaemonProfile(
+      {
+        prefix: 'bitcaster-range-insufficient-',
+        incarnationId: 'range-insufficient-test',
+        proofs: sourceProofs,
+        asset: regularAsset(),
+      },
+      async ({ directory, fence }) => {
+        const wallet = new FakeWallet(sourceProofs)
+        let nextId = 0
+        const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
+          createMint: () => fakeMint(testCase.maxInputs),
+          createWallet: () => wallet,
+          now: () => 10_000,
+          randomId: () => `range-insufficient-${(nextId += 1)}`,
+        })
+        const client = fakeEngineClient()
+        const request = {
+          ...orderRequest(),
+          price: testCase.price,
+          maxQuotePaymentSubunits: testCase.price,
+        }
+        const expected = {
+          name: 'CtfRangeOrderInsufficientFundsError',
+          requiredMsat: testCase.requiredMsat,
+          availableMsat: testCase.availableMsat,
+        }
+        const refusal = (error: unknown) => {
+          assert.ok(error instanceof CtfRangeOrderInsufficientFundsError, String(error))
+          assert.deepEqual(
+            {
+              name: error.name,
+              requiredMsat: error.requiredMsat,
+              availableMsat: error.availableMsat,
+            },
+            expected,
+          )
+          return true
+        }
+
+        await assert.rejects(coordinator.previewFeeFacts(request, client), refusal)
+        await assert.rejects(coordinator.prepare(request, client, undefined, undefined), refusal)
+
+        // The refusal reserved nothing, so it leaves no recovery work.
+        assert.equal(wallet.completeCalls, 0)
+        assert.deepEqual((await readState())?.proofOperations, {})
+        assert.equal(await journalLifecycle(directory), 'terminal')
+        assert.deepEqual(await coordinator.recover(WALLET_SEED_HEX, client), {
+          recovered: [],
+          pending: [],
+        })
+      },
+    )
+  })
+}
 
 test('daemon previews full-exit source fees without persisting or spending', async () => {
   await withDaemonProfile(
@@ -1463,10 +1488,7 @@ test('daemon previews full-exit source fees without persisting or spending', asy
         now: () => 10_000,
         randomId: randomIds('range-fee-preview'),
       })
-      const facts = await coordinator.previewFeeFacts(
-        sellOneShareRequest(),
-        fakeEngineClient(boundCapability),
-      )
+      const facts = await coordinator.previewFeeFacts(sellOneShareRequest(), fakeEngineClient())
 
       assert.equal(facts.sourceMode, 'mixed-source-ctf-convert')
       assert.equal(facts.sourcePreparationFeeSubunits, '1')
@@ -1510,7 +1532,7 @@ test('daemon accepts exact fee consent and refuses changed source fees before mi
         now: () => 10_000,
         randomId: randomIds('range-fee-consent'),
       })
-      const client = fakeEngineClient(boundCapability)
+      const client = fakeEngineClient()
       const previewCoordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => fakeMint(),
         createWallet: () => {
@@ -1544,7 +1566,7 @@ test('daemon accepts exact fee consent and refuses changed source fees before mi
         now: () => 10_000,
         randomId: randomIds('range-fee-drift'),
       })
-      const client = fakeEngineClient(boundCapability)
+      const client = fakeEngineClient()
       const previewCoordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => fakeMint(),
         createWallet: () => {
@@ -1581,9 +1603,7 @@ test('daemon retains source-consolidation reservations after exact retry rejecti
     async ({ directory, fence }) => {
       const wallet = new FakeWallet(proofs, 'unspent')
       const ids = ['range-consolidation-rejected', 'authorization-consolidation-rejected']
-      const client = fakeEngineClient(() => {
-        throw new Error('failed preparation must not request a capability')
-      })
+      const client = fakeEngineClient()
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => fakeMint(3),
         createWallet: () => wallet,
@@ -1644,6 +1664,141 @@ test('daemon retains source-consolidation reservations after exact retry rejecti
   )
 })
 
+// Raw mint responses for a request's inputs that do not hold each exact input
+// Y once. A positional reading of most cases would release, restore, or
+// replay the request.
+const FOREIGN_INPUT_Y = proofY({ secret: 'foreign-input' })
+const MISMATCHED_INPUT_READINGS: ReadonlyArray<
+  readonly [string, (Ys: readonly string[]) => unknown[]]
+> = [
+  ['missing', (Ys) => Ys.slice(1).map((Y) => unspentEntry(Y))],
+  ['extra', (Ys) => [...Ys, FOREIGN_INPUT_Y].map((Y) => unspentEntry(Y))],
+  ['duplicate', (Ys) => Ys.map(() => unspentEntry(Ys[0]!))],
+  [
+    'conflicting duplicate',
+    (Ys) => [
+      { ...unspentEntry(Ys[0]!), state: 'SPENT' },
+      ...Ys.slice(0, -1).map((Y) => unspentEntry(Y)),
+    ],
+  ],
+  ['foreign', (Ys) => [...Ys.slice(1), FOREIGN_INPUT_Y].map((Y) => unspentEntry(Y))],
+]
+
+/**
+ * Lose the acknowledgement of one same-keyset source or consolidation request,
+ * then recover it once while the mint answers its NUT-07 check with `read`.
+ */
+async function recoverLostRequestWithReading(
+  name: string,
+  request: 'source' | 'consolidation',
+  read: (Ys: readonly string[]) => unknown[],
+): Promise<{
+  readonly recovery: Awaited<ReturnType<DaemonCtfRangeOrderCoordinator['recover']>>
+  readonly replays: number
+  readonly restores: number
+  readonly operationState: string | undefined
+}> {
+  const proofs = (request === 'source' ? [256, 256, 256] : [2, 2, 2, 2]).map((amount) =>
+    signedProof(OutputData.createRandomData(Amount.from(amount), mintKeys())[0]!),
+  )
+  let result:
+    | {
+        recovery: Awaited<ReturnType<DaemonCtfRangeOrderCoordinator['recover']>>
+        replays: number
+        restores: number
+        operationState: string | undefined
+      }
+    | undefined
+  await withDaemonProfile(
+    {
+      prefix: `bitcaster-lost-${request}-${name}-`,
+      incarnationId: `lost-${request}-${name}-test`,
+      proofs,
+      asset: regularAsset(),
+    },
+    async ({ directory, fence }) => {
+      const wallet = new FakeWallet(proofs, 'unspent')
+      let lost = false
+      let restores = 0
+      const mint = readingMint(request === 'source' ? fakeMint(64, 1_000) : fakeMint(3), (Ys) =>
+        lost ? read(Ys) : Ys.map((Y) => unspentEntry(Y)),
+      )
+      const client = fakeEngineClient()
+      const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
+        createMint: () => mint,
+        createWallet: () => wallet,
+        restoreOutputs: async () => {
+          restores += 1
+          throw new Error('exact output restore reached')
+        },
+        now: () => 10_000,
+        randomId: randomIds(`lost-${request}-${name}`),
+      })
+      await assert.rejects(
+        coordinator.prepare(
+          request === 'source'
+            ? orderRequest()
+            : {
+                ...orderRequest(),
+                price: 5,
+                amountSubunits: 1_000,
+                minimumFillAmountSubunits: 1_000,
+                consolidateProofs: true,
+              },
+          client,
+        ),
+        /mint swap acknowledgement lost/,
+      )
+      const completeCalls = wallet.completeCalls
+      lost = true
+      const recovery = await coordinator.recover(WALLET_SEED_HEX, client)
+      const suffix = request === 'source' ? ':source' : ':source:consolidation:0'
+      result = {
+        recovery,
+        replays: wallet.completeCalls - completeCalls,
+        restores,
+        operationState: (await readState())?.proofOperations[
+          (await counterRangeId(directory, 'client-order-1')) + suffix
+        ]?.state,
+      }
+    },
+  )
+  return result!
+}
+
+for (const request of ['source', 'consolidation'] as const) {
+  for (const [name, read] of MISMATCHED_INPUT_READINGS) {
+    test(`daemon keeps a lost same-keyset ${request} pending when its recovery reading is ${name}`, async () => {
+      const outcome = await recoverLostRequestWithReading(
+        `mismatch-${name.replace(' ', '-')}`,
+        request,
+        read,
+      )
+
+      assert.deepEqual(outcome.recovery.recovered, [])
+      assert.equal(outcome.recovery.pending.length, 1)
+      assert.match(outcome.recovery.pending[0]!.error, /proof-state response is invalid/)
+      assert.equal(outcome.replays, 0)
+      assert.equal(outcome.restores, 0)
+      assert.equal(outcome.operationState, 'prepared')
+    })
+  }
+
+  test(`daemon classifies a reordered recovery reading of a lost same-keyset ${request} by Y`, async () => {
+    // The mint lists every input as spent, in reverse input order.
+    const outcome = await recoverLostRequestWithReading('reordered', request, (Ys) =>
+      Ys.map((Y) => ({ ...unspentEntry(Y), state: 'SPENT' })).reverse(),
+    )
+
+    assert.deepEqual(outcome.recovery.recovered, [])
+    assert.equal(outcome.recovery.pending.length, 1)
+    assert.match(outcome.recovery.pending[0]!.error, /exact output restore reached/)
+    assert.equal(outcome.replays, 0)
+    assert.equal(outcome.restores, 1)
+    assert.equal(outcome.operationState, 'prepared')
+  })
+}
+
 test('daemon consolidation replay does not restore successors consumed after commit', async () => {
   const proofs = [2, 2, 2, 2].map((amount) =>
     signedProof(OutputData.createRandomData(Amount.from(amount), mintKeys())[0]!),
@@ -1665,9 +1820,7 @@ test('daemon consolidation replay does not restore successors consumed after com
         return prepare(...args)
       }
       const ids = ['range-consolidation-consumed', 'authorization-consolidation-consumed']
-      const client = fakeEngineClient(() => {
-        throw new Error('must not request a capability')
-      })
+      const client = fakeEngineClient()
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => fakeMint(3),
         createWallet: () => wallet,
@@ -1752,10 +1905,10 @@ test('daemon resumes exact bounded consolidation without recreating its range ca
     },
     async ({ directory, fence }) => {
       const wallet = new FakeWallet(sourceProofs, true)
-      const client = fakeEngineClient(boundCapability)
+      const client = fakeEngineClient()
       const ids = ['range-operation-consolidated', 'range-authorization-consolidated']
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
-        createMint: () => fakeMint(3),
+        createMint: () => lostAcknowledgementMint(wallet, fakeMint(3)),
         createWallet: () => wallet,
         restoreOutputs: async () => ({}),
         now: () => 10_000,
@@ -1810,7 +1963,7 @@ test('daemon resumes exact bounded consolidation without recreating its range ca
       )
 
       const recoveredCoordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
-        createMint: () => fakeMint(3),
+        createMint: () => lostAcknowledgementMint(wallet, fakeMint(3)),
         createWallet: () => wallet,
         restoreOutputs: async (_mintUrl, groups) =>
           Object.fromEntries(
@@ -1865,7 +2018,7 @@ test('daemon refuses a higher cumulative fee after a committed consolidation bef
         price: 5,
         consolidateProofs: true,
       }
-      const client = fakeEngineClient(boundCapability)
+      const client = fakeEngineClient()
       const preview = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => fakeMint(3),
         now: () => 10_000,
@@ -1953,9 +2106,7 @@ test('daemon keeps both reservations when an expired source replay is uncertain'
       let nowMs = 10_000
       const wallet = new FakeWallet([proof], 'unspent')
       const ids = ['range-uncertain', 'authorization-uncertain']
-      const client = fakeEngineClient(() => {
-        throw new Error('must not submit a capability')
-      })
+      const client = fakeEngineClient()
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => fakeMint(64, 320),
         createWallet: () => wallet,
@@ -2009,19 +2160,13 @@ test('daemon keeps source reservations after a definite exact replay rejection a
       let nowMs = 10_000
       const wallet = new FakeWallet([sourceProof], 'unspent')
       const sourcePreviewDigests: string[] = []
-      let capabilityCalls = 0
-      const client = fakeEngineClient(() => {
-        capabilityCalls += 1
-        throw new Error('capability creation must not run for an uncommitted source')
-      })
+      const client = fakeEngineClient()
       const ids = ['range-operation-expired-rejection', 'range-authorization-expired-rejection']
       wallet.completeSwap = async (preview) => {
         sourcePreviewDigests.push(swapPreviewDigest(preview))
         if (sourcePreviewDigests.length === 1) throw new Error('mint swap acknowledgement lost')
         throw new MintOperationError(11001, 'definite replay rejection')
       }
-      wallet.checkProofsStates = async (proofs) =>
-        proofs.map(({ secret }) => ({ Y: secret, state: 'UNSPENT' as const }))
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => fakeMint(64, 1_000),
         createWallet: () => wallet,
@@ -2041,7 +2186,6 @@ test('daemon keeps source reservations after a definite exact replay rejection a
       assert.deepEqual(recovery.recovered, [])
       assert.equal(recovery.pending.length, 1)
       assert.match(recovery.pending[0]!.error, /replay rejection remains pending/)
-      assert.equal(capabilityCalls, 0)
       const state = await readState()
       assert.equal(state?.wallet.proofs[0]?.state, 'reserved')
       assert.equal(
@@ -2100,8 +2244,6 @@ test('daemon applies a late exact source result and refunds locally without capa
       let sourceCalls = 0
       let originalPreview: SwapPreview | null = null
       const sourcePreviewDigests: string[] = []
-      wallet.checkProofsStates = async (proofs) =>
-        proofs.map(({ secret }) => ({ Y: secret, state: 'UNSPENT' as const }))
       wallet.completeSwap = async (preview) => {
         sourceCalls += 1
         sourcePreviewDigests.push(swapPreviewDigest(preview))
@@ -2112,19 +2254,12 @@ test('daemon applies a late exact source result and refunds locally without capa
         }
         throw new MintOperationError(11001, 'exact retry lost race with original source request')
       }
-      let capabilityCalls = 0
       let orderCalls = 0
       let beforeCapabilityCalls = 0
-      const client = fakeEngineClient(
-        (request) => {
-          capabilityCalls += 1
-          return boundCapability(request)
-        },
-        async () => {
-          orderCalls += 1
-          return submittedOrder()
-        },
-      )
+      const client = fakeEngineClient(async () => {
+        orderCalls += 1
+        return submittedOrder()
+      })
       const ids = ['range-operation-late-source', 'range-authorization-late-source']
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => fakeMint(64, 1_000),
@@ -2177,7 +2312,6 @@ test('daemon applies a late exact source result and refunds locally without capa
       assert.ok(prepareError instanceof Error)
       assert.match(prepareError.message, /expired before the order request/)
       assert.equal(beforeCapabilityCalls, 0)
-      assert.equal(capabilityCalls, 0)
       assert.equal(orderCalls, 0)
 
       const state = await readState()
@@ -2222,18 +2356,11 @@ test('daemon routes an expired capability-requested journal to local refund with
       let nowMs = 10_000
       let crossExpiryDuringExactRequestRead = false
       let recoveryFenceReads = 0
-      let capabilityCalls = 0
       let orderCalls = 0
-      const client = fakeEngineClient(
-        () => {
-          capabilityCalls += 1
-          throw new Error('capability acknowledgement lost')
-        },
-        async () => {
-          orderCalls += 1
-          return submittedOrder()
-        },
-      )
+      const client = fakeEngineClient(async () => {
+        orderCalls += 1
+        return submittedOrder()
+      })
       const ids = ['range-operation-expired-capability', 'range-authorization-expired-capability']
       const coordinator = new DaemonCtfRangeOrderCoordinator(
         directory,
@@ -2268,7 +2395,6 @@ test('daemon routes an expired capability-requested journal to local refund with
         pending: [],
       })
       assert.ok(recoveryFenceReads >= 2)
-      assert.equal(capabilityCalls, 0)
       assert.equal(orderCalls, 0)
       const state = await readState()
       assert.ok(
@@ -2301,7 +2427,7 @@ test('daemon refuses a range authorization without five minutes of refund headro
       })
 
       await assert.rejects(
-        coordinator.prepare(orderRequest(), fakeEngineClient(boundCapability)),
+        coordinator.prepare(orderRequest(), fakeEngineClient()),
         /authorization horizon is exhausted/,
       )
       assert.equal(wallet.completeCalls, 0)
@@ -2331,13 +2457,8 @@ for (const generation of ['one-step', 'release 4'] as const) {
       async ({ directory, fence }) => {
         let accepted = false
         let admission: CreateSettlementCapabilityRequest | undefined
-        let stageCalls = 0
         let submitAttempts = 0
         const baseClient = fakeEngineClient(
-          (request) => {
-            stageCalls += 1
-            return boundCapability(request, 'selected')
-          },
           async () => {
             submitAttempts += 1
             throw new Error('recovery never sends the order')
@@ -2373,7 +2494,6 @@ for (const generation of ['one-step', 'release 4'] as const) {
         assert.match(recovered.pending[0]!.error, /submitted range authorization remains unspent/)
         assert.equal(await journalLifecycle(directory), 'order-submitted')
         assert.equal(submitAttempts, 0)
-        assert.equal(stageCalls, 0)
         assert.equal((await readState())?.orders[ORDER_ID]?.clientOrderId, 'client-order-1')
       },
     )
@@ -2402,7 +2522,7 @@ test('daemon refunds a definitively rejected order without requiring engine orde
         now: () => nowMs,
         randomId: () => ids.shift()!,
       })
-      const client = fakeEngineClient(boundCapability)
+      const client = fakeEngineClient()
       const prepared = await coordinator.prepare(orderRequest(), client)
       await prepared.recordRejected()
 
@@ -2485,7 +2605,7 @@ test('daemon leaves an unexpectedly active FOK pending without cancellation or r
         { ...restingOrderStatus()!, status: 'partially_filled' as const },
       ]
       let activeStatusIndex = 0
-      const baseClient = fakeEngineClient(boundCapability)
+      const baseClient = fakeEngineClient()
       const client: EngineClientLike = {
         ...baseClient,
         getOrderStatus: async () => activeStatuses[activeStatusIndex]!,
@@ -2580,9 +2700,7 @@ for (const [acknowledgementLost, resultDeleted] of [
         const observations: import('../src/orderTimeline.ts').OrderTimelineObservation[] = []
         const mint = fakeMint(64, 1_000, () => selectedOutputs)
         let admission: CreateSettlementCapabilityRequest | undefined
-        const baseClient = fakeEngineClient(boundCapability, undefined, async () =>
-          orderLookupFor(admission!),
-        )
+        const baseClient = fakeEngineClient(undefined, async () => orderLookupFor(admission!))
         const client: EngineClientLike = {
           ...baseClient,
           getSettlementCapabilityResultByOperation: async () => {
@@ -2708,6 +2826,7 @@ for (const [acknowledgementLost, resultDeleted] of [
           assert.equal(completion[0]!.outcome, 'success')
           assert.equal(acknowledgementCalls, 1)
           assert.equal((await readState())?.orders[ORDER_ID]?.clientOrderId, request.clientOrderId)
+          await assertBoughtKeysetExpiryWarning(directory)
           const recorded = observations.length
           assert.deepEqual(await coordinator.recover(WALLET_SEED_HEX, client), {
             recovered: [],
@@ -2940,7 +3059,7 @@ test('daemon applies a partial FOK result but keeps it pending and unacknowledge
     async ({ directory, fence }) => {
       let result: SettlementCapabilityResultResponse | null = null
       let acknowledgementCalls = 0
-      const baseClient = fakeEngineClient(boundCapability)
+      const baseClient = fakeEngineClient()
       const client: EngineClientLike = {
         ...baseClient,
         getSettlementCapabilityResultByOperation: async () => result,
@@ -3039,7 +3158,7 @@ for (const persistedStage of [false, true])
           }),
         }
         const client: EngineClientLike = {
-          ...fakeEngineClient(boundCapability),
+          ...fakeEngineClient(),
           getSettlementCapabilityResultByOperation: async () => {
             if (engineTransportFails) throw new Error('engine result unavailable')
             return engineResponse
@@ -3294,7 +3413,7 @@ for (const signatureKeyset of ['same', 'other'] as const)
           },
         }
         const client: EngineClientLike = {
-          ...fakeEngineClient(boundCapability),
+          ...fakeEngineClient(),
           getOrderStatus: async () => cancelledOrderStatus(),
         }
         const ids = ['range-operation-reused-output', 'range-authorization-reused-output']
@@ -3402,7 +3521,7 @@ for (const engineEnvelope of [false, true])
           }),
         }
         const client: EngineClientLike = {
-          ...fakeEngineClient(boundCapability),
+          ...fakeEngineClient(),
           getOrderStatus: async () => cancelledOrderStatus(),
           getSettlementCapabilityResultByOperation: async () =>
             engineEnvelope && settled && result !== null
@@ -3577,7 +3696,7 @@ test('daemon resumes the exact post-expiry refund after mint acknowledgement los
         }),
       }
       const client: EngineClientLike = {
-        ...fakeEngineClient(boundCapability),
+        ...fakeEngineClient(),
         getOrderStatus: async () => cancelledOrderStatus(),
       }
       const dependencies: DaemonCtfRangeOrderCoordinatorDependencies = {
@@ -4024,9 +4143,7 @@ for (const faultPhase of ['before-commit', 'after-commit'] as const) {
         const wallet = new FakeWallet([proof])
         const ids = ['range-staged', 'authorization-staged']
         const mint = fakeMint()
-        const client = fakeEngineClient(() => {
-          throw new Error('recovery must not request a capability')
-        })
+        const client = fakeEngineClient()
         const first = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
           createMint: () => mint,
           injectRangeBindFault: (phase) => {
@@ -4126,7 +4243,7 @@ test('daemon binds a conditional source to range custody without consolidation',
           amountSubunits: 10_000,
           minimumFillAmountSubunits: 10_000,
         },
-        fakeEngineClient(boundCapability),
+        fakeEngineClient(),
       )
       assert.equal(wallet.completeCalls, 1)
       await assertCounterAuthorityPairs(directory)
@@ -4168,7 +4285,7 @@ test('daemon consolidates conditional CTF inventory with the same bounded source
           minimumFillAmountSubunits: 10_000,
           consolidateProofs: true,
         },
-        fakeEngineClient(boundCapability),
+        fakeEngineClient(),
       )
 
       assert.deepEqual(prepared.consolidation, {
@@ -4217,13 +4334,7 @@ test('daemon prepares a real retained successor through a fresh range preparatio
         randomId: () => ids.shift()!,
       })
       let capabilityIndex = 0
-      const engine = fakeEngineClient((request) => {
-        capabilityIndex += 1
-        return {
-          ...boundCapability(request),
-          orderId: `00000000-0000-8000-8000-${String(capabilityIndex).padStart(12, '0')}`,
-        }
-      })
+      const engine = fakeEngineClient()
 
       await coordinator.prepare(
         {
@@ -4325,7 +4436,6 @@ test('daemon prepares a full held-share Sell from exact shares plus fee cash', a
     },
     async ({ directory, fence }) => {
       const mint = mixedSourceMint()
-      let capabilityCalls = 0
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => mint,
         createWallet: () => {
@@ -4335,18 +4445,11 @@ test('daemon prepares a full held-share Sell from exact shares plus fee cash', a
         randomId: randomIds('range-full-exit'),
       })
 
-      await coordinator.prepare(
-        sellOneShareRequest(),
-        fakeEngineClient((request) => {
-          capabilityCalls += 1
-          return boundCapability(request)
-        }),
-      )
+      await coordinator.prepare(sellOneShareRequest(), fakeEngineClient())
 
       assert.equal(mint.convertRequests.length, 1)
       assert.deepEqual(convertInputTotals(mint.convertRequests[0]!), { YES: 1_000, '*': 64 })
       // The one-step path sends the capability with the order; it never stages it.
-      assert.equal(capabilityCalls, 0)
       assert.equal(await journalLifecycle(directory), 'order-requested')
       await assertCounterAuthorityPairs(directory)
       assert.deepEqual(await walletSummary(), {
@@ -4441,9 +4544,7 @@ for (const scenario of LOST_SOURCE_RESPONSE_CASES) {
           )
           throw new Error('mint convert response lost')
         }
-        const client = fakeEngineClient(() => {
-          throw new Error('a prepared journal must not request a capability')
-        })
+        const client = fakeEngineClient()
         const first = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
           createMint: () => mixedSourceMint({ convert, inputStates }),
           now: () => 10_000,
@@ -4519,7 +4620,6 @@ for (const [code, detail] of OUTPUT_REUSE_REFUSALS) {
           },
           signedOutputs,
         })
-        let capabilityCalls = 0
         const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
           createMint: () => mint,
           createWallet: () => {
@@ -4529,18 +4629,10 @@ for (const [code, detail] of OUTPUT_REUSE_REFUSALS) {
           randomId: randomIds(`range-refused-${code}`),
         })
 
-        const error = await coordinator
-          .prepare(
-            sellOneShareRequest(),
-            fakeEngineClient((request) => {
-              capabilityCalls += 1
-              return boundCapability(request)
-            }),
-          )
-          .then(
-            () => null,
-            (value: unknown) => value,
-          )
+        const error = await coordinator.prepare(sellOneShareRequest(), fakeEngineClient()).then(
+          () => null,
+          (value: unknown) => value,
+        )
 
         assert.ok(error instanceof CtfRangeOrderReleasedError)
         assert.deepEqual(error.mintError, { code, detail })
@@ -4549,7 +4641,6 @@ for (const [code, detail] of OUTPUT_REUSE_REFUSALS) {
           `The mint refused the order (mint code ${code}). No order was submitted. The reserved funds, less any consolidation fee already paid, are available again.`,
         )
         assert.equal(mint.convertRequests.length, 1)
-        assert.equal(capabilityCalls, 0)
         await assertReleasedPartialSell(directory, { cashSpent: false, mintCode: code })
         // The scan admits no proof. It only moves each output cursor past the
         // outputs that the other client signed.
@@ -4580,8 +4671,6 @@ test('daemon releases a refused buy source with 11008 at submit', async () => {
         signAsOtherClient(signedOutputs, [OFFER_KEYSET_ID])
         throw new MintOperationError(11008, 'Duplicate outputs')
       }
-      wallet.checkProofsStates = async (proofs) =>
-        proofs.map(({ secret }) => ({ Y: secret, state: 'UNSPENT' as const }))
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => fakeMint(64, 1_000, () => signedOutputs),
         createWallet: () => wallet,
@@ -4589,17 +4678,10 @@ test('daemon releases a refused buy source with 11008 at submit', async () => {
         randomId: randomIds('range-refused-buy'),
       })
 
-      const error = await coordinator
-        .prepare(
-          orderRequest(),
-          fakeEngineClient(() => {
-            throw new Error('a released preparation must not request a capability')
-          }),
-        )
-        .then(
-          () => null,
-          (value: unknown) => value,
-        )
+      const error = await coordinator.prepare(orderRequest(), fakeEngineClient()).then(
+        () => null,
+        (value: unknown) => value,
+      )
 
       assert.ok(error instanceof CtfRangeOrderReleasedError)
       assert.equal(error.mintError.code, 11008)
@@ -4673,8 +4755,6 @@ test('daemon releases a refused consolidation round and ends the order attempt',
         swaps += 1
         throw new MintOperationError(11003, 'Blinded message already signed or pending')
       }
-      wallet.checkProofsStates = async (inputs) =>
-        inputs.map(({ secret }) => ({ Y: secret, state: 'UNSPENT' as const }))
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => fakeMint(3),
         createWallet: () => wallet,
@@ -4691,9 +4771,7 @@ test('daemon releases a refused consolidation round and ends the order attempt',
             minimumFillAmountSubunits: 1_000,
             consolidateProofs: true,
           },
-          fakeEngineClient(() => {
-            throw new Error('a released preparation must not request a capability')
-          }),
+          fakeEngineClient(),
         )
         .then(
           () => null,
@@ -4743,6 +4821,137 @@ test('daemon releases a refused consolidation round and ends the order attempt',
   )
 })
 
+/** A consolidation round of four 2-msat proofs whose exact replay meets one refusal. */
+async function refusedConsolidationRound(
+  name: string,
+  refusal: MintOperationError,
+  read: (Ys: readonly string[], spentY: string) => unknown[],
+  assertOutcome: (
+    error: unknown,
+    context: { readonly directory: string; readonly spentSecret: string },
+  ) => Promise<void>,
+): Promise<void> {
+  const proofs = [2, 2, 2, 2].map((amount) =>
+    signedProof(OutputData.createRandomData(Amount.from(amount), mintKeys())[0]!),
+  )
+  await withDaemonProfile(
+    {
+      prefix: `bitcaster-consolidation-${name}-`,
+      incarnationId: `consolidation-${name}-test`,
+      proofs,
+      asset: regularAsset(),
+    },
+    async ({ directory, fence }) => {
+      const wallet = new FakeWallet(proofs)
+      let spentSecret: string | null = null
+      wallet.completeSwap = async (preview) => {
+        // Another client of the seed spent the first input of this request.
+        spentSecret = preview.inputs[0]!.secret
+        throw refusal
+      }
+      const mint = readingMint(fakeMint(3), (Ys) =>
+        spentSecret === null
+          ? Ys.map((Y) => unspentEntry(Y))
+          : read(Ys, proofY({ secret: spentSecret })),
+      )
+      const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
+        createMint: () => mint,
+        createWallet: () => wallet,
+        now: () => 10_000,
+        randomId: randomIds(`consolidation-${name}`),
+      })
+
+      const error = await coordinator
+        .prepare(
+          {
+            ...orderRequest(),
+            price: 5,
+            amountSubunits: 1_000,
+            minimumFillAmountSubunits: 1_000,
+            consolidateProofs: true,
+          },
+          fakeEngineClient(),
+        )
+        .then(
+          () => null,
+          (value: unknown) => value,
+        )
+
+      assert.ok(spentSecret !== null)
+      await assertOutcome(error, { directory, spentSecret })
+    },
+  )
+}
+
+test('daemon retires the spent input of a refused consolidation round by its Y', async () => {
+  await refusedConsolidationRound(
+    'refused-reordered',
+    new MintOperationError(11001, 'Token already spent'),
+    // The mint lists the states in reverse input order.
+    (Ys, spentY) =>
+      Ys.map((Y) =>
+        Y === spentY ? { ...unspentEntry(Y), state: 'SPENT' } : unspentEntry(Y),
+      ).reverse(),
+    async (error, { spentSecret }) => {
+      assert.ok(error instanceof CtfRangeOrderReleasedError)
+      assert.equal(error.mintError.code, 11001)
+      const proofs = (await readState())?.wallet.proofs ?? []
+      assert.equal(proofs.length, 3)
+      assert.ok(
+        proofs.every(({ proof, state }) => proof.secret !== spentSecret && state === 'available'),
+      )
+    },
+  )
+})
+
+for (const [name, read] of MISMATCHED_INPUT_READINGS) {
+  test(`daemon keeps a refused consolidation round reserved when the reading is ${name}`, async () => {
+    await refusedConsolidationRound(
+      `refused-mismatch-${name.replace(' ', '-')}`,
+      new MintOperationError(11003, 'Blinded message already signed or pending'),
+      (Ys) => read(Ys),
+      async (error, { directory }) => {
+        assert.ok(error instanceof Error)
+        assert.match(error.message, /^range consolidation rejection remains pending \(/)
+        assert.deepEqual((error as { mintError?: unknown }).mintError, {
+          code: 11003,
+          detail: 'Blinded message already signed or pending',
+        })
+        const state = await readState()
+        const consolidation = Object.values(state?.proofOperations ?? {}).filter(
+          ({ metadata }) => metadata.purpose === 'ctf-range-authorization-consolidation',
+        )
+        assert.equal(consolidation.length, 1)
+        assert.equal(consolidation[0]!.state, 'prepared')
+        const inputs = new Set(consolidation[0]!.inputs.map(({ secret }) => secret))
+        assert.equal(state?.wallet.proofs.length, 4)
+        for (const { proof, state: proofState } of state?.wallet.proofs ?? []) {
+          assert.equal(proofState, inputs.has(proof.secret) ? 'reserved' : 'available')
+        }
+        const database = await openDaemonStateSqlite(directory)
+        try {
+          assert.equal(
+            database
+              .prepare('SELECT lifecycle_state AS state FROM daemon_ctf_range_preparations')
+              .get()?.state,
+            'prepared',
+          )
+          assert.notEqual(
+            database
+              .prepare(
+                "SELECT operation_state AS state FROM custody_operations WHERE semantic_kind = 'proof-consolidation'",
+              )
+              .get()?.state,
+            'aborted',
+          )
+        } finally {
+          database.close()
+        }
+      },
+    )
+  })
+}
+
 test('daemon releases a partial sell after 11001 with a spent fee input and retires that input', async () => {
   const cash = cashProof(64)
   await withDaemonProfile(
@@ -4769,17 +4978,10 @@ test('daemon releases a partial sell after 11001 with a spent fee input and reti
         randomId: randomIds('range-refused-mixed'),
       })
 
-      const error = await coordinator
-        .prepare(
-          sellOneShareRequest(),
-          fakeEngineClient(() => {
-            throw new Error('a released preparation must not request a capability')
-          }),
-        )
-        .then(
-          () => null,
-          (value: unknown) => value,
-        )
+      const error = await coordinator.prepare(sellOneShareRequest(), fakeEngineClient()).then(
+        () => null,
+        (value: unknown) => value,
+      )
 
       assert.ok(error instanceof CtfRangeOrderReleasedError)
       assert.deepEqual(error.mintError, { code: 11001, detail: 'Token already spent' })
@@ -4842,12 +5044,7 @@ for (const scenario of WAITING_REFUSAL_CASES) {
         })
 
         await assert.rejects(
-          coordinator.prepare(
-            sellOneShareRequest(),
-            fakeEngineClient(() => {
-              throw new Error('a reserved preparation must not request a capability')
-            }),
-          ),
+          coordinator.prepare(sellOneShareRequest(), fakeEngineClient()),
           (error: unknown) =>
             isRangeSourceRefusalPending(error, { code: scenario.code, detail: scenario.detail }),
         )
@@ -4895,9 +5092,7 @@ test('daemon restores the exact outputs when a refused replay finds every input 
           throw new MintOperationError(11008, 'Duplicate outputs')
         },
       })
-      const client = fakeEngineClient(() => {
-        throw new Error('a prepared journal must not request a capability')
-      })
+      const client = fakeEngineClient()
       const first = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => mint,
         now: () => 10_000,
@@ -4988,9 +5183,7 @@ for (const scenario of STUCK_PRODUCTION_CASES) {
             throw new MintOperationError(scenario.code, scenario.detail)
           },
         })
-        const client = fakeEngineClient(() => {
-          throw new Error('a stuck source must not request a capability')
-        })
+        const client = fakeEngineClient()
         const dependencies = {
           createMint: () => mint,
           createWallet: () => {
@@ -5071,9 +5264,7 @@ test('daemon re-enters a refused release after a crash before its commit', async
           throw new MintOperationError(11008, 'Duplicate outputs')
         },
       })
-      const client = fakeEngineClient(() => {
-        throw new Error('a refused source must not request a capability')
-      })
+      const client = fakeEngineClient()
       const first = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => mint,
         now: () => 10_000,
@@ -5146,9 +5337,7 @@ test('daemon reports one release when a concurrent replay and the first request 
           throw new MintOperationError(11008, 'Duplicate outputs')
         },
       })
-      const client = fakeEngineClient(() => {
-        throw new Error('a refused source must not request a capability')
-      })
+      const client = fakeEngineClient()
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => mint,
         now: () => 10_000,
@@ -5196,9 +5385,7 @@ test('daemon stops replaying after five identical coded refusals and retries onc
           throw new MintOperationError(12002, 'Keyset is inactive')
         },
       })
-      const client = fakeEngineClient(() => {
-        throw new Error('a reserved source must not request a capability')
-      })
+      const client = fakeEngineClient()
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => mint,
         now: () => 10_000,
@@ -5286,7 +5473,7 @@ test('daemon checks every output of a buy and skips the counters that another cl
       })
       const before = await readDaemonKeysetCounters({ normalizedMint: MINT_URL, unit: 'msat' })
 
-      await coordinator.prepare(orderRequest(), fakeEngineClient(boundCapability))
+      await coordinator.prepare(orderRequest(), fakeEngineClient())
 
       const preparation = await retainedCounterPreparation(directory, orderRequest().clientOrderId)
       assert.equal(preparation.receiveCounterStart, PAST_OTHER_CLIENT_COUNTER)
@@ -5314,7 +5501,7 @@ test('daemon checks every output of a sell and skips the counters that another c
         randomId: randomIds('range-sell-check'),
       })
 
-      await coordinator.prepare(sellOneShareRequest(), fakeEngineClient(boundCapability))
+      await coordinator.prepare(sellOneShareRequest(), fakeEngineClient())
 
       // A Sell offers shares (the conditional keyset) and receives cash.
       const preparation = await retainedCounterPreparation(
@@ -5365,7 +5552,7 @@ test('daemon checks the keep outputs of a buy source and skips the counters that
         randomId: randomIds('range-keep-check'),
       })
 
-      await coordinator.prepare(orderRequest(), fakeEngineClient(boundCapability))
+      await coordinator.prepare(orderRequest(), fakeEngineClient())
 
       const preparation = await retainedCounterPreparation(directory, orderRequest().clientOrderId)
       // The order range itself was clean.
@@ -5409,7 +5596,6 @@ test('daemon ends the attempt with no source request when the mint cannot check 
           return base.restore(payload)
         },
       }
-      let capabilityCalls = 0
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => mint,
         createWallet: () => wallet,
@@ -5418,20 +5604,13 @@ test('daemon ends the attempt with no source request when the mint cannot check 
       })
 
       await assert.rejects(
-        coordinator.prepare(
-          orderRequest(),
-          fakeEngineClient((request) => {
-            capabilityCalls += 1
-            return boundCapability(request)
-          }),
-        ),
+        coordinator.prepare(orderRequest(), fakeEngineClient()),
         (error: unknown) =>
           error instanceof CtfRangeOrderOutputCheckError && error.reason === 'mint-check-failed',
       )
 
       assert.equal(restores, 2)
       assert.equal(swaps, 0)
-      assert.equal(capabilityCalls, 0)
       // The attempt holds no funds, so it ends and leaves no recovery work.
       const database = await openDaemonStateSqlite(directory)
       try {
@@ -5450,10 +5629,7 @@ test('daemon ends the attempt with no source request when the mint cannot check 
         ),
         [],
       )
-      const recovered = await coordinator.recover(
-        WALLET_SEED_HEX,
-        fakeEngineClient(boundCapability),
-      )
+      const recovered = await coordinator.recover(WALLET_SEED_HEX, fakeEngineClient())
       assert.deepEqual(recovered.pending, [])
       assert.equal(swaps, 0)
     },
@@ -5477,7 +5653,7 @@ test('daemon sends one clean order check and one clean source check for a buy an
         now: () => 10_000,
         randomId: randomIds('range-buy-clean'),
       })
-      await coordinator.prepare(orderRequest(), fakeEngineClient(boundCapability))
+      await coordinator.prepare(orderRequest(), fakeEngineClient())
       // The order check, then the check of the keep outputs of the source.
       assert.equal(mint.calls.restore, 2)
     },
@@ -5497,7 +5673,7 @@ test('daemon sends one clean order check and one clean source check for a buy an
         now: () => 10_000,
         randomId: randomIds('range-sell-clean'),
       })
-      await coordinator.prepare(sellOneShareRequest(), fakeEngineClient(boundCapability))
+      await coordinator.prepare(sellOneShareRequest(), fakeEngineClient())
       // The order check, then the check of the offered and collateral change.
       assert.equal(mint.calls.restore, 2)
     },
@@ -5526,7 +5702,6 @@ test('daemon submits nothing when the mint cannot answer the output check', asyn
           throw new TypeError('fetch failed')
         },
       }
-      let capabilityCalls = 0
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => mint,
         createWallet: () => wallet,
@@ -5536,13 +5711,7 @@ test('daemon submits nothing when the mint cannot answer the output check', asyn
       const before = await readDaemonKeysetCounters({ normalizedMint: MINT_URL, unit: 'msat' })
 
       await assert.rejects(
-        coordinator.prepare(
-          orderRequest(),
-          fakeEngineClient((request) => {
-            capabilityCalls += 1
-            return boundCapability(request)
-          }),
-        ),
+        coordinator.prepare(orderRequest(), fakeEngineClient()),
         (error: unknown) =>
           error instanceof CtfRangeOrderOutputCheckError &&
           error.message ===
@@ -5550,7 +5719,6 @@ test('daemon submits nothing when the mint cannot answer the output check', asyn
       )
 
       assert.equal(swaps, 0)
-      assert.equal(capabilityCalls, 0)
       assert.deepEqual(
         await readDaemonKeysetCounters({ normalizedMint: MINT_URL, unit: 'msat' }),
         before,
@@ -5747,92 +5915,115 @@ test('daemon halts a refund whose spent inputs match only a replaced plan, and a
   )
 })
 
-test('daemon classifies the settlement when only a replaced refund plan is partly signed', async () => {
-  // The current plan has no signature, and the replaced plan is signed only
-  // in part, so no refund plan committed. The settlement spent the inputs.
-  const { state, dependencies } = replannedRefundMint(
-    () => new MintOperationError(11001, 'Token already spent'),
-  )
-  await withExpiredOrdinaryRefund(
-    dependencies,
-    async ({ coordinator, client, directory, fence, source, custodyOperationId, dependencies }) => {
-      const refused = await coordinator.recover(WALLET_SEED_HEX, client)
-      assert.equal(refused.pending.length, 1)
-      assert.equal(state.swaps.length, 2)
+for (const partialPlan of ['current', 'replaced'] as const) {
+  test(`daemon classifies the settlement when the ${partialPlan} refund plan is partly signed`, async () => {
+    // One refund plan is only partly signed. No refund plan committed;
+    // the exact settlement result independently accounts for the spent inputs.
+    const { state, dependencies } = replannedRefundMint(
+      () => new MintOperationError(11001, 'Token already spent'),
+    )
+    await withExpiredOrdinaryRefund(
+      dependencies,
+      async ({
+        coordinator,
+        client,
+        directory,
+        fence,
+        source,
+        custodyOperationId,
+        dependencies,
+      }) => {
+        const refused = await coordinator.recover(WALLET_SEED_HEX, client)
+        assert.equal(refused.pending.length, 1)
+        assert.equal(state.swaps.length, 2)
 
-      state.spent = true
-      state.signed = manifestSelectionOutputs(source)
-      state.signed.add(state.swaps[0]!.outputs[0]!.B_)
-      // A crash after the settlement result is applied, and before the order ends:
-      // the lease is lost at once, so the order journal cannot end.
-      let crashFence = fence()
-      const crashing = new DaemonCtfRangeOrderCoordinator(directory, () => crashFence, {
-        ...dependencies,
-        observeOrderTimeline: ({ phase, outcome }) => {
-          if (phase === 'result-application' && outcome === 'success') {
-            crashFence = { ...crashFence, fencingEpoch: crashFence.fencingEpoch + 1 }
-          }
-        },
-      })
-      await assert.rejects(crashing.recover(WALLET_SEED_HEX, client), /stale or expired authority/)
-      assert.deepEqual(await rangeCustodyResultState(custodyOperationId, directory), {
-        resultState: 'applied',
-        lifecycle: 'order-request-rejected',
-      })
-      assert.equal((await rangeRefundOperation()).state, 'Failed')
-      // The mint answer changes after the crash: another manifest output is now
-      // signed. The applied result stays the authority, so the order still ends.
-      const unselected = source.manifest.entries.find(({ B_ }) => !state.signed.has(B_))
-      assert.ok(unselected)
-      state.signed.add(unselected.B_)
+        state.spent = true
+        state.signed = manifestSelectionOutputs(source)
+        const partialOutputs = state.swaps[partialPlan === 'current' ? 1 : 0]!.outputs
+        assert.ok(partialOutputs.length > 1)
+        state.signed.add(partialOutputs[0]!.B_)
+        // A crash after the settlement result is applied, and before the order ends:
+        // the lease is lost at once, so the order journal cannot end.
+        let crashFence = fence()
+        const crashing = new DaemonCtfRangeOrderCoordinator(directory, () => crashFence, {
+          ...dependencies,
+          observeOrderTimeline: ({ phase, outcome }) => {
+            if (phase === 'result-application' && outcome === 'success') {
+              crashFence = { ...crashFence, fencingEpoch: crashFence.fencingEpoch + 1 }
+            }
+          },
+        })
+        await assert.rejects(
+          crashing.recover(WALLET_SEED_HEX, client),
+          /stale or expired authority/,
+        )
+        assert.deepEqual(await rangeCustodyResultState(custodyOperationId, directory), {
+          resultState: 'applied',
+          lifecycle: 'order-request-rejected',
+        })
+        assert.equal((await rangeRefundOperation()).state, 'Failed')
+        // The mint answer changes after the crash: another manifest output is now
+        // signed. The applied result stays the authority, so the order still ends.
+        const unselected = source.manifest.entries.find(({ B_ }) => !state.signed.has(B_))
+        assert.ok(unselected)
+        state.signed.add(unselected.B_)
 
-      const settled = await coordinator.recover(WALLET_SEED_HEX, client)
+        const settled = await coordinator.recover(WALLET_SEED_HEX, client)
 
-      assert.deepEqual(settled.pending, [])
-      assert.equal(settled.recovered.length, 1)
-      assert.equal(state.swaps.length, 2)
-      assert.deepEqual(await rangeCustodyResultState(custodyOperationId, directory), {
-        resultState: 'applied',
-        lifecycle: 'terminal',
-      })
-      const refund = await rangeRefundOperation()
-      assert.equal(refund.state, 'Failed')
-      assert.equal(refund.lastError, 'range settlement spent the refund inputs')
-      assert.equal(await completedRefundCount(), 0)
-    },
-  )
-})
+        assert.deepEqual(settled.pending, [])
+        assert.equal(settled.recovered.length, 1)
+        assert.equal(state.swaps.length, 2)
+        assert.deepEqual(await rangeCustodyResultState(custodyOperationId, directory), {
+          resultState: 'applied',
+          lifecycle: 'terminal',
+        })
+        const refund = await rangeRefundOperation()
+        assert.equal(refund.state, 'Failed')
+        assert.equal(refund.lastError, 'range settlement spent the refund inputs')
+        assert.equal(await completedRefundCount(), 0)
+      },
+    )
+  })
+}
 
-test('daemon neither ends nor credits a spent refund whose settlement stays reconciling', async () => {
-  // No refund plan and no settlement output is signed. The inputs read SPENT,
-  // so the refund did not commit, and the settlement result is not exact.
-  const { state, dependencies } = replannedRefundMint(
-    () => new MintOperationError(11001, 'Token already spent'),
-  )
-  await withExpiredOrdinaryRefund(
-    dependencies,
-    async ({ coordinator, client, directory, custodyOperationId }) => {
-      await coordinator.recover(WALLET_SEED_HEX, client)
-      assert.equal(state.swaps.length, 2)
+for (const partialRefund of [false, true]) {
+  test(`daemon neither ends nor credits an unresolved spent refund: partial=${partialRefund}`, async () => {
+    // No refund plan and no settlement output is signed. The inputs read SPENT,
+    // so the refund did not commit, and the settlement result is not exact.
+    const { state, dependencies } = replannedRefundMint(
+      () => new MintOperationError(11001, 'Token already spent'),
+    )
+    await withExpiredOrdinaryRefund(
+      dependencies,
+      async ({ coordinator, client, directory, custodyOperationId }) => {
+        await coordinator.recover(WALLET_SEED_HEX, client)
+        assert.equal(state.swaps.length, 2)
 
-      state.spent = true
-      const reconciling = await coordinator.recover(WALLET_SEED_HEX, client)
+        state.spent = true
+        if (partialRefund) {
+          assert.ok(state.swaps[1]!.outputs.length > 1)
+          state.signed.add(state.swaps[1]!.outputs[0]!.B_)
+        }
+        const before = await rangeRefundOperation()
+        const reconciling = await coordinator.recover(WALLET_SEED_HEX, client)
 
-      assert.deepEqual(reconciling.recovered, [])
-      assert.equal(reconciling.pending.length, 1)
-      assert.equal(
-        reconciling.pending[0]!.error,
-        'range refund inputs are spent, and the settlement remains reconciling',
-      )
-      assert.equal((await rangeRefundOperation()).state, 'prepared')
-      assert.equal(await completedRefundCount(), 0)
-      assert.deepEqual(await rangeCustodyResultState(custodyOperationId, directory), {
-        resultState: 'none',
-        lifecycle: 'order-request-rejected',
-      })
-    },
-  )
-})
+        assert.deepEqual(reconciling.recovered, [])
+        assert.equal(reconciling.pending.length, 1)
+        assert.equal(
+          reconciling.pending[0]!.error,
+          'range refund inputs are spent, and the settlement remains reconciling',
+        )
+        assert.deepEqual(await rangeRefundOperation(), before)
+        assert.equal(before.state, 'prepared')
+        assert.equal(await completedRefundCount(), 0)
+        assert.deepEqual(await rangeCustodyResultState(custodyOperationId, directory), {
+          resultState: 'none',
+          lifecycle: 'order-request-rejected',
+        })
+      },
+    )
+  })
+}
 
 test('daemon refund keeps at most eight replaced plans', async () => {
   const swaps: SwapRequest[] = []
@@ -5944,9 +6135,7 @@ test('daemon reports a fixed message and the bounded mint detail when a recovery
       cashProofs: [cashProof(64)],
     },
     async ({ directory, fence }) => {
-      const client = fakeEngineClient(() => {
-        throw new Error('a prepared journal must not request a capability')
-      })
+      const client = fakeEngineClient()
       const consent = await new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => mixedSourceMint(),
         now: () => 10_000,
@@ -6066,9 +6255,7 @@ test('daemon refuses a second sell of a market while an earlier sell holds reser
         now: () => 10_000,
         randomId: () => ids.shift()!,
       })
-      const client = fakeEngineClient(() => {
-        throw new Error('a reserved sell must not request a capability')
-      })
+      const client = fakeEngineClient()
       await assert.rejects(coordinator.prepare(sellOneShareRequest(), client))
       const first = await rangeSourceOperation()
       const reserved = await walletSummary()
@@ -6133,8 +6320,6 @@ test('daemon refuses a racing second sell in the reservation transaction', async
         swaps += 1
         throw new MintOperationError(12002, 'Keyset is inactive')
       }
-      wallet.checkProofsStates = async (inputs) =>
-        inputs.map(({ secret }) => ({ Y: secret, state: 'UNSPENT' as const }))
       // Hold each sell after its early check and before its reservation.
       const planned: Array<() => void> = []
       const plannedSignals = [0, 1].map(
@@ -6166,9 +6351,7 @@ test('daemon refuses a racing second sell in the reservation transaction', async
         now: () => 10_000,
         randomId: () => ids.shift()!,
       })
-      const client = fakeEngineClient(() => {
-        throw new Error('a reserved sell must not request a capability')
-      })
+      const client = fakeEngineClient()
       const sell = (clientOrderId: string) =>
         coordinator
           .prepare(
@@ -6237,9 +6420,7 @@ for (const faultPhase of ['before-commit', 'after-commit'] as const) {
         cashProofs: [cashProof(64)],
       },
       async ({ directory, fence }) => {
-        const client = fakeEngineClient(() => {
-          throw new Error('recovery must not request a capability')
-        })
+        const client = fakeEngineClient()
         const mint = mixedSourceMint()
         const first = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
           createMint: () => mint,
@@ -6312,19 +6493,12 @@ test('daemon keeps both mixed reservations when a duplicate retry loses to the o
           return signConvertRequest(request)
         },
       })
-      let capabilityCalls = 0
       let scoreCalls = 0
       let orderCalls = 0
-      const client = fakeEngineClient(
-        (request) => {
-          capabilityCalls += 1
-          return boundCapability(request)
-        },
-        async () => {
-          orderCalls += 1
-          return submittedOrder()
-        },
-      )
+      const client = fakeEngineClient(async () => {
+        orderCalls += 1
+        return submittedOrder()
+      })
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => mint,
         authorizationLifetimeSeconds: 20,
@@ -6369,7 +6543,6 @@ test('daemon keeps both mixed reservations when a duplicate retry loses to the o
       assert.ok(prepareError instanceof Error)
       assert.match(prepareError.message, /expired before the order request/)
       assert.equal(scoreCalls, 0)
-      assert.equal(capabilityCalls, 0)
       assert.equal(orderCalls, 0)
       assert.equal(conversions.length, 2)
       assert.equal(await completedRefundCount(), 1)
@@ -6385,7 +6558,6 @@ const EXPIRY_BOUNDARY_CASES = [
     boundary: 'one millisecond before expiry',
     recoveryAtMs: 29_999,
     expected: {
-      capabilityCalls: 0,
       recovered: false,
       pending: /unsubmitted range authorization remains unspent before expiry/,
       lifecycle: 'prepared',
@@ -6397,7 +6569,6 @@ const EXPIRY_BOUNDARY_CASES = [
     boundary: 'at the exact expiry',
     recoveryAtMs: 30_000,
     expected: {
-      capabilityCalls: 0,
       recovered: true,
       pending: null,
       lifecycle: 'terminal',
@@ -6409,7 +6580,6 @@ const EXPIRY_BOUNDARY_CASES = [
     boundary: 'one millisecond before expiry',
     recoveryAtMs: 29_999,
     expected: {
-      capabilityCalls: 0,
       recovered: false,
       pending: /requested order is not confirmed before authorization expiry/,
       lifecycle: 'order-requested',
@@ -6421,23 +6591,22 @@ const EXPIRY_BOUNDARY_CASES = [
     boundary: 'at the exact expiry',
     recoveryAtMs: 30_000,
     expected: {
-      capabilityCalls: 0,
       recovered: true,
       pending: null,
       lifecycle: 'terminal',
       refunds: 1,
     },
   },
-  // A release 4 record resends its stage request only before expiry.
+  // A release 4 record sends no stage request: the engine removed the stage
+  // route (ADR-037, amendment of 2026-11-20). It waits for expiry, then refunds.
   {
     journal: 'capability-requested',
     boundary: 'one millisecond before expiry',
     recoveryAtMs: 29_999,
     expected: {
-      capabilityCalls: 1,
       recovered: false,
-      pending: /recovered range capability requires custody reconciliation/,
-      lifecycle: 'capability-bound',
+      pending: /unsubmitted range authorization remains unspent before expiry/,
+      lifecycle: 'capability-requested',
       refunds: 0,
     },
   },
@@ -6446,7 +6615,6 @@ const EXPIRY_BOUNDARY_CASES = [
     boundary: 'at the exact expiry',
     recoveryAtMs: 30_000,
     expected: {
-      capabilityCalls: 0,
       recovered: true,
       pending: null,
       lifecycle: 'terminal',
@@ -6477,18 +6645,11 @@ for (const scenario of EXPIRY_BOUNDARY_CASES) {
             return signConvertRequest(request)
           },
         })
-        let capabilityCalls = 0
         let orderCalls = 0
-        const client = fakeEngineClient(
-          (request) => {
-            capabilityCalls += 1
-            return boundCapability(request)
-          },
-          async () => {
-            orderCalls += 1
-            return submittedOrder()
-          },
-        )
+        const client = fakeEngineClient(async () => {
+          orderCalls += 1
+          return submittedOrder()
+        })
         const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
           createMint: () => mint,
           authorizationLifetimeSeconds: 20,
@@ -6516,7 +6677,6 @@ for (const scenario of EXPIRY_BOUNDARY_CASES) {
         else assert.match(result.pending[0]?.error ?? '', scenario.expected.pending)
         if (scenario.expected.lifecycle === 'capability-bound')
           assert.equal(result.pending[0]?.retryAtMs, scenario.recoveryAtMs)
-        assert.equal(capabilityCalls, scenario.expected.capabilityCalls)
         assert.equal(orderCalls, 0)
         assert.equal((await mixedSourceCustody(directory)).lifecycle, scenario.expected.lifecycle)
         assert.equal(await completedRefundCount(), scenario.expected.refunds)
@@ -6556,9 +6716,7 @@ for (const scenario of FRESH_SELECTION_RESTART_CASES) {
         asset: outcomeAsset(),
       },
       async ({ directory, fence }) => {
-        const client = fakeEngineClient(() => {
-          throw new Error('a prepared journal must not request a capability')
-        })
+        const client = fakeEngineClient()
         const previewCash = cashProof(64)
         await addAvailableProofs([previewCash], regularAsset())
         const preview = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
@@ -6720,7 +6878,6 @@ for (const scenario of SELECTION_BOUNDARY_CASES) {
       },
       async ({ directory, fence }) => {
         const mint = mixedSourceMint({ maxOutputs: scenario.maxOutputs })
-        let capabilityCalls = 0
         const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
           createMint: () => mint,
           createWallet: () => {
@@ -6732,10 +6889,7 @@ for (const scenario of SELECTION_BOUNDARY_CASES) {
         })
         const preparing = coordinator.prepare(
           { ...sellOneShareRequest(), consolidateProofs: true },
-          fakeEngineClient((request) => {
-            capabilityCalls += 1
-            return boundCapability(request)
-          }),
+          fakeEngineClient(),
         )
 
         if (scenario.expected.error === null) await preparing
@@ -6755,7 +6909,6 @@ for (const scenario of SELECTION_BOUNDARY_CASES) {
           scenario.expected.consolidationFees,
         )
         // The one-step path never stages a capability.
-        assert.equal(capabilityCalls, 0)
         assert.deepEqual(await walletSummary(), scenario.expected.wallet)
       },
     )
@@ -7121,6 +7274,34 @@ async function assertExactTargetAndCanonicalReservations(
   }
 }
 
+/** A bought and held position warns with the final expiry of its own keyset. */
+async function assertBoughtKeysetExpiryWarning(directory: string): Promise<void> {
+  const { readConditionalKeysetExpiryWarnings } =
+    await import('../src/conditionalKeysetExpiryWarnings.ts')
+  const database = await openDaemonStateSqlite(directory)
+  try {
+    const held = database
+      .prepare(
+        `SELECT DISTINCT keyset_id AS keysetId FROM target_wallet_proofs
+         WHERE asset_kind = 'outcome' AND retired_by_operation_id IS NULL`,
+      )
+      .all()
+      .map((row) => row.keysetId)
+    assert.deepEqual(held, [RECEIVE_KEYSET_ID])
+    // The test clock is 10 seconds after the epoch, before the fixture expiry.
+    assert.deepEqual(readConditionalKeysetExpiryWarnings(database, 10_000), [
+      {
+        code: 'conditional-keyset-final-expiry-soon',
+        conditionId: CONDITION_ID,
+        keysetId: RECEIVE_KEYSET_ID,
+        finalExpiryAt: new Date(FINAL_EXPIRY * 1_000).toISOString(),
+      },
+    ])
+  } finally {
+    database.close()
+  }
+}
+
 async function withDaemonProfile(
   input: {
     readonly prefix: string
@@ -7256,6 +7437,7 @@ class FakeWallet {
   beforePrepareSwap?: () => Promise<void>
   beforeCompleteConditionalSwap?: () => Promise<void>
   #observedStateAfterLostAcknowledgement: 'SPENT' | 'UNSPENT' | null = null
+  #lostInputYs: ReadonlySet<string> = new Set()
 
   constructor(
     _sourceProofs: Proof[],
@@ -7323,6 +7505,7 @@ class FakeWallet {
     this.completeCalls += 1
     if (this.#lostAcknowledgementState !== null && this.completeCalls === 1) {
       this.#observedStateAfterLostAcknowledgement = this.#lostAcknowledgementState
+      this.#lostInputYs = new Set(preview.inputs.map((proof) => proofY(proof)))
       throw new Error('mint swap acknowledgement lost')
     }
     return {
@@ -7370,16 +7553,33 @@ class FakeWallet {
     )
   }
 
-  async checkProofsStates(
-    proofs: Array<Pick<Proof, 'id' | 'secret'>>,
-  ): Promise<Array<{ Y: string; state: 'SPENT' | 'UNSPENT' }>> {
-    if (this.#observedStateAfterLostAcknowledgement === null) {
-      throw new Error('fresh preparation must not resume a source')
-    }
-    return proofs.map(({ secret }) => ({
-      Y: secret,
-      state: this.#observedStateAfterLostAcknowledgement!,
-    }))
+  /** The state of one input of the request whose acknowledgement was lost, or null. */
+  stateAfterLostAcknowledgement(Y: string): 'SPENT' | 'UNSPENT' | null {
+    return this.#lostInputYs.has(Y) ? this.#observedStateAfterLostAcknowledgement : null
+  }
+}
+
+/**
+ * A fake mint whose NUT-07 check reports the inputs of a wallet's lost request
+ * in the lost state, and every other proof as unspent.
+ */
+function lostAcknowledgementMint(wallet: FakeWallet, base: ReturnType<typeof fakeMint>) {
+  return readingMint(base, (Ys) =>
+    Ys.map((Y) => ({
+      ...unspentEntry(Y),
+      state: wallet.stateAfterLostAcknowledgement(Y) ?? 'UNSPENT',
+    })),
+  )
+}
+
+/** A fake mint whose NUT-07 check answers each request with a raw response. */
+function readingMint(base: ReturnType<typeof fakeMint>, respond: (Ys: string[]) => unknown[]) {
+  return {
+    ...base,
+    check: async ({ Ys }: { Ys: string[] }) => {
+      base.calls.check += 1
+      return { states: respond(Ys) }
+    },
   }
 }
 
@@ -7525,13 +7725,10 @@ function fakeMint(
 }
 
 function fakeEngineClient(
-  create: (request: CreateSettlementCapabilityRequest) => SettlementCapabilityResponse,
   submit: () => Promise<ReturnType<typeof submittedOrder>> = async () => submittedOrder(),
   lookup: NonNullable<EngineClientLike['lookupOrderByClientOrderId']> = async () => null,
 ): EngineClientLike {
   return {
-    // The old stage route: only the recovery of a release 4 capability-requested record calls it.
-    createSettlementCapability: async (request) => create(request),
     lookupOrderByClientOrderId: lookup,
     getSettlementCapabilityAdmissionPolicy: async () => ({
       coordinatorPubkey: COORDINATOR_KEY,
@@ -7595,7 +7792,7 @@ async function journalLifecycle(directory: string): Promise<string> {
 
 /**
  * Rewrite a one-step journal record to a state that only the release 4 writer
- * produced, so the old-route recovery of such a record stays covered.
+ * produced, so the recovery of such a stored record stays covered.
  */
 async function rewriteAsRelease4Journal(
   directory: string,
@@ -8075,6 +8272,10 @@ function exactRequestJson(request: CtfConvertRequest): string {
   return JSON.stringify(request, (_key, value) =>
     typeof value === 'bigint' ? value.toString() : value,
   )
+}
+
+function unspentEntry(Y: string) {
+  return { Y, state: 'UNSPENT' as const, witness: null }
 }
 
 function proofY(proof: Pick<Proof, 'secret'>): string {
@@ -8739,7 +8940,7 @@ async function withExpiredOrdinaryRefund(
         () => activeFence,
         dependencies,
       )
-      const client = fakeEngineClient(boundCapability)
+      const client = fakeEngineClient()
       const prepared = await coordinator.prepare(orderRequest(), client)
       if (options.markRejected !== false) await prepared.recordRejected()
       // Without the rejection, the journal is a release 4 capability-bound record.
@@ -9112,16 +9313,7 @@ test('completed regular range refund is found by the production regular-msat see
           observedAtMs: 2,
         })
         process.env.BITCASTER_DAEMON_HOME = directory
-        assert.equal(
-          (
-            await readAvailableWalletProofsFenced({
-              mintUrl: MINT_URL,
-              asset: regularAsset(),
-              mutation: { fence: profileFence, observedAtMs: 3 },
-            })
-          ).length,
-          0,
-        )
+        assert.equal((await readAvailableWalletProofs(MINT_URL, regularAsset())).length, 0)
         let regularLists = 0
         let restoreCalls = 0
         const transport: AllKeysetSeedRecoveryTransport = {
@@ -9179,13 +9371,7 @@ test('completed regular range refund is found by the production regular-msat see
           secret: proof.secret,
           C: proof.C,
         })
-        const actual = (
-          await readAvailableWalletProofsFenced({
-            mintUrl: MINT_URL,
-            asset: regularAsset(),
-            mutation: { fence: profileFence, observedAtMs: 3 },
-          })
-        )
+        const actual = (await readAvailableWalletProofs(MINT_URL, regularAsset()))
           .map((row) => identity(row.proof))
           .sort((a, b) => a.secret.localeCompare(b.secret))
         const expected = originalProofs

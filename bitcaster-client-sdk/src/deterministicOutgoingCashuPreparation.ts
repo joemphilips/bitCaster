@@ -1,4 +1,5 @@
 import type { OperationCounters, OutputData, Proof, SwapPreview } from '@cashu/cashu-ts'
+import { assertNewWalletOperationFits } from './walletOperationSize.ts'
 import { locateSeedDerivedProofLineage } from './durableSeedDerivedProofLineage.ts'
 import type { DurableWalletProofDerivationLocator } from './durableWalletProofDerivationLocator.ts'
 
@@ -25,6 +26,37 @@ export interface PreparedDeterministicOutgoingCashuSend {
   readonly keepProofDerivationLocators: readonly DurableWalletProofDerivationLocator[]
 }
 
+/**
+ * Select the inputs of one outgoing payment and plan its swap. A quote and its execution both use
+ * this function, so they select from the same proofs by the same rule.
+ *
+ * The plan does not name the proofs that it leaves in the wallet. It has no authority over them,
+ * and a wallet can hold more of them than one saved operation accepts.
+ */
+export async function prepareOutgoingCashuSwap<Config, OutputConfig>(
+  wallet: {
+    prepareSwapToSend(
+      amount: number,
+      proofs: Proof[],
+      config: Config,
+      outputConfig: OutputConfig,
+    ): Promise<SwapPreview>
+  },
+  amount: number,
+  proofs: readonly Proof[],
+  config: Config,
+  outputConfig: OutputConfig,
+  operationKey?: string,
+): Promise<SwapPreview> {
+  const preview = await wallet.prepareSwapToSend(amount, [...proofs], config, outputConfig)
+  assertNewWalletOperationFits(
+    preview.inputs,
+    (preview.sendOutputs?.length ?? 0) + (preview.keepOutputs?.length ?? 0),
+    operationKey,
+  )
+  return { ...preview, unselectedProofs: [] }
+}
+
 /** Prepare one deterministic V2 send and locate every retained change output. */
 export async function prepareDeterministicOutgoingCashuSend(input: {
   readonly amount: number
@@ -32,6 +64,7 @@ export async function prepareDeterministicOutgoingCashuSend(input: {
   readonly seed: Uint8Array
   readonly wallet: DeterministicOutgoingCashuWallet
   readonly diagnosticLabel: string
+  readonly operationId: string
 }): Promise<PreparedDeterministicOutgoingCashuSend> {
   const keysetId = requireCanonicalV2Keyset(input)
   const { preview, counters } = await prepareDeterministicPreview(input, keysetId)
@@ -64,9 +97,10 @@ async function prepareDeterministicPreview(
   keysetId: string,
 ): Promise<{ readonly preview: SwapPreview; readonly counters: OperationCounters }> {
   const reservation: { value: OperationCounters | null } = { value: null }
-  const preview = await input.wallet.prepareSwapToSend(
+  const preview = await prepareOutgoingCashuSwap(
+    input.wallet,
     input.amount,
-    input.proofs as Proof[],
+    input.proofs,
     {
       includeFees: false,
       keysetId,
@@ -81,6 +115,7 @@ async function prepareDeterministicPreview(
       send: { type: 'deterministic', counter: 0 },
       keep: { type: 'deterministic', counter: 0 },
     },
+    input.operationId,
   )
   if (reservation.value === null || reservation.value.keysetId !== preview.keysetId) {
     throw new Error(`${input.diagnosticLabel} output counter reservation is missing`)

@@ -10,6 +10,9 @@ import {
   requiredMarketCreationOutcomeCollections,
   validateMarketCreateEngineUrl,
 } from '@bitcaster-market/client-sdk'
+import { WalletOperationTooLargeError } from '@bitcaster-market/client-sdk/walletOperationSize'
+import { COMBINE_PROOFS } from './walletOperationAdvice.ts'
+import { ApprovedWalletDebitExceededError } from './approvedWalletDebit.ts'
 import { createAuthenticatedBitcasterEngineClient } from './engineClient.ts'
 import { DaemonDurableOutgoingCashuCoordinator } from './durableOutgoingCashuCoordinator.ts'
 import { publishNativeOracleBackup } from './nativeOracleBackup.ts'
@@ -26,7 +29,7 @@ import {
 import { createNativeOracleHelperAdapter } from './nativeOracleHelper.ts'
 import { normalizeOracleRelayUrls } from './nativeOraclePublication.ts'
 import type { NativeMarketCreationInput } from './nativeMarketOracle.ts'
-import { readMarketThumbnail } from './marketThumbnail.ts'
+import { readMarketThumbnailFile } from '@bitcaster-market/client-sdk/marketThumbnailFile'
 import { profileDir, readProfile } from './profile.ts'
 import { readSecrets, readSelectedDaemonSigner } from './secrets.ts'
 import { createWallet, type WalletOpsDependencies } from './walletOps.ts'
@@ -55,6 +58,15 @@ export async function dispatchNativeMarketCreation(
       error instanceof NativeOracleSignerUnavailableError
     )
       return { ok: false, code: 'oracle-signer-required', error: error.message }
+    if (error instanceof ApprovedWalletDebitExceededError)
+      return {
+        ok: false,
+        code: 'market-creation-debit-exceeded',
+        error:
+          'The registration fee exceeds the approved wallet debit. Check creation-status. Use creation-quote before approving a registration fee, then retry the same creation ID.',
+      }
+    if (error instanceof WalletOperationTooLargeError)
+      return { ok: false, code: error.code, error: `${error.message} ${COMBINE_PROOFS}` }
     // Mint errors can echo submitted fee proofs. Do not forward raw downstream error text.
     return {
       ok: false,
@@ -139,7 +151,7 @@ async function runNativeMarketCreationCommand(
   let thumbnail =
     command.params.thumbnailPath === undefined
       ? undefined
-      : await readMarketThumbnail(command.params.thumbnailPath)
+      : await readMarketThumbnailFile(command.params.thumbnailPath)
   let input: NativeMarketCreationInput
   if (command.method === 'market.creation-resume') {
     const record = await getStore().readCreation(command.params.creationId)

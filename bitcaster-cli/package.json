@@ -1,10 +1,10 @@
 {
   "name": "@bitcaster-market/cli",
-  "version": "0.1.0",
+  "version": "0.2.0-beta",
   "type": "module",
   "description": "Command-line client for bitCaster markets",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.15"
   },
   "bin": {
     "bitcaster": "dist/main.js",
@@ -22,17 +22,17 @@
     "build": "tsc -p tsconfig.build.json",
     "postbuild": "node ../scripts/rewrite-dts-imports.mjs dist",
     "prepack": "npm run build",
-    "pretest": "npm run build --workspace @bitcaster-market/daemon",
+    "pretest": "npm run build",
     "test": "node --experimental-strip-types --import ../bitcaster-daemon/test/dataDirTestSetup.ts --test test/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@bitcaster-market/client-sdk": "0.1.0",
     "@bitcaster-market/daemon": "0.1.0",
-    "commander": "^12.1.0"
+    "commander": "^15.1.0"
   },
   "devDependencies": {
-    "@types/node": "^22.10.5",
-    "typescript": "^5.7.2"
+    "@types/node": "^22.20.5",
+    "typescript": "^5.9.3"
   }
 }

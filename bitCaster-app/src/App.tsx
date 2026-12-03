@@ -14,6 +14,7 @@ import { PortfolioPage } from "@/pages/PortfolioPage";
 import { CreatorPage } from "@/pages/CreatorPage";
 import { MarketCreationPage } from "@/pages/MarketCreationPage";
 import { SettingsPage } from "@/pages/SettingsPage";
+import { scheduleSettingsPreload } from "@/components/settings/settingsModule";
 import { MintDetailPage } from "@/pages/MintDetailPage";
 import { UserPage } from "@/pages/UserPage";
 import { useEffect, useRef, useState } from "react";
@@ -41,7 +42,6 @@ import { startNip17Listener, stopNip17Listener } from "@/lib/nip17-listener";
 import { effectiveRelayUrls } from "@/lib/relayDefaults";
 import { refreshMintInfoWithoutActivating, userAddAndSelectMint } from "@/lib/walletOps";
 import { rehydratePersistedNostrIdentity } from "@/lib/identityOps";
-import { BrowserPreReleaseResetGate } from "@/lib/BrowserPreReleaseResetGate";
 import { useAssetMonitoringReporter } from "@/hooks/useAssetMonitoringReporter";
 import { useBrowserOracleRecovery } from "@/hooks/useBrowserOracleRecovery";
 import { useBrowserCtfRangeOrderRecovery } from "@/hooks/useBrowserCtfRangeOrderRecovery";
@@ -151,7 +151,10 @@ export function ShellRoutes({
       <ShellBanners>
         <RecoveryIndexStatus />
         <DurableWalletErrors />
-        <SettlementProgress canReadStatus={canReadOrderStatus} />
+        <SettlementProgress
+          canReadStatus={canReadOrderStatus}
+          onNavigate={(href) => navigate(href)}
+        />
       </ShellBanners>
       <Routes>
         <Route path="/" element={<MarketsPage />} />
@@ -203,6 +206,10 @@ function AppRoutes() {
   useEffect(() => {
     document.title = titleForPath(location.pathname);
   }, [location.pathname]);
+
+  // Load the lazy Settings chunk while the browser is idle, so that the first
+  // Settings visit does not wait on the chunk behind start-up and login work.
+  useEffect(() => scheduleSettingsPreload(), []);
 
   // Re-install the Nostr signer from persisted settings after Zustand
   // hydration. The identityOps helper owns the one-shot/hydration semantics.
@@ -421,10 +428,8 @@ function AppRoutes() {
 export default function App() {
   return (
     <BrowserRouter>
-      <BrowserPreReleaseResetGate>
-        <AppRoutes />
-        <ToastContainer />
-      </BrowserPreReleaseResetGate>
+      <AppRoutes />
+      <ToastContainer />
     </BrowserRouter>
   );
 }

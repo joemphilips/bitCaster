@@ -95,6 +95,7 @@ import {
 } from "@/lib/browserDurableWalletReceive";
 import {
   DURABLE_CUSTODY_RECOVERY_PAGE_LIMIT_MAX,
+  decodeDurableCustodyRecord,
   deriveDurableCustodyArtifactFingerprint,
   deriveDurableCustodyProofId,
   type DurableCustodyOwnerAuthorization,
@@ -115,11 +116,15 @@ import {
   type ValidatedTokenImport,
 } from "@bitcaster/client-sdk/tokenImportValidation";
 import type { CtfRangeConditionalMintKeyset } from "@bitcaster/client-sdk/ctfRangeOrderProtocol";
+import { selectWalletProofs } from "@bitcaster/client-sdk/walletProofSelection";
 import {
   listBrowserDurableOutgoingCashuDueMints,
   recoverBrowserDurableOutgoingCashuDuePage,
 } from "@/lib/browserDurableOutgoingCashuTransfer";
-import { meltBrowserDurableWallet } from "@/lib/browserDurableWalletMelt";
+import {
+  meltBrowserDurableWallet,
+  type BrowserDurableWalletMeltResult,
+} from "@/lib/browserDurableWalletMelt";
 import { createBrowserCustodyProofRow } from "@/stores/durable-custody-db";
 import {
   decodeBrowserCustodyProofRow,
@@ -171,7 +176,7 @@ export async function getWallet(
     _mintUrl = url;
     _walletUnit = unit;
     const mint = new CashuMint(url);
-    _wallet = new CashuWallet(mint, { unit });
+    _wallet = new CashuWallet(mint, { unit, selectProofs: selectWalletProofs });
     await _wallet.loadMint();
   }
 
@@ -195,7 +200,7 @@ export async function getWalletForUnit(
     _mintUrl = url;
     _walletUnit = normalizedUnit;
     const mint = new CashuMint(url);
-    _wallet = new CashuWallet(mint, { unit: normalizedUnit });
+    _wallet = new CashuWallet(mint, { unit: normalizedUnit, selectProofs: selectWalletProofs });
     await _wallet.loadMint();
   }
 
@@ -738,6 +743,37 @@ export interface KeysetRecoveryResult {
 
 /** A recovery scan met custody work in flight at admission. The caller waits; it is no failure. */
 export class CounterRecoveryPostponedError extends Error {}
+
+/**
+ * True when an operation of this browser in flight can own outputs on this
+ * keyset. A recovery scan of the keyset must not admit them before the
+ * operation records them. An operation records the keysets of its output
+ * plan, but not one counter range in a common form, so each output on the
+ * keyset counts as one at or above a deferral marker. An operation whose
+ * output plan cannot be read counts too.
+ */
+export async function browserCustodyWorkTouchesKeyset(
+  scopeId: string,
+  keysetId: string,
+): Promise<boolean> {
+  const active = await db.custodyActiveWork
+    .where("[scopeId+operationId]")
+    .between([scopeId, Dexie.minKey], [scopeId, Dexie.maxKey], true, true)
+    .toArray();
+  if (active.length === 0) return false;
+  const operations = await db.custodyOperations.bulkGet(
+    active.map(({ operationId }): [string, string] => [scopeId, operationId]),
+  );
+  return operations.some((row) => {
+    if (row === undefined) return true;
+    try {
+      const { operation } = decodeDurableCustodyRecord(row.record);
+      return operation.verification.outputKeysets.some((keyset) => keyset.keysetId === keysetId);
+    } catch {
+      return true;
+    }
+  });
+}
 
 type RecoverableMintKeyset = {
   id: string;
@@ -1892,10 +1928,7 @@ async function persistCounterRecoveryWindow(input: {
     // after the caller's check and while this scan runs.
     if (
       input.refuseWhileCustodyWork &&
-      (await db.custodyActiveWork
-        .where("[scopeId+operationId]")
-        .between([scopeId, Dexie.minKey], [scopeId, Dexie.maxKey], true, true)
-        .count()) > 0
+      (await browserCustodyWorkTouchesKeyset(scopeId, input.keysetId))
     ) {
       throw new CounterRecoveryPostponedError();
     }
@@ -2488,19 +2521,6 @@ async function repairMissingLegacyProofs(
   requireCurrentProfile();
 }
 
-/**
- * Send `amountSats` using the provided proofs.
- * Returns `{ keep, send }` — store `keep` proofs, share `send` proofs.
- */
-export async function sendProofs(
-  amount: number,
-  proofs: Proof[],
-  options: { mintUrl?: string; unit: CashuProofUnit },
-): Promise<{ keep: Proof[]; send: Proof[] }> {
-  const wallet = await getWalletForUnit(options.mintUrl, options.unit);
-  return wallet.send(amount, proofs);
-}
-
 /** Create a melt quote for a Lightning invoice. */
 export async function createMeltQuote(
   invoice: string,
@@ -2520,7 +2540,7 @@ export async function createMeltQuote(
 export async function meltProofs(
   quote: MeltQuoteResponse,
   mintUrl?: string,
-): Promise<{ paid: boolean; change: Proof[] }> {
+): Promise<BrowserDurableWalletMeltResult> {
   const context = captureBrowserMintPersistenceContext();
   const normalizedMintUrl = normalizeUrl(mintUrl ?? context.activeMintUrl);
   const wallet = await getWalletForMnemonicUnit(normalizedMintUrl, "msat", context.mnemonic);
@@ -2538,10 +2558,7 @@ export async function meltProofs(
     context,
   });
   context.requireCapturedProfile();
-  return {
-    paid: response.paid,
-    change: [...response.change],
-  };
+  return response;
 }
 
 /** Check the status of a mint quote. */

@@ -46,7 +46,6 @@ export interface ResolutionDetails {
 export interface MarketCreator {
   id: string;
   name: string;
-  avatarUrl?: string;
   reputationScore?: number;
   totalMarketsCreated: number;
   feePercent: number;
@@ -178,6 +177,12 @@ interface BaseMarketDetail {
   commentsUnavailable?: boolean;
   mint?: MarketMintInfo;
   creator: MarketCreator;
+  /**
+   * The key that signed the registered oracle announcement. Only this key can
+   * attest the outcome, and it can differ from the creator. Absent when the
+   * engine has no recorded signer.
+   */
+  oraclePubkey?: string;
   outcomes?: Outcome[];
   /**
    * Engine-side lifecycle state per ADR-009 Amendment 2026-05-04. The detail
@@ -412,6 +417,18 @@ export interface MarketDetailProps {
 
   /** Called when the trade pane tab changes. */
   onTradeTabChange?: (tab: TradeTab) => void;
+
+  /**
+   * Show this trade side's tab, also from the Liquidity tab. A new object
+   * asks again, for example for each Retry of a failed trade.
+   */
+  tradeTabRequest?: { readonly side: TradeSide } | null;
+
+  /**
+   * Called once the tab shows the request. The owner clears the request, so
+   * a later mount cannot show a side that the trade no longer has.
+   */
+  onTradeTabRequestApplied?: (request: { readonly side: TradeSide }) => void;
 
   /** Read-only capacity across the full legal discovery range. */
   tradeCapacityPreview?: UseFokOrderCapacityPreviewResult | null;

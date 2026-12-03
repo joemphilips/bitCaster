@@ -17,9 +17,6 @@ import {
   readRangePreparationHistoryByClientOrderId,
   type RangePreparationRecord,
 } from './ctfRangeOrderJournalSqlite.ts'
-import { verifyDurableCustodyExactMintProofResult } from '@bitcaster-market/client-sdk/durableCustodyMintResult'
-import { deserializeOutputGroups } from '@bitcaster-market/client-sdk/ctfSplit'
-import { serializeDurableCustodyOutput } from '@bitcaster-market/client-sdk/durableCustodyProofOperation'
 import { requireCtfVerifiedLosingAuthority } from '@bitcaster-market/client-sdk/conditionOracleEvidence'
 import type { DurableCustodyMintKeysetAuthority } from '@bitcaster-market/client-sdk/durableCustodyMintResult'
 import { createHash } from 'node:crypto'
@@ -44,6 +41,7 @@ import {
   normalizeMarketDivisibility,
 } from '@bitcaster-market/client-sdk/marketUnits'
 import { amountToNumber, sumProofs } from '@bitcaster-market/client-sdk/proofSelection'
+import { COLLATERAL_COLLECTION } from '@bitcaster-market/client-sdk/ctfConsolidation'
 import { createDurableCustodyProofMaterialRecord } from '@bitcaster-market/client-sdk/durableCustodyProofMaterial'
 import { mapConfirmedTradeActivities } from '@bitcaster-market/client-sdk/activityLog'
 import {
@@ -200,20 +198,6 @@ export interface ExactProofOperationAuthority {
   readonly successorAssets: Readonly<Record<string, StoredProofAsset>>
 }
 
-export interface CompleteSetHandoffAuthority {
-  readonly reservationId: string
-  readonly inputAsset: StoredProofAsset
-}
-
-export interface CompleteSetRecoveryRoot {
-  readonly rootOperationId: string
-  readonly mintUrl: string
-  readonly conditionId: string
-  readonly amountMsat: number
-  readonly regularOperationId: string | null
-  readonly ctfOperationId: string | null
-}
-
 export interface WalletProofPageCursor {
   readonly amount: number
   readonly proofId: string
@@ -222,27 +206,6 @@ export interface WalletProofPageCursor {
 export interface AvailableWalletProofPage {
   readonly proofs: StoredProofRecord[]
   readonly nextCursor: WalletProofPageCursor | null
-}
-
-export interface WalletProofGroupCursor {
-  readonly mintUrl: string
-  readonly unit: 'sat' | 'msat'
-  readonly assetKind: 'sats' | 'outcome'
-  readonly conditionId: string | null
-  readonly outcomeSetId: string | null
-  readonly keysetId: string
-}
-
-export interface AvailableWalletProofGroup {
-  readonly mintUrl: string
-  readonly keysetId: string
-  readonly asset: StoredProofAsset
-  readonly proofCount: number
-}
-
-export interface AvailableWalletProofGroupPage {
-  readonly groups: AvailableWalletProofGroup[]
-  readonly nextCursor: WalletProofGroupCursor | null
 }
 
 export interface ProofOperationPageCursor {
@@ -254,40 +217,6 @@ export interface ProofOperationPage {
   readonly operations: ProofOperationRecord[]
   readonly nextCursor: ProofOperationPageCursor | null
 }
-
-export interface RecoverableCompleteSetProofOperationPage {
-  readonly roots: RecoverableCompleteSetRecoveryRoot[]
-  readonly hasMore: boolean
-}
-
-export interface RecoverableCompleteSetRecoveryRoot {
-  readonly root: CompleteSetRecoveryRoot
-  readonly rootState: CompleteSetRecoveryRootState
-  readonly operationId: string
-  readonly operationKind: 'regular-split' | 'ctf-split'
-  readonly operationPurpose: string
-  readonly operationState: 'prepared' | 'completed'
-  readonly reservationId: string
-  readonly mintUrl: string
-}
-
-export const COMPLETE_SET_RECOVERY_PAGE_SAMPLE_LIMIT = 64
-
-export const COMPLETE_SET_RECOVERY_ROOT_PAGE_SQL = `SELECT
-    root.scope_id, root.root_operation_id, root.normalized_mint, root.condition_id,
-    root.amount_msat, root.regular_operation_id, root.ctf_operation_id, root.state,
-    operation.operation_id, operation.kind, operation.purpose, operation.state AS operation_state,
-    operation.normalized_mint AS operation_mint, operation.reservation_id
-  FROM daemon_complete_set_recovery_roots AS root
-  JOIN target_proof_operations AS operation
-    ON operation.scope_id = root.scope_id
-    AND operation.operation_id = CASE
-      WHEN root.state = 'ctf-prepared' THEN root.ctf_operation_id
-      ELSE root.regular_operation_id
-    END
-  WHERE root.scope_id = ?
-  ORDER BY root.updated_at_ms, root.root_operation_id
-  LIMIT ?`
 
 export interface StoredProofRecord {
   proof: CashuProofRecord
@@ -408,16 +337,21 @@ export async function ensureState(): Promise<DaemonState> {
   return withStateUpdateLock(async () => {
     const latest = await readState()
     if (latest) return latest
-    const fresh = emptyDaemonState()
-    await withDaemonStateSqliteTransaction(
-      profileDir(),
-      (database) => {
-        writeDaemonStateToDatabase(database, fresh)
-      },
-      { notifyWalletHoldingsCommit: true },
-    )
-    return fresh
+    // Only the metadata row is new. A row that a writer saved before it stays.
+    return withDaemonStateSqliteTransaction(profileDir(), (database) => {
+      insertTargetStateMetadata(database, readScopeId(database))
+      return readDaemonStateFromDatabase(database)!
+    })
   })
+}
+
+function insertTargetStateMetadata(database: DatabaseSync, scopeId: string): void {
+  database
+    .prepare(
+      `INSERT INTO target_state_metadata (scope_id, schema_version) VALUES (?, 1)
+       ON CONFLICT(scope_id) DO NOTHING`,
+    )
+    .run(scopeId)
 }
 
 export async function readState(): Promise<DaemonState | null> {
@@ -1108,10 +1042,24 @@ export function completeCtfConsolidationTargetFromDatabase(
       .get(readScopeId(database), operation.mintUrl, proof.secret)
     if (stale !== undefined) throw new Error('completed CTF consolidation retains a predecessor')
   }
+  const scopeId = readScopeId(database)
+  const canonicalProofQuery = prepareCanonicalProofQuery(database)
   for (const [group, proofs] of Object.entries(input.resultProofs)) {
     const asset = input.successorAssets[group]
     if (asset === undefined) throw new Error('CTF consolidation successor asset is missing')
     for (const proof of proofs) {
+      // A later operation can spend or reserve an output. Its wallet row must not come back.
+      if (
+        !isCanonicalAvailableWalletProof(
+          canonicalProofQuery,
+          scopeId,
+          { proof } as StoredProofRecord,
+          operation.mintUrl,
+          normalizeProofAsset(asset),
+          { requireVerifiedDleq: false },
+        )
+      )
+        continue
       admitRecoveredWalletProofFromDatabase(database, {
         mintUrl: operation.mintUrl,
         proof,
@@ -1352,17 +1300,112 @@ export function replanCtfRangeRefundProofOperationFromDatabase(
   return updated
 }
 
-export async function readAvailableWalletProofsFenced(input: {
+/**
+ * A command is short of funds only because custody does not hold some of the
+ * available wallet proofs. They count in the balance, but a command spends
+ * only custody proofs. No recovery adds a wallet-only proof to custody, so the
+ * text gives no recovery advice.
+ */
+export class CustodyRepairRequiredError extends Error {
+  readonly code = 'custody-repair-required'
+  constructor() {
+    super('custody does not record some available funds; this command cannot spend them')
+  }
+}
+
+/**
+ * The available proofs of one asset that custody holds as spendable, and the
+ * total amount of the other available proofs of that asset. A send, a melt, a
+ * funding delivery and a consolidation spend only the first group, as an order
+ * does. Unlike an order, they do not need a verified DLEQ proof.
+ */
+export interface SpendableWalletProofs {
+  readonly proofs: StoredProofRecord[]
+  readonly custodyRepairAmount: number
+}
+
+export async function readSpendableWalletProofsFenced(input: {
   readonly mintUrl: string
   readonly asset: StoredProofAsset
   readonly mutation: FencedStateMutation
-}): Promise<StoredProofRecord[]> {
+}): Promise<SpendableWalletProofs> {
   const asset = normalizeProofAsset(input.asset)
   return withDurableCustodyFencedRead(
     createDaemonStateSqliteSession(profileDir()),
     input.mutation.fence,
     input.mutation.observedAtMs,
-    (database) => readAvailableWalletProofsFromDatabase(database, input.mintUrl, asset),
+    (database) => readSpendableWalletProofsFromDatabase(database, input.mintUrl, asset),
+  )
+}
+
+export function readSpendableWalletProofsFromDatabase(
+  database: DatabaseSync,
+  mintUrl: string,
+  asset: StoredProofAsset,
+): SpendableWalletProofs {
+  const scopeId = readScopeId(database)
+  const canonicalProofQuery = prepareCanonicalProofQuery(database)
+  const proofs: StoredProofRecord[] = []
+  let custodyRepairAmount = 0
+  for (const record of readAvailableWalletProofsFromDatabase(database, mintUrl, asset)) {
+    if (
+      isCanonicalAvailableWalletProof(canonicalProofQuery, scopeId, record, mintUrl, asset, {
+        requireVerifiedDleq: false,
+      })
+    )
+      proofs.push(record)
+    else custodyRepairAmount += amountToNumber(record.proof.amount)
+  }
+  return { proofs, custodyRepairAmount }
+}
+
+/**
+ * The available msat collateral and the available outcome proofs of one
+ * condition, grouped by collection. A consolidation plans only from the
+ * proofs that custody holds. The other proofs are returned apart.
+ */
+export async function readSpendableMarketProofsFenced(input: {
+  readonly mintUrl: string
+  readonly conditionId: string
+  readonly mutation: FencedStateMutation
+}): Promise<{
+  readonly spendable: Record<string, CashuProofRecord[]>
+  readonly outsideCustody: Record<string, CashuProofRecord[]>
+}> {
+  return withDurableCustodyFencedRead(
+    createDaemonStateSqliteSession(profileDir()),
+    input.mutation.fence,
+    input.mutation.observedAtMs,
+    (database) => {
+      const scopeId = readScopeId(database)
+      const canonicalProofQuery = prepareCanonicalProofQuery(database)
+      const rows = database
+        .prepare(
+          `SELECT * FROM target_wallet_proofs
+           WHERE scope_id = ? AND normalized_mint = ? AND state = 'available' AND unit = 'msat'
+             AND (asset_kind = 'sats' OR (asset_kind = 'outcome' AND condition_id = ?))
+           ORDER BY proof_id`,
+        )
+        .all(scopeId, input.mintUrl, input.conditionId) as Array<Record<string, unknown>>
+      const spendable: Record<string, CashuProofRecord[]> = {}
+      const outsideCustody: Record<string, CashuProofRecord[]> = {}
+      for (const record of rows.map(decodeWalletProofRow)) {
+        const asset = normalizeProofAsset(record.asset)
+        const collection = asset.kind === 'Outcome' ? asset.outcomeSetId : COLLATERAL_COLLECTION
+        const target = isCanonicalAvailableWalletProof(
+          canonicalProofQuery,
+          scopeId,
+          record,
+          input.mintUrl,
+          asset,
+          { requireVerifiedDleq: false },
+        )
+          ? spendable
+          : outsideCustody
+        ;(target[collection] ??= []).push(record.proof)
+      }
+      return { spendable, outsideCustody }
+    },
   )
 }
 
@@ -1425,177 +1468,6 @@ export async function assertPreparedProofOperationDispatchFenced(
         exactReservationInput(operation, authority),
       )
       return operation
-    },
-  )
-}
-
-export async function prepareCompleteSetRegularProofOperationFenced(
-  input: PrepareProofOperationInput & {
-    readonly reservationId: string
-    readonly asset: StoredProofAsset
-    readonly root: CompleteSetRecoveryRoot
-  },
-  mutation: FencedStateMutation,
-): Promise<ProofOperationRecord> {
-  return withDurableCustodyUnitOfWork(
-    profileDir(),
-    mutation.fence,
-    mutation.observedAtMs,
-    (database) =>
-      prepareCompleteSetRegularProofOperationFromDatabase(database, input, mutation.observedAtMs),
-  )
-}
-
-export function prepareCompleteSetRegularProofOperationFromDatabase(
-  database: DatabaseSync,
-  input: Parameters<typeof prepareCompleteSetRegularProofOperationFenced>[0],
-  observedAtMs: number,
-): ProofOperationRecord {
-  const operation = prepareExactProofOperation(database, input)
-  upsertCompleteSetRecoveryRoot(database, input.root, 'regular-prepared', observedAtMs)
-  return operation
-}
-
-export async function prepareCompleteSetCtfProofOperationFenced(
-  input: PrepareProofOperationInput & {
-    readonly reservationId: string
-    readonly asset: StoredProofAsset
-    readonly root: CompleteSetRecoveryRoot
-  },
-  mutation: FencedStateMutation,
-): Promise<ProofOperationRecord> {
-  return withDurableCustodyUnitOfWork(
-    profileDir(),
-    mutation.fence,
-    mutation.observedAtMs,
-    (database) =>
-      prepareCompleteSetCtfProofOperationFromDatabase(database, input, mutation.observedAtMs),
-  )
-}
-
-export function prepareCompleteSetCtfProofOperationFromDatabase(
-  database: DatabaseSync,
-  input: Parameters<typeof prepareCompleteSetCtfProofOperationFenced>[0],
-  observedAtMs: number,
-): ProofOperationRecord {
-  const root = readCompleteSetRecoveryRootFromDatabase(database, input.root.rootOperationId)
-  if (root !== null && root.state === 'regular-prepared') {
-    throw new Error('complete-set CTF preparation requires a durable handoff')
-  }
-  const operation =
-    root?.state === 'ctf-handoff'
-      ? prepareAdoptedExactProofOperation(database, input)
-      : prepareExactProofOperation(database, input)
-  upsertCompleteSetRecoveryRoot(
-    database,
-    root === null
-      ? { ...input.root, regularOperationId: null, ctfOperationId: input.operationId }
-      : { ...root, ctfOperationId: input.operationId },
-    'ctf-prepared',
-    observedAtMs,
-  )
-  return operation
-}
-
-export async function completeRegularSplitWithCompleteSetHandoffFenced(
-  input: {
-    readonly operationId: string
-    readonly completion: CtfProofOperationCompletion
-    readonly regularAuthority: ExactProofOperationAuthority
-    readonly ctfAuthority: CompleteSetHandoffAuthority
-    readonly root: CompleteSetRecoveryRoot
-  },
-  mutation: FencedStateMutation,
-): Promise<ProofOperationRecord> {
-  return withDurableCustodyUnitOfWork(
-    profileDir(),
-    mutation.fence,
-    mutation.observedAtMs,
-    (database) => {
-      const before = requireExactProofOperationAuthority(
-        database,
-        input.operationId,
-        input.regularAuthority,
-      )
-      assertExactSuccessorGroups(
-        input.completion.resultProofs,
-        input.regularAuthority.successorAssets,
-        input.operationId,
-      )
-      const root = readCompleteSetRecoveryRootFromDatabase(database, input.root.rootOperationId)
-      if (root === null) {
-        throw new Error('complete-set regular handoff authority is absent')
-      }
-      const completed = completeProofOperation(
-        database,
-        input.operationId,
-        input.completion,
-        mutation.observedAtMs,
-      )
-      if (before.state === 'prepared') {
-        removeExactReservedPredecessors(database, before, input.regularAuthority)
-        admitRegularSplitHandoffSuccessors(
-          database,
-          completed,
-          input.regularAuthority,
-          input.ctfAuthority,
-          mutation.observedAtMs,
-        )
-        upsertCompleteSetRecoveryRoot(database, input.root, 'ctf-handoff', mutation.observedAtMs)
-      } else {
-        assertCompletedExactReservationFinalized(database, before, input.regularAuthority)
-        assertRegularSplitHandoffSuccessors(
-          database,
-          completed,
-          input.regularAuthority,
-          input.ctfAuthority,
-        )
-      }
-      return completed
-    },
-  )
-}
-
-export async function completeCompleteSetCtfProofOperationFenced(
-  input: {
-    readonly operationId: string
-    readonly completion: CtfProofOperationCompletion
-    readonly authority: ExactProofOperationAuthority
-    readonly root: CompleteSetRecoveryRoot
-  },
-  mutation: FencedStateMutation,
-): Promise<ProofOperationRecord> {
-  return withDurableCustodyUnitOfWork(
-    profileDir(),
-    mutation.fence,
-    mutation.observedAtMs,
-    (database) => {
-      const before = requireExactProofOperationAuthority(
-        database,
-        input.operationId,
-        input.authority,
-      )
-      assertExactSuccessorGroups(
-        input.completion.resultProofs,
-        input.authority.successorAssets,
-        input.operationId,
-      )
-      const root = readCompleteSetRecoveryRootFromDatabase(database, input.root.rootOperationId)
-      if (before.state === 'prepared' && (root === null || root.state !== 'ctf-prepared')) {
-        throw new Error('complete-set CTF completion authority is absent')
-      }
-      const completed = completeProofOperation(
-        database,
-        input.operationId,
-        input.completion,
-        mutation.observedAtMs,
-      )
-      if (before.state === 'prepared')
-        removeExactReservedPredecessors(database, before, input.authority)
-      else assertCompletedExactReservationFinalized(database, before, input.authority)
-      admitExactSuccessorGroups(database, completed, input.authority, mutation.observedAtMs)
-      deleteCompleteSetRecoveryRoot(database, input.root.rootOperationId)
-      return completed
     },
   )
 }
@@ -1840,12 +1712,7 @@ export function admitRecoveredWalletProofFromDatabase(
   },
 ): void {
   const scopeId = readScopeId(database)
-  database
-    .prepare(
-      `INSERT INTO target_state_metadata (scope_id, schema_version) VALUES (?, 1)
-       ON CONFLICT(scope_id) DO NOTHING`,
-    )
-    .run(scopeId)
+  insertTargetStateMetadata(database, scopeId)
   const expectedProof = normalizeCashuProofRecord(input.proof)
   const expectedAsset = normalizeProofAsset(input.asset)
   const raw = database
@@ -1872,161 +1739,6 @@ export function admitRecoveredWalletProofFromDatabase(
     asset: expectedAsset,
     createdAt: timestamp,
     updatedAt: timestamp,
-  })
-}
-
-function admitRegularSplitHandoffSuccessors(
-  database: DatabaseSync,
-  operation: ProofOperationRecord,
-  regularAuthority: ExactProofOperationAuthority,
-  ctfAuthority: CompleteSetHandoffAuthority,
-  nowMs: number,
-): void {
-  const resultProofs = operation.resultProofs
-  if (resultProofs === undefined) throw new Error('complete-set regular result proofs are missing')
-  const keep = resultProofs.keep
-  const send = resultProofs.send
-  if (keep === undefined || send === undefined) {
-    throw new Error('complete-set regular result groups are missing')
-  }
-  admitExactAvailableWalletProofsFromDatabase(database, {
-    mintUrl: operation.mintUrl,
-    proofs: keep,
-    asset: requireSuccessorAsset(regularAuthority, 'keep', operation.operationId),
-    nowMs,
-  })
-  admitExactReservedWalletProofsFromDatabase(database, {
-    mintUrl: operation.mintUrl,
-    proofs: send,
-    asset: ctfAuthority.inputAsset,
-    reservationId: ctfAuthority.reservationId,
-    nowMs,
-  })
-}
-
-function assertRegularSplitHandoffSuccessors(
-  database: DatabaseSync,
-  operation: ProofOperationRecord,
-  regularAuthority: ExactProofOperationAuthority,
-  ctfAuthority: CompleteSetHandoffAuthority,
-): void {
-  const resultProofs = operation.resultProofs
-  if (resultProofs === undefined) throw new Error('complete-set regular result proofs are missing')
-  assertExactAvailableWalletProofsFromDatabase(
-    database,
-    operation.mintUrl,
-    resultProofs.keep ?? [],
-    requireSuccessorAsset(regularAuthority, 'keep', operation.operationId),
-  )
-  assertExactReservedWalletProofsFromDatabase(
-    database,
-    operation.mintUrl,
-    resultProofs.send ?? [],
-    ctfAuthority.inputAsset,
-    ctfAuthority.reservationId,
-  )
-}
-
-function requireSuccessorAsset(
-  authority: ExactProofOperationAuthority,
-  group: string,
-  operationId: string,
-): StoredProofAsset {
-  const asset = authority.successorAssets[group]
-  if (asset === undefined)
-    throw new Error(`Proof operation ${operationId} successor asset is missing`)
-  return asset
-}
-
-function admitExactReservedWalletProofsFromDatabase(
-  database: DatabaseSync,
-  input: {
-    readonly mintUrl: string
-    readonly proofs: readonly CashuProofRecord[]
-    readonly asset: StoredProofAsset
-    readonly reservationId: string
-    readonly nowMs: number
-  },
-): void {
-  const scopeId = readScopeId(database)
-  const expectedAsset = normalizeProofAsset(input.asset)
-  const timestamp = new Date(input.nowMs).toISOString()
-  for (const proof of input.proofs) {
-    const normalizedProof = normalizeCashuProofRecord(proof)
-    const raw = database
-      .prepare(
-        `SELECT * FROM target_wallet_proofs
-         WHERE scope_id = ? AND normalized_mint = ? AND secret = ?`,
-      )
-      .get(scopeId, input.mintUrl, normalizedProof.secret) as Record<string, unknown> | undefined
-    if (raw !== undefined) {
-      const existing = decodeWalletProofRow(raw)
-      if (
-        existing.state !== 'reserved' ||
-        existing.reservedBy !== input.reservationId ||
-        !isDeepStrictEqual(existing.proof, normalizedProof) ||
-        !isDeepStrictEqual(normalizeProofAsset(existing.asset), expectedAsset)
-      ) {
-        throw new Error('complete-set handoff proof conflicts with local wallet authority')
-      }
-      continue
-    }
-    insertWalletProof(database, scopeId, {
-      proof: normalizedProof,
-      mintUrl: input.mintUrl,
-      state: 'reserved',
-      reservedBy: input.reservationId,
-      asset: expectedAsset,
-      createdAt: timestamp,
-      updatedAt: timestamp,
-    })
-  }
-}
-
-function assertExactAvailableWalletProofsFromDatabase(
-  database: DatabaseSync,
-  mintUrl: string,
-  proofs: readonly CashuProofRecord[],
-  asset: StoredProofAsset,
-): void {
-  const scopeId = readScopeId(database)
-  const expectedAsset = normalizeProofAsset(asset)
-  for (const proof of proofs) {
-    const raw = database
-      .prepare(
-        `SELECT * FROM target_wallet_proofs
-         WHERE scope_id = ? AND normalized_mint = ? AND secret = ?`,
-      )
-      .get(scopeId, mintUrl, proof.secret) as Record<string, unknown> | undefined
-    if (raw === undefined) throw new Error('complete-set handoff successor is missing')
-    const record = decodeWalletProofRow(raw)
-    if (
-      record.state !== 'available' ||
-      !isDeepStrictEqual(record.proof, normalizeCashuProofRecord(proof)) ||
-      !isDeepStrictEqual(normalizeProofAsset(record.asset), expectedAsset)
-    ) {
-      throw new Error('complete-set handoff successor differs from durable authority')
-    }
-  }
-}
-
-function assertExactReservedWalletProofsFromDatabase(
-  database: DatabaseSync,
-  mintUrl: string,
-  proofs: readonly CashuProofRecord[],
-  asset: StoredProofAsset,
-  reservationId: string,
-): void {
-  const reserved = readDaemonReservedWalletProofsFromDatabase(database, mintUrl, reservationId)
-  assertExactReservedProofRows(reserved, {
-    operationId: reservationId,
-    kind: 'ctf-split',
-    mintUrl,
-    inputs: proofs.map(normalizeCashuProofRecord),
-    outputs: {},
-    metadata: {},
-    reservationId,
-    asset,
   })
 }
 
@@ -2207,18 +1919,6 @@ function exactReservationInput(
   }
 }
 
-function assertExactSuccessorGroups(
-  resultProofs: Record<string, CashuProofRecord[]>,
-  successorAssets: Readonly<Record<string, StoredProofAsset>>,
-  operationId: string,
-): void {
-  const expected = Object.keys(normalizeSuccessorAssets(successorAssets)).sort()
-  const actual = Object.keys(resultProofs).sort()
-  if (!isDeepStrictEqual(actual, expected)) {
-    throw new Error(`Proof operation ${operationId} completion successor groups differ`)
-  }
-}
-
 function removeExactReservedPredecessors(
   database: DatabaseSync,
   operation: ProofOperationRecord,
@@ -2241,60 +1941,6 @@ function removeExactReservedPredecessors(
     .run(readScopeId(database), operation.mintUrl, authority.reservationId)
   if (removed.changes !== operation.inputs.length) {
     throw new Error('exact proof operation predecessors changed before completion')
-  }
-}
-
-function assertCompletedExactReservationFinalized(
-  database: DatabaseSync,
-  operation: ProofOperationRecord,
-  authority: ExactProofOperationAuthority,
-): void {
-  if (operation.state !== 'completed') {
-    throw new Error(
-      `Proof operation ${operation.operationId} cannot complete from ${operation.state}`,
-    )
-  }
-  if (
-    readDaemonReservedWalletProofsFromDatabase(database, operation.mintUrl, authority.reservationId)
-      .length !== 0
-  ) {
-    throw new Error('completed exact proof operation retains a reservation')
-  }
-  for (const input of operation.inputs) {
-    const stale = database
-      .prepare(
-        `SELECT 1 FROM target_wallet_proofs
-         WHERE scope_id = ? AND normalized_mint = ? AND secret = ? LIMIT 1`,
-      )
-      .get(readScopeId(database), operation.mintUrl, input.secret)
-    if (stale !== undefined) {
-      throw new Error('completed exact proof operation retains a predecessor')
-    }
-  }
-}
-
-function admitExactSuccessorGroups(
-  database: DatabaseSync,
-  operation: ProofOperationRecord,
-  authority: ExactProofOperationAuthority,
-  nowMs: number,
-): void {
-  const resultProofs = operation.resultProofs
-  if (resultProofs === undefined) {
-    throw new Error(`Proof operation ${operation.operationId} result proofs are missing`)
-  }
-  assertExactSuccessorGroups(resultProofs, authority.successorAssets, operation.operationId)
-  for (const [group, proofs] of Object.entries(resultProofs)) {
-    const asset = authority.successorAssets[group]
-    if (asset === undefined) {
-      throw new Error(`Proof operation ${operation.operationId} successor asset is missing`)
-    }
-    admitExactAvailableWalletProofsFromDatabase(database, {
-      mintUrl: operation.mintUrl,
-      proofs,
-      asset,
-      nowMs,
-    })
   }
 }
 
@@ -2333,32 +1979,6 @@ function prepareExactProofOperation(
   const record = newPreparedProofOperation(input, timestamp)
   insertProofOperation(database, scopeId, record)
   return record
-}
-
-function prepareAdoptedExactProofOperation(
-  database: DatabaseSync,
-  input: PrepareProofOperationInput & {
-    readonly reservationId: string
-    readonly asset: StoredProofAsset
-  },
-): ProofOperationRecord {
-  assertManagedConditionProofOperation(database, input)
-  const existing = readDaemonProofOperationFromDatabase(database, input.operationId)
-  if (existing !== null) {
-    assertCompatibleProofOperation(existing, input)
-  } else {
-    assertValidExactInputs(input)
-    insertProofOperation(
-      database,
-      readScopeId(database),
-      newPreparedProofOperation(input, Date.now()),
-    )
-  }
-  assertExactReservedProofRows(
-    readDaemonReservedWalletProofsFromDatabase(database, input.mintUrl, input.reservationId),
-    input,
-  )
-  return existing ?? readDaemonProofOperationFromDatabase(database, input.operationId)!
 }
 
 function reserveExactProofRow(
@@ -2427,19 +2047,6 @@ export async function markProofOperationCompleted(
     profileDir(),
     (database) => completeProofOperation(database, operationId, completion),
     { notifyWalletHoldingsCommit: true },
-  )
-}
-
-export async function markProofOperationCompletedFenced(
-  operationId: string,
-  completion: Record<string, CashuProofRecord[]> | CtfProofOperationCompletion,
-  mutation: FencedStateMutation,
-): Promise<ProofOperationRecord> {
-  return withDurableCustodyUnitOfWork(
-    profileDir(),
-    mutation.fence,
-    mutation.observedAtMs,
-    (database) => completeProofOperation(database, operationId, completion, mutation.observedAtMs),
   )
 }
 
@@ -2515,16 +2122,24 @@ export function completeDurableOutgoingWalletSendFromDatabase(
   return completed
 }
 
-export async function completeManagedConditionRedeemFenced(
+export const MANAGED_CONDITION_RETIREMENT_PURPOSE = 'managed-condition-retirement'
+
+/**
+ * The target writer of a completed retirement page. The custody completion
+ * calls it in its transaction, after custody admits the payout.
+ */
+export function completeManagedConditionRedeemFromDatabase(
+  database: DatabaseSync,
   operationId: string,
   completion: CtfProofOperationCompletion,
-  mutation: FencedStateMutation,
-): Promise<ProofOperationRecord> {
-  return completeConditionRedeemFenced(
+  nowMs: number,
+): ProofOperationRecord {
+  return completeConditionRedeemFromDatabase(
+    database,
     operationId,
     completion,
-    mutation,
-    'managed-condition-retirement',
+    nowMs,
+    MANAGED_CONDITION_RETIREMENT_PURPOSE,
   )
 }
 
@@ -2639,28 +2254,6 @@ function completeConditionRedeemFromDatabase(
   if (before.state !== 'prepared') {
     throw new Error('managed condition redeem is not prepared for completion')
   }
-  if (purpose === 'managed-condition-retirement') {
-    const outputKeyset = before.metadata.regularOutputKeysetAuthority as
-      | DurableCustodyMintKeysetAuthority
-      | undefined
-    if (
-      outputKeyset === undefined ||
-      outputKeyset.canonicalMintUrl !== before.mintUrl ||
-      outputKeyset.unit !== 'msat' ||
-      outputKeyset.id !== before.metadata.regularKeysetId
-    )
-      throw new Error('retirement exact output keyset authority is absent or foreign')
-    verifyDurableCustodyExactMintProofResult({
-      outputs: Object.fromEntries(
-        Object.entries(deserializeOutputGroups(before.outputs)).map(([group, outputs]) => [
-          group,
-          outputs.map(serializeDurableCustodyOutput),
-        ]),
-      ),
-      result: completion.resultProofs,
-      keysets: [outputKeyset],
-    })
-  }
   const completed = completeProofOperation(database, operationId, completion, nowMs)
   const regular = completed.resultProofs?.regular ?? []
   const reserved = readDaemonReservedWalletProofsFromDatabase(
@@ -2699,18 +2292,24 @@ function completeConditionRedeemFromDatabase(
   return completed
 }
 
-export async function failManagedConditionRedeemFenced(
+/**
+ * The target writer of a losing retirement page. The custody rejection calls it
+ * in its transaction, after custody retains the inputs.
+ */
+export function failManagedConditionRedeemFromDatabase(
+  database: DatabaseSync,
   operationId: string,
   message: string,
   terminalEvidence: AuthenticatedCtfRedeemTerminalEvidence,
-  mutation: FencedStateMutation,
-): Promise<ProofOperationRecord> {
-  return failConditionRedeemFenced(
+  nowMs: number,
+): ProofOperationRecord {
+  return failConditionRedeemFromDatabase(
+    database,
     operationId,
     message,
     terminalEvidence,
-    mutation,
-    'managed-condition-retirement',
+    nowMs,
+    MANAGED_CONDITION_RETIREMENT_PURPOSE,
   )
 }
 
@@ -3461,12 +3060,7 @@ function upsertOrderFromEngine(
       }
       const normalized = normalizeOrders({ [orderId]: record })[orderId]
       if (normalized === undefined) throw new Error('normalized engine order is missing')
-      database
-        .prepare(
-          `INSERT INTO target_state_metadata (scope_id, schema_version) VALUES (?, 1)
-           ON CONFLICT(scope_id) DO NOTHING`,
-        )
-        .run(scopeId)
+      insertTargetStateMetadata(database, scopeId)
       insertOrder(database, scopeId, normalized)
       writeConfirmedOrderActivity(database, scopeId, normalized, engineStatus)
       const persisted = readOrderFromDatabase(database, scopeId, orderId)
@@ -3679,6 +3273,40 @@ export async function readAvailableWalletProofPage(input: {
   })
 }
 
+/**
+ * Whether custody holds each available outcome proof of a condition as a
+ * redeem can spend it: unspent, unreserved and with a verified DLEQ proof.
+ */
+export function custodyHoldsAvailableConditionProofsFromDatabase(
+  database: DatabaseSync,
+  input: { readonly normalizedMint: string; readonly conditionId: string },
+): boolean {
+  const scopeId = readScopeId(database)
+  const canonicalProofQuery = prepareCanonicalProofQuery(database)
+  const rows = database
+    .prepare(
+      `SELECT * FROM target_wallet_proofs
+       WHERE scope_id = ? AND normalized_mint = ? AND asset_kind = 'outcome'
+         AND condition_id = ? AND state = 'available'`,
+    )
+    .iterate(scopeId, input.normalizedMint, input.conditionId) as Iterable<Record<string, unknown>>
+  for (const raw of rows) {
+    const record = decodeWalletProofRow(raw)
+    if (
+      !isCanonicalAvailableWalletProof(
+        canonicalProofQuery,
+        scopeId,
+        record,
+        input.normalizedMint,
+        record.asset,
+        { requireVerifiedDleq: true },
+      )
+    )
+      return false
+  }
+  return true
+}
+
 export function readAvailableCanonicalWalletProofPageFromDatabase(
   database: DatabaseSync,
   input: {
@@ -3692,18 +3320,7 @@ export function readAvailableCanonicalWalletProofPageFromDatabase(
   const limit = boundedPageLimit(input.limit)
   const asset = normalizeProofAsset(input.asset)
   const scopeId = readScopeId(database)
-  const canonicalProofQuery = database.prepare(
-    `SELECT proof_id, scope_id, normalized_mint, unit, keyset_id, amount,
-            base_asset, condition_id, outcome_set_id, product_binding,
-            proof_body, proof_fingerprint, signature_verified, dleq_state,
-            nut07_state, selectability, storage_class, reservation_operation_id,
-            EXISTS (
-              SELECT 1 FROM custody_proof_reservations AS reservations
-              WHERE reservations.scope_id = custody_proofs.scope_id
-                AND reservations.proof_id = custody_proofs.proof_id
-            ) AS has_reservation
-     FROM custody_proofs WHERE scope_id = ? AND proof_id = ?`,
-  )
+  const canonicalProofQuery = prepareCanonicalProofQuery(database)
   const accepted: Array<{
     readonly proof: StoredProofRecord
     readonly cursor: WalletProofPageCursor
@@ -3725,6 +3342,7 @@ export function readAvailableCanonicalWalletProofPageFromDatabase(
           row.proof,
           input.mintUrl,
           asset,
+          { requireVerifiedDleq: true },
         )
       ) {
         continue
@@ -3745,65 +3363,6 @@ export function readAvailableCanonicalWalletProofPageFromDatabase(
     }
     after = page.nextCursor
   }
-}
-
-export async function readAvailableWalletProofGroupPage(input: {
-  readonly after?: WalletProofGroupCursor
-  readonly limit: number
-}): Promise<AvailableWalletProofGroupPage> {
-  const limit = boundedPageLimit(input.limit)
-  return withProfileStorageAccess(async () => {
-    const database = await openDaemonStateSqlite(profileDir())
-    try {
-      const scopeId = readScopeId(database)
-      const afterClause =
-        input.after === undefined
-          ? ''
-          : `WHERE (normalized_mint, unit, asset_kind,
-                    COALESCE(condition_id, ''), COALESCE(outcome_set_id, ''), keyset_id)
-                   > (?, ?, ?, ?, ?, ?)`
-      const bindings: Array<string | number> = [scopeId]
-      if (input.after !== undefined) {
-        validateWalletProofGroupCursor(input.after)
-        bindings.push(
-          input.after.mintUrl,
-          input.after.unit,
-          input.after.assetKind,
-          input.after.conditionId ?? '',
-          input.after.outcomeSetId ?? '',
-          input.after.keysetId,
-        )
-      }
-      bindings.push(limit + 1)
-      const fetched = database
-        .prepare(
-          `WITH available_groups AS (
-             SELECT normalized_mint, unit, asset_kind, condition_id, outcome_set_id,
-                    keyset_id, COUNT(*) AS proof_count
-             FROM target_wallet_proofs
-             WHERE scope_id = ? AND state = 'available'
-             GROUP BY normalized_mint, unit, asset_kind, condition_id, outcome_set_id, keyset_id
-           )
-           SELECT * FROM available_groups
-           ${afterClause}
-           ORDER BY normalized_mint, unit, asset_kind,
-                    COALESCE(condition_id, ''), COALESCE(outcome_set_id, ''), keyset_id
-           LIMIT ?`,
-        )
-        .all(...bindings) as Array<Record<string, unknown>>
-      const rows = fetched.slice(0, limit)
-      const groups = rows.map(decodeAvailableWalletProofGroup)
-      return {
-        groups,
-        nextCursor:
-          fetched.length > limit && rows.length > 0
-            ? walletProofGroupCursor(rows[rows.length - 1]!)
-            : null,
-      }
-    } finally {
-      database.close()
-    }
-  })
 }
 
 function readAvailableWalletProofPageFromDatabase(
@@ -3886,12 +3445,32 @@ function readAvailableWalletProofRowsFromDatabase(
   }
 }
 
+function prepareCanonicalProofQuery(database: DatabaseSync): StatementSync {
+  return database.prepare(
+    `SELECT proof_id, scope_id, normalized_mint, unit, keyset_id, amount,
+            base_asset, condition_id, outcome_set_id, product_binding,
+            proof_body, proof_fingerprint, signature_verified, dleq_state,
+            nut07_state, selectability, storage_class, reservation_operation_id,
+            EXISTS (
+              SELECT 1 FROM custody_proof_reservations AS reservations
+              WHERE reservations.scope_id = custody_proofs.scope_id
+                AND reservations.proof_id = custody_proofs.proof_id
+            ) AS has_reservation
+     FROM custody_proofs WHERE scope_id = ? AND proof_id = ?`,
+  )
+}
+
+/**
+ * An order sends its collateral to a counterparty, so it needs a verified DLEQ
+ * proof. Other spends need only the exact unspent custody row.
+ */
 function isCanonicalAvailableWalletProof(
   canonicalProofQuery: StatementSync,
   scopeId: string,
   record: StoredProofRecord,
   mintUrl: string,
   asset: StoredProofAsset,
+  options: { readonly requireVerifiedDleq: boolean },
 ): boolean {
   const proof = normalizeCashuProofRecord(record.proof)
   if (proof.id === undefined) return false
@@ -3926,7 +3505,7 @@ function isCanonicalAvailableWalletProof(
     isDeepStrictEqual(raw.proof_body, material.proofBody) &&
     raw.proof_fingerprint === material.proofFingerprint &&
     raw.signature_verified === 1 &&
-    raw.dleq_state === 'verified' &&
+    (raw.dleq_state === 'verified' || !options.requireVerifiedDleq) &&
     raw.nut07_state === 'UNSPENT' &&
     (raw.selectability === 'selectable' || raw.selectability === 'retained') &&
     (raw.storage_class === 'pinned-operation-bound-deterministic' ||
@@ -3999,265 +3578,6 @@ export async function readProofOperationsByPurposePage(input: {
   })
 }
 
-export async function readRecoverableCompleteSetProofOperationPage(input: {
-  readonly regularPurpose: string
-  readonly ctfPurpose: string
-  readonly limit: number
-}): Promise<RecoverableCompleteSetProofOperationPage> {
-  const limit = boundedPageLimit(input.limit)
-  if (limit > COMPLETE_SET_RECOVERY_PAGE_SAMPLE_LIMIT) {
-    throw new Error(
-      `complete-set recovery page limit must not exceed ${COMPLETE_SET_RECOVERY_PAGE_SAMPLE_LIMIT}`,
-    )
-  }
-  const regularPurpose = requireOperationPurpose(input.regularPurpose)
-  const ctfPurpose = requireOperationPurpose(input.ctfPurpose)
-  return withProfileStorageAccess(async () => {
-    const database = await openDaemonStateSqlite(profileDir())
-    try {
-      const scopeId = readScopeId(database)
-      const fetched = database
-        .prepare(COMPLETE_SET_RECOVERY_ROOT_PAGE_SQL)
-        .all(scopeId, limit + 1) as Array<Record<string, unknown>>
-      return {
-        roots: fetched
-          .slice(0, limit)
-          .map((row) => decodeRecoverableCompleteSetRecoveryRoot(row, regularPurpose, ctfPurpose)),
-        hasMore: fetched.length > limit,
-      }
-    } finally {
-      database.close()
-    }
-  })
-}
-
-function decodeRecoverableCompleteSetRecoveryRoot(
-  rawRoot: Record<string, unknown>,
-  regularPurpose: string,
-  ctfPurpose: string,
-): RecoverableCompleteSetRecoveryRoot {
-  const root = decodeCompleteSetRecoveryRoot(rawRoot)
-  const operationId = root.state === 'ctf-prepared' ? root.ctfOperationId : root.regularOperationId
-  if (operationId === null)
-    throw new Error('complete-set recovery root operation reference is absent')
-  const expected =
-    root.state === 'ctf-prepared'
-      ? { purpose: ctfPurpose, state: 'prepared' as const, kind: 'ctf-split' as const }
-      : root.state === 'ctf-handoff'
-        ? { purpose: regularPurpose, state: 'completed' as const, kind: 'regular-split' as const }
-        : { purpose: regularPurpose, state: 'prepared' as const, kind: 'regular-split' as const }
-  const operationKind = rawRoot.kind
-  const operationPurpose = requireOperationPurpose(rawRoot.purpose)
-  const operationState = rawRoot.operation_state
-  const mintUrl = requireText(rawRoot.operation_mint, 'complete-set operation mint')
-  const reservationId =
-    rawRoot.reservation_id === null
-      ? null
-      : requireText(rawRoot.reservation_id, 'complete-set operation reservation')
-  if (
-    requireText(rawRoot.operation_id, 'complete-set operation id') !== operationId ||
-    operationKind !== expected.kind ||
-    operationPurpose !== expected.purpose ||
-    operationState !== expected.state ||
-    mintUrl !== root.mintUrl ||
-    reservationId !== `${operationId}:reservation`
-  ) {
-    throw new Error('complete-set recovery root operation authority is invalid')
-  }
-  return {
-    root,
-    rootState: root.state,
-    operationId,
-    operationKind: expected.kind,
-    operationPurpose,
-    operationState: expected.state,
-    reservationId: `${operationId}:reservation`,
-    mintUrl,
-  }
-}
-
-type CompleteSetRecoveryRootState = 'regular-prepared' | 'ctf-handoff' | 'ctf-prepared'
-
-export function readCompleteSetRecoveryRootFromDatabase(
-  database: DatabaseSync,
-  rootOperationId: string,
-): (CompleteSetRecoveryRoot & { readonly state: CompleteSetRecoveryRootState }) | null {
-  const raw = database
-    .prepare(
-      `SELECT * FROM daemon_complete_set_recovery_roots
-       WHERE scope_id = ? AND root_operation_id = ?`,
-    )
-    .get(readScopeId(database), rootOperationId) as Record<string, unknown> | undefined
-  return raw === undefined ? null : decodeCompleteSetRecoveryRoot(raw)
-}
-
-function decodeCompleteSetRecoveryRoot(
-  raw: Record<string, unknown>,
-): CompleteSetRecoveryRoot & { readonly state: CompleteSetRecoveryRootState } {
-  const state = raw.state
-  if (state !== 'regular-prepared' && state !== 'ctf-handoff' && state !== 'ctf-prepared') {
-    throw new Error('complete-set recovery root state is invalid')
-  }
-  return {
-    rootOperationId: requireText(raw.root_operation_id, 'complete-set root id'),
-    mintUrl: requireText(raw.normalized_mint, 'complete-set root mint'),
-    conditionId: requireText(raw.condition_id, 'complete-set root condition'),
-    amountMsat: requireInteger(raw.amount_msat, 'complete-set root amount'),
-    regularOperationId:
-      raw.regular_operation_id === null
-        ? null
-        : requireText(raw.regular_operation_id, 'complete-set regular operation id'),
-    ctfOperationId:
-      raw.ctf_operation_id === null
-        ? null
-        : requireText(raw.ctf_operation_id, 'complete-set CTF operation id'),
-    state,
-  }
-}
-
-function upsertCompleteSetRecoveryRoot(
-  database: DatabaseSync,
-  root: CompleteSetRecoveryRoot,
-  state: CompleteSetRecoveryRootState,
-  observedAtMs: number,
-): void {
-  assertCompleteSetRecoveryRoot(root)
-  assertCompleteSetRecoveryRootState(root, state)
-  const scopeId = readScopeId(database)
-  const existing = readCompleteSetRecoveryRootFromDatabase(database, root.rootOperationId)
-  if (existing !== null && !sameCompleteSetRecoveryRoot(existing, root)) {
-    throw new Error('complete-set recovery root conflicts with durable authority')
-  }
-  if (existing !== null && !canTransitionCompleteSetRecoveryRoot(existing.state, state)) {
-    throw new Error('complete-set recovery root state regressed')
-  }
-  const createdAtMs =
-    existing === null
-      ? observedAtMs
-      : readCompleteSetRecoveryRootCreatedAt(database, root.rootOperationId)
-  const updatedAtMs = Math.max(createdAtMs, observedAtMs)
-  database
-    .prepare(
-      `INSERT INTO daemon_complete_set_recovery_roots (
-         scope_id, root_operation_id, normalized_mint, condition_id, amount_msat,
-         regular_operation_id, regular_reservation_id, regular_purpose,
-         ctf_operation_id, ctf_reservation_id, ctf_purpose, state, created_at_ms, updated_at_ms
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(scope_id, root_operation_id) DO UPDATE SET
-         state = excluded.state,
-         ctf_operation_id = COALESCE(
-           daemon_complete_set_recovery_roots.ctf_operation_id, excluded.ctf_operation_id
-         ),
-         ctf_reservation_id = COALESCE(
-           daemon_complete_set_recovery_roots.ctf_reservation_id, excluded.ctf_reservation_id
-         ),
-         ctf_purpose = COALESCE(
-           daemon_complete_set_recovery_roots.ctf_purpose, excluded.ctf_purpose
-         ),
-         updated_at_ms = MAX(daemon_complete_set_recovery_roots.updated_at_ms, excluded.updated_at_ms)`,
-    )
-    .run(
-      scopeId,
-      root.rootOperationId,
-      root.mintUrl,
-      root.conditionId,
-      root.amountMsat,
-      root.regularOperationId,
-      root.regularOperationId === null ? null : `${root.regularOperationId}:reservation`,
-      root.regularOperationId === null ? null : 'daemon-complete-set-regular-split',
-      root.ctfOperationId,
-      root.ctfOperationId === null ? null : `${root.ctfOperationId}:reservation`,
-      root.ctfOperationId === null ? null : 'daemon-complete-set-ctf-split',
-      state,
-      createdAtMs,
-      updatedAtMs,
-    )
-}
-
-function assertCompleteSetRecoveryRootState(
-  root: CompleteSetRecoveryRoot,
-  state: CompleteSetRecoveryRootState,
-): void {
-  const regularOperationId = `${root.rootOperationId}:regular-split`
-  const ctfOperationId = `${root.rootOperationId}:ctf-split`
-  if (
-    (root.regularOperationId !== null && root.regularOperationId !== regularOperationId) ||
-    (root.ctfOperationId !== null && root.ctfOperationId !== ctfOperationId) ||
-    ((state === 'regular-prepared' || state === 'ctf-handoff') &&
-      (root.regularOperationId !== regularOperationId || root.ctfOperationId !== null)) ||
-    (state === 'ctf-prepared' && root.ctfOperationId !== ctfOperationId)
-  ) {
-    throw new Error('complete-set recovery root authority is invalid')
-  }
-}
-
-function canTransitionCompleteSetRecoveryRoot(
-  current: CompleteSetRecoveryRootState,
-  next: CompleteSetRecoveryRootState,
-): boolean {
-  return (
-    current === next ||
-    (current === 'regular-prepared' && next === 'ctf-handoff') ||
-    (current === 'ctf-handoff' && next === 'ctf-prepared')
-  )
-}
-
-function readCompleteSetRecoveryRootCreatedAt(
-  database: DatabaseSync,
-  rootOperationId: string,
-): number {
-  const raw = database
-    .prepare(
-      `SELECT created_at_ms FROM daemon_complete_set_recovery_roots
-       WHERE scope_id = ? AND root_operation_id = ?`,
-    )
-    .get(readScopeId(database), rootOperationId) as Record<string, unknown> | undefined
-  if (raw === undefined) throw new Error('complete-set recovery root is absent')
-  return requireInteger(raw.created_at_ms, 'complete-set root creation time')
-}
-
-function deleteCompleteSetRecoveryRoot(database: DatabaseSync, rootOperationId: string): void {
-  database
-    .prepare(
-      `DELETE FROM daemon_complete_set_recovery_roots
-       WHERE scope_id = ? AND root_operation_id = ?`,
-    )
-    .run(readScopeId(database), rootOperationId)
-}
-
-function assertCompleteSetRecoveryRoot(root: CompleteSetRecoveryRoot): void {
-  if (
-    root.rootOperationId.length < 1 ||
-    root.rootOperationId.length > 16_358 ||
-    (root.ctfOperationId !== null &&
-      (root.ctfOperationId.length < 1 || root.ctfOperationId.length > 16_384)) ||
-    root.mintUrl.length < 1 ||
-    root.mintUrl.length > 2_048 ||
-    root.conditionId.length < 1 ||
-    root.conditionId.length > 1_024 ||
-    !Number.isSafeInteger(root.amountMsat) ||
-    root.amountMsat < 1 ||
-    (root.regularOperationId !== null &&
-      (root.regularOperationId.length < 1 || root.regularOperationId.length > 16_384))
-  ) {
-    throw new Error('complete-set recovery root is invalid')
-  }
-}
-
-function sameCompleteSetRecoveryRoot(
-  left: CompleteSetRecoveryRoot,
-  right: CompleteSetRecoveryRoot,
-): boolean {
-  return (
-    left.rootOperationId === right.rootOperationId &&
-    left.mintUrl === right.mintUrl &&
-    left.conditionId === right.conditionId &&
-    left.amountMsat === right.amountMsat &&
-    left.regularOperationId === right.regularOperationId &&
-    (left.ctfOperationId === null || left.ctfOperationId === right.ctfOperationId)
-  )
-}
-
 export async function hasSubmittedClientOrder(clientOrderId: string): Promise<boolean> {
   if (clientOrderId.length === 0) throw new Error('client order id must not be empty')
   return withProfileStorageAccess(async () => {
@@ -4311,104 +3631,6 @@ export function replaceDaemonReservedWalletProofsFromDatabase(
       createdAt: now,
       updatedAt: now,
     })
-  }
-}
-
-export async function finalizeCompletedProofReservation(
-  input: {
-    readonly operationId: string
-    readonly reservationId: string
-    readonly resultGroup: string
-    readonly asset: StoredProofAsset
-  },
-  mutation: FencedStateMutation,
-): Promise<void> {
-  await withDurableCustodyUnitOfWork(
-    profileDir(),
-    mutation.fence,
-    mutation.observedAtMs,
-    (database) => {
-      const operation = readDaemonProofOperationFromDatabase(database, input.operationId)
-      if (
-        operation === null ||
-        operation.state !== 'completed' ||
-        operation.metadata.reservationId !== input.reservationId
-      ) {
-        throw new Error('completed proof reservation authority is missing or incompatible')
-      }
-      const result = operation.resultProofs?.[input.resultGroup]
-      if (result === undefined) {
-        throw new Error('completed proof reservation result group is missing')
-      }
-      const reserved = readDaemonReservedWalletProofsFromDatabase(
-        database,
-        operation.mintUrl,
-        input.reservationId,
-      )
-      if (reserved.length > 0) {
-        assertExactReservedProofRows(reserved, {
-          operationId: operation.operationId,
-          kind: operation.kind,
-          mintUrl: operation.mintUrl,
-          inputs: operation.inputs,
-          outputs: operation.outputs,
-          metadata: operation.metadata,
-          reservationId: input.reservationId,
-          asset: input.asset,
-        })
-        replaceDaemonReservedWalletProofsFromDatabase(database, {
-          mintUrl: operation.mintUrl,
-          reservationId: input.reservationId,
-          expectedCount: operation.inputs.length,
-          keepProofs: result,
-          asset: input.asset,
-          nowMs: Date.now(),
-        })
-        return
-      }
-      assertCompletedReservationAlreadyFinalized(database, operation, result, input.asset)
-    },
-  )
-}
-
-function assertCompletedReservationAlreadyFinalized(
-  database: DatabaseSync,
-  operation: ProofOperationRecord,
-  result: readonly CashuProofRecord[],
-  asset: StoredProofAsset,
-): void {
-  const scopeId = readScopeId(database)
-  for (const { secret } of operation.inputs) {
-    const staleInput = database
-      .prepare(
-        `SELECT 1 FROM target_wallet_proofs
-         WHERE scope_id = ? AND normalized_mint = ? AND secret = ?
-         LIMIT 1`,
-      )
-      .get(scopeId, operation.mintUrl, secret)
-    if (staleInput !== undefined) {
-      throw new Error('completed proof reservation retained a predecessor proof')
-    }
-  }
-  const expectedAsset = normalizeProofAsset(asset)
-  for (const proof of result) {
-    const raw = database
-      .prepare(
-        `SELECT * FROM target_wallet_proofs
-         WHERE scope_id = ? AND normalized_mint = ? AND secret = ?`,
-      )
-      .get(scopeId, operation.mintUrl, proof.secret) as Record<string, unknown> | undefined
-    if (raw === undefined) {
-      throw new Error('completed proof reservation successor is missing')
-    }
-    const record = decodeWalletProofRow(raw)
-    if (
-      record.state !== 'available' ||
-      !isDeepStrictEqual(record.proof, normalizeCashuProofRecord(proof)) ||
-      !isDeepStrictEqual(normalizeProofAsset(record.asset), expectedAsset)
-    ) {
-      throw new Error('completed proof reservation successor differs from durable authority')
-    }
   }
 }
 
@@ -4564,12 +3786,7 @@ export function writeDaemonStateToDatabase(database: DatabaseSync, state: Daemon
   database.prepare('DELETE FROM daemon_complete_set_recovery_roots WHERE scope_id = ?').run(scopeId)
   database.prepare('DELETE FROM target_proof_operations WHERE scope_id = ?').run(scopeId)
   database.prepare('DELETE FROM target_wallet_proofs WHERE scope_id = ?').run(scopeId)
-  database
-    .prepare(
-      `INSERT INTO target_state_metadata (scope_id, schema_version) VALUES (?, 1)
-       ON CONFLICT(scope_id) DO NOTHING`,
-    )
-    .run(scopeId)
+  insertTargetStateMetadata(database, scopeId)
 
   for (const proof of state.wallet.proofs) insertWalletProof(database, scopeId, proof)
   // Keyset counters have a fenced, row-scoped write path. This compatibility
@@ -4577,123 +3794,9 @@ export function writeDaemonStateToDatabase(database: DatabaseSync, state: Daemon
   for (const operation of Object.values(state.proofOperations)) {
     insertProofOperation(database, scopeId, operation)
   }
-  synchronizeCompleteSetRecoveryRootsFromState(database, state)
   for (const order of Object.values(state.orders)) insertOrder(database, scopeId, order)
   deleteUnreferencedMissingOrders(database, scopeId, new Set(Object.keys(state.orders)))
   deleteGloballyUnreferencedArtifacts(database, scopeId, priorTargetArtifactIds)
-}
-
-function synchronizeCompleteSetRecoveryRootsFromState(
-  database: DatabaseSync,
-  state: DaemonState,
-): void {
-  const { regularByRoot, ctfByRoot } = indexCompleteSetRecoveryOperations(state)
-  synchronizeRegularCompleteSetRecoveryRoots(database, regularByRoot, ctfByRoot)
-  synchronizePreparedCtfCompleteSetRecoveryRoots(database, regularByRoot, ctfByRoot)
-}
-
-function indexCompleteSetRecoveryOperations(state: DaemonState): {
-  regularByRoot: Map<string, ProofOperationRecord>
-  ctfByRoot: Map<string, ProofOperationRecord>
-} {
-  const regularByRoot = new Map<string, ProofOperationRecord>()
-  const ctfByRoot = new Map<string, ProofOperationRecord>()
-  for (const operation of Object.values(state.proofOperations)) {
-    const rootOperationId = completeSetRootOperationId(operation)
-    if (rootOperationId === null) continue
-    if (operation.metadata.purpose === 'daemon-complete-set-regular-split') {
-      if (regularByRoot.has(rootOperationId)) {
-        throw new Error('complete-set recovery root has duplicate regular authority')
-      }
-      regularByRoot.set(rootOperationId, operation)
-    } else {
-      if (ctfByRoot.has(rootOperationId)) {
-        throw new Error('complete-set recovery root has duplicate CTF authority')
-      }
-      ctfByRoot.set(rootOperationId, operation)
-    }
-  }
-  return { regularByRoot, ctfByRoot }
-}
-
-function synchronizeRegularCompleteSetRecoveryRoots(
-  database: DatabaseSync,
-  regularByRoot: ReadonlyMap<string, ProofOperationRecord>,
-  ctfByRoot: ReadonlyMap<string, ProofOperationRecord>,
-): void {
-  for (const [rootOperationId, regular] of regularByRoot) {
-    const ctf = ctfByRoot.get(rootOperationId)
-    if (regular.state === 'prepared') {
-      upsertCompleteSetRecoveryRoot(
-        database,
-        completeSetRecoveryRootFromOperation(regular, regular.operationId, null),
-        'regular-prepared',
-        regular.updatedAt,
-      )
-    } else if (regular.state === 'completed' && ctf === undefined) {
-      upsertCompleteSetRecoveryRoot(
-        database,
-        completeSetRecoveryRootFromOperation(regular, regular.operationId, null),
-        'ctf-handoff',
-        regular.updatedAt,
-      )
-    }
-  }
-}
-
-function synchronizePreparedCtfCompleteSetRecoveryRoots(
-  database: DatabaseSync,
-  regularByRoot: ReadonlyMap<string, ProofOperationRecord>,
-  ctfByRoot: ReadonlyMap<string, ProofOperationRecord>,
-): void {
-  for (const [rootOperationId, ctf] of ctfByRoot) {
-    if (ctf.state !== 'prepared') continue
-    const regular = regularByRoot.get(rootOperationId)
-    upsertCompleteSetRecoveryRoot(
-      database,
-      completeSetRecoveryRootFromOperation(ctf, regular?.operationId ?? null, ctf.operationId),
-      'ctf-prepared',
-      ctf.updatedAt,
-    )
-  }
-}
-
-function completeSetRootOperationId(operation: ProofOperationRecord): string | null {
-  const purpose = operation.metadata.purpose
-  const amountMsat = operation.metadata.amountMsat
-  if (
-    purpose !== 'daemon-complete-set-regular-split' &&
-    purpose !== 'daemon-complete-set-ctf-split'
-  ) {
-    return null
-  }
-  if (
-    typeof operation.metadata.rootOperationId !== 'string' ||
-    operation.metadata.rootOperationId.length === 0 ||
-    typeof operation.metadata.conditionId !== 'string' ||
-    operation.metadata.conditionId.length === 0 ||
-    typeof amountMsat !== 'number' ||
-    !Number.isSafeInteger(amountMsat) ||
-    amountMsat <= 0
-  ) {
-    throw new Error('complete-set operation metadata is invalid')
-  }
-  return operation.metadata.rootOperationId
-}
-
-function completeSetRecoveryRootFromOperation(
-  operation: ProofOperationRecord,
-  regularOperationId: string | null,
-  ctfOperationId: string | null,
-): CompleteSetRecoveryRoot {
-  return {
-    rootOperationId: operation.metadata.rootOperationId as string,
-    mintUrl: operation.mintUrl,
-    conditionId: operation.metadata.conditionId as string,
-    amountMsat: operation.metadata.amountMsat as number,
-    regularOperationId,
-    ctfOperationId,
-  }
 }
 
 function assertManagedConditionStateRewrite(
@@ -4758,7 +3861,7 @@ function assertManagedConditionProofOperation(
   if (input.asset.kind !== 'Outcome') return
   const authority = input.metadata?.managedConditionOperationAuthority
   const mutation: ManagedConditionInventoryMutation =
-    input.metadata?.purpose === 'managed-condition-retirement'
+    input.metadata?.purpose === MANAGED_CONDITION_RETIREMENT_PURPOSE
       ? {
           kind: 'retirement-redemption',
           authority: authority as PersistedManagedConditionOperationAuthority,
@@ -4927,79 +4030,6 @@ function validateWalletProofPageCursor(cursor: WalletProofPageCursor): void {
   ) {
     throw new Error('wallet proof page cursor is invalid')
   }
-}
-
-function validateWalletProofGroupCursor(cursor: WalletProofGroupCursor): void {
-  const assetIsSats =
-    cursor.assetKind === 'sats' && cursor.conditionId === null && cursor.outcomeSetId === null
-  const assetIsOutcome =
-    cursor.assetKind === 'outcome' &&
-    cursor.unit === 'msat' &&
-    cursor.conditionId !== null &&
-    cursor.outcomeSetId !== null
-  if (
-    cursor.mintUrl.length < 1 ||
-    cursor.mintUrl.length > 2_048 ||
-    (cursor.unit !== 'sat' && cursor.unit !== 'msat') ||
-    (!assetIsSats && !assetIsOutcome) ||
-    cursor.keysetId.length < 1 ||
-    cursor.keysetId.length > 1_024
-  ) {
-    throw new Error('wallet proof group cursor is invalid')
-  }
-}
-
-function decodeAvailableWalletProofGroup(raw: Record<string, unknown>): AvailableWalletProofGroup {
-  const cursor = walletProofGroupCursor(raw)
-  const proofCount = requireInteger(raw.proof_count, 'proof group count')
-  if (proofCount < 1) throw new Error('proof group count is invalid')
-  const asset = availableWalletProofGroupAsset(cursor)
-  return {
-    mintUrl: cursor.mintUrl,
-    keysetId: cursor.keysetId,
-    asset,
-    proofCount,
-  }
-}
-
-function availableWalletProofGroupAsset(cursor: WalletProofGroupCursor): StoredProofAsset {
-  if (cursor.assetKind === 'sats') {
-    return { kind: 'sats', baseAsset: 'sat', unit: cursor.unit }
-  }
-  if (cursor.conditionId === null || cursor.outcomeSetId === null) {
-    throw new Error('proof group outcome asset is invalid')
-  }
-  return {
-    kind: 'Outcome',
-    conditionId: cursor.conditionId,
-    outcomeSetId: cursor.outcomeSetId,
-    baseAsset: 'sat',
-    unit: 'msat',
-  }
-}
-
-function walletProofGroupCursor(raw: Record<string, unknown>): WalletProofGroupCursor {
-  const assetKind = raw.asset_kind
-  const unit = requireCashuUnit(raw.unit, 'proof group unit')
-  const cursor: WalletProofGroupCursor = {
-    mintUrl: requireText(raw.normalized_mint, 'proof group mint'),
-    unit,
-    assetKind:
-      assetKind === 'sats' || assetKind === 'outcome'
-        ? assetKind
-        : (() => {
-            throw new Error('proof group asset kind is invalid')
-          })(),
-    conditionId:
-      raw.condition_id === null ? null : requireText(raw.condition_id, 'proof group condition'),
-    outcomeSetId:
-      raw.outcome_set_id === null
-        ? null
-        : requireText(raw.outcome_set_id, 'proof group outcome set'),
-    keysetId: requireText(raw.keyset_id, 'proof group keyset'),
-  }
-  validateWalletProofGroupCursor(cursor)
-  return cursor
 }
 
 function validateProofOperationPageCursor(cursor: ProofOperationPageCursor): void {

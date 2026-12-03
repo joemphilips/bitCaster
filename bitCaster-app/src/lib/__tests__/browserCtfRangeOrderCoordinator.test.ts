@@ -99,6 +99,7 @@ import {
 } from "@bitcaster/client-sdk/engineClient";
 import { sha256 } from "@noble/hashes/sha2.js";
 import {
+  BROWSER_RANGE_REFUND_CLOCK_MARGIN_MS,
   BrowserCtfRangeOrderCoordinator,
   BrowserCtfRangeOrderError,
   buildBrowserCtfRangeOrderPreparation,
@@ -457,7 +458,6 @@ describe("browser CTF range order coordinator", () => {
       ) {
         await expect(submitting).rejects.toMatchObject({ code: "source-preparation-failed" });
         expect(conversions).toBe(0);
-        expect(engine.createCalls).toBe(0);
         expect(engine.submitCalls).toBe(0);
         expect(await database.custodyOperations.count()).toBe(0);
         expect(
@@ -484,7 +484,6 @@ describe("browser CTF range order coordinator", () => {
         ]);
       }
       expect(conversions).toBe(1);
-      expect(engine.createCalls).toBe(0);
       expect(engine.submitCalls).toBe(outcome === "confirmed" ? 1 : 0);
       const rows = await database.proofs.toArray();
       expect(
@@ -561,7 +560,6 @@ describe("browser CTF range order coordinator", () => {
     ).resolves.toMatchObject(submitResponse());
 
     expect(mintCalls).toBe(1);
-    expect(engine.createCalls).toBe(0);
     expect(await database.custodyOperations.count()).toBeGreaterThan(0);
   });
 
@@ -1003,20 +1001,6 @@ describe("browser CTF range order coordinator", () => {
       },
     });
     const engine = engineMock({
-      onCreate: async () => {
-        calls.push("capability");
-        expect(
-          (
-            await custody.readOperation(
-              walletScope(),
-              sourceCustodyOperationId(preparation.sourceOperationId),
-            )
-          )?.operation.state,
-        ).toBe("reconciled");
-        expect(
-          await custody.readOperation(walletScope(), custodyOperationId(preparation.operationId)),
-        ).not.toBeNull();
-      },
       onSubmit: async (request) => {
         calls.push("submit");
         expect(request.walletId).toBe(walletScope().walletId);
@@ -1158,7 +1142,6 @@ describe("browser CTF range order coordinator", () => {
 
     expect(fundedScore).toBe(expectedScore);
     expect(calls).toEqual(["score", "order-request"]);
-    expect(engine.createCalls).toBe(0);
   });
 
   it("reserves the order source before Score funding reads the regular balance", async () => {
@@ -1343,7 +1326,6 @@ describe("browser CTF range order coordinator", () => {
     ).toBe("prepared");
 
     await coordinator.recoverPage({ seed: SEED, limit: 8 }).catch(() => undefined);
-    expect(engine.createCalls).toBe(0);
   });
 
   it("rolls back the composed source journal, custody, and legacy reservation", async () => {
@@ -1501,7 +1483,6 @@ describe("browser CTF range order coordinator", () => {
         await expect(submit).rejects.toMatchObject({ code: "source-preparation-failed" });
         expect(mintCalls).toEqual([]);
         expect(prepareConditionalSwap).not.toHaveBeenCalled();
-        expect(engine.createCalls).toBe(0);
         expect(engine.submitCalls).toBe(0);
         expect(await database.custodyReservations.count()).toBe(0);
         expect(await database.custodyOperations.count()).toBe(0);
@@ -1532,7 +1513,6 @@ describe("browser CTF range order coordinator", () => {
       expect(await counterSource.snapshot()).toEqual({
         [preparation.offerKeyset.id]: 5,
       });
-      expect(engine.createCalls).toBe(0);
       expect(engine.submitCalls).toBe(1);
     },
   );
@@ -1645,7 +1625,6 @@ describe("browser CTF range order coordinator", () => {
     expect(await database.custodyOperations.count()).toBeGreaterThan(0);
     expect(await database.custodyProofs.count()).toBeGreaterThan(0);
     expect((await database.proofs.toArray()).length).toBeGreaterThan(0);
-    expect(engine.createCalls).toBe(0);
     expect(engine.submitCalls).toBe(1);
   });
 
@@ -1673,7 +1652,6 @@ describe("browser CTF range order coordinator", () => {
         ({ reservedBy }) => reservedBy !== "stale-legacy-operation",
       ),
     ).toBe(true);
-    expect(engine.createCalls).toBe(0);
     expect(engine.submitCalls).toBe(1);
   });
 
@@ -1713,7 +1691,6 @@ describe("browser CTF range order coordinator", () => {
       (await readCtfRangePreparation(walletScopeId(), preparation.operationId, database))
         ?.lifecycleState,
     ).toBe("prepared");
-    expect(engine.createCalls).toBe(0);
     expect(engine.submitCalls).toBe(0);
   });
 
@@ -1743,7 +1720,6 @@ describe("browser CTF range order coordinator", () => {
         candidates: [candidate],
       }),
     ).rejects.toMatchObject({ code: "mint-source-uncertain" });
-    expect(engine.createCalls).toBe(0);
     expect(engine.submitCalls).toBe(0);
     expect(reservations).toBe(1);
 
@@ -1754,7 +1730,6 @@ describe("browser CTF range order coordinator", () => {
       { operationId: preparation.operationId, code: "recovery-pending" },
     ]);
     expect(completeCalls).toBe(2);
-    expect(engine.createCalls).toBe(0);
     expect(engine.submitCalls).toBe(0);
     expect(reservations).toBe(1);
     const custody = new BrowserDurableCustodyAdapter(database);
@@ -1793,7 +1768,6 @@ describe("browser CTF range order coordinator", () => {
 
     expect(await database.ctfRangePreparations.count()).toBe(0);
     expect(await database.custodyOperations.count()).toBe(0);
-    expect(engine.createCalls).toBe(0);
     expect(engine.submitCalls).toBe(0);
   });
 
@@ -1828,7 +1802,6 @@ describe("browser CTF range order coordinator", () => {
       { operationId: preparation.operationId, code: "recovery-pending" },
     ]);
     expect(completeCalls).toBe(1);
-    expect(engine.createCalls).toBe(0);
     expect(engine.submitCalls).toBe(0);
     const custody = new BrowserDurableCustodyAdapter(database);
     expect(
@@ -1896,7 +1869,6 @@ describe("browser CTF range order coordinator", () => {
         ?.lifecycleState,
     ).toBe("terminal");
     expect((await database.proofs.get("source-proof"))?.reservedBy).toBeUndefined();
-    expect(engine.createCalls).toBe(0);
     expect(engine.submitCalls).toBe(0);
   });
 
@@ -1957,7 +1929,6 @@ describe("browser CTF range order coordinator", () => {
     expect(await database.proofs.get("source-proof")).toMatchObject({
       reservedBy: sourceCustodyOperationId(preparation.sourceOperationId),
     });
-    expect(engine.createCalls).toBe(0);
     expect(engine.submitCalls).toBe(0);
   });
 
@@ -1987,12 +1958,9 @@ describe("browser CTF range order coordinator", () => {
       },
     };
     const wallet = sourceWallet(mintState);
-    wallet.checkProofsStates = async (proofs) =>
-      proofs.map(({ secret }, index) => ({
-        Y: `source-y-${index}`,
-        state: secret === "source-proof" && sourceCommitted ? "SPENT" : "UNSPENT",
-        witness: null,
-      }));
+    answerInputStates(wallet, (Y) =>
+      Y === inputY({ secret: "source-proof" }) && sourceCommitted ? "SPENT" : "UNSPENT",
+    );
     const resumed = createCoordinator(database, wallet, engine, {
       now: () => now,
       restoreOutputs: restoreSignedOutputGroups,
@@ -2032,7 +2000,6 @@ describe("browser CTF range order coordinator", () => {
         deriveDurableCtfRangeRefundOperationId(preparation.operationId),
       ),
     ).toMatchObject({ state: "completed" });
-    expect(engine.createCalls).toBe(0);
     expect(engine.submitCalls).toBe(0);
     expect(await resumed.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
       recoveredOperationIds: [],
@@ -2083,20 +2050,49 @@ describe("browser CTF range order coordinator", () => {
     ]);
     expect(engine.lookupCalls).toBe(1);
     expect(engine.submitCalls).toBe(1);
-    expect(engine.createCalls).toBe(0);
   });
 
   it.each([
-    ["only non-committing refusals", true, "order-request-rejected", "order-submission-rejected"],
-    ["an attempt in flight", false, "order-requested", "order-submission-uncertain"],
+    [
+      "only non-committing refusals",
+      true,
+      "order-request-rejected",
+      "order-submission-rejected",
+      "cancelled",
+      "user-cancelled",
+    ],
+    [
+      "an attempt in flight",
+      false,
+      "order-requested",
+      "order-submission-uncertain",
+      "cancelled",
+      null,
+    ],
+    [
+      "budget exhaustion",
+      true,
+      "order-request-rejected",
+      "order-submission-rejected",
+      "budget",
+      null,
+    ],
+    [
+      "authorization expiry",
+      true,
+      "order-request-rejected",
+      "order-submission-rejected",
+      "expired",
+      null,
+    ],
   ] as const)(
     "records a stopped resend after %s",
-    async (_label, allAttemptsRefused, lifecycle, code) => {
+    async (_label, allAttemptsRefused, lifecycle, code, reason, stopCause) => {
       const database = createDatabase();
       const preparation = persistedPreparation(`range-stopped-${lifecycle}`);
       const engine = engineMock({
         onSubmit: async () => {
-          throw new OrderQuoteRefreshWaitStopped("cancelled", allAttemptsRefused, null);
+          throw new OrderQuoteRefreshWaitStopped(reason, allAttemptsRefused, null);
         },
       });
       const coordinator = createCoordinator(database, sourceWallet(), engine);
@@ -2106,7 +2102,7 @@ describe("browser CTF range order coordinator", () => {
           preparation,
           candidates: [sourceProof(preparation.offerKeyset.id)],
         }),
-      ).rejects.toMatchObject({ code });
+      ).rejects.toMatchObject({ code, stopCause });
       expect(
         (await readCtfRangePreparation(walletScopeId(), preparation.operationId, database))
           ?.lifecycleState,
@@ -2140,7 +2136,6 @@ describe("browser CTF range order coordinator", () => {
         candidates: [sourceProof(preparation.offerKeyset.id)],
       }),
     ).rejects.toMatchObject({ code: "order-submission-uncertain" });
-    expect(engine.createCalls).toBe(0);
     expect(engine.submitCalls).toBe(1);
     expect(engine.lookupCalls).toBe(0);
     expect(
@@ -2153,7 +2148,6 @@ describe("browser CTF range order coordinator", () => {
     expect(recovery.pending).toMatchObject([
       { operationId: preparation.operationId, code: "recovery-pending" },
     ]);
-    expect(engine.createCalls).toBe(0);
     expect(engine.submitCalls).toBe(1);
     expect(engine.lookupCalls).toBe(1);
     expect(
@@ -2200,55 +2194,234 @@ describe("browser CTF range order coordinator", () => {
     expect(journal?.capability).toBeNull();
     expect(engine.lookupCalls).toBe(1);
     expect(engine.submitCalls).toBe(1);
-    expect(engine.createCalls).toBe(0);
   });
 
-  it("a release 4 capability-requested record resends only its exact stage request", async () => {
+  // An order that the lookup finds after a lost response has no submit notice,
+  // so no order notice wakes its recovery. While its settlement can still give
+  // a result, a pass asks for the normal retry and not the expiry wake. The mint
+  // still waits for expiry: one observation, then engine reads only.
+  it("keeps a found order with a pending settlement on the normal retry, then applies its result", async () => {
+    let now = 20_000;
     const database = createDatabase();
-    const preparation = persistedPreparation("range-capability-lost");
-    const requests: CreateSettlementCapabilityRequest[] = [];
-    let sent: CreateSettlementCapabilityRequest | undefined;
-    let fundingCalls = 0;
-    const engine = engineMock({
-      onCreate: async (request) => {
-        requests.push(structuredClone(request));
-      },
-      onSubmit: async (request) => {
-        sent = structuredClone(request.settlementCapabilityAdmission);
-      },
-      submitFailure: true,
+    const fixture = foundSettlingOrder(database, "range-found-order-settling", () => now);
+    await fixture.submitWithLostResponse();
+    const refundAtMs = fixture.preparation.expiry * 1_000 + BROWSER_RANGE_REFUND_CLOCK_MARGIN_MS;
+
+    // The lookup finds the order. The engine has no result yet, the mint reads
+    // every input UNSPENT, and the engine order is still settling.
+    expect(await fixture.coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
+      recoveredOperationIds: [],
+      pending: [
+        {
+          operationId: fixture.preparation.operationId,
+          code: "awaiting-settlement-result",
+          retryAtMs: null,
+        },
+      ],
     });
-    const coordinator = createCoordinator(database, sourceWallet(), engine, {
-      beforeCreateCapability: async () => {
-        fundingCalls += 1;
-      },
+    expect(fixture.mintObservations()).toBe(1);
+    expect(fixture.schedule.state(walletScopeId(), fixture.preparation.operationId, now)).toEqual({
+      kind: "waiting",
+      nextAttemptAtMs: refundAtMs,
     });
-
-    await expect(
-      coordinator.prepareAndSubmit({
-        seed: SEED,
-        preparation,
-        candidates: [sourceProof(preparation.offerKeyset.id)],
-      }),
-    ).rejects.toMatchObject({ code: "order-submission-uncertain" });
-    await rewriteAsRelease4Journal(database, preparation.operationId, "capability-requested", null);
-
-    const recovery = await coordinator.recoverPage({ seed: SEED, limit: 8 });
-
-    expect(recovery.pending).toMatchObject([
-      { operationId: preparation.operationId, code: "recovery-pending" },
-    ]);
-    expect(requests).toHaveLength(1);
-    expect(requests[0]).toEqual(sent);
-    expect(fundingCalls).toBe(1);
-    expect(engine.createCalls).toBe(1);
-    expect(engine.submitCalls).toBe(1);
-    expect(engine.lookupCalls).toBe(0);
     expect(
-      (await readCtfRangePreparation(walletScopeId(), preparation.operationId, database))
+      (await readCtfRangePreparation(walletScopeId(), fixture.preparation.operationId, database))
         ?.lifecycleState,
-    ).toBe("capability-bound");
+    ).toBe("order-submitted");
+
+    // The next pass reads the engine again and sends no mint request.
+    now += 15_000;
+    expect(await fixture.coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
+      pending: [
+        {
+          operationId: fixture.preparation.operationId,
+          code: "awaiting-settlement-result",
+          retryAtMs: null,
+        },
+      ],
+    });
+    expect(fixture.mintObservations()).toBe(1);
+
+    // The settlement confirms. The next pass, well before expiry, applies it.
+    fixture.settle();
+    now += 15_000;
+    expect(await fixture.coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
+      recoveredOperationIds: [fixture.preparation.operationId],
+      pending: [],
+    });
+    expect(now).toBeLessThan(fixture.preparation.expiry * 1_000);
+    expect(fixture.mintObservations()).toBe(1);
+    expect(
+      (await readCtfRangePreparation(walletScopeId(), fixture.preparation.operationId, database))
+        ?.lifecycleState,
+    ).toBe("terminal");
+    expect(fixture.engine.submitCalls).toBe(1);
   });
+
+  // The clock margin holds also for a settling order: a pass in the margin
+  // after expiry sends no mint request, so no refund starts early.
+  it("sends no mint request for a settling found order inside the clock margin after expiry", async () => {
+    let now = 20_000;
+    const database = createDatabase();
+    const fixture = foundSettlingOrder(database, "range-found-order-margin", () => now);
+    await fixture.submitWithLostResponse();
+    await fixture.coordinator.recoverPage({ seed: SEED, limit: 8 });
+    expect(fixture.mintObservations()).toBe(1);
+
+    now = fixture.preparation.expiry * 1_000 + BROWSER_RANGE_REFUND_CLOCK_MARGIN_MS - 1;
+    expect(await fixture.coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
+      recoveredOperationIds: [],
+      pending: [
+        { operationId: fixture.preparation.operationId, code: "awaiting-settlement-result" },
+      ],
+    });
+    expect(fixture.mintObservations()).toBe(1);
+  });
+
+  // The status read only chooses the pass cadence. An unavailable or foreign
+  // status keeps the normal pass and records no mint failure, so the mint
+  // schedule still waits exactly for expiry and the operation has no error.
+  it.each(["unavailable", "foreign"] as const)(
+    "keeps the normal pass for a found order whose status read is %s",
+    async (read) => {
+      const now = 20_000;
+      const database = createDatabase();
+      const fixture = foundSettlingOrder(
+        database,
+        `range-found-order-status-${read}`,
+        () => now,
+        read === "unavailable"
+          ? { orderStatusFailure: true }
+          : {
+              orderStatus: {
+                ...discoveredOrderStatus(),
+                orderId: "55555555-5555-4555-8555-555555555555",
+              },
+            },
+      );
+      await fixture.submitWithLostResponse();
+
+      expect(await fixture.coordinator.recoverPage({ seed: SEED, limit: 8 })).toEqual({
+        recoveredOperationIds: [],
+        pending: [
+          {
+            operationId: fixture.preparation.operationId,
+            revision: expect.any(Number),
+            code: "awaiting-settlement-result",
+            retryAtMs: null,
+          },
+        ],
+        attention: [],
+        refused: [],
+        nextCursor: null,
+      });
+      expect(fixture.schedule.state(walletScopeId(), fixture.preparation.operationId, now)).toEqual(
+        {
+          kind: "waiting",
+          nextAttemptAtMs:
+            fixture.preparation.expiry * 1_000 + BROWSER_RANGE_REFUND_CLOCK_MARGIN_MS,
+        },
+      );
+      expect(fixture.engine.statusCalls).toBe(1);
+    },
+  );
+
+  // The order cannot settle any more: it ended without a fill, or the engine
+  // does not know it. Its inputs stay UNSPENT until expiry, so the pass waits
+  // for expiry.
+  it.each(["cancelled", "expired", "failed", "unknown"] as const)(
+    "waits for expiry for a found %s order without a fill",
+    async (status) => {
+      const database = createDatabase();
+      const preparation = persistedPreparation(`range-found-order-${status}`);
+      let sent: CreateSettlementCapabilityRequest | undefined;
+      const engine = engineMock({
+        onSubmit: async (request) => {
+          sent = request.settlementCapabilityAdmission;
+        },
+        submitFailure: true,
+        lookup: () => orderLookup(sent!),
+        orderStatus: status === "unknown" ? null : { ...discoveredOrderStatus(), status },
+      });
+      const coordinator = createCoordinator(database, sourceWallet(), engine, {
+        now: () => 20_000,
+        createMintRecovery: refundableRecovery(preparation),
+      });
+      await expect(
+        coordinator.prepareAndSubmit({
+          seed: SEED,
+          preparation,
+          candidates: [sourceProof(preparation.offerKeyset.id)],
+        }),
+      ).rejects.toMatchObject({ code: "order-submission-uncertain" });
+
+      expect(await coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
+        pending: [
+          {
+            operationId: preparation.operationId,
+            code: "awaiting-authorization-expiry",
+            retryAtMs: preparation.expiry * 1_000 + BROWSER_RANGE_REFUND_CLOCK_MARGIN_MS,
+          },
+        ],
+      });
+    },
+  );
+
+  // The engine no longer serves the stage route or the reference form of the
+  // order request (ADR-037, amendment of 2026-11-20). A stored release 4 record
+  // still reads, makes only engine reads, waits for authorization expiry, and
+  // then refunds (ADR-049 rule 2).
+  it.each([
+    ["capability-requested", null],
+    ["capability-bound", RELEASE4_BOUND_CAPABILITY],
+  ] as const)(
+    "a release 4 %s record sends no creating request, waits for expiry, then refunds",
+    async (lifecycleState, capability) => {
+      const database = createRefundDatabase();
+      const preparation = persistedPreparation(`range-release4-${lifecycleState}`);
+      let now = 20_000;
+      const engine = recordedEngine(engineMock({ submitFailure: true }));
+      const coordinator = createCoordinator(database, sourceWallet(), engine.engine, {
+        now: () => now,
+        createMintRecovery: refundableRecovery(preparation),
+        executeRefundSwap: async (_mintUrl, request) => ({
+          signatures: request.outputs.map(signBlindedMessage),
+        }),
+      });
+      await expect(
+        coordinator.prepareAndSubmit({
+          seed: SEED,
+          preparation,
+          candidates: [sourceProof(preparation.offerKeyset.id)],
+        }),
+      ).rejects.toMatchObject({ code: "order-submission-uncertain" });
+      await rewriteAsRelease4Journal(database, preparation.operationId, lifecycleState, capability);
+      engine.calls.length = 0;
+
+      // Before expiry the mint reports every authorization input UNSPENT.
+      expect(await coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
+        recoveredOperationIds: [],
+        pending: [{ operationId: preparation.operationId, code: "awaiting-authorization-expiry" }],
+      });
+      expect(
+        (await readCtfRangePreparation(walletScopeId(), preparation.operationId, database))
+          ?.lifecycleState,
+      ).toBe(lifecycleState);
+
+      now = preparation.expiry * 1_000 + BROWSER_RANGE_REFUND_CLOCK_MARGIN_MS;
+      expect(await coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
+        recoveredOperationIds: [preparation.operationId],
+        pending: [],
+      });
+      expect(
+        (await readCtfRangePreparation(walletScopeId(), preparation.operationId, database))
+          ?.lifecycleState,
+      ).toBe("terminal");
+      expect(await database.custodyReservations.count()).toBe(0);
+      // Recovery read the engine only: no stage request and no order request.
+      expect(engine.calls.filter((name) => !ENGINE_READS.has(name))).toEqual([]);
+    },
+  );
 
   it.each(["source-completion", "order-requested", "capability-requested"] as const)(
     "refunds expired %s without a creating request",
@@ -2288,8 +2461,7 @@ describe("browser CTF range order coordinator", () => {
         recoveredOperationIds: [preparation.operationId],
         pending: [],
       });
-      // At expiry, recovery reads neither the lookup nor the stage route.
-      expect(engine.createCalls).toBe(0);
+      // At expiry, recovery does not read the lookup.
       expect(engine.lookupCalls).toBe(0);
       expect(beforeCreateCapability).toHaveBeenCalledTimes(stage === "source-completion" ? 0 : 1);
       expect(engine.submitCalls).toBe(stage === "source-completion" ? 0 : 1);
@@ -2334,14 +2506,12 @@ describe("browser CTF range order coordinator", () => {
       (await readCtfRangePreparation(walletScopeId(), preparation.operationId, database))
         ?.lifecycleState,
     ).toBe("order-request-rejected");
-    expect(engine.createCalls).toBe(0);
     expect(engine.submitCalls).toBe(1);
 
     const beforeExpiry = await coordinator.recoverPage({ seed: SEED, limit: 8 });
     expect(beforeExpiry.pending).toMatchObject([
       { operationId: preparation.operationId, code: "awaiting-authorization-expiry" },
     ]);
-    expect(engine.createCalls).toBe(0);
     expect(engine.submitCalls).toBe(1);
     expect(engine.lookupCalls).toBe(0);
     expect(
@@ -2364,7 +2534,6 @@ describe("browser CTF range order coordinator", () => {
       refused: [],
       nextCursor: null,
     });
-    expect(engine.createCalls).toBe(0);
     expect(engine.submitCalls).toBe(1);
     expect(await database.custodyReservations.count()).toBe(0);
 
@@ -2426,6 +2595,47 @@ describe("browser CTF range order coordinator", () => {
     expect(
       (await readCtfRangePreparation(walletScopeId(), preparation.operationId, database))
         ?.lifecycleState,
+    ).toBe("terminal");
+  });
+
+  it.each(MISMATCHED_REFUND_READINGS)(
+    "keeps an expired refund pending without a swap when its input reading is %s",
+    async (name, read) => {
+      const outcome = await refundRefusedOrderAfterExpiry(`mismatch-${name}`, read);
+
+      expect(outcome.page.recoveredOperationIds).toEqual([]);
+      expect(outcome.page.pending).toMatchObject([
+        { operationId: outcome.preparation.operationId, code: "recovery-pending" },
+      ]);
+      expect(outcome.swaps).toBe(0);
+      expect(await outcome.database.custodyReservations.count()).toBeGreaterThan(0);
+      expect(
+        (
+          await readCtfRangePreparation(
+            walletScopeId(),
+            outcome.preparation.operationId,
+            outcome.database,
+          )
+        )?.lifecycleState,
+      ).toBe("order-request-rejected");
+    },
+  );
+
+  it("refunds an expired request whose unspent reading lists the inputs in another order", async () => {
+    const outcome = await refundRefusedOrderAfterExpiry("reordered", (proofs) =>
+      proofs.map((proof) => inputState(proof, "UNSPENT")).reverse(),
+    );
+
+    expect(outcome.page.recoveredOperationIds).toEqual([outcome.preparation.operationId]);
+    expect(outcome.swaps).toBe(1);
+    expect(
+      (
+        await readCtfRangePreparation(
+          walletScopeId(),
+          outcome.preparation.operationId,
+          outcome.database,
+        )
+      )?.lifecycleState,
     ).toBe("terminal");
   });
 
@@ -2509,7 +2719,6 @@ describe("browser CTF range order coordinator", () => {
       }),
     ).rejects.toMatchObject({ code: "order-submission-uncertain" });
 
-    expect(engine.createCalls).toBe(0);
     expect(engine.submitCalls).toBe(1);
     const journal = await readCtfRangePreparation(
       walletScopeId(),
@@ -2566,7 +2775,6 @@ describe("browser CTF range order coordinator", () => {
     expect(String(rejection)).not.toContain("secret");
     expect((rejection as { cause?: unknown }).cause).toBeUndefined();
     expect(engine.submitCalls).toBe(1);
-    expect(engine.createCalls).toBe(0);
     expect(
       (await readCtfRangePreparation(walletScopeId(), preparation.operationId, database))
         ?.lifecycleState,
@@ -3086,6 +3294,7 @@ describe("browser CTF range order coordinator", () => {
           operationId: preparation.operationId,
           revision: expect.any(Number),
           code: "awaiting-authorization-expiry",
+          retryAtMs: preparation.expiry * 1_000 + BROWSER_RANGE_REFUND_CLOCK_MARGIN_MS,
         },
       ],
       attention: [],
@@ -3106,6 +3315,79 @@ describe("browser CTF range order coordinator", () => {
         ?.lifecycleState,
     ).toBe("terminal");
     expect(engine.submitCalls).toBe(1);
+  });
+
+  // Every input stays UNSPENT until expiry, so an earlier mint check cannot
+  // make progress. The engine result read still runs on every pass. The mint
+  // refuses a refund before expiry by its own clock, so the wallet waits a
+  // margin after expiry for a browser clock that runs a little ahead.
+  it("checks a cancelled FOK at the mint again only after expiry and the clock margin", async () => {
+    const database = createRefundDatabase();
+    const preparation = persistedPreparation("range-cancelled-fok-expiry-wake");
+    const expiryMs = preparation.expiry * 1_000;
+    const refundAtMs = expiryMs + BROWSER_RANGE_REFUND_CLOCK_MARGIN_MS;
+    let now = 20_000;
+    let mintChecks = 0;
+    const unspentAtMint = refundableRecovery(preparation);
+    const engine = engineMock({
+      submitResponse: { status: "cancelled", remainingAmountSubunits: 1_000 },
+      orderStatus: { ...discoveredOrderStatus(), status: "cancelled" },
+    });
+    const coordinator = createCoordinator(database, sourceWallet(), engine, {
+      now: () => now,
+      recoverySchedule: new BrowserCtfRangeRecoverySchedule({ random: () => 1 }),
+      createMintRecovery: (operation) => {
+        const mint = unspentAtMint(operation);
+        return {
+          async loadUncertainRecoveryObservation(input) {
+            mintChecks += 1;
+            return mint.loadUncertainRecoveryObservation(input);
+          },
+        };
+      },
+      executeRefundSwap: async (_mintUrl, request) => ({
+        signatures: request.outputs.map(signBlindedMessage),
+      }),
+    });
+    await coordinator.prepareAndSubmit({
+      seed: SEED,
+      preparation,
+      candidates: [sourceProof(preparation.offerKeyset.id)],
+    });
+    // The first backoff step ends long before expiry.
+    expect(expiryMs - now).toBeGreaterThan(2 * 15_000);
+
+    expect(await coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
+      pending: [
+        {
+          operationId: preparation.operationId,
+          code: "awaiting-authorization-expiry",
+          retryAtMs: refundAtMs,
+        },
+      ],
+    });
+    expect(mintChecks).toBe(1);
+
+    for (const beforeRefund of [expiryMs - 1, expiryMs, refundAtMs - 1]) {
+      now = beforeRefund;
+      expect(await coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
+        pending: [
+          {
+            operationId: preparation.operationId,
+            code: "awaiting-mint-retry",
+            retryAtMs: refundAtMs,
+          },
+        ],
+      });
+      expect(mintChecks).toBe(1);
+    }
+
+    now = refundAtMs;
+    expect(await coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
+      recoveredOperationIds: [preparation.operationId],
+      pending: [],
+    });
+    expect(mintChecks).toBe(2);
   });
 
   it("ends a paused capability attempt after another tab refunds it at expiry", async () => {
@@ -3157,9 +3439,7 @@ describe("browser CTF range order coordinator", () => {
       code: "order-attempt-ended",
       message: "The prepared order attempt ended before the order request. No order was submitted.",
     });
-    expect(engineA.createCalls).toBe(0);
     expect(engineA.submitCalls).toBe(0);
-    expect(engineB.createCalls).toBe(0);
     expect(engineB.submitCalls).toBe(0);
     expect(refundCalls).toBe(1);
     expect(await database.custodyReservations.count()).toBe(0);
@@ -3337,24 +3617,26 @@ describe("browser CTF range order coordinator", () => {
     ).toBe("aborted");
   });
 
-  it.each([false, true])(
-    "classifies a settlement that wins the race against its refund swap: engineEnvelope=%s",
-    async (engineEnvelope) => {
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])(
+    "classifies a settlement that wins the race against its refund swap: engineEnvelope=%s partialRefund=%s",
+    async (engineEnvelope, partialRefund) => {
       const database = createRefundDatabase();
-      const preparation = persistedPreparation("range-refund-race");
+      const preparation = persistedPreparation("range-refund-race", "FOK", {
+        maxQuotePaymentSubunits: 3,
+        price: 3,
+      });
       let now = 20_000;
       let settled = false;
       let refundCalls = 0;
+      let restoredPlanSize = 0;
       let confirmed: ReturnType<typeof confirmedRangeRecovery> | undefined;
       const wallet = sourceWallet();
-      wallet.checkProofsStates = async (proofs) =>
-        proofs.map(
-          (_, index): ProofState => ({
-            Y: `source-y-${index}`,
-            state: settled ? "SPENT" : "UNSPENT",
-            witness: null,
-          }),
-        );
+      answerInputStates(wallet, () => (settled ? "SPENT" : "UNSPENT"));
       const engine = engineMock({
         result: () => {
           if (!engineEnvelope || !settled) return null;
@@ -3399,13 +3681,15 @@ describe("browser CTF range order coordinator", () => {
           settled = true;
           throw new MintOperationError(11001, "Token already spent");
         },
-        // The production NUT-09 read of the refund plan. The mint never signed it.
+        // A valid partial plan is not an atomic refund result. It admits no proofs.
         restoreRefundOutputs: (input) =>
           restoreDurableCtfRangeRefundOutputs({
             ...input,
             mint: {
-              async restore() {
-                return { outputs: [], signatures: [] };
+              async restore({ outputs: planned }) {
+                restoredPlanSize = planned.length;
+                const outputs = partialRefund ? planned.slice(0, 1) : [];
+                return { outputs, signatures: outputs.map(signBlindedMessage) };
               },
               async check() {
                 throw new Error("unexpected refund proof-state request");
@@ -3419,7 +3703,7 @@ describe("browser CTF range order coordinator", () => {
       await coordinator.prepareAndSubmit({
         seed: SEED,
         preparation,
-        candidates: [sourceProof(preparation.offerKeyset.id)],
+        candidates: [sourceProof(preparation.offerKeyset.id, 8)],
       });
 
       now = preparation.expiry * 1_000;
@@ -3438,7 +3722,9 @@ describe("browser CTF range order coordinator", () => {
       expect(await seedHandoffRefusal(database)).toBe("active-wallet-work");
 
       now += 60 * 60 * 1_000;
-      expect(await coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
+      const recovered = await coordinator.recoverPage({ seed: SEED, limit: 8 });
+      if (partialRefund) expect(restoredPlanSize).toBeGreaterThan(1);
+      expect(recovered).toMatchObject({
         recoveredOperationIds: [preparation.operationId],
         pending: [],
       });
@@ -4175,6 +4461,102 @@ describe("browser CTF range final mint refusal", () => {
     await expectStuckPartialSell(fixture);
   });
 
+  it("retires the spent input by its Y when the refusal recheck answers in another order", async () => {
+    const fixture = partialSellFixture("reordered-refused-partial-sell");
+    // Another client spent the fee input. The mint lists the states in reverse input order.
+    const coordinator = createCoordinator(
+      fixture.database,
+      readingWallet((Ys) =>
+        Ys.map((Y) => mintState(Y, Y === inputY(fixture.cash) ? "SPENT" : "UNSPENT")).reverse(),
+      ),
+      fixture.engine,
+      {
+        executeSourceConvert: async () => {
+          throw new MintOperationError(11001, "Token already spent");
+        },
+      },
+    );
+
+    await expect(fixture.submit(coordinator)).rejects.toMatchObject({
+      code: "order-attempt-ended",
+      released: true,
+      mintError: { code: 11001 },
+    });
+    await expectReleasedPartialSell(fixture, { spentSecrets: [fixture.cash.secret] });
+  });
+
+  it.each(MISMATCHED_PARTIAL_SELL_READINGS)(
+    "keeps a refused source reserved when the recheck reading is %s",
+    async (name, read) => {
+      const fixture = partialSellFixture(`mismatched-refused-partial-sell-${name}`);
+      let rechecked = false;
+      const counterRecoveries: unknown[] = [];
+      const coordinator = createCoordinator(
+        fixture.database,
+        readingWallet((Ys) => (rechecked ? read(fixture) : Ys.map((Y) => mintState(Y, "UNSPENT")))),
+        fixture.engine,
+        {
+          executeSourceConvert: async () => {
+            rechecked = true;
+            throw new MintOperationError(11008, "Duplicate outputs");
+          },
+          recoverOutputCounters: async (input) => {
+            counterRecoveries.push(input);
+          },
+        },
+      );
+
+      await expect(fixture.submit(coordinator)).rejects.toMatchObject({
+        code: "mint-source-uncertain",
+        released: false,
+        mintError: { code: 11008, detail: "Duplicate outputs" },
+      });
+
+      expect(counterRecoveries).toEqual([]);
+      await expectStuckPartialSell(fixture);
+    },
+  );
+
+  it.each(MISMATCHED_PARTIAL_SELL_READINGS)(
+    "keeps an uncertain source pending without replay or restore when its reading is %s",
+    async (name, read) => {
+      const fixture = partialSellFixture(`mismatched-uncertain-partial-sell-${name}`);
+      let lost = false;
+      let converts = 0;
+      let restores = 0;
+      const coordinator = createCoordinator(
+        fixture.database,
+        readingWallet((Ys) => (lost ? read(fixture) : Ys.map((Y) => mintState(Y, "UNSPENT")))),
+        fixture.engine,
+        {
+          executeSourceConvert: async () => {
+            converts += 1;
+            lost = true;
+            throw new NetworkError("connection reset");
+          },
+          restoreOutputs: async (mintUrl, groups) => {
+            restores += 1;
+            return restoreSignedOutputGroups(mintUrl, groups);
+          },
+        },
+      );
+      await expect(fixture.submit(coordinator)).rejects.toMatchObject({
+        code: "mint-source-uncertain",
+      });
+
+      const page = await coordinator.recoverPage({ seed: SEED, limit: 8 });
+
+      expect(page.recoveredOperationIds).toEqual([]);
+      expect(page.refused).toEqual([]);
+      expect(page.pending).toMatchObject([
+        { operationId: fixture.preparation.operationId, code: "recovery-pending" },
+      ]);
+      expect(converts).toBe(1);
+      expect(restores).toBe(0);
+      await expectStuckPartialSell(fixture);
+    },
+  );
+
   it("restores exact outputs when the refusal recheck observes every input spent", async () => {
     const fixture = partialSellFixture("spent-partial-sell");
     const states = new Map<string, ProofState["state"]>([
@@ -4333,6 +4715,88 @@ describe("browser CTF range final mint refusal", () => {
   });
 });
 
+describe("browser CTF range exact input readings", () => {
+  it.each([
+    ["duplicate", (inputs: readonly Proof[]) => inputs.map(() => inputState(inputs[0]!, "SPENT"))],
+    [
+      "conflicting duplicate",
+      (inputs: readonly Proof[]) => [
+        inputState(inputs[0]!, "UNSPENT"),
+        inputState(inputs[0]!, "SPENT"),
+        inputState(inputs[1]!, "UNSPENT"),
+      ],
+    ],
+    [
+      "foreign",
+      (inputs: readonly Proof[]) => [
+        inputState(inputs[0]!, "UNSPENT"),
+        inputState(inputs[1]!, "UNSPENT"),
+        inputState({ secret: "foreign-consolidation-input" }, "UNSPENT"),
+      ],
+    ],
+  ] as const)(
+    "keeps an uncertain consolidation pending without replay or restore when its reading is %s",
+    async (name, read) => {
+      const preparation = persistedPreparation(`mismatched-consolidation-${name}`);
+      const inputs = ["a", "b", "c"].map((id) => sourceProof(preparation.offerKeyset.id, 2, id));
+      const database = createDatabase(inputs.map((proof) => storedSourceProof(proof)));
+      let lost = false;
+      let completes = 0;
+      let restores = 0;
+      const coordinator = createCoordinator(
+        database,
+        {
+          ...sourceWallet({
+            onComplete: async () => {
+              completes += 1;
+              lost = true;
+              throw new NetworkError("connection reset");
+            },
+          }),
+          mint: {
+            async check({ Ys }: { Ys: string[] }) {
+              return { states: lost ? read(inputs) : Ys.map((Y) => mintState(Y, "UNSPENT")) };
+            },
+          },
+        },
+        engineMock(),
+        {
+          restoreOutputs: async (mintUrl, groups) => {
+            restores += 1;
+            return restoreSignedOutputGroups(mintUrl, groups);
+          },
+        },
+      );
+      await expect(
+        coordinator.consolidateRound({
+          seed: SEED,
+          preparation,
+          inputs,
+          round: 0,
+          plannedRound: { inputs: ["2", "2", "2"], outputs: ["4", "1"], fee: "1" },
+          consentedFeeFacts: coordinatorFeeFacts(preparation),
+        }),
+      ).rejects.toMatchObject({ code: "mint-source-uncertain" });
+
+      const page = await coordinator.recoverPage({ seed: SEED, limit: 8 });
+
+      expect(page.recoveredOperationIds).toEqual([]);
+      expect(page.pending).toMatchObject([
+        { operationId: preparation.operationId, code: "recovery-pending" },
+      ]);
+      expect(completes).toBe(1);
+      expect(restores).toBe(0);
+      expect(
+        (await database.custodyProofs.toArray()).map(({ selectability }) => selectability),
+      ).toEqual(["locked", "locked", "locked"]);
+      expect(
+        (await readCtfRangePreparation(walletScopeId(), preparation.operationId, database))
+          ?.lifecycleState,
+      ).toBe("prepared");
+    },
+  );
+});
+
 describe("browser CTF range output reuse and second sells", () => {
   it("advances counters and plans new refund outputs after an output reuse refusal", async () => {
     const database = createDatabase(undefined, browserWalletDatabaseName(walletScopeId()));
@@ -4402,6 +4866,58 @@ describe("browser CTF range output reuse and second sells", () => {
       (await readCtfRangePreparation(walletScopeId(), preparation.operationId, database))
         ?.lifecycleState,
     ).toBe("terminal");
+  });
+
+  it("keeps a refused refund pending without new outputs when its recheck reading is foreign", async () => {
+    const database = createDatabase(undefined, browserWalletDatabaseName(walletScopeId()));
+    const preparation = persistedPreparation("range-refund-output-reuse-foreign");
+    await initializeRefundCounterFixture(database, preparation);
+    let now = 20_000;
+    let refused = false;
+    const swapOutputs: string[][] = [];
+    const counterRecoveries: unknown[] = [];
+    const wallet = sourceWallet();
+    const unspent = wallet.checkProofsStates;
+    // After the refusal, the mint answers for one foreign Y in place of an input.
+    wallet.checkProofsStates = async (proofs) =>
+      refused
+        ? [
+            ...proofs.slice(1).map((proof) => inputState(proof, "UNSPENT")),
+            inputState({ secret: "foreign-refund-input" }, "UNSPENT"),
+          ]
+        : unspent(proofs);
+    const coordinator = createCoordinator(database, wallet, engineMock({ resultFailure: true }), {
+      now: () => now,
+      createMintRecovery: refundableRecovery(preparation),
+      recoverOutputCounters: async (input) => {
+        counterRecoveries.push(input);
+      },
+      executeRefundSwap: async (_mintUrl, request) => {
+        swapOutputs.push(request.outputs.map(({ B_ }) => B_));
+        refused = true;
+        throw new MintOperationError(11008, "Duplicate outputs");
+      },
+    });
+    await coordinator.prepareAndSubmit({
+      seed: SEED,
+      preparation,
+      candidates: [sourceProof(preparation.offerKeyset.id)],
+    });
+
+    now = preparation.expiry * 1_000;
+    const recovery = await coordinator.recoverPage({ seed: SEED, limit: 8 });
+
+    expect(recovery.recoveredOperationIds).toEqual([]);
+    expect(recovery.pending).toMatchObject([
+      { operationId: preparation.operationId, code: "recovery-pending" },
+    ]);
+    expect(swapOutputs).toHaveLength(1);
+    expect(counterRecoveries).toEqual([]);
+    const refund = await database.proofOperations.get(
+      deriveDurableCtfRangeRefundOperationId(preparation.operationId),
+    );
+    expect(refund?.state).not.toBe("completed");
+    expect(refund?.metadata.replacedRefundOutputPlans ?? []).toEqual([]);
   });
 
   // Nine recovery passes derive refund outputs, so this test needs more time.
@@ -4476,13 +4992,7 @@ describe("browser CTF range output reuse and second sells", () => {
     const wallet = {
       ...base,
       async checkProofsStates(proofs: Array<Pick<Proof, "id" | "secret">>) {
-        return proofs.map(
-          (_, index): ProofState => ({
-            Y: `refund-y-${index}`,
-            state: inputsSpent ? "SPENT" : "UNSPENT",
-            witness: null,
-          }),
-        );
+        return proofs.map((proof) => inputState(proof, inputsSpent ? "SPENT" : "UNSPENT"));
       },
     };
     const schedule = new BrowserCtfRangeRecoverySchedule({ random: () => 1 });
@@ -4864,14 +5374,15 @@ describe("browser CTF range recovery backoff", () => {
     const preparation = persistedPreparation("unavailable-swap-source");
     const database = createDatabase();
     let completes = 0;
+    const base = sourceWallet({
+      onComplete: async () => {
+        completes += 1;
+        throw new HttpResponseError("Service Unavailable", 503);
+      },
+    });
     const wallet = {
-      ...sourceWallet({
-        onComplete: async () => {
-          completes += 1;
-          throw new HttpResponseError("Service Unavailable", 503);
-        },
-      }),
-      mint: { lastResponseMetadata: { retryAfterMs: 120_000 } },
+      ...base,
+      mint: { ...base.mint, lastResponseMetadata: { retryAfterMs: 120_000 } },
     };
     const coordinator = createCoordinator(database, wallet, engineMock(), {
       now: () => now,
@@ -4934,8 +5445,14 @@ describe("browser CTF range recovery backoff", () => {
       now += delay - 1;
       elapsed += delay;
       const waiting = await coordinator.recoverPage({ seed: SEED, limit: 8 });
+      // The pending operation names the end of its backoff, so the next pass can wait for it.
       expect(waiting.pending).toEqual([
-        { operationId: preparation.operationId, revision: 0, code: "awaiting-mint-retry" },
+        {
+          operationId: preparation.operationId,
+          revision: 0,
+          code: "awaiting-mint-retry",
+          retryAtMs: now + 1,
+        },
       ]);
       expect(completes).toBe(before + 1);
       now += 1;
@@ -5362,19 +5879,148 @@ async function signingConvert(request: {
 }
 
 function stateWallet(states: ReadonlyMap<string, ProofState["state"]>) {
+  return answerInputStates(
+    sourceWallet(),
+    (Y) => [...states].find(([secret]) => inputY({ secret }) === Y)?.[1] ?? "UNSPENT",
+  );
+}
+
+function inputY(proof: Pick<Proof, "secret">): string {
+  return hashToCurve(new TextEncoder().encode(proof.secret)).toHex(true);
+}
+
+/**
+ * Refuse one order request, then recover its refund once after expiry while
+ * the wallet answers the refund input check with `read`.
+ */
+async function refundRefusedOrderAfterExpiry(
+  name: string,
+  read: (proofs: Array<Pick<Proof, "id" | "secret">>) => ProofState[],
+) {
+  const database = createRefundDatabase();
+  const preparation = persistedPreparation(`range-refund-reading-${name.replace(" ", "-")}`);
+  let now = 20_000;
+  let refundPhase = false;
+  let swaps = 0;
+  const engine = engineMock({
+    onSubmit: async () => {
+      throw new EngineClientError(
+        400,
+        "controlled settlement capability policy refusal",
+        "settlement-capability-policy-rejected",
+      );
+    },
+  });
+  const wallet = sourceWallet();
+  const unspent = wallet.checkProofsStates;
+  wallet.checkProofsStates = async (proofs) => (refundPhase ? read(proofs) : unspent(proofs));
+  const coordinator = createCoordinator(database, wallet, engine, {
+    now: () => now,
+    createMintRecovery: refundableRecovery(preparation),
+    executeRefundSwap: async (_mintUrl, request) => {
+      swaps += 1;
+      return { signatures: request.outputs.map(signBlindedMessage) };
+    },
+  });
+  await expect(
+    coordinator.prepareAndSubmit({
+      seed: SEED,
+      preparation,
+      candidates: [sourceProof(preparation.offerKeyset.id)],
+    }),
+  ).rejects.toMatchObject({ code: "settlement-capability-policy-rejected" });
+  now = preparation.expiry * 1_000;
+  refundPhase = true;
+  const page = await coordinator.recoverPage({ seed: SEED, limit: 8 });
+  return { database, preparation, page, swaps };
+}
+
+/**
+ * Readings of the refund inputs that do not hold each exact input Y once. A
+ * positional all-UNSPENT check of most cases would swap the refund.
+ */
+const MISMATCHED_REFUND_READINGS: ReadonlyArray<
+  readonly [string, (proofs: Array<Pick<Proof, "id" | "secret">>) => ProofState[]]
+> = [
+  ["missing", (proofs) => proofs.slice(1).map((proof) => inputState(proof, "UNSPENT"))],
+  [
+    "extra",
+    (proofs) =>
+      [...proofs, { secret: "foreign-refund-input" }].map((proof) => inputState(proof, "UNSPENT")),
+  ],
+  ["duplicate", (proofs) => [proofs[0]!, ...proofs].map((proof) => inputState(proof, "UNSPENT"))],
+  [
+    "conflicting duplicate",
+    (proofs) => [
+      ...proofs.map((proof) => inputState(proof, "UNSPENT")),
+      inputState(proofs[0]!, "SPENT"),
+    ],
+  ],
+  [
+    "foreign",
+    (proofs) =>
+      [...proofs.slice(1), { secret: "foreign-refund-input" }].map((proof) =>
+        inputState(proof, "UNSPENT"),
+      ),
+  ],
+];
+
+/** The NUT-07 entry that the mint returns for one input, keyed by the Y of its exact secret. */
+function inputState(proof: Pick<Proof, "secret">, state: ProofState["state"]): ProofState {
+  return mintState(inputY(proof), state);
+}
+
+function mintState(Y: string, state: ProofState["state"]): ProofState {
+  return { Y, state, witness: null };
+}
+
+/** A source wallet whose mint answers each NUT-07 check with a raw response. */
+function readingWallet(respond: (Ys: string[]) => ProofState[]) {
   return {
     ...sourceWallet(),
-    async checkProofsStates(proofs: Array<Pick<Proof, "id" | "secret">>) {
-      return proofs.map(
-        (proof, index): ProofState => ({
-          Y: `source-y-${index}`,
-          state: states.get(proof.secret) ?? "UNSPENT",
-          witness: null,
-        }),
-      );
+    mint: {
+      async check({ Ys }: { Ys: string[] }) {
+        return { states: respond(Ys) };
+      },
     },
   };
 }
+
+/** Answer both NUT-07 readers of a wallet from one state of each input Y. */
+function answerInputStates<T extends ReturnType<typeof sourceWallet>>(
+  wallet: T,
+  stateOf: (Y: string) => ProofState["state"],
+): T {
+  wallet.checkProofsStates = async (proofs) =>
+    proofs.map((proof) => mintState(inputY(proof), stateOf(inputY(proof))));
+  wallet.mint = {
+    check: async ({ Ys }) => ({ states: Ys.map((Y) => mintState(Y, stateOf(Y))) }),
+  };
+  return wallet;
+}
+
+/**
+ * Readings of the two partial sell inputs that do not hold each exact input Y
+ * once. The unselected spare share supplies a foreign Y. A positional reading
+ * of most cases would release, restore, or replay the request.
+ */
+const MISMATCHED_PARTIAL_SELL_READINGS: ReadonlyArray<
+  readonly [string, (fixture: ReturnType<typeof partialSellFixture>) => ProofState[]]
+> = [
+  ["missing", ({ held }) => [inputState(held, "UNSPENT")]],
+  [
+    "extra",
+    ({ held, cash, spare }) => [
+      inputState(held, "UNSPENT"),
+      inputState(cash, "UNSPENT"),
+      inputState(spare, "UNSPENT"),
+    ],
+  ],
+  ["duplicate", ({ held }) => [inputState(held, "UNSPENT"), inputState(held, "UNSPENT")]],
+  ["duplicate spent", ({ cash }) => [inputState(cash, "SPENT"), inputState(cash, "SPENT")]],
+  ["conflicting duplicate", ({ cash }) => [inputState(cash, "UNSPENT"), inputState(cash, "SPENT")]],
+  ["foreign", ({ held, spare }) => [inputState(held, "UNSPENT"), inputState(spare, "UNSPENT")]],
+];
 
 async function expectStuckPartialSell(fixture: ReturnType<typeof partialSellFixture>) {
   const source = await new BrowserDurableCustodyAdapter(fixture.database).readOperation(
@@ -5397,7 +6043,6 @@ async function expectStuckPartialSell(fixture: ReturnType<typeof partialSellFixt
   expect((await fixture.database.proofs.get(fixture.held.secret))?.reservedBy).toBe(
     sourceCustodyOperationId(fixture.preparation.sourceOperationId),
   );
-  expect(fixture.engine.createCalls).toBe(0);
 }
 
 async function expectReleasedPartialSell(
@@ -5431,7 +6076,6 @@ async function expectReleasedPartialSell(
       fixture.database,
     ),
   ).toMatchObject({ lifecycleState: "terminal", revision: 1 });
-  expect(fixture.engine.createCalls).toBe(0);
   expect(fixture.engine.submitCalls).toBe(0);
 }
 
@@ -5733,13 +6377,13 @@ function sourceWallet(
     },
     async checkProofsStates(proofs: Array<Pick<Proof, "id" | "secret">>) {
       input.onCheck?.();
-      return proofs.map(
-        (_, index): ProofState => ({
-          Y: `source-y-${index}`,
-          state: input.inputState ?? "UNSPENT",
-          witness: null,
-        }),
-      );
+      return proofs.map((proof) => inputState(proof, input.inputState ?? "UNSPENT"));
+    },
+    mint: {
+      async check({ Ys }: { Ys: string[] }): Promise<{ states: ProofState[] }> {
+        input.onCheck?.();
+        return { states: Ys.map((Y) => mintState(Y, input.inputState ?? "UNSPENT")) };
+      },
     },
   };
 }
@@ -5925,10 +6569,10 @@ const restoreSignedRefundOutputs: typeof restoreDurableCtfRangeRefundOutputs = a
 
 function engineMock(
   input: {
-    onCreate?: (request: CreateSettlementCapabilityRequest) => Promise<void>;
     onSubmit?: (request: SubmitOrderRequest, options?: SubmitOrderOptions) => Promise<void>;
     submitFailure?: boolean;
     orderStatus?: OrderStatusResponse | null;
+    orderStatusFailure?: boolean;
     foreignCapability?: boolean;
     foreignOrderResponse?: boolean;
     restingOrderResponse?: boolean;
@@ -5939,7 +6583,6 @@ function engineMock(
     lookup?: () => OrderLookupResponse | null;
   } = {},
 ): BrowserCtfRangeEngine & {
-  createCalls: number;
   submitCalls: number;
   lookupCalls: number;
   statusCalls: number;
@@ -5947,21 +6590,10 @@ function engineMock(
 } {
   let acknowledgeFailurePending = input.acknowledgeFailureOnce === true;
   return {
-    createCalls: 0,
     submitCalls: 0,
     lookupCalls: 0,
     statusCalls: 0,
     acknowledgeCalls: 0,
-    async createSettlementCapability(request) {
-      this.createCalls += 1;
-      await input.onCreate?.(request);
-      const artifact = decodeSettlementCapabilityArtifactBytes(base64Bytes(request.artifact));
-      const digest = deriveSettlementCapabilityArtifactDigest(artifact);
-      return capabilityResponse(
-        request,
-        input.foreignCapability === true ? "ff".repeat(32) : digest,
-      );
-    },
     async submitOrder(_marketId, request, options) {
       this.submitCalls += 1;
       await input.onSubmit?.(request, options);
@@ -5991,6 +6623,7 @@ function engineMock(
     },
     async getOrderStatus() {
       this.statusCalls += 1;
+      if (input.orderStatusFailure === true) throw new Error("engine order status is unavailable");
       return input.orderStatus ?? null;
     },
     async getSettlementCapabilityResultByOperation() {
@@ -6035,6 +6668,115 @@ function orderLookup(
     settlementCapability: capability.reference,
     artifactDigest,
   };
+}
+
+/**
+ * An order whose submit response the browser lost. The lookup finds it, the
+ * engine settles it later, and the mint reads every input UNSPENT until then.
+ */
+function foundSettlingOrder(
+  database: BitcasterDB,
+  name: string,
+  now: () => number,
+  status: { orderStatus?: OrderStatusResponse | null; orderStatusFailure?: boolean } = {
+    orderStatus: {
+      ...discoveredOrderStatus(),
+      status: "matched",
+      activeSettlementGroup: {
+        groupId: "55555555-5555-4555-8555-555555555555",
+        status: "SubmissionPending",
+        revision: 1,
+        coalescingDeadline: "2026-07-31T09:00:01.000Z",
+        frozenAt: "2026-07-31T09:00:01.000Z",
+      },
+    },
+  },
+) {
+  const preparation = persistedPreparation(name);
+  const unspentAtMint = refundableRecovery(preparation);
+  const schedule = new BrowserCtfRangeRecoverySchedule({ random: () => 1 });
+  let sent: CreateSettlementCapabilityRequest | undefined;
+  let confirmed: ReturnType<typeof confirmedRangeRecovery> | undefined;
+  let settled = false;
+  let mintObservations = 0;
+  const engine = engineMock({
+    onSubmit: async (request) => {
+      sent = request.settlementCapabilityAdmission;
+    },
+    submitFailure: true,
+    lookup: () => orderLookup(sent!),
+    ...status,
+    result: () => {
+      if (!settled) return null;
+      if (confirmed === undefined) throw new Error("confirmed fixture was not initialized");
+      return confirmedEngineResult(confirmed.operation, confirmed.selection, confirmed.signatures);
+    },
+  });
+  const coordinator = createCoordinator(database, sourceWallet(), engine, {
+    now,
+    recoverySchedule: schedule,
+    createMintRecovery: (operation) => {
+      confirmed = confirmedRangeRecovery(operation, preparation);
+      const mint = unspentAtMint(operation);
+      return {
+        async loadUncertainRecoveryObservation(input) {
+          mintObservations += 1;
+          return mint.loadUncertainRecoveryObservation(input);
+        },
+      };
+    },
+  });
+  return {
+    preparation,
+    engine,
+    coordinator,
+    schedule,
+    mintObservations: () => mintObservations,
+    settle: () => {
+      settled = true;
+    },
+    submitWithLostResponse: () =>
+      expect(
+        coordinator.prepareAndSubmit({
+          seed: SEED,
+          preparation,
+          candidates: [sourceProof(preparation.offerKeyset.id)],
+        }),
+      ).rejects.toMatchObject({ code: "order-submission-uncertain" }),
+  };
+}
+
+/** The capability of a release 4 `capability-bound` record that the stage route bound. */
+const RELEASE4_BOUND_CAPABILITY = {
+  artifactId: "11111111-1111-4111-8111-111111111111",
+  bindingDigest: "22".repeat(32),
+  artifactDigest: "33".repeat(32),
+  orderId: "44444444-4444-4444-8444-444444444444",
+} as const;
+
+/** The engine methods that only read. Recovery of a stored record may call only these. */
+const ENGINE_READS: ReadonlySet<string> = new Set([
+  "lookupOrderByClientOrderId",
+  "getOrderStatus",
+  "getSettlementCapabilityResultByOperation",
+]);
+
+/** Records the name of each engine method call. */
+function recordedEngine<Engine extends object>(
+  engine: Engine,
+): { engine: Engine; calls: string[] } {
+  const calls: string[] = [];
+  const recorded = new Proxy(engine, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver);
+      if (typeof value !== "function" || typeof property !== "string") return value;
+      return (...args: unknown[]) => {
+        calls.push(property);
+        return value.apply(target, args);
+      };
+    },
+  });
+  return { engine: recorded, calls };
 }
 
 /**
@@ -6131,7 +6873,13 @@ function persistedPreparation(
   order: Partial<
     Pick<
       CtfRangeOrderRequest,
-      "side" | "tokenSide" | "amountSubunits" | "minimumFillAmountSubunits" | "clientOrderId"
+      | "side"
+      | "tokenSide"
+      | "amountSubunits"
+      | "minimumFillAmountSubunits"
+      | "clientOrderId"
+      | "maxQuotePaymentSubunits"
+      | "price"
     >
   > = {},
   mintFacts = reviewedMintFacts(),
@@ -6140,7 +6888,7 @@ function persistedPreparation(
     request: {
       ...rangeRequest(timeInForce),
       ...order,
-      maxQuotePaymentSubunits: order.side === "Sell" ? null : 2,
+      maxQuotePaymentSubunits: order.side === "Sell" ? null : (order.maxQuotePaymentSubunits ?? 2),
       minQuotePaymentSubunits: order.side === "Sell" ? 2 : null,
     },
     coordinatorPublicKey: COORDINATOR_PUBLIC_KEY,

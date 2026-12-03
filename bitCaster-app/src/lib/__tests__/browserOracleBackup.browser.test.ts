@@ -13,6 +13,7 @@ import {
   createOracleExplanationTemplate,
   type OracleBackupRecord,
 } from "@bitcaster/client-sdk";
+import { buildTerminalOracleBackupRecord } from "@bitcaster/client-sdk/oracleBackupDelivery";
 import { finalizeEvent } from "nostr-tools/pure";
 import { createCreatorMarketsStore } from "@/stores/creatorMarkets";
 import { useSettingsStore } from "@/stores/settings";
@@ -76,6 +77,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 it.each(["metadata-write", "private-import", "completion-write"] as const)(
@@ -455,6 +457,71 @@ it("restores encrypted authority into empty IndexedDB and retains only public me
     f.record.authority.announcementEventJson,
   );
   expect(signed.artifactHex.length > 0).toBe(true);
+});
+
+it("publishes restored encrypted authority with the original Nostr key through the moved engine origin", async () => {
+  const f = await fixture();
+  const encrypted = await createOracleBackupEvent({
+    record: f.record,
+    privateKey: new Uint8Array(32).fill(0x11),
+    createdAt: 1_800_000_001,
+    validator: browserOracleBackupValidator,
+  });
+  await emptyPrivateTestStore();
+  localStorage.clear();
+  // The new browser origin has the creator's separately saved original key.
+  useSettingsStore.setState({ nostrSignerMode: "nsec", nsecSecret: "11".repeat(32) });
+  vi.stubEnv("VITE_FORMER_ENGINE_ORIGINS", f.record.destinations.engineUrl);
+  const owner = createCreatorMarketsStore();
+  await importBrowserOracleBackupEnvelope(encrypted, "wss://source.example", owner);
+  resetKormir();
+  const reopened = createCreatorMarketsStore();
+  const publicAuthority = await retainedOracleAuthority(f.binding, {
+    announcementTlvHex: f.prepared.artifactHex,
+  });
+  const network = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+    Response.json({}),
+  );
+  vi.stubGlobal("fetch", network);
+  const result = await publishBrowserOracleOutcome(
+    f.record.conditionId,
+    "YES",
+    undefined,
+    [],
+    reopened,
+    async () => {
+      // The controlled engine is initially unresolved, then reports the submitted event.
+      if (network.mock.calls.length === 0) return null;
+      const publication = await reopened.getState().readOraclePublication(f.record.conditionId);
+      if (!publication?.attestation) throw new Error("Signed attestation required.");
+      return {
+        conditionId: f.record.conditionId,
+        attestedOutcome: "YES",
+        oracleWitness: {},
+        registeredAuthority: {
+          eventId: f.record.oracleEventId,
+          outcomes: ["YES", "NO"],
+          threshold: 1,
+          oracles: publicAuthority.oracles,
+        },
+        attestationEvent: oracleEventToWire(publication.attestation.eventJson),
+      };
+    },
+  );
+  expect(result.failures).toHaveLength(0);
+  expect(result.record.relayPublished).toBe(true);
+  expect(result.record.engineEvidence?.outcome).toBe("YES");
+  expect(network).toHaveBeenCalledTimes(1);
+  expect(String(network.mock.calls[0][0])).toBe(
+    `${window.location.origin}/api/v1/markets/${encodeURIComponent(f.record.conditionId)}/oracle-attestation`,
+  );
+  expect(network.mock.calls[0][1]?.method).toBe("POST");
+  expect(JSON.parse(String(network.mock.calls[0][1]?.body))).toEqual(
+    oracleEventToWire(result.record.attestation!.eventJson),
+  );
+  const saved = await reopened.getState().readOracleOwner(f.record.conditionId);
+  if (saved?.kind !== "imported") throw new Error("Imported owner required.");
+  expect(saved.oracle.destinations.engineUrl).toBe(f.record.destinations.engineUrl);
 });
 
 it("allocates a distinct unrelated nonce after encrypted restore without changing imported authority", async () => {
@@ -974,6 +1041,187 @@ it.each(["created", "imported"] as const)(
     expect(
       await browserOracleAuthorityReadiness(f.record.conditionId, createCreatorMarketsStore()),
     ).toBe("ready");
+  },
+);
+
+/** The engine refuses every request. Each attempt sets whether the relays accept. */
+function engineOutagePublication(
+  f: Awaited<ReturnType<typeof fixture>>,
+  owner: ReturnType<typeof createCreatorMarketsStore>,
+) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response("{}", { status: 503 })),
+  );
+  const read = vi.fn(async () => null);
+  return async (relays: "down" | "up") => {
+    if (relays === "down")
+      oracleNetwork.publish.mockRejectedValue(new Error("Controlled relay outage."));
+    else
+      oracleNetwork.publish.mockImplementation(
+        async (_relays, json: string) => JSON.parse(json).id,
+      );
+    await publishBrowserOracleOutcome(
+      f.record.conditionId,
+      "YES",
+      undefined,
+      [],
+      owner,
+      read,
+    ).catch(() => undefined);
+    const saved = await owner.getState().readOraclePublication(f.record.conditionId);
+    if (saved === null) throw new Error("The attempt must save the signed result.");
+    return saved;
+  };
+}
+
+it.each(["created", "imported"] as const)(
+  "reads %s readiness without staging the saved result, so later relay progress keeps it ready",
+  async (kind) => {
+    const f = await fixture();
+    const owner = await deliveryOwner(kind, f);
+    const attempt = engineOutagePublication(f, owner);
+    const signed = await attempt("down");
+    expect(signed.attestation === null).toBe(false);
+    expect(signed.relayPublished).toBe(false);
+
+    // A backup status row or the recovery pass reads the readiness.
+    expect(await browserOracleAuthorityReadiness(f.record.conditionId, owner)).toBe("ready");
+    expect(await f.core.staged_enum_publication(f.record.oracleEventId)).toBeUndefined();
+
+    // The automatic retry reaches the relay. The engine still refuses.
+    const relayed = await attempt("up");
+    expect(relayed.relayPublished).toBe(true);
+    expect(relayed.engineEvidence).toBeNull();
+    expect(await browserOracleAuthorityReadiness(f.record.conditionId, owner)).toBe("ready");
+  },
+);
+
+it.each(["created", "imported"] as const)(
+  "reads %s readiness over a stale stage of an older read, and the backup reconcile drains it",
+  async (kind) => {
+    const f = await fixture();
+    const owner = await deliveryOwner(kind, f);
+    const attempt = engineOutagePublication(f, owner);
+    const signed = await attempt("down");
+    // An older browser read staged the saved result in the core.
+    await f.core.export_enum_authority_v2(
+      f.record.oracleEventId,
+      f.prepared.eventJson,
+      JSON.stringify(signed),
+    );
+    // The publication retry still completes its relay step with the stale stage present.
+    const relayed = await attempt("up");
+    expect(relayed.relayPublished).toBe(true);
+    const stale = await f.core.staged_enum_publication(f.record.oracleEventId);
+    expect(stale === undefined ? null : JSON.parse(stale).relayPublished).toBe(false);
+
+    expect(await browserOracleAuthorityReadiness(f.record.conditionId, owner)).toBe("ready");
+
+    // The backup export reconciles: it merges the stage into the newer saved
+    // result and acknowledges the stage.
+    await exportBrowserOracleBackup(f.record.conditionId, owner);
+    expect(await f.core.staged_enum_publication(f.record.oracleEventId)).toBeUndefined();
+    const saved = await owner.getState().readOraclePublication(f.record.conditionId);
+    expect(saved?.relayPublished).toBe(true);
+    expect(saved?.attestation?.eventJson === signed.attestation?.eventJson).toBe(true);
+    expect(await browserOracleAuthorityReadiness(f.record.conditionId, owner)).toBe("ready");
+  },
+);
+
+it.each(["created", "imported"] as const)(
+  "imports a terminal backup on the device whose core keeps a stale stage of a %s owner",
+  async (kind) => {
+    const f = await fixture();
+    const owner = await deliveryOwner(kind, f);
+    const attempt = engineOutagePublication(f, owner);
+    const signed = await attempt("down");
+    // An older browser read staged the saved result in the core.
+    await f.core.export_enum_authority_v2(
+      f.record.oracleEventId,
+      f.prepared.eventJson,
+      JSON.stringify(signed),
+    );
+    const relayed = await attempt("up");
+    // The terminal backup that a relay keeps holds the newer saved result.
+    const terminal = buildTerminalOracleBackupRecord({
+      binding: f.binding,
+      announcementTlvHex: f.prepared.artifactHex,
+      destinations: f.record.destinations,
+      publication: relayed,
+    });
+    // The creator data of this browser is lost. The core keeps the event and the stage.
+    await owner.getState().clear();
+
+    const restored = await importBrowserOracleBackup(terminal, owner);
+    expect(restored.kind === "imported" && restored.oracle.importComplete).toBe(true);
+    expect(await f.core.staged_enum_publication(f.record.oracleEventId)).toBeUndefined();
+    const saved = await owner.getState().readOraclePublication(f.record.conditionId);
+    expect(saved?.relayPublished).toBe(true);
+    expect(saved?.attestation?.eventJson === signed.attestation?.eventJson).toBe(true);
+  },
+);
+
+it.each(["created", "imported"] as const)(
+  "keeps the newer saved result of a %s owner when it imports an older backup over a stale stage",
+  async (kind) => {
+    const f = await fixture();
+    const owner = await deliveryOwner(kind, f);
+    const attempt = engineOutagePublication(f, owner);
+    const signed = await attempt("down");
+    // The older backup holds the signed result before the relay step.
+    const older = await exportBrowserOracleBackup(f.record.conditionId, owner);
+    const olderPublication = older.authority.publicationRecordJson;
+    expect(olderPublication === null ? null : JSON.parse(olderPublication).relayPublished).toBe(
+      false,
+    );
+    // An older browser read staged the signed result in the core.
+    await f.core.export_enum_authority_v2(
+      f.record.oracleEventId,
+      f.prepared.eventJson,
+      JSON.stringify(signed),
+    );
+    // The saved result becomes newer than the stage. The creator data stays.
+    expect((await attempt("up")).relayPublished).toBe(true);
+    const stale = await f.core.staged_enum_publication(f.record.oracleEventId);
+    expect(stale === undefined ? null : JSON.parse(stale).relayPublished).toBe(false);
+
+    await importBrowserOracleBackup(older, owner);
+    const restored = await owner.getState().readOracleOwner(f.record.conditionId);
+    expect(restored?.kind).toBe(kind);
+    if (restored?.kind === "imported") expect(restored.oracle.importComplete).toBe(true);
+    expect(await f.core.staged_enum_publication(f.record.oracleEventId)).toBeUndefined();
+    // Neither the stage nor the older backup takes back the relay progress.
+    const saved = await owner.getState().readOraclePublication(f.record.conditionId);
+    expect(saved?.relayPublished).toBe(true);
+    expect(saved?.attestation?.eventJson === signed.attestation?.eventJson).toBe(true);
+    expect(await browserOracleAuthorityReadiness(f.record.conditionId, owner)).toBe("ready");
+  },
+);
+
+it.each(["created", "imported"] as const)(
+  "reads ready for a nonce-free core restored from the terminal backup of a %s owner, and stages nothing",
+  async (kind) => {
+    const f = await fixture();
+    const owner = await deliveryOwner(kind, f);
+    const attempt = engineOutagePublication(f, owner);
+    await attempt("down");
+    const relayed = await attempt("up");
+    const terminal = buildTerminalOracleBackupRecord({
+      binding: f.binding,
+      announcementTlvHex: f.prepared.artifactHex,
+      destinations: f.record.destinations,
+      publication: relayed,
+    });
+    // Another browser of the same key restores the terminal backup, which holds no nonce.
+    await emptyPrivateTestStore();
+    await owner.getState().clear();
+    await importBrowserOracleBackup(terminal, owner);
+
+    expect(await browserOracleAuthorityReadiness(f.record.conditionId, owner)).toBe("ready");
+    expect(
+      await (await getKormir([])).staged_enum_publication(f.record.oracleEventId),
+    ).toBeUndefined();
   },
 );
 

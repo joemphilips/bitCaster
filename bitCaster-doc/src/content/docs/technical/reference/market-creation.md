@@ -95,6 +95,14 @@ If the engine request fails, resume the saved creation instead of starting
 another one. Use the original wallet, oracle key, mint, and engine.
 Keep the local browser data or daemon profile until creation finishes.
 
+A saved creation belongs to the Nostr ID that started it. If you change your
+Nostr ID, the browser shows the ID that owns the saved creation. Switch back to
+that ID to resume it. This browser keeps the oracle data of that ID, so
+another ID cannot create a market here. With the original ID, you can discard
+the saved creation if no registration fee payment has started. Your draft
+stays, and you can create the market again. A creation with a fee payment
+cannot be discarded.
+
 The client retains the original announcement, market details, thumbnail,
 and registration payment reference. Reloading does not require you to select
 the thumbnail again. After mint registration is confirmed, resuming does not
@@ -121,6 +129,11 @@ The saved thumbnail is reused when you omit `--thumbnail`.
 If you supply that option, the file must match the original thumbnail.
 
 ## Keep and restore your oracle backup
+
+Back up the original Nostr private key separately from the wallet recovery phrase.
+The wallet recovery phrase does not restore this key. To resolve a market from
+a new browser origin, you need this key and a recoverable oracle record.
+Without a retained key, you can lose the ability to resolve the market.
 
 After creation finishes, the client sends an encrypted oracle backup to
 the original relays. Backup failure does not undo creation or charge another fee.
@@ -151,6 +164,8 @@ encryption, and oracle binding before import.
 The browser and native client use the same portable backup format.
 Restore retains the original announcement, signing authority, mint, engine,
 and relay destinations. It restores an oracle record, not a paid creation record.
+For a configured host migration, the browser sends engine requests for the former
+origin to the current origin. The saved destination remains unchanged.
 NIP-07 extension signing does not support this private recovery path. It needs
 the matching local Nostr key.
 

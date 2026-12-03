@@ -102,7 +102,6 @@ import {
   decodeCtfRangeOrderPreparationFromRecord as decodePreparationFromJournal,
   decodeSettlementCoordinatorPublicKey as requireCoordinatorKey,
   exactCtfRangeOrderPreparationMintKeysets,
-  validateAndProjectCtfRangeSettlementCapabilityResponse,
   type CtfRangeConditionalMintKeyset,
   type PersistedCtfRangeOrderPreparation,
 } from '@bitcaster-market/client-sdk/ctfRangeOrderProtocol'
@@ -127,6 +126,7 @@ import {
   type CtfRangeMintMetadataClient,
 } from '@bitcaster-market/client-sdk/ctfRangeMintMetadata'
 import { amountToNumber } from '@bitcaster-market/client-sdk/proofSelection'
+import { selectWalletProofs } from '@bitcaster-market/client-sdk/walletProofSelection'
 import {
   MINT_OUTPUT_REUSE_REFUSAL_CODES,
   classifyCashuMintFailure,
@@ -209,8 +209,10 @@ import {
 } from './ctfRangeSourceState.ts'
 import { profileDir } from './profile.ts'
 import {
+  CtfRangeOrderInsufficientFundsError,
   CtfRangeOrderReleasedError,
   CtfRangeSellPreparationPendingError,
+  rangeBuyFundsShortfall,
   rangeOrderReleasedMessage,
   rangeOrderRetryCommand,
   type DaemonCtfRangeRecoveryPending,
@@ -244,7 +246,6 @@ import {
 import {
   appendRangePreparationConsolidation,
   bindRangePreparationAdmission,
-  bindRangePreparationCapability,
   linkRangePreparationSource,
   pageActiveRangePreparations,
   readPreparedRangeSells,
@@ -312,7 +313,6 @@ interface CtfRangeWalletLike {
     >
   }): Promise<ConditionalSwapPreview>
   completeConditionalSwap(preview: ConditionalSwapPreview): Promise<Record<string, Proof[]>>
-  checkProofsStates(proofs: Array<Pick<Proof, 'id' | 'secret'>>): Promise<ProofState[]>
 }
 
 /**
@@ -988,6 +988,9 @@ export class DaemonCtfRangeOrderCoordinator {
           client,
         )
         return
+      // A release 4 record whose stage response was lost. The engine no longer
+      // serves the stage route or the reference form, so no request can create
+      // its order. Like a prepared record, it waits for expiry, then refunds.
       case 'capability-requested':
       case 'prepared':
         break
@@ -1038,20 +1041,6 @@ export class DaemonCtfRangeOrderCoordinator {
         : { injectFault: this.#dependencies.injectRangeBindFault }),
     }
     await rangeCoordinator.bindPreparedSource(bindInput)
-    if (preparationRecord.lifecycleState === 'capability-requested') {
-      if (this.#nowSeconds() >= operation.expiry) {
-        await this.#recoverUnsubmittedAuthorization(preparationInput, walletSeedHex)
-        return
-      }
-      await this.#recoverRequestedCapability(
-        preparationInput,
-        operation,
-        capabilityRequest,
-        walletSeedHex,
-        client,
-      )
-      return
-    }
     await this.#recoverUnsubmittedAuthorization(preparationInput, walletSeedHex)
   }
 
@@ -1123,43 +1112,6 @@ export class DaemonCtfRangeOrderCoordinator {
       default:
         return assertNeverOrderRequestRecovery(recovery)
     }
-  }
-
-  /** Old two-step path: a release 4 record in `capability-requested` resends its stage request. */
-  async #recoverRequestedCapability(
-    input: PersistedPreparationInput,
-    operation: DurableCtfRangeOperation,
-    request: CreateSettlementCapabilityRequest,
-    walletSeedHex: string,
-    client: EngineClientLike,
-  ): Promise<void> {
-    const exactRequest = await this.#exactCapabilityRequest(
-      walletSeedHex,
-      operation.operationId,
-      request,
-    )
-    if (this.#nowSeconds() >= operation.expiry) {
-      await this.#recoverUnsubmittedAuthorization(input, walletSeedHex)
-      return
-    }
-    const createCapability = client.createSettlementCapability
-    if (createCapability === undefined) {
-      throw new Error('engine client does not support settlement capability creation')
-    }
-    const response = await createCapability.call(client, exactRequest)
-    const capability = validateAndProjectCtfRangeSettlementCapabilityResponse({
-      capability: response,
-      preparation: input,
-      operation,
-      recovering: true,
-    })
-    await this.#bindCapability(operation.operationId, capability)
-    // Binding recovers admission, not custody. Continue through the bound journal so
-    // an unsubmitted authorization still gets its expiry refund without an order event.
-    throw new RangeRecoveryDeferredError(
-      'recovered range capability requires custody reconciliation',
-      this.#nowMs(),
-    )
   }
 
   async #recoverCapabilityBoundOrder(
@@ -1487,36 +1439,6 @@ export class DaemonCtfRangeOrderCoordinator {
         })
         for (const record of page.preparations) preparationFromJournal(record)
         return page
-      },
-    )
-  }
-
-  async #bindCapability(
-    rangeOperationId: string,
-    capability: RangePreparationCapability,
-  ): Promise<void> {
-    const mutation = this.#mutation()
-    await withDurableCustodyUnitOfWork(
-      this.#storage,
-      mutation.fence,
-      mutation.observedAtMs,
-      (database) => {
-        const current = readRangePreparation(database, mutation.fence.scopeId, rangeOperationId)
-        if (current === null) throw new Error('daemon CTF range preparation is missing')
-        const expected = capability
-        if (current.lifecycleState !== 'capability-requested') {
-          if (current.capability === null || !isDeepStrictEqual(current.capability, expected)) {
-            throw new Error('daemon CTF range capability conflicts with its journal')
-          }
-          return
-        }
-        bindRangePreparationCapability(database, {
-          scopeId: mutation.fence.scopeId,
-          rangeOperationId,
-          expectedRevision: current.revision,
-          capability: expected,
-          updatedAtMs: mutation.observedAtMs,
-        })
       },
     )
   }
@@ -2127,7 +2049,7 @@ export class DaemonCtfRangeOrderCoordinator {
       proofs = unblindRangeRefund(outputData, response.signatures, keyset)
     } else if (states.every(({ state }) => state === 'SPENT')) {
       const restored = await this.#restoreSpentRefund(refund, mint, keyset)
-      if (restored.kind === 'unsigned') return 'inputs-spent-elsewhere'
+      if (restored.kind !== 'refunded') return 'inputs-spent-elsewhere'
       proofs = restored.proofs
     } else {
       throw new Error('range refund remains pending at the mint')
@@ -2208,7 +2130,7 @@ export class DaemonCtfRangeOrderCoordinator {
           mint,
           outputs: outputs.map(({ blindedMessage }) => blindedMessage),
         })
-        return restored.kind === 'unsigned'
+        return restored.kind !== 'signed'
           ? restored
           : { kind: 'signed', proofs: unblindRangeRefund(outputs, restored.signatures, keyset) }
       },
@@ -2643,7 +2565,10 @@ export class DaemonCtfRangeOrderCoordinator {
       if (error instanceof ProofConsolidationRequiredError) {
         await this.#markTerminal(authority.preparationInput.operationId)
       }
-      if (error instanceof CtfRangeOrderOutputCheckError) {
+      if (
+        error instanceof CtfRangeOrderOutputCheckError ||
+        error instanceof CtfRangeOrderInsufficientFundsError
+      ) {
         // The source request was not sent and holds no funds, so the attempt
         // ends here and leaves no recovery work.
         await this.#endUnfundedPreparation(authority.preparationInput.operationId)
@@ -2946,6 +2871,7 @@ async function loadSourceWallet(
     (new CashuWallet(new CashuMint(authority.preparation.mintUrl), {
       unit: 'msat',
       bip39seed: walletSeed(walletSeedHex),
+      selectProofs: selectWalletProofs,
     }) as CtfRangeWalletLike)
   await wallet.loadMint()
   return wallet
@@ -3047,6 +2973,7 @@ async function planFreshSourceWithFees(
     }
   }
   assertConsolidationCanHelp(selection.plan, selection.offeredHasMore)
+  if (selection.plan.kind === 'source-unavailable') await assertBuyFundsSuffice(authority)
   if (!selection.offeredHasMore) throw new Error('daemon has insufficient exact range-order funds')
   if (!authority.consolidateProofs) throw new ProofConsolidationRequiredError()
 
@@ -3317,7 +3244,7 @@ async function completeNewSource(
     // exact outputs from a new reading.
     await settleRangeRequestRefusal(
       error,
-      sourceRefusalRequest(entry, authority, walletSeedHex, wallet, dependencies),
+      sourceRefusalRequest(entry, authority, walletSeedHex, dependencies),
       (mintError) => freshRequestPendingError('source', entry.operationId, mintError, error),
     )
     throw error
@@ -3450,10 +3377,10 @@ async function readCanonicalAvailableWalletProofPage(
   )
 }
 
-async function planSourceConsolidation(
+/** Count every available offered proof by amount, across all pages. */
+async function readOfferedProofInventory(
   authority: PreparedMintAuthority,
-  maxRounds: number,
-): Promise<BoundedProofConsolidationPlan> {
+): Promise<ReadonlyMap<number, number>> {
   const counts = new Map<number, number>()
   let after: Parameters<typeof readAvailableCanonicalWalletProofPageFromDatabase>[1]['after']
   do {
@@ -3470,11 +3397,45 @@ async function planSourceConsolidation(
     }
     after = page.nextCursor ?? undefined
   } while (after !== undefined)
+  return counts
+}
+
+function authorizationTargetMsat(authority: PreparedMintAuthority): number {
+  return amountToNumber(OutputData.sumOutputAmounts(authority.preparation.authorizationOutputs))
+}
+
+/**
+ * Name the shortfall when all available sats cannot pay a Buy. If the useful
+ * proofs fall short, no selection and no consolidation can fund the order.
+ * A Sell can pay its source fee from regular cash, so its source plan names
+ * its shortfall.
+ */
+async function assertBuyFundsSuffice(authority: PreparedMintAuthority): Promise<void> {
+  const preparation = authority.preparationInput
+  switch (preparation.side) {
+    case 'Buy':
+      break
+    case 'Sell':
+      return
+    default:
+      return assertNeverSourcePlan(preparation.side)
+  }
+  const shortfall = rangeBuyFundsShortfall(
+    authorizationTargetMsat(authority),
+    preparation.offerKeyset.inputFeePpk,
+    await readOfferedProofInventory(authority),
+  )
+  if (shortfall !== null) throw shortfall
+}
+
+async function planSourceConsolidation(
+  authority: PreparedMintAuthority,
+  maxRounds: number,
+): Promise<BoundedProofConsolidationPlan> {
+  const counts = await readOfferedProofInventory(authority)
   return planBoundedProofConsolidation({
     inventory: [...counts].map(([amount, count]) => ({ amount: String(amount), count })),
-    target: String(
-      amountToNumber(OutputData.sumOutputAmounts(authority.preparation.authorizationOutputs)),
-    ),
+    target: String(authorizationTargetMsat(authority)),
     inputFeePpk: authority.preparationInput.offerKeyset.inputFeePpk,
     maxInputs: authority.preparationInput.maxInputs,
     maxRounds,
@@ -3574,7 +3535,7 @@ async function consolidateSourceProofs(
       // exact outputs from a new reading.
       await settleRangeRequestRefusal(
         error,
-        consolidationRefusalRequest(entry, authority, walletSeedHex, wallet, dependencies),
+        consolidationRefusalRequest(entry, authority, walletSeedHex, dependencies),
         (mintError) =>
           freshRequestPendingError('consolidation', entry.operationId, mintError, error),
       )
@@ -3732,15 +3693,11 @@ async function resumeConsolidationOperation(
   const operation = persistedRangeConsolidationOperation(entry)
   let result = completedConsolidationResult(entry)
   if (entry.state === 'prepared') {
-    const states = await wallet.checkProofsStates(
-      entry.inputs.map(({ id, secret }) => ({
-        id: requireText(id, 'consolidation keyset'),
-        secret,
-      })),
-    )
+    const inputs = requestInputs(entry, 'consolidation')
     const decision = classifyPreparedSourceRecovery({
       journalKind: 'consolidation',
-      states,
+      inputs,
+      states: await checkCtfRangeInputProofStates(authority.mint, inputs),
       nowUnixSeconds: Math.floor(authority.mutation().observedAtMs / 1_000),
     })
     const restore = async () => {
@@ -3750,7 +3707,7 @@ async function resumeConsolidationOperation(
       )
       return [...validateCtfRangeConsolidationProofs(operation, restored.consolidated)]
     }
-    switch (replayKind(decision, states)) {
+    switch (replayKind(decision)) {
       case 'restore-exact-persisted-outputs':
         result = await restore()
         break
@@ -3760,7 +3717,7 @@ async function resumeConsolidationOperation(
         } catch (error) {
           await settleRangeRequestRefusal(
             error,
-            consolidationRefusalRequest(entry, authority, walletSeedHex, wallet, dependencies),
+            consolidationRefusalRequest(entry, authority, walletSeedHex, dependencies),
             (mintError) => replayPendingError(entry, 'consolidation', mintError),
           )
           // Every input is spent: an earlier copy can have committed.
@@ -4056,14 +4013,11 @@ async function resumeSourceOperation(
       `Range source operation ${entry.operationId} failed: ${entry.lastError ?? 'unknown error'}`,
     )
   }
-  const inputs = entry.inputs.map(({ id, secret }) => ({
-    id: requireText(id, 'source keyset'),
-    secret,
-  }))
-  const states = await sourceInputStates(mode, authority, wallet, inputs)
+  const inputs = requestInputs(entry, 'source')
   const decision = classifyPreparedSourceRecovery({
     journalKind: 'authorization-source',
-    states,
+    inputs,
+    states: await checkCtfRangeInputProofStates(authority.mint, inputs),
     nowUnixSeconds: Math.floor(authority.mutation().observedAtMs / 1_000),
     authorizationExpiry: authority.preparation.expiry,
   })
@@ -4073,7 +4027,7 @@ async function resumeSourceOperation(
       await (dependencies.restoreOutputs ?? restoreOutputGroups)(entry.mintUrl, entry.outputs),
     )
   let result: SourceResult
-  switch (replayKind(decision, states)) {
+  switch (replayKind(decision)) {
     case 'restore-exact-persisted-outputs':
       result = await restore()
       break
@@ -4083,7 +4037,7 @@ async function resumeSourceOperation(
       } catch (error) {
         await settleRangeRequestRefusal(
           error,
-          sourceRefusalRequest(entry, authority, walletSeedHex, wallet, dependencies),
+          sourceRefusalRequest(entry, authority, walletSeedHex, dependencies),
           (mintError) => replayPendingError(entry, 'source', mintError),
         )
         // Every input is spent: an earlier copy can have committed.
@@ -4103,37 +4057,14 @@ async function resumeSourceOperation(
   return result
 }
 
-async function sourceInputStates(
-  mode: SourceMode,
-  authority: PreparedMintAuthority,
-  wallet: SourceWallet,
-  inputs: Array<Pick<Proof, 'id' | 'secret'>>,
-): Promise<ProofState[]> {
-  switch (mode) {
-    case 'same-keyset-swap':
-      return (await wallet()).checkProofsStates(inputs)
-    case 'mixed-source-ctf-convert':
-      // Both asset groups belong to one request. Check them in one exact NUT-07
-      // observation through the mint client, without loading a swap wallet.
-      return checkCtfRangeInputProofStates(authority.mint, inputs)
-    default:
-      return assertNeverSourceMode(mode)
-  }
-}
-
 /**
  * A mixed spent-and-unspent reading replays once per pass so that the mint
  * answers with a code (ADR-037 mint refusal settlement).
  */
 function replayKind(
   decision: CtfRangeSourceRecoveryDecision,
-  states: readonly ProofState[],
 ): CtfRangeSourceRecoveryDecision['kind'] {
-  if (decision.kind !== 'remain-pending') return decision.kind
-  return decideCtfRangeRequestSettlement({
-    refusal: null,
-    inputStates: states.map(({ state }) => state),
-  }).kind === 'replay'
+  return decision.kind === 'remain-pending' && decision.reason === 'mixed-input-states'
     ? 'replay-exact-persisted-operation'
     : decision.kind
 }
@@ -4295,7 +4226,8 @@ interface RangeRequestRefusal {
   readonly walletSeedHex: string
   readonly entry: ProofOperationRecord
   readonly inputAssets: readonly StoredProofAsset[]
-  readonly readInputStates: () => Promise<readonly ProofState[]>
+  /** The exact inputs of `entry`, in operation order. */
+  readonly inputs: Array<Pick<Proof, 'id' | 'secret'>>
   readonly dependencies: DaemonCtfRangeOrderCoordinatorDependencies
 }
 
@@ -4303,22 +4235,14 @@ function sourceRefusalRequest(
   entry: ProofOperationRecord,
   authority: PreparedMintAuthority,
   walletSeedHex: string,
-  wallet: SourceWallet,
   dependencies: DaemonCtfRangeOrderCoordinatorDependencies,
 ): RangeRequestRefusal {
-  const mode = persistedSourceMode(entry)
   return {
     authority,
     walletSeedHex,
     entry,
-    inputAssets: sourceInputAssets(entry, mode, authority),
-    readInputStates: () =>
-      sourceInputStates(
-        mode,
-        authority,
-        wallet,
-        entry.inputs.map(({ id, secret }) => ({ id: requireText(id, 'source keyset'), secret })),
-      ),
+    inputAssets: sourceInputAssets(entry, persistedSourceMode(entry), authority),
+    inputs: requestInputs(entry, 'source'),
     dependencies,
   }
 }
@@ -4327,7 +4251,6 @@ function consolidationRefusalRequest(
   entry: ProofOperationRecord,
   authority: PreparedMintAuthority,
   walletSeedHex: string,
-  wallet: CtfRangeWalletLike,
   dependencies: DaemonCtfRangeOrderCoordinatorDependencies,
 ): RangeRequestRefusal {
   return {
@@ -4335,13 +4258,7 @@ function consolidationRefusalRequest(
     walletSeedHex,
     entry,
     inputAssets: entry.inputs.map(() => authority.offerAsset),
-    readInputStates: () =>
-      wallet.checkProofsStates(
-        entry.inputs.map(({ id, secret }) => ({
-          id: requireText(id, 'consolidation keyset'),
-          secret,
-        })),
-      ),
+    inputs: requestInputs(entry, 'consolidation'),
     dependencies,
   }
 }
@@ -4391,20 +4308,21 @@ async function settleRangeRequestRefusal(
   const mintError = { code: failure.code, detail: failure.detail }
   let states: readonly ProofState[]
   try {
-    states = await request.readInputStates()
+    // The SDK reads each NUT-07 batch by Y and refuses a missing, extra,
+    // duplicate, or foreign entry in the raw mint response.
+    states = await checkCtfRangeInputProofStates(request.authority.mint, request.inputs)
   } catch {
     throw uncertain(mintError)
   }
-  if (states.length !== request.entry.inputs.length) throw uncertain(mintError)
   const settlement = decideCtfRangeRequestSettlement({
     refusal,
-    inputStates: states.map(({ state }) => state),
+    inputs: request.inputs,
+    inputStates: states,
   })
   switch (settlement.kind) {
     case 'restore':
       return
     case 'wait':
-    case 'replay':
       throw uncertain(mintError)
     case 'release':
       break
@@ -5122,6 +5040,7 @@ function walletSeed(value: string): Uint8Array {
 
 function classifyPreparedSourceRecovery(input: {
   readonly journalKind: 'authorization-source' | 'consolidation'
+  readonly inputs: ReadonlyArray<Pick<Proof, 'id' | 'secret'>>
   readonly states: readonly ProofState[]
   readonly nowUnixSeconds: number
   readonly authorizationExpiry?: number
@@ -5129,12 +5048,24 @@ function classifyPreparedSourceRecovery(input: {
   return classifyCtfRangeSourceRecovery({
     journalKind: input.journalKind,
     journalState: 'prepared',
-    inputStates: input.states.map(({ state }) => state),
+    inputs: input.inputs,
+    inputStates: input.states,
     now: input.nowUnixSeconds,
     ...(input.authorizationExpiry === undefined
       ? {}
       : { authorizationExpiry: input.authorizationExpiry }),
   })
+}
+
+/** The exact inputs of one persisted range request, in operation order. */
+function requestInputs(
+  entry: ProofOperationRecord,
+  request: 'source' | 'consolidation',
+): Array<Pick<Proof, 'id' | 'secret'>> {
+  return entry.inputs.map(({ id, secret }) => ({
+    id: requireText(id, `${request} keyset`),
+    secret,
+  }))
 }
 
 function readSourceText(entry: ProofOperationRecord, key: string): string {

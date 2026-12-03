@@ -8,6 +8,7 @@ import {
   planCtfConsolidation,
   planCtfConsolidationAmounts,
   materializeCtfConsolidationPlan,
+  planCtfCompleteSetSplit,
   type CtfConsolidationParams,
 } from '../src/ctfConsolidation.ts'
 
@@ -68,6 +69,65 @@ test('T3 converts a complete uniform holding into pure base collateral', () => {
   assert.deepEqual(result.inputPayoff, { A: 10, B: 10, C: 10 })
   assert.deepEqual(result.outputPayoff, { A: 9, B: 9, C: 9 })
   assert.deepEqual(Object.keys(result.request.outputs), [COLLATERAL_COLLECTION])
+})
+
+test('T3 leaves the regular collateral of the wallet out of the conversion', () => {
+  const result = planCtfConsolidation(
+    params('t3', {
+      A: [proof('ks-A', 10, 'a-10')],
+      B: [proof('ks-B', 10, 'b-10')],
+      C: [proof('ks-C', 10, 'c-10')],
+      [COLLATERAL_COLLECTION]: [proof('ks-base', 5, 'base-5')],
+    }),
+  )
+
+  assert.equal(result.kind, 'plan')
+  if (result.kind !== 'plan') return
+  // Regular collateral adds the same amount to each outcome. It releases no
+  // collateral and only adds input fees, so it is never an input.
+  assert.deepEqual(Object.keys(result.request.inputs).sort(), ['A', 'B', 'C'])
+  assert.equal(result.feeSubunits, 1)
+  assert.equal(result.collateralOutputSubunits, 9)
+  assert.deepEqual(Object.keys(result.request.outputs), [COLLATERAL_COLLECTION])
+})
+
+test('T3 skips a position without a complete set, also when the wallet holds regular collateral', () => {
+  const result = planCtfConsolidation(
+    params('t3', {
+      A: [proof('ks-A', 10, 'a-10')],
+      [COLLATERAL_COLLECTION]: [proof('ks-base', 5, 'base-5')],
+    }),
+  )
+
+  assert.deepEqual(result, {
+    kind: 'noop',
+    strategy: 't3',
+    reason: 'insufficient-outcome-floor',
+    feeSubunits: 1,
+    inputPayoff: { A: 10, B: 0, C: 0 },
+  })
+})
+
+test('T1 skips a binary market, where the complement of one outcome is the other outcome', () => {
+  const input = params('t1', {
+    YES: [proof('ks-YES', 10, 'yes-10')],
+    [COLLATERAL_COLLECTION]: [proof('ks-base', 1, 'base-1')],
+  })
+  input.outcomes = ['YES', 'NO']
+  input.registration = { ...input.registration, outcomes: ['YES', 'NO'] }
+  input.inputFeePpkByKeyset = { 'ks-YES': 1, 'ks-NO': 1, 'ks-base': 1 }
+  input.outputKeysetByCollection = {
+    YES: 'ks-YES',
+    NO: 'ks-NO',
+    [COLLATERAL_COLLECTION]: 'ks-base',
+  }
+
+  // A merge would give back the same YES position and charge the fee.
+  assert.deepEqual(planCtfConsolidation(input), {
+    kind: 'noop',
+    strategy: 't1',
+    reason: 'no-matching-inputs',
+  })
 })
 
 test('T2 skips when the fee floor consumes the available collateral gain', () => {
@@ -304,3 +364,141 @@ for (const [strategy, inputs] of [
     assert.equal(calls, amountPlan.outputs.length)
   })
 }
+
+const SPLIT_PARTITION = { NO: 'ks-NO', YES: 'ks-YES' }
+const POWER_OF_TWO_KEYS = Object.fromEntries(
+  Array.from({ length: 21 }, (_, exponent) => [String(2 ** exponent), `key-${exponent}`]),
+)
+
+function splitPlan(
+  proofs: Proof[],
+  amountSubunits: number,
+  inputFeePpkByKeyset: Record<string, number> = { 'ks-base': 1_000 },
+  partitionKeysets: Record<string, string> = SPLIT_PARTITION,
+  keys: Record<string, string> = POWER_OF_TWO_KEYS,
+) {
+  return planCtfCompleteSetSplit({
+    conditionId: CONDITION_ID,
+    partitionKeysets,
+    collateralKeysetId: 'ks-change',
+    outputKeysetKeys: Object.fromEntries(
+      [...Object.values(partitionKeysets), 'ks-change'].map((id) => [id, keys]),
+    ),
+    proofs,
+    inputFeePpkByKeyset,
+    amountSubunits,
+  })
+}
+
+test('a complete-set split pays the face amount to each outcome and returns the change', () => {
+  const plan = splitPlan(
+    [proof('ks-base', 8, 'base-8'), proof('ks-base', 64, 'base-64'), proof('ks-base', 32, 'b-32')],
+    50,
+  )
+  assert.equal(plan.kind, 'plan')
+  if (plan.kind !== 'plan') return
+  // One 64 msat input at 1000 ppk costs 1 msat. 64 - 1 - 50 = 13 returns as change.
+  assert.deepEqual(
+    plan.inputs[COLLATERAL_COLLECTION]!.map(({ secret }) => secret),
+    ['secret-base-64'],
+  )
+  assert.equal(plan.feeSubunits, 1)
+  assert.equal(plan.collateralOutputSubunits, 13)
+  assert.deepEqual(plan.outputs, [
+    { collection: 'NO', amountSubunits: 50, keysetId: 'ks-NO' },
+    { collection: 'YES', amountSubunits: 50, keysetId: 'ks-YES' },
+    { collection: COLLATERAL_COLLECTION, amountSubunits: 13, keysetId: 'ks-change' },
+  ])
+  assert.deepEqual(plan.inputPayoff, { NO: 64, YES: 64 })
+  assert.deepEqual(plan.outputPayoff, { NO: 63, YES: 63 })
+})
+
+test('a complete-set split with an exact cover has no change output', () => {
+  const plan = splitPlan([proof('ks-base', 64, 'base-64')], 63)
+  assert.equal(plan.kind, 'plan')
+  if (plan.kind !== 'plan') return
+  assert.equal(plan.collateralOutputSubunits, 0)
+  assert.deepEqual(
+    plan.outputs.map(({ collection }) => collection),
+    ['NO', 'YES'],
+  )
+})
+
+test('a complete-set split adds the input fee of each keyset', () => {
+  const proofs = [proof('ks-a', 32, 'a-32'), proof('ks-b', 32, 'b-32')]
+  const fees = { 'ks-a': 1_000, 'ks-b': 500 }
+  // 1000 + 500 ppk round up to 2 msat, so 64 msat pay at most 62 msat.
+  assert.deepEqual(splitPlan(proofs, 63, fees), {
+    kind: 'refused',
+    reason: 'insufficient-inputs',
+    requiredSubunits: 65,
+    availableSubunits: 64,
+  })
+  const plan = splitPlan(proofs, 62, fees)
+  assert.equal(plan.kind, 'plan')
+  if (plan.kind !== 'plan') return
+  assert.equal(plan.feeSubunits, 2)
+  assert.equal(plan.collateralOutputSubunits, 0)
+})
+
+test('a complete-set split pays each collection of a partition with three outcomes', () => {
+  const plan = splitPlan([proof('ks-base', 128, 'base-128')], 100, undefined, {
+    A: 'ks-A',
+    B: 'ks-B',
+    C: 'ks-C',
+  })
+  assert.equal(plan.kind, 'plan')
+  if (plan.kind !== 'plan') return
+  assert.deepEqual(plan.outputPayoff, { A: 127, B: 127, C: 127 })
+  assert.deepEqual(
+    plan.outputs.map(({ collection, amountSubunits }) => [collection, amountSubunits]),
+    [
+      ['A', 100],
+      ['B', 100],
+      ['C', 100],
+      [COLLATERAL_COLLECTION, 27],
+    ],
+  )
+})
+
+test('a complete-set split refuses before any effect when the mint cannot accept it', () => {
+  // The split needs 16 msat and the 1 msat fee of its one input.
+  assert.deepEqual(splitPlan([proof('ks-base', 16, 'base-16')], 16), {
+    kind: 'refused',
+    reason: 'insufficient-inputs',
+    requiredSubunits: 17,
+    availableSubunits: 16,
+  })
+  assert.deepEqual(splitPlan([proof('ks-base', 64, 'base-64')], 16, { 'ks-base': 0 }), {
+    kind: 'refused',
+    reason: 'input-fee-floor-zero',
+  })
+  const ones = Array.from({ length: 300 }, (_, index) => proof('ks-base', 1, `one-${index}`))
+  assert.deepEqual(splitPlan(ones, 280), { kind: 'refused', reason: 'input-limit' })
+  const wide = Object.fromEntries(
+    Array.from({ length: 16 }, (_, index) => [`O${index}`, `ks-O${index}`]),
+  )
+  assert.deepEqual(splitPlan([proof('ks-base', 64, 'base-64')], 16, undefined, wide), {
+    kind: 'refused',
+    reason: 'output-group-limit',
+  })
+})
+
+test('a complete-set split refuses more blinded outputs than one operation holds', () => {
+  // Each output keyset has only a 1 msat denomination, so each msat is one output.
+  const oneMsatKeys = { '1': 'key-0' }
+  // Two outcomes of 128 msat and no change make 256 outputs.
+  const exact = splitPlan(
+    [proof('ks-base', 129, 'base-129')],
+    128,
+    undefined,
+    undefined,
+    oneMsatKeys,
+  )
+  assert.equal(exact.kind, 'plan')
+  // 1 msat of change makes 257 outputs.
+  assert.deepEqual(
+    splitPlan([proof('ks-base', 130, 'base-130')], 128, undefined, undefined, oneMsatKeys),
+    { kind: 'refused', reason: 'output-limit' },
+  )
+})

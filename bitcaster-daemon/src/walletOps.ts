@@ -13,6 +13,7 @@ import {
   Amount,
   Mint as CashuMint,
   Wallet as CashuWallet,
+  CheckStateEnum,
   MintOperationError,
   OutputData,
   splitAmount,
@@ -33,14 +34,6 @@ import {
 } from '@cashu/cashu-ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import {
-  computeGrossCtfInputAmountSubunits,
-  selectCollateralForCtfSplit,
-  splitRegularProofsWithOperation,
-  type CtfGrossInputPlanningKeyset,
-  type CtfProofOperationRecord,
-  type CtfProofOperationStore,
-} from '@bitcaster-market/client-sdk/ctfSplit'
 import { isLoopbackHttpUrl } from '@bitcaster-market/client-sdk'
 import {
   COLLATERAL_COLLECTION,
@@ -48,15 +41,18 @@ import {
   type CtfConsolidationAmountPlan,
   type CtfConsolidationPlan,
   type CtfConsolidationStrategy,
+  type CtfConversionStrategy,
 } from '@bitcaster-market/client-sdk/ctfConsolidation'
-import {
-  amountToNumber,
-  computeInputFeeSubunitsForProofs,
-} from '@bitcaster-market/client-sdk/proofSelection'
+import { amountToNumber } from '@bitcaster-market/client-sdk/proofSelection'
+import { selectWalletProofs } from '@bitcaster-market/client-sdk/walletProofSelection'
 import { classifyCtfRangeSourceRecovery } from '@bitcaster-market/client-sdk/ctfRangeSourceRecovery'
 import {
+  CtfRangeRecoveryTransportError,
+  checkCtfRangeInputProofStates,
+} from '@bitcaster-market/client-sdk/ctfRangeRecoveryTransport'
+import {
   createDurableCustodyProofOperation,
-  bindDurableCustodyProofOperation,
+  bindNewDurableCustodyProofOperation,
 } from '@bitcaster-market/client-sdk/durableCustodyProofOperationRecord'
 import {
   prepareDurableCustodyMintOperationAuthority,
@@ -122,14 +118,8 @@ import {
   DaemonCounterSnapshotConflictError,
   advanceDaemonKeysetCounter,
   ensureState,
-  getProofOperation,
-  markProofOperationCompleted,
-  prepareProofOperation,
   readDaemonKeysetCounters,
   readAvailableWalletProofAmountSamplesForReceive,
-  readDaemonStateFromDatabase,
-  writeDaemonStateToDatabase,
-  emptyDaemonState,
   reserveDaemonKeysetCounter,
   type FencedStateMutation,
   type ProofOperationRecord,
@@ -137,6 +127,7 @@ import {
   type StoredProofAsset,
   completeCtfConsolidationTargetFromDatabase,
   prepareCtfConsolidationProofOperationWithExactReservation,
+  releaseCtfConsolidationProofReservationFromDatabase,
 } from './state.ts'
 import { profileDir, type DaemonProfile } from './profile.ts'
 import type { CustodyScopeFence } from './profileFencing.ts'
@@ -326,41 +317,14 @@ export interface WalletReceiveRecoveryResult {
   hasMore: boolean
 }
 
-export interface PreparedCtfCollateralResult {
-  inputs: Proof[]
-  spent: Proof[]
-  keep: Proof[]
-}
-
-export interface CtfCollateralOperationAuthority {
-  readonly proofOperationStore: CtfProofOperationStore
-  readonly beforeMintMutation: () => Promise<void>
-  readonly readAvailableProofs: () => Promise<Proof[]>
-  readonly regularCounterSource?: CounterSource
-  readonly prepareRegularSplit?: (input: {
-    readonly wallet: CashuWalletLike
-    readonly proofs: readonly Proof[]
-    readonly amountSubunits: number
-  }) => Promise<Awaited<ReturnType<typeof splitRegularProofsWithOperation>>>
-}
-
 export interface ExecuteCtfConsolidationPlanInput {
   marketId: string
   conditionId: string
-  type: CtfConsolidationStrategy
+  type: CtfConversionStrategy
   mintUrl: string
   plan: CtfConsolidationPlan
   outputsByCollection: Record<string, OutputData[]>
   secrets: WalletOpsSecrets
-}
-
-const DAEMON_CTF_PROOF_OPERATION_STORE: CtfProofOperationStore = {
-  getProofOperation: async (operationId) =>
-    (await getProofOperation(operationId)) as CtfProofOperationRecord | null,
-  prepareProofOperation: async (input) =>
-    (await prepareProofOperation(input)) as CtfProofOperationRecord,
-  markProofOperationCompleted: async (operationId, completion) =>
-    (await markProofOperationCompleted(operationId, completion)) as CtfProofOperationRecord,
 }
 
 export async function receiveWalletToken(
@@ -1118,171 +1082,6 @@ export async function reclaimDurableOutgoingCashuTransfer(
   )
 }
 
-export async function splitAvailableMsatProofsForCtfCollateral(
-  amountMsat: number,
-  mintUrl: string,
-  operationId: string,
-  secrets: WalletOpsSecrets,
-  deps: WalletOpsDependencies = {},
-  baseAssetInput?: string | null,
-  operationAuthority?: CtfCollateralOperationAuthority,
-): Promise<PreparedCtfCollateralResult> {
-  if (!Number.isSafeInteger(amountMsat) || amountMsat <= 0) {
-    throw new Error('amountMsat must be a positive safe integer')
-  }
-  const baseAsset = normalizeMarketBaseAsset(baseAssetInput)
-  const proofOperationStore =
-    operationAuthority?.proofOperationStore ?? DAEMON_CTF_PROOF_OPERATION_STORE
-  const existing = await proofOperationStore.getProofOperation(operationId)
-  const wallet = createWallet(
-    mintUrl,
-    secrets,
-    deps,
-    baseAsset,
-    undefined,
-    undefined,
-    operationAuthority?.regularCounterSource,
-  )
-  if (existing) {
-    if (existing.state !== 'completed') await wallet.loadMint()
-    const split = await splitRegularProofsWithOperation({
-      mintUrl,
-      baseAsset,
-      operationId,
-      wallet,
-      proofs: [],
-      amountSubunits: requirePersistedCtfCollateralAmount(existing),
-      proofOperationStore,
-      beforeMintMutation: operationAuthority?.beforeMintMutation,
-    })
-    const exact = await validateExactCtfCollateralFromProofs(mintUrl, split.send, amountMsat, deps)
-    return { inputs: exact.inputs, spent: split.spent, keep: split.keep }
-  }
-  await wallet.loadMint()
-
-  const available = await readAvailableCollateralProofs(mintUrl, baseAsset, operationAuthority)
-
-  try {
-    const exact = await validateExactCtfCollateralFromProofs(mintUrl, available, amountMsat, deps)
-    return { inputs: exact.inputs, spent: [], keep: [] }
-  } catch {
-    // Fall through to wallet-backed selection, then to a regular split if needed.
-  }
-
-  try {
-    const exact = await selectCollateralForCtfSplit(mintUrl, available, amountMsat, baseAsset)
-    return { inputs: exact.inputs, spent: [], keep: [] }
-  } catch {
-    // Fall through to a regular split that creates a gross CTF input.
-  }
-
-  if (!wallet.selectProofsToSend || !wallet.getFeesForProofs) {
-    throw new Error('cashu wallet does not support fee-aware proof selection')
-  }
-  const grossPlanningKeyset = await resolveGrossCtfInputPlanningKeyset(mintUrl, wallet, deps)
-  const grossCtfInputSubunits = computeGrossCtfInputAmountSubunits({
-    faceAmountSubunits: amountMsat,
-    keyset: grossPlanningKeyset,
-  })
-  const selected = wallet.selectProofsToSend(available, grossCtfInputSubunits, true, false)
-  if (selected.send.length === 0) {
-    throw new Error(`insufficient available msat in mint ${mintUrl}`)
-  }
-  const split = operationAuthority?.prepareRegularSplit
-    ? await operationAuthority.prepareRegularSplit({
-        wallet,
-        proofs: selected.send,
-        amountSubunits: grossCtfInputSubunits,
-      })
-    : await splitRegularProofsWithOperation({
-        mintUrl,
-        baseAsset,
-        operationId,
-        wallet,
-        proofs: selected.send,
-        amountSubunits: grossCtfInputSubunits,
-        proofOperationStore,
-        beforeMintMutation: operationAuthority?.beforeMintMutation,
-      })
-  const exact = await validateExactCtfCollateralFromProofs(mintUrl, split.send, amountMsat, deps)
-  return { inputs: exact.inputs, spent: split.spent, keep: split.keep }
-}
-
-function requirePersistedCtfCollateralAmount(operation: CtfProofOperationRecord): number {
-  const amount = operation.metadata.amount
-  if (typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount <= 0) {
-    throw new Error('persisted CTF collateral operation amount is invalid')
-  }
-  return amount
-}
-
-async function readAvailableCollateralProofs(
-  mintUrl: string,
-  baseAsset: 'sat',
-  operationAuthority: CtfCollateralOperationAuthority | undefined,
-): Promise<Proof[]> {
-  if (operationAuthority) return operationAuthority.readAvailableProofs()
-  return (await ensureState()).wallet.proofs
-    .filter(
-      (record) =>
-        record.mintUrl === mintUrl &&
-        record.state === 'available' &&
-        record.asset.kind === 'sats' &&
-        normalizeMarketBaseAsset(record.asset.baseAsset) === baseAsset &&
-        record.asset.unit === 'msat',
-    )
-    .map((record) => record.proof as Proof)
-}
-
-async function resolveGrossCtfInputPlanningKeyset(
-  mintUrl: string,
-  wallet: CashuWalletLike,
-  deps: WalletOpsDependencies,
-): Promise<CtfGrossInputPlanningKeyset> {
-  const keysetId = wallet.keysetId ?? wallet.getKeyset?.()?.id
-  if (!keysetId) {
-    throw new Error('cashu wallet did not expose an active keyset id')
-  }
-  const keysets = await resolveMintKeysByKeyset(mintUrl, [keysetId], deps)
-  const keyset = keysets[keysetId]
-  if (!keyset) {
-    throw new Error(`mint did not return keys for keyset ${keysetId}`)
-  }
-  return {
-    id: keyset.id,
-    keys: keyset.keys,
-    input_fee_ppk: keyset.input_fee_ppk ?? 0,
-  }
-}
-
-async function validateExactCtfCollateralFromProofs(
-  mintUrl: string,
-  proofs: Proof[],
-  faceAmountSubunits: number,
-  deps: WalletOpsDependencies,
-): Promise<{
-  inputs: Proof[]
-  keep: Proof[]
-  inputFeeSubunits: number
-  grossInputSubunits: number
-}> {
-  const inputs = proofs.map(normalizeProof)
-  const inputFeePpkByKeyset = await resolveCtfConsolidationInputFees(
-    mintUrl,
-    inputs.map((proof) => proof.id),
-    deps,
-  )
-  const inputFeeSubunits = computeInputFeeSubunitsForProofs(inputs, inputFeePpkByKeyset)
-  const grossInputSubunits = inputs.reduce((acc, proof) => acc + amountToNumber(proof.amount), 0)
-  const netInputSubunits = grossInputSubunits - inputFeeSubunits
-  if (netInputSubunits !== faceAmountSubunits) {
-    throw new Error(
-      `CTF split inputs net ${netInputSubunits} msat after ${inputFeeSubunits} msat input fee, expected ${faceAmountSubunits}`,
-    )
-  }
-  return { inputs, keep: [], inputFeeSubunits, grossInputSubunits }
-}
-
 type CtfCustodyBinding = {
   readonly record: DurableCustodyRecord
   readonly authority: DurableCustodyMintOperationAuthority
@@ -1602,23 +1401,29 @@ function assertCtfCanonicalInputMaterials(
   })
 }
 
+/**
+ * One NUT-07 reading of the exact consolidation inputs, or null when the mint
+ * transport fails. The SDK reads the raw mint response by Y. A response with
+ * a missing, duplicate, or foreign Y throws, so the operation stays pending.
+ * cashu-ts `CashuMint.check` itself refuses a response with more states than
+ * Ys; the SDK reports that as a transport failure, so the exact request
+ * replays byte-identically.
+ */
 async function readCtfConsolidationInputStates(
   mintUrl: string,
-  secrets: WalletOpsSecrets,
   inputs: readonly Proof[],
   deps: WalletOpsDependencies,
-): Promise<readonly ProofState[]> {
-  const wallet = createWallet(mintUrl, secrets, deps, 'sat', 'msat')
-  if (!wallet.checkProofsStates) {
-    throw new Error('cashu wallet does not support CTF consolidation proof-state checks')
+): Promise<readonly ProofState[] | null> {
+  const mint = deps.createCashuMint?.(mintUrl) ?? new CashuMint(mintUrl)
+  try {
+    return await checkCtfRangeInputProofStates(
+      { check: (payload) => mint.check(payload) },
+      inputs.map(({ id, secret }) => ({ id, secret })),
+    )
+  } catch (error) {
+    if (error instanceof CtfRangeRecoveryTransportError) return null
+    throw error
   }
-  const states = await wallet.checkProofsStates(
-    inputs.map((proof) => ({ id: proof.id, secret: proof.secret })),
-  )
-  if (states.length !== inputs.length) {
-    throw new Error('CTF consolidation proof-state response is incomplete')
-  }
-  return states
 }
 
 class SavedMarketConsolidation extends Error {
@@ -1629,17 +1434,47 @@ class SavedMarketConsolidation extends Error {
   }
 }
 
+type ExecuteCtfConversionInput = Omit<
+  ExecuteCtfConsolidationPlanInput,
+  'plan' | 'outputsByCollection'
+> & {
+  plan: CtfConsolidationAmountPlan
+  outputKeysets: Record<string, MintKeys>
+}
+
+/** The result of one convert. A consolidation reports its strategy, a split reports `split`. */
+export type CtfConversionResult = Omit<WalletConsolidationResult, 'type'> & {
+  type: CtfConversionStrategy
+}
+
 export async function executeCtfConsolidationPlan(
-  input: Omit<ExecuteCtfConsolidationPlanInput, 'plan' | 'outputsByCollection'> & {
-    plan: CtfConsolidationAmountPlan
-    outputKeysets: Record<string, MintKeys>
-  },
+  input: ExecuteCtfConversionInput & { type: CtfConsolidationStrategy },
   deps: WalletOpsDependencies = {},
 ): Promise<WalletConsolidationResult> {
+  const selectedInputs = flattenProofGroups(input.plan.inputs)
+  const result = await executeCtfConversionPlan(
+    input,
+    ctfConsolidationOperationId(input.conditionId, input.type, selectedInputs),
+    {},
+    deps,
+  )
+  return { ...result, type: input.type }
+}
+
+/**
+ * Execute one convert from a planned set of custody proofs. The operation id
+ * is the idempotency key of the mint request. The extra metadata is saved
+ * with the target operation.
+ */
+export async function executeCtfConversionPlan(
+  input: ExecuteCtfConversionInput,
+  operationId: string,
+  extraMetadata: Readonly<Record<string, unknown>>,
+  deps: WalletOpsDependencies = {},
+): Promise<CtfConversionResult> {
   const fence = deps.getCustodyFence?.()
   if (!fence) throw new Error('wallet CTF consolidation requires custody authority')
   const selectedInputs = flattenProofGroups(input.plan.inputs)
-  const operationId = ctfConsolidationOperationId(input.conditionId, input.type, selectedInputs)
   const validateSaved = (database: DatabaseSync) => {
     const entry = readDaemonProofOperationFromDatabase(database, operationId)
     if (!entry) return null
@@ -1675,7 +1510,7 @@ export async function executeCtfConsolidationPlan(
       validateSaved,
       { snapshot: true },
     )
-  const recover = async (entry: ProofOperationRecord): Promise<WalletConsolidationResult> => {
+  const recover = async (entry: ProofOperationRecord): Promise<CtfConversionResult> => {
     const fee = entry.metadata.feeSubunits
     const returned = entry.metadata.collateralOutputSubunits
     if (
@@ -1686,7 +1521,7 @@ export async function executeCtfConsolidationPlan(
     )
       throw new Error('market consolidation saved amounts are invalid')
     const binding = await loadPersistedCtfCustodyBinding(entry, deps)
-    const resultProofs = await resumeCtfConsolidationOperation(entry, input.secrets, deps)
+    const resultProofs = await resumeCtfConsolidationOperation(entry, deps)
     return {
       marketId: input.marketId,
       conditionId: input.conditionId,
@@ -1758,6 +1593,8 @@ export async function executeCtfConsolidationPlan(
     try {
       return await executePreparedCtfConsolidationPlan(
         { ...input, plan, outputsByCollection },
+        operationId,
+        extraMetadata,
         deps,
         transcript,
         authorityKeys,
@@ -1781,18 +1618,19 @@ export async function executeCtfConsolidationPlan(
 
 async function executePreparedCtfConsolidationPlan(
   input: ExecuteCtfConsolidationPlanInput,
+  operationId: string,
+  extraMetadata: Readonly<Record<string, unknown>>,
   deps: WalletOpsDependencies,
   transcript: SpeculativeCounterTranscript,
   pinnedKeysets: readonly DurableCustodyMintKeysetAuthority[],
   beforeCompare: (database: DatabaseSync) => void,
   afterPrepared: () => void,
-): Promise<WalletConsolidationResult> {
+): Promise<CtfConversionResult> {
   const selectedInputs = flattenProofGroups(input.plan.request.inputs)
   if (selectedInputs.length === 0) {
     throw new Error('CTF consolidation plan did not include input proofs')
   }
 
-  const operationId = ctfConsolidationOperationId(input.conditionId, input.type, selectedInputs)
   const fence = deps.getCustodyFence?.()
   if (fence === undefined) {
     throw new Error('wallet CTF consolidation requires custody authority')
@@ -1811,6 +1649,7 @@ async function executePreparedCtfConsolidationPlan(
         ]),
       ),
       metadata: {
+        ...extraMetadata,
         marketId: input.marketId,
         conditionId: input.conditionId,
         type: input.type,
@@ -1846,7 +1685,7 @@ async function executePreparedCtfConsolidationPlan(
           new DurableCustodyTransactionSqlite(database, fence.scopeId, observedAtMs),
           custodySelection(binding.record, custodyOwner(fence, observedAtMs), null),
           (transaction) =>
-            bindDurableCustodyProofOperation(transaction, binding.record, binding.artifacts),
+            bindNewDurableCustodyProofOperation(transaction, binding.record, binding.artifacts),
         )
       } else {
         assertDurableCustodyMintOperationAuthority(existing, binding.artifacts.privateMaterial)
@@ -1873,20 +1712,27 @@ async function executePreparedCtfConsolidationPlan(
       ? await deps.ctfConvert(input.mintUrl, input.plan.request, input.outputsByCollection)
       : await executeMintCtfConvert(input.mintUrl, input.plan.request, input.outputsByCollection)
   } catch (error) {
-    throw new Error(
-      error instanceof MintOperationError
-        ? 'CTF consolidation mint rejection remains held for exact recovery'
-        : 'CTF consolidation mint result is uncertain',
-    )
+    if (error instanceof MintOperationError) {
+      await releaseFinalCtfConversionRefusal(
+        {
+          operationId,
+          custodyOperationId: binding.record.operation.operationId,
+          mintUrl: input.mintUrl,
+          inputs: binding.inputs,
+          inputAssets: binding.inputAssets,
+        },
+        error,
+        deps,
+      )
+      throw new Error('CTF consolidation mint rejection remains held for exact recovery')
+    }
+    throw new Error('CTF consolidation mint result is uncertain')
   }
 
   await finalizeCtfConsolidationResult(
     {
       operationId,
       custodyOperationId: binding.record.operation.operationId,
-      mintUrl: input.mintUrl,
-      conditionId: input.conditionId,
-      inputsByCollection: input.plan.request.inputs,
       inputAssets: binding.inputAssets,
       resultProofs,
       outputsByCollection: input.outputsByCollection,
@@ -1912,9 +1758,6 @@ async function finalizeCtfConsolidationResult(
   input: {
     readonly operationId: string
     readonly custodyOperationId: string
-    readonly mintUrl: string
-    readonly conditionId: string
-    readonly inputsByCollection: Record<string, Proof[]>
     readonly inputAssets: readonly StoredProofAsset[]
     readonly resultProofs: Record<string, Proof[]>
     readonly outputsByCollection: Record<string, OutputData[]>
@@ -1971,6 +1814,8 @@ async function finalizeCtfConsolidationResult(
       }
       const staged = transaction.getOperation(input.custodyOperationId)
       if (staged === null) throw new Error('CTF consolidation custody result staging failed')
+      // The target projection admits again only the outputs that custody holds as
+      // available, so a later spend of an output is not undone.
       if (staged.operation.result.state === 'applied') {
         completeCtfConsolidationTargetFromDatabase(database, {
           operationId: input.operationId,
@@ -1979,19 +1824,6 @@ async function finalizeCtfConsolidationResult(
           successorAssets: input.successorAssets,
           nowMs: observedAtMs,
         })
-        const state = readDaemonStateFromDatabase(database) ?? emptyDaemonState()
-        replaceConsolidatedWalletProofs(
-          state,
-          {
-            mintUrl: input.mintUrl,
-            conditionId: input.conditionId,
-            inputsByCollection: input.inputsByCollection,
-            resultProofs: input.resultProofs,
-            outputsByCollection: input.outputsByCollection,
-          },
-          observedAtMs,
-        )
-        writeDaemonStateToDatabase(database, state)
         return
       }
       prepared =
@@ -2061,26 +1893,9 @@ async function finalizeCtfConsolidationResult(
         successorAssets: input.successorAssets,
         nowMs: observedAtMs,
       })
-      persistConsolidatedWalletProjection(database, input, observedAtMs)
     },
     deps.injectCustodyFault === undefined ? {} : { injectFault: deps.injectCustodyFault },
   )
-}
-
-function persistConsolidatedWalletProjection(
-  database: Parameters<typeof readDaemonStateFromDatabase>[0],
-  input: {
-    readonly mintUrl: string
-    readonly conditionId: string
-    readonly inputsByCollection: Record<string, Proof[]>
-    readonly resultProofs: Record<string, Proof[]>
-    readonly outputsByCollection: Record<string, OutputData[]>
-  },
-  nowMs: number,
-): void {
-  const state = readDaemonStateFromDatabase(database) ?? emptyDaemonState()
-  replaceConsolidatedWalletProofs(state, input, nowMs)
-  writeDaemonStateToDatabase(database, state)
 }
 
 function requiredCustodyAuthorityArtifact(
@@ -2312,45 +2127,6 @@ function assertConsolidatedResultMatchesOutputPlan(
   }
 }
 
-function replaceConsolidatedWalletProofs(
-  state: ReturnType<typeof emptyDaemonState>,
-  input: {
-    mintUrl: string
-    conditionId: string
-    inputsByCollection: Record<string, Proof[]>
-    resultProofs: Record<string, Proof[]>
-    outputsByCollection: Record<string, OutputData[]>
-  },
-  nowMs: number,
-): void {
-  const spentSecrets = new Set(
-    flattenProofGroups(input.inputsByCollection).map((proof) => proof.secret),
-  )
-  state.wallet.proofs = state.wallet.proofs.filter(
-    (record) => record.mintUrl !== input.mintUrl || !spentSecrets.has(record.proof.secret),
-  )
-  const existingSecrets = new Set(
-    state.wallet.proofs
-      .filter((record) => record.mintUrl === input.mintUrl)
-      .map((record) => record.proof.secret),
-  )
-  for (const [collection, proofs] of Object.entries(input.resultProofs)) {
-    const asset = consolidatedAsset(input.conditionId, collection)
-    for (const proof of proofs) {
-      if (existingSecrets.has(proof.secret)) continue
-      existingSecrets.add(proof.secret)
-      state.wallet.proofs.push({
-        proof: normalizeProof(proof),
-        mintUrl: input.mintUrl,
-        state: 'available',
-        asset,
-        createdAt: new Date(nowMs).toISOString(),
-        updatedAt: new Date(nowMs).toISOString(),
-      })
-    }
-  }
-}
-
 function consolidatedAsset(conditionId: string, collection: string): StoredProofAsset {
   return collection === COLLATERAL_COLLECTION
     ? { kind: 'sats', baseAsset: 'sat', unit: 'msat' }
@@ -2412,22 +2188,31 @@ async function listMintAndConditionalKeysets(mintUrl: string): Promise<
 }
 
 export async function recoverPreparedWalletSends(
-  secrets: WalletOpsSecrets,
   deps: WalletOpsDependencies = {},
 ): Promise<WalletSendRecoveryResult> {
   const state = await ensureState()
   const recoverable = Object.values(state.proofOperations).filter(
     (entry) =>
       entry.kind === 'ctf-consolidation' &&
-      (entry.state === 'prepared' ||
-        (entry.state === 'completed' && !isCtfConsolidationFinalized(entry, state.wallet.proofs))),
+      (entry.state === 'prepared' || entry.state === 'completed'),
   )
   const result: WalletSendRecoveryResult = { recovered: [], pending: [] }
+  const applied = await readAppliedCtfConversions(recoverable, deps)
   for (const entry of recoverable) {
     try {
-      await resumeCtfConsolidationOperation(entry, secrets, deps)
+      // Custody applies the result and completes the target in one transaction.
+      // A later spend can remove an output from the wallet, so the wallet cannot show this.
+      const read = applied.get(entry.operationId)
+      if (read === true) continue
+      if (read !== undefined) throw read.error
+      await resumeCtfConsolidationOperation(entry, deps)
       result.recovered.push(entry.operationId)
     } catch (err) {
+      // The mint refused the convert for good and the inputs are released. Nothing is pending.
+      if (err instanceof CtfConversionRefusedError) {
+        result.recovered.push(entry.operationId)
+        continue
+      }
       result.pending.push({
         operationId: entry.operationId,
         error: errorMessage(err),
@@ -2452,15 +2237,20 @@ async function loadPersistedCtfCustodyBinding(
   )
 }
 
+/** The custody operation of one conversion target. */
+function ctfConversionCustodyOperationId(scopeId: string, operationId: string): string {
+  return deriveDurableCustodyOperationId(scopeId, {
+    retainedOperationKey: operationId,
+    binding: { kind: 'wallet', activityId: operationId, stage: 'ctf-merge' },
+  })
+}
+
 function readPersistedCtfCustodyBindingFromDatabase(
   database: DatabaseSync,
   entry: ProofOperationRecord,
   scopeId: string,
 ): CtfCustodyBinding {
-  const custodyOperationId = deriveDurableCustodyOperationId(scopeId, {
-    retainedOperationKey: entry.operationId,
-    binding: { kind: 'wallet', activityId: entry.operationId, stage: 'ctf-merge' },
-  })
+  const custodyOperationId = ctfConversionCustodyOperationId(scopeId, entry.operationId)
   const custody = new DurableCustodySqliteStore(database)
   const record = custody.getOperation(custodyOperationId)
   if (record === null) {
@@ -2660,9 +2450,8 @@ function requireTextMetadata(entry: ProofOperationRecord, key: string): string {
   return value
 }
 
-async function resumeCtfConsolidationOperation(
+export async function resumeCtfConsolidationOperation(
   entry: ProofOperationRecord,
-  secrets: WalletOpsSecrets,
   deps: WalletOpsDependencies,
 ): Promise<Record<string, Proof[]>> {
   assertCtfConsolidationOperation(entry)
@@ -2673,6 +2462,9 @@ async function resumeCtfConsolidationOperation(
     )
   }
   const binding = await loadPersistedCtfCustodyBinding(entry, deps)
+  // An applied result is final. Its outputs can be spent since, so nothing is admitted again.
+  if (entry.state === 'completed' && binding.record.operation.result.state === 'applied')
+    return normalizeProofGroups(entry.resultProofs)
   const inputsByCollection = ctfInputGroupsFromBinding(binding)
   const outputsByCollection = ctfOutputGroupsFromBinding(binding)
   const persistedResult = await readPersistedCtfResult(binding, deps)
@@ -2681,9 +2473,6 @@ async function resumeCtfConsolidationOperation(
       {
         operationId: entry.operationId,
         custodyOperationId: binding.record.operation.operationId,
-        mintUrl: entry.mintUrl,
-        conditionId,
-        inputsByCollection,
         inputAssets: binding.inputAssets,
         resultProofs: persistedResult,
         outputsByCollection,
@@ -2700,17 +2489,13 @@ async function resumeCtfConsolidationOperation(
   }
   const fence = deps.getCustodyFence?.()
   if (fence === undefined) throw new Error('wallet CTF consolidation requires custody authority')
-  const preflightStates = await readCtfConsolidationInputStates(
-    entry.mintUrl,
-    secrets,
-    binding.inputs,
-    deps,
-  ).catch(() => null)
+  const preflightStates = await readCtfConsolidationInputStates(entry.mintUrl, binding.inputs, deps)
   if (preflightStates !== null) {
     const decision = classifyCtfRangeSourceRecovery({
       journalKind: 'consolidation',
       journalState: 'prepared',
-      inputStates: preflightStates.map(({ state }) => state),
+      inputs: binding.inputs,
+      inputStates: preflightStates,
       now: Math.floor(Date.now() / 1_000),
     })
     if (decision.kind === 'restore-exact-persisted-outputs') {
@@ -2719,9 +2504,6 @@ async function resumeCtfConsolidationOperation(
         {
           operationId: entry.operationId,
           custodyOperationId: binding.record.operation.operationId,
-          mintUrl: entry.mintUrl,
-          conditionId,
-          inputsByCollection,
           inputAssets: binding.inputAssets,
           resultProofs: restored,
           outputsByCollection,
@@ -2788,7 +2570,6 @@ async function resumeCtfConsolidationOperation(
     if (error instanceof MintOperationError) {
       const inputStates = await readCtfConsolidationInputStates(
         entry.mintUrl,
-        secrets,
         binding.inputs,
         deps,
       ).catch(() => null)
@@ -2796,7 +2577,8 @@ async function resumeCtfConsolidationOperation(
         const postRejectionDecision = classifyCtfRangeSourceRecovery({
           journalKind: 'consolidation',
           journalState: 'prepared',
-          inputStates: inputStates.map(({ state }) => state),
+          inputs: binding.inputs,
+          inputStates,
           now: Math.floor(Date.now() / 1_000),
         })
         if (postRejectionDecision.kind === 'restore-exact-persisted-outputs') {
@@ -2805,9 +2587,6 @@ async function resumeCtfConsolidationOperation(
             {
               operationId: entry.operationId,
               custodyOperationId: binding.record.operation.operationId,
-              mintUrl: entry.mintUrl,
-              conditionId,
-              inputsByCollection,
               inputAssets: binding.inputAssets,
               resultProofs: restored,
               outputsByCollection,
@@ -2819,6 +2598,17 @@ async function resumeCtfConsolidationOperation(
           return restored
         }
       }
+      await releaseFinalCtfConversionRefusal(
+        {
+          operationId: entry.operationId,
+          custodyOperationId: binding.record.operation.operationId,
+          mintUrl: entry.mintUrl,
+          inputs: binding.inputs,
+          inputAssets: binding.inputAssets,
+        },
+        error,
+        deps,
+      )
       throw new Error('CTF consolidation mint rejection remains held for exact recovery')
     }
     throw new Error('CTF consolidation mint result is uncertain')
@@ -2827,9 +2617,6 @@ async function resumeCtfConsolidationOperation(
     {
       operationId: entry.operationId,
       custodyOperationId: binding.record.operation.operationId,
-      mintUrl: entry.mintUrl,
-      conditionId,
-      inputsByCollection,
       inputAssets: binding.inputAssets,
       resultProofs,
       outputsByCollection,
@@ -2882,6 +2669,7 @@ export function createWallet(
     bip39seed: Buffer.from(secrets.walletSeedHex, 'hex'),
     counterSource:
       counterSource ?? createDaemonCounterSource(mutation, { normalizedMint: mintUrl, unit }),
+    selectProofs: selectWalletProofs,
   }) as CashuWalletLike
 }
 
@@ -2940,30 +2728,168 @@ function assertCtfConsolidationOperation(entry: ProofOperationRecord): void {
   }
 }
 
-function isCtfConsolidationFinalized(
-  entry: ProofOperationRecord,
-  walletProofs: Array<{ mintUrl: string; proof: { secret: string } }>,
-): boolean {
-  const inputSecrets = new Set(entry.inputs.map((proof) => proof.secret))
-  if (
-    walletProofs.some(
-      (record) => record.mintUrl === entry.mintUrl && inputSecrets.has(record.proof.secret),
-    )
-  ) {
-    return false
-  }
+/**
+ * The mint refusals that no copy of the same convert can reverse. A delayed
+ * copy of an earlier attempt gets the same answer, so it cannot spend the
+ * inputs after a release.
+ *
+ * - 13042: the condition is attested. The mint changes a condition only from
+ *   pending to attested, and it never deletes one (cdk-sql-common
+ *   `record_condition_attestation`), so each later copy is refused too.
+ *
+ * 13021 (condition not found) is not here. The mint has no delete path, but a
+ * later registration of the same announcement makes the same condition id,
+ * and a delayed copy would then execute.
+ */
+const FINAL_CONVERT_REFUSAL_CODES: ReadonlyMap<number, 'market-not-pending'> = new Map([
+  [13042, 'market-not-pending'],
+])
 
-  const resultSecrets = Object.values(entry.resultProofs ?? {})
-    .flat()
-    .map((proof) => proof.secret)
-  return (
-    resultSecrets.length > 0 &&
-    resultSecrets.every((secret) =>
-      walletProofs.some(
-        (record) => record.mintUrl === entry.mintUrl && record.proof.secret === secret,
-      ),
-    )
+/** A convert that the mint refused for good. Its reservation is released. */
+export class CtfConversionRefusedError extends Error {
+  readonly code: 'market-not-pending'
+  readonly mintCode: number
+  constructor(code: 'market-not-pending', mintCode: number) {
+    super(`the mint refused the convert for good (${mintCode})`)
+    this.code = code
+    this.mintCode = mintCode
+  }
+}
+
+/**
+ * Release the reservation of a convert after a final refusal, but only when a
+ * NUT-07 read made after the refusal shows each input unspent. A pending,
+ * spent or mixed reading, or a failed read, keeps the hold. One fenced
+ * transaction aborts the custody operation, frees its inputs and fails the
+ * target.
+ */
+async function releaseFinalCtfConversionRefusal(
+  input: {
+    readonly operationId: string
+    readonly custodyOperationId: string
+    readonly mintUrl: string
+    readonly inputs: readonly Proof[]
+    readonly inputAssets: readonly StoredProofAsset[]
+  },
+  refusal: MintOperationError,
+  deps: WalletOpsDependencies,
+): Promise<void> {
+  const code = FINAL_CONVERT_REFUSAL_CODES.get(refusal.code)
+  if (code === undefined) return
+  const states = await readCtfConsolidationInputStates(input.mintUrl, input.inputs, deps).catch(
+    () => null,
   )
+  if (
+    states === null ||
+    states.length !== input.inputs.length ||
+    states.some(({ state }) => state !== CheckStateEnum.UNSPENT)
+  )
+    return
+  const fence = deps.getCustodyFence?.()
+  if (fence === undefined) throw new Error('wallet CTF consolidation requires custody authority')
+  const observedAtMs = Date.now()
+  await withDurableCustodyUnitOfWork(
+    profileDir(),
+    fence,
+    observedAtMs,
+    (database) => {
+      const record = new DurableCustodySqliteStore(database).getOperation(input.custodyOperationId)
+      if (
+        record === null ||
+        record.operation.result.state !== 'none' ||
+        (record.operation.state !== 'dispatch-intent' &&
+          record.operation.state !== 'transport-attempted')
+      )
+        throw new Error('refused CTF conversion custody operation cannot be released')
+      const authorization = custodyOwner(fence, observedAtMs)
+      const transaction = new DurableCustodyTransactionSqlite(
+        database,
+        fence.scopeId,
+        observedAtMs,
+        [record],
+      )
+      applyDurableCustodyTransaction(
+        transaction,
+        {
+          scope: record.scope,
+          owner: authorization,
+          operationRows: [
+            { operationId: input.custodyOperationId, expectedRevision: record.revision },
+          ],
+        },
+        (selected) =>
+          selected.transitionOperation({
+            operationId: input.custodyOperationId,
+            expectedRevision: record.revision,
+            transition: {
+              kind: 'release-unspent-reservation',
+              authorization,
+              expectedRevision: record.revision,
+            },
+          }),
+      )
+      transaction.rebuildActiveWorkIndex({
+        scopeId: fence.scopeId,
+        operationRows: [
+          { operationId: input.custodyOperationId, expectedRevision: record.revision + 1 },
+        ],
+      })
+      releaseCtfConsolidationProofReservationFromDatabase(database, {
+        operationId: input.operationId,
+        reservationId: `ctf-consolidation:${input.operationId}`,
+        inputAssets: input.inputAssets,
+        reason: `the mint refused the convert for good (${refusal.code})`,
+        observedAtMs,
+      })
+    },
+    deps.injectCustodyFault === undefined ? {} : { injectFault: deps.injectCustodyFault },
+  )
+  throw new CtfConversionRefusedError(code, refusal.code)
+}
+
+/**
+ * For each completed conversion: `true` when custody shows its result as
+ * applied, so it is final, or the error of its read. A conversion that is not
+ * applied has no entry. One fenced read takes only the result state of each,
+ * so the cost of a recovery pass does not include the saved artifacts of
+ * finished conversions. An error marks only its own conversion pending.
+ */
+async function readAppliedCtfConversions(
+  entries: readonly ProofOperationRecord[],
+  deps: WalletOpsDependencies,
+): Promise<ReadonlyMap<string, true | { readonly error: unknown }>> {
+  const completed = entries.filter(({ state }) => state === 'completed')
+  if (completed.length === 0) return new Map()
+  const failAll = (error: unknown) =>
+    new Map(completed.map(({ operationId }) => [operationId, { error }] as const))
+  const fence = deps.getCustodyFence?.()
+  if (fence === undefined)
+    return failAll(new Error('wallet CTF consolidation requires custody authority'))
+  try {
+    return await withDurableCustodyFencedRead(
+      createDaemonStateSqliteSession(profileDir()),
+      fence,
+      Date.now(),
+      (database) => {
+        const custody = new DurableCustodySqliteStore(database)
+        const applied = new Map<string, true | { readonly error: unknown }>()
+        for (const { operationId } of completed) {
+          try {
+            const state = custody.getOperationResultState(
+              fence.scopeId,
+              ctfConversionCustodyOperationId(fence.scopeId, operationId),
+            )
+            if (state === 'applied') applied.set(operationId, true)
+          } catch (error) {
+            applied.set(operationId, { error })
+          }
+        }
+        return applied
+      },
+    )
+  } catch (error) {
+    return failAll(error)
+  }
 }
 
 function ctfConsolidationOperationId(

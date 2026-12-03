@@ -1,6 +1,9 @@
 import { installCreatorDocumentLocks } from "@/test/creatorDocumentLocks";
 import "fake-indexeddb/auto";
-import { BrowserMarketCreationStore } from "@/stores/market-creation-db";
+import {
+  BrowserMarketCreationStore,
+  discardUnpaidBrowserMarketCreation,
+} from "@/stores/market-creation-db";
 import { currentBrowserMarketCreationBinding } from "@/lib/browserMarketCreation";
 import * as oracleBackupCapacity from "@bitcaster/client-sdk/oracleBackupCapacity";
 import { marketDraftImages } from "@/stores/marketDraftImage";
@@ -57,6 +60,8 @@ const {
     published: [] as string[],
     relayAccepts: true,
     seed: new Uint8Array(64).fill(0x11),
+    oracleSecret: "11".repeat(32),
+    onFeePrepared: undefined as (() => Promise<void>) | undefined,
     scopeId: "",
     feeOperations: [] as string[],
     engineThumbnails: [] as Array<{ name: string; bytes: Uint8Array }>,
@@ -156,6 +161,7 @@ vi.mock("@/lib/marketRegistrationFee", async () => ({
   registerConditionWithFee: (...args: unknown[]) => mockRegisterConditionWithFee(...args),
   prepareConditionRegistrationFee: async (input: { operationRef: string | null }) => {
     if (input.operationRef !== null) runtime.feeOperations.push(input.operationRef);
+    await runtime.onFeePrepared?.();
     return { kind: "fee-free" };
   },
   deliverPreparedConditionRegistrationFee: async (_prepared: unknown, input: any) =>
@@ -189,12 +195,15 @@ vi.mock("@/lib/marketRegistrationFee", async () => ({
 }));
 
 vi.mock("@/lib/kormir", async () => ({
+  BrowserOracleMutationError: (await vi.importActual<typeof import("@/lib/kormir")>("@/lib/kormir"))
+    .BrowserOracleMutationError,
   withBrowserOracleMutation: (...args: unknown[]) => mockWithBrowserOracleMutation(...args),
   getOracleAnnouncementEventId: (...args: unknown[]) => mockGetOracleAnnouncementEventId(...args),
   prepareEnumAnnouncement: async (_core: unknown, ...args: any[]) => {
     const sdk = await import("@bitcaster/client-sdk");
     const { finalizeEvent, getPublicKey } = await import("nostr-tools/pure");
-    const key = new Uint8Array(32).fill(0x11);
+    // The oracle signs with the creator key, as the real Kormir core does.
+    const key = new Uint8Array(Buffer.from(runtime.oracleSecret, "hex"));
     const artifactHex = await mockPrepareEnumAnnouncement(...args);
     runtime.conditionId = sdk.deriveDlcConditionId({
       eventId: args[0],
@@ -305,6 +314,7 @@ vi.mock("@/lib/nip17", () => ({
 
 // Must import after mocks and env stub
 const { useMarketCreationState } = await import("../useMarketCreationState");
+const { BrowserOracleMutationError } = await import("@/lib/kormir");
 const { CreateMarketError } = await import("@/lib/markets");
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -344,6 +354,8 @@ beforeEach(async () => {
   runtime.database = new BitcasterDB(databaseName);
   runtime.scopeId = walletScopeId;
   runtime.seed = new Uint8Array(64).fill(0x11);
+  runtime.oracleSecret = "11".repeat(32);
+  runtime.onFeePrepared = undefined;
   runtime.engineThumbnails = [];
   runtime.published = [];
   runtime.relayAccepts = true;
@@ -1400,6 +1412,182 @@ describe("durable browser market creation", () => {
       expect(mockRegisterConditionWithFee).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("saved creation after a Nostr ID change", () => {
+  const originalCreator = getPublicKey(new Uint8Array(32).fill(0x11));
+  const newSecret = "22".repeat(32);
+
+  function switchCreator(secret: string) {
+    useSettingsStore.setState({ nsecSecret: secret });
+    runtime.oracleSecret = secret;
+  }
+
+  /** The mint lookup is unavailable, so the creation stops before its fee payment. */
+  async function stopBeforeFeePayment() {
+    const result = await beginPaidCreation();
+    runtime.lookupMint.mockImplementation(async () => new Response("unavailable", { status: 503 }));
+    await act(async () => {
+      await result.current.onConfirmRegistrationFee();
+    });
+    expect(result.current.retainedCreation).not.toBeNull();
+    expect(runtime.feeOperations).toEqual([]);
+    runtime.lookupMint.mockImplementation(async () =>
+      Response.json({ code: 13021 }, { status: 400 }),
+    );
+    return useMarketDraftStore.getState().draft.creation!;
+  }
+
+  it("names the original ID of an unpaid creation and leaves its discard to that ID", async () => {
+    const saved = await stopBeforeFeePayment();
+    switchCreator(newSecret);
+
+    const foreign = await coldReloadCreation();
+    expect(foreign.current.retainedCreation).toMatchObject({
+      owner: { kind: "creator", creatorId: originalCreator },
+      discardable: false,
+    });
+    expect(foreign.current.submitError).toBeNull();
+    // The prepared announcement keeps the original ID's oracle data in this
+    // browser, so discarding it here cannot let the new ID create a market.
+    await act(async () => {
+      await foreign.current.onDiscardCreation();
+    });
+    expect(useMarketDraftStore.getState().draft.creation?.creationId).toBe(saved.creationId);
+
+    switchCreator("11".repeat(32));
+    const owner = await coldReloadCreation();
+    await waitFor(() =>
+      expect(owner.current.retainedCreation).toMatchObject({
+        owner: { kind: "current" },
+        discardable: true,
+      }),
+    );
+    await act(async () => {
+      await owner.current.onDiscardCreation();
+    });
+    expect(useMarketDraftStore.getState().draft.creation).toBeUndefined();
+    expect(await runtime.database.marketCreations.get([walletScopeId, saved.creationId])).toBe(
+      undefined,
+    );
+    await act(async () => {
+      await owner.current.onCreateMarket();
+    });
+    expect(owner.current.registrationFeePrompt?.feeSubunits).toBe(7);
+    await act(async () => {
+      await owner.current.onConfirmRegistrationFee();
+    });
+    expect(owner.current.submitError).toBeNull();
+    expect(owner.current.createdMarketConditionId).not.toBeNull();
+    const [created] = await runtime.database.marketCreations.toArray();
+    expect(created.creatorId).toBe(originalCreator);
+    expect(created.creationId).not.toBe(saved.creationId);
+  });
+
+  it("names the oracle key conflict of a new ID and releases the unreserved draft pointer", async () => {
+    switchCreator(newSecret);
+    mockWithBrowserOracleMutation.mockRejectedValue(new BrowserOracleMutationError("key-conflict"));
+    const result = await beginPaidCreation();
+    await act(async () => {
+      await result.current.onConfirmRegistrationFee();
+    });
+    expect(result.current.submitError).toBe(i18n.t("marketCreation.creationOracleKeyConflict"));
+    expect(useMarketDraftStore.getState().draft.creation).toBeUndefined();
+    expect(await runtime.database.marketCreations.count()).toBe(0);
+    expect(runtime.feeOperations).toEqual([]);
+    expect(mockRegisterConditionWithFee).not.toHaveBeenCalled();
+  });
+
+  it("discards an unpaid creation of the current ID", async () => {
+    const saved = await stopBeforeFeePayment();
+
+    const reloaded = await coldReloadCreation();
+    await waitFor(() =>
+      expect(reloaded.current.retainedCreation).toMatchObject({
+        owner: { kind: "current" },
+        discardable: true,
+      }),
+    );
+    await act(async () => {
+      await reloaded.current.onDiscardCreation();
+    });
+    expect(useMarketDraftStore.getState().draft.creation).toBeUndefined();
+    expect(useMarketDraftStore.getState().draft.stepBasicInfo?.title).toBe("Test Market");
+    expect(await runtime.database.marketCreations.get([walletScopeId, saved.creationId])).toBe(
+      undefined,
+    );
+  });
+
+  it("does not deliver the fee after another tab discarded the saved creation", async () => {
+    const result = await beginPaidCreation();
+    // Another tab commits its discard before this tab records the fee transfer.
+    runtime.onFeePrepared = async () => {
+      await runtime.database.marketCreations.clear();
+    };
+    await act(async () => {
+      await result.current.onConfirmRegistrationFee();
+    });
+    expect(runtime.feeOperations).toHaveLength(1);
+    expect(mockRegisterConditionWithFee).not.toHaveBeenCalled();
+    expect(result.current.createdMarketConditionId).toBeNull();
+  });
+
+  it("keeps an unconfirmed creation whose fee transfer exists", async () => {
+    const saved = await stopBeforeFeePayment();
+    const record = await runtime.database.marketCreations.get([walletScopeId, saved.creationId]);
+    // Any wallet record of the fee transfer means that the payment can exist.
+    await runtime.database.outgoingCashuTransfers.put({
+      scopeId: walletScopeId,
+      transferId: record.registration.feeOperationRef,
+    } as never);
+
+    const reloaded = await coldReloadCreation();
+    await act(async () => {
+      await reloaded.current.onDiscardCreation();
+    });
+    expect(reloaded.current.retainedCreation).toMatchObject({
+      owner: { kind: "current" },
+      discardable: false,
+    });
+    expect(useMarketDraftStore.getState().draft.creation?.creationId).toBe(saved.creationId);
+    // The store checks the payment again in the deleting transaction.
+    await expect(
+      discardUnpaidBrowserMarketCreation(runtime.database, walletScopeId, saved.creationId),
+    ).rejects.toThrow("A saved creation with a fee payment cannot be discarded.");
+    expect(await runtime.database.marketCreations.count()).toBe(1);
+  });
+
+  it("keeps a mint-confirmed creation of the original ID and resumes it after the ID returns", async () => {
+    const result = await beginPaidCreation();
+    mockCreateMarket.mockRejectedValueOnce(new CreateMarketError("unauthorized", 401, false));
+    await act(async () => {
+      await result.current.onConfirmRegistrationFee();
+    });
+    expect(result.current.retainedCreation?.mintConfirmed).toBe(true);
+    switchCreator(newSecret);
+
+    const foreign = await coldReloadCreation();
+    expect(foreign.current.retainedCreation).toMatchObject({
+      owner: { kind: "creator", creatorId: originalCreator },
+      discardable: false,
+    });
+    await act(async () => {
+      await foreign.current.onDiscardCreation();
+    });
+    expect(useMarketDraftStore.getState().draft.creation).toBeDefined();
+
+    switchCreator("11".repeat(32));
+    const restored = await coldReloadCreation();
+    expect(restored.current.retainedCreation).toMatchObject({
+      owner: { kind: "current" },
+      discardable: false,
+    });
+    await act(async () => {
+      await restored.current.onResumeCreation();
+    });
+    expect(restored.current.createdMarketConditionId).toBe(conditionId);
+    expect(mockRegisterConditionWithFee).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("useMarketCreationState – wizard navigation", () => {

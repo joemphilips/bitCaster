@@ -11,12 +11,17 @@ import { createDaemonSecrets, createDaemonSecretsFromImport } from './secrets.ts
 import { bootstrapFreshDaemonProfile } from './profileBootstrap.ts'
 import { configureDataDir } from './dataDir.ts'
 import { readNativeConfig } from './nativeConfig.ts'
+import { rpcSocketPath } from './rpcAuth.ts'
 
 const MAX_SECRET_HEX_FILE_BYTES = 256
 const SECRET_FILE_READ_CHUNK_BYTES = 128
 
 const { command, args, dataDir } = parseInvocation(process.argv.slice(2))
 configureDataDir(dataDir)
+// The daemon listens on a Unix socket in the data directory. Refuse a socket
+// path that the platform cannot bind before init writes a profile or run
+// starts recovery.
+if ((command === 'init' || command === 'run') && process.platform !== 'win32') rpcSocketPath()
 
 switch (command) {
   case 'init': {
@@ -65,8 +70,12 @@ switch (command) {
     break
   }
   case 'run': {
+    // The CLI that starts the daemon passes the settings of its environment
+    // and options. The daemon reads no environment variable for a setting.
+    const { parseNativeSettingLaunchArguments } = await import('./nativeConfigLayers.ts')
+    const settingOverrides = parseNativeSettingLaunchArguments(args)
     const { runDaemonRuntime } = await import('./daemonRuntime.ts')
-    await runDaemonRuntime()
+    await runDaemonRuntime({ settingOverrides })
     break
   }
   default:
@@ -79,7 +88,10 @@ switch (command) {
                          --recovery-id <id> --mint <url> [--unit msat] [--gap-limit 300]
                          [--condition-id <id> | --all-conditions]
                          --acknowledge-seed-disclosure
-  bitcaster-daemon [--datadir <path>] run
+  bitcaster-daemon [--datadir <path>] run [--engine-url <url>] [--mint-url <url>]
+                         [--asset-monitoring-enabled <true|false>]
+                         [--auto-retire-resolved-condition-inventory <true|false>]
+                         [--recovery-index-realm <realm>]
 `)
     process.exitCode = 1
 }

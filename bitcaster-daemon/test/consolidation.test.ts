@@ -65,7 +65,7 @@ test('wallet.consolidateMarket executes T2 Not-A + Not-B into residual C and bas
         method: 'wallet.consolidateMarket',
         params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
       },
-      depsForMarket(market(registrations.cond2.condition_id, 'pending')),
+      depsForMarket(),
     )
 
     assert.equal(response.ok, true)
@@ -78,18 +78,15 @@ test('wallet.consolidateMarket executes T2 Not-A + Not-B into residual C and bas
       spent: ['secret-not-a', 'secret-not-b'],
     })
     await assertConsolidatedCustody({ spent: 2, retained: 2 })
-    const retry = await recoverPreparedWalletSends(
-      { walletSeedHex: '00'.repeat(64) },
-      {
-        getCustodyFence: () => {
-          if (activeFence === null) throw new Error('consolidation test custody fence is missing')
-          return activeFence
-        },
-        ctfConvert: async () => {
-          throw new Error('finalized consolidation must not call ctfConvert')
-        },
+    const retry = await recoverPreparedWalletSends({
+      getCustodyFence: () => {
+        if (activeFence === null) throw new Error('consolidation test custody fence is missing')
+        return activeFence
       },
-    )
+      ctfConvert: async () => {
+        throw new Error('finalized consolidation must not call ctfConvert')
+      },
+    })
     assert.deepEqual(retry, { recovered: [], pending: [] })
     assertNoProofInternals(response)
   })
@@ -108,7 +105,7 @@ test('wallet.consolidateMarket executes the existing T1 singleton-plus-top-up pa
         method: 'wallet.consolidateMarket',
         params: { marketId: `${registrations.cond1.condition_id}-A`, type: 't1' },
       },
-      depsForMarket(market(registrations.cond1.condition_id, 'pending')),
+      depsForMarket(),
     )
 
     assert.equal(response.ok, true)
@@ -137,7 +134,7 @@ test('wallet.consolidateMarket executes T3 partial chain into intermediate and b
         method: 'wallet.consolidateMarket',
         params: { marketId: `${registrations.cond3.condition_id}-A`, type: 't3' },
       },
-      depsForMarket(market(registrations.cond3.condition_id, 'pending')),
+      depsForMarket(),
     )
 
     assert.equal(response.ok, true)
@@ -153,16 +150,148 @@ test('wallet.consolidateMarket executes T3 partial chain into intermediate and b
   })
 })
 
-test('wallet.consolidateMarket refuses non-pending markets with a typed error', async () => {
+test('wallet.consolidateMarket T3 spends only the market positions, never regular collateral', async () => {
+  await withDaemonHome(async () => {
+    await seedWallet([
+      proofRecord(10, 'A', 't3-set-a'),
+      proofRecord(10, 'B', 't3-set-b'),
+      proofRecord(10, 'C', 't3-set-c'),
+      satRecord(5, 'regular'),
+    ])
+
+    const response = await dispatch(
+      {
+        method: 'wallet.consolidateMarket',
+        params: { marketId: `${registrations.cond3.condition_id}-A`, type: 't3' },
+      },
+      depsForMarket(),
+    )
+
+    assert.equal(response.ok, true)
+    const result = response.result as {
+      status: string
+      collateralReturnedMsat: number
+      convertFeeMsat: number
+      spentInputs: { label: string }[]
+    }
+    assert.equal(result.status, 'consolidated')
+    // Three inputs at 1 ppk cost 1 msat. The set of 10 releases 9 msat.
+    assert.equal(result.convertFeeMsat, 1)
+    assert.equal(result.collateralReturnedMsat, 9)
+    assert.deepEqual(result.spentInputs.map(({ label }) => label).sort(), ['A', 'B', 'C'])
+    const state = await readState()
+    assertWalletProofs(state, {
+      sats: 14,
+      outcomes: { A: 0, B: 0, C: 0 },
+      spent: ['secret-t3-set-a', 'secret-t3-set-b', 'secret-t3-set-c'],
+    })
+    assert.equal(
+      state?.wallet.proofs.some(
+        (record) => record.proof.secret === 'secret-regular' && record.state === 'available',
+      ),
+      true,
+    )
+    assertNoProofInternals(response)
+  })
+})
+
+test('wallet.consolidateMarket refuses when only positions outside custody complete a plan', async () => {
+  await withDaemonHome(async () => {
+    // A released split wrote B and C only to the wallet table.
+    await seedWallet(
+      [proofRecord(10, 'A', 't3-canonical-a')],
+      [proofRecord(10, 'B', 't3-released-b'), proofRecord(10, 'C', 't3-released-c')],
+    )
+    const before = await consolidationMoneyRows()
+
+    const response = await dispatch(
+      {
+        method: 'wallet.consolidateMarket',
+        params: { marketId: `${registrations.cond3.condition_id}-A`, type: 't3' },
+      },
+      {
+        ...depsForMarket(),
+        ctfConvert: async () => {
+          throw new Error('a refused consolidation must not reach the mint')
+        },
+      },
+    )
+
+    assert.equal(response.ok, false)
+    assert.equal(response.code, 'custody-repair-required')
+    assert.deepEqual(await consolidationMoneyRows(), before)
+  })
+})
+
+test('wallet.consolidateMarket plans only from custody proofs', async () => {
+  await withDaemonHome(async () => {
+    await seedWallet(
+      [
+        proofRecord(10, 'A', 't3-custody-set-a'),
+        proofRecord(10, 'B', 't3-custody-set-b'),
+        proofRecord(10, 'C', 't3-custody-set-c'),
+      ],
+      [proofRecord(4, 'A', 't3-released-a')],
+    )
+
+    const response = await dispatch(
+      {
+        method: 'wallet.consolidateMarket',
+        params: { marketId: `${registrations.cond3.condition_id}-A`, type: 't3' },
+      },
+      depsForMarket(),
+    )
+
+    assert.equal(response.ok, true)
+    const result = response.result as { status: string; collateralReturnedMsat: number }
+    assert.equal(result.status, 'consolidated')
+    assert.equal(result.collateralReturnedMsat, 9)
+    assertWalletProofs(await readState(), {
+      sats: 9,
+      outcomes: { A: 4, B: 0, C: 0 },
+      spent: ['secret-t3-custody-set-a', 'secret-t3-custody-set-b', 'secret-t3-custody-set-c'],
+    })
+  })
+})
+
+test('wallet.consolidateMarket T3 skips a lone position and keeps regular collateral', async () => {
+  await withDaemonHome(async () => {
+    await seedWallet([proofRecord(10, 'A', 't3-lone-a'), satRecord(5, 'regular')])
+    const before = await consolidationMoneyRows()
+
+    const response = await dispatch(
+      {
+        method: 'wallet.consolidateMarket',
+        params: { marketId: `${registrations.cond3.condition_id}-A`, type: 't3' },
+      },
+      {
+        ...depsForMarket(),
+        ctfConvert: async () => {
+          throw new Error('a skipped consolidation must not reach the mint')
+        },
+      },
+    )
+
+    assert.equal(response.ok, true)
+    const result = response.result as { status: string; reason: string }
+    assert.equal(result.status, 'skipped')
+    assert.equal(result.reason, 'insufficient-outcome-floor')
+    assert.deepEqual(await consolidationMoneyRows(), before)
+    assertNoProofInternals(response)
+  })
+})
+
+test('wallet.consolidateMarket refuses a condition whose mint record holds a result', async () => {
   await withDaemonHome(async () => {
     await seedWallet([proofRecord(2, 'B|C', 'not-a')])
 
+    // The mint is the source of the close state. The engine is not read.
     const response = await dispatch(
       {
         method: 'wallet.consolidateMarket',
         params: { marketId: `${registrations.closed.condition_id}-A`, type: 't2' },
       },
-      depsForMarket(market(registrations.closed.condition_id, 'closed')),
+      depsForMarket({ mintAttestation: { status: 'attested', winning_outcome: 'A' } }),
     )
 
     assert.deepEqual(response, {
@@ -179,7 +308,7 @@ test('wallet.consolidateMarket rejects invalid registration before custody mutat
     await seedWallet([proofRecord(2, 'B|C', 'invalid-registration')])
     const before = await readState()
     let conversionCalls = 0
-    const deps = depsForMarket(market(registrations.cond2.condition_id, 'pending'))
+    const deps = depsForMarket()
     deps.fetchConsolidationCondition = async () =>
       new Response(JSON.stringify({ ...registrations.cond2, announcements: ['00'] }))
     deps.ctfConvert = async () => {
@@ -211,7 +340,7 @@ test('wallet.consolidateMarket returns typed no-gain error without mutating proo
         method: 'wallet.consolidateMarket',
         params: { marketId: `${registrations.nogain.condition_id}-A`, type: 't2' },
       },
-      depsForMarket(market(registrations.nogain.condition_id, 'pending')),
+      depsForMarket(),
     )
 
     assert.deepEqual(response, {
@@ -239,7 +368,7 @@ test('wallet.consolidateMarket never treats ordinary sat proofs as msat collater
         method: 'wallet.consolidateMarket',
         params: { marketId: `${registrations.cond1.condition_id}-A`, type: 't1' },
       },
-      depsForMarket(market(registrations.cond1.condition_id, 'pending')),
+      depsForMarket(),
     )
 
     assert.equal(response.ok, true)
@@ -262,7 +391,7 @@ test('wallet.consolidateMarket retains both reservations when the mint result is
           params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
         },
         {
-          ...depsForMarket(market(registrations.cond2.condition_id, 'pending')),
+          ...depsForMarket(),
           ctfConvert: async (_mintUrl, _request, outputsByCollection) => {
             const valid = Object.fromEntries(
               Object.entries(outputsByCollection).map(([collection, outputs]) => [
@@ -317,8 +446,9 @@ test('wallet.consolidateMarket retains both reservations after a rejected reques
           params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
         },
         {
-          ...depsForMarket(market(registrations.cond2.condition_id, 'pending')),
-          createCashuWallet: () => stateReportingWallet(CheckStateEnum.UNSPENT),
+          ...depsForMarket(),
+          createCashuMint: () =>
+            stateMint((Ys) => Ys.map((Y) => mintState(Y, CheckStateEnum.UNSPENT))),
           ctfConvert: async () => {
             throw new MintOperationError(11001, 'definite protocol rejection')
           },
@@ -355,6 +485,153 @@ test('wallet.consolidateMarket retains both reservations after a rejected reques
   })
 })
 
+/** The money rows of a consolidation, as counts by state. Never proof bodies. */
+async function consolidationReservationFacts() {
+  const database = await openDaemonStateSqlite(process.env.BITCASTER_DAEMON_HOME!)
+  try {
+    const scopeId = activeFence!.scopeId
+    const one = (sql: string) => database.prepare(sql).get(scopeId) as Record<string, unknown>
+    return {
+      target: one(
+        `SELECT state FROM target_proof_operations WHERE scope_id = ? AND kind = 'ctf-consolidation'`,
+      )?.state,
+      reservedWalletRows: one(
+        `SELECT COUNT(*) AS n FROM target_wallet_proofs WHERE scope_id = ? AND state = 'reserved'`,
+      ).n,
+      lockedCustodyRows: one(
+        `SELECT COUNT(*) AS n FROM custody_proofs WHERE scope_id = ? AND selectability = 'locked'`,
+      ).n,
+      custodyOperation: one(
+        `SELECT operation_state AS state FROM custody_operations
+         WHERE scope_id = ? AND semantic_kind = 'ctf-merge'`,
+      )?.state,
+    }
+  } finally {
+    database.close()
+  }
+}
+
+// A refusal that no copy of the same request can reverse releases the reservation, but only
+// when a NUT-07 read after the refusal shows each input unspent. Every other case holds it.
+for (const [name, code, reading, released] of [
+  ['an attested condition with unspent inputs', 13042, 'unspent', true],
+  ['an attested condition with pending inputs', 13042, 'pending', false],
+  ['an attested condition with spent inputs', 13042, 'spent', false],
+  ['an attested condition with mixed inputs', 13042, 'mixed', false],
+  ['an attested condition with a failed reading', 13042, 'failed', false],
+  ['a missing condition with unspent inputs', 13021, 'unspent', false],
+  ['a payoff refusal with unspent inputs', 13041, 'unspent', false],
+  ['a spent-input refusal with unspent inputs', 11001, 'unspent', false],
+] as const)
+  test(`a definite convert refusal for ${name} ${released ? 'releases' : 'holds'} the reservation`, async () => {
+    await withDaemonHome(async () => {
+      await seedWallet([proofRecord(2, 'B|C', 'not-a'), proofRecord(2, 'A|C', 'not-b')])
+      const states = (Ys: readonly string[]) =>
+        Ys.map((Y, index) =>
+          mintState(
+            Y,
+            reading === 'pending'
+              ? CheckStateEnum.PENDING
+              : reading === 'spent' || (reading === 'mixed' && index === 0)
+                ? CheckStateEnum.SPENT
+                : CheckStateEnum.UNSPENT,
+          ),
+        )
+      const response = await dispatch(
+        {
+          method: 'wallet.consolidateMarket',
+          params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
+        },
+        {
+          ...depsForMarket(),
+          createCashuMint: () =>
+            reading === 'failed'
+              ? ({
+                  check: async () => {
+                    throw new Error('NUT-07 transport failure')
+                  },
+                } as never)
+              : stateMint(states),
+          ctfConvert: async () => {
+            throw new MintOperationError(code, 'definite convert refusal')
+          },
+        },
+      ).catch((error: unknown) => ({ ok: false, thrown: String(error) }))
+      const facts = await consolidationReservationFacts()
+      if (released) {
+        assert.deepEqual(response, {
+          ok: false,
+          code: 'market-not-pending',
+          error: `market ${registrations.cond2.condition_id} is not pending`,
+        })
+        assert.deepEqual(facts, {
+          target: 'failed',
+          reservedWalletRows: 0,
+          lockedCustodyRows: 0,
+          custodyOperation: 'aborted',
+        })
+        assert.deepEqual(
+          await recoverPreparedWalletSends({ getCustodyFence: () => activeFence! }),
+          {
+            recovered: [],
+            pending: [],
+          },
+        )
+      } else {
+        assert.match(
+          String((response as { thrown?: string }).thrown),
+          /CTF consolidation mint rejection remains held for exact recovery/,
+        )
+        assert.deepEqual(facts, {
+          target: 'prepared',
+          reservedWalletRows: 2,
+          lockedCustodyRows: 2,
+          custodyOperation: 'dispatch-intent',
+        })
+      }
+    })
+  })
+
+test('a definite convert refusal after an earlier uncertain attempt releases on recovery', async () => {
+  await withDaemonHome(async () => {
+    await seedWallet([proofRecord(2, 'B|C', 'not-a'), proofRecord(2, 'A|C', 'not-b')])
+    await assert.rejects(
+      dispatch(
+        {
+          method: 'wallet.consolidateMarket',
+          params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
+        },
+        {
+          ...depsForMarket(),
+          ctfConvert: async () => {
+            throw new Error('lost mint answer')
+          },
+        },
+      ),
+      /CTF consolidation mint result is uncertain/,
+    )
+    // The condition is attested later. A delayed copy of the first attempt gets the same refusal.
+    let replays = 0
+    const recovery = await recoverPreparedWalletSends({
+      ...depsForMarket(),
+      getCustodyFence: () => activeFence!,
+      createCashuMint: () => stateMint((Ys) => Ys.map((Y) => mintState(Y, CheckStateEnum.UNSPENT))),
+      ctfConvert: async () => {
+        replays += 1
+        throw new MintOperationError(13042, 'convert not permitted')
+      },
+    })
+    assert.equal(replays, 1)
+    assert.equal(recovery.pending.length, 0)
+    assert.deepEqual(await consolidationReservationFacts(), {
+      target: 'failed',
+      reservedWalletRows: 0,
+      lockedCustodyRows: 0,
+      custodyOperation: 'aborted',
+    })
+  })
+})
+
 test('wallet.consolidateMarket keeps reservations when a definite rejection sees spent inputs', async () => {
   await withDaemonHome(async () => {
     await seedWallet([proofRecord(2, 'B|C', 'not-a'), proofRecord(2, 'A|C', 'not-b')])
@@ -365,8 +642,9 @@ test('wallet.consolidateMarket keeps reservations when a definite rejection sees
           params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
         },
         {
-          ...depsForMarket(market(registrations.cond2.condition_id, 'pending')),
-          createCashuWallet: () => stateReportingWallet(CheckStateEnum.SPENT),
+          ...depsForMarket(),
+          createCashuMint: () =>
+            stateMint((Ys) => Ys.map((Y) => mintState(Y, CheckStateEnum.SPENT))),
           ctfConvert: async () => {
             throw new MintOperationError(11001, 'definite protocol rejection')
           },
@@ -425,7 +703,7 @@ test('wallet.consolidateMarket blocks a competing wallet send before mint I/O', 
         params: { marketId: `${registrations.cond1.condition_id}-A`, type: 't1' },
       },
       {
-        ...depsForMarket(market(registrations.cond1.condition_id, 'pending')),
+        ...depsForMarket(),
         ctfConvert: async (_mintUrl, _request, outputsByCollection) => {
           mintCalls += 1
           enteredMint?.()
@@ -447,7 +725,7 @@ test('wallet.consolidateMarket blocks a competing wallet send before mint I/O', 
           params: { amountMsat: 1, mintUrl: MINT_URL, operationId: 'competing-send' },
         },
         {
-          ...depsForMarket(market(registrations.cond1.condition_id, 'pending')),
+          ...depsForMarket(),
           createCashuWallet: () => ({
             loadMint: async () => undefined,
             receive: async () => [],
@@ -487,22 +765,22 @@ test('wallet.consolidateMarket rejects forged canonical proof material before mi
       database.close()
     }
     let mintCalls = 0
-    await assert.rejects(
-      dispatch(
-        {
-          method: 'wallet.consolidateMarket',
-          params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
+    // A proof whose custody row differs is not spendable, so the plan cannot use it.
+    const response = await dispatch(
+      {
+        method: 'wallet.consolidateMarket',
+        params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
+      },
+      {
+        ...depsForMarket(),
+        ctfConvert: async () => {
+          mintCalls += 1
+          throw new Error('forged material reached mint')
         },
-        {
-          ...depsForMarket(market(registrations.cond2.condition_id, 'pending')),
-          ctfConvert: async () => {
-            mintCalls += 1
-            throw new Error('forged material reached mint')
-          },
-        },
-      ),
-      /canonical input material differs from custody/,
+      },
     )
+    assert.equal(response.ok, false)
+    assert.equal(response.code, 'custody-repair-required')
     assert.equal(mintCalls, 0)
   })
 })
@@ -519,22 +797,22 @@ test('wallet.consolidateMarket rejects forged canonical asset metadata before mi
       database.close()
     }
     let mintCalls = 0
-    await assert.rejects(
-      dispatch(
-        {
-          method: 'wallet.consolidateMarket',
-          params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
+    // A proof whose custody row differs is not spendable, so the plan cannot use it.
+    const response = await dispatch(
+      {
+        method: 'wallet.consolidateMarket',
+        params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
+      },
+      {
+        ...depsForMarket(),
+        ctfConvert: async () => {
+          mintCalls += 1
+          throw new Error('forged asset reached mint')
         },
-        {
-          ...depsForMarket(market(registrations.cond2.condition_id, 'pending')),
-          ctfConvert: async () => {
-            mintCalls += 1
-            throw new Error('forged asset reached mint')
-          },
-        },
-      ),
-      /canonical input material differs from custody/,
+      },
     )
+    assert.equal(response.ok, false)
+    assert.equal(response.code, 'custody-repair-required')
     assert.equal(mintCalls, 0)
   })
 })
@@ -550,7 +828,7 @@ test('wallet.consolidateMarket rolls back canonical preparation faults before mi
           params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
         },
         {
-          ...depsForMarket(market(registrations.cond2.condition_id, 'pending')),
+          ...depsForMarket(),
           injectCustodyFault: (phase) => {
             if (phase === 'before-commit') throw new Error('injected CTF preparation rollback')
           },
@@ -590,7 +868,7 @@ test('wallet.consolidateMarket keeps a finalized result recoverable after commit
     await seedWallet([proofRecord(2, 'B|C', 'not-a'), proofRecord(2, 'A|C', 'not-b')])
     let beforeCommitCalls = 0
     const deps = {
-      ...depsForMarket(market(registrations.cond2.condition_id, 'pending')),
+      ...depsForMarket(),
       injectCustodyFault: (phase: 'transaction-opened' | 'before-commit' | 'after-commit') => {
         if (phase === 'before-commit' && ++beforeCommitCalls === 2) {
           throw new Error('injected CTF finalization rollback')
@@ -631,22 +909,19 @@ test('wallet.consolidateMarket keeps a finalized result recoverable after commit
     } finally {
       database.close()
     }
-    const recovery = await recoverPreparedWalletSends(
-      { walletSeedHex: '00'.repeat(64) },
-      {
-        getCustodyFence: () => {
-          if (activeFence === null) throw new Error('consolidation test custody fence is missing')
-          return activeFence
-        },
-        ctfConvert: async (_mintUrl, _request, outputsByCollection) =>
-          Object.fromEntries(
-            Object.entries(outputsByCollection).map(([collection, outputs]) => [
-              collection,
-              outputs.map((output) => signedProofFromOutput(output)),
-            ]),
-          ),
+    const recovery = await recoverPreparedWalletSends({
+      getCustodyFence: () => {
+        if (activeFence === null) throw new Error('consolidation test custody fence is missing')
+        return activeFence
       },
-    )
+      ctfConvert: async (_mintUrl, _request, outputsByCollection) =>
+        Object.fromEntries(
+          Object.entries(outputsByCollection).map(([collection, outputs]) => [
+            collection,
+            outputs.map((output) => signedProofFromOutput(output)),
+          ]),
+        ),
+    })
     assert.deepEqual(recovery, { recovered: [operationId], pending: [] })
   })
 })
@@ -662,7 +937,7 @@ test('wallet recovery replays durable CTF result after an after-commit fault', a
           params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
         },
         {
-          ...depsForMarket(market(registrations.cond2.condition_id, 'pending')),
+          ...depsForMarket(),
           injectCustodyFault: (phase) => {
             if (phase === 'after-commit' && ++afterCommitCalls === 2) {
               throw new Error('injected CTF finalization after-commit fault')
@@ -678,33 +953,29 @@ test('wallet recovery replays durable CTF result after an after-commit fault', a
     const operationId = Object.keys(committed.proofOperations)[0]
     assert.ok(operationId)
     assert.equal(committed.proofOperations[operationId]?.state, 'completed')
-    committed.wallet.proofs = []
-    await writeState(committed)
 
     let mintCalls = 0
     let resolverCalls = 0
-    const recovery = await recoverPreparedWalletSends(
-      { walletSeedHex: '00'.repeat(64) },
-      {
-        getCustodyFence: () => {
-          if (activeFence === null) throw new Error('consolidation test custody fence is missing')
-          return activeFence
-        },
-        resolveMintKeysByKeyset: async () => {
-          resolverCalls += 1
-          throw new Error('after-commit replay must not resolve mint keys')
-        },
-        resolveDurableCustodyKeysets: async () => {
-          resolverCalls += 1
-          throw new Error('after-commit replay must not resolve custody keysets')
-        },
-        ctfConvert: async () => {
-          mintCalls += 1
-          throw new Error('after-commit replay must not call the mint')
-        },
+    const recovery = await recoverPreparedWalletSends({
+      getCustodyFence: () => {
+        if (activeFence === null) throw new Error('consolidation test custody fence is missing')
+        return activeFence
       },
-    )
-    assert.deepEqual(recovery, { recovered: [operationId], pending: [] })
+      resolveMintKeysByKeyset: async () => {
+        resolverCalls += 1
+        throw new Error('after-commit replay must not resolve mint keys')
+      },
+      resolveDurableCustodyKeysets: async () => {
+        resolverCalls += 1
+        throw new Error('after-commit replay must not resolve custody keysets')
+      },
+      ctfConvert: async () => {
+        mintCalls += 1
+        throw new Error('after-commit replay must not call the mint')
+      },
+    })
+    // The fault came after the commit, so custody shows the applied result as final.
+    assert.deepEqual(recovery, { recovered: [], pending: [] })
     assert.equal(mintCalls, 0)
     assert.equal(resolverCalls, 0)
     assertWalletProofs(await readState(), {
@@ -713,18 +984,15 @@ test('wallet recovery replays durable CTF result after an after-commit fault', a
       spent: ['secret-not-a', 'secret-not-b'],
     })
     await assertConsolidatedCustody({ spent: 2, retained: 2 })
-    const retry = await recoverPreparedWalletSends(
-      { walletSeedHex: '00'.repeat(64) },
-      {
-        getCustodyFence: () => {
-          if (activeFence === null) throw new Error('consolidation test custody fence is missing')
-          return activeFence
-        },
-        ctfConvert: async () => {
-          throw new Error('after-commit retry must not call the mint')
-        },
+    const retry = await recoverPreparedWalletSends({
+      getCustodyFence: () => {
+        if (activeFence === null) throw new Error('consolidation test custody fence is missing')
+        return activeFence
       },
-    )
+      ctfConvert: async () => {
+        throw new Error('after-commit retry must not call the mint')
+      },
+    })
     assert.deepEqual(retry, { recovered: [], pending: [] })
   })
 })
@@ -739,7 +1007,7 @@ test('wallet recovery sweep resumes prepared CTF consolidation operations', asyn
           params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
         },
         {
-          ...depsForMarket(market(registrations.cond2.condition_id, 'pending')),
+          ...depsForMarket(),
           ctfConvert: async () => {
             throw new Error('uncertain mint transport')
           },
@@ -754,41 +1022,38 @@ test('wallet recovery sweep resumes prepared CTF consolidation operations', asyn
     assert.equal(prepared.proofOperations[operationId]?.state, 'prepared')
 
     let ctfConvertCalls = 0
-    const recovery = await recoverPreparedWalletSends(
-      { walletSeedHex: '00'.repeat(64) },
-      {
-        getCustodyFence: () => {
-          if (activeFence === null) throw new Error('consolidation test custody fence is missing')
-          return activeFence
-        },
-        resolveMintKeysByKeyset: async (_mintUrl: string, keysetIds: string[]) =>
-          Object.fromEntries(keysetIds.map((id) => [id, fakeMintKeys(id)])),
-        resolveDurableCustodyKeysets: async (_mintUrl, keysetIds) =>
-          keysetIds.map((id) => ({
-            canonicalMintUrl: MINT_URL,
-            id,
-            unit: 'msat',
-            keys: fakeMintKeys(id).keys,
-            inputFeePpk: 1,
-            finalExpiry: null,
-            identity: { kind: 'regular' as const },
-          })),
-        ctfConvert: async (mintUrl, request, outputsByCollection) => {
-          ctfConvertCalls += 1
-          assert.equal(mintUrl, MINT_URL)
-          assert.equal(request.condition_id, registrations.cond2.condition_id)
-          assert.deepEqual(Object.keys(request.inputs).sort(), ['A|C', 'B|C'])
-          assert.deepEqual(Object.keys(request.outputs).sort(), [COLLATERAL_COLLECTION, 'C'])
-          assert.deepEqual(Object.keys(outputsByCollection).sort(), [COLLATERAL_COLLECTION, 'C'])
-          return Object.fromEntries(
-            Object.entries(outputsByCollection).map(([collection, outputs]) => [
-              collection,
-              outputs.map((output) => signedProofFromOutput(output)),
-            ]),
-          )
-        },
+    const recovery = await recoverPreparedWalletSends({
+      getCustodyFence: () => {
+        if (activeFence === null) throw new Error('consolidation test custody fence is missing')
+        return activeFence
       },
-    )
+      resolveMintKeysByKeyset: async (_mintUrl: string, keysetIds: string[]) =>
+        Object.fromEntries(keysetIds.map((id) => [id, fakeMintKeys(id)])),
+      resolveDurableCustodyKeysets: async (_mintUrl, keysetIds) =>
+        keysetIds.map((id) => ({
+          canonicalMintUrl: MINT_URL,
+          id,
+          unit: 'msat',
+          keys: fakeMintKeys(id).keys,
+          inputFeePpk: 1,
+          finalExpiry: null,
+          identity: { kind: 'regular' as const },
+        })),
+      ctfConvert: async (mintUrl, request, outputsByCollection) => {
+        ctfConvertCalls += 1
+        assert.equal(mintUrl, MINT_URL)
+        assert.equal(request.condition_id, registrations.cond2.condition_id)
+        assert.deepEqual(Object.keys(request.inputs).sort(), ['A|C', 'B|C'])
+        assert.deepEqual(Object.keys(request.outputs).sort(), [COLLATERAL_COLLECTION, 'C'])
+        assert.deepEqual(Object.keys(outputsByCollection).sort(), [COLLATERAL_COLLECTION, 'C'])
+        return Object.fromEntries(
+          Object.entries(outputsByCollection).map(([collection, outputs]) => [
+            collection,
+            outputs.map((output) => signedProofFromOutput(output)),
+          ]),
+        )
+      },
+    })
 
     assert.deepEqual(recovery, {
       recovered: [operationId],
@@ -816,7 +1081,7 @@ for (const commitTiming of ['during-retry', 'after-retry'] as const) {
             params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
           },
           {
-            ...depsForMarket(market(registrations.cond2.condition_id, 'pending')),
+            ...depsForMarket(),
             ctfConvert: async () => {
               throw new Error('local response lost after mint commit')
             },
@@ -837,18 +1102,14 @@ for (const commitTiming of ['during-retry', 'after-retry'] as const) {
           if (activeFence === null) throw new Error('consolidation test custody fence is missing')
           return activeFence
         },
-        createCashuWallet: () => ({
-          loadMint: async () => undefined,
-          receive: async () => [],
-          send: async () => ({ keep: [], send: [] }),
-          checkProofsStates: async (proofs: Array<Pick<Proof, 'id' | 'secret'>>) => {
+        createCashuMint: () =>
+          stateMint((Ys) => {
             stateChecks += 1
             const unspentChecks = commitTiming === 'after-retry' ? 2 : 1
             const state =
               stateChecks <= unspentChecks ? CheckStateEnum.UNSPENT : CheckStateEnum.SPENT
-            return proofs.map(() => ({ state }))
-          },
-        }),
+            return Ys.map((Y) => mintState(Y, state))
+          }),
         ctfConvert: async () => {
           recoveryMintCalls += 1
           throw new MintOperationError(11001, 'already spent after committed mint')
@@ -863,19 +1124,13 @@ for (const commitTiming of ['during-retry', 'after-retry'] as const) {
             ]),
           )
         },
-      } satisfies Parameters<typeof recoverPreparedWalletSends>[1]
-      let recovery = await recoverPreparedWalletSends(
-        { walletSeedHex: '00'.repeat(64) },
-        recoveryDeps,
-      )
+      } satisfies Parameters<typeof recoverPreparedWalletSends>[0]
+      let recovery = await recoverPreparedWalletSends(recoveryDeps)
       if (commitTiming === 'after-retry') {
         assert.deepEqual(recovery.recovered, [])
         assert.equal(recovery.pending.length, 1)
         assert.equal((await readState())?.proofOperations[operationId]?.state, 'prepared')
-        recovery = await recoverPreparedWalletSends(
-          { walletSeedHex: '00'.repeat(64) },
-          recoveryDeps,
-        )
+        recovery = await recoverPreparedWalletSends(recoveryDeps)
       }
       assert.deepEqual(recovery, { recovered: [operationId], pending: [] })
       assert.equal(recoveryMintCalls, 1)
@@ -885,18 +1140,15 @@ for (const commitTiming of ['during-retry', 'after-retry'] as const) {
         outcomes: { C: 2 },
         spent: ['secret-not-a', 'secret-not-b'],
       })
-      const retry = await recoverPreparedWalletSends(
-        { walletSeedHex: '00'.repeat(64) },
-        {
-          getCustodyFence: () => {
-            if (activeFence === null) throw new Error('consolidation test custody fence is missing')
-            return activeFence
-          },
-          ctfConvert: async () => {
-            throw new Error('exactly-once recovery called mint again')
-          },
+      const retry = await recoverPreparedWalletSends({
+        getCustodyFence: () => {
+          if (activeFence === null) throw new Error('consolidation test custody fence is missing')
+          return activeFence
         },
-      )
+        ctfConvert: async () => {
+          throw new Error('exactly-once recovery called mint again')
+        },
+      })
       assert.deepEqual(retry, { recovered: [], pending: [] })
       assert.equal((await readState())?.proofOperations[operationId]?.state, 'completed')
       assert.deepEqual(persistedOutputs, prepared.proofOperations[operationId]!.outputs)
@@ -904,54 +1156,129 @@ for (const commitTiming of ['during-retry', 'after-retry'] as const) {
   })
 }
 
-test('wallet recovery sweep finalizes completed CTF consolidation operations', async () => {
-  await withDaemonHome(async () => {
-    await seedWallet([proofRecord(2, 'B|C', 'not-a'), proofRecord(2, 'A|C', 'not-b')])
-    const response = await dispatch(
-      {
-        method: 'wallet.consolidateMarket',
-        params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
-      },
-      depsForMarket(market(registrations.cond2.condition_id, 'pending')),
-    )
-    assert.equal(response.ok, true)
-    const completed = await readState()
-    assert.ok(completed)
-    const operationId = Object.keys(completed.proofOperations)[0]
-    assert.ok(operationId)
-    assert.equal(completed.proofOperations[operationId]?.state, 'completed')
-    completed.wallet.proofs = []
-    await writeState(completed)
+// Raw mint responses for the two prepared consolidation inputs that do not
+// hold each exact input Y once. A positional reading of most cases would
+// replay or restore.
+const MISMATCHED_CONSOLIDATION_READINGS: ReadonlyArray<
+  readonly [string, (Ys: readonly string[]) => unknown[]]
+> = [
+  ['missing', ([first]) => [mintState(first!, CheckStateEnum.SPENT)]],
+  [
+    'extra',
+    (Ys) => [
+      ...Ys.map((Y) => mintState(Y, CheckStateEnum.SPENT)),
+      mintState(FOREIGN_Y, CheckStateEnum.SPENT),
+    ],
+  ],
+  [
+    'duplicate',
+    ([first]) => [mintState(first!, CheckStateEnum.SPENT), mintState(first!, CheckStateEnum.SPENT)],
+  ],
+  [
+    'conflicting duplicate',
+    ([first]) => [
+      mintState(first!, CheckStateEnum.UNSPENT),
+      mintState(first!, CheckStateEnum.SPENT),
+    ],
+  ],
+  [
+    'foreign',
+    ([first]) => [
+      mintState(first!, CheckStateEnum.SPENT),
+      mintState(FOREIGN_Y, CheckStateEnum.SPENT),
+    ],
+  ],
+]
 
-    const recovery = await recoverPreparedWalletSends(
-      { walletSeedHex: '00'.repeat(64) },
-      {
+for (const [name, read] of MISMATCHED_CONSOLIDATION_READINGS) {
+  test(`wallet recovery keeps a prepared CTF consolidation pending when its reading is ${name}`, async () => {
+    await withDaemonHome(async () => {
+      await seedWallet([proofRecord(2, 'B|C', 'not-a'), proofRecord(2, 'A|C', 'not-b')])
+      await assert.rejects(
+        dispatch(
+          {
+            method: 'wallet.consolidateMarket',
+            params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
+          },
+          {
+            ...depsForMarket(),
+            ctfConvert: async () => {
+              throw new Error('local response lost')
+            },
+          },
+        ),
+        /CTF consolidation mint result is uncertain/,
+      )
+      const operationId = Object.keys((await readState())!.proofOperations)[0]!
+      let mintCalls = 0
+      let restoreCalls = 0
+
+      const recovery = await recoverPreparedWalletSends({
         getCustodyFence: () => {
           if (activeFence === null) throw new Error('consolidation test custody fence is missing')
           return activeFence
         },
-        resolveMintKeysByKeyset: async (_mintUrl: string, keysetIds: string[]) =>
-          Object.fromEntries(keysetIds.map((id) => [id, fakeMintKeys(id)])),
-        resolveDurableCustodyKeysets: async (_mintUrl, keysetIds) =>
-          keysetIds.map((id) => ({
-            canonicalMintUrl: MINT_URL,
-            id,
-            unit: 'msat',
-            keys: fakeMintKeys(id).keys,
-            inputFeePpk: 1,
-            finalExpiry: null,
-            identity: { kind: 'regular' as const },
-          })),
+        createCashuMint: () => stateMint(read),
         ctfConvert: async () => {
-          throw new Error('completed operation should not call ctfConvert')
+          mintCalls += 1
+          throw new Error('a mismatched reading must not replay the request')
         },
-      },
-    )
+        restoreOutputGroups: async () => {
+          restoreCalls += 1
+          throw new Error('a mismatched reading must not restore outputs')
+        },
+      })
 
-    assert.deepEqual(recovery, {
-      recovered: [operationId],
-      pending: [],
+      assert.deepEqual(recovery.recovered, [])
+      assert.equal(recovery.pending.length, 1)
+      assert.equal(mintCalls, 0)
+      assert.equal(restoreCalls, 0)
+      assert.equal((await readState())?.proofOperations[operationId]?.state, 'prepared')
     })
+  })
+}
+
+test('wallet recovery restores a prepared CTF consolidation from a reordered spent reading', async () => {
+  await withDaemonHome(async () => {
+    await seedWallet([proofRecord(2, 'B|C', 'not-a'), proofRecord(2, 'A|C', 'not-b')])
+    await assert.rejects(
+      dispatch(
+        {
+          method: 'wallet.consolidateMarket',
+          params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
+        },
+        {
+          ...depsForMarket(),
+          ctfConvert: async () => {
+            throw new Error('local response lost after mint commit')
+          },
+        },
+      ),
+      /CTF consolidation mint result is uncertain/,
+    )
+    const operationId = Object.keys((await readState())!.proofOperations)[0]!
+
+    const recovery = await recoverPreparedWalletSends({
+      getCustodyFence: () => {
+        if (activeFence === null) throw new Error('consolidation test custody fence is missing')
+        return activeFence
+      },
+      // The mint lists the states in reverse input order.
+      createCashuMint: () =>
+        stateMint((Ys) => Ys.map((Y) => mintState(Y, CheckStateEnum.SPENT)).reverse()),
+      ctfConvert: async () => {
+        throw new Error('a spent reading must not replay the request')
+      },
+      restoreOutputGroups: async (_mintUrl, outputs) =>
+        Object.fromEntries(
+          Object.entries(deserializeOutputGroups(outputs)).map(([collection, groupOutputs]) => [
+            collection,
+            groupOutputs.map((output) => signedProofFromOutput(output)),
+          ]),
+        ),
+    })
+
+    assert.deepEqual(recovery, { recovered: [operationId], pending: [] })
     assertWalletProofs(await readState(), {
       sats: 1,
       outcomes: { C: 2 },
@@ -960,7 +1287,126 @@ test('wallet recovery sweep finalizes completed CTF consolidation operations', a
   })
 })
 
-test('wallet recovery preserves committed CTF custody when the wallet projection is stale', async () => {
+test('wallet recovery sweep leaves an applied CTF consolidation unchanged', async () => {
+  await withDaemonHome(async () => {
+    await seedWallet([proofRecord(2, 'B|C', 'not-a'), proofRecord(2, 'A|C', 'not-b')])
+    const response = await dispatch(
+      {
+        method: 'wallet.consolidateMarket',
+        params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
+      },
+      depsForMarket(),
+    )
+    assert.equal(response.ok, true)
+    const completed = await readState()
+    assert.ok(completed)
+    const operationId = Object.keys(completed.proofOperations)[0]
+    assert.ok(operationId)
+    assert.equal(completed.proofOperations[operationId]?.state, 'completed')
+
+    const recovery = await recoverPreparedWalletSends({
+      getCustodyFence: () => {
+        if (activeFence === null) throw new Error('consolidation test custody fence is missing')
+        return activeFence
+      },
+      resolveMintKeysByKeyset: async (_mintUrl: string, keysetIds: string[]) =>
+        Object.fromEntries(keysetIds.map((id) => [id, fakeMintKeys(id)])),
+      resolveDurableCustodyKeysets: async (_mintUrl, keysetIds) =>
+        keysetIds.map((id) => ({
+          canonicalMintUrl: MINT_URL,
+          id,
+          unit: 'msat',
+          keys: fakeMintKeys(id).keys,
+          inputFeePpk: 1,
+          finalExpiry: null,
+          identity: { kind: 'regular' as const },
+        })),
+      ctfConvert: async () => {
+        throw new Error('completed operation should not call ctfConvert')
+      },
+    })
+
+    assert.deepEqual(recovery, { recovered: [], pending: [] })
+    assertWalletProofs(await readState(), {
+      sats: 1,
+      outcomes: { C: 2 },
+      spent: ['secret-not-a', 'secret-not-b'],
+    })
+  })
+})
+
+test('wallet recovery does not admit again a consolidation output that a later spend used', async () => {
+  await withDaemonHome(async () => {
+    await seedWallet([proofRecord(2, 'B|C', 'not-a'), proofRecord(2, 'A|C', 'not-b')])
+    const response = await dispatch(
+      {
+        method: 'wallet.consolidateMarket',
+        params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
+      },
+      depsForMarket(),
+    )
+    assert.equal(response.ok, true)
+    const completed = await readState()
+    assert.ok(completed)
+    const operation = Object.values(completed.proofOperations)[0]
+    assert.ok(operation)
+    const spentOutput = (operation.resultProofs?.[COLLATERAL_COLLECTION] ?? [])[0] as Proof
+    assert.ok(spentOutput)
+
+    // A later send spends the collateral output: custody marks it SPENT and the wallet drops it.
+    const fence = activeFence!
+    await withDurableCustodyUnitOfWork(
+      process.env.BITCASTER_DAEMON_HOME!,
+      fence,
+      Date.now(),
+      (database) => {
+        const custody = new DurableCustodySqliteStore(database)
+        const row = database
+          .prepare(
+            `SELECT proof_id AS proofId FROM custody_proofs
+             WHERE scope_id = ? AND keyset_id = ? AND amount = ? AND condition_id IS NULL`,
+          )
+          .get(fence.scopeId, spentOutput.id, amountToNumber(spentOutput.amount)) as
+          | { proofId: string }
+          | undefined
+        assert.ok(row)
+        const existing = custody.getProof(fence.scopeId, row.proofId)!
+        custody.putProofCas(
+          {
+            ...existing,
+            nut07State: 'SPENT',
+            selectability: 'spent',
+            revision: existing.revision + 1,
+            updatedAtMs: existing.updatedAtMs + 1,
+          },
+          existing.revision,
+        )
+      },
+    )
+    completed.wallet.proofs = completed.wallet.proofs.filter(
+      ({ proof }) => proof.secret !== spentOutput.secret,
+    )
+    await writeState(completed)
+    const before = (await readState())!.wallet.proofs.map(({ proof }) => proof.secret).sort()
+
+    const recovery = await recoverPreparedWalletSends({
+      getCustodyFence: () => fence,
+      ctfConvert: async () => {
+        throw new Error('a finalized consolidation must not call ctfConvert')
+      },
+    })
+
+    assert.deepEqual(recovery, { recovered: [], pending: [] })
+    assert.deepEqual(
+      (await readState())!.wallet.proofs.map(({ proof }) => proof.secret).sort(),
+      before,
+    )
+  })
+})
+
+// Custody applies a consolidation result and completes its target in one transaction.
+// A wallet row can then leave by a later spend, so recovery reads only the custody state.
+test('wallet recovery treats an applied CTF consolidation as final when the wallet projection differs', async () => {
   await withDaemonHome(async () => {
     const inputs = [proofRecord(2, 'B|C', 'not-a'), proofRecord(2, 'A|C', 'not-b')]
     await seedWallet(inputs)
@@ -969,7 +1415,7 @@ test('wallet recovery preserves committed CTF custody when the wallet projection
         method: 'wallet.consolidateMarket',
         params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
       },
-      depsForMarket(market(registrations.cond2.condition_id, 'pending')),
+      depsForMarket(),
     )
     assert.equal(response.ok, true)
     const completed = await readState()
@@ -985,34 +1431,29 @@ test('wallet recovery preserves committed CTF custody when the wallet projection
     completed.wallet.proofs = []
     await writeState(completed)
 
-    const initialRecovery = await recoverPreparedWalletSends(
-      { walletSeedHex: '00'.repeat(64) },
-      {
-        getCustodyFence: () => {
-          if (activeFence === null) throw new Error('consolidation test custody fence is missing')
-          return activeFence
-        },
-        resolveMintKeysByKeyset: async (_mintUrl: string, keysetIds: string[]) =>
-          Object.fromEntries(keysetIds.map((id) => [id, fakeMintKeys(id)])),
-        resolveDurableCustodyKeysets: async (_mintUrl, keysetIds) =>
-          keysetIds.map((id) => ({
-            canonicalMintUrl: MINT_URL,
-            id,
-            unit: 'msat',
-            keys: fakeMintKeys(id).keys,
-            inputFeePpk: 1,
-            finalExpiry: null,
-            identity: { kind: 'regular' as const },
-          })),
-        ctfConvert: async () => {
-          throw new Error('committed consolidation must not call ctfConvert')
-        },
+    const initialRecovery = await recoverPreparedWalletSends({
+      getCustodyFence: () => {
+        if (activeFence === null) throw new Error('consolidation test custody fence is missing')
+        return activeFence
       },
-    )
-    assert.deepEqual(initialRecovery, {
-      recovered: [operationId],
-      pending: [],
+      resolveMintKeysByKeyset: async (_mintUrl: string, keysetIds: string[]) =>
+        Object.fromEntries(keysetIds.map((id) => [id, fakeMintKeys(id)])),
+      resolveDurableCustodyKeysets: async (_mintUrl, keysetIds) =>
+        keysetIds.map((id) => ({
+          canonicalMintUrl: MINT_URL,
+          id,
+          unit: 'msat',
+          keys: fakeMintKeys(id).keys,
+          inputFeePpk: 1,
+          finalExpiry: null,
+          identity: { kind: 'regular' as const },
+        })),
+      ctfConvert: async () => {
+        throw new Error('committed consolidation must not call ctfConvert')
+      },
     })
+    assert.deepEqual(initialRecovery, { recovered: [], pending: [] })
+    assert.equal((await readState())?.wallet.proofs.length, 0)
 
     const committedState = await readState()
     assert.ok(committedState)
@@ -1055,34 +1496,28 @@ test('wallet recovery preserves committed CTF custody when the wallet projection
       },
     )
 
-    const retry = await recoverPreparedWalletSends(
-      { walletSeedHex: '00'.repeat(64) },
-      {
-        getCustodyFence: () => {
-          if (activeFence === null) throw new Error('consolidation test custody fence is missing')
-          return activeFence
-        },
-        resolveMintKeysByKeyset: async (_mintUrl: string, keysetIds: string[]) =>
-          Object.fromEntries(keysetIds.map((id) => [id, fakeMintKeys(id)])),
-        resolveDurableCustodyKeysets: async (_mintUrl, keysetIds) =>
-          keysetIds.map((id) => ({
-            canonicalMintUrl: MINT_URL,
-            id,
-            unit: 'msat',
-            keys: fakeMintKeys(id).keys,
-            inputFeePpk: 1,
-            finalExpiry: null,
-            identity: { kind: 'regular' as const },
-          })),
-        ctfConvert: async () => {
-          throw new Error('committed consolidation must not call ctfConvert')
-        },
+    const retry = await recoverPreparedWalletSends({
+      getCustodyFence: () => {
+        if (activeFence === null) throw new Error('consolidation test custody fence is missing')
+        return activeFence
       },
-    )
-    assert.deepEqual(retry, {
-      recovered: [operationId],
-      pending: [],
+      resolveMintKeysByKeyset: async (_mintUrl: string, keysetIds: string[]) =>
+        Object.fromEntries(keysetIds.map((id) => [id, fakeMintKeys(id)])),
+      resolveDurableCustodyKeysets: async (_mintUrl, keysetIds) =>
+        keysetIds.map((id) => ({
+          canonicalMintUrl: MINT_URL,
+          id,
+          unit: 'msat',
+          keys: fakeMintKeys(id).keys,
+          inputFeePpk: 1,
+          finalExpiry: null,
+          identity: { kind: 'regular' as const },
+        })),
+      ctfConvert: async () => {
+        throw new Error('committed consolidation must not call ctfConvert')
+      },
     })
+    assert.deepEqual(retry, { recovered: [], pending: [] })
 
     const database = await openDaemonStateSqlite(process.env.BITCASTER_DAEMON_HOME!)
     try {
@@ -1104,11 +1539,11 @@ test('wallet recovery preserves committed CTF custody when the wallet projection
     } finally {
       database.close()
     }
-    assert.equal((await readState())?.wallet.proofs.length, 2)
+    assert.equal((await readState())?.wallet.proofs.length, 0)
   })
 })
 
-test('wallet recovery replays applied conditional custody offline after keyset rotation', async () => {
+test('wallet recovery reads applied conditional custody offline after keyset rotation', async () => {
   await withDaemonHome(async () => {
     const conditionId = registrations.exact.condition_id
     const keysets = conditionalOutputKeysets(conditionId)
@@ -1125,35 +1560,30 @@ test('wallet recovery replays applied conditional custody offline after keyset r
     await seedWallet(records)
     const response = await dispatch(
       { method: 'wallet.consolidateMarket', params: { marketId: `${conditionId}-A`, type: 't2' } },
-      depsForMarket(market(conditionId, 'pending'), { conditionalConditionId: conditionId }),
+      depsForMarket({ conditionalConditionId: conditionId }),
     )
     assert.equal(response.ok, true)
     const completed = await readState()
     assert.ok(completed)
     const operationId = Object.keys(completed.proofOperations)[0]
     assert.ok(operationId)
-    completed.wallet.proofs = []
-    await writeState(completed)
 
-    const recovery = await recoverPreparedWalletSends(
-      { walletSeedHex: '00'.repeat(64) },
-      {
-        getCustodyFence: () => {
-          if (activeFence === null) throw new Error('consolidation test custody fence is missing')
-          return activeFence
-        },
-        resolveMintKeysByKeyset: async () => {
-          throw new Error('rotated keyset resolver must not be called for applied replay')
-        },
-        resolveDurableCustodyKeysets: async () => {
-          throw new Error('rotated custody keyset resolver must not be called for applied replay')
-        },
-        ctfConvert: async () => {
-          throw new Error('offline applied replay must not call the mint')
-        },
+    const recovery = await recoverPreparedWalletSends({
+      getCustodyFence: () => {
+        if (activeFence === null) throw new Error('consolidation test custody fence is missing')
+        return activeFence
       },
-    )
-    assert.deepEqual(recovery, { recovered: [operationId], pending: [] })
+      resolveMintKeysByKeyset: async () => {
+        throw new Error('rotated keyset resolver must not be called for applied replay')
+      },
+      resolveDurableCustodyKeysets: async () => {
+        throw new Error('rotated custody keyset resolver must not be called for applied replay')
+      },
+      ctfConvert: async () => {
+        throw new Error('offline applied replay must not call the mint')
+      },
+    })
+    assert.deepEqual(recovery, { recovered: [], pending: [] })
     assertWalletProofs(await readState(), {
       sats: 1,
       outcomes: { C: 2 },
@@ -1193,9 +1623,12 @@ async function withDaemonHome(run: () => Promise<void>): Promise<void> {
   }
 }
 
-async function seedWallet(records: ReturnType<typeof proofRecord>[]): Promise<void> {
+async function seedWallet(
+  records: ReturnType<typeof proofRecord>[],
+  outsideCustody: ReturnType<typeof proofRecord>[] = [],
+): Promise<void> {
   const state = emptyDaemonState()
-  state.wallet.proofs.push(...records)
+  state.wallet.proofs.push(...records, ...outsideCustody)
   await writeState(state)
   await seedCustodyRows(records)
 }
@@ -1243,7 +1676,9 @@ async function seedCustodyRows(records: ReturnType<typeof proofRecord>[]): Promi
   )
 }
 
-function depsForMarket(marketResponse: unknown, options: { conditionalConditionId?: string } = {}) {
+function depsForMarket(
+  options: { conditionalConditionId?: string; mintAttestation?: Record<string, unknown> } = {},
+) {
   const conditionalConditionId = options.conditionalConditionId
   const keysets =
     conditionalConditionId === undefined ? null : conditionalOutputKeysets(conditionalConditionId)
@@ -1252,13 +1687,24 @@ function depsForMarket(marketResponse: unknown, options: { conditionalConditionI
       const id = String(input).split('/').at(-1)
       const registration = Object.values(registrations).find((item) => item.condition_id === id)
       assert.ok(registration, 'fixture must request the intended registered condition')
-      return new Response(JSON.stringify(registration), { status: 200 })
+      return new Response(
+        JSON.stringify({
+          ...registration,
+          ...(options.mintAttestation === undefined
+            ? {}
+            : { attestation: options.mintAttestation }),
+        }),
+        { status: 200 },
+      )
     },
     getCustodyFence: () => {
       if (activeFence === null) throw new Error('consolidation test custody fence is missing')
       return activeFence
     },
-    createEngineClient: () => fakeEngine(marketResponse),
+    // A consolidation reads the mint. Each engine call fails.
+    createEngineClient: (): EngineClientLike => {
+      throw new Error('a consolidation does not read the engine')
+    },
     resolveInputFeePpkByKeyset: async (_mintUrl: string, keysetIds: string[]) =>
       Object.fromEntries(keysetIds.map((id) => [id, 1])),
     resolveOutputKeysetByCollection: async () => keysets ?? outputKeysets(),
@@ -1307,45 +1753,17 @@ function depsForMarket(marketResponse: unknown, options: { conditionalConditionI
   }
 }
 
-function stateReportingWallet(state: CheckStateEnum) {
+const FOREIGN_Y = hashToCurve(new TextEncoder().encode('secret-foreign')).toHex(true)
+
+/** A mint client whose NUT-07 check answers each request with a raw response. */
+function stateMint(respond: (Ys: readonly string[]) => unknown[]) {
   return {
-    loadMint: async () => undefined,
-    receive: async () => [],
-    send: async () => ({ keep: [], send: [] }),
-    checkProofsStates: async (proofs: Array<Pick<Proof, 'id' | 'secret'>>) =>
-      proofs.map(() => ({ state })),
-  }
+    check: async ({ Ys }: { Ys: string[] }) => ({ states: respond(Ys) }),
+  } as never
 }
 
-function fakeEngine(marketResponse: unknown): EngineClientLike {
-  return {
-    async submitOrder() {
-      throw new Error('submitOrder not used')
-    },
-    async getOrderStatus() {
-      throw new Error('getOrderStatus not used')
-    },
-    async cancelOrder() {
-      throw new Error('cancelOrder not used')
-    },
-    async getOrderBook() {
-      throw new Error('getOrderBook not used')
-    },
-    async queryMarkets() {
-      return { markets: [marketResponse] }
-    },
-    async getMarket() {
-      return marketResponse
-    },
-  }
-}
-
-function market(conditionId: string, status: string): unknown {
-  return {
-    conditionId,
-    status,
-    outcomes: ['A', 'B', 'C'],
-  }
+function mintState(Y: string, state: CheckStateEnum) {
+  return { Y, state, witness: null }
 }
 
 function outputKeysets(): Record<string, string> {
@@ -1620,10 +2038,7 @@ for (const strategy of ['t1', 't2', 't3'] as const)
         let checked = 0
         let expectedPoints: ReturnType<typeof outputPoints> = []
         let submitted = 0
-        const deps = depsForMarket(
-          market(condition, 'pending'),
-          conditional ? { conditionalConditionId: condition } : {},
-        )
+        const deps = depsForMarket(conditional ? { conditionalConditionId: condition } : {})
         const response = await dispatch(
           {
             method: 'wallet.consolidateMarket',
@@ -1720,7 +2135,7 @@ test('market consolidation preparation rollback preserves every money row and pa
           params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
         },
         {
-          ...depsForMarket(market(registrations.cond2.condition_id, 'pending')),
+          ...depsForMarket(),
           injectCustodyFault: (phase) => {
             if (phase === 'before-commit') {
               hit++
@@ -1753,7 +2168,7 @@ test('market consolidation counter conflicts share one three-attempt budget and 
           params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
         },
         {
-          ...depsForMarket(market(registrations.cond2.condition_id, 'pending')),
+          ...depsForMarket(),
           observeMarketConsolidationPrepared: async ({ outputsByCollection }) => {
             drafts++
             const id = Object.values(outputsByCollection)[0]![0]!.blindedMessage.id
@@ -1784,7 +2199,7 @@ test('market consolidation counter conflicts share one three-attempt budget and 
 test('market consolidation lost COMMIT reply recovers exact committed outputs without another allocation', async () => {
   await withDaemonHome(async () => {
     await seedWallet([proofRecord(2, 'B|C', 'not-a'), proofRecord(2, 'A|C', 'not-b')])
-    const base = depsForMarket(market(registrations.cond2.condition_id, 'pending'))
+    const base = depsForMarket()
     let fault = 0
     let drafts = 0
     let calls = 0
@@ -1795,7 +2210,8 @@ test('market consolidation lost COMMIT reply recovers exact committed outputs wi
       },
       {
         ...base,
-        createCashuWallet: () => stateReportingWallet(CheckStateEnum.UNSPENT),
+        createCashuMint: () =>
+          stateMint((Ys) => Ys.map((Y) => mintState(Y, CheckStateEnum.UNSPENT))),
         observeMarketConsolidationPrepared: async () => {
           drafts++
         },
@@ -1821,7 +2237,7 @@ test('market consolidation lost COMMIT reply recovers exact committed outputs wi
 test('market consolidation competing committed winner supplies exact saved outputs, never discarded draft', async () => {
   await withDaemonHome(async () => {
     await seedWallet([proofRecord(2, 'B|C', 'not-a'), proofRecord(2, 'A|C', 'not-b')])
-    const base = depsForMarket(market(registrations.cond2.condition_id, 'pending'))
+    const base = depsForMarket()
     const request = {
       method: 'wallet.consolidateMarket',
       params: { marketId: `${registrations.cond2.condition_id}-A`, type: 't2' },
@@ -1832,7 +2248,7 @@ test('market consolidation competing committed winner supplies exact saved outpu
     let observed = 0
     const response = await dispatch(request, {
       ...base,
-      createCashuWallet: () => stateReportingWallet(CheckStateEnum.UNSPENT),
+      createCashuMint: () => stateMint((Ys) => Ys.map((Y) => mintState(Y, CheckStateEnum.UNSPENT))),
       observeMarketConsolidationPrepared: async ({ outputsByCollection }) => {
         observed++
         losing = outputPoints(outputsByCollection)

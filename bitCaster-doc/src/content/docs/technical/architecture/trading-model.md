@@ -186,8 +186,8 @@ The engine can group one or more fills into one atomic settlement group.
 conversion for the group. The current product supports complementary, mint,
 and merge conversion. A merge match pairs a sell with a sell of the
 complementary outcome set, and the mint merges the two positions into
-collateral. This API version reports a merge match as `Complementary`, with the
-taker's token side and execution price. A later engine version reports `Merge`.
+collateral. The fill of a merge match has the path `Merge`, with the taker's
+token side and execution price.
 
 Mint confirmation returns exact result entries. Clients retain their submitted
 operations and confirmed results. They can recover those exact records after a
@@ -282,15 +282,6 @@ and expiry. This optional wait does not guarantee acceptance or settlement.
 It does not change the client's retry limits below. A disconnect stops further
 retries; it does not cancel an order that was already accepted.
 
-For a batch, the server can retry the same batch only when every submitted
-item was refused before acceptance because quotes were refreshing. It rechecks
-the market and the original authorizations before retrying. All server waits
-share the original request budget of at most five seconds and four attempts.
-A partial success or another refusal does not trigger a whole-batch retry.
-The server does not extend price limits, consent, or expiry. If the quote wait
-ends without acceptance, the batch reports `authorityUnavailable` for the
-remaining current items. This does not guarantee a fill.
-
 The GUI and CLI can wait when the engine refuses the order before acceptance
 with the exact `order-quotes-refreshing` problem or with `order-book-conflict`.
 Neither refusal commits anything. The client sends the same serialized request
@@ -340,3 +331,10 @@ repair. These reads do not resubmit an order.
 A successful response with zero depth remains valid, including for a closed
 market. A previous snapshot is display data only. Obtain a current order
 preview and submit through normal order admission before trading.
+
+The outcome name in `{marketId}` is case-sensitive. When the condition is
+registered but has no outcome with that exact name, the read returns HTTP 404
+with code `order-market-not-found` and type `/errors/order-market-not-found`.
+The resting-order list and the market metadata reads of the same `{marketId}`
+return the same response. A retry with the same `{marketId}` gets the same
+response.

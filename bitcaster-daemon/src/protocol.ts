@@ -294,7 +294,6 @@ export type DaemonCommand =
   | { method: 'wallet.reclaim'; params: { transferId: string } }
   | { method: 'wallet.splitCompleteSet'; params: WalletSplitCompleteSetParams }
   | { method: 'wallet.consolidateMarket'; params: WalletConsolidateMarketParams }
-  | { method: 'wallet.consolidateProofs'; params?: undefined }
   | { method: 'wallet.retireCondition'; params: WalletRetireConditionParams }
   | { method: 'wallet.claimPosition'; params: WalletClaimPositionParams }
   | { method: 'wallet.removePreview'; params: WalletClaimPositionParams }
@@ -303,6 +302,7 @@ export type DaemonCommand =
   | { method: 'wallet.activity'; params?: WalletActivityParams }
   | { method: 'wallet.activity-sync'; params?: WalletActivitySyncParams }
   | { method: 'wallet.recover'; params?: undefined }
+  | { method: 'wallet.backup.status'; params?: undefined }
   | { method: 'order.submit'; params: SubmitOrderParams }
   | { method: 'order.fee-preview'; params: OrderDraftParams }
   | { method: 'order.status'; params: { marketId: string; orderId: string } }
@@ -522,10 +522,32 @@ export interface DaemonResponse<T = unknown> {
   code?: string
   /** The coded mint refusal that ended an order attempt. */
   mintError?: { code: number; detail: string }
+  /** The keys of the settings that differ, for `daemon-settings-mismatch`. It holds no value. */
+  settings?: string[]
   clientOrderId?: string
   operationId?: string
   orderId?: string
+  /** Warnings about the held funds of the profile. A response with no warning omits it. */
+  warnings?: DaemonWarning[]
 }
+
+/** The warning code of a held conditional keyset whose final expiry is near. */
+export const CONDITIONAL_KEYSET_FINAL_EXPIRY_WARNING_CODE = 'conditional-keyset-final-expiry-soon'
+
+/**
+ * A held conditional keyset reaches its NUT-02 `final_expiry` in less than
+ * 7 days, or is past it. After that time the mint does not have to honor its
+ * proofs. The warning holds no amount and no proof secret.
+ */
+export interface ConditionalKeysetFinalExpiryWarning {
+  code: typeof CONDITIONAL_KEYSET_FINAL_EXPIRY_WARNING_CODE
+  conditionId: string
+  keysetId: string
+  /** The `final_expiry` of the keyset as an ISO 8601 UTC time. */
+  finalExpiryAt: string
+}
+
+export type DaemonWarning = ConditionalKeysetFinalExpiryWarning
 
 export interface DaemonHealth {
   status: 'ok'

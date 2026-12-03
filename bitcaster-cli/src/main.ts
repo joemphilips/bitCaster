@@ -15,19 +15,18 @@ import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, existsSync } from 'node:fs'
 import { open, readFile } from 'node:fs/promises'
-import { normalize } from 'node:path'
+import { normalize, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { stdin as input, stdout as output } from 'node:process'
-import { createInterface } from 'node:readline/promises'
+import { stdout as output } from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { BitcasterEngineClient, EngineClientError } from '@bitcaster-market/client-sdk/engineClient'
 import { ASSET_MONITORING_ASSETS_MAX } from '@bitcaster-market/client-sdk/assetMonitoring'
 import { decodeCtfRangeOrderFeeFacts } from '@bitcaster-market/client-sdk/ctfRangeOrderFeeComposition'
 import { isKind89NostrEvent } from '@bitcaster-market/client-sdk/marketLifecycle'
+import { checkMarketThumbnailFile } from '@bitcaster-market/client-sdk/marketThumbnailFile'
 import {
   isLoopbackHttpUrl,
-  normalizeEndpointUrl,
   validateMarketCreateEngineUrl,
 } from '@bitcaster-market/client-sdk/engineUrlSecurity'
 import { parseSatsToMsat } from '@bitcaster-market/client-sdk/marketUnits'
@@ -58,10 +57,25 @@ import {
 import { Command, CommanderError, Option } from 'commander'
 import { decodeOrderQuotePaymentBounds } from '@bitcaster-market/client-sdk/tradeTicket'
 import { configureDataDir, dataDir } from '@bitcaster-market/daemon/dataDir'
+import { RECOVERY_INDEX_DISABLED } from '@bitcaster-market/daemon/nativeConfig'
+import {
+  NATIVE_SETTING_KEYS,
+  isNativeSettingKey,
+  nativeSettingEnvironmentVariable,
+  nativeSettingOptionFlag,
+  nativeSettingOptionHelp,
+  parseNativeSettingEnvironment,
+  parseNativeSettingOptions,
+  type NativeSettingOverrides,
+  type NativeSettingTexts,
+  type ResolvedNativeSettings,
+} from '@bitcaster-market/daemon/nativeConfigLayers'
 import {
   callDaemon,
+  configureDaemonLaunchSettings,
   daemonLogPath,
   DaemonNotReachableError,
+  daemonSocketPath,
   isNetworkFailure,
   preventDaemonAutoStart,
   restartDaemon,
@@ -78,14 +92,20 @@ import {
 } from './dryRunPolicy.ts'
 import {
   configFilePath,
-  validateConfigUpdate,
   readConfig,
-  updateConfig,
-  type CliConfig,
+  resolveCliSettings,
+  validateConfigSettingsWrite,
+  writeConfigSettings,
 } from './config.ts'
+import {
+  configureEngineUrlTrust,
+  ensureListedEngineUrlTrusted,
+  trustWrittenEngineUrl,
+} from './engineUrlTrust.ts'
 import { registerSignerCommands } from './signerCommands.ts'
 import { registerLikedMarketCommands } from './likedMarketCommands.ts'
 import {
+  CONDITIONAL_KEYSET_FINAL_EXPIRY_WARNING_CODE,
   DAEMON_ACTIVITY_PAGE_SIZE_MAX,
   DAEMON_MARKET_WATCH_CONDITIONS_MAX,
   validateDaemonWatchCommand,
@@ -98,6 +118,7 @@ import { readCliVersion } from './version.ts'
 import type {
   DaemonCommand,
   DaemonResponse,
+  DaemonWarning,
   MarketCloseParams,
   MarketCreateParams,
   MarketCreateNativeParams,
@@ -116,6 +137,11 @@ const execFileAsync = promisify(execFile)
 const cliVersionText = readCliVersion(new URL('../', import.meta.url))
 let globalEngineUrl: string | undefined
 let globalMintUrl: string | undefined
+let globalSettings: ResolvedNativeSettings | undefined
+// The option values of `config set` and `daemon config` are values to write, not a layer.
+let globalConfigWrite: NativeSettingOverrides = {}
+// On `config set`, `--trust-engine-url` trusts only the engine URL that it writes.
+let globalTrustWrittenEngineUrl = false
 let globalDryRun = false
 let globalJson = false
 
@@ -132,6 +158,8 @@ const TOKEN_FILE_READ_CHUNK_BYTES = 64 * 1_024
 const NATIVE_REQUEST_ID_BYTES_MAX = 256
 const NATIVE_REQUEST_CURSOR_BYTES_MAX = 4 * 1_024
 const NATIVE_REQUEST_PAGE_SIZE_MAX = 256
+const THUMBNAIL_OPTION_HELP =
+  'Image file: JPEG, PNG, or WebP, at most 5 MiB. A relative path starts at the current directory'
 
 await main()
 
@@ -141,27 +169,63 @@ async function main(): Promise<void> {
     .name('bitcaster-cli')
     .description('Command-line client for bitCaster markets.')
     .version(cliVersionText, '-V, --version')
-    .option('--datadir <path>', 'Use one directory for config, wallet state, and daemon files')
+    .option(
+      '--datadir <path>',
+      'Use one directory for config, wallet state, and daemon files. Environment: BITCASTER_DATADIR',
+    )
     .option('--dry-run', 'Check a command without acting; see "Dry run" below')
+    .option(
+      '--trust-engine-url',
+      'Trust the engine URL of this command without a prompt, and save it in config.json',
+    )
     .option('--json', 'Print JSON output (currently the default)')
+    .addHelpText(
+      'after',
+      '\nA setting option replaces its environment variable, which replaces config.json.',
+    )
     .addHelpText('after', '\nLong-running wallet operations are delegated to bitcaster-daemon.')
     .addHelpText('after', DRY_RUN_PROGRAM_HELP)
     .exitOverride()
+    // Commander 13 and later refuse excess command-arguments by default. Keep the
+    // Commander 12 default, so that the preAction checks see an unread `--dry-run`
+    // after "--". A command that sets allowExcessArguments(false) still refuses them.
+    .allowExcessArguments()
     .configureOutput({
       writeOut: (str) => process.stdout.write(str),
       writeErr: (str) => process.stdout.write(str),
       outputError: (str, write) => write(str),
     })
 
+  for (const key of NATIVE_SETTING_KEYS) {
+    const help = nativeSettingOptionHelp(key)
+    program.option(help.flags, help.description)
+  }
+
   program.hook('preAction', (_thisCommand, actionCommand) => {
-    const opts = program.opts<{
-      datadir?: string
-      dryRun?: boolean
-      json?: boolean
-    }>()
-    configureDataDir(opts.datadir)
+    const opts = program.opts<
+      {
+        datadir?: string
+        dryRun?: boolean
+        json?: boolean
+        trustEngineUrl?: boolean
+      } & NativeSettingTexts
+    >()
+    configureDataDir(selectedDataDir(opts.datadir))
+    const environment = parseSettingLayer(() => parseNativeSettingEnvironment(process.env))
+    const options = parseSettingLayer(() => parseNativeSettingOptions(settingOptionTexts(opts)))
+    const writesConfig = commandWritesConfig(actionCommand)
+    globalConfigWrite = writesConfig ? options : {}
+    const layerOptions = writesConfig ? {} : options
+    configureDaemonLaunchSettings({ ...environment, ...layerOptions })
     globalDryRun = opts.dryRun === true
     globalJson = opts.json === true
+    // The daemon restart of `config set` checks the effective URL without the option.
+    const trustEngineUrl = opts.trustEngineUrl === true
+    globalTrustWrittenEngineUrl = trustEngineUrl && writesConfig
+    configureEngineUrlTrust({
+      trustEngineUrl: trustEngineUrl && !writesConfig,
+      dryRun: globalDryRun,
+    })
     const unread = unreadDryRunRefusal(process.argv.slice(2), globalDryRun)
     if (unread !== null) throwUsage(unread)
     if (globalDryRun) {
@@ -175,9 +239,13 @@ async function main(): Promise<void> {
       actionCommand.parent?.name() === 'signer'
     )
       return
-    const config = readConfig(commandAllowsMissingConfig(actionCommand))
-    globalEngineUrl = config.engineUrl
-    globalMintUrl = config.mintUrl
+    globalSettings = resolveCliSettings({
+      allowMissing: commandAllowsMissingConfig(actionCommand),
+      environment,
+      options: layerOptions,
+    })
+    globalEngineUrl = globalSettings.engineUrl.value
+    globalMintUrl = globalSettings.mintUrl.value
     void globalEngineUrl
     void globalMintUrl
     void globalDryRun
@@ -205,6 +273,43 @@ async function main(): Promise<void> {
     }
     throw err
   }
+}
+
+/** Only `--datadir` or `BITCASTER_DATADIR` selects the data directory, because it holds the file. */
+function selectedDataDir(option: string | undefined): string | undefined {
+  if (option !== undefined) return option
+  const environment = process.env.BITCASTER_DATADIR
+  if (environment !== undefined && environment.trim().length === 0) {
+    throwUsage('environment variable BITCASTER_DATADIR: data directory must not be empty')
+  }
+  return environment
+}
+
+function parseSettingLayer(parse: () => NativeSettingOverrides): NativeSettingOverrides {
+  try {
+    return parse()
+  } catch (error) {
+    throwUsage(errorMessage(error))
+  }
+}
+
+function settingOptionTexts(opts: NativeSettingTexts): NativeSettingTexts {
+  const texts: Partial<Record<keyof NativeSettingTexts, string>> = {}
+  for (const key of NATIVE_SETTING_KEYS) {
+    const value = opts[key]
+    if (value !== undefined) texts[key] = value
+  }
+  return texts
+}
+
+function commandWritesConfig(command: Command): boolean {
+  const path = commandPath(command)
+  return path === 'config set' || path === 'daemon config'
+}
+
+function requireSettings(): ResolvedNativeSettings {
+  if (globalSettings === undefined) throw new Error('settings are not resolved')
+  return globalSettings
 }
 
 function commandAllowsMissingConfig(command: Command): boolean {
@@ -591,8 +696,7 @@ function registerMarketCommand(program: Command): Command {
       'Maximum wallet debit for a nonzero registration fee',
       parseSafeNonNegativeIntegerOption('max wallet debit msat'),
     )
-    .option('--thumbnail <path>', 'Thumbnail file path on the daemon host')
-    .option('--trust-engine-url', 'Trust the configured engine URL without prompting')
+    .option('--thumbnail <path>', THUMBNAIL_OPTION_HELP)
     .addHelpText(
       'after',
       '\nExamples:\n  bitcaster-cli market create --condition-id <condition-id> --title "Question" --description "Details" --outcomes YES,NO\n  bitcaster-cli --dry-run market create --creation-id create-001 --title "Question" --description "Details" --outcomes Yes,No --maturity-epoch 1893456000 --relay wss://relay.example',
@@ -601,6 +705,8 @@ function registerMarketCommand(program: Command): Command {
       if (options.conditionId !== undefined && options.creationId !== undefined) {
         throwUsage('Specify either --condition-id or --creation-id, not both.')
       }
+      const thumbnailPath =
+        options.thumbnail === undefined ? undefined : await marketThumbnailPath(options.thumbnail)
       if (options.creationId !== undefined) {
         const creationId = requireNonEmptyCliValue(options.creationId, 'creation id')
         if (options.relay === undefined || options.relay.length === 0) {
@@ -615,7 +721,7 @@ function registerMarketCommand(program: Command): Command {
           eventId: requireNonEmptyCliValue(options.eventId ?? creationId, 'event id'),
           market,
           relayUrls: [...options.relay],
-          ...(options.thumbnail === undefined ? {} : { thumbnailPath: options.thumbnail }),
+          ...(thumbnailPath === undefined ? {} : { thumbnailPath }),
           ...(options.maxWalletDebitMsat === undefined
             ? {}
             : { maxWalletDebitMsat: options.maxWalletDebitMsat }),
@@ -624,7 +730,7 @@ function registerMarketCommand(program: Command): Command {
           printDryRun('market.create-native', params)
           return
         }
-        await ensureTrustedAuthedEngineUrl(options.trustEngineUrl === true)
+        await ensureTrustedAuthedEngineUrl()
         await printDaemonResult(callDaemon({ method: 'market.create-native', params }))
         return
       }
@@ -645,7 +751,7 @@ function registerMarketCommand(program: Command): Command {
       }
 
       // Keep the existing condition-ID path: check trust before the dry-run result.
-      await ensureTrustedAuthedEngineUrl(options.trustEngineUrl === true)
+      await ensureTrustedAuthedEngineUrl()
       const params: MarketCreateParams = {
         conditionId: options.conditionId,
         title: options.title,
@@ -653,7 +759,7 @@ function registerMarketCommand(program: Command): Command {
         outcomes: options.outcomes,
       }
       if (options.tag !== undefined && options.tag.length > 0) params.tags = options.tag
-      if (options.thumbnail !== undefined) params.thumbnailPath = options.thumbnail
+      if (thumbnailPath !== undefined) params.thumbnailPath = thumbnailPath
       if (globalDryRun) {
         printDryRun('market.create', params)
         return
@@ -671,7 +777,7 @@ function registerMarketCommand(program: Command): Command {
     )
     .option(
       '--thumbnail <path>',
-      'Use the original thumbnail file; omit to reuse the saved thumbnail',
+      `${THUMBNAIL_OPTION_HELP}. Give the original file; omit to reuse the saved thumbnail`,
     )
     .addHelpText(
       'after',
@@ -683,7 +789,9 @@ function registerMarketCommand(program: Command): Command {
         ...(options.maxWalletDebitMsat === undefined
           ? {}
           : { maxWalletDebitMsat: options.maxWalletDebitMsat }),
-        ...(options.thumbnail === undefined ? {} : { thumbnailPath: options.thumbnail }),
+        ...(options.thumbnail === undefined
+          ? {}
+          : { thumbnailPath: await marketThumbnailPath(options.thumbnail) }),
       }
       if (globalDryRun) {
         printDryRun('market.creation-resume', params)
@@ -848,7 +956,6 @@ function registerMarketCommand(program: Command): Command {
     .option('--retry', 'Retry the exact saved native oracle publication without signing')
     .option('--relay-only', 'Publish a native outcome or exact retry without contacting the engine')
     .option('--republish', 'With --retry, send the exact saved attestation again even if confirmed')
-    .option('--trust-engine-url', 'Trust the configured engine URL without prompting')
     .addHelpText(
       'after',
       '\nExample:\n  bitcaster-cli --dry-run market close --condition-id cond --attestation @attestation.json',
@@ -869,8 +976,7 @@ function registerMarketCommand(program: Command): Command {
         throwUsage('--relay-only requires --outcome or --retry.')
       if (options.republish === true && options.retry !== true)
         throwUsage('--republish requires --retry.')
-      if (options.relayOnly !== true)
-        await ensureTrustedAuthedEngineUrl(options.trustEngineUrl === true)
+      if (options.relayOnly !== true) await ensureTrustedAuthedEngineUrl()
       if (options.retry === true) {
         const params = {
           conditionId: options.conditionId,
@@ -940,7 +1046,6 @@ interface MarketCreateOptions {
   relay?: string[]
   maxWalletDebitMsat?: number
   thumbnail?: string
-  trustEngineUrl?: boolean
 }
 
 interface MarketCreationResumeOptions {
@@ -960,7 +1065,6 @@ interface MarketCloseOptions {
   retry?: boolean
   relayOnly?: boolean
   republish?: boolean
-  trustEngineUrl?: boolean
 }
 
 interface MarketFundingQuoteOptions {
@@ -1743,6 +1847,15 @@ function registerWalletCommand(program: Command): void {
     .command('backup')
     .description('Manage the encrypted recovery index of a seed at the engine.')
   backup
+    .command('status')
+    .description(
+      'Show the recovery index writer of the daemon: the realm and whether the engine lists every keyset that this wallet used. The daemon writes the index when it starts and when the wallet first uses a keyset.',
+    )
+    .addHelpText('after', '\nExample:\n  bitcaster-cli wallet backup status')
+    .action(async () => {
+      await printDaemonResult(callDaemon({ method: 'wallet.backup.status' }))
+    })
+  backup
     .command('delete')
     .description(
       'Delete the engine recovery index of one seed. The engine keeps a tombstone. A browser that holds the seed writes the index again at its next upload. Supply exactly one owner-only seed or phrase file.',
@@ -1753,9 +1866,10 @@ function registerWalletCommand(program: Command): void {
     )
     .option('--recovery-phrase-file <path>', 'Owner-only file containing an English BIP-39 phrase')
     .addOption(
-      new Option('--realm <realm>', 'Recovery index realm of the engine')
-        .choices(Object.values(RECOVERY_INDEX_REALMS))
-        .default(RECOVERY_INDEX_REALMS.production),
+      new Option(
+        '--realm <realm>',
+        'Recovery index realm of the engine. The default is the configured realm.',
+      ).choices(Object.values(RECOVERY_INDEX_REALMS)),
     )
     .allowExcessArguments(false)
     .addHelpText(
@@ -1766,7 +1880,7 @@ function registerWalletCommand(program: Command): void {
       async (options: {
         walletSeedHexFile?: string
         recoveryPhraseFile?: string
-        realm: RecoveryIndexRealm
+        realm?: RecoveryIndexRealm
       }) => {
         if (
           (options.walletSeedHexFile === undefined) ===
@@ -1784,20 +1898,23 @@ function registerWalletCommand(program: Command): void {
             : seedRecoveryMnemonicBytes(
                 await readOwnerPrivateRecoveryPhraseFile(options.recoveryPhraseFile!),
               )
-        const keys = deriveRecoveryIndexKeys(seed, options.realm)
+        const realm = options.realm ?? configuredRecoveryIndexRealm()
+        const keys = deriveRecoveryIndexKeys(seed, realm)
         if (globalDryRun) {
           // The request key is public. Never print the seed.
           printDryRun('wallet.backup.delete', {
-            realm: options.realm,
+            realm,
             requestPublicKey: keys.locatorPublicKey,
           })
           return
         }
         if (globalEngineUrl === undefined) throw new Error('engine URL is not configured')
+        // The seed signs this request, and the URL can come from any layer.
+        await ensureTrustedAuthedEngineUrl('wallet backup delete')
         const result = await deleteRecoveryIndexDocument(
           createRecoveryIndexEngineStore({
             engineBaseUrl: globalEngineUrl,
-            realm: options.realm,
+            realm,
             keys,
             fetchImpl: (input, init) =>
               fetch(input, {
@@ -1846,17 +1963,6 @@ function registerWalletCommand(program: Command): void {
     })
 
   registerWalletSplitCommand(wallet, 'split')
-  wallet
-    .command('consolidate-proofs')
-    .description('Consolidate available Cashu proofs through durable bounded mint operations.')
-    .addHelpText('after', '\nExample:\n  bitcaster-cli wallet consolidate-proofs')
-    .action(async () => {
-      if (globalDryRun) {
-        printDryRun('wallet.consolidateProofs')
-        return
-      }
-      await printDaemonResult(callDaemon({ method: 'wallet.consolidateProofs' }))
-    })
   registerConsolidateCommand(wallet, 'consolidate')
 
   wallet
@@ -1869,6 +1975,8 @@ function registerWalletCommand(program: Command): void {
     .addHelpText(
       'after',
       '\nRun without --acknowledge to preview the current action and fee.\n' +
+        'The result comes from the mint record, or else from the oracle attestation on the\n' +
+        'configured Nostr relays. The command verifies it and does not need the engine.\n' +
         'Example:\n  bitcaster-cli wallet retire-condition <condition-id>',
     )
     .action(async (conditionId: string, options: { acknowledge?: boolean }) => {
@@ -1887,7 +1995,9 @@ function registerWalletCommand(program: Command): void {
     )
     .addHelpText(
       'after',
-      '\nExample:\n  bitcaster-cli wallet claim <condition-id> Alpha\n  bitcaster-cli wallet operations --kind ctf-redeem',
+      '\nThe result comes from the mint record, or else from the oracle attestation on the\n' +
+        'configured Nostr relays. The command does not need the engine.\n' +
+        'Example:\n  bitcaster-cli wallet claim <condition-id> Alpha\n  bitcaster-cli wallet operations --kind ctf-redeem',
     )
     .action(async (conditionId: string, outcomeCollection: string) => {
       if (
@@ -3054,15 +3164,14 @@ function registerDaemonCommand(program: Command): void {
 
   daemon
     .command('config')
-    .description('Update daemon engine and mint endpoint configuration.')
-    .option('--engine-url <url>', 'Engine URL')
-    .option('--mint-url <url>', 'Mint URL')
+    .description('Write setting options to config.json, like config set.')
+    .addHelpText('after', configSetHelp())
     .addHelpText(
       'after',
       '\nExample:\n  bitcaster-cli daemon config --engine-url <url> --mint-url <url>',
     )
-    .action(async (options: { engineUrl?: string; mintUrl?: string }) => {
-      await setCliConfig(options)
+    .action(async () => {
+      await setCliConfig('daemon config', {})
     })
 
   daemon
@@ -3104,6 +3213,8 @@ function registerDaemonCommand(program: Command): void {
     .option('--nostr-secret-key-hex-file <path>', 'File containing Nostr secret key hex')
     .addHelpText('after', '\nExample:\n  bitcaster-cli daemon init')
     .action(async (options: { walletSeedHexFile?: string; nostrSecretKeyHexFile?: string }) => {
+      // Report a socket path over the Unix limit here, not as the failed daemon command.
+      daemonSocketPath()
       const passthrough = ['init']
       pushOption(passthrough, '--wallet-seed-hex-file', options.walletSeedHexFile)
       pushOption(passthrough, '--nostr-secret-key-hex-file', options.nostrSecretKeyHexFile)
@@ -3127,7 +3238,9 @@ Examples:
 
   config
     .command('get [key]')
-    .description('Print one config value, or all config as JSON.')
+    .description(
+      'Print the effective value of one setting and its source (default, file, environment, or option), or of all settings.',
+    )
     .addHelpText('after', '\nExample:\n  bitcaster-cli config get engineUrl')
     .action((key?: string) => {
       printConfigValue(key)
@@ -3135,13 +3248,12 @@ Examples:
 
   config
     .command('set')
-    .description('Set CLI config values and write through to the daemon when reachable.')
-    .option('--engine-url <url>', 'Engine URL')
-    .option('--mint-url <url>', 'Mint URL')
+    .description('Write setting options to config.json and restart a daemon that the CLI started.')
     .option('--asset-monitoring <enabled|disabled>', 'Asset monitoring. Disabled is privacy mode.')
+    .addHelpText('after', configSetHelp())
     .addHelpText('after', '\nExample:\n  bitcaster-cli config set --engine-url <url>')
-    .action(async (options: { engineUrl?: string; mintUrl?: string; assetMonitoring?: string }) => {
-      await setCliConfig(options)
+    .action(async (options: { assetMonitoring?: string }) => {
+      await setCliConfig('config set', options)
     })
 
   config
@@ -3154,69 +3266,90 @@ Examples:
 
   config
     .command('list')
-    .description('List all config values as JSON.')
+    .description('List the effective value and the source of each setting as JSON.')
     .addHelpText('after', '\nExample:\n  bitcaster-cli config list')
     .action(() => {
-      process.stdout.write(`${JSON.stringify(readConfig(), null, 2)}\n`)
+      printConfigValue(undefined)
     })
 }
 
-function daemonConfigParams(options: {
-  engineUrl?: string
-  mintUrl?: string
-  assetMonitoring?: string
-}): {
-  engineUrl?: string
-  mintUrl?: string
-} {
-  const params: { engineUrl?: string; mintUrl?: string } = {}
-  const engineUrl = options.engineUrl
-  const mintUrl = options.mintUrl
-  if (engineUrl !== undefined) params.engineUrl = engineUrl
-  if (mintUrl !== undefined) params.mintUrl = mintUrl
-  if (!params.engineUrl && !params.mintUrl && options.assetMonitoring === undefined) {
-    throwUsage('Usage: bitcaster-cli daemon config [--engine-url <url>] [--mint-url <url>]')
-  }
-  return params
+function configSetHelp(): string {
+  const rows = NATIVE_SETTING_KEYS.map(
+    (key) =>
+      `  ${key.padEnd(38)} ${nativeSettingOptionFlag(key)}, ${nativeSettingEnvironmentVariable(key)}`,
+  )
+  return `
+Settings (each is also a global option and an environment variable):
+${rows.join('\n')}
+This command writes only config.json. An environment variable or an option
+of another command replaces the file value for that command.`
 }
 
-function printConfigValue(key?: string): void {
-  const config = readConfig()
+function printConfigValue(key: string | undefined): void {
+  const settings = requireSettings()
   if (key === undefined) {
-    process.stdout.write(`${JSON.stringify(config, null, 2)}\n`)
+    process.stdout.write(`${JSON.stringify(settings, null, 2)}\n`)
     return
   }
-  if (key !== 'engineUrl' && key !== 'mintUrl' && key !== 'assetMonitoringEnabled') {
-    throwUsage(`Unknown config key: ${key}`)
-  }
-  const value = config[key]
-  process.stdout.write(value === undefined ? 'null\n' : `${JSON.stringify(value)}\n`)
+  if (!isNativeSettingKey(key)) throwUsage(`Unknown config key: ${key}`)
+  process.stdout.write(`${JSON.stringify(settings[key], null, 2)}\n`)
 }
 
-async function setCliConfig(options: {
-  engineUrl?: string
-  mintUrl?: string
-  assetMonitoring?: string
-}): Promise<void> {
-  const params = daemonConfigParams(options)
+async function setCliConfig(
+  command: 'config set' | 'daemon config',
+  options: { assetMonitoring?: string },
+): Promise<void> {
+  const values: { -readonly [K in keyof NativeSettingOverrides]: NativeSettingOverrides[K] } = {
+    ...globalConfigWrite,
+  }
   const assetMonitoringEnabled = parseAssetMonitoringOption(options.assetMonitoring)
-  const update = (current: CliConfig): CliConfig => ({
-    ...current,
-    ...(params.engineUrl === undefined ? {} : { engineUrl: params.engineUrl }),
-    ...(params.mintUrl === undefined ? {} : { mintUrl: params.mintUrl }),
-    ...(assetMonitoringEnabled === undefined ? {} : { assetMonitoringEnabled }),
-  })
+  if (assetMonitoringEnabled !== undefined) {
+    if (values.assetMonitoringEnabled !== undefined) {
+      throwUsage('Specify --asset-monitoring or --asset-monitoring-enabled, not both.')
+    }
+    values.assetMonitoringEnabled = assetMonitoringEnabled
+  }
+  if (Object.keys(values).length === 0) {
+    throwUsage(
+      'Usage: bitcaster-cli config set <setting option>... See bitcaster-cli config set --help.',
+    )
+  }
+  if (globalTrustWrittenEngineUrl && values.engineUrl === undefined) {
+    throwUsage(
+      `${command} --trust-engine-url needs --engine-url. The option trusts only the engine URL that ${command} writes.`,
+    )
+  }
   if (globalDryRun) {
-    validateConfigUpdate(update)
-    printDryRun('config.set', {
-      ...params,
-      ...(assetMonitoringEnabled === undefined ? {} : { assetMonitoringEnabled }),
-    })
+    validateConfigSettingsWrite(values)
+    printDryRun('config.set', values)
     return
   }
-  const config = updateConfig(update)
+  let config = writeConfigSettings(values)
+  if (globalTrustWrittenEngineUrl && values.engineUrl !== undefined) {
+    trustWrittenEngineUrl(values.engineUrl)
+    config = readConfig()
+  }
+  const settings = requireSettings()
+  for (const key of NATIVE_SETTING_KEYS) {
+    if (values[key] !== undefined && settings[key].source === 'environment') {
+      process.stderr.write(
+        `${nativeSettingEnvironmentVariable(key)} overrides ${key} of the config file.\n`,
+      )
+    }
+  }
   await applySavedSettings()
   process.stdout.write(`${JSON.stringify({ ok: true, result: { config } }, null, 2)}\n`)
+}
+
+/** The realm of `wallet backup delete` without `--realm`. */
+function configuredRecoveryIndexRealm(): RecoveryIndexRealm {
+  const setting = requireSettings().recoveryIndexRealm.value
+  if (setting === RECOVERY_INDEX_DISABLED) {
+    throwUsage(
+      'The recovery index realm setting is disabled; pass --realm <realm> to delete the backup.',
+    )
+  }
+  return setting
 }
 
 function parseAssetMonitoringOption(value: string | undefined): boolean | undefined {
@@ -3736,9 +3869,35 @@ function errorMessage(value: unknown): string {
 async function printDaemonResult<T>(promise: Promise<T>): Promise<void> {
   const result = await promise
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
+  writeDaemonWarnings(result)
   if (isDaemonFailure(result)) {
     process.exitCode = 1
   }
+}
+
+/** The JSON on stdout keeps each warning. A person reads one line for each on stderr. */
+function writeDaemonWarnings(value: unknown): void {
+  if (typeof value !== 'object' || value === null || !('warnings' in value)) return
+  const warnings = (value as DaemonResponse).warnings
+  if (!Array.isArray(warnings)) throw new Error('daemon warnings are invalid')
+  for (const warning of warnings) process.stderr.write(`${daemonWarningText(warning)}\n`)
+}
+
+function daemonWarningText(warning: DaemonWarning): string {
+  switch (warning.code) {
+    case CONDITIONAL_KEYSET_FINAL_EXPIRY_WARNING_CODE:
+      return (
+        `Warning: conditional keyset ${warning.keysetId} of condition ${warning.conditionId} ` +
+        `reaches its final expiry at ${warning.finalExpiryAt}. After that time, the mint does ` +
+        'not have to honor its proofs.'
+      )
+    default:
+      return assertNeverDaemonWarning(warning.code)
+  }
+}
+
+function assertNeverDaemonWarning(code: never): never {
+  throw new Error(`Unknown daemon warning: ${String(code)}`)
 }
 
 function printDaemonNotReachable(error: DaemonNotReachableError): void {
@@ -3924,6 +4083,27 @@ function requireNonEmptyCliValue(value: string, name: string): string {
   return value
 }
 
+/**
+ * The daemon keeps the working directory of the command that started it. Send an absolute path,
+ * and check the file before any effect. The daemon reads the file again and stays the authority.
+ */
+async function marketThumbnailPath(value: string): Promise<string> {
+  const path = resolve(requireNonEmptyCliValue(value, 'thumbnail path'))
+  try {
+    await checkMarketThumbnailFile(path)
+  } catch (error) {
+    throwUsage(`Cannot use --thumbnail ${path}: ${marketThumbnailRefusal(error)}`)
+  }
+  return path
+}
+
+function marketThumbnailRefusal(error: unknown): string {
+  const code = error instanceof Error && 'code' in error ? error.code : undefined
+  if (code === 'ENOENT' || code === 'ENOTDIR') return 'the file does not exist.'
+  if (code === 'EACCES' || code === 'EPERM') return 'the file is not readable.'
+  return error instanceof Error ? error.message : String(error)
+}
+
 function nativeMarketCreationInput(options: MarketCreateOptions): MarketCreationInput {
   const outcomeType =
     options.outcomeType ??
@@ -3974,28 +4154,13 @@ function nativeMarketCreationInput(options: MarketCreateOptions): MarketCreation
   }
 }
 
-async function ensureTrustedAuthedEngineUrl(trustEngineUrl: boolean): Promise<void> {
+async function ensureTrustedAuthedEngineUrl(purpose = 'market create'): Promise<void> {
   if (globalEngineUrl === undefined) return
-  validateAuthedEngineUrl(globalEngineUrl)
-
-  const config = readConfig()
-  const normalizedEngineUrl = normalizeEndpointUrl(globalEngineUrl, 'trusted engine URL')
-  if (config.trustedEngineUrls.includes(normalizedEngineUrl)) return
-  if (!trustEngineUrl) {
-    const confirmed = await confirmEngineUrlTrust(globalEngineUrl)
-    if (!confirmed) {
-      throwValidation(`Engine URL was not trusted: ${globalEngineUrl}`)
-    }
-  }
-  // A dry run checks trust like the real run but does not save it.
-  if (globalDryRun) return
-  updateConfig((current) => ({
-    ...current,
-    trustedEngineUrls: Array.from(new Set([...current.trustedEngineUrls, normalizedEngineUrl])),
-  }))
+  validateAuthedEngineUrl(globalEngineUrl, purpose)
+  await ensureListedEngineUrlTrusted(globalEngineUrl, purpose)
 }
 
-function validateAuthedEngineUrl(value: string): void {
+function validateAuthedEngineUrl(value: string, purpose: string): void {
   let url: URL
   try {
     url = new URL(value)
@@ -4005,24 +4170,8 @@ function validateAuthedEngineUrl(value: string): void {
   const validation = validateMarketCreateEngineUrl(url.toString(), true)
   if (validation.ok) return
   throwValidation(
-    `Refusing insecure engine URL for market create: ${value}. Use https:// or a loopback URL.`,
+    `Refusing insecure engine URL for ${purpose}: ${value}. Use https:// or a loopback URL.`,
   )
-}
-
-async function confirmEngineUrlTrust(engineUrl: string): Promise<boolean> {
-  process.stderr.write(`About to use engine URL for authenticated market create: ${engineUrl}\n`)
-  if (!process.stdin.isTTY) {
-    throwValidation(
-      'Refusing to trust a new engine URL without --trust-engine-url in non-interactive mode',
-    )
-  }
-  const rl = createInterface({ input, output })
-  try {
-    const answer = await rl.question('Trust this engine URL? Type yes to continue: ')
-    return answer.trim().toLowerCase() === 'yes'
-  } finally {
-    rl.close()
-  }
 }
 
 async function parseOracleAttestationOption(

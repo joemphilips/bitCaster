@@ -291,6 +291,10 @@
       "types": "./dist/seedRecoveryPhraseFile.d.ts",
       "import": "./dist/seedRecoveryPhraseFile.js"
     },
+    "./marketThumbnailFile": {
+      "types": "./dist/marketThumbnailFile.d.ts",
+      "import": "./dist/marketThumbnailFile.js"
+    },
     "./emergencySeedRecovery": {
       "types": "./dist/emergencySeedRecovery.d.ts",
       "import": "./dist/emergencySeedRecovery.js"
@@ -339,14 +343,6 @@
       "types": "./dist/marketUnits.d.ts",
       "import": "./dist/marketUnits.js"
     },
-    "./lmsrDomain": {
-      "types": "./dist/lmsrDomain.d.ts",
-      "import": "./dist/lmsrDomain.js"
-    },
-    "./lmsrTypes": {
-      "types": "./dist/lmsrTypes.d.ts",
-      "import": "./dist/lmsrTypes.js"
-    },
     "./orderValidation": {
       "types": "./dist/orderValidation.d.ts",
       "import": "./dist/orderValidation.js"
@@ -362,6 +358,14 @@
     "./proofSelection": {
       "types": "./dist/proofSelection.d.ts",
       "import": "./dist/proofSelection.js"
+    },
+    "./walletProofSelection": {
+      "types": "./dist/walletProofSelection.d.ts",
+      "import": "./dist/walletProofSelection.js"
+    },
+    "./walletOperationSize": {
+      "types": "./dist/walletOperationSize.d.ts",
+      "import": "./dist/walletOperationSize.js"
     },
     "./boundedProofConsolidation": {
       "types": "./dist/boundedProofConsolidation.d.ts",
@@ -386,10 +390,6 @@
     "./ctfRangeCollateralSourceOperation": {
       "types": "./dist/ctfRangeCollateralSourceOperation.d.ts",
       "import": "./dist/ctfRangeCollateralSourceOperation.js"
-    },
-    "./proofConsolidationOperation": {
-      "types": "./dist/proofConsolidationOperation.d.ts",
-      "import": "./dist/proofConsolidationOperation.js"
     },
     "./ctfRangeSourceRecovery": {
       "types": "./dist/ctfRangeSourceRecovery.d.ts",
@@ -430,6 +430,10 @@
     "./recoveryIndexSync": {
       "types": "./dist/recoveryIndexSync.d.ts",
       "import": "./dist/recoveryIndexSync.js"
+    },
+    "./recoveryIndexUploader": {
+      "types": "./dist/recoveryIndexUploader.d.ts",
+      "import": "./dist/recoveryIndexUploader.js"
     },
     "./recoveryIndexRestore": {
       "types": "./dist/recoveryIndexRestore.d.ts",
@@ -483,6 +487,10 @@
       "types": "./dist/conditionOracleEvidence.d.ts",
       "import": "./dist/conditionOracleEvidence.js"
     },
+    "./conditionResolution": {
+      "types": "./dist/conditionResolution.d.ts",
+      "import": "./dist/conditionResolution.js"
+    },
     "./oracleBackupAccess": {
       "types": "./dist/oracleBackupAccess.d.ts",
       "import": "./dist/oracleBackupAccess.js"
@@ -520,18 +528,18 @@
     "registry": "https://registry.npmjs.org/"
   },
   "dependencies": {
-    "@scure/bip39": "2.0.1",
+    "@scure/bip39": "2.4.0",
     "@cashu/cashu-ts": "file:../cashu-ts",
     "@ngraveio/bc-ur": "1.1.13",
-    "@noble/ciphers": "2.1.1",
-    "@noble/curves": "^2.2.0",
-    "@noble/hashes": "^2.2.0",
-    "cborg": "5.1.7",
-    "nostr-tools": "2.23.9"
+    "@noble/ciphers": "2.4.0",
+    "@noble/curves": "^2.4.0",
+    "@noble/hashes": "^2.4.0",
+    "cborg": "5.1.11",
+    "nostr-tools": "2.25.1"
   },
   "devDependencies": {
-    "esbuild": "0.28.1",
+    "esbuild": "0.28.2",
     "playwright": "1.64.1",
-    "typescript": "^5.7.2"
+    "typescript": "^5.9.3"
   }
 }

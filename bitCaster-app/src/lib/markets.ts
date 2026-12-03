@@ -539,6 +539,7 @@ function mapCatalogueEntryToMarketDetail(entry: MarketCatalogueEntry): MarketDet
   const title = entry.title?.trim() || "Untitled Market";
   const description = entry.description?.trim();
   const creatorPubkey = entry.creatorPubkey?.trim();
+  const oraclePubkey = entry.oraclePubkey ?? undefined;
   const finalOutcome = entry.finalOutcome?.trim() || undefined;
   const resolutionDate = entry.closedAt ?? entry.deadline ?? null;
   const baseAsset = normalizeMarketBaseAsset(entry.baseAsset);
@@ -601,6 +602,7 @@ function mapCatalogueEntryToMarketDetail(entry: MarketCatalogueEntry): MarketDet
           totalMarketsCreated: 0,
           feePercent: 0,
         },
+    oraclePubkey,
     outcomes: mappedOutcomes,
     resolution: {
       conditionId: entry.conditionId,
@@ -897,7 +899,9 @@ export async function signTradeComment(
   const event = new NDKEvent(ndk);
   const template = createTradeCommentTemplate({
     conditionId,
-    marketUrl: `${window.location.origin}/markets/${encodeURIComponent(conditionId)}`,
+    // A comment is public. VITE_MARKET_LINK_ORIGIN keeps its link on the public market host
+    // when this app runs on another host. The engine checks the same origin.
+    marketUrl: `${import.meta.env.VITE_MARKET_LINK_ORIGIN || window.location.origin}/markets/${encodeURIComponent(conditionId)}`,
     content,
     createdAt: Math.floor(Date.now() / 1000),
   });

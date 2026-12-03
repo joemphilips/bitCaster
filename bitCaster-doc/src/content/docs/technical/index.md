@@ -51,7 +51,14 @@ See [Authentication](/technical/protocol/authentication/) for the signing flow.
 Use the CLI as an application interface for a custom GUI or TUI, scripts,
 and trading AI agents. Commands provide JSON results for programs to consume.
 For example, `bitcaster-cli order book <market-id>` reads the public order book.
-Set the engine URL with `bitcaster-cli config set --engine-url <url>`.
+Set and trust the engine URL with
+`bitcaster-cli config set --engine-url <url> --trust-engine-url`.
+See [CLI settings](#cli-settings) for the environment variables and options.
+The daemon writes the wallet backup of its profile. Set the backup environment with
+`bitcaster-cli config set --recovery-index-realm <realm>`.
+`bitcaster-cli wallet backup status` returns the state of the daemon writer as JSON:
+`realm`, `status`, and a `reason` for `pending` or `blocked`.
+See [Wallet backup of the CLI](/technical/reference/wallet-recovery/#wallet-backup-of-the-cli).
 Use `bitcaster-cli market comments <condition-id>` to read public comments as JSON.
 This read does not need a wallet.
 
@@ -93,6 +100,63 @@ The CLI provides the operations of the web app.
 Full application capability parity is the design goal.
 It does not require the CLI to reproduce browser rendering or browser storage.
 CLI clients use the same public authorization and settlement rules.
+
+### CLI settings
+
+Each CLI setting has a key in the `daemon` object of `config.json`, an
+environment variable, and a global option:
+
+| Key                                    | Environment variable                                 | Option                                       | Value                                                                         | Default                 |
+| -------------------------------------- | ---------------------------------------------------- | -------------------------------------------- | ----------------------------------------------------------------------------- | ----------------------- |
+| `engineUrl`                            | `BITCASTER_ENGINE_URL`                               | `--engine-url`                               | https or loopback http URL                                                    | `http://localhost:5000` |
+| `mintUrl`                              | `BITCASTER_MINT_URL`                                 | `--mint-url`                                 | https or loopback http URL                                                    | `http://localhost:8085` |
+| `assetMonitoringEnabled`               | `BITCASTER_ASSET_MONITORING_ENABLED`                 | `--asset-monitoring-enabled`                 | `true` or `false`                                                             | `false`                 |
+| `autoRetireResolvedConditionInventory` | `BITCASTER_AUTO_RETIRE_RESOLVED_CONDITION_INVENTORY` | `--auto-retire-resolved-condition-inventory` | `true` or `false`                                                             | `true`                  |
+| `recoveryIndexRealm`                   | `BITCASTER_RECOVERY_INDEX_REALM`                     | `--recovery-index-realm`                     | `bitcaster-production`, `bitcaster-staging`, `bitcaster-local`, or `disabled` | `bitcaster-production`  |
+
+The CLI uses the value of the highest layer that sets it. The layers, from
+lowest to highest, are the built-in default, `config.json`, the environment
+variable, and the option. For example, `BITCASTER_ENGINE_URL` replaces
+`engineUrl` of `config.json`, and `--engine-url` replaces both.
+An invalid value in a layer stops the command. The error names the setting and
+the layer. The engine URL checks apply to the URL of each layer. For example,
+market creation needs an https or loopback engine URL that you trust.
+An engine or mint URL can contain only printable ASCII characters. It cannot
+contain a space or a user name and password before the host.
+
+`bitcaster-cli config set` writes only `config.json`. Give it the setting
+options, for example `bitcaster-cli config set --engine-url <url>`.
+`config set --asset-monitoring enabled` or `disabled` also sets
+`assetMonitoringEnabled`. `bitcaster-cli config get <key>` shows the effective
+value and its source: `default`, `file`, `environment`, or `option`.
+`bitcaster-cli config list` shows all settings.
+
+Only `--datadir` or `BITCASTER_DATADIR` selects the data directory, because the
+directory holds `config.json`. The option replaces the environment variable.
+The default is `~/.bitcaster`.
+`daemon init` and `wallet recover-seed` use only `config.json` and the defaults.
+
+A daemon that the CLI starts uses the environment and option settings of that
+CLI. A running daemon refuses each command of a CLI that has other environment
+or option settings. The error code is `daemon-settings-mismatch`. The error
+names each setting that differs, by its option and environment variable, but
+not its value. Then run `bitcaster-cli daemon restart` with the settings that
+you want.
+
+The daemon signs its requests to the engine, for example its orders and its
+wallet backup writes. So it starts only with a trusted engine URL: the default
+URL, or a URL in `cli.trustedEngineUrls` of `config.json`. Before the CLI starts or
+restarts the daemon, it checks the engine URL of the daemon, from any layer.
+For another URL, the CLI asks you to trust it. Add the global option
+`--trust-engine-url` to trust it without the question. The CLI then saves the
+URL in `cli.trustedEngineUrls` and writes the saved URL to standard error. Without a
+terminal, the CLI does not ask. It stops with exit code 3, and the error names
+the URL. To set and trust a URL in one command, use
+`bitcaster-cli config set --engine-url <url> --trust-engine-url`. With
+`config set`, the option trusts only the URL that the command writes, so it
+needs `--engine-url`. If `BITCASTER_ENGINE_URL` replaces that URL, the next
+daemon start checks the URL of the environment variable.
+The daemon also refuses to start with an engine URL that is not trusted.
 
 ### Select and import a native wallet profile
 
@@ -250,6 +314,43 @@ Pass its `nextCursor` to `wallet assets` for later pages.
 Keep the cursor unchanged. Stop when `nextCursor` is `null`.
 Fields ending in `Sats` use sats. Fields ending in `Msat` use msat.
 Convert units before combining amounts. 1,000 msat is 1 sat.
+
+### Final expiry warnings
+
+A conditional keyset can have a NUT-02 `final_expiry`. After that time, the
+mint does not have to honor the proofs of the keyset. The wallet holds a
+keyset when it has an unspent proof of it, also a proof that an open order or
+a pending refund locks. When a held keyset reaches its `final_expiry` in less
+than 7 days, or is past it, these results contain a `warnings` array:
+`health`, `daemon status`, `wallet balance`, `wallet positions`,
+`wallet portfolio`, and `order submit`.
+
+```json
+{
+  "ok": true,
+  "result": {},
+  "warnings": [
+    {
+      "code": "conditional-keyset-final-expiry-soon",
+      "conditionId": "<condition-id>",
+      "keysetId": "<keyset-id>",
+      "finalExpiryAt": "2026-11-30T00:00:00.000Z"
+    }
+  ]
+}
+```
+
+`code` is stable. `finalExpiryAt` is an ISO 8601 UTC time. A warning holds no
+amount and no proof secret. The CLI also writes one line to standard error for
+each warning. A result without a warning has no `warnings` field. A result
+shows at most 32 warnings, the earliest first.
+
+The CLI uses only the wallet data for these warnings. It sends no mint or
+engine request. An order on a condition records the `final_expiry` of each
+keyset of that condition. An operation that uses only one keyset, for example
+a token receive or an order refund, also records it. A keyset that the wallet
+got only from a complete-set split gets no warning. Sell or claim the position
+before `finalExpiryAt`.
 
 ### Read Wallet Activity
 
@@ -481,6 +582,11 @@ The per-fill price limit does not protect the quoted total by itself.
 The accepted total bound permits an equal or better total. A worse total refuses
 the complete FOK order. Fees remain separate from this bound.
 
+If the wallet cannot pay a Buy, fee preview and submission return
+`code: "insufficient-funds"`. The wallet reserves nothing and sends no order.
+`result.requiredMsat` is the amount that the order needs, including fees.
+`result.availableMsat` is the amount that the wallet can use for it.
+
 Add `--comment` and `--market-url` together to attach a signed trade comment.
 Use the exact web market URL, without a query or fragment.
 The comment is attached to the order. It is not a separate comment publication.
@@ -577,6 +683,12 @@ Mint fees reduce the payout. A fee can make a claim uneconomic and cause refusal
 The position's face value is not a guaranteed payout.
 A `losing` result retains the holding and its proof history.
 This claim command does not remove a losing holding.
+
+The command reads the result from the mint, or else from the oracle attestation
+on the configured Nostr relays. It does not need the engine.
+When no result is readable yet, the command refuses with the code
+`position-claim-result-unavailable` and saves nothing.
+Run it again after the oracle publishes the result.
 
 For a pending result or a lost response, repeat the same claim command.
 You can also use `bitcaster-cli wallet recover` to resume prepared claims.

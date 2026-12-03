@@ -49,7 +49,14 @@ OrderHub の Bearer またはクエリトークン認証では、`/negotiate` �
 独自の GUI や TUI、スクリプト、取引用 AI エージェントの操作用インターフェースとして
 CLI を利用できます。コマンドは、プログラムが読み取れる JSON の結果を返します。
 例えば、`bitcaster-cli order book <market-id>` は公開注文板を取得します。
-`bitcaster-cli config set --engine-url <url>` でエンジンの URL を設定します。
+`bitcaster-cli config set --engine-url <url> --trust-engine-url` でエンジンの URL を設定し、
+信頼します。
+環境変数とオプションは [CLI の設定](#cli-の設定)を参照してください。
+デーモンは、そのプロファイルのウォレットのバックアップを書き込みます。バックアップの環境は
+`bitcaster-cli config set --recovery-index-realm <realm>` で設定します。
+`bitcaster-cli wallet backup status` は、デーモンの書き込みの状態を JSON で返します。
+`realm`、`status`、および `pending` または `blocked` の場合の `reason` を含みます。
+[CLI のウォレットのバックアップ](/ja/technical/reference/wallet-recovery/#cli-のウォレットのバックアップ)を参照してください。
 `bitcaster-cli market comments <condition-id>` は公開コメントを JSON で取得します。
 この読み取りにウォレットは不要です。
 
@@ -91,6 +98,59 @@ CLI は Web アプリの操作を提供します。
 アプリケーションの全機能を同等に利用できる設計を目指しています。
 ブラウザの描画や保存方式を CLI で再現するという意味ではありません。
 CLI クライアントにも、同じ公開認可ルールと決済ルールが適用されます。
+
+### CLI の設定
+
+CLI の各設定には、`config.json` の `daemon` オブジェクトのキー、環境変数、グローバルオプションがあります。
+
+| キー                                   | 環境変数                                             | オプション                                   | 値                                                                                | 既定値                  |
+| -------------------------------------- | ---------------------------------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------- | ----------------------- |
+| `engineUrl`                            | `BITCASTER_ENGINE_URL`                               | `--engine-url`                               | https またはループバックの http の URL                                            | `http://localhost:5000` |
+| `mintUrl`                              | `BITCASTER_MINT_URL`                                 | `--mint-url`                                 | https またはループバックの http の URL                                            | `http://localhost:8085` |
+| `assetMonitoringEnabled`               | `BITCASTER_ASSET_MONITORING_ENABLED`                 | `--asset-monitoring-enabled`                 | `true` または `false`                                                             | `false`                 |
+| `autoRetireResolvedConditionInventory` | `BITCASTER_AUTO_RETIRE_RESOLVED_CONDITION_INVENTORY` | `--auto-retire-resolved-condition-inventory` | `true` または `false`                                                             | `true`                  |
+| `recoveryIndexRealm`                   | `BITCASTER_RECOVERY_INDEX_REALM`                     | `--recovery-index-realm`                     | `bitcaster-production`、`bitcaster-staging`、`bitcaster-local`、または `disabled` | `bitcaster-production`  |
+
+CLI は、値を設定している最も上の層の値を使います。層は、下から順に、組み込みの既定値、
+`config.json`、環境変数、オプションです。例えば、`BITCASTER_ENGINE_URL` は
+`config.json` の `engineUrl` に優先し、`--engine-url` はその両方に優先します。
+いずれかの層に無効な値があると、コマンドは停止します。エラーは設定と層の名前を示します。
+エンジンの URL の確認は、どの層の URL にも適用されます。例えば、マーケットの作成には、
+信頼済みの https またはループバックのエンジンの URL が必要です。
+エンジンとミントの URL には、表示可能な ASCII 文字だけを使えます。空白や、ホストの前の
+ユーザー名とパスワードは使えません。
+
+`bitcaster-cli config set` は `config.json` だけに書き込みます。設定のオプションを
+指定してください。例: `bitcaster-cli config set --engine-url <url>`。
+`config set --asset-monitoring enabled` または `disabled` も
+`assetMonitoringEnabled` を設定します。`bitcaster-cli config get <key>` は、
+有効な値とその出所 (`default`、`file`、`environment`、`option`) を表示します。
+`bitcaster-cli config list` はすべての設定を表示します。
+
+データディレクトリは `config.json` を保持するため、`--datadir` または
+`BITCASTER_DATADIR` だけがこれを選びます。オプションは環境変数に優先します。
+既定値は `~/.bitcaster` です。
+`daemon init` と `wallet recover-seed` は、`config.json` と既定値だけを使います。
+
+CLI が起動したデーモンは、その CLI の環境変数とオプションの設定を使います。
+実行中のデーモンは、環境変数またはオプションの設定が異なる CLI のコマンドを拒否します。
+エラーコードは `daemon-settings-mismatch` です。エラーは、異なる各設定をオプションと
+環境変数の名前で示します。値は示しません。この場合は、使いたい設定で
+`bitcaster-cli daemon restart` を実行してください。
+
+デーモンは、注文やウォレットのバックアップの書き込みなど、エンジンへの要求に署名します。
+このため、デーモンは信頼済みのエンジンの URL でだけ起動します。信頼済みの URL は、既定の
+URL、または `config.json` の `cli.trustedEngineUrls` にある URL です。CLI は、デーモンを
+起動または再起動する前に、デーモンのエンジンの URL をどの層の値でも確認します。
+それ以外の URL では、CLI はその URL を信頼するか確認します。確認なしで信頼するには、
+グローバルオプション `--trust-engine-url` を付けてください。CLI はその URL を
+`cli.trustedEngineUrls` に保存し、保存した URL を標準エラーに書き込みます。端末がない場合、
+CLI は確認しません。終了コード 3 で停止し、エラーは URL を示します。URL の設定と信頼を
+1 つのコマンドで行うには、`bitcaster-cli config set --engine-url <url> --trust-engine-url`
+を使います。`config set` では、このオプションはそのコマンドが書き込む URL だけを信頼する
+ため、`--engine-url` が必要です。`BITCASTER_ENGINE_URL` がその URL に優先する場合、
+次のデーモンの起動では環境変数の URL を確認します。
+デーモンも、信頼されていないエンジンの URL では起動しません。
 
 ### ネイティブウォレットのプロファイルを選択・インポートする
 
@@ -251,6 +311,44 @@ bitcaster-cli wallet assets --cursor <nextCursor> --page-size 100
 カーソルは変更しないでください。`nextCursor` が `null` なら終了です。
 名前が `Sats` で終わるフィールドの単位は sats です。`Msat` で終わるものは msat です。
 金額を合計する前に単位をそろえてください。1,000 msat は 1 sat です。
+
+### 最終期限の警告
+
+条件付きキーセットには、NUT-02 の `final_expiry` を設定できます。
+この時刻の後、ミントはそのキーセットの proof に応じる義務がありません。
+ウォレットがキーセットの未使用の proof を持つとき、そのキーセットを保有しています。
+未約定の注文や保留中の返金がロックしている proof も含みます。
+保有するキーセットの `final_expiry` まで 7 日未満のとき、または過ぎているとき、
+次の結果は `warnings` 配列を含みます。
+`health`、`daemon status`、`wallet balance`、`wallet positions`、
+`wallet portfolio`、`order submit`。
+
+```json
+{
+  "ok": true,
+  "result": {},
+  "warnings": [
+    {
+      "code": "conditional-keyset-final-expiry-soon",
+      "conditionId": "<condition-id>",
+      "keysetId": "<keyset-id>",
+      "finalExpiryAt": "2026-11-30T00:00:00.000Z"
+    }
+  ]
+}
+```
+
+`code` は変わりません。`finalExpiryAt` は ISO 8601 形式の UTC 時刻です。
+警告は金額も proof の秘密も含みません。
+CLI は、警告ごとに 1 行を標準エラー出力にも書きます。
+警告がない結果は `warnings` フィールドを持ちません。
+結果に含まれる警告は最大 32 件で、期限の早いものから並びます。
+
+CLI は、この警告にウォレットのデータだけを使います。ミントにもエンジンにも要求を送りません。
+条件の注文は、その条件の各キーセットの `final_expiry` を記録します。
+1 つのキーセットだけを使う操作、例えばトークンの受け取りや注文の返金も、これを記録します。
+完全セットへの分割だけで得たキーセットには、警告が出ません。
+`finalExpiryAt` より前に、ポジションを売るか償還してください。
 
 ### Wallet Activity を読む
 
@@ -489,6 +587,11 @@ bitcaster-cli order submit --market <market-id> --outcome <outcome-id> --side Bu
 承認した合計額の制限は、同じ額または有利な額を許可します。
 不利な額になった場合は、FOK 注文全体を拒否します。手数料は、この制限とは別です。
 
+ウォレットが Buy の代金を払えない場合、手数料の見積もりと注文の送信は
+`code: "insufficient-funds"` を返します。ウォレットは何も予約せず、注文も送信しません。
+`result.requiredMsat` は、手数料を含めて注文に必要な金額です。
+`result.availableMsat` は、その注文にウォレットが使える金額です。
+
 署名付き取引コメントを付けるには、`--comment` と `--market-url` を一緒に指定します。
 クエリやフラグメントを含まない、正確な Web マーケット URL を使ってください。
 コメントは注文に添付されます。独立したコメント投稿ではありません。
@@ -585,6 +688,10 @@ bitcaster-cli wallet operations --kind ctf-redeem
 ポジションの額面金額がそのまま受取額になる保証はありません。
 `losing` の結果でも、保有記録とプルーフ履歴は残ります。
 この claim コマンドは、負けたポジションの保有記録を削除しません。
+
+コマンドはミントから結果を読みます。ミントに結果がない場合は、設定された Nostr リレーのオラクルアテステーションを読みます。エンジンは必要ありません。
+まだ結果を読めない場合、コマンドはコード `position-claim-result-unavailable` で拒否し、何も保存しません。
+オラクルが結果を公開した後に、もう一度実行してください。
 
 結果が `pending` の場合やレスポンスを受け取れなかった場合は、同じ claim コマンドを再実行してください。
 `bitcaster-cli wallet recover` でも、準備済みの償還を再開できます。

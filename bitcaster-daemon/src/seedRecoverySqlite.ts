@@ -57,6 +57,7 @@ import {
   assertRetainedPositionClaimProof,
   readRetainedPositionClaimHistory,
 } from './nativePositionClaim.ts'
+import { isRetiredConditionProofFromDatabase } from './managedConditionRetirement.ts'
 
 export interface SeedRecoveryObservedProof {
   readonly proofY: string
@@ -845,10 +846,6 @@ const RECOVERY_OWNER_BLOCKERS = [
     sql: `SELECT 1 FROM custody_active_work WHERE scope_id = ? LIMIT 1`,
   },
   {
-    className: 'daemon-complete-set-recovery-root',
-    sql: `SELECT 1 FROM daemon_complete_set_recovery_roots WHERE scope_id = ? LIMIT 1`,
-  },
-  {
     className: 'daemon-ctf-range-nonterminal',
     sql: `SELECT 1 FROM daemon_ctf_range_preparations
           WHERE scope_id = ? AND lifecycle_state <> 'terminal' LIMIT 1`,
@@ -879,6 +876,8 @@ function assertNoRecoveryOwnerBlocker(
       const proof = readDaemonWalletProofFromDatabase(database, String(row.proof_id))
       if (proof === null || proof.reservedBy === undefined)
         throw new Error('retained Claim owner is absent')
+      // The history of a retired condition has no owner. A retained Claim keeps its history.
+      if (isRetiredConditionProofFromDatabase(database, scopeId, proof)) continue
       assertRetainedPositionClaimProof(histories(proof.reservedBy), proof)
     } catch {
       throw new Error('seed recovery refused: durable owner blocker target-wallet-proof-reserved')

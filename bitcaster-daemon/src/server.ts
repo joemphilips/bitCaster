@@ -1,12 +1,10 @@
 import { serveOrderSubmission } from './orderSubmissionTransport.ts'
+import { readMintCtfCondition } from './mintCtfCondition.ts'
 import { DAEMON_ORDER_SUBMISSION_MEDIA_TYPE } from './protocol.ts'
 import type {
   SubmitOrderOptions,
   OrderQuotesRefreshingProgress,
 } from '@bitcaster-market/client-sdk/engineClient'
-import { verifyCtfConditionRegistration } from '@bitcaster-market/client-sdk/ctfConditionRegistration'
-import { readAllocationBoundedJsonResponse } from '@bitcaster-market/client-sdk/boundedJsonResponse'
-import { isLoopbackHttpUrl } from '@bitcaster-market/client-sdk'
 import { syncNativeActivity, type NativeActivitySyncOptions } from './nativeActivitySync.ts'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { randomUUID } from 'node:crypto'
@@ -14,9 +12,16 @@ import { isDeepStrictEqual } from 'node:util'
 import { measureOrderPhase, type OrderTimelineObserver } from './orderTimeline.ts'
 import { createConnection } from 'node:net'
 import { chmod, unlink } from 'node:fs/promises'
-import { readMarketThumbnail } from './marketThumbnail.ts'
+import { readMarketThumbnailFile } from '@bitcaster-market/client-sdk/marketThumbnailFile'
 import { createAuthenticatedBitcasterEngineClient } from './engineClient.ts'
 import { activeNativeConfig } from './nativeConfig.ts'
+import {
+  DAEMON_SETTINGS_MISMATCH_CODE,
+  NATIVE_SETTING_DIGEST_HEADER,
+  differingNativeSettings,
+  nativeSettingName,
+  type NativeSettingKey,
+} from './nativeConfigLayers.ts'
 import { dispatchNativeMarketCreation } from './nativeMarketCreationRpc.ts'
 import {
   dispatchNativeOracleAccess,
@@ -56,7 +61,6 @@ import {
   type SettlementCapabilityResultResponse,
   type SubmitOrderRequest,
   type SubmitOrderResponse,
-  type ConditionAttestationResponse,
 } from '@bitcaster-market/client-sdk/engineClient'
 import type {
   DurableRecipientDeliveryStatus,
@@ -106,7 +110,6 @@ import type {
   PreviewFokOrderCapacityResponse,
 } from '@bitcaster-market/client-sdk/fokOrderPreview'
 import {
-  COLLATERAL_COLLECTION,
   planCtfConsolidationAmounts,
   type CtfConsolidationStrategy,
 } from '@bitcaster-market/client-sdk/ctfConsolidation'
@@ -117,19 +120,22 @@ import {
   type MarketBaseAsset,
 } from '@bitcaster-market/client-sdk/marketUnits'
 import { signNativeTradeComment } from './nostrAuth.ts'
-import { recoverCompleteSetSplits, splitWalletCompleteSet } from './completeSetConversion.ts'
+import { CompleteSetSplitRefusedError, splitWalletCompleteSet } from './completeSetConversion.ts'
 import { composeStartupCustodyRecovery, outgoingCashuRecoveryStatus } from './startupRecovery.ts'
 import type { ManualCustodyRecoveryStatus } from './startupRecovery.ts'
 import type { NativeLightningOps } from './nativeLightningOps.ts'
+import type { DaemonRecoveryIndexStatus } from './daemonRecoveryIndex.ts'
 import {
   NativeMintPaymentAmountError,
   nativeMintPaymentAmountFailure,
+  nativeMintPaymentLimitReachedFailure,
 } from './nativeMintPaymentLimits.ts'
 import type { NativePaymentRequestService } from './nativePaymentRequestService.ts'
 import type {
   DaemonCommand,
   DaemonHealth,
   DaemonResponse,
+  DaemonWarning,
   OrderDraftParams,
   OrderFeeConsent,
   ProtectedOrderConsentRequest,
@@ -139,15 +145,24 @@ import type {
 } from './protocol.ts'
 import type { NativeWalletPaymentOps } from './nativeWalletPaymentOps.ts'
 import type { NativeWalletPaymentRecoveryScan } from './nativeWalletPaymentRecovery.ts'
-import { profileDir, readProfile } from './profile.ts'
+import {
+  isMissingDaemonProfileError,
+  profileDir,
+  readProfile,
+  type DaemonProfile,
+} from './profile.ts'
+import { readDaemonConditionalKeysetExpiryWarnings } from './conditionalKeysetExpiryWarnings.ts'
 import { bearerToken, readRpcToken, rpcSocketPath, tokenMatches } from './rpcAuth.ts'
 import { readSecrets, readSelectedDaemonSigner, hasUnfinishedDaemonAccountWork } from './secrets.ts'
 import {
+  CustodyRepairRequiredError,
   ensureState,
   listProofOperations,
   listLocalOrders,
+  readSpendableMarketProofsFenced,
   recordSubmittedOrder,
   recordOrderStatus,
+  type CashuProofRecord,
 } from './state.ts'
 import {
   recoverPreparedWalletSends,
@@ -166,6 +181,7 @@ import {
   receiveWalletToken,
   sendWalletToken,
   executeCtfConsolidationPlan,
+  CtfConversionRefusedError,
   resolveCtfConsolidationInputFees,
   resolveCtfConsolidationOutputKeysets,
   resolveMintKeysByKeyset,
@@ -184,21 +200,28 @@ import { validateWalletActivityParams, validateWalletActivitySyncParams } from '
 import { deriveDurableCustodyWalletId } from '@bitcaster-market/client-sdk/durableCustody'
 import type { CustodyScopeFence } from './profileFencing.ts'
 import {
-  consolidateWalletProofs,
-  recoverWalletProofConsolidations,
-} from './walletProofConsolidation.ts'
-import {
+  ConditionRetirementCustodyIncompleteError,
+  ConditionRetirementResultUnavailableError,
   resumeDaemonConditionRetirements,
   retireDaemonConditionInventory,
 } from './managedConditionRetirement.ts'
 import { claimDaemonPosition, recoverDaemonPositionClaims } from './nativePositionClaim.ts'
+import {
+  createDaemonConditionResolution,
+  daemonOracleRelayUrls,
+  PositionClaimResultUnavailableError,
+  type DaemonConditionResolution,
+} from './nativeConditionResolution.ts'
 import { previewDaemonPositionRemove, removeDaemonPosition } from './nativePositionRemove.ts'
 import { streamDaemonWatch, type DaemonWatchProvider } from './watchTransport.ts'
 import {
+  CtfRangeOrderInsufficientFundsError,
   CtfRangeOrderReleasedError,
   CtfRangeSellPreparationPendingError,
   type DaemonCtfRangeRecoveryStatus,
 } from './ctfRangeOrderRelease.ts'
+import { WalletOperationTooLargeError } from '@bitcaster-market/client-sdk/walletOperationSize'
+import { COMBINE_PROOFS, USE_SMALLER_AMOUNT } from './walletOperationAdvice.ts'
 import { CtfRangeOrderOutputCheckError } from '@bitcaster-market/client-sdk/ctfRangeOrderOutputCheck'
 import {
   DAEMON_WATCH_MEDIA_TYPE,
@@ -228,6 +251,9 @@ export interface DaemonServerOptions {
   onOutcomeProofsReceived?: (conditionId: string, outcomeSetId: string) => Promise<void>
   nativeLightningOps?: NativeLightningOps
   nativeWalletPaymentOps?: DispatchDependencies['nativeWalletPaymentOps']
+  readRecoveryIndexStatus?: () => DaemonRecoveryIndexStatus
+  /** The setting digests of the overrides that the starting CLI passed. Absent: no check. */
+  launchSettingDigests?: string
 }
 
 export interface EngineClientLike {
@@ -257,11 +283,6 @@ export interface EngineClientLike {
     submission: DurableRecipientDeliverySubmission,
   ): Promise<DurableRecipientDeliveryStatus>
   getMarket?(conditionId: string): Promise<unknown | null>
-  getConditionAttestation?(conditionId: string): Promise<ConditionAttestationResponse | null>
-  /** Old two-step route. Only the recovery of a release 4 `capability-requested` record uses it. */
-  createSettlementCapability?(
-    request: CreateSettlementCapabilityRequest,
-  ): Promise<SettlementCapabilityResponse>
   /** Read-only recovery lookup of an `order-requested` record. It never creates an order. */
   lookupOrderByClientOrderId?(
     conditionId: string,
@@ -364,6 +385,8 @@ export interface DispatchDependencies extends WalletOpsDependencies {
   nativePaymentRequests?: NativePaymentRequestService
   watch?: DaemonWatchProvider
   createEngineClient?: (options: { baseUrl: string; nostrSecretKeyHex: string }) => EngineClientLike
+  /** Test seam for the engine-free condition result: the mint record, then the oracle relays. */
+  conditionResolution?: DaemonConditionResolution
   /** Test seam for the native portfolio privacy setting. */
   isAssetMonitoringEnabled?: () => boolean
   /** Test seam for the three existing native funding operations. */
@@ -393,6 +416,10 @@ export interface DispatchDependencies extends WalletOpsDependencies {
   onOutcomeProofsReceived?: (conditionId: string, outcomeSetId: string) => Promise<void>
   nativeLightningOps?: NativeLightningOps
   waitForParticipationScoreDeliveryRetry?: (attempt: number, delayMs: number) => Promise<void>
+  /** The recovery index writer of the running daemon. */
+  readRecoveryIndexStatus?: () => DaemonRecoveryIndexStatus
+  /** The setting digests of the overrides that the starting CLI passed at the start. */
+  launchSettingDigests?: string
 }
 
 const PARTICIPATION_SCORE_DELIVERY_POLL_ATTEMPTS = 10
@@ -428,6 +455,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       onOutcomeProofsReceived: options.onOutcomeProofsReceived,
       nativeLightningOps: options.nativeLightningOps,
       nativeWalletPaymentOps: options.nativeWalletPaymentOps,
+      readRecoveryIndexStatus: options.readRecoveryIndexStatus,
+      launchSettingDigests: options.launchSettingDigests,
     })
   })
   if (socketPath) {
@@ -472,6 +501,17 @@ export async function handleRequest(
   // Authenticate before body consumption, not after an unbounded JSON decode.
   if (expectedToken && !tokenMatches(bearerToken(req.headers.authorization), expectedToken)) {
     return writeJson(res, 401, { ok: false, error: 'unauthorized' })
+  }
+  // A CLI checks its own settings, such as the trust of its engine URL. So
+  // the daemon serves only a CLI with the environment and option settings
+  // that started it. A client without the header has no such settings.
+  if (deps.launchSettingDigests !== undefined) {
+    const differing = differingNativeSettings(
+      headerText(req.headers[NATIVE_SETTING_DIGEST_HEADER]) ?? '',
+      deps.launchSettingDigests,
+    )
+    if (differing === null || differing.length > 0)
+      return writeJson(res, 409, launchSettingsMismatch(differing))
   }
   const wantsSubmission = req.headers.accept === DAEMON_ORDER_SUBMISSION_MEDIA_TYPE
   const wantsWatch = req.headers.accept === DAEMON_WATCH_MEDIA_TYPE
@@ -570,7 +610,23 @@ export async function handleRequest(
   }
 }
 
+/**
+ * The operator log names the cause of a refused claim. A message can hold an
+ * amount, an id, or mint text, so the log keeps it only when it is fixed text:
+ * lowercase words and spaces, with no digit or symbol.
+ */
+function positionClaimRefusalCause(error: unknown): string {
+  const name = error instanceof Error && /^[A-Za-z]{1,64}$/.test(error.name) ? error.name : 'Error'
+  const reason =
+    error instanceof Error && /^[a-z]+(?: [a-z]+){0,23}$/.test(error.message)
+      ? error.message
+      : 'unclassified'
+  return `(${name}): ${reason}`
+}
+
 function normalizeRpcError(err: unknown): DaemonResponse {
+  const repair = walletRefusalResponse(err)
+  if (repair !== null) return repair
   const mintFailure = mintAnswerRpcError(err)
   if (mintFailure !== null) return mintFailure
   if (!(err instanceof Error)) {
@@ -581,6 +637,19 @@ function normalizeRpcError(err: unknown): DaemonResponse {
   const cause = 'cause' in err && err.cause instanceof Error ? err.cause.message : undefined
   const detail = [err.message, status ? `status=${status}` : null, cause].filter(Boolean).join('; ')
   return { ok: false, error: detail || err.message }
+}
+
+/** A wallet command that is refused before any effect, with its fixed code and text. */
+function walletRefusalResponse(err: unknown, tooLargeAdvice?: string): DaemonResponse | null {
+  if (err instanceof WalletOperationTooLargeError)
+    return {
+      ok: false,
+      code: err.code,
+      error: tooLargeAdvice === undefined ? err.message : `${err.message} ${tooLargeAdvice}`,
+    }
+  return err instanceof CustodyRepairRequiredError
+    ? { ok: false, code: err.code, error: err.message }
+    : null
 }
 
 /** An RPC error that holds a mint answer gets fixed text, or null without one. */
@@ -600,12 +669,49 @@ function retirementPending(
     }))
 }
 
+/**
+ * A command that shows or uses the held funds carries the final expiry
+ * warnings of the held conditional keysets. The daemon reads them before the
+ * command, so a failed read stops the command before any effect. The read
+ * can then not hide the result of an order submission. An unsupported public
+ * order is refused first, before any local read.
+ */
 export async function dispatch(
   command: DaemonCommand,
   deps: DispatchDependencies = {},
 ): Promise<DaemonResponse> {
   const unsupportedPublicOrder = rejectUnsupportedPublicOrder(command)
   if (unsupportedPublicOrder !== null) return unsupportedPublicOrder
+  const warnings = carriesHeldKeysetWarnings(command.method) ? await readHeldKeysetWarnings() : []
+  const response = await dispatchCommand(command, deps)
+  return warnings.length === 0 ? response : { ...response, warnings }
+}
+
+function carriesHeldKeysetWarnings(method: DaemonCommand['method']): boolean {
+  return (
+    method === 'health' ||
+    method === 'daemon.status' ||
+    method === 'wallet.balance' ||
+    method === 'wallet.positions' ||
+    method === 'wallet.portfolio' ||
+    method === 'order.submit'
+  )
+}
+
+async function readHeldKeysetWarnings(): Promise<DaemonWarning[]> {
+  try {
+    return await readDaemonConditionalKeysetExpiryWarnings(profileDir(), Date.now())
+  } catch (error) {
+    // A daemon without a profile holds no keyset.
+    if (await isMissingDaemonProfileError(error)) return []
+    throw error
+  }
+}
+
+async function dispatchCommand(
+  command: DaemonCommand,
+  deps: DispatchDependencies,
+): Promise<DaemonResponse> {
   if (deps.isCustodyReady?.() === false && requiresReadyCustody(command.method)) {
     return {
       ok: false,
@@ -691,7 +797,7 @@ export async function dispatch(
         nostrSecretKeyHex: secrets.nostrSecretKeyHex,
       })
       const thumbnailBytes = command.params.thumbnailPath
-        ? await readMarketThumbnail(command.params.thumbnailPath)
+        ? await readMarketThumbnailFile(command.params.thumbnailPath)
         : undefined
       const response = await createMarketViaEngine(
         client,
@@ -879,6 +985,15 @@ export async function dispatch(
         ok: true,
         result: await readDaemonWalletBalance(profileDir()),
       }
+    case 'wallet.backup.status':
+      // The writer runs in the daemon process and reads no engine data here.
+      return deps.readRecoveryIndexStatus === undefined
+        ? {
+            ok: false,
+            code: 'recovery-index-unavailable',
+            error: 'the recovery index writer is not running',
+          }
+        : { ok: true, result: deps.readRecoveryIndexStatus() }
     case 'wallet.positions': {
       if (!(await readProfile())) {
         return { ok: false, error: 'daemon profile is not initialized' }
@@ -945,6 +1060,10 @@ export async function dispatch(
             command.params.operationId,
           ),
         }
+      } catch (error) {
+        const repair = walletRefusalResponse(error, USE_SMALLER_AMOUNT)
+        if (repair !== null) return repair
+        throw error
       } finally {
         deps.triggerCustodyRecovery?.()
       }
@@ -976,18 +1095,31 @@ export async function dispatch(
       if (!secrets) {
         return { ok: false, error: 'daemon secrets are not initialized' }
       }
-      return {
-        ok: true,
-        result: await splitWalletCompleteSet({
-          mintUrl: command.params.mintUrl ?? profile.mintUrl,
-          conditionId: command.params.conditionId,
-          amountMsat: command.params.amountMsat,
-          operationId:
-            command.params.operationId ??
-            `wallet-split-complete-set:${command.params.conditionId}:${Date.now()}`,
-          secrets,
-          deps,
-        }),
+      try {
+        return {
+          ok: true,
+          result: await splitWalletCompleteSet({
+            mintUrl: command.params.mintUrl ?? profile.mintUrl,
+            conditionId: command.params.conditionId,
+            amountMsat: command.params.amountMsat,
+            operationId:
+              command.params.operationId ??
+              `wallet-split-complete-set:${command.params.conditionId}:${Date.now()}`,
+            secrets,
+            deps,
+          }),
+        }
+      } catch (error) {
+        const repair = walletRefusalResponse(error)
+        if (repair !== null) return repair
+        if (error instanceof CompleteSetSplitRefusedError)
+          return {
+            ok: false,
+            ...(error.code === null ? {} : { code: error.code }),
+            error: error.message,
+            ...(error.result === null ? {} : { result: error.result }),
+          }
+        throw error
       }
     }
     case 'wallet.consolidateMarket': {
@@ -999,39 +1131,18 @@ export async function dispatch(
       if (!secrets) {
         return { ok: false, error: 'daemon secrets are not initialized' }
       }
-      const client = await createEngineClient(deps, {
-        baseUrl: profile.engineBaseUrl,
-        nostrSecretKeyHex: secrets.nostrSecretKeyHex,
-      })
-      return consolidateMarket({
-        client,
-        marketId: command.params.marketId,
-        type: command.params.type,
-        mintUrl: profile.mintUrl,
-        secrets,
-        deps,
-      })
-    }
-    case 'wallet.consolidateProofs': {
-      const profile = await readProfile()
-      if (!profile) {
-        return { ok: false, error: 'daemon profile is not initialized' }
-      }
-      const secrets = await readSecrets()
-      if (!secrets) {
-        return { ok: false, error: 'daemon secrets are not initialized' }
-      }
-      if (!deps.getCustodyFence) {
-        return { ok: false, error: 'wallet proof consolidation requires custody authority' }
-      }
-      const getCustodyFence = deps.getCustodyFence
-      return {
-        ok: true,
-        result: await consolidateWalletProofs({
+      try {
+        return await consolidateMarket({
+          marketId: command.params.marketId,
+          type: command.params.type,
+          mintUrl: profile.mintUrl,
           secrets,
-          mutation: () => ({ fence: getCustodyFence(), observedAtMs: Date.now() }),
-          dependencies: deps,
-        }),
+          deps,
+        })
+      } catch (error) {
+        const repair = walletRefusalResponse(error)
+        if (repair !== null) return repair
+        throw error
       }
     }
     case 'wallet.removePreview':
@@ -1075,12 +1186,6 @@ export async function dispatch(
       if (!secrets) return { ok: false, error: 'daemon secrets are not initialized' }
       if (!deps.getCustodyFence)
         return { ok: false, error: 'position claim requires custody authority' }
-      const client = await createEngineClient(deps, {
-        baseUrl: profile.engineBaseUrl,
-        nostrSecretKeyHex: secrets.nostrSecretKeyHex,
-      })
-      if (!client.getConditionAttestation)
-        return { ok: false, error: 'engine client does not support condition attestation' }
       try {
         const result = await claimDaemonPosition({
           ...command.params,
@@ -1088,11 +1193,15 @@ export async function dispatch(
           secrets,
           fence: deps.getCustodyFence(),
           walletDependencies: deps,
-          engine: { getConditionAttestation: (id) => client.getConditionAttestation!(id) },
+          resolution: dispatchConditionResolution(profile, secrets, deps),
         })
         if (result.legs.some((leg) => leg.state === 'pending')) deps.triggerCustodyRecovery?.()
         return { ok: true, result }
-      } catch {
+      } catch (error) {
+        // The mint cannot redeem the claim now. The claim saved nothing, so the user can retry.
+        if (error instanceof PositionClaimResultUnavailableError)
+          return { ok: false, code: error.code, error: error.message }
+        process.stderr.write(`Position claim refused ${positionClaimRefusalCause(error)}\n`)
         return {
           ok: false,
           code: 'position-claim-refused',
@@ -1108,25 +1217,28 @@ export async function dispatch(
       if (!deps.getCustodyFence) {
         return { ok: false, error: 'condition retirement requires custody authority' }
       }
-      const client = await createEngineClient(deps, {
-        baseUrl: profile.engineBaseUrl,
-        nostrSecretKeyHex: secrets.nostrSecretKeyHex,
-      })
-      if (!client.getConditionAttestation) {
-        return { ok: false, error: 'engine client does not support condition attestation' }
-      }
-      return {
-        ok: true,
-        result: await retireDaemonConditionInventory({
-          conditionId: command.params.conditionId,
-          acknowledge: command.params.acknowledge,
-          intentKind: 'explicit-user-command',
-          profile,
-          secrets,
-          fence: deps.getCustodyFence(),
-          engine: { getConditionAttestation: (id) => client.getConditionAttestation!(id) },
-          walletDependencies: deps,
-        }),
+      try {
+        return {
+          ok: true,
+          result: await retireDaemonConditionInventory({
+            conditionId: command.params.conditionId,
+            acknowledge: command.params.acknowledge,
+            intentKind: 'explicit-user-command',
+            profile,
+            secrets,
+            fence: deps.getCustodyFence(),
+            resolution: dispatchConditionResolution(profile, secrets, deps),
+            walletDependencies: deps,
+          }),
+        }
+      } catch (error) {
+        // No verified result, or custody lacks a position. The retirement saved nothing.
+        if (
+          error instanceof ConditionRetirementResultUnavailableError ||
+          error instanceof ConditionRetirementCustodyIncompleteError
+        )
+          return { ok: false, code: error.code, error: error.message }
+        throw error
       }
     }
     case 'wallet.recover': {
@@ -1138,7 +1250,7 @@ export async function dispatch(
       if (!secrets) {
         return { ok: false, error: 'daemon secrets are not initialized' }
       }
-      const wallet = await recoverPreparedWalletSends(secrets, deps)
+      const wallet = await recoverPreparedWalletSends(deps)
       if (!deps.getCustodyFence) return { ok: true, result: wallet }
       const getCustodyFence = deps.getCustodyFence
       const receives = await recoverDurableWalletReceives(secrets, deps)
@@ -1177,12 +1289,6 @@ export async function dispatch(
           : undefined,
       )
       const outgoingStatus = outgoingCashuRecoveryStatus(outgoing)
-      const consolidation = await recoverWalletProofConsolidations({
-        secrets,
-        mutation: () => ({ fence: getCustodyFence(), observedAtMs: Date.now() }),
-        dependencies: deps,
-      })
-      const completeSets = await recoverCompleteSetSplits({ secrets, deps })
       const positionClaims = await recoverDaemonPositionClaims({
         profile,
         secrets,
@@ -1195,6 +1301,7 @@ export async function dispatch(
         profile,
         secrets,
         fence: getCustodyFence(),
+        resolution: dispatchConditionResolution(profile, secrets, deps),
         walletDependencies: deps,
       })
       const retired = retirements
@@ -1205,8 +1312,6 @@ export async function dispatch(
         receives,
         imports,
         outgoing,
-        consolidation,
-        completeSets,
         positionClaims,
         ...(invoiceRecovery === undefined ? [] : [invoiceRecovery.recovery]),
         ...(paymentRecovery === undefined ? [] : [paymentRecovery.recovery]),
@@ -1235,8 +1340,6 @@ export async function dispatch(
           imports.pendingCount > 0 ||
           imports.hasMore ||
           outgoingStatus.blockingPending ||
-          consolidation.pending.length > 0 ||
-          completeSets.pending.length > 0 ||
           positionClaims.pending.length > 0 ||
           (invoiceRecovery?.blockingPending ?? false) ||
           (paymentRecovery?.blockingPending ?? false),
@@ -1249,8 +1352,6 @@ export async function dispatch(
           imports.pendingCount > 0 ||
           imports.hasMore ||
           outgoingStatus.retryPending ||
-          consolidation.pending.length > 0 ||
-          completeSets.pending.length > 0 ||
           positionClaims.pending.length > 0 ||
           (invoiceRecovery?.retryPending ?? false) ||
           (paymentRecovery?.retryPending ?? false),
@@ -1908,10 +2009,22 @@ async function dispatchOrderFeePreview(
         resolved.value.client,
       ),
     )
-  } catch {
+  } catch (error) {
+    if (error instanceof CtfRangeOrderInsufficientFundsError)
+      return insufficientFundsResponse(error)
     return { ok: false, code: 'fee-preview-unavailable', error: 'Order fee preview is unavailable' }
   }
   return { ok: true, result: { request: resolved.value.request, feeFacts } }
+}
+
+/** The browser uses the same code. The amounts are in msat, as order amounts are. */
+function insufficientFundsResponse(error: CtfRangeOrderInsufficientFundsError): DaemonResponse {
+  return {
+    ok: false,
+    code: 'insufficient-funds',
+    error: error.message,
+    result: { requiredMsat: error.requiredMsat, availableMsat: error.availableMsat },
+  }
 }
 
 function decodeOrderFeeConsent(value: unknown): OrderFeeConsent | null {
@@ -2091,6 +2204,11 @@ async function dispatchProtectedOrderSubmit(
         error: error.message,
         clientOrderId,
       }
+    }
+    if (error instanceof CtfRangeOrderInsufficientFundsError) {
+      // No order was sent and no funds stay reserved, so recovery has no work.
+      // A completed consolidation round can already have paid its fee.
+      return { ...insufficientFundsResponse(error), clientOrderId }
     }
     if (error instanceof CtfRangeSellPreparationPendingError) {
       // This sell reserved nothing and ended its attempt. The earlier sell
@@ -2344,7 +2462,6 @@ function requiresReadyCustody(method: DaemonCommand['method']): boolean {
     method === 'wallet.invoice.replace' ||
     method === 'wallet.splitCompleteSet' ||
     method === 'wallet.consolidateMarket' ||
-    method === 'wallet.consolidateProofs' ||
     method === 'wallet.retireCondition' ||
     method === 'wallet.claimPosition' ||
     method === 'wallet.removePreview' ||
@@ -2571,6 +2688,8 @@ async function dispatchNativeWalletPayment(
         if (error instanceof NativeMintPaymentAmountError) {
           return nativeMintPaymentAmountFailure(error)
         }
+        const repair = walletRefusalResponse(error, USE_SMALLER_AMOUNT)
+        if (repair !== null) return repair
         return {
           ok: false,
           code: 'wallet-payment-quote-unavailable',
@@ -2580,14 +2699,16 @@ async function dispatchNativeWalletPayment(
     case 'wallet.pay.execute': {
       const consent = params.consent as WalletPaymentQuote
       try {
-        return {
-          ok: true,
-          result: await ops.pay({
-            ...consent,
-            approvedMaxDebitMsat: consent.totalWalletDebitMsat,
-          }),
-        }
-      } catch {
+        const result = await ops.pay({
+          ...consent,
+          approvedMaxDebitMsat: consent.totalWalletDebitMsat,
+        })
+        return result.state === 'unpaid' && result.unpaidReason === 'mint-limit'
+          ? nativeMintPaymentLimitReachedFailure(result)
+          : { ok: true, result }
+      } catch (error) {
+        const repair = walletRefusalResponse(error, USE_SMALLER_AMOUNT)
+        if (repair !== null) return repair
         return {
           ok: false,
           code: 'wallet-payment-unconfirmed',
@@ -2739,7 +2860,9 @@ async function dispatchParticipationScore(
           cost,
         },
       }
-    } catch {
+    } catch (error) {
+      const repair = walletRefusalResponse(error, COMBINE_PROOFS)
+      if (repair !== null) return repair
       return {
         ok: false,
         code: 'score-quote-unavailable',
@@ -2861,6 +2984,8 @@ async function dispatchParticipationScore(
         result: scoreDeliveryStatusResult(consent, remoteStatus.state, remoteStatus.result),
       }
     }
+    const repair = walletRefusalResponse(error, COMBINE_PROOFS)
+    if (repair !== null) return repair
     const message =
       error instanceof Error &&
       (error.message === 'outgoing wallet debit exceeds the approved maximum' ||
@@ -3115,6 +3240,8 @@ async function dispatchMarketFunding(
         },
       }
     } catch (error) {
+      const repair = walletRefusalResponse(error, COMBINE_PROOFS)
+      if (repair !== null) return repair
       const refusal = safeMarketFundingRefusal(error)
       if (refusal !== null) {
         return { ok: false, code: 'market-funding-refused', error: refusal }
@@ -3158,6 +3285,8 @@ async function dispatchMarketFunding(
       },
     }
   } catch (error) {
+    const repair = walletRefusalResponse(error, COMBINE_PROOFS)
+    if (repair !== null) return repair
     const attemptId = attempt.kind === 'begin' ? attempt.newAttemptId : attempt.transferId
     const refusal = safeMarketFundingRefusal(error)
     return {
@@ -3350,7 +3479,6 @@ async function ensureDaemonParticipationScoreForNextMatch(input: {
 }
 
 async function consolidateMarket(input: {
-  client: EngineClientLike
   marketId: string
   type: CtfConsolidationStrategy
   mintUrl: string
@@ -3361,50 +3489,42 @@ async function consolidateMarket(input: {
     return { ok: false, error: 'daemon secrets are not initialized' }
   }
   const conditionId = conditionIdFromMarketId(input.marketId)
-  const market = await loadMarket(input.client, conditionId)
-  if (!market) {
+  // The mint record is the source of the registration and of the close state.
+  const condition = await readMintCtfCondition({
+    mintUrl: input.mintUrl,
+    conditionId,
+    fetch: input.deps.fetchConsolidationCondition,
+  })
+  if (condition.status === 'not-found') {
     return {
       ok: false,
       code: 'market-not-found',
       error: `market ${conditionId} was not found`,
     }
   }
-  const marketStatus = extractMarketStatus(market)
-  if (marketStatus !== 'pending') {
+  if (condition.status === 'not-pending') {
     return {
       ok: false,
       code: 'market-not-pending',
       error: `market ${conditionId} is not pending`,
     }
   }
-  const outcomes = extractMarketOutcomes(market)
-  if (outcomes.length < 2) {
-    return {
-      ok: false,
-      code: 'invalid-market',
-      error: `market ${conditionId} does not include at least two outcomes`,
-    }
-  }
+  const registration = condition.registration
 
-  const conditionResponse = await (input.deps.fetchConsolidationCondition ?? globalThis.fetch)(
-    `${input.mintUrl.replace(/\/$/, '')}/v1/conditions/${encodeURIComponent(conditionId)}`,
-    { signal: AbortSignal.timeout(15_000) },
-  )
-  if (!conditionResponse.ok) throw new Error('mint condition registration is unavailable')
-  const registration = verifyCtfConditionRegistration({
-    condition: await readAllocationBoundedJsonResponse(conditionResponse, 2 * 1024 * 1024),
+  if (!input.deps.getCustodyFence)
+    throw new Error('wallet CTF consolidation requires custody authority')
+  const available = await readSpendableMarketProofsFenced({
     mintUrl: input.mintUrl,
     conditionId,
-    allowInsecureLoopbackHttp: isLoopbackHttpUrl(input.mintUrl),
+    mutation: { fence: input.deps.getCustodyFence(), observedAtMs: Date.now() },
   })
-
-  const proofsByCollection = await availableMarketProofs({
-    mintUrl: input.mintUrl,
-    conditionId,
-  })
+  const proofsByCollection = proofGroups(available.spendable)
+  const outsideCustody = proofGroups(available.outsideCustody)
   const inputFeePpkByKeyset = await resolveCtfConsolidationInputFees(
     input.mintUrl,
-    Object.values(proofsByCollection).flatMap((proofs) => proofs.map((proof) => proof.id)),
+    [...Object.values(proofsByCollection), ...Object.values(outsideCustody)].flatMap((proofs) =>
+      proofs.map((proof) => proof.id),
+    ),
     input.deps,
   )
   const outputKeysetByCollection = await resolveCtfConsolidationOutputKeysets(
@@ -3417,17 +3537,26 @@ async function consolidateMarket(input: {
     Object.values(outputKeysetByCollection),
     input.deps,
   )
-  const plan = planCtfConsolidationAmounts({
-    conditionId,
-    registration,
-    parentCollectionId: extractParentCollectionId(market),
-    outcomes,
-    marketStatus,
-    strategy: input.type,
-    proofsByCollection,
-    inputFeePpkByKeyset,
-    outputKeysetByCollection,
-  })
+  const planFrom = (groups: Record<string, Proof[]>) =>
+    planCtfConsolidationAmounts({
+      conditionId,
+      registration,
+      outcomes: [...registration.outcomes],
+      marketStatus: 'pending',
+      strategy: input.type,
+      proofsByCollection: groups,
+      inputFeePpkByKeyset,
+      outputKeysetByCollection,
+    })
+  const plan = planFrom(proofsByCollection)
+
+  // Proofs outside custody count in the balance, but a consolidation cannot spend them.
+  if (
+    plan.kind === 'noop' &&
+    Object.keys(outsideCustody).length > 0 &&
+    planFrom(mergeProofGroups(proofsByCollection, outsideCustody)).kind === 'plan'
+  )
+    throw new CustodyRepairRequiredError()
 
   if (plan.kind === 'noop') {
     if (plan.reason === 'net-collateral-nonpositive') {
@@ -3453,47 +3582,64 @@ async function consolidateMarket(input: {
     }
   }
 
-  return {
-    ok: true,
-    result: await executeCtfConsolidationPlan(
-      {
-        marketId: input.marketId,
-        conditionId,
-        type: input.type,
-        mintUrl: input.mintUrl,
-        plan,
-        outputKeysets,
-        secrets: input.secrets,
-      },
-      input.deps,
-    ),
+  try {
+    return {
+      ok: true,
+      result: await executeCtfConsolidationPlan(
+        {
+          marketId: input.marketId,
+          conditionId,
+          type: input.type,
+          mintUrl: input.mintUrl,
+          plan,
+          outputKeysets,
+          secrets: input.secrets,
+        },
+        input.deps,
+      ),
+    }
+  } catch (error) {
+    // The condition got its result after the pending check. The inputs are released.
+    if (error instanceof CtfConversionRefusedError)
+      return { ok: false, code: error.code, error: `market ${conditionId} is not pending` }
+    throw error
   }
 }
 
-async function availableMarketProofs(input: {
-  mintUrl: string
-  conditionId: string
-}): Promise<Record<string, Proof[]>> {
-  const state = await ensureState()
-  const groups: Record<string, Proof[]> = {}
-  for (const record of state.wallet.proofs) {
-    if (record.mintUrl !== input.mintUrl || record.state !== 'available') continue
-    if (record.asset.unit !== 'msat') continue
-    if (record.asset.kind === 'sats') {
-      groups[COLLATERAL_COLLECTION] = [
-        ...(groups[COLLATERAL_COLLECTION] ?? []),
-        record.proof as Proof,
-      ]
-      continue
-    }
-    if (record.asset.kind === 'Outcome' && record.asset.conditionId === input.conditionId) {
-      groups[record.asset.outcomeSetId] = [
-        ...(groups[record.asset.outcomeSetId] ?? []),
-        record.proof as Proof,
-      ]
-    }
-  }
-  return groups
+function proofGroups(groups: Record<string, CashuProofRecord[]>): Record<string, Proof[]> {
+  return Object.fromEntries(
+    Object.entries(groups).map(([collection, proofs]) => [
+      collection,
+      proofs.map((proof) => proof as Proof),
+    ]),
+  )
+}
+
+function mergeProofGroups(
+  left: Record<string, Proof[]>,
+  right: Record<string, Proof[]>,
+): Record<string, Proof[]> {
+  const merged: Record<string, Proof[]> = { ...left }
+  for (const [collection, proofs] of Object.entries(right))
+    merged[collection] = [...(merged[collection] ?? []), ...proofs]
+  return merged
+}
+
+/** The result of a condition from the mint, then the oracle relays. The engine is not read. */
+function dispatchConditionResolution(
+  profile: DaemonProfile,
+  secrets: NonNullable<Awaited<ReturnType<typeof readSecrets>>>,
+  deps: DispatchDependencies,
+): DaemonConditionResolution {
+  return (
+    deps.conditionResolution ??
+    createDaemonConditionResolution({
+      profile,
+      secrets,
+      walletDependencies: deps,
+      relayUrls: daemonOracleRelayUrls(() => activeNativeConfig().config.daemon.nostrRelays),
+    })
+  )
 }
 
 async function loadMarket(client: EngineClientLike, conditionId: string): Promise<unknown | null> {
@@ -3507,35 +3653,6 @@ async function loadMarket(client: EngineClientLike, conditionId: string): Promis
       })
     ).markets[0] ?? null
   )
-}
-
-function extractMarketOutcomes(market: unknown): string[] {
-  return parseMarketOutcomes(market).map(({ label }) => label)
-}
-
-function extractMarketStatus(market: unknown): string | null {
-  if (!market || typeof market !== 'object') return null
-  const record = market as {
-    status?: unknown
-    state?: unknown
-    attestation?: { status?: unknown }
-  }
-  for (const value of [record.status, record.state, record.attestation?.status]) {
-    if (typeof value === 'string' && value.trim()) return value.trim()
-  }
-  return null
-}
-
-function extractParentCollectionId(market: unknown): string | undefined {
-  if (!market || typeof market !== 'object') return undefined
-  const record = market as {
-    parentCollectionId?: unknown
-    parent_collection_id?: unknown
-  }
-  for (const value of [record.parentCollectionId, record.parent_collection_id]) {
-    if (typeof value === 'string' && value.trim()) return value.trim()
-  }
-  return undefined
 }
 
 async function loadMarketUnit(
@@ -3665,7 +3782,6 @@ function requiresApplicationSigner(method: DaemonCommand['method']): boolean {
     case 'wallet.reclaim':
     case 'wallet.splitCompleteSet':
     case 'wallet.consolidateMarket':
-    case 'wallet.consolidateProofs':
     case 'wallet.retireCondition':
     case 'wallet.claimPosition':
     case 'wallet.removePreview':
@@ -3674,6 +3790,7 @@ function requiresApplicationSigner(method: DaemonCommand['method']): boolean {
     case 'wallet.activity':
     case 'wallet.activity-sync':
     case 'wallet.recover':
+    case 'wallet.backup.status':
     case 'order.list':
     case 'order.book':
     case 'order.recovery':
@@ -3700,6 +3817,27 @@ async function readBody(req: IncomingMessage, maxBytes?: number): Promise<string
     chunks.push(body)
   }
   return Buffer.concat(chunks).toString('utf8')
+}
+
+/** Name each setting that differs, never its value. Null: the client sent no readable digests. */
+function launchSettingsMismatch(differing: readonly NativeSettingKey[] | null): DaemonResponse {
+  const restart = 'Run bitcaster-cli daemon restart with the settings of this command.'
+  if (differing === null)
+    return {
+      ok: false,
+      code: DAEMON_SETTINGS_MISMATCH_CODE,
+      error: `bitcaster-daemon runs with other environment or option settings. ${restart}`,
+    }
+  return {
+    ok: false,
+    code: DAEMON_SETTINGS_MISMATCH_CODE,
+    settings: [...differing],
+    error: `bitcaster-daemon runs with other environment or option settings: ${differing.map(nativeSettingName).join(', ')}. ${restart}`,
+  }
+}
+
+function headerText(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value.join(',') : value
 }
 
 function writeJson(res: ServerResponse, status: number, body: DaemonResponse): void {

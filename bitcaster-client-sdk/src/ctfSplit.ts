@@ -1,13 +1,11 @@
-import { prepareDeterministicOutgoingCashuSend } from './deterministicOutgoingCashuPreparation.ts'
 import { collectCtfListing, CTF_LISTING_PAGE_SIZE } from './ctfListing.ts'
+import { classifyExactInputStates } from './exactInputStates.ts'
 import {
   Amount,
-  CheckStateEnum,
   Mint as CashuMint,
   OutputData as RegularOutputData,
   Wallet as CashuWallet,
   type MintKeys,
-  type OperationCounters,
   type Proof,
   type ProofState,
   type CtfConvertRequest,
@@ -43,16 +41,12 @@ import {
   requireProofGroups,
   requireSameOperationAuthority,
   requireStringMapping,
-  sortedStringMapping,
   validateMergeStoredOutputAuthority,
-  validateSplitStoredOutputAuthority,
 } from './ctfProofOperationAuthority.ts'
 import {
   planSeedDerivedCompleteSetMergeOutputs,
   persistedCompleteSetOutputModeMetadata,
-  planSeedDerivedCompleteSetSplitOutputs,
   reserveSeedDerivedCompleteSetMergeOutputs,
-  reserveSeedDerivedCompleteSetSplitOutputs,
   resolveCompleteSetOutputMode,
   seedDerivedOutputDescriptorsFromPlans,
   validatePersistedCompleteSetOutputAuthority,
@@ -173,13 +167,6 @@ export function prepareBoundedCtfProofOperation(
   return store.prepareProofOperation(requireBoundedCtfProofOperationPreparation(input))
 }
 
-export interface SplitCollateralSelection {
-  inputs: Proof[]
-  keep: Proof[]
-  inputFeeSubunits: number
-  grossInputSubunits: number
-}
-
 export type CtfCollateralBaseAsset = MarketBaseAsset
 
 export interface CtfGrossInputPlanningKeyset {
@@ -266,12 +253,6 @@ export interface RegularSplitWallet {
   checkProofsStates?(proofs: Array<Pick<Proof, 'id' | 'secret'>>): Promise<ProofState[]>
 }
 
-export interface RegularProofSplitResult {
-  send: Proof[]
-  keep: Proof[]
-  spent: Proof[]
-}
-
 export interface MergeCompleteSetToRegularResult {
   regularProofs: Proof[]
   spentConditionalProofsByCollection: Record<string, Proof[]>
@@ -283,180 +264,6 @@ export interface CompleteSetMergeInputSelection {
   grossInputSubunits: number
   convertFeeSubunits: number
   outputAmountSubunits: number
-}
-
-export async function splitRegularProofsWithOperation(params: {
-  mintUrl: string
-  baseAsset: CtfCollateralBaseAsset
-  operationId: string
-  wallet: RegularSplitWallet
-  proofs: Proof[]
-  amountSubunits: number
-  proofOperationStore: CtfProofOperationStore
-  restoreOutputGroups?: (
-    mintUrl: string,
-    outputs: Record<string, StoredOutputData[]>,
-  ) => Promise<Record<string, Proof[]>>
-  /** Opt in for fresh regular outputs. Saved requests retain their exact authority. */
-  deterministicPreparation?: { readonly seed: Uint8Array }
-  /** Run after durable preparation and immediately before the mint request. */
-  beforeMintMutation?: () => Promise<void>
-}): Promise<RegularProofSplitResult> {
-  const amountSubunits = requirePositiveSafeInteger(params.amountSubunits, 'amountSubunits')
-
-  const existing = await params.proofOperationStore.getProofOperation(params.operationId)
-  if (existing) {
-    requireMatchingRegularSplitOperation(existing, {
-      operationId: params.operationId,
-      mintUrl: params.mintUrl,
-      baseAsset: params.baseAsset,
-      amountSubunits,
-      proofs: params.proofs,
-    })
-    return resumeRegularSplit(
-      params.mintUrl,
-      existing,
-      params.wallet,
-      params.proofOperationStore,
-      params.restoreOutputGroups,
-      params.beforeMintMutation,
-    )
-  }
-  const normalizedProofs = requireProofArray(
-    params.proofs,
-    'regular split input proofs',
-    DURABLE_CUSTODY_INPUT_PROOF_LIMIT_MAX,
-  )
-
-  if (!params.wallet.prepareSwapToSend || !params.wallet.completeSwap) {
-    throw new Error('Cashu wallet adapter does not support resumable split preparation')
-  }
-
-  let reservationCallbacks = 0
-  const deterministic = params.deterministicPreparation
-    ? await prepareDeterministicOutgoingCashuSend({
-        amount: amountSubunits,
-        proofs: normalizedProofs,
-        seed: params.deterministicPreparation.seed,
-        wallet: {
-          getKeyset: (id) => {
-            if (!params.wallet.getKeyset)
-              throw new Error('deterministic regular split requires an output keyset')
-            return params.wallet.getKeyset(id)
-          },
-          prepareSwapToSend: (amount, proofs, config, outputs) =>
-            params.wallet.prepareSwapToSend!(
-              amount,
-              proofs,
-              {
-                ...config,
-                onCountersReserved: (reserved: OperationCounters) => {
-                  reservationCallbacks++
-                  config.onCountersReserved(reserved)
-                },
-              },
-              outputs,
-            ),
-        },
-        diagnosticLabel: 'complete-set regular collateral',
-      })
-    : null
-  if (deterministic && reservationCallbacks !== 1)
-    throw new Error('deterministic regular split counter callback count is invalid')
-  const preview =
-    deterministic?.preview ??
-    (await params.wallet.prepareSwapToSend(amountSubunits, normalizedProofs, undefined, {
-      send: { type: 'random' },
-      keep: { type: 'random' },
-    }))
-  if (
-    (preview.sendOutputs?.length ?? 0) + (preview.keepOutputs?.length ?? 0) >
-    DURABLE_CUSTODY_BLINDED_OUTPUT_LIMIT_MAX
-  ) {
-    throw new Error('regular split blinded output limit exceeded')
-  }
-  await prepareBoundedCtfProofOperation(params.proofOperationStore, {
-    operationId: params.operationId,
-    kind: 'regular-split',
-    mintUrl: params.mintUrl,
-    inputs: preview.inputs.map(normalizeProof),
-    outputs: {
-      send: serializeOutputDataArray(preview.sendOutputs ?? []),
-      keep: serializeOutputDataArray(preview.keepOutputs ?? []),
-    },
-    metadata: {
-      amount: amountToNumber(preview.amount),
-      fees: amountToNumber(preview.fees),
-      keysetId: preview.keysetId,
-      baseAsset: requireMarketBaseAsset(params.baseAsset, 'regular split baseAsset'),
-      unit: CTF_COLLATERAL_UNIT,
-      unselectedProofs: preview.unselectedProofs ?? [],
-    },
-  })
-
-  await params.beforeMintMutation?.()
-  const result = await params.wallet.completeSwap(preview)
-  const completed = {
-    send: result.send.map(normalizeProof),
-    keep: result.keep.map(normalizeProof),
-  }
-  await params.proofOperationStore.markProofOperationCompleted(
-    params.operationId,
-    createCtfProofOperationCompletion('regular-split', completed),
-  )
-  return { ...completed, spent: preview.inputs.map(normalizeProof) }
-}
-
-export async function selectCollateralForCtfSplit(
-  mintUrl: string,
-  availableProofs: Proof[],
-  faceAmountSubunits: number,
-  baseAsset: CtfCollateralBaseAsset,
-): Promise<SplitCollateralSelection> {
-  if (!Number.isSafeInteger(faceAmountSubunits) || faceAmountSubunits <= 0) {
-    throw new Error('faceAmountSubunits must be a positive safe integer')
-  }
-  requireMarketBaseAsset(baseAsset, 'CTF split collateral baseAsset')
-
-  const mint = new CashuMint(mintUrl)
-  const wallet = new CashuWallet(mint, {
-    unit: requireCtfCollateralUnit(CTF_COLLATERAL_UNIT, 'CTF split collateral unit'),
-  })
-  await wallet.loadMint()
-  if (!wallet.selectProofsToSend) {
-    throw new Error('Cashu wallet adapter does not support fee-aware proof selection')
-  }
-
-  const selected = wallet.selectProofsToSend(
-    availableProofs.map(normalizeProof),
-    faceAmountSubunits,
-    true,
-    true,
-  )
-  const selectedSend = selected.send.map(normalizeProof)
-  const selectedKeep = selected.keep.map(normalizeProof)
-  const inputFeePpkBySelectedKeyset = await resolveInputFeePpkByProofKeyset(mint, selectedSend)
-  const inputFeeSubunits = computeInputFeeSubunitsForProofs(
-    selectedSend,
-    inputFeePpkBySelectedKeyset,
-  )
-  const grossInputSubunits = selectedSend.reduce(
-    (acc, proof) => acc + amountToNumber(proof.amount),
-    0,
-  )
-  const netInputSubunits = grossInputSubunits - inputFeeSubunits
-  if (netInputSubunits !== faceAmountSubunits) {
-    throw new Error(
-      `Selected collateral nets ${netInputSubunits} subunits after ${inputFeeSubunits} subunits of input fees, expected ${faceAmountSubunits}`,
-    )
-  }
-
-  return {
-    inputs: selectedSend,
-    keep: selectedKeep,
-    inputFeeSubunits,
-    grossInputSubunits,
-  }
 }
 
 export function computeGrossCtfInputAmountSubunits(params: {
@@ -482,12 +289,14 @@ export function computeGrossCtfInputAmountSubunits(params: {
     grossAmountSubunits = nextGrossAmountSubunits
   }
 
-  const scanLimit = faceAmountSubunits + Math.max(faceAmountSubunits, 10_000)
-  for (
-    grossAmountSubunits = faceAmountSubunits;
-    grossAmountSubunits <= scanLimit;
-    grossAmountSubunits += 1
-  ) {
+  // The fee depends only on the proof count, so an exact gross amount is the face
+  // amount plus the fee of its own proof count. A CTF input holds at most
+  // DURABLE_CUSTODY_INPUT_PROOF_LIMIT_MAX proofs. Test each count once, because a
+  // scan over every subunit blocks the caller for a time that grows with the amount.
+  // The candidates grow with the count, so the first match is the smallest gross amount.
+  for (let proofCount = 1; proofCount <= DURABLE_CUSTODY_INPUT_PROOF_LIMIT_MAX; proofCount += 1) {
+    grossAmountSubunits =
+      faceAmountSubunits + Math.ceil((proofCount * keyset.input_fee_ppk) / 1_000)
     const feeSubunits = ctfInputFeeForGrossAmount(keyset, grossAmountSubunits)
     if (grossAmountSubunits - feeSubunits === faceAmountSubunits) {
       return grossAmountSubunits
@@ -497,90 +306,6 @@ export function computeGrossCtfInputAmountSubunits(params: {
   throw new Error(
     `Could not find gross CTF input amount that nets ${faceAmountSubunits} subunits after input fees`,
   )
-}
-
-export async function resolveRootPreflightOutputAmountSubunits(params: {
-  mintUrl: string
-  baseAsset: CtfCollateralBaseAsset
-  conditionId: string
-  amountSubunits: number
-  lockOutcomeSetId: string
-  keepOutcomeSetId: string
-}): Promise<number> {
-  const amountSubunits = requirePositiveSafeInteger(params.amountSubunits, 'amountSubunits')
-  const transport = new CashuMintCtfSplitTransport(params.mintUrl)
-  const outcomeCollectionKeysets = await transport.getRootPartitionKeysets(params.conditionId, {
-    lockOutcomeSetId: params.lockOutcomeSetId,
-    keepOutcomeSetId: params.keepOutcomeSetId,
-    baseAsset: params.baseAsset,
-  })
-
-  let preflightOutputAmountSubunits = amountSubunits
-  for (const keysetId of Object.values(outcomeCollectionKeysets)) {
-    const keyset = await transport.getKeys(keysetId)
-    const planningKeyset = {
-      id: keyset.id,
-      keys: keyset.keys,
-      input_fee_ppk: keyset.input_fee_ppk ?? 0,
-    }
-    const claimInputAmountSubunits = computeGrossCtfInputAmountSubunits({
-      faceAmountSubunits: amountSubunits,
-      keyset: planningKeyset,
-    })
-    preflightOutputAmountSubunits = Math.max(
-      preflightOutputAmountSubunits,
-      computeGrossCtfInputAmountSubunits({
-        faceAmountSubunits: claimInputAmountSubunits,
-        keyset: planningKeyset,
-      }),
-    )
-  }
-  return preflightOutputAmountSubunits
-}
-
-export async function resolveRootDirectLockOutputAmountSubunits(params: {
-  mintUrl: string
-  baseAsset: CtfCollateralBaseAsset
-  conditionId: string
-  amountSubunits: number
-  lockOutcomeSetId: string
-  keepOutcomeSetId: string
-}): Promise<number> {
-  const amountSubunits = requirePositiveSafeInteger(params.amountSubunits, 'amountSubunits')
-  const transport = new CashuMintCtfSplitTransport(params.mintUrl)
-  const outcomeCollectionKeysets = await transport.getRootPartitionKeysets(params.conditionId, {
-    lockOutcomeSetId: params.lockOutcomeSetId,
-    keepOutcomeSetId: params.keepOutcomeSetId,
-    baseAsset: params.baseAsset,
-  })
-  const outcomeLegs = resolveComplementaryOutcomeLegs(
-    params.lockOutcomeSetId,
-    params.keepOutcomeSetId,
-    outcomeCollectionKeysets,
-  )
-
-  let outputAmountSubunits = amountSubunits
-  for (const collection of outcomeLegs.lockCollections) {
-    const keysetId = outcomeCollectionKeysets[collection]
-    if (!keysetId) {
-      throw new Error(
-        `CTF split lock outcome ${collection} has no root keyset for condition ${params.conditionId}`,
-      )
-    }
-    const keyset = await transport.getKeys(keysetId)
-    outputAmountSubunits = Math.max(
-      outputAmountSubunits,
-      computeGrossCtfInputAmountSubunits({
-        faceAmountSubunits: amountSubunits,
-        keyset: {
-          id: keyset.id,
-          keys: keyset.keys,
-          input_fee_ppk: keyset.input_fee_ppk ?? 0,
-        },
-      }),
-    )
-  }
-  return outputAmountSubunits
 }
 
 export async function splitRootCompleteSet(
@@ -786,56 +511,6 @@ export class CashuMintCtfSplitTransport implements CtfSplitTransport {
   }
 }
 
-export async function splitCompleteSetWithOperation(params: {
-  mintUrl: string
-  baseAsset: CtfCollateralBaseAsset
-  parentCollectionId?: unknown
-  operationId: string
-  transport: CtfSplitTransport
-  conditionId: string
-  collateralProofs: Proof[]
-  outcomeCollectionKeysets: Record<string, string>
-  amountSubunits: number
-  proofOperationStore: CtfProofOperationStore
-  proofStateChecker?: Pick<RegularSplitWallet, 'checkProofsStates'>
-  restoreOutputGroups?: (
-    mintUrl: string,
-    outputs: Record<string, StoredOutputData[]>,
-  ) => Promise<Record<string, Proof[]>>
-  /** Run after durable preparation and immediately before the mint request. */
-  beforeMintMutation?: () => Promise<void>
-  /** Explicit output authority for this operation. */
-  outputMode?: CtfOperationOutputMode
-  /** @deprecated Use outputMode. Legacy custom outputs remain custom authority. */
-  makeOutputs?: CtfSplitMakeOutputs
-}): Promise<Record<string, Proof[]>> {
-  const policy = requireProductCtfPolicy(
-    params.baseAsset,
-    params.parentCollectionId,
-    'CTF split operation',
-  )
-  const existing = await params.proofOperationStore.getProofOperation(params.operationId)
-  const outputMode = resolveCompleteSetOutputMode({
-    outputMode: params.outputMode,
-    legacyMakeOutputs: params.makeOutputs,
-    operation: 'split',
-  })
-  if (existing) {
-    requireMatchingCtfSplitOperation(existing, params, policy, outputMode)
-    return resumeCtfSplit(
-      params.mintUrl,
-      existing,
-      params.transport,
-      params.proofOperationStore,
-      params.proofStateChecker,
-      params.restoreOutputGroups,
-      outputMode,
-      params.beforeMintMutation,
-    )
-  }
-  return executeFreshCtfSplitOperation(params, policy, outputMode)
-}
-
 export async function mergeCompleteSetToRegularWithOperation(params: {
   mintUrl: string
   baseAsset: CtfCollateralBaseAsset
@@ -911,117 +586,6 @@ export async function mergeCompleteSetToRegularWithOperation(params: {
   }
 
   return executeFreshCtfMergeOperation(params, policy, normalizedInputsByCollection, outputMode)
-}
-
-async function executeFreshCtfSplitOperation(
-  params: Parameters<typeof splitCompleteSetWithOperation>[0],
-  policy: ProductCtfPolicy,
-  outputMode: CtfOperationOutputMode | null,
-): Promise<Record<string, Proof[]>> {
-  const preparation = validateCompleteSetSplitPreparation(
-    params.conditionId,
-    params.collateralProofs,
-    params.outcomeCollectionKeysets,
-    params.amountSubunits,
-  )
-  const keysets = createReplayKeysetCache(params.transport)
-  await validateInputBalance(preparation.normalizedInputs, params.amountSubunits, keysets.getKeys)
-  const outputPreparation = await prepareFreshCtfSplitOutputs(
-    params,
-    policy,
-    outputMode,
-    keysets.getKeys,
-  )
-  const result = await splitCompleteSet(
-    params.transport,
-    params.conditionId,
-    params.collateralProofs,
-    params.outcomeCollectionKeysets,
-    params.amountSubunits,
-    {
-      ...policy,
-      makeOutputs: outputPreparation.makeOutputs,
-      prefetchedOutputKeysets: keysets.keysets,
-      onPrepared: async (prepared) => {
-        const outputs = Object.fromEntries(
-          Object.entries(prepared.outputsByCollection).map(([collection, group]) => [
-            collection,
-            serializeOutputDataArray(group),
-          ]),
-        )
-        await prepareBoundedCtfProofOperation(params.proofOperationStore, {
-          operationId: params.operationId,
-          kind: 'ctf-split',
-          mintUrl: params.mintUrl,
-          inputs: prepared.inputs,
-          outputs,
-          metadata: {
-            conditionId: params.conditionId,
-            amountSubunits: params.amountSubunits,
-            baseAsset: policy.baseAsset,
-            unit: CTF_COLLATERAL_UNIT,
-            parentCollectionId: policy.parentCollectionId,
-            outcomeCollectionKeysets: params.outcomeCollectionKeysets,
-            ...persistedCompleteSetOutputModeMetadata(
-              outputMode,
-              outputPreparation.deterministicGroups ?? {},
-            ),
-          },
-        })
-      },
-      beforeMintMutation: params.beforeMintMutation,
-    },
-  )
-  try {
-    await params.proofOperationStore.markProofOperationCompleted(
-      params.operationId,
-      createCtfProofOperationCompletion('ctf-split', result),
-    )
-  } catch {
-    throw new ProofOperationPendingError(params.operationId)
-  }
-  return result
-}
-
-async function prepareFreshCtfSplitOutputs(
-  params: Parameters<typeof splitCompleteSetWithOperation>[0],
-  policy: ProductCtfPolicy,
-  outputMode: CtfOperationOutputMode | null,
-  getKeys: (keysetId: string) => Promise<MintKeys>,
-): Promise<{
-  makeOutputs: CtfSplitMakeOutputs
-  deterministicGroups?: Record<string, PreparedSeedDerivedOutputGroup>
-}> {
-  if (outputMode === null) {
-    throw new Error('CTF split operation requires an explicit output mode')
-  }
-  if (outputMode.kind === 'custom') return { makeOutputs: outputMode.makeOutputs }
-
-  const plans = await planSeedDerivedCompleteSetSplitOutputs({
-    amountSubunits: params.amountSubunits,
-    outcomeCollectionKeysets: validateCompleteSetSplitPreparation(
-      params.conditionId,
-      params.collateralProofs,
-      params.outcomeCollectionKeysets,
-      params.amountSubunits,
-    ).boundedKeysets,
-    getKeys,
-  })
-  assertDeterministicSplitPreparationFits(params, policy, plans)
-  const deterministicGroups = await reserveSeedDerivedCompleteSetSplitOutputs({
-    mode: outputMode,
-    groups: plans,
-  })
-  return {
-    makeOutputs: ({ collection }) => {
-      const group = deterministicGroups[collection]
-      if (group === undefined) {
-        throw new Error(`CTF split output collection ${collection} was not prepared`)
-      }
-      return [...group.outputData]
-    },
-    deterministicGroups,
-  }
 }
 
 async function executeFreshCtfMergeOperation(
@@ -1171,23 +735,6 @@ export function selectCompleteSetMergeInputs(params: {
   return null
 }
 
-function validateSeedDerivedSplitReplayOutputs(
-  entry: CtfProofOperationRecord,
-  outputMode: CtfOperationOutputMode | null,
-): void {
-  const metadata = requireRecordMetadata(entry, 'ctf-split')
-  const keysets = requireStringMapping(
-    metadata.outcomeCollectionKeysets,
-    'CTF split outcome keysets',
-  )
-  validateSeedDerivedCompleteSetReplay({
-    metadata,
-    outputGroups: entry.outputs,
-    labels: Object.keys(keysets),
-    requestedMode: outputMode,
-  })
-}
-
 function validateSeedDerivedMergeReplayOutputs(
   entry: CtfProofOperationRecord,
   outputMode: CtfMergeOutputMode | null,
@@ -1247,14 +794,15 @@ async function resumeCtfMergeToRegular(
   const states = await proofStateWallet.checkProofsStates(
     entry.inputs.map(({ id, secret }) => ({ id, secret })),
   )
+  const classification = classifyExactInputStates(entry.inputs, states).kind
   let completed: Proof[]
-  if (allStates(states, CheckStateEnum.SPENT)) {
+  if (classification === 'spent') {
     const restored = await (restoreOutputGroupsOverride ?? restoreOutputGroups)(
       mintUrl,
       entry.outputs,
     )
     completed = (restored['*'] ?? restored.regular ?? []).map(normalizeProof)
-  } else if (allStates(states, CheckStateEnum.UNSPENT)) {
+  } else if (classification === 'unspent') {
     const metadata = entry.metadata as {
       conditionId?: string
       inputsByCollection?: Record<string, Proof[]>
@@ -1289,16 +837,6 @@ async function resumeCtfMergeToRegular(
   return completed
 }
 
-interface CtfSplitReplayRequest {
-  operationId: string
-  mintUrl: string
-  conditionId: string
-  collateralProofs: Proof[]
-  outcomeCollectionKeysets: Record<string, string>
-  amountSubunits: number
-  outputMode?: CtfOperationOutputMode
-}
-
 interface CtfMergeReplayRequest {
   operationId: string
   mintUrl: string
@@ -1306,53 +844,6 @@ interface CtfMergeReplayRequest {
   outputAmountSubunits: number
   regularKeyset: MintKeys
   outputMode?: CtfMergeOutputMode
-}
-
-function requireMatchingCtfSplitOperation(
-  entry: CtfProofOperationRecord,
-  request: CtfSplitReplayRequest,
-  policy: ProductCtfPolicy,
-  outputMode: CtfOperationOutputMode | null,
-): void {
-  const metadata = requireRecordMetadata(entry, 'ctf-split')
-  const storedMapping = requireStringMapping(
-    metadata.outcomeCollectionKeysets,
-    'CTF split outcome keysets',
-  )
-  const storedInputs = requireProofArray(entry.inputs, 'CTF split stored inputs')
-  const currentInputs = requireProofArray(request.collateralProofs, 'CTF split request inputs')
-  const storedAuthority = {
-    operationId: entry.operationId,
-    kind: entry.kind,
-    mintUrl: canonicalProofOperationMintIdentity(entry.mintUrl),
-    conditionId: requireConditionIdentity(metadata.conditionId),
-    ...requireOperationCtfPolicy(metadata, 'CTF split proof operation'),
-    unit: CTF_COLLATERAL_UNIT,
-    amountSubunits: requirePositiveSafeInteger(metadata.amountSubunits, 'stored amountSubunits'),
-    inputs: storedInputs.map(proofAuthority),
-    outcomeCollectionKeysets: sortedStringMapping(storedMapping),
-  }
-  const requestAuthority = {
-    operationId: request.operationId,
-    kind: 'ctf-split',
-    mintUrl: canonicalProofOperationMintIdentity(request.mintUrl),
-    conditionId: requireConditionIdentity(request.conditionId),
-    ...policy,
-    unit: CTF_COLLATERAL_UNIT,
-    amountSubunits: requirePositiveSafeInteger(request.amountSubunits, 'amountSubunits'),
-    inputs: currentInputs.map(proofAuthority),
-    outcomeCollectionKeysets: sortedStringMapping(
-      requireStringMapping(request.outcomeCollectionKeysets, 'CTF split request keysets'),
-    ),
-  }
-  requireSameOperationAuthority(storedAuthority, requestAuthority, entry.operationId)
-  validateSplitStoredOutputAuthority(entry, storedMapping, request.amountSubunits)
-  validatePersistedCompleteSetOutputAuthority({
-    metadata,
-    outputGroups: entry.outputs,
-    labels: Object.keys(storedMapping),
-    requestedMode: outputMode,
-  })
 }
 
 function requireMatchingCtfMergeOperation(
@@ -1448,305 +939,6 @@ async function executeCtfMergeToRegular(params: {
       ),
     ),
   )
-}
-
-/** Confirm that a current request names the same exact persisted CTF split. */
-export function assertExactPersistedCtfSplitRequest(input: {
-  operation: CtfProofOperationRecord
-  mintUrl: string
-  operationId: string
-  conditionId: string
-  collateralProofs: Proof[]
-  amountSubunits: number
-  baseAsset: CtfCollateralBaseAsset
-  parentCollectionId?: unknown
-  outputMode?: CtfOperationOutputMode
-}): void {
-  const metadata = requireRecordMetadata(input.operation, 'ctf-split')
-  requireMatchingCtfSplitOperation(
-    input.operation,
-    {
-      operationId: input.operationId,
-      mintUrl: input.mintUrl,
-      conditionId: input.conditionId,
-      collateralProofs: input.collateralProofs,
-      amountSubunits: input.amountSubunits,
-      outcomeCollectionKeysets: requireStringMapping(
-        metadata.outcomeCollectionKeysets,
-        'CTF split outcome keysets',
-      ),
-    },
-    requireProductCtfPolicy(input.baseAsset, input.parentCollectionId, 'CTF split operation'),
-    input.outputMode ?? null,
-  )
-}
-
-/** Resume one exact persisted CTF split without rebuilding its request authority. */
-export async function resumeExactPersistedCtfSplit(input: {
-  mintUrl: string
-  operationId: string
-  conditionId: string
-  collateralProofs: Proof[]
-  amountSubunits: number
-  baseAsset: CtfCollateralBaseAsset
-  parentCollectionId?: unknown
-  transport: CtfSplitTransport
-  proofOperationStore: CtfProofOperationStore
-  proofStateChecker?: Pick<RegularSplitWallet, 'checkProofsStates'>
-  restoreOutputGroups?: (
-    mintUrl: string,
-    outputs: Record<string, StoredOutputData[]>,
-  ) => Promise<Record<string, Proof[]>>
-  outputMode?: CtfOperationOutputMode
-  /** Run after durable preparation and immediately before the mint request. */
-  beforeMintMutation?: () => Promise<void>
-}): Promise<Record<string, Proof[]>> {
-  const operation = await input.proofOperationStore.getProofOperation(input.operationId)
-  if (operation === null) {
-    throw new Error(`proof operation ${input.operationId} is absent`)
-  }
-  assertExactPersistedCtfSplitRequest({
-    operation,
-    mintUrl: input.mintUrl,
-    operationId: input.operationId,
-    conditionId: input.conditionId,
-    collateralProofs: input.collateralProofs,
-    amountSubunits: input.amountSubunits,
-    baseAsset: input.baseAsset,
-    parentCollectionId: input.parentCollectionId,
-    outputMode: input.outputMode,
-  })
-  return resumeCtfSplit(
-    input.mintUrl,
-    operation,
-    input.transport,
-    input.proofOperationStore,
-    input.proofStateChecker,
-    input.restoreOutputGroups,
-    input.outputMode ?? null,
-    input.beforeMintMutation,
-  )
-}
-
-async function resumeCtfSplit(
-  mintUrl: string,
-  entry: CtfProofOperationRecord,
-  transport: CtfSplitTransport,
-  proofOperationStore: CtfProofOperationStore,
-  proofStateChecker?: Pick<RegularSplitWallet, 'checkProofsStates'>,
-  restoreOutputGroupsOverride?: (
-    mintUrl: string,
-    outputs: Record<string, StoredOutputData[]>,
-  ) => Promise<Record<string, Proof[]>>,
-  outputMode: CtfOperationOutputMode | null = null,
-  beforeMintMutation?: () => Promise<void>,
-): Promise<Record<string, Proof[]>> {
-  if (entry.kind !== 'ctf-split') {
-    throw new Error(`proof operation ${entry.operationId} is not a CTF split`)
-  }
-  const policy = requireOperationCtfPolicy(entry.metadata, 'CTF split proof operation')
-  const hasSeedDerivedOutputs = entry.metadata.outputMode === 'seed-derived'
-  if (hasSeedDerivedOutputs) {
-    validateSeedDerivedSplitReplayOutputs(entry, outputMode)
-  }
-  if (entry.state === 'completed') {
-    return structuredClone(entry.resultProofs ?? {})
-  }
-  if (entry.state === 'Failed') {
-    throw new Error(
-      `proof operation ${entry.operationId} previously failed: ${entry.lastError ?? 'unknown error'}`,
-    )
-  }
-  const keysets = createReplayKeysetCache(transport)
-  await validateProofKeysetUnits(keysets, entry.inputs, 'CTF split replay input keyset')
-  await validateStoredOutputKeysetUnits(keysets, entry.outputs, 'CTF split replay output keyset')
-
-  let proofStateWallet = proofStateChecker
-  if (!proofStateWallet) {
-    const wallet = new CashuWallet(new CashuMint(mintUrl), {
-      unit: CTF_COLLATERAL_UNIT,
-    })
-    await wallet.loadMint()
-    proofStateWallet = wallet
-  }
-  if (!proofStateWallet.checkProofsStates) {
-    throw new Error('Cashu wallet adapter does not support proof-state recovery checks')
-  }
-  const states = await proofStateWallet.checkProofsStates(
-    entry.inputs.map(({ id, secret }) => ({ id, secret })),
-  )
-  if (allStates(states, CheckStateEnum.SPENT)) {
-    const restored = await (restoreOutputGroupsOverride ?? restoreOutputGroups)(
-      mintUrl,
-      entry.outputs,
-    )
-    await proofOperationStore.markProofOperationCompleted(
-      entry.operationId,
-      createCtfProofOperationCompletion('ctf-split', restored),
-    )
-    return restored
-  }
-  if (allStates(states, CheckStateEnum.UNSPENT)) {
-    const metadata = entry.metadata as {
-      conditionId?: string
-      amountSubunits?: number
-      baseAsset?: string | null
-      outcomeCollectionKeysets?: Record<string, string>
-    }
-    const amountSubunits = metadata.amountSubunits
-    if (!metadata.conditionId || !amountSubunits || !metadata.outcomeCollectionKeysets) {
-      throw new Error(`proof operation ${entry.operationId} is missing CTF split metadata`)
-    }
-    const outputDataByCollection = deserializeCtfOutputGroups(entry.outputs)
-    const result = await splitCompleteSet(
-      transport,
-      metadata.conditionId,
-      entry.inputs,
-      metadata.outcomeCollectionKeysets,
-      amountSubunits,
-      {
-        baseAsset: policy.baseAsset,
-        parentCollectionId: policy.parentCollectionId,
-        makeOutputs: ({ collection }) => outputDataByCollection[collection] ?? [],
-        prefetchedOutputKeysets: keysets.keysets,
-        beforeMintMutation,
-      },
-    )
-    await proofOperationStore.markProofOperationCompleted(
-      entry.operationId,
-      createCtfProofOperationCompletion('ctf-split', result),
-    )
-    return normalizeProofGroups(result)
-  }
-
-  throw new ProofOperationPendingError(entry.operationId)
-}
-
-async function resumeRegularSplit(
-  mintUrl: string,
-  entry: CtfProofOperationRecord,
-  wallet: RegularSplitWallet,
-  proofOperationStore: CtfProofOperationStore,
-  restoreOutputGroupsOverride?: (
-    mintUrl: string,
-    outputs: Record<string, StoredOutputData[]>,
-  ) => Promise<Record<string, Proof[]>>,
-  beforeMintMutation?: () => Promise<void>,
-): Promise<RegularProofSplitResult> {
-  if (entry.kind !== 'regular-split') {
-    throw new Error(`proof operation ${entry.operationId} is not a regular split`)
-  }
-  requireOperationUnitPolicy(entry.metadata, 'regular split proof operation')
-  if (entry.state === 'completed') {
-    return {
-      send: (entry.resultProofs?.send ?? []).map(normalizeProof),
-      keep: (entry.resultProofs?.keep ?? []).map(normalizeProof),
-      spent: entry.inputs.map(normalizeProof),
-    }
-  }
-  if (entry.state === 'Failed') {
-    throw new Error(
-      `proof operation ${entry.operationId} previously failed: ${entry.lastError ?? 'unknown error'}`,
-    )
-  }
-  if (!wallet.checkProofsStates) {
-    throw new Error('Cashu wallet adapter does not support proof-state recovery checks')
-  }
-
-  const states = await wallet.checkProofsStates(
-    entry.inputs.map(({ id, secret }) => ({ id, secret })),
-  )
-  let completed: { send: Proof[]; keep: Proof[] }
-  if (allStates(states, CheckStateEnum.SPENT)) {
-    const restored = await (restoreOutputGroupsOverride ?? restoreOutputGroups)(
-      mintUrl,
-      entry.outputs,
-    )
-    completed = {
-      send: (restored.send ?? []).map(normalizeProof),
-      keep: [...(restored.keep ?? []), ...readUnselectedProofs(entry)].map(normalizeProof),
-    }
-  } else if (allStates(states, CheckStateEnum.UNSPENT)) {
-    if (!wallet.completeSwap) {
-      throw new Error('Cashu wallet adapter does not support prepared split completion')
-    }
-    await beforeMintMutation?.()
-    const result = await wallet.completeSwap(entryToSwapPreview(entry))
-    completed = {
-      send: result.send.map(normalizeProof),
-      keep: result.keep.map(normalizeProof),
-    }
-  } else {
-    throw new ProofOperationPendingError(entry.operationId)
-  }
-
-  await proofOperationStore.markProofOperationCompleted(
-    entry.operationId,
-    createCtfProofOperationCompletion('regular-split', completed),
-  )
-  return { ...completed, spent: entry.inputs.map(normalizeProof) }
-}
-
-function requireMatchingRegularSplitOperation(
-  entry: CtfProofOperationRecord,
-  request: {
-    operationId: string
-    mintUrl: string
-    baseAsset: CtfCollateralBaseAsset
-    amountSubunits: number
-    proofs: Proof[]
-  },
-): void {
-  if (entry.kind !== 'regular-split') {
-    throw new Error(`proof operation ${entry.operationId} is not a regular split`)
-  }
-  requireOperationUnitPolicy(entry.metadata, 'regular split proof operation')
-  const storedAuthority = {
-    operationId: entry.operationId,
-    kind: entry.kind,
-    mintUrl: canonicalProofOperationMintIdentity(entry.mintUrl),
-    baseAsset: requireMarketBaseAsset(
-      entry.metadata.baseAsset,
-      'regular split proof operation baseAsset',
-    ),
-    unit: requireCtfCollateralUnit(entry.metadata.unit, 'regular split proof operation unit'),
-    amountSubunits: requirePositiveSafeInteger(
-      entry.metadata.amount,
-      'stored regular split amountSubunits',
-    ),
-  }
-  const requestAuthority = {
-    operationId: request.operationId,
-    kind: 'regular-split',
-    mintUrl: canonicalProofOperationMintIdentity(request.mintUrl),
-    baseAsset: requireMarketBaseAsset(request.baseAsset, 'regular split request baseAsset'),
-    unit: CTF_COLLATERAL_UNIT,
-    amountSubunits: request.amountSubunits,
-  }
-  requireSameOperationAuthority(storedAuthority, requestAuthority, entry.operationId)
-
-  // An explicit resume-by-ID may omit fresh proof authority entirely. When a
-  // caller does supply its current proof set, require it to be the exact set
-  // that the durable preview selected or left unselected.
-  if (request.proofs.length > 0) {
-    const storedProofs = [...entry.inputs, ...readUnselectedProofs(entry)]
-    requireSameOperationAuthority(
-      { proofs: canonicalProofSetAuthority(storedProofs) },
-      { proofs: canonicalProofSetAuthority(request.proofs) },
-      entry.operationId,
-    )
-  }
-}
-
-function canonicalProofSetAuthority(proofs: Proof[]): Record<string, unknown>[] {
-  return requireProofArray(proofs, 'regular split proof authority')
-    .sort(
-      (left, right) =>
-        left.secret.localeCompare(right.secret) ||
-        left.id.localeCompare(right.id) ||
-        amountToNumber(left.amount) - amountToNumber(right.amount),
-    )
-    .map(proofAuthority)
 }
 
 export async function restoreOutputGroups(
@@ -2220,45 +1412,6 @@ function validateCompleteSetSplitPreparation(
 }
 
 /** Enforce the cumulative 64 KiB operation-record limit before counter reservation. */
-function assertDeterministicSplitPreparationFits(
-  params: Pick<
-    Parameters<typeof splitCompleteSetWithOperation>[0],
-    | 'operationId'
-    | 'mintUrl'
-    | 'conditionId'
-    | 'collateralProofs'
-    | 'outcomeCollectionKeysets'
-    | 'amountSubunits'
-  >,
-  policy: ProductCtfPolicy,
-  groups: Record<string, PlannedSeedDerivedOutputGroup>,
-): void {
-  const preparation = validateCompleteSetSplitPreparation(
-    params.conditionId,
-    params.collateralProofs,
-    params.outcomeCollectionKeysets,
-    params.amountSubunits,
-  )
-  requireBoundedCtfProofOperationPreparation({
-    operationId: params.operationId,
-    kind: 'ctf-split',
-    mintUrl: params.mintUrl,
-    inputs: preparation.normalizedInputs,
-    outputs: conservativeDeterministicOutputs(groups),
-    metadata: {
-      conditionId: params.conditionId,
-      amountSubunits: params.amountSubunits,
-      baseAsset: policy.baseAsset,
-      unit: CTF_COLLATERAL_UNIT,
-      parentCollectionId: policy.parentCollectionId,
-      outcomeCollectionKeysets: preparation.boundedKeysets,
-      outputMode: 'seed-derived',
-      outputDescriptors: seedDerivedOutputDescriptorsFromPlans(groups),
-    },
-  })
-}
-
-/** Enforce the cumulative 64 KiB operation-record limit before counter reservation. */
 function assertDeterministicMergePreparationFits(
   params: Pick<
     Parameters<typeof mergeCompleteSetToRegularWithOperation>[0],
@@ -2496,44 +1649,6 @@ export function deserializeOutputGroups(
   )
 }
 
-export function entryToSwapPreview(entry: CtfProofOperationRecord): SwapPreview {
-  const metadata = entry.metadata as {
-    amount?: unknown
-    fees?: unknown
-    keysetId?: unknown
-    unselectedProofs?: unknown
-  }
-  if (
-    !Number.isSafeInteger(metadata.amount) ||
-    !Number.isSafeInteger(metadata.fees) ||
-    typeof metadata.keysetId !== 'string'
-  ) {
-    throw new Error(`proof operation ${entry.operationId} is missing regular split metadata`)
-  }
-  const amount = metadata.amount as number
-  const fees = metadata.fees as number
-  const keysetId = metadata.keysetId
-  const outputs = deserializeOutputGroups(entry.outputs)
-  return {
-    amount: Amount.from(amount),
-    fees: Amount.from(fees),
-    keysetId,
-    inputs: entry.inputs.map(normalizeProof),
-    sendOutputs: outputs.send ?? [],
-    keepOutputs: outputs.keep ?? [],
-    unselectedProofs: Array.isArray(metadata.unselectedProofs)
-      ? structuredClone(metadata.unselectedProofs as Proof[])
-      : [],
-  }
-}
-
-export function readUnselectedProofs(entry: CtfProofOperationRecord): Proof[] {
-  const metadata = entry.metadata as { unselectedProofs?: unknown }
-  return Array.isArray(metadata.unselectedProofs)
-    ? (metadata.unselectedProofs as Proof[]).map(normalizeProof)
-    : []
-}
-
 function defaultMakeOutputs(input: {
   amountSubunits: number
   keyset: MintKeys
@@ -2622,10 +1737,6 @@ function outcomeSetsEqual(left: Set<string>, right: Set<string>): boolean {
 
 export function blindedMessageKey(output: SerializedBlindedMessage): string {
   return `${output.id}:${output.B_}`
-}
-
-export function allStates(states: ProofState[], expected: string): boolean {
-  return states.length > 0 && states.every((state) => state.state === expected)
 }
 
 function bytesToHex(bytes: Uint8Array): string {
