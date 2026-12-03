@@ -58,7 +58,9 @@ if (OLD_HOST_NAMES.size + API_HOST_NAMES.size > 0) {
     );
   }
 }
-const requestHost = (req) => firstHeaderValue(req.headers.host)?.toLowerCase().replace(/:\d+$/, "");
+// A fully qualified host name ("bitcaster.market.") names the same host.
+const requestHost = (req) =>
+  firstHeaderValue(req.headers.host)?.toLowerCase().replace(/:\d+$/, "").replace(/\.$/, "");
 const isOldHost = (req) => OLD_HOST_NAMES.has(requestHost(req));
 const isApiHost = (req) => API_HOST_NAMES.has(requestHost(req));
 
@@ -150,9 +152,10 @@ const browserFacingProto = (req, host) => {
   return req.socket.encrypted ? "https" : "http";
 };
 
-// The prefix test includes every path that the "/api/**" and "/hubs/**" proxy filters
-// match. Those filters test this same URL pathname, and they do not proxy a URL that
-// cannot be parsed.
+// Every proxy filter uses this prefix test on the same URL pathname, so that a path under
+// /api, /hubs or /v1 reaches its upstream, also with a dot segment such as "/api/.x". A
+// glob filter ("/api/**") does not match a dot segment. A URL that cannot be parsed is
+// not under a root.
 const isPathUnder = (url, roots) => {
   let pathname;
   try {
@@ -196,7 +199,7 @@ if (MINT_URL) {
     createProxyMiddleware({
       target: MINT_URL,
       changeOrigin: true,
-      pathFilter: "/v1/**",
+      pathFilter: (pathname) => isPathUnder(pathname, ["/v1"]),
       on: { error: proxyErrorHandler },
     }),
   );
@@ -218,7 +221,7 @@ if (BACKEND_URL) {
       target: BACKEND_URL,
       changeOrigin: true,
       xfwd: true,
-      pathFilter: "/api/**",
+      pathFilter: (pathname) => isPathUnder(pathname, ["/api"]),
       on: { error: proxyErrorHandler },
     }),
   );
@@ -228,7 +231,6 @@ if (BACKEND_URL) {
     xfwd: true,
     // The proxy library also listens for upgrades on its own after its first request. This
     // filter keeps that listener from forwarding an upgrade of an old host.
-    // "/hubs/**" matches "/hubs" and every path below it, as this prefix test does.
     pathFilter: (pathname, req) => !isOldHost(req) && isPathUnder(pathname, ["/hubs"]),
     ws: true,
     on: { error: proxyErrorHandler },

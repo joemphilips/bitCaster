@@ -89,7 +89,14 @@ function assertRedirect(response, location, label) {
 }
 
 test('an old host answers every path with a 307 to the same path and query on the target', async () => {
-  for (const host of [OLD_HOST, `${OLD_HOST.toUpperCase()}:443`, 'other-old.market.test']) {
+  // A fully qualified host name can end with one dot.
+  for (const host of [
+    OLD_HOST,
+    `${OLD_HOST.toUpperCase()}:443`,
+    `${OLD_HOST}.`,
+    `${OLD_HOST}.:443`,
+    'other-old.market.test',
+  ]) {
     for (const path of [
       '/',
       '/index.html',
@@ -182,12 +189,24 @@ test('an old host refuses a WebSocket upgrade', async () => {
 
 test('the API host serves the API, and redirects every other path to the target', async () => {
   upstreamPaths.length = 0
-  for (const path of ['/api/v1/markets/query', '/hubs/market/negotiate', '/v1/info'])
-    assert.equal((await send(path, API_HOST)).status, 200, path)
-  assert.deepEqual(upstreamPaths, ['/api/v1/markets/query', '/hubs/market/negotiate', '/v1/info'])
-  for (const path of ['/', '/index.html', '/markets/some-market?x=1', '/apix', '//evil.example'])
-    assertRedirect(await send(path, API_HOST), `${TARGET}${path}`, path)
-  assert.equal(upstreamPaths.length, 3)
+  // A path with a dot segment under /api or /v1 also reaches its upstream, not the app document.
+  const apiPaths = [
+    '/api/v1/markets/query',
+    '/hubs/market/negotiate',
+    '/v1/info',
+    '/api/.x',
+    '/v1/.well-known/x',
+  ]
+  for (const path of apiPaths) {
+    const response = await send(path, API_HOST)
+    assert.equal(response.status, 200, path)
+    assert.equal(response.body, '{}', path)
+  }
+  assert.deepEqual(upstreamPaths, apiPaths)
+  for (const host of [API_HOST, `${API_HOST}.`])
+    for (const path of ['/', '/index.html', '/markets/some-market?x=1', '/apix', '//evil.example'])
+      assertRedirect(await send(path, host), `${TARGET}${path}`, `${host}${path}`)
+  assert.equal(upstreamPaths.length, apiPaths.length)
 })
 
 test('the app host keeps the app document and its policy', async () => {
