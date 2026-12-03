@@ -120,13 +120,29 @@
     }
   },
   "auth": {
-    "nostrRequiredTitle": "認証が必要です",
-    "nostrRequiredDesc": "実際にトレードする前に認証が必要です。現在はNostrのみ対応しています。注文を送信する前に設定してください。",
-    "configureNostr": "Nostrを設定",
     "unbackedKeyLogoutTitle": "Nostr鍵のバックアップがありません",
     "unbackedKeyLogoutDesc": "この鍵はこのブラウザーにしかありません。ログアウトすると鍵が削除され、このNostr IDは使えなくなります。",
     "unbackedKeyOrdersInProgressDesc": "進行中の注文があります。注文の完了にはこの鍵が必要です。ログアウトする前に鍵をバックアップしてください。",
     "backUpKey": "鍵をバックアップ"
+  },
+  "login": {
+    "methods": {
+      "nostr": "Nostrで続ける"
+    },
+    "nostr": {
+      "title": "Nostrでログイン",
+      "extension": "ブラウザー拡張機能でログイン",
+      "extensionMissing": "ブラウザー拡張機能が見つかりません。",
+      "extensionHelp": "使える拡張機能は？",
+      "or": "または",
+      "secretKey": "秘密鍵",
+      "secretKeyLogin": "秘密鍵でログイン",
+      "secretKeyInvalid": "秘密鍵が正しくありません。",
+      "secretKeyOrPassphraseInvalid": "秘密鍵またはパスフレーズが正しくありません。",
+      "noAccount": "Nostrアカウントをお持ちでない場合",
+      "create": "アカウントを作成",
+      "createFailed": "アカウントを作成できませんでした。もう一度お試しください。"
+    }
   },
   "welcome": {
     "title": "bitCasterへようこそ",

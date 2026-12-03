@@ -120,13 +120,29 @@
     }
   },
   "auth": {
-    "nostrRequiredTitle": "Authentication required",
-    "nostrRequiredDesc": "You must authenticate before actual trading. Right now Nostr is the only way we offer. Please configure it before submitting an order.",
-    "configureNostr": "Configure Nostr",
     "unbackedKeyLogoutTitle": "Your Nostr key is not backed up",
     "unbackedKeyLogoutDesc": "Only this browser has this key. If you log out, you delete the key and lose this Nostr identity.",
     "unbackedKeyOrdersInProgressDesc": "Orders are in progress. They need this key to finish. Back up the key before you log out.",
     "backUpKey": "Back up key"
+  },
+  "login": {
+    "methods": {
+      "nostr": "Continue with Nostr"
+    },
+    "nostr": {
+      "title": "Log in with Nostr",
+      "extension": "Log in with browser extension",
+      "extensionMissing": "No browser extension found.",
+      "extensionHelp": "Which extensions can I use?",
+      "or": "or",
+      "secretKey": "Secret key",
+      "secretKeyLogin": "Log in with secret key",
+      "secretKeyInvalid": "Invalid secret key.",
+      "secretKeyOrPassphraseInvalid": "Invalid secret key or passphrase.",
+      "noAccount": "No Nostr account?",
+      "create": "Create account",
+      "createFailed": "Could not create the account. Try again."
+    }
   },
   "welcome": {
     "title": "Welcome to bitCaster",
