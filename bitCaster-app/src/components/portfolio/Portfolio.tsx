@@ -14,6 +14,7 @@ import { LikedMarkets } from "./LikedMarkets";
 import { useWalletProfileExpected, useWalletRecoveryStatus } from "@/hooks/useWalletRecoveryStatus";
 import { WalletRecoveryStatusRow } from "@/components/shared/WalletRecoveryStatusRow";
 import { SeedRestoreResult } from "@/components/shared/SeedRestoreResult";
+import { WalletRestoreNotice } from "./WalletRestoreNotice";
 import { useSeedRestoreResult } from "@/hooks/useSeedRestoreResult";
 import {
   walletRecoveryDisplay,
@@ -248,6 +249,7 @@ export function Portfolio(props: PortfolioProps) {
 
       <WalletRecoveryStatusRow display={recoveryDisplay} />
       {recoveryDisplay.state === "complete" && <SeedRestoreResult result={restoreResult} />}
+      <WalletRestoreNotice status={recoveryStatus} holdings={props.holdings} />
 
       {/* Main Tabs: Positions | Funds | Activity */}
       <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">

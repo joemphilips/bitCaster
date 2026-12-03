@@ -75,6 +75,7 @@
     "importExistingWallet": "Import Existing Wallet",
     "enterSeedPhrase": "Enter your seedphrase",
     "restoreWallet": "Restore Wallet",
+    "restoreNotice": "Used bitCaster at another web address? Restore your wallet with its seed phrase.",
     "seedWordCount": "Number of words",
     "seedWordNumber": "Seed word {{number}}",
     "seedphraseWordCountError": "Enter all 12 or 24 seed words.",
