@@ -214,20 +214,13 @@ describe('classifyWalletRecoveryStatus', () => {
       expected: { kind: 'checking', tag: CURRENT },
     },
     // Pending.
-    ...(
-      [
-        'operation',
-        'proof-pending',
-        'scan-continues',
-        'start-limit',
-        'probe-due',
-        'backoff',
-      ] as const
-    ).map((reason) => ({
-      name: `a ${reason} stage is pending with its reason and retry time`,
-      input: input([completed('receive'), pending('stage', reason, 2_000)]),
-      expected: { kind: 'pending', tag: CURRENT, reason, retryAtMs: 2_000 } as const,
-    })),
+    ...(['operation', 'proof-pending', 'scan-continues', 'start-limit', 'backoff'] as const).map(
+      (reason) => ({
+        name: `a ${reason} stage is pending with its reason and retry time`,
+        input: input([completed('receive'), pending('stage', reason, 2_000)]),
+        expected: { kind: 'pending', tag: CURRENT, reason, retryAtMs: 2_000 } as const,
+      }),
+    ),
     {
       name: 'one failure is pending with backoff',
       input: input([completed('receive'), failed('counter', 1, 15_000)]),
@@ -248,7 +241,7 @@ describe('classifyWalletRecoveryStatus', () => {
     {
       name: 'the earliest retry time wins',
       input: input([
-        pending('resync', 'probe-due', 5_000),
+        pending('resync', 'proof-pending', 5_000),
         pending('seed-restore', 'scan-continues', 1_000),
         failed('counter', 1, 3_000),
       ]),
@@ -256,15 +249,18 @@ describe('classifyWalletRecoveryStatus', () => {
     },
     {
       name: 'a durable failure with the earliest retry time wins',
-      input: input([pending('resync', 'probe-due', 5_000)], {
+      input: input([pending('resync', 'proof-pending', 5_000)], {
         persistentFailures: [{ source: 'seed-restore', consecutiveFailures: 1, retryAtMs: 4_000 }],
       }),
       expected: { kind: 'pending', tag: CURRENT, reason: 'backoff', retryAtMs: 4_000 },
     },
     {
       name: 'a known retry time wins over an unknown one',
-      input: input([pending('outgoing', 'operation', null), pending('resync', 'probe-due', 5_000)]),
-      expected: { kind: 'pending', tag: CURRENT, reason: 'probe-due', retryAtMs: 5_000 },
+      input: input([
+        pending('outgoing', 'operation', null),
+        pending('resync', 'proof-pending', 5_000),
+      ]),
+      expected: { kind: 'pending', tag: CURRENT, reason: 'proof-pending', retryAtMs: 5_000 },
     },
     {
       name: 'the first stage wins when no retry time is known',
@@ -278,7 +274,7 @@ describe('classifyWalletRecoveryStatus', () => {
       name: 'the first stage wins an equal retry time',
       input: input([
         pending('seed-restore', 'start-limit', 2_000),
-        pending('resync', 'probe-due', 2_000),
+        pending('resync', 'proof-pending', 2_000),
       ]),
       expected: { kind: 'pending', tag: CURRENT, reason: 'start-limit', retryAtMs: 2_000 },
     },

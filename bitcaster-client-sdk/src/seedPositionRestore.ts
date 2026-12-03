@@ -23,13 +23,9 @@ import type { RecoveryIndexEntry, RecoveryIndexKeysetAuthority } from './recover
 // - The CLI `wallet recover-seed --all-conditions` (ADR-033, amendment
 //   2026-11-09) is the only broad recovery. It reads the catalogue, or the
 //   strict mint listing, and probes the first counters of each market.
-// - The browser keyset re-sync (ADR-033) probes the counters above a local
-//   cursor after evidence of another client.
 
 /** Counters that the CLI broad recovery probes at the start of each keyset. */
 export const SEED_POSITION_PROBE_COUNTERS = 128
-/** Counters probed above the local cursor of a keyset that this client uses. */
-export const SEED_POSITION_RESYNC_COUNTERS = 100
 /** Below the cdk-mintd default `max_outputs` of 1000. */
 export const SEED_POSITION_RESTORE_REQUEST_OUTPUTS_MAX = 1000
 export const SEED_POSITION_CATALOGUE_PAGE_SIZE = 50
@@ -225,16 +221,14 @@ export async function listSeedRestoreConditionKeysets(input: {
 /**
  * Probes counter windows with NUT-09 and returns the highest signed counter for
  * each keyset (null when no counter in its window has a signature). It derives
- * outputs in small chunks and calls `yieldControl` between them, so a browser
- * main thread stays responsive. A probe hit authorizes only a full scan; that
- * scan verifies the signatures before any admission.
+ * outputs in small chunks. A probe hit authorizes only a full scan; that scan
+ * verifies the signatures before any admission.
  */
 export async function probeSeedRestoreKeysets(input: {
   readonly seed: Uint8Array
   readonly targets: readonly SeedRestoreProbeTarget[]
   readonly restore: (outputs: SerializedBlindedMessage[]) => Promise<unknown>
   readonly maxOutputsPerRequest?: number
-  readonly yieldControl?: () => Promise<void>
 }): Promise<ReadonlyMap<string, number | null>> {
   const maxOutputs = input.maxOutputsPerRequest ?? SEED_POSITION_RESTORE_REQUEST_OUTPUTS_MAX
   if (!Number.isSafeInteger(maxOutputs) || maxOutputs < 1 || maxOutputs > 8192) {
@@ -268,7 +262,6 @@ export async function probeSeedRestoreKeysets(input: {
           count: Math.min(DERIVATION_CHUNK, target.count - offset),
         }),
       )
-      await input.yieldControl?.()
       while (pending.length >= maxOutputs) {
         await send(pending.slice(0, maxOutputs))
         pending = pending.slice(maxOutputs)

@@ -6,11 +6,9 @@ import type {
   RecoveryIndexKeysetRefusal,
   RecoveryIndexRestoreSource,
 } from "@bitcaster/client-sdk/recoveryIndexRestore";
-import { publishBrowserCtfRangeRecoveryWake } from "@/lib/browserCtfRangeOrderRecoveryWake";
-import { normalizeUrl } from "@/lib/url";
 
 // The record of the automatic seed restore event, of the keyset scans after
-// a recovery index read, and of the keyset re-sync (ADR-039 and ADR-033,
+// a recovery index read, and of the deferral markers (ADR-039 and ADR-033,
 // amendments 2026-11-09). The seed, the index and the mint can rebuild every
 // restored proof, so a lost record only repeats mint work. It lives in its
 // own database, so the wallet database schema does not change. Delete it
@@ -138,10 +136,10 @@ export type SeedRestoreDeferralWait =
   | "admission-failed";
 
 /**
- * The re-sync record of one keyset that this browser uses (ADR-033,
- * amendment 2026-11-04). It holds the local activity, a local diagnostic of
- * outputs that another client signed, and the deferral marker of signed
- * outputs that wait for admission.
+ * The deferral record of one keyset that this browser uses (ADR-033,
+ * amendment 2026-11-04). It holds the condition of a conditional keyset, a
+ * local diagnostic of outputs that another client signed, and the deferral
+ * marker of signed outputs that wait for admission.
  */
 export interface SeedRestoreResyncRow {
   readonly scopeId: string;
@@ -183,17 +181,6 @@ export interface SeedRestoreResyncRow {
   readonly operationWaits: number;
 }
 
-/** The evidence-triggered re-sync of keysets in use for one wallet mint. */
-export interface SeedRestoreResyncScheduleRow {
-  readonly scopeId: string;
-  readonly mintUrl: string;
-  /** Evidence that another client used the seed. A value above `handledEvidence` asks for a probe at once. */
-  readonly evidence: number;
-  readonly handledEvidence: number;
-  readonly probeFailures: number;
-  readonly nextProbeAtMs: number;
-}
-
 const SEED_RESTORE_STORES = {
   origins: "&scopeId",
   states: "&[scopeId+mintUrl]",
@@ -209,7 +196,6 @@ export class SeedRestoreDB extends Dexie {
   conditions!: Table<SeedRestoreConditionRow, [string, string, string]>;
   keysets!: Table<SeedRestoreKeysetRow, [string, string, string]>;
   resync!: Table<SeedRestoreResyncRow, [string, string, string]>;
-  resyncSchedules!: Table<SeedRestoreResyncScheduleRow, [string, string]>;
 
   constructor(name: string) {
     super(name);
@@ -217,6 +203,10 @@ export class SeedRestoreDB extends Dexie {
     // Release 5b never walks the market catalogue (ADR-039, amendment
     // 2026-11-09). Forward-only: release 4 cannot open version 3.
     this.version(3).stores(SEED_RESTORE_STORES).upgrade(upgradeRelease4SeedRestore);
+    // Release 7 removes the keyset re-sync probe and its evidence schedule
+    // (ADR-033, amendment 2026-12-03). Forward-only: release 6 cannot open
+    // version 4.
+    this.version(4).stores({ resyncSchedules: null });
   }
 }
 
@@ -344,20 +334,6 @@ export function readSeedRestoreResyncRow(row: SeedRestoreResyncRow): SeedRestore
 /** True when a deferral waited long enough for an operation of this browser to show the wait. */
 export function isSeedRestoreOperationWaitShown(row: SeedRestoreResyncRow): boolean {
   return readSeedRestoreResyncRow(row).operationWaits >= SEED_RESTORE_OPERATION_WAITS_SHOWN;
-}
-
-export function initialSeedRestoreResyncSchedule(
-  scopeId: string,
-  mintUrl: string,
-): SeedRestoreResyncScheduleRow {
-  return {
-    scopeId,
-    mintUrl,
-    evidence: 0,
-    handledEvidence: 0,
-    probeFailures: 0,
-    nextProbeAtMs: 0,
-  };
 }
 
 function requireCounter(value: number, label: string): number {
@@ -615,27 +591,6 @@ export async function recordSeedRestoreDeferralFailure(input: {
       nextAttemptAtMs: input.nowMs + seedRestoreBackoffMs(failures),
     });
   });
-}
-
-/**
- * Records evidence that another client used the seed (a mint refusal of
- * reused outputs or spent inputs, or a hit of the order output check) at one mint, and wakes
- * the recovery pass. The next pass probes the keysets in use at that mint at
- * once (ADR-033). It creates the re-sync row when the mint has none yet.
- */
-export async function requestBrowserKeysetResync(input: {
-  readonly scopeId: string;
-  readonly mintUrl: string;
-}): Promise<void> {
-  const mintUrl = normalizeUrl(input.mintUrl);
-  const database = seedRestoreDatabase(input.scopeId);
-  await database.transaction("rw", database.resyncSchedules, async () => {
-    const row =
-      (await database.resyncSchedules.get([input.scopeId, mintUrl])) ??
-      initialSeedRestoreResyncSchedule(input.scopeId, mintUrl);
-    await database.resyncSchedules.put({ ...row, evidence: row.evidence + 1 });
-  });
-  publishBrowserCtfRangeRecoveryWake({ scopeId: input.scopeId });
 }
 
 let current: SeedRestoreDB | null = null;

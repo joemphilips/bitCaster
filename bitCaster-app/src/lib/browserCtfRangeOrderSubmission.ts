@@ -84,7 +84,6 @@ import {
   advanceWalletKeysetCounterPastSignedOutputs,
   ensureWalletKeysetCounterReady,
 } from "./cashu";
-import { requestBrowserKeysetResync } from "@/stores/seed-restore-db";
 import { RECOVERY_INDEX_READ_MINT_REFUSAL_CODES } from "@bitcaster/client-sdk/recoveryIndexSync";
 import { readBrowserRecoveryIndexAfterMintRefusal } from "./browserRecoveryIndex";
 import i18n from "@/i18n";
@@ -344,14 +343,9 @@ export async function submitBrowserCtfRangeOrder(
   } catch (error) {
     failed = true;
     const mintError = error instanceof BrowserCtfRangeOrderError ? error.mintError : null;
-    if (seedUsedElsewhere(mintError)) {
-      // Another client used the seed. Re-sync the keysets in use at once, and
-      // read the recovery index again (ADR-033).
-      readBrowserRecoveryIndexAfterMintRefusal(scopeId, mintError!.code);
-      await requestBrowserKeysetResync({ scopeId, mintUrl: preparation.mintUrl }).catch(
-        () => undefined,
-      );
-    }
+    // Another client can have used the seed. Read the recovery index again
+    // (ADR-033). After 11003 or 11008, the coordinator ran the counter-only scan.
+    if (mintError != null) readBrowserRecoveryIndexAfterMintRefusal(scopeId, mintError.code);
     const durableCode =
       error instanceof BrowserCtfRangeOrderError
         ? error.code
@@ -1201,11 +1195,6 @@ async function persistRecoveryResults(
     });
   }
   const evidence = page.refused.filter(({ mintError }) => seedUsedElsewhere(mintError));
-  const evidenceMints = new Set(evidence.map(({ mintUrl }) => mintUrl));
-  for (const mintUrl of evidenceMints) {
-    // Another client used the seed. Re-sync the keysets in use at once (ADR-033).
-    await requestBrowserKeysetResync({ scopeId, mintUrl }).catch(() => undefined);
-  }
   // A released order is a definitive outcome. No funds recovery is left.
   for (const released of page.refused) {
     await persistRangeMessages({
@@ -1380,8 +1369,8 @@ function createBrowserCtfRangeCoordinator(
  * its counters (ADR-037 reused-output amendment, decision 14). Another client
  * of this seed can already have signed outputs at these counters: a reused
  * pool output rejects the settlement group and charges the reused-output
- * penalty. A hit moves the counter past the signed outputs and asks for a
- * re-sync. When the check cannot finish, nothing is reserved or submitted.
+ * penalty. A hit moves the counter past the signed outputs and keeps a
+ * deferral marker. When the check cannot finish, nothing is reserved or submitted.
  */
 async function reserveCheckedRangePreparation(
   scopeId: string,
