@@ -132,7 +132,7 @@ test('first signing accepts only an explicit absent result and masks read errors
       assert.equal(error.cause, undefined)
       assert.equal(
         (error as Error).message,
-        'The engine shows a result or is unavailable. No new outcome was signed.',
+        'The mint shows a result or is unavailable. No new outcome was signed.',
       )
       return true
     },
@@ -293,45 +293,6 @@ function harness() {
     retain,
   }
 }
-
-test('relay-only publication skips engine contact and later synchronizes the exact saved event', async () => {
-  const h = harness()
-  h.adapters.submitEngine = async (_, json) => {
-    h.calls.push('engine')
-    h.sent.push(json)
-    return h.evidence
-  }
-  const first = await publishOracleOutcome(h.adapters, h.binding, 'YES', undefined, {
-    engineDelivery: 'relay-only',
-  })
-  assert.equal(h.calls.includes('engine'), false)
-  assert.equal(first.record.relayPublished, true)
-  assert.equal(first.record.engineEvidence, null)
-  assert.equal(first.failures.length, 0)
-  h.adapters.prepareAttestation = async () => {
-    throw new Error('Signer unavailable after restore')
-  }
-  const second = await retryOraclePublication(h.adapters, h.binding)
-  assert.equal(second.record.engineEvidence?.attestationEventId, h.evidence.attestationEventId)
-  assert.equal(h.sent.length, 2)
-  assert.equal(
-    h.sent[0] === h.artifact.eventJson && h.sent[1] === h.artifact.eventJson,
-    true,
-    'Saved artifact changed.',
-  )
-})
-
-test('an invalid delivery mode refuses before local signing or external effects', async () => {
-  const h = harness()
-  await assert.rejects(
-    publishOracleOutcome(h.adapters, h.binding, 'YES', undefined, {
-      engineDelivery: 'unknown' as 'relay-only',
-    }),
-    /delivery mode is invalid/,
-  )
-  assert.equal(h.calls.length, 0)
-  assert.equal(h.reload(), null)
-})
 
 test('choice and exact signed events are saved before any delivery', async () => {
   const h = harness()
@@ -685,10 +646,9 @@ test('companion delivery remains independent when both resolution destinations f
 
 test('explicit saved attestation republication sends identical bytes again without signing or preparation', async () => {
   const h = harness()
-  const first = await publishOracleOutcome(h.adapters, h.binding, 'YES', undefined, {
-    engineDelivery: 'relay-only',
-  })
+  const first = await publishOracleOutcome(h.adapters, h.binding, 'YES')
   assert.equal(first.record.relayPublished, true)
+  assert.notEqual(first.record.engineEvidence, null)
   h.calls.length = 0
   h.sent.length = 0
   h.adapters.prepareAttestation = async () => {
@@ -705,7 +665,6 @@ test('explicit saved attestation republication sends identical bytes again witho
   }
   for (let i = 0; i < 2; i++) {
     const repeated = await retryOraclePublication(h.adapters, h.binding, {
-      engineDelivery: 'relay-only',
       republishAttestation: true,
     })
     assert.equal(repeated.failures.length, 0)
@@ -734,7 +693,7 @@ test('explicit saved attestation republication sends identical bytes again witho
     h.calls.push('verify')
     return h.evidence
   }
-  await retryOraclePublication(h.adapters, h.binding, { engineDelivery: 'relay-only' })
+  await retryOraclePublication(h.adapters, h.binding)
   assert.equal(h.calls.includes('relay'), false)
 })
 
@@ -742,7 +701,6 @@ test('republication requires saved attestation before choice or preparation and 
   const h = harness()
   await assert.rejects(
     publishOracleOutcome(h.adapters, h.binding, 'YES', undefined, {
-      engineDelivery: 'relay-only',
       republishAttestation: true,
     }),
     /Signed oracle publication is unavailable/,
@@ -759,7 +717,6 @@ test('republication requires saved attestation before choice or preparation and 
   })
   await assert.rejects(
     publishOracleOutcome(h.adapters, h.binding, 'YES', undefined, {
-      engineDelivery: 'relay-only',
       republishAttestation: true,
     }),
     /Signed oracle publication is unavailable/,
@@ -770,7 +727,7 @@ test('republication requires saved attestation before choice or preparation and 
     retryOraclePublication(
       h.adapters,
       { ...h.binding, oracleEventId: 'foreign' },
-      { engineDelivery: 'relay-only', republishAttestation: true },
+      { republishAttestation: true },
     ),
   )
   assert.equal(h.calls.length, 0)
@@ -792,7 +749,6 @@ test('republication failure and foreign acknowledgment retain terminal delivery 
   ]) {
     h.adapters.publishRelay = publishRelay
     const repeated = await retryOraclePublication(h.adapters, h.binding, {
-      engineDelivery: 'synchronize',
       republishAttestation: true,
     })
     assert.equal(repeated.failures.join(','), 'relay')

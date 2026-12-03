@@ -2,6 +2,7 @@ import type { Filter } from 'nostr-tools/filter'
 import { isLoopbackHttpUrl } from '@bitcaster-market/client-sdk/engineUrlSecurity'
 import { normalizeNostrRelayUrls } from '@bitcaster-market/client-sdk/nostrRelays'
 import {
+  conditionClaimResult,
   createMintAttestationSubmission,
   resolveConditionResult,
   selectRelayConditionAttestation,
@@ -10,19 +11,9 @@ import {
   type ConditionResolution,
   type OracleAttestationRelayFilter,
   type OracleAttestationRelays,
-  type RegisteredConditionAuthority,
 } from '@bitcaster-market/client-sdk/conditionResolution'
-import {
-  bindRegisteredDlcConditionAuthority,
-  requireVerifiedConditionOracleEvidence,
-  unverifiedConditionOracleEvidence,
-  type ConditionOracleEvidence,
-} from '@bitcaster-market/client-sdk/conditionOracleEvidence'
+import type { ConditionOracleEvidence } from '@bitcaster-market/client-sdk/conditionOracleEvidence'
 import type { RedeemWallet } from '@bitcaster-market/client-sdk/ctfRedeem'
-import {
-  prepareDlcConditionResolutionEvidence,
-  type ManagedConditionInventoryBinding,
-} from '@bitcaster-market/client-sdk/managedConditionInventory'
 import { queryNativeActivityRelay } from './nativeActivityRelay.ts'
 import {
   createNativeOracleCreationStore,
@@ -199,19 +190,6 @@ export async function closeConditionWithAttestation(input: {
   return { result: 'Closed', attestedOutcome: verified.attestedOutcome, relayPublished }
 }
 
-/** Bind verified result evidence to one custody binding, as a redemption context. */
-export function verifiedConditionEvidence(
-  binding: ManagedConditionInventoryBinding,
-  registeredAuthority: RegisteredConditionAuthority,
-  attestedOutcome: string,
-  oracleWitness: ConditionOracleWitness,
-): Extract<ConditionOracleEvidence, { status: 'verified' }> {
-  return requireVerifiedConditionOracleEvidence({
-    registered: bindRegisteredDlcConditionAuthority(binding, registeredAuthority),
-    evidence: prepareDlcConditionResolutionEvidence(attestedOutcome, oracleWitness).evidence,
-  })
-}
-
 /** The RPC code of a claim that the mint cannot redeem now. Nothing is saved. */
 export const POSITION_CLAIM_RESULT_UNAVAILABLE_CODE = 'position-claim-result-unavailable'
 
@@ -248,63 +226,35 @@ export async function readDaemonPositionClaimResult(input: {
       'the condition result could not be read from the mint; try again later',
     )
   }
-  const state = read.state
-  switch (state.status) {
-    case 'resolved':
-      try {
-        return {
-          evidence: verifiedConditionEvidence(
-            {
-              scopeId: input.fence.scopeId,
-              normalizedMint: input.profile.mintUrl,
-              unit: 'msat',
-              conditionId: input.conditionId,
-              canonicalParentCollectionId: null,
-            },
-            read.registeredAuthority,
-            state.attestedOutcome,
-            state.oracleWitness,
-          ),
-          resolvedOutcome: state.attestedOutcome,
-        }
-      } catch {
-        // The evidence does not bind this claim. The mint still redeems by its record.
-        return mintRecordedResult(input.outcomeCollection, state.attestedOutcome, 'invalid')
-      }
-    case 'unverified':
-      return mintRecordedResult(input.outcomeCollection, state.reportedOutcome, state.reason)
-    case 'pending':
-      throw noVerifiedResult()
+  const result = conditionClaimResult({
+    binding: {
+      scopeId: input.fence.scopeId,
+      normalizedMint: input.profile.mintUrl,
+      unit: 'msat',
+      conditionId: input.conditionId,
+      canonicalParentCollectionId: null,
+    },
+    outcomeCollection: input.outcomeCollection,
+    record: read,
+  })
+  switch (result.status) {
+    case 'recorded':
+      return { evidence: result.evidence, resolvedOutcome: result.resolvedOutcome }
+    case 'unrecorded':
+      throw new PositionClaimResultUnavailableError(
+        'the condition has no verified result yet; try again later',
+      )
     case 'refused':
       throw new PositionClaimResultUnavailableError(
-        `the mint does not redeem this condition by an oracle result (${state.mintStatus})`,
+        `the mint does not redeem this condition by an oracle result (${result.mintStatus})`,
+      )
+    case 'unprovable':
+      throw new PositionClaimResultUnavailableError(
+        'the mint reports another outcome without verified oracle evidence',
       )
     default:
-      return assertNever(state)
+      return assertNever(result)
   }
-}
-
-/**
- * Without verified evidence the mint redeems by its recorded result. It must
- * refuse a collection that does not hold that outcome, and an unverified
- * refusal does not prove a loss. Thus that claim could never finish.
- */
-function mintRecordedResult(
-  outcomeCollection: string,
-  recordedOutcome: string,
-  reason: 'missing' | 'invalid',
-): { readonly evidence: ConditionOracleEvidence; readonly resolvedOutcome: string } {
-  if (!outcomeCollection.split('|').includes(recordedOutcome))
-    throw new PositionClaimResultUnavailableError(
-      'the mint reports another outcome without verified oracle evidence',
-    )
-  return { evidence: unverifiedConditionOracleEvidence(reason), resolvedOutcome: recordedOutcome }
-}
-
-function noVerifiedResult(): PositionClaimResultUnavailableError {
-  return new PositionClaimResultUnavailableError(
-    'the condition has no verified result yet; try again later',
-  )
 }
 
 function assertNever(value: never): never {

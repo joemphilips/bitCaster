@@ -41,6 +41,7 @@ export interface OraclePublicationRecord {
   readonly chosenOutcome: string
   readonly attestation: PreparedOracleAttestation | null
   readonly relayPublished: boolean
+  /** Evidence that the verified mint record holds the saved signature. The name stays for stored records. */
   readonly engineEvidence: VerifiedOraclePublicationEvidence | null
   readonly explanationEventJson: string | null
   readonly explanationRelayPublished: boolean
@@ -78,7 +79,10 @@ export interface OraclePublicationAdapters {
   ): Promise<VerifiedOraclePublicationEvidence>
   /** Use bounded transport attempts. Return the acknowledged event ID, not a send acknowledgment. */
   publishRelay(eventJson: string): Promise<{ readonly eventId: string }>
-  /** A generic HTTP success is insufficient. Return matching verified resolution evidence. */
+  /**
+   * Deliver the saved event so that the mint records it. A generic HTTP success is
+   * insufficient. Return evidence that the verified mint record holds the saved signature.
+   */
   submitEngine(
     binding: OraclePublicationBinding,
     eventJson: string,
@@ -100,7 +104,6 @@ export interface OraclePublicationResult {
 }
 
 export interface OraclePublicationOptions {
-  readonly engineDelivery: 'synchronize' | 'relay-only'
   /** Send the exact saved kind-89 artifact again. Preserve all retained progress. */
   readonly republishAttestation?: boolean
 }
@@ -108,7 +111,7 @@ export interface OraclePublicationOptions {
 /** A safe first-signing refusal; never retains transport errors or unverified result payloads. */
 export class OracleFirstSigningRefusedError extends Error {
   constructor() {
-    super('The engine shows a result or is unavailable. No new outcome was signed.')
+    super('The mint shows a result or is unavailable. No new outcome was signed.')
     this.name = 'OracleFirstSigningRefusedError'
   }
 }
@@ -186,10 +189,10 @@ export function mintRecordPublicationEvidence(
   }
 }
 
-/** The user-visible result of a saved choice. Relay copies continue after engine evidence. */
+/** The user-visible result of a saved choice. Relay copies continue after the mint record. */
 export type OraclePublicationState = 'publishing' | 'published' | 'failed'
 
-/** Verified engine evidence publishes the result. A failed engine attempt retries automatically. */
+/** The verified mint record publishes the result. A failed mint stage retries automatically. */
 export function oraclePublicationState(
   record: Pick<OraclePublicationRecord, 'engineEvidence'>,
   lastFailures: readonly OraclePublicationFailureStage[],
@@ -198,7 +201,7 @@ export function oraclePublicationState(
   return lastFailures.includes('engine') ? 'failed' : 'publishing'
 }
 
-/** A saved choice needs work until it is signed, engine-verified, and copied to a relay. */
+/** A saved choice needs work until it is signed, recorded by the mint, and copied to a relay. */
 export function oraclePublicationDeliveryPending(record: OraclePublicationRecord): boolean {
   return (
     record.attestation === null ||
@@ -209,8 +212,8 @@ export function oraclePublicationDeliveryPending(record: OraclePublicationRecord
 }
 
 /**
- * The signed result is public when a relay acknowledged it or the engine returned verified
- * evidence. Only then can a nonce-free terminal backup replace the copy with nonce authority.
+ * The signed result is public when a relay acknowledged it or the mint recorded it. Only then
+ * can a nonce-free terminal backup replace the copy with nonce authority.
  */
 export function oraclePublicationTerminal(record: OraclePublicationRecord): boolean {
   return record.attestation !== null && (record.relayPublished || record.engineEvidence !== null)
@@ -287,9 +290,8 @@ export async function publishOracleOutcome(
   input: OraclePublicationBinding,
   outcome: string,
   explanationText?: string,
-  options: OraclePublicationOptions = { engineDelivery: 'synchronize' },
+  options: OraclePublicationOptions = {},
 ): Promise<OraclePublicationResult> {
-  const synchronizeEngine = engineDeliveryEnabled(options)
   const binding = snapshotBinding(input)
   if (!binding.outcomes.includes(outcome)) throw new Error('Oracle outcome is foreign.')
   let retained = await adapters.store.read(binding.conditionId)
@@ -325,20 +327,9 @@ export async function publishOracleOutcome(
     }
   }
   current = await attemptRelay(adapters, current, failures, options.republishAttestation === true)
-  if (synchronizeEngine) current = await attemptEngine(adapters, current, failures)
+  current = await attemptEngine(adapters, current, failures)
   current = await attemptExplanationRelay(adapters, current, failures)
   return { record: current, failures }
-}
-
-function engineDeliveryEnabled(options: OraclePublicationOptions): boolean {
-  switch (options.engineDelivery) {
-    case 'synchronize':
-      return true
-    case 'relay-only':
-      return false
-    default:
-      throw new Error('Oracle publication delivery mode is invalid.')
-  }
 }
 
 /**
@@ -348,7 +339,7 @@ function engineDeliveryEnabled(options: OraclePublicationOptions): boolean {
 export async function retryOraclePublication(
   adapters: OraclePublicationAdapters,
   binding: OraclePublicationBinding,
-  options: OraclePublicationOptions = { engineDelivery: 'synchronize' },
+  options: OraclePublicationOptions = {},
 ): Promise<OraclePublicationResult> {
   const stored = await adapters.store.read(binding.conditionId)
   if (stored === null) throw new Error('Saved oracle publication is unavailable.')

@@ -9,15 +9,15 @@ import {
   bindRegisteredDlcConditionAuthority,
   type ConditionOracleResolutionContext,
 } from '@bitcaster-market/client-sdk/conditionOracleEvidence'
-import type {
-  ConditionOracleWitness,
-  ConditionResolution,
-  RegisteredConditionAuthority,
+import {
+  verifiedConditionEvidence,
+  type ConditionOracleWitness,
+  type ConditionResolution,
+  type RegisteredConditionAuthority,
 } from '@bitcaster-market/client-sdk/conditionResolution'
 import type { DurableCustodyMintKeysetAuthority } from '@bitcaster-market/client-sdk/durableCustodyMintResult'
 import {
   CONDITION_RESOLUTION_READ_TIMEOUT_MS,
-  verifiedConditionEvidence,
   type DaemonConditionResolution,
 } from './nativeConditionResolution.ts'
 import { readNativePositionClaimInputKeyset } from './nativePositionClaim.ts'

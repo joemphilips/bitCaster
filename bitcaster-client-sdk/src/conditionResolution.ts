@@ -6,8 +6,15 @@ import {
   verifyCtfEnumAnnouncement,
 } from './ctfConditionRegistration.ts'
 import {
+  bindRegisteredDlcConditionAuthority,
+  requireVerifiedConditionOracleEvidence,
+  unverifiedConditionOracleEvidence,
+  type ConditionOracleEvidence,
+} from './conditionOracleEvidence.ts'
+import {
   prepareDlcConditionResolutionEvidence,
   verifyDlcOracleResolution,
+  type ManagedConditionInventoryBinding,
 } from './managedConditionInventory.ts'
 import { readSignedOracleEvent } from './oracleResolutionExplanation.ts'
 
@@ -458,6 +465,89 @@ export function recordedConditionResult(
       return state
     default:
       return assertNever(state)
+  }
+}
+
+/** Bind verified result evidence to one custody binding, as a redemption context. */
+export function verifiedConditionEvidence(
+  binding: ManagedConditionInventoryBinding,
+  registeredAuthority: RegisteredConditionAuthority,
+  attestedOutcome: string,
+  oracleWitness: ConditionOracleWitness,
+): Extract<ConditionOracleEvidence, { status: 'verified' }> {
+  return requireVerifiedConditionOracleEvidence({
+    registered: bindRegisteredDlcConditionAuthority(binding, registeredAuthority),
+    evidence: prepareDlcConditionResolutionEvidence(attestedOutcome, oracleWitness).evidence,
+  })
+}
+
+/**
+ * The result with which a claim can save a new redeem operation. The mint
+ * redeems only by its recorded result, so only `recorded` permits a claim.
+ * Verified evidence of the record can prove a losing leg.
+ */
+export type ConditionClaimResult =
+  | {
+      readonly status: 'recorded'
+      readonly resolvedOutcome: string
+      readonly evidence: ConditionOracleEvidence
+    }
+  /** The mint has no result yet. */
+  | { readonly status: 'unrecorded' }
+  /** The mint does not redeem this condition by an oracle result. */
+  | { readonly status: 'refused'; readonly mintStatus: 'expired' | 'violation' }
+  /**
+   * The mint records another outcome without verified evidence. The mint must
+   * refuse this collection, and an unverified refusal does not prove a loss.
+   * Thus the claim could never finish.
+   */
+  | { readonly status: 'unprovable' }
+
+/** Decide from a mint record whether a claim of one collection can save a redeem operation. */
+export function conditionClaimResult(input: {
+  readonly binding: ManagedConditionInventoryBinding
+  readonly outcomeCollection: string
+  readonly record: ConditionResolution
+}): ConditionClaimResult {
+  const state = input.record.state
+  switch (state.status) {
+    case 'resolved':
+      try {
+        return {
+          status: 'recorded',
+          resolvedOutcome: state.attestedOutcome,
+          evidence: verifiedConditionEvidence(
+            input.binding,
+            input.record.registeredAuthority,
+            state.attestedOutcome,
+            state.oracleWitness,
+          ),
+        }
+      } catch {
+        // The evidence does not bind this claim. The mint still redeems by its record.
+        return unverifiedClaimResult(input.outcomeCollection, state.attestedOutcome, 'invalid')
+      }
+    case 'unverified':
+      return unverifiedClaimResult(input.outcomeCollection, state.reportedOutcome, state.reason)
+    case 'pending':
+      return { status: 'unrecorded' }
+    case 'refused':
+      return { status: 'refused', mintStatus: state.mintStatus }
+    default:
+      return assertNever(state)
+  }
+}
+
+function unverifiedClaimResult(
+  outcomeCollection: string,
+  recordedOutcome: string,
+  reason: 'missing' | 'invalid',
+): ConditionClaimResult {
+  if (!outcomeCollection.split('|').includes(recordedOutcome)) return { status: 'unprovable' }
+  return {
+    status: 'recorded',
+    resolvedOutcome: recordedOutcome,
+    evidence: unverifiedConditionOracleEvidence(reason),
   }
 }
 

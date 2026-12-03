@@ -244,7 +244,7 @@ export function CreatorDashboard() {
         recovery ? (relayUrls ?? []) : effectiveRelayUrls(relays),
         useCreatorMarketsStore,
         undefined,
-        { engineDelivery: "synchronize", requireCurrent },
+        { requireCurrent },
       );
       if (!isCurrent()) return;
       setResolutionDialog(null);

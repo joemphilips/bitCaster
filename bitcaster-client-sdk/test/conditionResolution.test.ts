@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { deriveDlcConditionId } from '../src/managedConditionInventory.ts'
+import { deriveDurableCustodyScopeId } from '../src/durableCustody.ts'
 import {
   decodeCtfEnumAttestation,
   verifyCtfEnumAnnouncement,
@@ -9,6 +10,7 @@ import {
 import {
   MintConditionAttestationRefusedError,
   ORACLE_ATTESTATION_RELAY_READ_TIMEOUT_MS,
+  conditionClaimResult,
   conditionRecordHoldsSignatures,
   createMintAttestationSubmission,
   oracleAttestationRelayFilter,
@@ -247,6 +249,59 @@ test('a mint record maps each attestation status and refuses an unknown status',
     assert.throws(() => read({ ...fixture.info, attestation }, id))
   // The registration must belong to the requested condition.
   assert.throws(() => read(fixture.info, 'ab'.repeat(32)))
+})
+
+test('a claim continues only with a mint record and proves a loss only with verified evidence', () => {
+  const fixture = condition()
+  const id = fixture.registration.condition_id
+  const binding = {
+    scopeId: deriveDurableCustodyScopeId({ scopeKind: 'wallet', walletId: '11'.repeat(32) }),
+    normalizedMint: MINT,
+    unit: 'msat',
+    conditionId: id,
+    canonicalParentCollectionId: null,
+  }
+  const claim = (attestation: unknown, outcomeCollection = 'YES') =>
+    conditionClaimResult({
+      binding,
+      outcomeCollection,
+      record: read({ ...fixture.info, attestation }, id),
+    })
+  const oracleSig = {
+    oracle_pubkey: fixture.oraclePublicKey,
+    oracle_sig: fixture.signature,
+    outcome: 'YES',
+  }
+  // Verified evidence of the record can prove that a NO holding lost.
+  const verified = claim(
+    { status: 'attested', winning_outcome: 'YES', oracle_sigs: [oracleSig] },
+    'NO',
+  )
+  assert.equal(verified.status, 'recorded')
+  if (verified.status !== 'recorded' || verified.evidence.status !== 'verified')
+    throw new Error('the record evidence must verify')
+  assert.equal(verified.resolvedOutcome, 'YES')
+  assert.equal(verified.evidence.context.registered.conditionId, id)
+  assert.equal(verified.evidence.context.registered.scopeId, binding.scopeId)
+  assert.deepEqual(JSON.parse(verified.evidence.canonicalOracleWitness), {
+    oracle_sigs: [oracleSig],
+  })
+
+  assert.deepEqual(claim(undefined), { status: 'unrecorded' })
+  assert.deepEqual(claim({ status: 'pending' }), { status: 'unrecorded' })
+  assert.deepEqual(claim({ status: 'expired' }), { status: 'refused', mintStatus: 'expired' })
+  assert.deepEqual(claim({ status: 'violation' }), { status: 'refused', mintStatus: 'violation' })
+  // The mint redeems a holding of its recorded outcome without verified evidence.
+  const unverified = claim({ status: 'attested', winning_outcome: 'YES' }, 'YES')
+  assert.equal(unverified.status, 'recorded')
+  if (unverified.status !== 'recorded' || unverified.evidence.status !== 'unverified')
+    throw new Error('the record evidence must stay unverified')
+  assert.equal(unverified.resolvedOutcome, 'YES')
+  assert.equal(unverified.evidence.reason, 'missing')
+  // A holding of another outcome cannot prove its loss without verified evidence.
+  assert.deepEqual(claim({ status: 'attested', winning_outcome: 'YES' }, 'NO'), {
+    status: 'unprovable',
+  })
 })
 
 test('the relay filter names the registered oracle keys and a bounded event count', () => {

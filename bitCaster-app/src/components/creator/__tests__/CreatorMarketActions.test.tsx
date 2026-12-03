@@ -63,7 +63,7 @@ function local() {
         engineUrl: "https://engine.original.example",
         relayUrls: ["wss://relay.original.example"],
       },
-      publication: { state: "unresolved", relayPublished: false, engineSynchronized: false },
+      publication: { state: "unresolved", relayPublished: false, mintRecorded: false },
       importComplete: true,
       preparationPending: true,
       initial: { prepared: false, acknowledgedRelays: 0, totalRelays: 1 },

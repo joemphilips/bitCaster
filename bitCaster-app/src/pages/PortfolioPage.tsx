@@ -36,7 +36,7 @@ const CLAIM_FAILURE_TRANSLATION_KEYS = {
   "profile-ownership": "portfolio.claimFailureProfileOwnership",
   "counter-readiness": "portfolio.claimFailureCounterReadiness",
   "keyset-authority": "portfolio.claimFailureKeysetAuthority",
-  "attestation-lookup": "portfolio.claimFailureAttestationLookup",
+  "result-unrecorded": "portfolio.claimFailureResultUnrecorded",
   "persisted-recovery": "portfolio.claimFailurePersistedRecovery",
   "mint-refusal": "portfolio.claimFailureMintRefusal",
   "unknown-mint-result": "portfolio.claimFailureUnknownMintResult",

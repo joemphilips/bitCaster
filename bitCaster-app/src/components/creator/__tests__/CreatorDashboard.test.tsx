@@ -423,7 +423,7 @@ describe("CreatorDashboard", () => {
         ["ws://localhost:7777"],
         useCreatorMarketsStore,
         undefined,
-        { engineDelivery: "synchronize", requireCurrent: expect.any(Function) },
+        { requireCurrent: expect.any(Function) },
       );
       // The publication adapter owns durable intent after first-signing admission.
       expect(useCreatorMarketsStore.getState().markets[0].oracle?.explanationDraft).toBeUndefined();
@@ -686,7 +686,7 @@ describe("oracle owner confirmation", () => {
           localCommitPending: false,
         },
         binding: { oraclePubkey: "f".repeat(64) },
-        publication: { relayPublished: false, engineSynchronized: false },
+        publication: { relayPublished: false, mintRecorded: false },
       },
     };
   }
@@ -795,7 +795,7 @@ describe("oracle owner confirmation", () => {
         creatorOracleMetadata.destinations.relayUrls,
         useCreatorMarketsStore,
         undefined,
-        { engineDelivery: "synchronize", requireCurrent: expect.any(Function) },
+        { requireCurrent: expect.any(Function) },
       );
     },
   );
@@ -951,7 +951,7 @@ describe("oracle owner confirmation", () => {
       creatorOracleMetadata.destinations.relayUrls,
       useCreatorMarketsStore,
       undefined,
-      { engineDelivery: "synchronize", requireCurrent: expect.any(Function) },
+      { requireCurrent: expect.any(Function) },
     );
   });
 

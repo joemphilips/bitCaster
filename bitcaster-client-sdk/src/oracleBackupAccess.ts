@@ -602,7 +602,8 @@ export interface OracleBackupStatus {
   readonly publication: {
     readonly state: 'unresolved' | 'signed' | 'terminal'
     readonly relayPublished: boolean
-    readonly engineSynchronized: boolean
+    /** The verified mint record holds the exact signed result. */
+    readonly mintRecorded: boolean
   }
   readonly importComplete: boolean
   readonly preparationPending: boolean
@@ -668,7 +669,7 @@ export function oracleBackupStatus(input: {
       publication: {
         state: terminal ? 'terminal' : publication?.attestation == null ? 'unresolved' : 'signed',
         relayPublished: publication?.relayPublished ?? false,
-        engineSynchronized:
+        mintRecorded:
           publication?.engineEvidence !== null && publication?.engineEvidence !== undefined,
       },
       importComplete: input.importComplete,

@@ -39,6 +39,18 @@ export function browserOracleSavedEngineUrl(owner: BrowserOracleOwner): string |
   return saved === null ? null : currentEngineUrl(saved);
 }
 
+/** The mint that registered the market. It records the result. A public mirror row has none. */
+export function browserOracleSavedMintUrl(owner: BrowserOracleOwner): string | null {
+  switch (owner.kind) {
+    case "imported":
+      return owner.oracle.destinations.mintUrl;
+    case "created":
+      return owner.market.oracle?.destinations?.mintUrl ?? null;
+    default:
+      return assertNever(owner);
+  }
+}
+
 /**
  * Select saved resolution work for an automatic retry. The outcome is always the saved one.
  * A saved choice without a signature comes from an interrupted signing. Only the oracle's own

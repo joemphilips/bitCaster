@@ -58,10 +58,12 @@ import { openDaemonStateSqlite } from '../src/stateSqlite.ts'
 import { dispatch } from '../src/server.ts'
 import {
   createDaemonConditionResolution,
-  verifiedConditionEvidence,
   type DaemonConditionResolution,
 } from '../src/nativeConditionResolution.ts'
-import type { ConditionResolution } from '@bitcaster-market/client-sdk/conditionResolution'
+import {
+  verifiedConditionEvidence,
+  type ConditionResolution,
+} from '@bitcaster-market/client-sdk/conditionResolution'
 import {
   pendingResolution,
   resolvedResolution,

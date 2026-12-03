@@ -292,7 +292,7 @@ export async function publishNativeMarketOutcome(
     nativeOraclePublicationBinding(chosen),
     outcome,
     chosen.explanationDraft ?? undefined,
-    { ...options, engineDelivery: 'synchronize' },
+    options,
   )
 }
 
@@ -306,7 +306,6 @@ export async function retryNativeMarketPublication(
   // A saved choice without an artifact still needs first-signing admission on retry.
   if (record.attestation === null && record.chosenOutcome !== null)
     await assertFirstSigningAllowed(ports, conditionId)
-  const delivery = { ...options, engineDelivery: 'synchronize' as const }
   // An interrupted signing or companion preparation finishes the original saved draft.
   if (
     options.republishAttestation !== true &&
@@ -319,12 +318,12 @@ export async function retryNativeMarketPublication(
       nativeOraclePublicationBinding(record),
       record.chosenOutcome,
       record.explanationDraft,
-      delivery,
+      options,
     )
   return retryOraclePublication(
     createNativeOraclePublicationAdapters(ports),
     nativeOraclePublicationBinding(record),
-    delivery,
+    options,
   )
 }
 

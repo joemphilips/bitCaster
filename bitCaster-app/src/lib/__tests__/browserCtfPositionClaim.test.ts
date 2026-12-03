@@ -25,6 +25,7 @@ import {
 } from "../browserCtfPositionClaim";
 import {
   BrowserCtfClaimBoundaryError,
+  bindBrowserCanonicalCtfRedeemLeg,
   markBrowserCanonicalCtfRedeemTransportAttempted,
 } from "../browserCtfRedeemCoordinator";
 import {
@@ -274,11 +275,11 @@ describe("browser canonical CTF position claim", () => {
     ).toBe("locked");
   });
 
-  it("keeps a recovered payout when preparation for the next leg fails", async () => {
+  it("keeps a recovered payout and saves no next leg while the mint has no result", async () => {
     const entry = await fixture({ amounts: [1, 2] });
     const recovered = await entry.bindLeg(entry.legs[0]!);
     const prepareNewLegAuthority = vi.fn(async () => {
-      throw new BrowserCtfClaimBoundaryError("attestation-lookup");
+      throw new BrowserCtfClaimBoundaryError("result-unrecorded");
     });
 
     const result = await claimBrowserCanonicalCtfPosition({
@@ -292,8 +293,8 @@ describe("browser canonical CTF position claim", () => {
       committedLegs: 1,
       error: {
         code: "claim-failed",
-        category: "attestation-lookup",
-        message: "The condition attestation could not be loaded.",
+        category: "result-unrecorded",
+        message: "The mint has not recorded the result yet. Try again in a few minutes.",
         attemptRef: expect.any(String),
       },
     });
@@ -305,9 +306,68 @@ describe("browser canonical CTF position claim", () => {
         .result.state,
     ).toBe("applied");
     expect(await entry.database.proofs.count()).toBe(1);
+    expect(await entry.database.custodyOperations.count()).toBe(1);
     expect(
       (await entry.adapter.readProof(entry.scope.scopeId, entry.proofs[1]!.proofId))?.selectability,
     ).toBe("selectable");
+  });
+
+  it("recovers a saved release 6 request with its oracle witness and sends the exact witness", async () => {
+    const entry = await fixture();
+    // Release 6 saved the verified canonical witness with each new claim request.
+    const evidence = browserD4OracleEvidence(entry.scope.scopeId, MINT, OUTCOME);
+    const saved = await bindBrowserCanonicalCtfRedeemLeg({
+      seed: SEED,
+      mintUrl: MINT,
+      conditionId: CONDITION,
+      outcomeCollection: OUTCOME,
+      oracleWitness: evidence.canonicalOracleWitness,
+      oracleResolutionContext: evidence.context,
+      leg: entry.legs[0]!,
+      regularKeyset: REGULAR_KEYSET,
+      counterStore: entry.counterStore,
+      database: entry.database,
+      adapter: entry.adapter,
+      owner: entry.owner,
+      lockManager: immediateLockManager,
+    });
+    // The request reached the mint, but its answer was lost.
+    await markBrowserCanonicalCtfRedeemTransportAttempted({
+      seed: SEED,
+      operationId: saved.operation.operationId,
+      adapter: entry.adapter,
+      owner: { ...entry.owner, observedAtMs: 4 },
+    });
+    const witnesses: unknown[] = [];
+    const wallet: RedeemWallet = {
+      ...winningWallet(),
+      redeemOutcomeProofs: async ({ inputs, outputs }) => {
+        witnesses.push(...inputs.map(({ witness }) => witness));
+        return signOutputs(outputs as OutputData[]);
+      },
+    };
+    const prepareNewLegAuthority = vi.fn(async () => {
+      throw new BrowserCtfClaimBoundaryError("result-unrecorded");
+    });
+
+    const result = await claimBrowserCanonicalCtfPosition({
+      position: { conditionId: CONDITION, outcomeCollection: OUTCOME },
+      context: context(entry, wallet, { prepareNewLegAuthority }),
+    });
+
+    expect(result).toMatchObject({
+      kind: "completed",
+      committedPayoutAmount: 1,
+      committedLegs: 1,
+      oracleEvidence: { status: "verified" },
+    });
+    // The recovery resends the saved request. The mint ignores the witness.
+    expect(witnesses).toEqual([evidence.canonicalOracleWitness]);
+    expect(prepareNewLegAuthority).not.toHaveBeenCalled();
+    expect(
+      (await entry.adapter.readOperation(entry.scope, saved.operation.operationId))?.operation
+        .result.state,
+    ).toBe("applied");
   });
 
   it("uses canonical custody rows even when the legacy cache is stale", async () => {

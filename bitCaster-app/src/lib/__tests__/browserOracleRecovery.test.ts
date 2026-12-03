@@ -369,7 +369,7 @@ it("resends each saved result once per wake, signing an interrupted choice only 
     expect(call[2]).toBeUndefined();
     expect(call[3]).toEqual(["wss://configured.example"]);
     // An automatic first signature first checks the engine for a public result.
-    expect(call[6]).toEqual({ engineDelivery: "synchronize", requireCurrent, automatic: true });
+    expect(call[6]).toEqual({ requireCurrent, automatic: true });
   }
   publish.mockClear();
   await runBrowserOraclePublicationPass(pass(getPublicKey(generateSecretKey())), {
