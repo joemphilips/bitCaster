@@ -1,10 +1,12 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi } from "vitest";
+import { MemoryRouter } from "react-router";
 import { Portfolio } from "../Portfolio";
 import { I18nextProvider } from "react-i18next";
 import i18n from "@/i18n";
 import { PositionRow } from "../PositionRow";
+import { useWalletStore } from "@/stores/wallet";
 import type {
   PortfolioProps,
   UserProfile,
@@ -1036,5 +1038,38 @@ describe("Portfolio", () => {
       renderPortfolio();
       expect(screen.queryByRole("button", { name: /settings/i })).not.toBeInTheDocument();
     });
+  });
+
+  it("shows the restore notice above the holdings of a new empty wallet", () => {
+    useWalletStore.setState({ walletBackupState: "needs_backup" });
+    try {
+      render(
+        <MemoryRouter>
+          <Portfolio
+            walletState="ready"
+            baseCurrency="BTC"
+            selectedTimeRange="ALL"
+            profile={mockProfile}
+            plChartData={mockPLData}
+            stats={{ positionsValueSats: 0, totalValueSats: 0, predictionsCount: 0 }}
+            positions={[]}
+            funds={[]}
+            holdings={{ funds: currentRead<Fund>([]), positions: currentRead<Position>([]) }}
+            activity={[]}
+            createdMarkets={[]}
+            positionsTab="active"
+          />
+        </MemoryRouter>,
+      );
+      const notice = screen.getByRole("note");
+      expect(notice).toHaveTextContent("Restore your wallet with its seed phrase.");
+      expect(
+        notice.compareDocumentPosition(screen.getAllByRole("tablist")[0]) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    } finally {
+      useWalletStore.setState({ walletBackupState: "none" });
+      localStorage.removeItem("bitcaster-wallet");
+    }
   });
 });

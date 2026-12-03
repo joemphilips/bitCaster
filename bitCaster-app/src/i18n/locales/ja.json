@@ -75,6 +75,7 @@
     "importExistingWallet": "既存のウォレットをインポート",
     "enterSeedPhrase": "シードフレーズを入力",
     "restoreWallet": "ウォレットを復元",
+    "restoreNotice": "別のウェブアドレスで bitCaster を使っていた場合は、シードフレーズでウォレットを復元してください。",
     "seedWordCount": "単語数",
     "seedWordNumber": "シード単語 {{number}}",
     "seedphraseWordCountError": "12語または24語のシードフレーズをすべて入力してください。",
