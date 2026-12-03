@@ -139,6 +139,8 @@ export interface BrowserDurableWalletMeltInput {
   readonly proofs: readonly Proof[];
   readonly wallet: BrowserDurableWalletMeltWallet;
   readonly context: BrowserDurableWalletMeltContext;
+  /** Called when a status read finds the open payment pending. */
+  readonly onPending?: () => void;
 }
 
 export type BrowserDurableWalletMeltResult =
@@ -181,6 +183,28 @@ export async function meltBrowserDurableWallet(
     },
     input.context.lockManager,
   );
+}
+
+/**
+ * True while the wallet holds a melt without a final result: its operation is
+ * persisted before mint I/O and ends only when recovery reads it paid or
+ * unpaid. The query reads durable state, so it is the same after a reload.
+ */
+export async function hasBrowserWalletMeltInProgress(
+  scopeId: string,
+  database: BitcasterDB = db,
+): Promise<boolean> {
+  const inProgress = await database.custodyOperations
+    .where("[scopeId+operationState]")
+    .anyOf([
+      [scopeId, "dispatch-intent"],
+      [scopeId, "transport-attempted"],
+    ])
+    .filter((row) =>
+      row.record.operation.retainedOperationKey.startsWith(WALLET_MELT_OPERATION_PREFIX),
+    )
+    .first();
+  return inProgress !== undefined;
 }
 
 /** Resume one bounded page of persisted wallet melts after a reload. */
@@ -567,6 +591,9 @@ async function runMeltProtocolWithSnapshot(
     mode,
     operation,
     resultState: snapshot.record.operation.result.state,
+    ...(input.input.onPending === undefined
+      ? {}
+      : { statusWatch: { onPending: input.input.onPending } }),
     transport: {
       completeMelt: async (preview) => {
         await requireOwnedOperation();

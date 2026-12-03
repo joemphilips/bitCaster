@@ -2540,6 +2540,7 @@ export async function createMeltQuote(
 export async function meltProofs(
   quote: MeltQuoteResponse,
   mintUrl?: string,
+  options: { readonly onPending?: () => void } = {},
 ): Promise<BrowserDurableWalletMeltResult> {
   const context = captureBrowserMintPersistenceContext();
   const normalizedMintUrl = normalizeUrl(mintUrl ?? context.activeMintUrl);
@@ -2556,6 +2557,7 @@ export async function meltProofs(
     proofs,
     wallet: wallet as import("@/lib/browserDurableWalletMelt").BrowserDurableWalletMeltWallet,
     context,
+    ...(options.onPending === undefined ? {} : { onPending: options.onPending }),
   });
   context.requireCapturedProfile();
   return response;

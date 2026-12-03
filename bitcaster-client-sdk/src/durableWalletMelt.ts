@@ -1,4 +1,5 @@
 import {
+  isMintOperationError,
   type MeltPreview,
   type MeltQuoteBaseResponse,
   type MeltQuoteResponse,
@@ -47,17 +48,49 @@ export interface DurableWalletMeltTransport {
   ): readonly Proof[]
 }
 
+/**
+ * Status reads while a payment request stays open. A mint can hold the
+ * request until its Lightning payment ends, but it can learn that end only
+ * when a client reads the quote status (NUT-05). The reads change no custody.
+ */
+export interface DurableWalletMeltStatusWatch {
+  /** Delay before each status read. */
+  readonly intervalMs?: number
+  /** Resolve after `ms`, or at once when `signal` aborts. */
+  readonly wait?: (ms: number, signal: AbortSignal) => Promise<void>
+  /** Called when a status read finds the open payment pending. */
+  readonly onPending?: () => void
+}
+
+export const DURABLE_WALLET_MELT_STATUS_INTERVAL_MS = 3_000
+
 export interface DurableWalletMeltExecutionInput {
   readonly mode: 'execute' | 'recover'
   readonly operation: DurableWalletMeltOperation
   readonly resultState: DurableWalletMeltResultState
   readonly transport: DurableWalletMeltTransport
   readonly store: DurableWalletMeltOperationStore
+  readonly statusWatch?: DurableWalletMeltStatusWatch
 }
 
 /**
+ * The payment was submitted, but no final quote state is known. The
+ * reservation stays, and recovery reads the quote again. `cause` holds the
+ * submission failure when there was one.
+ */
+export class DurableWalletMeltUnsettledError extends Error {
+  constructor(message: string, options?: { readonly cause?: unknown }) {
+    super(message, options)
+    this.name = 'DurableWalletMeltUnsettledError'
+  }
+}
+
+const MELT_PENDING_MESSAGE = 'wallet melt remains pending'
+
+/**
  * Why a melt ended as unpaid. `mint-limit`: the mint refused it for its payment
- * limit (11006). `payment-failed`: the mint answered that the quote is unpaid.
+ * limit (11006). `payment-failed`: the mint answered that the quote is unpaid,
+ * or that the payment failed (20004) and the quote then read unpaid.
  */
 export type DurableWalletMeltUnpaidReason = 'mint-limit' | 'payment-failed'
 
@@ -122,9 +155,8 @@ async function submitMelt(
 ): Promise<DurableWalletMeltExecutionResult> {
   let response: Awaited<ReturnType<DurableWalletMeltTransport['completeMelt']>>
   try {
-    response = await input.transport.completeMelt(preview)
+    response = await completeWithStatusWatch(input, operation, preview)
   } catch (error) {
-    if (!isMintAmountOutsideLimitError(error)) throw error
     return settleFailedSubmission(input, operation, preview, error)
   }
   if (response.quote.quote !== operation.preview.quote.quote) {
@@ -132,11 +164,73 @@ async function submitMelt(
   }
   if (response.quote.state !== 'PAID') {
     if (response.quote.state === 'UNPAID') return releaseUnpaid(input, 'payment-failed')
-    throw new Error('wallet melt remains pending')
+    throw new DurableWalletMeltUnsettledError(MELT_PENDING_MESSAGE)
   }
   return applyPaidChange(input, response.change ?? [])
 }
 
+/** Send the saved request, and read the quote status while the request stays open. */
+async function completeWithStatusWatch(
+  input: DurableWalletMeltExecutionInput,
+  operation: DurableWalletMeltOperation,
+  preview: MeltPreview<Pick<MeltQuoteResponse, 'quote'>>,
+): Promise<Awaited<ReturnType<DurableWalletMeltTransport['completeMelt']>>> {
+  const stop = new AbortController()
+  void watchOpenPayment(input, operation, stop.signal)
+  try {
+    return await input.transport.completeMelt(preview)
+  } finally {
+    stop.abort()
+  }
+}
+
+async function watchOpenPayment(
+  input: DurableWalletMeltExecutionInput,
+  operation: DurableWalletMeltOperation,
+  signal: AbortSignal,
+): Promise<void> {
+  const watch = input.statusWatch ?? {}
+  const wait = watch.wait ?? waitOrAbort
+  const intervalMs = watch.intervalMs ?? DURABLE_WALLET_MELT_STATUS_INTERVAL_MS
+  const quote = operation.preview.quote.quote
+  try {
+    while (true) {
+      await wait(intervalMs, signal)
+      if (signal.aborted) return
+      const status = await input.transport
+        .checkMeltQuote(operation.preview.method, quote)
+        .catch(() => null)
+      if (signal.aborted) return
+      // The open request carries the result. A read only reports progress.
+      if (status?.quote === quote && status.state === 'PENDING') watch.onPending?.()
+    }
+  } catch {
+    // The watch only reports progress. The payment request carries the result.
+  }
+}
+
+function waitOrAbort(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve()
+    const timer = setTimeout(done, ms)
+    signal.addEventListener('abort', done, { once: true })
+    function done() {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', done)
+      resolve()
+    }
+  })
+}
+
+/**
+ * Recovery sends the saved request again only while the quote reads unpaid and
+ * this call holds no final answer to it. That happens after a reload or a
+ * crash while the request was open, after a request that ended without a mint
+ * answer, and after a final answer whose status read or release did not
+ * finish. The mint answers the repeated request: a final failure answer
+ * releases the reservation, so recovery sends at most one more payment
+ * attempt for each such interruption.
+ */
 async function recoverMelt(
   input: DurableWalletMeltExecutionInput,
   operation: DurableWalletMeltOperation,
@@ -147,12 +241,12 @@ async function recoverMelt(
     return recoverPaidChange(input, preview, status.change ?? [])
   }
   if (status.state !== 'UNPAID') {
-    throw new Error('wallet melt remains pending')
+    throw new DurableWalletMeltUnsettledError(MELT_PENDING_MESSAGE)
   }
 
   let response: Awaited<ReturnType<DurableWalletMeltTransport['completeMelt']>>
   try {
-    response = await input.transport.completeMelt(preview)
+    response = await completeWithStatusWatch(input, operation, preview)
   } catch (error) {
     return settleFailedSubmission(input, operation, preview, error)
   }
@@ -163,17 +257,19 @@ async function recoverMelt(
     return applyPaidChange(input, response.change ?? [])
   }
   if (response.quote.state === 'UNPAID') return releaseUnpaid(input, 'payment-failed')
-  throw new Error('wallet melt remains pending')
+  throw new DurableWalletMeltUnsettledError(MELT_PENDING_MESSAGE)
 }
 
 /**
  * Settle a submission without a payment response from a fresh quote status.
  *
  * A limit refusal (11006) says that the mint did not start this payment: the
- * amount is outside its limit, for one payment or for a period. The mint then
- * has no pending state, so an unpaid status releases the reservation. After
- * every other failure the request can still be in progress, and an unpaid
- * status releases nothing.
+ * amount is outside its limit, for one payment or for a period. A payment
+ * failure (20004) says that the mint tried the payment and it failed. Both
+ * are final mint answers to this request, so the request is no longer in
+ * progress, and a fresh unpaid status releases the reservation. After every
+ * other failure the request can still be in progress, and an unpaid status
+ * releases nothing.
  */
 async function settleFailedSubmission(
   input: DurableWalletMeltExecutionInput,
@@ -181,15 +277,40 @@ async function settleFailedSubmission(
   preview: MeltPreview<Pick<MeltQuoteResponse, 'quote'>>,
   failure: unknown,
 ): Promise<DurableWalletMeltExecutionResult> {
-  const status = await checkExactQuote(input, operation)
+  let status: Awaited<ReturnType<typeof checkExactQuote>>
+  try {
+    status = await checkExactQuote(input, operation)
+  } catch (error) {
+    if (error instanceof ForeignMeltStatusError) throw error
+    throw unsettled(failure)
+  }
   if (status.state === 'PAID') {
     return recoverPaidChange(input, preview, status.change ?? [])
   }
   if (status.state === 'UNPAID' && isMintAmountOutsideLimitError(failure)) {
     return releaseUnpaid(input, 'mint-limit')
   }
-  throw failure
+  if (status.state === 'UNPAID' && isMintPaymentFailedError(failure)) {
+    return releaseUnpaid(input, 'payment-failed')
+  }
+  throw unsettled(failure)
 }
+
+/** NUT error 20004: the mint tried the Lightning payment and it failed. */
+const MINT_PAYMENT_FAILED_ERROR_CODE = 20004
+
+function isMintPaymentFailedError(error: unknown): boolean {
+  return isMintOperationError(error) && error.code === MINT_PAYMENT_FAILED_ERROR_CODE
+}
+
+function unsettled(failure: unknown): DurableWalletMeltUnsettledError {
+  return new DurableWalletMeltUnsettledError(
+    failure instanceof Error ? failure.message : MELT_PENDING_MESSAGE,
+    { cause: failure },
+  )
+}
+
+class ForeignMeltStatusError extends Error {}
 
 async function checkExactQuote(
   input: DurableWalletMeltExecutionInput,
@@ -200,7 +321,7 @@ async function checkExactQuote(
     operation.preview.quote.quote,
   )
   if (status.quote !== operation.preview.quote.quote) {
-    throw new Error('wallet melt status quote is foreign')
+    throw new ForeignMeltStatusError('wallet melt status quote is foreign')
   }
   return status
 }

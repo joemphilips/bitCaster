@@ -11,8 +11,12 @@ interface PayLightningProps {
   lightningInput: string;
   /** Error for an invoice amount outside the mint limits. */
   invoiceError?: string | null;
+  /** The Lightning address or LNURL in the input, or null. */
+  lightningAddress?: string | null;
+  isLoading?: boolean;
   onMintChange?: (mintId: string) => void;
   onLightningInputChange?: (value: string) => void;
+  onContinueAddress?: () => void;
   onPaste?: () => void;
   onScanQR?: () => void;
   onClose?: () => void;
@@ -24,8 +28,11 @@ export function PayLightning({
   statusMessage,
   lightningInput,
   invoiceError = null,
+  lightningAddress = null,
+  isLoading = false,
   onMintChange,
   onLightningInputChange,
+  onContinueAddress,
   onPaste,
   onScanQR,
   onClose,
@@ -80,6 +87,16 @@ export function PayLightning({
                 </button>
               </div>
             </div>
+            {lightningAddress !== null && (
+              <button
+                type="button"
+                onClick={() => onContinueAddress?.()}
+                disabled={isLoading}
+                className="mt-3 w-full py-4 rounded-xl text-base font-bold uppercase tracking-wide transition-colors disabled:opacity-40 disabled:cursor-not-allowed bg-slate-200 text-slate-900 hover:bg-white active:bg-slate-300 disabled:hover:bg-slate-200"
+              >
+                {t("common.continue")}
+              </button>
+            )}
             {invoiceError !== null && (
               <p
                 role="alert"
