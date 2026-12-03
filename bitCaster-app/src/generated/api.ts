@@ -2332,7 +2332,7 @@ export interface operations {
                     "application/json": components["schemas"]["OracleAttestationResponse"];
                 };
             };
-            /** @description The mint recorded another outcome for this condition. The market follows the mint record. The problem type is `/errors/oracle-attestation-conflict`. */
+            /** @description The result of this market is another outcome. The problem type is `/errors/oracle-attestation-conflict`. */
             409: {
                 headers: {
                     [name: string]: unknown;

@@ -182,8 +182,7 @@ paths:
                 $ref: '#/components/schemas/OracleAttestationResponse'
         '409':
           description: >
-            The mint recorded another outcome for this condition. The market
-            follows the mint record. The problem type is
+            The result of this market is another outcome. The problem type is
             `/errors/oracle-attestation-conflict`.
           content:
             application/problem+json:
