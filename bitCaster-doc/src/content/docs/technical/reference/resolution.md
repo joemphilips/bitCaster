@@ -20,9 +20,9 @@ as **Awaiting resolution**, not as **Resolved**.
 The oracle can publish its attestation through Nostr. Anyone can submit the
 signed attestation to the mint. The mint verifies the oracle signature and
 records the first valid result. Redemption uses that record. The browser
-submits the attestation through the matching engine. The CLI submits it to the
-mint directly. Nostr relays carry messages; they do not decide which result is
-valid.
+submits the attestation through the matching engine, which sends it to the
+mint. The CLI submits it to the mint directly. Nostr relays carry messages;
+they do not decide which result is valid.
 
 After the mint accepts the result, winning tokens can be redeemed for their
 face value, subject to mint fees and the redemption period. Losing tokens do
@@ -48,12 +48,15 @@ and never creates another announcement. Delivery of a saved signed result does n
 require the oracle signing key.
 If signing stopped before the result was signed, the browser signs the saved outcome
 and its original explanation draft once. It does this at the next retry while the
-original oracle's local key (nsec) is selected. It signs only when the matching engine is available and has no
-result for the market. If the result was signed but its explanation was not, a retry
+original oracle's local key (nsec) is selected. It signs only when the mint of the market
+answers and has no result for the market. If the result was signed but its explanation was not, a retry
 does not create a signed explanation. The original explanation draft stays saved.
 
-After the engine confirms the result, the browser continues to send it to the relays
-in the background. The relay copy is optional. Published does not confirm mint redemption.
+The browser shows Published when the mint record holds the exact signed result.
+It reads that record from the mint after the engine sends the result. If the
+mint records another outcome, the result stays unpublished.
+After the mint records the result, the browser continues to send it to the relays in the background.
+The relay copy is optional. Published does not confirm a redemption.
 After the choice is saved, an explanation failure does not block resolution delivery.
 Its verified text can appear on the closed market page. It is not a paid trade comment.
 
@@ -121,8 +124,8 @@ Use only one current oracle copy. Never sign a different outcome for the same
 announcement on another device or from an older backup. Two different outcome
 signatures using the same nonce can reveal the oracle private key. Manual signing
 from a restored record remains available, with a warning in the dialog.
-Before a first signature, the browser reads that market's original engine
-again. The CLI reads the condition record at the mint. An existing result, including the same outcome,
+Before a first signature, the browser and the CLI read the condition record at
+the mint. An existing result, including the same outcome,
 or a failed read stops signing before a new choice is saved. This also applies to
 retrying an unsigned saved choice; an exact signed retry remains available.
 A missing public result cannot establish that no other copy has signed.
@@ -132,11 +135,11 @@ for restore and incomplete-import recovery.
 A restored record with a saved result uses the same automatic retry.
 It sends the identical saved kind-89 event without fresh signing.
 A terminal restore needs no signing key for this delivery.
-After verified engine evidence or a relay acknowledgment, the browser attempts
-the terminal backup. The CLI attempts it after a relay acknowledgment.
+After the mint record holds the result or a relay acknowledges it, the browser
+attempts the terminal backup. The CLI attempts it after a relay acknowledgment.
 Backup failure does not undo successful result delivery.
 
-The browser shows Published only after the matching engine confirms the result. To publish a result
+The browser sends the result through the matching engine. To publish a result
 while the engine is unavailable, use the CLI. It signs or retries without the
 engine. It sends the result to the mint and to the original relays:
 
@@ -173,13 +176,19 @@ the tokens were not spent. See [settlement and recovery](/technical/reference/or
 
 ### Using the browser
 
-Cash out checks evidence from the intended oracle when that evidence is available.
-The client can reuse verified evidence for the same reported outcome.
-A changed outcome needs new verification or the unverified warning below.
-If the evidence is missing, unavailable, or invalid, the app shows this warning:
+Cash out continues only when the mint has recorded the result. The request sends
+no oracle witness, and the mint redeems by its record. Without a mint record,
+the wallet saves nothing and shows “The mint has not recorded the result yet.
+Try again in a few minutes.” Select Cash out again later.
+
+Cash out checks the oracle signatures in the mint record against the
+announcement that the mint registered.
+If the record has no signatures or they do not verify, the app shows this warning:
 “The mint reports this outcome, but we have not verified evidence from the intended oracle.”
-You can still claim. The wallet must verify each received proof before it records
-the payout. A mint refusal alone does not prove that a holding lost.
+You can still claim a holding of the reported outcome. The wallet must verify each
+received proof before it records the payout. A mint refusal alone does not prove
+that a holding lost. For a holding of another outcome, the wallet refuses Cash out
+without verified evidence and keeps the tokens.
 The same warning applies when Remove checks a position through Cash out.
 The message stays visible until you close it.
 
