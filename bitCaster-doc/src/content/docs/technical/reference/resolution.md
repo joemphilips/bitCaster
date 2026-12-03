@@ -17,10 +17,12 @@ It identifies the outcome without reopening trading or changing the first closur
 A closed market with no verified result remains unresolved. The app shows it
 as **Awaiting resolution**, not as **Resolved**.
 
-The oracle can publish its attestation through Nostr. A creator can also
-submit the signed attestation directly to the matching engine. Direct
-submission still requires signature verification. Nostr relays carry
-messages; they do not decide which result is valid.
+The oracle can publish its attestation through Nostr. Anyone can submit the
+signed attestation to the mint. The mint verifies the oracle signature and
+records the first valid result. Redemption uses that record. The browser
+submits the attestation through the matching engine. The CLI submits it to the
+mint directly. Nostr relays carry messages; they do not decide which result is
+valid.
 
 After the mint accepts the result, winning tokens can be redeemed for their
 face value, subject to mint fees and the redemption period. Losing tokens do
@@ -66,13 +68,14 @@ Use the daemon profile that created or restored the oracle announcement.
 Select one registered outcome. You can include a short plain-text explanation:
 
 ```bash
-bitcaster-cli market close --condition-id <condition-id> --outcome Yes --explanation "The announced event has finished." --trust-engine-url
+bitcaster-cli market close --condition-id <condition-id> --outcome Yes --explanation "The announced event has finished."
 bitcaster-cli market resolution-status <condition-id>
-bitcaster-cli market close --condition-id <condition-id> --retry --trust-engine-url
+bitcaster-cli market close --condition-id <condition-id> --retry
 ```
 
-Replace `Yes` with the exact outcome label. Use `--trust-engine-url` only for an
-engine URL you trust. `--explanation @explanation.txt` reads a UTF-8 file.
+Replace `Yes` with the exact outcome label. `market close` sends the signed
+result to the mint and to the original relays. It does not contact the engine.
+`--explanation @explanation.txt` reads a UTF-8 file.
 The explanation limit is 4096 UTF-8 bytes. The explanation does not change
 the signed result, payout, or paid-trade comment ranking.
 It is a separate signed kind-1111 event. Its root is the original kind-88
@@ -89,15 +92,20 @@ A restart does not require another market creation or registration fee.
 `resolution-status` reports the chosen outcome and both public event IDs.
 `attestationPrepared` and `explanationPrepared` report saved signed events.
 `relayPublished` and `explanationRelayPublished` report relay acknowledgements.
-`engineSynchronized` reports verified matching-engine evidence for the exact result.
+`mintRecorded` reports that the verified mint record holds the exact signed result.
 `explanationDraftSaved` reports only whether the original draft exists.
-Relay delivery and engine synchronization are independent.
+Relay delivery and the mint record are independent.
 Inspect the returned `record` and `failures` even when the command succeeds.
-`Closed` confirms engine evidence. It does not confirm both relay deliveries or mint redemption.
+In `record`, the `engineEvidence` field holds the evidence of the mint record.
+`Closed` confirms that the mint recorded the result. It does not confirm both
+relay deliveries or a redemption.
 An explanation failure does not invalidate a valid resolution.
 
 The supplied-event form, `market close --condition-id <condition-id> --attestation @attestation.json`,
-remains available. It does not create a native explanation.
+remains available. It does not create a native explanation. The daemon
+verifies the event against the mint registration and sends it to the mint.
+Then it copies the event to the configured relays. `Closed` confirms that the
+mint recorded the result.
 
 ## Resolve a restored oracle or publish while the engine is unavailable
 
@@ -111,8 +119,8 @@ Use only one current oracle copy. Never sign a different outcome for the same
 announcement on another device or from an older backup. Two different outcome
 signatures using the same nonce can reveal the oracle private key. Manual signing
 from a restored record remains available, with a warning in the dialog.
-Before a first signature in the browser or an ordinary CLI close, the client reads
-that market's original engine again. An existing result, including the same outcome,
+Before a first signature, the browser reads that market's original engine
+again. The CLI reads the condition record at the mint. An existing result, including the same outcome,
 or a failed read stops signing before a new choice is saved. This also applies to
 retrying an unsigned saved choice; an exact signed retry remains available.
 A missing public result cannot establish that no other copy has signed.
@@ -127,28 +135,21 @@ the terminal backup. The CLI attempts it after a relay acknowledgment.
 Backup failure does not undo successful result delivery.
 
 The browser shows Published only after the matching engine confirms the result. To publish a result
-while the engine is unavailable, use the CLI. It can sign or retry through the
-original relays without contacting the engine:
+while the engine is unavailable, use the CLI. It signs or retries without the
+engine. It sends the result to the mint and to the original relays:
 
 ```bash
-bitcaster-cli market close --condition-id <condition-id> --outcome Yes --relay-only
-bitcaster-cli market close --condition-id <condition-id> --retry --republish --relay-only
+bitcaster-cli market close --condition-id <condition-id> --outcome Yes
+bitcaster-cli market close --condition-id <condition-id> --retry --republish
 ```
 
-`--relay-only` performs no engine request or engine availability check.
-For a first signature, you are responsible for confirming that no other copy has
-already used this announcement's nonce. This offline mode cannot consult the
-engine for that result and still refuses a conflicting outcome already saved locally.
-It applies only to `--outcome` or `--retry`.
 `--republish` requires `--retry`. It sends the exact saved attestation even
 if a relay previously acknowledged it. It does not change saved progress
 or choose another outcome. An exact retry does not require a signing key.
 Fresh signing still requires the matching key and unresolved authority.
 
-When the engine returns, run the ordinary saved retry without `--relay-only`.
-Synchronization uses the original stored engine URL and the same signed event.
-A restart or changed current configuration does not change that destination.
-Relay delivery alone does not confirm engine synchronization or mint redemption.
+A retry repeats only the incomplete steps, with the same signed event.
+Relay delivery alone does not confirm the mint record or a redemption.
 
 ## If the oracle does not publish a result
 
@@ -211,11 +212,11 @@ An unverified status includes a reason and the same warning as the browser.
 A refused leg stays pending when verified evidence does not prove that its exact
 collection lost. Keep the wallet data and use the existing recovery operation.
 
-The command continues only when the mint can redeem the claim: the daemon has
-verified oracle evidence, or the mint has recorded the result. In each other
+The command continues only when the mint has recorded the result. The claim
+sends no oracle witness, and the mint redeems by its record. In each other
 case, the command stops with the code `position-claim-result-unavailable` and
-saves no operation. This occurs when the mint does not answer, when no verified
-result exists yet, when the mint does not redeem the condition by an oracle
+saves no operation. This occurs when the mint does not answer, when the mint
+has no result yet, when the mint does not redeem the condition by an oracle
 result, or when the mint reports another outcome without verified evidence.
 Run the command again later.
 
@@ -226,12 +227,13 @@ visible as audit records. The daemon does not silently delete them. The daemon
 does this work only while it runs.
 
 The daemon does not need the engine to learn the result. It reads the
-condition record at the mint first. If the mint has no verified result, the
-daemon reads the oracle attestation from the configured Nostr relays. If this
+condition record at the mint first. If the mint has no result, the daemon
+reads the oracle attestation from the configured Nostr relays. If this
 profile created the market, the daemon also reads the relays that it published
 to. The daemon verifies each signature against the oracle announcement that the
-mint registered. It ignores an attestation that does not verify. Then it redeems
-with that attestation, and the mint records the result.
+mint registered. It ignores an attestation that does not verify. It sends a
+verified attestation to the mint, and the mint records the result. Then the
+daemon redeems by that record.
 
 When the daemon starts, it checks each held condition again. Before the event
 maturity in the announcement, the daemon reads only the mint, and it checks the
