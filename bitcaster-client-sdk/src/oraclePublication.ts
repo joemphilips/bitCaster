@@ -96,6 +96,8 @@ export type OraclePublicationFailureStage =
   | 'relay'
   | 'engine'
   | 'explanation-relay'
+  /** The mint recorded another outcome. A retry cannot change the record. */
+  | 'conflict'
 
 export interface OraclePublicationResult {
   readonly record: OraclePublicationRecord
@@ -106,6 +108,14 @@ export interface OraclePublicationResult {
 export interface OraclePublicationOptions {
   /** Send the exact saved kind-89 artifact again. Preserve all retained progress. */
   readonly republishAttestation?: boolean
+}
+
+/** The verified mint record holds another outcome. Delivery of the saved result ends. */
+export class OraclePublicationConflictError extends Error {
+  constructor() {
+    super('The mint recorded another outcome.')
+    this.name = 'OraclePublicationConflictError'
+  }
 }
 
 /** A safe first-signing refusal; never retains transport errors or unverified result payloads. */
@@ -190,7 +200,7 @@ export function mintRecordPublicationEvidence(
 }
 
 /** The user-visible result of a saved choice. Relay copies continue after the mint record. */
-export type OraclePublicationState = 'publishing' | 'published' | 'failed'
+export type OraclePublicationState = 'publishing' | 'published' | 'failed' | 'conflict'
 
 /** The verified mint record publishes the result. A failed mint stage retries automatically. */
 export function oraclePublicationState(
@@ -198,6 +208,7 @@ export function oraclePublicationState(
   lastFailures: readonly OraclePublicationFailureStage[],
 ): OraclePublicationState {
   if (record.engineEvidence !== null) return 'published'
+  if (lastFailures.includes('conflict')) return 'conflict'
   return lastFailures.includes('engine') ? 'failed' : 'publishing'
 }
 
@@ -408,8 +419,8 @@ async function attemptEngine(
     assertTransition(current, saved)
     if (saved.engineEvidence === null) throw new Error('Engine confirmation was not saved.')
     return structuredClone(saved)
-  } catch {
-    failures.push('engine')
+  } catch (error) {
+    failures.push(error instanceof OraclePublicationConflictError ? 'conflict' : 'engine')
     return current
   }
 }

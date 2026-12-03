@@ -54,7 +54,8 @@ does not create a signed explanation. The original explanation draft stays saved
 
 The browser shows Published when the mint record holds the exact signed result.
 It reads that record from the mint after the engine sends the result. If the
-mint records another outcome, the result stays unpublished.
+mint records another outcome, the result stays unpublished, and the browser stops
+retrying it.
 After the mint records the result, the browser continues to send it to the relays in the background.
 The relay copy is optional. Published does not confirm a redemption.
 After the choice is saved, an explanation failure does not block resolution delivery.
@@ -179,7 +180,8 @@ the tokens were not spent. See [settlement and recovery](/technical/reference/or
 Cash out continues only when the mint has recorded the result. The request sends
 no oracle witness, and the mint redeems by its record. Without a mint record,
 the wallet saves nothing and shows “The mint has not recorded the result yet.
-Try again in a few minutes.” Select Cash out again later.
+Try again in a few minutes.” If the wallet cannot read the mint record, it also
+saves nothing. Select Cash out again later.
 
 Cash out checks the oracle signatures in the mint record against the
 announcement that the mint registered.

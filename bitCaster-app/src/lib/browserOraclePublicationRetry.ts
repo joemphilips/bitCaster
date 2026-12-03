@@ -1,4 +1,7 @@
-import { oraclePublicationDeliveryPending } from "@bitcaster/client-sdk/oraclePublication";
+import {
+  oraclePublicationDeliveryPending,
+  type OraclePublicationFailureStage,
+} from "@bitcaster/client-sdk/oraclePublication";
 import { creatorOraclePublication, type BrowserOracleOwner } from "@/stores/creatorMarkets";
 import { assertNever } from "./enumDiscipline";
 
@@ -51,6 +54,19 @@ export function browserOracleSavedMintUrl(owner: BrowserOracleOwner): string | n
   }
 }
 
+function savedPublicationFailures(
+  owner: BrowserOracleOwner,
+): readonly OraclePublicationFailureStage[] {
+  switch (owner.kind) {
+    case "imported":
+      return owner.oracle.publicationFailures ?? [];
+    case "created":
+      return owner.market.oracle?.publicationFailures ?? [];
+    default:
+      return assertNever(owner);
+  }
+}
+
 /**
  * Select saved resolution work for an automatic retry. The outcome is always the saved one.
  * A saved choice without a signature comes from an interrupted signing. Only the oracle's own
@@ -62,6 +78,8 @@ export function browserOraclePublicationRetry(
   signerPublicKey: string | null,
 ): BrowserOraclePublicationRetry | null {
   if (browserOracleSavedEngineUrl(owner) === null) return null;
+  // The mint recorded another outcome. Sending the saved result again cannot change it.
+  if (savedPublicationFailures(owner).includes("conflict")) return null;
   switch (owner.kind) {
     case "imported": {
       const publication = owner.oracle.publication;
@@ -74,6 +92,8 @@ export function browserOraclePublicationRetry(
       const oracle = owner.market.oracle;
       const outcome = oracle?.chosenOutcome ?? oracle?.attestedOutcome;
       if (!oracle || !outcome) return null;
+      // A legacy row without its signed event cannot be delivered. Its backup must be restored.
+      if (oracle.attestationHex && !oracle.attestationEventJson) return null;
       if (oracle.chosenOutcome) {
         let publication;
         try {

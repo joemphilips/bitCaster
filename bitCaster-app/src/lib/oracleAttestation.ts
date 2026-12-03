@@ -12,6 +12,7 @@ import {
 import {
   assertOracleFirstSigningAllowed,
   mintRecordPublicationEvidence,
+  OraclePublicationConflictError,
   oraclePublicationTerminal,
   publishOracleOutcome,
   retryOraclePublication,
@@ -374,6 +375,9 @@ function browserOracleAdapters(
       requireCurrent();
       const record = await read(saved.conditionId);
       requireCurrent();
+      // The mint record wins. Sending the saved event again cannot change it.
+      if (record.state.status === "resolved" && record.state.attestedOutcome !== outcome)
+        throw new OraclePublicationConflictError();
       return mintRecordPublicationEvidence(saved, artifact, outcome, record);
     },
     async prepareExplanation(context: OracleExplanationContext, text: string) {
@@ -396,11 +400,7 @@ export async function publishBrowserOracleOutcome(
   relays: string[],
   store = useCreatorMarketsStore,
   read?: OracleMintRecordReadPort,
-  options: OraclePublicationOptions & {
-    requireCurrent?: () => void;
-    /** Identifies an automatic retry. A first signature requires a fresh mint read without a result. */
-    automatic?: boolean;
-  } = {},
+  options: OraclePublicationOptions & { requireCurrent?: () => void } = {},
 ) {
   options.requireCurrent?.();
   if (!store.getState().hasOraclePersistence())

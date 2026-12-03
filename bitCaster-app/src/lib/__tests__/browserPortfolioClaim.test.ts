@@ -280,6 +280,27 @@ describe("Portfolio claim entry point", () => {
     },
   );
 
+  it("refuses a new claim leg when the mint record cannot be read, without upstream text", async () => {
+    mocks.attestation.mockRejectedValue(new Error("private upstream response material"));
+    mocks.claim.mockImplementation(async ({ context }) => context.prepareNewLegAuthority());
+
+    const claimed = await claimPortfolioPosition(position);
+
+    expect(claimed).toMatchObject({
+      kind: "error",
+      error: {
+        code: "claim-failed",
+        category: "result-unavailable",
+        message: "The mint result could not be read. Try again when the mint is available.",
+        attemptRef: expect.any(String),
+      },
+    });
+    expect(JSON.stringify(claimed)).not.toContain("private upstream response material");
+    expect(mocks.keysetLookup).not.toHaveBeenCalled();
+    expect(mocks.counterReady).not.toHaveBeenCalled();
+    expect(mocks.releaseScope).toHaveBeenCalledOnce();
+  });
+
   it("does not recover counters when the saved claim needs no new leg", async () => {
     await expect(claimPortfolioPosition(position)).resolves.toMatchObject({
       kind: "completed",

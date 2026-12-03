@@ -344,6 +344,7 @@ function nativeFailureStage(stage: OraclePublicationFailureStage) {
     case 'explanation-preparation':
     case 'relay':
     case 'explanation-relay':
+    case 'conflict':
       return stage
     default:
       throw new Error(`unhandled oracle publication stage: ${JSON.stringify(stage)}`)

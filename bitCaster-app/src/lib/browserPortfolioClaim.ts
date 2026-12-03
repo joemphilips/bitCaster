@@ -87,17 +87,23 @@ export async function claimPortfolioPosition(input: {
             prepareNewLegAuthority: async () => {
               requireProfile();
               // The mint redeems only by its record. Without it, save no operation.
-              const resolution = await readBrowserConditionClaimResult({
-                binding: {
-                  scopeId: scope.scopeId,
-                  normalizedMint: mintUrl,
-                  unit: "msat",
-                  conditionId: input.conditionId,
-                  canonicalParentCollectionId: null,
-                },
-                outcomeCollection: input.outcomeCollection,
-                wallet,
-              });
+              let resolution: ConditionClaimResult;
+              try {
+                resolution = await readBrowserConditionClaimResult({
+                  binding: {
+                    scopeId: scope.scopeId,
+                    normalizedMint: mintUrl,
+                    unit: "msat",
+                    conditionId: input.conditionId,
+                    canonicalParentCollectionId: null,
+                  },
+                  outcomeCollection: input.outcomeCollection,
+                  wallet,
+                });
+              } catch {
+                // A failed, late or malformed mint read proves nothing about the result.
+                throw new BrowserCtfClaimBoundaryError("result-unavailable");
+              }
               requireProfile();
               const evidence = recordedClaimEvidence(resolution);
               const regularKeyset = await getActiveRegularKeyset(wallet, "msat").catch(() => {

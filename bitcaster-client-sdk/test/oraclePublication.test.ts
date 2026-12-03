@@ -7,6 +7,7 @@ import {
   assertOracleFirstSigningAllowed,
   mintRecordPublicationEvidence,
   OracleFirstSigningRefusedError,
+  OraclePublicationConflictError,
   savedAttestationWitness,
   oraclePublicationDeliveryPending,
   oraclePublicationState,
@@ -796,6 +797,17 @@ test('retry without a saved choice refuses before signing or delivery', async ()
   assert.deepEqual(h.calls, [])
 })
 
+test('a mint record of another outcome is a conflict stage, not a retryable failure', async () => {
+  const h = harness()
+  h.adapters.submitEngine = async () => {
+    throw new OraclePublicationConflictError()
+  }
+  const result = await publishOracleOutcome(h.adapters, h.binding, 'YES')
+  assert.deepEqual(result.failures, ['conflict'])
+  assert.equal(result.record.engineEvidence, null)
+  assert.equal(oraclePublicationState(result.record, result.failures), 'conflict')
+})
+
 test('engine evidence publishes the result while the relay copy stays pending', () => {
   const h = harness()
   const unsigned: OraclePublicationRecord = {
@@ -817,6 +829,7 @@ test('engine evidence publishes the result while the relay copy stays pending', 
   assert.equal(oraclePublicationState(signed, ['relay']), 'publishing')
   assert.equal(oraclePublicationState(engine, ['relay']), 'published')
   assert.equal(oraclePublicationState(engine, ['engine']), 'published')
+  assert.equal(oraclePublicationState(relayed, ['conflict']), 'conflict')
   for (const pending of [unsigned, signed, relayed, engine])
     assert.equal(oraclePublicationDeliveryPending(pending), true)
   assert.equal(oraclePublicationDeliveryPending(complete), false)

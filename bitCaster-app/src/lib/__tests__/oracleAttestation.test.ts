@@ -10,9 +10,11 @@ import { deriveDlcConditionId } from "@bitcaster/client-sdk";
 import type { ConditionResolution } from "@bitcaster/client-sdk/conditionResolution";
 import {
   OracleFirstSigningRefusedError,
+  oraclePublicationState,
   publishOracleOutcome,
   retryOraclePublication,
 } from "@bitcaster/client-sdk/oraclePublication";
+import { browserOraclePublicationRetry } from "../browserOraclePublicationRetry";
 import {
   readSignedOracleEvent,
   createOracleExplanationTemplate,
@@ -425,7 +427,6 @@ describe("production creator row and shared coordinator", () => {
             ["wss://relay.example"],
             writer,
             read,
-            { automatic: true },
           ),
         ).rejects.toBeInstanceOf(OracleFirstSigningRefusedError);
         expect(restore).not.toHaveBeenCalled();
@@ -455,7 +456,6 @@ describe("production creator row and shared coordinator", () => {
             ["wss://relay.example"],
             writer,
             read,
-            { automatic: true },
           ),
         ).rejects.toThrow();
         expect(read).toHaveBeenCalledWith(conditionId);
@@ -754,6 +754,49 @@ describe("production creator row and shared coordinator", () => {
       }
     },
   );
+
+  it("ends delivery when the verified mint record holds another outcome", async () => {
+    const writer = createCreatorMarketsStore(() => localStorage);
+    await writer.getState().addCreatedMarket(market());
+    await writer.getState().saveOraclePublication(conditionId, {
+      binding,
+      chosenOutcome: "YES",
+      attestation: artifact,
+      relayPublished: true,
+      engineEvidence: null,
+      explanationEventJson: null,
+      explanationRelayPublished: false,
+    });
+    // The adapter decides from the verified state. The SDK tests verify the signatures.
+    const recordedNo = (): ConditionResolution => ({
+      ...mintRecord(),
+      state: { status: "resolved", attestedOutcome: "NO", oracleWitness: { oracle_sigs: [] } },
+    });
+    const network = vi.fn(async () =>
+      Response.json({ type: "/errors/oracle-attestation-conflict", status: 409 }, { status: 409 }),
+    );
+    vi.stubGlobal("fetch", network);
+    try {
+      const result = await publishBrowserOracleOutcome(
+        conditionId,
+        "YES",
+        undefined,
+        ["wss://relay.example"],
+        writer,
+        async () => recordedNo(),
+      );
+      expect(result.failures).toEqual(["conflict"]);
+      expect(result.record.engineEvidence).toBeNull();
+      const owner = await writer.getState().readOracleOwner(conditionId);
+      if (owner?.kind !== "created") throw new Error("Created oracle owner required.");
+      expect(owner.market.oracle?.publicationFailures).toEqual(["conflict"]);
+      expect(oraclePublicationState(result.record, ["conflict"])).toBe("conflict");
+      // A later wake does not send the saved event again.
+      expect(browserOraclePublicationRetry(owner, null)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 
   it("retries exact resolution after optional companion preparation failed without requiring a signer", async () => {
     const writer = createCreatorMarketsStore(() => localStorage);

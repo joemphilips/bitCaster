@@ -179,7 +179,7 @@ export async function runBrowserOraclePublicationPass(
         [...pass.relayUrls],
         useCreatorMarketsStore,
         undefined,
-        { requireCurrent: pass.requireCurrent, automatic: true },
+        { requireCurrent: pass.requireCurrent },
       );
       failed = result.failures.length > 0;
     } catch {

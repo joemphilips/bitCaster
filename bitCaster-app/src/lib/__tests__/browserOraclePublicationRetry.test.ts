@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BrowserOracleOwner } from "@/stores/creatorMarkets";
-import { browserOracleSavedEngineUrl } from "../browserOraclePublicationRetry";
+import {
+  browserOraclePublicationRetry,
+  browserOracleSavedEngineUrl,
+} from "../browserOraclePublicationRetry";
 
 function imported(engineUrl: string): BrowserOracleOwner {
   return {
@@ -50,5 +53,42 @@ describe("browserOracleSavedEngineUrl", () => {
     expect(browserOracleSavedEngineUrl(imported("https://former.example.evil"))).toBe(
       "https://former.example.evil",
     );
+  });
+});
+
+describe("browserOraclePublicationRetry", () => {
+  function signed(oracle: Record<string, unknown>): BrowserOracleOwner {
+    return {
+      kind: "created",
+      market: {
+        conditionId: "c".repeat(64),
+        oracle: {
+          engineBaseUrl: "https://engine.example",
+          attestedOutcome: "YES",
+          attestationHex: "aa",
+          ...oracle,
+        },
+      },
+    } as unknown as BrowserOracleOwner;
+  }
+
+  it("retries a saved signed result with its event", () => {
+    expect(browserOraclePublicationRetry(signed({ attestationEventJson: "{}" }), null)).toEqual({
+      conditionId: "c".repeat(64),
+      outcome: "YES",
+    });
+  });
+
+  it("does not retry a legacy row without its signed event", () => {
+    expect(browserOraclePublicationRetry(signed({}), null)).toBeNull();
+  });
+
+  it("does not retry a result after the mint recorded another outcome", () => {
+    expect(
+      browserOraclePublicationRetry(
+        signed({ attestationEventJson: "{}", publicationFailures: ["conflict"] }),
+        null,
+      ),
+    ).toBeNull();
   });
 });
