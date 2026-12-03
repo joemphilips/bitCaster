@@ -75,6 +75,8 @@ bitcaster-cli market close --condition-id <condition-id> --retry
 
 Replace `Yes` with the exact outcome label. `market close` sends the signed
 result to the mint and to the original relays. It does not contact the engine.
+The daemon uses the mint of its profile. For a market of another mint, it
+refuses with `oracle-mint-mismatch` before it signs.
 `--explanation @explanation.txt` reads a UTF-8 file.
 The explanation limit is 4096 UTF-8 bytes. The explanation does not change
 the signed result, payout, or paid-trade comment ranking.

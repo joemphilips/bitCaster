@@ -76,6 +76,7 @@ bitcaster-cli market close --condition-id <condition-id> --retry
 
 `Yes` を正確なアウトカム名に置き換えてください。
 `market close` は、署名済みの結果をミントと元のリレーに送信します。エンジンには接続しません。
+daemon はプロファイルのミントを使います。別のミントのマーケットでは、署名する前にコード `oracle-mint-mismatch` で停止します。
 `--explanation @explanation.txt` は UTF-8 ファイルを読み込みます。
 説明の上限は UTF-8 で4096バイトです。
 説明は、署名済みの結果、払戻し、取引コメントの順位を変更しません。

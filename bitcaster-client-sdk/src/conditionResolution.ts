@@ -165,7 +165,20 @@ function mintRecordState(
   if (!Array.isArray(attestation.oracle_sigs))
     return { status: 'unverified', reportedOutcome: outcome, reason: 'missing' }
   try {
-    return { status: 'resolved', ...verifiedWitness(registered, outcome, attestation.oracle_sigs) }
+    // A release 6 mint kept the signatures as submitted. Hex case does not change the bytes.
+    const oracleSigs = attestation.oracle_sigs.map((signature: unknown) =>
+      typeof signature === 'object' && signature !== null
+        ? Object.fromEntries(
+            Object.entries(signature).map(([key, value]) => [
+              key,
+              (key === 'oracle_pubkey' || key === 'oracle_sig') && typeof value === 'string'
+                ? value.toLowerCase()
+                : value,
+            ]),
+          )
+        : signature,
+    )
+    return { status: 'resolved', ...verifiedWitness(registered, outcome, oracleSigs) }
   } catch {
     return { status: 'unverified', reportedOutcome: outcome, reason: 'invalid' }
   }
@@ -327,7 +340,15 @@ function verifiedWitness(
  */
 export type MintAttestationSubmission = (witness: ConditionOracleWitness) => Promise<unknown>
 
-/** The mint refused an attestation submission with a NUT-CTF error code, for example 13049. */
+/**
+ * The NUT-CTF codes with which a mint definitely refuses an attestation
+ * submission. Another coded answer, such as an internal mint error, can succeed later.
+ */
+export const MINT_ATTESTATION_REFUSAL_CODES: ReadonlySet<number> = new Set([
+  13010, 13020, 13021, 13027, 13031, 13049, 13050,
+])
+
+/** The mint definitely refused an attestation submission with a NUT-CTF code, for example 13049. */
 export class MintConditionAttestationRefusedError extends Error {
   readonly code: number
   constructor(code: number) {
@@ -363,7 +384,7 @@ export function createMintAttestationSubmission(input: {
     if (response.ok && body !== undefined) return body
     const code =
       typeof body === 'object' && body !== null ? (body as { code?: unknown }).code : null
-    if (response.status === 400 && Number.isSafeInteger(code))
+    if (response.status === 400 && MINT_ATTESTATION_REFUSAL_CODES.has(code as number))
       throw new MintConditionAttestationRefusedError(code as number)
     throw new Error(`the mint attestation submission failed: HTTP ${response.status}`)
   }

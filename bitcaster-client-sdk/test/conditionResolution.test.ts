@@ -181,6 +181,30 @@ test('a mint record with verified oracle signatures resolves the condition', () 
   assert.equal(resolved.maturityEpoch, MATURITY)
 })
 
+test('a release 6 mint record with uppercase signature hex resolves to the canonical witness', () => {
+  const fixture = condition()
+  const oracleSig = {
+    oracle_pubkey: fixture.oraclePublicKey,
+    oracle_sig: fixture.signature,
+    outcome: 'YES',
+  }
+  const upper = {
+    ...oracleSig,
+    oracle_pubkey: oracleSig.oracle_pubkey.toUpperCase(),
+    oracle_sig: oracleSig.oracle_sig.toUpperCase(),
+  }
+  assert.deepEqual(
+    read(
+      {
+        ...fixture.info,
+        attestation: { status: 'attested', winning_outcome: 'YES', oracle_sigs: [upper] },
+      },
+      fixture.registration.condition_id,
+    ).state,
+    { status: 'resolved', attestedOutcome: 'YES', oracleWitness: { oracle_sigs: [oracleSig] } },
+  )
+})
+
 test('a mint record maps each attestation status and refuses an unknown status', () => {
   const fixture = condition()
   const id = fixture.registration.condition_id
@@ -467,6 +491,12 @@ test('the attestation submission posts the oracle signatures and returns the ver
     return true
   })
   await assert.rejects(submit(answer(503, { detail: 'unavailable' })), /HTTP 503/)
+  // Another coded answer, such as an internal mint error, is not a definite refusal.
+  await assert.rejects(submit(answer(400, { code: 10000, detail: 'internal' })), (error) => {
+    assert.ok(!(error instanceof MintConditionAttestationRefusedError))
+    assert.match(String(error), /HTTP 400/)
+    return true
+  })
   // A success that does not hold the submitted result is not a record of it.
   await assert.rejects(submit(answer(200, fixture.info)), /does not hold the submitted result/)
   await assert.rejects(

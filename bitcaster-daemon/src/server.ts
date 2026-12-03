@@ -42,6 +42,7 @@ import {
 } from './nativeOraclePublicationCoordinator.ts'
 import { publishNativeOracleEvent } from './nativeOraclePublication.ts'
 import { MintConditionAttestationRefusedError } from '@bitcaster-market/client-sdk/conditionResolution'
+import { canonicalProofOperationMintIdentity } from '@bitcaster-market/client-sdk/ctfRedeem'
 import { type Proof } from '@cashu/cashu-ts'
 import { boundedMintAnswer } from './mintErrorText.ts'
 import {
@@ -863,7 +864,14 @@ async function dispatchCommand(
         if (creation?.announcement == null)
           return { ok: false, error: 'Local oracle authority is unavailable.' }
         const destination = nativeOracleDestinations(creation)
-        // The result goes to the mint of this profile, never to the engine.
+        // The result goes to the mint of this profile, never to the engine. The mint of another
+        // market cannot record it, so the daemon refuses before it signs.
+        if (!sameMintUrl(destination.mintUrl, profile.mintUrl))
+          return {
+            ok: false,
+            code: 'oracle-mint-mismatch',
+            error: 'The market uses another mint than this profile. Select that mint, then retry.',
+          }
         const mint = async () => {
           const secrets = await readSecrets()
           if (!secrets) throw new Error('daemon secrets are not initialized')
@@ -3635,6 +3643,14 @@ function mergeProofGroups(
   for (const [collection, proofs] of Object.entries(right))
     merged[collection] = [...(merged[collection] ?? []), ...proofs]
   return merged
+}
+
+function sameMintUrl(left: unknown, right: string): boolean {
+  try {
+    return canonicalProofOperationMintIdentity(left) === canonicalProofOperationMintIdentity(right)
+  } catch {
+    return false
+  }
 }
 
 /** The result of a condition from the mint, then the oracle relays. The engine is not read. */

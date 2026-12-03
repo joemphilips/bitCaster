@@ -10,6 +10,7 @@ import {
   type ConditionOracleResolutionContext,
 } from '@bitcaster-market/client-sdk/conditionOracleEvidence'
 import type {
+  ConditionOracleWitness,
   ConditionResolution,
   RegisteredConditionAuthority,
 } from '@bitcaster-market/client-sdk/conditionResolution'
@@ -181,7 +182,8 @@ export async function retireResolvedDaemonConditions(input: {
           else nextMaturityMs = Math.min(nextMaturityMs ?? Infinity, read.maturityEpoch * 1000)
           break
         case 'unverified':
-          // The mint reports a result. Its evidence can become readable later.
+          // The mint reports a result whose signatures do not verify. A retirement needs
+          // verified evidence, so the condition waits for a later mint answer.
           awaitingAttestation.push(conditionId)
           break
         case 'refused':
@@ -326,14 +328,28 @@ export async function retireDaemonConditionInventory(input: {
     currentResolution = async () => read
   } else {
     // A started retirement reads only the mint. An unreadable record throws before a new page.
-    currentResolution = once(() =>
-      readResolutionWithin(
+    const persisted = current
+    currentResolution = once(async () => {
+      const read = await readResolutionWithin(
         input.resolution,
         conditionId,
         CONDITION_RESOLUTION_READ_TIMEOUT_MS,
         () => false,
-      ),
-    )
+      )
+      // A release 6 retirement froze a verified witness that the mint may not hold yet.
+      // The mint redeems only by its record, so submit that witness once.
+      if (
+        read.state.status !== 'pending' ||
+        frozenRetirementContext({ ...input, conditionId, persisted }, read.registeredAuthority) ===
+          undefined
+      )
+        return read
+      return input.resolution.submit(
+        conditionId,
+        JSON.parse(persisted.oracleWitness) as ConditionOracleWitness,
+        AbortSignal.timeout(CONDITION_RESOLUTION_READ_TIMEOUT_MS),
+      )
+    })
   }
   const resolvedOutcome =
     current === null

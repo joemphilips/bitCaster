@@ -43,6 +43,7 @@ import { readActivityRows } from './nativeActivityTestHelpers.ts'
 import {
   FAR_MATURITY_EPOCH,
   pendingResolution,
+  resolvedRead,
   resolvedResolution,
   unavailableResolution,
   type ConditionResultFixture,
@@ -430,8 +431,16 @@ test('a started retirement prepares no page that the mint cannot redeem', async 
         mintRecord(changed, { status: 'unverified', reportedOutcome: 'NO', reason: 'missing' }),
         /no mint result/,
       ],
-      // The frozen witness verifies, but the mint redeems only by its record.
-      [pendingResolution(result), /no mint result/],
+      // The frozen witness verifies, but the mint refuses to record it.
+      [
+        {
+          ...pendingResolution(result),
+          submit: async () => {
+            throw new Error('the mint refused the attestation submission (13050)')
+          },
+        },
+        /13050/,
+      ],
     ] as const) {
       await assert.rejects(
         retireDaemonConditionInventory({ ...common, acknowledge: true, resolution }),
@@ -447,6 +456,32 @@ test('a started retirement prepares no page that the mint cannot redeem', async 
       resolution: resolvedResolution(result),
     })
     assert.equal(retired.state, 'retired')
+    assert.deepEqual(wallet.witnesses, [undefined])
+  } finally {
+    await dispose()
+  }
+})
+
+test('a started release 6 retirement submits its frozen witness once when the mint has no record', async () => {
+  const fixture = await createRetirementFixture(1)
+  const { common, result, wallet, dispose } = fixture
+  try {
+    await startRetirementWithoutPage(fixture)
+    const submitted: unknown[] = []
+    const retired = await retireDaemonConditionInventory({
+      ...common,
+      acknowledge: true,
+      resolution: {
+        ...pendingResolution(result),
+        submit: async (_id, witness) => {
+          submitted.push(witness)
+          return resolvedRead(result)
+        },
+      },
+    })
+    assert.equal(retired.state, 'retired')
+    assert.deepEqual(submitted, [result.oracleWitness])
+    // The mint redeems by the record that the submission made. The page sends no witness.
     assert.deepEqual(wallet.witnesses, [undefined])
   } finally {
     await dispose()

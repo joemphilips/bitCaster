@@ -13,6 +13,7 @@ import {
   type MarketCreationInput,
   type OraclePublicationAdapters,
   type OraclePublicationBinding,
+  type OraclePublicationFailureStage,
   type OraclePublicationRecord,
   type OraclePublicationResult,
   type PreparedOracleAttestation,
@@ -331,6 +332,21 @@ export async function retryNativeMarketPublication(
 export function nativeOraclePublicationRpcResult(result: OraclePublicationResult) {
   return {
     ...result,
+    // The shared coordinator names the native mint stage `engine`.
+    failures: result.failures.map(nativeFailureStage),
     ...(result.record.engineEvidence === null ? {} : { result: 'Closed' as const }),
+  }
+}
+
+function nativeFailureStage(stage: OraclePublicationFailureStage) {
+  switch (stage) {
+    case 'engine':
+      return 'mint' as const
+    case 'explanation-preparation':
+    case 'relay':
+    case 'explanation-relay':
+      return stage
+    default:
+      throw new Error(`unhandled oracle publication stage: ${JSON.stringify(stage)}`)
   }
 }

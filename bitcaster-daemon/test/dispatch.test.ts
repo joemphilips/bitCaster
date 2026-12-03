@@ -55,6 +55,8 @@ import { readDaemonWalletBalance } from '../src/walletBalance.ts'
 import { createDaemonSecrets, readSecrets } from '../src/secrets.ts'
 import { bootstrapFreshDaemonProfile } from '../src/profileBootstrap.ts'
 import { createNativeOracleCreationStore } from '../src/nativeOracleCreationStore.ts'
+import { nativeOraclePublicationRpcResult } from '../src/nativeOraclePublicationCoordinator.ts'
+import type { OraclePublicationRecord } from '@bitcaster-market/client-sdk/oraclePublication'
 import {
   emptyDaemonState,
   readAvailableCanonicalWalletProofPageFromDatabase,
@@ -523,7 +525,11 @@ test('native oracle dispatch refuses unknown or invalid owner before signing', a
       creationId: 'creation-1',
       eventId: 'event-1',
       canonicalInput: JSON.stringify({
-        destination: { engineBaseUrl: 'https://other.example', relayUrls: ['wss://relay.example'] },
+        destination: {
+          mintUrl: 'https://mint.example',
+          engineBaseUrl: 'https://other.example',
+          relayUrls: ['wss://relay.example'],
+        },
       }),
     })
     await store.persistAnnouncement('creation-1', {
@@ -538,11 +544,43 @@ test('native oracle dispatch refuses unknown or invalid owner before signing', a
         'Oracle publication did not complete. Check resolution-status and retry the exact saved operation.',
     })
     assert.equal((await store.readCreation('creation-1'))?.chosenOutcome, null)
+    // The profile mint cannot record the result of a market of another mint.
+    const foreign = { conditionId: 'cd'.repeat(32), outcome: 'Yes' }
+    await store.reserveCreation({
+      creationId: 'creation-2',
+      eventId: 'event-2',
+      canonicalInput: JSON.stringify({
+        destination: { mintUrl: 'https://other-mint.example', relayUrls: ['wss://relay.example'] },
+      }),
+    })
+    await store.persistAnnouncement('creation-2', {
+      conditionId: foreign.conditionId,
+      announcementTlvHex: 'aabb',
+      announcementNostrEventJson: '{"kind":88}',
+    })
+    for (const method of ['market.attest', 'market.attestation-retry'] as const)
+      assert.deepEqual(await dispatch({ method, params: foreign }), {
+        ok: false,
+        code: 'oracle-mint-mismatch',
+        error: 'The market uses another mint than this profile. Select that mint, then retry.',
+      })
+    assert.equal((await store.readCreation('creation-2'))?.chosenOutcome, null)
   } finally {
     if (previousHome === undefined) delete process.env.BITCASTER_DAEMON_HOME
     else process.env.BITCASTER_DAEMON_HOME = previousHome
     await rm(home, { recursive: true, force: true })
   }
+})
+
+test('the native publication result names the mint stage of a failure', () => {
+  const record = { engineEvidence: null } as unknown as OraclePublicationRecord
+  assert.deepEqual(
+    nativeOraclePublicationRpcResult({
+      record,
+      failures: ['relay', 'engine', 'explanation-relay'],
+    }),
+    { record, failures: ['relay', 'mint', 'explanation-relay'] },
+  )
 })
 
 test('daemon dispatch persists wallet and order state', async (t) => {
