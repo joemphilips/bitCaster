@@ -17,6 +17,8 @@ interface PLChartProps {
   totalValueSats?: number;
   totalValueKnown?: boolean;
   totalValueLoading?: boolean;
+  /** The selected range's history is loading. */
+  loading?: boolean;
   onTimeRangeChange?: (range: PLTimeSelector) => void;
 }
 
@@ -26,6 +28,7 @@ export function PLChart({
   totalValueSats,
   totalValueKnown,
   totalValueLoading,
+  loading = false,
   onTimeRangeChange,
 }: PLChartProps) {
   const { t } = useTranslation();
@@ -79,22 +82,32 @@ export function PLChart({
             <InlineAmount amountSubunits={currentPL} baseAsset="sat" />
           </div>
         )}
-        {valuationKnown && data.length > 0 && (
-          <div className="text-sm">
+        {/* The change row keeps its height, so a range change does not move the page. */}
+        <div className="h-5 text-sm">
+          {valuationKnown && data.length > 0 && (
             <div className={`font-mono ${periodPositive ? "text-emerald-500" : "text-rose-500"}`}>
               {periodPositive ? "+" : ""}
               <InlineAmount amountSubunits={periodChange} baseAsset="sat" />
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {/* SVG Chart */}
-      <div className="relative h-32 bg-slate-50 dark:bg-slate-900/50 rounded-xl overflow-hidden mb-3">
+      <div
+        aria-busy={loading}
+        className="relative h-32 bg-slate-50 dark:bg-slate-900/50 rounded-xl overflow-hidden mb-3"
+      >
         {!valuationKnown ? (
           <div className="absolute inset-0 flex items-center justify-center text-amber-600 dark:text-amber-300 text-sm">
             —
           </div>
+        ) : loading ? (
+          <div
+            role="status"
+            aria-label={t("common.loading")}
+            className="absolute inset-0 animate-pulse bg-slate-100 motion-reduce:animate-none dark:bg-slate-800/60"
+          />
         ) : data.length === 0 ? (
           <div className="absolute inset-0 flex items-center justify-center text-slate-400 dark:text-slate-500 text-sm">
             {t("portfolio.chartNoData")}

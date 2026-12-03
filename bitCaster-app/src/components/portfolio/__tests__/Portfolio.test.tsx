@@ -922,6 +922,35 @@ describe("Portfolio", () => {
   });
 
   describe("P/L Chart", () => {
+    it("shows a range switch only in the chart box", () => {
+      renderPortfolio({
+        selectedTimeRange: "1W",
+        plChartData: { ...mockPLData, "1W": [] },
+        plChartLoading: true,
+        stats: { ...mockStats, totalValueLoading: false, positionsValueLoading: false },
+        monitoring: {
+          retainingDisplay: false,
+          stale: false,
+          incomplete: false,
+          building: false,
+          unvaluedAssetCount: 0,
+          hasPendingOutgoing: false,
+          pendingOutgoingValueMsat: null,
+          error: null,
+          assetPageError: null,
+          hasMoreAssets: false,
+          loadingMoreAssets: false,
+          liveUpdateCoverageLimited: false,
+        },
+      });
+
+      expect(
+        screen.getAllByRole("status").map((status) => status.getAttribute("aria-label")),
+      ).toEqual(["Loading…"]);
+      expect(screen.queryByText(/last successful/)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "1W" })).toHaveAttribute("aria-pressed", "true");
+    });
+
     it("calls onTimeRangeChange when time range is clicked", async () => {
       const onTimeRangeChange = vi.fn();
       renderPortfolio({ onTimeRangeChange });
