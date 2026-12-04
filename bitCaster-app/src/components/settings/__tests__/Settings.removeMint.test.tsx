@@ -3,6 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ proofs: [] as Array<Record<string, unknown>> }));
 
+vi.mock("@/lib/browserDurableOutgoingCashuTransfer", () => ({
+  hasBrowserNonterminalBearerTransfer: vi.fn(async () => false),
+}));
+vi.mock("@/lib/browserDurableBolt11MintQuote", () => ({
+  hasPaidUnmintedBrowserMintQuote: vi.fn(async () => false),
+}));
 vi.mock("@/stores/proof-db", () => ({
   getCanonicalCurrentProofs: vi.fn(async () => mocks.proofs),
   isCtfProof: (proof: { conditionId?: string }) => proof.conditionId !== undefined,

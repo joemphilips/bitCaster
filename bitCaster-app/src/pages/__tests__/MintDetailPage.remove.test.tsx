@@ -6,6 +6,15 @@ const mocks = vi.hoisted(() => ({
   proofs: [] as Array<Record<string, unknown>>,
   removeMint: vi.fn(),
   navigate: vi.fn(),
+  retainedToken: false,
+  paidDeposit: false,
+}));
+
+vi.mock("@/lib/browserDurableOutgoingCashuTransfer", () => ({
+  hasBrowserNonterminalBearerTransfer: vi.fn(async () => mocks.retainedToken),
+}));
+vi.mock("@/lib/browserDurableBolt11MintQuote", () => ({
+  hasPaidUnmintedBrowserMintQuote: vi.fn(async () => mocks.paidDeposit),
 }));
 
 vi.mock("@/stores/proof-db", () => ({
@@ -36,6 +45,8 @@ function renderPage(mintUrl: string) {
 
 beforeEach(() => {
   mocks.proofs = [];
+  mocks.retainedToken = false;
+  mocks.paidDeposit = false;
   mocks.removeMint.mockReset();
   mocks.navigate.mockReset();
   useWalletStore.setState({
@@ -97,5 +108,20 @@ describe("MintDetailPage removal", () => {
 
     expect(mocks.removeMint).toHaveBeenCalledExactlyOnceWith(OTHER_MINT);
     expect(mocks.navigate).toHaveBeenCalledWith("/settings?category=cashu");
+  });
+
+  it.each([
+    ["an Ecash token that is not redeemed", "retainedToken"],
+    ["a paid deposit that is not minted", "paidDeposit"],
+  ] as const)("refuses removal while the mint has %s", async (_case, holding) => {
+    mocks[holding] = true;
+    renderPage(OTHER_MINT);
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove Mint" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This mint has a transfer that is not finished. Wait for it, or reclaim the Ecash token, before you remove the mint.",
+    );
+    expect(mocks.removeMint).not.toHaveBeenCalled();
   });
 });

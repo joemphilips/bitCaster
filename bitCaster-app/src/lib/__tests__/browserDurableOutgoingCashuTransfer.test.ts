@@ -39,6 +39,7 @@ import {
   executeBrowserDurableOutgoingCashuTransfer,
   findBrowserDurableOutgoingBearerTransfer,
   findBrowserDurableOutgoingCashuTransferByRecipientBinding,
+  hasBrowserNonterminalBearerTransfer,
   recoverBrowserDurableOutgoingCashuTransfer,
   recoverBrowserDurableOutgoingCashuDuePage,
   readBrowserDurableOutgoingCashuTransfer,
@@ -92,8 +93,8 @@ describe("browser durable outgoing Cashu store", () => {
     const name = `browser-outgoing-v13-${crypto.randomUUID()}`;
     const seed = new Uint8Array(64).fill(9);
     const scopeId = browserWalletScope(seed).scopeId;
-    const first = row(admittedTransfer("bearer-a", scopeId));
-    const second = row(admittedTransfer("bearer-b", scopeId));
+    const first = row(admittedTransfer("bearer-withdrawal:a", scopeId));
+    const second = row(admittedTransfer("bearer-withdrawal:b", scopeId));
     const legacy = new Dexie(name);
     legacy.version(13).stores({
       outgoingCashuTransfers:
@@ -118,6 +119,45 @@ describe("browser durable outgoing Cashu store", () => {
       }),
     ).rejects.toThrow(/ambiguous/);
   });
+  it("resumes an interrupted withdrawal send before its token exists", async () => {
+    const database = createDatabase();
+    const seed = new Uint8Array(64).fill(4);
+    const scopeId = browserWalletScope(seed).scopeId;
+    await database.outgoingCashuTransfers.put(
+      row(transferForScope("bearer-withdrawal:prepared", 0, scopeId)),
+    );
+
+    await expect(
+      findBrowserDurableOutgoingBearerTransfer({
+        mintUrl: MINT,
+        context: recoveryContext(seed, database),
+      }),
+    ).resolves.toMatchObject({
+      transferId: "bearer-withdrawal:prepared",
+      deliveryState: "prepared",
+      token: null,
+    });
+  });
+
+  it("does not resume another product's bearer token as a withdrawal", async () => {
+    const database = createDatabase();
+    const seed = new Uint8Array(64).fill(5);
+    const scopeId = browserWalletScope(seed).scopeId;
+    await database.outgoingCashuTransfers.put(row(admittedTransfer("registration-fee:a", scopeId)));
+    const context = recoveryContext(seed, database);
+
+    await expect(
+      findBrowserDurableOutgoingBearerTransfer({ mintUrl: MINT, context }),
+    ).resolves.toBe(null);
+    // Mint removal still sees every bearer token that is not finished.
+    await expect(
+      hasBrowserNonterminalBearerTransfer({ scopeId, mintUrl: MINT, database }),
+    ).resolves.toBe(true);
+    await expect(
+      hasBrowserNonterminalBearerTransfer({ scopeId, mintUrl: "https://other.example", database }),
+    ).resolves.toBe(false);
+  });
+
   it("finds one exact recipient binding without scanning other transfers", async () => {
     const database = createDatabase();
     const seed = new Uint8Array(64).fill(3);

@@ -364,76 +364,71 @@ export function useDepositWithdrawState(
   const recordDepositRefusal = depositLimit.recordMintRefusal;
   const depositAmountError = depositLimit.error;
 
+  /**
+   * Resume the retained token of one mint. The resumed transfer is set before
+   * the NUT-07 check, so a failed check still leaves Show token and Reclaim.
+   */
+  const presentRetainedBearerToken = useCallback(
+    (requestedMintId: string) => {
+      const presentationGeneration = ++bearerPresentationGenerationRef.current;
+      setBearerWithdrawal(null);
+      setEcashToken(null);
+      const walletId = activeWalletId();
+      if (walletId === null || !isWalletScopeActive(walletId)) return;
+      const isCurrent = () =>
+        presentationGeneration === bearerPresentationGenerationRef.current &&
+        isWalletScopeActive(walletId);
+      void (async () => {
+        const transfer = await resumeBrowserBearerWithdrawal(requestedMintId);
+        if (!isCurrent() || transfer?.mintUrl !== requestedMintId || transfer.token === null) {
+          return;
+        }
+        setBearerWithdrawal(transfer);
+        if (transfer.deliveryState === "reclaim-prepared") {
+          const disclosure = browserBearerReclaimFeeDisclosure(transfer);
+          setError(
+            disclosure === null
+              ? t("deposit.reclaimPrepared")
+              : t("deposit.reclaimFeeDisclosure", disclosure),
+          );
+          return;
+        }
+        const classified = await classifyBrowserBearerWithdrawal({ transfer });
+        if (!isCurrent()) return;
+        setBearerWithdrawal(classified);
+        recordBearerWithdrawalActivity(walletId, classified);
+        switch (classified.deliveryState) {
+          case "delivery-pending":
+            // The amount pad stays open. The retained token stays reachable
+            // through its pending entry, so a new Send never hands out this
+            // token again.
+            if (!isCompleteBearerToken(classified)) {
+              setError(t("deposit.reclaimOriginalHidden"));
+            }
+            return;
+          case "bearer-partial":
+            setError(t("deposit.reclaimOriginalHidden"));
+            return;
+          default:
+            return;
+        }
+      })().catch((reason: unknown) => {
+        if (isCurrent()) setError(walletOperationErrorMessage(reason, t));
+      });
+    },
+    [t],
+  );
+
   const onSelectMethod = useCallback(
     (method: MethodType) => {
       if (mode === "deposit") {
         setCurrentView(method === "ecash" ? "deposit-ecash" : "deposit-lightning");
       } else {
         setCurrentView(method === "ecash" ? "send-ecash" : "pay-lightning");
-        if (method === "ecash") {
-          const presentationGeneration = ++bearerPresentationGenerationRef.current;
-          const requestedMintId = selectedMintId;
-          const walletId = activeWalletId();
-          if (walletId === null || !isWalletScopeActive(walletId)) return;
-          void resumeBrowserBearerWithdrawal(selectedMintId)
-            .then(async (transfer) => {
-              if (
-                presentationGeneration !== bearerPresentationGenerationRef.current ||
-                !isWalletScopeActive(walletId) ||
-                transfer?.mintUrl !== requestedMintId
-              ) {
-                return;
-              }
-              if (transfer?.token === null || transfer === null) return;
-              if (transfer.deliveryState === "reclaim-prepared") {
-                setBearerWithdrawal(transfer);
-                setEcashToken(null);
-                const disclosure = browserBearerReclaimFeeDisclosure(transfer);
-                setError(
-                  disclosure === null
-                    ? t("deposit.reclaimPrepared")
-                    : t("deposit.reclaimFeeDisclosure", disclosure),
-                );
-                return;
-              }
-              const classified = await classifyBrowserBearerWithdrawal({ transfer });
-              if (
-                presentationGeneration !== bearerPresentationGenerationRef.current ||
-                !isWalletScopeActive(walletId)
-              ) {
-                return;
-              }
-              setBearerWithdrawal(classified);
-              recordBearerWithdrawalActivity(walletId, classified);
-              switch (classified.deliveryState) {
-                case "delivery-pending":
-                  // The amount pad stays open. The retained token stays
-                  // reachable through its pending entry, so a new Send never
-                  // hands out this token again.
-                  if (!isCompleteBearerToken(classified)) {
-                    setError(t("deposit.reclaimOriginalHidden"));
-                  }
-                  return;
-                case "bearer-partial":
-                  setEcashToken(null);
-                  setError(t("deposit.reclaimOriginalHidden"));
-                  return;
-                default:
-                  return;
-              }
-            })
-            .catch((reason: unknown) => {
-              if (
-                presentationGeneration === bearerPresentationGenerationRef.current &&
-                isWalletScopeActive(walletId)
-              ) {
-                setError(walletOperationErrorMessage(reason, t));
-              }
-            });
-        }
+        if (method === "ecash") presentRetainedBearerToken(selectedMintId);
       }
     },
-    [mode, selectedMintId, t],
+    [mode, presentRetainedBearerToken, selectedMintId],
   );
 
   const onNumpadPress = useCallback((key: string) => {
@@ -457,11 +452,20 @@ export function useDepositWithdrawState(
     });
   }, []);
 
-  const onMintChange = useCallback((mintId: string) => {
-    userSelectedMintRef.current = true;
-    bearerPresentationGenerationRef.current += 1;
-    setSelectedMintId(mintId);
-  }, []);
+  const onMintChange = useCallback(
+    (mintId: string) => {
+      userSelectedMintRef.current = true;
+      setSelectedMintId(mintId);
+      if (currentView === "send-ecash") {
+        setError(null);
+        presentRetainedBearerToken(mintId);
+      } else {
+        bearerPresentationGenerationRef.current += 1;
+        setBearerWithdrawal(null);
+      }
+    },
+    [currentView, presentRetainedBearerToken],
+  );
 
   const stopActiveMintQuote = useCallback(async () => {
     mintQuotePresentationGenerationRef.current += 1;
@@ -874,15 +878,21 @@ export function useDepositWithdrawState(
       setEcashToken(transfer.token.encodedToken);
       setCurrentView("token-display");
     } catch (e) {
-      if (isWalletScopeActive(walletId)) setError(walletOperationErrorMessage(e, t));
+      if (!isWalletScopeActive(walletId)) return;
+      // An earlier token can come from another tab or an interrupted send.
+      // Resume it so that Show token and Reclaim reach it.
+      if (e instanceof WalletUserError && e.messageKey === "wallet.previousTokenPending") {
+        presentRetainedBearerToken(selectedMintId);
+      }
+      setError(walletOperationErrorMessage(e, t));
     } finally {
       sendInflightRef.current = false;
       setIsLoading(false);
     }
-  }, [amountSats, amountString, selectedMintId, t]);
+  }, [amountSats, amountString, presentRetainedBearerToken, selectedMintId, t]);
 
   const onShowPendingToken = useCallback(() => {
-    if (bearerWithdrawal === null || !isCompleteBearerToken(bearerWithdrawal)) return;
+    if (bearerWithdrawal === null || !isPresentableBearerToken(bearerWithdrawal)) return;
     setEcashToken(bearerWithdrawal.token!.encodedToken);
     setCurrentView("token-display");
   }, [bearerWithdrawal]);
@@ -1158,6 +1168,15 @@ function lightningInvoiceAmountMsat(text: string): number | null {
 }
 
 /** True when every proof of the retained bearer token is still unspent. */
+/**
+ * A token can be shown again while it is complete. A token that no NUT-07
+ * check has narrowed yet is the same token that Send showed first.
+ */
+function isPresentableBearerToken(transfer: DurableOutgoingCashuTransfer): boolean {
+  if (transfer.deliveryState !== "delivery-pending" || transfer.token === null) return false;
+  return transfer.token.unspentProofs === null || isCompleteBearerToken(transfer);
+}
+
 function isCompleteBearerToken(transfer: DurableOutgoingCashuTransfer): boolean {
   const token = transfer.token;
   return (

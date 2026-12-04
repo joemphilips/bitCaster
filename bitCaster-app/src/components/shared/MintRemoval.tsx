@@ -7,6 +7,8 @@ import { getCanonicalCurrentProofs, isCtfProof } from "@/stores/proof-db";
 import { normalizeUrl } from "@/lib/url";
 import { formatAmount } from "@/lib/formatAmount";
 import { browserWalletScopeIdFromMnemonic } from "@/lib/browserWalletProfile";
+import { hasBrowserNonterminalBearerTransfer } from "@/lib/browserDurableOutgoingCashuTransfer";
+import { hasPaidUnmintedBrowserMintQuote } from "@/lib/browserDurableBolt11MintQuote";
 
 export type MintRemovalState =
   | { readonly kind: "idle" }
@@ -28,7 +30,15 @@ async function readMintRemovalRefusal(mintUrl: string, t: Translate): Promise<st
   if (proofs === null) return t("wallet.operationFailed");
   const held = proofs.filter((proof) => normalizeUrl(proof.mintUrl) === mintUrl);
   if (held.some((proof) => isCtfProof(proof))) return t("mintDetail.removeBlockedPositions");
-  if (held.length === 0) return null;
+  if (held.length === 0) {
+    // A sent Ecash token can come back through Reclaim. A paid deposit is
+    // minted later. Both funds belong to this mint without a held proof.
+    const [retainedToken, paidDeposit] = await Promise.all([
+      hasBrowserNonterminalBearerTransfer({ scopeId, mintUrl }),
+      hasPaidUnmintedBrowserMintQuote({ scopeId, mintUrl }),
+    ]);
+    return retainedToken || paidDeposit ? t("mintDetail.removeBlockedTransfer") : null;
+  }
   const amountMsat = held.reduce(
     (sum, proof) => sum + cashuAmountToMarketSubunits(amountToNumber(proof.amount), proof.unit),
     0,

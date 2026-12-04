@@ -116,6 +116,7 @@
     "withdrawalBalanceInsufficient": "このミントの残高がこの金額に足りません。",
     "withdrawalRecoveryUnavailable": "このミントのウォレット復元が完了していません。後でもう一度お試しください。",
     "previousTokenPending": "このミントの以前のトークンはまだ受け取られていません。新しいトークンを送る前に、「トークンを表示」または「回収する」を選択してください。",
+    "previousSendUnfinished": "このミントでの以前の送金が完了していません。後でもう一度お試しください。資金はその送金のために確保されたままです。",
     "mintUnavailable": "ミントが応答しません。もう一度お試しください。",
     "mintRefused": "ミントがこの操作を拒否しました。",
     "tokenSpent": "このトークンはすでに受け取り済みです。",
@@ -1301,6 +1302,7 @@
     "remove": "ミントを削除",
     "removeConfirm": "このミントをウォレットから削除しますか？",
     "removeBlockedBalance": "このミントには{{amount}}があります。ミントを削除する前に出金してください。",
-    "removeBlockedPositions": "このミントにはあなたのポジションがあります。ミントを削除する前に換金するか売却してください。"
+    "removeBlockedPositions": "このミントにはあなたのポジションがあります。ミントを削除する前に換金するか売却してください。",
+    "removeBlockedTransfer": "このミントには完了していない入出金があります。ミントを削除する前に、完了を待つか、Ecashトークンを回収してください。"
   }
 }

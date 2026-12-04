@@ -82,12 +82,16 @@ share it only with the intended recipient.
 Withdraw > Ecash always opens the amount step. A token that the recipient has
 not redeemed stays available there: show it again or reclaim it. The app does
 not create a second token on the same mint until the earlier token is redeemed
-or reclaimed. A sent token appears once in Activity. It shows as pending until
-the wallet finds it redeemed or reclaimed.
+or reclaimed. The amount step follows the selected mint. If a send stopped
+before the mint returned its token, the app finishes that send first. A sent
+token appears once in Activity. It shows as pending until the wallet finds it
+redeemed or reclaimed.
 
 You can remove an added mint from Settings or from its detail page after a confirmation. The
 app refuses the removal while the mint holds funds or positions; withdraw them
-first. The default bitCaster mint cannot be removed.
+first. The app also refuses it while an Ecash token from that mint is not
+redeemed or reclaimed, or while a paid deposit is not yet in the wallet. The
+default bitCaster mint cannot be removed.
 
 Adding funds to your wallet is not the same as funding a market's bot.
 [Bot funding](/technical/reference/market-funding/) is a separate,

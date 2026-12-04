@@ -116,6 +116,7 @@
     "withdrawalBalanceInsufficient": "The balance on this mint is too low for this amount.",
     "withdrawalRecoveryUnavailable": "Wallet recovery for this mint is not finished. Try again later.",
     "previousTokenPending": "An earlier token from this mint is not redeemed yet. Select Show token or Reclaim before you send another token.",
+    "previousSendUnfinished": "An earlier send from this mint did not finish. Try again later. Your funds stay reserved for that send.",
     "mintUnavailable": "The mint did not respond. Try again.",
     "mintRefused": "The mint refused this operation.",
     "tokenSpent": "This token was already redeemed.",
@@ -1308,6 +1309,7 @@
     "remove": "Remove Mint",
     "removeConfirm": "Remove this mint from your wallet?",
     "removeBlockedBalance": "This mint holds {{amount}}. Withdraw it before you remove the mint.",
-    "removeBlockedPositions": "This mint holds your positions. Cash out or sell them before you remove the mint."
+    "removeBlockedPositions": "This mint holds your positions. Cash out or sell them before you remove the mint.",
+    "removeBlockedTransfer": "This mint has a transfer that is not finished. Wait for it, or reclaim the Ecash token, before you remove the mint."
   }
 }

@@ -12,6 +12,7 @@ export type WalletUserMessageKey =
   | "wallet.withdrawalBalanceInsufficient"
   | "wallet.withdrawalRecoveryUnavailable"
   | "wallet.previousTokenPending"
+  | "wallet.previousSendUnfinished"
   | "deposit.tooManyProofsAmount"
   | "mintLimits.withdrawal.refused";
 

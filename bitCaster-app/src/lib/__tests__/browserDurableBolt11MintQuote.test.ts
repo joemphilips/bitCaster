@@ -90,6 +90,7 @@ vi.mock("@/lib/cashu", () => ({
 import {
   BROWSER_BOLT11_MINT_RECOVERY_LIMIT,
   createBrowserDurableBolt11MintQuote,
+  hasPaidUnmintedBrowserMintQuote,
   hideBrowserDurableBolt11MintQuote,
   recoverBrowserDurableBolt11MintQuotes,
   recoverBrowserDurableBolt11MintQuotesInPass,
@@ -981,6 +982,27 @@ describe("browser BOLT11 mint quote watch", () => {
     } finally {
       stopWatching();
     }
+  });
+
+  it("reports a paid deposit that the wallet has not minted yet", async () => {
+    const created = await createUnexpiredQuote();
+    const database = mocks.context().database as BitcasterDB;
+    const holds = (mintUrl: string) =>
+      hasPaidUnmintedBrowserMintQuote({ scopeId: SCOPE, mintUrl, database });
+    // An unpaid invoice holds no funds yet.
+    await expect(holds(MINT_URL)).resolves.toBe(false);
+
+    const row = await database.mintQuotes.get([SCOPE, "bolt11", created.quote.quoteRecordId]);
+    await database.mintQuotes.put({
+      ...row!,
+      observedState: "PAID",
+      quote: { ...row!.quote, observedState: "PAID" },
+    });
+    await expect(holds(MINT_URL)).resolves.toBe(true);
+    await expect(holds("https://other-mint.example")).resolves.toBe(false);
+
+    await database.mintQuotes.put({ ...row!, observedState: "PAID", recoveryState: "completed" });
+    await expect(holds(MINT_URL)).resolves.toBe(false);
   });
 
   it("does not watch an expired quote", async () => {

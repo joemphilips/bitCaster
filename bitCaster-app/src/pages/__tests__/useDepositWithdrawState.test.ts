@@ -895,6 +895,71 @@ describe("useDepositWithdrawState", () => {
       expect(useActivityLogStore.getState().items).toEqual([]);
     });
 
+    it("follows the mint selector with the retained token", async () => {
+      useWalletStore.setState({
+        mints: [
+          { url: "http://localhost:8085", info: { name: "Test Mint" } },
+          { url: "http://localhost:8086", info: { name: "Second Mint" } },
+        ],
+      });
+      resumeBrowserBearerWithdrawal.mockImplementation(async (mintUrl: string) =>
+        mintUrl === "http://localhost:8085" ? bearerTransfer() : null,
+      );
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => result.current.onSelectMethod("ecash"));
+      await act(async () => undefined);
+      expect(result.current.bearerWithdrawal?.mintUrl).toBe("http://localhost:8085");
+
+      act(() => result.current.onMintChange("http://localhost:8086"));
+      expect(result.current.bearerWithdrawal).toBeNull();
+      await act(async () => undefined);
+      expect(resumeBrowserBearerWithdrawal).toHaveBeenLastCalledWith("http://localhost:8086");
+      expect(result.current.bearerWithdrawal).toBeNull();
+
+      act(() => result.current.onMintChange("http://localhost:8085"));
+      await act(async () => undefined);
+      expect(result.current.bearerWithdrawal?.mintUrl).toBe("http://localhost:8085");
+    });
+
+    it("keeps the retained token reachable when its state check fails", async () => {
+      resumeBrowserBearerWithdrawal.mockResolvedValueOnce(bearerTransfer());
+      classifyBrowserBearerWithdrawal.mockRejectedValueOnce(new Error("network down"));
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => result.current.onSelectMethod("ecash"));
+      await act(async () => undefined);
+
+      expect(result.current.bearerWithdrawal?.transferId).toBe("bearer-withdrawal:test");
+      act(() => result.current.onShowPendingToken());
+      expect(result.current.ecashToken).toBe("cashuAtoken123");
+      expect(result.current.currentView).toBe("token-display");
+    });
+
+    it("shows the retained token entry when Send meets an earlier token", async () => {
+      const { WalletUserError } = await import("@/lib/walletOperationError");
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => result.current.onSelectMethod("ecash"));
+      await act(async () => undefined);
+      expect(result.current.bearerWithdrawal).toBeNull();
+
+      // Another tab sent a token after this overlay opened.
+      executeBrowserBearerWithdrawal.mockRejectedValueOnce(
+        new WalletUserError("wallet.previousTokenPending"),
+      );
+      const pending = bearerTransfer();
+      resumeBrowserBearerWithdrawal.mockResolvedValueOnce(pending);
+      classifyBrowserBearerWithdrawal.mockResolvedValueOnce({
+        ...pending,
+        token: { ...pending.token, unspentProofs: pending.token.proofs },
+      });
+      act(() => result.current.onNumpadPress("5"));
+      await act(async () => result.current.onSendEcash());
+      await act(async () => undefined);
+
+      expect(result.current.error).toMatch(/^An earlier token from this mint/);
+      expect(result.current.bearerWithdrawal?.transferId).toBe("bearer-withdrawal:test");
+    });
+
     it("does not present a stale resumed token after the mint changes", async () => {
       let resolveResume: (value: unknown) => void = () => undefined;
       resumeBrowserBearerWithdrawal.mockReturnValueOnce(
