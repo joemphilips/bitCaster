@@ -874,6 +874,9 @@ export function useDepositWithdrawState(
       if (transfer.token === null) throw new Error("Withdrawal token was not durably admitted");
       recordBearerWithdrawalActivity(walletId, transfer);
       if (!isWalletScopeActive(walletId)) return;
+      // A resume started by a mint change during the send must not replace
+      // the token that this send shows.
+      bearerPresentationGenerationRef.current += 1;
       setBearerWithdrawal(transfer);
       setEcashToken(transfer.token.encodedToken);
       setCurrentView("token-display");
