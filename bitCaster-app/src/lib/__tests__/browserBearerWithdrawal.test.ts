@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   capture: vi.fn(),
   getWalletForUnit: vi.fn(),
   execute: vi.fn(),
+  find: vi.fn(),
   wallet: { checkProofsStates: vi.fn(), getKeyset: vi.fn() },
 }));
 
@@ -29,7 +30,7 @@ vi.mock("@/lib/browserDurableOutgoingCashuTransfer", () => ({
   classifyBrowserDurableOutgoingBearerTransfer: mocks.classify,
   browserOutgoingCashuTransferRow: vi.fn((scopeId, transfer) => ({ scopeId, transfer })),
   executeBrowserDurableOutgoingCashuTransfer: mocks.execute,
-  findBrowserDurableOutgoingBearerTransfer: vi.fn(),
+  findBrowserDurableOutgoingBearerTransfer: mocks.find,
   readBrowserDurableOutgoingCashuTransfer: mocks.read,
 }));
 vi.mock("@/lib/browserDurableWalletReceive", () => ({
@@ -45,12 +46,14 @@ import {
   executeBrowserBearerWithdrawal,
   reclaimBrowserBearerWithdrawal,
 } from "../browserBearerWithdrawal";
+import { WalletUserError } from "../walletOperationError";
 
 describe("browser bearer withdrawal reclaim", () => {
   afterEach(() => vi.restoreAllMocks());
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.find.mockResolvedValue(null);
     mocks.getWalletForUnit.mockResolvedValue(mocks.wallet);
     mocks.capture.mockReturnValue({
       scopeId: "scope",
@@ -90,6 +93,19 @@ describe("browser bearer withdrawal reclaim", () => {
     });
     expect(mocks.prepareReceive).not.toHaveBeenCalled();
     expect(mocks.receive).not.toHaveBeenCalled();
+  });
+
+  it("refuses a new token while an earlier token of the mint is not redeemed", async () => {
+    mocks.find.mockResolvedValue({ ...transfer(), deliveryState: "delivery-pending" });
+
+    const refusal = await executeBrowserBearerWithdrawal({
+      amountMsat: 1_000,
+      mintUrl: "https://mint.example",
+    }).catch((error: unknown) => error);
+
+    expect(refusal).toBeInstanceOf(WalletUserError);
+    expect((refusal as WalletUserError).messageKey).toBe("wallet.previousTokenPending");
+    expect(mocks.execute).not.toHaveBeenCalled();
   });
 
   it("passes an msat bearer withdrawal through the required funded preflight seam", async () => {

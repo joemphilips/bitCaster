@@ -2,6 +2,7 @@ import { X, Copy, Check, Loader2, RotateCcw } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { formatAmount } from "@/lib/formatAmount";
 import { useInvoiceCountdown, formatRemaining } from "@/lib/invoiceCountdown";
 
 interface InvoiceDisplayProps {
@@ -108,7 +109,7 @@ export function InvoiceDisplay({
 
         {/* Amount */}
         <div className="mt-6 text-2xl font-bold text-white font-mono">
-          {amountLabel ?? `₿${amountSats.toLocaleString()}`}
+          {amountLabel ?? formatAmount(Math.round(amountSats * 1_000), "sat")}
         </div>
         {/* Invoice text + copy */}
         <div className="mt-4 w-full">

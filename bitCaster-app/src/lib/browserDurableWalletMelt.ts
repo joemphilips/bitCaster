@@ -59,6 +59,7 @@ import {
 } from "../stores/durable-custody-db";
 import { assertNewWalletOperationFits } from "@bitcaster/client-sdk/walletOperationSize";
 import { localizedWalletOperationRefusal } from "./walletOperationRefusal";
+import { recordLightningWithdrawalActivity } from "./withdrawalActivity";
 import { db, type BitcasterDB, type StoredProof } from "../stores/proof-db";
 
 const SCOPE_LEASE_MS = 10 * 60 * 1_000;
@@ -642,6 +643,14 @@ async function runMeltProtocolWithSnapshot(
   });
   switch (result.state) {
     case "paid":
+      // Execute and recovery both reach this point. The row is keyed by the
+      // durable melt, so a payment that settles late is recorded once.
+      recordLightningWithdrawalActivity({
+        walletId: scope.walletId,
+        operationKey: persistedMeltOperationKey(operation),
+        amountMsat: Number(operation.preview.quote.amount),
+        invoice: mode === "execute" ? input.input.quote.request : null,
+      });
       return { paid: true, change: result.proofs };
     case "unpaid":
       return { paid: false, unpaidReason: result.unpaidReason, change: [] };

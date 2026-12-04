@@ -10,24 +10,21 @@ beforeEach(async () => {
 });
 
 describe("PayLightning address entry", () => {
-  it("offers Continue only for a Lightning address", () => {
-    const onContinueAddress = vi.fn();
-    const { rerender } = render(
-      <PayLightning mints={[]} selectedMintId="" lightningInput="alice" lightningAddress={null} />,
-    );
+  it("offers Continue for any typed text", () => {
+    const onContinueLightning = vi.fn();
+    const { rerender } = render(<PayLightning mints={[]} selectedMintId="" lightningInput="  " />);
     expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
 
     rerender(
       <PayLightning
         mints={[]}
         selectedMintId=""
-        lightningInput="alice@pay.example"
-        lightningAddress="alice@pay.example"
-        onContinueAddress={onContinueAddress}
+        lightningInput="lnbc100n1pexample"
+        onContinueLightning={onContinueLightning}
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    expect(onContinueAddress).toHaveBeenCalledOnce();
+    expect(onContinueLightning).toHaveBeenCalledOnce();
   });
 });
 

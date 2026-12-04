@@ -11,7 +11,9 @@ sidebar:
 The first release supports one mint operated by bitCaster. You can add funds
 to your wallet by paying a Lightning invoice or importing a Cashu token from
 that mint. You can withdraw ordinary ecash by paying a Lightning invoice
-through the mint. Check the amount and estimated fees before confirmation.
+through the mint. Before confirmation, check the amount, the maximum network
+fee, and the maximum total. The mint returns the unused part of the fee
+reserve as change.
 
 A mint can limit the amount of each Lightning deposit and each Lightning
 withdrawal. If an amount is outside the limit, the app shows the limit next to
@@ -21,9 +23,14 @@ suggests the limit. After that deposit, continue and deposit the
 remaining amount. The CLI refuses the same amounts with the error code
 `amount-outside-mint-limits`.
 
-In the app, you can also withdraw to a Lightning address (`user@domain`) or
-an LNURL-pay code (`lnurl1…`, also with a `lightning:` prefix). Paste or scan
-it, or type it and continue. The app reads the recipient's service over
+In the app, paste, scan, or type the payment target. Typed text is read only
+when you select Continue. The app accepts a BOLT11 invoice in upper or lower
+case, also with a `lightning:` prefix, and the `lightning` parameter of a
+BIP21 `bitcoin:` URI. On-chain payment is not supported. The app says so for
+a `bitcoin:` URI without a `lightning` parameter.
+
+You can also withdraw to a Lightning address (`user@domain`) or an LNURL-pay
+code (`lnurl1…`, also with a `lightning:` prefix). The app reads the recipient's service over
 HTTPS, and the service sees your IP address and the amount. Enter an amount
 inside the range that the service accepts. The app then asks the service for
 an invoice and pays it only if the invoice is for the exact amount, is for
@@ -39,7 +46,8 @@ is in progress, and the ecash stays reserved. A notice also shows after a
 reload until the wallet's recovery reads a final result. Recovery can send
 an interrupted payment to the mint once more; the invoice can be paid only
 once. If the mint does not answer before the payment is sent, nothing is
-paid.
+paid. A paid withdrawal appears once in Activity, also when it completes
+through recovery.
 
 A paid Lightning deposit completes even after you close the deposit screen.
 You do not need to reload the page. While the app is open, it watches the
@@ -63,12 +71,23 @@ When you import a conditional token, the wallet asks the mint to replace it
 with tokens for the same market position. Mint fees can reduce the amount
 received. Pasting the token alone does not complete receipt. Keep browser
 data while receipt is pending so the wallet can recover an uncertain result.
+If the browser blocks clipboard access, paste the token into the token field.
 
 To send ecash, copy or save the displayed token before you acknowledge the
 handoff. The token screen does not close automatically. Acknowledging the
 handoff does not prove that the recipient redeemed the token. It does not
 clear the wallet's pending-send recovery record. Treat the token as cash:
 share it only with the intended recipient.
+
+Withdraw > Ecash always opens the amount step. A token that the recipient has
+not redeemed stays available there: show it again or reclaim it. The app does
+not create a second token on the same mint until the earlier token is redeemed
+or reclaimed. A sent token appears once in Activity. It shows as pending until
+the wallet finds it redeemed or reclaimed.
+
+You can remove an added mint from Settings or from its detail page after a confirmation. The
+app refuses the removal while the mint holds funds or positions; withdraw them
+first. The default bitCaster mint cannot be removed.
 
 Adding funds to your wallet is not the same as funding a market's bot.
 [Bot funding](/technical/reference/market-funding/) is a separate,

@@ -28,7 +28,7 @@ vi.mock("../usePortfolioState", () => ({
     }) satisfies PortfolioProps,
 }));
 vi.mock("@/hooks/useLikedMarkets", () => ({
-  useLikedMarkets: () => ({ markets: [], loading: false, error: null }),
+  useLikedMarkets: () => ({ markets: [], loading: false, error: false, refetch: vi.fn() }),
 }));
 vi.mock("@/stores/settings", () => {
   const state = {

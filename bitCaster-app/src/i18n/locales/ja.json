@@ -110,7 +110,20 @@
       "partial": "一部のポジションが見つからない可能性があります。{{command}} を使ってください。",
       "gapLimit": "資金が見つからない場合は {{command}} を使ってください。"
     },
-    "operationFailed": "ウォレット操作を開始できませんでした。もう一度お試しください。"
+    "operationFailed": "ウォレット操作を開始できませんでした。もう一度お試しください。",
+    "unavailable": "アクティブなウォレットを使用できません。",
+    "clipboardDenied": "ブラウザがクリップボードへのアクセスをブロックしました。入力欄に貼り付けてください。",
+    "withdrawalBalanceInsufficient": "このミントの残高がこの金額に足りません。",
+    "withdrawalRecoveryUnavailable": "このミントのウォレット復元が完了していません。後でもう一度お試しください。",
+    "previousTokenPending": "このミントの以前のトークンはまだ受け取られていません。新しいトークンを送る前に、「トークンを表示」または「回収する」を選択してください。",
+    "mintUnavailable": "ミントが応答しません。もう一度お試しください。",
+    "mintRefused": "ミントがこの操作を拒否しました。",
+    "tokenSpent": "このトークンはすでに受け取り済みです。",
+    "tokenTooLarge": "このトークンは大きすぎます。",
+    "tokenUnitUnsupported": "このトークンの単位には対応していません。",
+    "tokenMintRefused": "このトークンのミントアドレスは使用できません。",
+    "tokenKeysetUnverified": "このトークンのミント鍵を確認できませんでした。もう一度お試しください。",
+    "mintAdded": "新しいミントを追加しました: {{host}}"
   },
   "walletBackup": {
     "blocked": {
@@ -518,7 +531,10 @@
     "likedMarkets": "ブックマーク",
     "likedMarketsEmpty": "ブックマークしたマーケットはありません — /markets でブックマークアイコンをタップしてください",
     "claimCongratulations": "おめでとうございます！<amount/>を受け取りました！",
-    "claimFeedbackCountdown": "受け取り完了の表示は自動で閉じます"
+    "claimFeedbackCountdown": "受け取り完了の表示は自動で閉じます",
+    "fundSats": "Sats",
+    "creatorFeePercent": "手数料 {{percent}}%",
+    "likedMarketsLoadFailed": "ブックマークしたマーケットを読み込めませんでした。"
   },
   "activityType": {
     "deposit": "入金",
@@ -759,7 +775,7 @@
     "reclaimUnavailable": "このEcash出金は、現在の状態から回収できません。",
     "confirmPayment": "支払いを確認",
     "invoiceAmount": "インボイス金額",
-    "networkFee": "ネットワーク手数料 (概算)",
+    "networkFee": "ネットワーク手数料",
     "total": "合計",
     "scanQrCode": "QRコードをスキャン",
     "scanAlreadyActive": "別のQRスキャンが実行中です。",
@@ -777,7 +793,20 @@
     "lnurlInvalidResponse": "このLightningアドレスはこの支払いを受け取れません。",
     "lnurlInvoiceMismatch": "受取人から一致しないインボイスが返されました。支払いは行っていません。",
     "lnurlAmountRange": "{{min}}〜{{max}} satsを入力してください。",
-    "mintUnavailable": "ミントが応答しません。支払いは行っていません。もう一度お試しください。"
+    "mintUnavailable": "ミントが応答しません。支払いは行っていません。もう一度お試しください。",
+    "invoiceExpiredBeforePayment": "支払いが届く前にLightningインボイスの期限が切れました。",
+    "invoiceRecoveryFailed": "入金の状態を確認できませんでした。",
+    "invoiceStatusRetrying": "支払いを確認するためにミントに接続できません。再試行しています…",
+    "onchainNotSupported": "オンチェーン送金には対応していません。Lightningインボイスまたはアドレスを使用してください。",
+    "unrecognizedPaymentInput": "Lightningインボイス、Lightningアドレス、またはLNURLを入力してください。",
+    "unrecognizedQr": "読み取れない形式のQRコードです",
+    "paymentRequestScanUnsupported": "スキャンした支払いリクエストへの支払いにはまだ対応していません。",
+    "scanCameraUnavailable": "カメラを使用できません。カメラへのアクセスを許可するか、閉じてテキストを貼り付けてください。",
+    "upToAmount": "最大 {{amount}}",
+    "totalMax": "最大合計",
+    "pendingToken": "未受取のトークン: {{amount}}",
+    "showToken": "トークンを表示",
+    "receiveEcash": "受け取る"
   },
   "creator": {
     "resolveDialogTitle": "このマーケットを閉じる",
@@ -1256,5 +1285,22 @@
     "1w": "1週間",
     "1m": "1か月",
     "all": "全期間"
+  },
+  "activityStatus": {
+    "pending": "処理中",
+    "completed": "完了",
+    "Failed": "失敗"
+  },
+  "mintDetail": {
+    "invalidUrl": "有効なミントURLが指定されていません。",
+    "message": "ミントからのメッセージ",
+    "version": "バージョン",
+    "currency": "通貨",
+    "contact": "連絡先",
+    "supportedNuts": "対応NUT ({{count}})",
+    "remove": "ミントを削除",
+    "removeConfirm": "このミントをウォレットから削除しますか？",
+    "removeBlockedBalance": "このミントには{{amount}}があります。ミントを削除する前に出金してください。",
+    "removeBlockedPositions": "このミントにはあなたのポジションがあります。ミントを削除する前に換金するか売却してください。"
   }
 }

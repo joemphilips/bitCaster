@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Loader2, Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { withDefaultHttps } from "@/lib/url";
 
 /**
  * Shared inline add-mint form. Lifted out of `Settings.tsx` (P5.2) so the
@@ -34,7 +35,7 @@ export function AddMintForm({ onAddMint, variant = "inline" }: AddMintFormProps)
     setSubmitting(true);
     setError(null);
     try {
-      await onAddMint(trimmed);
+      await onAddMint(withDefaultHttps(trimmed));
       setUrl("");
       setShowInput(false);
     } catch {

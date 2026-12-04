@@ -1,5 +1,8 @@
 import { X, Zap, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { formatAmount } from "@/lib/formatAmount";
+
+const formatSats = (sats: number) => formatAmount(Math.round(sats * 1_000), "sat");
 
 interface MeltConfirmationProps {
   amountSats: number;
@@ -53,17 +56,17 @@ export function MeltConfirmation({
         <div className="mt-8 space-y-4">
           <div className="flex justify-between items-center">
             <span className="text-sm text-slate-400">{t("deposit.invoiceAmount")}</span>
-            <span className="text-sm font-mono text-white">₿{amountSats.toLocaleString()}</span>
+            <span className="text-sm font-mono text-white">{formatSats(amountSats)}</span>
           </div>
           <div className="flex justify-between items-center">
             <span className="text-sm text-slate-400">{t("deposit.networkFee")}</span>
-            <span className="text-sm font-mono text-white">₿{feeSats.toLocaleString()}</span>
+            <span className="text-sm font-mono text-white">
+              {t("deposit.upToAmount", { amount: formatSats(feeSats) })}
+            </span>
           </div>
           <div className="border-t border-slate-700 pt-4 flex justify-between items-center">
-            <span className="text-base font-semibold text-white">{t("deposit.total")}</span>
-            <span className="text-base font-bold font-mono text-white">
-              ₿{total.toLocaleString()}
-            </span>
+            <span className="text-base font-semibold text-white">{t("deposit.totalMax")}</span>
+            <span className="text-base font-bold font-mono text-white">{formatSats(total)}</span>
           </div>
         </div>
 

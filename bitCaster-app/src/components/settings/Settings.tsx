@@ -34,6 +34,7 @@ import { getRelayUrlValidationError } from "@/lib/walletOps";
 import { safeHostname } from "@/lib/url";
 import { AddMintForm } from "@/components/shared/AddMintForm";
 import { NativeDialog } from "@/components/shared/NativeDialog";
+import { MintRemovalPanel, useMintRemoval } from "@/components/shared/MintRemoval";
 import { SeedPhraseWords } from "@/components/shared/SeedPhraseWords";
 import { NostrProfilePanel } from "./NostrProfilePanel";
 import { ParticipationScoreHistory } from "./ParticipationScoreHistory";
@@ -156,6 +157,7 @@ export function Settings({
   onLoadParticipationScoreHistory,
 }: SettingsProps) {
   const { t } = useTranslation();
+  const mintRemoval = useMintRemoval((url) => onRemoveMint?.(url));
   const { general, cashu, nostr } = settings;
 
   // Local state for UI interactions. The add-mint subform is owned by
@@ -525,67 +527,80 @@ export function Settings({
           </h3>
           <div className="space-y-3">
             {cashu.mints.map((mint) => (
-              <div
-                key={mint.url}
-                className="flex items-center gap-3 p-3 rounded-lg bg-slate-50 dark:bg-slate-700/30 border border-slate-100 dark:border-slate-700 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700/50 transition-colors"
-                onClick={() => onMintClick?.(mint.url)}
-              >
-                <StatusDot status={mint.connectionStatus} />
-                {/* Mint thumbnail or initials */}
-                <div className="w-8 h-8 overflow-hidden rounded-full bg-white dark:bg-slate-600 flex items-center justify-center flex-shrink-0 border border-slate-200 dark:border-slate-500">
-                  {mint.iconUrl ? (
-                    <img
-                      src={mint.iconUrl}
-                      alt=""
-                      className="h-full w-full object-cover"
-                      onError={(e) => {
-                        (e.currentTarget as HTMLImageElement).style.display = "none";
-                      }}
-                    />
-                  ) : (
-                    <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                      {(mint.name ?? safeHostname(mint.url)).slice(0, 2).toUpperCase()}
+              <div key={mint.url} className="space-y-2">
+                <div
+                  className="flex items-center gap-3 p-3 rounded-lg bg-slate-50 dark:bg-slate-700/30 border border-slate-100 dark:border-slate-700 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700/50 transition-colors"
+                  onClick={() => onMintClick?.(mint.url)}
+                >
+                  <StatusDot status={mint.connectionStatus} />
+                  {/* Mint thumbnail or initials */}
+                  <div className="w-8 h-8 overflow-hidden rounded-full bg-white dark:bg-slate-600 flex items-center justify-center flex-shrink-0 border border-slate-200 dark:border-slate-500">
+                    {mint.iconUrl ? (
+                      <img
+                        src={mint.iconUrl}
+                        alt=""
+                        className="h-full w-full object-cover"
+                        onError={(e) => {
+                          (e.currentTarget as HTMLImageElement).style.display = "none";
+                        }}
+                      />
+                    ) : (
+                      <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                        {(mint.name ?? safeHostname(mint.url)).slice(0, 2).toUpperCase()}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                        {mint.name ?? safeHostname(mint.url)}
+                      </span>
+                      <span
+                        className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                          mint.supportsCTF
+                            ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+                            : "bg-slate-100 dark:bg-slate-600 text-slate-500 dark:text-slate-300"
+                        }`}
+                      >
+                        {mint.supportsCTF
+                          ? t("settings.mintSupportsCtf")
+                          : t("settings.mintEcashOnly")}
+                      </span>
+                    </div>
+                    <div className="font-mono text-xs text-slate-500 dark:text-slate-400 truncate">
+                      {mint.url}
+                    </div>
+                  </div>
+                  {mint.isDefault && (
+                    <span className="shrink-0 px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400 text-xs font-semibold">
+                      {t("settings.default")}
                     </span>
                   )}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                      {mint.name ?? safeHostname(mint.url)}
-                    </span>
-                    <span
-                      className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium ${
-                        mint.supportsCTF
-                          ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
-                          : "bg-slate-100 dark:bg-slate-600 text-slate-500 dark:text-slate-300"
-                      }`}
+                  {!mint.isDefault && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void mintRemoval.request(mint.url);
+                      }}
+                      disabled={
+                        mintRemoval.removal.kind === "checking" &&
+                        mintRemoval.removal.mintUrl === mint.url
+                      }
+                      className="shrink-0 p-1.5 rounded-md text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors disabled:opacity-50"
+                      title={t("settings.removeMint")}
                     >
-                      {mint.supportsCTF
-                        ? t("settings.mintSupportsCtf")
-                        : t("settings.mintEcashOnly")}
-                    </span>
-                  </div>
-                  <div className="font-mono text-xs text-slate-500 dark:text-slate-400 truncate">
-                    {mint.url}
-                  </div>
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
-                {mint.isDefault && (
-                  <span className="shrink-0 px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400 text-xs font-semibold">
-                    {t("settings.default")}
-                  </span>
-                )}
-                {!mint.isDefault && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onRemoveMint?.(mint.url);
-                    }}
-                    className="shrink-0 p-1.5 rounded-md text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
-                    title={t("settings.removeMint")}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                )}
+                {mintRemoval.removal.kind !== "idle" &&
+                  mintRemoval.removal.mintUrl === mint.url && (
+                    <MintRemovalPanel
+                      removal={mintRemoval.removal}
+                      onConfirm={mintRemoval.confirm}
+                      onCancel={mintRemoval.cancel}
+                    />
+                  )}
               </div>
             ))}
           </div>

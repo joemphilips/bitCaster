@@ -88,7 +88,7 @@ export interface BrowserDurableBolt11MintQuoteResult {
 export interface ActiveBrowserDurableBolt11MintQuoteSubscription {
   readonly quote: DurableBolt11MintQuote;
   readonly onResult: (result: MintQuoteWaitResult) => void;
-  readonly options?: Pick<WaitForMintQuoteOptions, "onTransientError">;
+  readonly options?: Pick<WaitForMintQuoteOptions, "onTransientError" | "onCheckSucceeded">;
 }
 
 interface QuoteWatchListener {
@@ -96,6 +96,7 @@ interface QuoteWatchListener {
   readonly visible: boolean;
   readonly onResult: (result: MintQuoteWaitResult) => void;
   readonly onTransientError?: (error: Error) => void;
+  readonly onCheckSucceeded?: () => void;
 }
 
 /** One NUT-17 and NUT-04 waiter for a quote, shared by its deposit sheet and the app. */
@@ -257,6 +258,9 @@ export async function subscribeActiveBrowserDurableBolt11MintQuote(
     ...(input.options?.onTransientError === undefined
       ? {}
       : { onTransientError: input.options.onTransientError }),
+    ...(input.options?.onCheckSucceeded === undefined
+      ? {}
+      : { onCheckSucceeded: input.options.onCheckSucceeded }),
   });
 }
 
@@ -448,6 +452,9 @@ function startQuoteWatch(
       },
       onTransientError: (error) => {
         for (const listener of [...watch.listeners]) listener.onTransientError?.(error);
+      },
+      onCheckSucceeded: () => {
+        for (const listener of [...watch.listeners]) listener.onCheckSucceeded?.();
       },
     },
     quote.mintUrl,

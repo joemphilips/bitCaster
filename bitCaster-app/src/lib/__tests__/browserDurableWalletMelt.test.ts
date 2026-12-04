@@ -52,6 +52,7 @@ import { browserWalletScope } from "../browserCtfRangeOrderSource";
 
 import { BrowserWalletCounterDexieStore } from "../../stores/browser-wallet-counter-db";
 import { browserWalletDatabaseName } from "../browserWalletProfile";
+import { useActivityLogStore } from "../../stores/activity-log";
 const privateDraft = vi.hoisted(() => ({
   create: undefined as
     | undefined
@@ -81,6 +82,7 @@ let testClock = Date.now();
 
 afterEach(async () => {
   vi.unstubAllEnvs();
+  useActivityLogStore.getState().clear();
   for (const database of databases.splice(0)) {
     database.close();
     await database.delete();
@@ -658,6 +660,22 @@ describe("browser durable wallet melt", () => {
     expect(recoveryWallet.checkMeltQuote).toHaveBeenCalledTimes(2);
     expect(recoveryWallet.completeMelt).toHaveBeenCalledOnce();
     expect(recoveryWallet.createMeltChangeProofs).toHaveBeenCalledOnce();
+    // The payment settled through recovery. History gets exactly one row.
+    const rows = useActivityLogStore.getState().items;
+    expect(rows).toEqual([
+      expect.objectContaining({
+        walletId: browserWalletScope(SEED).walletId,
+        type: "withdrawal",
+        amountSubunits: 1,
+        status: "completed",
+        lightningInvoice: null,
+      }),
+    ]);
+    await recoverBrowserDurableWalletMeltsInPass({
+      walletForMint: async () => recoveryWallet,
+      context: meltContext(database),
+    });
+    expect(useActivityLogStore.getState().items).toHaveLength(1);
     expect(await database.proofs.get(input.secret)).toBeUndefined();
     expect(await database.proofs.get(change.secret)).toEqual(
       expect.objectContaining({ mintUrl: MINT, unit: "msat", amount: 1 }),

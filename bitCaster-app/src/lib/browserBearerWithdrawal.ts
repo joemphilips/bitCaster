@@ -37,6 +37,7 @@ import {
 } from "@/lib/browserDurableWalletReceive";
 import { getBoundedCanonicalRegularProofs, type StoredProof } from "@/stores/proof-db";
 import { classifyBrowserFundedPlan } from "@/lib/browserFundedPlan";
+import { WalletUserError } from "@/lib/walletOperationError";
 
 export const BEARER_TOKEN_BYTES_LIMIT = 61_440;
 export const BEARER_TOKEN_PROOF_LIMIT = 512;
@@ -50,6 +51,11 @@ export async function executeBrowserBearerWithdrawal(input: {
     throw new Error("Withdrawal amount is invalid");
   }
   const context = captureBrowserMintPersistenceContext();
+  // The withdrawal surface resumes one retained token for each mint. A second
+  // one would make that token unreachable, so it is refused.
+  if (await findBrowserDurableOutgoingBearerTransfer({ mintUrl: input.mintUrl, context })) {
+    throw new WalletUserError("wallet.previousTokenPending");
+  }
   const wallet = await getWalletForUnit(input.mintUrl, "msat");
   context.requireCapturedProfile();
   const transferId = `bearer-withdrawal:${crypto.randomUUID()}`;
@@ -78,7 +84,7 @@ export async function executeBrowserBearerWithdrawal(input: {
       const proofs = await readBearerCandidates(input.mintUrl, context.scopeId);
       context.requireCapturedProfile();
       if (sumProofs(proofs) < input.amountMsat) {
-        throw new Error("Withdrawal balance is insufficient in the active V2 msat keyset");
+        throw new WalletUserError("wallet.withdrawalBalanceInsufficient");
       }
       return prepareBrowserDeterministicOutgoingCashuSend({
         operationId: `bearer-withdrawal:${transferId}`,
@@ -133,11 +139,11 @@ async function preflightBearerAsset(input: {
     case "ready":
       return;
     case "unavailable":
-      throw new Error("Withdrawal balance is insufficient in the active V2 msat keyset");
+      throw new WalletUserError("wallet.withdrawalBalanceInsufficient");
     case "persistent-error":
-      throw new Error("Withdrawal asset recovery is unavailable");
+      throw new WalletUserError("wallet.withdrawalRecoveryUnavailable");
     case "limited":
-      throw new Error("Withdrawal proofs require consolidation");
+      throw new WalletUserError("deposit.tooManyProofsAmount");
     default:
       throw new Error("Withdrawal recovery outcome is invalid");
   }

@@ -1,6 +1,11 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import { isMintUnavailableError, walletOperationErrorMessage } from "@/lib/walletOperationError";
+import {
+  isMintUnavailableError,
+  readClipboardText,
+  walletOperationErrorMessage,
+  WalletUserError,
+} from "@/lib/walletOperationError";
 import type {
   DepositWithdrawMode,
   DepositWithdrawView,
@@ -55,9 +60,9 @@ import {
   DurableWalletMeltUnsettledError,
   type DurableWalletMeltUnpaidReason,
 } from "@bitcaster/client-sdk/durableWalletMelt";
+import { normalizeLightningPaymentInput } from "@bitcaster/client-sdk/lightningPaymentInput";
 import {
   LnurlPayError,
-  parseLnurlPayTarget,
   requestLnurlPayInvoice,
   resolveLnurlPay,
   type LnurlPayRequest,
@@ -66,6 +71,7 @@ import {
 import { useMintPaymentAmountLimit } from "@/hooks/useMintPaymentAmountLimit";
 import { assertNever } from "@/lib/enumDiscipline";
 import { configuredLightningNetwork } from "@/lib/lightningNetwork";
+import { recordBearerWithdrawalActivity } from "@/lib/withdrawalActivity";
 
 export type ExtendedView =
   | DepositWithdrawView
@@ -99,7 +105,7 @@ export interface DepositWithdrawState {
   /** Error next to the deposit amount when the mint does not accept it. */
   depositAmountError: string | null;
   lightningInput: string;
-  /** The Lightning address or LNURL of the input or of the amount step, else null. */
+  /** The Lightning address or LNURL of the amount step, else null. */
   lightningAddress: string | null;
   /** Error next to the invoice or address amount when it is outside a limit. */
   withdrawalInvoiceError: string | null;
@@ -114,6 +120,8 @@ export interface DepositWithdrawState {
   ecashToken: string | null;
   bearerWithdrawal: DurableOutgoingCashuTransfer | null;
   meltQuote: MeltQuoteResponse | null;
+  /** The normalized invoice that the melt quote pays. */
+  meltInvoice: string | null;
   meltIsPaying: boolean;
   /** The mint has not confirmed the payment result. The funds stay reserved. */
   meltPending: boolean;
@@ -139,14 +147,18 @@ export interface DepositWithdrawState {
   onSendEcash: () => void;
   onReclaimEcash: () => void;
   onAcknowledgeEcashHandoff: () => void;
+  /** Show the retained token that the recipient has not redeemed yet. */
+  onShowPendingToken: () => void;
   onPaste: () => void;
+  /** Receive a token that the user pasted into the field by hand. */
+  onReceiveEcashText: (text: string) => void;
   onScan: () => void;
   onRequest: () => void;
   onScanQR: () => void;
   onScanResult: (data: string) => void;
   onLightningInputChange: (value: string) => void;
-  /** Read the typed Lightning address and open its amount step. */
-  onContinueAddress: () => void;
+  /** Read the typed invoice, address, or LNURL and open its next step. */
+  onContinueLightning: () => void;
   /** Request, verify, and quote the address invoice for the entered amount. */
   onRequestAddressInvoice: () => void;
   onConfirmMelt: () => void;
@@ -167,10 +179,13 @@ function isWalletScopeActive(walletId: string): boolean {
  * The actual wallet mutation lives in walletOps so untrusted input cannot call
  * the user-facing add-and-activate mint path by accident.
  */
-function toastNewMintIfAdded(result: IngressReceiveCashuTokenResult): void {
+function toastNewMintIfAdded(
+  result: IngressReceiveCashuTokenResult,
+  t: (key: string, values: Record<string, string>) => string,
+): void {
   if (!result.added) return;
   useToastStore.getState().addToast({
-    message: `Added new mint: ${safeHostname(result.mintUrl)}`,
+    message: t("wallet.mintAdded", { host: safeHostname(result.mintUrl) }),
     type: "info",
   });
 }
@@ -218,6 +233,8 @@ export function useDepositWithdrawState(
   const [lightningInput, setLightningInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A failed status check of the shown invoice. The next successful check clears it.
+  const [invoiceCheckFailing, setInvoiceCheckFailing] = useState(false);
 
   // Result state
   const [bolt11, setBolt11] = useState<string | null>(null);
@@ -251,6 +268,8 @@ export function useDepositWithdrawState(
   // a rapid second click would otherwise create a second quote & leak the
   // first's polling subscription.
   const inflightRef = useRef(false);
+  // One tap on Send creates at most one bearer token.
+  const sendInflightRef = useRef(false);
   const unsubRef = useRef<(() => void) | null>(null);
   const mintQuotePresentationGenerationRef = useRef(0);
   const bearerPresentationGenerationRef = useRef(0);
@@ -339,9 +358,7 @@ export function useDepositWithdrawState(
         })
       : null;
   const withdrawalInvoiceError = addressAmountError ?? withdrawalLimit.error;
-  const lightningAddress = onAddressAmountStep
-    ? resolvedAddress.target.display
-    : lightningAddressOf(lightningInput);
+  const lightningAddress = onAddressAmountStep ? resolvedAddress.target.display : null;
   const rejectsWithdrawalAmount = withdrawalLimit.rejects;
   const recordWithdrawalRefusal = withdrawalLimit.recordMintRefusal;
   const recordDepositRefusal = depositLimit.recordMintRefusal;
@@ -387,21 +404,15 @@ export function useDepositWithdrawState(
                 return;
               }
               setBearerWithdrawal(classified);
+              recordBearerWithdrawalActivity(walletId, classified);
               switch (classified.deliveryState) {
                 case "delivery-pending":
-                  const token = classified.token;
-                  if (
-                    token === null ||
-                    token.unspentProofs === null ||
-                    token.unspentProofs.length !== token.proofs.length
-                  ) {
-                    setEcashToken(null);
+                  // The amount pad stays open. The retained token stays
+                  // reachable through its pending entry, so a new Send never
+                  // hands out this token again.
+                  if (!isCompleteBearerToken(classified)) {
                     setError(t("deposit.reclaimOriginalHidden"));
-                    return;
                   }
-                  setEcashToken(token.encodedToken);
-                  setAmountString(String(Number(classified.requestedAmount) / 1_000));
-                  setCurrentView("token-display");
                   return;
                 case "bearer-partial":
                   setEcashToken(null);
@@ -411,12 +422,12 @@ export function useDepositWithdrawState(
                   return;
               }
             })
-            .catch((reason: Error) => {
+            .catch((reason: unknown) => {
               if (
                 presentationGeneration === bearerPresentationGenerationRef.current &&
                 isWalletScopeActive(walletId)
               ) {
-                setError(reason.message);
+                setError(walletOperationErrorMessage(reason, t));
               }
             });
         }
@@ -454,6 +465,7 @@ export function useDepositWithdrawState(
 
   const stopActiveMintQuote = useCallback(async () => {
     mintQuotePresentationGenerationRef.current += 1;
+    setInvoiceCheckFailing(false);
     unsubRef.current?.();
     unsubRef.current = null;
     const quote = mintQuoteRef.current;
@@ -489,19 +501,19 @@ export function useDepositWithdrawState(
         case "EXPIRED":
           if (!isWalletScopeActive(walletId)) return;
           setInvoiceStatus("expired");
-          setError("The Lightning invoice expired before payment arrived.");
+          setError(t("deposit.invoiceExpiredBeforePayment"));
           void stopActiveMintQuote();
           return;
         case "ERROR":
           if (!isWalletScopeActive(walletId)) return;
           setInvoiceStatus("error");
-          setError(r.error?.message ?? "Mint quote recovery failed.");
+          setError(t("deposit.invoiceRecoveryFailed"));
           return;
         default:
           throw new Error("Unhandled BOLT11 mint quote result");
       }
     },
-    [handlePaidInvoice, stopActiveMintQuote],
+    [handlePaidInvoice, stopActiveMintQuote, t],
   );
 
   const onCreateInvoice = useCallback(async () => {
@@ -521,7 +533,7 @@ export function useDepositWithdrawState(
       const quoteAmount = parseSatsToMsat(amountString);
       await useWalletStore.getState().ensureImplicitWallet();
       const walletId = activeWalletId();
-      if (walletId === null) throw new Error("The active wallet is unavailable.");
+      if (walletId === null) throw new WalletUserError("wallet.unavailable");
       operationWalletId = walletId;
       if (initialWalletId !== null && !isWalletScopeActive(initialWalletId)) {
         inflightRef.current = false;
@@ -563,13 +575,19 @@ export function useDepositWithdrawState(
         onResult: (result) =>
           handleInvoiceWaitResult(result, created.quote, quoteAmount, baseAsset, walletId),
         options: {
-          onTransientError: (error) => {
+          // A status check failure is transient. Its transport text is not shown.
+          onTransientError: () => {
             if (
               isWalletScopeActive(walletId) &&
               !mintQuoteDisposedRef.current &&
               mintQuoteRef.current?.quoteRecordId === created.quote.quoteRecordId
             ) {
-              setError(error.message);
+              setInvoiceCheckFailing(true);
+            }
+          },
+          onCheckSucceeded: () => {
+            if (mintQuoteRef.current?.quoteRecordId === created.quote.quoteRecordId) {
+              setInvoiceCheckFailing(false);
             }
           },
         },
@@ -636,13 +654,13 @@ export function useDepositWithdrawState(
       } catch (error) {
         if (!isMintAmountOutsideLimitError(error)) throw error;
         if (invoiceAmountMsat === null || mode !== "withdraw") {
-          throw new Error(t("mintLimits.withdrawal.refused"));
+          throw new WalletUserError("mintLimits.withdrawal.refused");
         }
         recordWithdrawalRefusal(invoiceAmountMsat);
         return null;
       }
     },
-    [mode, recordWithdrawalRefusal, rejectsWithdrawalAmount, selectedMintId, t],
+    [mode, recordWithdrawalRefusal, rejectsWithdrawalAmount, selectedMintId],
   );
 
   const presentMeltQuote = useCallback((quote: MeltQuoteResponse, invoice: string) => {
@@ -654,14 +672,12 @@ export function useDepositWithdrawState(
 
   /** Read the pay request of an address or LNURL and open its amount step. */
   const openAddressAmountStep = useCallback(
-    async (text: string, walletId: string | null): Promise<void> => {
+    async (target: LnurlPayTarget, walletId: string): Promise<boolean> => {
       setIsLoading(true);
       setError(null);
       try {
-        const target = parseLnurlPayTarget(text);
-        if (target === null) return;
         const request = await resolveLnurlPay(target);
-        if (walletId !== null && !isWalletScopeActive(walletId)) return;
+        if (!isWalletScopeActive(walletId)) return false;
         setResolvedAddress({ target, request });
         // A service with one allowed amount fixes the amount.
         setAmountString(
@@ -670,8 +686,10 @@ export function useDepositWithdrawState(
             : "",
         );
         setCurrentView("pay-lightning-amount");
+        return true;
       } catch (e) {
-        if (walletId === null || isWalletScopeActive(walletId)) setError(lnurlErrorMessage(e, t));
+        if (isWalletScopeActive(walletId)) setError(lnurlErrorMessage(e, t));
+        return false;
       } finally {
         setIsLoading(false);
       }
@@ -679,11 +697,54 @@ export function useDepositWithdrawState(
     [t],
   );
 
-  const onContinueAddress = useCallback(() => {
+  /**
+   * Read scanned, pasted, or typed Lightning text and open its next step.
+   * Returns false when the text shows an error instead.
+   */
+  const openLightningPayment = useCallback(
+    async (text: string, walletId: string): Promise<boolean> => {
+      setError(null);
+      const input = normalizeLightningPaymentInput(text);
+      switch (input.kind) {
+        case "bolt11":
+          setIsLoading(true);
+          try {
+            const quote = await quoteWithdrawalInvoice(input.invoice);
+            if (!isWalletScopeActive(walletId) || quote === null) return false;
+            presentMeltQuote(quote, input.invoice);
+            return true;
+          } catch (e) {
+            if (isWalletScopeActive(walletId)) setError(withdrawalErrorMessage(e, t));
+            return false;
+          } finally {
+            setIsLoading(false);
+          }
+        case "lnurl-pay":
+          return openAddressAmountStep(input.target, walletId);
+        case "invalid-address":
+          setError(t("deposit.lnurlInvalidAddress"));
+          return false;
+        case "on-chain":
+          setError(t("deposit.onchainNotSupported"));
+          return false;
+        case "unrecognized":
+          setError(t("deposit.unrecognizedPaymentInput"));
+          return false;
+        default:
+          return assertNever(input);
+      }
+    },
+    [openAddressAmountStep, presentMeltQuote, quoteWithdrawalInvoice, t],
+  );
+
+  const onContinueLightning = useCallback(() => {
     const walletId = activeWalletId();
-    if (walletId !== null && !isWalletScopeActive(walletId)) return;
-    void openAddressAmountStep(lightningInput, walletId);
-  }, [lightningInput, openAddressAmountStep]);
+    if (walletId === null || !isWalletScopeActive(walletId)) {
+      setError(t("wallet.unavailable"));
+      return;
+    }
+    void openLightningPayment(lightningInput, walletId);
+  }, [lightningInput, openLightningPayment, t]);
 
   const onRequestAddressInvoice = useCallback(async () => {
     if (resolvedAddress === null || amountMsat <= 0 || withdrawalInvoiceError !== null) return;
@@ -726,66 +787,79 @@ export function useDepositWithdrawState(
     });
   }, [onCreateInvoice, stopActiveMintQuote]);
 
-  const onPaste = useCallback(async () => {
-    const walletId = activeWalletId();
-    setError(null);
-    try {
-      const text = await navigator.clipboard.readText();
-      if (!text) return;
-      if (walletId !== null && !isWalletScopeActive(walletId)) return;
-
-      // Detect if it's an ecash token or a lightning invoice
-      if (currentView === "deposit-ecash") {
-        if (walletId === null) throw new Error("The active wallet is unavailable.");
-        setIsLoading(true);
-        const received = await ingressReceiveCashuToken(text, "paste");
-        const receivedBaseAsset = received.baseAsset;
+  /** Receive a scanned, pasted, or typed Cashu token. Returns false on an error. */
+  const receiveEcash = useCallback(
+    async (text: string, source: "paste" | "scan"): Promise<boolean> => {
+      const walletId = activeWalletId();
+      if (walletId === null || !isWalletScopeActive(walletId)) {
+        setError(t("wallet.unavailable"));
+        return false;
+      }
+      setError(null);
+      setIsLoading(true);
+      try {
+        const received = await ingressReceiveCashuToken(text.trim(), source);
         useActivityLogStore.getState().addActivity({
           walletId,
           type: "deposit",
-          baseAsset: receivedBaseAsset,
+          baseAsset: received.baseAsset,
           amountSubunits: received.amountSubunits,
           status: "completed",
         });
-        if (!isWalletScopeActive(walletId)) return;
-        toastNewMintIfAdded(received);
-        setIsLoading(false);
+        if (!isWalletScopeActive(walletId)) return false;
+        toastNewMintIfAdded(received, t);
         setSuccessAmountMsat(received.amountSubunits);
-        setSuccessBaseAsset(receivedBaseAsset);
+        setSuccessBaseAsset(received.baseAsset);
         setCurrentView("success");
-      } else if (currentView === "pay-lightning") {
-        setLightningInput(text);
-        // Auto-create melt quote if it looks like a bolt11 invoice
-        if (text.toLowerCase().startsWith("lnbc") || text.toLowerCase().startsWith("lntb")) {
-          if (walletId === null) throw new Error("The active wallet is unavailable.");
-          setIsLoading(true);
-          const quote = await quoteWithdrawalInvoice(text);
-          if (!isWalletScopeActive(walletId) || quote === null) return;
-          presentMeltQuote(quote, text);
-          setIsLoading(false);
-        } else {
-          await openAddressAmountStep(text, walletId);
-        }
+        return true;
+      } catch (e) {
+        if (isWalletScopeActive(walletId)) setError(walletOperationErrorMessage(e, t));
+        return false;
+      } finally {
+        setIsLoading(false);
       }
-    } catch (e) {
-      if (walletId === null || isWalletScopeActive(walletId)) {
-        setError(
-          currentView === "pay-lightning" ? withdrawalErrorMessage(e, t) : (e as Error).message,
-        );
-      }
-      setIsLoading(false);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [currentView, openAddressAmountStep, presentMeltQuote, quoteWithdrawalInvoice, t]);
+    },
+    [t],
+  );
 
-  const onSendEcash = useCallback(async () => {
-    if (amountSats <= 0) return;
-    const walletId = activeWalletId();
-    if (walletId === null || !isWalletScopeActive(walletId)) {
-      setError("The active wallet is unavailable.");
+  const onReceiveEcashText = useCallback(
+    (text: string) => {
+      if (text.trim() !== "") void receiveEcash(text, "paste");
+    },
+    [receiveEcash],
+  );
+
+  const onPaste = useCallback(async () => {
+    setError(null);
+    let text: string;
+    try {
+      text = await readClipboardText();
+    } catch (e) {
+      setError(walletOperationErrorMessage(e, t));
       return;
     }
+    if (!text) return;
+    if (currentView === "deposit-ecash") {
+      await receiveEcash(text, "paste");
+    } else if (currentView === "pay-lightning") {
+      setLightningInput(text);
+      const walletId = activeWalletId();
+      if (walletId === null || !isWalletScopeActive(walletId)) {
+        setError(t("wallet.unavailable"));
+        return;
+      }
+      await openLightningPayment(text, walletId);
+    }
+  }, [currentView, openLightningPayment, receiveEcash, t]);
+
+  const onSendEcash = useCallback(async () => {
+    if (amountSats <= 0 || sendInflightRef.current) return;
+    const walletId = activeWalletId();
+    if (walletId === null || !isWalletScopeActive(walletId)) {
+      setError(t("wallet.unavailable"));
+      return;
+    }
+    sendInflightRef.current = true;
     setIsLoading(true);
     setError(null);
     try {
@@ -794,16 +868,24 @@ export function useDepositWithdrawState(
         mintUrl: selectedMintId,
       });
       if (transfer.token === null) throw new Error("Withdrawal token was not durably admitted");
+      recordBearerWithdrawalActivity(walletId, transfer);
       if (!isWalletScopeActive(walletId)) return;
       setBearerWithdrawal(transfer);
       setEcashToken(transfer.token.encodedToken);
       setCurrentView("token-display");
     } catch (e) {
-      if (isWalletScopeActive(walletId)) setError((e as Error).message);
+      if (isWalletScopeActive(walletId)) setError(walletOperationErrorMessage(e, t));
     } finally {
+      sendInflightRef.current = false;
       setIsLoading(false);
     }
-  }, [amountSats, amountString, selectedMintId]);
+  }, [amountSats, amountString, selectedMintId, t]);
+
+  const onShowPendingToken = useCallback(() => {
+    if (bearerWithdrawal === null || !isCompleteBearerToken(bearerWithdrawal)) return;
+    setEcashToken(bearerWithdrawal.token!.encodedToken);
+    setCurrentView("token-display");
+  }, [bearerWithdrawal]);
 
   const onAcknowledgeEcashHandoff = useCallback(() => {
     if (bearerWithdrawal?.token == null || currentView !== "token-display") return;
@@ -831,6 +913,7 @@ export function useDepositWithdrawState(
     setIsLoading(true);
     try {
       const classified = await reclaimBrowserBearerWithdrawal({ transfer: bearerWithdrawal });
+      recordBearerWithdrawalActivity(walletId, classified);
       if (!isWalletScopeActive(walletId)) return;
       setBearerWithdrawal(classified);
       switch (classified.deliveryState) {
@@ -873,39 +956,18 @@ export function useDepositWithdrawState(
         setBearerWithdrawal(persisted);
         if (persisted.deliveryState !== "delivery-pending") setEcashToken(null);
       }
-      setError((reason as Error).message);
+      setError(walletOperationErrorMessage(reason, t));
     } finally {
       setIsLoading(false);
     }
   }, [bearerWithdrawal, t]);
 
-  const onLightningInputChange = useCallback(
-    async (value: string) => {
-      const walletId = activeWalletId();
-      if (walletId !== null && !isWalletScopeActive(walletId)) return;
-      setLightningInput(value);
-      // Auto-create melt quote when a bolt11 invoice is detected
-      const trimmed = value.trim().toLowerCase();
-      if (trimmed.startsWith("lnbc") || trimmed.startsWith("lntb")) {
-        if (walletId === null) {
-          setError("The active wallet is unavailable.");
-          return;
-        }
-        setIsLoading(true);
-        setError(null);
-        try {
-          const quote = await quoteWithdrawalInvoice(value.trim());
-          if (!isWalletScopeActive(walletId) || quote === null) return;
-          presentMeltQuote(quote, value.trim());
-        } catch (e) {
-          if (isWalletScopeActive(walletId)) setError(withdrawalErrorMessage(e, t));
-        } finally {
-          setIsLoading(false);
-        }
-      }
-    },
-    [presentMeltQuote, quoteWithdrawalInvoice, t],
-  );
+  // Typed text is read only on Continue. A quote per keystroke would show
+  // mint errors for an incomplete invoice.
+  const onLightningInputChange = useCallback((value: string) => {
+    setLightningInput(value);
+    setError(null);
+  }, []);
 
   const onConfirmMelt = useCallback(async () => {
     if (!meltQuote || meltPending) return;
@@ -928,15 +990,8 @@ export function useDepositWithdrawState(
         return;
       }
 
+      // The durable melt records the withdrawal activity once, also after recovery.
       const amountMsat = amountToNumber(meltQuote.amount);
-      useActivityLogStore.getState().addActivity({
-        walletId,
-        type: "withdrawal",
-        baseAsset: "sat",
-        amountSubunits: amountMsat,
-        status: "completed",
-        lightningInvoice: meltInvoice ?? lightningInput,
-      });
       if (!isWalletScopeActive(walletId)) return;
       setSuccessAmountMsat(amountMsat);
       setSuccessBaseAsset("sat");
@@ -950,7 +1005,7 @@ export function useDepositWithdrawState(
     } finally {
       setMeltIsPaying(false);
     }
-  }, [lightningInput, meltInvoice, meltPending, meltQuote, selectedMintId, t]);
+  }, [meltPending, meltQuote, selectedMintId, t]);
 
   const onScan = useCallback(() => {
     scanReturnViewRef.current = currentView;
@@ -961,90 +1016,34 @@ export function useDepositWithdrawState(
     async (data: string) => {
       setError(null);
       const trimmed = data.trim();
-
-      // Detect cashu token
+      const returnToScanSource = () => setCurrentView(scanReturnViewRef.current);
       if (trimmed.toLowerCase().startsWith("cashu")) {
-        const walletId = activeWalletId();
-        if (walletId === null || !isWalletScopeActive(walletId)) {
-          setError("The active wallet is unavailable.");
-          return;
-        }
-        setIsLoading(true);
-        try {
-          const received = await ingressReceiveCashuToken(trimmed, "scan");
-          const receivedBaseAsset = received.baseAsset;
-          useActivityLogStore.getState().addActivity({
-            walletId,
-            type: "deposit",
-            baseAsset: receivedBaseAsset,
-            amountSubunits: received.amountSubunits,
-            status: "completed",
-          });
-          if (!isWalletScopeActive(walletId)) return;
-          toastNewMintIfAdded(received);
-          setSuccessAmountMsat(received.amountSubunits);
-          setSuccessBaseAsset(receivedBaseAsset);
-          setCurrentView("success");
-        } catch (e) {
-          if (isWalletScopeActive(walletId)) {
-            setError((e as Error).message);
-            setCurrentView(scanReturnViewRef.current);
-          }
-        } finally {
-          setIsLoading(false);
-        }
+        if (!(await receiveEcash(trimmed, "scan"))) returnToScanSource();
         return;
       }
-
-      // Detect bolt11 invoice
-      if (trimmed.toLowerCase().startsWith("lnbc") || trimmed.toLowerCase().startsWith("lntb")) {
-        const walletId = activeWalletId();
-        if (walletId === null || !isWalletScopeActive(walletId)) {
-          setError("The active wallet is unavailable.");
-          return;
-        }
-        setIsLoading(true);
-        try {
-          const quote = await quoteWithdrawalInvoice(trimmed);
-          if (!isWalletScopeActive(walletId)) return;
-          setLightningInput(trimmed);
-          if (quote === null) {
-            setCurrentView(scanReturnViewRef.current);
-            return;
-          }
-          presentMeltQuote(quote, trimmed);
-        } catch (e) {
-          if (isWalletScopeActive(walletId)) {
-            setError(withdrawalErrorMessage(e, t));
-            setCurrentView(scanReturnViewRef.current);
-          }
-        } finally {
-          setIsLoading(false);
-        }
-        return;
-      }
-
-      // Detect payment request
       if (trimmed.toLowerCase().startsWith("creq")) {
-        // TODO: handle paying a scanned payment request
-        setError("Paying payment requests from scan is not yet supported");
-        setCurrentView(scanReturnViewRef.current);
+        setError(t("deposit.paymentRequestScanUnsupported"));
+        returnToScanSource();
         return;
       }
-
-      // Detect a Lightning address or LNURL
-      if (lightningAddressOf(trimmed) !== null) {
-        setLightningInput(trimmed);
-        setCurrentView(scanReturnViewRef.current);
-        await openAddressAmountStep(trimmed, activeWalletId());
+      if (normalizeLightningPaymentInput(trimmed).kind === "unrecognized") {
+        setError(t("deposit.unrecognizedQr"));
+        returnToScanSource();
         return;
       }
-
-      // Unknown format
-      setError("Unrecognized QR code format");
-      setCurrentView(scanReturnViewRef.current);
+      const walletId = activeWalletId();
+      if (walletId === null || !isWalletScopeActive(walletId)) {
+        setError(t("wallet.unavailable"));
+        returnToScanSource();
+        return;
+      }
+      setLightningInput(trimmed);
+      // The scanner shows its loading state until the next step opens.
+      if (!(await openLightningPayment(trimmed, walletId)) && isWalletScopeActive(walletId)) {
+        returnToScanSource();
+      }
     },
-    [openAddressAmountStep, presentMeltQuote, quoteWithdrawalInvoice, t],
+    [openLightningPayment, receiveEcash, t],
   );
 
   const onRequest = useCallback(async () => {
@@ -1061,9 +1060,9 @@ export function useDepositWithdrawState(
       // gets an entry keyed by this id.
       setPendingRequestId(paymentRequest.id);
     } catch (e) {
-      setError((e as Error).message);
+      setError(walletOperationErrorMessage(e, t));
     }
-  }, [selectedMintId]);
+  }, [selectedMintId, t]);
 
   const onBack = useCallback(() => {
     if (currentView === "scanner") {
@@ -1097,13 +1096,14 @@ export function useDepositWithdrawState(
     lightningAddress,
     withdrawalInvoiceError,
     isLoading,
-    error,
+    error: error ?? (invoiceCheckFailing ? t("deposit.invoiceStatusRetrying") : null),
     bolt11,
     invoiceStatus,
     invoiceExpiresAtSec,
     ecashToken,
     bearerWithdrawal,
     meltQuote,
+    meltInvoice,
     meltIsPaying,
     meltPending,
     paymentRequestEncoded,
@@ -1118,13 +1118,15 @@ export function useDepositWithdrawState(
     onSendEcash,
     onReclaimEcash,
     onAcknowledgeEcashHandoff,
+    onShowPendingToken,
     onPaste,
+    onReceiveEcashText,
     onScan,
     onRequest,
     onScanQR: onScan,
     onScanResult,
     onLightningInputChange,
-    onContinueAddress,
+    onContinueLightning,
     onRequestAddressInvoice,
     onConfirmMelt,
     onBack,
@@ -1145,14 +1147,24 @@ function parseDisplayAmountMsat(value: string): number {
 
 /** The msat amount of a BOLT11 invoice, or null when the text has no readable amount. */
 function lightningInvoiceAmountMsat(text: string): number | null {
-  const invoice = text.trim();
-  if (!/^ln(bc|tb)/i.test(invoice)) return null;
+  const input = normalizeLightningPaymentInput(text);
+  if (input.kind !== "bolt11") return null;
   try {
-    return bolt11InvoiceAmountMsat(invoice);
+    return bolt11InvoiceAmountMsat(input.invoice);
   } catch {
     // The mint validates the invoice when it quotes the payment.
     return null;
   }
+}
+
+/** True when every proof of the retained bearer token is still unspent. */
+function isCompleteBearerToken(transfer: DurableOutgoingCashuTransfer): boolean {
+  const token = transfer.token;
+  return (
+    token !== null &&
+    token.unspentProofs !== null &&
+    token.unspentProofs.length === token.proofs.length
+  );
 }
 
 function addressAccepts(request: LnurlPayRequest, amountMsat: number): boolean {
@@ -1161,16 +1173,6 @@ function addressAccepts(request: LnurlPayRequest, amountMsat: number): boolean {
 
 function formatMsatAsSats(amountMsat: number): string {
   return (amountMsat / 1_000).toLocaleString(undefined, { maximumFractionDigits: 3 });
-}
-
-/** The display text of a Lightning address or LNURL, or null for other text. */
-function lightningAddressOf(text: string): string | null {
-  try {
-    return parseLnurlPayTarget(text)?.display ?? null;
-  } catch {
-    // An invalid address shows its error when the user continues.
-    return text.trim() === "" ? null : text.trim();
-  }
 }
 
 /** A withdrawal error before the payment is sent. Transport text is not shown. */
