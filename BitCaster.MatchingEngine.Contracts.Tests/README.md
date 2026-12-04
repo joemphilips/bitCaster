@@ -23,7 +23,7 @@ cd BitCaster.MatchingEngine.Contracts.Tests
 /tmp/bitcaster-contracts-stryker/dotnet-stryker -f stryker-config.json
 ```
 
-The profile targets the handwritten enum converter on `net10.0`.
+The profile targets the handwritten enum converter on `net11.0`.
 It uses one worker and stops if the initial test fails.
 Reports are in `StrykerOutput/<run>/reports/`. This directory is not tracked.
 The score does not block the run. Review survivors before changing tests.
