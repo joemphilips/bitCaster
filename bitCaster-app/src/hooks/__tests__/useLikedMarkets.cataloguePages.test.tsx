@@ -5,7 +5,7 @@ import { useLikedMarketStateStore } from "@/lib/likedMarketClose";
 import { useBookmarkStore } from "@/stores/bookmarks";
 import { useNotificationsStore } from "@/stores/notifications";
 import { useLikedMarketCloseReconcile } from "../useLikedMarketCloseReconcile";
-import { useLikedMarkets } from "../useLikedMarkets";
+import { useLikedMarkets, useLikedMarketsCache } from "../useLikedMarkets";
 
 // Engine catalogue bounds from the public contract: at most 100 IDs per
 // query, `page_size` in [1, 50] with a default of 20. A filtered query returns
@@ -83,6 +83,7 @@ beforeEach(() => {
   localStorage.clear();
   useBookmarkStore.setState({ markets: [...bookmarkIds] });
   useLikedMarketStateStore.setState({ states: {} });
+  useLikedMarketsCache.setState({ markets: null });
   useNotificationsStore.setState({ items: [] });
 });
 
@@ -97,7 +98,7 @@ describe("liked markets beyond one engine catalogue page", () => {
     const { result } = renderHook(() => useLikedMarkets());
     await waitFor(() => expect(result.current.loading).toBe(false));
 
-    expect(result.current.error).toBeNull();
+    expect(result.current.error).toBe(false);
     expect(result.current.markets.length).toBe(BOOKMARK_COUNT);
     expect(result.current.markets.map((market) => market.id)).toEqual(bookmarkIds);
   });

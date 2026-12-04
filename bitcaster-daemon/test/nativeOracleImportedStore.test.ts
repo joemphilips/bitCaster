@@ -19,6 +19,7 @@ import {
   nativeOraclePublicationRecord,
 } from '../src/nativeOracleCreationStore.ts'
 import { createNativeOracleHelperAdapter } from '../src/nativeOracleHelper.ts'
+import { nativeOracleMint } from './support/nativeOracleMint.ts'
 import {
   publishNativeMarketOutcome,
   retryNativeMarketPublication,
@@ -44,7 +45,6 @@ const realHelper = {
       ? 'Set BITCASTER_TEST_NATIVE_ORACLE_HELPER to the explicit prebuilt native helper.'
       : false,
 }
-const relayOnly = { engineDelivery: 'relay-only' as const }
 
 async function fixture(eventId: string): Promise<OracleBackupRecord> {
   const nonceSeedHex = '02'.repeat(32)
@@ -117,8 +117,9 @@ function ports(
   directory: string,
   hooks: Partial<NativeOraclePublicationPorts> = {},
 ): NativeOraclePublicationPorts {
+  const store = createNativeOracleCreationStore(directory)
   return {
-    store: createNativeOracleCreationStore(directory),
+    store,
     helper,
     async readSigner() {
       return { secretKeyHex: signer, nonceSeedHex: '03'.repeat(32) }
@@ -126,11 +127,10 @@ function ports(
     async publishRelay(eventJson) {
       return { eventId: JSON.parse(eventJson).id }
     },
-    async submitEvent() {
-      throw new Error('Engine must not run in relay-only mode.')
-    },
-    async readResolution() {
-      throw new Error('Engine must not run in relay-only mode.')
+    // The mint shows no result, so the oracle can sign. It does not record the submission.
+    readMintRecord: nativeOracleMint(store).readMintRecord,
+    async submitMintAttestation() {
+      throw new Error('The mint is unavailable.')
     },
     ...hooks,
   }
@@ -215,8 +215,6 @@ test(
         ports(directory),
         backup.conditionId,
         chosen,
-        undefined,
-        relayOnly,
       )
       assert.equal(published.record.relayPublished, true)
       const verified = await helper.verifyEnum({
@@ -239,7 +237,6 @@ test(
           },
         }),
         backup.conditionId,
-        relayOnly,
       )
       assert.equal(retry.record.attestation!.eventJson, published.record.attestation!.eventJson)
       await cold.importBackup(backup, helper)
@@ -274,7 +271,6 @@ test(
         backup.conditionId,
         'Yes',
         'Test explanation.',
-        relayOnly,
       )
       await commitTerminalBackup(store, backup.conditionId)
       terminal = await createNativeOracleCreationStore(directory).exportBackup(
@@ -304,7 +300,6 @@ test(
           },
         }),
         backup.conditionId,
-        relayOnly,
       )
       assert.equal(result.record.attestation!.eventJson, terminal.authority.attestationEventJson)
       await assert.rejects(store.importBackup(backup, helper), /conflict/)
@@ -429,8 +424,6 @@ test(
         }),
         conditionId,
         'Yes',
-        undefined,
-        relayOnly,
       )
       await commitTerminalBackup(store, conditionId)
       assert.ok(
@@ -561,7 +554,6 @@ test(
           },
         }),
         backup.conditionId,
-        relayOnly,
       )
       assert.equal(delivered, retained)
       assert.equal(
@@ -574,24 +566,18 @@ test(
 )
 
 test(
-  'real SQLite terminal relay-only restore later synchronizes the exact artifact without a signer',
+  'real SQLite terminal restore later records the exact artifact at the mint without a signer',
   realHelper,
   async () => {
     const backup = await fixture('later-engine')
     await withProfile(async (directory) => {
       const store = createNativeOracleCreationStore(directory)
       await store.importBackup(backup, helper)
-      const relay = await publishNativeMarketOutcome(
-        ports(directory),
-        backup.conditionId,
-        'Yes',
-        undefined,
-        relayOnly,
-      )
+      const relay = await publishNativeMarketOutcome(ports(directory), backup.conditionId, 'Yes')
       const exact = relay.record.attestation!.eventJson
       assert.equal(relay.record.engineEvidence, null)
       await commitTerminalBackup(store, backup.conditionId)
-      let submissions = 0
+      const mint = nativeOracleMint(store)
       const syncPorts = ports(directory, {
         async readSigner() {
           throw new Error('Terminal exact synchronization cannot sign.')
@@ -599,63 +585,16 @@ test(
         async publishRelay() {
           throw new Error('Confirmed relay artifact does not need another publication.')
         },
-        async submitEvent(conditionId, eventJson) {
-          submissions++
-          assert.equal(conditionId, backup.conditionId)
-          assert.equal(eventJson, exact)
-        },
-        async readResolution(conditionId) {
-          const saved =
-            (await createNativeOracleCreationStore(directory).readAuthorityByConditionId(
-              conditionId,
-            ))!
-          const checked = await helper.verifyEnum({
-            eventId: saved.eventId,
-            oraclePublicKeyHex: saved.creatorPublicKeyHex,
-            chosenOutcome: saved.chosenOutcome!,
-            announcementTlvHex: saved.announcement!.announcementTlvHex,
-            announcementNostrEventJson: saved.announcement!.announcementNostrEventJson,
-            attestationHex: saved.attestation!.attestationHex,
-            attestationNostrEventJson: saved.attestation!.attestationNostrEventJson,
-          })
-          const { created_at, ...event } = JSON.parse(saved.attestation!.attestationNostrEventJson)
-          return {
-            conditionId,
-            attestedOutcome: saved.chosenOutcome,
-            attestationEvent: { ...event, createdAt: created_at },
-            registeredAuthority: {
-              eventId: saved.eventId,
-              outcomes: ['Yes', 'No'],
-              threshold: 1,
-              oracles: [
-                {
-                  oraclePublicKey: owner,
-                  noncePoint: checked.noncePointHex,
-                  announcementIdentity: createHash('sha256')
-                    .update(Buffer.from(saved.announcement!.announcementTlvHex, 'hex'))
-                    .digest('hex'),
-                },
-              ],
-            },
-            oracleWitness: {
-              oracle_sigs: [
-                {
-                  oracle_pubkey: owner,
-                  oracle_sig: checked.oracleSignatureHex,
-                  outcome: saved.chosenOutcome,
-                },
-              ],
-            },
-          }
-        },
+        readMintRecord: mint.readMintRecord,
+        submitMintAttestation: mint.submitMintAttestation,
       })
       const synced = await retryNativeMarketPublication(syncPorts, backup.conditionId)
       assert.ok(synced.record.engineEvidence)
       assert.equal(synced.record.attestation!.eventJson, exact)
-      assert.equal(submissions, 1)
+      assert.equal(mint.submissions.length, 1)
       const retry = await retryNativeMarketPublication(syncPorts, backup.conditionId)
       assert.ok(retry.record.engineEvidence)
-      assert.equal(submissions, 1)
+      assert.equal(mint.submissions.length, 1)
       const cold = await createNativeOracleCreationStore(directory).readAuthorityByConditionId(
         backup.conditionId,
       )

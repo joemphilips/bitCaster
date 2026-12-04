@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -25,11 +24,13 @@ import {
   type NativeOraclePublicationPorts,
 } from '../src/nativeOraclePublicationCoordinator.ts'
 import { createDaemonStateSqliteSession } from '../src/stateSqlite.ts'
+import { createOracleBackupEvent, decryptOracleBackupEvent } from '@bitcaster-market/client-sdk'
 import {
-  BitcasterEngineClient,
-  createOracleBackupEvent,
-  decryptOracleBackupEvent,
-} from '@bitcaster-market/client-sdk'
+  createMintAttestationSubmission,
+  submitConditionAttestation,
+  type ConditionResolution,
+} from '@bitcaster-market/client-sdk/conditionResolution'
+import { MINT_URL, nativeOracleMint } from './support/nativeOracleMint.ts'
 
 const input: NativeMarketCreationInput = {
   registration: { requiredFeeMsat: 0 },
@@ -472,22 +473,13 @@ test(
   },
 )
 
-interface ResolutionFixture {
-  attestedOutcome: string
-  attestationEvent: { createdAt: number; tags: string[][]; pubkey: string }
-  registeredAuthority: {
-    eventId: string
-    oracles: { noncePoint: string; announcementIdentity: string }[]
-  }
-  oracleWitness: { oracle_sigs: { oracle_sig: string }[] }
-}
-
 async function withPublication(
   run: (
     ports: NativeOraclePublicationPorts,
     conditionId: string,
     directory: string,
     calls: { signed: number; submitted: number; relayed: string[] },
+    mint: ReturnType<typeof nativeOracleMint>,
   ) => Promise<void>,
 ) {
   await withFixture(async (deps, directory) => {
@@ -505,6 +497,7 @@ async function withPublication(
     }
     const prepared = await prepareNativeMarketOracle({ ...deps, helper }, input)
     const conditionId = prepared.record.announcement!.conditionId
+    const mint = nativeOracleMint(deps.store)
     const ports: NativeOraclePublicationPorts = {
       store: deps.store,
       helper,
@@ -523,59 +516,14 @@ async function withPublication(
         calls.relayed.push(eventJson)
         return { eventId: JSON.parse(eventJson).id }
       },
-      async submitEvent(id, eventJson) {
+      readMintRecord: mint.readMintRecord,
+      async submitMintAttestation(id, witness) {
         calls.submitted++
         assert.equal(id, conditionId)
-        const saved = await createNativeOracleCreationStore(directory).readByConditionId(id)
-        assert.equal(saved?.attestation?.attestationNostrEventJson, eventJson)
-        return { result: 'Closed' }
-      },
-      async readResolution(id) {
-        const saved = (await createNativeOracleCreationStore(directory).readByConditionId(id))!
-        if (saved.attestation === null) return null
-        const announcement = saved.announcement!
-        const attestation = saved.attestation
-        const verified = await helper.verifyEnum({
-          eventId: saved.eventId,
-          oraclePublicKeyHex: saved.creatorPublicKeyHex,
-          chosenOutcome: saved.chosenOutcome!,
-          announcementTlvHex: announcement.announcementTlvHex,
-          announcementNostrEventJson: announcement.announcementNostrEventJson,
-          attestationHex: attestation.attestationHex,
-          attestationNostrEventJson: attestation.attestationNostrEventJson,
-        })
-        const { created_at, ...event } = JSON.parse(attestation.attestationNostrEventJson)
-        return {
-          conditionId: id,
-          attestedOutcome: saved.chosenOutcome,
-          attestationEvent: { ...event, createdAt: created_at },
-          registeredAuthority: {
-            eventId: saved.eventId,
-            outcomes: ['Yes', 'No'],
-            threshold: 1,
-            oracles: [
-              {
-                oraclePublicKey: saved.creatorPublicKeyHex,
-                noncePoint: verified.noncePointHex,
-                announcementIdentity: createHash('sha256')
-                  .update(Buffer.from(announcement.announcementTlvHex, 'hex'))
-                  .digest('hex'),
-              },
-            ],
-          },
-          oracleWitness: {
-            oracle_sigs: [
-              {
-                oracle_pubkey: saved.creatorPublicKeyHex,
-                oracle_sig: verified.oracleSignatureHex,
-                outcome: saved.chosenOutcome,
-              },
-            ],
-          },
-        }
+        return mint.submitMintAttestation(id, witness)
       },
     }
-    await run(ports, conditionId, directory, calls)
+    await run(ports, conditionId, directory, calls, mint)
   })
 }
 
@@ -651,11 +599,19 @@ test(
   realCrypto,
   async () => {
     await withPublication(async (ports, conditionId, _directory, calls) => {
+      // Each mint result, also the same outcome, and a failed read refuse a first signature.
+      const recorded = (state: ConditionResolution['state']) => async () =>
+        ({ conditionId, state }) as ConditionResolution
       const observations = [
-        async () => ({ conditionId, attestedOutcome: 'Yes' }),
-        async () => ({ conditionId, attestedOutcome: 'No' }),
+        recorded({
+          status: 'resolved',
+          attestedOutcome: 'Yes',
+          oracleWitness: { oracle_sigs: [] },
+        }),
+        recorded({ status: 'unverified', reportedOutcome: 'No', reason: 'missing' }),
+        recorded({ status: 'refused', mintStatus: 'expired' }),
         async () => {
-          throw new Error('engine unavailable')
+          throw new Error('mint unavailable')
         },
       ]
       let choices = 0
@@ -676,10 +632,10 @@ test(
           return ports.readSigner()
         },
       }
-      for (const readResolution of observations) {
+      for (const readMintRecord of observations) {
         await assert.rejects(
           publishNativeMarketOutcome(
-            { ...guarded, readResolution },
+            { ...guarded, readMintRecord },
             conditionId,
             'Yes',
             'New draft',
@@ -691,9 +647,9 @@ test(
         assert.equal(saved.explanationDraft, null)
       }
       await ports.store.chooseAuthorityOutcome(conditionId, 'Yes', 'Original draft')
-      for (const readResolution of observations) {
+      for (const readMintRecord of observations) {
         await assert.rejects(
-          retryNativeMarketPublication({ ...guarded, readResolution }, conditionId),
+          retryNativeMarketPublication({ ...guarded, readMintRecord }, conditionId),
           /No new outcome was signed/,
         )
         const saved = (await ports.store.readAuthorityByConditionId(conditionId))!
@@ -711,50 +667,7 @@ test(
 )
 
 test(
-  'native explicit relay-only first signing stays offline and exact retries never sign again',
-  realCrypto,
-  async () => {
-    await withPublication(async (ports, conditionId, _directory, calls) => {
-      let reads = 0
-      const offline = {
-        ...ports,
-        readResolution: async () => {
-          reads++
-          throw new Error('engine unavailable')
-        },
-      }
-      const signed = await publishNativeMarketOutcome(offline, conditionId, 'Yes', undefined, {
-        engineDelivery: 'relay-only',
-      })
-      assert.equal(reads, 0)
-      assert.equal(calls.signed, 1)
-      assert.equal(calls.submitted, 0)
-      assert.equal(signed.record.relayPublished, true)
-      await assert.rejects(
-        publishNativeMarketOutcome(offline, conditionId, 'No', undefined, {
-          engineDelivery: 'relay-only',
-        }),
-        /conflicts/,
-      )
-      const retried = await retryNativeMarketPublication(
-        {
-          ...offline,
-          readSigner: async () => {
-            throw new Error('Exact retry must not read the signer')
-          },
-        },
-        conditionId,
-      )
-      assert.deepEqual(retried.record.attestation, signed.record.attestation)
-      assert.deepEqual(retried.failures, ['engine'])
-      assert.equal(calls.signed, 1)
-      assert.equal(reads, 1)
-    })
-  },
-)
-
-test(
-  'native engine evidence reuses verification without another helper process',
+  'native mint evidence needs no helper process beyond the artifact checks',
   realCrypto,
   async () => {
     await withPublication(async (ports, conditionId) => {
@@ -767,48 +680,85 @@ test(
       const result = await publishNativeMarketOutcome(ports, conditionId, 'Yes')
       assert.ok(result.record.engineEvidence)
       assert.equal(nativeOraclePublicationRpcResult(result).result, 'Closed')
-      // Two shared artifact checks, one engine fixture check, and one observed-evidence check.
-      assert.equal(verifications, 4)
+      // Two shared artifact checks. The mint record is verified by the SDK, not the helper.
+      assert.equal(verifications, 2)
     })
   },
 )
 
 test(
-  'native publication verifies the additive exact attestation through the real SDK read parser',
+  'native publication submits the decoded signature through the real SDK mint transport',
   realCrypto,
   async () => {
-    await withPublication(async (ports, conditionId) => {
-      const client = new BitcasterEngineClient({
-        baseUrl: 'https://engine.example',
-        fetchImpl: async () => {
-          const result = await ports.readResolution(conditionId)
-          return result === null ? new Response(null, { status: 404 }) : Response.json(result)
-        },
-      })
+    await withPublication(async (ports, conditionId, _directory, _calls, mint) => {
+      const posted: unknown[] = []
+      const fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+        assert.equal(String(url), `${MINT_URL}/v1/conditions/${conditionId}/attestation`)
+        const body = JSON.parse(String(init?.body))
+        posted.push(body)
+        await mint.submitMintAttestation(conditionId, body)
+        return Response.json(await mint.info(conditionId))
+      }) as typeof globalThis.fetch
       const result = await publishNativeMarketOutcome(
-        { ...ports, readResolution: (id) => client.getConditionAttestation(id) },
+        {
+          ...ports,
+          submitMintAttestation: (id, witness) =>
+            submitConditionAttestation({
+              conditionId: id,
+              mintUrl: MINT_URL,
+              allowInsecureLoopbackHttp: false,
+              oracleWitness: witness,
+              submit: createMintAttestationSubmission({
+                mintUrl: MINT_URL,
+                conditionId: id,
+                fetch,
+              }),
+            }),
+        },
         conditionId,
         'Yes',
       )
       assert.ok(result.record.engineEvidence)
       assert.equal(nativeOraclePublicationRpcResult(result).result, 'Closed')
       assert.deepEqual(result.failures, [])
+      const saved = (await ports.store.readByConditionId(conditionId))!
+      const verified = await ports.helper.verifyEnum({
+        eventId: saved.eventId,
+        oraclePublicKeyHex: saved.creatorPublicKeyHex,
+        chosenOutcome: 'Yes',
+        announcementTlvHex: saved.announcement!.announcementTlvHex,
+        announcementNostrEventJson: saved.announcement!.announcementNostrEventJson,
+        attestationHex: saved.attestation!.attestationHex,
+        attestationNostrEventJson: saved.attestation!.attestationNostrEventJson,
+      })
+      assert.deepEqual(posted, [
+        {
+          oracle_sigs: [
+            {
+              oracle_pubkey: saved.creatorPublicKeyHex,
+              oracle_sig: verified.oracleSignatureHex,
+              outcome: 'Yes',
+            },
+          ],
+        },
+      ])
     })
   },
 )
 
 test(
-  'native publication keeps relay success when engine evidence is unavailable and retries only engine',
+  'native publication keeps relay success when the mint record is unavailable and retries only the mint',
   realCrypto,
   async () => {
-    await withPublication(async (ports, conditionId, directory, calls) => {
+    await withPublication(async (ports, conditionId, directory, calls, mint) => {
       const failed = await publishNativeMarketOutcome(
         {
           ...ports,
-          readResolution: async () =>
-            (await ports.store.readAuthorityByConditionId(conditionId))?.attestation === null
-              ? null
-              : { result: 'Closed' },
+          // The mint answers without a record of the result.
+          submitMintAttestation: async (id) => {
+            calls.submitted++
+            return mint.readMintRecord(id)
+          },
         },
         conditionId,
         'Yes',
@@ -1044,43 +994,35 @@ test(
 )
 
 test(
-  'native engine verification rejects substituted signed fields, authority and witness',
+  'native mint record verification rejects another condition, authority, outcome or signature',
   realCrypto,
   async () => {
     await withPublication(async (ports, conditionId) => {
+      type Mutable = { -readonly [key in keyof ConditionResolution]: any }
       const mutations = [
-        (value: ResolutionFixture) => {
-          value.attestationEvent.createdAt++
+        (value: Mutable) => {
+          value.conditionId = 'ab'.repeat(32)
         },
-        (value: ResolutionFixture) => {
-          value.attestationEvent.tags = [['e', '00'.repeat(32)]]
-        },
-        (value: ResolutionFixture) => {
-          value.attestationEvent.pubkey = '00'.repeat(32)
-        },
-        (value: ResolutionFixture) => {
-          value.attestedOutcome = 'No'
-        },
-        (value: ResolutionFixture) => {
+        (value: Mutable) => {
           value.registeredAuthority.eventId = 'other'
         },
-        (value: ResolutionFixture) => {
-          value.registeredAuthority.oracles[0].noncePoint = '00'.repeat(32)
+        (value: Mutable) => {
+          value.state.attestedOutcome = 'No'
         },
-        (value: ResolutionFixture) => {
-          value.registeredAuthority.oracles[0].announcementIdentity = '00'.repeat(32)
+        (value: Mutable) => {
+          value.state.oracleWitness.oracle_sigs[0].oracle_sig = '00'.repeat(64)
         },
-        (value: ResolutionFixture) => {
-          value.oracleWitness.oracle_sigs[0].oracle_sig = '00'.repeat(64)
+        (value: Mutable) => {
+          value.state = { status: 'pending' }
         },
       ]
       for (const mutate of mutations) {
         const result = await publishNativeMarketOutcome(
           {
             ...ports,
-            readResolution: async (id) => {
-              const value = await ports.readResolution(id)
-              if (value !== null) mutate(value as ResolutionFixture)
+            submitMintAttestation: async (id, witness) => {
+              const value = structuredClone(await ports.submitMintAttestation(id, witness))
+              mutate(value as Mutable)
               return value
             },
           },

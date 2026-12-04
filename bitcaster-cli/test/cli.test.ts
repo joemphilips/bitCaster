@@ -1653,30 +1653,30 @@ test('market create and close reuse one canonical trusted engine URL', async () 
   }
 })
 
-test('market close requires trust for a different engine origin or base path', async () => {
+test('market close needs no engine trust, because the daemon sends the result to the mint', async () => {
   for (const engineUrl of ['https://other-engine.example', 'https://engine.example/api']) {
-    const home = await mkdtemp(join(tmpdir(), 'bitcaster-cli-trusted-engine-distinct-'))
+    const home = await mkdtemp(join(tmpdir(), 'bitcaster-cli-close-without-engine-'))
     try {
       await writeNativeConfigFixture(home, { engineUrl, mintUrl: 'https://mint.example' }, [
         'https://engine.example',
       ])
+      const command = { method: 'market.attest', params: { conditionId: 'cond-1', outcome: 'Yes' } }
       const env: NodeJS.ProcessEnv = {
         ...process.env,
         BITCASTER_DAEMON_HOME: home,
         BITCASTER_TEST_DAEMON_URL: 'http://daemon.test',
-        BITCASTER_TEST_FETCH_MODULE: daemonRpcFetchModule([]),
+        BITCASTER_TEST_FETCH_MODULE: daemonRpcFetchModule([
+          { command, response: { ok: true, result: { result: 'Closed' } } },
+        ]),
       }
       delete env.BITCASTER_TEST_ENGINE_URL
       delete env.BITCASTER_TEST_MINT_URL
 
-      await assert.rejects(
-        runCliWithEnv(['market', 'close', '--condition-id', 'cond-1', '--outcome', 'Yes'], env),
-        (err: unknown) => {
-          assert.equal((err as { code?: unknown }).code, 3)
-          assert.match((err as { stderr?: string }).stderr ?? '', /without --trust-engine-url/)
-          return true
-        },
+      const result = await runCliWithEnv(
+        ['market', 'close', '--condition-id', 'cond-1', '--outcome', 'Yes'],
+        env,
       )
+      assert.deepEqual(JSON.parse(result.stdout), { ok: true, result: { result: 'Closed' } })
       const config = JSON.parse(await readFile(join(home, 'config.json'), 'utf8')) as {
         cli: { trustedEngineUrls: string[] }
       }
@@ -1685,6 +1685,20 @@ test('market close requires trust for a different engine origin or base path', a
       await rm(home, { recursive: true, force: true })
     }
   }
+})
+
+test('market close refuses the removed --relay-only option before RPC', async () => {
+  await assert.rejects(
+    runCliWithEnv(
+      ['market', 'close', '--condition-id', 'cond-1', '--outcome', 'Yes', '--relay-only'],
+      { ...process.env, BITCASTER_TEST_FETCH_MODULE: daemonRpcFetchModule([]) },
+    ),
+    (error: unknown) =>
+      /unknown option '--relay-only'/.test(
+        String((error as { stdout?: string }).stdout) +
+          String((error as { stderr?: string }).stderr),
+      ),
+  )
 })
 
 test('bitcaster-cli config list does not rewrite already sanitized config', async () => {
@@ -5160,7 +5174,7 @@ test('native resolution status uses the existing daemon RPC family without socke
     conditionId: 'cond-1',
     chosenOutcome: 'Yes',
     relayPublished: false,
-    engineSynchronized: true,
+    mintRecorded: true,
   }
   const result = await runCliWithEnv(['market', 'resolution-status', 'cond-1'], {
     ...process.env,
@@ -6656,28 +6670,11 @@ test('oracle backup CLI invokes authenticated local RPCs with exact frozen param
   }
 })
 
-test('market close relay-only skips engine trust and preflight and forwards exact retry republication', async () => {
+test('market close forwards an exact retry republication without an engine', async () => {
   for (const [flags, command] of [
+    [['--retry'], { method: 'market.attestation-retry', params: { conditionId: 'cond-1' } }],
     [
-      ['--outcome', 'Yes', '--relay-only'],
-      {
-        method: 'market.attest',
-        params: { conditionId: 'cond-1', outcome: 'Yes', relayOnly: true },
-      },
-    ],
-    [
-      ['--retry', '--relay-only'],
-      { method: 'market.attestation-retry', params: { conditionId: 'cond-1', relayOnly: true } },
-    ],
-    [
-      ['--retry', '--republish', '--relay-only'],
-      {
-        method: 'market.attestation-retry',
-        params: { conditionId: 'cond-1', relayOnly: true, republish: true },
-      },
-    ],
-    [
-      ['--retry', '--republish', '--trust-engine-url'],
+      ['--retry', '--republish'],
       { method: 'market.attestation-retry', params: { conditionId: 'cond-1', republish: true } },
     ],
   ] as const) {
@@ -6693,9 +6690,8 @@ test('market close relay-only skips engine trust and preflight and forwards exac
   }
 })
 
-test('market close rejects unsupported relay-only and republish combinations before RPC', async () => {
+test('market close rejects republish without retry before RPC', async () => {
   for (const flags of [
-    ['--attestation', JSON.stringify(kind89Event()), '--relay-only'],
     ['--outcome', 'Yes', '--republish'],
     ['--attestation', JSON.stringify(kind89Event()), '--republish'],
   ])

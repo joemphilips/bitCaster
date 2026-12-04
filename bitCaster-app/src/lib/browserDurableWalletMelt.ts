@@ -19,6 +19,8 @@ import {
   type SerializedBlindedSignature,
 } from "@cashu/cashu-ts";
 import {
+  DurableWalletMeltForeignQuoteError,
+  DurableWalletMeltUnsettledError,
   runDurableWalletMeltOperation,
   type DurableWalletMeltUnpaidReason,
 } from "@bitcaster/client-sdk/durableWalletMelt";
@@ -59,6 +61,7 @@ import {
 } from "../stores/durable-custody-db";
 import { assertNewWalletOperationFits } from "@bitcaster/client-sdk/walletOperationSize";
 import { localizedWalletOperationRefusal } from "./walletOperationRefusal";
+import { recordLightningWithdrawalActivity } from "./withdrawalActivity";
 import { db, type BitcasterDB, type StoredProof } from "../stores/proof-db";
 
 const SCOPE_LEASE_MS = 10 * 60 * 1_000;
@@ -139,6 +142,8 @@ export interface BrowserDurableWalletMeltInput {
   readonly proofs: readonly Proof[];
   readonly wallet: BrowserDurableWalletMeltWallet;
   readonly context: BrowserDurableWalletMeltContext;
+  /** Called when a status read finds the open payment pending. */
+  readonly onPending?: () => void;
 }
 
 export type BrowserDurableWalletMeltResult =
@@ -175,12 +180,58 @@ export async function meltBrowserDurableWallet(
         try {
           await adapter.releaseScope(scope, { ...owner, observedAtMs: now() });
         } catch (error) {
-          if (!actionFailed) throw error;
+          // The melt result is final. A lease that is not released expires.
+          // An error here would read as a payment that never started.
+          if (!actionFailed) console.warn("[melt] owner lease was not released", error);
         }
       }
     },
     input.context.lockManager,
   );
+}
+
+/**
+ * Run a step after which a persisted melt can exist. Recovery can send its
+ * saved request until the quote reads unpaid, so a failure here is a pending
+ * payment, not one that never started. A foreign mint answer stays a refusal.
+ */
+async function pendingOnFailure<T>(step: () => Promise<T>): Promise<T> {
+  try {
+    return await step();
+  } catch (error) {
+    if (
+      error instanceof DurableWalletMeltUnsettledError ||
+      error instanceof DurableWalletMeltForeignQuoteError
+    ) {
+      throw error;
+    }
+    throw new DurableWalletMeltUnsettledError(
+      error instanceof Error ? error.message : "wallet melt remains pending",
+      { cause: error },
+    );
+  }
+}
+
+/**
+ * True while the wallet holds a melt without a final result: its operation is
+ * persisted before mint I/O and ends only when recovery reads it paid or
+ * unpaid. The query reads durable state, so it is the same after a reload.
+ */
+export async function hasBrowserWalletMeltInProgress(
+  scopeId: string,
+  database: BitcasterDB = db,
+): Promise<boolean> {
+  const inProgress = await database.custodyOperations
+    .where("[scopeId+operationState]")
+    .anyOf([
+      [scopeId, "dispatch-intent"],
+      [scopeId, "transport-attempted"],
+    ])
+    .filter((row) =>
+      row.record.operation.retainedOperationKey.startsWith(WALLET_MELT_OPERATION_PREFIX),
+    )
+    .first();
+  return inProgress !== undefined;
 }
 
 /** Resume one bounded page of persisted wallet melts after a reload. */
@@ -274,9 +325,11 @@ async function runMeltWithOwner(
   input.context.requireCapturedProfile();
   const operationKey = meltOperationKey(input.mintUrl, input.quote);
   let operationId = operationKey;
-  let snapshot = await readMeltSnapshot(adapter, scope, operationId);
+  let snapshot = await pendingOnFailure(() => readMeltSnapshot(adapter, scope, operationId));
   if (snapshot?.record.operation.state === "aborted") {
-    const nextAttempt = await selectMeltAttempt(adapter, scope, operationKey);
+    const nextAttempt = await pendingOnFailure(() =>
+      selectMeltAttempt(adapter, scope, operationKey),
+    );
     operationId = nextAttempt.operationId;
     snapshot = nextAttempt.snapshot;
   }
@@ -412,9 +465,12 @@ async function runMeltWithOwner(
         break;
       } catch (error) {
         input.context.requireCapturedProfile();
-        const saved = await readMeltSnapshot(adapter, scope, operationId);
+        const saved = await pendingOnFailure(async () => {
+          const read = await readMeltSnapshot(adapter, scope, operationId);
+          if (read !== null) assertSavedMeltSelection(read, operation);
+          return read;
+        });
         if (saved !== null) {
-          assertSavedMeltSelection(saved, operation);
           snapshot = saved;
           recover = true;
           break;
@@ -426,11 +482,14 @@ async function runMeltWithOwner(
   }
   if (snapshot === null) throw new Error("browser wallet melt operation was not persisted");
 
-  const operation = meltOperationFromSnapshot(snapshot.record, snapshot.artifacts);
-  return runMeltProtocolWithSnapshot(
-    { input, scope, adapter, owner, now, snapshot, operation },
-    recover ? "recover" : "execute",
-  );
+  const persisted = snapshot;
+  return pendingOnFailure(async () => {
+    const operation = meltOperationFromSnapshot(persisted.record, persisted.artifacts);
+    return runMeltProtocolWithSnapshot(
+      { input, scope, adapter, owner, now, snapshot: persisted, operation },
+      recover ? "recover" : "execute",
+    );
+  });
 }
 
 function assertSavedMeltSelection(
@@ -567,6 +626,9 @@ async function runMeltProtocolWithSnapshot(
     mode,
     operation,
     resultState: snapshot.record.operation.result.state,
+    ...(input.input.onPending === undefined
+      ? {}
+      : { statusWatch: { onPending: input.input.onPending } }),
     transport: {
       completeMelt: async (preview) => {
         await requireOwnedOperation();
@@ -615,6 +677,14 @@ async function runMeltProtocolWithSnapshot(
   });
   switch (result.state) {
     case "paid":
+      // Execute and recovery both reach this point. The row is keyed by the
+      // durable melt, so a payment that settles late is recorded once.
+      recordLightningWithdrawalActivity({
+        walletId: scope.walletId,
+        operationKey: persistedMeltOperationKey(operation),
+        amountMsat: Number(operation.preview.quote.amount),
+        invoice: mode === "execute" ? input.input.quote.request : null,
+      });
       return { paid: true, change: result.proofs };
     case "unpaid":
       return { paid: false, unpaidReason: result.unpaidReason, change: [] };

@@ -8,6 +8,7 @@ import {
 } from "@/components/shell";
 import { SettlementProgress } from "@/components/shell/SettlementProgress";
 import { BetaNotice } from "@/components/shell/BetaNotice";
+import { PendingWalletMelts } from "@/components/shell/PendingWalletMelts";
 import { MarketsPage } from "@/pages/MarketsPage";
 import { MarketDetailPage } from "@/pages/MarketDetailPage";
 import { PortfolioPage } from "@/pages/PortfolioPage";
@@ -54,8 +55,10 @@ import {
 } from "@bitcaster/client-sdk/nostrProfilePage";
 import { ownProfileImageUrl } from "@/lib/ownProfileImageUrl";
 import { browserWalletScopeIdFromMnemonic } from "@/lib/browserWalletProfile";
-import { useNostrLogout, useOpenNostrSettings } from "@/hooks/useNostrLogout";
+import { useNostrLogout } from "@/hooks/useNostrLogout";
 import { NostrLogoutConfirmModal } from "@/components/shared/NostrLogoutConfirmModal";
+import { LoginModal } from "@/components/login/LoginModal";
+import { useLoginDialogStore } from "@/stores/loginDialog";
 
 const RANGE_RECOVERY_RETRY_MS = 15_000;
 
@@ -104,7 +107,8 @@ export function ShellRoutes({
       (!nostrIdentityRestored && s.nostrSignerMode !== "none"),
   );
   const { requestLogout, confirmation: logoutConfirmation } = useNostrLogout();
-  const openNostrSettings = useOpenNostrSettings();
+  const loginOpen = useLoginDialogStore((s) => s.isOpen);
+  const { openLogin, closeLogin } = useLoginDialogStore.getState();
   const totalBalance = useWalletHeaderBalance(
     useBalance(undefined, { baseAsset: DEFAULT_MARKET_BASE_ASSET }),
   );
@@ -135,7 +139,7 @@ export function ShellRoutes({
       isLoggedIn={isLoggedIn}
       searchQuery={searchQuery}
       onNavigate={(href) => navigate(href)}
-      onLogin={openNostrSettings}
+      onLogin={openLogin}
       onLogout={requestLogout}
       onSearchChange={(query) => {
         navigate(
@@ -151,6 +155,7 @@ export function ShellRoutes({
       <ShellBanners>
         <RecoveryIndexStatus />
         <DurableWalletErrors />
+        <PendingWalletMelts />
         <SettlementProgress
           canReadStatus={canReadOrderStatus}
           onNavigate={(href) => navigate(href)}
@@ -167,6 +172,7 @@ export function ShellRoutes({
         <Route path="/user/:pubkey" element={<UserPage />} />
       </Routes>
       {logoutConfirmation && <NostrLogoutConfirmModal {...logoutConfirmation} />}
+      {loginOpen && <LoginModal onClose={closeLogin} onLoggedIn={closeLogin} />}
     </AppShell>
   );
 }

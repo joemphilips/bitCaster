@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { useSearchParams, useNavigate } from "react-router";
+import { useTranslation } from "react-i18next";
 import { ArrowLeft, Trash2, ChevronDown, Mail, AtSign, Copy } from "lucide-react";
-import { useWalletStore } from "@/stores/wallet";
+import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { userRemoveMint } from "@/lib/walletOps";
-import { safeHostname } from "@/lib/url";
+import { normalizeUrl, safeHostname } from "@/lib/url";
 import { getMintIconUrl } from "@/lib/mints";
+import { MintRemovalPanel, useMintRemoval } from "@/components/shared/MintRemoval";
 
 /** Human-readable names for well-known NUTs (7+). */
 const NUT_NAMES: Record<string, string> = {
@@ -43,6 +45,7 @@ interface SwapMethodLike {
 export function MintDetailPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const { t } = useTranslation();
   const mintUrl = searchParams.get("mintUrl") ?? "";
   const [nutsExpanded, setNutsExpanded] = useState(false);
 
@@ -66,18 +69,20 @@ export function MintDetailPage() {
   });
   const supportedUnits = Array.from(new Set(methodUnits));
 
-  const handleRemove = () => {
-    if (mints.length <= 1) return;
-    userRemoveMint(mintUrl);
+  // Settings also never offers removal of the default mint.
+  const canRemove = mints.length > 1 && normalizeUrl(mintUrl) !== DEFAULT_MINT_URL;
+
+  const { removal, request, confirm, cancel } = useMintRemoval((url) => {
+    userRemoveMint(url);
     navigate("/settings?category=cashu");
-  };
+  });
 
   const isSafeUrl = mintUrl.startsWith("http://") || mintUrl.startsWith("https://");
 
   if (!mintUrl || !isSafeUrl) {
     return (
       <div className="max-w-3xl mx-auto px-4 py-6">
-        <p className="text-slate-500">No valid mint URL specified.</p>
+        <p className="text-slate-500">{t("mintDetail.invalidUrl")}</p>
       </div>
     );
   }
@@ -136,7 +141,7 @@ export function MintDetailPage() {
         {motd && (
           <div>
             <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">
-              Mint Message
+              {t("mintDetail.message")}
             </h3>
             <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/50">
               <p className="text-sm text-amber-800 dark:text-amber-300">{motd}</p>
@@ -150,7 +155,7 @@ export function MintDetailPage() {
             {version && (
               <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-700/30">
                 <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">
-                  Version
+                  {t("mintDetail.version")}
                 </div>
                 <div className="text-sm font-mono text-slate-900 dark:text-white break-all">
                   {version}
@@ -160,7 +165,7 @@ export function MintDetailPage() {
             {supportedUnits.length > 0 && (
               <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-700/30">
                 <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">
-                  Currency
+                  {t("mintDetail.currency")}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {supportedUnits.map((u) => (
@@ -181,7 +186,7 @@ export function MintDetailPage() {
         {contact.length > 0 && (
           <div>
             <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2">
-              Contact
+              {t("mintDetail.contact")}
             </h3>
             <div className="space-y-2">
               {contact.map((c) => (
@@ -201,7 +206,7 @@ export function MintDetailPage() {
                   <button
                     onClick={() => navigator.clipboard.writeText(c.info)}
                     className="p-1.5 rounded-md text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-600 transition-colors"
-                    title="Copy"
+                    title={t("common.copy")}
                   >
                     <Copy className="w-3.5 h-3.5" />
                   </button>
@@ -219,7 +224,7 @@ export function MintDetailPage() {
               className="flex items-center justify-between w-full group"
             >
               <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                Supported NUTs ({nutKeys.length})
+                {t("mintDetail.supportedNuts", { count: nutKeys.length })}
               </h3>
               <ChevronDown
                 className={`w-4 h-4 text-slate-400 transition-transform ${nutsExpanded ? "rotate-180" : ""}`}
@@ -247,15 +252,17 @@ export function MintDetailPage() {
       </div>
 
       {/* Remove Button */}
-      {mints.length > 1 && (
+      {canRemove && removal.kind !== "confirm" && (
         <button
-          onClick={handleRemove}
-          className="w-full flex items-center justify-center gap-2 py-3 rounded-xl border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 font-medium transition-colors"
+          onClick={() => void request(mintUrl)}
+          disabled={removal.kind === "checking"}
+          className="w-full flex items-center justify-center gap-2 py-3 rounded-xl border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 font-medium transition-colors disabled:opacity-50"
         >
           <Trash2 className="w-4 h-4" />
-          Remove Mint
+          {t("mintDetail.remove")}
         </button>
       )}
+      <MintRemovalPanel removal={removal} onConfirm={confirm} onCancel={cancel} />
     </div>
   );
 }

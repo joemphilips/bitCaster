@@ -234,11 +234,11 @@ describe("ActivityFeed trade details", () => {
 
 describe("ActivityFeed recovered Claim credit", () => {
   it.each([
-    ["en", "Claim payout recovered", "Original Claim remains failed (13015)."],
-    ["ja", "請求の払戻金を復元", "元の請求は失敗のままです（13015）。"],
+    ["en", "Claim payout recovered", "Original Claim remains failed (13015).", "Completed"],
+    ["ja", "請求の払戻金を復元", "元の請求は失敗のままです（13015）。", "完了"],
   ] as const)(
     "shows completed recovery and failed original Claim in %s",
-    async (language, label, note) => {
+    async (language, label, note, completed) => {
       await i18n.changeLanguage(language);
       const recovered: ActivityItem = {
         id: "recovered-credit-one",
@@ -261,7 +261,7 @@ describe("ActivityFeed recovered Claim credit", () => {
       render(<ActivityFeed activity={restored} />);
       expect(screen.getByText(label)).toBeInTheDocument();
       expect(screen.getByText(note)).toBeInTheDocument();
-      expect(screen.getByText("completed")).toBeInTheDocument();
+      expect(screen.getByText(completed)).toBeInTheDocument();
       expect(screen.getByRole("article").textContent).toContain("+");
       expect(screen.getByRole("group", { name: "0.008 sats" })).toBeInTheDocument();
     },

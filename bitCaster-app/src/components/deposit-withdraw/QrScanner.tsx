@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { Loader2, X } from "lucide-react";
 import QrScanner from "qr-scanner";
 import { useTranslation } from "react-i18next";
 import { Nut16UrDecoderSession } from "@bitcaster/client-sdk/nut16Qr";
@@ -11,7 +11,11 @@ interface QrScannerProps {
 
 let activeScannerSession = false;
 
-type ScanErrorKey = "deposit.scanAlreadyActive" | "deposit.scanInvalid" | "deposit.scanTimedOut";
+type ScanErrorKey =
+  | "deposit.scanAlreadyActive"
+  | "deposit.scanInvalid"
+  | "deposit.scanTimedOut"
+  | "deposit.scanCameraUnavailable";
 
 export function QrScannerView({ onDecode, onClose }: QrScannerProps) {
   const { t } = useTranslation();
@@ -24,6 +28,8 @@ export function QrScannerView({ onDecode, onClose }: QrScannerProps) {
   // Keep the key, not the text. A language change must not restart the camera
   // session, because a restart loses the animated QR progress.
   const [scanError, setScanError] = useState<ScanErrorKey | null>(null);
+  // The decoded text loads its next step. The last camera frame is covered.
+  const [decoded, setDecoded] = useState(false);
 
   useEffect(() => {
     onDecodeRef.current = onDecode;
@@ -47,6 +53,7 @@ export function QrScannerView({ onDecode, onClose }: QrScannerProps) {
         if (!value.toLowerCase().startsWith("ur:")) {
           completedRef.current = true;
           scanner.stop();
+          setDecoded(true);
           onDecodeRef.current(value);
           return;
         }
@@ -56,6 +63,7 @@ export function QrScannerView({ onDecode, onClose }: QrScannerProps) {
         if (received.status === "complete") {
           completedRef.current = true;
           scanner.stop();
+          setDecoded(true);
           onDecodeRef.current(received.token);
         } else if (received.status === "rejected") {
           scanner.stop();
@@ -71,7 +79,11 @@ export function QrScannerView({ onDecode, onClose }: QrScannerProps) {
     );
 
     scannerRef.current = scanner;
-    scanner.start();
+    let disposed = false;
+    // The camera can be denied or absent.
+    scanner.start().catch(() => {
+      if (!disposed) setScanError("deposit.scanCameraUnavailable");
+    });
     const timeout = window.setTimeout(() => {
       if (decoderRef.current?.expire()) {
         scanner.stop();
@@ -80,6 +92,7 @@ export function QrScannerView({ onDecode, onClose }: QrScannerProps) {
     }, 120_001);
 
     return () => {
+      disposed = true;
       window.clearTimeout(timeout);
       scanner.destroy();
       scannerRef.current = null;
@@ -105,8 +118,17 @@ export function QrScannerView({ onDecode, onClose }: QrScannerProps) {
 
       {/* Camera viewfinder */}
       <div className="flex-1 flex items-center justify-center px-5">
-        <div className="w-full max-w-md rounded-2xl overflow-hidden bg-black">
+        <div className="relative w-full max-w-md rounded-2xl overflow-hidden bg-black">
           <video ref={videoRef} className="w-full" />
+          {decoded ? (
+            <div
+              role="status"
+              className="absolute inset-0 flex items-center justify-center gap-2 bg-slate-900/80 text-sm text-slate-200"
+            >
+              <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+              {t("common.loading")}
+            </div>
+          ) : null}
         </div>
       </div>
       {progress > 0 ? (

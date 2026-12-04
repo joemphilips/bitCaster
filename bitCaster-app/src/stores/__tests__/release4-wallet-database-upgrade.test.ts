@@ -324,11 +324,13 @@ describe("release 4 browser databases", () => {
     const current = new SeedRestoreDB(seedRestore.name);
     try {
       await current.open();
-      expect(current.verno).toBe(3);
-      // The origin, the re-sync and its schedule keep every row.
-      for (const name of ["origins", "resync", "resyncSchedules"]) {
+      expect(current.verno).toBe(4);
+      // The origin and the deferral markers keep every row.
+      for (const name of ["origins", "resync"]) {
         expect(await current.table(name).toArray(), name).toEqual(table(seedRestore, name).rows);
       }
+      // Release 7 removes the evidence schedule of the keyset re-sync probe (ADR-033).
+      expect(current.tables.map(({ name }) => name)).not.toContain("resyncSchedules");
       // Release 5b never walks the catalogue (ADR-039, amendment 2026-11-09). The
       // unfinished walk plans again, and its catalogue markets and probes go.
       const [state] = table(seedRestore, "states").rows as [Record<string, unknown>];

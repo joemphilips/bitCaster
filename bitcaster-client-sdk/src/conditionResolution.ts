@@ -1,12 +1,20 @@
-import { bytesToHex } from '@noble/hashes/utils.js'
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
+import { readAllocationBoundedJsonResponse } from './boundedJsonResponse.ts'
 import {
   decodeCtfEnumAttestation,
   verifyCtfConditionRegistration,
   verifyCtfEnumAnnouncement,
 } from './ctfConditionRegistration.ts'
 import {
+  bindRegisteredDlcConditionAuthority,
+  requireVerifiedConditionOracleEvidence,
+  unverifiedConditionOracleEvidence,
+  type ConditionOracleEvidence,
+} from './conditionOracleEvidence.ts'
+import {
   prepareDlcConditionResolutionEvidence,
   verifyDlcOracleResolution,
+  type ManagedConditionInventoryBinding,
 } from './managedConditionInventory.ts'
 import { readSignedOracleEvent } from './oracleResolutionExplanation.ts'
 
@@ -30,6 +38,8 @@ const RELAY_EVENTS_EXAMINED_MAX =
   ORACLE_ATTESTATION_RELAY_EVENTS_MAX
 /** A kind-89 content holds at most an 8 KiB attestation body as base64. */
 const ATTESTATION_CONTENT_CHARS_MAX = 11_000
+/** The bound of one mint `ConditionInfo` body. */
+const CONDITION_INFO_RESPONSE_BYTES_MAX = 2 * 1024 * 1024
 
 /** The registered oracle facts that verify a result. The mint registration supplies them. */
 export interface RegisteredConditionAuthority {
@@ -53,10 +63,9 @@ export interface ConditionOracleWitness {
 }
 
 export type ConditionResolutionState =
-  /** Oracle signatures that the client verified against the registered announcements. */
+  /** A mint record whose oracle signatures the client verified against the registered announcements. */
   | {
       readonly status: 'resolved'
-      readonly source: 'mint' | 'relay'
       readonly attestedOutcome: string
       readonly oracleWitness: ConditionOracleWitness
     }
@@ -163,11 +172,20 @@ function mintRecordState(
   if (!Array.isArray(attestation.oracle_sigs))
     return { status: 'unverified', reportedOutcome: outcome, reason: 'missing' }
   try {
-    return {
-      status: 'resolved',
-      source: 'mint',
-      ...verifiedWitness(registered, outcome, attestation.oracle_sigs),
-    }
+    // A release 6 mint kept the signatures as submitted. Hex case does not change the bytes.
+    const oracleSigs = attestation.oracle_sigs.map((signature: unknown) =>
+      typeof signature === 'object' && signature !== null
+        ? Object.fromEntries(
+            Object.entries(signature).map(([key, value]) => [
+              key,
+              (key === 'oracle_pubkey' || key === 'oracle_sig') && typeof value === 'string'
+                ? value.toLowerCase()
+                : value,
+            ]),
+          )
+        : signature,
+    )
+    return { status: 'resolved', ...verifiedWitness(registered, outcome, oracleSigs) }
   } catch {
     return { status: 'unverified', reportedOutcome: outcome, reason: 'invalid' }
   }
@@ -205,13 +223,11 @@ export function oracleAttestationRelayFilter(
  * Select the oracle result from untrusted relay events. Each signature must
  * verify against the registered announcement and its nonce. A valid result
  * needs the registered threshold of distinct oracles. Valid signatures for two
- * outcomes, or a result other than the one that the mint recorded, are a
- * conflict: the caller must not redeem.
+ * outcomes are a conflict: the caller must not submit either.
  */
 export function selectRelayConditionAttestation(input: {
   readonly registeredAuthority: RegisteredConditionAuthority
   readonly events: readonly unknown[]
-  readonly reportedOutcome?: string
 }): { readonly attestedOutcome: string; readonly oracleWitness: ConditionOracleWitness } | null {
   const registered = input.registeredAuthority
   const signatures = new Map<string, Map<string, string>>()
@@ -227,8 +243,6 @@ export function selectRelayConditionAttestation(input: {
   const [entry] = signatures
   if (entry === undefined) return null
   const [outcome, byOracle] = entry
-  if (input.reportedOutcome !== undefined && input.reportedOutcome !== outcome)
-    throw new Error('relay oracle attestation conflicts with the mint record')
   if (byOracle.size < registered.threshold) return null
   return verifiedWitness(
     registered,
@@ -327,10 +341,221 @@ function verifiedWitness(
 }
 
 /**
+ * NUT-CTF `POST /v1/conditions/{condition_id}/attestation` with `{ oracle_sigs }`.
+ * It answers the response body: the `ConditionInfo` of the condition with its
+ * `oracle_sigs`. A coded refusal throws `MintConditionAttestationRefusedError`.
+ */
+export type MintAttestationSubmission = (witness: ConditionOracleWitness) => Promise<unknown>
+
+/**
+ * The NUT-CTF codes with which a mint definitely refuses an attestation
+ * submission. Another coded answer, such as an internal mint error, can succeed later.
+ */
+export const MINT_ATTESTATION_REFUSAL_CODES: ReadonlySet<number> = new Set([
+  13010, 13020, 13021, 13027, 13031, 13049, 13050,
+])
+
+/** The mint definitely refused an attestation submission with a NUT-CTF code, for example 13049. */
+export class MintConditionAttestationRefusedError extends Error {
+  readonly code: number
+  constructor(code: number) {
+    super(`the mint refused the attestation submission (${code})`)
+    this.name = 'MintConditionAttestationRefusedError'
+    this.code = code
+  }
+}
+
+/** The attestation submission of one condition over HTTP. */
+export function createMintAttestationSubmission(input: {
+  readonly mintUrl: string
+  readonly conditionId: string
+  readonly fetch?: typeof globalThis.fetch
+  readonly signal?: AbortSignal
+}): MintAttestationSubmission {
+  return async (witness) => {
+    const response = await (input.fetch ?? globalThis.fetch)(
+      `${input.mintUrl.replace(/\/$/, '')}/v1/conditions/${encodeURIComponent(input.conditionId)}/attestation`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ oracle_sigs: witness.oracle_sigs }),
+        signal: input.signal,
+      },
+    )
+    let body: unknown
+    try {
+      body = await readAllocationBoundedJsonResponse(response, CONDITION_INFO_RESPONSE_BYTES_MAX)
+    } catch {
+      body = undefined
+    }
+    if (response.ok && body !== undefined) return body
+    const code =
+      typeof body === 'object' && body !== null ? (body as { code?: unknown }).code : null
+    if (response.status === 400 && MINT_ATTESTATION_REFUSAL_CODES.has(code as number))
+      throw new MintConditionAttestationRefusedError(code as number)
+    throw new Error(`the mint attestation submission failed: HTTP ${response.status}`)
+  }
+}
+
+/**
+ * Submit oracle signatures to the mint, which records the first valid result.
+ * Return the mint record from the answer. It must hold the submitted outcome:
+ * a record of another outcome is a conflict, and the mint record wins.
+ */
+export async function submitConditionAttestation(input: {
+  readonly conditionId: string
+  readonly mintUrl: string
+  readonly allowInsecureLoopbackHttp: boolean
+  readonly oracleWitness: ConditionOracleWitness
+  readonly submit: MintAttestationSubmission
+}): Promise<ConditionResolution> {
+  const record = readMintConditionResolution({
+    condition: await input.submit(input.oracleWitness),
+    mintUrl: input.mintUrl,
+    conditionId: input.conditionId,
+    allowInsecureLoopbackHttp: input.allowInsecureLoopbackHttp,
+  })
+  const outcome = input.oracleWitness.oracle_sigs[0]?.outcome
+  if (record.state.status !== 'resolved' || record.state.attestedOutcome !== outcome)
+    throw new Error('the mint record does not hold the submitted result')
+  return record
+}
+
+/**
+ * True when a verified mint record holds each given signature for its outcome.
+ * Hex text can differ in case, so the decoded bytes are compared.
+ */
+export function conditionRecordHoldsSignatures(
+  state: ConditionResolutionState,
+  witness: ConditionOracleWitness,
+): boolean {
+  if (state.status !== 'resolved' || witness.oracle_sigs.length === 0) return false
+  try {
+    const recorded = new Set(state.oracleWitness.oracle_sigs.map(decodedSignature))
+    return witness.oracle_sigs.every(
+      (signature) =>
+        signature.outcome === state.attestedOutcome && recorded.has(decodedSignature(signature)),
+    )
+  } catch {
+    return false
+  }
+}
+
+/** One signature with its hex fields decoded to bytes and written as lowercase hex. Invalid hex throws. */
+function decodedSignature(signature: ConditionOracleWitness['oracle_sigs'][number]): string {
+  const bytes = (hex: string) => bytesToHex(hexToBytes(hex))
+  return `${bytes(signature.oracle_pubkey)}:${bytes(signature.oracle_sig)}:${signature.outcome}`
+}
+
+/**
+ * The recorded result of a mint record for a first-signature check. Only a
+ * condition without a recorded result answers null, so only then can an
+ * oracle sign a new outcome.
+ */
+export function recordedConditionResult(
+  record: ConditionResolution,
+): Exclude<ConditionResolutionState, { status: 'pending' }> | null {
+  const state = record.state
+  switch (state.status) {
+    case 'pending':
+      return null
+    case 'resolved':
+    case 'unverified':
+    case 'refused':
+      return state
+    default:
+      return assertNever(state)
+  }
+}
+
+/** Bind verified result evidence to one custody binding, as a redemption context. */
+export function verifiedConditionEvidence(
+  binding: ManagedConditionInventoryBinding,
+  registeredAuthority: RegisteredConditionAuthority,
+  attestedOutcome: string,
+  oracleWitness: ConditionOracleWitness,
+): Extract<ConditionOracleEvidence, { status: 'verified' }> {
+  return requireVerifiedConditionOracleEvidence({
+    registered: bindRegisteredDlcConditionAuthority(binding, registeredAuthority),
+    evidence: prepareDlcConditionResolutionEvidence(attestedOutcome, oracleWitness).evidence,
+  })
+}
+
+/**
+ * The result with which a claim can save a new redeem operation. The mint
+ * redeems only by its recorded result, so only `recorded` permits a claim.
+ * Verified evidence of the record can prove a losing leg.
+ */
+export type ConditionClaimResult =
+  | {
+      readonly status: 'recorded'
+      readonly resolvedOutcome: string
+      readonly evidence: ConditionOracleEvidence
+    }
+  /** The mint has no result yet. */
+  | { readonly status: 'unrecorded' }
+  /** The mint does not redeem this condition by an oracle result. */
+  | { readonly status: 'refused'; readonly mintStatus: 'expired' | 'violation' }
+  /**
+   * The mint records another outcome without verified evidence. The mint must
+   * refuse this collection, and an unverified refusal does not prove a loss.
+   * Thus the claim could never finish.
+   */
+  | { readonly status: 'unprovable' }
+
+/** Decide from a mint record whether a claim of one collection can save a redeem operation. */
+export function conditionClaimResult(input: {
+  readonly binding: ManagedConditionInventoryBinding
+  readonly outcomeCollection: string
+  readonly record: ConditionResolution
+}): ConditionClaimResult {
+  const state = input.record.state
+  switch (state.status) {
+    case 'resolved':
+      try {
+        return {
+          status: 'recorded',
+          resolvedOutcome: state.attestedOutcome,
+          evidence: verifiedConditionEvidence(
+            input.binding,
+            input.record.registeredAuthority,
+            state.attestedOutcome,
+            state.oracleWitness,
+          ),
+        }
+      } catch {
+        // The evidence does not bind this claim. The mint still redeems by its record.
+        return unverifiedClaimResult(input.outcomeCollection, state.attestedOutcome, 'invalid')
+      }
+    case 'unverified':
+      return unverifiedClaimResult(input.outcomeCollection, state.reportedOutcome, state.reason)
+    case 'pending':
+      return { status: 'unrecorded' }
+    case 'refused':
+      return { status: 'refused', mintStatus: state.mintStatus }
+    default:
+      return assertNever(state)
+  }
+}
+
+function unverifiedClaimResult(
+  outcomeCollection: string,
+  recordedOutcome: string,
+  reason: 'missing' | 'invalid',
+): ConditionClaimResult {
+  if (!outcomeCollection.split('|').includes(recordedOutcome)) return { status: 'unprovable' }
+  return {
+    status: 'recorded',
+    resolvedOutcome: recordedOutcome,
+    evidence: unverifiedConditionOracleEvidence(reason),
+  }
+}
+
+/**
  * Resolve one condition without the matching engine. Read the mint record
- * first. When the mint has no verified result, read the oracle attestation
- * from the relays and verify it locally. The caller then redeems with that
- * witness, and the mint records the first valid result.
+ * first. When the mint has no result, read the oracle attestation from the
+ * relays and verify it locally. Submit a verified relay result to the mint.
+ * The answer is always the mint record: a redemption needs that record.
  */
 export async function resolveConditionResult(input: {
   readonly conditionId: string
@@ -338,6 +563,7 @@ export async function resolveConditionResult(input: {
   readonly allowInsecureLoopbackHttp: boolean
   /** `GET /v1/conditions/{condition_id}?include_oracle_sigs=true` */
   readonly readMintCondition: () => Promise<unknown>
+  readonly submitMintAttestation: MintAttestationSubmission
   readonly relays?: OracleAttestationRelays
 }): Promise<ConditionResolution> {
   const mint = readMintConditionResolution({
@@ -349,43 +575,45 @@ export async function resolveConditionResult(input: {
   const state = mint.state
   switch (state.status) {
     case 'resolved':
+    case 'unverified':
     case 'refused':
       return mint
-    case 'pending':
+    case 'pending': {
       if (input.relays === undefined || !input.relays.when(mint.maturityEpoch)) return mint
-      return withRelayResult(mint, input.relays)
-    case 'unverified':
-      // The mint reports a result, so the oracle is due. Look for its evidence.
-      if (input.relays === undefined) return mint
-      return withRelayResult(mint, input.relays, state.reportedOutcome)
+      const result = await readRelayResult(mint, input.relays)
+      if (result === null) return mint
+      return submitConditionAttestation({
+        conditionId: input.conditionId,
+        mintUrl: input.mintUrl,
+        allowInsecureLoopbackHttp: input.allowInsecureLoopbackHttp,
+        oracleWitness: result.oracleWitness,
+        submit: input.submitMintAttestation,
+      })
+    }
     default:
       return assertNever(state)
   }
 }
 
-async function withRelayResult(
+async function readRelayResult(
   mint: ConditionResolution,
   relays: OracleAttestationRelays,
-  reportedOutcome?: string,
-): Promise<ConditionResolution> {
+): Promise<ReturnType<typeof selectRelayConditionAttestation>> {
   let urls: readonly string[]
   try {
     urls = (await relays.urls()).slice(0, ORACLE_ATTESTATION_RELAYS_MAX)
   } catch {
     // Without a relay list there is no relay evidence. The mint state stays.
-    return mint
+    return null
   }
   // A relay that fails or stalls does not stop the reads of the others.
   const events = await Promise.all(
     urls.map((url) => readRelayAttestationEvents(relays, url, mint.registeredAuthority)),
   )
-  const result = selectRelayConditionAttestation({
+  return selectRelayConditionAttestation({
     registeredAuthority: mint.registeredAuthority,
     events: events.flat(),
-    reportedOutcome,
   })
-  if (result === null) return mint
-  return { ...mint, state: { status: 'resolved', source: 'relay', ...result } }
 }
 
 /**

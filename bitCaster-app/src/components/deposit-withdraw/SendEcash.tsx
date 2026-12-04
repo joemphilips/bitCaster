@@ -5,17 +5,23 @@ import { MintSelector } from "./MintSelector";
 import { AmountDisplay } from "./AmountDisplay";
 import { Numpad } from "./Numpad";
 import { useTranslation } from "react-i18next";
+import { formatAmount } from "@/lib/formatAmount";
 
 interface SendEcashProps {
   mints: MintInfo[];
   selectedMintId: string;
   statusMessage?: ReactNode;
   amountSats: number;
+  /** True while a send or reclaim runs. */
+  isLoading?: boolean;
   onMintChange?: (mintId: string) => void;
   onNumpadPress?: (key: string) => void;
   onSendEcash?: () => void;
   onReclaimEcash?: () => void;
   hasPendingBearerReclaim?: boolean;
+  /** Amount of the retained token that the recipient has not redeemed, else null. */
+  pendingTokenAmountMsat?: number | null;
+  onShowPendingToken?: () => void;
   onClose?: () => void;
 }
 
@@ -24,11 +30,14 @@ export function SendEcash({
   selectedMintId,
   statusMessage,
   amountSats,
+  isLoading = false,
   onMintChange,
   onNumpadPress,
   onSendEcash,
   onReclaimEcash,
   hasPendingBearerReclaim,
+  pendingTokenAmountMsat = null,
+  onShowPendingToken,
   onClose,
 }: SendEcashProps) {
   const { t } = useTranslation();
@@ -75,16 +84,29 @@ export function SendEcash({
           <div className="px-5 py-6">
             <button
               onClick={() => onSendEcash?.()}
-              disabled={amountSats === 0}
+              disabled={amountSats === 0 || isLoading}
               className="w-full py-4 rounded-xl text-base font-bold uppercase tracking-wide transition-colors disabled:opacity-40 disabled:cursor-not-allowed bg-slate-200 text-slate-900 hover:bg-white active:bg-slate-300 disabled:hover:bg-slate-200"
             >
-              Send
+              {t("common.send")}
             </button>
+            {pendingTokenAmountMsat !== null ? (
+              <button
+                type="button"
+                onClick={() => onShowPendingToken?.()}
+                disabled={isLoading}
+                className="mt-3 w-full rounded-xl border border-slate-600 py-3 text-sm font-semibold text-slate-200 transition-colors hover:bg-slate-800 disabled:opacity-40"
+              >
+                {t("deposit.pendingToken", { amount: formatAmount(pendingTokenAmountMsat, "sat") })}
+                {" · "}
+                {t("deposit.showToken")}
+              </button>
+            ) : null}
             {hasPendingBearerReclaim ? (
               <button
                 type="button"
+                disabled={isLoading}
                 onClick={() => onReclaimEcash?.()}
-                className="mt-3 w-full rounded-xl border border-amber-400 py-3 text-sm font-bold text-amber-200 transition-colors hover:bg-amber-400/10"
+                className="mt-3 w-full rounded-xl border border-amber-400 py-3 text-sm font-bold text-amber-200 transition-colors hover:bg-amber-400/10 disabled:opacity-40"
               >
                 {t("deposit.reclaim")}
               </button>

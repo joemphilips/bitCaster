@@ -7,11 +7,14 @@ import { finalizeEvent } from "nostr-tools/pure";
 import { hexToBytes } from "nostr-tools/utils";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { deriveDlcConditionId } from "@bitcaster/client-sdk";
+import type { ConditionResolution } from "@bitcaster/client-sdk/conditionResolution";
 import {
   OracleFirstSigningRefusedError,
+  oraclePublicationState,
   publishOracleOutcome,
   retryOraclePublication,
 } from "@bitcaster/client-sdk/oraclePublication";
+import { browserOraclePublicationRetry } from "../browserOraclePublicationRetry";
 import {
   readSignedOracleEvent,
   createOracleExplanationTemplate,
@@ -32,17 +35,20 @@ import {
 import { __setKormirModuleForTest } from "../kormir";
 import * as wasm from "../kormir-wasm-pkg/kormir_wasm";
 import {
-  type OracleAttestationReadPort,
+  type OracleMintRecordReadPort,
   oracleEventToWire,
   oracleWireEventJson,
   retainedOracleAuthority as readRetainedOracleAuthority,
   verifyRetainedOracleAttestation as verifyOracleArtifact,
-  verifiedEngineOracleEvidence,
   publishBrowserOracleOutcome,
   readBrowserResolutionExplanation,
 } from "../oracleAttestation";
 import fixture from "./fixtures/oraclePublication.json";
 import { fixtureOraclePrivateKey } from "@/test/creatorOracleFixture";
+import {
+  mintConditionRecordFixture,
+  mintRecordedAttestationFixture,
+} from "@/test/mintConditionRecordFixture";
 import { useSettingsStore } from "@/stores/settings";
 import { requestBrowserOracleBackup } from "../browserOracleBackupDelivery";
 
@@ -100,6 +106,11 @@ const verifyRetainedOracleAttestation = (
   outcome: string,
   saved: typeof artifact,
 ) => verifyOracleArtifact(request, outcome, saved, authoritySource);
+/** The verified mint record of the fixture market. */
+const mintRecord = (attestation?: unknown) =>
+  mintConditionRecordFixture(conditionId, fixture.announcementHex, attestation);
+/** A mint record that holds the saved YES signature. */
+const recordedYes = () => mintRecord(mintRecordedAttestationFixture(fixture.attestationHex));
 let registeredAuthority: {
   eventId: string;
   outcomes: string[];
@@ -187,6 +198,13 @@ describe("retained browser oracle authority", () => {
     await expect(
       readBrowserResolutionExplanation(conditionId, ["wss://relay.example"], read),
     ).resolves.toBe("<b>Public explanation</b>");
+    // A result that the mint recorded without a kind-89 event has no explanation parent.
+    await expect(
+      readBrowserResolutionExplanation(conditionId, ["wss://relay.example"], async () => ({
+        ...(await read()),
+        attestationEvent: null,
+      })),
+    ).resolves.toBeNull();
     expect(fetchAnnouncement.mock.calls[0]?.[0]).toMatchObject({
       ids: [JSON.parse(fixture.announcementEventJson).id],
       kinds: [88],
@@ -247,135 +265,97 @@ describe("retained browser oracle authority", () => {
   ] as const)("rejects %s without a new signing path", async (_name, request, outcome) => {
     await expect(verifyRetainedOracleAttestation(request, outcome, artifact)).rejects.toThrow();
   });
-
-  it("does not equate a generic or foreign engine response with confirmation", async () => {
-    const response = {
-      conditionId,
-      attestedOutcome: "YES",
-      oracleWitness: {},
-      registeredAuthority,
-      attestationEvent: oracleEventToWire(artifact.eventJson),
-    };
-    await expect(
-      verifiedEngineOracleEvidence(binding, artifact, "YES", async () => response),
-    ).resolves.toMatchObject({ conditionId, outcome: "YES" });
-    await expect(
-      verifiedEngineOracleEvidence(binding, artifact, "YES", async () => null),
-    ).rejects.toThrow(/unavailable/);
-    await expect(
-      verifiedEngineOracleEvidence(binding, artifact, "YES", async () => ({
-        ...response,
-        attestedOutcome: "NO",
-      })),
-    ).rejects.toThrow(/unavailable/);
-    await expect(
-      verifiedEngineOracleEvidence(binding, artifact, "YES", async () => ({
-        ...response,
-        attestationEvent: { ...response.attestationEvent, createdAt: 0 },
-      })),
-    ).rejects.toThrow();
-    for (const changed of [
-      {},
-      { ...registeredAuthority, eventId: "foreign" },
-      { ...registeredAuthority, threshold: 2 },
-      { ...registeredAuthority, outcomes: ["A", "B"] },
-      {
-        ...registeredAuthority,
-        oracles: [{ ...registeredAuthority.oracles[0], noncePoint: "00".repeat(32) }],
-      },
-    ]) {
-      await expect(
-        verifiedEngineOracleEvidence(binding, artifact, "YES", async () => ({
-          ...response,
-          registeredAuthority: changed,
-        })),
-      ).rejects.toThrow();
-    }
-    await expect(
-      verifiedEngineOracleEvidence(
-        binding,
-        artifact,
-        "YES",
-        async () => ({
-          ...response,
-          registeredAuthority: {
-            ...registeredAuthority,
-            oracles: [{ ...registeredAuthority.oracles[0], announcementIdentity: "00".repeat(32) }],
-          },
-        }),
-        fixture.announcementHex,
-      ),
-    ).rejects.toThrow(/identity/);
-  });
 });
 
 describe("production creator row and shared coordinator", () => {
-  it.each(["signed public pair", "legacy hex only"])(
-    "recovers %s with exact88 and exact89 before retry, without another signature",
-    async (source) => {
-      const restored = market();
-      delete restored.oracle!.announcementEventJson;
-      restored.oracle = {
-        ...restored.oracle!,
-        attestationHex: artifact.attestationHex,
-        attestedOutcome: "YES",
-        ...(source === "signed public pair" ? { attestationEventJson: artifact.eventJson } : {}),
-      };
-      const writer = createCreatorMarketsStore(() => localStorage);
-      await writer.getState().addCreatedMarket(restored);
-      fetchAnnouncement.mockResolvedValue(
-        new NDKEvent(undefined, JSON.parse(fixture.announcementEventJson)),
+  it("recovers a signed public pair with exact88 and exact89 before retry, without another signature", async () => {
+    const restored = market();
+    delete restored.oracle!.announcementEventJson;
+    restored.oracle = {
+      ...restored.oracle!,
+      attestationHex: artifact.attestationHex,
+      attestedOutcome: "YES",
+      attestationEventJson: artifact.eventJson,
+    };
+    const writer = createCreatorMarketsStore(() => localStorage);
+    await writer.getState().addCreatedMarket(restored);
+    fetchAnnouncement.mockResolvedValue(
+      new NDKEvent(undefined, JSON.parse(fixture.announcementEventJson)),
+    );
+    const publish = vi
+      .spyOn(NDKEvent.prototype, "publish")
+      .mockResolvedValue(new Set([{}]) as unknown as Awaited<ReturnType<NDKEvent["publish"]>>);
+    const network = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
+      throw new Error("lost response");
+    });
+    vi.stubGlobal("fetch", network);
+    try {
+      const result = await publishBrowserOracleOutcome(
+        conditionId,
+        "YES",
+        undefined,
+        ["wss://relay.example"],
+        writer,
+        async () => recordedYes(),
       );
-      const publish = vi
-        .spyOn(NDKEvent.prototype, "publish")
-        .mockResolvedValue(new Set([{}]) as unknown as Awaited<ReturnType<NDKEvent["publish"]>>);
-      const network = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
-        throw new Error("lost response");
+      expect(result.failures).toEqual([]);
+      expect(result.record.attestation).toEqual(artifact);
+      expect(result.record.chosenOutcome).toBe("YES");
+      expect(result.record.engineEvidence).not.toBeNull();
+      expect(publish).toHaveBeenCalledTimes(1);
+      expect(network).toHaveBeenCalledTimes(1);
+      expect(String(network.mock.calls[0]?.[0])).toMatch(/^https:\/\/original-engine\.example\//);
+      expect(fetchAnnouncement.mock.calls[0]?.[0]).toMatchObject({
+        ids: [JSON.parse(fixture.announcementEventJson).id],
+        kinds: [88],
+        limit: 1,
       });
-      vi.stubGlobal("fetch", network);
-      try {
-        const result = await publishBrowserOracleOutcome(
+      const reader = createCreatorMarketsStore(() => localStorage);
+      expect((await reader.getState().readOraclePublication(conditionId))?.attestation).toEqual(
+        artifact,
+      );
+      const recoveredJson = JSON.stringify(
+        new NDKEvent(undefined, JSON.parse(fixture.announcementEventJson)).rawEvent(),
+      );
+      expect(reader.getState().markets[0]?.oracle?.announcementEventJson).toBe(recoveredJson);
+      expect(JSON.parse(recoveredJson)).toEqual(JSON.parse(fixture.announcementEventJson));
+    } finally {
+      publish.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+  it("refuses a legacy row without its signed kind-89 event before any delivery", async () => {
+    const restored = market();
+    restored.oracle = {
+      ...restored.oracle!,
+      attestationHex: artifact.attestationHex,
+      attestedOutcome: "YES",
+    };
+    const writer = createCreatorMarketsStore(() => localStorage);
+    await writer.getState().addCreatedMarket(restored);
+    const publish = vi.spyOn(NDKEvent.prototype, "publish");
+    const network = vi.fn();
+    const read = vi.fn<OracleMintRecordReadPort>();
+    vi.stubGlobal("fetch", network);
+    try {
+      await expect(
+        publishBrowserOracleOutcome(
           conditionId,
           "YES",
           undefined,
           ["wss://relay.example"],
           writer,
-          async () => ({
-            conditionId,
-            attestedOutcome: "YES",
-            oracleWitness: {},
-            registeredAuthority,
-            attestationEvent: oracleEventToWire(artifact.eventJson),
-          }),
-        );
-        expect(result.failures).toEqual([]);
-        expect(result.record.attestation).toEqual(artifact);
-        expect(result.record.chosenOutcome).toBe("YES");
-        expect(result.record.engineEvidence).not.toBeNull();
-        expect(publish).toHaveBeenCalledTimes(1);
-        expect(network).toHaveBeenCalledTimes(source === "signed public pair" ? 1 : 0);
-        for (const [input] of network.mock.calls)
-          expect(String(input)).toMatch(/^https:\/\/original-engine\.example\//);
-        expect(fetchAnnouncement.mock.calls[0]?.[0]).toMatchObject({
-          ids: [JSON.parse(fixture.announcementEventJson).id],
-          kinds: [88],
-          limit: 1,
-        });
-        const reader = createCreatorMarketsStore(() => localStorage);
-        expect((await reader.getState().readOraclePublication(conditionId))?.attestation).toEqual(
-          artifact,
-        );
-        const recoveredJson = JSON.stringify(
-          new NDKEvent(undefined, JSON.parse(fixture.announcementEventJson)).rawEvent(),
-        );
-        expect(reader.getState().markets[0]?.oracle?.announcementEventJson).toBe(recoveredJson);
-        expect(JSON.parse(recoveredJson)).toEqual(JSON.parse(fixture.announcementEventJson));
-      } finally {
-        publish.mockRestore();
-        vi.unstubAllGlobals();
-      }
-    },
-  );
+          read,
+        ),
+      ).rejects.toThrow(/Restore the exact previously signed attestation/);
+      expect(network).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+      expect(publish).not.toHaveBeenCalled();
+    } finally {
+      publish.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
   it("does not send a public mirror row without a saved engine to this origin's engine", async () => {
     // A creator-market mirror has no saved engine. This origin can be another deployment.
     const mirror = market();
@@ -424,20 +404,14 @@ describe("production creator row and shared coordinator", () => {
       });
       return writer;
     }
-    const engineResult = async () => ({
-      conditionId,
-      attestedOutcome: "NO",
-      oracleWitness: {},
-      registeredAuthority,
-      attestationEvent: oracleEventToWire(artifact.eventJson),
-    });
-    const engineDown = async () => {
-      throw new Error("engine unavailable");
+    const mintResult = async () => mintRecord({ status: "attested", winning_outcome: "NO" });
+    const mintDown = async (): Promise<ConditionResolution> => {
+      throw new Error("mint unavailable");
     };
     it.each([
-      ["shows a result", engineResult],
-      ["cannot be read", engineDown],
-    ] as const)("does not sign the saved choice when the engine %s", async (_case, read) => {
+      ["shows a result", mintResult],
+      ["cannot be read", mintDown],
+    ] as const)("does not sign the saved choice when the mint %s", async (_case, read) => {
       const writer = await interruptedChoice();
       // Signing starts by opening the private oracle core.
       const restore = vi.spyOn(wasm.Kormir, "restore").mockRejectedValue(new Error("signing"));
@@ -453,7 +427,6 @@ describe("production creator row and shared coordinator", () => {
             ["wss://relay.example"],
             writer,
             read,
-            { engineDelivery: "synchronize", automatic: true },
           ),
         ).rejects.toBeInstanceOf(OracleFirstSigningRefusedError);
         expect(restore).not.toHaveBeenCalled();
@@ -470,10 +443,10 @@ describe("production creator row and shared coordinator", () => {
         vi.unstubAllGlobals();
       }
     });
-    it("starts signing only after the engine shows no result", async () => {
+    it("starts signing only after the mint shows no result", async () => {
       const writer = await interruptedChoice();
       const restore = vi.spyOn(wasm.Kormir, "restore").mockRejectedValue(new Error("signing"));
-      const read = vi.fn(async (_conditionId: string) => null);
+      const read = vi.fn(async (_conditionId: string) => mintRecord());
       try {
         await expect(
           publishBrowserOracleOutcome(
@@ -483,7 +456,6 @@ describe("production creator row and shared coordinator", () => {
             ["wss://relay.example"],
             writer,
             read,
-            { engineDelivery: "synchronize", automatic: true },
           ),
         ).rejects.toThrow();
         expect(read).toHaveBeenCalledWith(conditionId);
@@ -495,13 +467,9 @@ describe("production creator row and shared coordinator", () => {
     });
   });
   describe("manual first-signing admission", () => {
-    const result = (outcome: string) => ({
-      conditionId,
-      attestedOutcome: outcome,
-      oracleWitness: {},
-      registeredAuthority,
-      attestationEvent: oracleEventToWire(artifact.eventJson),
-    });
+    // The YES record holds verified signatures. The NO record has no signatures to verify.
+    const result = (outcome: "YES" | "NO") =>
+      outcome === "YES" ? recordedYes() : mintRecord({ status: "attested", winning_outcome: "NO" });
     it.each(["YES", "NO", "unavailable"] as const)(
       "refuses %s before saving a choice or draft, opening a signer, or publishing",
       async (observed) => {
@@ -514,7 +482,7 @@ describe("production creator row and shared coordinator", () => {
         const restore = vi.spyOn(wasm.Kormir, "restore");
         const publish = vi.spyOn(NDKEvent.prototype, "publish");
         const read = vi.fn(async () => {
-          if (observed === "unavailable") throw new Error("engine unavailable");
+          if (observed === "unavailable") throw new Error("mint unavailable");
           return result(observed);
         });
         try {
@@ -549,10 +517,11 @@ describe("production creator row and shared coordinator", () => {
       const writer = createCreatorMarketsStore(() => localStorage);
       await writer.getState().addCreatedMarket(market());
       const read = vi
-        .fn<OracleAttestationReadPort>()
-        .mockResolvedValueOnce(null)
+        .fn<OracleMintRecordReadPort>()
+        .mockResolvedValueOnce(mintRecord())
         .mockResolvedValue(result("NO"));
-      expect(await read(conditionId)).toBeNull(); // The dialog's earlier public observation.
+      // The dialog's earlier public observation.
+      expect((await read(conditionId)).state.status).toBe("pending");
       const restore = vi.spyOn(wasm.Kormir, "restore");
       try {
         await expect(
@@ -572,7 +541,7 @@ describe("production creator row and shared coordinator", () => {
         nostrSignerMode: "nsec",
         nsecSecret: nip19.nsecEncode(fixtureOraclePrivateKey),
       });
-      const read = vi.fn(async (_id: string) => null);
+      const read = vi.fn(async (_id: string) => mintRecord({ status: "pending" }));
       const restore = vi
         .spyOn(wasm.Kormir, "restore")
         .mockRejectedValue(new Error("signing reached"));
@@ -587,7 +556,7 @@ describe("production creator row and shared coordinator", () => {
         restore.mockRestore();
       }
     });
-    it("retries an exact signed artifact even when the engine cannot be read", async () => {
+    it("retries an exact signed artifact even when the mint cannot be read", async () => {
       const writer = createCreatorMarketsStore(() => localStorage);
       await writer.getState().addCreatedMarket(market());
       await writer.getState().saveOraclePublication(conditionId, {
@@ -599,8 +568,8 @@ describe("production creator row and shared coordinator", () => {
         explanationEventJson: null,
         explanationRelayPublished: false,
       });
-      const read = vi.fn(async () => {
-        throw new Error("engine unavailable");
+      const read = vi.fn(async (): Promise<ConditionResolution> => {
+        throw new Error("mint unavailable");
       });
       const restore = vi.spyOn(wasm.Kormir, "restore");
       const publish = vi
@@ -679,7 +648,7 @@ describe("production creator row and shared coordinator", () => {
       fetchNip78CreatorMarkets(fixture.oraclePubkey, { relays: ["wss://relay.example"] }),
     ).resolves.toBeNull();
   });
-  it("browser adapter reconciles a lost engine response, starts the terminal backup, and cold-retries exact89 without a signer", async () => {
+  it("browser adapter reconciles a lost engine response by the mint record, starts the terminal backup, and cold-retries exact89 without a signer", async () => {
     const writer = createCreatorMarketsStore(() => localStorage);
     await writer.getState().addCreatedMarket(market());
     await writer.getState().saveOraclePublication(conditionId, {
@@ -698,13 +667,6 @@ describe("production creator row and shared coordinator", () => {
       throw new Error("lost POST response");
     });
     vi.stubGlobal("fetch", network);
-    const response = {
-      conditionId,
-      attestedOutcome: "YES",
-      oracleWitness: {},
-      registeredAuthority,
-      attestationEvent: oracleEventToWire(artifact.eventJson),
-    };
     try {
       const first = await publishBrowserOracleOutcome(
         conditionId,
@@ -712,11 +674,11 @@ describe("production creator row and shared coordinator", () => {
         undefined,
         ["wss://relay.example"],
         writer,
-        async () => response,
+        async () => recordedYes(),
       );
       expect(first.failures).toEqual(["relay"]);
       expect(first.record.engineEvidence).not.toBeNull();
-      // Verified engine evidence makes the result public. The relay copy is optional.
+      // A mint record of the saved signature makes the result public. The relay copy is optional.
       expect(requestBrowserOracleBackup).toHaveBeenCalledWith(conditionId, { store: writer });
       expect(network).toHaveBeenCalledTimes(1);
       expect(JSON.parse(String(network.mock.calls[0]?.[1]?.body))).toEqual(
@@ -732,7 +694,7 @@ describe("production creator row and shared coordinator", () => {
         undefined,
         ["wss://relay.example"],
         reader,
-        async () => response,
+        async () => recordedYes(),
       );
       expect(resumed.failures).toEqual([]);
       expect(requestBrowserOracleBackup).toHaveBeenLastCalledWith(conditionId, { store: reader });
@@ -743,6 +705,95 @@ describe("production creator row and shared coordinator", () => {
       );
     } finally {
       publish.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    ["another outcome", () => mintRecord({ status: "attested", winning_outcome: "NO" })],
+    ["no result", () => mintRecord({ status: "pending" })],
+  ] as const)(
+    "does not publish when the engine answers a conflict and the mint record shows %s",
+    async (_case, record) => {
+      const writer = createCreatorMarketsStore(() => localStorage);
+      await writer.getState().addCreatedMarket(market());
+      await writer.getState().saveOraclePublication(conditionId, {
+        binding,
+        chosenOutcome: "YES",
+        attestation: artifact,
+        relayPublished: true,
+        engineEvidence: null,
+        explanationEventJson: null,
+        explanationRelayPublished: false,
+      });
+      const network = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        Response.json(
+          { type: "/errors/oracle-attestation-conflict", status: 409 },
+          { status: 409 },
+        ),
+      );
+      const read = vi.fn(async (_id: string) => record());
+      vi.stubGlobal("fetch", network);
+      try {
+        const result = await publishBrowserOracleOutcome(
+          conditionId,
+          "YES",
+          undefined,
+          ["wss://relay.example"],
+          writer,
+          read,
+        );
+        expect(result.failures).toEqual(["engine"]);
+        expect(result.record.engineEvidence).toBeNull();
+        expect(network).toHaveBeenCalledTimes(1);
+        // The mint record, not the HTTP status, decides publication.
+        expect(read).toHaveBeenCalledWith(conditionId);
+        expect(network.mock.invocationCallOrder[0]).toBeLessThan(read.mock.invocationCallOrder[0]!);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it("ends delivery when the verified mint record holds another outcome", async () => {
+    const writer = createCreatorMarketsStore(() => localStorage);
+    await writer.getState().addCreatedMarket(market());
+    await writer.getState().saveOraclePublication(conditionId, {
+      binding,
+      chosenOutcome: "YES",
+      attestation: artifact,
+      relayPublished: true,
+      engineEvidence: null,
+      explanationEventJson: null,
+      explanationRelayPublished: false,
+    });
+    // The adapter decides from the verified state. The SDK tests verify the signatures.
+    const recordedNo = (): ConditionResolution => ({
+      ...mintRecord(),
+      state: { status: "resolved", attestedOutcome: "NO", oracleWitness: { oracle_sigs: [] } },
+    });
+    const network = vi.fn(async () =>
+      Response.json({ type: "/errors/oracle-attestation-conflict", status: 409 }, { status: 409 }),
+    );
+    vi.stubGlobal("fetch", network);
+    try {
+      const result = await publishBrowserOracleOutcome(
+        conditionId,
+        "YES",
+        undefined,
+        ["wss://relay.example"],
+        writer,
+        async () => recordedNo(),
+      );
+      expect(result.failures).toEqual(["conflict"]);
+      expect(result.record.engineEvidence).toBeNull();
+      const owner = await writer.getState().readOracleOwner(conditionId);
+      if (owner?.kind !== "created") throw new Error("Created oracle owner required.");
+      expect(owner.market.oracle?.publicationFailures).toEqual(["conflict"]);
+      expect(oraclePublicationState(result.record, ["conflict"])).toBe("conflict");
+      // A later wake does not send the saved event again.
+      expect(browserOraclePublicationRetry(owner, null)).toBeNull();
+    } finally {
       vi.unstubAllGlobals();
     }
   });

@@ -34,7 +34,7 @@ test('creation status is read-only and excludes private creation inputs and arti
         chosenOutcome: null,
         attestationPrepared: false,
         relayPublished: false,
-        engineSynchronized: false,
+        mintRecorded: false,
         explanationPrepared: false,
         explanationDraftSaved: false,
         explanationRelayPublished: false,

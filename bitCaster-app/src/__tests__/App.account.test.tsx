@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import { browserWalletIdFromMnemonic } from "@/lib/browserWalletProfile";
 import { usePendingTradesStore } from "@/stores/pendingTrades";
+import { useLoginDialogStore } from "@/stores/loginDialog";
 import { useSettingsStore, type NostrIdentityState } from "@/stores/settings";
 import { useWalletStore } from "@/stores/wallet";
 import { ShellRoutes } from "../App";
@@ -29,6 +30,29 @@ vi.mock("@/pages/SettingsPage", () => ({
     return <div data-testid="settings-route">{location.pathname + location.search}</div>;
   },
 }));
+// Mock only relay and extension I/O. The identity operations stay real.
+const nostrNetwork = vi.hoisted(() => ({
+  fetchAndStoreNostrProfile: vi.fn(async () => {}),
+  loginWithNsecOrNcryptsec: vi.fn(
+    async (
+      nsec: string,
+      _passphrase?: string,
+      options?: import("@/lib/nostr").NostrLoginOptions,
+    ) => {
+      options?.attempt?.requireCurrent();
+      options?.onCommit?.(nsec, "33".repeat(32));
+      return { nsec };
+    },
+  ),
+}));
+vi.mock("@/lib/nostr", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/nostr")>("@/lib/nostr");
+  return {
+    ...actual,
+    fetchAndStoreNostrProfile: nostrNetwork.fetchAndStoreNostrProfile,
+    loginWithNsecOrNcryptsec: nostrNetwork.loginWithNsecOrNcryptsec,
+  };
+});
 vi.mock("@/stores/wallet", async () => {
   const actual = await vi.importActual<typeof import("@/stores/wallet")>("@/stores/wallet");
   // The balance reads browser proof storage. Logout must not touch the wallet store.
@@ -92,13 +116,12 @@ function renderShell(initialEntry = "/markets") {
 // The control that opens the account menu in each layout.
 function menuControl(layout: Layout): HTMLElement {
   return layout === "desktop"
-    ? screen.getByRole("button", { name: /^Anon/ })
+    ? screen.getByTestId("user-menu-name").closest("button")!
     : screen.getByRole("button", { name: "User" });
 }
 
 function openMenu(layout: Layout) {
-  if (layout === "desktop") fireEvent.click(screen.getByRole("button", { name: /^Anon/ }));
-  else fireEvent.click(screen.getByRole("button", { name: "User" }));
+  fireEvent.click(menuControl(layout));
 }
 
 function clickAccountItem(layout: Layout, name: "Log in" | "Log out") {
@@ -176,18 +199,62 @@ afterEach(() => {
     useWalletStore.setState({ mnemonic: "", walletBackupState: "none" });
     usePendingTradesStore.setState({ byOrderId: {} });
     useSettingsStore.setState({ activeCategory: "general" });
+    useLoginDialogStore.setState({ isOpen: false });
   });
   window.localStorage.clear();
 });
 
 describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (layout) => {
-  it("opens the Nostr settings section when no Nostr identity is set", () => {
+  it("logs in through the login dialog and logs out again", async () => {
+    nostrNetwork.fetchAndStoreNostrProfile.mockImplementationOnce(async () => {
+      useSettingsStore.getState().setProfile(
+        {
+          pubkey: "33".repeat(32),
+          displayName: "Alice",
+          avatar: "",
+          nip05: "",
+          nip05verified: false,
+          bio: "",
+        },
+        "found",
+      );
+    });
     renderShell();
 
     clickAccountItem(layout, "Log in");
 
-    expect(screen.getByTestId("settings-route")).toHaveTextContent(/^\/settings\?category=nostr$/);
+    // The route does not change. One dialog offers the login methods.
+    expect(screen.getByText("Markets page")).toBeInTheDocument();
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "Log in" })).getByRole("button", {
+        name: "Continue with Nostr",
+      }),
+    );
+    const step = screen.getByRole("dialog", { name: "Log in with Nostr" });
+    const nsec = nip19.nsecEncode(generateSecretKey());
+    fireEvent.change(within(step).getByLabelText("Secret key"), { target: { value: nsec } });
+    fireEvent.click(within(step).getByRole("button", { name: "Log in with secret key" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expectIdentity({
+      nostrSignerMode: "nsec",
+      signerSource: "user-nsec",
+      signerBackupState: "confirmed",
+      nsecSecret: nsec,
+    });
+    if (layout === "desktop") {
+      expect(screen.getByTestId("user-menu-name")).toHaveTextContent("Alice");
+    }
+    openMenu(layout);
+    if (layout === "mobile") {
+      expect(screen.getByTestId("mobile-user-menu-name")).toHaveTextContent("Alice");
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Log out" }));
+
     expectIdentity(LOGGED_OUT);
+    expect(screen.getByTestId("user-menu-name")).toHaveTextContent("Anon");
+    openMenu(layout);
+    expect(screen.getByRole("button", { name: "Log in" })).toBeInTheDocument();
   });
 
   it.each(BACKED_UP_IDENTITIES)("logs out of %s at once and keeps the wallet", (_name, make) => {
@@ -331,7 +398,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account state", (l
     expect(screen.queryByRole("button", { name: hidden })).not.toBeInTheDocument();
   });
 
-  it("opens Nostr settings for a stored identity that did not reconnect", () => {
+  it("opens the login dialog for a stored identity that did not reconnect", () => {
     // An extension that is missing after a reload leaves its stored identity disconnected.
     setIdentity(extensionSigner);
     useSettingsStore.setState({ signerConnectionStatus: "disconnected" });
@@ -339,21 +406,15 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account state", (l
 
     clickAccountItem(layout, "Log in");
 
-    expect(screen.getByTestId("settings-route")).toHaveTextContent(/^\/settings\?category=nostr$/);
+    expect(screen.getByRole("dialog", { name: "Log in" })).toBeInTheDocument();
     expectIdentity(extensionSigner);
   });
 
   it("opens the Nostr card when the URL already names it", async () => {
+    setIdentity(unbackedLocalKey());
     useSettingsStore.setState({ activeCategory: null });
     renderShell("/settings?category=nostr");
 
-    clickAccountItem(layout, "Log in");
-    expect(useSettingsStore.getState().activeCategory).toBe("nostr");
-
-    act(() => {
-      setIdentity(unbackedLocalKey());
-      useSettingsStore.setState({ activeCategory: null });
-    });
     clickAccountItem(layout, "Log out");
     fireEvent.click(
       within(await screen.findByRole("dialog", { name: DIALOG })).getByRole("button", {

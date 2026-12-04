@@ -1,4 +1,5 @@
 import { type NDKKind } from "@nostr-dev-kit/ndk";
+import { Mint } from "@cashu/cashu-ts";
 import { finalizeEvent } from "nostr-tools/pure";
 import { hexToBytes } from "nostr-tools/utils";
 import {
@@ -10,6 +11,8 @@ import {
 } from "@bitcaster/client-sdk";
 import {
   assertOracleFirstSigningAllowed,
+  mintRecordPublicationEvidence,
+  OraclePublicationConflictError,
   oraclePublicationTerminal,
   publishOracleOutcome,
   retryOraclePublication,
@@ -18,6 +21,10 @@ import {
   type VerifiedOraclePublicationEvidence,
   type OraclePublicationOptions,
 } from "@bitcaster/client-sdk/oraclePublication";
+import {
+  recordedConditionResult,
+  type ConditionResolution,
+} from "@bitcaster/client-sdk/conditionResolution";
 import {
   createOracleExplanationTemplate,
   readSignedOracleEvent,
@@ -46,7 +53,11 @@ import {
 } from "./oracleRelayTransport";
 export { publishRetainedOracleEvent } from "./oracleRelayTransport";
 import { requestBrowserOracleBackup } from "./browserOracleBackupDelivery";
-import { browserOracleSavedEngineUrl } from "./browserOraclePublicationRetry";
+import {
+  browserOracleSavedEngineUrl,
+  browserOracleSavedMintUrl,
+} from "./browserOraclePublicationRetry";
+import { readBrowserMintConditionRecord } from "./browserConditionOracleEvidence";
 import { sha256Hex } from "./markets";
 import { announcementContentFromTlv } from "@bitcaster/client-sdk/oracleAnnouncementEncoding";
 
@@ -55,13 +66,12 @@ type RegisteredAuthority = components["schemas"]["RegisteredConditionAuthority"]
 type OracleAuthoritySource =
   | { readonly announcementTlvHex: string }
   | { readonly registeredAuthority: unknown };
-// The additive read field uses the existing public wire event.
-export type OracleAttestationReadPort = (conditionId: string) => Promise<
-  | (ConditionAttestationResponse & {
-      readonly attestationEvent: OracleNostrEvent;
-    })
-  | null
->;
+/** The verified mint record of one condition. The mint record decides publication. */
+export type OracleMintRecordReadPort = (conditionId: string) => Promise<ConditionResolution>;
+/** The engine read of a result. A result that the mint recorded without an event has none. */
+type EngineAttestationReadPort = (
+  conditionId: string,
+) => Promise<ConditionAttestationResponse | null>;
 
 export function oracleEventToWire(eventJson: string): OracleNostrEvent {
   const event = readSignedOracleEvent(eventJson, 89);
@@ -238,46 +248,8 @@ async function withOracleEngine<T>(
   }
 }
 
-const readEngineAttestation: OracleAttestationReadPort = (conditionId) =>
+const readEngineAttestation: EngineAttestationReadPort = (conditionId) =>
   withOracleEngine((client) => client.getConditionAttestation(conditionId));
-
-export async function verifiedEngineOracleEvidence(
-  binding: OraclePublicationBinding,
-  artifact: PreparedOracleAttestation,
-  outcome: string,
-  read = readEngineAttestation,
-  announcementTlvHex?: string,
-): Promise<VerifiedOraclePublicationEvidence> {
-  const response = await read(binding.conditionId);
-  if (
-    response === null ||
-    response.conditionId !== binding.conditionId ||
-    response.attestedOutcome !== outcome ||
-    !response.attestationEvent ||
-    oracleWireEventJson(response.attestationEvent) !==
-      oracleWireEventJson(oracleEventToWire(artifact.eventJson))
-  )
-    throw new Error("Matching verified engine attestation evidence is unavailable.");
-  await verifyRetainedOracleAttestation(binding, outcome, artifact, {
-    registeredAuthority: response.registeredAuthority,
-  });
-  if (announcementTlvHex) {
-    const retained = await retainedOracleAuthority(binding, { announcementTlvHex });
-    const registered = await retainedOracleAuthority(binding, {
-      registeredAuthority: response.registeredAuthority,
-    });
-    if (retained.oracles[0]!.announcementIdentity !== registered.oracles[0]!.announcementIdentity)
-      throw new Error("Registered announcement identity does not match the original bytes.");
-  }
-  return {
-    conditionId: binding.conditionId,
-    oracleEventId: binding.oracleEventId,
-    oraclePubkey: binding.oraclePubkey,
-    outcome,
-    announcementEventId: readSignedOracleEvent(binding.announcementEventJson, 88).id,
-    attestationEventId: readSignedOracleEvent(artifact.eventJson, 89).id,
-  };
-}
 
 async function recoverAnnouncement(market: StoredCreatorMarket, relays: string[]) {
   const oracle = market.oracle;
@@ -310,7 +282,7 @@ function browserOracleAdapters(
   announcementHex: string,
   relays: string[],
   store: ReturnType<typeof creatorOraclePublicationStore>,
-  read: OracleAttestationReadPort,
+  read: OracleMintRecordReadPort,
   owner: typeof useCreatorMarketsStore,
   engineUrl: string,
   privateAdmission?: BrowserOracleMutation,
@@ -389,7 +361,8 @@ function browserOracleAdapters(
       };
       const outcome = (await decodeOracleAttestation(artifact.attestationHex)).outcomes[0]!;
       requireCurrent();
-      // A lost response is reconciled by the verified read, not by an HTTP status.
+      // The engine submits the event to the mint. The verified mint record, not an HTTP status,
+      // decides the result: a lost response, a conflict, or an unavailable engine.
       try {
         await withOracleEngine(
           (client) =>
@@ -397,11 +370,15 @@ function browserOracleAdapters(
           engineUrl,
         );
       } catch {
-        requireCurrent();
-        return verifiedEngineOracleEvidence(saved, artifact, outcome, read, announcementHex);
+        // The mint record below decides.
       }
       requireCurrent();
-      return verifiedEngineOracleEvidence(saved, artifact, outcome, read, announcementHex);
+      const record = await read(saved.conditionId);
+      requireCurrent();
+      // The mint record wins. Sending the saved event again cannot change it.
+      if (record.state.status === "resolved" && record.state.attestedOutcome !== outcome)
+        throw new OraclePublicationConflictError();
+      return mintRecordPublicationEvidence(saved, artifact, outcome, record);
     },
     async prepareExplanation(context: OracleExplanationContext, text: string) {
       requireCurrent();
@@ -422,14 +399,8 @@ export async function publishBrowserOracleOutcome(
   explanation: string | undefined,
   relays: string[],
   store = useCreatorMarketsStore,
-  read?: OracleAttestationReadPort,
-  options: OraclePublicationOptions & {
-    requireCurrent?: () => void;
-    /** Identifies an automatic retry. Synchronized first signatures require a fresh absent engine result. */
-    automatic?: boolean;
-  } = {
-    engineDelivery: "synchronize",
-  },
+  read?: OracleMintRecordReadPort,
+  options: OraclePublicationOptions & { requireCurrent?: () => void } = {},
 ) {
   options.requireCurrent?.();
   if (!store.getState().hasOraclePersistence())
@@ -442,6 +413,7 @@ export async function publishBrowserOracleOutcome(
   const engineUrl = browserOracleSavedEngineUrl(owner);
   if (engineUrl === null)
     throw new Error("The original engine of this market is unknown. Restore its oracle backup.");
+  const mintUrl = browserOracleSavedMintUrl(owner);
   if (owner.kind === "created") {
     const market = owner.market;
     if (!market.oracle) throw new Error("Creator oracle record is unavailable.");
@@ -466,39 +438,31 @@ export async function publishBrowserOracleOutcome(
   if (legacy && announcement.id !== legacy.announcementEventId)
     throw new Error("Original oracle preparation does not match this destination.");
   const originalRelays = destinations ? [...destinations.relayUrls] : relays;
-  const readOriginal = (id: string) => {
+  // The market's mint records the result. A mirror row without its mint cannot check it.
+  const readOriginal: OracleMintRecordReadPort = async (id) => {
     options.requireCurrent?.();
-    return read
-      ? read(id)
-      : withOracleEngine((client) => client.getConditionAttestation(id), engineUrl);
+    if (read) return read(id);
+    if (mintUrl === null)
+      throw new Error("The original mint of this market is unknown. Restore its oracle backup.");
+    return readBrowserMintConditionRecord({ mintUrl, conditionId: id, mint: new Mint(mintUrl) });
   };
   if (legacy?.attestationHex && (!legacy.attestationEventJson || !legacy.chosenOutcome)) {
     // An already-published legacy envelope must be recovered, never signed again.
-    const response = legacy.attestationEventJson ? null : await readOriginal(conditionId);
-    if ((!legacy.attestationEventJson && !response?.attestationEvent) || !legacy.attestedOutcome)
+    if (!legacy.attestationEventJson || !legacy.attestedOutcome)
       throw new Error("Restore the exact previously signed attestation before retrying delivery.");
     const artifact = {
       attestationHex: legacy.attestationHex,
-      eventJson: legacy.attestationEventJson ?? oracleWireEventJson(response!.attestationEvent),
+      eventJson: legacy.attestationEventJson,
     };
     await verifyRetainedOracleAttestation(binding, legacy.attestedOutcome, artifact, {
       announcementTlvHex: announcementHex,
     });
-    const engineEvidence = response
-      ? await verifiedEngineOracleEvidence(
-          binding,
-          artifact,
-          legacy.attestedOutcome,
-          async () => response,
-          announcementHex,
-        )
-      : null;
     await store.getState().saveOraclePublication(conditionId, {
       binding,
       chosenOutcome: legacy.attestedOutcome,
       attestation: artifact,
       relayPublished: false,
-      engineEvidence,
+      engineEvidence: null,
       explanationEventJson: null,
       explanationRelayPublished: false,
     });
@@ -510,11 +474,13 @@ export async function publishBrowserOracleOutcome(
   const exactRetry = retained?.attestation !== null && retained?.attestation !== undefined;
   let privateAdmission: BrowserOracleMutation | undefined;
   options.requireCurrent?.();
-  if (!exactRetry && options.engineDelivery === "synchronize") {
+  if (!exactRetry) {
     // A dialog or a saved unsigned choice can predate another profile's public result.
-    // Recheck before retaining new intent or opening the private signing core.
+    // Recheck the mint before retaining new intent or opening the private signing core.
     try {
-      await assertOracleFirstSigningAllowed(() => readOriginal(conditionId));
+      await assertOracleFirstSigningAllowed(async () =>
+        recordedConditionResult(await readOriginal(conditionId)),
+      );
     } catch (error) {
       options.requireCurrent?.();
       await store.getState().saveOraclePublicationFailures(conditionId, ["engine"]);
@@ -572,7 +538,7 @@ export async function publishBrowserOracleOutcome(
   options.requireCurrent?.();
   privateAdmission?.requireCurrent();
   if (oraclePublicationTerminal(result.record)) {
-    // A relay copy or verified engine evidence makes the result public. The nonce-free
+    // A relay copy or the verified mint record makes the result public. The nonce-free
     // backup can then replace the nonce copy. Its failure does not undo the result.
     requestBrowserOracleBackup(conditionId, { store, requireCurrent: options.requireCurrent });
   }

@@ -34,6 +34,7 @@ export const ORACLE_PUBLICATION_STATE_LABELS: Record<OraclePublicationState, str
   publishing: "creator.resolutionPublishing",
   published: "creator.resolutionPublished",
   failed: "creator.resolutionFailed",
+  conflict: "creator.resolutionConflict",
 };
 
 /**
@@ -70,6 +71,7 @@ function oracleOwnerNotice(
           : null;
       }
       case "failed":
+      case "conflict":
       case null: {
         const acknowledged = status.terminal.prepared
           ? status.terminal.replacementAcknowledgedRelays

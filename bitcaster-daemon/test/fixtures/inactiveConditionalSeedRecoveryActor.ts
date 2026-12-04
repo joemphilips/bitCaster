@@ -42,6 +42,11 @@ import {
 } from '../../../bitcaster-client-sdk/src/durableCustodyProofMaterial.ts'
 import { createConditionOracleEvidenceResolver } from '../../../bitcaster-client-sdk/src/conditionOracleEvidence.ts'
 import {
+  createMintAttestationSubmission,
+  submitConditionAttestation,
+  type ConditionOracleWitness,
+} from '../../../bitcaster-client-sdk/src/conditionResolution.ts'
+import {
   deriveDurableCustodyProofId,
   deriveDurableCustodyScopeId,
 } from '../../../bitcaster-client-sdk/src/durableCustody.ts'
@@ -101,8 +106,8 @@ interface Metadata {
       oracles: { oraclePublicKey: string; noncePoint: string; announcement: string }[]
     }
   }
-  witness: { oracle_sigs: unknown[] }
-  witnesses: Record<string, { oracle_sigs: unknown[] }>
+  witness: ConditionOracleWitness
+  witnesses: Record<string, ConditionOracleWitness>
 }
 interface Observation {
   route: string
@@ -831,6 +836,25 @@ async function recover(metadata: Metadata): Promise<void> {
         announcementIdentity: bytesToHex(sha256(hexToBytes(announcement))),
       })),
     }
+    // The mint redeems only by its recorded result. Any party records it
+    // through the public submission route, as the CLI claim does.
+    const recorded = await submitConditionAttestation({
+      conditionId: metadata.target.condition_id,
+      mintUrl,
+      allowInsecureLoopbackHttp: true,
+      oracleWitness: metadata.witness,
+      submit: createMintAttestationSubmission({
+        mintUrl,
+        conditionId: metadata.target.condition_id,
+        signal: AbortSignal.timeout(5_000),
+      }),
+    })
+    assert.equal(
+      recorded.state.status === 'resolved' &&
+        recorded.state.attestedOutcome === metadata.target.winning_outcome,
+      true,
+      'the mint must record the intended oracle result',
+    )
     const resolution = await createConditionOracleEvidenceResolver({
       maxEntries: 1,
     }).resolveFromMint({
@@ -848,12 +872,6 @@ async function recover(metadata: Metadata): Promise<void> {
         canonicalParentCollectionId: null,
       },
       fetchRegisteredAuthority: async () => registeredAuthority,
-      fetchInitialAttestation: async () => ({
-        conditionId: metadata.target.condition_id,
-        attestedOutcome: metadata.target.winning_outcome,
-        registeredAuthority,
-        oracleWitness: metadata.witness,
-      }),
       fetchConditionInfo: (includeOracleSigs) =>
         mint.getCtfCondition(metadata.target.condition_id, undefined, {
           include_oracle_sigs: includeOracleSigs,

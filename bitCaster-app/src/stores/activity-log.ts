@@ -23,6 +23,8 @@ interface ActivityLogState {
     baseAsset: ActivityItem["baseAsset"];
     lightningInvoice: string;
   }) => void;
+  /** Insert or update one withdrawal row by its identity. The first record keeps its date. */
+  recordWithdrawal: (item: ActivityItem) => void;
   upsertConfirmedTrade: (item: ActivityItem) => void;
   replace: (items: ActivityItem[]) => void;
   clear: () => void;
@@ -88,6 +90,25 @@ export const useActivityLogStore = create<ActivityLogState>()(
             ? s
             : { items: [item, ...s.items].slice(0, 500) },
         );
+      },
+      recordWithdrawal: (item) => {
+        const decoded = decodeActivityItem(item);
+        if (
+          decoded === null ||
+          decoded.type !== "withdrawal" ||
+          decoded.walletId === undefined ||
+          !isCanonicalActivityWalletId(decoded.walletId)
+        ) {
+          throw new Error("Withdrawal activity is invalid.");
+        }
+        const identity = activityItemIdentityKey(decoded);
+        set((s) => {
+          const current = s.items.find((c) => activityItemIdentityKey(c) === identity);
+          if (current === undefined) return { items: [decoded, ...s.items].slice(0, 500) };
+          const next = { ...decoded, date: current.date };
+          if (activityLogsEqualInOrder([current], [next])) return s;
+          return { items: s.items.map((c) => (c === current ? next : c)) };
+        });
       },
       upsertConfirmedTrade: (item) => {
         const decoded = decodeActivityItem(item);

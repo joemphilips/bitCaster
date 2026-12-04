@@ -65,6 +65,19 @@ vi.mock("@/stores/wallet", () => ({
 vi.mock("../walletProfileLock", () => ({
   withWalletProfileLock: async (_scopeId: string, action: () => Promise<unknown>) => action(),
 }));
+// The mint has recorded the result of the claimed outcome, without signatures to verify.
+vi.mock("../browserConditionOracleEvidence", async () => {
+  const { unverifiedConditionOracleEvidence } =
+    await import("@bitcaster/client-sdk/conditionOracleEvidence");
+  return {
+    readBrowserConditionClaimResult: async () => ({
+      status: "recorded",
+      // The fixture OUTCOME. A hoisted mock factory cannot read the fixture import.
+      resolvedOutcome: "Alpha",
+      evidence: unverifiedConditionOracleEvidence("missing"),
+    }),
+  };
+});
 vi.mock("@bitcaster/client-sdk/ctfSplit", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@bitcaster/client-sdk/ctfSplit")>();
   return { ...actual, restoreOutputGroups: mocks.restoreOutputs };

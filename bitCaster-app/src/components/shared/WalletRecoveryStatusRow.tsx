@@ -2,11 +2,11 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { retryBrowserSeedPositionRestore } from "@/lib/browserSeedPositionRestore";
 import { publishBrowserCtfRangeRecoveryWake } from "@/lib/browserCtfRangeOrderRecoveryWake";
-import type { WalletRecoveryDisplay } from "@/lib/walletRecoveryDisplay";
+import {
+  SEED_RESTORE_SETTINGS_HREF,
+  type WalletRecoveryDisplay,
+} from "@/lib/walletRecoveryDisplay";
 import { formatClockTime } from "@/lib/format";
-
-/** The Settings section that holds "Replace Wallet", which takes a seed phrase. */
-const SEED_RESTORE_SETTINGS_HREF = "/settings?category=cashu";
 
 /** Every visible state has one height, so the card below does not move. */
 const ROW_CLASS = "flex min-h-10 items-center gap-2 rounded-xl px-3 py-2 text-sm";

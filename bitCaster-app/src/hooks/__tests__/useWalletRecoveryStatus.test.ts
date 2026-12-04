@@ -14,7 +14,6 @@ import { getWalletRecoveryPassSummary, walletRecoveryTag } from "@/lib/walletRec
 import { activateBrowserWalletDatabase, db } from "@/stores/proof-db";
 import {
   initialSeedRestoreResyncRow,
-  initialSeedRestoreResyncSchedule,
   initialSeedRestoreState,
   seedRestoreDatabase,
   type SeedRestoreKeysetRow,
@@ -39,7 +38,7 @@ const mocks = vi.hoisted(() => ({
   recoverPendingTokenReceives: vi.fn(),
   recoverPendingWalletMints: vi.fn(),
   uploadIndexAfterRecovery: vi.fn(),
-  resyncBrowserKeysetsInUse: vi.fn(),
+  admitBrowserKeysetDeferrals: vi.fn(),
   runBrowserSeedPositionRestorePass: vi.fn(),
 }));
 
@@ -79,7 +78,7 @@ vi.mock("@/lib/browserCtfRangeOrderSubmission", () => ({
 
 vi.mock("@/lib/browserSeedPositionRestore", () => ({
   publishBrowserSeedPositionRestoreHintsSettled: vi.fn(),
-  resyncBrowserKeysetsInUse: mocks.resyncBrowserKeysetsInUse,
+  admitBrowserKeysetDeferrals: mocks.admitBrowserKeysetDeferrals,
   runBrowserSeedPositionRestorePass: mocks.runBrowserSeedPositionRestorePass,
 }));
 
@@ -113,7 +112,7 @@ describe("useWalletRecoveryStatus", () => {
     });
     mocks.recoverKeysetCountersForMint.mockResolvedValue({ scannedKeysets: [], complete: true });
     mocks.recoverBrowserCtfRangeOrders.mockResolvedValue({ recovered: 0, pending: [] });
-    mocks.resyncBrowserKeysetsInUse.mockResolvedValue({ usedElsewhere: false, retryAtMs: null });
+    mocks.admitBrowserKeysetDeferrals.mockResolvedValue({ retryAtMs: null });
     mocks.runBrowserSeedPositionRestorePass.mockResolvedValue({
       status: "complete",
       retryAtMs: null,
@@ -301,7 +300,7 @@ describe("useWalletRecoveryStatus", () => {
       }),
     );
 
-    // The re-sync cleared the marker, but the association is not complete yet.
+    // The deferral admission cleared the marker, but the association is not complete yet.
     await putResync(MINT_1, "k1", {});
     await waitFor(() =>
       expect(status.current).toMatchObject({
@@ -458,34 +457,6 @@ describe("useWalletRecoveryStatus", () => {
       scanContinuations: 101,
       failures: 0,
       nextAttemptAtMs: LATER,
-    });
-    await waitFor(() =>
-      expect(status.current).toMatchObject({ kind: "unavailable", reason: "recovery-failed" }),
-    );
-  });
-
-  it("maps a due probe to pending, and three probe failures to a failure", async () => {
-    await putState(MINT_1, completedState());
-    await seedRestoreDatabase(SCOPE_A).resyncSchedules.put({
-      ...initialSeedRestoreResyncSchedule(SCOPE_A, MINT_1),
-      evidence: 1,
-      nextProbeAtMs: LATER,
-    });
-    useWallet(MNEMONIC_A, [MINT_1]);
-    const status = mountStatus();
-    await runPass(MINT_1);
-    await waitFor(() =>
-      expect(status.current).toMatchObject({
-        kind: "pending",
-        reason: "probe-due",
-        retryAtMs: LATER,
-      }),
-    );
-
-    await seedRestoreDatabase(SCOPE_A).resyncSchedules.put({
-      ...initialSeedRestoreResyncSchedule(SCOPE_A, MINT_1),
-      probeFailures: 3,
-      nextProbeAtMs: LATER,
     });
     await waitFor(() =>
       expect(status.current).toMatchObject({ kind: "unavailable", reason: "recovery-failed" }),

@@ -44,7 +44,13 @@ import { DurableWalletProofImportCoordinator } from '../src/durableWalletProofIm
 import { createDaemonCounterSource, sendWalletToken, receiveWalletToken } from '../src/walletOps.ts'
 import { previewDaemonPositionRemove, removeDaemonPosition } from '../src/nativePositionRemove.ts'
 import { DurableCustodySqliteStore } from '../src/durableCustodySqliteStore.ts'
-import { claimDaemonPosition, recoverDaemonPositionClaims } from '../src/nativePositionClaim.ts'
+import {
+  claimDaemonPosition,
+  recoverDaemonPositionClaims,
+  redeemNativePositionClaimLeg,
+} from '../src/nativePositionClaim.ts'
+import { buildKeysetRedeemOperationId } from '@bitcaster-market/client-sdk/ctfRedeem'
+import { deriveDurableCustodyOperationId } from '@bitcaster-market/client-sdk/durableCustody'
 import { bootstrapFreshDaemonProfile } from '../src/profileBootstrap.ts'
 import { claimCustodyScopeLease } from '../src/profileFencing.ts'
 import { readProfile } from '../src/profile.ts'
@@ -54,10 +60,12 @@ import {
   createDaemonConditionResolution,
   type DaemonConditionResolution,
 } from '../src/nativeConditionResolution.ts'
-import type { ConditionResolution } from '@bitcaster-market/client-sdk/conditionResolution'
+import {
+  verifiedConditionEvidence,
+  type ConditionResolution,
+} from '@bitcaster-market/client-sdk/conditionResolution'
 import {
   pendingResolution,
-  resolvedRead,
   resolvedResolution,
   unavailableResolution,
   type ConditionResultFixture,
@@ -176,6 +184,13 @@ test('Claim persists the actual redeem_outcome request boundary', async () => {
     assert.equal(custody.record.operation.exactRequest.method, 'POST')
     assert.equal(custody.record.operation.exactRequest.path, '/v1/redeem_outcome')
     assert.equal(custody.record.operation.exactRequest.idempotencyKey, result.legs[0]!.operationId)
+    // The mint redeems by its recorded result. A new claim saves and sends no oracle witness.
+    assert.equal((await getProofOperation(result.legs[0]!.operationId))!.metadata.oracleWitness, '')
+    assert.deepEqual(
+      fixture.wallet.requests[0]!.inputs.map(({ witness }) => witness),
+      [undefined],
+    )
+    assert.equal(result.legs[0]!.oracleEvidence!.status, 'verified')
   } finally {
     await fixture.dispose()
   }
@@ -581,6 +596,76 @@ test('claim entry recovers a lost response after restart with the exact witness,
     assert.equal((await recoverDaemonPositionClaims(restarted)).pending.length, 0)
     assert.deepEqual(await readActivityRows(fixture.directory), activity)
     await sendClaimProceeds({ ...fixture, common: restarted })
+  } finally {
+    await fixture.dispose()
+  }
+})
+
+test('a saved release 6 claim request with an oracle witness recovers, and the request keeps the witness', async () => {
+  const fixture = await createFixture()
+  try {
+    await fixture.add('release-6-witness', CURRENT_ID)
+    // Release 6 saved the verified canonical witness on each new claim request.
+    const evidence = verifiedConditionEvidence(
+      {
+        scopeId: fixture.common.fence.scopeId,
+        normalizedMint: MINT,
+        unit: 'msat',
+        conditionId: fixture.conditionId,
+        canonicalParentCollectionId: null,
+      },
+      fixture.result.registeredAuthority,
+      'YES',
+      fixture.result.oracleWitness,
+    )
+    const proofs = (await readState())!.wallet.proofs.map(
+      ({ proof }) => ({ ...proof, amount: Number(proof.amount) }) as unknown as Proof,
+    )
+    const retainedOperationKey = buildKeysetRedeemOperationId({
+      mintUrl: MINT,
+      unit: 'msat',
+      conditionId: fixture.conditionId,
+      keysetId: CURRENT_ID,
+      proofs,
+    })
+    const operationId = deriveDurableCustodyOperationId(fixture.common.fence.scopeId, {
+      retainedOperationKey,
+      binding: { kind: 'wallet', activityId: retainedOperationKey, stage: 'ctf-redeem' },
+    })
+    // The mint signs the request, but its answer is lost. The release 6 request stays saved.
+    fixture.wallet.loseResponse = true
+    const first = await redeemNativePositionClaimLeg(fixture.common, {
+      operationId,
+      mintUrl: MINT,
+      inputs: proofs,
+      metadata: {
+        conditionId: fixture.conditionId,
+        outcomeCollection: 'YES',
+        outcomeSetId: 'YES',
+        outcomeKeysetId: CURRENT_ID,
+        outcome: 'YES',
+        oracleWitness: evidence.canonicalOracleWitness,
+        oracleResolutionContext: evidence.context,
+      },
+    } as Parameters<typeof redeemNativePositionClaimLeg>[1])
+    assert.equal(first.state, 'pending')
+    const saved = (await getProofOperation(operationId))!
+    assert.equal(saved.state, 'prepared')
+    assert.equal(saved.metadata.oracleWitness, evidence.canonicalOracleWitness)
+    const request = fixture.wallet.requestHash()
+    fixture.wallet.loseResponse = false
+    const recovered = await recoverDaemonPositionClaims(fixture.common)
+    assert.deepEqual(recovered.recovered, [operationId])
+    assert.deepEqual(recovered.pending, [])
+    // The recovery sends the exact saved request, with its witness. The mint ignores it.
+    assert.equal(fixture.wallet.requestHash(), request)
+    assert.deepEqual(
+      fixture.wallet.requests.at(-1)!.inputs.map(({ witness }) => witness),
+      [evidence.canonicalOracleWitness],
+    )
+    const completed = (await getProofOperation(operationId))!
+    assert.equal(completed.state, 'completed')
+    assert.equal(completed.metadata.oracleWitness, evidence.canonicalOracleWitness)
   } finally {
     await fixture.dispose()
   }
@@ -995,10 +1080,6 @@ test('a claim without a result that the mint can redeem refuses before it saves 
         state,
       }),
     })
-    const foreign = resolvedRead({
-      ...fixture.result,
-      registeredAuthority: { ...fixture.result.registeredAuthority, eventId: 'foreign-event' },
-    })
     for (const [resolution, reason] of [
       // The mint does not answer.
       [unavailableResolution, /could not be read/],
@@ -1010,11 +1091,6 @@ test('a claim without a result that the mint can redeem refuses before it saves 
       [
         mintState({ status: 'unverified', reportedOutcome: 'NO', reason: 'missing' }),
         /another outcome/,
-      ],
-      // A relay attestation that does not bind this claim. The mint has no result to use.
-      [
-        { read: async () => ({ ...foreign, state: { ...foreign.state, source: 'relay' } }) },
-        /no verified result/,
       ],
     ] as const) {
       await assert.rejects(claimDaemonPosition({ ...fixture.common, resolution }), {

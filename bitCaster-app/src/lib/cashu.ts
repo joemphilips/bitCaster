@@ -64,10 +64,10 @@ import {
   isSeedRestoreScanCapped,
   readSeedRestoreResyncRow,
   recordSeedRestoreDeferral,
-  requestBrowserKeysetResync,
   seedRestoreDatabase,
   settleSeedRestoreDeferral,
 } from "@/stores/seed-restore-db";
+import { publishBrowserCtfRangeRecoveryWake } from "@/lib/browserCtfRangeOrderRecoveryWake";
 import {
   SEED_COUNTER_SKIP_AFTER_LAST_SIGNED,
   findLastSignedSeedCounter,
@@ -1021,7 +1021,7 @@ function requireCounter(value: number): void {
  * The signed outputs can hold funds or positions of this seed: those past the
  * cursor, and the planned outputs below it. Record them before the
  * counter-only advance, so a later pass scans from `fromCounter` and admits
- * them. Then ask for a re-sync: another client used this seed.
+ * them. A recorded marker wakes the recovery pass, which admits them (ADR-033).
  */
 async function deferAndAdvanceSelectedKeyset(input: {
   scopeId: string;
@@ -1060,7 +1060,7 @@ async function deferAndAdvanceSelectedKeyset(input: {
       true,
     );
   }
-  await requestBrowserKeysetResync({ scopeId: input.scopeId, mintUrl: input.url });
+  if (input.deferred) publishBrowserCtfRangeRecoveryWake({ scopeId: input.scopeId });
 }
 
 function requireSelectedCounterRecovery(input: {
@@ -1563,7 +1563,7 @@ export async function restoreBrowserConditionalKeyset(input: {
   });
 }
 
-/** Scan one regular keyset again from a counter, for the keyset re-sync. */
+/** Scan one regular keyset again from a counter, for a deferral marker. */
 export async function rescanBrowserRegularKeyset(input: {
   mintUrl: string;
   keysetId: string;
@@ -2540,6 +2540,7 @@ export async function createMeltQuote(
 export async function meltProofs(
   quote: MeltQuoteResponse,
   mintUrl?: string,
+  options: { readonly onPending?: () => void } = {},
 ): Promise<BrowserDurableWalletMeltResult> {
   const context = captureBrowserMintPersistenceContext();
   const normalizedMintUrl = normalizeUrl(mintUrl ?? context.activeMintUrl);
@@ -2556,6 +2557,7 @@ export async function meltProofs(
     proofs,
     wallet: wallet as import("@/lib/browserDurableWalletMelt").BrowserDurableWalletMeltWallet,
     context,
+    ...(options.onPending === undefined ? {} : { onPending: options.onPending }),
   });
   context.requireCapturedProfile();
   return response;
@@ -2614,6 +2616,8 @@ export interface WaitForMintQuoteOptions {
   /** Fired on each non-terminal poll error so the UI can surface diagnostics
    *  without tearing the wait down. */
   onTransientError?: (error: Error) => void;
+  /** Fired after each non-terminal NUT-04 check that the mint answered. */
+  onCheckSucceeded?: () => void;
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
@@ -2716,6 +2720,7 @@ function waitForMintQuotePaidWithWallet(
     try {
       const terminal = await checkOnce();
       if (terminal) return fire(terminal);
+      options.onCheckSucceeded?.();
     } catch (e) {
       options.onTransientError?.(e as Error);
     }

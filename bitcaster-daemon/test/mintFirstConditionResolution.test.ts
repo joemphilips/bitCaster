@@ -17,7 +17,11 @@ import { readProfile } from '../src/profile.ts'
 import { readState } from '../src/state.ts'
 import { openDaemonStateSqlite } from '../src/stateSqlite.ts'
 import { retireResolvedDaemonConditions } from '../src/managedConditionRetirement.ts'
-import { createDaemonConditionResolution } from '../src/nativeConditionResolution.ts'
+import {
+  SuppliedAttestationInvalidError,
+  closeConditionWithAttestation,
+  createDaemonConditionResolution,
+} from '../src/nativeConditionResolution.ts'
 import type { OracleAttestationRelayFilter } from '@bitcaster-market/client-sdk/conditionResolution'
 import { dispatch } from '../src/server.ts'
 import { FakeRetirementWallet, holdOutcomeProofs } from './support/retirementWallet.ts'
@@ -103,6 +107,27 @@ async function createFixture(
       Object.fromEntries(keysetIds.map((keysetId) => [keysetId, 0])),
   }
   const profile = (await readProfile())!
+  // NUT-CTF attestation submission: the mint records the first submitted result.
+  const submissions: unknown[] = []
+  const mintFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    assert.equal(String(url), `${MINT}/v1/conditions/${conditionId}/attestation`)
+    assert.equal(init?.method, 'POST')
+    const body = JSON.parse(String(init?.body)) as {
+      oracle_sigs: Array<{ outcome: string }>
+    }
+    submissions.push(body)
+    const info = wallet.conditionInfo as Record<string, unknown>
+    wallet.conditionInfo = {
+      ...info,
+      attestation: info.attestation ?? {
+        status: 'attested',
+        winning_outcome: body.oracle_sigs[0]!.outcome,
+        attested_at: 1_900_000_020,
+        oracle_sigs: body.oracle_sigs,
+      },
+    }
+    return Response.json(wallet.conditionInfo)
+  }) as typeof fetch
   const resolution = createDaemonConditionResolution({
     profile,
     secrets: { walletSeedHex: SEED },
@@ -112,15 +137,18 @@ async function createFixture(
       relayReads.push(url)
       return answers[url]!(filter)
     },
+    fetch: mintFetch,
   })
   return {
     directory,
     conditionId,
     oracle,
+    resolution,
     oracleSig,
     wallet,
     relayEvents,
     relayReads,
+    submissions,
     walletDependencies,
     discover: (nowMs: number) =>
       retireResolvedDaemonConditions({
@@ -183,7 +211,7 @@ test('automatic retirement resolves from the mint record while the engine is unr
   }
 })
 
-test('without a mint record, a verified relay attestation retires the condition with its witness', async (t) => {
+test('without a mint record, a verified relay attestation goes to the mint, then the retirement redeems without a witness', async (t) => {
   const network = t.mock.method(globalThis, 'fetch', async () => {
     throw new Error('the engine is unreachable')
   })
@@ -196,12 +224,10 @@ test('without a mint record, a verified relay attestation retires the condition 
       discoveryFailures: [],
       nextMaturityMs: null,
     })
+    // The mint records the submitted result. Then it redeems by that record.
+    assert.deepEqual(fixture.submissions, [{ oracle_sigs: [fixture.oracleSig] }])
     assert.equal(fixture.wallet.redeemCalls, 1)
-    // The mint has no recorded result, so each input carries the oracle witness.
-    // The mint records the first valid witness that it accepts.
-    assert.deepEqual(fixture.wallet.witnesses, [
-      JSON.stringify({ oracle_sigs: [fixture.oracleSig] }),
-    ])
+    assert.deepEqual(fixture.wallet.witnesses, [undefined])
     assert.equal(network.mock.callCount(), 0)
   } finally {
     await fixture.dispose()
@@ -240,6 +266,7 @@ test('a forged or wrong-outcome relay attestation is refused and nothing is rede
       nextMaturityMs: null,
     })
     assert.equal(fixture.relayReads.length, 1)
+    assert.deepEqual(fixture.submissions, [])
     assert.equal(fixture.wallet.redeemCalls, 0)
     assert.equal(await inventoryRows(fixture.directory), 0)
   } finally {
@@ -299,9 +326,8 @@ test('the scan pages back past newer attestations of the same oracle key', async
     assert.deepEqual((await fixture.discover(AFTER_MATURITY_MS)).results, [
       { conditionId: fixture.conditionId, error: null },
     ])
-    assert.deepEqual(fixture.wallet.witnesses, [
-      JSON.stringify({ oracle_sigs: [fixture.oracleSig] }),
-    ])
+    assert.deepEqual(fixture.submissions, [{ oracle_sigs: [fixture.oracleSig] }])
+    assert.deepEqual(fixture.wallet.witnesses, [undefined])
     // Pages of 16 from the newest event: 40 to 25, 25 to 10, then 10 to the attestation.
     assert.equal(fixture.relayReads.length, 3)
   } finally {
@@ -393,6 +419,54 @@ test('an explicit condition retirement without a verified result refuses with a 
       (await readState())?.wallet.proofs.filter((record) => record.state === 'available').length,
       1,
     )
+  } finally {
+    await fixture.dispose()
+  }
+})
+
+test('a supplied attestation closes the market at the mint, then copies the event to the relays', async (t) => {
+  const network = t.mock.method(globalThis, 'fetch', async () => {
+    throw new Error('the engine is unreachable')
+  })
+  const fixture = await createFixture('pending')
+  try {
+    const published: string[] = []
+    const close = (event: unknown, publishRelay = async (json: string) => published.push(json)) =>
+      closeConditionWithAttestation({
+        conditionId: fixture.conditionId,
+        eventJson: JSON.stringify(event),
+        resolution: fixture.resolution,
+        publishRelay,
+      })
+    // The oracle key, but the signature of another outcome: the mint gets nothing.
+    await assert.rejects(
+      close(
+        signedCtfAttestationEventFixture({
+          eventId: EVENT_ID,
+          outcome: 'NO',
+          signature: fixture.oracle.signature,
+        }),
+      ),
+      SuppliedAttestationInvalidError,
+    )
+    assert.deepEqual(fixture.submissions, [])
+    assert.deepEqual(published, [])
+    const event = validRelayAttestation(fixture.oracle.signature)
+    assert.deepEqual(await close(event), {
+      result: 'Closed',
+      attestedOutcome: 'YES',
+      relayPublished: true,
+    })
+    assert.deepEqual(fixture.submissions, [{ oracle_sigs: [fixture.oracleSig] }])
+    assert.deepEqual(published, [JSON.stringify(event)])
+    // A relay failure does not undo the mint record.
+    assert.deepEqual(
+      await close(event, async () => {
+        throw new Error('no relay acknowledged the event')
+      }),
+      { result: 'Closed', attestedOutcome: 'YES', relayPublished: false },
+    )
+    assert.equal(network.mock.callCount(), 0)
   } finally {
     await fixture.dispose()
   }

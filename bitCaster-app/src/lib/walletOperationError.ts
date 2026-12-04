@@ -1,7 +1,107 @@
-/** The message of a wallet operation that could not start. */
+import { HttpResponseError, isMintOperationError, NetworkError } from "@cashu/cashu-ts";
+import {
+  TokenImportValidationError,
+  type TokenImportValidationErrorCode,
+} from "@bitcaster/client-sdk/tokenImportValidation";
+import { WalletOperationTooLargeError } from "@bitcaster/client-sdk/walletOperationSize";
+
+/** Every fixed user message that wallet code can raise. */
+export type WalletUserMessageKey =
+  | "wallet.unavailable"
+  | "wallet.clipboardDenied"
+  | "wallet.withdrawalBalanceInsufficient"
+  | "wallet.withdrawalRecoveryUnavailable"
+  | "wallet.previousTokenPending"
+  | "wallet.previousSendUnfinished"
+  | "deposit.tooManyProofsAmount"
+  | "mintLimits.withdrawal.refused";
+
+/** A wallet refusal with a fixed, translated user message. */
+export class WalletUserError extends Error {
+  readonly messageKey: WalletUserMessageKey;
+  constructor(messageKey: WalletUserMessageKey) {
+    super(messageKey);
+    this.name = "WalletUserError";
+    this.messageKey = messageKey;
+  }
+}
+
+/** Cashu NUT error code of a spent proof. */
+const MINT_TOKEN_SPENT = 11001;
+
+/**
+ * The translated message of a failed wallet operation. Raw error text names
+ * transport or wallet internals, so it is never shown.
+ */
 export function walletOperationErrorMessage(
   error: unknown,
   translate: (key: string) => string,
 ): string {
-  return error instanceof Error ? error.message : translate("wallet.operationFailed");
+  if (error instanceof WalletUserError) return translate(error.messageKey);
+  // This refusal is already translated where it is raised.
+  if (error instanceof WalletOperationTooLargeError) return error.message;
+  if (error instanceof TokenImportValidationError) {
+    return translate(tokenImportMessageKey(error.code));
+  }
+  if (isMintUnavailableError(error)) return translate("wallet.mintUnavailable");
+  if (isMintOperationError(error)) {
+    return translate(error.code === MINT_TOKEN_SPENT ? "wallet.tokenSpent" : "wallet.mintRefused");
+  }
+  console.warn("[wallet] operation failed", error);
+  return translate("wallet.operationFailed");
+}
+
+function tokenImportMessageKey(code: TokenImportValidationErrorCode): string {
+  switch (code) {
+    case "invalid_token":
+      return "topUp.ecash.errorDecode";
+    case "encoded_too_large":
+    case "proof_limit_exceeded":
+    case "mint_limit_exceeded":
+    case "keyset_limit_exceeded":
+    case "resolver_response_too_large":
+      return "wallet.tokenTooLarge";
+    case "unsupported_unit":
+    case "unit_mismatch":
+    case "source_mismatch":
+      return "wallet.tokenUnitUnsupported";
+    case "mint_mismatch":
+    case "insecure_mint_url":
+    case "private_mint_url":
+      return "wallet.tokenMintRefused";
+    case "invalid_bounds":
+    case "stale_keyset_metadata":
+    case "keyset_resolution_indeterminate":
+    case "unknown_keyset":
+    case "ambiguous_keyset":
+    case "spoofed_keyset_metadata":
+      return "wallet.tokenKeysetUnverified";
+    default:
+      return assertNeverCode(code);
+  }
+}
+
+function assertNeverCode(code: never): never {
+  throw new Error(`unhandled token import error: ${String(code)}`);
+}
+
+/**
+ * True when the mint gave no protocol answer: the request failed in transport,
+ * timed out, or got a non-protocol HTTP error. Such text names transport
+ * internals, so the GUI shows its own copy instead.
+ */
+export function isMintUnavailableError(error: unknown): boolean {
+  return (
+    error instanceof NetworkError ||
+    (error instanceof HttpResponseError && !isMintOperationError(error))
+  );
+}
+
+/** Read the clipboard. A denied or absent clipboard is a translated refusal. */
+export async function readClipboardText(): Promise<string> {
+  try {
+    return await navigator.clipboard.readText();
+  } catch {
+    throw new WalletUserError("wallet.clipboardDenied");
+  }
 }

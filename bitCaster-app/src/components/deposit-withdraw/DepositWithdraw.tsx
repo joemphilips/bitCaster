@@ -4,6 +4,7 @@ import { DepositEcash } from "./DepositEcash";
 import { DepositLightning } from "./DepositLightning";
 import { SendEcash } from "./SendEcash";
 import { PayLightning } from "./PayLightning";
+import { PayLightningAmount } from "./PayLightningAmount";
 
 export function DepositWithdraw(props: DepositWithdrawProps) {
   const { currentView } = props;
@@ -30,7 +31,9 @@ export function DepositWithdraw(props: DepositWithdrawProps) {
           depositReminder={depositReminder}
           statusMessage={statusMessage}
           onMintChange={props.onMintChange}
+          isLoading={props.isLoading ?? false}
           onPaste={props.onPaste}
+          onReceiveEcashText={props.onReceiveEcashText}
           onScan={props.onScan}
           onRequest={props.onRequest}
           onBack={props.onBack}
@@ -63,9 +66,12 @@ export function DepositWithdraw(props: DepositWithdrawProps) {
           amountSats={props.amountSats}
           onMintChange={props.onMintChange}
           onNumpadPress={props.onNumpadPress}
+          isLoading={props.isLoading ?? false}
           onSendEcash={props.onSendEcash}
           onReclaimEcash={props.onReclaimEcash}
           hasPendingBearerReclaim={props.hasPendingBearerReclaim}
+          pendingTokenAmountMsat={props.pendingTokenAmountMsat ?? null}
+          onShowPendingToken={props.onShowPendingToken}
           onClose={props.onClose}
         />
       );
@@ -78,11 +84,31 @@ export function DepositWithdraw(props: DepositWithdrawProps) {
           statusMessage={statusMessage}
           lightningInput={props.lightningInput}
           invoiceError={props.withdrawalInvoiceError ?? null}
+          isLoading={props.isLoading ?? false}
           onMintChange={props.onMintChange}
           onLightningInputChange={props.onLightningInputChange}
+          onContinueLightning={props.onContinueLightning}
           onPaste={props.onPaste}
           onScanQR={props.onScanQR}
           onClose={props.onClose}
+        />
+      );
+
+    case "pay-lightning-amount":
+      return (
+        <PayLightningAmount
+          mints={props.mints}
+          selectedMintId={props.selectedMintId}
+          statusMessage={statusMessage}
+          address={props.lightningAddress ?? ""}
+          amountSats={props.amountSats}
+          amountLabel={props.amountLabel}
+          amountError={props.withdrawalInvoiceError ?? null}
+          isLoading={props.isLoading ?? false}
+          onMintChange={props.onMintChange}
+          onNumpadPress={props.onNumpadPress}
+          onContinue={props.onRequestAddressInvoice}
+          onBack={props.onBack}
         />
       );
 

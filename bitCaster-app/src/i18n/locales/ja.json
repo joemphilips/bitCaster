@@ -75,6 +75,7 @@
     "importExistingWallet": "既存のウォレットをインポート",
     "enterSeedPhrase": "シードフレーズを入力",
     "restoreWallet": "ウォレットを復元",
+    "restoreNotice": "別のウェブアドレスで bitCaster を使っていた場合は、シードフレーズでウォレットを復元してください。",
     "seedWordCount": "単語数",
     "seedWordNumber": "シード単語 {{number}}",
     "seedphraseWordCountError": "12語または24語のシードフレーズをすべて入力してください。",
@@ -109,7 +110,21 @@
       "partial": "一部のポジションが見つからない可能性があります。{{command}} を使ってください。",
       "gapLimit": "資金が見つからない場合は {{command}} を使ってください。"
     },
-    "operationFailed": "ウォレット操作を開始できませんでした。もう一度お試しください。"
+    "operationFailed": "ウォレット操作を開始できませんでした。もう一度お試しください。",
+    "unavailable": "アクティブなウォレットを使用できません。",
+    "clipboardDenied": "ブラウザがクリップボードへのアクセスをブロックしました。入力欄に貼り付けてください。",
+    "withdrawalBalanceInsufficient": "このミントの残高がこの金額に足りません。",
+    "withdrawalRecoveryUnavailable": "このミントのウォレット復元が完了していません。後でもう一度お試しください。",
+    "previousTokenPending": "このミントの以前のトークンはまだ受け取られていません。新しいトークンを送る前に、「トークンを表示」または「回収する」を選択してください。",
+    "previousSendUnfinished": "このミントでの以前の送金が完了していません。後でもう一度お試しください。資金はその送金のために確保されたままです。",
+    "mintUnavailable": "ミントが応答しません。もう一度お試しください。",
+    "mintRefused": "ミントがこの操作を拒否しました。",
+    "tokenSpent": "このトークンはすでに受け取り済みです。",
+    "tokenTooLarge": "このトークンは大きすぎます。",
+    "tokenUnitUnsupported": "このトークンの単位には対応していません。",
+    "tokenMintRefused": "このトークンのミントアドレスは使用できません。",
+    "tokenKeysetUnverified": "このトークンのミント鍵を確認できませんでした。もう一度お試しください。",
+    "mintAdded": "新しいミントを追加しました: {{host}}"
   },
   "walletBackup": {
     "blocked": {
@@ -119,13 +134,29 @@
     }
   },
   "auth": {
-    "nostrRequiredTitle": "認証が必要です",
-    "nostrRequiredDesc": "実際にトレードする前に認証が必要です。現在はNostrのみ対応しています。注文を送信する前に設定してください。",
-    "configureNostr": "Nostrを設定",
     "unbackedKeyLogoutTitle": "Nostr鍵のバックアップがありません",
     "unbackedKeyLogoutDesc": "この鍵はこのブラウザーにしかありません。ログアウトすると鍵が削除され、このNostr IDは使えなくなります。",
     "unbackedKeyOrdersInProgressDesc": "進行中の注文があります。注文の完了にはこの鍵が必要です。ログアウトする前に鍵をバックアップしてください。",
     "backUpKey": "鍵をバックアップ"
+  },
+  "login": {
+    "methods": {
+      "nostr": "Nostrで続ける"
+    },
+    "nostr": {
+      "title": "Nostrでログイン",
+      "extension": "ブラウザー拡張機能でログイン",
+      "extensionMissing": "ブラウザー拡張機能が見つかりません。",
+      "extensionHelp": "使える拡張機能は？",
+      "or": "または",
+      "secretKey": "秘密鍵",
+      "secretKeyLogin": "秘密鍵でログイン",
+      "secretKeyInvalid": "秘密鍵が正しくありません。",
+      "secretKeyOrPassphraseInvalid": "秘密鍵またはパスフレーズが正しくありません。",
+      "noAccount": "Nostrアカウントをお持ちでない場合",
+      "create": "アカウントを作成",
+      "createFailed": "アカウントを作成できませんでした。もう一度お試しください。"
+    }
   },
   "welcome": {
     "title": "bitCasterへようこそ",
@@ -480,7 +511,8 @@
     "claimFailureProfileOwnership": "有効なウォレットまたはそのトークンが変更されました。ウォレットを確認し、ページを再読み込みしてください。",
     "claimFailureCounterReadiness": "このキーセットのウォレットカウンター復旧が完了していません。新しい受け取りを始める前にウォレットを復旧してください。",
     "claimFailureKeysetAuthority": "選択したミントのキーセットを検証できませんでした。ミントが利用可能になってから再試行してください。",
-    "claimFailureAttestationLookup": "条件のアテステーションを取得できませんでした。利用可能になってから再試行してください。",
+    "claimFailureResultUnrecorded": "ミントはまだ結果を記録していません。数分後にもう一度お試しください。",
+    "claimFailureResultUnavailable": "ミントの結果を読み取れませんでした。ミントが利用可能になってから再試行してください。",
     "claimFailurePersistedRecovery": "保存済みの受け取り操作に復旧が必要です。再試行する前に復旧を再開してください。",
     "claimFailureMintRefusal": "ミントがこの受け取りを拒否しました。ミントの結果が確認されるまでトークンを保持してください。",
     "claimFailureUnknownMintResult": "ミントの結果を確認できていません。再試行する前に受け取りの復旧を再開してください。",
@@ -500,7 +532,10 @@
     "likedMarkets": "ブックマーク",
     "likedMarketsEmpty": "ブックマークしたマーケットはありません — /markets でブックマークアイコンをタップしてください",
     "claimCongratulations": "おめでとうございます！<amount/>を受け取りました！",
-    "claimFeedbackCountdown": "受け取り完了の表示は自動で閉じます"
+    "claimFeedbackCountdown": "受け取り完了の表示は自動で閉じます",
+    "fundSats": "Sats",
+    "creatorFeePercent": "手数料 {{percent}}%",
+    "likedMarketsLoadFailed": "ブックマークしたマーケットを読み込めませんでした。"
   },
   "activityType": {
     "deposit": "入金",
@@ -741,7 +776,7 @@
     "reclaimUnavailable": "このEcash出金は、現在の状態から回収できません。",
     "confirmPayment": "支払いを確認",
     "invoiceAmount": "インボイス金額",
-    "networkFee": "ネットワーク手数料 (概算)",
+    "networkFee": "ネットワーク手数料",
     "total": "合計",
     "scanQrCode": "QRコードをスキャン",
     "scanAlreadyActive": "別のQRスキャンが実行中です。",
@@ -750,7 +785,30 @@
     "tapToScan": "アドレスをスキャンするにはタップ",
     "lightningAddressOrInvoice": "Lightningアドレスまたはインボイス",
     "autoClose": "自動的に閉じます...",
-    "autoCloseProgress": "自動遷移のカウントダウン"
+    "autoCloseProgress": "自動遷移のカウントダウン",
+    "meltFailed": "支払いに失敗しました。資金はウォレットに残っています。",
+    "meltRefused": "ミントがこの支払いを拒否しました。支払いは行っていません。資金はウォレットに残っています。",
+    "meltPending": "支払い処理中です。ミントが結果を確認するまで、資金は確保されたままです。",
+    "meltForeignAnswer": "ミントが別の支払いについて応答しました。ウォレットがこの支払いを確認するまで、資金は確保されたままです。この請求書を再度支払わないでください。",
+    "lnurlInvalidAddress": "有効なLightningアドレスではありません。",
+    "lnurlUnreachable": "Lightningアドレスが応答しません。もう一度お試しください。",
+    "lnurlInvalidResponse": "このLightningアドレスはこの支払いを受け取れません。",
+    "lnurlInvoiceMismatch": "受取人から一致しないインボイスが返されました。支払いは行っていません。",
+    "lnurlAmountRange": "{{min}}〜{{max}} satsを入力してください。",
+    "mintUnavailable": "ミントが応答しません。支払いは行っていません。もう一度お試しください。",
+    "invoiceExpiredBeforePayment": "支払いが届く前にLightningインボイスの期限が切れました。",
+    "invoiceRecoveryFailed": "入金の状態を確認できませんでした。",
+    "invoiceStatusRetrying": "支払いを確認するためにミントに接続できません。再試行しています…",
+    "onchainNotSupported": "オンチェーン送金には対応していません。Lightningインボイスまたはアドレスを使用してください。",
+    "unrecognizedPaymentInput": "Lightningインボイス、Lightningアドレス、またはLNURLを入力してください。",
+    "unrecognizedQr": "読み取れない形式のQRコードです",
+    "paymentRequestScanUnsupported": "スキャンした支払いリクエストへの支払いにはまだ対応していません。",
+    "scanCameraUnavailable": "カメラを使用できません。カメラへのアクセスを許可するか、閉じてテキストを貼り付けてください。",
+    "upToAmount": "最大 {{amount}}",
+    "totalEstimated": "合計の目安",
+    "pendingToken": "未受取のトークン: {{amount}}",
+    "showToken": "トークンを表示",
+    "receiveEcash": "受け取る"
   },
   "creator": {
     "resolveDialogTitle": "このマーケットを閉じる",
@@ -758,11 +816,12 @@
     "restoredOracleSigningWarning": "最新のオラクルのコピーを1つだけ使ってください。別の端末や古いバックアップから、このアナウンスの異なる結果に署名しないでください。同じノンスで異なる結果に2回署名すると、オラクルの秘密鍵が漏えいするおそれがあります。",
     "explanationOptional": "公開の説明（任意）",
     "explanationTooLong_other": "説明が約{{count}}文字長すぎます。",
-    "oracleFirstSigningRefused": "エンジンにすでに結果があるか、結果を確認できませんでした。新しい結果への署名は行っていません。マーケットの結果と接続状況を確認してから、もう一度お試しください。",
+    "oracleFirstSigningRefused": "ミントにすでに結果があるか、結果を確認できませんでした。新しい結果への署名は行っていません。マーケットの結果と接続状況を確認してから、もう一度お試しください。",
     "oracleRecoveryRequired": "結果判定は未完了です。ブラウザーの保存を有効にし、元のオラクル鍵とアナウンスを復元してください。保存した結果は自動で再試行されます。新しいアナウンスを作成しないでください。",
     "resolutionPublishing": "結果を送信中…",
     "resolutionPublished": "公開済み",
     "resolutionFailed": "公開できませんでした。自動で再試行します。",
+    "resolutionConflict": "公開できませんでした。ミントは別の結果を記録しています。",
     "verifiedExplanation": "検証済みのオラクル説明",
     "explanationUnavailable": "任意の説明は取得できません。検証済みの結果判定は変わりません。",
     "title": "あなたのマーケット",
@@ -1051,6 +1110,7 @@
     "fees": "取引が完了しなくても、準備手数料や返金手数料がかかる場合があります。"
   },
   "walletRecovery": {
+    "lightningPaymentPending": "Lightningの支払いが処理中です。ミントが結果を確認するまで、その資金は確保されたままです。",
     "title": "ウォレット復旧アラート",
     "orderFailure": "取引が失敗しました",
     "fundsRecovery": "資金の復旧を確認してください",
@@ -1227,5 +1287,23 @@
     "1w": "1週間",
     "1m": "1か月",
     "all": "全期間"
+  },
+  "activityStatus": {
+    "pending": "処理中",
+    "completed": "完了",
+    "Failed": "失敗"
+  },
+  "mintDetail": {
+    "invalidUrl": "有効なミントURLが指定されていません。",
+    "message": "ミントからのメッセージ",
+    "version": "バージョン",
+    "currency": "通貨",
+    "contact": "連絡先",
+    "supportedNuts": "対応NUT ({{count}})",
+    "remove": "ミントを削除",
+    "removeConfirm": "このミントをウォレットから削除しますか？",
+    "removeBlockedBalance": "このミントには{{amount}}があります。ミントを削除する前に出金してください。",
+    "removeBlockedPositions": "このミントにはあなたのポジションがあります。ミントを削除する前に換金するか売却してください。",
+    "removeBlockedTransfer": "このミントには完了していない入出金があります。ミントを削除する前に、完了を待つか、Ecashトークンを回収してください。"
   }
 }

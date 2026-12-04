@@ -81,4 +81,21 @@ describe("PLChart", () => {
     ).not.toBeInTheDocument();
     expect(document.querySelector("svg")).toBeInTheDocument();
   });
+
+  it("marks only the chart box busy while a new range loads", () => {
+    render(
+      <PLChart
+        chartData={chartData}
+        selectedTimeRange="1W"
+        totalValueSats={1_000}
+        totalValueKnown
+        loading
+      />,
+    );
+
+    expect(screen.getByRole("status", { name: "Loading…" })).toBeInTheDocument();
+    expect(screen.queryByText("No data")).not.toBeInTheDocument();
+    expect(document.querySelector("svg")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "1W" })).toHaveAttribute("aria-pressed", "true");
+  });
 });

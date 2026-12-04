@@ -62,7 +62,6 @@ const mocks = vi.hoisted(() => ({
   counterReady: vi.fn(),
   advanceCounterPastMint: vi.fn(),
   advanceCounterPastSignedOutputs: vi.fn(),
-  requestResync: vi.fn(),
   reserveChecked: vi.fn(),
   checkMint: { kind: "test-check-mint" },
   scopeId: `custody:wallet:${"11".repeat(32)}`,
@@ -155,10 +154,6 @@ vi.mock("../cashu", () => ({
   WalletKeysetCounterReadinessError: class extends Error {},
 }));
 
-vi.mock("@/stores/seed-restore-db", () => ({
-  requestBrowserKeysetResync: mocks.requestResync,
-}));
-
 vi.mock("../browserCtfRangeOrderCoordinator", () => ({
   BROWSER_ORDER_OUTPUT_CHECK_FAILED_MESSAGE:
     "The wallet could not finish preparing this order. No order was submitted. Please try again.",
@@ -244,7 +239,6 @@ describe("submitBrowserCtfRangeOrder", () => {
     mocks.readPreparation.mockClear();
     mocks.advanceCounterPastMint.mockResolvedValue(undefined);
     mocks.advanceCounterPastSignedOutputs.mockResolvedValue(undefined);
-    mocks.requestResync.mockResolvedValue(undefined);
     mocks.reserveChecked.mockImplementation(async ({ preparation }: { preparation: unknown }) => ({
       record: preparation,
       replayed: false,
@@ -1535,44 +1529,38 @@ describe("submitBrowserCtfRangeOrder", () => {
     },
   );
 
-  it.each([11001, 11008])(
-    "asks for a re-sync of the refused order's mint after a recovery refusal %s",
-    async (code) => {
-      mocks.recoverPage.mockResolvedValue({
-        recoveredOperationIds: ["range-refused"],
-        pending: [],
-        attention: [],
-        refused: [
-          {
-            operationId: "range-refused",
-            revision: 1,
-            mintUrl: "https://mint.example",
-            mintError: { code, detail: "refused" },
-          },
-        ],
-        nextCursor: null,
-      });
-      mocks.readPreparation.mockResolvedValue({ lifecycleState: "terminal", revision: 1 });
-
+  it.each([11001, 11008])("reads the recovery index after a recovery refusal %s", async (code) => {
+    mocks.recoverPage.mockResolvedValue({
+      recoveredOperationIds: ["range-refused"],
+      pending: [],
+      attention: [],
+      refused: [
+        { operationId: "range-refused", revision: 1, mintError: { code, detail: "refused" } },
+      ],
+      nextCursor: null,
+    });
+    mocks.readPreparation.mockResolvedValue({ lifecycleState: "terminal", revision: 1 });
+    const read = vi.fn(async () => ({ status: "skipped" }) as never);
+    const unregister = registerBrowserRecoveryIndex(mocks.scopeId, {
+      read,
+    } as unknown as BrowserRecoveryIndex);
+    try {
       await recoverBrowserCtfRangeOrders({
         mnemonic:
           "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
         mintUrls: ["https://mint.example"],
       });
+    } finally {
+      unregister();
+    }
 
-      // Without the mint, a browser with no re-sync row yet would drop the evidence.
-      expect(mocks.requestResync).toHaveBeenCalledWith({
-        scopeId: mocks.scopeId,
-        mintUrl: "https://mint.example",
-      });
-    },
-  );
+    expect(read).toHaveBeenCalledWith("mint-refusal");
+  });
 
   it("reads the recovery index once for a recovery pass with several refused orders", async () => {
     const refused = (operationId: string) => ({
       operationId,
       revision: 1,
-      mintUrl: "https://mint.example",
       mintError: { code: 11008, detail: "Duplicate outputs" },
     });
     mocks.recoverPage
@@ -1630,9 +1618,7 @@ describe("submitBrowserCtfRangeOrder", () => {
           mintError: { code: 11002, detail: "Token pending" },
         },
       ],
-      refused: [
-        { operationId: "range-refused", revision: 1, mintUrl: "https://mint.example", mintError },
-      ],
+      refused: [{ operationId: "range-refused", revision: 1, mintError }],
       nextCursor: null,
     });
     mocks.readPreparation.mockImplementation(async (scopeId: string, operationId: string) =>
@@ -1894,35 +1880,31 @@ describe("submitBrowserCtfRangeOrder", () => {
     expect(mocks.prepareAndSubmit).not.toHaveBeenCalled();
   });
 
-  it.each([11001, 11003, 11008])(
-    "asks for a re-sync of keysets in use after the mint refuses with %s",
-    async (code) => {
-      const refused = Object.assign(
-        new BrowserCtfRangeOrderError("order-attempt-ended", "The mint refused this order."),
-        { mintError: { code, detail: "refused" }, released: true },
-      );
-      mocks.prepareAndSubmit.mockRejectedValueOnce(refused);
-
-      await expect(submitRangeOrder(`client-refused-${code}`)).rejects.toBe(refused);
-
-      // Another client used the seed, so the re-sync must not wait a day.
-      expect(mocks.requestResync).toHaveBeenCalledWith({
-        scopeId: mocks.scopeId,
-        mintUrl: "https://mint.example",
-      });
-    },
-  );
-
-  it("does not ask for a re-sync after another mint refusal", async () => {
+  it.each([
+    [11001, [["mint-refusal"]]],
+    [11003, [["mint-refusal"]]],
+    [11008, [["mint-refusal"]]],
+    // Another refusal is no evidence of another client.
+    [12002, []],
+  ] as const)("after a mint refusal %s, reads the recovery index %j", async (code, reads) => {
     const refused = Object.assign(
       new BrowserCtfRangeOrderError("order-attempt-ended", "The mint refused this order."),
-      { mintError: { code: 12002, detail: "Keyset is inactive" }, released: true },
+      { mintError: { code, detail: "refused" }, released: true },
     );
     mocks.prepareAndSubmit.mockRejectedValueOnce(refused);
+    const read = vi.fn(async () => ({ status: "skipped" }) as never);
+    const unregister = registerBrowserRecoveryIndex(mocks.scopeId, {
+      read,
+    } as unknown as BrowserRecoveryIndex);
+    try {
+      await expect(submitRangeOrder(`client-refused-${code}`)).rejects.toBe(refused);
+    } finally {
+      unregister();
+    }
 
-    await expect(submitRangeOrder("client-refused-inactive")).rejects.toBe(refused);
-
-    expect(mocks.requestResync).not.toHaveBeenCalled();
+    // ADR-033: the index read finds a keyset that another client listed. No
+    // probe runs above the cursors of the keysets in use.
+    expect(read.mock.calls).toEqual(reads);
   });
 
   it("records no alert when an earlier sell of the market blocks a second sell", async () => {

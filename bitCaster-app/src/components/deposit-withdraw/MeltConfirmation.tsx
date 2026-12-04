@@ -1,11 +1,16 @@
 import { X, Zap, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { formatAmount } from "@/lib/formatAmount";
+
+const formatSats = (sats: number) => formatAmount(Math.round(sats * 1_000), "sat");
 
 interface MeltConfirmationProps {
   amountSats: number;
   feeSats: number;
   invoice: string;
   isPaying: boolean;
+  /** The mint has not confirmed the result. The funds stay reserved. */
+  pending?: boolean;
   onConfirm?: () => void;
   onClose?: () => void;
 }
@@ -15,6 +20,7 @@ export function MeltConfirmation({
   feeSats,
   invoice,
   isPaying,
+  pending = false,
   onConfirm,
   onClose,
 }: MeltConfirmationProps) {
@@ -50,19 +56,31 @@ export function MeltConfirmation({
         <div className="mt-8 space-y-4">
           <div className="flex justify-between items-center">
             <span className="text-sm text-slate-400">{t("deposit.invoiceAmount")}</span>
-            <span className="text-sm font-mono text-white">₿{amountSats.toLocaleString()}</span>
+            <span className="text-sm font-mono text-white">{formatSats(amountSats)}</span>
           </div>
           <div className="flex justify-between items-center">
             <span className="text-sm text-slate-400">{t("deposit.networkFee")}</span>
-            <span className="text-sm font-mono text-white">₿{feeSats.toLocaleString()}</span>
-          </div>
-          <div className="border-t border-slate-700 pt-4 flex justify-between items-center">
-            <span className="text-base font-semibold text-white">{t("deposit.total")}</span>
-            <span className="text-base font-bold font-mono text-white">
-              ₿{total.toLocaleString()}
+            <span className="text-sm font-mono text-white">
+              {t("deposit.upToAmount", { amount: formatSats(feeSats) })}
             </span>
           </div>
+          <div className="border-t border-slate-700 pt-4 flex justify-between items-center">
+            <span className="text-base font-semibold text-white">
+              {t("deposit.totalEstimated")}
+            </span>
+            <span className="text-base font-bold font-mono text-white">{formatSats(total)}</span>
+          </div>
         </div>
+
+        {pending && (
+          <p
+            role="status"
+            data-testid="melt-pending"
+            className="mt-6 rounded-xl border border-amber-700 bg-amber-950/60 px-4 py-3 text-sm text-amber-100"
+          >
+            {t("deposit.meltPending")}
+          </p>
+        )}
 
         {/* Spacer */}
         <div className="flex-1" />
@@ -71,7 +89,7 @@ export function MeltConfirmation({
         <div className="py-6">
           <button
             onClick={() => onConfirm?.()}
-            disabled={isPaying}
+            disabled={isPaying || pending}
             className="w-full py-4 rounded-xl text-base font-bold uppercase tracking-wide transition-colors disabled:opacity-40 disabled:cursor-not-allowed bg-slate-200 text-slate-900 hover:bg-white active:bg-slate-300 disabled:hover:bg-slate-200 flex items-center justify-center gap-2"
           >
             {isPaying ? (

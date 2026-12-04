@@ -191,7 +191,7 @@ another copy has never signed. Manual signing after restoration remains availabl
 the resolution dialog warns about this risk.
 After resolution delivery, the client attempts a replacement that
 retains the exact signed result without fresh signing authority.
-The browser starts it after verified engine evidence or a relay acknowledgment.
+The browser starts it after the mint record holds the result or a relay acknowledges it.
 The CLI starts it after a relay acknowledgment.
 It also requests deletion of retained older versions.
 A relay acknowledgment does not prove that the relay erased every old copy.
