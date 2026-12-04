@@ -123,11 +123,17 @@ Portfolioクライアントは `SetPortfolioValuationSubscriptions(conditionIds)
 `GET /api/v1/conditions/{conditionId}/attestation` は、ウォレットやサインインを必要としません。
 レスポンスは `conditionId`、`attestedOutcome`、`oracleWitness`、
 `registeredAuthority`、`attestationEvent` を含みます。
-検証済みの結果判定の証拠がない場合は `404` を返します。
-期限でクローズした結果判定前のマーケットも、この場合に含まれます。
+マーケットが存在しない場合、またはマーケットに結果がなく、最後の状態の読み取りで
+ミントが結果なし（`pending`）を示した場合は `404` を返します。
+現在ウィットネスを提供できない場合は、問題タイプ `/errors/oracle-attestation-unavailable` で
+HTTP `503` を返します。これは、ミントが示す結果をエンジンがまだ記録していない場合、
+保存した結果がミントの記録と異なる場合、またはミントの状態が不明な場合です。
+`503` を「結果なし」として扱わないでください。後でリクエストを再試行してください。
 無効なコンディション識別子には `400` を返します。
 
-`attestationEvent` は、保持された署名済み kind-89 イベントそのものです。
+kind-89 イベントなしでミントの記録から結果を得た場合、`attestationEvent` は null です。
+その場合も、`oracleWitness` で結果を検証できます。
+それ以外の場合、`attestationEvent` は、保持された署名済み kind-89 イベントそのものです。
 `id`、`pubkey`、`createdAt`、`kind`、`tags`、`content`、`sig` を含みます。
 `kind` は数値の `89` です。
 `createdAt` は、NIP-01 の `created_at` の Unix 時刻を保持します。
@@ -135,3 +141,18 @@ Portfolioクライアントは `SetPortfolioValuationSubscriptions(conditionIds)
 この読み取りは、署名を作成せず、ミントでの償還完了も証明しません。
 請求にイベントを使う場合や、関連する説明を検証する場合は、
 登録済みのオラクル権限を検証してください。
+
+`POST /api/v1/markets/{conditionId}/oracle-attestation` は、マーケットに対する
+署名済みの kind-89 オラクルアテステーションイベントを送信します。
+署名済みイベントがリクエストを認証するため、NIP-98 ヘッダーは必要ありません。
+イベントは、マーケットの登録済みオラクルに対して検証できる必要があります。
+エンジンはオラクルの署名をミントに送り、ミントが結果を記録した後にだけ `200` を返します。
+ミントの記録がマーケットの結果です。
+`200` のレスポンスの `result` は、`Closed`、`AlreadyClosed`、`DuplicateReplay` のいずれかです。
+有効でないイベントや検証できないイベントには `400` を返します。
+検証できたイベントのオラクルに開いているマーケットがない場合は `404` を返します。
+問題タイプ `/errors/oracle-attestation-conflict` の HTTP `409` は、
+マーケットの結果が別のアウトカムであることを示します。
+問題タイプ `/errors/oracle-attestation-unavailable` の HTTP `503` は、
+ミントがまだ結果を記録していないか、エンジンがミントの記録を読み取れなかったことを示します。
+後でリクエストを再試行してください。

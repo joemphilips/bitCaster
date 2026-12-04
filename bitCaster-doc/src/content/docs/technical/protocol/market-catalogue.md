@@ -155,10 +155,17 @@ visibility reconciliation, not background polling, to recover missed updates.
 
 `GET /api/v1/conditions/{conditionId}/attestation` requires no wallet or sign-in.
 The response contains `conditionId`, `attestedOutcome`, `oracleWitness`,
-`registeredAuthority`, and `attestationEvent`. It returns `404` when verified
-resolution evidence is unavailable, including a deadline-closed unresolved market.
+`registeredAuthority`, and `attestationEvent`. It returns `404` when the market
+does not exist, or when the market has no result and the mint showed no result
+(`pending`) at its last status read. It returns HTTP `503` with the problem type
+`/errors/oracle-attestation-unavailable` when no witness is available now: the
+mint shows a result that the engine has not recorded yet, the stored result
+differs from the mint record, or the mint status is unknown. Do not treat `503`
+as "no result". Retry the request later.
 An invalid condition identifier returns `400`.
 
+`attestationEvent` is null when the result came from the mint record without a
+kind-89 event. `oracleWitness` still verifies the result. Otherwise,
 `attestationEvent` is the exact retained signed kind-89 event.
 It contains `id`, `pubkey`, `createdAt`, `kind`, `tags`, `content`, and `sig`.
 `kind` is the number `89`. `createdAt` preserves the NIP-01 `created_at` Unix time.
@@ -166,3 +173,18 @@ Preserve the exact tag order when restoring the signed event.
 This read does not create a signature or confirm mint redemption.
 Verify the registered oracle authority before using the event for a claim or
 validating a companion explanation.
+
+`POST /api/v1/markets/{conditionId}/oracle-attestation` submits a signed
+kind-89 oracle attestation event for the market. The signed event
+authenticates the request, so no NIP-98 header is necessary. The event must
+verify against the registered oracle of the market. The engine sends the
+oracle signature to the mint and returns `200` only after the mint recorded
+the result. The mint record is the result of the market. The `200` response
+has `result` set to `Closed`, `AlreadyClosed`, or `DuplicateReplay`. An event
+that is not valid or does not verify returns `400`. A verified event with no
+open market for its oracle returns `404`. HTTP `409` with the problem type
+`/errors/oracle-attestation-conflict` means that the result of the market is
+another outcome. HTTP `503` with the problem type
+`/errors/oracle-attestation-unavailable` means that the mint did not record the
+result yet, or the engine could not read the mint record. Retry the request
+later.

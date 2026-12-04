@@ -157,8 +157,9 @@ was used in another browser. Use one browser at a time.** After the mint
 refuses an order because another browser used the same outputs or funds, the
 app also reads the wallet backup again.
 
-If the app cannot add the outputs that it found, it shows
-**Positions could not be restored from the mint.** with **Retry**. The funds
+If the app cannot add the outputs that it found, it tries again later. If it
+fails again and again, the status row shows **Wallet recovery failed.** and
+**Retry**. The funds
 stay at the mint. Funds that the mint reports as pending wait until the other
 browser finishes. An order that needs them shows **Some funds of this wallet are
 still pending at the mint. No order was submitted. Try again later.**
