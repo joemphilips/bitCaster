@@ -10,7 +10,7 @@ const qrScannerMock = vi.hoisted(() => {
   }> = [];
 
   class MockQrScanner {
-    readonly start = vi.fn();
+    readonly start = vi.fn(() => qrScannerMock.startResult());
     readonly stop = vi.fn();
     readonly destroy = vi.fn();
 
@@ -22,7 +22,12 @@ const qrScannerMock = vi.hoisted(() => {
     }
   }
 
-  return { instances, MockQrScanner };
+  const mock = {
+    instances,
+    MockQrScanner,
+    startResult: (): Promise<void> => Promise.resolve(),
+  };
+  return mock;
 });
 
 const nut16Mock = vi.hoisted(() => {
@@ -77,6 +82,28 @@ afterEach(() => {
 });
 
 describe("QrScannerView", () => {
+  it("shows a translated message when the camera cannot start", async () => {
+    qrScannerMock.startResult = () =>
+      Promise.reject(new DOMException("Permission denied", "NotAllowedError"));
+    try {
+      render(<QrScannerView onDecode={vi.fn()} onClose={vi.fn()} />);
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "The camera is not available. Allow camera access, or close and paste the text.",
+      );
+    } finally {
+      qrScannerMock.startResult = () => Promise.resolve();
+    }
+  });
+
+  it("covers the frozen frame with a loading state after a decode", () => {
+    render(<QrScannerView onDecode={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.queryByRole("status")).toBeNull();
+
+    scan("lnbc1invoice");
+
+    expect(screen.getByRole("status")).toHaveTextContent("Loading…");
+  });
+
   it("starts the camera scanner and destroys it on cleanup", () => {
     const { unmount } = render(<QrScannerView onDecode={vi.fn()} onClose={vi.fn()} />);
     const scanner = latestScanner();

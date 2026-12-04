@@ -18,11 +18,13 @@ import {
 } from "@bitcaster/client-sdk/durableOutgoingCashuTransfer";
 import { deriveDurableCustodyArtifactFingerprint } from "@bitcaster/client-sdk/durableCustody";
 import {
+  BEARER_WITHDRAWAL_TRANSFER_PREFIX,
   classifyBrowserDurableOutgoingBearerTransfer,
   browserOutgoingCashuTransferRow,
   executeBrowserDurableOutgoingCashuTransfer,
   findBrowserDurableOutgoingBearerTransfer,
   readBrowserDurableOutgoingCashuTransfer,
+  recoverBrowserDurableOutgoingCashuTransfer,
 } from "@/lib/browserDurableOutgoingCashuTransfer";
 import {
   prepareBrowserDeterministicOutgoingCashuSend,
@@ -37,6 +39,7 @@ import {
 } from "@/lib/browserDurableWalletReceive";
 import { getBoundedCanonicalRegularProofs, type StoredProof } from "@/stores/proof-db";
 import { classifyBrowserFundedPlan } from "@/lib/browserFundedPlan";
+import { isMintUnavailableError, WalletUserError } from "@/lib/walletOperationError";
 
 export const BEARER_TOKEN_BYTES_LIMIT = 61_440;
 export const BEARER_TOKEN_PROOF_LIMIT = 512;
@@ -50,9 +53,15 @@ export async function executeBrowserBearerWithdrawal(input: {
     throw new Error("Withdrawal amount is invalid");
   }
   const context = captureBrowserMintPersistenceContext();
+  // The withdrawal surface resumes one retained token for each mint. A second
+  // one would make that token unreachable, so it is refused. An interrupted
+  // send is finished first, so that its token becomes reachable.
+  if (await resumeBrowserBearerWithdrawal(input.mintUrl)) {
+    throw new WalletUserError("wallet.previousTokenPending");
+  }
   const wallet = await getWalletForUnit(input.mintUrl, "msat");
   context.requireCapturedProfile();
-  const transferId = `bearer-withdrawal:${crypto.randomUUID()}`;
+  const transferId = `${BEARER_WITHDRAWAL_TRANSFER_PREFIX}${crypto.randomUUID()}`;
   const keepLocators: Array<DurableWalletProofDerivationLocator | null> = [];
   return executeBrowserDurableOutgoingCashuTransfer({
     reuseTransferId: true,
@@ -74,11 +83,16 @@ export async function executeBrowserBearerWithdrawal(input: {
         requiredAmountMsat: input.amountMsat,
       }),
     prepareWalletSendOperation: async () => {
+      // This callback runs under the wallet lock. Another tab or an earlier
+      // overlay can admit a token after the first check above.
+      if (await findBrowserDurableOutgoingBearerTransfer({ mintUrl: input.mintUrl, context })) {
+        throw new WalletUserError("wallet.previousTokenPending");
+      }
       context.requireCapturedProfile();
       const proofs = await readBearerCandidates(input.mintUrl, context.scopeId);
       context.requireCapturedProfile();
       if (sumProofs(proofs) < input.amountMsat) {
-        throw new Error("Withdrawal balance is insufficient in the active V2 msat keyset");
+        throw new WalletUserError("wallet.withdrawalBalanceInsufficient");
       }
       return prepareBrowserDeterministicOutgoingCashuSend({
         operationId: `bearer-withdrawal:${transferId}`,
@@ -133,11 +147,11 @@ async function preflightBearerAsset(input: {
     case "ready":
       return;
     case "unavailable":
-      throw new Error("Withdrawal balance is insufficient in the active V2 msat keyset");
+      throw new WalletUserError("wallet.withdrawalBalanceInsufficient");
     case "persistent-error":
-      throw new Error("Withdrawal asset recovery is unavailable");
+      throw new WalletUserError("wallet.withdrawalRecoveryUnavailable");
     case "limited":
-      throw new Error("Withdrawal proofs require consolidation");
+      throw new WalletUserError("deposit.tooManyProofsAmount");
     default:
       throw new Error("Withdrawal recovery outcome is invalid");
   }
@@ -151,18 +165,38 @@ function sumProofs(proofs: readonly StoredProof[]): number {
   return proofs.reduce((sum, proof) => sum + amountToNumber(proof.amount), 0);
 }
 
-/** Read one persisted bearer token only after the user opens the Ecash withdrawal surface. */
+/**
+ * Read one persisted bearer token only after the user opens the Ecash withdrawal
+ * surface. An interrupted send is finished with its exact persisted plan first.
+ */
 export async function resumeBrowserBearerWithdrawal(
   mintUrl: string,
 ): Promise<DurableOutgoingCashuTransfer | null> {
-  const transfer = await findBrowserDurableOutgoingBearerTransfer({
-    mintUrl,
-    context: captureBrowserMintPersistenceContext(),
-  });
+  const context = captureBrowserMintPersistenceContext();
+  const transfer = await findBrowserDurableOutgoingBearerTransfer({ mintUrl, context });
   if (transfer !== null && transfer.unit !== "msat") {
     throw new Error("Bearer withdrawal requires an msat transfer");
   }
-  return transfer;
+  if (transfer?.deliveryState !== "prepared") return transfer;
+  try {
+    const wallet = await getWalletForUnit(mintUrl, "msat");
+    context.requireCapturedProfile();
+    return await recoverBrowserDurableOutgoingCashuTransfer({
+      transferId: transfer.transferId,
+      wallet,
+      restoreExactOutputs: (restore) =>
+        restoreBrowserDeterministicOutgoingCashuOutputs({
+          wallet,
+          restore,
+          diagnosticLabel: "Withdrawal",
+        }),
+      context,
+    });
+  } catch (error) {
+    if (isMintUnavailableError(error)) throw error;
+    console.warn("An interrupted bearer withdrawal did not finish", error);
+    throw new WalletUserError("wallet.previousSendUnfinished");
+  }
 }
 
 /** Classify the complete exact token vector before a user may reclaim it. */

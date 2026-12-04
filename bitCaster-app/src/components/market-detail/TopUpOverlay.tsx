@@ -191,6 +191,8 @@ export function TopUpOverlay({
   const [expiresAtSec, setExpiresAtSec] = useState<number | undefined>();
   const [status, setStatus] = useState<InvoiceStatus>("pending");
   const [error, setError] = useState<string | null>(null);
+  // A failed status check of the shown invoice. The next successful check clears it.
+  const [invoiceCheckFailing, setInvoiceCheckFailing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [backupWarningDismissed, setBackupWarningDismissed] = useState(false);
   const showBackupWarning =
@@ -274,6 +276,7 @@ export function TopUpOverlay({
     if (activeCleanup !== null) return activeCleanup;
 
     quotePresentationGenerationRef.current += 1;
+    setInvoiceCheckFailing(false);
     unsubRef.current?.();
     unsubRef.current = null;
     const quote = activeQuoteRef.current;
@@ -303,18 +306,18 @@ export function TopUpOverlay({
           return;
         case "EXPIRED":
           setStatus("expired");
-          setError("The Lightning invoice expired before payment arrived.");
+          setError(t("deposit.invoiceExpiredBeforePayment"));
           void stopActiveQuote();
           return;
         case "ERROR":
           setStatus("error");
-          setError(result.error?.message ?? "Mint quote recovery failed.");
+          setError(t("deposit.invoiceRecoveryFailed"));
           return;
         default:
           throw new Error("Unhandled BOLT11 mint quote result");
       }
     },
-    [stopActiveQuote],
+    [stopActiveQuote, t],
   );
 
   const startInvoice = useCallback(async () => {
@@ -354,12 +357,18 @@ export function TopUpOverlay({
         quote: created.quote,
         onResult: (result) => handleWaitResult(created.quote.quoteRecordId, result),
         options: {
-          onTransientError: (error) => {
+          // A status check failure is transient. Its transport text is not shown.
+          onTransientError: () => {
             if (
               !cancelledRef.current &&
               activeQuoteRef.current?.quoteRecordId === created.quote.quoteRecordId
             ) {
-              setError(error.message);
+              setInvoiceCheckFailing(true);
+            }
+          },
+          onCheckSucceeded: () => {
+            if (activeQuoteRef.current?.quoteRecordId === created.quote.quoteRecordId) {
+              setInvoiceCheckFailing(false);
             }
           },
         },
@@ -459,7 +468,9 @@ export function TopUpOverlay({
             amountLabel={formatTopUpAmount(amount, baseAsset, proofUnit)}
             status={status}
             expiresAtSec={expiresAtSec}
-            errorMessage={error}
+            errorMessage={
+              error ?? (invoiceCheckFailing ? t("deposit.invoiceStatusRetrying") : null)
+            }
             onClose={dismiss}
             onRegenerate={regenerateInvoice}
           />

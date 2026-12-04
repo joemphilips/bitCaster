@@ -35,6 +35,7 @@ import { decodeDurableCustodyScopeInput } from "@bitcaster/client-sdk/durableCus
 import { useActivityLogStore } from "@/stores/activity-log";
 import { getWalletForMnemonicUnit, createUncachedWalletForMnemonicUnit } from "@/stores/wallet";
 import {
+  db,
   getProofOperation,
   prepareProofOperation,
   DURABLE_BOLT11_MINT_QUOTE_OPERATION_METADATA_KEY,
@@ -88,7 +89,7 @@ export interface BrowserDurableBolt11MintQuoteResult {
 export interface ActiveBrowserDurableBolt11MintQuoteSubscription {
   readonly quote: DurableBolt11MintQuote;
   readonly onResult: (result: MintQuoteWaitResult) => void;
-  readonly options?: Pick<WaitForMintQuoteOptions, "onTransientError">;
+  readonly options?: Pick<WaitForMintQuoteOptions, "onTransientError" | "onCheckSucceeded">;
 }
 
 interface QuoteWatchListener {
@@ -96,6 +97,7 @@ interface QuoteWatchListener {
   readonly visible: boolean;
   readonly onResult: (result: MintQuoteWaitResult) => void;
   readonly onTransientError?: (error: Error) => void;
+  readonly onCheckSucceeded?: () => void;
 }
 
 /** One NUT-17 and NUT-04 waiter for a quote, shared by its deposit sheet and the app. */
@@ -257,6 +259,9 @@ export async function subscribeActiveBrowserDurableBolt11MintQuote(
     ...(input.options?.onTransientError === undefined
       ? {}
       : { onTransientError: input.options.onTransientError }),
+    ...(input.options?.onCheckSucceeded === undefined
+      ? {}
+      : { onCheckSucceeded: input.options.onCheckSucceeded }),
   });
 }
 
@@ -448,6 +453,9 @@ function startQuoteWatch(
       },
       onTransientError: (error) => {
         for (const listener of [...watch.listeners]) listener.onTransientError?.(error);
+      },
+      onCheckSucceeded: () => {
+        for (const listener of [...watch.listeners]) listener.onCheckSucceeded?.();
       },
     },
     quote.mintUrl,
@@ -991,6 +999,29 @@ async function currentScopeQuoteRows(database: BitcasterDB, scopeId: string, pas
     rows: rows.slice(0, BROWSER_BOLT11_MINT_RECOVERY_LIMIT),
     hasMore: rows.length > BROWSER_BOLT11_MINT_RECOVERY_LIMIT,
   };
+}
+
+/**
+ * True while a deposit to the mint is paid, or issued by the mint, and the
+ * wallet has not minted it yet. Funds are on the way to this mint.
+ */
+export async function hasPaidUnmintedBrowserMintQuote(input: {
+  readonly scopeId: string;
+  readonly mintUrl: string;
+  readonly database?: BitcasterDB;
+}): Promise<boolean> {
+  const rows = await (input.database ?? db).mintQuotes
+    .where("[scopeId+paymentMethod+recoveryState+lastRecoveryAttemptAtMs+quoteRecordId]")
+    .between(
+      [input.scopeId, "bolt11", "pending", Dexie.minKey, Dexie.minKey],
+      [input.scopeId, "bolt11", "pending", Dexie.maxKey],
+      true,
+      true,
+    )
+    .toArray();
+  return rows.some(
+    (row) => row.observedState !== "UNPAID" && normalizeUrl(row.quote.mintUrl) === input.mintUrl,
+  );
 }
 
 /**

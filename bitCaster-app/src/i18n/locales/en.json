@@ -110,7 +110,21 @@
       "partial": "Some positions may be missing. Use {{command}}.",
       "gapLimit": "Missing funds? Use {{command}}."
     },
-    "operationFailed": "The wallet operation could not start. Try again."
+    "operationFailed": "The wallet operation could not start. Try again.",
+    "unavailable": "The active wallet is unavailable.",
+    "clipboardDenied": "The browser blocked clipboard access. Paste into the field instead.",
+    "withdrawalBalanceInsufficient": "The balance on this mint is too low for this amount.",
+    "withdrawalRecoveryUnavailable": "Wallet recovery for this mint is not finished. Try again later.",
+    "previousTokenPending": "An earlier token from this mint is not redeemed yet. Select Show token or Reclaim before you send another token.",
+    "previousSendUnfinished": "An earlier send from this mint did not finish. Try again later. Your funds stay reserved for that send.",
+    "mintUnavailable": "The mint did not respond. Try again.",
+    "mintRefused": "The mint refused this operation.",
+    "tokenSpent": "This token was already redeemed.",
+    "tokenTooLarge": "This token is too large.",
+    "tokenUnitUnsupported": "The unit of this token is not supported.",
+    "tokenMintRefused": "The mint address of this token is not allowed.",
+    "tokenKeysetUnverified": "The mint keys of this token could not be verified. Try again.",
+    "mintAdded": "Added new mint: {{host}}"
   },
   "walletBackup": {
     "blocked": {
@@ -522,7 +536,10 @@
     "likedMarkets": "Liked Markets",
     "likedMarketsEmpty": "No liked markets yet — explore /markets and tap the bookmark icon",
     "claimCongratulations": "Congratulations! You've earned <amount/>!",
-    "claimFeedbackCountdown": "Claim confirmation closes automatically"
+    "claimFeedbackCountdown": "Claim confirmation closes automatically",
+    "fundSats": "Sats",
+    "creatorFeePercent": "{{percent}}% fee",
+    "likedMarketsLoadFailed": "Could not load liked markets."
   },
   "activityType": {
     "deposit": "Deposit",
@@ -764,7 +781,7 @@
     "reclaimUnavailable": "This Ecash withdrawal cannot be reclaimed from its current state.",
     "confirmPayment": "Confirm Payment",
     "invoiceAmount": "Invoice amount",
-    "networkFee": "Network fee (estimate)",
+    "networkFee": "Network fee",
     "total": "Total",
     "scanQrCode": "Scan QR Code",
     "scanAlreadyActive": "Another QR scan is already active.",
@@ -777,12 +794,26 @@
     "meltFailed": "Payment failed. The funds stay in your wallet.",
     "meltRefused": "The mint refused this payment. Nothing was paid. The funds stay in your wallet.",
     "meltPending": "Payment in progress. The funds stay reserved until the mint confirms the result.",
+    "meltForeignAnswer": "The mint answered for a different payment. The funds stay reserved until the wallet confirms this payment. Do not pay this invoice again.",
     "lnurlInvalidAddress": "This is not a valid Lightning address.",
     "lnurlUnreachable": "The Lightning address did not respond. Try again.",
     "lnurlInvalidResponse": "This Lightning address cannot receive this payment.",
     "lnurlInvoiceMismatch": "The recipient returned an invoice that does not match. Nothing was paid.",
     "lnurlAmountRange": "Enter {{min}} to {{max}} sats.",
-    "mintUnavailable": "The mint did not respond. Nothing was paid. Try again."
+    "mintUnavailable": "The mint did not respond. Nothing was paid. Try again.",
+    "invoiceExpiredBeforePayment": "The Lightning invoice expired before payment arrived.",
+    "invoiceRecoveryFailed": "The deposit status could not be confirmed.",
+    "invoiceStatusRetrying": "Cannot reach the mint to check the payment. Retrying…",
+    "onchainNotSupported": "On-chain payments are not supported. Use a Lightning invoice or address.",
+    "unrecognizedPaymentInput": "Enter a Lightning invoice, Lightning address, or LNURL.",
+    "unrecognizedQr": "Unrecognized QR code format",
+    "paymentRequestScanUnsupported": "Paying a scanned payment request is not supported yet.",
+    "scanCameraUnavailable": "The camera is not available. Allow camera access, or close and paste the text.",
+    "upToAmount": "up to {{amount}}",
+    "totalEstimated": "Estimated total",
+    "pendingToken": "Unredeemed token: {{amount}}",
+    "showToken": "Show token",
+    "receiveEcash": "Receive"
   },
   "creator": {
     "resolveDialogTitle": "Close this market",
@@ -1263,5 +1294,23 @@
     "1w": "1W",
     "1m": "1M",
     "all": "ALL"
+  },
+  "activityStatus": {
+    "pending": "Pending",
+    "completed": "Completed",
+    "Failed": "Failed"
+  },
+  "mintDetail": {
+    "invalidUrl": "No valid mint URL specified.",
+    "message": "Mint Message",
+    "version": "Version",
+    "currency": "Currency",
+    "contact": "Contact",
+    "supportedNuts": "Supported NUTs ({{count}})",
+    "remove": "Remove Mint",
+    "removeConfirm": "Remove this mint from your wallet?",
+    "removeBlockedBalance": "This mint holds {{amount}}. Withdraw it before you remove the mint.",
+    "removeBlockedPositions": "This mint holds your positions. Cash out or sell them before you remove the mint.",
+    "removeBlockedTransfer": "This mint has a transfer that is not finished. Wait for it, or reclaim the Ecash token, before you remove the mint."
   }
 }

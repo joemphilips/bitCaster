@@ -20,7 +20,7 @@ interface LikedMarketsProps {
  */
 export function LikedMarkets({ onViewMarket }: LikedMarketsProps) {
   const { t } = useTranslation();
-  const { markets, loading, error } = useLikedMarkets();
+  const { markets, loading, error, refetch } = useLikedMarkets();
 
   return (
     <section
@@ -38,16 +38,25 @@ export function LikedMarkets({ onViewMarket }: LikedMarketsProps) {
         </h3>
       </div>
 
-      {loading ? (
-        <p className="py-6 text-sm text-slate-400 dark:text-slate-500">{t("common.loading")}</p>
-      ) : error ? (
-        <p
-          className="py-6 text-sm text-red-500 dark:text-red-400"
+      {error && (
+        <div
+          className="mb-3 flex items-center gap-3 text-sm text-red-500 dark:text-red-400"
           data-testid="liked-markets-error"
         >
-          {error}
-        </p>
-      ) : markets.length === 0 ? (
+          <span role="alert">{t("portfolio.likedMarketsLoadFailed")}</span>
+          <button
+            type="button"
+            onClick={refetch}
+            disabled={loading}
+            className="rounded-lg border border-red-300 px-2 py-1 text-xs font-medium disabled:opacity-50 dark:border-red-700"
+          >
+            {t("common.retry")}
+          </button>
+        </div>
+      )}
+      {markets.length === 0 && loading ? (
+        <p className="py-6 text-sm text-slate-400 dark:text-slate-500">{t("common.loading")}</p>
+      ) : markets.length === 0 && error ? null : markets.length === 0 ? (
         <p
           className="py-6 text-sm text-slate-400 dark:text-slate-500"
           data-testid="liked-markets-empty"

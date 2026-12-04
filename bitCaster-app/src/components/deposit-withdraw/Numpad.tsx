@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { ChevronLeft } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -12,8 +13,45 @@ const KEYS = [
   [".", "0", "backspace"],
 ];
 
+/** True when the event belongs to a text field, which keeps its own keys. */
+function isTextEntry(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))
+  );
+}
+
+/** A pasted amount: digits with optional thousands separators and one decimal point. */
+const PASTED_AMOUNT = /^[\d,]*\.?\d*$/;
+
 export function Numpad({ onPress }: NumpadProps) {
   const { t } = useTranslation();
+
+  // A desktop keyboard types and pastes the same keys as the numpad.
+  useEffect(() => {
+    if (!onPress) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || isTextEntry(event.target)) return;
+      const key = event.key === "Backspace" ? "backspace" : event.key;
+      if (key !== "backspace" && key !== "." && !/^\d$/.test(key)) return;
+      event.preventDefault();
+      onPress(key);
+    };
+    const onPaste = (event: ClipboardEvent) => {
+      if (isTextEntry(event.target)) return;
+      const text = (event.clipboardData?.getData("text") ?? "").trim();
+      if (text === "" || !PASTED_AMOUNT.test(text)) return;
+      event.preventDefault();
+      for (const key of text.replaceAll(",", "")) onPress(key);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("paste", onPaste);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("paste", onPaste);
+    };
+  }, [onPress]);
+
   return (
     <div className="grid grid-cols-3 gap-1 px-8">
       {KEYS.flat().map((key, i) => {

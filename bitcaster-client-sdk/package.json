@@ -71,6 +71,10 @@
       "types": "./dist/lnurlPay.d.ts",
       "import": "./dist/lnurlPay.js"
     },
+    "./lightningPaymentInput": {
+      "types": "./dist/lightningPaymentInput.d.ts",
+      "import": "./dist/lightningPaymentInput.js"
+    },
     "./outgoingCashuActivity": {
       "types": "./dist/outgoingCashuActivity.d.ts",
       "import": "./dist/outgoingCashuActivity.js"

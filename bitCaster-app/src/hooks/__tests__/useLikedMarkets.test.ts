@@ -16,7 +16,7 @@ vi.mock("@/lib/markets", async () => {
   };
 });
 
-import { useLikedMarkets } from "../useLikedMarkets";
+import { useLikedMarkets, useLikedMarketsCache } from "../useLikedMarkets";
 
 function makeMarket(id: string, title = `Market ${id}`): Market {
   const now = new Date().toISOString();
@@ -55,6 +55,7 @@ function makeResult(markets: Market[]): GetMarketsResult {
 beforeEach(() => {
   mockGetMarkets.mockReset();
   useBookmarkStore.setState({ markets: [] });
+  useLikedMarketsCache.setState({ markets: null });
 });
 
 afterEach(() => {
@@ -116,13 +117,42 @@ describe("useLikedMarkets", () => {
     expect(mockGetMarkets).not.toHaveBeenCalled();
   });
 
-  it("surfaces fetch failures via error and clears markets", async () => {
+  it("reports a fetch failure", async () => {
     mockGetMarkets.mockRejectedValue(new Error("boom"));
     useBookmarkStore.setState({ markets: ["a"] });
     const { result } = renderHook(() => useLikedMarkets());
     await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.error).toBe("Failed to load markets");
+    expect(result.current.error).toBe(true);
     expect(result.current.markets).toEqual([]);
+  });
+
+  it("keeps the previous list while it refreshes and after a failed refresh", async () => {
+    mockGetMarkets.mockResolvedValueOnce(makeResult([makeMarket("a")]));
+    useBookmarkStore.setState({ markets: ["a"] });
+    const { result } = renderHook(() => useLikedMarkets());
+    await waitFor(() => expect(result.current.markets.map((m) => m.id)).toEqual(["a"]));
+
+    let fail!: (reason: Error) => void;
+    mockGetMarkets.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+    act(() => result.current.refetch());
+    expect(result.current.loading).toBe(true);
+    expect(result.current.markets.map((m) => m.id)).toEqual(["a"]);
+
+    await act(async () => fail(new Error("offline")));
+    expect(result.current.error).toBe(true);
+    expect(result.current.markets.map((m) => m.id)).toEqual(["a"]);
+  });
+
+  it("shows the cached list at once on a later visit", async () => {
+    mockGetMarkets.mockResolvedValueOnce(makeResult([makeMarket("a")]));
+    useBookmarkStore.setState({ markets: ["a"] });
+    const first = renderHook(() => useLikedMarkets());
+    await waitFor(() => expect(first.result.current.loading).toBe(false));
+    first.unmount();
+
+    mockGetMarkets.mockReturnValueOnce(new Promise(() => undefined));
+    const { result } = renderHook(() => useLikedMarkets());
+    expect(result.current.markets.map((m) => m.id)).toEqual(["a"]);
   });
 
   it("reacts to bookmark toggles after the initial fetch", async () => {

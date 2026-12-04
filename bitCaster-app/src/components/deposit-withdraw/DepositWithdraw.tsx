@@ -31,7 +31,9 @@ export function DepositWithdraw(props: DepositWithdrawProps) {
           depositReminder={depositReminder}
           statusMessage={statusMessage}
           onMintChange={props.onMintChange}
+          isLoading={props.isLoading ?? false}
           onPaste={props.onPaste}
+          onReceiveEcashText={props.onReceiveEcashText}
           onScan={props.onScan}
           onRequest={props.onRequest}
           onBack={props.onBack}
@@ -64,9 +66,12 @@ export function DepositWithdraw(props: DepositWithdrawProps) {
           amountSats={props.amountSats}
           onMintChange={props.onMintChange}
           onNumpadPress={props.onNumpadPress}
+          isLoading={props.isLoading ?? false}
           onSendEcash={props.onSendEcash}
           onReclaimEcash={props.onReclaimEcash}
           hasPendingBearerReclaim={props.hasPendingBearerReclaim}
+          pendingTokenAmountMsat={props.pendingTokenAmountMsat ?? null}
+          onShowPendingToken={props.onShowPendingToken}
           onClose={props.onClose}
         />
       );
@@ -79,11 +84,10 @@ export function DepositWithdraw(props: DepositWithdrawProps) {
           statusMessage={statusMessage}
           lightningInput={props.lightningInput}
           invoiceError={props.withdrawalInvoiceError ?? null}
-          lightningAddress={props.lightningAddress ?? null}
           isLoading={props.isLoading ?? false}
           onMintChange={props.onMintChange}
           onLightningInputChange={props.onLightningInputChange}
-          onContinueAddress={props.onContinueAddress}
+          onContinueLightning={props.onContinueLightning}
           onPaste={props.onPaste}
           onScanQR={props.onScanQR}
           onClose={props.onClose}

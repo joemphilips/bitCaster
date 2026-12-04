@@ -2616,6 +2616,8 @@ export interface WaitForMintQuoteOptions {
   /** Fired on each non-terminal poll error so the UI can surface diagnostics
    *  without tearing the wait down. */
   onTransientError?: (error: Error) => void;
+  /** Fired after each non-terminal NUT-04 check that the mint answered. */
+  onCheckSucceeded?: () => void;
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
@@ -2718,6 +2720,7 @@ function waitForMintQuotePaidWithWallet(
     try {
       const terminal = await checkOnce();
       if (terminal) return fire(terminal);
+      options.onCheckSucceeded?.();
     } catch (e) {
       options.onTransientError?.(e as Error);
     }

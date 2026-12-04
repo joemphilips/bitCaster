@@ -1,13 +1,24 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { create } from "zustand";
 import { useBookmarkStore } from "@/stores/bookmarks";
 import { getMarkets } from "@/lib/markets";
 import { marketCatalogueIdBatches } from "@bitcaster/client-sdk/marketCatalogueBatches";
 import type { Market } from "@/types/market";
 
+/**
+ * The last loaded liked markets. A later visit shows them at once, and a
+ * refresh keeps them until the new list arrives.
+ */
+export const useLikedMarketsCache = create<{ markets: Market[] | null }>(() => ({
+  markets: null,
+}));
+
 interface UseLikedMarketsResult {
   markets: Market[];
+  /** True while a request runs. A cached list stays in `markets`. */
   loading: boolean;
-  error: string | null;
+  /** True when the last request failed. */
+  error: boolean;
   /**
    * Re-run the bulk-fetch against the engine. Used by the liked-market close
    * reconcile (P22 Link G2) so a `visibilitychange` can refresh the catalogue
@@ -36,8 +47,12 @@ interface UseLikedMarketsResult {
  */
 export function useLikedMarkets(): UseLikedMarketsResult {
   const bookmarks = useBookmarkStore((s) => s.markets);
-  const [allMarkets, setAllMarkets] = useState<Market[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const allMarkets = useLikedMarketsCache((s) => s.markets);
+  const setAllMarkets = useCallback(
+    (markets: Market[]) => useLikedMarketsCache.setState({ markets }),
+    [],
+  );
+  const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refetchNonce, setRefetchNonce] = useState(0);
 
@@ -50,7 +65,7 @@ export function useLikedMarkets(): UseLikedMarketsResult {
 
     if (uniqueIds.length === 0) {
       setAllMarkets([]);
-      setError(null);
+      setError(false);
       setLoading(false);
       return () => {
         cancelled = true;
@@ -58,16 +73,14 @@ export function useLikedMarkets(): UseLikedMarketsResult {
     }
 
     setLoading(true);
-    setError(null);
+    setError(false);
     fetchBookmarkedMarkets(uniqueIds)
       .then((markets) => {
         if (!cancelled) setAllMarkets(markets);
       })
       .catch(() => {
-        if (!cancelled) {
-          setAllMarkets(null);
-          setError("Failed to load markets");
-        }
+        // The previous list stays visible next to the error.
+        if (!cancelled) setError(true);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -75,7 +88,7 @@ export function useLikedMarkets(): UseLikedMarketsResult {
     return () => {
       cancelled = true;
     };
-  }, [uniqueIds, refetchNonce]);
+  }, [uniqueIds, refetchNonce, setAllMarkets]);
 
   const markets = useMemo(() => {
     if (!allMarkets) return [];

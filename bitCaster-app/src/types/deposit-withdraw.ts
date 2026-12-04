@@ -67,7 +67,7 @@ export interface DepositWithdrawProps {
 
   /** Lightning address or invoice text entered by user */
   lightningInput: string;
-  /** Lightning address or LNURL of the input or of the amount step. */
+  /** Lightning address or LNURL of the amount step. */
   lightningAddress?: string | null;
   /** Error for an invoice or address amount outside a limit (pay lightning). */
   withdrawalInvoiceError?: string | null;
@@ -91,6 +91,12 @@ export interface DepositWithdrawProps {
   /** Resume an explicit persisted bearer-token reclaim. */
   onReclaimEcash?: () => void;
   hasPendingBearerReclaim?: boolean;
+  /** Amount of the retained token that the recipient has not redeemed, else null. */
+  pendingTokenAmountMsat?: number | null;
+  /** Show the retained token again. */
+  onShowPendingToken?: () => void;
+  /** Receive a token pasted into the field by hand (deposit ecash). */
+  onReceiveEcashText?: (text: string) => void;
 
   /** Called when user taps "Paste" (deposit ecash or pay lightning) */
   onPaste?: () => void;
@@ -107,8 +113,8 @@ export interface DepositWithdrawProps {
   /** Called when lightning input text changes */
   onLightningInputChange?: (value: string) => void;
 
-  /** Called when user continues with a typed Lightning address */
-  onContinueAddress?: () => void;
+  /** Called when user continues with a typed invoice, address, or LNURL */
+  onContinueLightning?: () => void;
 
   /** Called when user confirms the amount for a Lightning address */
   onRequestAddressInvoice?: () => void;

@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   capture: vi.fn(),
   getWalletForUnit: vi.fn(),
   execute: vi.fn(),
+  find: vi.fn(),
+  recover: vi.fn(),
   wallet: { checkProofsStates: vi.fn(), getKeyset: vi.fn() },
 }));
 
@@ -26,11 +28,13 @@ vi.mock("@/lib/cashu", () => ({
   restoreExactMintOutputs: vi.fn(),
 }));
 vi.mock("@/lib/browserDurableOutgoingCashuTransfer", () => ({
+  BEARER_WITHDRAWAL_TRANSFER_PREFIX: "bearer-withdrawal:",
   classifyBrowserDurableOutgoingBearerTransfer: mocks.classify,
   browserOutgoingCashuTransferRow: vi.fn((scopeId, transfer) => ({ scopeId, transfer })),
   executeBrowserDurableOutgoingCashuTransfer: mocks.execute,
-  findBrowserDurableOutgoingBearerTransfer: vi.fn(),
+  findBrowserDurableOutgoingBearerTransfer: mocks.find,
   readBrowserDurableOutgoingCashuTransfer: mocks.read,
+  recoverBrowserDurableOutgoingCashuTransfer: mocks.recover,
 }));
 vi.mock("@/lib/browserDurableWalletReceive", () => ({
   abortPreparedBrowserDurableWalletReceive: vi.fn(),
@@ -44,13 +48,16 @@ vi.mock("@/stores/wallet", () => ({ useWalletStore: { getState: () => ({ mints: 
 import {
   executeBrowserBearerWithdrawal,
   reclaimBrowserBearerWithdrawal,
+  resumeBrowserBearerWithdrawal,
 } from "../browserBearerWithdrawal";
+import { WalletUserError } from "../walletOperationError";
 
 describe("browser bearer withdrawal reclaim", () => {
   afterEach(() => vi.restoreAllMocks());
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.find.mockResolvedValue(null);
     mocks.getWalletForUnit.mockResolvedValue(mocks.wallet);
     mocks.capture.mockReturnValue({
       scopeId: "scope",
@@ -90,6 +97,76 @@ describe("browser bearer withdrawal reclaim", () => {
     });
     expect(mocks.prepareReceive).not.toHaveBeenCalled();
     expect(mocks.receive).not.toHaveBeenCalled();
+  });
+
+  it("refuses a new token while an earlier token of the mint is not redeemed", async () => {
+    mocks.find.mockResolvedValue({ ...transfer(), deliveryState: "delivery-pending" });
+
+    const refusal = await executeBrowserBearerWithdrawal({
+      amountMsat: 1_000,
+      mintUrl: "https://mint.example",
+    }).catch((error: unknown) => error);
+
+    expect(refusal).toBeInstanceOf(WalletUserError);
+    expect((refusal as WalletUserError).messageKey).toBe("wallet.previousTokenPending");
+    expect(mocks.execute).not.toHaveBeenCalled();
+  });
+
+  it("finishes an interrupted send before it resumes its token", async () => {
+    const admitted = { ...transfer(), deliveryState: "delivery-pending" };
+    mocks.find.mockResolvedValue(preparedSend());
+    mocks.recover.mockResolvedValue(admitted);
+
+    await expect(resumeBrowserBearerWithdrawal("https://mint.example")).resolves.toBe(admitted);
+    expect(mocks.recover).toHaveBeenCalledWith(
+      expect.objectContaining({ transferId: "bearer-withdrawal:interrupted" }),
+    );
+  });
+
+  it("reports an unfinished earlier send when the mint does not complete it", async () => {
+    mocks.find.mockResolvedValue(preparedSend());
+    mocks.recover.mockRejectedValue(
+      new Error("durable outgoing Cashu wallet send did not complete"),
+    );
+
+    const refusal = await resumeBrowserBearerWithdrawal("https://mint.example").catch(
+      (error: unknown) => error,
+    );
+
+    expect(refusal).toBeInstanceOf(WalletUserError);
+    expect((refusal as WalletUserError).messageKey).toBe("wallet.previousSendUnfinished");
+  });
+
+  it("finishes an interrupted send instead of starting a second one", async () => {
+    mocks.find.mockResolvedValue(preparedSend());
+    mocks.recover.mockResolvedValue({ ...transfer(), deliveryState: "delivery-pending" });
+
+    const refusal = await executeBrowserBearerWithdrawal({
+      amountMsat: 1_000,
+      mintUrl: "https://mint.example",
+    }).catch((error: unknown) => error);
+
+    expect((refusal as WalletUserError).messageKey).toBe("wallet.previousTokenPending");
+    expect(mocks.recover).toHaveBeenCalledOnce();
+    expect(mocks.execute).not.toHaveBeenCalled();
+  });
+
+  it("checks for a retained token again inside the wallet lock", async () => {
+    // Another tab admits its token after the first check and before the lock.
+    mocks.find
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ ...transfer(), deliveryState: "delivery-pending" });
+    mocks.execute.mockImplementation(
+      async (input: { prepareWalletSendOperation: () => Promise<unknown> }) =>
+        input.prepareWalletSendOperation(),
+    );
+
+    const refusal = await executeBrowserBearerWithdrawal({
+      amountMsat: 1_000,
+      mintUrl: "https://mint.example",
+    }).catch((error: unknown) => error);
+
+    expect((refusal as WalletUserError).messageKey).toBe("wallet.previousTokenPending");
   });
 
   it("passes an msat bearer withdrawal through the required funded preflight seam", async () => {
@@ -291,5 +368,14 @@ function reclaimPreparedTransfer(): Record<string, any> {
       ],
       walletReceiveOperation: { operationId: "reclaim" },
     },
+  };
+}
+
+function preparedSend() {
+  return {
+    ...transfer(),
+    transferId: "bearer-withdrawal:interrupted",
+    deliveryState: "prepared",
+    token: null,
   };
 }

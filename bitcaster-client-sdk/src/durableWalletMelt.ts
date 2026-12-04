@@ -85,6 +85,18 @@ export class DurableWalletMeltUnsettledError extends Error {
   }
 }
 
+/**
+ * The mint answered with the status of another quote. This is a corrupt
+ * answer, not a refusal of the payment: the reservation stays, and recovery
+ * reads the exact quote again.
+ */
+export class DurableWalletMeltForeignQuoteError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'DurableWalletMeltForeignQuoteError'
+  }
+}
+
 const MELT_PENDING_MESSAGE = 'wallet melt remains pending'
 
 /**
@@ -115,9 +127,9 @@ export async function runDurableWalletMeltOperation(
 
   switch (input.resultState) {
     case 'applied':
-      return { state: 'paid', proofs: await input.store.readAppliedResult() }
+      return { state: 'paid', proofs: await paidOrUnsettled(() => input.store.readAppliedResult()) }
     case 'verified-staged':
-      return { state: 'paid', proofs: await input.store.applyStagedResult() }
+      return { state: 'paid', proofs: await paidOrUnsettled(() => input.store.applyStagedResult()) }
     case 'none':
       break
     default:
@@ -162,7 +174,7 @@ async function submitMelt(
     return settleFailedSubmission(input, operation, preview, error)
   }
   if (response.quote.quote !== operation.preview.quote.quote) {
-    throw new Error('wallet melt response quote is foreign')
+    throw new DurableWalletMeltForeignQuoteError('wallet melt response quote is foreign')
   }
   if (response.quote.state !== 'PAID') {
     if (response.quote.state === 'UNPAID') return releaseUnpaid(input, 'payment-failed')
@@ -243,7 +255,7 @@ async function recoverMelt(
     status = await checkExactQuote(input, operation)
   } catch (error) {
     // The saved request can already be paid. Without a reading it stays unsettled.
-    if (error instanceof ForeignMeltStatusError) throw error
+    if (error instanceof DurableWalletMeltForeignQuoteError) throw error
     throw unsettled(error)
   }
   if (status.state === 'PAID') {
@@ -260,7 +272,7 @@ async function recoverMelt(
     return settleFailedSubmission(input, operation, preview, error)
   }
   if (response.quote.quote !== operation.preview.quote.quote) {
-    throw new Error('wallet melt response quote is foreign')
+    throw new DurableWalletMeltForeignQuoteError('wallet melt response quote is foreign')
   }
   if (response.quote.state === 'PAID') {
     return applyPaidChange(input, response.change ?? [])
@@ -289,7 +301,7 @@ async function settleFailedSubmission(
   try {
     status = await checkExactQuote(input, operation)
   } catch (error) {
-    if (error instanceof ForeignMeltStatusError) throw error
+    if (error instanceof DurableWalletMeltForeignQuoteError) throw error
     throw unsettled(failure)
   }
   if (status.state === 'PAID') {
@@ -343,8 +355,6 @@ function unsettled(failure: unknown): DurableWalletMeltUnsettledError {
   )
 }
 
-class ForeignMeltStatusError extends Error {}
-
 async function checkExactQuote(
   input: DurableWalletMeltExecutionInput,
   operation: DurableWalletMeltOperation,
@@ -354,7 +364,7 @@ async function checkExactQuote(
     operation.preview.quote.quote,
   )
   if (status.quote !== operation.preview.quote.quote) {
-    throw new ForeignMeltStatusError('wallet melt status quote is foreign')
+    throw new DurableWalletMeltForeignQuoteError('wallet melt status quote is foreign')
   }
   return status
 }
@@ -364,10 +374,14 @@ async function recoverPaidChange(
   preview: MeltPreview<Pick<MeltQuoteResponse, 'quote'>>,
   signatures: readonly SerializedBlindedSignature[],
 ): Promise<DurableWalletMeltExecutionResult> {
-  return applyPaidChange(
-    input,
-    input.transport.createMeltChangeProofs(preview.outputData, [...signatures]),
-  )
+  return {
+    state: 'paid',
+    proofs: await paidOrUnsettled(() =>
+      input.store.stageAndApplyPaidChange(
+        input.transport.createMeltChangeProofs(preview.outputData, [...signatures]),
+      ),
+    ),
+  }
 }
 
 async function applyPaidChange(
@@ -376,7 +390,19 @@ async function applyPaidChange(
 ): Promise<DurableWalletMeltExecutionResult> {
   return {
     state: 'paid',
-    proofs: await input.store.stageAndApplyPaidChange(change),
+    proofs: await paidOrUnsettled(() => input.store.stageAndApplyPaidChange(change)),
+  }
+}
+
+/**
+ * The quote is paid. A failure to admit its change is not a failed payment:
+ * the reservation stays, and recovery reads the paid quote again.
+ */
+async function paidOrUnsettled(admit: () => Promise<readonly Proof[]>): Promise<readonly Proof[]> {
+  try {
+    return await admit()
+  } catch (error) {
+    throw unsettled(error)
   }
 }
 
@@ -384,7 +410,13 @@ async function releaseUnpaid(
   input: DurableWalletMeltExecutionInput,
   unpaidReason: DurableWalletMeltUnpaidReason,
 ): Promise<DurableWalletMeltExecutionResult> {
-  await input.store.releaseUnpaidReservation()
+  try {
+    await input.store.releaseUnpaidReservation()
+  } catch (error) {
+    // The reservation stays. Recovery reads the quote again and can send the
+    // saved request again, so this payment is not over.
+    throw unsettled(error)
+  }
   return { state: 'unpaid', unpaidReason, proofs: [] }
 }
 
