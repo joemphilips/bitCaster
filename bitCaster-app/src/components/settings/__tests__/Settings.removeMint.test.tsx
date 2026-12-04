@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ proofs: [] as Array<Record<string, unknown>> }));
@@ -91,7 +91,8 @@ describe("Settings mint removal", () => {
     expect(await screen.findByText("Remove this mint from your wallet?")).toBeInTheDocument();
     expect(onRemoveMint).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    // The confirmation checks the mint again. Its mocked reads resolve inside act.
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Remove" })));
 
     expect(onRemoveMint).toHaveBeenCalledExactlyOnceWith(OTHER_MINT);
     expect(screen.queryByText("Remove this mint from your wallet?")).toBeNull();

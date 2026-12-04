@@ -57,6 +57,7 @@ import {
   isMintAmountOutsideLimitError,
 } from "@bitcaster/client-sdk/mintPaymentLimits";
 import {
+  DurableWalletMeltForeignQuoteError,
   DurableWalletMeltUnsettledError,
   type DurableWalletMeltUnpaidReason,
 } from "@bitcaster/client-sdk/durableWalletMelt";
@@ -1199,6 +1200,8 @@ function formatMsatAsSats(amountMsat: number): string {
 
 /** A withdrawal error before the payment is sent. Transport text is not shown. */
 function withdrawalErrorMessage(error: unknown, t: (key: string) => string): string {
+  // The reservation stays after a corrupt answer. The payment can still settle.
+  if (error instanceof DurableWalletMeltForeignQuoteError) return t("deposit.meltForeignAnswer");
   return isMintUnavailableError(error)
     ? t("deposit.mintUnavailable")
     : walletOperationErrorMessage(error, t);

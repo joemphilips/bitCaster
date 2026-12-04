@@ -19,6 +19,8 @@ import {
   type SerializedBlindedSignature,
 } from "@cashu/cashu-ts";
 import {
+  DurableWalletMeltForeignQuoteError,
+  DurableWalletMeltUnsettledError,
   runDurableWalletMeltOperation,
   type DurableWalletMeltUnpaidReason,
 } from "@bitcaster/client-sdk/durableWalletMelt";
@@ -178,12 +180,36 @@ export async function meltBrowserDurableWallet(
         try {
           await adapter.releaseScope(scope, { ...owner, observedAtMs: now() });
         } catch (error) {
-          if (!actionFailed) throw error;
+          // The melt result is final. A lease that is not released expires.
+          // An error here would read as a payment that never started.
+          if (!actionFailed) console.warn("[melt] owner lease was not released", error);
         }
       }
     },
     input.context.lockManager,
   );
+}
+
+/**
+ * Run a step after which a persisted melt can exist. Recovery can send its
+ * saved request until the quote reads unpaid, so a failure here is a pending
+ * payment, not one that never started. A foreign mint answer stays a refusal.
+ */
+async function pendingOnFailure<T>(step: () => Promise<T>): Promise<T> {
+  try {
+    return await step();
+  } catch (error) {
+    if (
+      error instanceof DurableWalletMeltUnsettledError ||
+      error instanceof DurableWalletMeltForeignQuoteError
+    ) {
+      throw error;
+    }
+    throw new DurableWalletMeltUnsettledError(
+      error instanceof Error ? error.message : "wallet melt remains pending",
+      { cause: error },
+    );
+  }
 }
 
 /**
@@ -299,9 +325,11 @@ async function runMeltWithOwner(
   input.context.requireCapturedProfile();
   const operationKey = meltOperationKey(input.mintUrl, input.quote);
   let operationId = operationKey;
-  let snapshot = await readMeltSnapshot(adapter, scope, operationId);
+  let snapshot = await pendingOnFailure(() => readMeltSnapshot(adapter, scope, operationId));
   if (snapshot?.record.operation.state === "aborted") {
-    const nextAttempt = await selectMeltAttempt(adapter, scope, operationKey);
+    const nextAttempt = await pendingOnFailure(() =>
+      selectMeltAttempt(adapter, scope, operationKey),
+    );
     operationId = nextAttempt.operationId;
     snapshot = nextAttempt.snapshot;
   }
@@ -437,9 +465,12 @@ async function runMeltWithOwner(
         break;
       } catch (error) {
         input.context.requireCapturedProfile();
-        const saved = await readMeltSnapshot(adapter, scope, operationId);
+        const saved = await pendingOnFailure(async () => {
+          const read = await readMeltSnapshot(adapter, scope, operationId);
+          if (read !== null) assertSavedMeltSelection(read, operation);
+          return read;
+        });
         if (saved !== null) {
-          assertSavedMeltSelection(saved, operation);
           snapshot = saved;
           recover = true;
           break;
@@ -451,11 +482,14 @@ async function runMeltWithOwner(
   }
   if (snapshot === null) throw new Error("browser wallet melt operation was not persisted");
 
-  const operation = meltOperationFromSnapshot(snapshot.record, snapshot.artifacts);
-  return runMeltProtocolWithSnapshot(
-    { input, scope, adapter, owner, now, snapshot, operation },
-    recover ? "recover" : "execute",
-  );
+  const persisted = snapshot;
+  return pendingOnFailure(async () => {
+    const operation = meltOperationFromSnapshot(persisted.record, persisted.artifacts);
+    return runMeltProtocolWithSnapshot(
+      { input, scope, adapter, owner, now, snapshot: persisted, operation },
+      recover ? "recover" : "execute",
+    );
+  });
 }
 
 function assertSavedMeltSelection(

@@ -794,6 +794,7 @@
     "meltFailed": "Payment failed. The funds stay in your wallet.",
     "meltRefused": "The mint refused this payment. Nothing was paid. The funds stay in your wallet.",
     "meltPending": "Payment in progress. The funds stay reserved until the mint confirms the result.",
+    "meltForeignAnswer": "The mint answered for a different payment. The funds stay reserved until the wallet confirms this payment. Do not pay this invoice again.",
     "lnurlInvalidAddress": "This is not a valid Lightning address.",
     "lnurlUnreachable": "The Lightning address did not respond. Try again.",
     "lnurlInvalidResponse": "This Lightning address cannot receive this payment.",
@@ -809,7 +810,7 @@
     "paymentRequestScanUnsupported": "Paying a scanned payment request is not supported yet.",
     "scanCameraUnavailable": "The camera is not available. Allow camera access, or close and paste the text.",
     "upToAmount": "up to {{amount}}",
-    "totalMax": "Maximum total",
+    "totalEstimated": "Estimated total",
     "pendingToken": "Unredeemed token: {{amount}}",
     "showToken": "Show token",
     "receiveEcash": "Receive"

@@ -789,6 +789,7 @@
     "meltFailed": "支払いに失敗しました。資金はウォレットに残っています。",
     "meltRefused": "ミントがこの支払いを拒否しました。支払いは行っていません。資金はウォレットに残っています。",
     "meltPending": "支払い処理中です。ミントが結果を確認するまで、資金は確保されたままです。",
+    "meltForeignAnswer": "ミントが別の支払いについて応答しました。ウォレットがこの支払いを確認するまで、資金は確保されたままです。この請求書を再度支払わないでください。",
     "lnurlInvalidAddress": "有効なLightningアドレスではありません。",
     "lnurlUnreachable": "Lightningアドレスが応答しません。もう一度お試しください。",
     "lnurlInvalidResponse": "このLightningアドレスはこの支払いを受け取れません。",
@@ -804,7 +805,7 @@
     "paymentRequestScanUnsupported": "スキャンした支払いリクエストへの支払いにはまだ対応していません。",
     "scanCameraUnavailable": "カメラを使用できません。カメラへのアクセスを許可するか、閉じてテキストを貼り付けてください。",
     "upToAmount": "最大 {{amount}}",
-    "totalMax": "最大合計",
+    "totalEstimated": "合計の目安",
     "pendingToken": "未受取のトークン: {{amount}}",
     "showToken": "トークンを表示",
     "receiveEcash": "受け取る"

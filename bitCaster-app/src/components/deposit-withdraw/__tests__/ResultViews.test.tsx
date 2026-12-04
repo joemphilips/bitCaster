@@ -149,7 +149,7 @@ describe("MeltConfirmation", () => {
     expect(screen.getByText("Invoice amount")).toBeInTheDocument();
     expect(screen.getByText("Network fee")).toBeInTheDocument();
     expect(screen.getByText("up to 10 sats")).toBeInTheDocument();
-    expect(screen.getByText("Maximum total")).toBeInTheDocument();
+    expect(screen.getByText("Estimated total")).toBeInTheDocument();
   });
 
   it("shows correct total (amount + fees)", () => {

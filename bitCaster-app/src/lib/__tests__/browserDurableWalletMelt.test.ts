@@ -37,6 +37,7 @@ import {
   BrowserDurableCustodyAdapter,
 } from "../../stores/durable-custody-db";
 import Dexie from "dexie";
+import { DurableWalletMeltUnsettledError } from "@bitcaster/client-sdk/durableWalletMelt";
 import { createSpeculativeCounterTranscript } from "@bitcaster/client-sdk/speculativeCounterTranscript";
 import {
   serializeDurableWalletMeltOperation,
@@ -281,6 +282,87 @@ describe("browser durable wallet melt", () => {
     expect(wallet.completeMelt).toHaveBeenCalledOnce();
     expect(wallet.checkMeltQuote).toHaveBeenCalledTimes(2);
     expect(wallet.createMeltChangeProofs).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a paid melt pending when its change cannot be staged", async () => {
+    const database = createDatabase();
+    const input = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "stage-input", 7n));
+    const change = proofForOutput(OutputData.createSingleData(1, KEYSET_ID, "stage-change", 11n));
+    await seedInput(database, input);
+    const quote = meltQuote("quote-stage-fault");
+    const preview = meltPreview(quote, input, change);
+    const wallet = meltWallet(preview, { state: "PAID", change: [change] });
+    const faults: { value?: "before-commit"; phase?: "stage" } = {
+      value: "before-commit",
+      phase: "stage",
+    };
+    const run = () =>
+      meltBrowserDurableWallet({
+        quote,
+        mintUrl: MINT,
+        proofs: [input],
+        wallet,
+        context: meltContext(database, faults),
+      });
+
+    // The mint answered PAID. A local write failure must not read as a payment
+    // that never started, because a second payment would pay twice.
+    await expect(run()).rejects.toBeInstanceOf(DurableWalletMeltUnsettledError);
+    expect((await database.custodyProofs.toArray())[0]?.selectability).toBe("locked");
+    expect(await hasBrowserWalletMeltInProgress(browserWalletScope(SEED).scopeId, database)).toBe(
+      true,
+    );
+
+    faults.value = undefined;
+    await expect(run()).resolves.toEqual({ paid: true, change: [change] });
+    expect(wallet.completeMelt).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a persisted melt pending when its saved authority cannot be read", async () => {
+    const database = createDatabase();
+    const input = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "lost-input", 7n));
+    await seedInput(database, input);
+    const quote = meltQuote("quote-lost-authority");
+    const wallet = meltWallet(meltPreview(quote, input), { state: "PENDING", change: [] });
+    const run = () =>
+      meltBrowserDurableWallet({
+        quote,
+        mintUrl: MINT,
+        proofs: [input],
+        wallet,
+        context: meltContext(database),
+      });
+    await expect(run()).rejects.toBeInstanceOf(DurableWalletMeltUnsettledError);
+
+    await database.custodyArtifacts.clear();
+    await expect(run()).rejects.toBeInstanceOf(DurableWalletMeltUnsettledError);
+    expect(wallet.completeMelt).toHaveBeenCalledOnce();
+  });
+
+  it("returns a final melt result when the owner lease release fails", async () => {
+    const database = createDatabase();
+    const input = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "lease-input", 7n));
+    await seedInput(database, input);
+    const quote = meltQuote("quote-lease");
+    const wallet = meltWallet(meltPreview(quote, input), { state: "PAID", change: [] });
+    const release = vi
+      .spyOn(BrowserDurableCustodyAdapter.prototype, "releaseScope")
+      .mockRejectedValueOnce(new Error("lease write failed"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await expect(
+        meltBrowserDurableWallet({
+          quote,
+          mintUrl: MINT,
+          proofs: [input],
+          wallet,
+          context: meltContext(database),
+        }),
+      ).resolves.toEqual({ paid: true, change: [] });
+    } finally {
+      release.mockRestore();
+      warn.mockRestore();
+    }
   });
 
   it("finishes a lost response from a paid quote status without a second request", async () => {

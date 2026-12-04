@@ -8,6 +8,7 @@ import {
   type Proof,
 } from '@cashu/cashu-ts'
 import {
+  DurableWalletMeltForeignQuoteError,
   DurableWalletMeltUnsettledError,
   runDurableWalletMeltOperation,
   type DurableWalletMeltExecutionInput,
@@ -120,7 +121,7 @@ test('rejects a foreign quote response before changing custody', async () => {
         },
       }),
     ),
-    /response quote is foreign/,
+    (error: unknown) => error instanceof DurableWalletMeltForeignQuoteError,
   )
 
   assert.deepEqual(calls, ['complete'])
@@ -138,10 +139,86 @@ test('rejects a foreign quote status before retrying the saved preview', async (
         },
       }),
     ),
-    /status quote is foreign/,
+    (error: unknown) => error instanceof DurableWalletMeltForeignQuoteError,
   )
 
   assert.deepEqual(calls, ['check:quote-1'])
+})
+
+test('a paid answer whose change admission fails stays unsettled', async () => {
+  const storage = new Error('IndexedDB write failed')
+  for (const mode of ['execute', 'recover'] as const) {
+    await assert.rejects(
+      runDurableWalletMeltOperation(
+        meltInput(meltOperation(), {
+          mode,
+          calls: [],
+          async stageAndApplyPaidChange() {
+            throw storage
+          },
+        }),
+      ),
+      unsettledBy(storage),
+    )
+  }
+})
+
+test('a paid quote whose saved change cannot be restored stays unsettled', async () => {
+  const restore = new Error('change signature is invalid')
+  await assert.rejects(
+    runDurableWalletMeltOperation(
+      meltInput(meltOperation(), {
+        mode: 'recover',
+        calls: [],
+        createMeltChangeProofs() {
+          throw restore
+        },
+      }),
+    ),
+    unsettledBy(restore),
+  )
+})
+
+test('an unpaid answer whose release fails stays unsettled', async () => {
+  // Recovery reads the quote again and can send the saved request again.
+  const storage = new Error('IndexedDB write failed')
+  await assert.rejects(
+    runDurableWalletMeltOperation(
+      meltInput(meltOperation(), {
+        calls: [],
+        async completeMelt() {
+          return { quote: { quote: 'quote-1', state: 'UNPAID' }, change: [] }
+        },
+        async releaseUnpaidReservation() {
+          throw storage
+        },
+      }),
+    ),
+    unsettledBy(storage),
+  )
+})
+
+test('a saved paid result that cannot be read stays unsettled', async () => {
+  const storage = new Error('IndexedDB read failed')
+  const fail = async (): Promise<readonly Proof[]> => {
+    throw storage
+  }
+  await assert.rejects(
+    runDurableWalletMeltOperation(
+      meltInput(meltOperation(), { resultState: 'applied', calls: [], readAppliedResult: fail }),
+    ),
+    unsettledBy(storage),
+  )
+  await assert.rejects(
+    runDurableWalletMeltOperation(
+      meltInput(meltOperation(), {
+        resultState: 'verified-staged',
+        calls: [],
+        applyStagedResult: fail,
+      }),
+    ),
+    unsettledBy(storage),
+  )
 })
 
 test('recovers an already paid quote from its saved output plan', async () => {
@@ -727,6 +804,8 @@ function meltInput(
     createMeltChangeProofs?: DurableWalletMeltExecutionInput['transport']['createMeltChangeProofs']
     readAppliedResult?: DurableWalletMeltExecutionInput['store']['readAppliedResult']
     applyStagedResult?: DurableWalletMeltExecutionInput['store']['applyStagedResult']
+    stageAndApplyPaidChange?: DurableWalletMeltExecutionInput['store']['stageAndApplyPaidChange']
+    releaseUnpaidReservation?: DurableWalletMeltExecutionInput['store']['releaseUnpaidReservation']
     statusWatch?: DurableWalletMeltExecutionInput['statusWatch']
   },
 ): DurableWalletMeltExecutionInput {
@@ -767,10 +846,16 @@ function meltInput(
       },
       async stageAndApplyPaidChange(change) {
         options.calls.push('stage-paid')
+        if (options.stageAndApplyPaidChange !== undefined) {
+          return options.stageAndApplyPaidChange(change)
+        }
         return [...change]
       },
       async releaseUnpaidReservation() {
         options.calls.push('release-unpaid')
+        if (options.releaseUnpaidReservation !== undefined) {
+          return options.releaseUnpaidReservation()
+        }
       },
     },
   }

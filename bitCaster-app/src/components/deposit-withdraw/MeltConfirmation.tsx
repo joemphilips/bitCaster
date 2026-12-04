@@ -65,7 +65,9 @@ export function MeltConfirmation({
             </span>
           </div>
           <div className="border-t border-slate-700 pt-4 flex justify-between items-center">
-            <span className="text-base font-semibold text-white">{t("deposit.totalMax")}</span>
+            <span className="text-base font-semibold text-white">
+              {t("deposit.totalEstimated")}
+            </span>
             <span className="text-base font-bold font-mono text-white">{formatSats(total)}</span>
           </div>
         </div>

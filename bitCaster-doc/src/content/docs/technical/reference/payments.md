@@ -12,8 +12,10 @@ The first release supports one mint operated by bitCaster. You can add funds
 to your wallet by paying a Lightning invoice or importing a Cashu token from
 that mint. You can withdraw ordinary ecash by paying a Lightning invoice
 through the mint. Before confirmation, check the amount, the maximum network
-fee, and the maximum total. The mint returns the unused part of the fee
-reserve as change.
+fee, and the estimated total. The estimated total does not include a mint
+input fee. The mint returns the unused part of the fee reserve as change. If
+the mint does not confirm the result, the app shows the payment as in
+progress; do not pay the invoice again.
 
 A mint can limit the amount of each Lightning deposit and each Lightning
 withdrawal. If an amount is outside the limit, the app shows the limit next to

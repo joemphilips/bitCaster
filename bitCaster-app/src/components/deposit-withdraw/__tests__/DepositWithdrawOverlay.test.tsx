@@ -83,14 +83,14 @@ describe("DepositWithdrawOverlay seed reminder", () => {
     error = null;
   });
 
-  it("shows an msat melt quote, its maximum fee and maximum total as sats", () => {
+  it("shows an msat melt quote, its maximum fee and estimated total as sats", () => {
     currentView = "melt-confirm";
 
     render(<DepositWithdrawOverlay mode="withdraw" onClose={vi.fn()} />);
 
     expect(screen.getByText("1 sats")).toBeInTheDocument();
     expect(screen.getByText("up to 0.01 sats")).toBeInTheDocument();
-    expect(screen.getByText("Maximum total")).toBeInTheDocument();
+    expect(screen.getByText("Estimated total")).toBeInTheDocument();
     expect(screen.getByText("1.01 sats")).toBeInTheDocument();
   });
 

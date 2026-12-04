@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -104,7 +104,8 @@ describe("MintDetailPage removal", () => {
     expect(await screen.findByText("Remove this mint from your wallet?")).toBeInTheDocument();
     expect(mocks.removeMint).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    // The confirmation checks the mint again. Its mocked reads resolve inside act.
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Remove" })));
 
     expect(mocks.removeMint).toHaveBeenCalledExactlyOnceWith(OTHER_MINT);
     expect(mocks.navigate).toHaveBeenCalledWith("/settings?category=cashu");
@@ -121,6 +122,38 @@ describe("MintDetailPage removal", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "This mint has a transfer that is not finished. Wait for it, or reclaim the Ecash token, before you remove the mint.",
+    );
+    expect(mocks.removeMint).not.toHaveBeenCalled();
+  });
+
+  it("checks the mint again when the user confirms the removal", async () => {
+    renderPage(OTHER_MINT);
+    fireEvent.click(screen.getByRole("button", { name: "Remove Mint" }));
+    expect(await screen.findByText("Remove this mint from your wallet?")).toBeInTheDocument();
+
+    // A deposit arrives while the confirmation is open.
+    mocks.proofs = [{ secret: "late", amount: 2_000, unit: "msat", mintUrl: OTHER_MINT }];
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This mint holds 2 sats. Withdraw it before you remove the mint.",
+    );
+    expect(mocks.removeMint).not.toHaveBeenCalled();
+  });
+
+  it("does not remove the mint after the wallet profile changes", async () => {
+    renderPage(OTHER_MINT);
+    fireEvent.click(screen.getByRole("button", { name: "Remove Mint" }));
+    expect(await screen.findByText("Remove this mint from your wallet?")).toBeInTheDocument();
+
+    const replacement =
+      "legal winner thank year wave sausage worth useful legal winner thank yellow";
+    useWalletStore.setState({ mnemonic: replacement });
+    setActiveBrowserWalletProfile(replacement);
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The wallet operation could not start. Try again.",
     );
     expect(mocks.removeMint).not.toHaveBeenCalled();
   });

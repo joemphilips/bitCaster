@@ -13,7 +13,7 @@ import { hasPaidUnmintedBrowserMintQuote } from "@/lib/browserDurableBolt11MintQ
 export type MintRemovalState =
   | { readonly kind: "idle" }
   | { readonly kind: "checking"; readonly mintUrl: string }
-  | { readonly kind: "confirm"; readonly mintUrl: string }
+  | { readonly kind: "confirm"; readonly mintUrl: string; readonly scopeId: string | null }
   | { readonly kind: "refused"; readonly mintUrl: string; readonly message: string };
 
 type Translate = (key: string, values?: Record<string, string>) => string;
@@ -22,8 +22,11 @@ type Translate = (key: string, values?: Record<string, string>) => string;
  * The refusal message while the mint holds funds or positions, else null.
  * Removal hides these funds, so the user must withdraw them first.
  */
-async function readMintRemovalRefusal(mintUrl: string, t: Translate): Promise<string | null> {
-  const scopeId = browserWalletScopeIdFromMnemonic(useWalletStore.getState().mnemonic);
+async function readMintRemovalRefusal(
+  mintUrl: string,
+  scopeId: string | null,
+  t: Translate,
+): Promise<string | null> {
   if (scopeId === null) return null;
   const proofs = await getCanonicalCurrentProofs(scopeId);
   // Without a complete proof read, the balance is unknown. Removal stays refused.
@@ -46,33 +49,57 @@ async function readMintRemovalRefusal(mintUrl: string, t: Translate): Promise<st
   return t("mintDetail.removeBlockedBalance", { amount: formatAmount(amountMsat, "sat") });
 }
 
-/** Checks the mint for funds, then asks for confirmation before `onRemove` runs. */
+function currentScopeId(): string | null {
+  return browserWalletScopeIdFromMnemonic(useWalletStore.getState().mnemonic);
+}
+
+/**
+ * Checks the mint for funds, then asks for confirmation before `onRemove` runs.
+ * The confirmation checks the mint again for the same wallet profile, because
+ * funds can arrive while the confirmation is open.
+ */
 export function useMintRemoval(onRemove: (mintUrl: string) => void) {
   const { t } = useTranslation();
   const [removal, setRemoval] = useState<MintRemovalState>({ kind: "idle" });
 
-  const request = async (mintUrl: string) => {
-    setRemoval({ kind: "checking", mintUrl });
-    let next: MintRemovalState;
+  const check = async (mintUrl: string, scopeId: string | null): Promise<string | null> => {
+    let refusal: string | null;
     try {
-      const refusal = await readMintRemovalRefusal(normalizeUrl(mintUrl), t);
-      next =
-        refusal === null
-          ? { kind: "confirm", mintUrl }
-          : { kind: "refused", mintUrl, message: refusal };
+      refusal = await readMintRemovalRefusal(normalizeUrl(mintUrl), scopeId, t);
     } catch {
-      next = { kind: "refused", mintUrl, message: t("wallet.operationFailed") };
+      refusal = t("wallet.operationFailed");
     }
+    return currentScopeId() === scopeId ? refusal : t("wallet.operationFailed");
+  };
+
+  const request = async (mintUrl: string) => {
+    const scopeId = currentScopeId();
+    setRemoval({ kind: "checking", mintUrl });
+    const refusal = await check(mintUrl, scopeId);
+    const next: MintRemovalState =
+      refusal === null
+        ? { kind: "confirm", mintUrl, scopeId }
+        : { kind: "refused", mintUrl, message: refusal };
     // A later request replaces this check.
     setRemoval((current) =>
       current.kind === "checking" && current.mintUrl === mintUrl ? next : current,
     );
   };
 
+  const confirmChecked = async (mintUrl: string, scopeId: string | null) => {
+    setRemoval({ kind: "checking", mintUrl });
+    const refusal = await check(mintUrl, scopeId);
+    if (refusal !== null) {
+      setRemoval({ kind: "refused", mintUrl, message: refusal });
+      return;
+    }
+    setRemoval({ kind: "idle" });
+    onRemove(mintUrl);
+  };
+
   const confirm = () => {
     if (removal.kind !== "confirm") return;
-    setRemoval({ kind: "idle" });
-    onRemove(removal.mintUrl);
+    void confirmChecked(removal.mintUrl, removal.scopeId);
   };
 
   const cancel = () => setRemoval({ kind: "idle" });

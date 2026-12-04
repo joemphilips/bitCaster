@@ -12,7 +12,10 @@ import {
 } from "@/lib/browserWalletProfile";
 import { MintOperationError, NetworkError } from "@cashu/cashu-ts";
 import type { MintPaymentLimits } from "@bitcaster/client-sdk/mintPaymentLimits";
-import { DurableWalletMeltUnsettledError } from "@bitcaster/client-sdk/durableWalletMelt";
+import {
+  DurableWalletMeltForeignQuoteError,
+  DurableWalletMeltUnsettledError,
+} from "@bitcaster/client-sdk/durableWalletMelt";
 
 // Mock cashu.ts — we don't want real mint calls
 vi.mock("@/lib/cashu", () => ({
@@ -1463,6 +1466,17 @@ describe("useDepositWithdrawState melt result", () => {
     expect(result.current.meltPending).toBe(true);
     expect(result.current.error).toBeNull();
     expect(result.current.meltIsPaying).toBe(false);
+  });
+
+  it("never invites a second payment after a foreign mint answer", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { result } = await confirmMelt(async () => {
+      throw new DurableWalletMeltForeignQuoteError("wallet melt response quote is foreign");
+    });
+    expect(result.current.error).toBe(
+      "The mint answered for a different payment. The funds stay reserved until the wallet confirms this payment. Do not pay this invoice again.",
+    );
+    expect(result.current.meltPending).toBe(false);
   });
 
   it("shows the mint-unavailable copy, not the transport text, before the payment is sent", async () => {
