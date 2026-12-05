@@ -391,8 +391,7 @@ describe("Settings wallet seed backup visibility", () => {
     ).toBeInTheDocument();
   });
 
-  it("acknowledges only after the seed is revealed and keeps backup confirmation separate", () => {
-    const onViewSeedPhrase = vi.fn();
+  it("confirms the wallet backup only with Done after the seed is shown", () => {
     const onConfirmWalletBackup = vi.fn();
     render(
       <Settings
@@ -400,7 +399,6 @@ describe("Settings wallet seed backup visibility", () => {
         settings={settingsState()}
         seedPhrase={walletSeedPhrase}
         walletBackupState="needs_backup"
-        onViewSeedPhrase={onViewSeedPhrase}
         onConfirmWalletBackup={onConfirmWalletBackup}
       />,
     );
@@ -408,24 +406,17 @@ describe("Settings wallet seed backup visibility", () => {
     fireEvent.click(screen.getByRole("button", { name: /view seed phrase/i }));
 
     expect(screen.getByRole("heading", { name: /security warning/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /i understand, show phrase/i })).toBeInTheDocument();
-    expect(onViewSeedPhrase).not.toHaveBeenCalled();
-
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(onViewSeedPhrase).not.toHaveBeenCalled();
     expect(onConfirmWalletBackup).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: /view seed phrase/i }));
-
     fireEvent.click(screen.getByRole("button", { name: /i understand, show phrase/i }));
 
-    expect(onViewSeedPhrase).toHaveBeenCalledOnce();
     expect(onConfirmWalletBackup).not.toHaveBeenCalled();
     expect(screen.getAllByText("abandon", { selector: "span" })).toHaveLength(11);
     expect(screen.getByText("about", { selector: "span" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    expect(onViewSeedPhrase).toHaveBeenCalledOnce();
     expect(onConfirmWalletBackup).toHaveBeenCalledOnce();
   });
 

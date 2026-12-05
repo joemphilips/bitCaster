@@ -132,7 +132,6 @@ export interface SettingsProps {
   // Cashu callbacks
   onAddMint?: (url: string) => Promise<void>;
   onRemoveMint?: (url: string) => void;
-  onViewSeedPhrase?: () => void;
   onCreateWallet?: () => void;
   onReplaceWallet?: () => void;
   onMintClick?: (url: string) => void;
@@ -140,7 +139,6 @@ export interface SettingsProps {
   // Nostr callbacks
   onSignerModeChange?: (mode: NostrSignerMode) => Promise<boolean>;
   onNsecSubmit?: (nsec: string, passphrase?: string) => Promise<boolean>;
-  onRevealGeneratedNsec?: () => void;
   onConfirmSignerBackup?: () => void;
   onConfirmWalletBackup?: () => void;
   onDisconnectNostr?: () => void;

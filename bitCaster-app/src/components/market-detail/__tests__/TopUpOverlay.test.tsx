@@ -2,10 +2,6 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
-import {
-  browserWalletScopeIdFromMnemonic,
-  setActiveBrowserWalletProfile,
-} from "@/lib/browserWalletProfile";
 import { TopUpOverlay } from "../TopUpOverlay";
 import { MintOperationError } from "@cashu/cashu-ts";
 import type { MintPaymentLimits } from "@bitcaster/client-sdk/mintPaymentLimits";
@@ -16,14 +12,6 @@ const hideBrowserDurableBolt11MintQuote = vi.fn();
 const decodeWalletIngressToken = vi.fn();
 const ingressReceiveCashuToken = vi.fn();
 const ensureImplicitWallet = vi.fn();
-const navigate = vi.fn();
-let walletMnemonic =
-  "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-let walletSeedReminderAcknowledgedScopeId: string | null = null;
-
-vi.mock("react-router", () => ({
-  useNavigate: () => navigate,
-}));
 
 vi.mock("@/lib/browserDurableBolt11MintQuote", () => ({
   createBrowserDurableBolt11MintQuote: (...args: unknown[]) =>
@@ -53,22 +41,16 @@ vi.mock("@/stores/wallet", () => ({
       selector: (state: {
         activeMintUrl: string;
         ensureImplicitWallet: typeof ensureImplicitWallet;
-        mnemonic: string;
-        walletSeedReminderAcknowledgedScopeId: string | null;
       }) => unknown,
     ) =>
       selector({
         activeMintUrl: "https://mint.example",
         ensureImplicitWallet,
-        mnemonic: walletMnemonic,
-        walletSeedReminderAcknowledgedScopeId,
       }),
     {
       getState: () => ({
         activeMintUrl: "https://mint.example",
         ensureImplicitWallet,
-        mnemonic: walletMnemonic,
-        walletSeedReminderAcknowledgedScopeId,
       }),
     },
   ),
@@ -77,8 +59,6 @@ vi.mock("@/stores/wallet", () => ({
 describe("TopUpOverlay", () => {
   beforeEach(async () => {
     await i18n.changeLanguage("en");
-    walletMnemonic =
-      "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     createBrowserDurableBolt11MintQuote.mockReset();
     createBrowserDurableBolt11MintQuote.mockResolvedValue(durableQuote());
     subscribeActiveBrowserDurableBolt11MintQuote.mockReset();
@@ -103,9 +83,6 @@ describe("TopUpOverlay", () => {
     });
     ensureImplicitWallet.mockReset();
     ensureImplicitWallet.mockResolvedValue(undefined);
-    navigate.mockReset();
-    walletSeedReminderAcknowledgedScopeId = null;
-    setActiveBrowserWalletProfile(walletMnemonic);
     // Limits that never load leave the mint to enforce them.
     readBrowserMintPaymentLimits.mockReset();
     readBrowserMintPaymentLimits.mockReturnValue(new Promise(() => undefined));
@@ -224,105 +201,14 @@ describe("TopUpOverlay", () => {
     });
   });
 
-  it("shows a dismissible per-open seed reminder while allowing top-up deposits", async () => {
-    const { unmount } = render(
-      <TopUpOverlay deficit={10_000} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />,
-    );
-
-    expect(
-      screen.getByText(
-        "Before you deposit, we recommend that you back up your wallet seed phrase.",
-      ),
-    ).toBeInTheDocument();
-    expect(screen.getByTestId("top-up-continue")).toBeEnabled();
-
-    await userEvent.click(screen.getByRole("button", { name: "View seed phrase" }));
-    expect(navigate).toHaveBeenCalledWith("/settings?category=cashu");
-
-    await userEvent.click(screen.getByRole("button", { name: "Later" }));
-    expect(
-      screen.queryByText(
-        "Before you deposit, we recommend that you back up your wallet seed phrase.",
-      ),
-    ).not.toBeInTheDocument();
-    expect(screen.getByTestId("top-up-continue")).toBeEnabled();
-
-    unmount();
-    render(
-      <TopUpOverlay deficit={10_000} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />,
-    );
-    expect(
-      screen.getByText(
-        "Before you deposit, we recommend that you back up your wallet seed phrase.",
-      ),
-    ).toBeInTheDocument();
-  });
-
-  it("recommends a seed phrase backup in Japanese before a deposit", async () => {
-    await i18n.changeLanguage("ja");
+  it("opens a top-up with no seed backup warning", () => {
     render(
       <TopUpOverlay deficit={10_000} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />,
     );
 
-    expect(
-      screen.getByText(
-        "入金する前に、ウォレットのシードフレーズのバックアップを取ることをおすすめします。",
-      ),
-    ).toBeInTheDocument();
-  });
-
-  it("keeps the seed reminder in the top-up panel flow", () => {
-    render(
-      <TopUpOverlay deficit={10_000} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />,
-    );
-
-    const reminder = screen.getByTestId("top-up-seed-reminder");
-    expect(screen.getByTestId("top-up-dialog-panel")).toContainElement(reminder);
-    expect(reminder).not.toHaveClass("fixed");
     expect(screen.getByTestId("top-up-continue")).toBeEnabled();
-  });
-
-  it("hides the reminder after this wallet's seed has been revealed", () => {
-    walletSeedReminderAcknowledgedScopeId = browserWalletScopeIdFromMnemonic(walletMnemonic);
-
-    render(
-      <TopUpOverlay deficit={10_000} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />,
-    );
-
-    expect(
-      screen.queryByText(
-        "Before you deposit, we recommend that you back up your wallet seed phrase.",
-      ),
-    ).not.toBeInTheDocument();
-    expect(screen.getByTestId("top-up-continue")).toBeEnabled();
-  });
-
-  it("shows the reminder again when the active wallet changes after Later", async () => {
-    const { rerender } = render(
-      <TopUpOverlay deficit={10_000} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />,
-    );
-
-    await userEvent.click(screen.getByRole("button", { name: "Later" }));
-    expect(
-      screen.queryByText(
-        "Before you deposit, we recommend that you back up your wallet seed phrase.",
-      ),
-    ).not.toBeInTheDocument();
-
-    walletMnemonic = "legal winner thank year wave sausage worth useful legal winner thank yellow";
-    walletSeedReminderAcknowledgedScopeId = null;
-    setActiveBrowserWalletProfile(walletMnemonic);
-    rerender(
-      <TopUpOverlay deficit={10_000} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />,
-    );
-
-    await waitFor(() =>
-      expect(
-        screen.getByText(
-          "Before you deposit, we recommend that you back up your wallet seed phrase.",
-        ),
-      ).toBeInTheDocument(),
-    );
+    expect(screen.queryByText(/back up/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Later" })).not.toBeInTheDocument();
   });
 
   it("asks for an amount when the trade shortfall is unknown", async () => {

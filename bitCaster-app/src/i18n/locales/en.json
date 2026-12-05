@@ -1066,15 +1066,11 @@
     "section6Title": "6. Governing Law",
     "s6p1": "These Terms shall be governed by the applicable laws of your jurisdiction. Nothing in these Terms shall exclude or limit any rights you may have under applicable mandatory consumer protection laws."
   },
-  "backupSecrets": {
-    "title": "Back up your Nostr key",
-    "description": "Keep your Nostr private key safe before relying on this browser.",
-    "nostrSecret": "Nostr private key",
-    "identityDisclosure": "Your auto-generated Nostr key links your wallet, trades, and any public comments under one identity. If you want them separate, pair your existing Nostr account in Settings before your first trade.",
-    "later": "Later",
-    "openSettings": "Open settings",
-    "depositWarning": "Before you deposit, we recommend that you back up your wallet seed phrase.",
-    "backupNow": "View seed phrase"
+  "backupDialog": {
+    "nostrKeyTitle": "Save your Nostr key",
+    "seedPhraseTitle": "Save your seed phrase",
+    "saved": "I saved it",
+    "later": "Later"
   },
   "loading": {
     "tagline": "Finance wants to be free | Fake must be expensive"

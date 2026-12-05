@@ -7,7 +7,6 @@ import type { MintInfo } from "@/types/deposit-withdraw";
 interface DepositEcashProps {
   mints?: MintInfo[];
   selectedMintId?: string;
-  depositReminder?: ReactNode;
   statusMessage?: ReactNode;
   /** True while a token is received. */
   isLoading?: boolean;
@@ -23,7 +22,6 @@ interface DepositEcashProps {
 export function DepositEcash({
   mints,
   selectedMintId,
-  depositReminder,
   statusMessage,
   isLoading = false,
   onMintChange,
@@ -56,12 +54,7 @@ export function DepositEcash({
           <div className="w-8" />
         </div>
 
-        {(statusMessage || depositReminder) && (
-          <div className="space-y-3 px-5 pb-3">
-            {statusMessage}
-            {depositReminder}
-          </div>
-        )}
+        {statusMessage && <div className="px-5 pb-3">{statusMessage}</div>}
 
         {/* Mint Selector — for choosing which mint to use for payment requests */}
         {mints && mints.length > 0 && selectedMintId && (

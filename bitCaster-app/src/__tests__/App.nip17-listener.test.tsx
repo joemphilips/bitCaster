@@ -42,6 +42,7 @@ vi.mock("@/components/shell", () => ({
 vi.mock("@/hooks/useBrowserRecoveryIndex", () => ({ useBrowserRecoveryIndex: () => undefined }));
 vi.mock("@/components/shell/SettlementProgress", () => ({ SettlementProgress: () => null }));
 vi.mock("@/components/ui/Toast", () => ({ ToastContainer: () => null }));
+vi.mock("@/components/shared/SecretBackupDialogs", () => ({ SecretBackupDialogs: () => null }));
 vi.mock("@/pages/MarketsPage", () => ({ MarketsPage: () => null }));
 vi.mock("@/pages/MarketDetailPage", () => ({ MarketDetailPage: () => null }));
 vi.mock("@/pages/PortfolioPage", () => ({ PortfolioPage: () => null }));

@@ -363,7 +363,6 @@ export function SettingsPage() {
         onMintClick={handleMintClick}
         onSignerModeChange={handleSignerModeChange}
         onNsecSubmit={handleNsecSubmit}
-        onViewSeedPhrase={walletStore.acknowledgeWalletSeedReminder}
         onCreateWallet={() => openWalletDialog("setup")}
         onReplaceWallet={() => openWalletDialog("replace")}
         onConfirmWalletBackup={walletStore.markWalletBackupConfirmed}

@@ -8,7 +8,6 @@ import { PayLightningAmount } from "./PayLightningAmount";
 
 export function DepositWithdraw(props: DepositWithdrawProps) {
   const { currentView } = props;
-  const depositReminder = props.mode === "deposit" ? props.depositReminder : undefined;
   const statusMessage = props.statusMessage;
 
   switch (currentView) {
@@ -16,7 +15,6 @@ export function DepositWithdraw(props: DepositWithdrawProps) {
       return (
         <MethodChooser
           mode={props.mode}
-          depositReminder={depositReminder}
           statusMessage={statusMessage}
           onSelectMethod={props.onSelectMethod}
           onClose={props.onClose}
@@ -28,7 +26,6 @@ export function DepositWithdraw(props: DepositWithdrawProps) {
         <DepositEcash
           mints={props.mints}
           selectedMintId={props.selectedMintId}
-          depositReminder={depositReminder}
           statusMessage={statusMessage}
           onMintChange={props.onMintChange}
           isLoading={props.isLoading ?? false}
@@ -45,7 +42,6 @@ export function DepositWithdraw(props: DepositWithdrawProps) {
         <DepositLightning
           mints={props.mints}
           selectedMintId={props.selectedMintId}
-          depositReminder={depositReminder}
           statusMessage={statusMessage}
           amountSats={props.amountSats}
           amountLabel={props.amountLabel}
