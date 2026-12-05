@@ -1946,6 +1946,8 @@ export interface components {
             messages: components["schemas"]["MarketChatMessage"][];
             /** @description The pinned messages, oldest pin first. A pinned message can also be in `messages`. */
             pins: components["schemas"]["MarketChatMessage"][];
+            /** @description The account subjects of the operators. The list is public and can be empty. A client uses it only to select the operator controls; the server authorizes each operator request. */
+            operatorSubjects: components["schemas"]["AccountSubject"][];
         };
         SendMarketChatMessageRequest: {
             /**

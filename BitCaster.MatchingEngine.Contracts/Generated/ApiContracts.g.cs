@@ -3483,11 +3483,12 @@ namespace BitCaster.MatchingEngine.Contracts
     public partial class MarketChatRoomResponse
     {
         [System.Text.Json.Serialization.JsonConstructor]
-        public MarketChatRoomResponse(string @conditionId, System.Collections.Generic.List<MarketChatMessage> @messages, System.Collections.Generic.List<MarketChatMessage> @pins)
+        public MarketChatRoomResponse(string @conditionId, System.Collections.Generic.List<MarketChatMessage> @messages, System.Collections.Generic.List<string> @operatorSubjects, System.Collections.Generic.List<MarketChatMessage> @pins)
         {
             this.ConditionId = @conditionId;
             this.Messages = @messages;
             this.Pins = @pins;
+            this.OperatorSubjects = @operatorSubjects;
         }
 
         [System.Text.Json.Serialization.JsonPropertyName("conditionId")]
@@ -3504,6 +3505,13 @@ namespace BitCaster.MatchingEngine.Contracts
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("pins")]
         public System.Collections.Generic.List<MarketChatMessage> Pins { get; }
+
+        /// <summary>
+        /// The account subjects of the operators. The list is public and can be empty. A client uses it only to select the operator controls; the server authorizes each operator request.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("operatorSubjects")]
+        public System.Collections.Generic.List<string> OperatorSubjects { get; }
 
     }
 

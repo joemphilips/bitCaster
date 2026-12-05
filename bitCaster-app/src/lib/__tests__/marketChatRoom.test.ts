@@ -60,7 +60,7 @@ function gatedHub() {
 }
 
 function roomRead(...messages: MarketChatMessage[]): MarketChatRoomResponse {
-  return { conditionId: "condition", messages, pins: [] };
+  return { conditionId: "condition", messages, pins: [], operatorSubjects: [] };
 }
 
 /** A listener and a promise for its next read result or failure. */

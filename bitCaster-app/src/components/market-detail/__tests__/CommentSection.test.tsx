@@ -1,21 +1,45 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { I18nextProvider } from "react-i18next";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
+import { BitcasterEngineClient } from "@bitcaster/client-sdk/engineClient";
 import { CommentSection } from "../CommentSection";
 import { ToastContainer } from "@/components/ui/Toast";
+import { useSettingsStore } from "@/stores/settings";
 import { useToastStore } from "@/stores/toast";
 import type { Comment } from "@/types/market-detail";
 import { defaultProfileIconSource } from "@/test/defaultProfileIcon";
 
 const fetchProfile = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/nostr", () => ({ fetchPublicNostrProfile: fetchProfile }));
+// The chat room read supplies the operator list; the connected signer key selects the controls.
+const operator = vi.hoisted(() => ({ subjects: [] as string[] }));
+vi.mock("@/lib/marketChatRoom", () => ({
+  useMarketChatRoom: () => ({
+    view: {
+      messages: [],
+      pins: [],
+      hiddenMessageIds: new Set(),
+      operatorSubjects: operator.subjects,
+    },
+    unavailable: false,
+  }),
+}));
+vi.mock("@/lib/markets", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/markets")>()),
+  createAuthenticatedBrowserEngineClient: () =>
+    new BitcasterEngineClient({
+      baseUrl: window.location.origin,
+      authorization: () => "Nostr test",
+    }),
+}));
 const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 afterEach(() => {
   cleanup();
+  useSettingsStore.setState({ signerConnectionStatus: "disconnected", signerPublicKey: null });
   vi.unstubAllGlobals();
   fetchProfile.mockReset();
   useToastStore.setState({ toasts: [] });
@@ -129,6 +153,47 @@ describe("CommentSection", () => {
     expect(screen.getByText("A confirmed comment")).toHaveAttribute("data-user-content");
     expect(screen.queryByText("937")).not.toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("lets an operator hide a Top comment by its comment ID; others see no control", async () => {
+    const condition = "c".repeat(64);
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string, init?: RequestInit) => {
+        requests.push(`${init?.method} ${new URL(input).pathname}`);
+        return new Response(null, { status: 204 });
+      }),
+    );
+    const comment = { ...authorComment(authorHex), id: "top-comment" };
+    operator.subjects = ["b".repeat(64)];
+    // A NIP-07 signer with no relay profile.
+    const signIn = (key: string) =>
+      useSettingsStore.setState({
+        nostrSignerMode: "nip07",
+        signerConnectionStatus: "connected",
+        signerPublicKey: key,
+        nostrProfile: null,
+      });
+    signIn("a".repeat(64));
+    renderComments(<CommentSection conditionId={condition} comments={[comment]} />);
+    expect(screen.queryByRole("button", { name: "Moderate" })).not.toBeInTheDocument();
+    cleanup();
+
+    signIn("b".repeat(64));
+    renderComments(<CommentSection conditionId={condition} comments={[comment]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Moderate" }));
+    const menu = screen.getByRole("group", { name: "Moderate" });
+    expect(
+      within(menu)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Hide"]);
+    fireEvent.click(within(menu).getByRole("button", { name: "Hide" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("group", { name: "Moderate" })).not.toBeInTheDocument(),
+    );
+    expect(requests).toEqual([`POST /api/v1/markets/${condition}/comments/top-comment/hide`]);
   });
 });
 

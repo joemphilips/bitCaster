@@ -398,6 +398,7 @@ export function MarketDetail({
             )}
             <RelatedMarkets markets={market.relatedMarkets} onMarketClick={onRelatedMarketClick} />
             <CommentSection
+              conditionId={market.id}
               comments={topComments}
               unavailable={topCommentsUnavailable}
               outcomes={superChatOutcomes(market)}

@@ -9,7 +9,10 @@ import {
   BrowserParticipationScoreAssetUnavailableError,
   BrowserParticipationScoreInsufficientBalanceError,
 } from "@/lib/browserParticipationScoreDelivery";
+import { useSettingsStore } from "@/stores/settings";
+import { useToastStore } from "@/stores/toast";
 import { useWalletStore } from "@/stores/wallet";
+import { ToastContainer } from "@/components/ui/Toast";
 import type { Comment } from "@/types/market-detail";
 import { defaultProfileIconSource } from "@/test/defaultProfileIcon";
 import { MarketChatPanel } from "../MarketChatPanel";
@@ -25,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   reconcileDelivery: vi.fn(),
   pointer: null as null | { deliveryId: string; purchaseEpoch: number; revision: number },
   overlayRenders: 0,
+  signer: null as string | null,
 }));
 
 // Keep each send promise, so a test can prove that the send settles.
@@ -102,7 +106,7 @@ vi.mock("@/lib/cashu", async (importOriginal) => ({
 }));
 vi.mock("@/lib/identityOps", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/identityOps")>()),
-  resolveCreatorPubkey: () => "subject-1",
+  resolveCreatorPubkey: () => mocks.signer,
 }));
 vi.mock("@/components/market-detail/TopUpOverlay", () => ({
   TopUpOverlay: (props: { deficit: number; onSuccess: () => void; onCancel: () => void }) => {
@@ -120,6 +124,7 @@ vi.mock("@/components/market-detail/TopUpOverlay", () => ({
 const CONDITION = "c".repeat(64);
 const AUTHOR = "a".repeat(64);
 const OPERATOR = "b".repeat(64);
+const SIGNED_IN = "d".repeat(64);
 
 function message(n: number, overrides: Partial<MarketChatMessage> = {}): MarketChatMessage {
   const suffix = String(n).padStart(12, "0");
@@ -183,13 +188,22 @@ const problem = (status: number, code: string, extra: object = {}, headers = {})
   json({ type: `/errors/${code}`, status, code, ...extra }, { status, headers });
 
 let room: { messages: MarketChatMessage[]; pins: MarketChatMessage[] };
+let operatorSubjects: string[];
 let sendResponses: Array<() => Response>;
 let sentBodies: Array<{ clientMessageId: string; text: string }>;
+let moderations: string[];
+let moderationResponses: Array<() => Response>;
 
 beforeEach(() => {
   room = { messages: [], pins: [] };
+  operatorSubjects = [];
   sendResponses = [];
   sentBodies = [];
+  moderations = [];
+  moderationResponses = [];
+  // Only the Score purchase resolves the key through this mock.
+  mocks.signer = SIGNED_IN;
+  signIn(SIGNED_IN);
   mocks.sends = [];
   mocks.overlayRenders = 0;
   useWalletStore.setState({ activeMintUrl: "https://mint.example" });
@@ -229,12 +243,18 @@ beforeEach(() => {
     vi.fn(async (input: string, init?: RequestInit) => {
       const path = new URL(input).pathname;
       if (path === `/api/v1/markets/${CONDITION}/chat` && (init?.method ?? "GET") === "GET")
-        return json({ conditionId: CONDITION, ...room });
+        return json({ conditionId: CONDITION, ...room, operatorSubjects });
       if (path === `/api/v1/markets/${CONDITION}/chat/messages` && init?.method === "POST") {
         sentBodies.push(JSON.parse(String(init.body)));
         const next = sendResponses.shift();
         if (!next) throw new Error("unexpected send");
         return next();
+      }
+      if (/\/(hide|pins\/[^/]+|market-chat\/mutes)$/.test(path)) {
+        const body = typeof init?.body === "string" ? ` ${init.body}` : "";
+        const auth = new Headers(init?.headers).get("authorization");
+        moderations.push(`${init?.method} ${path}${body} (${auth})`);
+        return moderationResponses.shift()?.() ?? new Response(null, { status: 204 });
       }
       throw new Error(`unexpected request ${path}`);
     }),
@@ -244,6 +264,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  useToastStore.setState({ toasts: [] });
   mocks.batchHandlers.clear();
   mocks.hubInvoke.mockReset();
   mocks.getParticipationScore.mockReset();
@@ -251,6 +272,16 @@ afterEach(() => {
   mocks.reconcileDelivery.mockReset();
   mocks.executeDelivery.mockReset();
 });
+
+/** A NIP-07 signer with no relay profile, or no signer for null. */
+function signIn(key: string | null) {
+  useSettingsStore.setState({
+    nostrSignerMode: key === null ? "none" : "nip07",
+    signerConnectionStatus: key === null ? "disconnected" : "connected",
+    signerPublicKey: key,
+    nostrProfile: null,
+  });
+}
 
 function accepted(text: string) {
   return () =>
@@ -272,6 +303,7 @@ function renderPanel(props: Partial<Parameters<typeof MarketChatPanel>[0]> = {},
           onWalletRequired={onWalletRequired}
           {...props}
         />
+        <ToastContainer />
       </MemoryRouter>
     </I18nextProvider>,
   );
@@ -423,6 +455,166 @@ describe("MarketChatPanel super chats", () => {
     expect(await screen.findByTestId("market-chat-super-chat")).toHaveStyle({
       borderLeftColor: "#4E79A7",
     });
+  });
+});
+
+describe("MarketChatPanel operator moderation", () => {
+  const ROOM = `/api/v1/markets/${CONDITION}`;
+  const logRow = (text: string) =>
+    within(screen.getByRole("log"))
+      .getByText(text)
+      .closest("[data-testid^='market-chat-']") as HTMLElement;
+  /** Open the menu of a row and list the names of its buttons. */
+  const menuItems = (row: HTMLElement) => {
+    fireEvent.click(within(row).getByRole("button", { name: "Moderate" }));
+    return within(row)
+      .getAllByRole("button")
+      .map((button) => button.getAttribute("aria-label") ?? button.textContent);
+  };
+  /** Choose an action, then wait until its request settles and the menu closes. */
+  async function moderate(row: HTMLElement, action: string) {
+    if (!within(row).queryByRole("button", { name: action })) menuItems(row);
+    fireEvent.click(within(row).getByRole("button", { name: action }));
+    await waitFor(() =>
+      expect(within(row).queryByRole("button", { name: action })).not.toBeInTheDocument(),
+    );
+  }
+
+  async function renderRoom() {
+    room = { messages: [message(1), message(2)], pins: [message(2)] };
+    renderPanel({ superChats: [superChat("s1", { executedAt: "2026-12-05T10:00:05Z" })] });
+    await waitFor(() => expect(entryTexts()).toEqual(["message 1", "message 2", "super s1"]));
+  }
+
+  it("shows no control to a subject outside the operator list or to a signed-out user", async () => {
+    operatorSubjects = [OPERATOR];
+    await renderRoom();
+    expect(screen.queryByRole("button", { name: "Moderate" })).not.toBeInTheDocument();
+    cleanup();
+
+    signIn(null);
+    await renderRoom();
+    expect(screen.queryByRole("button", { name: "Moderate" })).not.toBeInTheDocument();
+  });
+
+  it("hides, pins, and unpins chat messages by message ID as the current pin state selects", async () => {
+    operatorSubjects = [OPERATOR];
+    signIn(OPERATOR);
+    await renderRoom();
+    expect(menuItems(logRow("message 1"))).toEqual(["Moderate", "Hide", "Pin", "Mute"]);
+    expect(menuItems(logRow("message 2"))).toEqual(["Moderate", "Hide", "Unpin", "Mute"]);
+    const pins = screen.getByRole("list", { name: "Pinned messages" });
+    expect(menuItems(within(pins).getByRole("listitem"))).toEqual([
+      "Moderate",
+      "Hide",
+      "Unpin",
+      "Mute",
+    ]);
+
+    await moderate(logRow("message 1"), "Pin");
+    await moderate(logRow("message 2"), "Unpin");
+    await moderate(logRow("message 1"), "Hide");
+    expect(moderations).toEqual([
+      `PUT ${ROOM}/chat/pins/${message(1).messageId} (Nostr test)`,
+      `DELETE ${ROOM}/chat/pins/${message(2).messageId} (Nostr test)`,
+      `POST ${ROOM}/chat/messages/${message(1).messageId}/hide (Nostr test)`,
+    ]);
+  });
+
+  it("offers no mute on a message of the signed-in operator", async () => {
+    operatorSubjects = [OPERATOR];
+    signIn(OPERATOR);
+    room = { messages: [message(1, { authorSubject: OPERATOR, operatorBadge: true })], pins: [] };
+    renderPanel();
+    const row = await screen.findByTestId("market-chat-message");
+    expect(menuItems(row)).toEqual(["Moderate", "Hide", "Pin"]);
+  });
+
+  it("sends one request for a double click before the menu renders again", async () => {
+    operatorSubjects = [OPERATOR];
+    signIn(OPERATOR);
+    await renderRoom();
+    const row = logRow("message 1");
+    menuItems(row);
+    const hide = within(row).getByRole("button", { name: "Hide" });
+    act(() => {
+      fireEvent.click(hide);
+      fireEvent.click(hide);
+    });
+    await waitFor(() =>
+      expect(within(row).queryByRole("button", { name: "Hide" })).not.toBeInTheDocument(),
+    );
+    expect(moderations).toEqual([
+      `POST ${ROOM}/chat/messages/${message(1).messageId}/hide (Nostr test)`,
+    ]);
+  });
+
+  it("hides a super chat as a comment, with hide as its only action", async () => {
+    operatorSubjects = [OPERATOR];
+    signIn(OPERATOR);
+    await renderRoom();
+    expect(menuItems(logRow("super s1"))).toEqual(["Moderate", "Hide"]);
+    await moderate(logRow("super s1"), "Hide");
+    expect(moderations).toEqual([`POST ${ROOM}/comments/s1/hide (Nostr test)`]);
+  });
+
+  it("mutes the author only after one confirmation", async () => {
+    operatorSubjects = [OPERATOR];
+    signIn(OPERATOR);
+    await renderRoom();
+    const row = logRow("message 1");
+    menuItems(row);
+    fireEvent.click(within(row).getByRole("button", { name: "Mute" }));
+    expect(within(row).getByText("Mute this author in every chat?")).toBeVisible();
+    fireEvent.click(within(row).getByRole("button", { name: "Cancel" }));
+    expect(within(row).queryByText("Mute this author in every chat?")).not.toBeInTheDocument();
+    expect(moderations).toEqual([]);
+
+    menuItems(row);
+    fireEvent.click(within(row).getByRole("button", { name: "Mute" }));
+    await moderate(row, "Mute");
+    const body = JSON.stringify({ subject: AUTHOR, muted: true });
+    expect(moderations).toEqual([`POST /api/v1/market-chat/mutes ${body} (Nostr test)`]);
+  });
+
+  it("shows a short refusal for 403 and 409 and changes nothing", async () => {
+    operatorSubjects = [OPERATOR];
+    signIn(OPERATOR);
+    moderationResponses = [
+      () => problem(403, "market-chat-operator-required"),
+      () => problem(409, "market-chat-stale-mutation"),
+      () => problem(409, "market-chat-pin-limit"),
+    ];
+    await renderRoom();
+    await moderate(logRow("message 1"), "Hide");
+    expect(await screen.findByText("Only an operator can do this.")).toBeVisible();
+    await moderate(logRow("message 1"), "Pin");
+    expect(await screen.findByText("Another change came first. Try again.")).toBeVisible();
+    await moderate(logRow("message 1"), "Pin");
+    expect(await screen.findByText("The chat has 8 pins. Unpin one first.")).toBeVisible();
+    expect(entryTexts()).toEqual(["message 1", "message 2", "super s1"]);
+  });
+
+  it("shows the general failure, not the stale text, for a 404", async () => {
+    operatorSubjects = [OPERATOR];
+    signIn(OPERATOR);
+    moderationResponses = [() => problem(404, "market-chat-message-not-found")];
+    await renderRoom();
+    await moderate(logRow("message 1"), "Hide");
+    expect(await screen.findByText("The action did not complete.")).toBeVisible();
+    expect(screen.queryByText("Another change came first. Try again.")).not.toBeInTheDocument();
+  });
+
+  it("labels the operator menu in Japanese", async () => {
+    operatorSubjects = [OPERATOR];
+    signIn(OPERATOR);
+    room = { messages: [message(1)], pins: [] };
+    renderPanel({}, "ja");
+    const row = await screen.findByTestId("market-chat-message");
+    fireEvent.click(within(row).getByRole("button", { name: "管理" }));
+    expect(within(row).getByRole("button", { name: "非表示" })).toBeVisible();
+    expect(within(row).getByRole("button", { name: "ピン留め" })).toBeVisible();
+    expect(within(row).getByRole("button", { name: "ミュート" })).toBeVisible();
   });
 });
 

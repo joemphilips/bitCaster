@@ -1,13 +1,22 @@
-import { useRef, useState, useEffect } from "react";
+import { useRef, useState, useEffect, type ReactNode } from "react";
 import { ChevronUp, ChevronDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { Comment } from "@/types/market-detail";
 import { formatTimeAgo } from "@/lib/format";
+import { useMarketChatRoom } from "@/lib/marketChatRoom";
+import {
+  commentModeration,
+  useChatModerationMenu,
+  useChatOperator,
+  type ChatModerationItem,
+} from "./ChatModeration";
 import { CommentAuthor } from "./CommentAuthor";
 import type { SuperChatOutcomes } from "./commentTradePresentation";
 import { SuperChatBadge, superChatLook, toMarketComment } from "./SuperChat";
 
 interface CommentSectionProps {
+  /** The market of the comments. With it, an operator can hide a comment. */
+  conditionId?: string;
   /** Top comments, the largest amount first. */
   comments: Comment[];
   /** The last comment read failed. An empty list is then not "no comments". */
@@ -19,14 +28,42 @@ interface CommentSectionProps {
 
 const NO_OUTCOMES: SuperChatOutcomes = { categorical: false, outcomes: [] };
 
-function CommentRow({ comment, outcomes }: { comment: Comment; outcomes: SuperChatOutcomes }) {
+type CommentModeration = (commentId: string) => ChatModerationItem[];
+
+/** The chat room read of the market lists the operators. */
+function OperatorComments({
+  conditionId,
+  render,
+}: {
+  conditionId: string;
+  render: (moderate?: CommentModeration) => ReactNode;
+}) {
+  const operator = useChatOperator(useMarketChatRoom(conditionId).view);
+  return render(operator ? (commentId) => commentModeration(conditionId, commentId) : undefined);
+}
+
+function CommentRow({
+  comment,
+  outcomes,
+  moderation,
+}: {
+  comment: Comment;
+  outcomes: SuperChatOutcomes;
+  moderation: ChatModerationItem[] | null;
+}) {
+  const menu = useChatModerationMenu(moderation);
   return (
     <div className="py-4 border-b border-slate-100 dark:border-slate-700/50 last:border-0">
       <CommentAuthor
         userId={comment.userId}
         fallbackName={comment.userDisplayName}
         fallbackAvatarUrl={comment.userAvatarUrl}
-        badge={<SuperChatBadge look={superChatLook(toMarketComment(comment), outcomes)} />}
+        badge={
+          <>
+            <SuperChatBadge look={superChatLook(toMarketComment(comment), outcomes)} />
+            {menu.trigger}
+          </>
+        }
         className="mb-2"
       >
         <span className="text-xs text-slate-400 dark:text-slate-500">
@@ -39,11 +76,13 @@ function CommentRow({ comment, outcomes }: { comment: Comment; outcomes: SuperCh
       >
         {comment.content}
       </p>
+      {menu.actions && <div className="pl-11">{menu.actions}</div>}
     </div>
   );
 }
 
 export function CommentSection({
+  conditionId,
   comments,
   unavailable = false,
   outcomes = NO_OUTCOMES,
@@ -71,6 +110,16 @@ export function CommentSection({
     }
     return () => resizeObserver.disconnect();
   }, [comments]);
+
+  const rows = (moderate?: CommentModeration) =>
+    comments.map((comment) => (
+      <CommentRow
+        key={comment.id}
+        comment={comment}
+        outcomes={outcomes}
+        moderation={moderate?.(comment.id) ?? null}
+      />
+    ));
 
   const scroll = (direction: "up" | "down") => {
     if (scrollRef.current) {
@@ -118,9 +167,7 @@ export function CommentSection({
             </p>
           ) : (
             <>
-              {comments.map((comment) => (
-                <CommentRow key={comment.id} comment={comment} outcomes={outcomes} />
-              ))}
+              {conditionId ? <OperatorComments conditionId={conditionId} render={rows} /> : rows()}
               {comments.length >= 3 && (
                 <button
                   onClick={onLoadMoreComments}

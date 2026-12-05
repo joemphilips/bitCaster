@@ -480,7 +480,19 @@
     "rateLimited_other": "You can send again in {{count}} seconds.",
     "rateLimitedSoon": "You are sending too fast. Send again in a moment.",
     "muted": "You cannot send chat messages.",
-    "invalid": "This message cannot be sent."
+    "invalid": "This message cannot be sent.",
+    "moderation": {
+      "menu": "Moderate",
+      "hide": "Hide",
+      "pin": "Pin",
+      "unpin": "Unpin",
+      "mute": "Mute",
+      "muteConfirm": "Mute this author in every chat?",
+      "operatorRequired": "Only an operator can do this.",
+      "stale": "Another change came first. Try again.",
+      "pinLimit": "The chat has 8 pins. Unpin one first.",
+      "failed": "The action did not complete."
+    }
   },
   "portfolio": {
     "title": "Portfolio",

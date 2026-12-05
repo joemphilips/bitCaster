@@ -36,12 +36,24 @@ import {
 import { useWalletStore } from "@/stores/wallet";
 import { ParticipationScoreHelp } from "@/components/shared/ParticipationScoreHelp";
 import type { Comment } from "@/types/market-detail";
+import {
+  chatMessageModeration,
+  commentModeration,
+  useChatModerationMenu,
+  useChatOperator,
+  type ChatModerationItem,
+} from "./ChatModeration";
 import { CommentAuthor } from "./CommentAuthor";
 import type { SuperChatOutcomes } from "./commentTradePresentation";
 import { SuperChatBadge, superChatLook, superChatStyle, toMarketComment } from "./SuperChat";
 import { TopUpOverlay } from "./TopUpOverlay";
 
-const EMPTY_ROOM: MarketChatRoomView = { messages: [], pins: [], hiddenMessageIds: new Set() };
+const EMPTY_ROOM: MarketChatRoomView = {
+  messages: [],
+  pins: [],
+  hiddenMessageIds: new Set(),
+  operatorSubjects: [],
+};
 
 interface MarketChatPanelProps {
   conditionId: string;
@@ -184,8 +196,15 @@ function sendFailureMessage(error: unknown, t: TFunction): string {
   }
 }
 
-function ChatMessageRow({ message }: { message: MarketChatMessage }) {
+function ChatMessageRow({
+  message,
+  moderation,
+}: {
+  message: MarketChatMessage;
+  moderation: ChatModerationItem[] | null;
+}) {
   const { t } = useTranslation();
+  const menu = useChatModerationMenu(moderation);
   return (
     <div data-testid="market-chat-message" className="min-w-0 flex-1 py-1">
       <CommentAuthor
@@ -193,11 +212,14 @@ function ChatMessageRow({ message }: { message: MarketChatMessage }) {
         userId={message.authorSubject}
         fallbackName={commentAuthorFallbackName(message.authorSubject)}
         badge={
-          message.operatorBadge && (
-            <span className="shrink-0 rounded bg-blue-600 px-1.5 text-[10px] font-semibold leading-4 text-white">
-              {t("chat.operator")}
-            </span>
-          )
+          <>
+            {message.operatorBadge && (
+              <span className="shrink-0 rounded bg-blue-600 px-1.5 text-[10px] font-semibold leading-4 text-white">
+                {t("chat.operator")}
+              </span>
+            )}
+            {menu.trigger}
+          </>
         }
       >
         <p
@@ -206,6 +228,7 @@ function ChatMessageRow({ message }: { message: MarketChatMessage }) {
         >
           {message.text}
         </p>
+        {menu.actions}
       </CommentAuthor>
     </div>
   );
@@ -223,6 +246,7 @@ export function MarketChatPanel({
   const errorId = useId();
   const room = useMarketChatRoom(conditionId);
   const view = room.view ?? EMPTY_ROOM;
+  const operator = useChatOperator(room.view);
   const timeline = useMemo(
     () => mergeMarketChatTimeline(superChats.map(toMarketComment), view),
     [superChats, view],
@@ -325,7 +349,12 @@ export function MarketChatPanel({
           {view.pins.map((pin) => (
             <li key={pin.messageId} className="flex items-start gap-2">
               <Pin aria-hidden="true" className="mt-2 h-3.5 w-3.5 shrink-0 text-amber-500" />
-              <ChatMessageRow message={pin} />
+              <ChatMessageRow
+                message={pin}
+                moderation={
+                  operator ? chatMessageModeration(conditionId, pin, true, operator) : null
+                }
+              />
             </li>
           ))}
         </ul>
@@ -343,12 +372,21 @@ export function MarketChatPanel({
       >
         {timeline.map((entry) =>
           entry.kind === "message" ? (
-            <ChatMessageRow key={`m-${entry.message.messageId}`} message={entry.message} />
+            <ChatMessageRow
+              key={`m-${entry.message.messageId}`}
+              message={entry.message}
+              moderation={
+                operator
+                  ? chatMessageModeration(conditionId, entry.message, entry.pinned, operator)
+                  : null
+              }
+            />
           ) : (
             <SuperChatRow
               key={`s-${entry.comment.commentId}`}
               comment={entry.comment}
               outcomes={outcomes}
+              moderation={operator ? commentModeration(conditionId, entry.comment.commentId) : null}
             />
           ),
         )}
@@ -417,11 +455,14 @@ export function MarketChatPanel({
 function SuperChatRow({
   comment,
   outcomes,
+  moderation,
 }: {
   comment: Parameters<typeof superChatLook>[0];
   outcomes: SuperChatOutcomes;
+  moderation: ChatModerationItem[] | null;
 }) {
   const look = superChatLook(comment, outcomes);
+  const menu = useChatModerationMenu(moderation);
   return (
     <div
       data-testid="market-chat-super-chat"
@@ -433,7 +474,12 @@ function SuperChatRow({
         compact
         userId={comment.authorPubkey}
         fallbackName={commentAuthorFallbackName(comment.authorPubkey)}
-        badge={<SuperChatBadge look={look} />}
+        badge={
+          <>
+            <SuperChatBadge look={look} />
+            {menu.trigger}
+          </>
+        }
       >
         <p
           data-user-content
@@ -441,6 +487,7 @@ function SuperChatRow({
         >
           {comment.content}
         </p>
+        {menu.actions}
       </CommentAuthor>
     </div>
   );

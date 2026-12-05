@@ -7,12 +7,14 @@ import {
 } from '../src/engineClient.ts'
 import {
   createMarketChatDraft,
+  isMarketChatOperator,
   MARKET_CHAT_TEXT_MAX_CODE_POINTS,
   MarketChatError,
   MarketChatFollower,
   MarketChatScoreNotPurchased,
   MarketChatSendFailed,
   mergeMarketChatTimeline,
+  nip98AccountSubject,
   sendMarketChatMessageWithScorePurchase,
   superChatPresentation,
   superChatTier,
@@ -29,6 +31,7 @@ const ENGINE = 'https://engine.example'
 const CONDITION = 'c'.repeat(64)
 const ROOM_URL = `${ENGINE}/api/v1/markets/${CONDITION}`
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const OPERATOR = 'b'.repeat(64)
 
 function message(n: number): MarketChatMessage {
   const suffix = String(n).padStart(12, '0')
@@ -128,8 +131,21 @@ function fakeHub() {
 
 const ids = (messages: readonly MarketChatMessage[]) => messages.map((m) => m.text)
 
+const roomRead = (overrides: object = {}) => ({
+  conditionId: CONDITION,
+  messages: [],
+  pins: [],
+  operatorSubjects: [],
+  ...overrides,
+})
+
 test('chat requests use the contract paths, and NIP-98 signs each request', async () => {
-  const room = { conditionId: CONDITION, messages: [message(1)], pins: [message(1)] }
+  const room = {
+    conditionId: CONDITION,
+    messages: [message(1)],
+    pins: [message(1)],
+    operatorSubjects: [OPERATOR],
+  }
   const comments = { conditionId: CONDITION, comments: [], snapshotEventOrder: null }
   const moderations = Array.from({ length: 5 }, noContent)
   const { client, requests } = engine(json(room), ...moderations, json(comments))
@@ -498,6 +514,7 @@ test('a hide in a batch that arrives before the read result removes the message'
       conditionId: CONDITION,
       messages: [message(1), message(2), message(3)],
       pins: [message(1), message(2)],
+      operatorSubjects: [],
     }),
   )
   await started
@@ -514,12 +531,13 @@ test('a hide in a batch that arrives before the read result removes the message'
 test('the follower applies batches, joins and reads again after a reconnect, and leaves', async () => {
   const { hub, log, push } = fakeHub()
   const reads = [
-    { conditionId: CONDITION, messages: [message(1), message(2)], pins: [] },
+    { conditionId: CONDITION, messages: [message(1), message(2)], pins: [], operatorSubjects: [] },
     // The server lost the hide of message 1, so this read returns it again.
     {
       conditionId: CONDITION,
       messages: [message(1), message(2), message(3), message(4)],
       pins: [],
+      operatorSubjects: [],
     },
   ]
   const client = new BitcasterEngineClient({
@@ -562,7 +580,7 @@ test('the follower applies batches, joins and reads again after a reconnect, and
 
 test('the follower refuses an oversized batch and keeps only the newest 256 batch messages', async () => {
   const { hub, push } = fakeHub()
-  const { client } = engine(json({ conditionId: CONDITION, messages: [], pins: [] }))
+  const { client } = engine(json(roomRead()))
   const views: MarketChatRoomView[] = []
   const follower = new MarketChatFollower({
     conditionId: CONDITION,
@@ -620,6 +638,57 @@ function comment(
   }
 }
 
+test('the room read requires a bounded list of account subjects as the operator subjects', async () => {
+  const refused = [
+    roomRead({ operatorSubjects: undefined }),
+    roomRead({ operatorSubjects: OPERATOR }),
+    roomRead({ operatorSubjects: [7] }),
+    roomRead({ operatorSubjects: [''] }),
+    roomRead({ operatorSubjects: ['has space'] }),
+    roomRead({ operatorSubjects: ['x'.repeat(257)] }),
+    roomRead({ operatorSubjects: Array.from({ length: 17 }, (_, i) => `${i}`) }),
+  ]
+  for (const room of refused) {
+    const { client } = engine(json(room))
+    await assert.rejects(client.getMarketChat(CONDITION), /market chat/)
+  }
+  const sixteen = Array.from({ length: 16 }, (_, i) => `subject-${i}`)
+  const { client } = engine(json(roomRead({ operatorSubjects: sixteen })))
+  assert.deepEqual((await client.getMarketChat(CONDITION)).operatorSubjects, sixteen)
+})
+
+test('the follower view lists the operator subjects of the last room read', async () => {
+  const { hub } = fakeHub()
+  const { client } = engine(
+    json(roomRead({ operatorSubjects: [OPERATOR] })),
+    json(roomRead({ operatorSubjects: [] })),
+  )
+  const follower = new MarketChatFollower({ conditionId: CONDITION, hub, client, onChange() {} })
+  await follower.start()
+  assert.deepEqual(follower.view()!.operatorSubjects, [OPERATOR])
+  await follower.reconnect()
+  assert.deepEqual(follower.view()!.operatorSubjects, [])
+})
+
+test('the NIP-98 signer public key maps to the account subject that selects operator controls', () => {
+  assert.equal(nip98AccountSubject(` ${'B'.repeat(64)} `), OPERATOR)
+  for (const key of [
+    null,
+    undefined,
+    '',
+    'b'.repeat(63),
+    'g'.repeat(64),
+    `npub1${'q'.repeat(58)}`,
+  ]) {
+    assert.equal(nip98AccountSubject(key), null)
+  }
+  const room = { operatorSubjects: [OPERATOR] }
+  assert.equal(isMarketChatOperator(room, 'B'.repeat(64)), true)
+  assert.equal(isMarketChatOperator(room, 'a'.repeat(64)), false)
+  assert.equal(isMarketChatOperator(room, null), false)
+  assert.equal(isMarketChatOperator({ operatorSubjects: ['not-a-key'] }, 'not-a-key'), false)
+})
+
 test('the timeline merges super chats and messages by server time, with hides and pins', () => {
   const entries = mergeMarketChatTimeline(
     [
@@ -631,6 +700,7 @@ test('the timeline merges super chats and messages by server time, with hides an
       messages: [message(1), message(3), message(5)],
       pins: [message(3)],
       hiddenMessageIds: new Set([message(5).messageId]),
+      operatorSubjects: [],
     },
   )
   assert.deepEqual(

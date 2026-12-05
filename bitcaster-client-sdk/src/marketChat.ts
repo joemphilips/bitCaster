@@ -21,6 +21,31 @@ export interface MarketChatBatch {
 /** The room keeps the newest 256 regular messages. */
 export const MARKET_CHAT_ROOM_MESSAGES_MAX = 256
 const MARKET_CHAT_PINS_MAX = 8
+const MARKET_CHAT_OPERATOR_SUBJECTS_MAX = 16
+// The contract `AccountSubject`.
+const ACCOUNT_SUBJECT = /^[!-~]{1,256}$/
+const NIP98_SIGNER_PUBLIC_KEY = /^[0-9a-f]{64}$/
+
+/**
+ * With NIP-98 authentication, the account subject is the signer public key as
+ * 64 lowercase hexadecimal characters. Null when the value is not such a key.
+ */
+export function nip98AccountSubject(signerPublicKey: string | null | undefined): string | null {
+  const subject = signerPublicKey?.trim().toLowerCase()
+  return subject !== undefined && NIP98_SIGNER_PUBLIC_KEY.test(subject) ? subject : null
+}
+
+/**
+ * True when the NIP-98 signer is in the operator list of the room read. Use it
+ * only to select the operator controls: the server authorizes each request.
+ */
+export function isMarketChatOperator(
+  room: Pick<MarketChatRoomView, 'operatorSubjects'>,
+  signerPublicKey: string | null | undefined,
+): boolean {
+  const subject = nip98AccountSubject(signerPublicKey)
+  return subject !== null && room.operatorSubjects.includes(subject)
+}
 
 export type MarketChatRefusal =
   | { kind: 'score-required'; minimumScore: number; balance: number }
@@ -278,6 +303,8 @@ export interface MarketChatRoomView {
   messages: readonly MarketChatMessage[]
   pins: readonly MarketChatMessage[]
   hiddenMessageIds: ReadonlySet<string>
+  /** The account subjects of the operators, from the last room read. */
+  operatorSubjects: readonly string[]
 }
 
 export interface MarketChatFollowerOptions {
@@ -339,7 +366,12 @@ export class MarketChatFollower {
       .sort((a, b) => compareServerTime(a.acceptedAt, a.messageId, b.acceptedAt, b.messageId))
       .slice(-MARKET_CHAT_ROOM_MESSAGES_MAX)
     const pins = (this.batchPins ?? this.room.pins).filter((pin) => !this.hidden.has(pin.messageId))
-    return { messages, pins, hiddenMessageIds: new Set(this.hidden) }
+    return {
+      messages,
+      pins,
+      hiddenMessageIds: new Set(this.hidden),
+      operatorSubjects: this.room.operatorSubjects,
+    }
   }
 
   private async joinAndRead(): Promise<void> {
@@ -397,7 +429,19 @@ export function decodeMarketChatRoomResponse(
     conditionId,
     messages: chatMessages(room.messages, MARKET_CHAT_ROOM_MESSAGES_MAX),
     pins: chatMessages(room.pins, MARKET_CHAT_PINS_MAX),
+    operatorSubjects: operatorSubjects(room.operatorSubjects),
   }
+}
+
+function operatorSubjects(value: unknown): string[] {
+  if (
+    !Array.isArray(value) ||
+    value.length > MARKET_CHAT_OPERATOR_SUBJECTS_MAX ||
+    !value.every((subject) => typeof subject === 'string' && ACCOUNT_SUBJECT.test(subject))
+  ) {
+    throw new Error('market chat operator subjects are malformed')
+  }
+  return [...value]
 }
 
 export function decodeMarketChatBatch(value: unknown): MarketChatBatch {
