@@ -1,4 +1,11 @@
-import { act, fireEvent, render, screen, waitForElementToBeRemoved } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitForElementToBeRemoved,
+  within,
+} from "@testing-library/react";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { nip19 } from "nostr-tools";
 import { generateSecretKey } from "nostr-tools/pure";
@@ -89,6 +96,19 @@ describe("PasskeySettings", () => {
     await waitForElementToBeRemoved(row);
     expect(await storedEntropy(entry!.credentialId)).toBeNull();
     expect(usePasskeyListStore.getState().entries).toEqual([]);
+  });
+
+  it("keeps the end of the npub outside the part of the label that a narrow row cuts", async () => {
+    await renderSettings();
+    const row = await addPasskey();
+    const { label } = usePasskeyListStore.getState().entries[0]!;
+
+    // The label is "bitCaster", the npub start, "…", and the npub end.
+    const end = label.slice(label.lastIndexOf("…") + 1);
+    expect(end).toHaveLength(4);
+    const shown = within(row).getByText(end);
+    expect(shown.closest(".truncate")).toBeNull();
+    expect(row.textContent).toContain(label);
   });
 
   it("excludes each listed passkey when it adds another one", async () => {

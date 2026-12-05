@@ -26,6 +26,8 @@ export interface LoginMethod {
   /** Locale key of the step heading. */
   titleKey: string;
   icon: ComponentType<{ className?: string }>;
+  /** The look of the method button. Only the main login method is primary. */
+  emphasis: "primary" | "secondary";
   /** False hides the method button. */
   isAvailable: () => boolean;
   Step: ComponentType<LoginStepProps>;
@@ -37,6 +39,7 @@ export const NOSTR_LOGIN_METHOD: LoginMethod = {
   labelKey: "login.methods.nostr",
   titleKey: "login.nostr.title",
   icon: KeyRound,
+  emphasis: "primary",
   isAvailable: () => true,
   Step: NostrLoginStep,
 };
@@ -50,6 +53,8 @@ export const PASSKEY_LOGIN_METHOD: LoginMethod = {
   labelKey: "login.methods.passkey",
   titleKey: "login.passkey.title",
   icon: Fingerprint,
+  // A restore, as in Wallet Setup: an outline beside the primary login.
+  emphasis: "secondary",
   isAvailable: () => browserPasskeyVaultRuntime()?.ceremonies.supported === true,
   Step: PasskeyLoginStep,
 };

@@ -19,6 +19,17 @@ import {
 const ROW_BUTTON =
   "rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors disabled:opacity-60";
 
+/** A narrow row cuts the label in the middle, so the npub end after "…" stays visible. */
+function PasskeyLabel({ label }: { label: string }) {
+  const cut = label.lastIndexOf("…") + 1;
+  return (
+    <span className="flex min-w-0 flex-1 text-sm text-slate-900 dark:text-white">
+      <span className="truncate">{cut === 0 ? label : label.slice(0, cut)}</span>
+      {cut > 0 && <span className="shrink-0">{label.slice(cut)}</span>}
+    </span>
+  );
+}
+
 /**
  * Settings "Passkeys" (ADR-055): the local passkey list of the current key
  * and seed. A stale vault offers an update. Each update and removal asks for
@@ -40,9 +51,7 @@ export function PasskeySettings() {
           {entries.map((entry) => (
             <li key={entry.credentialId} className="flex items-center gap-3 py-2">
               <Fingerprint className="h-4 w-4 shrink-0 text-slate-400" />
-              <span className="min-w-0 flex-1 truncate text-sm text-slate-900 dark:text-white">
-                {entry.label}
-              </span>
+              <PasskeyLabel label={entry.label} />
               <span className="text-xs text-slate-500 dark:text-slate-400">{entry.day}</span>
               {isPasskeyVaultStale(entry, device) && (
                 <button

@@ -325,6 +325,8 @@ const sendButton = () => screen.getByRole("button", { name: "Send" });
 const composer = () => screen.getByRole("textbox", { name: "Chat message" });
 const scoreRequired = () =>
   problem(402, "market-chat-score-required", { minimumScore: 10, balance: 3 });
+// The order form's Score shortfall dialog opens before the wallet top-up.
+const SCORE_TITLE = "Top Up Participation Score";
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -810,7 +812,7 @@ describe("MarketChatPanel composer", () => {
     sendResponses.push(scoreRequired);
     type("hello");
     fireEvent.click(sendButton());
-    await screen.findByRole("dialog", { name: "Top Up Wallet" });
+    await screen.findByRole("dialog", { name: SCORE_TITLE });
 
     unmount();
 
@@ -835,7 +837,7 @@ describe("MarketChatPanel composer", () => {
     expect(sentBodies).toHaveLength(2);
   });
 
-  it("opens the Score top-up only when the wallet cannot pay, then buys and resends", async () => {
+  it("shows the order form's Score shortfall only when the wallet cannot pay, then tops up, buys and resends", async () => {
     renderPanel();
     sendResponses.push(scoreRequired, accepted("hello"));
     mocks.executeDelivery.mockRejectedValueOnce(
@@ -844,7 +846,14 @@ describe("MarketChatPanel composer", () => {
     type("hello");
     fireEvent.click(sendButton());
 
+    const shortfall = await screen.findByRole("dialog", { name: SCORE_TITLE });
+    expect(within(shortfall).getByRole("heading", { name: SCORE_TITLE })).toBeInTheDocument();
+    expect(shortfall).toHaveTextContent("Participation Score needs 7 sats");
+    expect(shortfall).toHaveTextContent("short by 5 sats");
+    expect(mocks.overlayRenders).toBe(0);
+    fireEvent.click(within(shortfall).getByRole("button", { name: "Top Up" }));
     const overlay = await screen.findByRole("dialog", { name: "Top Up Wallet" });
+    expect(screen.queryByRole("dialog", { name: SCORE_TITLE })).not.toBeInTheDocument();
     expect(within(overlay).getByTestId("top-up-deficit")).toHaveTextContent("5000");
     expect(sentBodies).toHaveLength(1);
     fireEvent.click(within(overlay).getByText("Simulate top-up success"));
@@ -898,6 +907,9 @@ describe("MarketChatPanel composer", () => {
     );
     type("hello");
     fireEvent.click(sendButton());
+    const shortfall = await screen.findByRole("dialog", { name: SCORE_TITLE });
+    expect(within(shortfall).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    fireEvent.click(within(shortfall).getByRole("button", { name: "Top Up" }));
     const overlay = await screen.findByRole("dialog", { name: "Top Up Wallet" });
     expect(within(overlay).getByTestId("top-up-deficit")).toHaveTextContent("7000");
     fireEvent.click(within(overlay).getByText("Cancel top-up"));
@@ -907,6 +919,40 @@ describe("MarketChatPanel composer", () => {
     );
     expect(screen.getByRole("textbox", { name: "Chat message" })).toHaveValue("hello");
     expect(sentBodies).toHaveLength(1);
+  });
+
+  it("checks the wallet again on Retry when wallet recovery is unavailable, then buys and resends", async () => {
+    renderPanel();
+    sendResponses.push(scoreRequired, accepted("hello"));
+    mocks.executeDelivery.mockRejectedValueOnce(
+      new BrowserParticipationScoreAssetUnavailableError(null),
+    );
+    type("hello");
+    fireEvent.click(sendButton());
+    const shortfall = await screen.findByRole("dialog", { name: SCORE_TITLE });
+    fireEvent.click(within(shortfall).getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => expect(composer()).toHaveValue(""));
+    expect(mocks.executeDelivery).toHaveBeenCalledTimes(2);
+    expect(mocks.overlayRenders).toBe(0);
+    expect(sentBodies).toHaveLength(2);
+  });
+
+  it("names the Score shortfall in Japanese", async () => {
+    renderPanel({}, "ja");
+    sendResponses.push(scoreRequired);
+    mocks.executeDelivery.mockRejectedValueOnce(
+      new BrowserParticipationScoreInsufficientBalanceError(2_000),
+    );
+    fireEvent.change(screen.getByRole("textbox", { name: "チャットメッセージ" }), {
+      target: { value: "hello" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "送信" }));
+
+    const title = "Participation Score をチャージ";
+    const shortfall = await screen.findByRole("dialog", { name: title });
+    expect(within(shortfall).getByRole("heading", { name: title })).toBeInTheDocument();
+    expect(within(shortfall).getByRole("button", { name: "チャージ" })).toBeInTheDocument();
   });
 
   it.each([

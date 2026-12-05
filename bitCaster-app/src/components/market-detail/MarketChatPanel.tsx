@@ -34,6 +34,7 @@ import {
   reconcileParticipationScorePayment,
 } from "@/lib/participationScorePayment";
 import { useWalletStore } from "@/stores/wallet";
+import { InsufficientBalanceModal } from "@/components/shared/InsufficientBalanceModal";
 import { ParticipationScoreHelp } from "@/components/shared/ParticipationScoreHelp";
 import type { Comment } from "@/types/market-detail";
 import {
@@ -72,14 +73,23 @@ class ChatScorePurchaseFailed extends Error {
   }
 }
 
-interface ScoreTopUp {
-  deficitMsat: number;
+/** The Score that the wallet cannot pay, as the order form's Score top-up states it. */
+interface ScoreShortfall {
+  requiredSats: number;
+  balanceSats: number | null;
+  recoveryUnavailable: boolean;
+}
+
+interface ScoreTopUp extends ScoreShortfall {
+  /** The order form's flow: the shortfall dialog first, then the wallet top-up. */
+  stage: "shortfall" | "top-up";
+  /** True after a top-up or a Retry: the purchase checks the wallet again. */
   settle: (completed: boolean) => void;
 }
 
 /** Open the Score top-up and wait for it. An abort closes it, and it never opens after an abort. */
 function waitForScoreTopUp(
-  deficitMsat: number,
+  shortfall: ScoreShortfall,
   show: (topUp: ScoreTopUp | null) => void,
   signal: AbortSignal | undefined,
 ): Promise<void> {
@@ -94,7 +104,8 @@ function waitForScoreTopUp(
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     show({
-      deficitMsat,
+      ...shortfall,
+      stage: "shortfall",
       settle: (completed) => {
         signal?.removeEventListener("abort", onAbort);
         show(null);
@@ -107,9 +118,10 @@ function waitForScoreTopUp(
 
 /**
  * Buy exactly the missing Score from wallet proofs, with the order form's
- * durable delivery. When the wallet cannot pay, the Score top-up opens; after
- * it completes, the purchase tries again. A failure before any payment starts
- * throws `MarketChatScoreNotPurchased`, so a retry of the draft can still buy.
+ * durable delivery. When the wallet cannot pay, the order form's Score
+ * shortfall dialog and then its top-up open; after a top-up or a Retry, the
+ * purchase tries again. A failure before any payment starts throws
+ * `MarketChatScoreNotPurchased`, so a retry of the draft can still buy.
  */
 function useChatScorePurchase() {
   const { t } = useTranslation();
@@ -140,8 +152,12 @@ function useChatScorePurchase() {
           if (result.kind !== "needs-regular-top-up") return;
           // The wallet was short before the delivery selected any proof.
           paymentStarted = false;
-          const deficitSats = Math.max(result.requiredSats - (result.balanceSats ?? 0), 0);
-          await waitForScoreTopUp(Math.round(deficitSats * 1_000), setTopUp, signal);
+          const shortfall = {
+            requiredSats: result.requiredSats,
+            balanceSats: result.balanceSats,
+            recoveryUnavailable: result.recoveryStatus === "unavailable",
+          };
+          await waitForScoreTopUp(shortfall, setTopUp, signal);
         }
       } catch (error) {
         throw paymentStarted
@@ -151,14 +167,32 @@ function useChatScorePurchase() {
     },
     [],
   );
-  const overlay = topUp && (
+  if (topUp === null) return { purchase, overlay: null };
+  const formatScore = (sats: number) => formatMarketSubunits(Math.round(sats * 1_000), "sat");
+  if (topUp.stage === "shortfall") {
+    const overlay = (
+      <InsufficientBalanceModal
+        balance={topUp.balanceSats}
+        required={topUp.requiredSats}
+        title={t("insufficientBalance.scoreTitle")}
+        titleHelp={<ParticipationScoreHelp />}
+        requiredDescription={t("insufficientBalance.scoreNeeds")}
+        formatAmount={formatScore}
+        recoveryUnavailable={topUp.recoveryUnavailable}
+        onRetry={topUp.recoveryUnavailable ? () => topUp.settle(true) : undefined}
+        onCancel={() => topUp.settle(false)}
+        onTopUp={() => setTopUp({ ...topUp, stage: "top-up" })}
+      />
+    );
+    return { purchase, overlay };
+  }
+  const deficitSats = Math.max(topUp.requiredSats - (topUp.balanceSats ?? 0), 0);
+  const overlay = (
     <TopUpOverlay
-      deficit={topUp.deficitMsat}
+      deficit={Math.round(deficitSats * 1_000)}
       baseAsset="sat"
       proofUnit="msat"
-      minimumErrorDescription={t("topUp.scoreMinimumError", {
-        amount: formatMarketSubunits(topUp.deficitMsat, "sat"),
-      })}
+      minimumErrorDescription={t("topUp.scoreMinimumError", { amount: formatScore(deficitSats) })}
       minimumErrorHelp={<ParticipationScoreHelp />}
       onSuccess={() => topUp.settle(true)}
       onCancel={() => topUp.settle(false)}
@@ -410,7 +444,10 @@ export function MarketChatPanel({
             placeholder={t("chat.placeholder")}
             aria-invalid={textError ? "true" : "false"}
             aria-describedby={textError ? errorId : undefined}
-            className={`min-w-0 flex-1 rounded-lg border bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-slate-900 dark:text-white dark:placeholder:text-slate-500 ${
+            // Focus scrolls the input, not the form, into view. The margin keeps
+            // it above the phone's fixed trade bar and navigation, which are
+            // about 9rem tall (see MarketDetail), with a small gap.
+            className={`min-w-0 flex-1 scroll-mb-[calc(10rem+env(safe-area-inset-bottom))] rounded-lg border lg:scroll-mb-0 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-slate-900 dark:text-white dark:placeholder:text-slate-500 ${
               textError ? "border-red-400" : "border-slate-200 dark:border-slate-700"
             }`}
           />

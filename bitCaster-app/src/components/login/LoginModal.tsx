@@ -5,6 +5,7 @@ import { NativeDialog } from "@/components/shared/NativeDialog";
 import { NostrLogoutConfirmModal } from "@/components/shared/NostrLogoutConfirmModal";
 import { useNostrLogout } from "@/hooks/useNostrLogout";
 import type { IdentityActionResult } from "@/lib/identityOps";
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "./loginButtons";
 import { LOGIN_METHODS, type LoginMethod } from "./loginMethods";
 
 interface LoginModalProps {
@@ -14,6 +15,10 @@ interface LoginModalProps {
   methods?: readonly LoginMethod[];
 }
 
+const METHOD_BUTTON: Record<LoginMethod["emphasis"], string> = {
+  primary: PRIMARY_BUTTON,
+  secondary: SECONDARY_BUTTON,
+};
 const ICON_BUTTON =
   "rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-white";
 
@@ -97,12 +102,12 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
                 <method.Step login={login} done={onLoggedIn} setClosable={setClosable} />
               ) : (
                 <div className="space-y-3">
-                  {available.map(({ id, labelKey, icon: Icon }) => (
+                  {available.map(({ id, labelKey, icon: Icon, emphasis }) => (
                     <button
                       key={id}
                       type="button"
                       onClick={() => setMethodId(id)}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
+                      className={METHOD_BUTTON[emphasis]}
                     >
                       <Icon className="h-4 w-4" />
                       {t(labelKey)}

@@ -8,7 +8,13 @@ import { decodePrivateNostrSignerKey } from "@bitcaster/client-sdk";
 import i18n from "@/i18n";
 import { useSettingsStore, type NostrIdentityState } from "@/stores/settings";
 import { LoginModal } from "../LoginModal";
-import { LOGIN_METHODS, type LoginMethod, type LoginStepProps } from "../loginMethods";
+import {
+  LOGIN_METHODS,
+  NOSTR_LOGIN_METHOD,
+  PASSKEY_LOGIN_METHOD,
+  type LoginMethod,
+  type LoginStepProps,
+} from "../loginMethods";
 
 // Mock only relay and extension I/O. The identity operations and the key
 // validation of the import path stay real.
@@ -131,6 +137,16 @@ describe("LoginModal method list", () => {
     expect(screen.getByRole("button", { name: "Continue with Nostr" })).toBeInTheDocument();
   });
 
+  it("shows the passkey restore as an outline beside the primary Nostr login", () => {
+    renderModal([NOSTR_LOGIN_METHOD, { ...PASSKEY_LOGIN_METHOD, isAvailable: () => true }]);
+
+    const nostr = screen.getByRole("button", { name: "Continue with Nostr" });
+    const passkey = screen.getByRole("button", { name: "Restore with passkey" });
+    expect(nostr).toHaveClass("bg-blue-600");
+    expect(passkey).toHaveClass("border");
+    expect(passkey).not.toHaveClass("bg-blue-600");
+  });
+
   it("names the list and the Nostr step in Japanese", async () => {
     await i18n.changeLanguage("ja");
     renderModal();
@@ -156,6 +172,7 @@ describe("LoginModal method list", () => {
       labelKey: "Continue with a test passkey",
       titleKey: "Test passkey",
       icon: () => null,
+      emphasis: "secondary",
       isAvailable: () => true,
       Step: PasskeyStep,
     };
