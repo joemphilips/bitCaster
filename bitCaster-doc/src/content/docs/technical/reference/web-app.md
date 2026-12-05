@@ -50,6 +50,10 @@ make the chart unavailable without hiding a valid current estimate.
 
 Trade comments are optional and public inside bitCaster. A comment is shown only after the attached order produces a settled trade, so the comment feed is limited to verified traders for that market. P20 comments are not published to public Nostr relays.
 A comment above 280 characters shows an error and blocks the order.
+A public comment also appears in the market chat as a super chat, with the
+trade amount of its order. **Top comments** lists the comments by that
+amount, the largest first. See
+[Market chat and comments](/technical/reference/market-chat/).
 
 ## Oracle profile pages
 

@@ -19,14 +19,24 @@ no amounts, and no spending keys. There is no setting that turns it off. The
 backup needs no sign-in.
 :::
 
-## Seed reminder for deposits
+## Backup dialogs
 
-Top-up and deposit screens show a non-blocking reminder until you view the
-wallet's recovery phrase in Settings, then Cashu. The reminder appears again
-each time you open one of these screens. Viewing the phrase acknowledges the
-reminder for the current wallet. It does not prove that you made an external
-backup. A different wallet starts with a new
-reminder.
+When the app generates a Nostr key, it shows one backup dialog with the key
+(`nsec`). When the app creates a wallet, it shows one backup dialog with the
+recovery phrase. When one action creates both, the key dialog comes first.
+Each dialog has a copy control, **I saved it**, and **Later**. **I saved it**
+sets the backup state of that secret to confirmed, as the confirmation in
+Settings does. **Later**, or a close of the dialog, keeps the "needs backup"
+state. After either choice, this browser does not show the dialog of that
+secret again. A confirmation does not prove that you made an external backup.
+
+The app shows no other backup reminder. Top-up and deposit screens show none.
+Settings, then Cashu, shows a warning while the recovery phrase is in the
+"needs backup" state. Logout still warns about a key without a backup. An
+imported or restored secret gets no dialog. A new key or a new wallet gets its
+own dialog. A key or a recovery phrase that already exists when this version
+of the app first loads gets its dialog once, if its backup state is not
+confirmed.
 
 ## Back up your Nostr key separately
 

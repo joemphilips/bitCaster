@@ -41,6 +41,11 @@ site gets another language.
 | The daemon's record of each proof that it can spend | custody record | カストディ記録 |
 | Device credential that can open an encrypted copy of the user's secrets | passkey | パスキー |
 | Encrypted copy of the Nostr key and recovery phrase that a passkey opens | passkey copy | パスキーのコピー |
+| Live conversation of one market | market chat | チャット |
+| Trade comment shown in the market chat with its trade amount | super chat | スーパーチャット |
+| Trade comments ranked by trade amount | Top comments | トップコメント |
+| Party that runs bitCaster and moderates the market chat | operator | 運営者 |
+| One-time dialog that shows a new secret for backup | backup dialog | バックアップダイアログ |
 
 Do not replace settlement terms with resolution terms. Keep the result text
 available to assistive technology. Do not use an emoji as the only result cue.

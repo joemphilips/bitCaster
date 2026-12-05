@@ -762,6 +762,11 @@ a buy action or selected token from the price coordinate.
 It is not the complete order size or the user's payment. A `null` value means
 that the size is unknown. The endpoint retains up to 500 comments.
 It is not a complete comment archive.
+`tradeValueSubunits` gives the trade value of the order of the comment, in msat.
+`sort=top` returns Top comments, ranked by that value. A comment that an
+operator hid leaves every read. See
+[Market chat and comments](/technical/reference/market-chat/) for these
+fields and for the chat operations.
 An oracle resolution explanation is separate from paid trade comments.
 It does not supply a confirmed fill coordinate. See
 [reporting results](/technical/reference/resolution/).
