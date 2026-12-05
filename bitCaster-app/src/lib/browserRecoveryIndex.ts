@@ -9,8 +9,6 @@ import {
 } from "@bitcaster/client-sdk/recoveryIndexDocument";
 import {
   createRecoveryIndexEngineStore,
-  isRecoveryIndexRealm,
-  RECOVERY_INDEX_REALMS,
   type RecoveryIndexRealm,
   type RecoveryIndexStore,
 } from "@bitcaster/client-sdk/recoveryIndexEngine";
@@ -52,15 +50,8 @@ export type BrowserRecoveryIndexHandoff =
   /** The engine is unreachable or failed otherwise, or the document cannot be decoded. */
   | { readonly kind: "unavailable" };
 
-/** The realm of this build. A development build without one uses the local realm. */
-export function browserRecoveryIndexRealm(
-  env: { readonly VITE_RECOVERY_INDEX_REALM?: string; readonly DEV?: boolean } = import.meta.env,
-): RecoveryIndexRealm | null {
-  const value = env.VITE_RECOVERY_INDEX_REALM;
-  if (value === undefined || value === "")
-    return env.DEV === true ? RECOVERY_INDEX_REALMS.local : null;
-  return isRecoveryIndexRealm(value) ? value : null;
-}
+// The parent E2E suite imports the realm from this module path.
+export { browserRecoveryIndexRealm } from "./browserRecoveryIndexRealm";
 
 /**
  * The local keysets: each keyset with a counter cursor, in the form of its
