@@ -26,7 +26,6 @@ import { normalizeUrl } from "@/lib/url";
 import { MarketDetail } from "@/components/market-detail";
 import { InsufficientBalanceModal } from "@/components/shared/InsufficientBalanceModal";
 import { LoginModal } from "@/components/login/LoginModal";
-import { BackupSecretsReminderModal } from "@/components/shared/BackupSecretsReminderModal";
 import { TopUpOverlay } from "@/components/market-detail/TopUpOverlay";
 import { ParticipationScoreHelp } from "@/components/shared/ParticipationScoreHelp";
 import { db } from "@/stores/proof-db";
@@ -1491,7 +1490,6 @@ export function MarketDetailPage() {
   const [topUpReason, setTopUpReason] = useState<TopUpReason | null>(null);
   const [balanceAtCheck, setBalanceAtCheck] = useState<number | null>(0);
   const [showLogin, setShowLogin] = useState(false);
-  const [showBackupReminder, setShowBackupReminder] = useState(false);
   const [pendingTopUpComment, setPendingTopUpComment] = useState<string | undefined>();
   const [pendingTopUpIntent, setPendingTopUpIntent] = useState<PendingTopUpOrderIntent | null>(
     null,
@@ -2748,9 +2746,6 @@ export function MarketDetailPage() {
           default:
             assertNever(response.status);
         }
-        if (useSettingsStore.getState().signerBackupState === "needs_backup") {
-          setShowBackupReminder(true);
-        }
         loadMarket({ showLoading: false });
       } catch (e) {
         if (
@@ -3391,12 +3386,6 @@ export function MarketDetailPage() {
       )}
       {showLogin && (
         <LoginModal onClose={() => setShowLogin(false)} onLoggedIn={() => void handleLoggedIn()} />
-      )}
-      {showBackupReminder && (
-        <BackupSecretsReminderModal
-          onDismiss={() => setShowBackupReminder(false)}
-          onOpenSettings={() => navigate("/settings?category=nostr")}
-        />
       )}
     </>
   );

@@ -58,6 +58,7 @@ import { ownProfileImageUrl } from "@/lib/ownProfileImageUrl";
 import { browserWalletScopeIdFromMnemonic } from "@/lib/browserWalletProfile";
 import { useNostrLogout } from "@/hooks/useNostrLogout";
 import { NostrLogoutConfirmModal } from "@/components/shared/NostrLogoutConfirmModal";
+import { SecretBackupDialogs } from "@/components/shared/SecretBackupDialogs";
 import { LoginModal } from "@/components/login/LoginModal";
 import { useLoginDialogStore } from "@/stores/loginDialog";
 
@@ -430,6 +431,8 @@ function AppRoutes() {
           nostrIdentityRestored={nostrSignerReady}
         />
       )}
+      {/* Outside the route switch, so that a secret created in the wizard also gets its dialog. */}
+      <SecretBackupDialogs />
     </>
   );
 }

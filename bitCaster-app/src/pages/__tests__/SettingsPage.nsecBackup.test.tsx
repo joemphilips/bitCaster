@@ -195,7 +195,6 @@ describe("SettingsPage local Nostr-key backup", () => {
     useWalletStore.setState({
       mnemonic: "",
       walletBackupState: "none",
-      walletSeedReminderAcknowledgedScopeId: null,
       mints: [],
       mintConnectionStatuses: {},
       recoverFromMnemonic: initialRecoverFromMnemonic,
@@ -222,7 +221,6 @@ describe("SettingsPage local Nostr-key backup", () => {
       useWalletStore.setState({
         mnemonic: "",
         walletBackupState: "none",
-        walletSeedReminderAcknowledgedScopeId: null,
         recoverFromMnemonic: initialRecoverFromMnemonic,
       });
       usePendingTradesStore.setState({ byOrderId: {} });
@@ -235,57 +233,6 @@ describe("SettingsPage local Nostr-key backup", () => {
     setActiveBrowserWalletProfile("");
     window.localStorage.clear();
     delete (window as Window & { nostr?: unknown }).nostr;
-  });
-
-  it("records the wallet-scoped seed reminder only after reveal and restores it after reload", async () => {
-    const mnemonic = bip39.generate().join(" ");
-    const scopeId = browserWalletScopeIdFromMnemonic(mnemonic);
-    expect(scopeId).not.toBeNull();
-    useWalletStore.setState({
-      mnemonic,
-      walletBackupState: "needs_backup",
-      walletSeedReminderAcknowledgedScopeId: null,
-    });
-    setActiveBrowserWalletProfile(mnemonic);
-
-    await renderSettingsPage("cashu");
-
-    fireEvent.click(await screen.findByRole("button", { name: /view seed phrase/i }));
-    expect(useWalletStore.getState().walletSeedReminderAcknowledgedScopeId).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(useWalletStore.getState().walletSeedReminderAcknowledgedScopeId).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: /view seed phrase/i }));
-    fireEvent.click(screen.getByRole("button", { name: /i understand, show phrase/i }));
-
-    expect(useWalletStore.getState().walletSeedReminderAcknowledgedScopeId).toBe(scopeId);
-    expect(useWalletStore.getState().walletBackupState).toBe("needs_backup");
-    const persistedWallet = window.localStorage.getItem("bitcaster-wallet");
-    expect(persistedWallet).not.toBeNull();
-    const persistedState = JSON.parse(persistedWallet ?? "{}") as {
-      state?: { walletSeedReminderAcknowledgedScopeId?: string };
-    };
-    expect(persistedState.state?.walletSeedReminderAcknowledgedScopeId).toBe(scopeId);
-
-    useWalletStore.setState({
-      mnemonic: "",
-      walletBackupState: "none",
-      walletSeedReminderAcknowledgedScopeId: null,
-    });
-    window.localStorage.setItem("bitcaster-wallet", persistedWallet ?? "");
-    await rehydrateWalletStore();
-
-    expect(useWalletStore.getState().walletSeedReminderAcknowledgedScopeId).toBe(scopeId);
-    expect(useWalletStore.getState().walletBackupState).toBe("needs_backup");
-    expect(activeBrowserWalletScopeId()).toBe(scopeId);
-  });
-
-  it("does not record a seed reminder when no wallet seed exists", async () => {
-    await renderSettingsPage("cashu");
-
-    expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /view seed phrase/i })).not.toBeInTheDocument();
-    expect(useWalletStore.getState().walletSeedReminderAcknowledgedScopeId).toBeNull();
   });
 
   it("shows the backup controls only for a locally generated key", async () => {
@@ -685,7 +632,6 @@ describe("SettingsPage wallet replacement", () => {
     useWalletStore.setState({
       mnemonic: "",
       walletBackupState: "none",
-      walletSeedReminderAcknowledgedScopeId: null,
     });
     window.localStorage.setItem("bitcaster-wallet", persistedWallet ?? "");
     await rehydrateWalletStore();
@@ -846,7 +792,6 @@ describe("SettingsPage explicit wallet setup", () => {
     useWalletStore.setState({
       mnemonic: "",
       walletBackupState: "none",
-      walletSeedReminderAcknowledgedScopeId: null,
       mints: [],
       mintConnectionStatuses: {},
       setupComplete: false,

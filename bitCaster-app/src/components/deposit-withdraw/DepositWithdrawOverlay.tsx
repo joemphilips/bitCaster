@@ -1,7 +1,5 @@
 import type { ReactNode } from "react";
 import type { DepositWithdrawMode } from "@/types/deposit-withdraw";
-import { useEffect, useState } from "react";
-import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import { useDepositWithdrawState } from "@/pages/useDepositWithdrawState";
 import { DepositWithdraw } from "./DepositWithdraw";
@@ -13,8 +11,6 @@ import { PaymentRequestDisplay } from "./PaymentRequestDisplay";
 import { SuccessView } from "./SuccessView";
 import { amountToNumber } from "@bitcaster/client-sdk/proofSelection";
 import { formatAmount } from "@/lib/formatAmount";
-import { activeBrowserWalletScopeId } from "@/lib/browserWalletProfile";
-import { useWalletStore } from "@/stores/wallet";
 import { NativeDialog } from "@/components/shared/NativeDialog";
 
 interface DepositWithdrawOverlayProps {
@@ -24,22 +20,7 @@ interface DepositWithdrawOverlayProps {
 
 export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlayProps) {
   const { t } = useTranslation();
-  const navigate = useNavigate();
   const state = useDepositWithdrawState(mode, onClose);
-  const walletMnemonic = useWalletStore((s) => s.mnemonic);
-  const walletSeedReminderAcknowledgedScopeId = useWalletStore(
-    (s) => s.walletSeedReminderAcknowledgedScopeId,
-  );
-  const hasWalletSeed = walletMnemonic.trim().length > 0;
-  const walletSeedReminderAcknowledged =
-    walletSeedReminderAcknowledgedScopeId !== null &&
-    walletSeedReminderAcknowledgedScopeId === activeBrowserWalletScopeId();
-  const [backupWarningDismissed, setBackupWarningDismissed] = useState(false);
-  const showBackupWarning =
-    mode === "deposit" &&
-    hasWalletSeed &&
-    !walletSeedReminderAcknowledged &&
-    !backupWarningDismissed;
   const canDismiss = state.currentView !== "melt-confirm" || !state.meltIsPaying;
   const dialog = (children: (dismiss: () => void) => ReactNode) => (
     <NativeDialog
@@ -50,14 +31,6 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
       {children}
     </NativeDialog>
   );
-
-  useEffect(() => {
-    setBackupWarningDismissed(false);
-  }, [mode, walletMnemonic]);
-
-  const dismissBackupWarning = () => {
-    setBackupWarningDismissed(true);
-  };
 
   const fixedErrorBanner = state.error ? (
     <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[80] bg-red-900/90 border border-red-700 text-red-200 text-sm px-4 py-2 rounded-xl max-w-sm text-center">
@@ -71,31 +44,6 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
       className="rounded-xl border border-red-700 bg-red-900/90 px-4 py-2 text-center text-sm text-red-200"
     >
       {state.error}
-    </div>
-  ) : null;
-
-  const depositReminder = showBackupWarning ? (
-    <div
-      data-testid="deposit-seed-reminder"
-      className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-100"
-    >
-      <p className="font-medium">{t("backupSecrets.depositWarning")}</p>
-      <div className="mt-3 flex gap-2">
-        <button
-          type="button"
-          onClick={() => navigate("/settings?category=cashu")}
-          className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
-        >
-          {t("backupSecrets.backupNow")}
-        </button>
-        <button
-          type="button"
-          onClick={dismissBackupWarning}
-          className="rounded-lg border border-amber-300 px-3 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 dark:border-amber-700 dark:text-amber-100 dark:hover:bg-amber-900/70"
-        >
-          {t("backupSecrets.later")}
-        </button>
-      </div>
     </div>
   ) : null;
 
@@ -195,7 +143,6 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
       <DepositWithdraw
         mode={state.mode}
         currentView={state.currentView as Parameters<typeof DepositWithdraw>[0]["currentView"]}
-        depositReminder={depositReminder}
         statusMessage={statusMessage}
         mints={state.mints}
         selectedMintId={state.selectedMintId}
