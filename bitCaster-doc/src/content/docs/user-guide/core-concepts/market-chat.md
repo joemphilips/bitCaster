@@ -5,7 +5,7 @@ sidebar:
   order: 6
 ---
 
-Each market has a chat. Anyone can read it without signing in. To send a message, you need a wallet and a small Participation Score balance, currently 10 Score (10 sats). Participation Score is the anti-spam balance that orders also use. Sending does not spend it. If your balance is too low, the app buys the missing Score from your wallet and then sends the message. Score is not refundable.
+Each market has a chat. Anyone can read it without signing in. To send a message, you need a wallet and a small Participation Score balance, currently 10 Score (10 sats). Participation Score is the anti-spam balance that orders also use. Sending does not spend it. If your balance is too low, the app buys the missing Score from your wallet and then sends the message. If your wallet cannot pay, the app asks you to top up first, as for an order. Score is not refundable.
 
 Treat the chat as conversation, not as a record. It keeps only the newest 256 messages, and a server failure can lose about the last 30 seconds of messages. The chat stays open after the market closes, so you can still talk about the result.
 
