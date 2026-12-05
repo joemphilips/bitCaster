@@ -223,14 +223,17 @@ export const useSettingsStore = create<SettingsStoreState>()(
     }),
     {
       name: "bitcaster-settings",
-      // A build before the backup dialog stores no dialog flag. Its key is not
-      // new, so it gets no dialog. Keep the storage version: a rollback to that
-      // build must still read this state. An unreadable key gives null.
+      // A build before the backup dialog stores no dialog flag. A confirmed key
+      // gets no dialog; another key gets it once at this load. Keep the storage
+      // version: a rollback to that build must still read this state.
       merge: (persisted, current) => {
         if (typeof persisted !== "object" || persisted === null) return current;
         const stored = persisted as Partial<SettingsStoreState>;
         if ("signerBackupDialogShownPubkey" in stored) return { ...current, ...stored };
-        const publicKey = resolveNsecIdentity(stored.nsecSecret)?.publicKey ?? null;
+        const publicKey =
+          stored.signerBackupState === "confirmed"
+            ? (resolveNsecIdentity(stored.nsecSecret)?.publicKey ?? null)
+            : null;
         return { ...current, ...stored, signerBackupDialogShownPubkey: publicKey };
       },
       partialize: (state) => ({

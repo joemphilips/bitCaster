@@ -27,6 +27,8 @@ import { MarketDetail } from "@/components/market-detail";
 import { InsufficientBalanceModal } from "@/components/shared/InsufficientBalanceModal";
 import { LoginModal } from "@/components/login/LoginModal";
 import { TopUpOverlay } from "@/components/market-detail/TopUpOverlay";
+import { MarketChatPanel } from "@/components/market-detail/MarketChatPanel";
+import { superChatOutcomes } from "@/components/market-detail/commentTradePresentation";
 import { ParticipationScoreHelp } from "@/components/shared/ParticipationScoreHelp";
 import { db } from "@/stores/proof-db";
 import { useShareMarket } from "@/components/market-detail/useShareMarket";
@@ -62,7 +64,7 @@ import {
 } from "@/lib/outcomeSets";
 import { useMarketStatusLive } from "@/hooks/useMarketStatusLive";
 import { useMarketTradeRecovery, type SubmittedTradeOrder } from "@/hooks/useMarketTradeRecovery";
-import { useMarketDetailSnapshots } from "@/hooks/useMarketDetailSnapshots";
+import { useMarketDetailSnapshots, useMarketTopComments } from "@/hooks/useMarketDetailSnapshots";
 import { mergeMarketFundingObservation } from "@/lib/marketFunding";
 import {
   applyConfirmedTradeDelta,
@@ -2000,6 +2002,7 @@ export function MarketDetailPage() {
     };
   }, [id, market?.id, isCurrentRoute, loadMarket]);
 
+  const topComments = useMarketTopComments(market);
   useMarketDetailSnapshots({
     market: market?.id === currentRouteId ? market : null,
     timeframe: chartTimeframe,
@@ -2942,6 +2945,18 @@ export function MarketDetailPage() {
     });
   }, [invalidateProtectedTradeAttempt, market, nostrSignerMode]);
 
+  // Chat stays open after the market closes, so it skips the order acceptance check.
+  const handleChatWalletRequired = useCallback(async () => {
+    if (nostrSignerMode === "none") {
+      setShowLogin(true);
+      return;
+    }
+    const result = await createImplicitWalletAndNostrIdentity();
+    if (!result.ok) throw new Error(result.error ?? "Could not create wallet");
+    // A new identity changes quote ownership, as after a login.
+    invalidateProtectedTradeAttempt();
+  }, [invalidateProtectedTradeAttempt, nostrSignerMode]);
+
   const handleLoggedIn = useCallback(async () => {
     const routeId = currentRouteId;
     const generation = routeGenerationRef.current;
@@ -3328,6 +3343,18 @@ export function MarketDetailPage() {
           setTradeSide(side);
         }}
         onRelatedMarketClick={handleRelatedMarketClick}
+        topComments={topComments.comments}
+        topCommentsUnavailable={topComments.unavailable}
+        chatPanel={
+          <MarketChatPanel
+            key={market.id}
+            conditionId={market.id}
+            superChats={market.comments}
+            outcomes={superChatOutcomes(market)}
+            walletReady={walletReady}
+            onWalletRequired={handleChatWalletRequired}
+          />
+        }
         walletReady={walletReady}
         onWalletRequired={handleWalletRequired}
         onTopUpRequired={handleTradingPanelTopUp}

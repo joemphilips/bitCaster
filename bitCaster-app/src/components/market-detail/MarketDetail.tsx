@@ -11,6 +11,7 @@ import { OrderBookSection } from "./OrderBookSection";
 import { ResolutionInfo } from "./ResolutionInfo";
 import { RelatedMarkets } from "./RelatedMarkets";
 import { CommentSection } from "./CommentSection";
+import { superChatOutcomes } from "./commentTradePresentation";
 import { canonicalizeOutcomeSet } from "@/lib/outcomeSets";
 import { marketResolutionState } from "@/lib/marketResolution";
 import { deriveExecutableOrderBook } from "./orderBookViewModel";
@@ -114,6 +115,9 @@ export function MarketDetail({
   onCancelQuoteRefresh,
   onShare,
   onLoadMoreComments,
+  topComments = [],
+  topCommentsUnavailable = false,
+  chatPanel,
   onRelatedMarketClick,
   onTradeSideChange,
   tradeTab: controlledTradeTab,
@@ -317,6 +321,8 @@ export function MarketDetail({
               disabledNumeric={market.type === "numeric"}
             />
 
+            {chatPanel}
+
             {/* Order Book. Live state is display-only; the engine preview owns
                 FOK execution authority. Closed markets render the last book. */}
             {market.type === "yesno" && (
@@ -392,8 +398,10 @@ export function MarketDetail({
             )}
             <RelatedMarkets markets={market.relatedMarkets} onMarketClick={onRelatedMarketClick} />
             <CommentSection
-              comments={market.comments}
-              unavailable={market.commentsUnavailable}
+              conditionId={market.id}
+              comments={topComments}
+              unavailable={topCommentsUnavailable}
+              outcomes={superChatOutcomes(market)}
               onLoadMoreComments={onLoadMoreComments}
             />
           </div>

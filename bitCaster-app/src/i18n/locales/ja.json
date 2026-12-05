@@ -455,11 +455,40 @@
     "attemptFeeNotice": "この試行で確認した手数料です。この金額は支払い済み手数料を示すものではありません。約定がなくても準備・返金手数料がかかる場合があります。"
   },
   "comment": {
-    "title": "コメント",
+    "title": "トップコメント",
     "noComments": "まだコメントがありません。トレードするとコメントできます！",
     "unavailable": "現在コメントを読み込めません。",
     "loadMore": "さらにコメントを表示",
     "copyAuthorNpub": "{{name}}のNostr IDをコピー"
+  },
+  "chat": {
+    "title": "チャット",
+    "pinned": "ピン留めされたメッセージ",
+    "operator": "運営",
+    "messageLabel": "チャットメッセージ",
+    "placeholder": "メッセージを入力",
+    "empty": "まだメッセージがありません。",
+    "unavailable": "現在チャットを読み込めません。",
+    "tooLong": "メッセージを{{limit}}文字以内に短くしてください。現在{{length}}文字です。",
+    "sendFailed": "メッセージは送信されていません。",
+    "scoreStillRequired": "Participation Score がチャットの最低値に届いていません。メッセージは送信されていません。",
+    "scorePurchaseFailed": "Participation Score の購入が完了しませんでした。メッセージは送信されていません。",
+    "rateLimited_other": "{{count}}秒後に再送信できます。",
+    "rateLimitedSoon": "送信が早すぎます。少し待ってから送信してください。",
+    "muted": "チャットにメッセージを送信できません。",
+    "invalid": "このメッセージは送信できません。",
+    "moderation": {
+      "menu": "管理",
+      "hide": "非表示",
+      "pin": "ピン留め",
+      "unpin": "ピン留めを外す",
+      "mute": "ミュート",
+      "muteConfirm": "この投稿者をすべてのチャットでミュートしますか？",
+      "operatorRequired": "この操作は運営のみが行えます。",
+      "stale": "先に別の変更が適用されました。もう一度お試しください。",
+      "pinLimit": "ピン留めは8件までです。先に1件外してください。",
+      "failed": "操作は完了しませんでした。"
+    }
   },
   "portfolio": {
     "title": "ポートフォリオ",

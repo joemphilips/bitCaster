@@ -1,6 +1,6 @@
 import { collectCtfListing, CTF_LISTING_PAGE_SIZE } from "@bitcaster/client-sdk/ctfListing";
 import type { CurrentOdds, LatestConfirmedTrade, Market, FilterState } from "@/types/market";
-import type { MarketDetail, OrderBook, Order, PriceHistory } from "@/types/market-detail";
+import type { Comment, MarketDetail, OrderBook, Order, PriceHistory } from "@/types/market-detail";
 import type { MarketSort } from "@/hooks/useMarketSort";
 import type { components } from "@/generated/api";
 import {
@@ -754,24 +754,31 @@ export async function fetchMarketComments(
   }).getMarketComments(conditionId, options);
 }
 
+/** The author name shown until the author's profile name loads. */
+export function commentAuthorFallbackName(pubkey: string): string {
+  return `${pubkey.slice(0, 8)}…${pubkey.slice(-8)}`;
+}
+
+export function marketCommentsFromResponse(response: MarketCommentsResponse): Comment[] {
+  return response.comments.map((comment) => ({
+    id: comment.commentId,
+    userId: comment.authorPubkey,
+    userDisplayName: commentAuthorFallbackName(comment.authorPubkey),
+    userAvatarUrl: undefined,
+    content: comment.content,
+    timestamp: comment.createdAt,
+    trade: comment.trade,
+    tradeValueSubunits: comment.tradeValueSubunits ?? null,
+    likeCount: 0,
+    isLiked: false,
+  }));
+}
+
 export function applyMarketComments(
   market: MarketDetail,
   response: MarketCommentsResponse,
 ): MarketDetail {
-  return {
-    ...market,
-    comments: response.comments.map((comment) => ({
-      id: comment.commentId,
-      userId: comment.authorPubkey,
-      userDisplayName: `${comment.authorPubkey.slice(0, 8)}…${comment.authorPubkey.slice(-8)}`,
-      userAvatarUrl: undefined,
-      content: comment.content,
-      timestamp: comment.createdAt,
-      trade: comment.trade,
-      likeCount: 0,
-      isLiked: false,
-    })),
-  };
+  return { ...market, comments: marketCommentsFromResponse(response) };
 }
 
 export function priceNumeratorToPercent(price: number, divisibility: number): number {

@@ -108,6 +108,24 @@ export async function planParticipationScoreTopUpFromWallet(
   }
 }
 
+/**
+ * Plan an exact purchase: the shortfall only, with no buffer, and never more
+ * than `maxTopUpScore`. Market chat uses it with the shortfall that its 402
+ * refusal reported, so Score spent after the refusal is not bought again.
+ */
+export function planExactParticipationScoreTopUp(
+  score: ParticipationScoreLike,
+  requiredScore: number,
+  maxTopUpScore: number,
+): ParticipationScoreTopUpPlan {
+  if (!Number.isSafeInteger(maxTopUpScore) || maxTopUpScore <= 0) {
+    throw new Error('Participation Score purchase maximum is invalid.')
+  }
+  const plan = planParticipationScoreTopUp(score, requiredScore)
+  if (plan.kind !== 'needs-top-up') return plan
+  return { ...plan, topUpScore: Math.min(plan.deficitScore, maxTopUpScore) }
+}
+
 /** Mirror the engine tariff of one rule. Use the rule ID that the charge recorded. */
 export function calculateSettlementCapabilityTariff(
   ruleId: SettlementCapabilityTariffRuleId,

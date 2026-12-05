@@ -38,6 +38,7 @@ describe("contract regeneration outputs", () => {
       "MarketChatMessage",
       "tradeValueSubunits",
       "MarketChatScoreRequiredProblem",
+      "operatorSubjects",
     ]);
   });
 
@@ -45,6 +46,7 @@ describe("contract regeneration outputs", () => {
     expectNames(generatedFiles[csharpApi], [
       "class MarketChatMessage",
       "class MarketChatRoomResponse",
+      "OperatorSubjects",
       "class SendMarketChatMessageRequest",
       "class ChangeMarketChatMuteRequest",
       "TradeValueSubunits",

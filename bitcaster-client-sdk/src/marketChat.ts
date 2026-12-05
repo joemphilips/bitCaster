@@ -21,6 +21,31 @@ export interface MarketChatBatch {
 /** The room keeps the newest 256 regular messages. */
 export const MARKET_CHAT_ROOM_MESSAGES_MAX = 256
 const MARKET_CHAT_PINS_MAX = 8
+const MARKET_CHAT_OPERATOR_SUBJECTS_MAX = 16
+// The contract `AccountSubject`.
+const ACCOUNT_SUBJECT = /^[!-~]{1,256}$/
+const NIP98_SIGNER_PUBLIC_KEY = /^[0-9a-f]{64}$/
+
+/**
+ * With NIP-98 authentication, the account subject is the signer public key as
+ * 64 lowercase hexadecimal characters. Null when the value is not such a key.
+ */
+export function nip98AccountSubject(signerPublicKey: string | null | undefined): string | null {
+  const subject = signerPublicKey?.trim().toLowerCase()
+  return subject !== undefined && NIP98_SIGNER_PUBLIC_KEY.test(subject) ? subject : null
+}
+
+/**
+ * True when the NIP-98 signer is in the operator list of the room read. Use it
+ * only to select the operator controls: the server authorizes each request.
+ */
+export function isMarketChatOperator(
+  room: Pick<MarketChatRoomView, 'operatorSubjects'>,
+  signerPublicKey: string | null | undefined,
+): boolean {
+  const subject = nip98AccountSubject(signerPublicKey)
+  return subject !== null && room.operatorSubjects.includes(subject)
+}
 
 export type MarketChatRefusal =
   | { kind: 'score-required'; minimumScore: number; balance: number }
@@ -89,42 +114,93 @@ function scoreRequiredRefusal(detail: string): MarketChatRefusal | null {
   }
 }
 
+/** The contract `MarketChatText` allows at most this many Unicode code points. */
+export const MARKET_CHAT_TEXT_MAX_CODE_POINTS = 280
+
+export type MarketChatTextProblem =
+  | { kind: 'blank' }
+  /** `length` is in Unicode code points. */
+  | { kind: 'too-long'; length: number }
+  | { kind: 'control-character' }
+
+/**
+ * Check text against the contract `MarketChatText`: 1 to 280 Unicode code
+ * points, at least one character that is not white space, and no control
+ * character. Null when the text is valid.
+ */
+export function validateMarketChatText(text: string): MarketChatTextProblem | null {
+  const length = [...text].length
+  if (length > MARKET_CHAT_TEXT_MAX_CODE_POINTS) return { kind: 'too-long', length }
+  if (text.trim() === '') return { kind: 'blank' }
+  if (/\p{Cc}/u.test(text)) return { kind: 'control-character' }
+  return null
+}
+
 /** One message to send. A retry of the same message sends the same draft. */
 export interface MarketChatDraft {
   readonly clientMessageId: string
   readonly text: string
+  /**
+   * True after a Score purchase for this draft started. A send of this draft
+   * never buys Score again, so one message buys Score at most once.
+   */
+  readonly scorePurchased: boolean
 }
 
 /** Each new message gets a new random lowercase UUID as its client message ID. */
 export function createMarketChatDraft(text: string): MarketChatDraft {
-  return { clientMessageId: globalThis.crypto.randomUUID(), text }
+  return { clientMessageId: globalThis.crypto.randomUUID(), text, scorePurchased: false }
 }
 
 export interface MarketChatScorePurchaseRequest {
+  /**
+   * `purchase`: buy at most `neededScore`. `reconcile`: the draft already
+   * started a payment, so only finish a stored earlier payment. Never select
+   * proofs or start a payment in this mode.
+   */
+  mode: 'purchase' | 'reconcile'
   /** `minimumScore - balance`, always a positive safe integer. */
   neededScore: number
   minimumScore: number
   balance: number
 }
 
-/** Buys Score for the signer of the chat send. Resolve only after the engine credited it. */
-export type MarketChatScorePurchase = (request: MarketChatScorePurchaseRequest) => Promise<void>
+/**
+ * Buys Score for the signer of the chat send. Resolve only after the engine
+ * credited it. Check `signal` before any funds operation starts. After a
+ * payment starts, let it finish. Throw `MarketChatScoreNotPurchased` only
+ * when no payment started. In `reconcile` mode, throw when no earlier payment
+ * was credited.
+ */
+export type MarketChatScorePurchase = (
+  request: MarketChatScorePurchaseRequest,
+  signal?: AbortSignal,
+) => Promise<void>
 
-/** The message was not sent. Keep `draft` to show its text and to retry with its ID. */
+/** A purchase failure that proves that no payment started. */
+export class MarketChatScoreNotPurchased extends Error {
+  constructor(cause: unknown) {
+    super('Market chat Score purchase did not start a payment', { cause })
+    this.name = 'MarketChatScoreNotPurchased'
+  }
+}
+
+/**
+ * The message was not sent. Retry with `draft`: it keeps the client message ID
+ * and records whether this message already bought Score.
+ */
 export class MarketChatSendFailed extends Error {
   readonly draft: MarketChatDraft
-  readonly scorePurchased: boolean
 
-  constructor(draft: MarketChatDraft, scorePurchased: boolean, cause: unknown) {
+  constructor(draft: MarketChatDraft, cause: unknown) {
     super('Market chat message was not sent', { cause })
     this.name = 'MarketChatSendFailed'
     this.draft = draft
-    this.scorePurchased = scorePurchased
   }
 }
 
 export interface SendMarketChatWithScorePurchaseOptions {
-  /** Each send gets the signal, so a cancel during the wait stops the resend. */
+  /** Each send, the purchase, and the rate-limit wait get the signal. */
   signal?: AbortSignal
   /** Called when a resend after the purchase waits for its `Retry-After`. */
   onRateLimitWait?: (retryAfterSeconds: number) => void
@@ -132,10 +208,12 @@ export interface SendMarketChatWithScorePurchaseOptions {
 
 /**
  * Send one message. On 402 `market-chat-score-required`, buy the missing Score
- * once, then resend. The 402 attempt counts against the subject rate limit, so
- * a 429 on that resend waits for `Retry-After` and resends once more. Every
- * attempt uses the client message ID of the draft. Any other failure, a second
- * 402 included, throws `MarketChatSendFailed` and buys nothing more.
+ * once, then resend. A draft that already started a payment buys nothing more:
+ * its 402 only reconciles that payment, then resends, or fails the send when
+ * nothing was credited. The 402 attempt counts against the subject rate
+ * limit, so a 429 on that resend waits for `Retry-After` and resends once
+ * more. Every attempt uses the client message ID of the draft. Any other
+ * failure throws `MarketChatSendFailed` and buys nothing more.
  */
 export async function sendMarketChatMessageWithScorePurchase(
   client: Pick<BitcasterEngineClient, 'sendMarketChatMessage'>,
@@ -144,18 +222,10 @@ export async function sendMarketChatMessageWithScorePurchase(
   purchaseScore: MarketChatScorePurchase,
   options: SendMarketChatWithScorePurchaseOptions = {},
 ): Promise<MarketChatMessage> {
-  const send = () => client.sendMarketChatMessage(conditionId, draft, options.signal)
-  let scorePurchased = false
-  try {
-    try {
-      return await send()
-    } catch (error) {
-      const refusal = error instanceof MarketChatError ? error.refusal : null
-      if (refusal?.kind !== 'score-required') throw error
-      const { minimumScore, balance } = refusal
-      await purchaseScore({ neededScore: minimumScore - balance, minimumScore, balance })
-      scorePurchased = true
-    }
+  const { signal } = options
+  let current = draft
+  const send = () => client.sendMarketChatMessage(conditionId, current, signal)
+  const resend = async () => {
     try {
       return await send()
     } catch (error) {
@@ -163,12 +233,61 @@ export async function sendMarketChatMessageWithScorePurchase(
       const seconds = refusal?.kind === 'rate-limited' ? refusal.retryAfterSeconds : null
       if (seconds === null) throw error
       options.onRateLimitWait?.(seconds)
-      await new Promise((resolve) => setTimeout(resolve, seconds * 1_000))
+      await abortableDelay(seconds * 1_000, signal)
     }
     return await send()
-  } catch (error) {
-    throw new MarketChatSendFailed(draft, scorePurchased, error)
   }
+  try {
+    try {
+      return await send()
+    } catch (error) {
+      const refusal = error instanceof MarketChatError ? error.refusal : null
+      if (refusal?.kind !== 'score-required') throw error
+      signal?.throwIfAborted()
+      const { minimumScore, balance } = refusal
+      const request = { neededScore: minimumScore - balance, minimumScore, balance }
+      if (current.scorePurchased) {
+        // The earlier payment can be spent but not yet credited. Finish it only.
+        try {
+          await purchaseScore({ ...request, mode: 'reconcile' }, signal)
+        } catch {
+          throw error
+        }
+      } else {
+        try {
+          await purchaseScore({ ...request, mode: 'purchase' }, signal)
+        } catch (purchaseError) {
+          // A payment can be in flight, so only a proven no-payment leaves the draft free to buy.
+          if (!(purchaseError instanceof MarketChatScoreNotPurchased)) {
+            current = { ...current, scorePurchased: true }
+          }
+          throw purchaseError
+        }
+        current = { ...current, scorePurchased: true }
+      }
+    }
+    return await resend()
+  } catch (error) {
+    throw new MarketChatSendFailed(current, error)
+  }
+}
+
+function abortableDelay(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason)
+      return
+    }
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal!.reason)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 /** The hub methods that a follower uses. A SignalR `HubConnection` has them. */
@@ -184,6 +303,8 @@ export interface MarketChatRoomView {
   messages: readonly MarketChatMessage[]
   pins: readonly MarketChatMessage[]
   hiddenMessageIds: ReadonlySet<string>
+  /** The account subjects of the operators, from the last room read. */
+  operatorSubjects: readonly string[]
 }
 
 export interface MarketChatFollowerOptions {
@@ -245,7 +366,12 @@ export class MarketChatFollower {
       .sort((a, b) => compareServerTime(a.acceptedAt, a.messageId, b.acceptedAt, b.messageId))
       .slice(-MARKET_CHAT_ROOM_MESSAGES_MAX)
     const pins = (this.batchPins ?? this.room.pins).filter((pin) => !this.hidden.has(pin.messageId))
-    return { messages, pins, hiddenMessageIds: new Set(this.hidden) }
+    return {
+      messages,
+      pins,
+      hiddenMessageIds: new Set(this.hidden),
+      operatorSubjects: this.room.operatorSubjects,
+    }
   }
 
   private async joinAndRead(): Promise<void> {
@@ -270,10 +396,21 @@ export class MarketChatFollower {
     }
     if (batch.conditionId !== this.options.conditionId) return
     for (const message of batch.messages) this.batchMessages.set(message.messageId, message)
+    this.keepNewestBatchMessages()
     for (const id of batch.hiddenMessageIds) this.hidden.add(id)
     // Pins from a batch since the join are at least as new as the read result.
     if (batch.pins !== null) this.batchPins = batch.pins
     this.emit()
+  }
+
+  // Bound the state of a long session. After a hide, the view can then show
+  // fewer than 256 messages until the next read.
+  private keepNewestBatchMessages(): void {
+    if (this.batchMessages.size <= MARKET_CHAT_ROOM_MESSAGES_MAX) return
+    const newest = [...this.batchMessages.values()]
+      .sort((a, b) => compareServerTime(a.acceptedAt, a.messageId, b.acceptedAt, b.messageId))
+      .slice(-MARKET_CHAT_ROOM_MESSAGES_MAX)
+    this.batchMessages = new Map(newest.map((message) => [message.messageId, message]))
   }
 
   private emit(): void {
@@ -292,7 +429,19 @@ export function decodeMarketChatRoomResponse(
     conditionId,
     messages: chatMessages(room.messages, MARKET_CHAT_ROOM_MESSAGES_MAX),
     pins: chatMessages(room.pins, MARKET_CHAT_PINS_MAX),
+    operatorSubjects: operatorSubjects(room.operatorSubjects),
   }
+}
+
+function operatorSubjects(value: unknown): string[] {
+  if (
+    !Array.isArray(value) ||
+    value.length > MARKET_CHAT_OPERATOR_SUBJECTS_MAX ||
+    !value.every((subject) => typeof subject === 'string' && ACCOUNT_SUBJECT.test(subject))
+  ) {
+    throw new Error('market chat operator subjects are malformed')
+  }
+  return [...value]
 }
 
 export function decodeMarketChatBatch(value: unknown): MarketChatBatch {
@@ -307,7 +456,7 @@ export function decodeMarketChatBatch(value: unknown): MarketChatBatch {
   }
   return {
     conditionId: batch.conditionId,
-    messages: chatMessages(batch.messages, Number.MAX_SAFE_INTEGER),
+    messages: chatMessages(batch.messages, MARKET_CHAT_ROOM_MESSAGES_MAX),
     hiddenMessageIds: hidden,
     pins: batch.pins === null ? null : chatMessages(batch.pins, MARKET_CHAT_PINS_MAX),
   }

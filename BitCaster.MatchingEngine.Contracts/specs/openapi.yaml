@@ -5041,7 +5041,7 @@ components:
     MarketChatRoomResponse:
       type: object
       additionalProperties: false
-      required: [conditionId, messages, pins]
+      required: [conditionId, messages, pins, operatorSubjects]
       properties:
         conditionId:
           type: string
@@ -5057,6 +5057,15 @@ components:
           items:
             $ref: '#/components/schemas/MarketChatMessage'
           description: The pinned messages, oldest pin first. A pinned message can also be in `messages`.
+        operatorSubjects:
+          type: array
+          maxItems: 16
+          items:
+            $ref: '#/components/schemas/AccountSubject'
+          description: >
+            The account subjects of the operators. The list is public and can
+            be empty. A client uses it only to select the operator controls;
+            the server authorizes each operator request.
 
     SendMarketChatMessageRequest:
       type: object

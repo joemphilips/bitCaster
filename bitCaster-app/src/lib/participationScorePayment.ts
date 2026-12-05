@@ -15,7 +15,10 @@ import { captureBrowserMintPersistenceContext } from "@/lib/cashu";
 import { resolveCreatorPubkey } from "@/lib/identityOps";
 import { getParticipationScore, type ParticipationScoreResponse } from "@/lib/markets";
 import { useSettingsStore } from "@/stores/settings";
-import { planParticipationScoreTopUpFromWallet } from "@bitcaster/client-sdk/participationScore";
+import {
+  planExactParticipationScoreTopUp,
+  planParticipationScoreTopUpFromWallet,
+} from "@bitcaster/client-sdk/participationScore";
 
 export interface ParticipationScorePaymentResult {
   paymentId: string;
@@ -45,12 +48,14 @@ export type ParticipationScorePreflightResult =
       paymentId: string;
     };
 
-export async function ensureParticipationScoreForNextMatch(input: {
-  mintUrl: string;
-  paymentId?: string;
-  requiredScore: number;
-}): Promise<ParticipationScorePreflightResult> {
-  if (!input.mintUrl) {
+interface PaymentTarget {
+  readonly mintUrl: string;
+  readonly accountSubject: string;
+  readonly context: ReturnType<typeof captureBrowserMintPersistenceContext>;
+}
+
+function paymentTarget(mintUrl: string): PaymentTarget {
+  if (!mintUrl) {
     throw new Error("Select an active mint before paying Participation Score.");
   }
   const settings = useSettingsStore.getState();
@@ -60,10 +65,20 @@ export async function ensureParticipationScoreForNextMatch(input: {
     nostrProfilePubkey: settings.nostrProfile?.pubkey,
   });
   if (!accountSubject) throw new Error("The active wallet identity is unavailable.");
-  const context = captureBrowserMintPersistenceContext();
+  return { mintUrl, accountSubject, context: captureBrowserMintPersistenceContext() };
+}
+
+/**
+ * Finish the stored earlier payment, if any, and read the Score. This never
+ * selects proofs. `credited` is true when the stored payment is now credited.
+ */
+async function reconcileStoredPayment(
+  target: PaymentTarget,
+): Promise<{ score: ParticipationScoreResponse; credited: boolean }> {
+  const { mintUrl, accountSubject, context } = target;
   const pointer = await readBrowserParticipationScoreDeliveryPointer({
     accountSubject,
-    mintUrl: input.mintUrl,
+    mintUrl,
     context,
   });
   let creditedPointer = null as typeof pointer;
@@ -71,7 +86,7 @@ export async function ensureParticipationScoreForNextMatch(input: {
     const current = await reconcileBrowserParticipationScoreDeliveryIfPresent({
       deliveryId: pointer.deliveryId,
       accountSubject,
-      mintUrl: input.mintUrl,
+      mintUrl,
     });
     if (current !== null && current.progress !== "credited") {
       throw new Error("Participation Score delivery is pending authoritative credit.");
@@ -88,17 +103,53 @@ export async function ensureParticipationScoreForNextMatch(input: {
     await clearBrowserParticipationScoreDeliveryPointer({
       pointer: creditedPointer,
       accountSubject,
-      mintUrl: input.mintUrl,
+      mintUrl,
       context,
     });
   }
+  return { score, credited: creditedPointer !== null };
+}
+
+/**
+ * Finish a stored earlier payment only, for example after its delivery status
+ * read failed. This never selects proofs or starts a payment. True when that
+ * payment is now credited.
+ */
+export async function reconcileParticipationScorePayment(input: {
+  mintUrl: string;
+}): Promise<boolean> {
+  return (await reconcileStoredPayment(paymentTarget(input.mintUrl))).credited;
+}
+
+export async function ensureParticipationScoreForNextMatch(input: {
+  mintUrl: string;
+  paymentId?: string;
+  requiredScore: number;
+  /** Buy only the shortfall, with no buffer, and at most this many Score units. */
+  exactMaxScore?: number;
+  /** Checked before any funds operation starts. A started payment is never abandoned. */
+  signal?: AbortSignal;
+  /** Called once a payment can start, before the delivery pointer claim. */
+  onPaymentStart?: () => void;
+}): Promise<ParticipationScorePreflightResult> {
+  input.signal?.throwIfAborted();
+  const target = paymentTarget(input.mintUrl);
+  const { accountSubject, context } = target;
+  const { score } = await reconcileStoredPayment(target);
   // The order reserved its source proofs before this preflight, so the
   // payable Score excludes the order's own funds.
-  const plan = await planParticipationScoreTopUpFromWallet(score, input.requiredScore, () =>
-    readBrowserParticipationScorePayableScore(input.mintUrl),
-  );
+  const plan =
+    input.exactMaxScore === undefined
+      ? await planParticipationScoreTopUpFromWallet(score, input.requiredScore, () =>
+          readBrowserParticipationScorePayableScore(input.mintUrl),
+        )
+      : planExactParticipationScoreTopUp(score, input.requiredScore, input.exactMaxScore);
   if (plan.kind === "disabled") return { kind: "disabled", score };
   if (plan.kind === "sufficient") return { kind: "sufficient", score };
+  // The wallet must pay the shortfall, or the smaller exact purchase.
+  const requiredSats = Math.min(plan.deficitScore, plan.topUpScore);
+  input.signal?.throwIfAborted();
+  input.onPaymentStart?.();
   const candidatePaymentId = input.paymentId ?? crypto.randomUUID();
   const claimed = await claimBrowserParticipationScoreDeliveryPointer({
     deliveryId: candidatePaymentId,
@@ -139,9 +190,9 @@ export async function ensureParticipationScoreForNextMatch(input: {
       return {
         kind: "needs-regular-top-up",
         score,
-        requiredSats: plan.deficitScore,
+        requiredSats,
         balanceSats,
-        deficitSats: balanceSats === null ? null : plan.deficitScore - balanceSats,
+        deficitSats: balanceSats === null ? null : requiredSats - balanceSats,
         recoveryStatus: error.recoveryStatus,
       };
     }
@@ -150,9 +201,9 @@ export async function ensureParticipationScoreForNextMatch(input: {
       return {
         kind: "needs-regular-top-up",
         score,
-        requiredSats: plan.deficitScore,
+        requiredSats,
         balanceSats,
-        deficitSats: balanceSats === null ? null : plan.deficitScore - balanceSats,
+        deficitSats: balanceSats === null ? null : requiredSats - balanceSats,
         recoveryStatus: error.recoveryStatus,
       };
     }

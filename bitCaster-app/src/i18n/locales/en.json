@@ -458,11 +458,41 @@
     "attemptFeeNotice": "Reviewed fees for this attempt. These amounts do not show which fees were paid. Preparation and refund fees can apply even when no trade completes."
   },
   "comment": {
-    "title": "Comments",
+    "title": "Top comments",
     "noComments": "No comments yet. Place a trade to leave a comment!",
     "unavailable": "Comments are not available now.",
     "loadMore": "Load more comments",
     "copyAuthorNpub": "Copy {{name}}'s Nostr ID"
+  },
+  "chat": {
+    "title": "Chat",
+    "pinned": "Pinned messages",
+    "operator": "Operator",
+    "messageLabel": "Chat message",
+    "placeholder": "Say something",
+    "empty": "No messages yet.",
+    "unavailable": "Chat is not available now.",
+    "tooLong": "Shorten the message to {{limit}} characters or less. It has {{length}} characters.",
+    "sendFailed": "The message was not sent.",
+    "scoreStillRequired": "Your Score is still below the chat minimum. The message was not sent.",
+    "scorePurchaseFailed": "The Score purchase did not finish. The message was not sent.",
+    "rateLimited_one": "You can send again in {{count}} second.",
+    "rateLimited_other": "You can send again in {{count}} seconds.",
+    "rateLimitedSoon": "You are sending too fast. Send again in a moment.",
+    "muted": "You cannot send chat messages.",
+    "invalid": "This message cannot be sent.",
+    "moderation": {
+      "menu": "Moderate",
+      "hide": "Hide",
+      "pin": "Pin",
+      "unpin": "Unpin",
+      "mute": "Mute",
+      "muteConfirm": "Mute this author in every chat?",
+      "operatorRequired": "Only an operator can do this.",
+      "stale": "Another change came first. Try again.",
+      "pinLimit": "The chat has 8 pins. Unpin one first.",
+      "failed": "The action did not complete."
+    }
   },
   "portfolio": {
     "title": "Portfolio",

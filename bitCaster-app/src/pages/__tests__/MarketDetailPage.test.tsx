@@ -259,6 +259,15 @@ vi.mock("@/components/market-detail/TopUpOverlay", () => ({
   },
 }));
 
+// Chat and Top comments have their own tests. Here they must not add reads or hub calls.
+vi.mock("@/components/market-detail/MarketChatPanel", () => ({
+  MarketChatPanel: () => <section data-testid="market-chat-panel" />,
+}));
+vi.mock("@/hooks/useMarketDetailSnapshots", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useMarketDetailSnapshots")>()),
+  useMarketTopComments: () => ({ comments: [], unavailable: false }),
+}));
+
 vi.mock("@/hooks/useMarketStatusLive", () => ({
   useMarketStatusLive: (
     _conditionId: string | null | undefined,

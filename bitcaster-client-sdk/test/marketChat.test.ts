@@ -7,13 +7,18 @@ import {
 } from '../src/engineClient.ts'
 import {
   createMarketChatDraft,
+  isMarketChatOperator,
+  MARKET_CHAT_TEXT_MAX_CODE_POINTS,
   MarketChatError,
   MarketChatFollower,
+  MarketChatScoreNotPurchased,
   MarketChatSendFailed,
   mergeMarketChatTimeline,
+  nip98AccountSubject,
   sendMarketChatMessageWithScorePurchase,
   superChatPresentation,
   superChatTier,
+  validateMarketChatText,
   type MarketChatHub,
   type MarketChatMessage,
   type MarketChatRefusal,
@@ -26,6 +31,7 @@ const ENGINE = 'https://engine.example'
 const CONDITION = 'c'.repeat(64)
 const ROOM_URL = `${ENGINE}/api/v1/markets/${CONDITION}`
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const OPERATOR = 'b'.repeat(64)
 
 function message(n: number): MarketChatMessage {
   const suffix = String(n).padStart(12, '0')
@@ -36,6 +42,15 @@ function message(n: number): MarketChatMessage {
     text: `message ${n}`,
     acceptedAt: `2026-12-05T10:00:0${n}Z`,
     operatorBadge: false,
+  }
+}
+
+/** A message with a valid server time for any `n`. */
+function timed(n: number): MarketChatMessage {
+  return {
+    ...message(n),
+    text: `message ${n}`,
+    acceptedAt: new Date(Date.UTC(2026, 11, 5, 10) + n * 1_000).toISOString(),
   }
 }
 
@@ -116,8 +131,21 @@ function fakeHub() {
 
 const ids = (messages: readonly MarketChatMessage[]) => messages.map((m) => m.text)
 
+const roomRead = (overrides: object = {}) => ({
+  conditionId: CONDITION,
+  messages: [],
+  pins: [],
+  operatorSubjects: [],
+  ...overrides,
+})
+
 test('chat requests use the contract paths, and NIP-98 signs each request', async () => {
-  const room = { conditionId: CONDITION, messages: [message(1)], pins: [message(1)] }
+  const room = {
+    conditionId: CONDITION,
+    messages: [message(1)],
+    pins: [message(1)],
+    operatorSubjects: [OPERATOR],
+  }
   const comments = { conditionId: CONDITION, comments: [], snapshotEventOrder: null }
   const moderations = Array.from({ length: 5 }, noContent)
   const { client, requests } = engine(json(room), ...moderations, json(comments))
@@ -150,6 +178,7 @@ test('chat requests use the contract paths, and NIP-98 signs each request', asyn
 test('a retried send reuses the client message ID of its draft', async () => {
   const draft = createMarketChatDraft('hello')
   assert.match(draft.clientMessageId, UUID)
+  assert.equal(draft.scorePurchased, false)
   assert.notEqual(createMarketChatDraft('hello').clientMessageId, draft.clientMessageId)
   const stored = { ...message(1), clientMessageId: draft.clientMessageId, text: 'hello' }
   const { client, requests } = engine(new TypeError('network down'), json(stored))
@@ -219,7 +248,9 @@ test('a 402 buys the missing Score once, then resends the same message', async (
   })
 
   assert.deepEqual(sent, stored)
-  assert.deepEqual(purchases, [{ neededScore: 13, minimumScore: 10, balance: -3, sendsBefore: 1 }])
+  assert.deepEqual(purchases, [
+    { mode: 'purchase', neededScore: 13, minimumScore: 10, balance: -3, sendsBefore: 1 },
+  ])
   assert.deepEqual(sentIds(requests), [draft.clientMessageId, draft.clientMessageId])
 })
 
@@ -234,8 +265,7 @@ test('a second 402 after the purchase stops with the draft and buys nothing more
     }),
     (e) => {
       assert.ok(e instanceof MarketChatSendFailed)
-      assert.equal(e.draft, draft)
-      assert.equal(e.scorePurchased, true)
+      assert.deepEqual(e.draft, { ...draft, scorePurchased: true })
       assert.ok(e.cause instanceof MarketChatError)
       assert.equal(e.cause.refusal.kind, 'score-required')
       return true
@@ -284,16 +314,168 @@ test('a send without a 402 buys nothing, and a failed resend keeps the draft', a
   const muted = engine(problem(403, 'market-chat-muted'))
   await assert.rejects(
     sendMarketChatMessageWithScorePurchase(muted.client, CONDITION, draft, purchase),
-    (e) => e instanceof MarketChatSendFailed && e.draft.text === 'keep me' && !e.scorePurchased,
+    (e) =>
+      e instanceof MarketChatSendFailed && e.draft.text === 'keep me' && !e.draft.scorePurchased,
   )
   assert.equal(purchases, 0)
 
   const lost = engine(scoreRequired(10, 0), new TypeError('network down'))
   await assert.rejects(
     sendMarketChatMessageWithScorePurchase(lost.client, CONDITION, draft, purchase),
-    (e) => e instanceof MarketChatSendFailed && e.draft === draft && e.scorePurchased,
+    (e) =>
+      e instanceof MarketChatSendFailed &&
+      e.draft.clientMessageId === draft.clientMessageId &&
+      e.draft.scorePurchased,
   )
   assert.equal(purchases, 1)
+})
+
+test('a retry of a draft that bought Score never buys again, even after its Score is spent', async () => {
+  const draft = createMarketChatDraft('hi')
+  // The resend fails. Then other spending takes the Score, so the retry meets a 402 again.
+  const { client, requests } = engine(
+    scoreRequired(10, 3),
+    new TypeError('network down'),
+    scoreRequired(10, 3),
+  )
+  const modes: string[] = []
+  const purchase = async ({ mode }: MarketChatScorePurchaseRequest) => {
+    modes.push(mode)
+    // No earlier payment of this draft is waiting for credit.
+    if (mode === 'reconcile') throw new Error('nothing was credited')
+  }
+
+  const failed = await sendMarketChatMessageWithScorePurchase(client, CONDITION, draft, purchase)
+    .then(() => assert.fail('the resend was expected to fail'))
+    .catch((e: unknown) => e)
+  assert.ok(failed instanceof MarketChatSendFailed)
+  assert.deepEqual(failed.draft, { ...draft, scorePurchased: true })
+
+  await assert.rejects(
+    sendMarketChatMessageWithScorePurchase(client, CONDITION, failed.draft, purchase),
+    (e) =>
+      e instanceof MarketChatSendFailed &&
+      e.cause instanceof MarketChatError &&
+      e.cause.refusal.kind === 'score-required' &&
+      e.draft.scorePurchased,
+  )
+  assert.deepEqual(modes, ['purchase', 'reconcile'])
+  assert.deepEqual(sentIds(requests), Array(3).fill(draft.clientMessageId))
+})
+
+test('a retry of a draft with a pending payment resends once after reconcile credits it', async () => {
+  const draft = { ...createMarketChatDraft('hi'), scorePurchased: true }
+  const stored = { ...message(1), clientMessageId: draft.clientMessageId, text: 'hi' }
+  const { client, requests } = engine(scoreRequired(10, 3), json(stored))
+  const modes: string[] = []
+
+  const sent = await sendMarketChatMessageWithScorePurchase(client, CONDITION, draft, async (r) => {
+    modes.push(r.mode)
+  })
+
+  assert.deepEqual(sent, stored)
+  assert.deepEqual(modes, ['reconcile'])
+  assert.deepEqual(sentIds(requests), Array(2).fill(draft.clientMessageId))
+})
+
+test('only a purchase that proves it paid nothing leaves the draft free to buy', async () => {
+  const draft = createMarketChatDraft('hi')
+  const notPaid = engine(scoreRequired(10, 3))
+  await assert.rejects(
+    sendMarketChatMessageWithScorePurchase(notPaid.client, CONDITION, draft, async () => {
+      throw new MarketChatScoreNotPurchased(new Error('top-up cancelled'))
+    }),
+    (e) =>
+      e instanceof MarketChatSendFailed &&
+      e.cause instanceof MarketChatScoreNotPurchased &&
+      !e.draft.scorePurchased,
+  )
+
+  // A payment can be in flight when the purchase fails, so the draft counts as purchased.
+  const uncertain = engine(scoreRequired(10, 3))
+  await assert.rejects(
+    sendMarketChatMessageWithScorePurchase(uncertain.client, CONDITION, draft, async () => {
+      throw new Error('delivery pending')
+    }),
+    (e) => e instanceof MarketChatSendFailed && e.draft.scorePurchased,
+  )
+})
+
+test('the purchase gets the send signal, and an abort before it buys nothing', async () => {
+  const draft = createMarketChatDraft('hi')
+  const stored = { ...message(1), clientMessageId: draft.clientMessageId, text: 'hi' }
+  const controller = new AbortController()
+  const paid = engine(scoreRequired(10, 3), json(stored))
+  const signals: Array<AbortSignal | undefined> = []
+  await sendMarketChatMessageWithScorePurchase(
+    paid.client,
+    CONDITION,
+    draft,
+    async (_request, signal) => {
+      signals.push(signal)
+    },
+    { signal: controller.signal },
+  )
+  assert.deepEqual(signals, [controller.signal])
+
+  const refusal = deferred<Response>()
+  const aborted = engine(refusal.promise)
+  let purchases = 0
+  const result = sendMarketChatMessageWithScorePurchase(
+    aborted.client,
+    CONDITION,
+    draft,
+    async () => {
+      purchases++
+    },
+    { signal: controller.signal },
+  )
+  controller.abort()
+  refusal.resolve(scoreRequired(10, 3))
+  await assert.rejects(result, (e) => e instanceof MarketChatSendFailed && !e.draft.scorePurchased)
+  assert.equal(purchases, 0)
+})
+
+test('an abort ends the rate-limit wait, and nothing is resent', { timeout: 5_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const draft = createMarketChatDraft('hi')
+  const { client, requests } = engine(
+    scoreRequired(10, 0),
+    problem(429, 'market-chat-rate-limited', {}, { 'retry-after': '3' }),
+  )
+  const controller = new AbortController()
+  const waiting = deferred<number>()
+
+  const result = sendMarketChatMessageWithScorePurchase(client, CONDITION, draft, async () => {}, {
+    signal: controller.signal,
+    onRateLimitWait: waiting.resolve,
+  })
+  assert.equal(await waiting.promise, 3)
+  controller.abort()
+
+  await assert.rejects(
+    result,
+    (e) =>
+      e instanceof MarketChatSendFailed &&
+      e.cause === controller.signal.reason &&
+      e.draft.scorePurchased,
+  )
+  assert.equal(requests.length, 2)
+})
+
+test('chat text is 1 to 280 code points with a visible character and no control character', () => {
+  assert.equal(MARKET_CHAT_TEXT_MAX_CODE_POINTS, 280)
+  assert.equal(validateMarketChatText('hello'), null)
+  // 280 emoji are 560 UTF-16 code units.
+  assert.equal(validateMarketChatText('😀'.repeat(280)), null)
+  assert.deepEqual(validateMarketChatText('😀'.repeat(281)), { kind: 'too-long', length: 281 })
+  assert.deepEqual(validateMarketChatText('x'.repeat(300)), { kind: 'too-long', length: 300 })
+  for (const blank of ['', '   ', '\u3000']) {
+    assert.deepEqual(validateMarketChatText(blank), { kind: 'blank' })
+  }
+  for (const control of ['a\nb', 'a\tb', 'a\u0000b', 'a\u007fb', 'a\u0085b']) {
+    assert.deepEqual(validateMarketChatText(control), { kind: 'control-character' })
+  }
 })
 
 test('a hide in a batch that arrives before the read result removes the message', async () => {
@@ -332,6 +514,7 @@ test('a hide in a batch that arrives before the read result removes the message'
       conditionId: CONDITION,
       messages: [message(1), message(2), message(3)],
       pins: [message(1), message(2)],
+      operatorSubjects: [],
     }),
   )
   await started
@@ -348,12 +531,13 @@ test('a hide in a batch that arrives before the read result removes the message'
 test('the follower applies batches, joins and reads again after a reconnect, and leaves', async () => {
   const { hub, log, push } = fakeHub()
   const reads = [
-    { conditionId: CONDITION, messages: [message(1), message(2)], pins: [] },
+    { conditionId: CONDITION, messages: [message(1), message(2)], pins: [], operatorSubjects: [] },
     // The server lost the hide of message 1, so this read returns it again.
     {
       conditionId: CONDITION,
       messages: [message(1), message(2), message(3), message(4)],
       pins: [],
+      operatorSubjects: [],
     },
   ]
   const client = new BitcasterEngineClient({
@@ -394,6 +578,39 @@ test('the follower applies batches, joins and reads again after a reconnect, and
   ])
 })
 
+test('the follower refuses an oversized batch and keeps only the newest 256 batch messages', async () => {
+  const { hub, push } = fakeHub()
+  const { client } = engine(json(roomRead()))
+  const views: MarketChatRoomView[] = []
+  const follower = new MarketChatFollower({
+    conditionId: CONDITION,
+    hub,
+    client,
+    onChange: (view) => views.push(view),
+  })
+  await follower.start()
+  const range = (from: number, count: number) =>
+    Array.from({ length: count }, (_, i) => timed(from + i))
+
+  push({ conditionId: CONDITION, messages: range(1, 257), hiddenMessageIds: [], pins: null })
+  push({ conditionId: CONDITION, messages: [], hiddenMessageIds: [], pins: range(1, 9) })
+  assert.equal(views.length, 1)
+
+  push({ conditionId: CONDITION, messages: range(1, 256), hiddenMessageIds: [], pins: null })
+  push({ conditionId: CONDITION, messages: [timed(257)], hiddenMessageIds: [], pins: null })
+  // The follower dropped message 1, so a hide of the newest message cannot bring it back.
+  push({
+    conditionId: CONDITION,
+    messages: [],
+    hiddenMessageIds: [timed(257).messageId],
+    pins: null,
+  })
+  const last = views.at(-1)!
+  assert.equal(last.messages.length, 255)
+  assert.equal(last.messages[0].text, 'message 2')
+  assert.equal(last.messages.at(-1)!.text, 'message 256')
+})
+
 let commentCount = 0
 function comment(
   content: string,
@@ -421,6 +638,57 @@ function comment(
   }
 }
 
+test('the room read requires a bounded list of account subjects as the operator subjects', async () => {
+  const refused = [
+    roomRead({ operatorSubjects: undefined }),
+    roomRead({ operatorSubjects: OPERATOR }),
+    roomRead({ operatorSubjects: [7] }),
+    roomRead({ operatorSubjects: [''] }),
+    roomRead({ operatorSubjects: ['has space'] }),
+    roomRead({ operatorSubjects: ['x'.repeat(257)] }),
+    roomRead({ operatorSubjects: Array.from({ length: 17 }, (_, i) => `${i}`) }),
+  ]
+  for (const room of refused) {
+    const { client } = engine(json(room))
+    await assert.rejects(client.getMarketChat(CONDITION), /market chat/)
+  }
+  const sixteen = Array.from({ length: 16 }, (_, i) => `subject-${i}`)
+  const { client } = engine(json(roomRead({ operatorSubjects: sixteen })))
+  assert.deepEqual((await client.getMarketChat(CONDITION)).operatorSubjects, sixteen)
+})
+
+test('the follower view lists the operator subjects of the last room read', async () => {
+  const { hub } = fakeHub()
+  const { client } = engine(
+    json(roomRead({ operatorSubjects: [OPERATOR] })),
+    json(roomRead({ operatorSubjects: [] })),
+  )
+  const follower = new MarketChatFollower({ conditionId: CONDITION, hub, client, onChange() {} })
+  await follower.start()
+  assert.deepEqual(follower.view()!.operatorSubjects, [OPERATOR])
+  await follower.reconnect()
+  assert.deepEqual(follower.view()!.operatorSubjects, [])
+})
+
+test('the NIP-98 signer public key maps to the account subject that selects operator controls', () => {
+  assert.equal(nip98AccountSubject(` ${'B'.repeat(64)} `), OPERATOR)
+  for (const key of [
+    null,
+    undefined,
+    '',
+    'b'.repeat(63),
+    'g'.repeat(64),
+    `npub1${'q'.repeat(58)}`,
+  ]) {
+    assert.equal(nip98AccountSubject(key), null)
+  }
+  const room = { operatorSubjects: [OPERATOR] }
+  assert.equal(isMarketChatOperator(room, 'B'.repeat(64)), true)
+  assert.equal(isMarketChatOperator(room, 'a'.repeat(64)), false)
+  assert.equal(isMarketChatOperator(room, null), false)
+  assert.equal(isMarketChatOperator({ operatorSubjects: ['not-a-key'] }, 'not-a-key'), false)
+})
+
 test('the timeline merges super chats and messages by server time, with hides and pins', () => {
   const entries = mergeMarketChatTimeline(
     [
@@ -432,6 +700,7 @@ test('the timeline merges super chats and messages by server time, with hides an
       messages: [message(1), message(3), message(5)],
       pins: [message(3)],
       hiddenMessageIds: new Set([message(5).messageId]),
+      operatorSubjects: [],
     },
   )
   assert.deepEqual(

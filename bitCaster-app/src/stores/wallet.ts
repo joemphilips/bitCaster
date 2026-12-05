@@ -175,12 +175,15 @@ async function createSeedWallet(
 }
 
 /**
- * The scope ID of a stored seed, or null for a stored value that is not a seed
- * phrase. It never throws, so that a bad value cannot stop hydration.
+ * The scope ID of a stored seed, or null for a stored value that is not a valid
+ * BIP-39 phrase. It never throws, so that a bad value cannot stop hydration.
  */
 export function storedSeedScopeId(mnemonic: unknown): string | null {
   try {
-    return typeof mnemonic === "string" ? browserWalletScopeIdFromMnemonic(mnemonic) : null;
+    if (typeof mnemonic !== "string" || !bip39.validate(mnemonic.trim().split(/\s+/))) {
+      return null;
+    }
+    return browserWalletScopeIdFromMnemonic(mnemonic);
   } catch {
     return null;
   }
@@ -543,14 +546,15 @@ export const useWalletStore = create<WalletState>()(
     }),
     {
       name: WALLET_STORAGE_KEY,
-      // A build before the backup dialog stores no dialog flag. Its seed is not
-      // new, so it gets no dialog. Keep the storage version: a rollback to that
-      // build must still read this state.
+      // A build before the backup dialog stores no dialog flag. A confirmed seed
+      // gets no dialog; another seed gets it once at this load. Keep the storage
+      // version: a rollback to that build must still read this state.
       merge: (persisted, current) => {
         if (typeof persisted !== "object" || persisted === null) return current;
         const stored = persisted as Partial<WalletState>;
         if ("walletBackupDialogShownScopeId" in stored) return { ...current, ...stored };
-        const scopeId = storedSeedScopeId(stored.mnemonic);
+        const scopeId =
+          stored.walletBackupState === "confirmed" ? storedSeedScopeId(stored.mnemonic) : null;
         return { ...current, ...stored, walletBackupDialogShownScopeId: scopeId };
       },
       partialize: (state) => ({

@@ -278,28 +278,58 @@ describe("state that a build before the backup dialog stored", () => {
     activeMintUrl: "https://mint.example.com",
   };
 
-  it("keeps every stored field, and shows no dialog for the stored secrets", async () => {
+  function expectStoredFields(name: string, state: object) {
+    const stored = storedState(name);
+    for (const [field, value] of Object.entries(state)) {
+      expect(JSON.stringify(stored[field])).toBe(JSON.stringify(value));
+    }
+    // A build before the dialog reads the same version and ignores the flag.
+    expect(JSON.parse(localStorage.getItem(name)!).version).toBe(0);
+  }
+
+  it("shows each unconfirmed stored secret once, key first, and keeps every stored field", async () => {
     const settings = storeOldState("bitcaster-settings", SETTINGS);
     const wallet = storeOldState(WALLET_STORAGE_KEY, WALLET);
 
     await hydrate();
     render(<SecretBackupDialogs />);
 
-    expect(screen.queryByRole("dialog")).toBeNull();
     expect(localStorage.getItem("bitcaster-settings")).toBe(settings);
     expect(localStorage.getItem(WALLET_STORAGE_KEY)).toBe(wallet);
+    expect(dialog(KEY_DIALOG)?.textContent?.includes(SETTINGS.nsecSecret)).toBe(true);
+    expect(dialog(SEED_DIALOG)).toBeNull();
+    answer(KEY_DIALOG, "Later");
+    expect(screen.getAllByTestId("seed-word").map((word) => word.textContent)).toEqual(
+      RESTORED_WORDS,
+    );
+    answer(SEED_DIALOG, "Later");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expectStoredFields("bitcaster-settings", SETTINGS);
+    expectStoredFields(WALLET_STORAGE_KEY, WALLET);
+
+    await reload();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("shows no dialog for a confirmed stored key and seed phrase", async () => {
+    const confirmedSettings = { ...SETTINGS, signerBackupState: "confirmed" };
+    const confirmedWallet = { ...WALLET, walletBackupState: "confirmed" };
+    storeOldState("bitcaster-settings", confirmedSettings);
+    storeOldState(WALLET_STORAGE_KEY, confirmedWallet);
+
+    await hydrate();
+    render(<SecretBackupDialogs />);
     writeStores();
-    for (const [name, state] of [
-      ["bitcaster-settings", SETTINGS],
-      [WALLET_STORAGE_KEY, WALLET],
-    ] as const) {
-      const stored = storedState(name);
-      for (const [field, value] of Object.entries(state)) {
-        expect(JSON.stringify(stored[field])).toBe(JSON.stringify(value));
-      }
-      // A build before the dialog reads the same version and ignores the flag.
-      expect(JSON.parse(localStorage.getItem(name)!).version).toBe(0);
-    }
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expectStoredFields("bitcaster-settings", confirmedSettings);
+    expectStoredFields(WALLET_STORAGE_KEY, confirmedWallet);
+    // A confirmed secret stays without a dialog if its backup state changes later.
+    act(() => {
+      useSettingsStore.setState({ signerBackupState: "needs_backup" });
+      useWalletStore.setState({ walletBackupState: "needs_backup" });
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
 
     // A key that this build creates gets its dialog.
     await act(async () => {
@@ -308,18 +338,21 @@ describe("state that a build before the backup dialog stored", () => {
     expect(dialog(KEY_DIALOG)).not.toBeNull();
   });
 
-  it.each(["not a seed phrase", 42])("keeps the malformed stored seed %j", async (mnemonic) => {
-    const wallet = storeOldState(WALLET_STORAGE_KEY, { ...WALLET, mnemonic });
-    storeOldState("bitcaster-settings", { ...SETTINGS, nsecSecret: "nsec1malformed" });
+  it.each(["not a seed phrase", Array(12).fill("abandon").join(" "), 42])(
+    "keeps the malformed stored seed %j, and shows it no dialog",
+    async (mnemonic) => {
+      const wallet = storeOldState(WALLET_STORAGE_KEY, { ...WALLET, mnemonic });
+      storeOldState("bitcaster-settings", { ...SETTINGS, nsecSecret: "nsec1malformed" });
 
-    await hydrate();
-    render(<SecretBackupDialogs />);
+      await hydrate();
+      render(<SecretBackupDialogs />);
 
-    expect(localStorage.getItem(WALLET_STORAGE_KEY)).toBe(wallet);
-    expect(useWalletStore.getState().mnemonic).toBe(mnemonic);
-    writeStores();
-    expect(storedState(WALLET_STORAGE_KEY).mnemonic).toBe(mnemonic);
-    expect(storedState("bitcaster-settings").nsecSecret).toBe("nsec1malformed");
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
+      expect(localStorage.getItem(WALLET_STORAGE_KEY)).toBe(wallet);
+      expect(useWalletStore.getState().mnemonic).toBe(mnemonic);
+      writeStores();
+      expect(storedState(WALLET_STORAGE_KEY).mnemonic).toBe(mnemonic);
+      expect(storedState("bitcaster-settings").nsecSecret).toBe("nsec1malformed");
+      expect(screen.queryByRole("dialog")).toBeNull();
+    },
+  );
 });

@@ -8,6 +8,7 @@ import {
   PARTICIPATION_SCORE_TOP_UP_BUFFER,
   SETTLEMENT_CAPABILITY_V2_TARIFF_DIVISOR,
   PARTICIPATION_SCORE_TOP_UP_BUFFER_MINIMUM_SPARE,
+  planExactParticipationScoreTopUp,
   planParticipationScoreTopUp,
   planParticipationScoreTopUpFromWallet,
 } from '../src/participationScore.ts'
@@ -136,6 +137,38 @@ test('planParticipationScoreTopUpFromWallet reads the wallet only for a shortfal
     { kind: 'needs-top-up', requiredScore: 4, deficitScore: 3, topUpScore: 3 },
   )
   assert.equal(reads, 1)
+})
+
+test('planExactParticipationScoreTopUp buys only the shortfall, bounded by the maximum', () => {
+  // A buffered plan with this much spare would buy 20.
+  const buffered = planParticipationScoreTopUp({ enabled: true, balance: 3 }, 10, 10_000)
+  assert.equal(buffered.kind === 'needs-top-up' ? buffered.topUpScore : null, 20)
+  assert.deepEqual(planExactParticipationScoreTopUp({ enabled: true, balance: 3 }, 10, 7), {
+    kind: 'needs-top-up',
+    requiredScore: 10,
+    deficitScore: 7,
+    topUpScore: 7,
+  })
+  // Score spent after the refusal makes the shortfall larger. The plan never buys more.
+  assert.deepEqual(planExactParticipationScoreTopUp({ enabled: true, balance: 1 }, 10, 7), {
+    kind: 'needs-top-up',
+    requiredScore: 10,
+    deficitScore: 9,
+    topUpScore: 7,
+  })
+  assert.deepEqual(planExactParticipationScoreTopUp({ enabled: true, balance: 10 }, 10, 7), {
+    kind: 'sufficient',
+    requiredScore: 10,
+  })
+  assert.deepEqual(planExactParticipationScoreTopUp({ enabled: false, balance: 3 }, 10, 7), {
+    kind: 'disabled',
+  })
+  for (const maxTopUpScore of [0, -1, 1.5, Number.NaN]) {
+    assert.throws(
+      () => planExactParticipationScoreTopUp({ enabled: true, balance: 3 }, 10, maxTopUpScore),
+      /Participation Score purchase maximum is invalid/,
+    )
+  }
 })
 
 test('planParticipationScoreTopUp rejects an invalid explicit tariff', () => {
