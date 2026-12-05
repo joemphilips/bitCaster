@@ -251,9 +251,21 @@ paths:
         response is condition-keyed and returns the public kind-1 author
         pubkey. It includes the associated confirmed fill id only inside
         trade when its exact price coordinate is available. It omits order
-        ids, ephemeral pubkeys, and counterparty ids.
+        ids, ephemeral pubkeys, and counterparty ids. It never returns a
+        comment that an operator hid.
       parameters:
         - $ref: '#/components/parameters/ConditionId'
+        - name: sort
+          in: query
+          required: false
+          description: >
+            `recent`, the default, returns the recent comments, oldest first.
+            `top` returns Top comments: at most 100 comments by
+            `tradeValueSubunits`, highest first, then by `createdAt`, newest
+            first. A comment with no `tradeValueSubunits` sorts last. Top
+            comments can hold fewer than 100 comments after hides.
+          schema:
+            $ref: '#/components/schemas/MarketCommentsSort'
         - name: minimumEventOrder
           in: query
           required: false
@@ -276,9 +288,270 @@ paths:
               schema:
                 $ref: '#/components/schemas/MarketCommentsResponse'
         '400':
-          description: Invalid condition id or event order
+          description: Invalid condition id, sort, or event order
         '503':
           description: The snapshot could not prove the requested position within the read deadline.
+
+  /api/v1/markets/{conditionId}/comments/{commentId}/hide:
+    post:
+      operationId: hideMarketComment
+      summary: Hide one comment of a market (operator only)
+      security:
+        - nip98: []
+      description: >
+        An operator subject hides one comment. The comment then leaves every
+        comments read, Top comments included, and the server sends
+        `MarketCommentsChanged`. A hide is final. The request has an empty
+        body.
+      parameters:
+        - $ref: '#/components/parameters/ConditionId'
+        - name: commentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          $ref: '#/components/responses/MarketChatModerationDone'
+        '400':
+          $ref: '#/components/responses/MarketChatInvalidRequest'
+        '401':
+          description: Missing or invalid NIP-98 authentication
+        '403':
+          $ref: '#/components/responses/MarketChatOperatorRequired'
+        '404':
+          description: market-comment-not-found. The market has no such comment.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          $ref: '#/components/responses/MarketChatStaleMutation'
+
+  /api/v1/markets/{conditionId}/chat:
+    get:
+      operationId: getMarketChat
+      summary: Read the chat room of a market
+      security: []
+      description: >
+        Returns the newest regular messages of the room and its pins. A
+        hidden message is never returned. Comments are not in this response;
+        read them from the comments endpoint. The room is best effort: a
+        server fault can lose the messages, hides, and pins of about the last
+        30 seconds. Join the chat group first, then read the room. Read it
+        again after a reconnect. Keep the hidden message IDs of each
+        `MarketChatBatch` since the join, and remove those messages from
+        this read result and from each later read.
+      parameters:
+        - $ref: '#/components/parameters/ConditionId'
+      responses:
+        '200':
+          description: The room
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketChatRoomResponse'
+        '400':
+          $ref: '#/components/responses/MarketChatInvalidRequest'
+        '404':
+          $ref: '#/components/responses/MarketChatMarketNotFound'
+
+  /api/v1/markets/{conditionId}/chat/messages:
+    post:
+      operationId: sendMarketChatMessage
+      summary: Send a message to the chat room of a market
+      security:
+        - nip98: []
+      description: >
+        Sends one plain-text message. The authenticated subject is the
+        author. The room stays open after the market closes. The server
+        checks a send in this order: the rate limits of the caller address
+        and of the subject, the Participation Score minimum, the mute, the
+        rate limits of the room and of all rooms, and then the client message
+        ID. The address and subject limits count every attempt, a refused
+        attempt or a retry included. A send needs a Participation Score
+        balance at or above the minimum and debits no Score. A send with the
+        client message ID of an earlier accepted send of the same subject
+        returns the earlier message and changes nothing, also when the text
+        differs or the message is hidden. The server keeps a client message
+        ID while its message is in the room or hidden, and for 90 seconds
+        after the message leaves the room. A retry after that, or after a
+        server fault, can add the message a second time. The body limit is
+        4,096 bytes.
+      parameters:
+        - $ref: '#/components/parameters/ConditionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendMarketChatMessageRequest'
+      responses:
+        '200':
+          description: The stored message, or the earlier message for a repeated client message ID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketChatMessage'
+        '400':
+          $ref: '#/components/responses/MarketChatInvalidRequest'
+        '401':
+          description: Missing or invalid NIP-98 authentication
+        '402':
+          description: >
+            market-chat-score-required. The Participation Score balance of
+            the subject is below the minimum. Nothing is stored. Buy
+            `minimumScore - balance` Score, then send again. This attempt
+            counts against the subject rate limit, so the next send can get
+            429.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/MarketChatScoreRequiredProblem'
+        '403':
+          description: >
+            market-chat-muted. An operator muted the subject. Nothing is
+            stored. A mute refuses chat sends only.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          $ref: '#/components/responses/MarketChatMarketNotFound'
+        '413':
+          description: The body exceeds 4,096 bytes; the server refuses it with no body.
+        '429':
+          description: >
+            market-chat-rate-limited. A chat rate limit refused the send.
+            Nothing is stored. Send again after `Retry-After`.
+          headers:
+            Retry-After:
+              description: Seconds before a retry can pass the limit.
+              schema:
+                type: integer
+                format: int32
+                minimum: 1
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/markets/{conditionId}/chat/messages/{messageId}/hide:
+    post:
+      operationId: hideMarketChatMessage
+      summary: Hide one chat message (operator only)
+      security:
+        - nip98: []
+      description: >
+        An operator subject hides one regular message. The message leaves the
+        room and its pins at once. Joined clients get the hide in
+        `MarketChatBatch`. A hide is final. The request has an empty body.
+      parameters:
+        - $ref: '#/components/parameters/ConditionId'
+        - $ref: '#/components/parameters/MarketChatMessageId'
+      responses:
+        '204':
+          $ref: '#/components/responses/MarketChatModerationDone'
+        '400':
+          $ref: '#/components/responses/MarketChatInvalidRequest'
+        '401':
+          description: Missing or invalid NIP-98 authentication
+        '403':
+          $ref: '#/components/responses/MarketChatOperatorRequired'
+        '404':
+          $ref: '#/components/responses/MarketChatMessageNotFound'
+        '409':
+          $ref: '#/components/responses/MarketChatStaleMutation'
+
+  /api/v1/markets/{conditionId}/chat/pins/{messageId}:
+    put:
+      operationId: pinMarketChatMessage
+      summary: Pin one chat message (operator only)
+      security:
+        - nip98: []
+      description: >
+        An operator subject pins one regular message. A pin stays when newer
+        messages push the message out of the room. A pin of a hidden message
+        changes nothing. Joined clients get the new pins in
+        `MarketChatBatch`. The request has an empty body.
+      parameters:
+        - $ref: '#/components/parameters/ConditionId'
+        - $ref: '#/components/parameters/MarketChatMessageId'
+      responses:
+        '204':
+          $ref: '#/components/responses/MarketChatModerationDone'
+        '400':
+          $ref: '#/components/responses/MarketChatInvalidRequest'
+        '401':
+          description: Missing or invalid NIP-98 authentication
+        '403':
+          $ref: '#/components/responses/MarketChatOperatorRequired'
+        '404':
+          $ref: '#/components/responses/MarketChatMessageNotFound'
+        '409':
+          description: >
+            market-chat-pin-limit: the room has 8 pins; unpin a message
+            first. market-chat-stale-mutation: the NIP-98 `created_at` is not
+            newer than that of the last applied mutation of the message.
+            Nothing changes.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+    delete:
+      operationId: unpinMarketChatMessage
+      summary: Unpin one chat message (operator only)
+      security:
+        - nip98: []
+      description: >
+        An operator subject removes one pin. Joined clients get the new pins
+        in `MarketChatBatch`.
+      parameters:
+        - $ref: '#/components/parameters/ConditionId'
+        - $ref: '#/components/parameters/MarketChatMessageId'
+      responses:
+        '204':
+          $ref: '#/components/responses/MarketChatModerationDone'
+        '400':
+          $ref: '#/components/responses/MarketChatInvalidRequest'
+        '401':
+          description: Missing or invalid NIP-98 authentication
+        '403':
+          $ref: '#/components/responses/MarketChatOperatorRequired'
+        '404':
+          $ref: '#/components/responses/MarketChatMessageNotFound'
+        '409':
+          $ref: '#/components/responses/MarketChatStaleMutation'
+
+  /api/v1/market-chat/mutes:
+    post:
+      operationId: changeMarketChatMute
+      summary: Mute or unmute one account subject in all chat rooms (operator only)
+      security:
+        - nip98: []
+      description: >
+        An operator subject mutes or unmutes one account subject in every
+        chat room. A muted subject gets 403 market-chat-muted for each chat
+        send. A mute refuses no order and no order comment. A mute stays
+        after a server restart.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangeMarketChatMuteRequest'
+      responses:
+        '204':
+          $ref: '#/components/responses/MarketChatModerationDone'
+        '400':
+          $ref: '#/components/responses/MarketChatInvalidRequest'
+        '401':
+          description: Missing or invalid NIP-98 authentication
+        '403':
+          $ref: '#/components/responses/MarketChatOperatorRequired'
+        '409':
+          $ref: '#/components/responses/MarketChatStaleMutation'
 
   /api/v1/conditions/{conditionId}/attestation:
     get:
@@ -1976,7 +2249,12 @@ components:
         the request URL and HTTP method, then sends it as
         `Authorization: Nostr <base64-encoded-event>`. The server verifies the
         BIP-340 Schnorr signature and extracts the signer's pubkey as the
-        authenticated identity. See https://github.com/nostr-protocol/nips/blob/master/98.md
+        authenticated identity. For each POST, PUT, or PATCH request, the
+        event carries a `payload` tag with the hex SHA-256 digest of the
+        exact request body. For an empty body, it is the SHA-256 digest of
+        zero bytes,
+        `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
+        See https://github.com/nostr-protocol/nips/blob/master/98.md
 
   headers:
     RecoveryIndexVersion:
@@ -2077,6 +2355,15 @@ components:
       description: >
         The condition identifier (hex string derived from the oracle announcement).
 
+    MarketChatMessageId:
+      name: messageId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: The `messageId` of a regular chat message.
+
     AssetMonitoringWalletId:
       name: walletId
       in: query
@@ -2171,6 +2458,59 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/RecoveryIndexProblemDetails'
+    MarketChatModerationDone:
+      description: >
+        The operator mutation applied, or it left the state as it is, such
+        as a second hide. A mutation applies only when its NIP-98
+        `created_at` is newer than the `created_at` of the last applied
+        mutation of the same target. The target of a hide, a pin, or an
+        unpin is one message or comment. The target of a mute or an unmute
+        is one account subject.
+    MarketChatStaleMutation:
+      description: >
+        market-chat-stale-mutation. The NIP-98 `created_at` of the mutation
+        is not newer than that of the last applied mutation of the same
+        target, so a replay or a late retry changes nothing. `created_at`
+        has a resolution of one second: send a second mutation of the same
+        target at least one second after the first.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    MarketChatInvalidRequest:
+      description: >
+        market-chat-invalid-request. A path value or the body is not valid,
+        for example text that is not permitted. Nothing changes. Each chat
+        refusal has the problem type `/errors/{code}` and its code in `code`.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    MarketChatOperatorRequired:
+      description: >
+        market-chat-operator-required. The authenticated subject is not an
+        operator subject. Nothing changes.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    MarketChatMarketNotFound:
+      description: >
+        market-chat-market-not-found. No market is registered for this
+        condition, so it has no chat room.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    MarketChatMessageNotFound:
+      description: >
+        market-chat-market-not-found, or market-chat-message-not-found when
+        the room has no such message: the message is not in the room, not
+        pinned, and not hidden. Nothing changes.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
 
   schemas:
     DeploymentIdentityResponse:
@@ -4557,6 +4897,20 @@ components:
           oneOf:
             - $ref: '#/components/schemas/MarketCommentTrade'
             - type: 'null'
+        tradeValueSubunits:
+          type:
+            - integer
+            - 'null'
+          format: int64
+          minimum: 1
+          description: >
+            Trade value of the order of the comment, in collateral subunits
+            (msat): the exact sum, over the confirmed fills of the order, of
+            the quote payment that the order paid (Buy) or received (Sell) in
+            each fill at its own execution price. It is an exact integer with
+            no rounding. It excludes mint fees. It grows when the order fills
+            again. Absent or null when the value is unknown, for example for
+            an old comment.
 
     MarketCommentTrade:
       type: object
@@ -4632,6 +4986,103 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/MarketComment'
+
+    MarketCommentsSort:
+      type: string
+      enum: [recent, top]
+      default: recent
+
+    AccountSubject:
+      type: string
+      minLength: 1
+      maxLength: 256
+      pattern: '^[!-~]+$'
+      description: >
+        An account subject. With NIP-98 authentication, it is the signer
+        public key as 64 lowercase hexadecimal characters.
+
+    MarketChatText:
+      type: string
+      minLength: 1
+      maxLength: 280
+      description: >
+        Plain text of 1 to 280 Unicode code points. It has at least one
+        character that is not white space and no control character, such as
+        a line break. The server stores it as sent. Show it as plain text,
+        with no markup and no link preview.
+
+    MarketChatMessage:
+      type: object
+      additionalProperties: false
+      required: [messageId, clientMessageId, authorSubject, text, acceptedAt, operatorBadge]
+      properties:
+        messageId:
+          type: string
+          format: uuid
+          description: Server identifier of the message. Hide and pin requests use it.
+        clientMessageId:
+          type: string
+          format: uuid
+          description: The client message ID of the send.
+        authorSubject:
+          $ref: '#/components/schemas/AccountSubject'
+        text:
+          $ref: '#/components/schemas/MarketChatText'
+        acceptedAt:
+          type: string
+          format: date-time
+          description: Server time when the room accepted the message.
+        operatorBadge:
+          type: boolean
+          description: >
+            True when the author is an operator subject. The server sets it
+            from the subject, never from a profile name.
+
+    MarketChatRoomResponse:
+      type: object
+      additionalProperties: false
+      required: [conditionId, messages, pins]
+      properties:
+        conditionId:
+          type: string
+        messages:
+          type: array
+          maxItems: 256
+          items:
+            $ref: '#/components/schemas/MarketChatMessage'
+          description: The newest regular messages, oldest first.
+        pins:
+          type: array
+          maxItems: 8
+          items:
+            $ref: '#/components/schemas/MarketChatMessage'
+          description: The pinned messages, oldest pin first. A pinned message can also be in `messages`.
+
+    SendMarketChatMessageRequest:
+      type: object
+      additionalProperties: false
+      required: [clientMessageId, text]
+      properties:
+        clientMessageId:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          description: >
+            A new random lowercase UUID for each message. A retry of the same
+            message uses the same value.
+        text:
+          $ref: '#/components/schemas/MarketChatText'
+
+    ChangeMarketChatMuteRequest:
+      type: object
+      additionalProperties: false
+      required: [subject, muted]
+      properties:
+        subject:
+          $ref: '#/components/schemas/AccountSubject'
+        muted:
+          type: boolean
+          description: True mutes the subject. False unmutes it.
 
 
     MarketMetadataSnapshot:
@@ -5141,6 +5592,21 @@ components:
         traceId:
           type: string
           description: Diagnostic correlation identifier, when provided.
+    MarketChatScoreRequiredProblem:
+      description: Problem details of a chat send below the Score minimum.
+      allOf:
+        - $ref: '#/components/schemas/ProblemDetails'
+        - type: object
+          required: [minimumScore, balance]
+          properties:
+            minimumScore:
+              type: integer
+              format: int64
+              description: The Participation Score balance that a chat send needs.
+            balance:
+              type: integer
+              format: int64
+              description: The current Participation Score balance of the subject. It can be negative.
     RecoveryIndexVersionResponse:
       type: object
       additionalProperties: false

@@ -3227,13 +3227,14 @@ namespace BitCaster.MatchingEngine.Contracts
     public partial class MarketComment
     {
         [System.Text.Json.Serialization.JsonConstructor]
-        public MarketComment(string @authorPubkey, System.Guid @commentId, string @content, System.DateTimeOffset @createdAt, MarketCommentTrade? @trade)
+        public MarketComment(string @authorPubkey, System.Guid @commentId, string @content, System.DateTimeOffset @createdAt, MarketCommentTrade? @trade, long? @tradeValueSubunits)
         {
             this.CommentId = @commentId;
             this.Content = @content;
             this.CreatedAt = @createdAt;
             this.AuthorPubkey = @authorPubkey;
             this.Trade = @trade;
+            this.TradeValueSubunits = @tradeValueSubunits;
         }
 
         /// <summary>
@@ -3262,6 +3263,13 @@ namespace BitCaster.MatchingEngine.Contracts
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("trade")]
         public MarketCommentTrade? Trade { get; }
+
+        /// <summary>
+        /// Trade value of the order of the comment, in collateral subunits (msat): the exact sum, over the confirmed fills of the order, of the quote payment that the order paid (Buy) or received (Sell) in each fill at its own execution price. It is an exact integer with no rounding. It excludes mint fees. It grows when the order fills again. Absent or null when the value is unknown, for example for an old comment.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("tradeValueSubunits")]
+        public long? TradeValueSubunits { get; }
 
         private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
 
@@ -3409,6 +3417,136 @@ namespace BitCaster.MatchingEngine.Contracts
             get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
             set { _additionalProperties = value; }
         }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum MarketCommentsSort
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"recent")]
+        Recent = 0,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"top")]
+        Top = 1,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class MarketChatMessage
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public MarketChatMessage(System.DateTimeOffset @acceptedAt, string @authorSubject, System.Guid @clientMessageId, System.Guid @messageId, bool @operatorBadge, string @text)
+        {
+            this.MessageId = @messageId;
+            this.ClientMessageId = @clientMessageId;
+            this.AuthorSubject = @authorSubject;
+            this.Text = @text;
+            this.AcceptedAt = @acceptedAt;
+            this.OperatorBadge = @operatorBadge;
+        }
+
+        /// <summary>
+        /// Server identifier of the message. Hide and pin requests use it.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("messageId")]
+        public System.Guid MessageId { get; }
+
+        /// <summary>
+        /// The client message ID of the send.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("clientMessageId")]
+        public System.Guid ClientMessageId { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("authorSubject")]
+        public string AuthorSubject { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("text")]
+        public string Text { get; }
+
+        /// <summary>
+        /// Server time when the room accepted the message.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("acceptedAt")]
+        public System.DateTimeOffset AcceptedAt { get; }
+
+        /// <summary>
+        /// True when the author is an operator subject. The server sets it from the subject, never from a profile name.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("operatorBadge")]
+        public bool OperatorBadge { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class MarketChatRoomResponse
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public MarketChatRoomResponse(string @conditionId, System.Collections.Generic.List<MarketChatMessage> @messages, System.Collections.Generic.List<MarketChatMessage> @pins)
+        {
+            this.ConditionId = @conditionId;
+            this.Messages = @messages;
+            this.Pins = @pins;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("conditionId")]
+        public string ConditionId { get; }
+
+        /// <summary>
+        /// The newest regular messages, oldest first.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("messages")]
+        public System.Collections.Generic.List<MarketChatMessage> Messages { get; }
+
+        /// <summary>
+        /// The pinned messages, oldest pin first. A pinned message can also be in `messages`.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("pins")]
+        public System.Collections.Generic.List<MarketChatMessage> Pins { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class SendMarketChatMessageRequest
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public SendMarketChatMessageRequest(System.Guid @clientMessageId, string @text)
+        {
+            this.ClientMessageId = @clientMessageId;
+            this.Text = @text;
+        }
+
+        /// <summary>
+        /// A new random lowercase UUID for each message. A retry of the same message uses the same value.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("clientMessageId")]
+        public System.Guid ClientMessageId { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("text")]
+        public string Text { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class ChangeMarketChatMuteRequest
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public ChangeMarketChatMuteRequest(bool @muted, string @subject)
+        {
+            this.Subject = @subject;
+            this.Muted = @muted;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("subject")]
+        public string Subject { get; }
+
+        /// <summary>
+        /// True mutes the subject. False unmutes it.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("muted")]
+        public bool Muted { get; }
 
     }
 
@@ -4118,6 +4256,34 @@ namespace BitCaster.MatchingEngine.Contracts
             get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
             set { _additionalProperties = value; }
         }
+
+    }
+
+    /// <summary>
+    /// Problem details of a chat send below the Score minimum.
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class MarketChatScoreRequiredProblem : ProblemDetails
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public MarketChatScoreRequiredProblem(long @balance, string? @code, string? @detail, string? @instance, string? @limitCode, long @minimumScore, int? @status, string? @title, string? @traceId, string? @type)
+            : base(code, detail, instance, limitCode, status, title, traceId, type)
+        {
+            this.MinimumScore = @minimumScore;
+            this.Balance = @balance;
+        }
+
+        /// <summary>
+        /// The Participation Score balance that a chat send needs.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("minimumScore")]
+        public long MinimumScore { get; }
+
+        /// <summary>
+        /// The current Participation Score balance of the subject. It can be negative.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("balance")]
+        public long Balance { get; }
 
     }
 
