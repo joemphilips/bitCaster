@@ -1095,6 +1095,19 @@
     "saved": "保存しました",
     "later": "後で"
   },
+  "passkey": {
+    "title": "パスキー",
+    "save": "パスキーにも保存",
+    "confirm": "パスキーを確認",
+    "saved": "パスキーに保存済み",
+    "add": "パスキーを追加",
+    "update": "更新",
+    "remove": "削除",
+    "notAvailable": "パスキーは利用できません",
+    "otherSecret": "このパスキーには別の鍵またはシードフレーズが保存されています。",
+    "vaultAbsent": "このパスキーにはbitCasterのバックアップがありません",
+    "failed": "パスキーの操作に失敗しました。もう一度お試しください。"
+  },
   "loading": {
     "tagline": "Finance wants to be free | Fake must be expensive"
   },

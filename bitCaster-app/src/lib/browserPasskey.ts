@@ -197,6 +197,20 @@ function verifiedAssertion(
   credential: PublicKeyCredential,
   boundId: Uint8Array | null,
 ): PasskeyAssertion {
+  const first = credential.getClientExtensionResults().prf?.results?.first;
+  try {
+    return checkedAssertion(credential, boundId, first);
+  } finally {
+    // The copy is the only PRF output that leaves the adapter, also after a refusal.
+    zeroBytes(first);
+  }
+}
+
+function checkedAssertion(
+  credential: PublicKeyCredential,
+  boundId: Uint8Array | null,
+  first: BufferSource | undefined,
+): PasskeyAssertion {
   const credentialId = copyBytes(credential.rawId);
   const response = credential.response as AuthenticatorAssertionResponse;
   const authenticatorData = copyBytes(response.authenticatorData);
@@ -212,13 +226,19 @@ function verifiedAssertion(
   if ((authenticatorData[FLAGS_OFFSET]! & USER_VERIFIED_FLAG) === 0) {
     throw new PasskeyCeremonyError("no-user-verification");
   }
-  const first = credential.getClientExtensionResults().prf?.results?.first;
   if (first === undefined) throw new PasskeyCeremonyError("no-prf");
   const prfOutput = copyBytes(first);
   if (prfOutput === null || prfOutput.length !== PRF_OUTPUT_BYTES) {
     throw new PasskeyCeremonyError("other");
   }
   return { credentialId, prfOutput };
+}
+
+function zeroBytes(value: unknown): void {
+  if (value instanceof ArrayBuffer) new Uint8Array(value).fill(0);
+  else if (ArrayBuffer.isView(value)) {
+    new Uint8Array(value.buffer, value.byteOffset, value.byteLength).fill(0);
+  }
 }
 
 function descriptor(id: Uint8Array): PublicKeyCredentialDescriptor {

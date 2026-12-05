@@ -1102,6 +1102,19 @@
     "saved": "I saved it",
     "later": "Later"
   },
+  "passkey": {
+    "title": "Passkeys",
+    "save": "Also save with passkey",
+    "confirm": "Confirm passkey",
+    "saved": "Saved with passkey",
+    "add": "Add passkey",
+    "update": "Update",
+    "remove": "Remove",
+    "notAvailable": "Passkey not available",
+    "otherSecret": "This passkey holds another key or seed phrase.",
+    "vaultAbsent": "No bitCaster backup for this passkey",
+    "failed": "The passkey action failed. Try again."
+  },
   "loading": {
     "tagline": "Finance wants to be free | Fake must be expensive"
   },

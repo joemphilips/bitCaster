@@ -43,7 +43,7 @@ async function saveBrowserNostrProfileEdit(patch: NostrProfileEditorPatch, signa
   return adapter.saveBrowserNostrProfileEdit(patch, signal);
 }
 
-const VALID_CATEGORIES: readonly SettingsCategory[] = ["general", "cashu", "nostr"];
+const VALID_CATEGORIES: readonly SettingsCategory[] = ["general", "cashu", "nostr", "passkeys"];
 
 function isValidCategory(value: string | null): value is SettingsCategory {
   return value !== null && (VALID_CATEGORIES as readonly string[]).includes(value);

@@ -51,6 +51,7 @@ import {
 import type { SecretBackupState } from "@/types/settings";
 import { useToastStore } from "./toast";
 import { usePendingTradesStore } from "./pendingTrades";
+import { usePasskeyListStore } from "./passkeys";
 
 const BROWSER_MINT_REQUEST_TIMEOUT_MS = 60_000;
 setGlobalRequestOptions({ requestTimeout: BROWSER_MINT_REQUEST_TIMEOUT_MS });
@@ -436,6 +437,9 @@ export const useWalletStore = create<WalletState>()(
           } catch (error) {
             return walletReplacementRefusalResult(error);
           }
+          // ADR-055: a completed seed handoff clears the local passkey list. A
+          // list that a crash kept belongs to the old seed, so the next use drops it.
+          usePasskeyListStore.getState().clear();
           requestWalletStoragePersistence(mnemonic);
           return { valid: true };
         }
