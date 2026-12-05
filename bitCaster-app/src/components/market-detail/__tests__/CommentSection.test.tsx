@@ -59,6 +59,32 @@ function stubClipboard(writeText: ((text: string) => Promise<void>) | undefined)
 }
 
 describe("CommentSection", () => {
+  it("is titled Top comments and shows the amount of each super chat that has one", () => {
+    const buyYes = {
+      fillId: "22222222-0000-4000-8000-000000000001",
+      outcomeId: "Yes",
+      executedAt: "2026-05-25T10:00:00Z",
+      price: 600,
+      priceDenominator: 1000,
+      faceAmountSubunits: 1000,
+      authorTrade: { side: "Buy", outcomeId: "Yes", tokenSide: "Outcome" },
+    } as Comment["trade"];
+    renderComments(
+      <CommentSection
+        comments={[
+          { ...authorComment(authorHex), id: "large", trade: buyYes, tradeValueSubunits: 21_000 },
+          { ...authorComment(authorHex), id: "old", content: "Old comment", trade: buyYes },
+        ]}
+        outcomes={{ categorical: false, outcomes: [] }}
+      />,
+    );
+
+    expect(screen.getByRole("heading", { name: /^Top comments/ })).toBeVisible();
+    const amounts = screen.getAllByTestId("super-chat-amount");
+    expect(amounts).toHaveLength(1);
+    expect(amounts[0]).toHaveTextContent("21 sats");
+  });
+
   it("states that comments are unavailable instead of showing an empty list", () => {
     renderComments(<CommentSection comments={[]} unavailable />);
 

@@ -20,6 +20,7 @@ import { resolveHubServerUrl } from "@/lib/hubUrl";
 import type { MarketFundingObservation } from "@/lib/marketFunding";
 import { refreshOrderBook } from "@/lib/orderBookRefresh";
 import { decodeMarketResyncRequired } from "@bitcaster/client-sdk/displayResync";
+import type { MarketChatHub } from "@bitcaster/client-sdk/marketChat";
 
 export type OrderBookSnapshot = components["schemas"]["OrderBookSnapshot"];
 export type MarketStatusChanged = components["schemas"]["MarketStatusChanged"];
@@ -334,6 +335,7 @@ const _marketStatusHandlers = new Map<string, Set<MarketStatusHandler>>();
 // Condition-independent lifecycle listeners. They see only the messages that
 // the client's existing group memberships deliver; they never join a group.
 const _anyMarketStatusHandlers = new Set<MarketStatusHandler>();
+const _reconnectedHandlers = new Set<() => void>();
 
 function buildConnection(): HubConnection {
   // Order-book updates are public — no NIP-98 needed on this hub.
@@ -457,6 +459,13 @@ function buildConnection(): HubConnection {
     _acknowledgedMarketJoins.clear();
     _marketJoinRequests.clear();
     void rejoinMarketsAfterReconnect(conn);
+    for (const handler of _reconnectedHandlers) {
+      try {
+        handler();
+      } catch (err) {
+        console.warn("[marketHub] reconnect handler threw:", err);
+      }
+    }
     _portfolioValuationMembershipGeneration += 1;
     _appliedPortfolioValuationSet = null;
     const desired = _desiredPortfolioValuationSet;
@@ -1041,6 +1050,32 @@ export function onMarketRejoined(marketId: string, handler: MarketRejoinedHandle
     if (!s) return;
     s.delete(handler);
     if (s.size === 0) _marketRejoinedHandlers.delete(marketId);
+  };
+}
+
+/** Register for each reconnect of the shared connection. The server then holds no group membership. */
+export function onMarketHubReconnected(handler: () => void): () => void {
+  _reconnectedHandlers.add(handler);
+  return () => {
+    _reconnectedHandlers.delete(handler);
+  };
+}
+
+/**
+ * The shared connection in the form that the SDK chat follower uses. A join
+ * starts the connection. A leave on a closed connection does nothing, because
+ * the server holds no group membership for it.
+ */
+export function marketChatHub(): MarketChatHub {
+  return {
+    invoke: async (method, ...args) => {
+      if (marketHubDisabledForE2E()) return undefined;
+      if (method !== "LeaveMarketChat") return (await ensureStarted()).invoke(method, ...args);
+      if (_connection?.state !== HubConnectionState.Connected) return undefined;
+      return _connection.invoke(method, ...args);
+    },
+    on: (method, handler) => ensureConnection().on(method, handler),
+    off: (method, handler) => _connection?.off(method, handler),
   };
 }
 

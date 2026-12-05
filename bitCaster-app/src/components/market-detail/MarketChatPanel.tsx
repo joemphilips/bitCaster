@@ -1,0 +1,447 @@
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
+import { Loader2, Pin, Send } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
+import {
+  MARKET_CHAT_TEXT_MAX_CODE_POINTS,
+  MarketChatError,
+  MarketChatScoreNotPurchased,
+  MarketChatSendFailed,
+  createMarketChatDraft,
+  mergeMarketChatTimeline,
+  sendMarketChatMessageWithScorePurchase,
+  validateMarketChatText,
+  type MarketChatDraft,
+  type MarketChatMessage,
+  type MarketChatRoomView,
+  type MarketChatScorePurchase,
+} from "@bitcaster/client-sdk/marketChat";
+import { formatMarketSubunits } from "@bitcaster/client-sdk/marketUnits";
+import { assertNever } from "@/lib/enumDiscipline";
+import { useMarketChatRoom } from "@/lib/marketChatRoom";
+import { commentAuthorFallbackName, createAuthenticatedBrowserEngineClient } from "@/lib/markets";
+import {
+  ensureParticipationScoreForNextMatch,
+  reconcileParticipationScorePayment,
+} from "@/lib/participationScorePayment";
+import { useWalletStore } from "@/stores/wallet";
+import { ParticipationScoreHelp } from "@/components/shared/ParticipationScoreHelp";
+import type { Comment } from "@/types/market-detail";
+import { CommentAuthor } from "./CommentAuthor";
+import type { SuperChatOutcomes } from "./commentTradePresentation";
+import { SuperChatBadge, superChatLook, superChatStyle, toMarketComment } from "./SuperChat";
+import { TopUpOverlay } from "./TopUpOverlay";
+
+const EMPTY_ROOM: MarketChatRoomView = { messages: [], pins: [], hiddenMessageIds: new Set() };
+
+interface MarketChatPanelProps {
+  conditionId: string;
+  /** Recent comments with a confirmed fill. */
+  superChats: readonly Comment[];
+  outcomes: SuperChatOutcomes;
+  walletReady: boolean;
+  /** Opens the wallet chooser. A rejection carries a message for the user. */
+  onWalletRequired: () => Promise<void> | void;
+}
+
+/** The Score purchase did not finish after a payment started. */
+class ChatScorePurchaseFailed extends Error {
+  constructor(cause: unknown) {
+    super("The chat Score purchase did not finish.", { cause });
+  }
+}
+
+interface ScoreTopUp {
+  deficitMsat: number;
+  settle: (completed: boolean) => void;
+}
+
+/** Open the Score top-up and wait for it. An abort closes it, and it never opens after an abort. */
+function waitForScoreTopUp(
+  deficitMsat: number,
+  show: (topUp: ScoreTopUp | null) => void,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = () => {
+      show(null);
+      reject(signal?.reason);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    show({
+      deficitMsat,
+      settle: (completed) => {
+        signal?.removeEventListener("abort", onAbort);
+        show(null);
+        if (completed) resolve();
+        else reject(new Error("The Score top-up was cancelled."));
+      },
+    });
+  });
+}
+
+/**
+ * Buy exactly the missing Score from wallet proofs, with the order form's
+ * durable delivery. When the wallet cannot pay, the Score top-up opens; after
+ * it completes, the purchase tries again. A failure before any payment starts
+ * throws `MarketChatScoreNotPurchased`, so a retry of the draft can still buy.
+ */
+function useChatScorePurchase() {
+  const { t } = useTranslation();
+  const [topUp, setTopUp] = useState<ScoreTopUp | null>(null);
+  const purchase = useCallback<MarketChatScorePurchase>(
+    async ({ mode, minimumScore, neededScore }, signal) => {
+      const mintUrl = useWalletStore.getState().activeMintUrl;
+      if (mode === "reconcile") {
+        // The draft already started a payment. Finish it; never pay again.
+        if (!(await reconcileParticipationScorePayment({ mintUrl }))) {
+          throw new Error("No earlier Score payment was credited.");
+        }
+        return;
+      }
+      let paymentStarted = false;
+      try {
+        if (!mintUrl) throw new Error("Select an active mint before paying Participation Score.");
+        for (;;) {
+          const result = await ensureParticipationScoreForNextMatch({
+            mintUrl,
+            requiredScore: minimumScore,
+            exactMaxScore: neededScore,
+            signal,
+            onPaymentStart: () => {
+              paymentStarted = true;
+            },
+          });
+          if (result.kind !== "needs-regular-top-up") return;
+          // The wallet was short before the delivery selected any proof.
+          paymentStarted = false;
+          const deficitSats = Math.max(result.requiredSats - (result.balanceSats ?? 0), 0);
+          await waitForScoreTopUp(Math.round(deficitSats * 1_000), setTopUp, signal);
+        }
+      } catch (error) {
+        throw paymentStarted
+          ? new ChatScorePurchaseFailed(error)
+          : new MarketChatScoreNotPurchased(error);
+      }
+    },
+    [],
+  );
+  const overlay = topUp && (
+    <TopUpOverlay
+      deficit={topUp.deficitMsat}
+      baseAsset="sat"
+      proofUnit="msat"
+      minimumErrorDescription={t("topUp.scoreMinimumError", {
+        amount: formatMarketSubunits(topUp.deficitMsat, "sat"),
+      })}
+      minimumErrorHelp={<ParticipationScoreHelp />}
+      onSuccess={() => topUp.settle(true)}
+      onCancel={() => topUp.settle(false)}
+    />
+  );
+  return { purchase, overlay };
+}
+
+function sendFailureMessage(error: unknown, t: TFunction): string {
+  const cause = error instanceof MarketChatSendFailed ? error.cause : error;
+  if (cause instanceof ChatScorePurchaseFailed || cause instanceof MarketChatScoreNotPurchased) {
+    return t("chat.scorePurchaseFailed");
+  }
+  if (!(cause instanceof MarketChatError)) return t("chat.sendFailed");
+  const refusal = cause.refusal;
+  switch (refusal.kind) {
+    case "score-required":
+      return t("chat.scoreStillRequired");
+    case "rate-limited":
+      return refusal.retryAfterSeconds === null
+        ? t("chat.rateLimitedSoon")
+        : t("chat.rateLimited", { count: refusal.retryAfterSeconds });
+    case "muted":
+      return t("chat.muted");
+    case "invalid-request":
+      return t("chat.invalid");
+    case "not-found":
+      return t("chat.unavailable");
+    case "operator-required":
+    case "stale-mutation":
+    case "pin-limit":
+      return t("chat.sendFailed");
+    default:
+      return assertNever(refusal);
+  }
+}
+
+function ChatMessageRow({ message }: { message: MarketChatMessage }) {
+  const { t } = useTranslation();
+  return (
+    <div data-testid="market-chat-message" className="min-w-0 flex-1 py-1">
+      <CommentAuthor
+        compact
+        userId={message.authorSubject}
+        fallbackName={commentAuthorFallbackName(message.authorSubject)}
+        badge={
+          message.operatorBadge && (
+            <span className="shrink-0 rounded bg-blue-600 px-1.5 text-[10px] font-semibold leading-4 text-white">
+              {t("chat.operator")}
+            </span>
+          )
+        }
+      >
+        <p
+          data-user-content
+          className="break-words text-sm text-slate-700 [overflow-wrap:anywhere] dark:text-slate-200"
+        >
+          {message.text}
+        </p>
+      </CommentAuthor>
+    </div>
+  );
+}
+
+export function MarketChatPanel({
+  conditionId,
+  superChats,
+  outcomes,
+  walletReady,
+  onWalletRequired,
+}: MarketChatPanelProps) {
+  const { t } = useTranslation();
+  const titleId = useId();
+  const errorId = useId();
+  const room = useMarketChatRoom(conditionId);
+  const view = room.view ?? EMPTY_ROOM;
+  const timeline = useMemo(
+    () => mergeMarketChatTimeline(superChats.map(toMarketComment), view),
+    [superChats, view],
+  );
+
+  // Follow new entries while the reader is at the newest entry.
+  const listRef = useRef<HTMLDivElement>(null);
+  const atNewest = useRef(true);
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (list && atNewest.current) list.scrollTop = list.scrollHeight;
+  }, [timeline]);
+
+  const { purchase, overlay } = useChatScorePurchase();
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  // State renders too late to stop a second submit in the same tick.
+  const sendingRef = useRef(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [rateLimitNotice, setRateLimitNotice] = useState<string | null>(null);
+  // A retry of the same text sends the same draft: the room adds it once, and
+  // a draft that already bought Score never buys again.
+  const draftRef = useRef<MarketChatDraft | null>(null);
+  const sendAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => sendAbortRef.current?.abort(), []);
+  const trimmed = text.trim();
+  const problem = validateMarketChatText(trimmed);
+  const textError =
+    problem === null || problem.kind === "blank"
+      ? null
+      : problem.kind === "too-long"
+        ? t("chat.tooLong", { limit: MARKET_CHAT_TEXT_MAX_CODE_POINTS, length: problem.length })
+        : t("chat.invalid");
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (sendingRef.current || problem !== null) return;
+    sendingRef.current = true;
+    const controller = new AbortController();
+    sendAbortRef.current = controller;
+    setSending(true);
+    setSendError(null);
+    try {
+      if (!walletReady) {
+        try {
+          await onWalletRequired();
+        } catch (error) {
+          setSendError(error instanceof Error ? error.message : t("chat.sendFailed"));
+        }
+        return;
+      }
+      const draft =
+        draftRef.current?.text === trimmed ? draftRef.current : createMarketChatDraft(trimmed);
+      draftRef.current = draft;
+      try {
+        await sendMarketChatMessageWithScorePurchase(
+          createAuthenticatedBrowserEngineClient(),
+          conditionId,
+          draft,
+          purchase,
+          {
+            signal: controller.signal,
+            onRateLimitWait: (seconds) =>
+              setRateLimitNotice(t("chat.rateLimited", { count: seconds })),
+          },
+        );
+        if (controller.signal.aborted) return;
+        draftRef.current = null;
+        setText("");
+      } catch (error) {
+        if (error instanceof MarketChatSendFailed) draftRef.current = error.draft;
+        if (!controller.signal.aborted) setSendError(sendFailureMessage(error, t));
+      }
+    } finally {
+      sendingRef.current = false;
+      if (!controller.signal.aborted) {
+        setSending(false);
+        setRateLimitNotice(null);
+      }
+    }
+  };
+
+  return (
+    <section
+      aria-labelledby={titleId}
+      data-testid="market-chat-panel"
+      className="flex h-[28rem] flex-col rounded-2xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800"
+    >
+      <h3
+        id={titleId}
+        className="border-b border-slate-200 px-4 py-3 text-sm font-semibold text-slate-900 dark:border-slate-700 dark:text-white"
+      >
+        {t("chat.title")}
+      </h3>
+      {view.pins.length > 0 && (
+        <ul
+          aria-label={t("chat.pinned")}
+          className="max-h-24 shrink-0 overflow-y-auto border-b border-slate-200 bg-slate-50 px-3 py-1 dark:border-slate-700 dark:bg-slate-900/40"
+        >
+          {view.pins.map((pin) => (
+            <li key={pin.messageId} className="flex items-start gap-2">
+              <Pin aria-hidden="true" className="mt-2 h-3.5 w-3.5 shrink-0 text-amber-500" />
+              <ChatMessageRow message={pin} />
+            </li>
+          ))}
+        </ul>
+      )}
+      <div
+        ref={listRef}
+        role="log"
+        aria-label={t("chat.title")}
+        tabIndex={0}
+        onScroll={(event) => {
+          const list = event.currentTarget;
+          atNewest.current = list.scrollHeight - list.scrollTop - list.clientHeight < 32;
+        }}
+        className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
+      >
+        {timeline.map((entry) =>
+          entry.kind === "message" ? (
+            <ChatMessageRow key={`m-${entry.message.messageId}`} message={entry.message} />
+          ) : (
+            <SuperChatRow
+              key={`s-${entry.comment.commentId}`}
+              comment={entry.comment}
+              outcomes={outcomes}
+            />
+          ),
+        )}
+        {timeline.length === 0 && (room.unavailable || room.view !== null) && (
+          <p className="py-8 text-center text-sm text-slate-400 dark:text-slate-500">
+            {room.unavailable ? t("chat.unavailable") : t("chat.empty")}
+          </p>
+        )}
+      </div>
+      <form
+        onSubmit={(event) => void submit(event)}
+        className="shrink-0 border-t border-slate-200 p-3 dark:border-slate-700"
+      >
+        <div className="flex items-center gap-2">
+          <input
+            type="text"
+            value={text}
+            readOnly={sending}
+            onChange={(event) => setText(event.target.value)}
+            aria-label={t("chat.messageLabel")}
+            placeholder={t("chat.placeholder")}
+            aria-invalid={textError ? "true" : "false"}
+            aria-describedby={textError ? errorId : undefined}
+            className={`min-w-0 flex-1 rounded-lg border bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-slate-900 dark:text-white dark:placeholder:text-slate-500 ${
+              textError ? "border-red-400" : "border-slate-200 dark:border-slate-700"
+            }`}
+          />
+          <button
+            type="submit"
+            aria-label={t("common.send")}
+            disabled={sending || problem !== null}
+            className="shrink-0 rounded-lg bg-blue-600 p-2 text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300 dark:disabled:bg-slate-700"
+          >
+            {sending ? (
+              <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+            ) : (
+              <Send aria-hidden="true" className="h-4 w-4" />
+            )}
+          </button>
+        </div>
+        {textError ? (
+          <p id={errorId} role="alert" className="mt-1 text-xs text-red-500 dark:text-red-400">
+            {textError}
+          </p>
+        ) : sendError ? (
+          <p
+            role="alert"
+            data-testid="market-chat-send-error"
+            className="mt-1 select-text text-xs text-red-500 dark:text-red-400"
+          >
+            {sendError}
+          </p>
+        ) : (
+          rateLimitNotice && (
+            <p role="status" className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              {rateLimitNotice}
+            </p>
+          )
+        )}
+      </form>
+      {overlay}
+    </section>
+  );
+}
+
+function SuperChatRow({
+  comment,
+  outcomes,
+}: {
+  comment: Parameters<typeof superChatLook>[0];
+  outcomes: SuperChatOutcomes;
+}) {
+  const look = superChatLook(comment, outcomes);
+  return (
+    <div
+      data-testid="market-chat-super-chat"
+      data-super-chat-tier={look.tier ?? undefined}
+      className="rounded-lg border-l-4 px-2 py-1.5"
+      style={superChatStyle(look)}
+    >
+      <CommentAuthor
+        compact
+        userId={comment.authorPubkey}
+        fallbackName={commentAuthorFallbackName(comment.authorPubkey)}
+        badge={<SuperChatBadge look={look} />}
+      >
+        <p
+          data-user-content
+          className="break-words text-sm text-slate-900 [overflow-wrap:anywhere] dark:text-white"
+        >
+          {comment.content}
+        </p>
+      </CommentAuthor>
+    </div>
+  );
+}

@@ -16,6 +16,7 @@ import type { UseFokOrderPreviewResult } from "@/hooks/useFokOrderPreview";
 import type { UseFokOrderCapacityPreviewResult } from "@/hooks/useFokOrderCapacityPreview";
 import type { CtfRangeOrderFeeFacts } from "@bitcaster/client-sdk/ctfRangeOrderFeeComposition";
 import type { components } from "@/generated/api";
+import type { ReactNode } from "react";
 
 // =============================================================================
 // Resolution Types
@@ -119,6 +120,8 @@ export interface Comment {
   content: string;
   timestamp: string;
   trade: components["schemas"]["MarketComment"]["trade"];
+  /** Trade value of the order in collateral subunits (msat). Null or absent when unknown. */
+  tradeValueSubunits?: number | null;
   likeCount: number;
   isLiked: boolean;
 }
@@ -402,6 +405,14 @@ export interface MarketDetailProps {
 
   /** Called when user scrolls to load more comments */
   onLoadMoreComments?: () => void;
+
+  /** Top comments: the super chats with the largest amounts. */
+  topComments?: Comment[];
+  /** The last Top comments read failed. */
+  topCommentsUnavailable?: boolean;
+
+  /** The market chat panel. The page owns its data and its Score purchase. */
+  chatPanel?: ReactNode;
 
   /** Called when user clicks on a related market */
   onRelatedMarketClick?: (marketId: string) => void;

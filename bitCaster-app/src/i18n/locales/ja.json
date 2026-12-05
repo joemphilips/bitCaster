@@ -455,11 +455,28 @@
     "attemptFeeNotice": "この試行で確認した手数料です。この金額は支払い済み手数料を示すものではありません。約定がなくても準備・返金手数料がかかる場合があります。"
   },
   "comment": {
-    "title": "コメント",
+    "title": "トップコメント",
     "noComments": "まだコメントがありません。トレードするとコメントできます！",
     "unavailable": "現在コメントを読み込めません。",
     "loadMore": "さらにコメントを表示",
     "copyAuthorNpub": "{{name}}のNostr IDをコピー"
+  },
+  "chat": {
+    "title": "チャット",
+    "pinned": "ピン留めされたメッセージ",
+    "operator": "運営",
+    "messageLabel": "チャットメッセージ",
+    "placeholder": "メッセージを入力",
+    "empty": "まだメッセージがありません。",
+    "unavailable": "現在チャットを読み込めません。",
+    "tooLong": "メッセージを{{limit}}文字以内に短くしてください。現在{{length}}文字です。",
+    "sendFailed": "メッセージは送信されていません。",
+    "scoreStillRequired": "Participation Score がチャットの最低値に届いていません。メッセージは送信されていません。",
+    "scorePurchaseFailed": "Participation Score の購入が完了しませんでした。メッセージは送信されていません。",
+    "rateLimited_other": "{{count}}秒後に再送信できます。",
+    "rateLimitedSoon": "送信が早すぎます。少し待ってから送信してください。",
+    "muted": "チャットにメッセージを送信できません。",
+    "invalid": "このメッセージは送信できません。"
   },
   "portfolio": {
     "title": "ポートフォリオ",
