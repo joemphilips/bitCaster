@@ -330,6 +330,14 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
           $ref: '#/components/responses/MarketChatStaleMutation'
+        '503':
+          description: >
+            market-comments-unavailable. The comment view is rebuilding after
+            an upgrade. Retry later.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/markets/{conditionId}/chat:
     get:

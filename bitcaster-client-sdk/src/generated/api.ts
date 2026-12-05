@@ -2770,6 +2770,15 @@ export interface operations {
         }
       }
       409: components['responses']['MarketChatStaleMutation']
+      /** @description market-comments-unavailable. The comment view is rebuilding after an upgrade. Retry later. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
     }
   }
   getMarketChat: {
