@@ -479,6 +479,10 @@
       "types": "./dist/tradeComment.d.ts",
       "import": "./dist/tradeComment.js"
     },
+    "./marketChat": {
+      "types": "./dist/marketChat.d.ts",
+      "import": "./dist/marketChat.js"
+    },
     "./tradingClient": {
       "types": "./dist/tradingClient.d.ts",
       "import": "./dist/tradingClient.js"
