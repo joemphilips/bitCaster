@@ -22,6 +22,8 @@ const READ_ONLY_COMMANDS = [
   'health',
   'market',
   'market attestation',
+  'market chat follow',
+  'market chat read',
   'market comments',
   'market creation-quote',
   'market creation-status',

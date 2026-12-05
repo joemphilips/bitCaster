@@ -149,7 +149,7 @@ bitcaster-cli market create --creation-id <id> \
 daemon の結果は `{ "ok": true, "result": ... }` の形式です。
 失敗した結果は `"ok": false` と `error` のテキストを持ち、終了コードは 1 です。
 使い方の誤りは終了コード 2、検証エラーは終了コード 3 で終了します。警告と進捗メッセージは標準エラー出力に出ます。
-`market watch` と `wallet watch` は、1 行に 1 つの JSON オブジェクトを出力します。
+`market watch`、`market chat follow`、`wallet watch` は、1 行に 1 つの JSON オブジェクトを出力します。
 `daemon init` など一部の準備用コマンドは、プレーンテキストを出力します。
 
 結果は `warnings` 配列を含むこともあります。
@@ -225,6 +225,45 @@ daemon は、使える各 proof のカストディ記録を保持します。
 
 `wallet consolidate-proofs` はなくなりました。
 `order fee-preview` と `order submit` の `--consolidate-proofs` オプションは別の機能です。
+
+## マーケットチャット
+
+`market chat` は、マーケットのチャットルームの読み込み、フォロー、送信、管理を行います。
+ルームの規則は[マーケットチャットとコメント](/ja/technical/reference/market-chat/)を参照してください。
+
+```bash
+bitcaster-cli market chat read <condition-id>
+bitcaster-cli market chat follow <condition-id>
+bitcaster-cli market chat send <condition-id> "<text>"
+bitcaster-cli market comments <condition-id> --sort top
+```
+
+`market chat read` はルームを出力します。`market chat follow` はルームを出力し、その後は変更ごとに出力します。
+各行の `type` は `message`、`hidden`（運営者がメッセージを非表示にした）、`pins`（ピン留めの全体）のいずれかです。
+Ctrl-C で `follow` は終了コード 0 で終了します。`market comments --sort top` はトップコメントを出力します。
+
+`market chat send` は、選択中の署名者でメッセージに署名します。送信にはチャットの Score の最低残高が必要です。
+最低残高を下回る場合、コマンドはコード `market-chat-score-required` と、`minimumScore`、`balance`、
+`clientMessageId` を出力します。Score は購入しません。不足分の Score を `score quote` と `score buy` で購入してください。
+その後、同じ本文を `--client-message-id <id>` を付けて再送してください。エンジンはメッセージを 1 回だけ追加します。
+コード `market-chat-rate-limited` の後は、`retryAfterSeconds` 秒待ってから、同じ方法で再送してください。
+
+運営者の subject は、次のコマンドで管理します。
+
+```bash
+bitcaster-cli market chat hide <condition-id> <message-id>
+bitcaster-cli market chat hide <condition-id> <comment-id> --comment
+bitcaster-cli market chat pin <condition-id> <message-id>
+bitcaster-cli market chat unpin <condition-id> <message-id>
+bitcaster-cli market chat mute <subject>
+bitcaster-cli market chat unmute <subject>
+```
+
+`--comment` はスーパーチャットを非表示にします。各リクエストには選択中の署名者が署名します。
+マーケット作成と同じく、エンジン URL は信頼済みである必要があります。
+拒否されたコマンドは、`"ok": false`、エンジンの `status` と `code`、`error` のテキストを出力し、終了コード 1 で終了します。
+コード `market-chat-stale-mutation` は、同じ対象に最後に適用された変更の署名時刻（秒）が同じか新しいことを示します。
+次の秒以降にコマンドを再実行してください。
 
 ## 資金を安全に保つ
 

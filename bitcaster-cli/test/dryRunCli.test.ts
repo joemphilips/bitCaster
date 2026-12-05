@@ -55,8 +55,13 @@ const READ_DAEMON_METHODS = new Set([
   'order.book',
 ])
 
-// Public engine previews that the contract defines as read-only POST requests.
-const READ_POST_PATHS = new Set(['/api/v1/orders/preview', '/api/v1/orders/capacity-preview'])
+// Public engine previews that the contract defines as read-only POST requests,
+// and the SignalR negotiation of the public market hub.
+const READ_POST_PATHS = new Set([
+  '/api/v1/orders/preview',
+  '/api/v1/orders/capacity-preview',
+  '/hubs/market/negotiate',
+])
 
 interface CliRun {
   readonly code: number
@@ -264,6 +269,30 @@ const fundBeginArgs = [
 // Minimal valid arguments and the expected preview method of each supported command.
 const SUPPORTED: Record<string, { args: Args; method: string }> = {
   'market watch': { args: () => ['market', 'watch', CONDITION], method: 'market.watch' },
+  'market chat send': {
+    args: () => ['market', 'chat', 'send', CONDITION, 'hello'],
+    method: 'market.chat.send',
+  },
+  'market chat hide': {
+    args: () => ['market', 'chat', 'hide', CONDITION, TRANSFER],
+    method: 'market.chat.hide',
+  },
+  'market chat pin': {
+    args: () => ['market', 'chat', 'pin', CONDITION, TRANSFER],
+    method: 'market.chat.pin',
+  },
+  'market chat unpin': {
+    args: () => ['market', 'chat', 'unpin', CONDITION, TRANSFER],
+    method: 'market.chat.unpin',
+  },
+  'market chat mute': {
+    args: () => ['market', 'chat', 'mute', RECORD_ID],
+    method: 'market.chat.mute',
+  },
+  'market chat unmute': {
+    args: () => ['market', 'chat', 'unmute', RECORD_ID],
+    method: 'market.chat.unmute',
+  },
   'market fund begin': { args: () => fundBeginArgs, method: 'market.fund' },
   'market fund resume': {
     args: () => ['market', 'fund', 'resume', CONDITION, TRANSFER],
@@ -493,6 +522,8 @@ const READ_ONLY: Record<string, Args> = {
   'market list': () => ['market', 'list'],
   'market show': () => ['market', 'show', CONDITION],
   'market comments': () => ['market', 'comments', CONDITION],
+  'market chat read': () => ['market', 'chat', 'read', CONDITION],
+  'market chat follow': () => ['market', 'chat', 'follow', CONDITION],
   'market history': () => ['market', 'history', CONDITION],
   'market attestation': () => ['market', 'attestation', CONDITION],
   'market creator': () => ['market', 'creator', '02'.repeat(32)],

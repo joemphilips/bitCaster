@@ -97,6 +97,9 @@ const SETTLEMENT_CAPABILITY_RESULT_REQUEST_TIMEOUT_MS_MAX = 60_000
 // completes it after a disconnect, but a shorter wait reports a false failure.
 const DURABLE_RECIPIENT_DELIVERY_REQUEST_TIMEOUT_MS = 30_000
 const DURABLE_RECIPIENT_DELIVERY_REQUEST_TIMEOUT_MS_MAX = 60_000
+/** The engine requires a NIP-98 `payload` tag on every POST, PUT, and PATCH. */
+const BODY_HASH_METHODS = new Set(['POST', 'PUT', 'PATCH'])
+const EMPTY_BODY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
 
 export interface EngineClientOptions {
   baseUrl: string
@@ -1280,10 +1283,13 @@ export class BitcasterEngineClient {
   ): Promise<Record<string, string>> {
     const headers = normalizeHeaders(init.headers)
     if (this.authorization) {
+      const method = init.method ?? 'GET'
+      const emptyBody = bodyText === undefined && init.body == null
       const authorizationRequest: EngineAuthorizationRequest = {
         url,
-        method: init.method ?? 'GET',
+        method,
         bodyText,
+        ...(emptyBody && BODY_HASH_METHODS.has(method) ? { payloadHash: EMPTY_BODY_SHA256 } : {}),
         ...(signal === undefined ? {} : { signal }),
       }
       const authorization = this.authorization(authorizationRequest)

@@ -17,6 +17,7 @@ for (const command of [
   ['signer', 'profile'],
   ['mint', 'list'],
   ['market', 'liked'],
+  ['market', 'chat', 'send'],
 ]) {
   test(
     `help registers ${command.join(' ') || 'root'} without unrelated action modules`,

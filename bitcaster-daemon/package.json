@@ -22,6 +22,10 @@
       "types": "./dist/nativeSettings.d.ts",
       "import": "./dist/nativeSettings.js"
     },
+    "./nativeMarketChat": {
+      "types": "./dist/nativeMarketChat.d.ts",
+      "import": "./dist/nativeMarketChat.js"
+    },
     ".": {
       "types": "./dist/main.d.ts",
       "import": "./dist/main.js"

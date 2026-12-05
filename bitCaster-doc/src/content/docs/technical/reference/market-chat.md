@@ -82,6 +82,11 @@ composer. A retry of the same text uses the same `clientMessageId`. To send,
 the app needs a wallet. Without one, the first send opens the login dialog or
 creates the wallet, and sends nothing. Then send again.
 
+`bitcaster-cli market chat send` does not buy Score. On a `402`, it prints
+`minimumScore`, `balance`, and `clientMessageId`, and exits with code 1. See
+[Market chat](/technical/reference/cli-setup/#market-chat) in the CLI
+reference.
+
 ### Limits
 
 The server checks a send in this order:
@@ -196,7 +201,10 @@ The web app shows a **Moderate** menu to a signed-in operator subject. A chat
 message has **Hide**, **Pin** or **Unpin**, and **Mute**. The menu has no
 **Mute** on a message of the signed-in operator. **Mute** asks for one
 confirmation. A super chat and a Top comment have **Hide** only. The web app
-has no unmute control. Use the REST request to unmute.
+has no unmute control. Use `bitcaster-cli market chat unmute <subject>` or
+the REST request to unmute. The CLI has each operator action. See
+[Market chat](/technical/reference/cli-setup/#market-chat) in the CLI
+reference.
 
 ## Live updates
 

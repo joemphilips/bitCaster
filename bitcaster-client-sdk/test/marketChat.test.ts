@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import {
   BitcasterEngineClient,
   EngineClientError,
+  type EngineAuthorizationRequest,
   type MarketComment,
 } from '../src/engineClient.ts'
 import {
@@ -172,6 +174,32 @@ test('chat requests use the contract paths, and NIP-98 signs each request', asyn
   assert.equal(
     requests[4].authorization,
     `Nostr POST ${ENGINE}/api/v1/market-chat/mutes ${requests[4].body}`,
+  )
+})
+
+test('a bodyless operator POST or PUT commits its NIP-98 payload tag to the empty body', async () => {
+  const signed: EngineAuthorizationRequest[] = []
+  const client = new BitcasterEngineClient({
+    baseUrl: ENGINE,
+    authorization: (request) => {
+      signed.push(request)
+      return 'Nostr signed'
+    },
+    fetchImpl: async () => noContent(),
+  })
+  await client.hideMarketChatMessage(CONDITION, message(1).messageId)
+  await client.pinMarketChatMessage(CONDITION, message(1).messageId)
+  await client.unpinMarketChatMessage(CONDITION, message(1).messageId)
+  await client.hideMarketComment(CONDITION, 'comment-1')
+  const emptyBody = createHash('sha256').update('').digest('hex')
+  assert.deepEqual(
+    signed.map(({ method, payloadHash }) => [method, payloadHash]),
+    [
+      ['POST', emptyBody],
+      ['PUT', emptyBody],
+      ['DELETE', undefined],
+      ['POST', emptyBody],
+    ],
   )
 })
 
