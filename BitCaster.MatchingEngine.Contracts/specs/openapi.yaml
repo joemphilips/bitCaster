@@ -289,6 +289,8 @@ paths:
                 $ref: '#/components/schemas/MarketCommentsResponse'
         '400':
           description: Invalid condition id, sort, or event order
+        '429':
+          description: Anonymous or authenticated market-query rate limit exceeded
         '503':
           description: The snapshot could not prove the requested position within the read deadline.
 
@@ -356,6 +358,8 @@ paths:
           $ref: '#/components/responses/MarketChatInvalidRequest'
         '404':
           $ref: '#/components/responses/MarketChatMarketNotFound'
+        '429':
+          description: Anonymous or authenticated market-query rate limit exceeded
 
   /api/v1/markets/{conditionId}/chat/messages:
     post:

@@ -2721,6 +2721,13 @@ export interface operations {
         }
         content?: never
       }
+      /** @description Anonymous or authenticated market-query rate limit exceeded */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
       /** @description The snapshot could not prove the requested position within the read deadline. */
       503: {
         headers: {
@@ -2788,6 +2795,13 @@ export interface operations {
       }
       400: components['responses']['MarketChatInvalidRequest']
       404: components['responses']['MarketChatMarketNotFound']
+      /** @description Anonymous or authenticated market-query rate limit exceeded */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
     }
   }
   sendMarketChatMessage: {
