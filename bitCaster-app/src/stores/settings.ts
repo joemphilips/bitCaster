@@ -12,6 +12,7 @@ import type {
   NostrProfileFetchStatus,
   RelayConfig,
 } from "@/types/settings";
+import { resolveNsecIdentity } from "@/lib/nsecIdentity";
 import { defaultRelayConfigs, normalizeRelayConfigs } from "@/lib/relayDefaults";
 import { RETIRED_PUBLIC_NOSTR_RELAYS } from "@bitcaster/client-sdk/nostrRelays";
 
@@ -66,6 +67,12 @@ interface SettingsStoreState {
    */
   walletRestoreNoticeDismissed: boolean;
 
+  /**
+   * The public key of the generated Nostr key whose backup dialog the user
+   * closed. The dialog shows once for each key (ADR-017 amendment 2026-12-05).
+   */
+  signerBackupDialogShownPubkey: string | null;
+
   setActiveCategory: (category: SettingsCategory) => void;
   /**
    * Deep-link setter — always opens the given category (no toggle).
@@ -92,6 +99,7 @@ interface SettingsStoreState {
   setLikedMarketCloseNotifications: (enabled: boolean) => void;
   setProfileIndexerEnabled: (enabled: boolean) => void;
   dismissWalletRestoreNotice: () => void;
+  recordSignerBackupDialogShown: (publicKey: string) => void;
   addRelay: (url: string) => void;
   removeRelay: (url: string) => void;
 }
@@ -131,6 +139,7 @@ export const useSettingsStore = create<SettingsStoreState>()(
       likedMarketCloseNotifications: false,
       profileIndexerEnabled: true,
       walletRestoreNoticeDismissed: false,
+      signerBackupDialogShownPubkey: null,
 
       setActiveCategory: (category) =>
         set((s) => ({
@@ -198,6 +207,8 @@ export const useSettingsStore = create<SettingsStoreState>()(
         set({ likedMarketCloseNotifications: enabled }),
       setProfileIndexerEnabled: (enabled) => set({ profileIndexerEnabled: enabled }),
       dismissWalletRestoreNotice: () => set({ walletRestoreNoticeDismissed: true }),
+      recordSignerBackupDialogShown: (publicKey) =>
+        set({ signerBackupDialogShownPubkey: publicKey }),
       addRelay: (url) =>
         set((s) => {
           if (s.relays.some((r) => r.url === url)) return s;
@@ -212,6 +223,19 @@ export const useSettingsStore = create<SettingsStoreState>()(
     }),
     {
       name: "bitcaster-settings",
+      // A build before the backup dialog stores no dialog flag. A confirmed key
+      // gets no dialog; another key gets it once at this load. Keep the storage
+      // version: a rollback to that build must still read this state.
+      merge: (persisted, current) => {
+        if (typeof persisted !== "object" || persisted === null) return current;
+        const stored = persisted as Partial<SettingsStoreState>;
+        if ("signerBackupDialogShownPubkey" in stored) return { ...current, ...stored };
+        const publicKey =
+          stored.signerBackupState === "confirmed"
+            ? (resolveNsecIdentity(stored.nsecSecret)?.publicKey ?? null)
+            : null;
+        return { ...current, ...stored, signerBackupDialogShownPubkey: publicKey };
+      },
       partialize: (state) => ({
         baseCurrency: state.baseCurrency,
         language: state.language,
@@ -228,6 +252,7 @@ export const useSettingsStore = create<SettingsStoreState>()(
         likedMarketCloseNotifications: state.likedMarketCloseNotifications,
         profileIndexerEnabled: state.profileIndexerEnabled,
         walletRestoreNoticeDismissed: state.walletRestoreNoticeDismissed,
+        signerBackupDialogShownPubkey: state.signerBackupDialogShownPubkey,
       }),
       onRehydrateStorage: () => {
         return (state: SettingsStoreState | undefined) => {

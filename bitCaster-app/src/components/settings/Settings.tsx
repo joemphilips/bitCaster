@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { nip19 } from "nostr-tools";
 import { getPublicKey } from "nostr-tools/pure";
+import { copySecretToClipboard } from "@/lib/secretClipboard";
 import type {
   SettingsProps,
   SettingsCategory,
@@ -138,13 +139,11 @@ export function Settings({
   onLikedMarketCloseNotificationsChange,
   onAddMint,
   onRemoveMint,
-  onViewSeedPhrase,
   onCreateWallet,
   onReplaceWallet,
   onMintClick,
   onSignerModeChange,
   onNsecSubmit,
-  onRevealGeneratedNsec,
   onConfirmSignerBackup,
   onConfirmWalletBackup,
   onDisconnectNostr,
@@ -183,8 +182,6 @@ export function Settings({
   const [showNip07Warning, setShowNip07Warning] = useState(false);
   const [isConnectingNsec, setIsConnectingNsec] = useState(false);
   const [isRetryingProfile, setIsRetryingProfile] = useState(false);
-  const seedClipboardClearRef = useRef<number | null>(null);
-  const nsecClipboardClearRef = useRef<number | null>(null);
   const signerConnected = nostr.connectionStatus === "connected";
   const connectionPending =
     nostr.connectionStatus === "connecting" || isConnectingNip07 || isConnectingNsec;
@@ -224,17 +221,6 @@ export function Settings({
     };
   }, [dismissGeneratedNsecConfirm, showGeneratedNsecSecret]);
 
-  useEffect(() => {
-    return () => {
-      if (seedClipboardClearRef.current != null) {
-        window.clearTimeout(seedClipboardClearRef.current);
-      }
-      if (nsecClipboardClearRef.current != null) {
-        window.clearTimeout(nsecClipboardClearRef.current);
-      }
-    };
-  }, []);
-
   /**
    * Manual retry for the Nostr profile fetch. Even after the persist-
    * hydration fix in `App.tsx`, a pubkey may have no kind:0 yet on the
@@ -259,19 +245,8 @@ export function Settings({
     dismissSeedConfirm();
   }, [dismissSeedConfirm, hasWallet]);
 
-  const handleCopySeed = () => {
-    void navigator.clipboard.writeText(displaySeedPhrase);
-    if (seedClipboardClearRef.current != null) {
-      window.clearTimeout(seedClipboardClearRef.current);
-    }
-    seedClipboardClearRef.current = window.setTimeout(() => {
-      void navigator.clipboard
-        .readText()
-        .then((value) => {
-          if (value === displaySeedPhrase) void navigator.clipboard.writeText("");
-        })
-        .catch(() => {});
-    }, 60_000);
+  const handleCopySeed = async () => {
+    if (!(await copySecretToClipboard(displaySeedPhrase))) return;
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -305,20 +280,8 @@ export function Settings({
     window.setTimeout(() => setGeneratedNpubCopied(false), 2_000);
   };
 
-  const handleCopyGeneratedNsec = () => {
-    if (!localNsecSecret) return;
-    void navigator.clipboard.writeText(localNsecSecret);
-    if (nsecClipboardClearRef.current != null) {
-      window.clearTimeout(nsecClipboardClearRef.current);
-    }
-    nsecClipboardClearRef.current = window.setTimeout(() => {
-      void navigator.clipboard
-        .readText()
-        .then((value) => {
-          if (value === localNsecSecret) void navigator.clipboard.writeText("");
-        })
-        .catch(() => {});
-    }, 60_000);
+  const handleCopyGeneratedNsec = async () => {
+    if (!localNsecSecret || !(await copySecretToClipboard(localNsecSecret))) return;
     setGeneratedNsecCopied(true);
     window.setTimeout(() => setGeneratedNsecCopied(false), 2_000);
   };
@@ -1033,7 +996,6 @@ export function Settings({
                     <button
                       onClick={() => {
                         setShowSeedPhrase(true);
-                        onViewSeedPhrase?.();
                       }}
                       className="flex-1 rounded-lg bg-blue-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-700"
                     >
@@ -1109,10 +1071,7 @@ export function Settings({
                       Cancel
                     </button>
                     <button
-                      onClick={() => {
-                        onRevealGeneratedNsec?.();
-                        setShowGeneratedNsecSecret(true);
-                      }}
+                      onClick={() => setShowGeneratedNsecSecret(true)}
                       className="flex-1 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium transition-colors"
                     >
                       I Understand, Show nsec

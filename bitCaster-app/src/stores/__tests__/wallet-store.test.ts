@@ -139,7 +139,7 @@ beforeEach(() => {
     mnemonic: "",
     setupComplete: false,
     walletBackupState: "none",
-    walletSeedReminderAcknowledgedScopeId: null,
+    walletBackupDialogShownScopeId: null,
     mints: [],
     activeMintUrl: "http://localhost:8085",
     mintConnectionStatuses: {},
@@ -163,22 +163,6 @@ describe("useWalletStore", () => {
     );
     hydrate?.({ mnemonic: bip39.generate().join(" ") } as never, undefined);
     expect(persistenceMocks.request).not.toHaveBeenCalled();
-  });
-
-  it("stores seed-reminder acknowledgement for the active wallet without confirming backup", () => {
-    const mnemonic = bip39.generate().join(" ");
-    const scopeId = browserWalletScopeIdFromMnemonic(mnemonic);
-    expect(scopeId).not.toBeNull();
-    useWalletStore.setState({ mnemonic, walletBackupState: "needs_backup" });
-    setActiveBrowserWalletProfile(mnemonic);
-
-    useWalletStore.getState().acknowledgeWalletSeedReminder();
-
-    expect(useWalletStore.getState().walletSeedReminderAcknowledgedScopeId).toBe(scopeId);
-    expect(useWalletStore.getState().walletBackupState).toBe("needs_backup");
-    expect(
-      useWalletStore.persist.getOptions().partialize!(useWalletStore.getState()),
-    ).toHaveProperty("walletSeedReminderAcknowledgedScopeId", scopeId);
   });
 
   describe("generateMnemonic", () => {
@@ -220,9 +204,6 @@ describe("useWalletStore", () => {
         const failed = useWalletStore.getState();
         expect(failed.mnemonic === previousWallet.mnemonic).toBe(true);
         expect(failed.walletBackupState).toBe(previousWallet.walletBackupState);
-        expect(failed.walletSeedReminderAcknowledgedScopeId).toBe(
-          previousWallet.walletSeedReminderAcknowledgedScopeId,
-        );
         expect(activeBrowserWalletScopeId()).toBeNull();
         expect(db === databaseBefore).toBe(true);
         expect(persistenceMocks.request).not.toHaveBeenCalled();
@@ -241,11 +222,7 @@ describe("useWalletStore", () => {
       const storage = useWalletStore.persist.getOptions().storage!;
       try {
         useWalletStore.persist.setOptions({ storage: { ...storage, setItem: () => undefined } });
-        useWalletStore.setState({
-          mnemonic: "",
-          walletBackupState: "none",
-          walletSeedReminderAcknowledgedScopeId: null,
-        });
+        useWalletStore.setState({ mnemonic: "", walletBackupState: "none" });
         setActiveBrowserWalletProfile("");
       } finally {
         useWalletStore.persist.setOptions({ storage });
@@ -315,22 +292,14 @@ describe("useWalletStore", () => {
 
       let mnemonicDuringActivation = "";
       let profileWasCurrentDuringHandoff = false;
-      let stateDuringPersistence:
-        | {
-            mnemonic: string;
-            walletBackupState: string;
-            walletSeedReminderAcknowledgedScopeId: string | null;
-          }
-        | undefined;
+      let stateDuringPersistence: { mnemonic: string; walletBackupState: string } | undefined;
       persistenceMocks.request.mockImplementationOnce(() => {
         const state = useWalletStore.getState();
         stateDuringPersistence = {
           mnemonic: state.mnemonic,
           walletBackupState: state.walletBackupState,
-          walletSeedReminderAcknowledgedScopeId: state.walletSeedReminderAcknowledgedScopeId,
         };
       });
-      useWalletStore.setState({ walletSeedReminderAcknowledgedScopeId: oldScopeId });
       seedHandoffMocks.handoff.mockImplementationOnce(
         async (input: {
           assertNoPendingOrders: () => void;
@@ -367,7 +336,6 @@ describe("useWalletStore", () => {
       );
       expect(stateDuringPersistence?.mnemonic === newWords.join(" ")).toBe(true);
       expect(stateDuringPersistence?.walletBackupState).toBe("confirmed");
-      expect(stateDuringPersistence?.walletSeedReminderAcknowledgedScopeId).toBeNull();
       expect(persistenceMocks.request).toHaveBeenCalledOnce();
     });
 
@@ -379,7 +347,6 @@ describe("useWalletStore", () => {
       useWalletStore.setState({
         mnemonic: oldMnemonic,
         walletBackupState: "confirmed",
-        walletSeedReminderAcknowledgedScopeId: oldScopeId,
       });
       setActiveBrowserWalletProfile(oldMnemonic);
       activateBrowserWalletDatabase(oldScopeId!);
@@ -421,7 +388,6 @@ describe("useWalletStore", () => {
       expect(rejectedNewSeedWrite).toBe(true);
       expect(useWalletStore.getState().mnemonic === oldMnemonic).toBe(true);
       expect(useWalletStore.getState().walletBackupState).toBe("confirmed");
-      expect(useWalletStore.getState().walletSeedReminderAcknowledgedScopeId).toBe(oldScopeId);
       expect(activeBrowserWalletScopeId()).toBe(oldScopeId);
       expect(persistedState.state?.mnemonic === oldMnemonic).toBe(true);
       expect(persistedState.state?.walletBackupState).toBe("confirmed");
@@ -448,7 +414,6 @@ describe("useWalletStore", () => {
       useWalletStore.setState({
         mnemonic: oldMnemonic,
         walletBackupState: "confirmed",
-        walletSeedReminderAcknowledgedScopeId: oldScopeId,
       });
       setActiveBrowserWalletProfile(oldMnemonic);
       activateBrowserWalletDatabase(oldScopeId!);
@@ -778,17 +743,14 @@ describe("useWalletStore", () => {
       const words = bip39.generate();
       const mnemonic = words.join(" ");
       const scopeId = browserWalletScopeIdFromMnemonic(mnemonic);
-      useWalletStore.setState({
-        mnemonic,
-        walletSeedReminderAcknowledgedScopeId: scopeId,
-      });
+      useWalletStore.setState({ mnemonic });
       setActiveBrowserWalletProfile(mnemonic);
 
       await expect(useWalletStore.getState().recoverFromMnemonic(words)).resolves.toEqual({
         valid: true,
       });
       expect(seedHandoffMocks.handoff).not.toHaveBeenCalled();
-      expect(useWalletStore.getState().walletSeedReminderAcknowledgedScopeId).toBe(scopeId);
+      expect(activeBrowserWalletScopeId()).toBe(scopeId);
     });
   });
 
@@ -915,32 +877,6 @@ describe("useWalletStore", () => {
       useWalletStore.getState()._removeMint("http://b.com");
       expect(useWalletStore.getState().mints).toHaveLength(1);
       expect(useWalletStore.getState().mints[0].url).toBe("http://a.com");
-    });
-  });
-
-  describe("completeSetup", () => {
-    it("sets setupComplete to true", async () => {
-      // Pre-populate mints so completeSetup skips the internal add-mint network call
-      useWalletStore.setState({ mints: [{ url: "http://localhost:8085" }] });
-      expect(useWalletStore.getState().setupComplete).toBe(false);
-      await useWalletStore.getState().completeSetup();
-      expect(useWalletStore.getState().setupComplete).toBe(true);
-    });
-
-    it("does not activate the default mint when setup already has a custom active mint", async () => {
-      useWalletStore.setState({
-        mints: [{ url: "http://localhost:5273" }],
-        activeMintUrl: "http://localhost:5273",
-        _addMint: vi.fn().mockResolvedValue(undefined),
-        _addMintWithoutActivating: vi.fn().mockResolvedValue(undefined),
-      } as Partial<ReturnType<typeof useWalletStore.getState>>);
-
-      await useWalletStore.getState().completeSetup();
-
-      const state = useWalletStore.getState();
-      expect(state._addMint).not.toHaveBeenCalled();
-      expect(state._addMintWithoutActivating).toHaveBeenCalledWith("http://localhost:8085");
-      expect(state.activeMintUrl).toBe("http://localhost:5273");
     });
   });
 

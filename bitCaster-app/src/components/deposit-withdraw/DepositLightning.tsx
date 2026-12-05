@@ -9,7 +9,6 @@ import { Numpad } from "./Numpad";
 interface DepositLightningProps {
   mints: MintInfo[];
   selectedMintId: string;
-  depositReminder?: ReactNode;
   statusMessage?: ReactNode;
   amountSats: number;
   amountLabel?: string;
@@ -24,7 +23,6 @@ interface DepositLightningProps {
 export function DepositLightning({
   mints,
   selectedMintId,
-  depositReminder,
   statusMessage,
   amountSats,
   amountLabel,
@@ -56,7 +54,6 @@ export function DepositLightning({
       <div data-testid="deposit-lightning-content" className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex min-h-full w-full max-w-md flex-col">
           {statusMessage && <div className="px-5 pt-2">{statusMessage}</div>}
-          {depositReminder && <div className="px-5 pt-2">{depositReminder}</div>}
 
           {/* Mint selector */}
           <div className="px-5 pt-2">

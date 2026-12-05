@@ -5,7 +5,6 @@ import type { DepositWithdrawMode, MethodType } from "@/types/deposit-withdraw";
 
 interface MethodChooserProps {
   mode: DepositWithdrawMode;
-  depositReminder?: ReactNode;
   statusMessage?: ReactNode;
   onSelectMethod?: (method: MethodType) => void;
   onClose?: () => void;
@@ -13,7 +12,6 @@ interface MethodChooserProps {
 
 export function MethodChooser({
   mode,
-  depositReminder,
   statusMessage,
   onSelectMethod,
   onClose,
@@ -41,12 +39,7 @@ export function MethodChooser({
           <div className="w-8" />
         </div>
 
-        {(statusMessage || depositReminder) && (
-          <div className="space-y-3 px-5 pb-3">
-            {statusMessage}
-            {depositReminder}
-          </div>
-        )}
+        {statusMessage && <div className="px-5 pb-3">{statusMessage}</div>}
 
         {/* Options */}
         <div className="px-5 pb-6 space-y-3">

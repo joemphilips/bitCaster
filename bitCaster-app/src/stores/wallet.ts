@@ -75,7 +75,11 @@ interface WalletState {
   mnemonic: string;
   setupComplete: boolean;
   walletBackupState: SecretBackupState;
-  walletSeedReminderAcknowledgedScopeId: string | null;
+  /**
+   * The scope of the generated wallet whose seed backup dialog the user
+   * closed. The dialog shows once for each wallet (ADR-017 amendment 2026-12-05).
+   */
+  walletBackupDialogShownScopeId: string | null;
   mints: StoredMint[];
   activeMintUrl: string;
   mintConnectionStatuses: Record<string, MintConnectionTestStatus>;
@@ -83,7 +87,7 @@ interface WalletState {
   generateMnemonic: () => void;
   ensureImplicitWallet: () => Promise<void>;
   markWalletBackupConfirmed: () => void;
-  acknowledgeWalletSeedReminder: () => void;
+  recordWalletBackupDialogShown: (scopeId: string) => void;
   /**
    * Open the wallet of a seed phrase. A replacement whose current wallet has a
    * partial backup returns a `backup-partial` warning, and one whose GUI
@@ -113,7 +117,6 @@ interface WalletState {
   _addMintWithoutActivating: (url: string) => Promise<void>;
   _removeMint: (url: string) => void;
   _setActiveMint: (url: string) => void;
-  completeSetup: () => Promise<void>;
   getWallet: (mintUrl: string | undefined, baseAsset: MarketBaseAsset) => Promise<CashuWallet>;
   getWalletForUnit: (mintUrl: string | undefined, unit: string) => Promise<CashuWallet>;
 }
@@ -169,6 +172,21 @@ async function createSeedWallet(
   });
   await wallet.loadMint();
   return wallet;
+}
+
+/**
+ * The scope ID of a stored seed, or null for a stored value that is not a valid
+ * BIP-39 phrase. It never throws, so that a bad value cannot stop hydration.
+ */
+export function storedSeedScopeId(mnemonic: unknown): string | null {
+  try {
+    if (typeof mnemonic !== "string" || !bip39.validate(mnemonic.trim().split(/\s+/))) {
+      return null;
+    }
+    return browserWalletScopeIdFromMnemonic(mnemonic);
+  } catch {
+    return null;
+  }
 }
 
 function activateWalletProfile(mnemonic: string): void {
@@ -287,7 +305,7 @@ export const useWalletStore = create<WalletState>()(
       mnemonic: "",
       setupComplete: false,
       walletBackupState: "none",
-      walletSeedReminderAcknowledgedScopeId: null,
+      walletBackupDialogShownScopeId: null,
       mints: [],
       activeMintUrl: DEFAULT_MINT_URL,
       mintConnectionStatuses: {},
@@ -301,11 +319,7 @@ export const useWalletStore = create<WalletState>()(
         const mnemonic = words.join(" ");
 
         try {
-          set({
-            mnemonic,
-            walletBackupState: "needs_backup",
-            walletSeedReminderAcknowledgedScopeId: null,
-          });
+          set({ mnemonic, walletBackupState: "needs_backup" });
         } catch (error) {
           // Zustand updates memory before localStorage. Restore only the seed
           // fields so a failed initial write leaves creation retryable.
@@ -313,8 +327,6 @@ export const useWalletStore = create<WalletState>()(
             set({
               mnemonic: previousWallet.mnemonic,
               walletBackupState: previousWallet.walletBackupState,
-              walletSeedReminderAcknowledgedScopeId:
-                previousWallet.walletSeedReminderAcknowledgedScopeId,
             });
           } catch {
             // The rollback setter changes memory before its storage attempt.
@@ -360,12 +372,7 @@ export const useWalletStore = create<WalletState>()(
 
       markWalletBackupConfirmed: () => set({ walletBackupState: "confirmed" }),
 
-      acknowledgeWalletSeedReminder: () => {
-        const { mnemonic } = get();
-        const scopeId = browserWalletScopeIdFromMnemonic(mnemonic);
-        if (scopeId === null || activeBrowserWalletScopeId() !== scopeId) return;
-        set({ walletSeedReminderAcknowledgedScopeId: scopeId });
-      },
+      recordWalletBackupDialogShown: (scopeId) => set({ walletBackupDialogShownScopeId: scopeId }),
 
       recoverFromMnemonic: async (words, options) => {
         if (words.length !== 12 && words.length !== 24) {
@@ -384,7 +391,6 @@ export const useWalletStore = create<WalletState>()(
         }
         if (currentMnemonic) {
           const previousWalletBackupState = get().walletBackupState;
-          const previousSeedReminderAcknowledgement = get().walletSeedReminderAcknowledgedScopeId;
           const oldScopeId = browserWalletScopeIdFromMnemonic(currentMnemonic);
           if (oldScopeId === null) {
             return { valid: false, error: "The wallet profile is unavailable." };
@@ -416,20 +422,12 @@ export const useWalletStore = create<WalletState>()(
               activateNewProfile: async () => {
                 recordBrowserSeedEntry(mnemonic);
                 activateWalletProfile(mnemonic);
-                set({
-                  mnemonic,
-                  walletBackupState: "confirmed",
-                  walletSeedReminderAcknowledgedScopeId: null,
-                });
+                set({ mnemonic, walletBackupState: "confirmed" });
               },
               restoreOldProfile: async () => {
                 activateWalletProfile(currentMnemonic);
                 try {
-                  set({
-                    mnemonic: currentMnemonic,
-                    walletBackupState: previousWalletBackupState,
-                    walletSeedReminderAcknowledgedScopeId: previousSeedReminderAcknowledgement,
-                  });
+                  set({ mnemonic: currentMnemonic, walletBackupState: previousWalletBackupState });
                 } catch {
                   // Zustand restores in-memory state before its synchronous storage write.
                 }
@@ -444,14 +442,9 @@ export const useWalletStore = create<WalletState>()(
         const previousSeedState = {
           mnemonic: get().mnemonic,
           walletBackupState: get().walletBackupState,
-          walletSeedReminderAcknowledgedScopeId: get().walletSeedReminderAcknowledgedScopeId,
         };
         try {
-          set({
-            mnemonic,
-            walletBackupState: "confirmed",
-            walletSeedReminderAcknowledgedScopeId: null,
-          });
+          set({ mnemonic, walletBackupState: "confirmed" });
         } catch (error) {
           try {
             set(previousSeedState);
@@ -515,24 +508,6 @@ export const useWalletStore = create<WalletState>()(
         }));
       },
 
-      completeSetup: async () => {
-        // Ensure the default mint is added with full info (keysets, NUTs, etc.)
-        // so features like CTF badge detection work on the Settings page.
-        const { mints } = get();
-        if (!mints.some((m) => m.url === DEFAULT_MINT_URL)) {
-          try {
-            if (mints.length === 0) {
-              await get()._addMint(DEFAULT_MINT_URL);
-            } else {
-              await get()._addMintWithoutActivating(DEFAULT_MINT_URL);
-            }
-          } catch {
-            /* retry on next app load */
-          }
-        }
-        set({ setupComplete: true, walletBackupState: "confirmed" });
-      },
-
       getWallet: async (
         mintUrl: string | undefined,
         baseAsset: MarketBaseAsset,
@@ -571,11 +546,22 @@ export const useWalletStore = create<WalletState>()(
     }),
     {
       name: WALLET_STORAGE_KEY,
+      // A build before the backup dialog stores no dialog flag. A confirmed seed
+      // gets no dialog; another seed gets it once at this load. Keep the storage
+      // version: a rollback to that build must still read this state.
+      merge: (persisted, current) => {
+        if (typeof persisted !== "object" || persisted === null) return current;
+        const stored = persisted as Partial<WalletState>;
+        if ("walletBackupDialogShownScopeId" in stored) return { ...current, ...stored };
+        const scopeId =
+          stored.walletBackupState === "confirmed" ? storedSeedScopeId(stored.mnemonic) : null;
+        return { ...current, ...stored, walletBackupDialogShownScopeId: scopeId };
+      },
       partialize: (state) => ({
         mnemonic: state.mnemonic,
         setupComplete: state.setupComplete,
         walletBackupState: state.walletBackupState,
-        walletSeedReminderAcknowledgedScopeId: state.walletSeedReminderAcknowledgedScopeId,
+        walletBackupDialogShownScopeId: state.walletBackupDialogShownScopeId,
         mints: state.mints,
         activeMintUrl: state.activeMintUrl,
         // Persist connection statuses so the Settings green/grey indicator

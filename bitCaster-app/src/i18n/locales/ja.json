@@ -1077,15 +1077,11 @@
     "section6Title": "6. 準拠法",
     "s6p1": "これらの規約はお客様の管轄区域の適用法に準拠します。この規約のいかなる条項も、適用される強制的な消費者保護法に基づくお客様の権利を排除または制限するものではありません。"
   },
-  "backupSecrets": {
-    "title": "Nostr鍵をバックアップ",
-    "description": "このブラウザーに依存する前に、Nostr秘密鍵を安全に保管してください。",
-    "nostrSecret": "Nostr 秘密鍵",
-    "identityDisclosure": "自動生成された Nostr キーは、ウォレット、取引、公開コメントを同じアイデンティティに結び付けます。分けたい場合は、最初の取引の前に設定で既存の Nostr アカウントを連携してください。",
-    "later": "後で",
-    "openSettings": "設定を開く",
-    "depositWarning": "入金する前に、ウォレットのシードフレーズのバックアップを取ることをおすすめします。",
-    "backupNow": "シードフレーズを表示"
+  "backupDialog": {
+    "nostrKeyTitle": "Nostr鍵を保存",
+    "seedPhraseTitle": "シードフレーズを保存",
+    "saved": "保存しました",
+    "later": "後で"
   },
   "loading": {
     "tagline": "Finance wants to be free | Fake must be expensive"

@@ -2,10 +2,8 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { walletOperationErrorMessage } from "@/lib/walletOperationError";
-import { useNavigate } from "react-router";
 import { InvoiceDisplay } from "@/components/deposit-withdraw/InvoiceDisplay";
 import { NativeDialog } from "@/components/shared/NativeDialog";
-import { activeBrowserWalletScopeId } from "@/lib/browserWalletProfile";
 import {
   createBrowserDurableBolt11MintQuote,
   hideBrowserDurableBolt11MintQuote,
@@ -166,16 +164,7 @@ export function TopUpOverlay({
   onCancel,
 }: TopUpOverlayProps) {
   const { t } = useTranslation();
-  const navigate = useNavigate();
   const activeMintUrl = useWalletStore((s) => s.activeMintUrl);
-  const walletMnemonic = useWalletStore((s) => s.mnemonic);
-  const walletSeedReminderAcknowledgedScopeId = useWalletStore(
-    (s) => s.walletSeedReminderAcknowledgedScopeId,
-  );
-  const hasWalletSeed = walletMnemonic.trim().length > 0;
-  const walletSeedReminderAcknowledged =
-    walletSeedReminderAcknowledgedScopeId !== null &&
-    walletSeedReminderAcknowledgedScopeId === activeBrowserWalletScopeId();
   const baseAsset = normalizeMarketBaseAsset(baseAssetInput);
   const proofUnit = proofUnitInput ?? defaultCollateralUnit(baseAsset);
   const prefill =
@@ -194,9 +183,6 @@ export function TopUpOverlay({
   // A failed status check of the shown invoice. The next successful check clears it.
   const [invoiceCheckFailing, setInvoiceCheckFailing] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [backupWarningDismissed, setBackupWarningDismissed] = useState(false);
-  const showBackupWarning =
-    hasWalletSeed && !walletSeedReminderAcknowledged && !backupWarningDismissed;
 
   const amountEditedRef = useRef(false);
   const amountMsat = topUpAmountMsat(amount, proofUnit);
@@ -230,10 +216,6 @@ export function TopUpOverlay({
     if (maxSubunits === null || amountEditedRef.current) return;
     setAmount((current) => Math.min(current, maxSubunits));
   }, [maxSubunits]);
-
-  useEffect(() => {
-    setBackupWarningDismissed(false);
-  }, [walletMnemonic]);
 
   const unsubRef = useRef<(() => void) | null>(null);
   const activeQuoteRef = useRef<DurableBolt11MintQuote | null>(null);
@@ -499,31 +481,6 @@ export function TopUpOverlay({
                   <X className="w-5 h-5" />
                 </button>
               </div>
-
-              {showBackupWarning && (
-                <div
-                  data-testid="top-up-seed-reminder"
-                  className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-100"
-                >
-                  <p className="font-medium">{t("backupSecrets.depositWarning")}</p>
-                  <div className="mt-3 flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => navigate("/settings?category=cashu")}
-                      className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
-                    >
-                      {t("backupSecrets.backupNow")}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setBackupWarningDismissed(true)}
-                      className="rounded-lg border border-amber-300 px-3 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 dark:border-amber-700 dark:text-amber-100 dark:hover:bg-amber-900/70"
-                    >
-                      {t("backupSecrets.later")}
-                    </button>
-                  </div>
-                </div>
-              )}
 
               {deficit <= 0 && (
                 <p className="text-sm text-slate-500 dark:text-slate-400 mb-4">
