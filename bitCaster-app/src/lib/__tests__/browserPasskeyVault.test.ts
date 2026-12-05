@@ -9,6 +9,7 @@ import { derivePasskeyVaultKeys } from "@bitcaster/client-sdk/passkeyVault";
 import { createPasskeyVaultStore } from "@bitcaster/client-sdk/passkeyVaultStore";
 import type { RecoveryIndexRealm } from "@bitcaster/client-sdk/recoveryIndexEngine";
 import { handoffBrowserSeed } from "@/lib/browserSeedHandoff";
+import { browserWalletIdFromMnemonic } from "@/lib/browserWalletProfile";
 import {
   createGeneratedNostrIdentity,
   disconnectNostrIdentity,
@@ -17,17 +18,23 @@ import {
 } from "@/lib/identityOps";
 import { PASSKEY_LIST_STORAGE_KEY, usePasskeyListStore } from "@/stores/passkeys";
 import { useSettingsStore } from "@/stores/settings";
-import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
+import { browserSeedOrigin } from "@/stores/seed-restore-db";
+import { DEFAULT_MINT_URL, storedSeedScopeId, useWalletStore } from "@/stores/wallet";
 import {
   FakePasskeyAuthenticator,
   fakePasskeyRuntime,
   fakeVaultEngine,
+  installFakeLocks,
+  type FakeLockManager,
   type FakePasskeyGetFailure,
 } from "@/test/fakePasskeyAuthenticator";
 import {
   alsoSaveWithPasskey,
+  applyPasskeyRestore,
   confirmPasskey,
+  discardPasskeyRestore,
   PasskeyVaultError,
+  readPasskeyRestore,
   removePasskeyVault,
   updatePasskeyVault,
   type PasskeyVaultRuntime,
@@ -125,6 +132,26 @@ async function failure(action: Promise<unknown>): Promise<string> {
   return (error as PasskeyVaultError).failure;
 }
 
+/** Local storage holds no PRF output, KEK, or locator key of this passkey in a common encoding. */
+function expectNoVaultKeyStored(credentialIdHex: string) {
+  const keys = derivePasskeyVaultKeys(authenticator.prfOutput(credentialIdHex), REALM);
+  const forbidden = [
+    authenticator.prfOutput(credentialIdHex),
+    keys.kek,
+    keys.locatorSecretKey,
+    Uint8Array.from(Buffer.from(keys.locatorPublicKey, "hex")),
+  ].flatMap((bytes) => [
+    bytesToHex(bytes),
+    Buffer.from(bytes).toString("base64"),
+    Buffer.from(bytes).toString("base64url"),
+    JSON.stringify(Array.from(bytes)).slice(1, -1),
+  ]);
+  const stored = Object.keys(localStorage).map((name) => localStorage.getItem(name)!);
+  for (const value of stored) {
+    for (const encoding of forbidden) expect(value.includes(encoding)).toBe(false);
+  }
+}
+
 async function createKey() {
   expect((await createGeneratedNostrIdentity()).ok).toBe(true);
 }
@@ -190,22 +217,7 @@ describe("passkey enrollment", () => {
     const entry = await enroll();
     await updatePasskeyVault(runtime, entry);
 
-    const keys = derivePasskeyVaultKeys(authenticator.prfOutput(), REALM);
-    const forbidden = [
-      authenticator.prfOutput(),
-      keys.kek,
-      keys.locatorSecretKey,
-      Uint8Array.from(Buffer.from(keys.locatorPublicKey, "hex")),
-    ].flatMap((bytes) => [
-      bytesToHex(bytes),
-      Buffer.from(bytes).toString("base64"),
-      Buffer.from(bytes).toString("base64url"),
-      JSON.stringify(Array.from(bytes)).slice(1, -1),
-    ]);
-    const stored = Object.keys(localStorage).map((name) => localStorage.getItem(name)!);
-    for (const value of stored) {
-      for (const encoding of forbidden) expect(value.includes(encoding)).toBe(false);
-    }
+    expectNoVaultKeyStored(entry.credentialId);
     const list = JSON.parse(localStorage.getItem(PASSKEY_LIST_STORAGE_KEY)!).state;
     expect(Object.keys(list).sort()).toEqual(["entries", "epoch", "owner"]);
     expect(Object.keys(list.entries[0]).sort()).toEqual(
@@ -512,5 +524,329 @@ describe("review fixes", () => {
 
     expect(await failure(updatePasskeyVault(runtime, entry))).toBe("changed");
     expect(engine.count("PUT")).toBe(1);
+  });
+});
+
+describe("passkey restore", () => {
+  const VAULT_PHRASE = RESTORED_WORDS.join(" ");
+  const VAULT_ENTROPY = bytesToHex(mnemonicToEntropy(VAULT_PHRASE, wordlist));
+  const WRITTEN_AT = 1_800_000_000;
+  let vaultKey: Uint8Array;
+  let passkeyId: string;
+  const extensionKey = vi.fn<() => Promise<string | null>>();
+  let locks: FakeLockManager;
+
+  beforeEach(() => {
+    locks = installFakeLocks();
+    extensionKey.mockReset();
+    Object.defineProperty(window, "nostr", {
+      configurable: true,
+      value: { getPublicKey: extensionKey },
+    });
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(window, "nostr");
+    Reflect.deleteProperty(navigator, "locks");
+  });
+
+  /** Another device saved its secrets with a synced passkey. The user picks it in the restore. */
+  async function vaultOfOtherDevice({ nsec = true, seed = true } = {}) {
+    passkeyId = authenticator.addPasskey();
+    authenticator.pickedPasskey = passkeyId;
+    vaultKey = generateSecretKey();
+    const written = await openVault(passkeyId).write(
+      {
+        nostrSecretKey: nsec ? vaultKey : null,
+        recoveryEntropy: seed ? mnemonicToEntropy(VAULT_PHRASE, wordlist) : null,
+        writtenAtSeconds: WRITTEN_AT,
+      },
+      0,
+    );
+    expect(written.status).toBe("written");
+  }
+
+  /** An extension signer. The extension answers `getPublicKey()` with `publicKey`. */
+  function useExtension(publicKey: string | null) {
+    extensionKey.mockResolvedValue(publicKey);
+    useSettingsStore.getState().commitNostrIdentity(
+      {
+        nostrSignerMode: "nip07",
+        signerSource: "nip07",
+        signerBackupState: "confirmed",
+        nsecSecret: null,
+      },
+      publicKey,
+    );
+  }
+
+  /** Everything that a restore can change on this device: storage, and the state in memory. */
+  function deviceSnapshot() {
+    const settings = useSettingsStore.getState();
+    const wallet = useWalletStore.getState();
+    const list = usePasskeyListStore.getState();
+    return {
+      storage: Object.fromEntries(
+        Object.keys(localStorage).map((k) => [k, localStorage.getItem(k)]),
+      ),
+      identity: [settings.nostrSignerMode, settings.signerSource, settings.signerBackupState],
+      nsecSecret: settings.nsecSecret,
+      signerPublicKey: settings.signerPublicKey,
+      seed: [wallet.mnemonic, wallet.walletBackupState, wallet.walletBackupDialogShownScopeId],
+      list: [list.entries, list.owner, list.epoch],
+    };
+  }
+
+  it("restores an absent key and seed with needs_backup, and lists the passkey", async () => {
+    await vaultOfOtherDevice();
+
+    const pending = await readPasskeyRestore(runtime);
+
+    // A restore names no credential, so a new device can pick its passkey.
+    const request = authenticator.container.get.mock.calls[0]![0].publicKey!;
+    expect(request.allowCredentials).toBeUndefined();
+    expect(request.userVerification).toBe("required");
+    expect(pending).toMatchObject({
+      publicKey: getPublicKey(vaultKey),
+      walletId: browserWalletIdFromMnemonic(VAULT_PHRASE),
+      writtenAtSeconds: WRITTEN_AT,
+      restoresNostrKey: true,
+      restoresSeed: true,
+    });
+
+    await applyPasskeyRestore(pending);
+
+    expect(deviceSecrets()).toEqual({ nsec: bytesToHex(vaultKey), entropy: VAULT_ENTROPY });
+    const settings = useSettingsStore.getState();
+    // Settings shows the backup section of a generated key also for a restored key (ADR-017).
+    expect(settings).toMatchObject({
+      nostrSignerMode: "nsec",
+      signerSource: "implicit-generated",
+      signerBackupState: "needs_backup",
+      signerPublicKey: getPublicKey(vaultKey),
+      // A restored secret gets no backup dialog.
+      signerBackupDialogShownPubkey: getPublicKey(vaultKey),
+    });
+    expect(nostrLogoutNeedsBackupConfirmation(settings)).toBe(true);
+    expect(useWalletStore.getState()).toMatchObject({
+      walletBackupState: "needs_backup",
+      walletBackupDialogShownScopeId: storedSeedScopeId(VAULT_PHRASE),
+    });
+    // ADR-039: the seed entry makes the seed restore run, as for a typed phrase.
+    expect(await browserSeedOrigin(storedSeedScopeId(VAULT_PHRASE)!)).toBe("entered");
+    expect(usePasskeyListStore.getState().entries).toEqual([
+      expect.objectContaining({ credentialId: passkeyId, holdsNostrKey: true, holdsSeed: true }),
+    ]);
+    // The listed vault holds both secrets, so "Also save with passkey" writes nothing.
+    const writes = engine.count("PUT");
+    expect(await alsoSaveWithPasskey(runtime)).toBeNull();
+    expect(authenticator.container.create).not.toHaveBeenCalled();
+    expect(engine.count("PUT")).toBe(writes);
+  });
+
+  const otherDeviceSecrets: Array<[string, () => Promise<void>]> = [
+    ["another nsec", createKey],
+    ["another seed", createWallet],
+    ["an extension with another key", async () => useExtension(getPublicKey(generateSecretKey()))],
+    ["an extension whose key is not known yet", async () => useExtension(null)],
+  ];
+
+  it.each(otherDeviceSecrets)("refuses and changes nothing with %s", async (_, setUp) => {
+    await vaultOfOtherDevice();
+    await setUp();
+    const before = deviceSnapshot();
+
+    expect(await failure(readPasskeyRestore(runtime))).toBe("device-secret");
+
+    expect(deviceSnapshot()).toEqual(before);
+    expect(engine.count("PUT")).toBe(1);
+  });
+
+  it.each<[string, () => Promise<unknown>]>([
+    ["a seed", createWallet],
+    ["a key", createKey],
+  ])(
+    "refuses and changes nothing when another tab stores %s during the confirmation",
+    async (_, change) => {
+      await vaultOfOtherDevice();
+      const pending = await readPasskeyRestore(runtime);
+      await inOtherTab(change);
+      const before = deviceSnapshot();
+
+      expect(await failure(applyPasskeyRestore(pending))).toBe("device-secret");
+
+      expect(deviceSnapshot()).toEqual(before);
+    },
+  );
+
+  it("keeps an extension with the vault key, and restores only the missing seed", async () => {
+    await vaultOfOtherDevice();
+    useExtension(getPublicKey(vaultKey));
+
+    const pending = await readPasskeyRestore(runtime);
+    expect(pending).toMatchObject({ restoresNostrKey: false, restoresSeed: true });
+    await applyPasskeyRestore(pending);
+
+    expect(useSettingsStore.getState()).toMatchObject({
+      nostrSignerMode: "nip07",
+      signerPublicKey: getPublicKey(vaultKey),
+      nsecSecret: null,
+    });
+    expect(deviceSecrets().entropy).toBe(VAULT_ENTROPY);
+    expect(useWalletStore.getState().walletBackupState).toBe("needs_backup");
+    const stored = Object.keys(localStorage).map((name) => localStorage.getItem(name)!);
+    for (const value of stored) {
+      expect(value.includes(nip19.nsecEncode(vaultKey))).toBe(false);
+      expect(value.includes(bytesToHex(vaultKey))).toBe(false);
+    }
+  });
+
+  it.each<[string, () => void]>([
+    ["another account", () => extensionKey.mockResolvedValue(getPublicKey(generateSecretKey()))],
+    ["no answer", () => extensionKey.mockRejectedValue(new Error("locked"))],
+  ])(
+    "refuses with no write when the extension gives %s at the confirmation",
+    async (_, switchAccount) => {
+      await vaultOfOtherDevice();
+      useExtension(getPublicKey(vaultKey));
+      const pending = await readPasskeyRestore(runtime);
+      switchAccount();
+      const before = deviceSnapshot();
+
+      expect(await failure(applyPasskeyRestore(pending))).toBe("device-secret");
+
+      expect(deviceSnapshot()).toEqual(before);
+    },
+  );
+
+  it("zeroes the secrets before it registers the default mint", async () => {
+    await vaultOfOtherDevice();
+    const pending = await readPasskeyRestore(runtime);
+    let started!: () => void;
+    let finish!: () => void;
+    const registrationStarted = new Promise<void>((resolve) => (started = resolve));
+    const ensureImplicitWallet = useWalletStore.getState().ensureImplicitWallet;
+    useWalletStore.setState({
+      ensureImplicitWallet: () => {
+        started();
+        return new Promise<void>((resolve) => (finish = resolve));
+      },
+    });
+    try {
+      const restore = applyPasskeyRestore(pending);
+      await registrationStarted;
+      expect(pending.content.recoveryEntropy!.every((byte) => byte === 0)).toBe(true);
+      expect(pending.content.nostrSecretKey!.every((byte) => byte === 0)).toBe(true);
+      finish();
+      await restore;
+    } finally {
+      useWalletStore.setState({ ensureImplicitWallet });
+    }
+  });
+
+  it("runs a second restore only after the first, and the second then writes nothing", async () => {
+    await vaultOfOtherDevice();
+    const first = await readPasskeyRestore(runtime);
+    const firstKey = bytesToHex(vaultKey);
+    await vaultOfOtherDevice();
+    const second = await readPasskeyRestore(runtime);
+    const before = deviceSnapshot();
+    const resume = locks.pause();
+
+    const firstRestore = applyPasskeyRestore(first);
+    const secondRestore = applyPasskeyRestore(second);
+    // Nothing is checked or written before the lock is granted.
+    expect(deviceSnapshot()).toEqual(before);
+    resume();
+
+    expect(await failure(secondRestore)).toBe("device-secret");
+    await firstRestore;
+    const lock = "bitcaster-secret-restore exclusive";
+    expect(locks.log).toEqual([`grant 1 ${lock}`, "done 1", `grant 2 ${lock}`, "done 2"]);
+    expect(deviceSecrets()).toEqual({ nsec: firstKey, entropy: VAULT_ENTROPY });
+    expect(usePasskeyListStore.getState().entries).toHaveLength(1);
+  });
+
+  it("refuses with no write when the browser has no Web Locks", async () => {
+    await vaultOfOtherDevice();
+    const pending = await readPasskeyRestore(runtime);
+    Reflect.deleteProperty(navigator, "locks");
+    const before = deviceSnapshot();
+
+    expect(await failure(applyPasskeyRestore(pending))).toBe("not-supported");
+
+    expect(deviceSnapshot()).toEqual(before);
+  });
+
+  it("keeps the backup state of an equal key", async () => {
+    await vaultOfOtherDevice({ seed: false });
+    expect((await userConnectNsecIdentity(nip19.nsecEncode(vaultKey))).ok).toBe(true);
+    await createWallet();
+    const seed = deviceSecrets().entropy;
+
+    await applyPasskeyRestore(await readPasskeyRestore(runtime));
+
+    expect(useSettingsStore.getState()).toMatchObject({
+      signerSource: "user-nsec",
+      signerBackupState: "confirmed",
+    });
+    expect(deviceSecrets()).toEqual({ nsec: bytesToHex(vaultKey), entropy: seed });
+    expect(usePasskeyListStore.getState().entries).toEqual([
+      expect.objectContaining({ credentialId: passkeyId, holdsNostrKey: true, holdsSeed: false }),
+    ]);
+  });
+
+  const unreadable: Array<[string, () => void]> = [
+    ["no vault", () => (authenticator.pickedPasskey = authenticator.addPasskey())],
+    [
+      "a decryption failure",
+      () => {
+        const document = [...engine.rows.values()][0]!.document!;
+        document[40] = document[40]! ^ 1;
+      },
+    ],
+    ["a ver mismatch", () => ([...engine.rows.values()][0]!.version += 1)],
+  ];
+
+  it.each(unreadable)("shows no backup and changes nothing after %s", async (_, spoil) => {
+    await vaultOfOtherDevice();
+    spoil();
+    const before = deviceSnapshot();
+
+    expect(await failure(readPasskeyRestore(runtime))).toBe("vault-absent");
+
+    expect(deviceSnapshot()).toEqual(before);
+    expect(engine.count("PUT")).toBe(1);
+  });
+
+  it.each<FakePasskeyGetFailure>(["cancelled", "no-prf", "no-user-verification"])(
+    "changes nothing when the get() fails (%s)",
+    async (kind) => {
+      await vaultOfOtherDevice();
+      const requests = engine.requests.length;
+      const before = deviceSnapshot();
+      authenticator.nextGetFailure = kind;
+
+      await failure(readPasskeyRestore(runtime));
+
+      expect(engine.requests.length).toBe(requests);
+      expect(deviceSnapshot()).toEqual(before);
+    },
+  );
+
+  it("stores no PRF output or vault key, and zeroes the PRF result and the discarded secrets", async () => {
+    await vaultOfOtherDevice();
+    await applyPasskeyRestore(await readPasskeyRestore(runtime));
+
+    expectNoVaultKeyStored(passkeyId);
+    const zero = (bytes: ArrayBuffer | Uint8Array | null) =>
+      bytes !== null && new Uint8Array(bytes).every((byte) => byte === 0);
+    expect(authenticator.prfResults.map(zero)).toEqual([true]);
+
+    const cancelled = await readPasskeyRestore(runtime);
+    discardPasskeyRestore(cancelled);
+    expect(zero(cancelled.content.nostrSecretKey)).toBe(true);
+    expect(zero(cancelled.content.recoveryEntropy)).toBe(true);
+    expect(authenticator.prfResults.map(zero)).toEqual([true, true]);
   });
 });

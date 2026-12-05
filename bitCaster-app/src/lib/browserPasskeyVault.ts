@@ -1,10 +1,11 @@
 import { bytesToHex, equalBytes, hexToBytes } from "@noble/curves/utils.js";
-import { mnemonicToEntropy, validateMnemonic } from "@scure/bip39";
+import { entropyToMnemonic, mnemonicToEntropy, validateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
 import { nip19 } from "nostr-tools";
 import { getPublicKey } from "nostr-tools/pure";
 import {
   derivePasskeyVaultKeys,
+  PasskeyVaultFormatError,
   type PasskeyVaultContent,
   type PasskeyVaultKeys,
 } from "@bitcaster/client-sdk/passkeyVault";
@@ -31,6 +32,13 @@ import {
   type PasskeyCredentialsContainer,
   type PasskeyEnvironment,
 } from "./browserPasskey";
+import { browserWalletIdFromMnemonic } from "./browserWalletProfile";
+import {
+  commitPasskeyNostrKey,
+  currentExtensionPublicKey,
+  installPasskeyNostrKey,
+} from "./identityOps";
+import type { NostrIdentityAttempt } from "./nostrIdentityAttempt";
 import { resolveNsecIdentity } from "./nsecIdentity";
 
 /**
@@ -105,7 +113,9 @@ export type PasskeyVaultFailure =
   /** The device stores no secret for a vault. */
   | "no-secret"
   /** Another write changed the vault first. */
-  | "conflict";
+  | "conflict"
+  /** This device holds another key or seed than the vault. The restore changed nothing. */
+  | "device-secret";
 
 /** A passkey vault action failed and wrote nothing after the failure. The message holds no secret. */
 export class PasskeyVaultError extends Error {
@@ -273,6 +283,208 @@ export function removePasskeyVault(
   });
 }
 
+/** A vault that waits for the confirmation of the user (ADR-055 restore step 3). */
+export interface PendingPasskeyRestore {
+  /** The credential id in lowercase hexadecimal. */
+  readonly credentialId: string;
+  /** The public key of the vault key, or null when the vault holds no key. */
+  readonly publicKey: string | null;
+  /** The wallet id of the vault seed, or null when the vault holds no seed. */
+  readonly walletId: string | null;
+  readonly writtenAtSeconds: number;
+  /** This device has no key, so the restore stores the vault key. */
+  readonly restoresNostrKey: boolean;
+  /** This device has no seed, so the restore stores the vault seed. */
+  readonly restoresSeed: boolean;
+  /** The public key of the active signer at the preview, or null without a signer. */
+  readonly devicePublicKey: string | null;
+  /** The decrypted secrets. The restore and the discard zero them. */
+  readonly content: PasskeyVaultContent;
+}
+
+/**
+ * Restore steps 1 and 2: a `get()` with no credential list, then the vault
+ * read. No vault, a decryption failure, and a `ver` mismatch give
+ * "vault-absent". A device secret that differs gives "device-secret". The
+ * read changes nothing.
+ */
+export function readPasskeyRestore(runtime: PasskeyVaultRuntime): Promise<PendingPasskeyRestore> {
+  return vaultAction(() =>
+    withVaultStore(runtime, null, async (store, credentialId) => {
+      const read = await store.read().catch((error: unknown) => {
+        throw error instanceof PasskeyVaultFormatError
+          ? new PasskeyVaultError("vault-absent", error)
+          : error;
+      });
+      if (read.status === "absent") throw new PasskeyVaultError("vault-absent");
+      const { content } = read;
+      try {
+        const mnemonic = vaultMnemonic(content);
+        return {
+          credentialId: bytesToHex(credentialId),
+          publicKey: content.nostrSecretKey === null ? null : getPublicKey(content.nostrSecretKey),
+          walletId: mnemonic === null ? null : browserWalletIdFromMnemonic(mnemonic),
+          writtenAtSeconds: content.writtenAtSeconds,
+          ...restorePlan(content),
+          content,
+        };
+      } catch (error) {
+        zeroSecrets(content);
+        throw error;
+      }
+    }),
+  );
+}
+
+/**
+ * Restore steps 4 and 5, after the user confirms. The task that stores the
+ * secrets checks the restore rule again, before any write and before any
+ * change of the live signer. A restored secret gets `needs_backup`; an equal
+ * secret keeps its backup state. The passkey joins the local list.
+ */
+export function applyPasskeyRestore(pending: PendingPasskeyRestore): Promise<void> {
+  return vaultAction(async () => {
+    let committed: CommittedRestore;
+    try {
+      // One restore at a time in all tabs, so that two restores cannot interleave their
+      // checks and writes. Without Web Locks the restore writes nothing.
+      const locks: LockManager | undefined = globalThis.navigator?.locks;
+      if (locks === undefined) throw new PasskeyVaultError("not-supported");
+      committed = await locks.request(SECRET_RESTORE_LOCK, { mode: "exclusive" }, () =>
+        commitRestore(pending),
+      );
+    } finally {
+      discardPasskeyRestore(pending);
+    }
+    const { key, failure } = committed;
+    if (key !== null) await installPasskeyNostrKey(key.nsec, key.attempt);
+    if (failure !== null) throw failure.error;
+    // Register the default mint, as after a typed phrase.
+    if (pending.restoresSeed) await useWalletStore.getState().ensureImplicitWallet();
+  });
+}
+
+const SECRET_RESTORE_LOCK = "bitcaster-secret-restore";
+
+interface CommittedRestore {
+  readonly key: { readonly nsec: string; readonly attempt: NostrIdentityAttempt } | null;
+  /** A failure after the key commit. The signer install finishes before it is reported. */
+  readonly failure: { readonly error: unknown } | null;
+}
+
+/** The checks and the writes of a restore. The caller holds the restore lock. */
+async function commitRestore(pending: PendingPasskeyRestore): Promise<CommittedRestore> {
+  // The extension can change its account after the preview.
+  if (
+    useSettingsStore.getState().nostrSignerMode === "nip07" &&
+    (await currentExtensionPublicKey()) !== pending.devicePublicKey
+  ) {
+    throw new PasskeyVaultError("device-secret");
+  }
+  // No await from here to the last write: no other action of this tab runs between them.
+  const plan = restorePlan(pending.content);
+  if (
+    plan.restoresNostrKey !== pending.restoresNostrKey ||
+    plan.restoresSeed !== pending.restoresSeed ||
+    plan.devicePublicKey !== pending.devicePublicKey
+  ) {
+    throw new PasskeyVaultError("changed");
+  }
+  // Drop a stale list of another key or seed before the passkey joins it.
+  syncPasskeyList();
+  const mnemonic = vaultMnemonic(pending.content);
+  let key: CommittedRestore["key"] = null;
+  if (pending.restoresNostrKey && pending.publicKey !== null) {
+    const nsec = nip19.nsecEncode(pending.content.nostrSecretKey!);
+    key = { nsec, attempt: commitPasskeyNostrKey(nsec, pending.publicKey) };
+  }
+  try {
+    // A secret writer other than a restore can store a seed meanwhile, so the seed write reads the storage.
+    if (pending.restoresSeed && !useWalletStore.getState().restorePasskeySeed(mnemonic!)) {
+      throw new PasskeyVaultError("device-secret");
+    }
+    listRestoredPasskey(pending);
+  } catch (error) {
+    if (key === null) throw error;
+    return { key, failure: { error } };
+  }
+  return { key, failure: null };
+}
+
+/** Zero the secrets of a restore that the user cancelled. */
+export function discardPasskeyRestore(pending: PendingPasskeyRestore): void {
+  zeroSecrets(pending.content);
+}
+
+/** The short `npub` of a passkey user name and of the restore confirmation. */
+export function shortNpub(publicKey: string): string {
+  const npub = nip19.npubEncode(publicKey);
+  return `${npub.slice(0, 12)}…${npub.slice(-4)}`;
+}
+
+interface RestorePlan {
+  readonly restoresNostrKey: boolean;
+  readonly restoresSeed: boolean;
+  readonly devicePublicKey: string | null;
+}
+
+/**
+ * ADR-055 restore rule: each secret of the vault is absent on this device or
+ * equal to the local secret. The key is absent only with no active signer and
+ * no stored nsec. An active signer with the vault key stays. This tab and the
+ * storage must agree, because another tab can store a key or seed.
+ */
+function restorePlan(content: PasskeyVaultContent): RestorePlan {
+  const device = deviceOwner();
+  if (
+    device === null ||
+    !storageHolds(device) ||
+    (device.seedScopeId === null && useWalletStore.getState().mnemonic.trim() !== "")
+  ) {
+    throw new PasskeyVaultError("device-secret");
+  }
+  const publicKey = content.nostrSecretKey === null ? null : getPublicKey(content.nostrSecretKey);
+  const mnemonic = vaultMnemonic(content);
+  const seedScopeId = mnemonic === null ? null : storedSeedScopeId(mnemonic);
+  if (
+    (publicKey !== null && device.publicKey !== null && device.publicKey !== publicKey) ||
+    (seedScopeId !== null && device.seedScopeId !== null && device.seedScopeId !== seedScopeId)
+  ) {
+    throw new PasskeyVaultError("device-secret");
+  }
+  return {
+    restoresNostrKey: publicKey !== null && device.publicKey === null,
+    restoresSeed: seedScopeId !== null && device.seedScopeId === null,
+    devicePublicKey: device.publicKey,
+  };
+}
+
+function listRestoredPasskey(pending: PendingPasskeyRestore): void {
+  const owner = deviceOwner();
+  if (owner === null) throw new PasskeyVaultError("changed");
+  usePasskeyListStore.getState().put(
+    {
+      credentialId: pending.credentialId,
+      label: passkeyUserName(owner.publicKey),
+      day: new Date(pending.writtenAtSeconds * 1000).toISOString().slice(0, 10),
+      holdsNostrKey: pending.content.nostrSecretKey !== null,
+      holdsSeed: pending.content.recoveryEntropy !== null,
+    },
+    owner,
+  );
+}
+
+function vaultMnemonic(content: PasskeyVaultContent): string | null {
+  return content.recoveryEntropy === null
+    ? null
+    : entropyToMnemonic(content.recoveryEntropy, wordlist);
+}
+
+function zeroSecrets(content: PasskeyVaultContent): void {
+  content.nostrSecretKey?.fill(0);
+  content.recoveryEntropy?.fill(0);
+}
+
 /** The key and seed of this device, or null while an extension key is unknown. */
 function deviceOwner(): PasskeyListOwner | null {
   const settings = useSettingsStore.getState();
@@ -366,31 +578,32 @@ function recoveryEntropy(mnemonic: string): Uint8Array | null {
 
 /** ADR-055: `user.name` is "bitCaster" and a short `npub`. */
 function passkeyUserName(publicKey: string | null): string {
-  if (publicKey === null) return "bitCaster";
-  const npub = nip19.npubEncode(publicKey);
-  return `bitCaster ${npub.slice(0, 12)}…${npub.slice(-4)}`;
+  return publicKey === null ? "bitCaster" : `bitCaster ${shortNpub(publicKey)}`;
 }
 
 /**
- * The keys come only from a `get()` bound to the credential. Zero the PRF
- * output and the keys when the action ends, also after a failure.
+ * The keys come only from a `get()` bound to the credential, or from a
+ * restore `get()` when `credentialId` is null. Zero the PRF output and the
+ * keys when the action ends, also after a failure.
  */
-async function withVaultStore(
+async function withVaultStore<T>(
   runtime: PasskeyVaultRuntime,
-  credentialId: Uint8Array,
-  use: (store: PasskeyVaultStore) => Promise<void>,
-): Promise<void> {
-  const { prfOutput } = await runtime.ceremonies.get({ credentialId });
+  credentialId: Uint8Array | null,
+  use: (store: PasskeyVaultStore, credentialId: Uint8Array) => Promise<T>,
+): Promise<T> {
+  const assertion = await runtime.ceremonies.get({ credentialId });
+  const { prfOutput } = assertion;
   let keys: PasskeyVaultKeys | null = null;
   try {
     keys = derivePasskeyVaultKeys(prfOutput, runtime.realm);
-    await use(
+    return await use(
       createPasskeyVaultStore({
         engineBaseUrl: runtime.engineBaseUrl,
         keys,
         fetchImpl: runtime.fetchImpl,
         nowMs: runtime.nowMs,
       }),
+      assertion.credentialId,
     );
   } finally {
     prfOutput.fill(0);

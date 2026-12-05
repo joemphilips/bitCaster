@@ -1,4 +1,4 @@
-import { bytesToHex } from "@noble/hashes/utils.js";
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { vi } from "vitest";
 import { RecoveryIndexFakeEngine } from "../../../bitcaster-client-sdk/test/support/recoveryIndexFakeEngine";
 import { createPasskeyVaultRuntime, type PasskeyVaultRuntime } from "@/lib/browserPasskeyVault";
@@ -26,11 +26,12 @@ export class FakePasskeyAuthenticator {
   readonly prfResults: ArrayBuffer[] = [];
   /** Runs while the user approves a `get()`, for example a change in the app. */
   duringGet: (() => void) | null = null;
+  /** The passkey that the user picks in a `get()` without `allowCredentials`. */
+  pickedPasskey: string | null = null;
 
   readonly container = {
     create: vi.fn(async (_options: CredentialCreationOptions): Promise<Credential | null> => {
-      const id = crypto.getRandomValues(new Uint8Array(16));
-      this.prfOutputs.set(bytesToHex(id), crypto.getRandomValues(new Uint8Array(32)));
+      const id = hexToBytes(this.addPasskey());
       return { type: "public-key", rawId: id.slice().buffer } as unknown as Credential;
     }),
     get: vi.fn(async (options: CredentialRequestOptions): Promise<Credential | null> => {
@@ -41,7 +42,7 @@ export class FakePasskeyAuthenticator {
       const id =
         failure === "other-credential"
           ? crypto.getRandomValues(new Uint8Array(16))
-          : (allowed ?? new Uint8Array());
+          : (allowed ?? hexToBytes(this.pickedPasskey ?? ""));
       this.duringGet?.();
       const prf = (this.prfOutputs.get(bytesToHex(id)) ?? new Uint8Array(32)).slice().buffer;
       this.prfResults.push(prf);
@@ -57,6 +58,13 @@ export class FakePasskeyAuthenticator {
       } as unknown as Credential;
     }),
   };
+
+  /** A passkey in the provider, for example one that another device created. */
+  addPasskey(): string {
+    const id = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+    this.prfOutputs.set(id, crypto.getRandomValues(new Uint8Array(32)));
+    return id;
+  }
 
   /** The PRF output of the only passkey or of the passkey with this id. */
   prfOutput(credentialIdHex?: string): Uint8Array {
@@ -87,4 +95,51 @@ export function fakePasskeyRuntime(
     engineBaseUrl: engine.baseUrl,
     fetchImpl: engine.fetch,
   });
+}
+
+/**
+ * A stand-in for `navigator.locks` with exclusive locks. Each request waits
+ * until the callback of the previous request settles. `pause()` holds the
+ * grants until its resume.
+ */
+export class FakeLockManager {
+  /** "grant n" and "done n" for each request, in order. */
+  readonly log: string[] = [];
+  private tail: Promise<unknown> = Promise.resolve();
+  private paused: Promise<void> = Promise.resolve();
+  private count = 0;
+
+  pause(): () => void {
+    let resume!: () => void;
+    this.paused = new Promise((resolve) => (resume = resolve));
+    return resume;
+  }
+
+  request(
+    name: string,
+    options: LockOptions,
+    callback: (lock: Lock | null) => unknown,
+  ): Promise<unknown> {
+    const n = ++this.count;
+    const paused = this.paused;
+    const granted = this.tail
+      .then(() => paused)
+      .then(async () => {
+        this.log.push(`grant ${n} ${name} ${options.mode}`);
+        try {
+          return await callback({ name, mode: options.mode ?? "exclusive" });
+        } finally {
+          this.log.push(`done ${n}`);
+        }
+      });
+    this.tail = granted.catch(() => undefined);
+    return granted;
+  }
+}
+
+/** Install a fake `navigator.locks`. jsdom has no Web Locks. */
+export function installFakeLocks(): FakeLockManager {
+  const locks = new FakeLockManager();
+  Object.defineProperty(navigator, "locks", { configurable: true, value: locks });
+  return locks;
 }

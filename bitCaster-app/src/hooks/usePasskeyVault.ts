@@ -109,6 +109,8 @@ export function passkeyFailureMessageKey(failure: PasskeyVaultFailure): string |
       return "passkey.otherSecret";
     case "vault-absent":
       return "passkey.vaultAbsent";
+    case "device-secret":
+      return "passkey.restoreRefused";
     case "no-user-verification":
     case "changed":
     case "no-secret":

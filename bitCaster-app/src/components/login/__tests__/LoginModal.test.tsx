@@ -120,7 +120,8 @@ describe("LoginModal method list", () => {
         .getAllByRole("button")
         .map((button) => button.textContent || button.getAttribute("aria-label")),
     ).toEqual(["Close", "Continue with Nostr"]);
-    expect(LOGIN_METHODS.map((method) => method.id)).toEqual(["nostr"]);
+    // This test browser has no WebAuthn API, so the passkey method is hidden.
+    expect(LOGIN_METHODS.map((method) => method.id)).toEqual(["nostr", "passkey"]);
 
     const step = openNostrStep();
     expect(within(step).getByRole("heading", { name: "Log in with Nostr" })).toHaveFocus();

@@ -141,7 +141,8 @@
   },
   "login": {
     "methods": {
-      "nostr": "Continue with Nostr"
+      "nostr": "Continue with Nostr",
+      "passkey": "Restore with passkey"
     },
     "nostr": {
       "title": "Log in with Nostr",
@@ -156,6 +157,10 @@
       "noAccount": "No Nostr account?",
       "create": "Create account",
       "createFailed": "Could not create the account. Try again."
+    },
+    "passkey": {
+      "title": "Restore with passkey",
+      "use": "Use passkey"
     }
   },
   "welcome": {
@@ -1113,7 +1118,13 @@
     "notAvailable": "Passkey not available",
     "otherSecret": "This passkey holds another key or seed phrase.",
     "vaultAbsent": "No bitCaster backup for this passkey",
-    "failed": "The passkey action failed. Try again."
+    "failed": "The passkey action failed. Try again.",
+    "restore": "Restore with passkey",
+    "restoreConfirm": "Restore",
+    "walletId": "Wallet ID",
+    "savedAt": "Saved",
+    "restoreRefused": "This device has another key or seed phrase. Log out first, or restore from your written key and seed phrase.",
+    "restoreOracleWarning": "If you created markets with this key, another copy of the key exists. Never sign different outcomes for one announcement. Two different outcome signatures can reveal your oracle private key."
   },
   "loading": {
     "tagline": "Finance wants to be free | Fake must be expensive"
