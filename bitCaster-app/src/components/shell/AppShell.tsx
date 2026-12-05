@@ -8,11 +8,12 @@ import { NotificationBell } from "./NotificationBell";
 import { BitCasterLogo } from "./BitCasterLogo";
 import { EnvironmentLink } from "./EnvironmentLink";
 import { InlineAmount } from "@/components/shared/InlineAmount";
+import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
 
 export interface AppShellProps {
   children: React.ReactNode;
   navigationItems: Array<{ label: string; href: string; isActive?: boolean }>;
-  user?: { name: string; avatarUrl?: string; balance?: number | null };
+  user?: { name: string; avatarUrl?: string; pubkey?: string | null; balance?: number | null };
   /** A Nostr signer is connected. The account item offers log out, not log in. */
   isLoggedIn: boolean;
   onNavigate?: (href: string) => void;
@@ -47,6 +48,8 @@ export function AppShell({
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [mobileUserMenuOpen, setMobileUserMenuOpen] = useState(false);
   const mobileUserTabRef = useRef<HTMLButtonElement>(null);
+  const [failedAvatar, setFailedAvatar] = useState<string>();
+  const avatarUrl = user?.avatarUrl !== failedAvatar ? user?.avatarUrl : undefined;
 
   useEffect(() => {
     if (lastUrlSearchQuery.current === searchQuery) return;
@@ -166,9 +169,16 @@ export function AppShell({
             onClick={() => setMobileUserMenuOpen(true)}
             className="flex flex-col items-center justify-center gap-1 text-slate-500 dark:text-slate-400 transition-colors"
           >
-            {user?.avatarUrl ? (
+            {avatarUrl ? (
               <img
-                src={user.avatarUrl}
+                src={avatarUrl}
+                alt={user?.name || t("nav.user")}
+                className="w-5 h-5 rounded-full"
+                onError={() => setFailedAvatar(avatarUrl)}
+              />
+            ) : user?.pubkey ? (
+              <DefaultProfileIcon
+                pubkey={user.pubkey}
                 alt={user.name || t("nav.user")}
                 className="w-5 h-5 rounded-full"
               />
@@ -215,8 +225,19 @@ export function AppShell({
             {/* User Info */}
             <div className="flex items-center gap-3 pb-4 border-b border-slate-200 dark:border-slate-700">
               <div className="w-12 h-12 shrink-0 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center">
-                {user.avatarUrl ? (
-                  <img src={user.avatarUrl} alt={user.name} className="w-12 h-12 rounded-full" />
+                {avatarUrl ? (
+                  <img
+                    src={avatarUrl}
+                    alt={user.name}
+                    className="w-12 h-12 rounded-full"
+                    onError={() => setFailedAvatar(avatarUrl)}
+                  />
+                ) : user.pubkey ? (
+                  <DefaultProfileIcon
+                    pubkey={user.pubkey}
+                    alt={user.name}
+                    className="w-12 h-12 rounded-full"
+                  />
                 ) : (
                   <User className="w-6 h-6 text-slate-400" />
                 )}

@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { finalizeEvent } from "nostr-tools/pure";
 import { NostrProfilePanel } from "../NostrProfilePanel";
 import type { BrowserProfileSaveResult } from "@/lib/browserNostrProfile";
+import { useSettingsStore } from "@/stores/settings";
+import { defaultProfileIconSource } from "@/test/defaultProfileIcon";
 
 const profile = {
   pubkey: "a".repeat(64),
@@ -91,6 +93,38 @@ describe("public profile card and editor", () => {
       expect(screen.getByRole("img", { name: "joemphilips" })).toHaveAttribute("src", avatar);
     else expect(container.querySelector("img")).toBeNull();
     expect(container.querySelector("object, iframe, embed")).toBeNull();
+  });
+
+  it("shows the connected key's default icon without a picture and after a failed picture", () => {
+    // An extension signer without a relay profile has its key only from the signer.
+    const own = { ...profile, pubkey: "b".repeat(64) };
+    useSettingsStore.setState({
+      signerConnectionStatus: "connected",
+      nostrSignerMode: "nip07",
+      signerPublicKey: own.pubkey,
+    });
+    try {
+      const props = { retry: vi.fn(), retrying: false };
+      const { rerender } = render(
+        <NostrProfilePanel profile={null} status="not-found" {...props} />,
+      );
+      expect(screen.getByRole("img", { name: "Anon" })).toHaveAttribute(
+        "src",
+        defaultProfileIconSource(own.pubkey),
+      );
+      rerender(<NostrProfilePanel profile={own} status="found" {...props} />);
+      fireEvent.error(screen.getByRole("img", { name: "Aki Nakamura" }));
+      expect(screen.getByRole("img", { name: "Aki Nakamura" })).toHaveAttribute(
+        "src",
+        defaultProfileIconSource(own.pubkey),
+      );
+    } finally {
+      useSettingsStore.setState({
+        signerConnectionStatus: "disconnected",
+        nostrSignerMode: "none",
+        signerPublicKey: null,
+      });
+    }
   });
 
   it("shows the own kind 0 name and description without bidi controls", () => {

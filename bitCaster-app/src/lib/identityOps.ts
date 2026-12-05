@@ -130,12 +130,15 @@ export function nostrLogoutNeedsBackupConfirmation(
 
 export function disconnectNostrIdentity(): void {
   disconnectNostrSigner();
-  useSettingsStore.getState().commitNostrIdentity({
-    nostrSignerMode: "none",
-    nsecSecret: null,
-    signerSource: "none",
-    signerBackupState: "none",
-  });
+  useSettingsStore.getState().commitNostrIdentity(
+    {
+      nostrSignerMode: "none",
+      nsecSecret: null,
+      signerSource: "none",
+      signerBackupState: "none",
+    },
+    null,
+  );
 }
 
 export async function refreshNostrProfile(): Promise<void> {
@@ -145,7 +148,7 @@ export async function refreshNostrProfile(): Promise<void> {
 async function connectIdentity(
   install: (
     attempt: NostrIdentityAttempt,
-    commit: (nsec: string | null) => void,
+    commit: (nsec: string | null, publicKey: string) => void,
   ) => Promise<unknown>,
   identity: Omit<NostrIdentityState, "nsecSecret">,
   error: string,
@@ -154,9 +157,9 @@ async function connectIdentity(
   const settings = useSettingsStore.getState();
   settings.setSignerConnectionStatus("connecting");
   try {
-    await install(attempt, (nsecSecret) => {
+    await install(attempt, (nsecSecret, publicKey) => {
       attempt.requireCurrent();
-      useSettingsStore.getState().commitNostrIdentity({ ...identity, nsecSecret });
+      useSettingsStore.getState().commitNostrIdentity({ ...identity, nsecSecret }, publicKey);
     });
     if (!attempt.isCurrent()) return { ok: false, superseded: true };
     void refreshNostrProfile();

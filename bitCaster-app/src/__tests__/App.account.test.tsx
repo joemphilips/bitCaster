@@ -113,11 +113,12 @@ function renderShell(initialEntry = "/markets") {
   return render(shell(true, initialEntry));
 }
 
-// The control that opens the account menu in each layout.
+// The control that opens the account menu in each layout. The mobile tab name starts
+// with the avatar alt text when the tab shows a picture or the key's default icon.
 function menuControl(layout: Layout): HTMLElement {
   return layout === "desktop"
     ? screen.getByTestId("user-menu-name").closest("button")!
-    : screen.getByRole("button", { name: "User" });
+    : screen.getByRole("button", { name: /User$/ });
 }
 
 function openMenu(layout: Layout) {
@@ -570,7 +571,7 @@ describe("ShellRoutes account item in Japanese", () => {
     setIdentity(unbackedLocalKey());
     renderShell();
 
-    fireEvent.click(screen.getByRole("button", { name: "ユーザー" }));
+    fireEvent.click(screen.getByRole("button", { name: /ユーザー$/ }));
     fireEvent.click(screen.getByRole("button", { name: "ログアウト" }));
 
     const dialog = await screen.findByRole("dialog", { name: "Nostr鍵のバックアップがありません" });
@@ -584,7 +585,7 @@ describe("ShellRoutes account item in Japanese", () => {
     addPendingOrder();
     renderShell();
 
-    fireEvent.click(screen.getByRole("button", { name: "ユーザー" }));
+    fireEvent.click(screen.getByRole("button", { name: /ユーザー$/ }));
     fireEvent.click(screen.getByRole("button", { name: "ログアウト" }));
 
     const dialog = await screen.findByRole("dialog", { name: "Nostr鍵のバックアップがありません" });

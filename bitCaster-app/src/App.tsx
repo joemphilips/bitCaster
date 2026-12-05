@@ -48,6 +48,7 @@ import { useBrowserOracleRecovery } from "@/hooks/useBrowserOracleRecovery";
 import { useBrowserCtfRangeOrderRecovery } from "@/hooks/useBrowserCtfRangeOrderRecovery";
 import { useBrowserRecoveryIndex } from "@/hooks/useBrowserRecoveryIndex";
 import { useWalletHeaderBalance } from "@/hooks/useWalletHeaderBalance";
+import { useConnectedSignerPubkey } from "@/hooks/useConnectedSignerPubkey";
 import { DEFAULT_MARKET_BASE_ASSET } from "@bitcaster/client-sdk/marketUnits";
 import {
   MAX_NOSTR_PROFILE_NAME_CHARACTERS,
@@ -97,6 +98,7 @@ export function ShellRoutes({
   const { t } = useTranslation();
   const searchQuery = new URLSearchParams(location.search).get("search") ?? "";
   const nostrProfile = useSettingsStore((s) => s.nostrProfile);
+  const ownPubkey = useConnectedSignerPubkey();
   // Follow the signer, as Settings does. A stored identity that did not reconnect,
   // such as a missing extension after a reload, offers log in. Until the startup
   // restore completes, a stored identity counts as connecting.
@@ -129,6 +131,7 @@ export function ShellRoutes({
       }) || t("settings.profileAnonymous"),
     // Only the key owner signs the own kind 0, so its picture can use any http or https host.
     avatarUrl: ownProfileImageUrl(nostrProfile?.avatar),
+    pubkey: ownPubkey,
     balance: totalBalance,
   };
 

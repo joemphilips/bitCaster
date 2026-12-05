@@ -3,9 +3,12 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import { ShellRoutes } from "../App";
+import { defaultProfileIconSource } from "@/test/defaultProfileIcon";
 
 const settingsState = vi.hoisted(() => ({
   nostrProfile: null as null | { displayName: string; avatar: string },
+  signerConnectionStatus: "disconnected",
+  signerPublicKey: null as string | null,
 }));
 
 vi.mock("@/components/shell", async () => {
@@ -46,7 +49,11 @@ function renderShell() {
 }
 
 afterEach(() => {
-  settingsState.nostrProfile = null;
+  Object.assign(settingsState, {
+    nostrProfile: null,
+    signerConnectionStatus: "disconnected",
+    signerPublicKey: null,
+  });
 });
 
 describe("ShellRoutes own profile name", () => {
@@ -82,6 +89,37 @@ describe("ShellRoutes own profile name", () => {
     } finally {
       await i18n.changeLanguage("en");
     }
+  });
+
+  it("shows the connected key's default icon in every own avatar without a picture", () => {
+    const key = "c".repeat(64);
+    Object.assign(settingsState, { signerConnectionStatus: "connected", signerPublicKey: key });
+    renderShell();
+
+    const icon = defaultProfileIconSource(key);
+    const sources = () =>
+      screen.getAllByRole("img", { name: "Anon" }).map((image) => image.getAttribute("src"));
+    // The desktop menu and the mobile tab.
+    expect(sources()).toEqual([icon, icon]);
+    fireEvent.click(screen.getByRole("button", { name: /^Anon ?User$/ }));
+    expect(sources()).toEqual([icon, icon, icon]);
+  });
+
+  it("replaces a failed own picture with the key's default icon in every own avatar", () => {
+    const key = "c".repeat(64);
+    Object.assign(settingsState, {
+      nostrProfile: { displayName: "Me", avatar: "https://img.example/missing.png" },
+      signerConnectionStatus: "connected",
+      signerPublicKey: key,
+    });
+    renderShell();
+
+    const icon = defaultProfileIconSource(key);
+    const images = () => screen.getAllByRole("img", { name: "Me" });
+    for (const image of images()) fireEvent.error(image);
+    expect(images().map((image) => image.getAttribute("src"))).toEqual([icon, icon]);
+    fireEvent.click(screen.getByRole("button", { name: /^Me ?User$/ }));
+    expect(images().map((image) => image.getAttribute("src"))).toEqual([icon, icon, icon]);
   });
 
   // Only the key owner signs the own profile, so any http or https host is allowed.

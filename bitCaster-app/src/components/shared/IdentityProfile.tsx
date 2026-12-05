@@ -9,6 +9,8 @@ import {
   sanitizeNostrDisplayText,
 } from "@bitcaster/client-sdk/nostrProfilePage";
 import { ownProfileImageUrl } from "@/lib/ownProfileImageUrl";
+import { useConnectedSignerPubkey } from "@/hooks/useConnectedSignerPubkey";
+import { DefaultProfileIcon } from "./DefaultProfileIcon";
 
 export interface IdentityProfileData {
   displayName: string;
@@ -36,6 +38,7 @@ export function IdentityProfile({
   const bio = sanitizeNostrDisplayText(profile.bio, MAX_NOSTR_PROFILE_ABOUT_CHARACTERS);
   // This component shows only the user's own profile.
   const avatarUrl = ownProfileImageUrl(profile.avatarUrl);
+  const pubkey = useConnectedSignerPubkey();
   const [dismissedReadError, setDismissedReadError] = useState(false);
   useEffect(() => {
     if (status !== "unavailable") setDismissedReadError(false);
@@ -56,6 +59,8 @@ export function IdentityProfile({
             className="h-full w-full object-cover"
             onError={() => setFailedAvatar(avatarUrl)}
           />
+        ) : pubkey ? (
+          <DefaultProfileIcon pubkey={pubkey} alt={name} className="h-full w-full" />
         ) : (
           <UserCircle
             aria-hidden="true"

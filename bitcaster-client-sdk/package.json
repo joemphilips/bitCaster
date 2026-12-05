@@ -511,6 +511,10 @@
       "types": "./dist/nostrProfileImageHeader.d.ts",
       "import": "./dist/nostrProfileImageHeader.js"
     },
+    "./nostrDefaultProfileIcon": {
+      "types": "./dist/nostrDefaultProfileIcon.d.ts",
+      "import": "./dist/nostrDefaultProfileIcon.js"
+    },
     "./ctfConditionRegistration": {
       "types": "./dist/ctfConditionRegistration.d.ts",
       "import": "./dist/ctfConditionRegistration.js"

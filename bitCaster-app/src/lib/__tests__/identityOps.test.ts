@@ -64,6 +64,10 @@ describe("identity lifecycle with real NDK and settings", () => {
     expect(store.getState().nostrSignerMode).toBe("nip07");
     expect(store.getState().signerConnectionStatus).toBe("connected");
     expect(nostr.getNdk().activeUser?.pubkey).toBe(publicKey);
+    // The key stays known without a relay profile, so the default icon can use it.
+    expect(store.getState().signerPublicKey).toBe(publicKey);
+    identity.disconnectNostrIdentity();
+    expect(store.getState().signerPublicKey).toBeNull();
   });
 
   it.each(["", "bad", "z".repeat(64)])("refuses invalid extension identity %s", async (key) => {
@@ -199,6 +203,7 @@ describe("identity lifecycle with real NDK and settings", () => {
     pending.resolve(publicKey);
     await result;
     expect(store.getState().signerConnectionStatus).toBe("connected");
+    expect(store.getState().signerPublicKey).toBe(publicKey);
   });
 
   it.each([true, false])(

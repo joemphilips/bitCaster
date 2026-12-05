@@ -16,9 +16,10 @@ import { InlineAmount } from "@/components/shared/InlineAmount";
 import { useTranslation } from "react-i18next";
 import { LANGUAGES } from "@/i18n";
 import { EnvironmentLink } from "./EnvironmentLink";
+import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
 
 interface UserMenuProps {
-  user: { name: string; avatarUrl?: string; balance?: number | null };
+  user: { name: string; avatarUrl?: string; pubkey?: string | null; balance?: number | null };
   /** A Nostr signer is connected. */
   isLoggedIn: boolean;
   onLogin?: () => void;
@@ -40,6 +41,8 @@ export function UserMenu({
   const [isOpen, setIsOpen] = useState(false);
   const [langOpen, setLangOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const [failedAvatar, setFailedAvatar] = useState<string>();
+  const avatarUrl = user.avatarUrl !== failedAvatar ? user.avatarUrl : undefined;
 
   return (
     <div className="relative">
@@ -50,8 +53,19 @@ export function UserMenu({
       >
         {/* Avatar */}
         <div className="w-8 h-8 shrink-0 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center">
-          {user.avatarUrl ? (
-            <img src={user.avatarUrl} alt={user.name} className="w-8 h-8 rounded-full" />
+          {avatarUrl ? (
+            <img
+              src={avatarUrl}
+              alt={user.name}
+              className="w-8 h-8 rounded-full"
+              onError={() => setFailedAvatar(avatarUrl)}
+            />
+          ) : user.pubkey ? (
+            <DefaultProfileIcon
+              pubkey={user.pubkey}
+              alt={user.name}
+              className="w-8 h-8 rounded-full"
+            />
           ) : (
             <User className="w-5 h-5 text-slate-400" />
           )}

@@ -7,6 +7,7 @@ import type { Comment } from "@/types/market-detail";
 import { formatTimeAgo } from "@/lib/format";
 import { safeNostrProfilePictureUrl } from "@bitcaster/client-sdk/nostrProfilePage";
 import { CopyNpubButton } from "@/components/shared/CopyNpubButton";
+import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
 import { commentAuthorNpub } from "./commentAuthor";
 
 interface CommentSectionProps {
@@ -39,6 +40,12 @@ function CommentRow({ comment }: { comment: Comment }) {
         src={safeAvatar}
         referrerPolicy="no-referrer"
         onError={() => setFailedAvatar(safeAvatar)}
+        alt={name}
+        className="w-8 h-8 shrink-0 rounded-full"
+      />
+    ) : npub ? (
+      <DefaultProfileIcon
+        pubkey={comment.userId}
         alt={name}
         className="w-8 h-8 shrink-0 rounded-full"
       />

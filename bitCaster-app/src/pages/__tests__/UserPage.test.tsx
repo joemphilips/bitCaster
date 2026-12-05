@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +11,7 @@ import { ToastContainer } from "@/components/ui/Toast";
 import { useSettingsStore } from "@/stores/settings";
 import { useToastStore } from "@/stores/toast";
 import type { Market } from "@/types/market";
+import { defaultProfileIconSource } from "@/test/defaultProfileIcon";
 
 type RelayBehavior =
   | ((filters: readonly Filter[], onEvent: (event: Event) => void) => void)
@@ -361,6 +362,23 @@ describe("UserPage", () => {
     );
   });
 
+  it.each([{}, { picture: "https://img.example/missing.png" }])(
+    "shows the key's default icon without a usable picture: %j",
+    async (picture) => {
+      serve(relays[0]!, [profileEvent({ display_name: "Dan", ...picture })]);
+      renderPage();
+
+      await screen.findByRole("heading", { name: "Dan" });
+      const image = screen.queryByTestId("profile-picture");
+      if (image) fireEvent.error(image);
+      expect(screen.getByTestId("default-profile-icon")).toHaveAttribute(
+        "src",
+        defaultProfileIconSource(pubkey),
+      );
+      expect(screen.getByTestId("default-profile-icon")).toHaveAttribute("alt", "");
+    },
+  );
+
   it("shows a data image picture as an image source and no data banner", async () => {
     const picture =
       "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E";
@@ -462,7 +480,7 @@ describe("UserPage", () => {
       "<a href='javascript:alert(1)'>click</a>",
     );
     expect(container.querySelector("script")).toBeNull();
-    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("img:not([data-testid='default-profile-icon'])")).toBeNull();
     expect(container.querySelector("a[href^='javascript']")).toBeNull();
     expect(container.textContent).not.toMatch(/[\u202A-\u202E\u2066-\u2069]/);
     expect(container.textContent).not.toContain("Forged");

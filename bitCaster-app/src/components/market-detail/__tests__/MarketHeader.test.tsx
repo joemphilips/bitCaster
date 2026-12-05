@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import { ToastContainer } from "@/components/ui/Toast";
 import { useToastStore } from "@/stores/toast";
 import type { YesNoMarketDetail } from "@/types/market-detail";
 import { fetchPublicNostrProfile } from "@/lib/nostr";
+import { defaultProfileIconSource } from "@/test/defaultProfileIcon";
 
 vi.mock("@/lib/nostr", () => ({
   fetchPublicNostrProfile: vi.fn().mockResolvedValue(null),
@@ -387,7 +388,10 @@ describe("MarketHeader", () => {
       expect(
         await screen.findByText("Alice Oracle", { selector: "p:not(.font-mono)" }),
       ).toBeInTheDocument();
-      expect(unsafe.container.querySelector("img"), avatar).toBeNull();
+      expect(unsafe.container.querySelector("img"), avatar).toHaveAttribute(
+        "src",
+        defaultProfileIconSource(oraclePubkey),
+      );
       unsafe.unmount();
     }
 
@@ -399,6 +403,11 @@ describe("MarketHeader", () => {
     const safe = renderHeader(makeMarket());
     await waitFor(() =>
       expect(safe.container.querySelector("img")).toHaveAttribute("referrerpolicy", "no-referrer"),
+    );
+    fireEvent.error(safe.container.querySelector("img")!);
+    expect(safe.container.querySelector("img")).toHaveAttribute(
+      "src",
+      defaultProfileIconSource(oraclePubkey),
     );
     safe.unmount();
 

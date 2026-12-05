@@ -9,6 +9,7 @@ import { CommentSection } from "../CommentSection";
 import { ToastContainer } from "@/components/ui/Toast";
 import { useToastStore } from "@/stores/toast";
 import type { Comment } from "@/types/market-detail";
+import { defaultProfileIconSource } from "@/test/defaultProfileIcon";
 
 const fetchProfile = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/nostr", () => ({ fetchPublicNostrProfile: fetchProfile }));
@@ -156,7 +157,11 @@ it("resolves only visible authors and renders public names as text", async () =>
   expect(
     screen.getByRole("button", { name: "Copy <script>Alice</script>'s Nostr ID" }),
   ).toBeVisible();
-  expect(document.querySelector("script,img")).toBeNull();
+  expect(document.querySelector("script")).toBeNull();
+  expect(screen.getByRole("img", { hidden: true })).toHaveAttribute(
+    "src",
+    defaultProfileIconSource("a".repeat(64)),
+  );
 });
 
 it.each([
@@ -199,12 +204,10 @@ it.each([
       enter([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver),
     );
     expect(await screen.findByText("Alice")).toBeVisible();
-    if (loaded)
-      expect(screen.getByRole("img", { name: "Alice", hidden: true })).toHaveAttribute(
-        "src",
-        avatar,
-      );
-    else expect(document.querySelector("img")).toBeNull();
+    expect(screen.getByRole("img", { name: "Alice", hidden: true })).toHaveAttribute(
+      "src",
+      loaded ? avatar : defaultProfileIconSource("a".repeat(64)),
+    );
   },
 );
 
@@ -260,10 +263,28 @@ describe("CommentSection author identity", () => {
     expect(screen.getAllByRole("link")).toEqual([nameLink]);
   });
 
-  it("links the letter avatar when the author has no picture", () => {
+  it("links the key's default icon when the author has no picture", () => {
     renderComments(<CommentSection comments={[authorComment(authorHex)]} />);
 
-    expect(screen.getByText("T").closest("a")).toHaveAttribute("href", `/user/${authorNpub}`);
+    const icon = screen.getByRole("img", { name: "Trader", hidden: true });
+    expect(icon).toHaveAttribute("src", defaultProfileIconSource(authorHex));
+    expect(icon.closest("a")).toHaveAttribute("href", `/user/${authorNpub}`);
+  });
+
+  it("replaces a failed picture with the key's default icon", () => {
+    renderComments(
+      <CommentSection
+        comments={[
+          { ...authorComment(authorHex), userAvatarUrl: "https://img.example/missing.png" },
+        ]}
+      />,
+    );
+
+    fireEvent.error(screen.getByRole("img", { name: "Trader", hidden: true }));
+    expect(screen.getByRole("img", { name: "Trader", hidden: true })).toHaveAttribute(
+      "src",
+      defaultProfileIconSource(authorHex),
+    );
   });
 
   it("copies the author's npub and reports success after the write completes", async () => {
