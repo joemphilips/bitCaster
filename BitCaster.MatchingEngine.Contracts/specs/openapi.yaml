@@ -2074,16 +2074,21 @@ paths:
       operationId: getRecoveryIndex
       summary: Read the encrypted recovery index of one request key
       description: >
-        The engine stores one client-encrypted recovery index document for
-        each seed-derived request key. The route path is fixed. The request
-        key goes in a header. The route takes no account, Nostr key, or wallet
-        id, and it has no fee. A BIP340 signature by the request key
-        authenticates each request (see `RecoveryIndexSignature`). A read
-        signs version 0 and the SHA-256 digest of an empty body. The client
-        can send `If-None-Match` with the version that it holds. The engine
-        then returns 304 when that version is current. The client must refuse
-        a document whose embedded version differs from the returned version.
-        A refusal of a recovery index request never refuses a trade.
+        The engine stores one client-encrypted document for each request key.
+        The request key is a client-derived key that names one document: the
+        seed-derived key of a recovery index, or the passkey-derived key of a
+        passkey vault. Both document classes use the same routes, request
+        signature, compare-and-swap, tombstone, and limits. The route path is
+        fixed. The request key goes in a header. The route takes no account,
+        Nostr key, or wallet id, and it has no fee. A BIP340 signature by the
+        request key authenticates each request (see
+        `RecoveryIndexSignature`). A read signs version 0 and the SHA-256
+        digest of an empty body. The client can send `If-None-Match` with the
+        version that it holds. The engine then returns 304 when that version
+        is current. The client must refuse a document whose embedded version
+        differs from the returned version. This rule applies to a recovery
+        index and to a passkey vault. A refusal of a recovery index request
+        never refuses a trade.
       parameters:
         - $ref: '#/components/parameters/RecoveryIndexKey'
         - $ref: '#/components/parameters/RecoveryIndexIssuedAt'
@@ -2147,8 +2152,11 @@ paths:
         time. The engine reads the body at a minimum rate (16 KiB per second
         after 2 seconds by default) and within a deadline (10 seconds by
         default). A body that is slower gets 408 or a closed connection. A
-        minimum interval separates two accepted writes of one key. A refusal
-        of a recovery index request never refuses a trade.
+        minimum interval separates two accepted writes of one key. The client
+        sends the version that it read as the expected version, and it embeds
+        the version that the write creates, the expected version plus 1, in
+        the encrypted document. A refusal of a recovery index request never
+        refuses a trade.
       parameters:
         - $ref: '#/components/parameters/RecoveryIndexKey'
         - $ref: '#/components/parameters/RecoveryIndexIssuedAt'
@@ -2285,8 +2293,10 @@ components:
       in: header
       required: true
       description: >
-        The BIP340 x-only public key of the seed-derived request key, as 64
-        lowercase hexadecimal characters. It names the document.
+        The BIP340 x-only public key of the request key, as 64 lowercase
+        hexadecimal characters. It names the document. The request key is the
+        seed-derived key of a recovery index, or the passkey-derived key of a
+        passkey vault.
       schema:
         type: string
         pattern: '^[0-9a-f]{64}$'

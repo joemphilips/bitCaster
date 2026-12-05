@@ -39,6 +39,8 @@ site gets another language.
 | Non-refundable budget given to the market maker | funding | 資金提供 |
 | Depth available to trade against | liquidity | 流動性 |
 | The daemon's record of each proof that it can spend | custody record | カストディ記録 |
+| Device credential that can open an encrypted copy of the user's secrets | passkey | パスキー |
+| Encrypted copy of the Nostr key and recovery phrase that a passkey opens | passkey copy | パスキーのコピー |
 
 Do not replace settlement terms with resolution terms. Keep the result text
 available to assistive technology. Do not use an emoji as the only result cue.

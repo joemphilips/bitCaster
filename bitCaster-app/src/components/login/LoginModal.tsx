@@ -21,6 +21,7 @@ const ICON_BUTTON =
 export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: LoginModalProps) {
   const { t } = useTranslation();
   const [methodId, setMethodId] = useState<string | null>(null);
+  const [closable, setClosable] = useState(true);
   const { confirmIdentityReplacement, confirmation } = useNostrLogout();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const shownMethodId = useRef(methodId);
@@ -50,7 +51,7 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
 
   return (
     <>
-      <NativeDialog ariaLabel={title} onDismiss={onClose}>
+      <NativeDialog ariaLabel={title} canDismiss={closable} onDismiss={onClose}>
         {(dismiss) => (
           <div
             data-testid="login-dialog-backdrop"
@@ -66,6 +67,7 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
                   <button
                     type="button"
                     onClick={() => setMethodId(null)}
+                    disabled={!closable}
                     aria-label={t("common.back")}
                     className={ICON_BUTTON}
                   >
@@ -77,6 +79,7 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
                 <button
                   type="button"
                   onClick={dismiss}
+                  disabled={!closable}
                   aria-label={t("common.close")}
                   className={ICON_BUTTON}
                 >
@@ -91,7 +94,7 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
                 {title}
               </h2>
               {method ? (
-                <method.Step login={login} />
+                <method.Step login={login} done={onLoggedIn} setClosable={setClosable} />
               ) : (
                 <div className="space-y-3">
                   {available.map(({ id, labelKey, icon: Icon }) => (

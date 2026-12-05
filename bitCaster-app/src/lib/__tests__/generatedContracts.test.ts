@@ -42,6 +42,18 @@ describe("contract regeneration outputs", () => {
     ]);
   });
 
+  // ADR-055: passkey vaults use the recovery index routes. Both clients carry the request
+  // key and the version rule of the two document classes.
+  it.each([appApi, sdkApi])(
+    "describes the passkey vault use of the recovery index in %s",
+    (path) => {
+      expectNames(generatedFiles[path], [
+        "passkey-derived key of a passkey vault",
+        "This rule applies to a recovery index and to a passkey vault.",
+      ]);
+    },
+  );
+
   it("carries the market chat DTOs in the C# contracts", () => {
     expectNames(generatedFiles[csharpApi], [
       "class MarketChatMessage",

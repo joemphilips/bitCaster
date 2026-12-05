@@ -4,6 +4,7 @@ import { Loader2, X } from "lucide-react";
 import { SeedWordGrid } from "./SeedWordGrid";
 import { NativeDialog } from "./NativeDialog";
 import { CliCommandText } from "./CliCommandText";
+import { PasskeyRestore } from "./PasskeyRestore";
 import type { WalletReplacementWarning } from "@/stores/wallet";
 
 import { validate, validateWord } from "@/lib/bip39";
@@ -51,7 +52,8 @@ export function WalletSetupModal({
           ? t("wallet.seedphraseChecksumError")
           : null;
   const seedPhraseIsValid = hasSeedPhraseInput && !seedPhraseError;
-  const canDismiss = mode !== "replace" || !isCreating;
+  const [restoring, setRestoring] = useState(false);
+  const canDismiss = (mode !== "replace" || !isCreating) && !restoring;
 
   return (
     <NativeDialog
@@ -126,6 +128,7 @@ export function WalletSetupModal({
                   >
                     {t("wallet.importExistingWallet")}
                   </button>
+                  <PasskeyRestore onRestored={onClose} onRestoringChange={setRestoring} />
                 </>
               )}
 

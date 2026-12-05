@@ -184,6 +184,58 @@ export async function createGeneratedNostrIdentity(): Promise<IdentityActionResu
   );
 }
 
+/**
+ * Store the key of a passkey vault (ADR-055). The caller checks the device in
+ * the same task. This changes no live signer: `installPasskeyNostrKey` then
+ * installs it, as a page load does. A restored key needs a written backup, so
+ * Settings shows its backup section as for a generated key.
+ */
+export function commitPasskeyNostrKey(nsec: string, publicKey: string): NostrIdentityAttempt {
+  // Earlier identity work in this tab stops, so it cannot replace the restored key.
+  const attempt = beginNostrIdentityAttempt();
+  const settings = useSettingsStore.getState();
+  // A restored secret gets no backup dialog (ADR-017 amendment 2026-12-05).
+  settings.recordSignerBackupDialogShown(publicKey);
+  settings.commitNostrIdentity(
+    {
+      nostrSignerMode: "nsec",
+      signerSource: "implicit-generated",
+      signerBackupState: "needs_backup",
+      nsecSecret: nsec,
+    },
+    publicKey,
+  );
+  settings.setSignerConnectionStatus("connecting");
+  return attempt;
+}
+
+/** Install the signer of a key that `commitPasskeyNostrKey` stored. A failure keeps the stored key. */
+export async function installPasskeyNostrKey(
+  nsec: string,
+  attempt: NostrIdentityAttempt,
+): Promise<void> {
+  try {
+    await loginWithNsec(nsec, {
+      attempt,
+      onCommit: (_nsec, publicKey) => useSettingsStore.getState().confirmNostrIdentity(publicKey),
+    });
+    if (attempt.isCurrent()) void refreshNostrProfile();
+  } catch {
+    if (attempt.isCurrent()) useSettingsStore.getState().setSignerConnectionStatus("disconnected");
+  }
+}
+
+/** The public key that the NIP-07 extension gives now, or null when it gives none. */
+export async function currentExtensionPublicKey(): Promise<string | null> {
+  const extension = (window as { nostr?: { getPublicKey?: () => Promise<unknown> } }).nostr;
+  try {
+    const publicKey = await extension?.getPublicKey?.();
+    return normalizePubkey(typeof publicKey === "string" ? publicKey : null);
+  } catch {
+    return null;
+  }
+}
+
 export async function createImplicitWalletAndNostrIdentity(): Promise<IdentityActionResult> {
   const wallet = useWalletStore.getState();
   const attempt = captureNostrIdentityAttempt();
