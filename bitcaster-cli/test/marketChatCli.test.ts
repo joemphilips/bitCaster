@@ -40,6 +40,8 @@ interface Logged {
   method: string
   body: string | null
   authorization: string | null
+  /** The deadline of the request abort signal, or null without one. */
+  timeoutMs: number | null
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>
 
@@ -54,8 +56,9 @@ test('chat read prints the room without authentication', () =>
     const result = await f.run(['market', 'chat', 'read', CONDITION], { status: 200, body: room })
     assert.equal(result.code, 0, result.stderr)
     assert.deepEqual(JSON.parse(result.stdout), room)
+    // A read keeps the default engine deadline of the CLI.
     assert.deepEqual(await f.requests(), [
-      { url: CHAT, method: 'GET', body: null, authorization: null },
+      { url: CHAT, method: 'GET', body: null, authorization: null, timeoutMs: 5_000 },
     ])
   }))
 
@@ -118,7 +121,7 @@ test('chat send refuses text that the contract does not permit before any reques
     assert.deepEqual(await f.requests(), [])
   }))
 
-test('operator commands sign each documented request with the selected signer', () =>
+test('operator commands sign each documented request with the selected signer and wait 20 s', () =>
   withFixture(async (f) => {
     const mutes = `${ENGINE}/api/v1/market-chat/mutes`
     const ids = { conditionId: CONDITION, messageId: MESSAGE_ID }
@@ -173,6 +176,8 @@ test('operator commands sign each documented request with the selected signer', 
       const request = (await f.requests()).at(-1)!
       assert.deepEqual(request.body === null ? null : JSON.parse(request.body), body)
       assertSigned(request, method, url)
+      // A comment hide answers after the engine view wait (up to 10 s) and the live notice (up to 5 s).
+      assert.equal(request.timeoutMs, 20_000, args.join(' '))
     }
   }))
 

@@ -6,6 +6,7 @@ import {
 } from '@bitcaster-market/client-sdk/engineClient'
 import {
   createMarketChatDraft,
+  MARKET_CHAT_OPERATOR_REQUEST_TIMEOUT_MS,
   MarketChatError,
   MarketChatFollower,
   validateMarketChatText,
@@ -117,10 +118,10 @@ export function registerMarketChatCommands(
       const result: Record<string, string> & { action: string } = options.comment
         ? { action: 'hide-comment', conditionId, commentId: id }
         : { action: 'hide', conditionId, messageId: id }
-      await moderate(context, result, (client) =>
+      await moderate(context, result, (client, signal) =>
         options.comment
-          ? client.hideMarketComment(conditionId, id)
-          : client.hideMarketChatMessage(conditionId, id),
+          ? client.hideMarketComment(conditionId, id, signal)
+          : client.hideMarketChatMessage(conditionId, id, signal),
       )
     })
   for (const action of ['pin', 'unpin'] as const) {
@@ -128,10 +129,10 @@ export function registerMarketChatCommands(
       .command(`${action} <conditionId> <messageId>`)
       .description(`Operator only. ${action === 'pin' ? 'Pin' : 'Unpin'} one message.`)
       .action(async (conditionId: string, messageId: string) => {
-        await moderate(context, { action, conditionId, messageId }, (client) =>
+        await moderate(context, { action, conditionId, messageId }, (client, signal) =>
           action === 'pin'
-            ? client.pinMarketChatMessage(conditionId, messageId)
-            : client.unpinMarketChatMessage(conditionId, messageId),
+            ? client.pinMarketChatMessage(conditionId, messageId, signal)
+            : client.unpinMarketChatMessage(conditionId, messageId, signal),
         )
       })
   }
@@ -142,8 +143,8 @@ export function registerMarketChatCommands(
         `Operator only. ${action === 'mute' ? 'Refuse' : 'Allow again'} the chat messages of one account subject in every room.`,
       )
       .action(async (subject: string) => {
-        await moderate(context, { action, subject }, (client) =>
-          client.changeMarketChatMute(subject, action === 'mute'),
+        await moderate(context, { action, subject }, (client, signal) =>
+          client.changeMarketChatMute(subject, action === 'mute', signal),
         )
       })
   }
@@ -162,7 +163,7 @@ async function signedClient(context: MarketChatCommandContext): Promise<Bitcaste
 async function moderate(
   context: MarketChatCommandContext,
   result: { action: string } & Record<string, string>,
-  request: (client: BitcasterEngineClient) => Promise<void>,
+  request: (client: BitcasterEngineClient, signal: AbortSignal) => Promise<void>,
 ): Promise<void> {
   if (context.isDryRun()) {
     const { action, ...params } = result
@@ -170,7 +171,8 @@ async function moderate(
   }
   const client = await signedClient(context)
   await printChatResult(async () => {
-    await request(client)
+    // The engine can answer an operator request after the default engine deadline of the CLI.
+    await request(client, AbortSignal.timeout(MARKET_CHAT_OPERATOR_REQUEST_TIMEOUT_MS))
     return { ok: true, result }
   })
 }

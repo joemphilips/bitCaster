@@ -20,6 +20,16 @@ export interface MarketChatBatch {
 
 /** The room keeps the newest 256 regular messages. */
 export const MARKET_CHAT_ROOM_MESSAGES_MAX = 256
+
+/**
+ * The client deadline of an operator hide, pin, unpin, mute, or unmute
+ * request. Before a comment hide answers, the engine waits up to 10 s until a
+ * comment read does not show the comment, and then up to 5 s for the live
+ * notice to other clients. The deadline is longer than that worst case, so a
+ * client does not stop a request that the engine still completes.
+ */
+export const MARKET_CHAT_OPERATOR_REQUEST_TIMEOUT_MS = 20_000
+
 const MARKET_CHAT_PINS_MAX = 8
 const MARKET_CHAT_OPERATOR_SUBJECTS_MAX = 16
 // The contract `AccountSubject`.

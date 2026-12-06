@@ -951,43 +951,64 @@ export class BitcasterEngineClient {
     return message
   }
 
-  /** Operator only. A hide is final. */
-  async hideMarketChatMessage(conditionId: string, messageId: string): Promise<void> {
+  /**
+   * Operator only. A hide is final. A client deadline for an operator request
+   * is at least `MARKET_CHAT_OPERATOR_REQUEST_TIMEOUT_MS`.
+   */
+  async hideMarketChatMessage(
+    conditionId: string,
+    messageId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
     await this.chatRequest(
       `${marketChatPath(conditionId)}/messages/${encodePathSegment(messageId)}/hide`,
-      { method: 'POST' },
+      { method: 'POST', signal },
     )
   }
 
   /** Operator only. */
-  async pinMarketChatMessage(conditionId: string, messageId: string): Promise<void> {
+  async pinMarketChatMessage(
+    conditionId: string,
+    messageId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
     await this.chatRequest(`${marketChatPath(conditionId)}/pins/${encodePathSegment(messageId)}`, {
       method: 'PUT',
+      signal,
     })
   }
 
   /** Operator only. */
-  async unpinMarketChatMessage(conditionId: string, messageId: string): Promise<void> {
+  async unpinMarketChatMessage(
+    conditionId: string,
+    messageId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
     await this.chatRequest(`${marketChatPath(conditionId)}/pins/${encodePathSegment(messageId)}`, {
       method: 'DELETE',
+      signal,
     })
   }
 
   /** Operator only. Mute (`true`) or unmute (`false`) one account subject in every room. */
-  async changeMarketChatMute(subject: string, muted: boolean): Promise<void> {
+  async changeMarketChatMute(subject: string, muted: boolean, signal?: AbortSignal): Promise<void> {
     const bodyText = JSON.stringify({ subject, muted })
     await this.chatRequest(
       '/api/v1/market-chat/mutes',
-      { method: 'POST', body: bodyText, headers: { 'content-type': 'application/json' } },
+      { method: 'POST', body: bodyText, headers: { 'content-type': 'application/json' }, signal },
       bodyText,
     )
   }
 
   /** Operator only. Hide one super chat. A hide is final. */
-  async hideMarketComment(conditionId: string, commentId: string): Promise<void> {
+  async hideMarketComment(
+    conditionId: string,
+    commentId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
     await this.chatRequest(
       `/api/v1/markets/${encodePathSegment(conditionId)}/comments/${encodePathSegment(commentId)}/hide`,
-      { method: 'POST' },
+      { method: 'POST', signal },
     )
   }
 
