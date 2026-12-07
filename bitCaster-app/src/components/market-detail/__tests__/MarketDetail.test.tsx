@@ -66,8 +66,12 @@ vi.mock("../ResolutionInfo", () => ({
     />
   ),
 }));
-vi.mock("../RelatedMarkets", () => ({ RelatedMarkets: () => <div /> }));
-vi.mock("../CommentSection", () => ({ CommentSection: () => <div /> }));
+vi.mock("../RelatedMarkets", () => ({
+  RelatedMarkets: () => <div data-testid="related-markets-mock" />,
+}));
+vi.mock("../CommentSection", () => ({
+  CommentSection: () => <div data-testid="comment-section-mock" />,
+}));
 
 function makeMarket(overrides: Partial<MarketDetailType> = {}): MarketDetailType {
   return {
@@ -294,8 +298,8 @@ describe("MarketDetail", () => {
     expect(screen.getByTestId("trading-panel-mock")).toBeInTheDocument();
   });
 
-  it("keeps mobile source order while isolating the desktop panel column", () => {
-    render(
+  it("puts the chat directly under Trade and Top traders' comments before the order book", () => {
+    const { container } = render(
       <MarketDetail
         market={makeMarket()}
         chartTimeframe="7d"
@@ -303,15 +307,33 @@ describe("MarketDetail", () => {
         tradeAmount={0}
         tradePreview={null}
         tradeSide="Buy"
+        chatPanel={<section aria-label="Chat" data-testid="chat-panel-mock" />}
       />,
     );
 
-    const panel = screen.getByTestId("trading-panel-responsive");
-    const header = screen.getByTestId("market-header-mock");
-    const chart = screen.getByTestId("price-chart-mock");
-
-    expect(header.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(panel.compareDocumentPosition(chart) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The chat follows the trade region in the same column, which is the
+    // sticky right column on desktop.
+    const trade = screen.getByRole("region", { name: "Trade" });
+    expect(trade).toContainElement(screen.getByTestId("trading-panel-mock"));
+    expect(trade.nextElementSibling).toBe(screen.getByTestId("chat-panel-mock"));
+    // The source order is the order on a phone. A selector list returns its
+    // matches in document order.
+    const phoneOrder = [
+      "market-header-mock",
+      "trading-panel-mock",
+      "chat-panel-mock",
+      "price-chart-mock",
+      "comment-section-mock",
+      "order-book-section",
+      "resolution-info-mock",
+      "related-markets-mock",
+    ];
+    const sections = container.querySelectorAll(
+      phoneOrder.map((testId) => `[data-testid="${testId}"]`).join(", "),
+    );
+    expect(Array.from(sections, (section) => section.getAttribute("data-testid"))).toEqual(
+      phoneOrder,
+    );
   });
 
   it("does not expose sticky confirm for an empty selected route or LIQUIDITY", () => {

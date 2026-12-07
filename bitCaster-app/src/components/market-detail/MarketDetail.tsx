@@ -282,13 +282,25 @@ export function MarketDetail({
             className="order-2 lg:absolute lg:top-6 lg:right-6 lg:bottom-6 lg:w-[380px]"
             data-testid="trading-panel-responsive"
           >
+            {/* On desktop, Trade and the chat share one sticky column of the
+                viewport height. Trade keeps its natural height and the chat
+                fills the rest. A short viewport scrolls the column. */}
             <div
-              role="region"
-              aria-label={t("trade.title")}
-              tabIndex={0}
-              className="lg:sticky lg:top-[calc(var(--shell-header-height,4rem)+1.5rem)] lg:max-h-[calc(100dvh-var(--shell-header-height,4rem)-3rem)] lg:overflow-y-auto lg:overscroll-y-contain focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500"
+              data-testid="market-side-column"
+              className="space-y-6 lg:sticky lg:top-[calc(var(--shell-header-height,4rem)+1.5rem)] lg:flex lg:h-[calc(100dvh-var(--shell-header-height,4rem)-3rem)] lg:flex-col lg:overflow-y-auto lg:overscroll-y-contain"
             >
-              {tradingPanel}
+              {/* The focusable region lets a keyboard scroll the desktop
+                  column. The column clips an outer outline, so the outline is
+                  inset. */}
+              <div
+                role="region"
+                aria-label={t("trade.title")}
+                tabIndex={0}
+                className="lg:shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-500"
+              >
+                {tradingPanel}
+              </div>
+              {chatPanel}
             </div>
           </div>
 
@@ -321,7 +333,13 @@ export function MarketDetail({
               disabledNumeric={market.type === "numeric"}
             />
 
-            {chatPanel}
+            <CommentSection
+              conditionId={market.id}
+              comments={topComments}
+              unavailable={topCommentsUnavailable}
+              outcomes={superChatOutcomes(market)}
+              onLoadMoreComments={onLoadMoreComments}
+            />
 
             {/* Order Book. Live state is display-only; the engine preview owns
                 FOK execution authority. Closed markets render the last book. */}
@@ -397,13 +415,6 @@ export function MarketDetail({
               />
             )}
             <RelatedMarkets markets={market.relatedMarkets} onMarketClick={onRelatedMarketClick} />
-            <CommentSection
-              conditionId={market.id}
-              comments={topComments}
-              unavailable={topCommentsUnavailable}
-              outcomes={superChatOutcomes(market)}
-              onLoadMoreComments={onLoadMoreComments}
-            />
           </div>
         </div>
       </div>

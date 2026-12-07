@@ -83,7 +83,7 @@ function stubClipboard(writeText: ((text: string) => Promise<void>) | undefined)
 }
 
 describe("CommentSection", () => {
-  it("is titled Top comments and shows the amount of each super chat that has one", () => {
+  it("is titled Top traders' comments and shows the amount of each super chat that has one", () => {
     const buyYes = {
       fillId: "22222222-0000-4000-8000-000000000001",
       outcomeId: "Yes",
@@ -103,7 +103,7 @@ describe("CommentSection", () => {
       />,
     );
 
-    expect(screen.getByRole("heading", { name: /^Top comments/ })).toBeVisible();
+    expect(screen.getByRole("heading", { name: /^Top traders' comments/ })).toBeVisible();
     const amounts = screen.getAllByTestId("super-chat-amount");
     expect(amounts).toHaveLength(1);
     expect(amounts[0]).toHaveTextContent("21 sats");

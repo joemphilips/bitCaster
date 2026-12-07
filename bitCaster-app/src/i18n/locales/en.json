@@ -463,7 +463,7 @@
     "attemptFeeNotice": "Reviewed fees for this attempt. These amounts do not show which fees were paid. Preparation and refund fees can apply even when no trade completes."
   },
   "comment": {
-    "title": "Top comments",
+    "title": "Top traders' comments",
     "noComments": "No comments yet. Place a trade to leave a comment!",
     "unavailable": "Comments are not available now.",
     "loadMore": "Load more comments",

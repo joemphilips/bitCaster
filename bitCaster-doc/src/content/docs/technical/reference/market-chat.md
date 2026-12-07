@@ -6,11 +6,11 @@ sidebar:
   label: 'Market chat'
 ---
 
-Each registered market has one chat room. The market page shows two kinds of
-entries in one timeline. A regular message is plain text that a user sends to
-the room. A super chat is a trade comment of an order with a confirmed fill.
-They follow different rules: a super chat is permanent, and a regular message
-is best effort.
+Each registered market has one chat room. The market page shows the chat
+directly below **Trade**. The chat shows two kinds of entries in one timeline.
+A regular message is plain text that a user sends to the room. A super chat is
+a trade comment of an order with a confirmed fill. They follow different
+rules: a super chat is permanent, and a regular message is best effort.
 
 ## Chat room
 
@@ -151,7 +151,8 @@ the list can have fewer than 100 comments. The default `sort=recent` returns
 the recent comments, oldest first. Both reads accept `minimumEventOrder` and
 `refresh`. See
 [Refresh comments and price history](/technical/#refresh-comments-and-price-history).
-The web app shows this list under **Top comments** on the market page.
+The web app shows this list under **Top traders' comments** on the market
+page.
 
 ## Operator moderation
 
@@ -200,7 +201,8 @@ Send a second mutation of the same target at least one second after the first.
 The web app shows a **Moderate** menu to a signed-in operator subject. A chat
 message has **Hide**, **Pin** or **Unpin**, and **Mute**. The menu has no
 **Mute** on a message of the signed-in operator. **Mute** asks for one
-confirmation. A super chat and a Top comment have **Hide** only. The web app
+confirmation. A super chat and an entry of **Top traders' comments** have
+**Hide** only. The web app
 has no unmute control. Use `bitcaster-cli market chat unmute <subject>` or
 the REST request to unmute. The CLI has each operator action. See
 [Market chat](/technical/reference/cli-setup/#market-chat) in the CLI

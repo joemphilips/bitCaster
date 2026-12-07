@@ -44,6 +44,7 @@ site gets another language.
 | Live conversation of one market | market chat | チャット |
 | Trade comment shown in the market chat with its trade amount | super chat | スーパーチャット |
 | Trade comments ranked by trade amount | Top comments | トップコメント |
+| Market page section that shows Top comments | Top traders' comments | トップトレーダーのコメント |
 | Party that runs bitCaster and moderates the market chat | operator | 運営者 |
 | One-time dialog that shows a new secret for backup | backup dialog | バックアップダイアログ |
 

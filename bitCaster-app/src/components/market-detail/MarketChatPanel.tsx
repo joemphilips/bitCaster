@@ -363,11 +363,13 @@ export function MarketChatPanel({
     }
   };
 
+  // A phone gives the chat a fixed height. On desktop, the chat fills the rest
+  // of the sticky column under Trade (see MarketDetail).
   return (
     <section
       aria-labelledby={titleId}
       data-testid="market-chat-panel"
-      className="flex h-[28rem] flex-col rounded-2xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800"
+      className="flex h-[28rem] flex-col rounded-2xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800 lg:h-auto lg:min-h-[20rem] lg:flex-1"
     >
       <h3
         id={titleId}
