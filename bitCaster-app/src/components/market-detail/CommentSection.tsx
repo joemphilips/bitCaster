@@ -23,7 +23,6 @@ interface CommentSectionProps {
   unavailable?: boolean;
   /** Colors each super chat side icon. */
   outcomes?: SuperChatOutcomes;
-  onLoadMoreComments?: () => void;
 }
 
 const NO_OUTCOMES: SuperChatOutcomes = { categorical: false, outcomes: [] };
@@ -86,7 +85,6 @@ export function CommentSection({
   comments,
   unavailable = false,
   outcomes = NO_OUTCOMES,
-  onLoadMoreComments,
 }: CommentSectionProps) {
   const { t } = useTranslation();
   const showUnavailable = unavailable && comments.length === 0;
@@ -168,14 +166,6 @@ export function CommentSection({
           ) : (
             <>
               {conditionId ? <OperatorComments conditionId={conditionId} render={rows} /> : rows()}
-              {comments.length >= 3 && (
-                <button
-                  onClick={onLoadMoreComments}
-                  className="w-full py-3 text-sm text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 font-medium"
-                >
-                  {t("comment.loadMore")}
-                </button>
-              )}
             </>
           )}
         </div>

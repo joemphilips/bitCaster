@@ -403,9 +403,6 @@ export interface MarketDetailProps {
   /** Called when user scrolls to load more trades */
   onLoadMoreTrades?: () => void;
 
-  /** Called when user scrolls to load more comments */
-  onLoadMoreComments?: () => void;
-
   /** Top comments: the super chats with the largest amounts. */
   topComments?: Comment[];
   /** The last Top comments read failed. */

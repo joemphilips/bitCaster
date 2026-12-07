@@ -462,7 +462,6 @@
     "title": "Top traders' comments",
     "noComments": "No comments yet. Place a trade to leave a comment!",
     "unavailable": "Comments are not available now.",
-    "loadMore": "Load more comments",
     "copyAuthorNpub": "Copy {{name}}'s Nostr ID"
   },
   "chat": {

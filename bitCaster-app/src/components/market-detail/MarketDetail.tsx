@@ -114,7 +114,6 @@ export function MarketDetail({
   quoteRefreshWait,
   onCancelQuoteRefresh,
   onShare,
-  onLoadMoreComments,
   topComments = [],
   topCommentsUnavailable = false,
   chatPanel,
@@ -279,7 +278,7 @@ export function MarketDetail({
           </div>
 
           <div
-            className="order-2 lg:absolute lg:top-6 lg:right-6 lg:bottom-6 lg:w-[380px]"
+            className="order-2 mt-6 lg:absolute lg:top-6 lg:right-6 lg:bottom-6 lg:mt-0 lg:w-[380px]"
             data-testid="trading-panel-responsive"
           >
             {/* On desktop, Trade and the chat share one sticky column of the
@@ -338,7 +337,6 @@ export function MarketDetail({
               comments={topComments}
               unavailable={topCommentsUnavailable}
               outcomes={superChatOutcomes(market)}
-              onLoadMoreComments={onLoadMoreComments}
             />
 
             {/* Order Book. Live state is display-only; the engine preview owns
