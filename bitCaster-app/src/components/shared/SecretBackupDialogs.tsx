@@ -1,13 +1,11 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { usePasskeyList } from "@/hooks/usePasskeyVault";
 import { resolveNsecIdentity } from "@/lib/identityOps";
 import { copySecretToClipboard } from "@/lib/secretClipboard";
 import { useSettingsStore } from "@/stores/settings";
 import { storedSeedScopeId, useWalletStore } from "@/stores/wallet";
 import { NativeDialog } from "./NativeDialog";
-import { PasskeySaveButton } from "./PasskeySaveButton";
 import { SeedPhraseWords } from "./SeedPhraseWords";
 
 interface NostrKeyDue {
@@ -25,13 +23,10 @@ interface SeedDue {
  * amendment 2026-12-05). A generated secret starts with `needs_backup`; an
  * imported or restored secret starts confirmed and gets no dialog. After the
  * user closes the dialog of a secret, it does not show again for that secret.
- * When one action creates both secrets, the key dialog comes first. Each
- * dialog can also save the current key and seed with a passkey (ADR-055).
+ * When one action creates both secrets, the key dialog comes first.
  */
 export function SecretBackupDialogs() {
   const { t } = useTranslation();
-  // The app shell always shows this, so it drops a passkey list of another key or seed at load.
-  usePasskeyList();
   const nostrKey = useNostrKeyDue();
   const seed = useSeedDue();
   if (nostrKey !== null) {
@@ -133,7 +128,6 @@ function SecretBackupDialog({
               {copied ? <Check className="h-4 w-4 text-green-500" /> : <Copy className="h-4 w-4" />}
               {copied ? t("common.copied") : copyLabel}
             </button>
-            <PasskeySaveButton />
             <div className="flex gap-3">
               <button
                 type="button"

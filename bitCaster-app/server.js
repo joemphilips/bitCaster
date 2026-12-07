@@ -1,7 +1,6 @@
 // Production server for Azure App Service.
 // Mirrors Vite dev proxy (vite.config.ts) so frontend code uses relative URLs everywhere.
 import {
-  API_HOST_CONTENT_SECURITY_POLICY,
   CONTENT_SECURITY_POLICY,
   OLD_HOST_CONTENT_SECURITY_POLICY,
 } from "./content-security-policy.js";
@@ -93,11 +92,8 @@ app.use((req, res, next) =>
 );
 
 // Security headers
-app.use((req, res, next) => {
-  res.setHeader(
-    "Content-Security-Policy",
-    isApiHost(req) ? API_HOST_CONTENT_SECURITY_POLICY : CONTENT_SECURITY_POLICY,
-  );
+app.use((_req, res, next) => {
+  res.setHeader("Content-Security-Policy", CONTENT_SECURITY_POLICY);
   res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
@@ -134,16 +130,6 @@ export const clientAddressFromForwardedFor = (forwardedFor) => {
 const proxyErrorHandler = (err, _req, res) => {
   console.error("Proxy error:", err.message);
   if (!res.headersSent) res.status(502).json({ error: "Bad Gateway" });
-};
-
-// The proxy copies the upstream response headers over the headers of this server after this
-// hook. On an API host, the hook replaces the upstream policy and type options, so that the
-// copied headers keep the API host policy.
-const apiHostResponseHeaders = (proxyRes, req) => {
-  if (!isApiHost(req)) return;
-  proxyRes.headers["content-security-policy"] = API_HOST_CONTENT_SECURITY_POLICY;
-  proxyRes.headers["x-content-type-options"] = "nosniff";
-  delete proxyRes.headers["content-security-policy-report-only"];
 };
 
 const isAzurePublicHost = (host) => host?.endsWith(".azurewebsites.net");
@@ -214,7 +200,7 @@ if (MINT_URL) {
       target: MINT_URL,
       changeOrigin: true,
       pathFilter: (pathname) => isPathUnder(pathname, ["/v1"]),
-      on: { error: proxyErrorHandler, proxyRes: apiHostResponseHeaders },
+      on: { error: proxyErrorHandler },
     }),
   );
   console.log(`/v1/* -> ${MINT_URL}`);
@@ -236,7 +222,7 @@ if (BACKEND_URL) {
       changeOrigin: true,
       xfwd: true,
       pathFilter: (pathname) => isPathUnder(pathname, ["/api"]),
-      on: { error: proxyErrorHandler, proxyRes: apiHostResponseHeaders },
+      on: { error: proxyErrorHandler },
     }),
   );
   hubsProxy = createProxyMiddleware({
@@ -247,7 +233,7 @@ if (BACKEND_URL) {
     // filter keeps that listener from forwarding an upgrade of an old host.
     pathFilter: (pathname, req) => !isOldHost(req) && isPathUnder(pathname, ["/hubs"]),
     ws: true,
-    on: { error: proxyErrorHandler, proxyRes: apiHostResponseHeaders },
+    on: { error: proxyErrorHandler },
   });
   app.use(hubsProxy);
   console.log(`/api/* -> ${BACKEND_URL}`);

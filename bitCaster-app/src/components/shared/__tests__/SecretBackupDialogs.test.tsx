@@ -10,17 +10,9 @@ import {
   nostrLogoutNeedsBackupConfirmation,
   userConnectNsecIdentity,
 } from "@/lib/identityOps";
-import type { PasskeyVaultRuntime } from "@/lib/browserPasskeyVault";
 import { WALLET_STORAGE_KEY } from "@/lib/persistedWalletSecrets";
-import { PasskeyVaultRuntimeContext } from "@/hooks/usePasskeyVault";
-import { usePasskeyListStore } from "@/stores/passkeys";
 import { useSettingsStore } from "@/stores/settings";
 import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
-import {
-  FakePasskeyAuthenticator,
-  fakePasskeyRuntime,
-  fakeVaultEngine,
-} from "@/test/fakePasskeyAuthenticator";
 import { SecretBackupDialogs } from "../SecretBackupDialogs";
 
 // Mock only relay I/O. The identity and wallet operations stay real.
@@ -363,103 +355,4 @@ describe("state that a build before the backup dialog stored", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     },
   );
-});
-
-describe("Also save with passkey", () => {
-  const SAVE = "Also save with passkey";
-  const CONFIRM = "Confirm passkey";
-  const SAVED = "Saved with passkey";
-  let authenticator: FakePasskeyAuthenticator;
-  let engine: ReturnType<typeof fakeVaultEngine>;
-
-  beforeEach(() => {
-    usePasskeyListStore.getState().clear();
-    authenticator = new FakePasskeyAuthenticator();
-    engine = fakeVaultEngine("https://engine.example.com");
-  });
-
-  async function renderDialogs(runtime: PasskeyVaultRuntime | null) {
-    render(
-      <PasskeyVaultRuntimeContext.Provider value={runtime}>
-        <SecretBackupDialogs />
-      </PasskeyVaultRuntimeContext.Provider>,
-    );
-    // The dialog subscribed to the offer first, so it has its answer after this.
-    await act(async () => {
-      await runtime?.enrollmentOffer;
-    });
-  }
-
-  it.each([
-    ["is shown when the browser offers PRF", true],
-    ["is not shown when the browser reports no PRF", false],
-  ])("%s", async (_, prf) => {
-    const runtime = fakePasskeyRuntime(authenticator, engine, { prf });
-    await act(async () => {
-      await createGeneratedNostrIdentity();
-    });
-    await renderDialogs(runtime);
-
-    expect(screen.queryByRole("button", { name: SAVE }) !== null).toBe(prf);
-  });
-
-  it("is not shown without a WebAuthn API or a realm", async () => {
-    await act(async () => {
-      await createGeneratedNostrIdentity();
-    });
-    await renderDialogs(null);
-
-    expect(dialog(KEY_DIALOG)).not.toBeNull();
-    expect(screen.queryByRole("button", { name: SAVE })).toBeNull();
-  });
-
-  it("saves the key and the seed with one passkey in the combined funnel, and confirms no backup", async () => {
-    await act(async () => {
-      expect((await createImplicitWalletAndNostrIdentity()).ok).toBe(true);
-    });
-    await renderDialogs(fakePasskeyRuntime(authenticator, engine));
-
-    fireEvent.click(screen.getByRole("button", { name: SAVE }));
-    fireEvent.click(await screen.findByRole("button", { name: CONFIRM }));
-    expect(await screen.findByText(SAVED)).toBeDefined();
-    answer(KEY_DIALOG, "Later");
-
-    // The seed dialog follows. The vault already holds the seed.
-    expect(dialog(SEED_DIALOG)?.textContent?.includes(SAVED)).toBe(true);
-    answer(SEED_DIALOG, "Later");
-    expect(authenticator.container.create).toHaveBeenCalledTimes(1);
-    expect(authenticator.container.get).toHaveBeenCalledTimes(1);
-    expect(engine.count("PUT")).toBe(1);
-    expect(useSettingsStore.getState().signerBackupState).toBe("needs_backup");
-    expect(useWalletStore.getState().walletBackupState).toBe("needs_backup");
-    expect(nostrLogoutNeedsBackupConfirmation(useSettingsStore.getState())).toBe(true);
-  });
-
-  it("shows that a passkey without PRF is not available, and writes nothing", async () => {
-    await act(async () => {
-      await createGeneratedNostrIdentity();
-    });
-    await renderDialogs(fakePasskeyRuntime(authenticator, engine));
-
-    fireEvent.click(screen.getByRole("button", { name: SAVE }));
-    authenticator.nextGetFailure = "no-prf";
-    fireEvent.click(await screen.findByRole("button", { name: CONFIRM }));
-
-    expect(await screen.findByText("Passkey not available")).toBeDefined();
-    expect(screen.queryByRole("button", { name: SAVE })).toBeNull();
-    expect(engine.requests).toEqual([]);
-    expect(usePasskeyListStore.getState().entries).toEqual([]);
-  });
-
-  it("has Japanese text", async () => {
-    await i18n.changeLanguage("ja");
-    await act(async () => {
-      await createGeneratedNostrIdentity();
-    });
-    await renderDialogs(fakePasskeyRuntime(authenticator, engine));
-
-    fireEvent.click(screen.getByRole("button", { name: "パスキーにも保存" }));
-    fireEvent.click(await screen.findByRole("button", { name: "パスキーを確認" }));
-    expect(await screen.findByText("パスキーに保存済み")).toBeDefined();
-  });
 });

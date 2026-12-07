@@ -30,13 +30,6 @@ export const CONTENT_SECURITY_POLICY = [
 // which needs no network call.
 export const OLD_HOST_CONTENT_SECURITY_POLICY = "default-src 'none'; frame-ancestors 'none'";
 
-// The policy of the API paths of an API host (server.js), also of each proxied response. The API
-// host is under the passkey RP ID (ADR-055 risk 3), so no response of it can run script.
-// "sandbox" also gives a document an opaque origin. The redirects and the retirement worker of an
-// API host keep the old host policy: "sandbox" blocks a worker.
-export const API_HOST_CONTENT_SECURITY_POLICY =
-  "default-src 'none'; sandbox; frame-ancestors 'none'";
-
 // The service worker serves the precached index.html with the response headers that it
 // cached. The build writes this digest into index.html (vite.config.ts), so a policy change
 // also changes index.html and its precache revision.

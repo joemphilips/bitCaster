@@ -13,7 +13,6 @@ import type {
   RelayConfig,
 } from "@/types/settings";
 import { resolveNsecIdentity } from "@/lib/nsecIdentity";
-import { usePasskeyListStore } from "@/stores/passkeys";
 import { defaultRelayConfigs, normalizeRelayConfigs } from "@/lib/relayDefaults";
 import { RETIRED_PUBLIC_NOSTR_RELAYS } from "@bitcaster/client-sdk/nostrRelays";
 
@@ -105,27 +104,6 @@ interface SettingsStoreState {
   removeRelay: (url: string) => void;
 }
 
-/**
- * ADR-055: the local passkey list belongs to the current key and seed. Logout
- * and a key change clear it. A first key keeps it, because the vaults of the
- * current seed then only lack that key.
- */
-function keepsPasskeyList(
-  previous: SettingsStoreState,
-  next: NostrIdentityState,
-  nextPublicKey: string | null,
-): boolean {
-  if (next.nostrSignerMode === "none") return false;
-  if (previous.nostrSignerMode === "none") return true;
-  const previousPublicKey =
-    previous.signerPublicKey ??
-    (previous.nostrSignerMode === "nsec"
-      ? (resolveNsecIdentity(previous.nsecSecret)?.publicKey ?? null)
-      : null);
-  // An unknown earlier key counts as another key.
-  return previousPublicKey !== null && previousPublicKey === nextPublicKey;
-}
-
 /** Apply theme class to `<html>` element. */
 export function applyTheme(theme: ThemeOption) {
   const html = document.documentElement;
@@ -146,7 +124,7 @@ export function applyTheme(theme: ThemeOption) {
 
 export const useSettingsStore = create<SettingsStoreState>()(
   persist(
-    (set, get) => ({
+    (set) => ({
       activeCategory: "general" as SettingsCategory,
       baseCurrency: "BTC",
       language: "en",
@@ -185,11 +163,7 @@ export const useSettingsStore = create<SettingsStoreState>()(
             ? {}
             : { nostrProfile: null, nostrProfileFetchStatus: "idle" }),
         })),
-      commitNostrIdentity: (identity, signerPublicKey) => {
-        // Clear first, so that a vault ceremony of the old key lists nothing.
-        if (!keepsPasskeyList(get(), identity, signerPublicKey)) {
-          usePasskeyListStore.getState().clear();
-        }
+      commitNostrIdentity: (identity, signerPublicKey) =>
         set({
           ...identity,
           signerPublicKey,
@@ -197,8 +171,7 @@ export const useSettingsStore = create<SettingsStoreState>()(
             identity.nostrSignerMode === "none" ? "disconnected" : "connected",
           nostrProfile: null,
           nostrProfileFetchStatus: "idle",
-        });
-      },
+        }),
       setSignerMode: (mode) =>
         set((s) => ({
           nostrSignerMode: mode,

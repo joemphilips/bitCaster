@@ -1,9 +1,7 @@
 import type { ComponentType } from "react";
-import { Fingerprint, KeyRound } from "lucide-react";
-import { browserPasskeyVaultRuntime } from "@/lib/browserPasskeyVault";
+import { KeyRound } from "lucide-react";
 import type { IdentityActionResult } from "@/lib/identityOps";
 import { NostrLoginStep } from "./NostrLoginStep";
-import { PasskeyLoginStep } from "./PasskeyLoginStep";
 
 export interface LoginStepProps {
   /**
@@ -12,10 +10,6 @@ export interface LoginStepProps {
    * stopped this one, so the step shows no error.
    */
   login: (action: () => Promise<IdentityActionResult>) => Promise<IdentityActionResult | null>;
-  /** Close the dialog after an action that replaced no stored key. */
-  done: () => void;
-  /** False keeps the dialog open, for example while a restore writes. */
-  setClosable: (closable: boolean) => void;
 }
 
 /** One entry in the login dialog. A new method is one entry plus its step. */
@@ -44,19 +38,4 @@ export const NOSTR_LOGIN_METHOD: LoginMethod = {
   Step: NostrLoginStep,
 };
 
-/**
- * A passkey restores a key and a seed that a vault holds (ADR-055). It creates
- * and replaces no secret, so it needs no logout guard.
- */
-export const PASSKEY_LOGIN_METHOD: LoginMethod = {
-  id: "passkey",
-  labelKey: "login.methods.passkey",
-  titleKey: "login.passkey.title",
-  icon: Fingerprint,
-  // A restore, as in Wallet Setup: an outline beside the primary login.
-  emphasis: "secondary",
-  isAvailable: () => browserPasskeyVaultRuntime()?.ceremonies.supported === true,
-  Step: PasskeyLoginStep,
-};
-
-export const LOGIN_METHODS: readonly LoginMethod[] = [NOSTR_LOGIN_METHOD, PASSKEY_LOGIN_METHOD];
+export const LOGIN_METHODS: readonly LoginMethod[] = [NOSTR_LOGIN_METHOD];

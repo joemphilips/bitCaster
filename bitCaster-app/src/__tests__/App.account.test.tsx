@@ -224,13 +224,8 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
 
     clickAccountItem(layout, "Log in");
 
-    // The route does not change. One dialog offers the login methods.
+    // The route does not change. Nostr is the only method, so its step opens at once.
     expect(screen.getByText("Markets page")).toBeInTheDocument();
-    fireEvent.click(
-      within(screen.getByRole("dialog", { name: "Log in" })).getByRole("button", {
-        name: "Continue with Nostr",
-      }),
-    );
     const step = screen.getByRole("dialog", { name: "Log in with Nostr" });
     const nsec = nip19.nsecEncode(generateSecretKey());
     fireEvent.change(within(step).getByLabelText("Secret key"), { target: { value: nsec } });
@@ -407,7 +402,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account state", (l
 
     clickAccountItem(layout, "Log in");
 
-    expect(screen.getByRole("dialog", { name: "Log in" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Log in with Nostr" })).toBeInTheDocument();
     expectIdentity(extensionSigner);
   });
 

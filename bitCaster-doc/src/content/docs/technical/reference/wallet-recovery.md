@@ -1,6 +1,6 @@
 ---
 title: 'Wallet backup and recovery'
-description: 'What the recovery phrase restores, what the encrypted wallet backup holds, passkey copies, and CLI emergency recovery.'
+description: 'What the recovery phrase restores, what the encrypted wallet backup holds, and CLI emergency recovery.'
 sidebar:
   order: 4
   label: 'Wallet recovery'
@@ -48,105 +48,6 @@ controls for imported keys.
 
 If you use a NIP-07 external signer, back up the key in that signer.
 bitCaster cannot display its private key.
-
-## Save with a passkey
-
-A passkey copy is an encrypted copy of your secrets that a passkey opens. It
-holds the recovery phrase. It holds the Nostr secret key only when the app
-stores that key: a generated key or a key that you entered. It never holds the
-key of a NIP-07 browser extension. The browser encrypts the copy with a key
-that only the passkey gives. The matching engine stores the encrypted copy. It
-cannot read the copy.
-
-The backup dialogs of a new Nostr key and of a new recovery phrase show **Also
-save with passkey**. Settings, then **Passkeys**, manages the passkeys. The app
-shows these controls only in a browser that supports passkeys. It hides them
-when the browser reports no support for the passkey PRF extension. When the
-passkey provider gives no PRF result, the app shows **Passkey not available**
-and saves nothing. A new passkey needs two steps: the browser creates the
-passkey, and then **Confirm passkey** asks for it again. The app writes the
-copy, reads it back, and decrypts it. Only then does it list the passkey. The
-backup dialog then shows **Saved with passkey**.
-
-A passkey copy is not a written backup. The key and the recovery phrase stay
-in the "needs backup" state. Settings keeps the backup reminder of the
-recovery phrase, and logout still warns about a key without a backup. Keep the
-written recovery phrase and the written key as your backup. A passkey provider
-account can be lost, and the matching engine can withhold a copy or return an
-older copy.
-
-### Manage passkeys
-
-**Passkeys** lists the passkeys that this device used for the current key and
-recovery phrase, with the day of the last save. **Add passkey** saves the same
-secrets with one more passkey. A copy that lacks a secret that this device now
-stores shows **Update**. **Remove** deletes the copy at the matching engine.
-Each update and each removal asks for that passkey. When the list is not
-empty, **Also save with passkey** updates an outdated copy and creates no new
-passkey.
-
-An update keeps each secret of the copy that this device does not store. When
-the copy holds another key or recovery phrase, the update changes nothing and
-shows **This passkey holds another key or seed phrase.** An update does not
-write a removed copy again. It drops that passkey from the list and shows **No
-bitCaster backup for this passkey**.
-
-Logout, a change of the Nostr key, and a wallet replacement clear the list on
-this device. The next save then creates a new passkey. The old copy keeps the
-old secrets. Only its own passkey can remove a copy. The copy of a lost passkey
-stays at the matching engine.
-
-### Restore with a passkey
-
-**Restore with passkey** is in the login dialog and in the wallet chooser. The
-browser offers the bitCaster passkeys. The app reads the copy of the passkey
-that you select. It shows the Nostr public key with its icon and the start of
-the wallet ID, for the secrets that the copy holds, and the time of the save.
-Select **Restore** to continue. When the passkey has no copy, or the app cannot
-decrypt it, the app shows **No bitCaster backup for this passkey** and changes
-nothing.
-
-A restore only adds a secret that this device does not have, or keeps a secret
-that is equal. When this device holds a different Nostr key or recovery
-phrase, also the key of a browser extension, the restore changes nothing. The
-app shows **This device has another key or seed phrase. Log out first, or
-restore from your written key and seed phrase.** When the device already uses
-the key of the copy, the restore keeps that signer and adds only a missing
-recovery phrase. The passkey joins the list in Settings.
-
-A restored key or recovery phrase is in the "needs backup" state. The app shows
-no backup dialog for it. Back it up in Settings. A secret that the device
-already had keeps its backup state. A restored recovery phrase then restores
-funds and positions as in "Open your wallet in a new browser".
-When the restore adds a Nostr key, the app warns that another copy of the key
-exists. If you created markets with this key, never sign different outcomes
-for one announcement.
-
-A passkey is not a login. The restore puts the key on this device, and the app
-uses that key as before. The CLI has no passkey commands. Use the written
-recovery phrase and key with the CLI.
-
-### Passkey privacy and limits
-
-The passkeys of `bitcaster.market` work at each bitCaster address under that
-domain. At each save, update, restore, and removal, the matching engine sees a
-request key that belongs to the passkey, the time, and network metadata such
-as your IP address. It can see that a document is a passkey copy, and it sees
-the day of the last save. The mint does not see passkey copies.
-
-A party that can use the passkey can read its copy: your passkey provider
-account, an unlocked device that holds the passkey, or a script on the
-bitCaster site after your approval. That party gets the Nostr key and the
-wallet of the copy. A removal stops only later reads. If you think that
-another party controls a passkey, remove its copy and do not update it: an
-update encrypts the new secrets for the same passkey. Move your funds to a new
-wallet and start a new Nostr key. Save the new secrets only with passkeys of a
-secure provider account.
-
-The matching engine limits the new passkey copies and wallet backups that it
-creates each day, for each network address and in total. A save over a limit
-stores nothing and shows **The passkey action failed. Try again.** Try again
-later. A refusal never stops a trade.
 
 ## What you must keep
 

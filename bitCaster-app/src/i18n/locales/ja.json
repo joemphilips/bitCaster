@@ -141,8 +141,7 @@
   },
   "login": {
     "methods": {
-      "nostr": "Nostrで続ける",
-      "passkey": "パスキーで復元"
+      "nostr": "Nostrで続ける"
     },
     "nostr": {
       "title": "Nostrでログイン",
@@ -157,10 +156,6 @@
       "noAccount": "Nostrアカウントをお持ちでない場合",
       "create": "アカウントを作成",
       "createFailed": "アカウントを作成できませんでした。もう一度お試しください。"
-    },
-    "passkey": {
-      "title": "パスキーで復元",
-      "use": "パスキーを使う"
     }
   },
   "welcome": {
@@ -1099,25 +1094,6 @@
     "seedPhraseTitle": "シードフレーズを保存",
     "saved": "保存しました",
     "later": "後で"
-  },
-  "passkey": {
-    "title": "パスキー",
-    "save": "パスキーにも保存",
-    "confirm": "パスキーを確認",
-    "saved": "パスキーに保存済み",
-    "add": "パスキーを追加",
-    "update": "更新",
-    "remove": "削除",
-    "notAvailable": "パスキーは利用できません",
-    "otherSecret": "このパスキーには別の鍵またはシードフレーズが保存されています。",
-    "vaultAbsent": "このパスキーにはbitCasterのバックアップがありません",
-    "failed": "パスキーの操作に失敗しました。もう一度お試しください。",
-    "restore": "パスキーで復元",
-    "restoreConfirm": "復元する",
-    "walletId": "ウォレットID",
-    "savedAt": "保存日時",
-    "restoreRefused": "この端末には別の鍵またはシードフレーズがあります。先にログアウトするか、書き留めた鍵とシードフレーズから復元してください。",
-    "restoreOracleWarning": "この鍵でマーケットを作成した場合、鍵の別のコピーが存在します。1つのアナウンスに異なる結果で署名しないでください。異なる結果の署名が2つあると、オラクルの秘密鍵が漏えいするおそれがあります。"
   },
   "loading": {
     "tagline": "Finance wants to be free | Fake must be expensive"

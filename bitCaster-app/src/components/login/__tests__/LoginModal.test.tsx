@@ -8,13 +8,7 @@ import { decodePrivateNostrSignerKey } from "@bitcaster/client-sdk";
 import i18n from "@/i18n";
 import { useSettingsStore, type NostrIdentityState } from "@/stores/settings";
 import { LoginModal } from "../LoginModal";
-import {
-  LOGIN_METHODS,
-  NOSTR_LOGIN_METHOD,
-  PASSKEY_LOGIN_METHOD,
-  type LoginMethod,
-  type LoginStepProps,
-} from "../loginMethods";
+import { LOGIN_METHODS, type LoginMethod, type LoginStepProps } from "../loginMethods";
 
 // Mock only relay and extension I/O. The identity operations and the key
 // validation of the import path stay real.
@@ -87,9 +81,35 @@ function renderModal(methods?: readonly LoginMethod[]) {
   return { onClose, onLoggedIn };
 }
 
-function openNostrStep() {
-  fireEvent.click(screen.getByRole("button", { name: "Continue with Nostr" }));
+function TestStep({ login }: LoginStepProps) {
+  return (
+    <button type="button" onClick={() => void login(async () => ({ ok: true }))}>
+      Use test method
+    </button>
+  );
+}
+
+/** A second method, so that the dialog shows its method list. */
+const TEST_METHOD: LoginMethod = {
+  id: "test-method",
+  labelKey: "Continue with a test method",
+  titleKey: "Test method",
+  icon: () => null,
+  emphasis: "secondary",
+  isAvailable: () => true,
+  Step: TestStep,
+};
+const HIDDEN_METHOD: LoginMethod = { ...TEST_METHOD, id: "test-hidden", isAvailable: () => false };
+
+/** Nostr is the only default method, so the dialog opens its step at once. */
+function nostrStep() {
   return screen.getByRole("dialog", { name: "Log in with Nostr" });
+}
+
+function buttonNames(container: HTMLElement) {
+  return within(container)
+    .getAllByRole("button")
+    .map((button) => button.textContent || button.getAttribute("aria-label"));
 }
 
 function setExtension(present: boolean) {
@@ -117,19 +137,39 @@ afterEach(() => {
 });
 
 describe("LoginModal method list", () => {
-  it("lists the registered methods and moves between the list and a method step", () => {
-    renderModal();
+  it("opens the step of the only available method at once", () => {
+    expect(LOGIN_METHODS.map((method) => method.id)).toEqual(["nostr"]);
+    renderModal([...LOGIN_METHODS, HIDDEN_METHOD]);
+
+    // No method list and no back button: the login choices, then account creation.
+    expect(buttonNames(nostrStep())).toEqual([
+      "Close",
+      "Show key",
+      "Log in with secret key",
+      "Create account",
+    ]);
+    expect(within(nostrStep()).getByText("No Nostr account?")).toBeInTheDocument();
+  });
+
+  it("lists several methods and moves between the list and a method step", () => {
+    renderModal([...LOGIN_METHODS, TEST_METHOD, HIDDEN_METHOD]);
 
     const list = screen.getByRole("dialog", { name: "Log in" });
-    expect(
-      within(list)
-        .getAllByRole("button")
-        .map((button) => button.textContent || button.getAttribute("aria-label")),
-    ).toEqual(["Close", "Continue with Nostr"]);
-    // This test browser has no WebAuthn API, so the passkey method is hidden.
-    expect(LOGIN_METHODS.map((method) => method.id)).toEqual(["nostr", "passkey"]);
+    expect(buttonNames(list)).toEqual([
+      "Close",
+      "Continue with Nostr",
+      "Continue with a test method",
+    ]);
+    // Only the main login method is primary. The other methods use the outline.
+    expect(within(list).getByRole("button", { name: "Continue with Nostr" })).toHaveClass(
+      "bg-blue-600",
+    );
+    const other = within(list).getByRole("button", { name: "Continue with a test method" });
+    expect(other).toHaveClass("border");
+    expect(other).not.toHaveClass("bg-blue-600");
 
-    const step = openNostrStep();
+    fireEvent.click(within(list).getByRole("button", { name: "Continue with Nostr" }));
+    const step = nostrStep();
     expect(within(step).getByRole("heading", { name: "Log in with Nostr" })).toHaveFocus();
     fireEvent.click(within(step).getByRole("button", { name: "Back" }));
 
@@ -137,19 +177,9 @@ describe("LoginModal method list", () => {
     expect(screen.getByRole("button", { name: "Continue with Nostr" })).toBeInTheDocument();
   });
 
-  it("shows the passkey restore as an outline beside the primary Nostr login", () => {
-    renderModal([NOSTR_LOGIN_METHOD, { ...PASSKEY_LOGIN_METHOD, isAvailable: () => true }]);
-
-    const nostr = screen.getByRole("button", { name: "Continue with Nostr" });
-    const passkey = screen.getByRole("button", { name: "Restore with passkey" });
-    expect(nostr).toHaveClass("bg-blue-600");
-    expect(passkey).toHaveClass("border");
-    expect(passkey).not.toHaveClass("bg-blue-600");
-  });
-
   it("names the list and the Nostr step in Japanese", async () => {
     await i18n.changeLanguage("ja");
-    renderModal();
+    renderModal([...LOGIN_METHODS, TEST_METHOD]);
 
     expect(screen.getByRole("dialog", { name: "ログイン" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Nostrで続ける" }));
@@ -160,35 +190,12 @@ describe("LoginModal method list", () => {
   });
 
   it("adds a method with one registry entry and its step", () => {
-    function PasskeyStep({ login }: LoginStepProps) {
-      return (
-        <button type="button" onClick={() => void login(async () => ({ ok: true }))}>
-          Use test passkey
-        </button>
-      );
-    }
-    const passkey: LoginMethod = {
-      id: "test-passkey",
-      labelKey: "Continue with a test passkey",
-      titleKey: "Test passkey",
-      icon: () => null,
-      emphasis: "secondary",
-      isAvailable: () => true,
-      Step: PasskeyStep,
-    };
-    const hidden: LoginMethod = { ...passkey, id: "test-hidden", isAvailable: () => false };
-    const { onLoggedIn } = renderModal([...LOGIN_METHODS, passkey, hidden]);
+    const { onLoggedIn } = renderModal([...LOGIN_METHODS, TEST_METHOD]);
 
-    expect(
-      within(screen.getByRole("dialog", { name: "Log in" }))
-        .getAllByRole("button")
-        .map((button) => button.textContent || button.getAttribute("aria-label")),
-    ).toEqual(["Close", "Continue with Nostr", "Continue with a test passkey"]);
-
-    fireEvent.click(screen.getByRole("button", { name: "Continue with a test passkey" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue with a test method" }));
     fireEvent.click(
-      within(screen.getByRole("dialog", { name: "Test passkey" })).getByRole("button", {
-        name: "Use test passkey",
+      within(screen.getByRole("dialog", { name: "Test method" })).getByRole("button", {
+        name: "Use test method",
       }),
     );
 
@@ -198,14 +205,10 @@ describe("LoginModal method list", () => {
   it("closes on Escape and on the close button without a login", () => {
     const { onClose, onLoggedIn } = renderModal();
 
-    fireEvent(
-      screen.getByRole("dialog", { name: "Log in" }),
-      new Event("cancel", { cancelable: true }),
-    );
+    fireEvent(nostrStep(), new Event("cancel", { cancelable: true }));
     expect(onClose).toHaveBeenCalledOnce();
 
-    const step = openNostrStep();
-    fireEvent.click(within(step).getByRole("button", { name: "Close" }));
+    fireEvent.click(within(nostrStep()).getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalledTimes(2);
     expect(onLoggedIn).not.toHaveBeenCalled();
     expect(identity()).toEqual({
@@ -217,7 +220,7 @@ describe("LoginModal method list", () => {
   it("closes on its backdrop but not on a click inside the card", () => {
     const { onClose } = renderModal();
 
-    fireEvent.click(screen.getByRole("heading", { name: "Log in" }));
+    fireEvent.click(screen.getByRole("heading", { name: "Log in with Nostr" }));
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId("login-dialog-backdrop"));
     expect(onClose).toHaveBeenCalledOnce();
@@ -228,7 +231,7 @@ describe("LoginModal Nostr step", () => {
   it("logs in with a browser extension when one is installed", async () => {
     setExtension(true);
     const { onLoggedIn } = renderModal();
-    const step = openNostrStep();
+    const step = nostrStep();
 
     fireEvent.click(within(step).getByRole("button", { name: "Log in with browser extension" }));
 
@@ -244,7 +247,7 @@ describe("LoginModal Nostr step", () => {
 
   it("names the supported extensions when none is installed", () => {
     renderModal();
-    const step = openNostrStep();
+    const step = nostrStep();
 
     expect(
       within(step).queryByRole("button", { name: "Log in with browser extension" }),
@@ -262,7 +265,7 @@ describe("LoginModal Nostr step", () => {
 
   it("refuses an invalid secret key next to the field", async () => {
     const { onLoggedIn } = renderModal();
-    const step = openNostrStep();
+    const step = nostrStep();
     const input = within(step).getByLabelText("Secret key");
     const submit = within(step).getByRole("button", { name: "Log in with secret key" });
     expect(submit).toBeDisabled();
@@ -285,7 +288,7 @@ describe("LoginModal Nostr step", () => {
 
   it("asks for the passphrase of an encrypted key and refuses a wrong one", async () => {
     const { onLoggedIn } = renderModal();
-    const step = openNostrStep();
+    const step = nostrStep();
     const ncryptsec = encryptNip49(generateSecretKey(), "right", 1);
     fireEvent.change(within(step).getByLabelText("Secret key"), { target: { value: ncryptsec } });
     const submit = within(step).getByRole("button", { name: "Log in with secret key" });
@@ -302,7 +305,7 @@ describe("LoginModal Nostr step", () => {
 
   it("logs in with a valid secret key", async () => {
     const { onLoggedIn } = renderModal();
-    const step = openNostrStep();
+    const step = nostrStep();
     const nsec = nip19.nsecEncode(generateSecretKey());
 
     fireEvent.change(within(step).getByLabelText("Secret key"), { target: { value: nsec } });
@@ -319,7 +322,7 @@ describe("LoginModal Nostr step", () => {
 
   it("creates a new local account that still needs a backup", async () => {
     const { onLoggedIn } = renderModal();
-    const step = openNostrStep();
+    const step = nostrStep();
 
     fireEvent.click(within(step).getByRole("button", { name: "Create account" }));
 
@@ -342,7 +345,7 @@ describe("LoginModal Nostr step", () => {
     // A stored key that did not reconnect after a reload offers log in.
     setIdentity(stored, "disconnected");
     const { onLoggedIn } = renderModal();
-    const step = openNostrStep();
+    const step = nostrStep();
 
     fireEvent.click(within(step).getByRole("button", { name: "Create account" }));
     const confirmation = await screen.findByRole("dialog", {

@@ -43,7 +43,7 @@ See [Market resolution](/user-guide/core-concepts/resolution/).
 
 Your tokens are just signed data stored in your browser. That lets you send and swap them freely, even outside bitCaster, and it keeps the risk of a data leak to a minimum. It also means nobody can reset a password for you.
 
-When you create a wallet you get a 12-word recovery phrase. Write it down and keep it offline. The app asks you to save it, and any Nostr key it creates for you, only once. With the phrase, you can restore your funds and positions in any browser. Without it, losing the browser means losing the funds. You can also save the phrase, and a Nostr key that bitCaster holds, with a passkey to restore them on a new device, but the written phrase stays your backup. The browser keeps each wallet for one web address, so if the bitCaster address changes, restore your wallet with the phrase at the new address. See [Wallet backup and recovery](/technical/reference/wallet-recovery/).
+When you create a wallet you get a 12-word recovery phrase. Write it down and keep it offline. The app asks you to save it, and any Nostr key it creates for you, only once. With the phrase, you can restore your funds and positions in any browser. Without it, losing the browser means losing the funds. The browser keeps each wallet for one web address, so if the bitCaster address changes, restore your wallet with the phrase at the new address. See [Wallet backup and recovery](/technical/reference/wallet-recovery/).
 
 ## What you still have to trust
 

@@ -180,8 +180,7 @@ export class RecoveryIndexEngineError extends Error {
 export function createRecoveryIndexEngineStore(options: {
   readonly engineBaseUrl: string
   readonly realm: RecoveryIndexRealm
-  /** Only the locator key signs, so an ADR-055 vault locator key also serves. */
-  readonly keys: Pick<RecoveryIndexKeys, 'locatorSecretKey'>
+  readonly keys: RecoveryIndexKeys
   readonly fetchImpl: typeof fetch
   readonly nowMs?: () => number
 }): RecoveryIndexStore {
@@ -264,7 +263,7 @@ export function createRecoveryIndexEngineStore(options: {
 interface SendContext {
   readonly url: URL
   readonly realm: RecoveryIndexRealm
-  readonly keys: Pick<RecoveryIndexKeys, 'locatorSecretKey'>
+  readonly keys: RecoveryIndexKeys
   readonly fetchImpl: typeof fetch
   readonly nowMs: () => number
   /** The engine time minus the local time, learned from one issue-time refusal. */

@@ -22,17 +22,20 @@ const METHOD_BUTTON: Record<LoginMethod["emphasis"], string> = {
 const ICON_BUTTON =
   "rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-white";
 
-/** The one login dialog: a method list, then the step of the chosen method. */
+/**
+ * The one login dialog: a method list, then the step of the chosen method.
+ * With one available method, the dialog opens its step at once.
+ */
 export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: LoginModalProps) {
   const { t } = useTranslation();
   const [methodId, setMethodId] = useState<string | null>(null);
-  const [closable, setClosable] = useState(true);
   const { confirmIdentityReplacement, confirmation } = useNostrLogout();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const shownMethodId = useRef(methodId);
 
   const available = methods.filter((method) => method.isAvailable());
-  const method = available.find(({ id }) => id === methodId) ?? null;
+  const only = available.length === 1 ? available[0] : null;
+  const method = only ?? available.find(({ id }) => id === methodId) ?? null;
   const title = t(method ? method.titleKey : "nav.login");
 
   // A step change replaces the focused button. Move focus to the new heading.
@@ -56,7 +59,7 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
 
   return (
     <>
-      <NativeDialog ariaLabel={title} canDismiss={closable} onDismiss={onClose}>
+      <NativeDialog ariaLabel={title} onDismiss={onClose}>
         {(dismiss) => (
           <div
             data-testid="login-dialog-backdrop"
@@ -68,11 +71,10 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
             {/* Mobile: a full-screen sheet. Wider screens: a centered card. */}
             <section className="min-h-full w-full bg-white p-6 dark:bg-slate-900 md:min-h-0 md:max-w-md md:rounded-2xl md:border md:border-slate-200 md:shadow-2xl md:dark:border-slate-700">
               <div className="mb-4 flex items-center justify-between">
-                {method ? (
+                {method && !only ? (
                   <button
                     type="button"
                     onClick={() => setMethodId(null)}
-                    disabled={!closable}
                     aria-label={t("common.back")}
                     className={ICON_BUTTON}
                   >
@@ -84,7 +86,6 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
                 <button
                   type="button"
                   onClick={dismiss}
-                  disabled={!closable}
                   aria-label={t("common.close")}
                   className={ICON_BUTTON}
                 >
@@ -99,7 +100,7 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
                 {title}
               </h2>
               {method ? (
-                <method.Step login={login} done={onLoggedIn} setClosable={setClosable} />
+                <method.Step login={login} />
               ) : (
                 <div className="space-y-3">
                   {available.map(({ id, labelKey, icon: Icon, emphasis }) => (

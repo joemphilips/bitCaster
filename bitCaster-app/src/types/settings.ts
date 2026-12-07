@@ -6,7 +6,7 @@ import type { NostrProfileEditorPatch } from "@bitcaster/client-sdk/nostrProfile
 // Settings Category
 // =============================================================================
 
-export type SettingsCategory = "general" | "cashu" | "nostr" | "passkeys" | null;
+export type SettingsCategory = "general" | "cashu" | "nostr" | null;
 
 // =============================================================================
 // General Settings Types
