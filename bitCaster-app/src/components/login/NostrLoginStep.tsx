@@ -8,6 +8,7 @@ import {
   type IdentityActionResult,
 } from "@/lib/identityOps";
 import { isNip07Available } from "@/lib/nostr";
+import { HelpTip } from "@/components/shared/HelpTip";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "./loginButtons";
 import type { LoginStepProps } from "./loginMethods";
 
@@ -64,15 +65,23 @@ export function NostrLoginStep({ login }: LoginStepProps) {
     <div>
       {extensionAvailable ? (
         <>
-          <button
-            type="button"
-            disabled={pending !== null}
-            onClick={() => void run("extension", () => userConnectNostrSignerMode("nip07"))}
-            className={PRIMARY_BUTTON}
-          >
-            {spinner("extension") ?? <Plug className="h-4 w-4" />}
-            {t("login.nostr.extension")}
-          </button>
+          {/* An extension cannot sign the market result. The help states this limit. */}
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              disabled={pending !== null}
+              onClick={() => void run("extension", () => userConnectNostrSignerMode("nip07"))}
+              className={PRIMARY_BUTTON}
+            >
+              {spinner("extension") ?? <Plug className="h-4 w-4" />}
+              {t("login.nostr.extension")}
+            </button>
+            <HelpTip
+              label={t("login.nostr.extensionHelpTipLabel")}
+              content={t("login.nostr.extensionHelpTip")}
+              testId="login-extension-help"
+            />
+          </div>
           {failed === "extension" && (
             <p role="alert" className={ERROR}>
               {t("settings.nip07ConnectionFailed")}

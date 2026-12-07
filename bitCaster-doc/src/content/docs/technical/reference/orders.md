@@ -51,8 +51,8 @@ balance)** row also appears. It shows the Score that the app buys with ordinary
 sats from your wallet when you confirm. This purchase can be larger than the
 shortfall. Score that the order does not use stays in your Score balance for
 later orders. The trade totals do not include these rows. Score is not
-refundable. Your recent Score changes, including a penalty, appear under
-**Participation Score** in **Nostr Settings**. See [Participation Score](/technical/architecture/trading-model/#participation-score)
+refundable. `bitcaster-cli score history` shows your recent Score changes,
+including a penalty. See [Participation Score](/technical/architecture/trading-model/#participation-score)
 for the charge and top-up rules.
 
 To sell all your shares, keep some ordinary sats available for preparation
@@ -187,8 +187,9 @@ the order and does not send it again.
 When a settlement fails because the same wallet was used in two places at the
 same time, the panel shows the specific reason. If your wallet was used in another browser or device at
 the same time, a Participation Score penalty was charged. If another order in
-the same settlement failed, no penalty was charged for your order. In
-**Score history**, the penalty row is **Penalty: wallet used in two places**.
+the same settlement failed, no penalty was charged for your order.
+`bitcaster-cli score history` shows the penalty with the kind
+`reused-output-penalty`.
 See [Check for use in another browser](/technical/reference/wallet-recovery/#check-for-use-in-another-browser).
 
 While the wallet finishes the trade that you just submitted, the trading panel

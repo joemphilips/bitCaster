@@ -49,6 +49,7 @@ import {
   type MarketPriceHistoryResponse,
   type MarketCommentsResponse,
 } from "@/lib/markets";
+import { NO_NOSTR_SIGNER_ERROR } from "@/lib/nostrSignerError";
 import { buildTradeTicket } from "@/lib/tradeTicket";
 import { hasExecutableLiquidity } from "@/components/market-detail/orderBookViewModel";
 import { buildProtectedTradeTicket, type TradeTicket } from "@bitcaster/client-sdk/tradeTicket";
@@ -2800,7 +2801,7 @@ export function MarketDetailPage() {
           });
           return;
         }
-        if (e instanceof Error && e.message.includes("No Nostr signer configured")) {
+        if (e instanceof Error && e.message.includes(NO_NOSTR_SIGNER_ERROR)) {
           setShowLogin(true);
           return;
         }

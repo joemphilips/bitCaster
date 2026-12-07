@@ -757,7 +757,20 @@ export function usePortfolioState(): PortfolioState & {
     () => activityItems.filter((item) => walletId !== null && item.walletId === walletId),
     [activityItems, walletId],
   );
-  const monitoringKey = displayScopeKey;
+  // The portfolio read is a signed engine read. Without a connected signer,
+  // the page sends no read and shows only the wallet data in this browser.
+  const signerConnected = connectionStatus === "connected";
+  const monitoringKey = signerConnected ? displayScopeKey : null;
+  // Without a signer, the catalogue read does not wait for the monitor. A
+  // wallet scope that was read so keeps that catalogue after a login, so its
+  // rows do not go back to loading. An extension login can wait for a long
+  // time, so "connecting" also reads without the monitor.
+  const [unsignedCatalogueScope, setUnsignedCatalogueScope] = useState<string | null>(null);
+  if (!signerConnected && walletScopeId !== null && unsignedCatalogueScope !== walletScopeId) {
+    setUnsignedCatalogueScope(walletScopeId);
+  }
+  const catalogueWithoutMonitor =
+    !signerConnected || (walletScopeId !== null && unsignedCatalogueScope === walletScopeId);
   const monitoringReady = monitoringResponse?.key === monitoringKey;
   const monitoringRateLimited =
     monitoringKey !== null && rateLimitedMonitoringKey === monitoringKey;
@@ -1389,7 +1402,11 @@ export function usePortfolioState(): PortfolioState & {
           ? displayMonitoringConditionIdsKey.split(",")
           : [];
         // The catalogue read waits for the monitor so that one read covers its rows.
-        const catalogueRead = monitoringUnavailable || monitoringReady || monitoringRateLimited;
+        const catalogueRead =
+          catalogueWithoutMonitor ||
+          monitoringUnavailable ||
+          monitoringReady ||
+          monitoringRateLimited;
         const catalogueConditionIds = new Set(
           catalogueRead
             ? [...entries.map((entry) => entry.conditionId), ...displayMonitoringConditionIds]
@@ -1460,6 +1477,7 @@ export function usePortfolioState(): PortfolioState & {
     },
     [
       catalogueRefreshResponse,
+      catalogueWithoutMonitor,
       monitoringReady,
       monitoringUnavailable,
       monitoringRateLimited,

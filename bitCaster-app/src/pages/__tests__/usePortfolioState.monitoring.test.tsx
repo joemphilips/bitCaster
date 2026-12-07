@@ -41,7 +41,8 @@ const mocks = vi.hoisted(() => ({
   localFundsState: "available" as "available" | "null" | "undefined",
   walletMnemonic: "test mnemonic",
   signerRevision: 0,
-  connectionStatus: "disconnected" as "connected" | "connecting" | "disconnected",
+  // The portfolio read is signed, so most cases run with a connected signer.
+  connectionStatus: "connected" as "connected" | "connecting" | "disconnected",
   profile: null as import("@/types/settings").NostrProfile | null,
 }));
 
@@ -569,6 +570,7 @@ describe("usePortfolioState monitoring facade", () => {
       nip05: "",
       nip05verified: false,
     };
+    mocks.connectionStatus = "disconnected";
     const view = renderHook(() => usePortfolioState());
     expect(view.result.current.profile.displayName).toBe("");
     mocks.connectionStatus = "connecting";
@@ -587,7 +589,7 @@ describe("usePortfolioState monitoring facade", () => {
   });
 
   afterEach(() => {
-    mocks.connectionStatus = "disconnected";
+    mocks.connectionStatus = "connected";
     mocks.profile = null;
     vi.useRealTimers();
     vi.unstubAllGlobals();
@@ -1295,6 +1297,61 @@ describe("usePortfolioState monitoring facade", () => {
       marketLoading: true,
     });
     expect(snapshot.catalogueConditionIds.size).toBe(0);
+  });
+
+  it("sends no signed portfolio read without a signer and reads the catalogue at once", async () => {
+    const conditionId = conditionIdFor(809);
+    mocks.connectionStatus = "disconnected";
+    mocks.readCustody.mockResolvedValue([canonicalConditionalCustody(conditionId)]);
+    mocks.getPortfolio.mockResolvedValue(completePortfolioResponse());
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 503 })),
+    );
+    const view = renderHook(() => usePortfolioState());
+
+    const snapshot = (await mocks.localQueries.at(-2)!()) as PortfolioPositionSnapshot;
+
+    expect(snapshot.positions[0]).toMatchObject({ marketLoading: false });
+    expect([...snapshot.catalogueConditionIds]).toEqual([conditionId]);
+    expect(mocks.getPortfolio).not.toHaveBeenCalled();
+    expect(view.result.current.monitoring.error).toBeNull();
+    expect(view.result.current.stats.totalValueLoading).toBe(false);
+
+    // The signer connects. The page then sends its first signed read.
+    mocks.connectionStatus = "connected";
+    view.rerender();
+    await waitFor(() => expect(mocks.getPortfolio).toHaveBeenCalledOnce());
+  });
+
+  it("keeps the catalogue of a read without a signer when the signer connects", async () => {
+    const conditionId = conditionIdFor(810);
+    mocks.connectionStatus = "connecting";
+    mocks.readCustody.mockResolvedValue([canonicalConditionalCustody(conditionId)]);
+    // The first signed read stays open, so only the connection changes.
+    mocks.getPortfolio.mockReturnValue(new Promise(() => {}));
+    const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const view = renderHook(() => usePortfolioState());
+    const before = mocks.localQueryDependencies.at(-2)!;
+    const first = (await mocks.localQueries.at(-2)!()) as PortfolioPositionSnapshot;
+    expect(first.positions[0]).toMatchObject({ marketLoading: false });
+    expect(fetchMock).toHaveBeenCalledOnce();
+
+    mocks.connectionStatus = "connected";
+    view.rerender();
+    await waitFor(() => expect(mocks.getPortfolio).toHaveBeenCalledOnce());
+
+    // Dexie runs the holdings query again only when one of its dependencies changes.
+    const after = mocks.localQueryDependencies.at(-2)!;
+    const changed =
+      after.length !== before.length ||
+      after.some((value, index) => !Object.is(value, before[index]));
+    const rerun = changed
+      ? ((await mocks.localQueries.at(-2)!()) as PortfolioPositionSnapshot)
+      : first;
+    expect(rerun.positions[0]).toMatchObject({ marketLoading: false });
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it("ends the loading state after the catalogue read, also when the market is missing", async () => {

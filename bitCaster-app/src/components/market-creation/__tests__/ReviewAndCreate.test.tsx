@@ -7,6 +7,8 @@ import { ResolutionInfo } from "@/components/market-detail/ResolutionInfo";
 import type { WizardStepBasicInfo } from "@/types/market-creation";
 import i18n from "@/i18n";
 import { I18nextProvider } from "react-i18next";
+import { NO_NOSTR_SIGNER_ERROR } from "@/lib/nostrSignerError";
+import { useLoginDialogStore } from "@/stores/loginDialog";
 
 vi.mock("@/lib/oracleAttestation", () => ({
   readBrowserResolutionExplanation: vi.fn(),
@@ -43,6 +45,30 @@ function review(imageFile: string | null) {
 }
 
 describe("ReviewAndCreate", () => {
+  it.each([
+    [NO_NOSTR_SIGNER_ERROR, "Log in", true],
+    ["Add at least one Nostr relay in Settings.", "Open Settings", false],
+  ] as const)("links the creation error %s to the place that fixes it", (error, name, login) => {
+    useLoginDialogStore.setState({ isOpen: false });
+    render(
+      <MemoryRouter>
+        <ReviewAndCreate
+          description="Rain in Tokyo."
+          basicInfo={basicInfo}
+          outcomes={null}
+          isSubmitting={false}
+          submitError={error}
+        />
+      </MemoryRouter>,
+    );
+    const link = screen.getByRole("link", { name });
+    expect(link).toHaveAttribute("href", "/settings?category=nostr");
+    fireEvent.click(link);
+    // Only the signer error opens the login dialog of the app shell.
+    expect(useLoginDialogStore.getState().isOpen).toBe(login);
+    useLoginDialogStore.setState({ isOpen: false });
+  });
+
   it.each([
     ["en", "Write", "Preview", "Create Market"],
     ["ja", "編集", "プレビュー", "マーケットを作成"],

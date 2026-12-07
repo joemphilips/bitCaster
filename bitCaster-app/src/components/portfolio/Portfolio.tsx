@@ -1,9 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { PortfolioProps } from "@/types/portfolio";
-import { Zap } from "lucide-react";
 import { ProfileCard } from "./ProfileCard";
-import { PrimaryGradientButton } from "@/components/shared/PrimaryGradientButton";
 import { PLChart } from "./PLChart";
 import { StatsRow, shownTotalValueKnown } from "./StatsRow";
 import { PositionsList } from "./PositionsList";
@@ -30,14 +28,27 @@ function MonitoringStatus({
   onRetryAssets,
   onDismissAssetError,
   refreshing,
+  loginRequired,
 }: {
   monitoring: PortfolioProps["monitoring"];
   onDismissError?: () => void;
   onRetryAssets?: () => void;
   onDismissAssetError?: () => void;
   refreshing?: boolean;
+  /** No Nostr signer is connected. The page then sends no portfolio read. */
+  loginRequired?: boolean;
 }) {
   const { t } = useTranslation();
+  if (loginRequired) {
+    return (
+      <div
+        role="status"
+        className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+      >
+        <span className="flex-1">{t("portfolio.monitoringLoginRequired")}</span>
+      </div>
+    );
+  }
   if (!monitoring) return null;
   const error = monitoring.error ?? monitoring.assetPageError;
   const needsAttention = error || monitoring.stale || monitoring.incomplete;
@@ -189,6 +200,7 @@ export function Portfolio(props: PortfolioProps) {
         onRetryAssets={props.onRetryLoadMoreAssets}
         onDismissAssetError={props.onDismissAssetPageError}
         refreshing={props.stats.totalValueLoading}
+        loginRequired={props.showConnectNostrCta}
       />
 
       {/* Profile + Chart Section */}
@@ -202,13 +214,15 @@ export function Portfolio(props: PortfolioProps) {
                 {t("settings.nostrConnecting")}
               </p>
             )}
-            {/* P5 item 4: Anon users have no identity across reloads —
-                surface the Nostr connect flow here so they can find it
-                without hunting through the Settings category list. */}
+            {/* A user without a Nostr identity logs in from here. */}
             {props.showConnectNostrCta && (
-              <PrimaryGradientButton onClick={() => props.onConnectNostr?.()} icon={Zap}>
-                {t("portfolio.connectNostr")}
-              </PrimaryGradientButton>
+              <button
+                type="button"
+                onClick={() => props.onConnectNostr?.()}
+                className="w-full rounded-xl border border-slate-300 px-4 py-3 text-sm font-semibold text-slate-900 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:text-white dark:hover:bg-slate-700"
+              >
+                {t("portfolio.loginWithNostr")}
+              </button>
             )}
           </div>
 

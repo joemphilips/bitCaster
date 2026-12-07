@@ -107,12 +107,15 @@ describe("PortfolioPage wallet setup", () => {
   });
 
   it.each(["connected", "connecting", "disconnected"] as const)(
-    "uses runtime %s state for the Nostr connect action",
+    "uses runtime %s state for the Nostr login action",
     (status) => {
       mockWalletState = "ready";
       mockConnectionStatus = status;
       render(<PortfolioPage />);
-      expect(screen.queryByRole("button", { name: /connect nostr/i }) !== null).toBe(
+      expect(screen.queryByRole("button", { name: "Log in with Nostr" }) !== null).toBe(
+        status === "disconnected",
+      );
+      expect(screen.queryByText(/Log in with Nostr to see the value/) !== null).toBe(
         status === "disconnected",
       );
       expect(screen.queryByText(/Connecting to Nostr/) !== null).toBe(status === "connecting");

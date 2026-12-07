@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { ArrowLeft, KeyRound, Loader2, X } from "lucide-react";
-import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
 import { nip19 } from "nostr-tools";
 import type { MarketCreationWizardProps, RetainedCreationOwner } from "@/types/market-creation";
 import { assertNever } from "@/lib/enumDiscipline";
 import { createGeneratedNostrIdentity } from "@/lib/identityOps";
 import { useSettingsStore } from "@/stores/settings";
+import { LoginLink } from "@/components/login/LoginLink";
 import { StepIndicator } from "./StepIndicator";
 import { GetStarted } from "./GetStarted";
 import { BasicInfo } from "./BasicInfo";
@@ -390,20 +390,14 @@ function NostrKeyRequired() {
       </div>
 
       {extensionConnected ? (
-        <Link
-          to="/settings?category=nostr&connect=nsec"
-          className="block w-full rounded-full bg-blue-600 px-4 py-3 text-center text-sm font-semibold text-white shadow-lg shadow-blue-600/25 transition-colors hover:bg-blue-700"
-        >
+        <LoginLink className="block w-full rounded-full bg-blue-600 px-4 py-3 text-center text-sm font-semibold text-white shadow-lg shadow-blue-600/25 transition-colors hover:bg-blue-700">
           {t("marketCreation.registerNsecDirectly")}
-        </Link>
+        </LoginLink>
       ) : (
         <div className="flex flex-col gap-3">
-          <Link
-            to="/settings?category=nostr"
-            className="w-full rounded-full bg-blue-600 px-4 py-3 text-center text-sm font-semibold text-white shadow-lg shadow-blue-600/25 transition-colors hover:bg-blue-700"
-          >
+          <LoginLink className="w-full rounded-full bg-blue-600 px-4 py-3 text-center text-sm font-semibold text-white shadow-lg shadow-blue-600/25 transition-colors hover:bg-blue-700">
             {t("marketCreation.registerOwnNostrKey")}
-          </Link>
+          </LoginLink>
           <button
             type="button"
             onClick={handleCreate}

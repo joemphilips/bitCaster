@@ -6,6 +6,7 @@ import { generateSecretKey } from "nostr-tools/pure";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decodePrivateNostrSignerKey } from "@bitcaster/client-sdk";
 import i18n from "@/i18n";
+import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { useSettingsStore, type NostrIdentityState } from "@/stores/settings";
 import { LoginModal } from "../LoginModal";
 import { LOGIN_METHODS, type LoginMethod, type LoginStepProps } from "../loginMethods";
@@ -132,7 +133,10 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup();
   setExtension(false);
-  act(() => setIdentity(LOGGED_OUT));
+  act(() => {
+    setIdentity(LOGGED_OUT);
+    usePendingTradesStore.setState({ byOrderId: {} });
+  });
   window.localStorage.clear();
 });
 
@@ -230,6 +234,8 @@ describe("LoginModal method list", () => {
 describe("LoginModal Nostr step", () => {
   it("logs in with a browser extension when one is installed", async () => {
     setExtension(true);
+    // A stale local secret goes away with the extension login.
+    setIdentity({ ...LOGGED_OUT, nsecSecret: nip19.nsecEncode(generateSecretKey()) });
     const { onLoggedIn } = renderModal();
     const step = nostrStep();
 
@@ -242,8 +248,40 @@ describe("LoginModal Nostr step", () => {
       signerSource: "nip07",
       signerBackupState: "confirmed",
     });
+    expect(useSettingsStore.getState().nsecSecret === null).toBe(true);
     expect(screen.queryByText("No browser extension found.")).not.toBeInTheDocument();
   });
+
+  it.each([
+    [
+      "en",
+      "About extension login",
+      "With a browser extension, you can trade and chat, but you cannot create markets yet. Market creation needs a Nostr private key in this browser, because that key signs the market result.",
+    ],
+    [
+      "ja",
+      "拡張機能でのログインについて",
+      "ブラウザー拡張機能でログインすると、取引とチャットはできますが、マーケットはまだ作成できません。マーケットの作成には、このブラウザーにNostr秘密鍵が必要です。この鍵がマーケットの結果に署名するためです。",
+    ],
+  ])(
+    "explains the extension limit beside the extension button in %s",
+    async (language, label, text) => {
+      await i18n.changeLanguage(language);
+      setExtension(true);
+      renderModal();
+      const extension = within(screen.getByRole("dialog")).getByRole("button", {
+        name: i18n.t("login.nostr.extension"),
+      });
+      const help = within(screen.getByRole("dialog")).getByRole("button", { name: label });
+
+      // The help is a sibling of the button, not a part of it.
+      expect(extension.contains(help)).toBe(false);
+      expect(extension.parentElement).toBe(help.parentElement?.parentElement);
+      fireEvent.click(help);
+      expect(screen.getByRole("tooltip")).toHaveTextContent(text);
+      expect(nostrNetwork.loginWithExtension).not.toHaveBeenCalled();
+    },
+  );
 
   it("names the supported extensions when none is installed", () => {
     renderModal();
@@ -333,6 +371,127 @@ describe("LoginModal Nostr step", () => {
       signerBackupState: "needs_backup",
     });
     expect(useSettingsStore.getState().nsecSecret).toMatch(/^nsec1/);
+  });
+
+  describe.each(["extension", "secret key"] as const)("%s login over a stored key", (method) => {
+    // A stored key that did not reconnect after a reload offers log in.
+    function setStoredKey(backup: "needs_backup" | "confirmed"): string {
+      const secret = nip19.nsecEncode(generateSecretKey());
+      setIdentity(
+        {
+          nostrSignerMode: "nsec",
+          signerSource: "implicit-generated",
+          signerBackupState: backup,
+          nsecSecret: secret,
+        },
+        "disconnected",
+      );
+      return secret;
+    }
+
+    const replacementKey = nip19.nsecEncode(generateSecretKey());
+
+    function startLogin() {
+      const step = nostrStep();
+      if (method === "extension") {
+        fireEvent.click(
+          within(step).getByRole("button", { name: "Log in with browser extension" }),
+        );
+        return;
+      }
+      fireEvent.change(within(step).getByLabelText("Secret key"), {
+        target: { value: replacementKey },
+      });
+      fireEvent.click(within(step).getByRole("button", { name: "Log in with secret key" }));
+    }
+
+    function login() {
+      return method === "extension" ? nostrNetwork.loginWithExtension : nostrNetwork.loginWithNsec;
+    }
+
+    async function expectReplaced(onLoggedIn: () => void) {
+      await waitFor(() => expect(onLoggedIn).toHaveBeenCalledOnce());
+      expect(login()).toHaveBeenCalledOnce();
+      expect(useSettingsStore.getState().signerSource).toBe(
+        method === "extension" ? "nip07" : "user-nsec",
+      );
+      expect(
+        useSettingsStore.getState().nsecSecret === (method === "extension" ? null : replacementKey),
+      ).toBe(true);
+    }
+
+    beforeEach(() => setExtension(true));
+
+    it("asks before it replaces a local key that has no backup", async () => {
+      const secret = setStoredKey("needs_backup");
+      const { onLoggedIn } = renderModal();
+
+      startLogin();
+      const dialog = await screen.findByRole("dialog", {
+        name: "Your Nostr key is not backed up",
+        description: /only this browser has this key/i,
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("dialog", { name: "Your Nostr key is not backed up" }),
+        ).not.toBeInTheDocument(),
+      );
+      expect(login()).not.toHaveBeenCalled();
+      expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
+
+      startLogin();
+      fireEvent.click(
+        within(
+          await screen.findByRole("dialog", { name: "Your Nostr key is not backed up" }),
+        ).getByRole("button", { name: "Log out" }),
+      );
+      await expectReplaced(onLoggedIn);
+    });
+
+    it("keeps a local key without a backup while an order is in progress", async () => {
+      const secret = setStoredKey("needs_backup");
+      usePendingTradesStore.setState({
+        byOrderId: {
+          "order-1": {
+            orderId: "order-1",
+            walletId: "a".repeat(64),
+            marketId: "condition-a-YES",
+            submittedAt: 1,
+            baseAsset: "sat",
+            divisibility: 1_000,
+          },
+        },
+      });
+      renderModal();
+
+      startLogin();
+      const dialog = await screen.findByRole("dialog", {
+        name: "Your Nostr key is not backed up",
+        description: /orders are in progress/i,
+      });
+      expect(within(dialog).queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("dialog", { name: "Your Nostr key is not backed up" }),
+        ).not.toBeInTheDocument(),
+      );
+      expect(login()).not.toHaveBeenCalled();
+      expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
+    });
+
+    it("replaces a backed-up local key at once", async () => {
+      setStoredKey("confirmed");
+      const { onLoggedIn } = renderModal();
+
+      startLogin();
+
+      await expectReplaced(onLoggedIn);
+      expect(
+        screen.queryByRole("dialog", { name: "Your Nostr key is not backed up" }),
+      ).not.toBeInTheDocument();
+    });
   });
 
   it("keeps a stored key without a backup until the user confirms its removal", async () => {
