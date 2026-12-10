@@ -19,11 +19,5 @@ patches/@nostr-dev-kit+ndk+3.0.3.patch
   License: MIT
   Copyright (c) 2023 Pablo Fernandez
 
-bitCaster-doc/src/assets/houston.webp
-  An image from the Astro Starlight project template
-  (https://github.com/withastro/starlight).
-  License: MIT
-  Copyright (c) 2023 Astro contributors
-
 Each Git submodule of this repository is a separate project with its own
 license.
