@@ -19,6 +19,12 @@ patches/@nostr-dev-kit+ndk+3.0.3.patch
   License: MIT
   Copyright (c) 2023 Pablo Fernandez
 
+bitCaster-app/src/lib/nip17.ts
+  Parts of the NIP-17 direct message code are adapted from cashu.me
+  (https://github.com/cashubtc/cashu.me), src/stores/nostr.ts.
+  License: MIT
+  Copyright (c) 2023 Cashu
+
 Each Git submodule of this repository is a separate project with its own
 license.
 
