@@ -543,12 +543,12 @@
     "@noble/curves": "^2.4.0",
     "@noble/hashes": "^2.4.0",
     "cborg": "5.1.11",
-    "nostr-tools": "2.25.1",
+    "nostr-tools": "2.26.1",
     "@scure/base": "2.4.0"
   },
   "devDependencies": {
     "esbuild": "0.28.2",
-    "playwright": "1.64.1",
+    "playwright": "1.65.2",
     "typescript": "^5.9.3"
   }
 }
