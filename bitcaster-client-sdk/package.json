@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "type": "module",
   "description": "Shared TypeScript client and trading helpers for bitCaster markets",
+  "license": "Apache-2.0",
   "engines": {
     "node": ">=22"
   },

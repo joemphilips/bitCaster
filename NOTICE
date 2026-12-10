@@ -1,0 +1,29 @@
+bitCaster
+Copyright 2026 Joe Miyamoto
+
+This repository contains the third-party material below. Each item keeps
+its own license.
+
+bitCaster-app/src/lib/kormir-wasm-pkg/
+  A WebAssembly build of kormir-wasm. It contains kormir and other crates
+  of dlcdevkit (https://github.com/bennyhodl/dlcdevkit), from the
+  dlcdevkit/ submodule.
+  License: MIT
+  Copyright 2024 benny b
+  The build also contains compiled code of the Rust crates that
+  kormir-wasm uses. Each of these crates keeps its own license.
+
+patches/@nostr-dev-kit+ndk+3.0.3.patch
+  A patch to NDK 3.0.3 (https://github.com/nostr-dev-kit/ndk). The patch
+  contains parts of the NDK source.
+  License: MIT
+  Copyright (c) 2023 Pablo Fernandez
+
+bitCaster-doc/src/assets/houston.webp
+  An image from the Astro Starlight project template
+  (https://github.com/withastro/starlight).
+  License: MIT
+  Copyright (c) 2023 Astro contributors
+
+Each Git submodule of this repository is a separate project with its own
+license.

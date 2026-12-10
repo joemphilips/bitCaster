@@ -2,6 +2,7 @@
   "name": "bitcaster-doc",
   "type": "module",
   "version": "0.0.1",
+  "license": "Apache-2.0",
   "scripts": {
     "dev": "BASE_URL=/ astro dev --ignore-lock",
     "start": "BASE_URL=/ astro dev --ignore-lock",

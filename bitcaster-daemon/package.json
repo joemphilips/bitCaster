@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "type": "module",
   "description": "Long-running Cashu wallet daemon for bitCaster markets",
+  "license": "Apache-2.0",
   "engines": {
     "node": ">=22.15"
   },
