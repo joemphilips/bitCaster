@@ -1,6 +1,7 @@
 {
   "name": "bitcaster-monorepo",
   "private": true,
+  "license": "Apache-2.0",
   "scripts": {
     "format": "prettier --write \"{bitCaster-app,bitCaster-doc,bitcaster-cli,bitcaster-client-sdk,bitcaster-daemon,scripts,test-vectors,tools}/**/*.{js,mjs,cjs,ts,tsx,css,json}\" \"*.{js,mjs,cjs,ts,tsx,json}\"",
     "format:check": "prettier --check \"{bitCaster-app,bitCaster-doc,bitcaster-cli,bitcaster-client-sdk,bitcaster-daemon,scripts,test-vectors,tools}/**/*.{js,mjs,cjs,ts,tsx,css,json}\" \"*.{js,mjs,cjs,ts,tsx,json}\"",

@@ -1,0 +1,50 @@
+bitCaster
+Copyright 2026 Joe Miyamoto
+
+This repository contains the third-party material below. Each item keeps
+its own license.
+
+bitCaster-app/src/lib/kormir-wasm-pkg/
+  A WebAssembly build of kormir-wasm. It contains kormir and other crates
+  of dlcdevkit (https://github.com/bennyhodl/dlcdevkit), from the
+  dlcdevkit/ submodule.
+  License: MIT
+  Copyright 2024 benny b
+  The build also contains compiled code of the Rust crates that
+  kormir-wasm uses. Each of these crates keeps its own license.
+
+patches/@nostr-dev-kit+ndk+3.0.3.patch
+  A patch to NDK 3.0.3 (https://github.com/nostr-dev-kit/ndk). The patch
+  contains parts of the NDK source.
+  License: MIT
+  Copyright (c) 2023 Pablo Fernandez
+
+bitCaster-app/src/lib/nip17.ts
+  Parts of the NIP-17 direct message code are adapted from cashu.me
+  (https://github.com/cashubtc/cashu.me), src/stores/nostr.ts.
+  License: MIT
+  Copyright (c) 2023 Cashu
+
+Each Git submodule of this repository is a separate project with its own
+license.
+
+The MIT License text below applies to each item above with "License: MIT".
+Use it together with the copyright line of that item.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="brand/mark-on-dark.svg">
+  <img src="brand/mark-on-light.svg" alt="bitCaster logo" width="96">
+</picture>
+
 # bitCaster
 
 **Free, privacy-focused, Bitcoin-native prediction markets powered by Cashu ecash**
@@ -200,3 +205,13 @@ Full documentation is available at **https://bitcasterdoc.com/**
 2. Run `npm run typecheck` in `bitCaster-app/` before opening a PR
 3. For mint changes, run the CDK test suite: `cargo test -p cdk`
 4. For CDK changes, run `cargo test -p cdk`
+
+---
+
+## License
+
+This repository uses the [Apache License 2.0](LICENSE).
+[NOTICE](NOTICE) gives the copyright notice and lists the third-party material in this repository.
+Third-party components keep their own licenses.
+
+For the logo files, see [`brand/README.md`](brand/README.md).

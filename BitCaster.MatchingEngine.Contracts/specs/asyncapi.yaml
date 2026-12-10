@@ -4,7 +4,8 @@ info:
   description: SignalR hubs for real-time market and order updates.
   version: 0.2.0
   license:
-    name: MIT
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
 
 servers:
   development:

@@ -12,6 +12,10 @@
     <Compile Include="Generated\ApiContracts.g.cs" />
   </ItemGroup>
 
+  <PropertyGroup>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+  </PropertyGroup>
+
   <!-- Embed OpenAPI + AsyncAPI specs in the NuGet package -->
   <ItemGroup>
     <None Include="specs\openapi.yaml" Pack="true" PackagePath="specs\" />
