@@ -96,10 +96,13 @@ def select_range(repo, event_name, event, candidate, explicit_base=""):
             base = merge_base
         else:
             parents = git(repo, "rev-list", "--parents", "-n", "1", candidate).decode().split()
-            if parents != [candidate, base, head]:
+            if len(parents) != 3 or parents[0] != candidate or parents[2] != head:
                 raise ValueError("The candidate is not the exact event merge")
-            # Exclude unrelated target-base history but include the merge result.
-            head = candidate
+            # GitHub can keep an older event base after the target branch moves.
+            # The merge first parent is then the current target tip, which must
+            # descend from the event base. Exclude only that target history.
+            git(repo, "merge-base", "--is-ancestor", base, parents[1])
+            base, head = commit(repo, parents[1]), candidate
     elif event_name == "push":
         head = commit(repo, event["after"])
         if head != commit(repo, candidate):

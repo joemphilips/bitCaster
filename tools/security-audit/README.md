@@ -15,15 +15,17 @@ The runner checks that binary's hash and version again.
 
 | Event                | Checked range                                                                                               |
 | -------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Pull request         | Event base through the verified synthetic merge, or unique merge base through a direct event-head checkout. |
+| Pull request         | Target tip through the verified synthetic merge, or unique merge base through a direct event-head checkout. |
 | Existing branch push | Exact event `before` through exact event `after`.                                                           |
 | New branch push      | Explicit reviewed `--base` through exact event `after`.                                                     |
 | Manual run           | Explicit reviewed `--base` through the candidate `--head`.                                                  |
 
 Use full, nonzero commit IDs. The candidate must equal the current checkout
 HEAD. The base must be an ancestor of the candidate. A synthetic PR merge must
-have exactly two parents in event base/head order. This includes changes in the
-merge result without scanning unrelated target-branch history.
+have exactly two parents: the target tip, then the event head. The target tip
+must descend from the event base, because GitHub can keep an older event base
+after the target branch moves. The checked range starts at the target tip. This
+includes changes in the merge result without scanning target-branch history.
 The tool rejects shallow history, missing objects, an empty range, ambiguous
 merge bases, and unsupported events. It does not substitute `HEAD~1`, a branch
 name, or a historic baseline. A normal push cannot override its event base.

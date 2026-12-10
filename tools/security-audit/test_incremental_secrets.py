@@ -83,15 +83,30 @@ class IncrementalTests(unittest.TestCase):
         other = save(self.repo, "other.md", "another commit")
         with self.assertRaises(ValueError):
             scanner.select_range(self.repo, "pull_request", event, other)
+        git(self.repo, "checkout", "-q", "--orphan", "unrelated")
+        unrelated = save(self.repo, "unrelated.md", "unrelated history")
         tree = git(self.repo, "rev-parse", self.head + "^{tree}")
-        for parents in [(self.head, self.base), (self.base, self.head, other), (other, self.head)]:
+        cases = {"reversed": (self.head, self.base), "three parents": (self.base, self.head, other),
+                 "unrelated first parent": (unrelated, self.head), "wrong second parent": (self.base, other)}
+        for case, parents in cases.items():
             args = ["-c", "commit.gpgsign=false", "commit-tree", tree, "-m", "synthetic merge"]
             for parent in parents:
                 args.extend(["-p", parent])
             candidate = git(self.repo, *args)
             git(self.repo, "reset", "--hard", candidate)
-            with self.subTest(parents=len(parents)), self.assertRaises(ValueError):
+            with self.subTest(case=case), self.assertRaises(ValueError):
                 scanner.select_range(self.repo, "pull_request", event, candidate)
+
+    def test_pr_merge_on_a_moved_target_uses_the_merge_first_parent(self):
+        event = {"pull_request": {"base": {"sha": self.base}, "head": {"sha": self.head}}}
+        git(self.repo, "checkout", "-q", "-b", "target", self.base)
+        tip = save(self.repo, "target.md", "target moved after the event base")
+        tree = git(self.repo, "rev-parse", self.head + "^{tree}")
+        candidate = git(self.repo, "-c", "commit.gpgsign=false", "commit-tree", tree,
+                        "-p", tip, "-p", self.head, "-m", "synthetic merge")
+        git(self.repo, "reset", "--hard", candidate)
+        self.assertEqual(scanner.select_range(self.repo, "pull_request", event, candidate),
+                         (tip, candidate))
 
     def test_unrelated_and_empty_ranges_fail(self):
         with self.assertRaises(ValueError):
