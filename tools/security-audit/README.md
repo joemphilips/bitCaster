@@ -117,7 +117,9 @@ verifies attribution after a gitlink summary and a disposition on a squash of
 the reviewed blob. The other
 tests check base selection, bounds, path framing, binary pinning, and failures.
 Without `GITLEAKS_TEST_BINARY`, the real-scanner regression is skipped. Run it
-before publication. These tests do not scan the project's historical content.
+before publication. These tests do not scan the project's history. The passkey
+vault regression copies one reviewed blob from that history, so it needs a full
+clone.
 
 
 ## Exact historical finding dispositions
@@ -191,3 +193,31 @@ The release 6 pull request found two candidates: one line of
 commit and the merge). The line sends the sample `Sec-WebSocket-Key` of RFC
 6455, section 1.3 (`dGhlIHNhbXBsZSBub25jZQ==`, the base64 of "the sample
 nonce"). It is public protocol example data, not a credential.
+
+### Release 8 fixture dispositions
+
+The release 8 pull request secret-check run `47832004390` found 12 candidates.
+They are six locations in blob `dbe738e7dd4a12d2cba59169cdde13033547f544` of
+`bitcaster-client-sdk/test/fixtures/passkey-vault-v1.json`. The scan reports
+each location in two commits: `1801b23e` ("Add the passkey vault format") and
+the merge `7de7d466`. Commit `452f29bb` removed the fixture and its generator,
+`scripts/generate-passkey-vault-v1-vectors.py`. A fixture change cannot clear
+these findings, because the check scans each commit in the range.
+
+| Line | Columns | Field              | Public input                                        |
+| ---- | ------- | ------------------ | --------------------------------------------------- |
+| 9    | 9-93    | `locatorSecretKey` | `bytes(range(32))`, realm `bitcaster-production`    |
+| 17   | 9-93    | `locatorSecretKey` | `bytes(range(32))`, realm `bitcaster-staging`       |
+| 25   | 9-93    | `locatorSecretKey` | `bytes(range(32))`, realm `bitcaster-local`         |
+| 33   | 9-93    | `locatorSecretKey` | `bytes(range(0x80, 0xA0))`, realm `bitcaster-local` |
+| 44   | 9-91    | `nostrSecretKey`   | ASCII label `nostr secret key`                      |
+| 70   | 9-91    | `nostrSecretKey`   | ASCII label `nostr secret key`                      |
+
+The generator at `1801b23e` derives each value from its public input. It uses
+HKDF-SHA256 for a `locatorSecretKey`. The input key material is the fixed test
+PRF output, and the salt is `bitcaster/passkey-vault/v1`. The HKDF info is the
+length-prefixed realm and the label `locator`. The generator reduces the output
+modulo the secp256k1 group order. A `nostrSecretKey` is the SHA-256 hash of the
+label. The review recomputed the six values and found them equal. They are
+public test vectors, not live keys. The real-scanner regression adds a new
+credential beside a reviewed value and on a reviewed line. Both stay actionable.
