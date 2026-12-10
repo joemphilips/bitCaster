@@ -16,8 +16,8 @@ import {
   listenForBrowserCtfRangeRecoveryWake,
 } from "@/lib/browserCtfRangeOrderRecoveryWake";
 import {
+  admitBrowserKeysetDeferrals,
   publishBrowserSeedPositionRestoreHintsSettled,
-  resyncBrowserKeysetsInUse,
   runBrowserSeedPositionRestorePass,
 } from "@/lib/browserSeedPositionRestore";
 import {
@@ -28,7 +28,6 @@ import {
   type WalletRecoveryWalletStage,
 } from "@/lib/walletRecoveryPassSummary";
 import { uploadBrowserRecoveryIndexAfterRecovery } from "@/lib/browserRecoveryIndex";
-import { reportBrowserWalletUsedElsewhere } from "@/lib/browserWalletUsedElsewhere";
 
 const RANGE_RECOVERY_RETRY_MS = 15_000;
 /** A seed restore pass that ran out of budget continues soon. */
@@ -54,8 +53,6 @@ function rangeOrderWakeAtMs(
   }
   return wakeAtMs;
 }
-
-const yieldToBrowser = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 const STAGE_COMPLETED: WalletRecoveryStageOutcome = { state: "completed" };
 /** A stage that waits is retried with the pass. */
@@ -115,7 +112,7 @@ export function useBrowserCtfRangeOrderRecovery(input: {
 
   // Another device can advance the shared seed's cursor. Run the budgeted seed
   // restore and the index-read scans (ADR-039), recover the default msat
-  // keysets before reuse, and re-sync the keysets in use (ADR-033).
+  // keysets before reuse, and admit the deferral markers (ADR-033).
   useEffect(() => {
     if (!walletMnemonic || !nostrSignerReady) return;
     const scopeId = browserWalletScopeIdFromMnemonic(walletMnemonic);
@@ -164,7 +161,7 @@ export function useBrowserCtfRangeOrderRecovery(input: {
       let passRan = false;
       let retryRequired = false;
       let restoreMore = false;
-      // The re-sync and the restore keep their own durable backoffs.
+      // The deferral markers and the restore keep their own durable backoffs.
       let retryAtMs: number | null = null;
       try {
         if (!receivesRecovered) {
@@ -263,7 +260,6 @@ export function useBrowserCtfRangeOrderRecovery(input: {
               scopeId,
               mnemonic: walletMnemonic,
               mintUrl,
-              yieldControl: yieldToBrowser,
             });
             if (!isCurrent()) return;
             pass.seedRestorePass(mintUrl, result, Date.now() + SEED_RESTORE_CONTINUE_MS);
@@ -289,7 +285,7 @@ export function useBrowserCtfRangeOrderRecovery(input: {
               if (!isCurrent()) return;
               pass.regularCounters(mintUrl, result, Date.now() + RANGE_RECOVERY_RETRY_MS);
               // A PENDING proof waits in its deferral marker, which the
-              // re-sync retries with a backoff. Only a failure retries here.
+              // deferral admission retries with a backoff. Only a failure retries here.
               complete &&= result.complete || result.failed === false;
             }
             countersRecovered = complete;
@@ -302,24 +298,18 @@ export function useBrowserCtfRangeOrderRecovery(input: {
           }
         }
         if (!isCurrent()) return;
-        // Another client with this seed can sign outputs above the local
-        // cursors. The re-sync probes only after evidence of another client,
-        // and admits deferred outputs when their backoff ends (ADR-033).
+        // A counter-only scan skipped outputs that another client of this
+        // seed signed. Their deferral markers wait for admission until their
+        // backoff ends (ADR-033).
         let resyncMintUrl: string | null = null;
         try {
           for (const mintUrl of mintUrls) {
             resyncMintUrl = mintUrl;
-            const result = await resyncBrowserKeysetsInUse({
-              scopeId,
-              mnemonic: walletMnemonic,
-              mintUrl,
-              yieldControl: yieldToBrowser,
-            });
+            const result = await admitBrowserKeysetDeferrals({ scopeId, mintUrl });
             if (!isCurrent()) return;
-            // The re-sync rows show its deferrals and probes.
+            // The deferral rows show what waits.
             pass.resyncPass(mintUrl, STAGE_COMPLETED);
             retryAtMs = earliest(retryAtMs, result.retryAtMs);
-            if (result.usedElsewhere) reportBrowserWalletUsedElsewhere(scopeId);
           }
         } catch {
           retryRequired = true;

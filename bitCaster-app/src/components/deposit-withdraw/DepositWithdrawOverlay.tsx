@@ -156,13 +156,13 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
   const bearerWithdrawal = state.bearerWithdrawal;
   const ecashToken = state.ecashToken;
   const bearerToken = bearerWithdrawal?.token;
-  if (state.currentView === "token-display" && ecashToken && bearerToken) {
+  if (state.currentView === "token-display" && ecashToken && bearerWithdrawal && bearerToken) {
     return dialog((dismiss) => (
       <>
         {fixedErrorBanner}
         <TokenDisplay
           token={ecashToken}
-          amountSats={state.amountSats}
+          amountSats={Number(bearerWithdrawal.requestedAmount) / 1_000}
           proofCount={bearerToken.proofs.length}
           onClose={dismiss}
           onReclaim={state.onReclaimEcash}
@@ -180,8 +180,9 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
         <MeltConfirmation
           amountSats={amountToNumber(meltQuote.amount) / 1_000}
           feeSats={amountToNumber(meltQuote.fee_reserve) / 1_000}
-          invoice={state.lightningInput}
+          invoice={state.meltInvoice ?? state.lightningInput}
           isPaying={state.meltIsPaying}
+          pending={state.meltPending}
           onConfirm={state.onConfirmMelt}
           onClose={dismiss}
         />
@@ -202,7 +203,9 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
         amountLabel={state.amountLabel}
         depositAmountError={state.depositAmountError}
         lightningInput={state.lightningInput}
+        lightningAddress={state.lightningAddress}
         withdrawalInvoiceError={state.withdrawalInvoiceError}
+        isLoading={state.isLoading}
         onSelectMethod={state.onSelectMethod}
         onNumpadPress={state.onNumpadPress}
         onMintChange={state.onMintChange}
@@ -210,14 +213,24 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
         onSendEcash={state.onSendEcash}
         onReclaimEcash={state.onReclaimEcash}
         hasPendingBearerReclaim={
+          state.bearerWithdrawal?.deliveryState === "delivery-pending" ||
           state.bearerWithdrawal?.deliveryState === "bearer-partial" ||
           state.bearerWithdrawal?.deliveryState === "reclaim-prepared"
         }
+        pendingTokenAmountMsat={
+          state.bearerWithdrawal?.deliveryState === "delivery-pending"
+            ? Number(state.bearerWithdrawal.requestedAmount)
+            : null
+        }
+        onShowPendingToken={state.onShowPendingToken}
         onPaste={state.onPaste}
+        onReceiveEcashText={state.onReceiveEcashText}
         onScan={state.onScan}
         onRequest={state.onRequest}
         onScanQR={state.onScanQR}
         onLightningInputChange={state.onLightningInputChange}
+        onContinueLightning={state.onContinueLightning}
+        onRequestAddressInvoice={state.onRequestAddressInvoice}
         onBack={state.onBack}
         onClose={dismiss}
       />

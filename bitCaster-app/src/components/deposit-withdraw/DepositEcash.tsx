@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ChevronLeft, Clipboard, ScanLine, FileText } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { MintSelector } from "./MintSelector";
@@ -9,8 +9,12 @@ interface DepositEcashProps {
   selectedMintId?: string;
   depositReminder?: ReactNode;
   statusMessage?: ReactNode;
+  /** True while a token is received. */
+  isLoading?: boolean;
   onMintChange?: (mintId: string) => void;
   onPaste?: () => void;
+  /** Receive a token pasted into the field by hand. */
+  onReceiveEcashText?: (text: string) => void;
   onScan?: () => void;
   onRequest?: () => void;
   onBack?: () => void;
@@ -21,13 +25,17 @@ export function DepositEcash({
   selectedMintId,
   depositReminder,
   statusMessage,
+  isLoading = false,
   onMintChange,
   onPaste,
+  onReceiveEcashText,
   onScan,
   onRequest,
   onBack,
 }: DepositEcashProps) {
   const { t } = useTranslation();
+  // A browser can deny clipboard reads. The user can then paste into this field.
+  const [tokenText, setTokenText] = useState("");
   return (
     <div className="fixed inset-0 z-[70] flex items-end md:items-center justify-center">
       {/* Backdrop */}
@@ -68,6 +76,31 @@ export function DepositEcash({
 
         {/* Options */}
         <div className="px-5 pb-6 space-y-3">
+          <form
+            className="flex gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              onReceiveEcashText?.(tokenText);
+            }}
+          >
+            <input
+              type="text"
+              value={tokenText}
+              onChange={(event) => setTokenText(event.target.value)}
+              aria-label={t("topUp.ecash.label")}
+              placeholder={t("topUp.ecash.placeholder")}
+              autoComplete="off"
+              spellCheck={false}
+              className="min-w-0 flex-1 rounded-xl border border-slate-600 bg-slate-900 px-3 py-3 font-mono text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <button
+              type="submit"
+              disabled={tokenText.trim() === "" || isLoading}
+              className="shrink-0 rounded-xl bg-slate-200 px-4 text-sm font-bold text-slate-900 transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {t("deposit.receiveEcash")}
+            </button>
+          </form>
           <button
             onClick={() => onPaste?.()}
             className="w-full flex items-center gap-4 p-4 bg-slate-700/60 hover:bg-slate-700 rounded-xl transition-colors group"

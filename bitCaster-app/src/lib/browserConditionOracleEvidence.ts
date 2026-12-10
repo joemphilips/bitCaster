@@ -1,54 +1,58 @@
+import type { Mint } from "@cashu/cashu-ts";
 import type { RedeemWallet } from "@bitcaster/client-sdk/ctfRedeem";
-import { createConditionOracleEvidenceResolver } from "@bitcaster/client-sdk/conditionOracleEvidence";
-import { readAllocationBoundedJsonResponse } from "@bitcaster/client-sdk/boundedJsonResponse";
-import { CONDITION_ATTESTATION_RESPONSE_BYTES_MAX } from "@bitcaster/client-sdk/engineClient";
+import {
+  conditionClaimResult,
+  readMintConditionResolution,
+  type ConditionClaimResult,
+  type ConditionResolution,
+} from "@bitcaster/client-sdk/conditionResolution";
+import { isLoopbackHttpUrl } from "@bitcaster/client-sdk/engineUrlSecurity";
 import type { ManagedConditionInventoryBinding } from "@bitcaster/client-sdk/managedConditionInventory";
 
-export function createBrowserConditionOracleEvidenceResolver(fetchResponse: typeof fetch = fetch) {
-  const resolver = createConditionOracleEvidenceResolver();
-  return async (input: {
-    readonly binding: ManagedConditionInventoryBinding;
-    readonly wallet: RedeemWallet;
-  }) => {
-    const signal = AbortSignal.timeout(5_000);
-    const fetchAttestation = async () => {
-      const response = await fetchResponse(
-        `/api/v1/conditions/${encodeURIComponent(input.binding.conditionId)}/attestation`,
-        { headers: { accept: "application/json" }, signal },
-      );
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw new Error("Intended condition registration is unavailable");
-      }
-      const raw = await readAllocationBoundedJsonResponse(
-        response,
-        CONDITION_ATTESTATION_RESPONSE_BYTES_MAX,
-      );
-      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-        throw new Error("Intended condition registration is invalid");
-      }
-      const body = raw as Record<string, unknown>;
-      if (body.conditionId !== input.binding.conditionId) {
-        throw new Error("Intended condition registration is foreign");
-      }
-      return body;
-    };
-    return resolver.resolveFromMint({
-      binding: input.binding,
-      fetchInitialAttestation: fetchAttestation,
-      fetchRegisteredAuthority: async () => (await fetchAttestation()).registeredAuthority,
-      fetchConditionInfo: (includeOracleSigs) => {
-        const getCondition = input.wallet.mint?.getCtfCondition;
-        if (getCondition === undefined) {
-          throw new Error("Mint condition evidence is unavailable");
-        }
-        return getCondition.call(input.wallet.mint, input.binding.conditionId, undefined, {
-          include_oracle_sigs: includeOracleSigs,
-          signal,
-        });
-      },
-    });
-  };
+/** One read of a mint condition record cannot hold its caller longer than this. */
+const MINT_CONDITION_READ_TIMEOUT_MS = 5_000;
+
+/**
+ * The verified mint record of one condition: NUT-CTF
+ * `GET /v1/conditions/{condition_id}?include_oracle_sigs=true`. A recorded
+ * result counts only when its oracle signatures verify against the registered
+ * announcements.
+ */
+export async function readBrowserMintConditionRecord(input: {
+  readonly mintUrl: string;
+  readonly conditionId: string;
+  readonly mint: { readonly getCtfCondition?: Mint["getCtfCondition"] } | undefined;
+}): Promise<ConditionResolution> {
+  const getCondition = input.mint?.getCtfCondition;
+  if (getCondition === undefined) throw new Error("Mint condition records are unavailable.");
+  const condition = await getCondition.call(input.mint, input.conditionId, undefined, {
+    include_oracle_sigs: true,
+    signal: AbortSignal.timeout(MINT_CONDITION_READ_TIMEOUT_MS),
+  });
+  return readMintConditionResolution({
+    condition,
+    mintUrl: input.mintUrl,
+    conditionId: input.conditionId,
+    allowInsecureLoopbackHttp: isLoopbackHttpUrl(input.mintUrl),
+  });
 }
 
-export const resolveBrowserConditionOracleEvidence = createBrowserConditionOracleEvidenceResolver();
+/**
+ * The mint record of a claim. The mint redeems only by its record, so a claim
+ * saves a new redeem operation only for a `recorded` result.
+ */
+export async function readBrowserConditionClaimResult(input: {
+  readonly binding: ManagedConditionInventoryBinding;
+  readonly outcomeCollection: string;
+  readonly wallet: RedeemWallet;
+}): Promise<ConditionClaimResult> {
+  return conditionClaimResult({
+    binding: input.binding,
+    outcomeCollection: input.outcomeCollection,
+    record: await readBrowserMintConditionRecord({
+      mintUrl: input.binding.normalizedMint,
+      conditionId: input.binding.conditionId,
+      mint: input.wallet.mint,
+    }),
+  });
+}

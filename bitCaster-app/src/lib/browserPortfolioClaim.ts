@@ -1,5 +1,9 @@
 import { getActiveRegularKeyset } from "@bitcaster/client-sdk/ctfRedeem";
-import { summarizeConditionOracleEvidence } from "@bitcaster/client-sdk/conditionOracleEvidence";
+import {
+  summarizeConditionOracleEvidence,
+  type ConditionOracleEvidence,
+} from "@bitcaster/client-sdk/conditionOracleEvidence";
+import type { ConditionClaimResult } from "@bitcaster/client-sdk/conditionResolution";
 import { restoreOutputGroups } from "@bitcaster/client-sdk/ctfSplit";
 import { db } from "../stores/proof-db";
 import { BrowserDurableCustodyAdapter } from "../stores/durable-custody-db";
@@ -22,7 +26,8 @@ import {
 import { toSeed } from "./bip39";
 import { normalizeUrl } from "./url";
 import { withWalletProfileLock } from "./walletProfileLock";
-import { resolveBrowserConditionOracleEvidence } from "./browserConditionOracleEvidence";
+import { readBrowserConditionClaimResult } from "./browserConditionOracleEvidence";
+import { assertNever } from "./enumDiscipline";
 
 export async function claimPortfolioPosition(input: {
   readonly mintUrl: string;
@@ -81,11 +86,10 @@ export async function claimPortfolioPosition(input: {
             observedAtMs,
             prepareNewLegAuthority: async () => {
               requireProfile();
-              const [regularKeyset, resolution] = await Promise.all([
-                getActiveRegularKeyset(wallet, "msat").catch(() => {
-                  throw new BrowserCtfClaimBoundaryError("keyset-authority");
-                }),
-                resolveBrowserConditionOracleEvidence({
+              // The mint redeems only by its record. Without it, save no operation.
+              let resolution: ConditionClaimResult;
+              try {
+                resolution = await readBrowserConditionClaimResult({
                   binding: {
                     scopeId: scope.scopeId,
                     normalizedMint: mintUrl,
@@ -93,9 +97,18 @@ export async function claimPortfolioPosition(input: {
                     conditionId: input.conditionId,
                     canonicalParentCollectionId: null,
                   },
+                  outcomeCollection: input.outcomeCollection,
                   wallet,
-                }),
-              ]);
+                });
+              } catch {
+                // A failed, late or malformed mint read proves nothing about the result.
+                throw new BrowserCtfClaimBoundaryError("result-unavailable");
+              }
+              requireProfile();
+              const evidence = recordedClaimEvidence(resolution);
+              const regularKeyset = await getActiveRegularKeyset(wallet, "msat").catch(() => {
+                throw new BrowserCtfClaimBoundaryError("keyset-authority");
+              });
               requireProfile();
               try {
                 await ensureWalletKeysetCounterReady({
@@ -123,13 +136,11 @@ export async function claimPortfolioPosition(input: {
               requireProfile();
               return {
                 regularKeyset,
-                oracleWitness:
-                  resolution.evidence.status === "verified"
-                    ? resolution.evidence.canonicalOracleWitness
-                    : "",
-                oracleEvidence: summarizeConditionOracleEvidence(resolution.evidence),
-                ...(resolution.evidence.status === "verified"
-                  ? { oracleResolutionContext: resolution.evidence.context }
+                // A new request sends no witness. The verified context proves a losing leg.
+                oracleWitness: "",
+                oracleEvidence: summarizeConditionOracleEvidence(evidence),
+                ...(evidence.status === "verified"
+                  ? { oracleResolutionContext: evidence.context }
                   : {}),
               };
             },
@@ -181,5 +192,20 @@ export async function claimPortfolioPosition(input: {
         ...(failure.operationRef === undefined ? {} : { operationRef: failure.operationRef }),
       },
     };
+  }
+}
+
+/** The evidence of a mint record that permits a new claim leg. Each other result refuses. */
+function recordedClaimEvidence(result: ConditionClaimResult): ConditionOracleEvidence {
+  switch (result.status) {
+    case "recorded":
+      return result.evidence;
+    case "unrecorded":
+      throw new BrowserCtfClaimBoundaryError("result-unrecorded");
+    case "refused":
+    case "unprovable":
+      throw new BrowserCtfClaimBoundaryError("mint-refusal");
+    default:
+      return assertNever(result);
   }
 }

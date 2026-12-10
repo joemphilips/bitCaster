@@ -41,7 +41,7 @@ export interface WalletRecoveryCounterStage {
   /**
    * The keysets of a counter result that is neither complete nor failed. The
    * coordinator does not run the counters again, so these keysets complete
-   * only through their durable association and re-sync rows.
+   * only through their durable association and deferral rows.
    */
   readonly pendingKeysets: readonly string[];
   /** The keysets whose scan met custody work in flight. */

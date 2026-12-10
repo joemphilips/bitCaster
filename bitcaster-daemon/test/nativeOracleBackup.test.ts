@@ -38,6 +38,8 @@ import {
   type NativeOracleAccessRpcPorts,
 } from '../src/nativeOracleBackupRpc.ts'
 import { dispatch } from '../src/server.ts'
+import { readProfile } from '../src/profile.ts'
+import { nativeOracleMint } from './support/nativeOracleMint.ts'
 import { updateNativeConfig } from '../src/nativeConfig.ts'
 import { createHash } from 'node:crypto'
 import { nativeOracleBackupStatus } from '../src/nativeOracleBackupAccess.ts'
@@ -166,17 +168,14 @@ async function resolve(directory: string, store: Store, conditionId: string) {
       async publishRelay(eventJson) {
         return { eventId: JSON.parse(eventJson).id }
       },
-      async submitEvent() {
-        throw new Error('Engine is unavailable.')
-      },
-      async readResolution() {
-        throw new Error('Engine is unavailable.')
+      // The mint shows no result, so the oracle can sign. It does not record the submission.
+      readMintRecord: nativeOracleMint(store).readMintRecord,
+      async submitMintAttestation() {
+        throw new Error('The mint is unavailable.')
       },
     },
     conditionId,
     'Yes',
-    undefined,
-    { engineDelivery: 'relay-only' },
   )
 }
 
@@ -189,7 +188,7 @@ function deferred() {
 }
 
 test(
-  'restored unsigned authority refuses a known engine result before first signing or retry',
+  'restored unsigned authority refuses a known mint result before first signing or retry',
   realHelper,
   async () => {
     await withOwner('imported', async (_directory, store, conditionId) => {
@@ -212,11 +211,14 @@ test(
           sends++
           throw new Error('Must not publish')
         },
-        submitEvent: async () => {
+        submitMintAttestation: async () => {
           sends++
           throw new Error('Must not submit')
         },
-        readResolution: async () => ({ conditionId, attestedOutcome: 'No' }),
+        readMintRecord: async () => ({
+          conditionId,
+          state: { status: 'unverified', reportedOutcome: 'No', reason: 'missing' },
+        }),
       }
       await assert.rejects(
         publishNativeMarketOutcome(ports, conditionId, 'Yes', 'New draft'),
@@ -1091,17 +1093,14 @@ test(
             assert.equal(bytes, exact)
             return { eventId: JSON.parse(bytes).id }
           },
-          submitEvent: async () => {
-            throw new Error('Relay-only must not contact engine.')
-          },
-          readResolution: async () => {
-            throw new Error('Relay-only must not contact engine.')
-          },
+          ...nativeOracleMint(fresh),
         },
         conditionId,
-        { engineDelivery: 'relay-only', republishAttestation: true },
+        { republishAttestation: true },
       )
       assert.equal(sends, 1)
+      // The mint records the same saved result. No key and no preparation are needed.
+      assert.ok(result.record.engineEvidence)
       assert.deepEqual(result.failures, [])
       assert.ok(
         isDeepStrictEqual(await fresh.readBackupDelivery(conditionId), delivery),
@@ -1117,17 +1116,17 @@ test(
 )
 
 test(
-  'native RPC imported outcome relay-only makes zero engine calls and backup failure preserves durable primary result',
+  'native RPC imported outcome records at the mint, and a backup failure preserves the durable primary result',
   realHelper,
   async () => {
     await withOwner('imported', async (directory, store, conditionId) => {
       const previousHome = process.env.BITCASTER_DAEMON_HOME
       process.env.BITCASTER_DAEMON_HOME = directory
       try {
-        let engineCalls = 0,
-          publications = 0
+        let publications = 0
+        const mint = nativeOracleMint(store)
         const result = await dispatch(
-          { method: 'market.attest', params: { conditionId, outcome: 'Yes', relayOnly: true } },
+          { method: 'market.attest', params: { conditionId, outcome: 'Yes' } },
           {
             nativeOraclePublicationPorts: {
               store,
@@ -1137,14 +1136,7 @@ test(
                 publications++
                 return { eventId: JSON.parse(bytes).id }
               },
-              submitEvent: async () => {
-                engineCalls++
-                throw new Error()
-              },
-              readResolution: async () => {
-                engineCalls++
-                throw new Error()
-              },
+              ...mint,
             },
             nativeOracleAccessPorts: accessPorts(store, {
               publishBackup: async () => {
@@ -1154,7 +1146,7 @@ test(
           },
         )
         assert.equal(result.ok, true)
-        assert.equal(engineCalls, 0)
+        assert.equal(mint.submissions.length, 1)
         assert.equal(publications, 1)
         const saved =
           (await createNativeOracleCreationStore(directory).readAuthorityByConditionId(
@@ -1162,7 +1154,7 @@ test(
           ))!
         assert.equal(saved.chosenOutcome, 'Yes')
         assert.equal(saved.relayPublished, true)
-        assert.equal(saved.engineEvidence, null)
+        assert.equal(saved.engineEvidence!.conditionId, conditionId)
         const pending = await nativeOracleBackupStatus(store, saved)
         assert.equal(pending.terminal.prepared, true)
         assert.equal(pending.terminal.replacementAcknowledgedRelays, 0)
@@ -1174,51 +1166,6 @@ test(
     })
   },
 )
-
-/** The engine read response for the exact saved attestation, verified by the real helper. */
-async function engineResolution(
-  saved: NonNullable<Awaited<ReturnType<Store['readAuthorityByConditionId']>>>,
-) {
-  const exact = saved.attestation!.attestationNostrEventJson
-  const verified = await helper.verifyEnum({
-    eventId: saved.eventId,
-    oraclePublicKeyHex: saved.creatorPublicKeyHex,
-    chosenOutcome: saved.chosenOutcome!,
-    announcementTlvHex: saved.announcement!.announcementTlvHex,
-    announcementNostrEventJson: saved.announcement!.announcementNostrEventJson,
-    attestationHex: saved.attestation!.attestationHex,
-    attestationNostrEventJson: exact,
-  })
-  const { created_at, ...event } = JSON.parse(exact)
-  return {
-    conditionId: saved.announcement!.conditionId,
-    attestedOutcome: saved.chosenOutcome,
-    attestationEvent: { ...event, createdAt: created_at },
-    registeredAuthority: {
-      eventId: saved.eventId,
-      outcomes: ['Yes', 'No'],
-      threshold: 1,
-      oracles: [
-        {
-          oraclePublicKey: publicKey,
-          noncePoint: verified.noncePointHex,
-          announcementIdentity: createHash('sha256')
-            .update(Buffer.from(saved.announcement!.announcementTlvHex, 'hex'))
-            .digest('hex'),
-        },
-      ],
-    },
-    oracleWitness: {
-      oracle_sigs: [
-        {
-          oracle_pubkey: publicKey,
-          oracle_sig: verified.oracleSignatureHex,
-          outcome: saved.chosenOutcome,
-        },
-      ],
-    },
-  }
-}
 
 test(
   'native terminal backup waits for a relay copy because the profile retires nonces only after one',
@@ -1240,11 +1187,7 @@ test(
           if (!relayUp) throw new Error('Relay is unavailable.')
           return { eventId: JSON.parse(bytes).id }
         },
-        submitEvent: async () => ({ result: 'Closed' }),
-        readResolution: async (id: string) => {
-          const record = (await store.readAuthorityByConditionId(id))!
-          return record.attestation === null ? null : engineResolution(record)
-        },
+        ...nativeOracleMint(store),
       }
       const engineOnly = await publishNativeMarketOutcome(ports, conditionId, 'Yes')
       assert.deepEqual(engineOnly.failures, ['relay'])
@@ -1368,13 +1311,13 @@ for (const kind of ['created', 'imported'] as const) {
                 relayed.push(bytes)
                 return { eventId: JSON.parse(bytes).id }
               },
-              submitEvent: async () => {
+              submitMintAttestation: async () => {
                 engineCalls++
-                throw new Error('Engine evidence is already saved.')
+                throw new Error('Mint evidence is already saved.')
               },
-              readResolution: async () => {
+              readMintRecord: async () => {
                 engineCalls++
-                throw new Error('Engine evidence is already saved.')
+                throw new Error('Mint evidence is already saved.')
               },
             },
             nativeOracleAccessPorts: accessPorts(store),
@@ -1446,7 +1389,7 @@ for (const kind of ['created', 'imported'] as const) {
 }
 
 test(
-  'native RPC publishes a created outcome to relays while the engine is down and later sends the same event to it',
+  'native RPC records a created outcome at the profile mint and the relays while the engine is down',
   realHelper,
   async () => {
     await withOwner('created', async (directory, store, conditionId) => {
@@ -1457,14 +1400,25 @@ test(
         previousFetch = globalThis.fetch
       process.env.BITCASTER_DAEMON_HOME = directory
       const relayed: string[] = []
-      let engineCalls = 0
-      const engineDown = async (): Promise<never> => {
-        engineCalls++
+      const mint = nativeOracleMint(store)
+      const mintUrl = (await readProfile())!.mintUrl.replace(/\/$/, '')
+      const requests: string[] = []
+      // The engine is down. Only the mint of the profile answers.
+      globalThis.fetch = async (input, init) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        requests.push(`${init?.method ?? 'GET'} ${url.origin}${url.pathname}`)
+        if (url.origin + url.pathname === `${mintUrl}/v1/conditions/${conditionId}/attestation`) {
+          await mint.submitMintAttestation(conditionId, JSON.parse(String(init?.body)))
+          return Response.json(await mint.info(conditionId))
+        }
+        if (url.origin + url.pathname === `${mintUrl}/v1/conditions/${conditionId}`)
+          return Response.json(await mint.info(conditionId))
         throw new TypeError('fetch failed: connect ECONNREFUSED')
       }
       try {
+        // The first attempt reaches the relays, but the mint does not answer the submission.
         const published = await dispatch(
-          { method: 'market.attest', params: { conditionId, outcome: 'Yes', relayOnly: true } },
+          { method: 'market.attest', params: { conditionId, outcome: 'Yes' } },
           {
             nativeOraclePublicationPorts: {
               store,
@@ -1477,131 +1431,35 @@ test(
                 relayed.push(bytes)
                 return { eventId: JSON.parse(bytes).id }
               },
-              submitEvent: engineDown,
-              readResolution: engineDown,
+              readMintRecord: mint.readMintRecord,
+              submitMintAttestation: async () => {
+                throw new Error('The mint is unavailable.')
+              },
             },
             nativeOracleAccessPorts: accessPorts(store),
           },
         )
         assert.equal(published.ok, true)
-        assert.equal(engineCalls, 0)
         const saved = (await store.readAuthorityByConditionId(conditionId))!
         const exact = saved.attestation!.attestationNostrEventJson
         assert.deepEqual(relayed, [exact])
-        assert.equal(saved.relayPublished, true)
         assert.equal(saved.engineEvidence, null)
-        assert.equal((await nativeOracleBackupStatus(store, saved)).terminal.prepared, true)
-        const observed = await engineResolution(saved)
-        const posted: unknown[] = []
-        globalThis.fetch = async (input, init) => {
-          assert.ok(String(input).startsWith(destinations.engineUrl + '/api/v1/'))
-          if (init?.method === 'POST') {
-            posted.push(JSON.parse(String(init.body)))
-            return new Response(JSON.stringify({ result: 'Closed' }), { status: 200 })
-          }
-          return new Response(JSON.stringify(observed), { status: 200 })
-        }
+        // The exact retry uses the daemon wiring: the profile mint, never the engine.
         const synchronized = await dispatch(
           { method: 'market.attestation-retry', params: { conditionId } },
           { nativeOracleHelper: helper, nativeOracleAccessPorts: accessPorts(store) },
         )
         assert.equal(synchronized.ok, true)
-        assert.deepEqual(posted, [observed.attestationEvent])
+        assert.equal(
+          (synchronized.result as { result?: string }).result,
+          'Closed',
+          `requests: ${requests.join(', ')}`,
+        )
+        assert.deepEqual(requests, [`POST ${mintUrl}/v1/conditions/${conditionId}/attestation`])
         const after = (await store.readAuthorityByConditionId(conditionId))!
         assert.equal(after.attestation!.attestationNostrEventJson, exact)
-        assert.ok(after.engineEvidence)
+        assert.equal(after.engineEvidence!.attestationEventId, JSON.parse(exact).id)
         assert.deepEqual(relayed, [exact])
-      } finally {
-        globalThis.fetch = previousFetch
-        if (previousHome === undefined) delete process.env.BITCASTER_DAEMON_HOME
-        else process.env.BITCASTER_DAEMON_HOME = previousHome
-      }
-    })
-  },
-)
-
-test(
-  'native RPC later exact synchronization uses original stored engine after current configuration changes',
-  realHelper,
-  async () => {
-    await withOwner('imported', async (directory, store, conditionId) => {
-      await resolve(directory, store, conditionId)
-      await publishNativeOracleBackup(
-        {
-          store,
-          helper,
-          nowSeconds: () => 100,
-          publishRelay: async (relayUrl, bytes) => ({ relayUrl, eventId: JSON.parse(bytes).id }),
-        },
-        conditionId,
-      )
-      const saved = (await store.readAuthorityByConditionId(conditionId))!
-      const exact = saved.attestation!.attestationNostrEventJson
-      const verified = await helper.verifyEnum({
-        eventId: saved.eventId,
-        oraclePublicKeyHex: saved.creatorPublicKeyHex,
-        chosenOutcome: saved.chosenOutcome!,
-        announcementTlvHex: saved.announcement!.announcementTlvHex,
-        announcementNostrEventJson: saved.announcement!.announcementNostrEventJson,
-        attestationHex: saved.attestation!.attestationHex,
-        attestationNostrEventJson: exact,
-      })
-      const { created_at, ...event } = JSON.parse(exact)
-      const observed = {
-        conditionId,
-        attestedOutcome: 'Yes',
-        attestationEvent: { ...event, createdAt: created_at },
-        registeredAuthority: {
-          eventId: saved.eventId,
-          outcomes: ['Yes', 'No'],
-          threshold: 1,
-          oracles: [
-            {
-              oraclePublicKey: publicKey,
-              noncePoint: verified.noncePointHex,
-              announcementIdentity: createHash('sha256')
-                .update(Buffer.from(saved.announcement!.announcementTlvHex, 'hex'))
-                .digest('hex'),
-            },
-          ],
-        },
-        oracleWitness: {
-          oracle_sigs: [
-            { oracle_pubkey: publicKey, oracle_sig: verified.oracleSignatureHex, outcome: 'Yes' },
-          ],
-        },
-      }
-      updateNativeConfig(
-        (config) => ({
-          ...config,
-          daemon: { ...config.daemon, engineUrl: 'https://changed.example' },
-        }),
-        { directory },
-      )
-      const previousHome = process.env.BITCASTER_DAEMON_HOME,
-        previousFetch = globalThis.fetch
-      process.env.BITCASTER_DAEMON_HOME = directory
-      const requests: string[] = []
-      globalThis.fetch = async (input, init) => {
-        const url = String(input)
-        requests.push(url)
-        assert.ok(url.startsWith(destinations.engineUrl + '/api/v1/'))
-        if (init?.method === 'POST') {
-          assert.deepEqual(JSON.parse(String(init.body)), observed.attestationEvent)
-          return new Response(JSON.stringify({ result: 'Closed' }), { status: 200 })
-        }
-        return new Response(JSON.stringify(observed), { status: 200 })
-      }
-      try {
-        const result = await dispatch(
-          { method: 'market.attestation-retry', params: { conditionId } },
-          { nativeOracleHelper: helper },
-        )
-        assert.equal(result.ok, true)
-        assert.equal(requests.length, 2)
-        const synchronized = (await store.readAuthorityByConditionId(conditionId))!
-        assert.equal(synchronized.attestation!.attestationNostrEventJson, exact)
-        assert.ok(synchronized.engineEvidence !== null)
       } finally {
         globalThis.fetch = previousFetch
         if (previousHome === undefined) delete process.env.BITCASTER_DAEMON_HOME

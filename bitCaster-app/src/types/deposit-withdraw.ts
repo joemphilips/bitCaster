@@ -15,13 +15,15 @@ export type MethodType = "ecash" | "lightning";
  * - 'deposit-lightning'  — Deposit Lightning amount entry + CREATE INVOICE
  * - 'send-ecash'        — Send Ecash amount entry + SEND
  * - 'pay-lightning'     — Pay Lightning invoice/address entry
+ * - 'pay-lightning-amount' — amount entry for a Lightning address or LNURL
  */
 export type DepositWithdrawView =
   | "chooser"
   | "deposit-ecash"
   | "deposit-lightning"
   | "send-ecash"
-  | "pay-lightning";
+  | "pay-lightning"
+  | "pay-lightning-amount";
 
 // =============================================================================
 // Mint Types
@@ -65,8 +67,12 @@ export interface DepositWithdrawProps {
 
   /** Lightning address or invoice text entered by user */
   lightningInput: string;
-  /** Error for an invoice amount outside the mint limits (pay lightning). */
+  /** Lightning address or LNURL of the amount step. */
+  lightningAddress?: string | null;
+  /** Error for an invoice or address amount outside a limit (pay lightning). */
   withdrawalInvoiceError?: string | null;
+  /** True while an address or quote request runs. */
+  isLoading?: boolean;
 
   /** Called when user selects a method (ecash or lightning) from the chooser */
   onSelectMethod?: (method: MethodType) => void;
@@ -85,6 +91,12 @@ export interface DepositWithdrawProps {
   /** Resume an explicit persisted bearer-token reclaim. */
   onReclaimEcash?: () => void;
   hasPendingBearerReclaim?: boolean;
+  /** Amount of the retained token that the recipient has not redeemed, else null. */
+  pendingTokenAmountMsat?: number | null;
+  /** Show the retained token again. */
+  onShowPendingToken?: () => void;
+  /** Receive a token pasted into the field by hand (deposit ecash). */
+  onReceiveEcashText?: (text: string) => void;
 
   /** Called when user taps "Paste" (deposit ecash or pay lightning) */
   onPaste?: () => void;
@@ -100,6 +112,12 @@ export interface DepositWithdrawProps {
 
   /** Called when lightning input text changes */
   onLightningInputChange?: (value: string) => void;
+
+  /** Called when user continues with a typed invoice, address, or LNURL */
+  onContinueLightning?: () => void;
+
+  /** Called when user confirms the amount for a Lightning address */
+  onRequestAddressInvoice?: () => void;
 
   /** Called when user navigates back within the flow */
   onBack?: () => void;

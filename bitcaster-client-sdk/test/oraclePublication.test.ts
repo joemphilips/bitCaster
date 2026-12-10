@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { finalizeEvent } from 'nostr-tools/pure'
+import { bytesToHex } from '@noble/hashes/utils.js'
+import { readMintConditionResolution, recordedConditionResult } from '../src/conditionResolution.ts'
 import {
   assertOracleFirstSigningAllowed,
+  mintRecordPublicationEvidence,
   OracleFirstSigningRefusedError,
+  OraclePublicationConflictError,
+  savedAttestationWitness,
   oraclePublicationDeliveryPending,
   oraclePublicationState,
   oraclePublicationTerminal,
@@ -20,6 +25,96 @@ import {
   otherOracleTestKey,
   signedExplanation,
 } from './fixtures/oraclePublication.ts'
+import {
+  attestableCtfConditionFixture,
+  fixtureOracleKey,
+  signedCtfAttestationEventFixture,
+} from './support/ctfAnnouncementFixture.ts'
+
+/** A native oracle publication of YES whose condition the mint registered. */
+function mintRecordedPublication() {
+  const eventId = 'mint-recorded-publication'
+  const oracle = attestableCtfConditionFixture({ outcomes: ['YES', 'NO'], eventId, winner: 'YES' })
+  const key = fixtureOracleKey()
+  const announcement = finalizeEvent(
+    { kind: 88, created_at: 1_700_000_000, tags: [], content: 'announcement' },
+    key,
+  )
+  const content = signedCtfAttestationEventFixture({
+    eventId,
+    outcome: 'YES',
+    signature: oracle.signature,
+  }).content
+  const attestation = finalizeEvent(
+    { kind: 89, created_at: 1_700_000_001, tags: [['e', announcement.id]], content },
+    key,
+  )
+  const binding = {
+    conditionId: oracle.registration.condition_id,
+    oracleEventId: eventId,
+    oraclePubkey: oracle.oraclePublicKey,
+    outcomes: ['YES', 'NO'],
+    announcementEventJson: JSON.stringify(announcement),
+  }
+  const artifact = {
+    attestationHex: bytesToHex(Uint8Array.from(atob(content), (char) => char.charCodeAt(0))),
+    eventJson: JSON.stringify(attestation),
+  }
+  const oracleSig = {
+    oracle_pubkey: oracle.oraclePublicKey,
+    oracle_sig: oracle.signature,
+    outcome: 'YES',
+  }
+  const record = (attestationRecord?: unknown) =>
+    readMintConditionResolution({
+      condition: {
+        ...oracle.registration,
+        registered_at: 1_700_000_000,
+        keysets: {},
+        ...(attestationRecord === undefined ? {} : { attestation: attestationRecord }),
+      },
+      mintUrl: 'https://mint.example',
+      conditionId: binding.conditionId,
+      allowInsecureLoopbackHttp: false,
+    })
+  return { binding, artifact, announcement, attestation, oracleSig, record }
+}
+
+test('a saved attestation becomes the NUT-CTF witness of its decoded oracle signature', () => {
+  const { binding, artifact, oracleSig } = mintRecordedPublication()
+  assert.deepEqual(savedAttestationWitness(binding, artifact, 'YES'), { oracle_sigs: [oracleSig] })
+  // The saved event attests YES. It is not evidence for another outcome.
+  assert.throws(() => savedAttestationWitness(binding, artifact, 'NO'), /saved attestation/)
+})
+
+test('mint record evidence publishes only a record that holds the saved signature', () => {
+  const { binding, artifact, announcement, attestation, oracleSig, record } =
+    mintRecordedPublication()
+  const recorded = record({ status: 'attested', winning_outcome: 'YES', oracle_sigs: [oracleSig] })
+  assert.deepEqual(mintRecordPublicationEvidence(binding, artifact, 'YES', recorded), {
+    conditionId: binding.conditionId,
+    oracleEventId: binding.oracleEventId,
+    oraclePubkey: binding.oraclePubkey,
+    outcome: 'YES',
+    announcementEventId: announcement.id,
+    attestationEventId: attestation.id,
+  })
+  for (const refused of [
+    record(),
+    // The mint reports YES, but without signatures it does not hold the saved one.
+    record({ status: 'attested', winning_outcome: 'YES' }),
+    record({ status: 'expired' }),
+  ])
+    assert.throws(
+      () => mintRecordPublicationEvidence(binding, artifact, 'YES', refused),
+      /does not hold the saved attestation/,
+    )
+  assert.throws(() => mintRecordPublicationEvidence(binding, artifact, 'NO', recorded))
+  // The first signature needs a condition without a mint result.
+  assert.equal(recordedConditionResult(record()), null)
+  assert.equal(recordedConditionResult(recorded)?.status, 'resolved')
+  assert.equal(recordedConditionResult(record({ status: 'violation' }))?.status, 'refused')
+})
 
 test('first signing accepts only an explicit absent result and masks read errors', async () => {
   await assertOracleFirstSigningAllowed(async () => null)
@@ -38,7 +133,7 @@ test('first signing accepts only an explicit absent result and masks read errors
       assert.equal(error.cause, undefined)
       assert.equal(
         (error as Error).message,
-        'The engine shows a result or is unavailable. No new outcome was signed.',
+        'The mint shows a result or is unavailable. No new outcome was signed.',
       )
       return true
     },
@@ -199,45 +294,6 @@ function harness() {
     retain,
   }
 }
-
-test('relay-only publication skips engine contact and later synchronizes the exact saved event', async () => {
-  const h = harness()
-  h.adapters.submitEngine = async (_, json) => {
-    h.calls.push('engine')
-    h.sent.push(json)
-    return h.evidence
-  }
-  const first = await publishOracleOutcome(h.adapters, h.binding, 'YES', undefined, {
-    engineDelivery: 'relay-only',
-  })
-  assert.equal(h.calls.includes('engine'), false)
-  assert.equal(first.record.relayPublished, true)
-  assert.equal(first.record.engineEvidence, null)
-  assert.equal(first.failures.length, 0)
-  h.adapters.prepareAttestation = async () => {
-    throw new Error('Signer unavailable after restore')
-  }
-  const second = await retryOraclePublication(h.adapters, h.binding)
-  assert.equal(second.record.engineEvidence?.attestationEventId, h.evidence.attestationEventId)
-  assert.equal(h.sent.length, 2)
-  assert.equal(
-    h.sent[0] === h.artifact.eventJson && h.sent[1] === h.artifact.eventJson,
-    true,
-    'Saved artifact changed.',
-  )
-})
-
-test('an invalid delivery mode refuses before local signing or external effects', async () => {
-  const h = harness()
-  await assert.rejects(
-    publishOracleOutcome(h.adapters, h.binding, 'YES', undefined, {
-      engineDelivery: 'unknown' as 'relay-only',
-    }),
-    /delivery mode is invalid/,
-  )
-  assert.equal(h.calls.length, 0)
-  assert.equal(h.reload(), null)
-})
 
 test('choice and exact signed events are saved before any delivery', async () => {
   const h = harness()
@@ -591,10 +647,9 @@ test('companion delivery remains independent when both resolution destinations f
 
 test('explicit saved attestation republication sends identical bytes again without signing or preparation', async () => {
   const h = harness()
-  const first = await publishOracleOutcome(h.adapters, h.binding, 'YES', undefined, {
-    engineDelivery: 'relay-only',
-  })
+  const first = await publishOracleOutcome(h.adapters, h.binding, 'YES')
   assert.equal(first.record.relayPublished, true)
+  assert.notEqual(first.record.engineEvidence, null)
   h.calls.length = 0
   h.sent.length = 0
   h.adapters.prepareAttestation = async () => {
@@ -611,7 +666,6 @@ test('explicit saved attestation republication sends identical bytes again witho
   }
   for (let i = 0; i < 2; i++) {
     const repeated = await retryOraclePublication(h.adapters, h.binding, {
-      engineDelivery: 'relay-only',
       republishAttestation: true,
     })
     assert.equal(repeated.failures.length, 0)
@@ -640,7 +694,7 @@ test('explicit saved attestation republication sends identical bytes again witho
     h.calls.push('verify')
     return h.evidence
   }
-  await retryOraclePublication(h.adapters, h.binding, { engineDelivery: 'relay-only' })
+  await retryOraclePublication(h.adapters, h.binding)
   assert.equal(h.calls.includes('relay'), false)
 })
 
@@ -648,7 +702,6 @@ test('republication requires saved attestation before choice or preparation and 
   const h = harness()
   await assert.rejects(
     publishOracleOutcome(h.adapters, h.binding, 'YES', undefined, {
-      engineDelivery: 'relay-only',
       republishAttestation: true,
     }),
     /Signed oracle publication is unavailable/,
@@ -665,7 +718,6 @@ test('republication requires saved attestation before choice or preparation and 
   })
   await assert.rejects(
     publishOracleOutcome(h.adapters, h.binding, 'YES', undefined, {
-      engineDelivery: 'relay-only',
       republishAttestation: true,
     }),
     /Signed oracle publication is unavailable/,
@@ -676,7 +728,7 @@ test('republication requires saved attestation before choice or preparation and 
     retryOraclePublication(
       h.adapters,
       { ...h.binding, oracleEventId: 'foreign' },
-      { engineDelivery: 'relay-only', republishAttestation: true },
+      { republishAttestation: true },
     ),
   )
   assert.equal(h.calls.length, 0)
@@ -698,7 +750,6 @@ test('republication failure and foreign acknowledgment retain terminal delivery 
   ]) {
     h.adapters.publishRelay = publishRelay
     const repeated = await retryOraclePublication(h.adapters, h.binding, {
-      engineDelivery: 'synchronize',
       republishAttestation: true,
     })
     assert.equal(repeated.failures.join(','), 'relay')
@@ -746,6 +797,17 @@ test('retry without a saved choice refuses before signing or delivery', async ()
   assert.deepEqual(h.calls, [])
 })
 
+test('a mint record of another outcome is a conflict stage, not a retryable failure', async () => {
+  const h = harness()
+  h.adapters.submitEngine = async () => {
+    throw new OraclePublicationConflictError()
+  }
+  const result = await publishOracleOutcome(h.adapters, h.binding, 'YES')
+  assert.deepEqual(result.failures, ['conflict'])
+  assert.equal(result.record.engineEvidence, null)
+  assert.equal(oraclePublicationState(result.record, result.failures), 'conflict')
+})
+
 test('engine evidence publishes the result while the relay copy stays pending', () => {
   const h = harness()
   const unsigned: OraclePublicationRecord = {
@@ -767,6 +829,7 @@ test('engine evidence publishes the result while the relay copy stays pending', 
   assert.equal(oraclePublicationState(signed, ['relay']), 'publishing')
   assert.equal(oraclePublicationState(engine, ['relay']), 'published')
   assert.equal(oraclePublicationState(engine, ['engine']), 'published')
+  assert.equal(oraclePublicationState(relayed, ['conflict']), 'conflict')
   for (const pending of [unsigned, signed, relayed, engine])
     assert.equal(oraclePublicationDeliveryPending(pending), true)
   assert.equal(oraclePublicationDeliveryPending(complete), false)

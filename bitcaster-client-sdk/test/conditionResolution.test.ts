@@ -2,16 +2,23 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { deriveDlcConditionId } from '../src/managedConditionInventory.ts'
+import { deriveDurableCustodyScopeId } from '../src/durableCustody.ts'
 import {
   decodeCtfEnumAttestation,
   verifyCtfEnumAnnouncement,
 } from '../src/ctfConditionRegistration.ts'
 import {
+  MintConditionAttestationRefusedError,
   ORACLE_ATTESTATION_RELAY_READ_TIMEOUT_MS,
+  conditionClaimResult,
+  conditionRecordHoldsSignatures,
+  createMintAttestationSubmission,
   oracleAttestationRelayFilter,
   readMintConditionResolution,
   resolveConditionResult,
   selectRelayConditionAttestation,
+  submitConditionAttestation,
+  type ConditionOracleWitness,
   type ConditionResolution,
   type OracleAttestationRelayFilter,
   type OracleAttestationRelays,
@@ -56,6 +63,25 @@ function condition(attestation?: unknown) {
       registered_at: 1_800_000_000,
       keysets: {},
       ...(attestation === undefined ? {} : { attestation }),
+    },
+  }
+}
+
+/** A mint that records each submitted result and answers its condition info (NUT-CTF). */
+function recordingMint(info: Record<string, unknown>) {
+  const submissions: ConditionOracleWitness[] = []
+  return {
+    submissions,
+    submit: async (witness: ConditionOracleWitness) => {
+      submissions.push(witness)
+      return {
+        ...info,
+        attestation: {
+          status: 'attested',
+          winning_outcome: witness.oracle_sigs[0]!.outcome,
+          oracle_sigs: witness.oracle_sigs,
+        },
+      }
     },
   }
 }
@@ -139,7 +165,6 @@ test('a mint record with verified oracle signatures resolves the condition', () 
   )
   assert.deepEqual(resolved.state, {
     status: 'resolved',
-    source: 'mint',
     attestedOutcome: 'YES',
     oracleWitness: { oracle_sigs: [oracleSig] },
   })
@@ -156,6 +181,30 @@ test('a mint record with verified oracle signatures resolves the condition', () 
     ],
   })
   assert.equal(resolved.maturityEpoch, MATURITY)
+})
+
+test('a release 6 mint record with uppercase signature hex resolves to the canonical witness', () => {
+  const fixture = condition()
+  const oracleSig = {
+    oracle_pubkey: fixture.oraclePublicKey,
+    oracle_sig: fixture.signature,
+    outcome: 'YES',
+  }
+  const upper = {
+    ...oracleSig,
+    oracle_pubkey: oracleSig.oracle_pubkey.toUpperCase(),
+    oracle_sig: oracleSig.oracle_sig.toUpperCase(),
+  }
+  assert.deepEqual(
+    read(
+      {
+        ...fixture.info,
+        attestation: { status: 'attested', winning_outcome: 'YES', oracle_sigs: [upper] },
+      },
+      fixture.registration.condition_id,
+    ).state,
+    { status: 'resolved', attestedOutcome: 'YES', oracleWitness: { oracle_sigs: [oracleSig] } },
+  )
 })
 
 test('a mint record maps each attestation status and refuses an unknown status', () => {
@@ -202,6 +251,59 @@ test('a mint record maps each attestation status and refuses an unknown status',
   assert.throws(() => read(fixture.info, 'ab'.repeat(32)))
 })
 
+test('a claim continues only with a mint record and proves a loss only with verified evidence', () => {
+  const fixture = condition()
+  const id = fixture.registration.condition_id
+  const binding = {
+    scopeId: deriveDurableCustodyScopeId({ scopeKind: 'wallet', walletId: '11'.repeat(32) }),
+    normalizedMint: MINT,
+    unit: 'msat',
+    conditionId: id,
+    canonicalParentCollectionId: null,
+  }
+  const claim = (attestation: unknown, outcomeCollection = 'YES') =>
+    conditionClaimResult({
+      binding,
+      outcomeCollection,
+      record: read({ ...fixture.info, attestation }, id),
+    })
+  const oracleSig = {
+    oracle_pubkey: fixture.oraclePublicKey,
+    oracle_sig: fixture.signature,
+    outcome: 'YES',
+  }
+  // Verified evidence of the record can prove that a NO holding lost.
+  const verified = claim(
+    { status: 'attested', winning_outcome: 'YES', oracle_sigs: [oracleSig] },
+    'NO',
+  )
+  assert.equal(verified.status, 'recorded')
+  if (verified.status !== 'recorded' || verified.evidence.status !== 'verified')
+    throw new Error('the record evidence must verify')
+  assert.equal(verified.resolvedOutcome, 'YES')
+  assert.equal(verified.evidence.context.registered.conditionId, id)
+  assert.equal(verified.evidence.context.registered.scopeId, binding.scopeId)
+  assert.deepEqual(JSON.parse(verified.evidence.canonicalOracleWitness), {
+    oracle_sigs: [oracleSig],
+  })
+
+  assert.deepEqual(claim(undefined), { status: 'unrecorded' })
+  assert.deepEqual(claim({ status: 'pending' }), { status: 'unrecorded' })
+  assert.deepEqual(claim({ status: 'expired' }), { status: 'refused', mintStatus: 'expired' })
+  assert.deepEqual(claim({ status: 'violation' }), { status: 'refused', mintStatus: 'violation' })
+  // The mint redeems a holding of its recorded outcome without verified evidence.
+  const unverified = claim({ status: 'attested', winning_outcome: 'YES' }, 'YES')
+  assert.equal(unverified.status, 'recorded')
+  if (unverified.status !== 'recorded' || unverified.evidence.status !== 'unverified')
+    throw new Error('the record evidence must stay unverified')
+  assert.equal(unverified.resolvedOutcome, 'YES')
+  assert.equal(unverified.evidence.reason, 'missing')
+  // A holding of another outcome cannot prove its loss without verified evidence.
+  assert.deepEqual(claim({ status: 'attested', winning_outcome: 'YES' }, 'NO'), {
+    status: 'unprovable',
+  })
+})
+
 test('the relay filter names the registered oracle keys and a bounded event count', () => {
   const fixture = condition()
   const pending = read(fixture.info, fixture.registration.condition_id)
@@ -222,8 +324,8 @@ test('the relay filter names the registered oracle keys and a bounded event coun
 test('a relay attestation needs a valid oracle signature on the announced nonce', () => {
   const fixture = condition()
   const { registeredAuthority } = read(fixture.info, fixture.registration.condition_id)
-  const select = (events: unknown[], reportedOutcome?: string) =>
-    selectRelayConditionAttestation({ registeredAuthority, events, reportedOutcome })
+  const select = (events: unknown[]) =>
+    selectRelayConditionAttestation({ registeredAuthority, events })
   const valid = signedCtfAttestationEventFixture({
     eventId: 'mint-first-resolution',
     outcome: 'YES',
@@ -269,11 +371,9 @@ test('a relay attestation needs a valid oracle signature on the announced nonce'
       ],
     },
   })
-  // The mint has recorded another outcome. Relay evidence cannot replace it.
-  assert.throws(() => select([valid], 'NO'), /conflict/)
 })
 
-test('the resolution reads the mint first and reads the relays only when allowed', async () => {
+test('the resolution reads the mint first and submits a relay result before it returns the mint record', async () => {
   const fixture = condition()
   const id = fixture.registration.condition_id
   const event = signedCtfAttestationEventFixture({
@@ -282,12 +382,14 @@ test('the resolution reads the mint first and reads the relays only when allowed
     signature: fixture.signature,
   })
   const relayReads: unknown[] = []
+  const mint = recordingMint(fixture.info)
   const resolve = (info: unknown, allowed: boolean, events: unknown[] = [event]) =>
     resolveConditionResult({
       conditionId: id,
       mintUrl: MINT,
       allowInsecureLoopbackHttp: false,
       readMintCondition: async () => info,
+      submitMintAttestation: mint.submit,
       relays: {
         when: (maturityEpoch) => {
           assert.equal(maturityEpoch, MATURITY)
@@ -318,13 +420,15 @@ test('the resolution reads the mint first and reads the relays only when allowed
   // Before the announced maturity the caller can skip the relays.
   assert.equal((await resolve(fixture.info, false)).state.status, 'pending')
   assert.equal(relayReads.length, 0)
+  assert.equal(mint.submissions.length, 0)
+  // A verified relay result goes to the mint. The answer is the mint record.
   assert.deepEqual((await resolve(fixture.info, true)).state, {
     status: 'resolved',
-    source: 'relay',
     attestedOutcome: 'YES',
     oracleWitness: { oracle_sigs: [oracleSig] },
   })
   assert.equal(relayReads.length, 1)
+  assert.deepEqual(mint.submissions, [{ oracle_sigs: [oracleSig] }])
   // A relay failure or an unreadable relay list leaves the mint state.
   for (const relays of [
     {
@@ -345,16 +449,36 @@ test('the resolution reads the mint first and reads the relays only when allowed
       mintUrl: MINT,
       allowInsecureLoopbackHttp: false,
       readMintCondition: async () => fixture.info,
+      submitMintAttestation: mint.submit,
       relays: { when: () => true, ...relays },
     })
     assert.equal(failing.state.status, 'pending')
   }
-  // A mint result without evidence takes the matching relay evidence.
+  // A mint result without evidence is still the mint record. The relays are not read.
   const reported = await resolve(
     { ...fixture.info, attestation: { status: 'attested', winning_outcome: 'YES' } },
-    false,
+    true,
   )
-  assert.equal(reported.state.status, 'resolved')
+  assert.deepEqual(reported.state, {
+    status: 'unverified',
+    reportedOutcome: 'YES',
+    reason: 'missing',
+  })
+  assert.equal(relayReads.length, 1)
+  // A mint that refuses the submission does not give a result.
+  await assert.rejects(
+    resolveConditionResult({
+      conditionId: id,
+      mintUrl: MINT,
+      allowInsecureLoopbackHttp: false,
+      readMintCondition: async () => fixture.info,
+      submitMintAttestation: async () => {
+        throw new MintConditionAttestationRefusedError(13050)
+      },
+      relays: { when: () => true, urls: async () => [RELAY], query: async () => [event] },
+    }),
+    MintConditionAttestationRefusedError,
+  )
   // A mint read failure is not hidden.
   await assert.rejects(
     resolveConditionResult({
@@ -364,13 +488,123 @@ test('the resolution reads the mint first and reads the relays only when allowed
       readMintCondition: async () => {
         throw new Error('mint unavailable')
       },
+      submitMintAttestation: mint.submit,
     }),
     /mint unavailable/,
   )
 })
 
+test('the attestation submission posts the oracle signatures and returns the verified mint record', async () => {
+  const fixture = condition()
+  const id = fixture.registration.condition_id
+  const oracleSig = {
+    oracle_pubkey: fixture.oraclePublicKey,
+    oracle_sig: fixture.signature,
+    outcome: 'YES',
+  }
+  const requests: Array<{ url: string; method?: string; body: unknown }> = []
+  const answer = (status: number, body: unknown) =>
+    (async (url: string | URL | Request, init?: RequestInit) => {
+      requests.push({
+        url: String(url),
+        method: init?.method,
+        body: JSON.parse(String(init?.body)),
+      })
+      return new Response(JSON.stringify(body), { status })
+    }) as typeof fetch
+  const submit = (fetchImpl: typeof fetch) =>
+    submitConditionAttestation({
+      conditionId: id,
+      mintUrl: MINT,
+      allowInsecureLoopbackHttp: false,
+      oracleWitness: { oracle_sigs: [oracleSig] },
+      submit: createMintAttestationSubmission({
+        mintUrl: `${MINT}/`,
+        conditionId: id,
+        fetch: fetchImpl,
+      }),
+    })
+  const recorded = await submit(
+    answer(200, {
+      ...fixture.info,
+      attestation: { status: 'attested', winning_outcome: 'YES', oracle_sigs: [oracleSig] },
+    }),
+  )
+  assert.deepEqual(requests, [
+    {
+      url: `${MINT}/v1/conditions/${id}/attestation`,
+      method: 'POST',
+      body: { oracle_sigs: [oracleSig] },
+    },
+  ])
+  assert.equal(recorded.state.status, 'resolved')
+  assert.equal(recorded.conditionId, id)
+  // A coded refusal keeps its NUT-CTF code.
+  await assert.rejects(submit(answer(400, { code: 13049, detail: 'conflict' })), (error) => {
+    assert.ok(error instanceof MintConditionAttestationRefusedError)
+    assert.equal(error.code, 13049)
+    return true
+  })
+  await assert.rejects(submit(answer(503, { detail: 'unavailable' })), /HTTP 503/)
+  // Another coded answer, such as an internal mint error, is not a definite refusal.
+  await assert.rejects(submit(answer(400, { code: 10000, detail: 'internal' })), (error) => {
+    assert.ok(!(error instanceof MintConditionAttestationRefusedError))
+    assert.match(String(error), /HTTP 400/)
+    return true
+  })
+  // A success that does not hold the submitted result is not a record of it.
+  await assert.rejects(submit(answer(200, fixture.info)), /does not hold the submitted result/)
+  await assert.rejects(
+    submit(
+      answer(200, {
+        ...fixture.info,
+        attestation: { status: 'attested', winning_outcome: 'NO', oracle_sigs: [oracleSig] },
+      }),
+    ),
+    /does not hold the submitted result/,
+  )
+})
+
+test('a record holds a signature when the decoded bytes are equal, not the hex text', () => {
+  const fixture = condition()
+  const oracleSig = {
+    oracle_pubkey: fixture.oraclePublicKey,
+    oracle_sig: fixture.signature,
+    outcome: 'YES',
+  }
+  const state = {
+    status: 'resolved' as const,
+    attestedOutcome: 'YES',
+    oracleWitness: { oracle_sigs: [oracleSig] },
+  }
+  const upper = {
+    ...oracleSig,
+    oracle_pubkey: oracleSig.oracle_pubkey.toUpperCase(),
+    oracle_sig: oracleSig.oracle_sig.toUpperCase(),
+  }
+  assert.equal(conditionRecordHoldsSignatures(state, { oracle_sigs: [upper] }), true)
+  assert.equal(
+    conditionRecordHoldsSignatures(state, {
+      oracle_sigs: [{ ...oracleSig, oracle_sig: signFixtureOutcome('NO') }],
+    }),
+    false,
+  )
+  assert.equal(
+    conditionRecordHoldsSignatures(state, { oracle_sigs: [{ ...oracleSig, outcome: 'NO' }] }),
+    false,
+  )
+  assert.equal(
+    conditionRecordHoldsSignatures(state, { oracle_sigs: [{ ...oracleSig, oracle_sig: 'zz' }] }),
+    false,
+  )
+  assert.equal(
+    conditionRecordHoldsSignatures({ status: 'pending' }, { oracle_sigs: [oracleSig] }),
+    false,
+  )
+})
+
 function relayResolution(
-  info: unknown,
+  info: Record<string, unknown>,
   conditionId: string,
   relays: Omit<OracleAttestationRelays, 'when'>,
 ): Promise<ConditionResolution> {
@@ -379,6 +613,7 @@ function relayResolution(
     mintUrl: MINT,
     allowInsecureLoopbackHttp: false,
     readMintCondition: async () => info,
+    submitMintAttestation: recordingMint(info).submit,
     relays: { when: () => true, ...relays },
   })
 }

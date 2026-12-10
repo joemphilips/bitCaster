@@ -60,6 +60,12 @@ interface SettingsStoreState {
    */
   profileIndexerEnabled: boolean;
 
+  /**
+   * The user closed the restore notice of a new empty wallet. The value
+   * belongs to this browser, not to a wallet.
+   */
+  walletRestoreNoticeDismissed: boolean;
+
   setActiveCategory: (category: SettingsCategory) => void;
   /**
    * Deep-link setter — always opens the given category (no toggle).
@@ -83,6 +89,7 @@ interface SettingsStoreState {
   setNsecSecret: (nsec: string | null) => void;
   setLikedMarketCloseNotifications: (enabled: boolean) => void;
   setProfileIndexerEnabled: (enabled: boolean) => void;
+  dismissWalletRestoreNotice: () => void;
   addRelay: (url: string) => void;
   removeRelay: (url: string) => void;
 }
@@ -121,6 +128,7 @@ export const useSettingsStore = create<SettingsStoreState>()(
       nsecSecret: null,
       likedMarketCloseNotifications: false,
       profileIndexerEnabled: true,
+      walletRestoreNoticeDismissed: false,
 
       setActiveCategory: (category) =>
         set((s) => ({
@@ -184,6 +192,7 @@ export const useSettingsStore = create<SettingsStoreState>()(
       setLikedMarketCloseNotifications: (enabled) =>
         set({ likedMarketCloseNotifications: enabled }),
       setProfileIndexerEnabled: (enabled) => set({ profileIndexerEnabled: enabled }),
+      dismissWalletRestoreNotice: () => set({ walletRestoreNoticeDismissed: true }),
       addRelay: (url) =>
         set((s) => {
           if (s.relays.some((r) => r.url === url)) return s;
@@ -213,6 +222,7 @@ export const useSettingsStore = create<SettingsStoreState>()(
         nsecSecret: state.nsecSecret,
         likedMarketCloseNotifications: state.likedMarketCloseNotifications,
         profileIndexerEnabled: state.profileIndexerEnabled,
+        walletRestoreNoticeDismissed: state.walletRestoreNoticeDismissed,
       }),
       onRehydrateStorage: () => {
         return (state: SettingsStoreState | undefined) => {

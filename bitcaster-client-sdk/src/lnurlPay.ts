@@ -1,0 +1,311 @@
+import { bech32 } from '@scure/base'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { bytesToHex } from '@noble/hashes/utils.js'
+import { readAllocationBoundedJsonResponse } from './boundedJsonResponse.ts'
+import { bolt11InvoiceAmountMsat } from './mintPaymentLimits.ts'
+import { isPublicDnsName } from './nip05Verification.ts'
+
+/**
+ * LNURL-pay (LUD-06) and Lightning address (LUD-16) for a withdrawal. The
+ * service host sees the payer's IP address and the requested amount. The
+ * service is not trusted: the wallet pays only an invoice for the exact
+ * requested amount, on the expected network, that commits to the metadata.
+ */
+export const LNURL_TIMEOUT_MS = 10_000
+export const MAX_LNURL_RESPONSE_BYTES = 65_536
+const MAX_LNURL_TEXT_LENGTH = 2_048
+const MAX_BOLT11_LENGTH = 7_089
+
+export type LnurlPayErrorCode =
+  | 'invalid-address'
+  | 'unreachable'
+  | 'invalid-response'
+  | 'amount-out-of-range'
+  | 'invoice-mismatch'
+
+export class LnurlPayError extends Error {
+  readonly code: LnurlPayErrorCode
+  constructor(code: LnurlPayErrorCode) {
+    super(`LNURL pay failed: ${code}`)
+    this.name = 'LnurlPayError'
+    this.code = code
+  }
+}
+
+/** The HTTPS URL of an LNURL-pay service, and the text that names it. */
+export interface LnurlPayTarget {
+  readonly url: string
+  readonly display: string
+}
+
+/** A validated LUD-06 pay request. Amounts are in msat. */
+export interface LnurlPayRequest {
+  readonly callback: string
+  readonly minSendableMsat: number
+  readonly maxSendableMsat: number
+  readonly metadata: string
+}
+
+export interface LnurlPayFetchOptions {
+  readonly fetch?: typeof globalThis.fetch
+  readonly timeoutMs?: number
+  readonly setTimer?: (callback: () => void, ms: number) => unknown
+  readonly clearTimer?: (handle: unknown) => void
+}
+
+export type Bolt11Network = 'bitcoin' | 'testnet' | 'signet' | 'regtest'
+
+const BOLT11_CURRENCY: Readonly<Record<string, Bolt11Network>> = {
+  bc: 'bitcoin',
+  tb: 'testnet',
+  tbs: 'signet',
+  bcrt: 'regtest',
+}
+const LIGHTNING_ADDRESS = /^([a-z0-9._+-]{1,64})@([^@]+)$/
+const BOLT11_TIMESTAMP_WORDS = 7
+const BOLT11_SIGNATURE_WORDS = 104
+const BOLT11_DESCRIPTION_HASH_TAG = 23
+const BOLT11_HASH_WORDS = 52
+
+/**
+ * Read a Lightning address or a bech32 LNURL, with an optional `lightning:`
+ * prefix. Returns null for other text. Throws `invalid-address` for an LNURL
+ * or address that does not name a public HTTPS service.
+ */
+export function parseLnurlPayTarget(input: string): LnurlPayTarget | null {
+  let text = input.trim().toLowerCase()
+  if (text.startsWith('lightning:')) text = text.slice('lightning:'.length)
+  if (text.length === 0 || text.length > MAX_LNURL_TEXT_LENGTH) return null
+  if (text.startsWith('lnurl1')) {
+    return { url: lnurlServiceUrl(decodeLnurl(text)), display: text }
+  }
+  const address = LIGHTNING_ADDRESS.exec(text)
+  if (address === null) return null
+  const [, user, domain] = address as unknown as [string, string, string]
+  if (!isServiceHost(domain)) throw new LnurlPayError('invalid-address')
+  return {
+    url: `https://${domain}/.well-known/lnurlp/${encodeURIComponent(user)}`,
+    display: `${user}@${domain}`,
+  }
+}
+
+/** Read the pay request of a target. */
+export async function resolveLnurlPay(
+  target: LnurlPayTarget,
+  options: LnurlPayFetchOptions = {},
+): Promise<LnurlPayRequest> {
+  const body = await fetchLnurlJson(target.url, options)
+  if (body.tag !== 'payRequest') throw new LnurlPayError('invalid-response')
+  const { callback, minSendable, maxSendable, metadata } = body
+  if (
+    typeof callback !== 'string' ||
+    !isPublicHttpsUrl(callback) ||
+    !Number.isSafeInteger(minSendable) ||
+    !Number.isSafeInteger(maxSendable) ||
+    (minSendable as number) < 1 ||
+    (minSendable as number) > (maxSendable as number) ||
+    typeof metadata !== 'string' ||
+    !hasPlainTextMetadata(metadata)
+  ) {
+    throw new LnurlPayError('invalid-response')
+  }
+  return {
+    callback,
+    minSendableMsat: minSendable as number,
+    maxSendableMsat: maxSendable as number,
+    metadata,
+  }
+}
+
+/**
+ * Ask the service for an invoice of `amountMsat` and return it only after
+ * `verifyLnurlPayInvoice` accepts it.
+ */
+export async function requestLnurlPayInvoice(
+  request: LnurlPayRequest,
+  amountMsat: number,
+  options: LnurlPayFetchOptions & { readonly network: Bolt11Network },
+): Promise<string> {
+  if (
+    !Number.isSafeInteger(amountMsat) ||
+    amountMsat < request.minSendableMsat ||
+    amountMsat > request.maxSendableMsat
+  ) {
+    throw new LnurlPayError('amount-out-of-range')
+  }
+  const url = new URL(request.callback)
+  url.searchParams.set('amount', String(amountMsat))
+  const body = await fetchLnurlJson(url.href, options)
+  if (typeof body.pr !== 'string' || body.pr.length > MAX_BOLT11_LENGTH) {
+    throw new LnurlPayError('invalid-response')
+  }
+  verifyLnurlPayInvoice(body.pr, {
+    amountMsat,
+    metadata: request.metadata,
+    network: options.network,
+  })
+  return body.pr
+}
+
+/**
+ * Accept an invoice only for the exact amount on the expected network, with a
+ * description hash that is the SHA-256 of the metadata (LUD-06). The node
+ * signature is not checked here: the mint checks the invoice when it quotes
+ * the payment.
+ */
+export function verifyLnurlPayInvoice(
+  invoice: string,
+  expected: {
+    readonly amountMsat: number
+    readonly metadata: string
+    readonly network: Bolt11Network
+  },
+): void {
+  const text = invoice.trim().toLowerCase()
+  let decoded: { prefix: string; words: number[] }
+  try {
+    decoded = bech32.decode(text as `${string}1${string}`, MAX_BOLT11_LENGTH)
+  } catch {
+    throw new LnurlPayError('invoice-mismatch')
+  }
+  const currency = /^ln(bcrt|bc|tbs|tb)(?:\d+[munp]?)?$/.exec(decoded.prefix)?.[1]
+  let amountMsat: number | null
+  try {
+    amountMsat = bolt11InvoiceAmountMsat(text)
+  } catch {
+    amountMsat = null
+  }
+  if (
+    currency === undefined ||
+    BOLT11_CURRENCY[currency] !== expected.network ||
+    amountMsat !== expected.amountMsat
+  ) {
+    throw new LnurlPayError('invoice-mismatch')
+  }
+  // LUD-06: the invoice commits to the metadata through its description hash.
+  const metadataHash = bytesToHex(sha256(new TextEncoder().encode(expected.metadata)))
+  const hashes = descriptionHashes(decoded.words)
+  if (hashes.length === 0 || hashes.some((hash) => hash !== metadataHash)) {
+    throw new LnurlPayError('invoice-mismatch')
+  }
+}
+
+function descriptionHashes(words: readonly number[]): string[] {
+  const end = words.length - BOLT11_SIGNATURE_WORDS
+  const hashes: string[] = []
+  let index = BOLT11_TIMESTAMP_WORDS
+  while (index < end) {
+    if (index + 3 > end) throw new LnurlPayError('invoice-mismatch')
+    const type = words[index]!
+    const length = words[index + 1]! * 32 + words[index + 2]!
+    const data = words.slice(index + 3, index + 3 + length)
+    index += 3 + length
+    if (index > end) throw new LnurlPayError('invoice-mismatch')
+    // BOLT11 readers skip an `h` field of another length.
+    if (type !== BOLT11_DESCRIPTION_HASH_TAG || length !== BOLT11_HASH_WORDS) continue
+    const bytes = bech32.fromWordsUnsafe(data)
+    if (bytes === undefined) throw new LnurlPayError('invoice-mismatch')
+    hashes.push(bytesToHex(bytes))
+  }
+  return hashes
+}
+
+function decodeLnurl(text: string): string {
+  try {
+    const decoded = bech32.decode(text as `${string}1${string}`, MAX_LNURL_TEXT_LENGTH)
+    if (decoded.prefix !== 'lnurl') throw new Error('not an LNURL')
+    return new TextDecoder('utf-8', { fatal: true }).decode(bech32.fromWords(decoded.words))
+  } catch {
+    throw new LnurlPayError('invalid-address')
+  }
+}
+
+function lnurlServiceUrl(url: string): string {
+  if (!isPublicHttpsUrl(url)) throw new LnurlPayError('invalid-address')
+  return url
+}
+
+/** HTTPS on the default port, on a public DNS name, without credentials. */
+function isPublicHttpsUrl(text: string): boolean {
+  if (text.length > MAX_LNURL_TEXT_LENGTH) return false
+  let url: URL
+  try {
+    url = new URL(text)
+  } catch {
+    return false
+  }
+  return (
+    url.protocol === 'https:' &&
+    url.port === '' &&
+    url.username === '' &&
+    url.password === '' &&
+    isServiceHost(url.hostname)
+  )
+}
+
+/** A public DNS name. An onion service uses HTTP (LUD-16), which this client refuses. */
+function isServiceHost(host: string): boolean {
+  return isPublicDnsName(host) && !host.endsWith('.onion')
+}
+
+function hasPlainTextMetadata(metadata: string): boolean {
+  let entries: unknown
+  try {
+    entries = JSON.parse(metadata)
+  } catch {
+    return false
+  }
+  return (
+    Array.isArray(entries) &&
+    entries.some(
+      (entry) => Array.isArray(entry) && entry[0] === 'text/plain' && typeof entry[1] === 'string',
+    )
+  )
+}
+
+async function fetchLnurlJson(
+  url: string,
+  options: LnurlPayFetchOptions,
+): Promise<Record<string, unknown>> {
+  const setTimer = options.setTimer ?? ((callback, ms) => setTimeout(callback, ms))
+  const clearTimer =
+    options.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>))
+  const controller = new AbortController()
+  const timer = setTimer(() => controller.abort(), options.timeoutMs ?? LNURL_TIMEOUT_MS)
+  try {
+    let response: Response
+    try {
+      response = await (options.fetch ?? globalThis.fetch)(url, {
+        redirect: 'error',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      })
+    } catch {
+      throw new LnurlPayError('unreachable')
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {})
+      throw new LnurlPayError('unreachable')
+    }
+    let body: unknown
+    try {
+      body = await readAllocationBoundedJsonResponse(response, MAX_LNURL_RESPONSE_BYTES)
+    } catch {
+      throw new LnurlPayError(controller.signal.aborted ? 'unreachable' : 'invalid-response')
+    }
+    // LUD-06 reports a service error as `{"status":"ERROR","reason":...}`. The reason is not shown.
+    if (
+      body === null ||
+      typeof body !== 'object' ||
+      Array.isArray(body) ||
+      (body as Record<string, unknown>).status === 'ERROR'
+    ) {
+      throw new LnurlPayError('invalid-response')
+    }
+    return body as Record<string, unknown>
+  } finally {
+    clearTimer(timer)
+  }
+}

@@ -241,6 +241,23 @@ test('BitcasterEngineClient reads one bounded condition attestation', async () =
   )
 })
 
+test('BitcasterEngineClient reads a mint-form condition attestation without an event', async () => {
+  const conditionId = 'ab'.repeat(32)
+  // The engine took this result from the mint record, so it holds no kind-89 event.
+  const body = {
+    conditionId,
+    attestedOutcome: 'YES',
+    oracleWitness: { oracle_sigs: [] },
+    registeredAuthority: { eventId: 'event-1' },
+    attestationEvent: null,
+  }
+  const client = new BitcasterEngineClient({
+    baseUrl: 'https://engine.example',
+    fetchImpl: async () => new Response(JSON.stringify(body), { status: 200 }),
+  })
+  assert.deepEqual(await client.getConditionAttestation(conditionId), body)
+})
+
 test('BitcasterEngineClient refuses missing, altered, or foreign condition attestation events', async () => {
   const conditionId = 'ab'.repeat(32)
   const { created_at: createdAt, ...signed } = oracleFixture().attestation

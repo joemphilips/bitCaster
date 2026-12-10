@@ -421,7 +421,8 @@ function snapshotImportedOracle(
           stage !== "explanation-preparation" &&
           stage !== "relay" &&
           stage !== "engine" &&
-          stage !== "explanation-relay",
+          stage !== "explanation-relay" &&
+          stage !== "conflict",
       ))
   )
     throw new Error("Durable imported oracle failure state is invalid.");

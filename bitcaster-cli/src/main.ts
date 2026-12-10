@@ -948,13 +948,14 @@ function registerMarketCommand(program: Command): Command {
 
   market
     .command('close')
-    .description('Close a market with a supplied attestation or a native oracle outcome.')
+    .description(
+      'Close a market with a supplied attestation or a native oracle outcome. The mint records the result.',
+    )
     .requiredOption('--condition-id <id>', 'Condition id')
     .option('--attestation <event-json|@file>', 'Inline JSON event or @file')
     .option('--outcome <label>', 'Sign an outcome for a market created by this native profile')
     .option('--explanation <text|@file>', 'Optional plain-text explanation for a native outcome')
     .option('--retry', 'Retry the exact saved native oracle publication without signing')
-    .option('--relay-only', 'Publish a native outcome or exact retry without contacting the engine')
     .option('--republish', 'With --retry, send the exact saved attestation again even if confirmed')
     .addHelpText(
       'after',
@@ -972,15 +973,12 @@ function registerMarketCommand(program: Command): Command {
       }
       if (options.explanation !== undefined && options.outcome === undefined)
         throwUsage('--explanation requires --outcome.')
-      if (options.relayOnly === true && options.attestation !== undefined)
-        throwUsage('--relay-only requires --outcome or --retry.')
       if (options.republish === true && options.retry !== true)
         throwUsage('--republish requires --retry.')
-      if (options.relayOnly !== true) await ensureTrustedAuthedEngineUrl()
+      // The daemon sends the result to the mint and the relays. It does not contact the engine.
       if (options.retry === true) {
         const params = {
           conditionId: options.conditionId,
-          ...(options.relayOnly === true ? { relayOnly: true } : {}),
           ...(options.republish === true ? { republish: true } : {}),
         }
         if (globalDryRun) {
@@ -995,7 +993,6 @@ function registerMarketCommand(program: Command): Command {
         const params = {
           conditionId: options.conditionId,
           outcome: options.outcome,
-          ...(options.relayOnly === true ? { relayOnly: true } : {}),
           ...(options.explanation === undefined
             ? {}
             : { explanation: await readOracleExplanationOption(options.explanation) }),
@@ -1063,7 +1060,6 @@ interface MarketCloseOptions {
   outcome?: string
   explanation?: string
   retry?: boolean
-  relayOnly?: boolean
   republish?: boolean
 }
 

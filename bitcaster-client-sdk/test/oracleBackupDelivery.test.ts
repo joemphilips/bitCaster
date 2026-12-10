@@ -743,7 +743,7 @@ test('terminal backup follows verified engine evidence without a relay copy', as
   })
   assert.equal(status.publication.state, 'terminal')
   assert.equal(status.publication.relayPublished, false)
-  assert.equal(status.publication.engineSynchronized, true)
+  assert.equal(status.publication.mintRecorded, true)
   const signedOnly = { ...engineOnly, engineEvidence: null }
   assert.throws(
     () =>

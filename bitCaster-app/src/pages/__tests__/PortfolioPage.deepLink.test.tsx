@@ -32,7 +32,7 @@ vi.mock("../usePortfolioState", async () => {
   };
 });
 vi.mock("@/hooks/useLikedMarkets", () => ({
-  useLikedMarkets: () => ({ markets: [], loading: false, error: null }),
+  useLikedMarkets: () => ({ markets: [], loading: false, error: false, refetch: vi.fn() }),
 }));
 vi.mock("@/stores/settings", () => {
   const state = {
@@ -80,6 +80,7 @@ vi.mock("@/components/deposit-withdraw/DepositWithdrawOverlay", () => ({
 vi.mock("@/components/shared/WalletSetupModal", () => ({ WalletSetupModal: () => null }));
 
 import { PortfolioPage } from "../PortfolioPage";
+import { useLoginDialogStore } from "@/stores/loginDialog";
 
 function position(outcome: string, status: Position["status"], title: string): Position {
   return {
@@ -225,5 +226,19 @@ describe("Portfolio position deep link", () => {
 
     expect(screen.getByRole("tab", { name: /Active/ })).toHaveAttribute("aria-selected", "true");
     expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+});
+
+describe("Portfolio Connect Nostr", () => {
+  it("opens the app login dialog and stays on the Portfolio route", async () => {
+    const user = userEvent.setup();
+    useLoginDialogStore.setState({ isOpen: false });
+    renderAt("/portfolio");
+
+    await user.click(screen.getByRole("button", { name: "Connect Nostr" }));
+
+    expect(useLoginDialogStore.getState().isOpen).toBe(true);
+    expect(screen.getByRole("tab", { name: "Positions" })).toBeInTheDocument();
+    useLoginDialogStore.setState({ isOpen: false });
   });
 });

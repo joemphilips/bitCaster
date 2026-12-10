@@ -1,5 +1,6 @@
 import type { Fund } from "@/types/portfolio";
 import { Coins } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { InlineAmount } from "@/components/shared/InlineAmount";
 
 interface FundRowProps {
@@ -11,6 +12,7 @@ interface FundRowProps {
 }
 
 export function FundRow({ fund, provisional = false, busy = false }: FundRowProps) {
+  const { t } = useTranslation();
   const mintHostname = new URL(fund.mintUrl).hostname;
 
   return (
@@ -22,7 +24,9 @@ export function FundRow({ fund, provisional = false, busy = false }: FundRowProp
 
       {/* Info */}
       <div className="flex-1 min-w-0">
-        <p className="text-sm font-medium text-slate-900 dark:text-white">Sats</p>
+        <p className="text-sm font-medium text-slate-900 dark:text-white">
+          {t("portfolio.fundSats")}
+        </p>
         <p className="text-xs font-mono text-slate-400 dark:text-slate-500 truncate">
           {mintHostname}
         </p>

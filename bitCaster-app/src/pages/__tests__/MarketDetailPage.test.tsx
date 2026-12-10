@@ -422,6 +422,17 @@ vi.mock("@/lib/canonicalSellHoldings", async () => {
   };
 });
 
+// The login dialog has its own tests. Here a stub reports one completed login.
+vi.mock("@/components/login/LoginModal", () => ({
+  LoginModal: ({ onLoggedIn }: { onLoggedIn: () => void }) => (
+    <div role="dialog" aria-label="Log in">
+      <button type="button" onClick={onLoggedIn}>
+        Finish test login
+      </button>
+    </div>
+  ),
+}));
+
 vi.mock("@/lib/identityOps", () => ({
   createImplicitWalletAndNostrIdentity: mocks.createImplicitWalletAndNostrIdentity,
   resolveCreatorPubkey: () => "funding-test-subject",
@@ -5203,12 +5214,14 @@ describe("MarketDetailPage live market status", () => {
     await screen.findByTestId("fok-preview-ready");
     const callsBefore = previewCallsBeforeSetup();
     fireEvent.click(screen.getByTestId("trade-confirm"));
-    expect(
-      await screen.findByRole("heading", { name: "Do you have a Nostr account?" }),
-    ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "No, create one for me" }));
+    const login = await screen.findByRole("dialog", { name: "Log in" });
+    expect(mocks.createImplicitWalletAndNostrIdentity).not.toHaveBeenCalled();
+    fireEvent.click(within(login).getByRole("button", { name: "Finish test login" }));
 
+    // The login closes, and the funnel creates the wallet for the new identity.
     await waitFor(() => expect(previewCallsBeforeSetup()).toBeGreaterThan(callsBefore));
+    expect(screen.queryByRole("dialog", { name: "Log in" })).not.toBeInTheDocument();
+    expect(mocks.createImplicitWalletAndNostrIdentity).toHaveBeenCalledOnce();
     expect(
       screen.queryByText(
         "Trading identity changed. Review the new price preview and confirm again.",

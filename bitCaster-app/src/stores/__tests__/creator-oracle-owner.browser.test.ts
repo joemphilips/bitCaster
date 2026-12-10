@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   createCreatorMarketsStore,
   creatorOraclePublicationStore,
@@ -20,6 +20,7 @@ import { publishBrowserOracleOutcome } from "@/lib/oracleAttestation";
 import { useSettingsStore } from "@/stores/settings";
 import { resetKormir } from "@/lib/kormir";
 import { publicCreatorMarket } from "@/lib/nip78CreatorMarkets";
+import { mintConditionRecordFixture } from "@/test/mintConditionRecordFixture";
 
 const tabs: Window[] = [];
 beforeEach(() => {
@@ -30,6 +31,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   for (const tab of tabs.splice(0)) tab.close();
+  vi.unstubAllGlobals();
 });
 
 /** Separate same-origin browsing contexts have independent modules and caches. */
@@ -286,16 +288,18 @@ it("keeps independent-tab signing outside an in-progress encrypted stage write",
   let signing: ReturnType<typeof publishBrowserOracleOutcome>;
   try {
     await providerBarrier(entered.promise, "stage write");
+    // The mint has no result. The engine is down, so the result stays unpublished.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("{}", { status: 503 })),
+    );
     signing = publishBrowserOracleOutcome(
       f.record.conditionId,
       "YES",
       undefined,
       [],
       signingOwner,
-      async () => {
-        throw new Error("Relay-only signing cannot read the engine.");
-      },
-      { engineDelivery: "relay-only" },
+      async () => mintConditionRecordFixture(f.record.conditionId, f.prepared.artifactHex),
     );
     await providerBarrier(queued.promise, "signing lock");
     expect((await owner.getState().readOraclePublication(f.record.conditionId)) === null).toBe(

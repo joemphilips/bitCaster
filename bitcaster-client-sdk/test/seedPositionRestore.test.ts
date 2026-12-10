@@ -253,7 +253,6 @@ test('finds the highest signed counter in each probe window', async () => {
     blindedSecret(late, SEED_POSITION_PROBE_COUNTERS + 2),
   ])
   const requests: SerializedBlindedMessage[][] = []
-  let yields = 0
 
   const highest = await probeSeedRestoreKeysets({
     seed: SEED,
@@ -264,9 +263,6 @@ test('finds the highest signed counter in each probe window', async () => {
     })),
     restore: fakeRestore(signed, requests),
     maxOutputsPerRequest: 200,
-    yieldControl: async () => {
-      yields += 1
-    },
   })
 
   assert.deepEqual(Object.fromEntries(highest), { [held]: 5, [empty]: null, [late]: null })
@@ -274,23 +270,10 @@ test('finds the highest signed counter in each probe window', async () => {
     requests.map((request) => request.length),
     [200, 184],
   )
-  assert.ok(yields >= 6)
   // A probe output carries only a keyset id, an amount, and a blinded secret.
   for (const output of requests.flat()) {
     assert.deepEqual(Object.keys(output).sort(), ['B_', 'amount', 'id'])
   }
-})
-
-test('probes a window above a local cursor', async () => {
-  const used = keysetId('44')
-  const requests: SerializedBlindedMessage[][] = []
-  const highest = await probeSeedRestoreKeysets({
-    seed: SEED,
-    targets: [{ keysetId: used, start: 40, count: 100 }],
-    restore: fakeRestore(new Set([blindedSecret(used, 39), blindedSecret(used, 77)]), requests),
-  })
-  assert.equal(highest.get(used), 77)
-  assert.equal(requests.flat().length, 100)
 })
 
 test('refuses a foreign NUT-09 response', async () => {

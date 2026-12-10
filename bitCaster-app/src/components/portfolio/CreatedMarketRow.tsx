@@ -208,7 +208,7 @@ export function CreatedMarketRow({
           )}
           {market.creatorFeePercent !== null && market.creatorFeePercent > 0 && (
             <div className="text-xs text-slate-400 dark:text-slate-500">
-              {market.creatorFeePercent}% fee
+              {t("portfolio.creatorFeePercent", { percent: market.creatorFeePercent })}
             </div>
           )}
         </div>

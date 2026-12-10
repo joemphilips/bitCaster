@@ -27,6 +27,22 @@ describe("AddMintForm", () => {
     expect(screen.queryByTestId("add-mint-url-input")).not.toBeInTheDocument();
   });
 
+  it.each([
+    ["mint.example.com", "https://mint.example.com"],
+    ["mint.example.com:3338/path", "https://mint.example.com:3338/path"],
+    ["http://localhost:8085", "http://localhost:8085"],
+  ])("adds https:// to a bare host: %s", async (typed, expected) => {
+    const user = userEvent.setup();
+    const onAddMint = vi.fn().mockResolvedValue(undefined);
+    render(<AddMintForm onAddMint={onAddMint} />);
+
+    await user.click(screen.getByTestId("add-mint-trigger"));
+    await user.type(screen.getByTestId("add-mint-url-input"), typed);
+    await user.click(screen.getByTestId("add-mint-submit"));
+
+    expect(onAddMint).toHaveBeenCalledWith(expected);
+  });
+
   it("shows a localized connection error, not the raw error text, and stays expanded", async () => {
     const user = userEvent.setup();
     const onAddMint = vi

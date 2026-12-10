@@ -2,6 +2,7 @@ import { X, Copy, Check, Loader2 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { formatAmount } from "@/lib/formatAmount";
 
 interface PaymentRequestDisplayProps {
   paymentRequestEncoded: string;
@@ -66,7 +67,7 @@ export function PaymentRequestDisplay({
         {/* Amount */}
         {amountSats !== undefined && amountSats > 0 && (
           <div className="mt-6 text-2xl font-bold text-white font-mono">
-            ₿{amountSats.toLocaleString()}
+            {formatAmount(Math.round(amountSats * 1_000), "sat")}
           </div>
         )}
 

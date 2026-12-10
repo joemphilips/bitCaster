@@ -382,18 +382,31 @@ export async function findBrowserDurableOutgoingCashuTransferByRecipientBinding(
   return rows.length === 0 ? null : decodeOutgoingRow(scope.scopeId, rows[0]!);
 }
 
-/** Read one retained bearer transfer for an explicit withdrawal surface only. */
+/** Every wallet withdrawal transfer id starts with this prefix. */
+export const BEARER_WITHDRAWAL_TRANSFER_PREFIX = "bearer-withdrawal:";
+
+/**
+ * Read one retained bearer withdrawal for an explicit withdrawal surface only.
+ * A `prepared` row is a send that stopped before the mint returned its token.
+ */
 export async function findBrowserDurableOutgoingBearerTransfer(input: {
   readonly mintUrl: string;
   readonly context: BrowserDurableOutgoingCashuContext;
 }): Promise<DurableOutgoingCashuTransfer | null> {
   const scope = browserWalletScope(input.context.seed);
   input.context.requireCapturedProfile();
+  // Other products also send bearer tokens, for example a registration fee.
+  // The withdrawal surface must not show or reclaim them.
   const rows = await (input.context.database ?? db).outgoingCashuTransfers
     .where("[scopeId+bearerMintUrl+localAuthorityState+transferId]")
     .between(
-      [scope.scopeId, input.mintUrl, "nonterminal", ""],
-      [scope.scopeId, input.mintUrl, "nonterminal", CURSOR_HIGH],
+      [scope.scopeId, input.mintUrl, "nonterminal", BEARER_WITHDRAWAL_TRANSFER_PREFIX],
+      [
+        scope.scopeId,
+        input.mintUrl,
+        "nonterminal",
+        BEARER_WITHDRAWAL_TRANSFER_PREFIX + CURSOR_HIGH,
+      ],
       true,
       true,
     )
@@ -402,18 +415,43 @@ export async function findBrowserDurableOutgoingBearerTransfer(input: {
     .toArray();
   if (rows.length > 1) throw new Error("browser bearer withdrawal resume is ambiguous");
   const found = rows.length === 0 ? null : decodeOutgoingRow(scope.scopeId, rows[0]!);
-  if (
-    found !== null &&
-    (found.deliveryIntent.policy !== "bearer-spend-classification" ||
-      found.token === null ||
-      (found.deliveryState !== "delivery-pending" &&
-        found.deliveryState !== "bearer-partial" &&
-        found.deliveryState !== "reclaim-prepared"))
-  ) {
+  if (found !== null && !isResumableBearerWithdrawal(found)) {
     throw new Error("browser bearer withdrawal resume row is foreign");
   }
   input.context.requireCapturedProfile();
   return found;
+}
+
+function isResumableBearerWithdrawal(transfer: DurableOutgoingCashuTransfer): boolean {
+  if (transfer.deliveryIntent.policy !== "bearer-spend-classification") return false;
+  switch (transfer.deliveryState) {
+    case "prepared":
+      return transfer.token === null;
+    case "delivery-pending":
+    case "bearer-partial":
+    case "reclaim-prepared":
+      return transfer.token !== null;
+    default:
+      return false;
+  }
+}
+
+/** True while any bearer token of the mint, of any product, is not finished. */
+export async function hasBrowserNonterminalBearerTransfer(input: {
+  readonly scopeId: string;
+  readonly mintUrl: string;
+  readonly database?: BitcasterDB;
+}): Promise<boolean> {
+  const count = await (input.database ?? db).outgoingCashuTransfers
+    .where("[scopeId+bearerMintUrl+localAuthorityState+transferId]")
+    .between(
+      [input.scopeId, input.mintUrl, "nonterminal", ""],
+      [input.scopeId, input.mintUrl, "nonterminal", CURSOR_HIGH],
+      true,
+      true,
+    )
+    .count();
+  return count > 0;
 }
 
 /** Persist one complete bearer proof-state classification without mint mutation. */

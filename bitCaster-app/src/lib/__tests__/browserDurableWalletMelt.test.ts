@@ -21,6 +21,7 @@ import { bytesToHex } from "@noble/curves/utils.js";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import {
   meltBrowserDurableWallet,
+  hasBrowserWalletMeltInProgress,
   recoverBrowserDurableWalletMeltsInPass,
   type BrowserDurableWalletMeltContext,
   type BrowserDurableWalletMeltWallet,
@@ -36,6 +37,7 @@ import {
   BrowserDurableCustodyAdapter,
 } from "../../stores/durable-custody-db";
 import Dexie from "dexie";
+import { DurableWalletMeltUnsettledError } from "@bitcaster/client-sdk/durableWalletMelt";
 import { createSpeculativeCounterTranscript } from "@bitcaster/client-sdk/speculativeCounterTranscript";
 import {
   serializeDurableWalletMeltOperation,
@@ -51,6 +53,7 @@ import { browserWalletScope } from "../browserCtfRangeOrderSource";
 
 import { BrowserWalletCounterDexieStore } from "../../stores/browser-wallet-counter-db";
 import { browserWalletDatabaseName } from "../browserWalletProfile";
+import { useActivityLogStore } from "../../stores/activity-log";
 const privateDraft = vi.hoisted(() => ({
   create: undefined as
     | undefined
@@ -80,6 +83,7 @@ let testClock = Date.now();
 
 afterEach(async () => {
   vi.unstubAllEnvs();
+  useActivityLogStore.getState().clear();
   for (const database of databases.splice(0)) {
     database.close();
     await database.delete();
@@ -247,6 +251,12 @@ describe("browser durable wallet melt", () => {
     const preview = meltPreview(quote, input, change);
     const wallet = meltWallet(preview, { state: "PAID", change: [change] });
     vi.mocked(wallet.completeMelt).mockRejectedValueOnce(new Error("lost melt response"));
+    // The status read after the lost response finds the payment still pending.
+    vi.mocked(wallet.checkMeltQuote).mockResolvedValueOnce({
+      quote: quote.quote,
+      state: "PENDING",
+      change: [],
+    });
 
     await expect(
       meltBrowserDurableWallet({
@@ -270,8 +280,184 @@ describe("browser durable wallet melt", () => {
     ).resolves.toMatchObject({ paid: true, change: [change] });
     expect(wallet.prepareMelt).toHaveBeenCalledOnce();
     expect(wallet.completeMelt).toHaveBeenCalledOnce();
-    expect(wallet.checkMeltQuote).toHaveBeenCalledOnce();
+    expect(wallet.checkMeltQuote).toHaveBeenCalledTimes(2);
     expect(wallet.createMeltChangeProofs).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a paid melt pending when its change cannot be staged", async () => {
+    const database = createDatabase();
+    const input = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "stage-input", 7n));
+    const change = proofForOutput(OutputData.createSingleData(1, KEYSET_ID, "stage-change", 11n));
+    await seedInput(database, input);
+    const quote = meltQuote("quote-stage-fault");
+    const preview = meltPreview(quote, input, change);
+    const wallet = meltWallet(preview, { state: "PAID", change: [change] });
+    const faults: { value?: "before-commit"; phase?: "stage" } = {
+      value: "before-commit",
+      phase: "stage",
+    };
+    const run = () =>
+      meltBrowserDurableWallet({
+        quote,
+        mintUrl: MINT,
+        proofs: [input],
+        wallet,
+        context: meltContext(database, faults),
+      });
+
+    // The mint answered PAID. A local write failure must not read as a payment
+    // that never started, because a second payment would pay twice.
+    await expect(run()).rejects.toBeInstanceOf(DurableWalletMeltUnsettledError);
+    expect((await database.custodyProofs.toArray())[0]?.selectability).toBe("locked");
+    expect(await hasBrowserWalletMeltInProgress(browserWalletScope(SEED).scopeId, database)).toBe(
+      true,
+    );
+
+    faults.value = undefined;
+    await expect(run()).resolves.toEqual({ paid: true, change: [change] });
+    expect(wallet.completeMelt).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a persisted melt pending when its saved authority cannot be read", async () => {
+    const database = createDatabase();
+    const input = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "lost-input", 7n));
+    await seedInput(database, input);
+    const quote = meltQuote("quote-lost-authority");
+    const wallet = meltWallet(meltPreview(quote, input), { state: "PENDING", change: [] });
+    const run = () =>
+      meltBrowserDurableWallet({
+        quote,
+        mintUrl: MINT,
+        proofs: [input],
+        wallet,
+        context: meltContext(database),
+      });
+    await expect(run()).rejects.toBeInstanceOf(DurableWalletMeltUnsettledError);
+
+    await database.custodyArtifacts.clear();
+    await expect(run()).rejects.toBeInstanceOf(DurableWalletMeltUnsettledError);
+    expect(wallet.completeMelt).toHaveBeenCalledOnce();
+  });
+
+  it("returns a final melt result when the owner lease release fails", async () => {
+    const database = createDatabase();
+    const input = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "lease-input", 7n));
+    await seedInput(database, input);
+    const quote = meltQuote("quote-lease");
+    const wallet = meltWallet(meltPreview(quote, input), { state: "PAID", change: [] });
+    const release = vi
+      .spyOn(BrowserDurableCustodyAdapter.prototype, "releaseScope")
+      .mockRejectedValueOnce(new Error("lease write failed"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await expect(
+        meltBrowserDurableWallet({
+          quote,
+          mintUrl: MINT,
+          proofs: [input],
+          wallet,
+          context: meltContext(database),
+        }),
+      ).resolves.toEqual({ paid: true, change: [] });
+    } finally {
+      release.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it("finishes a lost response from a paid quote status without a second request", async () => {
+    const database = createDatabase();
+    const input = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "status-input", 7n));
+    const change = proofForOutput(OutputData.createSingleData(1, KEYSET_ID, "status-change", 11n));
+    await seedInput(database, input);
+    const quote = meltQuote("quote-status");
+    const preview = meltPreview(quote, input, change);
+    const wallet = meltWallet(preview, { state: "PAID", change: [change] });
+    vi.mocked(wallet.completeMelt).mockRejectedValueOnce(new Error("lost melt response"));
+
+    await expect(
+      meltBrowserDurableWallet({
+        quote,
+        mintUrl: MINT,
+        proofs: [input],
+        wallet,
+        context: meltContext(database),
+      }),
+    ).resolves.toEqual({ paid: true, change: [change] });
+    expect(wallet.completeMelt).toHaveBeenCalledOnce();
+    expect(wallet.checkMeltQuote).toHaveBeenCalledOnce();
+    expect(await database.proofs.get(input.secret)).toBeUndefined();
+  });
+
+  it("releases once after a payment failure answer and never sends the melt again", async () => {
+    const database = createDatabase();
+    const input = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "failed-input", 7n));
+    await seedInput(database, input);
+    const quote = meltQuote("quote-failed");
+    const preview = meltPreview(quote, input);
+    const wallet = meltWallet(preview, { state: "UNPAID", change: [] });
+    vi.mocked(wallet.completeMelt).mockRejectedValue(
+      new MintOperationError(20004, "Lightning payment failed"),
+    );
+
+    await expect(
+      meltBrowserDurableWallet({
+        quote,
+        mintUrl: MINT,
+        proofs: [input],
+        wallet,
+        context: meltContext(database),
+      }),
+    ).resolves.toEqual({ paid: false, unpaidReason: "payment-failed", change: [] });
+    expect((await database.custodyProofs.toArray())[0]?.selectability).toBe("selectable");
+    expect((await database.custodyOperations.toArray())[0]?.record.operation.state).toBe("aborted");
+
+    for (let pass = 0; pass < 2; pass += 1) {
+      await expect(
+        recoverBrowserDurableWalletMeltsInPass({
+          walletForMint: async () => wallet,
+          context: meltContext(database),
+        }),
+      ).resolves.toEqual({ pending: 0, hasMore: false, nextCursor: null });
+    }
+    expect(wallet.completeMelt).toHaveBeenCalledOnce();
+    expect(wallet.checkMeltQuote).toHaveBeenCalledOnce();
+  });
+
+  it("reads an unsettled melt as in progress until recovery settles it", async () => {
+    const database = createDatabase();
+    const scopeId = browserWalletScope(SEED).scopeId;
+    const input = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "progress-input", 7n));
+    await seedInput(database, input);
+    const quote = meltQuote("quote-progress");
+    const preview = meltPreview(quote, input);
+    const wallet = meltWallet(preview, { state: "UNPAID", change: [] });
+    vi.mocked(wallet.completeMelt).mockRejectedValueOnce(new Error("lost melt response"));
+    vi.mocked(wallet.checkMeltQuote).mockResolvedValueOnce({
+      quote: quote.quote,
+      state: "PENDING",
+      change: [],
+    });
+    expect(await hasBrowserWalletMeltInProgress(scopeId, database)).toBe(false);
+
+    await expect(
+      meltBrowserDurableWallet({
+        quote,
+        mintUrl: MINT,
+        proofs: [input],
+        wallet,
+        context: meltContext(database),
+      }),
+    ).rejects.toThrow("lost melt response");
+    // A reload keeps only the durable operation.
+    expect(await hasBrowserWalletMeltInProgress(scopeId, database)).toBe(true);
+    expect(await hasBrowserWalletMeltInProgress("another-scope", database)).toBe(false);
+
+    await recoverBrowserDurableWalletMeltsInPass({
+      walletForMint: async () => wallet,
+      context: meltContext(database),
+    });
+    expect(await hasBrowserWalletMeltInProgress(scopeId, database)).toBe(false);
   });
 
   it("releases canonical inputs only for a definite unpaid response", async () => {
@@ -379,6 +565,12 @@ describe("browser durable wallet melt", () => {
     const preview = meltPreview(quote, input, change);
     const firstWallet = meltWallet(preview, { state: "PAID", change: [change] });
     vi.mocked(firstWallet.completeMelt).mockRejectedValueOnce(new Error("lost melt response"));
+    // The status read after the lost response finds the payment still pending.
+    vi.mocked(firstWallet.checkMeltQuote).mockResolvedValueOnce({
+      quote: quote.quote,
+      state: "PENDING",
+      change: [],
+    });
 
     await expect(
       meltBrowserDurableWallet({
@@ -428,6 +620,12 @@ describe("browser durable wallet melt", () => {
 
     const uncertainWallet = meltWallet(preview, { state: "PAID", change: [change] });
     vi.mocked(uncertainWallet.completeMelt).mockRejectedValueOnce(new Error("lost melt response"));
+    // The status read after the lost response finds the payment still pending.
+    vi.mocked(uncertainWallet.checkMeltQuote).mockResolvedValueOnce({
+      quote: quote.quote,
+      state: "PENDING",
+      change: [],
+    });
     await expect(
       meltBrowserDurableWallet({
         quote,
@@ -476,6 +674,12 @@ describe("browser durable wallet melt", () => {
     const preview = meltPreview(quote, input);
     const firstWallet = meltWallet(preview, { state: "PAID", change: [] });
     vi.mocked(firstWallet.completeMelt).mockRejectedValueOnce(new Error("lost melt response"));
+    // The status read after the lost response finds the payment still pending.
+    vi.mocked(firstWallet.checkMeltQuote).mockResolvedValueOnce({
+      quote: quote.quote,
+      state: "PENDING",
+      change: [],
+    });
     await expect(
       meltBrowserDurableWallet({
         quote,
@@ -508,6 +712,12 @@ describe("browser durable wallet melt", () => {
     const preview = meltPreview(quote, input, change);
     const firstWallet = meltWallet(preview, { state: "PAID", change: [change] });
     vi.mocked(firstWallet.completeMelt).mockRejectedValueOnce(new Error("already paid"));
+    // The status read after the lost response finds the payment still pending.
+    vi.mocked(firstWallet.checkMeltQuote).mockResolvedValueOnce({
+      quote: quote.quote,
+      state: "PENDING",
+      change: [],
+    });
     await expect(
       meltBrowserDurableWallet({
         quote,
@@ -532,6 +742,22 @@ describe("browser durable wallet melt", () => {
     expect(recoveryWallet.checkMeltQuote).toHaveBeenCalledTimes(2);
     expect(recoveryWallet.completeMelt).toHaveBeenCalledOnce();
     expect(recoveryWallet.createMeltChangeProofs).toHaveBeenCalledOnce();
+    // The payment settled through recovery. History gets exactly one row.
+    const rows = useActivityLogStore.getState().items;
+    expect(rows).toEqual([
+      expect.objectContaining({
+        walletId: browserWalletScope(SEED).walletId,
+        type: "withdrawal",
+        amountSubunits: 1,
+        status: "completed",
+        lightningInvoice: null,
+      }),
+    ]);
+    await recoverBrowserDurableWalletMeltsInPass({
+      walletForMint: async () => recoveryWallet,
+      context: meltContext(database),
+    });
+    expect(useActivityLogStore.getState().items).toHaveLength(1);
     expect(await database.proofs.get(input.secret)).toBeUndefined();
     expect(await database.proofs.get(change.secret)).toEqual(
       expect.objectContaining({ mintUrl: MINT, unit: "msat", amount: 1 }),
@@ -548,6 +774,12 @@ describe("browser durable wallet melt", () => {
     const preview = meltPreview(quote, input);
     const firstWallet = meltWallet(preview, { state: "PAID", change: [] });
     vi.mocked(firstWallet.completeMelt).mockRejectedValueOnce(new Error("lost melt response"));
+    // The status read after the lost response finds the payment still pending.
+    vi.mocked(firstWallet.checkMeltQuote).mockResolvedValueOnce({
+      quote: quote.quote,
+      state: "PENDING",
+      change: [],
+    });
     await expect(
       meltBrowserDurableWallet({
         quote,

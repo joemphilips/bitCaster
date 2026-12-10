@@ -12,6 +12,9 @@ import {
  * SDK rule decides when an empty holdings list is final.
  */
 
+/** The Settings section that holds "Replace Wallet", which takes a seed phrase. */
+export const SEED_RESTORE_SETTINGS_HREF = "/settings?category=cashu";
+
 /** The text group of a pending recovery. */
 export type WalletRecoveryPendingText = "recovering" | "waitingForMint" | "resumesAt";
 
@@ -116,7 +119,6 @@ function pendingDisplay(
   switch (reason) {
     case "operation":
     case "scan-continues":
-    case "probe-due":
       return { state: "pending", text: "recovering", retryAtMs: null };
     case "proof-pending":
     case "operation-wait":

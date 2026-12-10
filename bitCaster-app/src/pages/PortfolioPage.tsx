@@ -7,6 +7,7 @@ import { WalletSetupModal } from "@/components/shared/WalletSetupModal";
 import { NativeDialog } from "@/components/shared/NativeDialog";
 import { usePortfolioState } from "./usePortfolioState";
 import { useSettingsStore } from "@/stores/settings";
+import { useLoginDialogStore } from "@/stores/loginDialog";
 import { useActivityLogStore } from "@/stores/activity-log";
 import { useWalletStore } from "@/stores/wallet";
 import { claimPortfolioPosition } from "@/lib/browserPortfolioClaim";
@@ -36,7 +37,8 @@ const CLAIM_FAILURE_TRANSLATION_KEYS = {
   "profile-ownership": "portfolio.claimFailureProfileOwnership",
   "counter-readiness": "portfolio.claimFailureCounterReadiness",
   "keyset-authority": "portfolio.claimFailureKeysetAuthority",
-  "attestation-lookup": "portfolio.claimFailureAttestationLookup",
+  "result-unrecorded": "portfolio.claimFailureResultUnrecorded",
+  "result-unavailable": "portfolio.claimFailureResultUnavailable",
   "persisted-recovery": "portfolio.claimFailurePersistedRecovery",
   "mint-refusal": "portfolio.claimFailureMintRefusal",
   "unknown-mint-result": "portfolio.claimFailureUnknownMintResult",
@@ -511,9 +513,7 @@ export function PortfolioPage() {
     [state],
   );
 
-  const handleConnectNostr = useCallback(() => {
-    navigate("/settings?category=nostr");
-  }, [navigate]);
+  const handleConnectNostr = useLoginDialogStore((s) => s.openLogin);
 
   const nostrConnectionStatus = useSettingsStore((s) => s.signerConnectionStatus);
   const nostrProfileFetchStatus = useSettingsStore((s) => s.nostrProfileFetchStatus);
@@ -530,6 +530,7 @@ export function PortfolioPage() {
           nostrConnectionStatus === "connected" ? nostrProfileFetchStatus : undefined
         }
         plChartData={state.plChartData}
+        plChartLoading={state.plChartLoading}
         stats={state.stats}
         positions={state.positions}
         funds={state.funds}

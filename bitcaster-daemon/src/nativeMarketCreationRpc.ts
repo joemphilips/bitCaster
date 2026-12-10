@@ -101,7 +101,8 @@ async function runNativeMarketCreationCommand(
               chosenOutcome: record.chosenOutcome,
               attestationPrepared: record.attestation !== null,
               relayPublished: record.relayPublished,
-              engineSynchronized: record.engineEvidence !== null,
+              // The native resolution saves the evidence of the mint record in `engineEvidence`.
+              mintRecorded: record.engineEvidence !== null,
               explanationPrepared: record.explanationEventJson !== null,
               explanationDraftSaved: record.explanationDraft !== null,
               explanationRelayPublished: record.explanationRelayPublished,

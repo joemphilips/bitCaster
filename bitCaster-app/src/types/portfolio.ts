@@ -256,6 +256,9 @@ export interface PortfolioProps {
   /** Estimated portfolio-value history for each time range */
   plChartData: PLChartData;
 
+  /** The selected range's history is loading. Only the chart shows it. */
+  plChartLoading?: boolean;
+
   /** Portfolio statistics */
   stats: PortfolioStats;
 

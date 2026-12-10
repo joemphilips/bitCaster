@@ -35,11 +35,7 @@ import {
   importBrowserOracleBackup,
   importBrowserOracleBackupEnvelope,
 } from "../browserOracleBackup";
-import {
-  oracleEventToWire,
-  publishBrowserOracleOutcome,
-  retainedOracleAuthority,
-} from "../oracleAttestation";
+import { oracleEventToWire, publishBrowserOracleOutcome } from "../oracleAttestation";
 import {
   createBrowserOracleBackupDeliveryAdapters,
   deliverBrowserOracleBackup,
@@ -49,6 +45,10 @@ import {
 import { runBrowserOracleRecoveryPass } from "../browserOracleRecovery";
 import { listBrowserOracleBackups, restoreBrowserOracleBackup } from "../browserOracleBackupAccess";
 import { publicCreatorMarket } from "../nip78CreatorMarkets";
+import {
+  mintConditionRecordFixture,
+  mintRecordedAttestationFixture,
+} from "@/test/mintConditionRecordFixture";
 
 const oracleNetwork = vi.hoisted(() => ({ publish: vi.fn() }));
 vi.mock("../oracleRelayTransport", async (original) => ({
@@ -476,9 +476,6 @@ it("publishes restored encrypted authority with the original Nostr key through t
   await importBrowserOracleBackupEnvelope(encrypted, "wss://source.example", owner);
   resetKormir();
   const reopened = createCreatorMarketsStore();
-  const publicAuthority = await retainedOracleAuthority(f.binding, {
-    announcementTlvHex: f.prepared.artifactHex,
-  });
   const network = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
     Response.json({}),
   );
@@ -490,22 +487,16 @@ it("publishes restored encrypted authority with the original Nostr key through t
     [],
     reopened,
     async () => {
-      // The controlled engine is initially unresolved, then reports the submitted event.
-      if (network.mock.calls.length === 0) return null;
+      // The controlled mint has no result until the engine forwards the submitted event.
+      if (network.mock.calls.length === 0)
+        return mintConditionRecordFixture(f.record.conditionId, f.prepared.artifactHex);
       const publication = await reopened.getState().readOraclePublication(f.record.conditionId);
       if (!publication?.attestation) throw new Error("Signed attestation required.");
-      return {
-        conditionId: f.record.conditionId,
-        attestedOutcome: "YES",
-        oracleWitness: {},
-        registeredAuthority: {
-          eventId: f.record.oracleEventId,
-          outcomes: ["YES", "NO"],
-          threshold: 1,
-          oracles: publicAuthority.oracles,
-        },
-        attestationEvent: oracleEventToWire(publication.attestation.eventJson),
-      };
+      return mintConditionRecordFixture(
+        f.record.conditionId,
+        f.prepared.artifactHex,
+        mintRecordedAttestationFixture(publication.attestation.attestationHex),
+      );
     },
   );
   expect(result.failures).toHaveLength(0);
@@ -655,14 +646,8 @@ it.each([
     vi.stubGlobal("fetch", network);
     try {
       await expect(
-        publishBrowserOracleOutcome(
-          f.record.conditionId,
-          "NO",
-          undefined,
-          [],
-          owner,
-          async () => null,
-          { engineDelivery: "relay-only" },
+        publishBrowserOracleOutcome(f.record.conditionId, "NO", undefined, [], owner, async () =>
+          mintConditionRecordFixture(f.record.conditionId, f.prepared.artifactHex),
         ),
       ).rejects.toThrow("Complete the oracle backup import before signing.");
       expect(prepare).not.toHaveBeenCalled();
@@ -731,9 +716,6 @@ it.each([true, false])(
     const imported = await owner.getState().readOracleOwner(f.record.conditionId);
     if (imported?.kind !== "imported") throw new Error("Imported metadata required.");
     expect(imported.oracle.importComplete).toBe(complete);
-    const publicAuthority = await retainedOracleAuthority(f.binding, {
-      announcementTlvHex: f.prepared.artifactHex,
-    });
     useSettingsStore.setState({ nostrSignerMode: "none", nsecSecret: null });
     vi.mocked(prepareBrowserOracleMutation).mockClear();
     const network = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
@@ -746,18 +728,12 @@ it.each([true, false])(
       undefined,
       ["wss://current.example"],
       owner,
-      async () => ({
-        conditionId: f.record.conditionId,
-        attestedOutcome: "YES",
-        oracleWitness: {},
-        registeredAuthority: {
-          eventId: f.record.oracleEventId,
-          outcomes: ["YES", "NO"],
-          threshold: 1,
-          oracles: publicAuthority.oracles,
-        },
-        attestationEvent: oracleEventToWire(exact.eventJson),
-      }),
+      async () =>
+        mintConditionRecordFixture(
+          f.record.conditionId,
+          f.prepared.artifactHex,
+          mintRecordedAttestationFixture(exact.artifactHex),
+        ),
     );
     expect(result.failures).toHaveLength(0);
     expect(result.record.attestation?.eventJson === exact.eventJson).toBe(true);
@@ -996,7 +972,9 @@ it.each(["relay", "decode", "post-success", "post-failure"] as const)(
       return Response.json({});
     });
     vi.stubGlobal("fetch", network);
-    const read = vi.fn(async () => null);
+    const read = vi.fn(async () =>
+      mintConditionRecordFixture(f.record.conditionId, f.prepared.artifactHex),
+    );
     try {
       const pending = publishBrowserOracleOutcome(
         f.record.conditionId,
@@ -1053,7 +1031,9 @@ function engineOutagePublication(
     "fetch",
     vi.fn(async () => new Response("{}", { status: 503 })),
   );
-  const read = vi.fn(async () => null);
+  const read = vi.fn(async () =>
+    mintConditionRecordFixture(f.record.conditionId, f.prepared.artifactHex),
+  );
   return async (relays: "down" | "up") => {
     if (relays === "down")
       oracleNetwork.publish.mockRejectedValue(new Error("Controlled relay outage."));
@@ -1415,7 +1395,9 @@ it("cancels signerless exact retry after its issued relay acknowledgment without
     return JSON.parse(json).id;
   });
   const network = vi.fn();
-  const read = vi.fn(async () => null);
+  const read = vi.fn(async () =>
+    mintConditionRecordFixture(f.record.conditionId, f.prepared.artifactHex),
+  );
   vi.stubGlobal("fetch", network);
   const pending = publishBrowserOracleOutcome(
     f.record.conditionId,
@@ -1425,7 +1407,6 @@ it("cancels signerless exact retry after its issued relay acknowledgment without
     owner,
     read,
     {
-      engineDelivery: "synchronize",
       republishAttestation: true,
       requireCurrent() {
         if (!current) throw new Error("Oracle action cancelled.");

@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   AssetMonitoringAssetsResponse,
+  AssetMonitoringHistoryResponse,
   AssetMonitoringPortfolioResponse,
 } from "@bitcaster/client-sdk/assetMonitoring";
 import { computeAssetMonitoringOutcomeUniverseDigest } from "@bitcaster/client-sdk/assetMonitoring";
@@ -15,6 +16,10 @@ import type { ActivityItem, Fund, Position } from "@/types/portfolio";
 const mocks = vi.hoisted(() => ({
   getPortfolio: vi.fn(),
   getAssetMonitoringAssets: vi.fn(),
+  // A range history read that no test controls stays pending.
+  getAssetMonitoringHistory: vi.fn(
+    (): Promise<AssetMonitoringHistoryResponse> => new Promise(() => {}),
+  ),
   portfolioObservers: [] as Array<{
     onRefresh: () => void;
     onResync?: (token: string) => void;
@@ -139,6 +144,7 @@ vi.mock("@/lib/markets", () => ({
   createAuthenticatedBrowserEngineClient: () => ({
     getPortfolio: mocks.getPortfolio,
     getAssetMonitoringAssets: mocks.getAssetMonitoringAssets,
+    getAssetMonitoringHistory: mocks.getAssetMonitoringHistory,
   }),
 }));
 vi.mock("@/lib/marketHub", () => ({
@@ -587,6 +593,7 @@ describe("usePortfolioState monitoring facade", () => {
     vi.unstubAllGlobals();
     mocks.getPortfolio.mockReset();
     mocks.getAssetMonitoringAssets.mockReset();
+    mocks.getAssetMonitoringHistory.mockReset();
     mocks.readCustody.mockReset();
     mocks.activeScopeId = "custody:wallet:" + "a".repeat(64);
     mocks.portfolioObservers.length = 0;
@@ -1333,8 +1340,8 @@ describe("usePortfolioState monitoring facade", () => {
     const { result, rerender } = renderHook(() => usePortfolioState());
     await waitFor(() => expect(result.current.stats.totalValueKnown).toBe(true));
 
-    // The read for the new range fails, so the last complete display stays.
-    act(() => result.current.setSelectedTimeRange("1D"));
+    // The refresh read fails, so the last complete display stays.
+    act(() => publishPortfolioInvalidation({ walletId: activeWalletId }));
     await waitFor(() => expect(result.current.monitoring.error).toBe("unavailable"));
     expect(result.current.monitoring.retainingDisplay).toBe(true);
     mocks.positionSnapshot = (await mocks.localQueries.at(-2)!()) as PortfolioPositionSnapshot;
@@ -1735,7 +1742,7 @@ describe("usePortfolioState monitoring facade", () => {
     }
   });
 
-  it("cancels a building refresh when the timeframe changes", async () => {
+  it("reads the selected timeframe in a building refresh after a timeframe change", async () => {
     vi.useFakeTimers();
     try {
       mocks.getPortfolio
@@ -1750,6 +1757,7 @@ describe("usePortfolioState monitoring facade", () => {
         await vi.advanceTimersByTimeAsync(20_000);
       });
 
+      // A timeframe change does not cancel the building refresh of the scope.
       expect(mocks.getPortfolio).toHaveBeenCalledTimes(2);
       expect(mocks.getPortfolio).toHaveBeenLastCalledWith(
         {
@@ -2123,46 +2131,6 @@ describe("usePortfolioState monitoring facade", () => {
     }
   });
 
-  it("refreshes the active generation without waiting for an obsolete request", async () => {
-    const obsolete = deferred<AssetMonitoringPortfolioResponse>();
-    mocks.getPortfolio
-      .mockReturnValueOnce(obsolete.promise)
-      .mockResolvedValueOnce(portfolioResponse("1D"))
-      .mockResolvedValueOnce(portfolioResponse("1D"));
-    const { result } = renderHook(() => usePortfolioState());
-
-    await waitFor(() => expect(mocks.getPortfolio).toHaveBeenCalledTimes(1));
-    vi.useFakeTimers();
-    act(() => result.current.setSelectedTimeRange("1D"));
-    await act(async () => {});
-    expect(result.current.stats.totalValueSats).toBe(12_000);
-    act(() => {
-      publishPortfolioInvalidation({ walletId: activeWalletId });
-    });
-
-    expect(mocks.getPortfolio).toHaveBeenCalledTimes(3);
-    expect(mocks.getPortfolio.mock.calls[1]?.[1]?.aborted).toBe(false);
-    await act(async () => {});
-    vi.clearAllTimers();
-    vi.useRealTimers();
-
-    expect(mocks.getPortfolio.mock.calls.map(([input]) => input.timeframe)).toEqual([
-      "ALL",
-      "1D",
-      "1D",
-    ]);
-    expect(mocks.getPortfolio.mock.calls[0]?.[1]?.aborted).toBe(true);
-    await act(async () =>
-      obsolete.resolve({
-        ...portfolioResponse(),
-        summary: { ...portfolioResponse().summary, estimatedTotalValueMsat: 1 },
-      }),
-    );
-
-    expect(result.current.selectedTimeRange).toBe("1D");
-    expect(result.current.stats.totalValueSats).toBe(12_000);
-  });
-
   it("resets appended pagination for a portfolio invalidation", async () => {
     // The read budget clock is the fake performance.now() from the first read on.
     vi.useFakeTimers();
@@ -2231,7 +2199,6 @@ describe("usePortfolioState monitoring facade", () => {
 
     expect(mapped.stats.totalValueSats).toBe(12_000);
     expect(mapped.stats.positionsValueSats).toBe(5_000);
-    expect(mapped.chart).toEqual([]);
     expect(mapped.funds).toHaveLength(1);
     expect(mapped.positions[0]).toMatchObject({
       marketTitle: "Condition bbbbbbbbbbbb",
@@ -2353,7 +2320,6 @@ describe("usePortfolioState monitoring facade", () => {
       expect(mapped.stats.positionsValueKnown).toBe(currentValue !== null);
       if (currentValue !== null) expect(mapped.stats.totalValueSats).toBe(720);
       expect(mapped.monitoring).toMatchObject({ stale: false, incomplete: false, building: false });
-      expect(mapped.chart).toHaveLength(historicalValue === null ? 0 : 1);
     },
   );
 
@@ -2375,7 +2341,6 @@ describe("usePortfolioState monitoring facade", () => {
     expect(mapped.stats.totalValueKnown).toBe(false);
     expect(mapped.stats.positionsValueKnown).toBe(false);
     expect(mapped.positions[0]?.valueKnown).toBe(false);
-    expect(mapped.chart).toEqual([]);
   });
 
   it("keeps a non-null partial total unknown while any asset is unvalued", () => {
@@ -2387,7 +2352,6 @@ describe("usePortfolioState monitoring facade", () => {
 
     expect(mapped.stats.totalValueKnown).toBe(false);
     expect(mapped.stats.totalValueByUnit).toBeUndefined();
-    expect(mapped.chart).toEqual([]);
   });
 
   it.each(["incomplete", "building"] as const)(
@@ -2406,7 +2370,6 @@ describe("usePortfolioState monitoring facade", () => {
 
       expect(mapped.stats.totalValueKnown).toBe(false);
       expect(mapped.stats.totalValueByUnit).toBeUndefined();
-      expect(mapped.chart).toEqual([]);
     },
   );
 
@@ -2444,43 +2407,41 @@ describe("usePortfolioState monitoring facade", () => {
     expect(mapped.monitoring.incomplete).toBe(true);
   });
 
-  it.each(["incomplete", "building"] as const)(
-    "does not emit a chart while history is %s",
-    (flag) => {
-      const response = portfolioResponse();
-      response.summary.unvaluedAssetCount = 0;
-      response.summary.incomplete = false;
-      response.summary.building = false;
-      response.assets.incomplete = false;
-      response.assets.building = false;
-      response.assets.nextCursor = null;
-      response.history[flag] = true;
+  // The chart shows a complete history only, never a partial one.
+  it.each([
+    [
+      "incomplete",
+      (history: AssetMonitoringHistoryResponse): void => {
+        history.incomplete = true;
+      },
+    ],
+    [
+      "building",
+      (history: AssetMonitoringHistoryResponse): void => {
+        history.building = true;
+      },
+    ],
+    [
+      "missing a point value",
+      (history: AssetMonitoringHistoryResponse): void => {
+        history.points = [
+          { asOf: "2026-08-09T00:00:00.000Z", estimatedTotalValueMsat: 12_000 },
+          { asOf: "2026-08-10T00:00:00.000Z", estimatedTotalValueMsat: null },
+          { asOf: "2026-08-11T00:00:00.000Z", estimatedTotalValueMsat: 13_000 },
+        ];
+      },
+    ],
+  ] as const)("does not draw a chart while the history is %s", async (_state, change) => {
+    const response = completePortfolioResponse("ALL", 15_000);
+    change(response.history);
+    mocks.getPortfolio.mockResolvedValueOnce(response);
+    const { result } = renderHook(() => usePortfolioState());
 
-      const mapped = mapMonitoringPortfolio(response);
+    await waitFor(() => expect(mocks.getPortfolio).toHaveBeenCalledTimes(1));
+    await act(async () => {});
 
-      expect(mapped.stats.totalValueKnown).toBe(true);
-      expect(mapped.chart).toEqual([]);
-    },
-  );
-
-  it("does not filter unknown history points into a partial chart", () => {
-    const response = portfolioResponse();
-    response.summary.unvaluedAssetCount = 0;
-    response.summary.incomplete = false;
-    response.summary.building = false;
-    response.assets.incomplete = false;
-    response.assets.building = false;
-    response.assets.nextCursor = null;
-    response.history.points = [
-      { asOf: "2026-08-09T00:00:00.000Z", estimatedTotalValueMsat: 12_000 },
-      { asOf: "2026-08-10T00:00:00.000Z", estimatedTotalValueMsat: null },
-      { asOf: "2026-08-11T00:00:00.000Z", estimatedTotalValueMsat: 13_000 },
-    ];
-
-    const mapped = mapMonitoringPortfolio(response);
-
-    expect(mapped.stats.totalValueKnown).toBe(true);
-    expect(mapped.chart).toEqual([]);
+    expect(result.current.stats.totalValueSats).toBe(15_000);
+    expect(result.current.plChartData.ALL).toEqual([]);
   });
 
   it("keeps local rows and activity but no chart history when monitoring fails", async () => {
@@ -2610,53 +2571,27 @@ describe("usePortfolioState monitoring facade", () => {
     expect(merged[1]).toMatchObject({ canClaimPayout: false, isWinner: false });
   });
 
-  it("ignores an older timeframe response", async () => {
+  it("reads a range selected during the first read after that read ends", async () => {
     const all = deferred<AssetMonitoringPortfolioResponse>();
-    const day = deferred<AssetMonitoringPortfolioResponse>();
-    mocks.getPortfolio.mockReturnValueOnce(all.promise).mockReturnValueOnce(day.promise);
+    mocks.getPortfolio.mockReturnValueOnce(all.promise);
+    mocks.getAssetMonitoringHistory.mockResolvedValueOnce(
+      completePortfolioResponse("1D", 16_000).history,
+    );
     const { result } = renderHook(() => usePortfolioState());
 
     await waitFor(() => expect(mocks.getPortfolio).toHaveBeenCalledTimes(1));
     act(() => result.current.setSelectedTimeRange("1D"));
-    await waitFor(() => expect(mocks.getPortfolio).toHaveBeenCalledTimes(2));
-    await act(async () => day.resolve(portfolioResponse("1D")));
-    await waitFor(() => expect(result.current.stats.totalValueSats).toBe(12_000));
-    await act(async () =>
-      all.resolve({
-        ...portfolioResponse(),
-        summary: { ...portfolioResponse().summary, estimatedTotalValueMsat: 1 },
-      }),
-    );
+    expect(mocks.getPortfolio.mock.calls[0]?.[1]?.aborted).toBe(false);
+    expect(mocks.getAssetMonitoringHistory).not.toHaveBeenCalled();
+    await act(async () => all.resolve(completePortfolioResponse("ALL", 15_000)));
 
-    expect(result.current.selectedTimeRange).toBe("1D");
-    expect(result.current.stats.totalValueSats).toBe(12_000);
-  });
-
-  it("ignores an older response when the same timeframe becomes active again", async () => {
-    const firstAll = deferred<AssetMonitoringPortfolioResponse>();
-    const day = deferred<AssetMonitoringPortfolioResponse>();
-    const secondAll = deferred<AssetMonitoringPortfolioResponse>();
-    mocks.getPortfolio
-      .mockReturnValueOnce(firstAll.promise)
-      .mockReturnValueOnce(day.promise)
-      .mockReturnValueOnce(secondAll.promise);
-    const { result } = renderHook(() => usePortfolioState());
-
-    await waitFor(() => expect(mocks.getPortfolio).toHaveBeenCalledTimes(1));
-    act(() => result.current.setSelectedTimeRange("1D"));
-    await waitFor(() => expect(mocks.getPortfolio).toHaveBeenCalledTimes(2));
-    act(() => result.current.setSelectedTimeRange("ALL"));
-    await waitFor(() => expect(mocks.getPortfolio).toHaveBeenCalledTimes(3));
-    await act(async () => secondAll.resolve(portfolioResponse()));
-    await waitFor(() => expect(result.current.stats.totalValueSats).toBe(12_000));
-    await act(async () =>
-      firstAll.resolve({
-        ...portfolioResponse(),
-        summary: { ...portfolioResponse().summary, estimatedTotalValueMsat: 1 },
-      }),
-    );
-
-    expect(result.current.stats.totalValueSats).toBe(12_000);
+    await waitFor(() => expect(result.current.plChartData["1D"]).toHaveLength(1));
+    expect(mocks.getPortfolio).toHaveBeenCalledTimes(1);
+    expect(mocks.getAssetMonitoringHistory).toHaveBeenCalledExactlyOnceWith({
+      walletId: activeWalletId,
+      timeframe: "1D",
+    });
+    expect(result.current.stats.totalValueSats).toBe(15_000);
   });
 
   it("requests one exact page per click and appends its rows in page order", async () => {
@@ -2714,11 +2649,10 @@ describe("usePortfolioState monitoring facade", () => {
     expect(result.current.positions).toHaveLength(3);
   });
 
-  it("ignores a stale page after an A-to-B-to-A generation change", async () => {
+  it("ignores a stale page after a generation change", async () => {
     const oldPage = deferred<AssetMonitoringAssetsResponse>();
     mocks.getPortfolio
       .mockResolvedValueOnce(firstPage("cursor-a"))
-      .mockResolvedValueOnce(portfolioResponse("1D"))
       .mockResolvedValueOnce(firstPage("cursor-a-again"));
     mocks.getAssetMonitoringAssets.mockReturnValueOnce(oldPage.promise);
     const { result } = renderHook(() => usePortfolioState());
@@ -2726,13 +2660,197 @@ describe("usePortfolioState monitoring facade", () => {
     await waitFor(() => expect(result.current.monitoring.hasMoreAssets).toBe(true));
     act(() => result.current.loadMoreAssets());
     await waitFor(() => expect(mocks.getAssetMonitoringAssets).toHaveBeenCalledTimes(1));
-    act(() => result.current.setSelectedTimeRange("1D"));
+    act(() => publishPortfolioInvalidation({ walletId: activeWalletId }));
     await waitFor(() => expect(mocks.getPortfolio).toHaveBeenCalledTimes(2));
-    act(() => result.current.setSelectedTimeRange("ALL"));
-    await waitFor(() => expect(mocks.getPortfolio).toHaveBeenCalledTimes(3));
     await act(async () => oldPage.resolve(nextPage(conditionalAsset("STALE"))));
 
-    expect(result.current.selectedTimeRange).toBe("ALL");
     expect(result.current.positions.some((position) => position.outcomeId === "STALE")).toBe(false);
+  });
+
+  describe("range switch", () => {
+    // A range switch changes the chart only. It never reads the summary or the
+    // assets again, and it reads a history only when no valid one is cached.
+    function history(timeframe: "1D" | "1W" | "1M" | "ALL", value: number) {
+      return { ...completePortfolioResponse(timeframe, value).history };
+    }
+
+    it("reads only the new history and keeps values and the status steady", async () => {
+      const day = deferred<ReturnType<typeof history>>();
+      mocks.getPortfolio.mockResolvedValueOnce(completePortfolioResponse("ALL", 15_000));
+      mocks.getAssetMonitoringHistory.mockReturnValueOnce(day.promise);
+      const { result } = renderHook(() => usePortfolioState());
+      await waitFor(() => expect(result.current.stats.totalValueKnown).toBe(true));
+      await act(async () => {});
+      const positionsBefore = result.current.positions;
+
+      act(() => result.current.setSelectedTimeRange("1D"));
+
+      expect(mocks.getPortfolio).toHaveBeenCalledTimes(1);
+      expect(mocks.getAssetMonitoringHistory).toHaveBeenCalledExactlyOnceWith({
+        walletId: activeWalletId,
+        timeframe: "1D",
+      });
+      expect(result.current.selectedTimeRange).toBe("1D");
+      expect(result.current.monitoring).toMatchObject({ retainingDisplay: false, stale: false });
+      expect(result.current.stats).toMatchObject({
+        totalValueSats: 15_000,
+        totalValueLoading: false,
+        positionsValueLoading: false,
+      });
+      expect(result.current.positions).toEqual(positionsBefore);
+      // The ALL line is not drawn as 1D data.
+      expect(result.current.plChartData["1D"]).toEqual([]);
+      expect(result.current.plChartLoading).toBe(true);
+
+      await act(async () => day.resolve(history("1D", 16_000)));
+      expect(result.current.plChartLoading).toBe(false);
+      expect(result.current.plChartData["1D"]).toEqual([
+        { timestamp: "2026-08-09T00:00:00.000Z", cumulativePL: 16_000 },
+      ]);
+      expect(result.current.stats.totalValueSats).toBe(15_000);
+      expect(mocks.getPortfolio).toHaveBeenCalledTimes(1);
+    });
+
+    it("shows a cached range at once without a read", async () => {
+      mocks.getPortfolio.mockResolvedValueOnce(completePortfolioResponse("ALL", 15_000));
+      mocks.getAssetMonitoringHistory.mockResolvedValueOnce(history("1D", 16_000));
+      const { result } = renderHook(() => usePortfolioState());
+      await waitFor(() => expect(result.current.stats.totalValueKnown).toBe(true));
+      act(() => result.current.setSelectedTimeRange("1D"));
+      await waitFor(() => expect(result.current.plChartData["1D"]).toHaveLength(1));
+
+      act(() => result.current.setSelectedTimeRange("ALL"));
+      expect(result.current.plChartLoading).toBe(false);
+      expect(result.current.plChartData.ALL).toEqual([
+        { timestamp: "2026-08-09T00:00:00.000Z", cumulativePL: 15_000 },
+      ]);
+      act(() => result.current.setSelectedTimeRange("1D"));
+      await act(async () => {});
+
+      expect(result.current.plChartData["1D"]).toHaveLength(1);
+      expect(mocks.getPortfolio).toHaveBeenCalledTimes(1);
+      expect(mocks.getAssetMonitoringHistory).toHaveBeenCalledTimes(1);
+    });
+
+    it("reads a cached range again after a refresh event", async () => {
+      vi.useFakeTimers();
+      mocks.getPortfolio
+        .mockResolvedValueOnce(completePortfolioResponse("ALL", 15_000))
+        .mockResolvedValueOnce(completePortfolioResponse("ALL", 17_000));
+      mocks.getAssetMonitoringHistory
+        .mockResolvedValueOnce(history("1D", 16_000))
+        .mockResolvedValueOnce(history("1D", 18_000));
+      const { result } = renderHook(() => usePortfolioState());
+      await act(async () => {});
+      act(() => result.current.setSelectedTimeRange("1D"));
+      await act(async () => {});
+      act(() => result.current.setSelectedTimeRange("ALL"));
+
+      // A wallet change refreshes the visible range only.
+      act(() => publishPortfolioInvalidation({ walletId: activeWalletId }));
+      await act(async () => vi.advanceTimersByTimeAsync(20_000));
+      expect(mocks.getPortfolio).toHaveBeenCalledTimes(2);
+      expect(mocks.getPortfolio.mock.calls[1]?.[0].timeframe).toBe("ALL");
+      expect(mocks.getAssetMonitoringHistory).toHaveBeenCalledTimes(1);
+
+      act(() => result.current.setSelectedTimeRange("1D"));
+      await act(async () => {});
+      expect(mocks.getAssetMonitoringHistory).toHaveBeenCalledTimes(2);
+      expect(result.current.plChartData["1D"]).toEqual([
+        { timestamp: "2026-08-09T00:00:00.000Z", cumulativePL: 18_000 },
+      ]);
+    });
+
+    it("keeps a refreshed range when an older history read ends later", async () => {
+      const day = deferred<ReturnType<typeof history>>();
+      mocks.getPortfolio
+        .mockResolvedValueOnce(completePortfolioResponse("ALL", 15_000))
+        .mockResolvedValueOnce(completePortfolioResponse("1D", 18_000));
+      mocks.getAssetMonitoringHistory.mockReturnValueOnce(day.promise);
+      const { result } = renderHook(() => usePortfolioState());
+      await waitFor(() => expect(result.current.stats.totalValueKnown).toBe(true));
+      act(() => result.current.setSelectedTimeRange("1D"));
+      act(() => publishPortfolioInvalidation({ walletId: activeWalletId }));
+      await waitFor(() => expect(result.current.stats.totalValueSats).toBe(18_000));
+
+      await act(async () => day.resolve(history("1D", 16_000)));
+
+      expect(result.current.plChartData["1D"]).toEqual([
+        { timestamp: "2026-08-09T00:00:00.000Z", cumulativePL: 18_000 },
+      ]);
+    });
+
+    it("reports a failed history read with the monitoring error", async () => {
+      mocks.getPortfolio.mockResolvedValueOnce(completePortfolioResponse("ALL", 15_000));
+      mocks.getAssetMonitoringHistory.mockRejectedValueOnce(new Error("unavailable"));
+      const { result } = renderHook(() => usePortfolioState());
+      await waitFor(() => expect(result.current.stats.totalValueKnown).toBe(true));
+
+      act(() => result.current.setSelectedTimeRange("1D"));
+
+      await waitFor(() => expect(result.current.monitoring.error).toBe("unavailable"));
+      expect(result.current.plChartLoading).toBe(false);
+      expect(result.current.stats.totalValueSats).toBe(15_000);
+    });
+
+    it("keeps the retained display while the monitor is unavailable", async () => {
+      mocks.getPortfolio
+        .mockResolvedValueOnce(completePortfolioResponse("ALL", 15_000))
+        .mockRejectedValueOnce(new Error("unavailable"));
+      const { result } = renderHook(() => usePortfolioState());
+      await waitFor(() => expect(result.current.stats.totalValueKnown).toBe(true));
+      act(() => publishPortfolioInvalidation({ walletId: activeWalletId }));
+      await waitFor(() => expect(result.current.monitoring.retainingDisplay).toBe(true));
+
+      act(() => result.current.setSelectedTimeRange("1D"));
+
+      expect(mocks.getAssetMonitoringHistory).not.toHaveBeenCalled();
+      expect(result.current.monitoring).toMatchObject({
+        retainingDisplay: true,
+        stale: true,
+        error: "unavailable",
+      });
+      expect(result.current.stats.totalValueSats).toBe(15_000);
+      expect(result.current.plChartData["1D"]).toEqual([]);
+      expect(result.current.plChartLoading).toBe(false);
+    });
+
+    it("keeps the retained display while the shown data is building", async () => {
+      mocks.getPortfolio
+        .mockResolvedValueOnce(completePortfolioResponse("ALL", 15_000))
+        .mockResolvedValueOnce(buildingUnvaluedPortfolioResponse())
+        .mockReturnValue(new Promise(() => {}));
+      mocks.getAssetMonitoringHistory.mockReturnValue(new Promise(() => {}));
+      const { result, unmount } = renderHook(() => usePortfolioState());
+      await waitFor(() => expect(result.current.stats.totalValueKnown).toBe(true));
+      act(() => publishPortfolioInvalidation({ walletId: activeWalletId }));
+      await waitFor(() => expect(result.current.monitoring.building).toBe(true));
+
+      act(() => result.current.setSelectedTimeRange("1M"));
+
+      expect(result.current.monitoring.retainingDisplay).toBe(true);
+      expect(result.current.monitoring.stale).toBe(true);
+      expect(result.current.plChartLoading).toBe(false);
+      unmount();
+    });
+
+    it("keeps the retained display while a claim is in progress", async () => {
+      mocks.getPortfolio.mockResolvedValueOnce(completePortfolioResponse("ALL", 15_000));
+      mocks.getAssetMonitoringHistory.mockReturnValue(new Promise(() => {}));
+      const { result } = renderHook(() => usePortfolioState());
+      await waitFor(() => expect(result.current.stats.totalValueKnown).toBe(true));
+      mocks.positionSnapshot = {
+        positions: [{ ...localPosition, claimRecoveryPending: true, canClaimPayout: true }],
+        marketCatalogue: new Map(),
+        catalogueConditionIds: new Set(),
+      };
+
+      act(() => result.current.setSelectedTimeRange("1D"));
+
+      expect(result.current.monitoring.retainingDisplay).toBe(true);
+      expect(result.current.monitoring.stale).toBe(true);
+      expect(result.current.stats.totalValueLoading).toBe(true);
+      expect(result.current.plChartData["1D"]).toEqual([]);
+    });
   });
 });

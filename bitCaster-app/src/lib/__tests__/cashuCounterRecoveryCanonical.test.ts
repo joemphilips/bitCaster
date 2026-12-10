@@ -433,7 +433,7 @@ describe("recoverKeysetCountersForMint — canonical custody", () => {
     expect(await database!.custodyProofs.count()).toBe(custodyProofs);
     expect(walletLockState.calls).toBe(locks);
     // ADR-033: a mint refusal that finds another client's output shows the
-    // notice, also though the deferral marker keeps the re-sync off the keyset.
+    // notice.
     expect(usedInAnotherBrowser()).toHaveLength(1);
   });
 

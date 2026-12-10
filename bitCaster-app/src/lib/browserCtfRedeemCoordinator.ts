@@ -62,7 +62,8 @@ export type BrowserCtfClaimFailureCategory =
   | "profile-ownership"
   | "counter-readiness"
   | "keyset-authority"
-  | "attestation-lookup"
+  | "result-unrecorded"
+  | "result-unavailable"
   | "persisted-recovery"
   | "mint-refusal"
   | "unknown-mint-result"
@@ -72,7 +73,8 @@ const BROWSER_CTF_CLAIM_FAILURE_MESSAGES: Record<BrowserCtfClaimFailureCategory,
   "profile-ownership": "Wallet profile or selected proof ownership changed.",
   "counter-readiness": "Wallet counter recovery is incomplete for the selected keyset.",
   "keyset-authority": "The selected keyset could not be verified.",
-  "attestation-lookup": "The condition attestation could not be loaded.",
+  "result-unrecorded": "The mint has not recorded the result yet. Try again in a few minutes.",
+  "result-unavailable": "The mint result could not be read. Try again when the mint is available.",
   "persisted-recovery": "A saved claim operation needs recovery before it can continue.",
   "mint-refusal": "The mint refused this claim.",
   "unknown-mint-result": "The mint result is not confirmed. Recover this claim before retrying.",

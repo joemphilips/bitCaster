@@ -42,7 +42,7 @@ bitCaster/
 | Node.js | ≥ 22 (LTS) |
 | pnpm / npm | ≥ 9 |
 | Rust + cargo | latest stable (to build CDK locally) |
-| .NET SDK | ≥ 10.0 (for BitCaster.Server) |
+| .NET SDK | ≥ 11.0 (for the public contracts) |
 | Docker | latest (for mintd via docker-compose) |
 
 ---

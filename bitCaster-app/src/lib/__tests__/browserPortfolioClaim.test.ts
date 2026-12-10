@@ -41,7 +41,7 @@ vi.mock("../cashu", () => ({
   WalletKeysetCounterReadinessError: mocks.CounterReadinessError,
 }));
 vi.mock("../browserConditionOracleEvidence", () => ({
-  resolveBrowserConditionOracleEvidence: mocks.attestation,
+  readBrowserConditionClaimResult: mocks.attestation,
 }));
 vi.mock("../bip39", () => ({ toSeed: () => new Uint8Array(64) }));
 vi.mock("../walletProfileLock", () => ({ withWalletProfileLock: mocks.lock }));
@@ -53,15 +53,18 @@ const position = {
   conditionId: "a".repeat(64),
   outcomeCollection: "Alpha",
 };
+const recorded = {
+  status: "recorded",
+  resolvedOutcome: "Alpha",
+  evidence: { status: "verified", canonicalOracleWitness: "witness", context: {} },
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.activeScope = "scope";
   mocks.getWallet.mockResolvedValue(mocks.wallet);
   mocks.keysetLookup.mockResolvedValue(mocks.keyset);
-  mocks.attestation.mockResolvedValue({
-    evidence: { status: "verified", canonicalOracleWitness: "witness", context: {} },
-  });
+  mocks.attestation.mockResolvedValue(recorded);
   mocks.counterReady.mockResolvedValue(undefined);
   mocks.claimScope.mockResolvedValue(mocks.owner);
   mocks.releaseScope.mockResolvedValue(undefined);
@@ -79,9 +82,10 @@ describe("Portfolio claim entry point", () => {
       expect(context.oracleWitness).toBeUndefined();
 
       const prepared = await context.prepareNewLegAuthority();
+      // The mint redeems by its record. The verified context can prove a losing leg.
       expect(prepared).toEqual({
         regularKeyset: mocks.keyset,
-        oracleWitness: "witness",
+        oracleWitness: "",
         oracleEvidence: { status: "verified" },
         oracleResolutionContext: {},
       });
@@ -102,6 +106,7 @@ describe("Portfolio claim entry point", () => {
         conditionId: position.conditionId,
         canonicalParentCollectionId: null,
       },
+      outcomeCollection: "Alpha",
       wallet: mocks.wallet,
     });
     expect(mocks.counterReady).toHaveBeenCalledWith({
@@ -143,9 +148,7 @@ describe("Portfolio claim entry point", () => {
     async (step) => {
       mocks[step].mockImplementation(async () => {
         mocks.activeScope = "other-scope";
-        return step === "attestation"
-          ? { evidence: { status: "verified", canonicalOracleWitness: "witness", context: {} } }
-          : undefined;
+        return step === "attestation" ? recorded : undefined;
       });
       mocks.claim.mockImplementation(async ({ context }) => {
         await context.prepareNewLegAuthority();
@@ -223,14 +226,14 @@ describe("Portfolio claim entry point", () => {
     },
   );
 
-  it("prepares Claim without a witness when oracle evidence is unavailable", async () => {
+  it("prepares Claim without a witness when the mint record has no verified evidence", async () => {
     const evidence = {
       status: "unverified",
-      reason: "unavailable",
+      reason: "missing",
       warning:
         "The mint reports this outcome, but we have not verified evidence from the intended oracle.",
     };
-    mocks.attestation.mockResolvedValue({ evidence });
+    mocks.attestation.mockResolvedValue({ status: "recorded", resolvedOutcome: "Alpha", evidence });
     mocks.claim.mockImplementation(async ({ context }) => {
       const prepared = await context.prepareNewLegAuthority();
       expect(prepared.oracleWitness).toBe("");
@@ -245,9 +248,56 @@ describe("Portfolio claim entry point", () => {
     await expect(claimPortfolioPosition(position)).resolves.toMatchObject({
       kind: "completed",
       committedPayoutAmount: 100,
-      oracleEvidence: { status: "unverified", reason: "unavailable" },
+      oracleEvidence: { status: "unverified", reason: "missing" },
     });
     expect(mocks.counterReady).toHaveBeenCalledOnce();
+    expect(mocks.releaseScope).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [
+      { status: "unrecorded" },
+      "result-unrecorded",
+      "The mint has not recorded the result yet. Try again in a few minutes.",
+    ],
+    [{ status: "refused", mintStatus: "expired" }, "mint-refusal", "The mint refused this claim."],
+    [{ status: "unprovable" }, "mint-refusal", "The mint refused this claim."],
+  ] as const)(
+    "refuses a new claim leg for a %o mint result before any keyset or counter work",
+    async (result, category, message) => {
+      mocks.attestation.mockResolvedValue(result);
+      mocks.claim.mockImplementation(async ({ context }) => context.prepareNewLegAuthority());
+
+      const claimed = await claimPortfolioPosition(position);
+
+      expect(claimed).toMatchObject({
+        kind: "error",
+        error: { code: "claim-failed", category, message, attemptRef: expect.any(String) },
+      });
+      expect(mocks.keysetLookup).not.toHaveBeenCalled();
+      expect(mocks.counterReady).not.toHaveBeenCalled();
+      expect(mocks.releaseScope).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("refuses a new claim leg when the mint record cannot be read, without upstream text", async () => {
+    mocks.attestation.mockRejectedValue(new Error("private upstream response material"));
+    mocks.claim.mockImplementation(async ({ context }) => context.prepareNewLegAuthority());
+
+    const claimed = await claimPortfolioPosition(position);
+
+    expect(claimed).toMatchObject({
+      kind: "error",
+      error: {
+        code: "claim-failed",
+        category: "result-unavailable",
+        message: "The mint result could not be read. Try again when the mint is available.",
+        attemptRef: expect.any(String),
+      },
+    });
+    expect(JSON.stringify(claimed)).not.toContain("private upstream response material");
+    expect(mocks.keysetLookup).not.toHaveBeenCalled();
+    expect(mocks.counterReady).not.toHaveBeenCalled();
     expect(mocks.releaseScope).toHaveBeenCalledOnce();
   });
 

@@ -46,11 +46,11 @@ const TYPE_META: Record<
   },
 };
 
-const STATUS_BADGES: Record<string, string> = {
+const STATUS_BADGES = {
   completed: "bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400",
   pending: "bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400",
-  failed: "bg-rose-100 dark:bg-rose-900/30 text-rose-700 dark:text-rose-400",
-};
+  Failed: "bg-rose-100 dark:bg-rose-900/30 text-rose-700 dark:text-rose-400",
+} as const satisfies Record<ActivityItem["status"], string>;
 
 interface ActivityFeedProps {
   activity: ActivityItem[];
@@ -254,9 +254,9 @@ export function ActivityFeed({ activity }: ActivityFeedProps) {
               <div className="flex flex-wrap items-center gap-1 mt-0.5 sm:justify-end">
                 <span className="text-xs text-slate-400 dark:text-slate-500">{date}</span>
                 <span
-                  className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${STATUS_BADGES[item.status] ?? ""}`}
+                  className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${STATUS_BADGES[item.status]}`}
                 >
-                  {item.status}
+                  {t(`activityStatus.${item.status}`)}
                 </span>
               </div>
             </div>

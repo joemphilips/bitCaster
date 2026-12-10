@@ -144,26 +144,22 @@ order and asks you to try again. The check sends the outputs of the order to
 the mint. It also sends the outputs at the positions that the locked order
 funds use. These outputs are not signed yet.
 
-The app does not check the mint on a schedule. It checks all the keysets that
-it uses only after evidence of use in another browser: the mint refuses an
-order because another browser used the same outputs or funds, or the check
-before an order finds outputs that another browser signed. Then the browser
-checks each keyset (the mint keys of one asset) that it uses for outputs that
-another browser signed after its own last output. When the app finds such
-outputs, it adds the funds and positions to this browser.
-
-When the browser checks the keysets that it uses, it sends to the mint the next
-100 outputs of each keyset. These outputs are not signed yet. The mint can link
-them to this recovery phrase when another browser uses them later. The wallet
-backup holds no output positions, so this keyset check stays.
+The app does not check the mint on a schedule. It checks a keyset (the mint
+keys of one asset) that it uses only when the check before an order finds
+outputs that another browser signed, or when the mint refuses outputs that
+another browser already used. Then the app skips past the outputs that the
+other browser signed after its own last output, and adds those funds and
+positions to this browser.
 
 When the check before an order finds outputs of another browser, or the mint
 refuses outputs that another browser already used, the app shows **This wallet
-was used in another browser. Use one browser at a time.** After such a mint
-refusal, the app also reads the wallet backup again.
+was used in another browser. Use one browser at a time.** After the mint
+refuses an order because another browser used the same outputs or funds, the
+app also reads the wallet backup again.
 
-If the app cannot add the outputs that it found, it shows
-**Positions could not be restored from the mint.** with **Retry**. The funds
+If the app cannot add the outputs that it found, it tries again later. If it
+fails again and again, the status row shows **Wallet recovery failed.** and
+**Retry**. The funds
 stay at the mint. Funds that the mint reports as pending wait until the other
 browser finishes. An order that needs them shows **Some funds of this wallet are
 still pending at the mint. No order was submitted. Try again later.**

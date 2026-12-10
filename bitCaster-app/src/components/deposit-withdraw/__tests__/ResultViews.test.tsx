@@ -147,8 +147,9 @@ describe("MeltConfirmation", () => {
   it("shows the amount breakdown", () => {
     render(<MeltConfirmation amountSats={1000} feeSats={10} invoice={invoice} isPaying={false} />);
     expect(screen.getByText("Invoice amount")).toBeInTheDocument();
-    expect(screen.getByText("Network fee (estimate)")).toBeInTheDocument();
-    expect(screen.getByText("Total")).toBeInTheDocument();
+    expect(screen.getByText("Network fee")).toBeInTheDocument();
+    expect(screen.getByText("up to 10 sats")).toBeInTheDocument();
+    expect(screen.getByText("Estimated total")).toBeInTheDocument();
   });
 
   it("shows correct total (amount + fees)", () => {

@@ -245,11 +245,11 @@ export type DaemonCommand =
   | { method: 'market.announcement-republish'; params: { conditionId: string } }
   | {
       method: 'market.attest'
-      params: { conditionId: string; outcome: string; explanation?: string; relayOnly?: boolean }
+      params: { conditionId: string; outcome: string; explanation?: string }
     }
   | {
       method: 'market.attestation-retry'
-      params: { conditionId: string; relayOnly?: boolean; republish?: boolean }
+      params: { conditionId: string; republish?: boolean }
     }
   | { method: 'market.resolution-status'; params: { conditionId: string } }
   | { method: 'markets.query'; params: QueryMarketsParams }

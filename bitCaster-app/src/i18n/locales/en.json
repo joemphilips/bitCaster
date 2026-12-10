@@ -75,6 +75,7 @@
     "importExistingWallet": "Import Existing Wallet",
     "enterSeedPhrase": "Enter your seedphrase",
     "restoreWallet": "Restore Wallet",
+    "restoreNotice": "Used bitCaster at another web address? Restore your wallet with its seed phrase.",
     "seedWordCount": "Number of words",
     "seedWordNumber": "Seed word {{number}}",
     "seedphraseWordCountError": "Enter all 12 or 24 seed words.",
@@ -109,7 +110,21 @@
       "partial": "Some positions may be missing. Use {{command}}.",
       "gapLimit": "Missing funds? Use {{command}}."
     },
-    "operationFailed": "The wallet operation could not start. Try again."
+    "operationFailed": "The wallet operation could not start. Try again.",
+    "unavailable": "The active wallet is unavailable.",
+    "clipboardDenied": "The browser blocked clipboard access. Paste into the field instead.",
+    "withdrawalBalanceInsufficient": "The balance on this mint is too low for this amount.",
+    "withdrawalRecoveryUnavailable": "Wallet recovery for this mint is not finished. Try again later.",
+    "previousTokenPending": "An earlier token from this mint is not redeemed yet. Select Show token or Reclaim before you send another token.",
+    "previousSendUnfinished": "An earlier send from this mint did not finish. Try again later. Your funds stay reserved for that send.",
+    "mintUnavailable": "The mint did not respond. Try again.",
+    "mintRefused": "The mint refused this operation.",
+    "tokenSpent": "This token was already redeemed.",
+    "tokenTooLarge": "This token is too large.",
+    "tokenUnitUnsupported": "The unit of this token is not supported.",
+    "tokenMintRefused": "The mint address of this token is not allowed.",
+    "tokenKeysetUnverified": "The mint keys of this token could not be verified. Try again.",
+    "mintAdded": "Added new mint: {{host}}"
   },
   "walletBackup": {
     "blocked": {
@@ -119,13 +134,29 @@
     }
   },
   "auth": {
-    "nostrRequiredTitle": "Authentication required",
-    "nostrRequiredDesc": "You must authenticate before actual trading. Right now Nostr is the only way we offer. Please configure it before submitting an order.",
-    "configureNostr": "Configure Nostr",
     "unbackedKeyLogoutTitle": "Your Nostr key is not backed up",
     "unbackedKeyLogoutDesc": "Only this browser has this key. If you log out, you delete the key and lose this Nostr identity.",
     "unbackedKeyOrdersInProgressDesc": "Orders are in progress. They need this key to finish. Back up the key before you log out.",
     "backUpKey": "Back up key"
+  },
+  "login": {
+    "methods": {
+      "nostr": "Continue with Nostr"
+    },
+    "nostr": {
+      "title": "Log in with Nostr",
+      "extension": "Log in with browser extension",
+      "extensionMissing": "No browser extension found.",
+      "extensionHelp": "Which extensions can I use?",
+      "or": "or",
+      "secretKey": "Secret key",
+      "secretKeyLogin": "Log in with secret key",
+      "secretKeyInvalid": "Invalid secret key.",
+      "secretKeyOrPassphraseInvalid": "Invalid secret key or passphrase.",
+      "noAccount": "No Nostr account?",
+      "create": "Create account",
+      "createFailed": "Could not create the account. Try again."
+    }
   },
   "welcome": {
     "title": "Welcome to bitCaster",
@@ -484,7 +515,8 @@
     "claimFailureProfileOwnership": "The active wallet or its tokens changed. Check the wallet and reload the page.",
     "claimFailureCounterReadiness": "Wallet counter recovery for this keyset is incomplete. Recover the wallet before starting another claim.",
     "claimFailureKeysetAuthority": "The selected mint keyset could not be verified. Try again when the mint is available.",
-    "claimFailureAttestationLookup": "The condition attestation could not be loaded. Retry after it is available.",
+    "claimFailureResultUnrecorded": "The mint has not recorded the result yet. Try again in a few minutes.",
+    "claimFailureResultUnavailable": "The mint result could not be read. Try again when the mint is available.",
     "claimFailurePersistedRecovery": "A saved claim needs recovery. Resume recovery before retrying.",
     "claimFailureMintRefusal": "The mint refused this claim. Keep the token until the mint result is verified.",
     "claimFailureUnknownMintResult": "The mint result is not confirmed. Resume claim recovery before retrying.",
@@ -504,7 +536,10 @@
     "likedMarkets": "Liked Markets",
     "likedMarketsEmpty": "No liked markets yet — explore /markets and tap the bookmark icon",
     "claimCongratulations": "Congratulations! You've earned <amount/>!",
-    "claimFeedbackCountdown": "Claim confirmation closes automatically"
+    "claimFeedbackCountdown": "Claim confirmation closes automatically",
+    "fundSats": "Sats",
+    "creatorFeePercent": "{{percent}}% fee",
+    "likedMarketsLoadFailed": "Could not load liked markets."
   },
   "activityType": {
     "deposit": "Deposit",
@@ -746,7 +781,7 @@
     "reclaimUnavailable": "This Ecash withdrawal cannot be reclaimed from its current state.",
     "confirmPayment": "Confirm Payment",
     "invoiceAmount": "Invoice amount",
-    "networkFee": "Network fee (estimate)",
+    "networkFee": "Network fee",
     "total": "Total",
     "scanQrCode": "Scan QR Code",
     "scanAlreadyActive": "Another QR scan is already active.",
@@ -755,7 +790,30 @@
     "tapToScan": "Tap to scan an address",
     "lightningAddressOrInvoice": "Lightning address or invoice",
     "autoClose": "Closing automatically...",
-    "autoCloseProgress": "Auto-advance countdown"
+    "autoCloseProgress": "Auto-advance countdown",
+    "meltFailed": "Payment failed. The funds stay in your wallet.",
+    "meltRefused": "The mint refused this payment. Nothing was paid. The funds stay in your wallet.",
+    "meltPending": "Payment in progress. The funds stay reserved until the mint confirms the result.",
+    "meltForeignAnswer": "The mint answered for a different payment. The funds stay reserved until the wallet confirms this payment. Do not pay this invoice again.",
+    "lnurlInvalidAddress": "This is not a valid Lightning address.",
+    "lnurlUnreachable": "The Lightning address did not respond. Try again.",
+    "lnurlInvalidResponse": "This Lightning address cannot receive this payment.",
+    "lnurlInvoiceMismatch": "The recipient returned an invoice that does not match. Nothing was paid.",
+    "lnurlAmountRange": "Enter {{min}} to {{max}} sats.",
+    "mintUnavailable": "The mint did not respond. Nothing was paid. Try again.",
+    "invoiceExpiredBeforePayment": "The Lightning invoice expired before payment arrived.",
+    "invoiceRecoveryFailed": "The deposit status could not be confirmed.",
+    "invoiceStatusRetrying": "Cannot reach the mint to check the payment. Retrying…",
+    "onchainNotSupported": "On-chain payments are not supported. Use a Lightning invoice or address.",
+    "unrecognizedPaymentInput": "Enter a Lightning invoice, Lightning address, or LNURL.",
+    "unrecognizedQr": "Unrecognized QR code format",
+    "paymentRequestScanUnsupported": "Paying a scanned payment request is not supported yet.",
+    "scanCameraUnavailable": "The camera is not available. Allow camera access, or close and paste the text.",
+    "upToAmount": "up to {{amount}}",
+    "totalEstimated": "Estimated total",
+    "pendingToken": "Unredeemed token: {{amount}}",
+    "showToken": "Show token",
+    "receiveEcash": "Receive"
   },
   "creator": {
     "resolveDialogTitle": "Close this market",
@@ -764,11 +822,12 @@
     "explanationOptional": "Public explanation (optional)",
     "explanationTooLong_one": "The explanation is about {{count}} character too long.",
     "explanationTooLong_other": "The explanation is about {{count}} characters too long.",
-    "oracleFirstSigningRefused": "The engine already has a result or its result could not be checked. No new outcome was signed. Check the market result and your connection before trying again.",
+    "oracleFirstSigningRefused": "The mint already has a result or its result could not be checked. No new outcome was signed. Check the market result and your connection before trying again.",
     "oracleRecoveryRequired": "Resolution is incomplete. Enable browser storage and restore the original oracle key and announcement. The saved outcome is retried automatically. Do not create another announcement.",
     "resolutionPublishing": "Sending result…",
     "resolutionPublished": "Published",
     "resolutionFailed": "Couldn't publish. Retrying automatically.",
+    "resolutionConflict": "Couldn't publish. The mint recorded another outcome.",
     "verifiedExplanation": "Verified oracle explanation",
     "explanationUnavailable": "The optional explanation is unavailable. Verified resolution is unchanged.",
     "title": "Your Markets",
@@ -1058,6 +1117,7 @@
     "fees": "Preparation and refund fees can apply even when no trade completes."
   },
   "walletRecovery": {
+    "lightningPaymentPending": "A Lightning payment is in progress. Its funds stay reserved until the mint confirms the result.",
     "title": "Wallet recovery alerts",
     "orderFailure": "Trade failed",
     "fundsRecovery": "Funds recovery needs attention",
@@ -1234,5 +1294,23 @@
     "1w": "1W",
     "1m": "1M",
     "all": "ALL"
+  },
+  "activityStatus": {
+    "pending": "Pending",
+    "completed": "Completed",
+    "Failed": "Failed"
+  },
+  "mintDetail": {
+    "invalidUrl": "No valid mint URL specified.",
+    "message": "Mint Message",
+    "version": "Version",
+    "currency": "Currency",
+    "contact": "Contact",
+    "supportedNuts": "Supported NUTs ({{count}})",
+    "remove": "Remove Mint",
+    "removeConfirm": "Remove this mint from your wallet?",
+    "removeBlockedBalance": "This mint holds {{amount}}. Withdraw it before you remove the mint.",
+    "removeBlockedPositions": "This mint holds your positions. Cash out or sell them before you remove the mint.",
+    "removeBlockedTransfer": "This mint has a transfer that is not finished. Wait for it, or reclaim the Ecash token, before you remove the mint."
   }
 }
