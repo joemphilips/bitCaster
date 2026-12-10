@@ -7,7 +7,7 @@ registerHooks({
       throw new Error('CLI startup evaluated the whole SDK export graph from ' + context.parentURL)
     const resolved = nextResolve(specifier, context)
     if (
-      /\/bitcaster-daemon\/(?:src|dist)\/(?:nativeSignerProfile|nativeBookmarks|nativeSettings)\.(?:ts|js)$/.test(
+      /\/bitcaster-daemon\/(?:src|dist)\/(?:nativeSignerProfile|nativeBookmarks|nativeSettings|nativeMarketChat)\.(?:ts|js)$/.test(
         resolved.url,
       )
     )

@@ -259,6 +259,15 @@ vi.mock("@/components/market-detail/TopUpOverlay", () => ({
   },
 }));
 
+// Chat and Top comments have their own tests. Here they must not add reads or hub calls.
+vi.mock("@/components/market-detail/MarketChatPanel", () => ({
+  MarketChatPanel: () => <section data-testid="market-chat-panel" />,
+}));
+vi.mock("@/hooks/useMarketDetailSnapshots", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useMarketDetailSnapshots")>()),
+  useMarketTopComments: () => ({ comments: [], unavailable: false }),
+}));
+
 vi.mock("@/hooks/useMarketStatusLive", () => ({
   useMarketStatusLive: (
     _conditionId: string | null | undefined,
@@ -3371,12 +3380,9 @@ describe("MarketDetailPage live market status", () => {
     );
   });
 
-  it.each([
-    { signerBackupState: "confirmed", nostrReminder: false },
-    { signerBackupState: "needs_backup", nostrReminder: true },
-  ] as const)(
-    "submits a priced Buy with a pending seed reminder and keeps the Nostr reminder separate",
-    async ({ signerBackupState, nostrReminder }) => {
+  it.each(["confirmed", "needs_backup"] as const)(
+    "submits a priced Buy with no backup reminder when the key backup is %s",
+    async (signerBackupState) => {
       mocks.walletState.setupComplete = true;
       mocks.walletState.walletBackupState = "needs_backup";
       mocks.walletState.activeMintUrl = "https://mint.example";
@@ -3410,13 +3416,8 @@ describe("MarketDetailPage live market status", () => {
           browserWalletIdFromMnemonic(mocks.walletState.mnemonic),
         ),
       );
-      if (nostrReminder) {
-        expect(await screen.findByText("Nostr private key")).toBeInTheDocument();
-        expect(screen.queryByText("Cashu recovery phrase")).not.toBeInTheDocument();
-      } else {
-        expect(screen.queryByText("Nostr private key")).not.toBeInTheDocument();
-        expect(screen.queryByText("Cashu recovery phrase")).not.toBeInTheDocument();
-      }
+      expect(await screen.findByText("Order filled.")).toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     },
   );
 

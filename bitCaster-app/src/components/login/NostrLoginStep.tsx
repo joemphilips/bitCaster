@@ -8,6 +8,8 @@ import {
   type IdentityActionResult,
 } from "@/lib/identityOps";
 import { isNip07Available } from "@/lib/nostr";
+import { HelpTip } from "@/components/shared/HelpTip";
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "./loginButtons";
 import type { LoginStepProps } from "./loginMethods";
 
 /** Product names are not translated. */
@@ -19,10 +21,6 @@ const NOSTR_EXTENSIONS = [
 
 type NostrAction = "extension" | "secretKey" | "create";
 
-const PRIMARY_BUTTON =
-  "flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60";
-const SECONDARY_BUTTON =
-  "flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 px-4 py-3 text-sm font-semibold text-slate-900 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-600 dark:text-white dark:hover:bg-slate-800";
 const INPUT =
   "w-full rounded-lg border bg-slate-50 px-3 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-slate-800 dark:text-white dark:placeholder-slate-500";
 const ERROR = "mt-2 text-sm text-red-600 dark:text-red-400";
@@ -67,15 +65,23 @@ export function NostrLoginStep({ login }: LoginStepProps) {
     <div>
       {extensionAvailable ? (
         <>
-          <button
-            type="button"
-            disabled={pending !== null}
-            onClick={() => void run("extension", () => userConnectNostrSignerMode("nip07"))}
-            className={PRIMARY_BUTTON}
-          >
-            {spinner("extension") ?? <Plug className="h-4 w-4" />}
-            {t("login.nostr.extension")}
-          </button>
+          {/* An extension cannot sign the market result. The help states this limit. */}
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              disabled={pending !== null}
+              onClick={() => void run("extension", () => userConnectNostrSignerMode("nip07"))}
+              className={PRIMARY_BUTTON}
+            >
+              {spinner("extension") ?? <Plug className="h-4 w-4" />}
+              {t("login.nostr.extension")}
+            </button>
+            <HelpTip
+              label={t("login.nostr.extensionHelpTipLabel")}
+              content={t("login.nostr.extensionHelpTip")}
+              testId="login-extension-help"
+            />
+          </div>
           {failed === "extension" && (
             <p role="alert" className={ERROR}>
               {t("settings.nip07ConnectionFailed")}

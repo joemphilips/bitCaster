@@ -1,9 +1,10 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { useMarketDetailSnapshots } from "../useMarketDetailSnapshots";
+import { useMarketDetailSnapshots, useMarketTopComments } from "../useMarketDetailSnapshots";
 import { fetchMarketPriceHistory, fetchMarketComments } from "@/lib/markets";
 import {
   onConfirmedTradeRecorded,
+  onMarketCommentsChanged,
   onMarketRejoined,
   onMarketResyncRequired,
 } from "@/lib/marketHub";
@@ -13,9 +14,12 @@ import {
 } from "@bitcaster/client-sdk/engineClient";
 import type { MarketDetail, ChartTimeframe } from "@/types/market-detail";
 
-vi.mock("@/lib/markets", () => ({
+vi.mock("@/lib/markets", async () => ({
   fetchMarketPriceHistory: vi.fn(),
   fetchMarketComments: vi.fn(),
+  marketCommentsFromResponse: (
+    await vi.importActual<typeof import("@/lib/markets")>("@/lib/markets")
+  ).marketCommentsFromResponse,
 }));
 vi.mock("@/lib/marketHub", () => ({
   onConfirmedTradeRecorded: vi.fn(() => vi.fn()),
@@ -111,6 +115,49 @@ describe("comment refresh observations", () => {
     notify("source-a");
     await waitFor(() => expect(onComments).toHaveBeenCalledTimes(1));
     expect(onCommentsStatus).toHaveBeenLastCalledWith("ready");
+  });
+});
+
+describe("Top comments", () => {
+  it("reads the comments with sort=top and reads them again after a comment change", async () => {
+    vi.mocked(fetchMarketComments).mockResolvedValue({
+      conditionId: market.id,
+      snapshotEventOrder: "first",
+      comments: [
+        {
+          commentId: "top",
+          authorPubkey: "a".repeat(64),
+          content: "largest",
+          createdAt: "2026-10-08T10:00:00Z",
+          trade: null,
+          tradeValueSubunits: 9_000,
+        },
+      ],
+    });
+    const { result } = renderHook(() => useMarketTopComments(market));
+    await waitFor(() =>
+      expect(result.current.comments.map((item) => item.content)).toEqual(["largest"]),
+    );
+    expect(result.current.comments[0].tradeValueSubunits).toBe(9_000);
+    expect(vi.mocked(fetchMarketComments).mock.calls[0][1]).toMatchObject({
+      sort: "top",
+      refresh: true,
+    });
+
+    const changed = vi.mocked(onMarketCommentsChanged).mock.calls[0][1];
+    act(() => changed({ conditionId: market.id, eventOrder: "later" }));
+    await waitFor(() => expect(fetchMarketComments).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(fetchMarketComments).mock.calls[1][1]).toMatchObject({
+      sort: "top",
+      minimumEventOrder: "later",
+    });
+  });
+
+  it("reports an unavailable Top comments read", async () => {
+    vi.mocked(fetchMarketComments).mockRejectedValueOnce(new Error("503"));
+    const { result } = renderHook(() => useMarketTopComments(market));
+    await waitFor(() => expect(result.current.unavailable).toBe(true));
+    expect(result.current.comments).toEqual([]);
   });
 });
 

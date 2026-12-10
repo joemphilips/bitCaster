@@ -70,6 +70,14 @@ import {
   type PreviewFokOrderRequest,
   type PreviewFokOrderResponse,
 } from './fokOrderPreview.ts'
+import {
+  decodeMarketChatMessage,
+  decodeMarketChatRoomResponse,
+  toMarketChatError,
+  type MarketChatDraft,
+  type MarketChatMessage,
+  type MarketChatRoomResponse,
+} from './marketChat.ts'
 
 export type EngineFetch = typeof fetch
 export const SETTLEMENT_CAPABILITY_RESULT_RESPONSE_BYTES_MAX = 384 * 1_024
@@ -79,6 +87,9 @@ export const CONDITION_ATTESTATION_RESPONSE_BYTES_MAX = 64 * 1_024
 export const DURABLE_RECIPIENT_DELIVERY_RESPONSE_BYTES_MAX = 64 * 1_024
 export const ORDER_SETTLEMENT_FAILURE_RESPONSE_BYTES_MAX = 4 * 1_024
 export const PARTICIPATION_SCORE_HISTORY_RESPONSE_BYTES_MAX = 16 * 1_024
+/** A room read holds at most 264 messages of about 1.6 KiB each. */
+export const MARKET_CHAT_ROOM_RESPONSE_BYTES_MAX = 1024 * 1024
+const MARKET_CHAT_RESPONSE_BYTES_MAX = 16 * 1_024
 const PARTICIPATION_SCORE_HISTORY_ENTRIES_MAX = 50
 const SETTLEMENT_CAPABILITY_RESULT_REQUEST_TIMEOUT_MS = 10_000
 const SETTLEMENT_CAPABILITY_RESULT_REQUEST_TIMEOUT_MS_MAX = 60_000
@@ -86,6 +97,9 @@ const SETTLEMENT_CAPABILITY_RESULT_REQUEST_TIMEOUT_MS_MAX = 60_000
 // completes it after a disconnect, but a shorter wait reports a false failure.
 const DURABLE_RECIPIENT_DELIVERY_REQUEST_TIMEOUT_MS = 30_000
 const DURABLE_RECIPIENT_DELIVERY_REQUEST_TIMEOUT_MS_MAX = 60_000
+/** The engine requires a NIP-98 `payload` tag on every POST, PUT, and PATCH. */
+const BODY_HASH_METHODS = new Set(['POST', 'PUT', 'PATCH'])
+const EMPTY_BODY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
 
 export interface EngineClientOptions {
   baseUrl: string
@@ -898,12 +912,104 @@ export class BitcasterEngineClient {
     if (options.minimumEventOrder !== undefined)
       query.set('minimumEventOrder', options.minimumEventOrder)
     if (options.refresh === true) query.set('refresh', 'true')
+    if (options.sort !== undefined) query.set('sort', options.sort)
     const suffix = query.size === 0 ? '' : `?${query}`
     const response = await this.request(
       `/api/v1/markets/${encodePathSegment(conditionId)}/comments${suffix}`,
       { signal: options.signal },
     )
     return (await response.json()) as MarketCommentsResponse
+  }
+
+  /** Anonymous read of the newest regular messages and the pins of a market chat room. */
+  async getMarketChat(conditionId: string, signal?: AbortSignal): Promise<MarketChatRoomResponse> {
+    const response = await this.chatRequest(marketChatPath(conditionId), { signal })
+    return decodeMarketChatRoomResponse(
+      await readAllocationBoundedJsonResponse(response, MARKET_CHAT_ROOM_RESPONSE_BYTES_MAX),
+      conditionId,
+    )
+  }
+
+  /** Send one message. A retry sends the same draft, so it keeps its client message ID. */
+  async sendMarketChatMessage(
+    conditionId: string,
+    draft: MarketChatDraft,
+    signal?: AbortSignal,
+  ): Promise<MarketChatMessage> {
+    const bodyText = JSON.stringify({ clientMessageId: draft.clientMessageId, text: draft.text })
+    const response = await this.chatRequest(
+      `${marketChatPath(conditionId)}/messages`,
+      { method: 'POST', body: bodyText, headers: { 'content-type': 'application/json' }, signal },
+      bodyText,
+    )
+    const message = decodeMarketChatMessage(
+      await readAllocationBoundedJsonResponse(response, MARKET_CHAT_RESPONSE_BYTES_MAX),
+    )
+    if (message.clientMessageId !== draft.clientMessageId) {
+      throw new Error('market chat send returned another message')
+    }
+    return message
+  }
+
+  /**
+   * Operator only. A hide is final. A client deadline for an operator request
+   * is at least `MARKET_CHAT_OPERATOR_REQUEST_TIMEOUT_MS`.
+   */
+  async hideMarketChatMessage(
+    conditionId: string,
+    messageId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.chatRequest(
+      `${marketChatPath(conditionId)}/messages/${encodePathSegment(messageId)}/hide`,
+      { method: 'POST', signal },
+    )
+  }
+
+  /** Operator only. */
+  async pinMarketChatMessage(
+    conditionId: string,
+    messageId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.chatRequest(`${marketChatPath(conditionId)}/pins/${encodePathSegment(messageId)}`, {
+      method: 'PUT',
+      signal,
+    })
+  }
+
+  /** Operator only. */
+  async unpinMarketChatMessage(
+    conditionId: string,
+    messageId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.chatRequest(`${marketChatPath(conditionId)}/pins/${encodePathSegment(messageId)}`, {
+      method: 'DELETE',
+      signal,
+    })
+  }
+
+  /** Operator only. Mute (`true`) or unmute (`false`) one account subject in every room. */
+  async changeMarketChatMute(subject: string, muted: boolean, signal?: AbortSignal): Promise<void> {
+    const bodyText = JSON.stringify({ subject, muted })
+    await this.chatRequest(
+      '/api/v1/market-chat/mutes',
+      { method: 'POST', body: bodyText, headers: { 'content-type': 'application/json' }, signal },
+      bodyText,
+    )
+  }
+
+  /** Operator only. Hide one super chat. A hide is final. */
+  async hideMarketComment(
+    conditionId: string,
+    commentId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.chatRequest(
+      `/api/v1/markets/${encodePathSegment(conditionId)}/comments/${encodePathSegment(commentId)}/hide`,
+      { method: 'POST', signal },
+    )
   }
 
   async getParticipationScore(): Promise<ParticipationScoreResponse> {
@@ -1076,6 +1182,14 @@ export class BitcasterEngineClient {
     return response
   }
 
+  private async chatRequest(path: string, init: RequestInit, bodyText?: string): Promise<Response> {
+    try {
+      return await this.request(path, init, bodyText, false, MARKET_CHAT_RESPONSE_BYTES_MAX)
+    } catch (error) {
+      throw (error instanceof EngineClientError && toMarketChatError(error)) || error
+    }
+  }
+
   private async requestSettlementCapabilityResult(
     path: string,
     init: RequestInit,
@@ -1190,10 +1304,13 @@ export class BitcasterEngineClient {
   ): Promise<Record<string, string>> {
     const headers = normalizeHeaders(init.headers)
     if (this.authorization) {
+      const method = init.method ?? 'GET'
+      const emptyBody = bodyText === undefined && init.body == null
       const authorizationRequest: EngineAuthorizationRequest = {
         url,
-        method: init.method ?? 'GET',
+        method,
         bodyText,
+        ...(emptyBody && BODY_HASH_METHODS.has(method) ? { payloadHash: EMPTY_BODY_SHA256 } : {}),
         ...(signal === undefined ? {} : { signal }),
       }
       const authorization = this.authorization(authorizationRequest)
@@ -2108,6 +2225,10 @@ export function isOrderAdmissionResendableError(error: unknown): boolean {
 
 function encodePathSegment(segment: string): string {
   return encodeURIComponent(segment)
+}
+
+function marketChatPath(conditionId: string): string {
+  return `/api/v1/markets/${encodePathSegment(conditionId)}/chat`
 }
 
 function formatEngineClientError(

@@ -12,6 +12,8 @@ import {
 import { marketCreationTextError, marketCreationTagsError } from "@/lib/marketCreationValidation";
 
 import { MarketMarkdown } from "@/components/shared/MarketMarkdown";
+import { LoginLink } from "@/components/login/LoginLink";
+import { NO_NOSTR_SIGNER_ERROR } from "@/lib/nostrSignerError";
 
 type DescriptionTab = "write" | "preview";
 const DESCRIPTION_TABS: readonly DescriptionTab[] = ["write", "preview"];
@@ -341,13 +343,19 @@ export function ReviewAndCreate({
       {submitError && (
         <div role="alert" className="mt-4 p-4 rounded-xl bg-red-500/10 border border-red-500/20">
           <p className="text-sm text-red-400">{submitError}</p>
-          {submitError.includes("Settings") && (
-            <Link
-              to="/settings?category=nostr"
-              className="mt-2 inline-block text-sm font-medium text-red-300 underline hover:text-red-200"
-            >
-              {t("marketCreation.openSettings")}
-            </Link>
+          {submitError.includes(NO_NOSTR_SIGNER_ERROR) ? (
+            <LoginLink className="mt-2 inline-block text-sm font-medium text-red-300 underline hover:text-red-200">
+              {t("nav.login")}
+            </LoginLink>
+          ) : (
+            submitError.includes("Settings") && (
+              <Link
+                to="/settings?category=nostr"
+                className="mt-2 inline-block text-sm font-medium text-red-300 underline hover:text-red-200"
+              >
+                {t("marketCreation.openSettings")}
+              </Link>
+            )
           )}
         </div>
       )}

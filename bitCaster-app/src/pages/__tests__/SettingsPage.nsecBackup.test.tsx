@@ -24,27 +24,11 @@ import { useWalletStore } from "@/stores/wallet";
 
 const nostrNetwork = vi.hoisted(() => ({
   fetchAndStoreNostrProfile: vi.fn(async () => {}),
-  loginWithExtension: vi.fn(async (options?: import("@/lib/nostr").NostrLoginOptions) => {
-    options?.attempt?.requireCurrent();
-    options?.onCommit?.(null, "11".repeat(32));
-    return {};
-  }),
   loginWithNsec: vi.fn(async (nsec: string, options?: import("@/lib/nostr").NostrLoginOptions) => {
     options?.attempt?.requireCurrent();
     options?.onCommit?.(nsec, "11".repeat(32));
     return {};
   }),
-  loginWithNsecOrNcryptsec: vi.fn(
-    async (
-      nsec: string,
-      _passphrase?: string,
-      options?: import("@/lib/nostr").NostrLoginOptions,
-    ) => {
-      options?.attempt?.requireCurrent();
-      options?.onCommit?.(nsec, "11".repeat(32));
-      return { nsec };
-    },
-  ),
   rehydrateNostrSigner: vi.fn(async () => {}),
 }));
 const originalNavigatorLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
@@ -57,9 +41,7 @@ vi.mock("@/lib/nostr", async () => {
   return {
     ...actual,
     fetchAndStoreNostrProfile: nostrNetwork.fetchAndStoreNostrProfile,
-    loginWithExtension: nostrNetwork.loginWithExtension,
     loginWithNsec: nostrNetwork.loginWithNsec,
-    loginWithNsecOrNcryptsec: nostrNetwork.loginWithNsecOrNcryptsec,
     rehydrateNostrSigner: nostrNetwork.rehydrateNostrSigner,
   };
 });
@@ -195,16 +177,13 @@ describe("SettingsPage local Nostr-key backup", () => {
     useWalletStore.setState({
       mnemonic: "",
       walletBackupState: "none",
-      walletSeedReminderAcknowledgedScopeId: null,
       mints: [],
       mintConnectionStatuses: {},
       recoverFromMnemonic: initialRecoverFromMnemonic,
     });
     usePendingTradesStore.setState({ byOrderId: {} });
     nostrNetwork.fetchAndStoreNostrProfile.mockClear();
-    nostrNetwork.loginWithExtension.mockClear();
     nostrNetwork.loginWithNsec.mockClear();
-    nostrNetwork.loginWithNsecOrNcryptsec.mockClear();
     nostrNetwork.rehydrateNostrSigner.mockClear();
   });
 
@@ -222,7 +201,6 @@ describe("SettingsPage local Nostr-key backup", () => {
       useWalletStore.setState({
         mnemonic: "",
         walletBackupState: "none",
-        walletSeedReminderAcknowledgedScopeId: null,
         recoverFromMnemonic: initialRecoverFromMnemonic,
       });
       usePendingTradesStore.setState({ byOrderId: {} });
@@ -234,58 +212,6 @@ describe("SettingsPage local Nostr-key backup", () => {
     }
     setActiveBrowserWalletProfile("");
     window.localStorage.clear();
-    delete (window as Window & { nostr?: unknown }).nostr;
-  });
-
-  it("records the wallet-scoped seed reminder only after reveal and restores it after reload", async () => {
-    const mnemonic = bip39.generate().join(" ");
-    const scopeId = browserWalletScopeIdFromMnemonic(mnemonic);
-    expect(scopeId).not.toBeNull();
-    useWalletStore.setState({
-      mnemonic,
-      walletBackupState: "needs_backup",
-      walletSeedReminderAcknowledgedScopeId: null,
-    });
-    setActiveBrowserWalletProfile(mnemonic);
-
-    await renderSettingsPage("cashu");
-
-    fireEvent.click(await screen.findByRole("button", { name: /view seed phrase/i }));
-    expect(useWalletStore.getState().walletSeedReminderAcknowledgedScopeId).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(useWalletStore.getState().walletSeedReminderAcknowledgedScopeId).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: /view seed phrase/i }));
-    fireEvent.click(screen.getByRole("button", { name: /i understand, show phrase/i }));
-
-    expect(useWalletStore.getState().walletSeedReminderAcknowledgedScopeId).toBe(scopeId);
-    expect(useWalletStore.getState().walletBackupState).toBe("needs_backup");
-    const persistedWallet = window.localStorage.getItem("bitcaster-wallet");
-    expect(persistedWallet).not.toBeNull();
-    const persistedState = JSON.parse(persistedWallet ?? "{}") as {
-      state?: { walletSeedReminderAcknowledgedScopeId?: string };
-    };
-    expect(persistedState.state?.walletSeedReminderAcknowledgedScopeId).toBe(scopeId);
-
-    useWalletStore.setState({
-      mnemonic: "",
-      walletBackupState: "none",
-      walletSeedReminderAcknowledgedScopeId: null,
-    });
-    window.localStorage.setItem("bitcaster-wallet", persistedWallet ?? "");
-    await rehydrateWalletStore();
-
-    expect(useWalletStore.getState().walletSeedReminderAcknowledgedScopeId).toBe(scopeId);
-    expect(useWalletStore.getState().walletBackupState).toBe("needs_backup");
-    expect(activeBrowserWalletScopeId()).toBe(scopeId);
-  });
-
-  it("does not record a seed reminder when no wallet seed exists", async () => {
-    await renderSettingsPage("cashu");
-
-    expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /view seed phrase/i })).not.toBeInTheDocument();
-    expect(useWalletStore.getState().walletSeedReminderAcknowledgedScopeId).toBeNull();
   });
 
   it("shows the backup controls only for a locally generated key", async () => {
@@ -344,30 +270,6 @@ describe("SettingsPage local Nostr-key backup", () => {
     await renderSettingsPage();
 
     expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /view nsec/i })).not.toBeInTheDocument();
-    expect(screen.queryByTestId("generated-nsec-value")).not.toBeInTheDocument();
-    expectNoSecretText();
-  });
-
-  it("clears a stale local secret when connecting an external NIP-07 signer", async () => {
-    const staleLocalSecret = makeNsec();
-    useSettingsStore.getState().setNsecSecret(staleLocalSecret);
-    Object.defineProperty(window, "nostr", {
-      configurable: true,
-      value: { getPublicKey: vi.fn(async () => "a".repeat(64)) },
-    });
-
-    await renderSettingsPage();
-    fireEvent.click(await screen.findByRole("button", { name: /connect with nip-07 extension/i }));
-    expect(nostrNetwork.loginWithExtension).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "OK" }));
-
-    await waitFor(() => {
-      expect(useSettingsStore.getState().nostrSignerMode).toBe("nip07");
-      expect(useSettingsStore.getState().nsecSecret === null).toBe(true);
-    });
-    expect(nostrNetwork.loginWithExtension).toHaveBeenCalledOnce();
-    expect(screen.getByText(/back up your nostr key in your external signer/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /view nsec/i })).not.toBeInTheDocument();
     expect(screen.queryByTestId("generated-nsec-value")).not.toBeInTheDocument();
     expectNoSecretText();
@@ -450,125 +352,6 @@ describe("SettingsPage local Nostr-key backup", () => {
     expect(useSettingsStore.getState().nostrSignerMode).toBe("nsec");
     expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
   });
-
-  describe.each(["extension", "imported key"] as const)(
-    "connecting an %s over a stored key",
-    (method) => {
-      // A stored key that failed to reconnect leaves the connect buttons visible.
-      function setStoredKey(backup: "needs_backup" | "confirmed"): string {
-        const secret = makeNsec();
-        useSettingsStore.setState({
-          nostrSignerMode: "nsec",
-          signerConnectionStatus: "disconnected",
-          signerSource: "implicit-generated",
-          signerBackupState: backup,
-          nostrProfile: null,
-          nostrProfileFetchStatus: "idle",
-          nsecSecret: secret,
-        });
-        return secret;
-      }
-
-      const replacementKey = makeNsec();
-      const connect = () =>
-        method === "extension"
-          ? nostrNetwork.loginWithExtension
-          : nostrNetwork.loginWithNsecOrNcryptsec;
-
-      async function startConnect(firstAttempt = true) {
-        if (method === "extension") {
-          fireEvent.click(
-            await screen.findByRole("button", { name: "Connect with NIP-07 Extension" }),
-          );
-          fireEvent.click(screen.getByRole("button", { name: "OK" }));
-          return;
-        }
-        if (firstAttempt) {
-          fireEvent.click(await screen.findByRole("button", { name: "Connect with Private Key" }));
-          fireEvent.change(screen.getByPlaceholderText("nsec1... or ncryptsec1..."), {
-            target: { value: replacementKey },
-          });
-        }
-        fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-      }
-
-      async function expectReplaced() {
-        await waitFor(() =>
-          expect(useSettingsStore.getState().signerSource).toBe(
-            method === "extension" ? "nip07" : "user-nsec",
-          ),
-        );
-        expect(connect()).toHaveBeenCalledOnce();
-        expect(
-          useSettingsStore.getState().nsecSecret ===
-            (method === "extension" ? null : replacementKey),
-        ).toBe(true);
-      }
-
-      beforeEach(() => {
-        Object.defineProperty(window, "nostr", {
-          configurable: true,
-          value: { getPublicKey: vi.fn(async () => "a".repeat(64)) },
-        });
-      });
-
-      it("asks before it replaces a local key that has no backup", async () => {
-        const secret = setStoredKey("needs_backup");
-        await renderSettingsPage();
-
-        await startConnect();
-        const dialog = await screen.findByRole("dialog", {
-          name: LOGOUT_DIALOG,
-          description: /only this browser has this key/i,
-        });
-        expect(connect()).not.toHaveBeenCalled();
-        expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
-
-        // Close keeps the stored key and ends the pending connection.
-        fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-        await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
-        expect(connect()).not.toHaveBeenCalled();
-        expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
-
-        await startConnect(false);
-        fireEvent.click(
-          within(await screen.findByRole("dialog", { name: LOGOUT_DIALOG })).getByRole("button", {
-            name: "Log out",
-          }),
-        );
-        await expectReplaced();
-      });
-
-      it("keeps a local key without a backup while an order is in progress", async () => {
-        const mnemonic = bip39.generate().join(" ");
-        useWalletStore.setState({ mnemonic, walletBackupState: "confirmed" });
-        const secret = setStoredKey("needs_backup");
-        addPendingOrder(mnemonic);
-        await renderSettingsPage();
-
-        await startConnect();
-        const dialog = await screen.findByRole("dialog", {
-          name: LOGOUT_DIALOG,
-          description: ORDERS_IN_PROGRESS,
-        });
-        expect(within(dialog).queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();
-        fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-        await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
-        expect(connect()).not.toHaveBeenCalled();
-        expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
-      });
-
-      it("replaces a backed-up local key at once", async () => {
-        setStoredKey("confirmed");
-        await renderSettingsPage();
-
-        await startConnect();
-
-        await expectReplaced();
-        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-      });
-    },
-  );
 
   it.each([
     { name: "an imported key", mode: "nsec", signerSource: "user-nsec", local: true },
@@ -685,7 +468,6 @@ describe("SettingsPage wallet replacement", () => {
     useWalletStore.setState({
       mnemonic: "",
       walletBackupState: "none",
-      walletSeedReminderAcknowledgedScopeId: null,
     });
     window.localStorage.setItem("bitcaster-wallet", persistedWallet ?? "");
     await rehydrateWalletStore();
@@ -846,7 +628,6 @@ describe("SettingsPage explicit wallet setup", () => {
     useWalletStore.setState({
       mnemonic: "",
       walletBackupState: "none",
-      walletSeedReminderAcknowledgedScopeId: null,
       mints: [],
       mintConnectionStatuses: {},
       setupComplete: false,

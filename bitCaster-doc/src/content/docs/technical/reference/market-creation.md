@@ -10,9 +10,9 @@ sidebar:
 
 The oracle signs with a Nostr private key (nsec) that the browser keeps.
 Without one, the wizard asks you to register your nsec or create a new key.
-If you connected a NIP-07 extension, the wizard shows only
-**Register nsec directly**. It opens the private-key entry in the Nostr
-settings. Register the nsec of the identity that your extension uses.
+If you logged in with a NIP-07 extension, the wizard shows only
+**Register nsec directly**. It opens the login dialog. Enter the nsec of the
+identity that your extension uses.
 
 Before registration payment, the browser checks the complete private oracle
 record against the portable encoding limit. It also checks an unpaid creation
@@ -140,7 +140,7 @@ the original relays. Backup failure does not undo creation or charge another fee
 Delivery runs automatically. The market row shows a message only when you must act:
 
 - No relay has saved the current backup yet. Keep this browser's data.
-- The backup or the saved outcome needs the oracle's local key. Add the oracle's nsec in Settings.
+- The backup or the saved outcome needs the oracle's local key. Log in with the oracle's nsec.
 
 Keep this browser's data until the result shows Published and no message appears.
 

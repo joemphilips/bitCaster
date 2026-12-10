@@ -806,7 +806,7 @@ describe("the wallet recovery status row", () => {
     );
 
     expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(screen.queryByText(/Portfolio monitoring is unavailable/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/could not get the value of your positions/)).not.toBeInTheDocument();
   });
 
   it("shows the Japanese row text", async () => {

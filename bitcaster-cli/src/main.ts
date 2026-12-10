@@ -20,7 +20,11 @@ import { performance } from 'node:perf_hooks'
 import { stdout as output } from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { BitcasterEngineClient, EngineClientError } from '@bitcaster-market/client-sdk/engineClient'
+import {
+  BitcasterEngineClient,
+  EngineClientError,
+  type EngineClientOptions,
+} from '@bitcaster-market/client-sdk/engineClient'
 import { ASSET_MONITORING_ASSETS_MAX } from '@bitcaster-market/client-sdk/assetMonitoring'
 import { decodeCtfRangeOrderFeeFacts } from '@bitcaster-market/client-sdk/ctfRangeOrderFeeComposition'
 import { isKind89NostrEvent } from '@bitcaster-market/client-sdk/marketLifecycle'
@@ -104,6 +108,7 @@ import {
 } from './engineUrlTrust.ts'
 import { registerSignerCommands } from './signerCommands.ts'
 import { registerLikedMarketCommands } from './likedMarketCommands.ts'
+import { registerMarketChatCommands } from './marketChatCommands.ts'
 import {
   CONDITIONAL_KEYSET_FINAL_EXPIRY_WARNING_CODE,
   DAEMON_ACTIVITY_PAGE_SIZE_MAX,
@@ -158,6 +163,11 @@ const TOKEN_FILE_READ_CHUNK_BYTES = 64 * 1_024
 const NATIVE_REQUEST_ID_BYTES_MAX = 256
 const NATIVE_REQUEST_CURSOR_BYTES_MAX = 4 * 1_024
 const NATIVE_REQUEST_PAGE_SIZE_MAX = 256
+// Every wire value of the comments sort, checked against the generated type.
+const MARKET_COMMENTS_SORTS: Record<NonNullable<MarketSnapshotReadOptions['sort']>, true> = {
+  recent: true,
+  top: true,
+}
 const THUMBNAIL_OPTION_HELP =
   'Image file: JPEG, PNG, or WebP, at most 5 MiB. A relative path starts at the current directory'
 
@@ -319,6 +329,8 @@ function commandAllowsMissingConfig(command: Command): boolean {
     path === 'config path' ||
     path === 'config set' ||
     path === 'market comments' ||
+    path === 'market chat read' ||
+    path === 'market chat follow' ||
     path === 'market history' ||
     path === 'market attestation' ||
     path === 'market creator' ||
@@ -347,9 +359,23 @@ function registerCommands(program: Command): void {
       await printDaemonResult(callDaemon({ method: 'health' }))
     })
 
-  registerLikedMarketCommands(registerMarketCommand(program), {
+  const market = registerMarketCommand(program)
+  registerLikedMarketCommands(market, {
     isDryRun: () => globalDryRun,
     engineUrl: () => globalEngineUrl,
+  })
+  registerMarketChatCommands(market, {
+    isDryRun: () => globalDryRun,
+    engineUrl: () => {
+      if (globalEngineUrl === undefined)
+        throwUsage(
+          'market chat requires an engine URL. Run bitcaster-cli config set --engine-url <url>.',
+        )
+      return globalEngineUrl
+    },
+    engineClient: directEngineClient,
+    ensureSignedEngineUrl: () => ensureTrustedAuthedEngineUrl('market chat'),
+    throwValidation,
   })
   registerSettingsCommands(program, registerMintCommand(program), {
     isDryRun: () => globalDryRun,
@@ -510,7 +536,16 @@ function registerMarketCommand(program: Command): Command {
       'Opaque source position required for the snapshot',
     )
     .option('--refresh', 'Capture the current source head before reading the snapshot')
-    .addHelpText('after', '\nExample:\n  bitcaster-cli market comments <condition-id>')
+    .addOption(
+      new Option(
+        '--sort <sort>',
+        'recent (the default): oldest first. top: at most 100 by trade value',
+      ).choices(Object.keys(MARKET_COMMENTS_SORTS)),
+    )
+    .addHelpText(
+      'after',
+      '\nExamples:\n  bitcaster-cli market comments <condition-id>\n  bitcaster-cli market comments <condition-id> --sort top',
+    )
     .action(async (conditionId: string, options: MarketSnapshotReadOptions) => {
       if (globalEngineUrl === undefined) {
         throwUsage(
@@ -3491,10 +3526,13 @@ async function fetchOrderBookFromEngine(marketId: string): Promise<unknown> {
   return directEngineClient().getOrderBook(marketId)
 }
 
-function directEngineClient(): BitcasterEngineClient {
+function directEngineClient(
+  authorization?: EngineClientOptions['authorization'],
+): BitcasterEngineClient {
   if (globalEngineUrl === undefined) throw new Error('engine URL is not configured')
   return new BitcasterEngineClient({
     baseUrl: globalEngineUrl,
+    authorization,
     fetchImpl: (input, init) =>
       fetch(input, {
         ...init,

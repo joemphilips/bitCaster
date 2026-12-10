@@ -180,6 +180,9 @@ Score が不足すると、daemon は支払いを送信します。delivery stat
 
 注文に使用する資金を除いた使用可能な残高が 200 sats 以上ある場合、Score のチャージでは 20 sats 分の Score を購入します。不足額がこれより大きい場合は、不足額をすべて購入します。以降の取引では残りの Score を使用するため、チャージが不要になることが多くなります。それ以外の場合と、同じクライアントの別の注文を準備している間は、不足額だけを購入します。残高の少ないウォレットは、資金を取引に使用できます。Score は返金できず、出金もできません。
 
+チャットの送信には、チャットの最低値以上の Score の残高が必要です。送信で Score は減りません。
+[Score の最低残高](/ja/technical/reference/market-chat/#score-の最低残高)を参照してください。
+
 ## 信頼境界
 
 エンジンは、注文を認可する正確な `PAY_TO_UNLOCK` proof を受け取ります。その secret と公開された blinded-output manifest を確認します。ウォレット seed、output blinding factor、refund key、および他の wallet proof は取得しません。

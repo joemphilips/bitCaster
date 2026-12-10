@@ -251,6 +251,10 @@ while another order of the same client is prepared, the top-up buys only the
 shortfall, so a small wallet keeps its funds for trades.
 Score is non-refundable and cannot be withdrawn.
 
+A market chat send needs a Score balance at or above the chat minimum. It
+charges no Score. See
+[Score minimum](/technical/reference/market-chat/#score-minimum).
+
 ## Trust boundary
 
 The engine receives the exact `PAY_TO_UNLOCK` proofs that authorize an order.

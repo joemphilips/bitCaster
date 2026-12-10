@@ -1,8 +1,9 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createDisplayResyncRepair } from "@bitcaster/client-sdk/displayResync";
 import {
   fetchMarketComments,
   fetchMarketPriceHistory,
+  marketCommentsFromResponse,
   type MarketCommentsResponse,
   type MarketPriceHistoryResponse,
 } from "@/lib/markets";
@@ -13,7 +14,7 @@ import {
   onMarketResyncRequired,
 } from "@/lib/marketHub";
 import { outcomeSetIdsForMarketBooks, outcomeSetMarketId } from "@/lib/outcomeSets";
-import type { ChartTimeframe, MarketDetail } from "@/types/market-detail";
+import type { ChartTimeframe, Comment, MarketDetail } from "@/types/market-detail";
 
 interface SnapshotInputs {
   market: MarketDetail | null;
@@ -195,4 +196,50 @@ export function useMarketDetailSnapshots(inputs: SnapshotInputs): void {
       },
     );
   }, [marketId]);
+}
+
+export interface TopComments {
+  comments: Comment[];
+  /** The last read failed. A refresh keeps the last result until it completes. */
+  unavailable: boolean;
+}
+
+const NO_TOP_COMMENTS: TopComments = { comments: [], unavailable: false };
+
+/** Top comments: the comments read with `sort=top`. The comment notices refresh it. */
+export function useMarketTopComments(market: MarketDetail | null): TopComments {
+  const latest = useRef(market);
+  latest.current = market;
+  const marketId = market?.id;
+  const [state, setState] = useState<{ marketId: string; top: TopComments } | null>(null);
+  useEffect(() => {
+    const current = latest.current;
+    if (!current) return;
+    const update = (change: Partial<TopComments>) =>
+      setState((previous) => ({
+        marketId: current.id,
+        top: { ...(previous?.marketId === current.id ? previous.top : NO_TOP_COMMENTS), ...change },
+      }));
+    return subscribeSnapshot(
+      current,
+      ({ eventOrder, signal }) =>
+        fetchMarketComments(current.id, {
+          minimumEventOrder: eventOrder,
+          refresh: true,
+          sort: "top",
+          signal,
+        }),
+      (response) => {
+        if (response.conditionId !== current.id)
+          throw new Error("Top comments repair does not match the active display scope.");
+        update({ comments: marketCommentsFromResponse(response) });
+      },
+      undefined,
+      true,
+      (status) => {
+        if (status !== "refreshing") update({ unavailable: status === "unavailable" });
+      },
+    );
+  }, [marketId]);
+  return state !== null && state.marketId === marketId ? state.top : NO_TOP_COMMENTS;
 }

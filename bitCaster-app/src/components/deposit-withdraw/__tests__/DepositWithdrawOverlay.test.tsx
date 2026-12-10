@@ -1,34 +1,12 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  browserWalletScopeIdFromMnemonic,
-  setActiveBrowserWalletProfile,
-} from "@/lib/browserWalletProfile";
 
-const navigate = vi.fn();
-let walletMnemonic =
-  "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-let walletSeedReminderAcknowledgedScopeId: string | null = null;
 let currentView = "chooser";
 let successAmountMsat = 0;
 let successBaseAsset: "sat" = "sat";
 let meltIsPaying = false;
 let error: string | null = null;
-
-vi.mock("react-router", () => ({
-  useNavigate: () => navigate,
-}));
-
-vi.mock("@/stores/wallet", () => ({
-  useWalletStore: (
-    selector: (state: {
-      mnemonic: string;
-      walletSeedReminderAcknowledgedScopeId: string | null;
-    }) => unknown,
-  ) => selector({ mnemonic: walletMnemonic, walletSeedReminderAcknowledgedScopeId }),
-}));
 
 vi.mock("@/pages/useDepositWithdrawState", () => ({
   useDepositWithdrawState: (mode: "deposit" | "withdraw", onClose: () => void) => ({
@@ -52,16 +30,9 @@ vi.mock("@/pages/useDepositWithdrawState", () => ({
 }));
 
 vi.mock("../DepositWithdraw", () => ({
-  DepositWithdraw: ({
-    depositReminder,
-    statusMessage,
-  }: {
-    depositReminder?: ReactNode;
-    statusMessage?: ReactNode;
-  }) => (
+  DepositWithdraw: ({ statusMessage }: { statusMessage?: ReactNode }) => (
     <div data-testid="deposit-entry-flow">
       {statusMessage}
-      {depositReminder}
       <div>deposit chooser</div>
     </div>
   ),
@@ -69,13 +40,8 @@ vi.mock("../DepositWithdraw", () => ({
 
 import { DepositWithdrawOverlay } from "../DepositWithdrawOverlay";
 
-describe("DepositWithdrawOverlay seed reminder", () => {
+describe("DepositWithdrawOverlay", () => {
   beforeEach(() => {
-    navigate.mockReset();
-    walletMnemonic =
-      "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-    walletSeedReminderAcknowledgedScopeId = null;
-    setActiveBrowserWalletProfile(walletMnemonic);
     currentView = "chooser";
     successAmountMsat = 0;
     successBaseAsset = "sat";
@@ -113,26 +79,12 @@ describe("DepositWithdrawOverlay seed reminder", () => {
     expect(screen.getByText("1 sats")).toBeInTheDocument();
   });
 
-  it("shows a dismissible seed reminder for deposit without blocking the flow", async () => {
+  it("opens a deposit with no seed backup warning", () => {
     render(<DepositWithdrawOverlay mode="deposit" onClose={vi.fn()} />);
 
     expect(screen.getByText("deposit chooser")).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        "Before you deposit, we recommend that you back up your wallet seed phrase.",
-      ),
-    ).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("button", { name: "View seed phrase" }));
-    expect(navigate).toHaveBeenCalledWith("/settings?category=cashu");
-
-    await userEvent.click(screen.getByRole("button", { name: "Later" }));
-    expect(
-      screen.queryByText(
-        "Before you deposit, we recommend that you back up your wallet seed phrase.",
-      ),
-    ).not.toBeInTheDocument();
-    expect(screen.getByText("deposit chooser")).toBeInTheDocument();
+    expect(screen.queryByText(/back up/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Later" })).not.toBeInTheDocument();
   });
 
   it("passes deposit entry errors into the normal-flow message slot", () => {
@@ -143,60 +95,6 @@ describe("DepositWithdrawOverlay seed reminder", () => {
     const statusMessage = screen.getByTestId("deposit-status-message");
     expect(screen.getByTestId("deposit-entry-flow")).toContainElement(statusMessage);
     expect(statusMessage).not.toHaveClass("fixed");
-  });
-
-  it("shows the seed reminder again when a later deposit starts", async () => {
-    const { unmount } = render(<DepositWithdrawOverlay mode="deposit" onClose={vi.fn()} />);
-
-    await userEvent.click(screen.getByRole("button", { name: "Later" }));
-    expect(
-      screen.queryByText(
-        "Before you deposit, we recommend that you back up your wallet seed phrase.",
-      ),
-    ).not.toBeInTheDocument();
-
-    unmount();
-    render(<DepositWithdrawOverlay mode="deposit" onClose={vi.fn()} />);
-
-    expect(
-      screen.getByText(
-        "Before you deposit, we recommend that you back up your wallet seed phrase.",
-      ),
-    ).toBeInTheDocument();
-  });
-
-  it("hides the reminder after this wallet's seed has been revealed", () => {
-    walletSeedReminderAcknowledgedScopeId = browserWalletScopeIdFromMnemonic(walletMnemonic);
-
-    render(<DepositWithdrawOverlay mode="deposit" onClose={vi.fn()} />);
-
-    expect(
-      screen.queryByText(
-        "Before you deposit, we recommend that you back up your wallet seed phrase.",
-      ),
-    ).not.toBeInTheDocument();
-    expect(screen.getByText("deposit chooser")).toBeInTheDocument();
-  });
-
-  it("shows the reminder again when the active wallet changes after Later", async () => {
-    const { rerender } = render(<DepositWithdrawOverlay mode="deposit" onClose={vi.fn()} />);
-
-    await userEvent.click(screen.getByRole("button", { name: "Later" }));
-    expect(
-      screen.queryByText(
-        "Before you deposit, we recommend that you back up your wallet seed phrase.",
-      ),
-    ).not.toBeInTheDocument();
-
-    walletMnemonic = "legal winner thank year wave sausage worth useful legal winner thank yellow";
-    setActiveBrowserWalletProfile(walletMnemonic);
-    rerender(<DepositWithdrawOverlay mode="deposit" onClose={vi.fn()} />);
-
-    expect(
-      screen.getByText(
-        "Before you deposit, we recommend that you back up your wallet seed phrase.",
-      ),
-    ).toBeInTheDocument();
   });
 
   it("routes native cancel through the deposit owner", () => {

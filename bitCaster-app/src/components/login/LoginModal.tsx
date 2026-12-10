@@ -5,6 +5,7 @@ import { NativeDialog } from "@/components/shared/NativeDialog";
 import { NostrLogoutConfirmModal } from "@/components/shared/NostrLogoutConfirmModal";
 import { useNostrLogout } from "@/hooks/useNostrLogout";
 import type { IdentityActionResult } from "@/lib/identityOps";
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "./loginButtons";
 import { LOGIN_METHODS, type LoginMethod } from "./loginMethods";
 
 interface LoginModalProps {
@@ -14,10 +15,17 @@ interface LoginModalProps {
   methods?: readonly LoginMethod[];
 }
 
+const METHOD_BUTTON: Record<LoginMethod["emphasis"], string> = {
+  primary: PRIMARY_BUTTON,
+  secondary: SECONDARY_BUTTON,
+};
 const ICON_BUTTON =
   "rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-white";
 
-/** The one login dialog: a method list, then the step of the chosen method. */
+/**
+ * The one login dialog: a method list, then the step of the chosen method.
+ * With one available method, the dialog opens its step at once.
+ */
 export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: LoginModalProps) {
   const { t } = useTranslation();
   const [methodId, setMethodId] = useState<string | null>(null);
@@ -26,7 +34,8 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
   const shownMethodId = useRef(methodId);
 
   const available = methods.filter((method) => method.isAvailable());
-  const method = available.find(({ id }) => id === methodId) ?? null;
+  const only = available.length === 1 ? available[0] : null;
+  const method = only ?? available.find(({ id }) => id === methodId) ?? null;
   const title = t(method ? method.titleKey : "nav.login");
 
   // A step change replaces the focused button. Move focus to the new heading.
@@ -62,7 +71,7 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
             {/* Mobile: a full-screen sheet. Wider screens: a centered card. */}
             <section className="min-h-full w-full bg-white p-6 dark:bg-slate-900 md:min-h-0 md:max-w-md md:rounded-2xl md:border md:border-slate-200 md:shadow-2xl md:dark:border-slate-700">
               <div className="mb-4 flex items-center justify-between">
-                {method ? (
+                {method && !only ? (
                   <button
                     type="button"
                     onClick={() => setMethodId(null)}
@@ -94,12 +103,12 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
                 <method.Step login={login} />
               ) : (
                 <div className="space-y-3">
-                  {available.map(({ id, labelKey, icon: Icon }) => (
+                  {available.map(({ id, labelKey, icon: Icon, emphasis }) => (
                     <button
                       key={id}
                       type="button"
                       onClick={() => setMethodId(id)}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
+                      className={METHOD_BUTTON[emphasis]}
                     >
                       <Icon className="h-4 w-4" />
                       {t(labelKey)}

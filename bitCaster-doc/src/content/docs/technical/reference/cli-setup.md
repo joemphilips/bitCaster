@@ -142,8 +142,8 @@ refuses. Run that first creation yourself, or add `--trust-engine-url` after you
 JSON is the default output, and `--json` selects it explicitly. Daemon results have the form
 `{ "ok": true, "result": ... }`. A failed result has `"ok": false` and an `error` text, and the exit
 code is 1. A usage error exits with code 2. A validation error exits with code 3. Warnings and
-progress messages go to standard error. `market watch` and `wallet watch` print one JSON object on
-each line. A few setup commands, such as `daemon init`, print plain text.
+progress messages go to standard error. `market watch`, `market chat follow`, and `wallet watch`
+print one JSON object on each line. A few setup commands, such as `daemon init`, print plain text.
 
 A result can also contain a `warnings` array. The code `conditional-keyset-final-expiry-soon` means
 that a position in the wallet reaches the final expiry of its mint keyset in less than 7 days, or is
@@ -221,6 +221,46 @@ again. Otherwise the funds stay reserved.
 
 `wallet consolidate-proofs` no longer exists. The option `--consolidate-proofs` of
 `order fee-preview` and `order submit` is a different feature.
+
+## Market chat
+
+`market chat` reads, follows, sends, and moderates the chat room of a market. See
+[Market chat and comments](/technical/reference/market-chat/) for the room rules.
+
+```bash
+bitcaster-cli market chat read <condition-id>
+bitcaster-cli market chat follow <condition-id>
+bitcaster-cli market chat send <condition-id> "<text>"
+bitcaster-cli market comments <condition-id> --sort top
+```
+
+`market chat read` prints the room. `market chat follow` prints the room and then each change. Each
+line has the `type` `message`, `hidden` (an operator hid the message), or `pins` (the complete pins).
+Ctrl-C ends `follow` with exit code 0. `market comments --sort top` prints Top comments.
+
+`market chat send` signs the message with the selected signer. A send needs the chat Score minimum.
+Below it, the command prints the code `market-chat-score-required` with `minimumScore`, `balance`,
+and `clientMessageId`. It does not buy Score. Buy the missing Score with `score quote` and `score buy`.
+Then send the same text again with `--client-message-id <id>`, so that the engine adds the message
+only once. After the code `market-chat-rate-limited`, wait `retryAfterSeconds` seconds, then send again
+in the same way.
+
+An operator subject moderates with these commands:
+
+```bash
+bitcaster-cli market chat hide <condition-id> <message-id>
+bitcaster-cli market chat hide <condition-id> <comment-id> --comment
+bitcaster-cli market chat pin <condition-id> <message-id>
+bitcaster-cli market chat unpin <condition-id> <message-id>
+bitcaster-cli market chat mute <subject>
+bitcaster-cli market chat unmute <subject>
+```
+
+`--comment` hides a super chat. The selected signer signs each request, and the engine URL must be
+trusted, as for market creation. A refused command prints `"ok": false`, the `status` and `code` of the
+engine, and an `error` text, and exits with code 1. The code `market-chat-stale-mutation` means that
+the last applied mutation of the same target has the same or a later signed second. Run the command
+again in a later second.
 
 ## Keep your funds safe
 

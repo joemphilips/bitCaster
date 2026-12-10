@@ -229,13 +229,13 @@ describe("Portfolio position deep link", () => {
   });
 });
 
-describe("Portfolio Connect Nostr", () => {
-  it("opens the app login dialog and stays on the Portfolio route", async () => {
+describe("Portfolio Nostr login", () => {
+  it("opens the app login dialog from Log in with Nostr and stays on the Portfolio route", async () => {
     const user = userEvent.setup();
     useLoginDialogStore.setState({ isOpen: false });
     renderAt("/portfolio");
 
-    await user.click(screen.getByRole("button", { name: "Connect Nostr" }));
+    await user.click(screen.getByRole("button", { name: "Log in with Nostr" }));
 
     expect(useLoginDialogStore.getState().isOpen).toBe(true);
     expect(screen.getByRole("tab", { name: "Positions" })).toBeInTheDocument();

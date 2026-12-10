@@ -11,6 +11,7 @@ import {
 } from "@bitcaster/client-sdk/nostrProfilePage";
 import type { NostrProfileIndexerStats } from "@bitcaster/client-sdk/primalProfileIndexer";
 import { CopyNpubButton } from "@/components/shared/CopyNpubButton";
+import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
 import { useAbortableLoad, type Loadable } from "@/hooks/useAbortableLoad";
 import { assertNever } from "@/lib/enumDiscipline";
 import { getMarketThumbnail, getMarkets } from "@/lib/markets";
@@ -147,11 +148,7 @@ function ProfileHeader({
             url={profile?.picture ?? null}
             testId="profile-picture"
             className="h-full w-full object-cover"
-            fallback={
-              <div className="flex h-full w-full items-center justify-center text-2xl font-bold text-slate-500 dark:text-slate-400">
-                {Array.from(title)[0]?.toUpperCase()}
-              </div>
-            }
+            fallback={<DefaultProfileIcon pubkey={pubkey} alt="" className="h-full w-full" />}
           />
         </div>
         {/* Without a name the heading is the short Nostr ID, so its copy control sits beside it. */}

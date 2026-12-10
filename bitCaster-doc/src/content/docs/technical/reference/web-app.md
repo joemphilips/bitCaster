@@ -46,10 +46,30 @@ portfolio total are unavailable, not zero. The app reports missing prices
 separately from data that is still updating. Missing historical prices can
 make the chart unavailable without hiding a valid current estimate.
 
+Portfolio reads these estimates and the value chart with a signed request.
+Without a Nostr login, Portfolio sends no such request. It shows only the
+wallet data in this browser and tells you to log in to see the values.
+
+## Log in
+
+**Log in** in the user menu opens the login dialog. When you are not logged
+in, Nostr Settings shows **You are not logged in to Nostr.** and a **Log in**
+button. That button opens the same dialog. In the dialog, log in with a
+browser extension or a Nostr private key, or create a new account.
+
+With a browser extension, you can trade and chat, but you cannot create
+markets yet. Market creation needs a Nostr private key in this browser,
+because that key signs the market result. The **?** beside
+**Log in with browser extension** states this limit.
+
 ## Trade comments
 
 Trade comments are optional and public inside bitCaster. A comment is shown only after the attached order produces a settled trade, so the comment feed is limited to verified traders for that market. P20 comments are not published to public Nostr relays.
 A comment above 280 characters shows an error and blocks the order.
+A public comment also appears in the market chat as a super chat, with the
+trade amount of its order. **Top traders' comments** lists the comments by
+that amount, the largest first. The chat is directly below **Trade**. See
+[Market chat and comments](/technical/reference/market-chat/).
 
 ## Oracle profile pages
 

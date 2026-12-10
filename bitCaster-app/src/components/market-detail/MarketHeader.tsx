@@ -12,6 +12,7 @@ import {
   sanitizeNostrDisplayText,
 } from "@bitcaster/client-sdk/nostrProfilePage";
 import { CopyNpubButton } from "@/components/shared/CopyNpubButton";
+import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
 import { InlineAmount } from "@/components/shared/InlineAmount";
 import { MetricExplanation } from "@/components/shared/MetricExplanation";
 import { fetchPublicNostrProfile, type PublicNostrProfile } from "@/lib/nostr";
@@ -90,10 +91,12 @@ export function MarketHeader({ market, onShare }: MarketHeaderProps) {
   // referrer, or an embedded data image. A data image can be 64 KiB, so check it
   // only when the raw value changes.
   const rawOracleAvatar = oracleProfile?.avatar;
-  const oracleAvatar = useMemo(
+  const safeOracleAvatar = useMemo(
     () => safeNostrProfilePictureUrl(rawOracleAvatar),
     [rawOracleAvatar],
   );
+  const [failedOracleAvatar, setFailedOracleAvatar] = useState<string>();
+  const oracleAvatar = safeOracleAvatar !== failedOracleAvatar ? safeOracleAvatar : null;
   // An empty sanitized name has no visible character, so the label falls back to the key.
   const oracleName = sanitizeNostrDisplayText(
     oracleProfile?.displayName,
@@ -144,6 +147,13 @@ export function MarketHeader({ market, onShare }: MarketHeaderProps) {
           alt={oracleLabel}
           className="w-10 h-10 rounded-full"
           referrerPolicy="no-referrer"
+          onError={() => setFailedOracleAvatar(oracleAvatar)}
+        />
+      ) : oracleHex ? (
+        <DefaultProfileIcon
+          pubkey={oracleHex}
+          alt={oracleLabel}
+          className="w-10 h-10 rounded-full"
         />
       ) : (
         <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-500 to-blue-600 flex items-center justify-center text-white font-bold">

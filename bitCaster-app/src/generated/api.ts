@@ -113,11 +113,135 @@ export interface paths {
         };
         /**
          * Fetch verified trade comments for a market
-         * @description Returns engine-indexed comments attached to orders in this condition after those orders have produced at least one settled fill. The response is condition-keyed and returns the public kind-1 author pubkey. It includes the associated confirmed fill id only inside trade when its exact price coordinate is available. It omits order ids, ephemeral pubkeys, and counterparty ids.
+         * @description Returns engine-indexed comments attached to orders in this condition after those orders have produced at least one settled fill. The response is condition-keyed and returns the public kind-1 author pubkey. It includes the associated confirmed fill id only inside trade when its exact price coordinate is available. It omits order ids, ephemeral pubkeys, and counterparty ids. It never returns a comment that an operator hid.
          */
         get: operations["getMarketComments"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/markets/{conditionId}/comments/{commentId}/hide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Hide one comment of a market (operator only)
+         * @description An operator subject hides one comment. The comment then leaves every comments read, Top comments included, and the server sends `MarketCommentsChanged`. A hide is final. The request has an empty body.
+         */
+        post: operations["hideMarketComment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/markets/{conditionId}/chat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the chat room of a market
+         * @description Returns the newest regular messages of the room and its pins. A hidden message is never returned. Comments are not in this response; read them from the comments endpoint. The room is best effort: a server fault can lose the messages, hides, and pins of about the last 30 seconds. Join the chat group first, then read the room. Read it again after a reconnect. Keep the hidden message IDs of each `MarketChatBatch` since the join, and remove those messages from this read result and from each later read.
+         */
+        get: operations["getMarketChat"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/markets/{conditionId}/chat/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send a message to the chat room of a market
+         * @description Sends one plain-text message. The authenticated subject is the author. The room stays open after the market closes. The server checks a send in this order: the rate limits of the caller address and of the subject, the Participation Score minimum, the mute, the rate limits of the room and of all rooms, and then the client message ID. The address and subject limits count every attempt, a refused attempt or a retry included. A send needs a Participation Score balance at or above the minimum and debits no Score. A send with the client message ID of an earlier accepted send of the same subject returns the earlier message and changes nothing, also when the text differs or the message is hidden. The server keeps a client message ID while its message is in the room or hidden, and for 90 seconds after the message leaves the room. A retry after that, or after a server fault, can add the message a second time. The body limit is 4,096 bytes.
+         */
+        post: operations["sendMarketChatMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/markets/{conditionId}/chat/messages/{messageId}/hide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Hide one chat message (operator only)
+         * @description An operator subject hides one regular message. The message leaves the room and its pins at once. Joined clients get the hide in `MarketChatBatch`. A hide is final. The request has an empty body.
+         */
+        post: operations["hideMarketChatMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/markets/{conditionId}/chat/pins/{messageId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Pin one chat message (operator only)
+         * @description An operator subject pins one regular message. A pin stays when newer messages push the message out of the room. A pin of a hidden message changes nothing. Joined clients get the new pins in `MarketChatBatch`. The request has an empty body.
+         */
+        put: operations["pinMarketChatMessage"];
+        post?: never;
+        /**
+         * Unpin one chat message (operator only)
+         * @description An operator subject removes one pin. Joined clients get the new pins in `MarketChatBatch`.
+         */
+        delete: operations["unpinMarketChatMessage"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/market-chat/mutes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mute or unmute one account subject in all chat rooms (operator only)
+         * @description An operator subject mutes or unmutes one account subject in every chat room. A muted subject gets 403 market-chat-muted for each chat send. A mute refuses no order and no order comment. A mute stays after a server restart.
+         */
+        post: operations["changeMarketChatMute"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1737,6 +1861,11 @@ export interface components {
             authorPubkey: string;
             /** @description Confirmed fill coordinate for this comment. Null when the exact coordinate is unavailable. */
             trade: components["schemas"]["MarketCommentTrade"] | null;
+            /**
+             * Format: int64
+             * @description Trade value of the order of the comment, in collateral subunits (msat): the exact sum, over the confirmed fills of the order, of the quote payment that the order paid (Buy) or received (Sell) in each fill at its own execution price. It is an exact integer with no rounding. It excludes mint fees. It grows when the order fills again. Absent or null when the value is unknown, for example for an old comment.
+             */
+            tradeValueSubunits?: number | null;
         };
         MarketCommentTrade: {
             /** @description The comment author's order intent for this linked fill. Null means historical intent is unknown. */
@@ -1780,6 +1909,58 @@ export interface components {
             snapshotEventOrder: string | null;
             conditionId: string;
             comments: components["schemas"]["MarketComment"][];
+        };
+        /**
+         * @default recent
+         * @enum {string}
+         */
+        MarketCommentsSort: "recent" | "top";
+        /** @description An account subject. With NIP-98 authentication, it is the signer public key as 64 lowercase hexadecimal characters. */
+        AccountSubject: string;
+        /** @description Plain text of 1 to 280 Unicode code points. It has at least one character that is not white space and no control character, such as a line break. The server stores it as sent. Show it as plain text, with no markup and no link preview. */
+        MarketChatText: string;
+        MarketChatMessage: {
+            /**
+             * Format: uuid
+             * @description Server identifier of the message. Hide and pin requests use it.
+             */
+            messageId: string;
+            /**
+             * Format: uuid
+             * @description The client message ID of the send.
+             */
+            clientMessageId: string;
+            authorSubject: components["schemas"]["AccountSubject"];
+            text: components["schemas"]["MarketChatText"];
+            /**
+             * Format: date-time
+             * @description Server time when the room accepted the message.
+             */
+            acceptedAt: string;
+            /** @description True when the author is an operator subject. The server sets it from the subject, never from a profile name. */
+            operatorBadge: boolean;
+        };
+        MarketChatRoomResponse: {
+            conditionId: string;
+            /** @description The newest regular messages, oldest first. */
+            messages: components["schemas"]["MarketChatMessage"][];
+            /** @description The pinned messages, oldest pin first. A pinned message can also be in `messages`. */
+            pins: components["schemas"]["MarketChatMessage"][];
+            /** @description The account subjects of the operators. The list is public and can be empty. A client uses it only to select the operator controls; the server authorizes each operator request. */
+            operatorSubjects: components["schemas"]["AccountSubject"][];
+        };
+        SendMarketChatMessageRequest: {
+            /**
+             * Format: uuid
+             * @description A new random lowercase UUID for each message. A retry of the same message uses the same value.
+             */
+            clientMessageId: string;
+            text: components["schemas"]["MarketChatText"];
+        };
+        ChangeMarketChatMuteRequest: {
+            subject: components["schemas"]["AccountSubject"];
+            /** @description True mutes the subject. False unmutes it. */
+            muted: boolean;
         };
         MarketMetadataSnapshot: {
             /** @description The market ID. */
@@ -2023,6 +2204,19 @@ export interface components {
             /** @description Diagnostic correlation identifier, when provided. */
             traceId?: string;
         };
+        /** @description Problem details of a chat send below the Score minimum. */
+        MarketChatScoreRequiredProblem: components["schemas"]["ProblemDetails"] & {
+            /**
+             * Format: int64
+             * @description The Participation Score balance that a chat send needs.
+             */
+            minimumScore: number;
+            /**
+             * Format: int64
+             * @description The current Participation Score balance of the subject. It can be negative.
+             */
+            balance: number;
+        };
         RecoveryIndexVersionResponse: {
             /**
              * Format: int64
@@ -2103,6 +2297,58 @@ export interface components {
                 "application/problem+json": components["schemas"]["RecoveryIndexProblemDetails"];
             };
         };
+        /** @description The operator mutation applied, or it left the state as it is, such as a second hide. A mutation applies only when its NIP-98 `created_at` is newer than the `created_at` of the last applied mutation of the same target. The target of a hide, a pin, or an unpin is one message or comment. The target of a mute or an unmute is one account subject. */
+        MarketChatModerationDone: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content?: never;
+        };
+        /** @description market-chat-stale-mutation. The NIP-98 `created_at` of the mutation is not newer than that of the last applied mutation of the same target, so a replay or a late retry changes nothing. `created_at` has a resolution of one second: send a second mutation of the same target at least one second after the first. */
+        MarketChatStaleMutation: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetails"];
+            };
+        };
+        /** @description market-chat-invalid-request. A path value or the body is not valid, for example text that is not permitted. Nothing changes. Each chat refusal has the problem type `/errors/{code}` and its code in `code`. */
+        MarketChatInvalidRequest: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetails"];
+            };
+        };
+        /** @description market-chat-operator-required. The authenticated subject is not an operator subject. Nothing changes. */
+        MarketChatOperatorRequired: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetails"];
+            };
+        };
+        /** @description market-chat-market-not-found. No market is registered for this condition, so it has no chat room. */
+        MarketChatMarketNotFound: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetails"];
+            };
+        };
+        /** @description market-chat-market-not-found, or market-chat-message-not-found when the room has no such message: the message is not in the room, not pinned, and not hidden. Nothing changes. */
+        MarketChatMessageNotFound: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetails"];
+            };
+        };
     };
     parameters: {
         /** @description The BIP340 x-only public key of the seed-derived request key, as 64 lowercase hexadecimal characters. It names the document. */
@@ -2117,6 +2363,8 @@ export interface components {
         MarketId: string;
         /** @description The condition identifier (hex string derived from the oracle announcement). */
         ConditionId: string;
+        /** @description The `messageId` of a regular chat message. */
+        MarketChatMessageId: string;
         /** @description Canonical local durable wallet identifier. */
         AssetMonitoringWalletId: string;
         /** @description Lowercase canonical UUID delivery identifier. It must equal the required body deliveryId. */
@@ -2394,6 +2642,8 @@ export interface operations {
     getMarketComments: {
         parameters: {
             query?: {
+                /** @description `recent`, the default, returns the recent comments, oldest first. `top` returns Top comments: at most 100 comments by `tradeValueSubunits`, highest first, then by `createdAt`, newest first. A comment with no `tradeValueSubunits` sorts last. Top comments can hold fewer than 100 comments after hides. */
+                sort?: components["schemas"]["MarketCommentsSort"];
                 /** @description Opaque source position from a server response. Do not compare positions on the client. */
                 minimumEventOrder?: string;
                 /** @description Capture the current source position once. Wait for that position before returning the snapshot. */
@@ -2417,8 +2667,15 @@ export interface operations {
                     "application/json": components["schemas"]["MarketCommentsResponse"];
                 };
             };
-            /** @description Invalid condition id or event order */
+            /** @description Invalid condition id, sort, or event order */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Anonymous or authenticated market-query rate limit exceeded */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2431,6 +2688,272 @@ export interface operations {
                 };
                 content?: never;
             };
+        };
+    };
+    hideMarketComment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The condition identifier (hex string derived from the oracle announcement). */
+                conditionId: components["parameters"]["ConditionId"];
+                commentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["MarketChatModerationDone"];
+            400: components["responses"]["MarketChatInvalidRequest"];
+            /** @description Missing or invalid NIP-98 authentication */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["MarketChatOperatorRequired"];
+            /** @description market-comment-not-found. The market has no such comment. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            409: components["responses"]["MarketChatStaleMutation"];
+            /** @description market-comments-unavailable. The comment view is rebuilding after an upgrade. Retry later. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getMarketChat: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The condition identifier (hex string derived from the oracle announcement). */
+                conditionId: components["parameters"]["ConditionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The room */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketChatRoomResponse"];
+                };
+            };
+            400: components["responses"]["MarketChatInvalidRequest"];
+            404: components["responses"]["MarketChatMarketNotFound"];
+            /** @description Anonymous or authenticated market-query rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    sendMarketChatMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The condition identifier (hex string derived from the oracle announcement). */
+                conditionId: components["parameters"]["ConditionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendMarketChatMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description The stored message, or the earlier message for a repeated client message ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketChatMessage"];
+                };
+            };
+            400: components["responses"]["MarketChatInvalidRequest"];
+            /** @description Missing or invalid NIP-98 authentication */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description market-chat-score-required. The Participation Score balance of the subject is below the minimum. Nothing is stored. Buy `minimumScore - balance` Score, then send again. This attempt counts against the subject rate limit, so the next send can get 429. */
+            402: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["MarketChatScoreRequiredProblem"];
+                };
+            };
+            /** @description market-chat-muted. An operator muted the subject. Nothing is stored. A mute refuses chat sends only. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            404: components["responses"]["MarketChatMarketNotFound"];
+            /** @description The body exceeds 4,096 bytes; the server refuses it with no body. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description market-chat-rate-limited. A chat rate limit refused the send. Nothing is stored. Send again after `Retry-After`. */
+            429: {
+                headers: {
+                    /** @description Seconds before a retry can pass the limit. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    hideMarketChatMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The condition identifier (hex string derived from the oracle announcement). */
+                conditionId: components["parameters"]["ConditionId"];
+                /** @description The `messageId` of a regular chat message. */
+                messageId: components["parameters"]["MarketChatMessageId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["MarketChatModerationDone"];
+            400: components["responses"]["MarketChatInvalidRequest"];
+            /** @description Missing or invalid NIP-98 authentication */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["MarketChatOperatorRequired"];
+            404: components["responses"]["MarketChatMessageNotFound"];
+            409: components["responses"]["MarketChatStaleMutation"];
+        };
+    };
+    pinMarketChatMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The condition identifier (hex string derived from the oracle announcement). */
+                conditionId: components["parameters"]["ConditionId"];
+                /** @description The `messageId` of a regular chat message. */
+                messageId: components["parameters"]["MarketChatMessageId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["MarketChatModerationDone"];
+            400: components["responses"]["MarketChatInvalidRequest"];
+            /** @description Missing or invalid NIP-98 authentication */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["MarketChatOperatorRequired"];
+            404: components["responses"]["MarketChatMessageNotFound"];
+            /** @description market-chat-pin-limit: the room has 8 pins; unpin a message first. market-chat-stale-mutation: the NIP-98 `created_at` is not newer than that of the last applied mutation of the message. Nothing changes. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    unpinMarketChatMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The condition identifier (hex string derived from the oracle announcement). */
+                conditionId: components["parameters"]["ConditionId"];
+                /** @description The `messageId` of a regular chat message. */
+                messageId: components["parameters"]["MarketChatMessageId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["MarketChatModerationDone"];
+            400: components["responses"]["MarketChatInvalidRequest"];
+            /** @description Missing or invalid NIP-98 authentication */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["MarketChatOperatorRequired"];
+            404: components["responses"]["MarketChatMessageNotFound"];
+            409: components["responses"]["MarketChatStaleMutation"];
+        };
+    };
+    changeMarketChatMute: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeMarketChatMuteRequest"];
+            };
+        };
+        responses: {
+            204: components["responses"]["MarketChatModerationDone"];
+            400: components["responses"]["MarketChatInvalidRequest"];
+            /** @description Missing or invalid NIP-98 authentication */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["MarketChatOperatorRequired"];
+            409: components["responses"]["MarketChatStaleMutation"];
         };
     };
     getConditionAttestation: {

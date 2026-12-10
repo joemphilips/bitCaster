@@ -344,13 +344,12 @@ export interface PortfolioProps {
   onDismissAssetPageError?: () => void;
 
   /**
-   * Show the "Connect Nostr" CTA just beneath ProfileCard. Set by the
-   * page when the user has no configured Nostr signer and no cached
-   * profile (Anon state) — P5 item 4.
+   * No Nostr signer is connected. The page shows the login action beneath
+   * ProfileCard and the reason that values are missing.
    */
   showConnectNostrCta?: boolean;
   nostrConnectionPending?: boolean;
 
-  /** Called when user clicks "Connect Nostr" (navigates to Nostr settings) */
+  /** Opens the login dialog. */
   onConnectNostr?: () => void;
 }

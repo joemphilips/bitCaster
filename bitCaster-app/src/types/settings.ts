@@ -1,4 +1,3 @@
-import type { ParticipationScoreHistoryResponse } from "@bitcaster/client-sdk/engineClient";
 import type { BrowserProfileEditView, BrowserProfileSaveResult } from "@/lib/browserNostrProfile";
 import type { NostrProfileEditorPatch } from "@bitcaster/client-sdk/nostrProfile";
 
@@ -113,9 +112,6 @@ export interface SettingsProps {
   walletBackupState?: SecretBackupState;
   localNsecSecret?: string | null;
 
-  /** Opens the private-key entry at once, also while an extension is connected. */
-  nsecEntryRequested?: boolean;
-
   /** Called when user toggles a category group */
   onCategoryToggle?: (category: SettingsCategory) => void;
 
@@ -132,15 +128,14 @@ export interface SettingsProps {
   // Cashu callbacks
   onAddMint?: (url: string) => Promise<void>;
   onRemoveMint?: (url: string) => void;
-  onViewSeedPhrase?: () => void;
   onCreateWallet?: () => void;
   onReplaceWallet?: () => void;
   onMintClick?: (url: string) => void;
 
   // Nostr callbacks
   onSignerModeChange?: (mode: NostrSignerMode) => Promise<boolean>;
-  onNsecSubmit?: (nsec: string, passphrase?: string) => Promise<boolean>;
-  onRevealGeneratedNsec?: () => void;
+  /** Opens the login dialog of the app. */
+  onLogin?: () => void;
   onConfirmSignerBackup?: () => void;
   onConfirmWalletBackup?: () => void;
   onDisconnectNostr?: () => void;
@@ -153,8 +148,4 @@ export interface SettingsProps {
   ) => Promise<BrowserProfileSaveResult>;
   onAddRelay?: (url: string) => void;
   onRemoveRelay?: (url: string) => void;
-  /** Reads the signed-in account's Score history. The panel is shown only with this reader. */
-  onLoadParticipationScoreHistory?: (
-    signal: AbortSignal,
-  ) => Promise<ParticipationScoreHistoryResponse>;
 }

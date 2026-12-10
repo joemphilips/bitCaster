@@ -1,20 +1,45 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { I18nextProvider } from "react-i18next";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
+import { BitcasterEngineClient } from "@bitcaster/client-sdk/engineClient";
 import { CommentSection } from "../CommentSection";
 import { ToastContainer } from "@/components/ui/Toast";
+import { useSettingsStore } from "@/stores/settings";
 import { useToastStore } from "@/stores/toast";
 import type { Comment } from "@/types/market-detail";
+import { defaultProfileIconSource } from "@/test/defaultProfileIcon";
 
 const fetchProfile = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/nostr", () => ({ fetchPublicNostrProfile: fetchProfile }));
+// The chat room read supplies the operator list; the connected signer key selects the controls.
+const operator = vi.hoisted(() => ({ subjects: [] as string[] }));
+vi.mock("@/lib/marketChatRoom", () => ({
+  useMarketChatRoom: () => ({
+    view: {
+      messages: [],
+      pins: [],
+      hiddenMessageIds: new Set(),
+      operatorSubjects: operator.subjects,
+    },
+    unavailable: false,
+  }),
+}));
+vi.mock("@/lib/markets", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/markets")>()),
+  createAuthenticatedBrowserEngineClient: () =>
+    new BitcasterEngineClient({
+      baseUrl: window.location.origin,
+      authorization: () => "Nostr test",
+    }),
+}));
 const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 afterEach(() => {
   cleanup();
+  useSettingsStore.setState({ signerConnectionStatus: "disconnected", signerPublicKey: null });
   vi.unstubAllGlobals();
   fetchProfile.mockReset();
   useToastStore.setState({ toasts: [] });
@@ -58,6 +83,32 @@ function stubClipboard(writeText: ((text: string) => Promise<void>) | undefined)
 }
 
 describe("CommentSection", () => {
+  it("is titled Top traders' comments and shows the amount of each super chat that has one", () => {
+    const buyYes = {
+      fillId: "22222222-0000-4000-8000-000000000001",
+      outcomeId: "Yes",
+      executedAt: "2026-05-25T10:00:00Z",
+      price: 600,
+      priceDenominator: 1000,
+      faceAmountSubunits: 1000,
+      authorTrade: { side: "Buy", outcomeId: "Yes", tokenSide: "Outcome" },
+    } as Comment["trade"];
+    renderComments(
+      <CommentSection
+        comments={[
+          { ...authorComment(authorHex), id: "large", trade: buyYes, tradeValueSubunits: 21_000 },
+          { ...authorComment(authorHex), id: "old", content: "Old comment", trade: buyYes },
+        ]}
+        outcomes={{ categorical: false, outcomes: [] }}
+      />,
+    );
+
+    expect(screen.getByRole("heading", { name: /^Top traders' comments/ })).toBeVisible();
+    const amounts = screen.getAllByTestId("super-chat-amount");
+    expect(amounts).toHaveLength(1);
+    expect(amounts[0]).toHaveTextContent("21 sats");
+  });
+
   it("states that comments are unavailable instead of showing an empty list", () => {
     renderComments(<CommentSection comments={[]} unavailable />);
 
@@ -102,6 +153,47 @@ describe("CommentSection", () => {
     expect(screen.getByText("A confirmed comment")).toHaveAttribute("data-user-content");
     expect(screen.queryByText("937")).not.toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("lets an operator hide a Top comment by its comment ID; others see no control", async () => {
+    const condition = "c".repeat(64);
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string, init?: RequestInit) => {
+        requests.push(`${init?.method} ${new URL(input).pathname}`);
+        return new Response(null, { status: 204 });
+      }),
+    );
+    const comment = { ...authorComment(authorHex), id: "top-comment" };
+    operator.subjects = ["b".repeat(64)];
+    // A NIP-07 signer with no relay profile.
+    const signIn = (key: string) =>
+      useSettingsStore.setState({
+        nostrSignerMode: "nip07",
+        signerConnectionStatus: "connected",
+        signerPublicKey: key,
+        nostrProfile: null,
+      });
+    signIn("a".repeat(64));
+    renderComments(<CommentSection conditionId={condition} comments={[comment]} />);
+    expect(screen.queryByRole("button", { name: "Moderate" })).not.toBeInTheDocument();
+    cleanup();
+
+    signIn("b".repeat(64));
+    renderComments(<CommentSection conditionId={condition} comments={[comment]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Moderate" }));
+    const menu = screen.getByRole("group", { name: "Moderate" });
+    expect(
+      within(menu)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Hide"]);
+    fireEvent.click(within(menu).getByRole("button", { name: "Hide" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("group", { name: "Moderate" })).not.toBeInTheDocument(),
+    );
+    expect(requests).toEqual([`POST /api/v1/markets/${condition}/comments/top-comment/hide`]);
   });
 });
 
@@ -156,7 +248,11 @@ it("resolves only visible authors and renders public names as text", async () =>
   expect(
     screen.getByRole("button", { name: "Copy <script>Alice</script>'s Nostr ID" }),
   ).toBeVisible();
-  expect(document.querySelector("script,img")).toBeNull();
+  expect(document.querySelector("script")).toBeNull();
+  expect(screen.getByRole("img", { hidden: true })).toHaveAttribute(
+    "src",
+    defaultProfileIconSource("a".repeat(64)),
+  );
 });
 
 it.each([
@@ -199,12 +295,10 @@ it.each([
       enter([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver),
     );
     expect(await screen.findByText("Alice")).toBeVisible();
-    if (loaded)
-      expect(screen.getByRole("img", { name: "Alice", hidden: true })).toHaveAttribute(
-        "src",
-        avatar,
-      );
-    else expect(document.querySelector("img")).toBeNull();
+    expect(screen.getByRole("img", { name: "Alice", hidden: true })).toHaveAttribute(
+      "src",
+      loaded ? avatar : defaultProfileIconSource("a".repeat(64)),
+    );
   },
 );
 
@@ -260,10 +354,28 @@ describe("CommentSection author identity", () => {
     expect(screen.getAllByRole("link")).toEqual([nameLink]);
   });
 
-  it("links the letter avatar when the author has no picture", () => {
+  it("links the key's default icon when the author has no picture", () => {
     renderComments(<CommentSection comments={[authorComment(authorHex)]} />);
 
-    expect(screen.getByText("T").closest("a")).toHaveAttribute("href", `/user/${authorNpub}`);
+    const icon = screen.getByRole("img", { name: "Trader", hidden: true });
+    expect(icon).toHaveAttribute("src", defaultProfileIconSource(authorHex));
+    expect(icon.closest("a")).toHaveAttribute("href", `/user/${authorNpub}`);
+  });
+
+  it("replaces a failed picture with the key's default icon", () => {
+    renderComments(
+      <CommentSection
+        comments={[
+          { ...authorComment(authorHex), userAvatarUrl: "https://img.example/missing.png" },
+        ]}
+      />,
+    );
+
+    fireEvent.error(screen.getByRole("img", { name: "Trader", hidden: true }));
+    expect(screen.getByRole("img", { name: "Trader", hidden: true })).toHaveAttribute(
+      "src",
+      defaultProfileIconSource(authorHex),
+    );
   });
 
   it("copies the author's npub and reports success after the write completes", async () => {

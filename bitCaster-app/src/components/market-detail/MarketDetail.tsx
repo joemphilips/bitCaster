@@ -11,6 +11,7 @@ import { OrderBookSection } from "./OrderBookSection";
 import { ResolutionInfo } from "./ResolutionInfo";
 import { RelatedMarkets } from "./RelatedMarkets";
 import { CommentSection } from "./CommentSection";
+import { superChatOutcomes } from "./commentTradePresentation";
 import { canonicalizeOutcomeSet } from "@/lib/outcomeSets";
 import { marketResolutionState } from "@/lib/marketResolution";
 import { deriveExecutableOrderBook } from "./orderBookViewModel";
@@ -113,7 +114,9 @@ export function MarketDetail({
   quoteRefreshWait,
   onCancelQuoteRefresh,
   onShare,
-  onLoadMoreComments,
+  topComments = [],
+  topCommentsUnavailable = false,
+  chatPanel,
   onRelatedMarketClick,
   onTradeSideChange,
   tradeTab: controlledTradeTab,
@@ -275,16 +278,28 @@ export function MarketDetail({
           </div>
 
           <div
-            className="order-2 lg:absolute lg:top-6 lg:right-6 lg:bottom-6 lg:w-[380px]"
+            className="order-2 mt-6 lg:absolute lg:top-6 lg:right-6 lg:bottom-6 lg:mt-0 lg:w-[380px]"
             data-testid="trading-panel-responsive"
           >
+            {/* On desktop, Trade and the chat share one sticky column of the
+                viewport height. Trade keeps its natural height and the chat
+                fills the rest. A short viewport scrolls the column. */}
             <div
-              role="region"
-              aria-label={t("trade.title")}
-              tabIndex={0}
-              className="lg:sticky lg:top-[calc(var(--shell-header-height,4rem)+1.5rem)] lg:max-h-[calc(100dvh-var(--shell-header-height,4rem)-3rem)] lg:overflow-y-auto lg:overscroll-y-contain focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500"
+              data-testid="market-side-column"
+              className="space-y-6 lg:sticky lg:top-[calc(var(--shell-header-height,4rem)+1.5rem)] lg:flex lg:h-[calc(100dvh-var(--shell-header-height,4rem)-3rem)] lg:flex-col lg:overflow-y-auto lg:overscroll-y-contain"
             >
-              {tradingPanel}
+              {/* The focusable region lets a keyboard scroll the desktop
+                  column. The column clips an outer outline, so the outline is
+                  inset. */}
+              <div
+                role="region"
+                aria-label={t("trade.title")}
+                tabIndex={0}
+                className="lg:shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-500"
+              >
+                {tradingPanel}
+              </div>
+              {chatPanel}
             </div>
           </div>
 
@@ -315,6 +330,13 @@ export function MarketDetail({
               comments={market.comments}
               unit={market.type === "numeric" ? market.unit : undefined}
               disabledNumeric={market.type === "numeric"}
+            />
+
+            <CommentSection
+              conditionId={market.id}
+              comments={topComments}
+              unavailable={topCommentsUnavailable}
+              outcomes={superChatOutcomes(market)}
             />
 
             {/* Order Book. Live state is display-only; the engine preview owns
@@ -391,11 +413,6 @@ export function MarketDetail({
               />
             )}
             <RelatedMarkets markets={market.relatedMarkets} onMarketClick={onRelatedMarketClick} />
-            <CommentSection
-              comments={market.comments}
-              unavailable={market.commentsUnavailable}
-              onLoadMoreComments={onLoadMoreComments}
-            />
           </div>
         </div>
       </div>

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { nip19 } from "nostr-tools";
 import { getPublicKey } from "nostr-tools/pure";
+import { copySecretToClipboard } from "@/lib/secretClipboard";
 import type {
   SettingsProps,
   SettingsCategory,
@@ -13,7 +14,6 @@ import {
   Trash2,
   Plus,
   Eye,
-  EyeOff,
   Copy,
   Check,
   Shield,
@@ -24,7 +24,6 @@ import {
   Radio,
   Loader2,
   Plug,
-  KeyRound,
   AlertTriangle,
 } from "lucide-react";
 import { useToastStore } from "@/stores/toast";
@@ -37,7 +36,6 @@ import { NativeDialog } from "@/components/shared/NativeDialog";
 import { MintRemovalPanel, useMintRemoval } from "@/components/shared/MintRemoval";
 import { SeedPhraseWords } from "@/components/shared/SeedPhraseWords";
 import { NostrProfilePanel } from "./NostrProfilePanel";
-import { ParticipationScoreHistory } from "./ParticipationScoreHistory";
 import { PrimaryGradientButton } from "@/components/shared/PrimaryGradientButton";
 
 //─── Segmented Control ──────────────────────────────────────────────────────
@@ -132,19 +130,16 @@ export function Settings({
   seedPhrase,
   walletBackupState,
   localNsecSecret,
-  nsecEntryRequested = false,
   onCategoryToggle,
   onThemeChange,
   onLikedMarketCloseNotificationsChange,
   onAddMint,
   onRemoveMint,
-  onViewSeedPhrase,
   onCreateWallet,
   onReplaceWallet,
   onMintClick,
   onSignerModeChange,
-  onNsecSubmit,
-  onRevealGeneratedNsec,
+  onLogin,
   onConfirmSignerBackup,
   onConfirmWalletBackup,
   onDisconnectNostr,
@@ -154,7 +149,6 @@ export function Settings({
   onSaveNostrProfileEdit,
   onAddRelay,
   onRemoveRelay,
-  onLoadParticipationScoreHistory,
 }: SettingsProps) {
   const { t } = useTranslation();
   const mintRemoval = useMintRemoval((url) => onRemoveMint?.(url));
@@ -168,34 +162,18 @@ export function Settings({
   const [showSeedConfirm, setShowSeedConfirm] = useState(false);
   const [showSeedPhrase, setShowSeedPhrase] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [nsecValue, setNsecValue] = useState("");
-  const [showNsec, setShowNsec] = useState(false);
-  const [showNsecInput, setShowNsecInput] = useState(nsecEntryRequested);
   const [showGeneratedNsecConfirm, setShowGeneratedNsecConfirm] = useState(false);
   const [showGeneratedNsecSecret, setShowGeneratedNsecSecret] = useState(false);
   const [generatedNsecBlurred, setGeneratedNsecBlurred] = useState(false);
   const [generatedNsecCopied, setGeneratedNsecCopied] = useState(false);
   const [generatedNpubCopied, setGeneratedNpubCopied] = useState(false);
-  const [ncryptsecPassphrase, setNcryptsecPassphrase] = useState("");
   const [showAddRelay, setShowAddRelay] = useState(false);
   const [newRelayUrl, setNewRelayUrl] = useState("");
   const [isConnectingNip07, setIsConnectingNip07] = useState(false);
   const [showNip07Warning, setShowNip07Warning] = useState(false);
-  const [isConnectingNsec, setIsConnectingNsec] = useState(false);
   const [isRetryingProfile, setIsRetryingProfile] = useState(false);
-  const seedClipboardClearRef = useRef<number | null>(null);
-  const nsecClipboardClearRef = useRef<number | null>(null);
   const signerConnected = nostr.connectionStatus === "connected";
-  const connectionPending =
-    nostr.connectionStatus === "connecting" || isConnectingNip07 || isConnectingNsec;
-
-  useEffect(() => {
-    if (nsecEntryRequested || nostr.signerMode !== "nip07" || !signerConnected) return;
-    setShowNsecInput(false);
-    setNsecValue("");
-    setNcryptsecPassphrase("");
-    setShowNsec(false);
-  }, [nostr.signerMode, signerConnected]);
+  const connectionPending = nostr.connectionStatus === "connecting" || isConnectingNip07;
 
   const dismissSeedConfirm = useCallback(() => {
     setShowSeedConfirm(false);
@@ -224,17 +202,6 @@ export function Settings({
     };
   }, [dismissGeneratedNsecConfirm, showGeneratedNsecSecret]);
 
-  useEffect(() => {
-    return () => {
-      if (seedClipboardClearRef.current != null) {
-        window.clearTimeout(seedClipboardClearRef.current);
-      }
-      if (nsecClipboardClearRef.current != null) {
-        window.clearTimeout(nsecClipboardClearRef.current);
-      }
-    };
-  }, []);
-
   /**
    * Manual retry for the Nostr profile fetch. Even after the persist-
    * hydration fix in `App.tsx`, a pubkey may have no kind:0 yet on the
@@ -259,19 +226,8 @@ export function Settings({
     dismissSeedConfirm();
   }, [dismissSeedConfirm, hasWallet]);
 
-  const handleCopySeed = () => {
-    void navigator.clipboard.writeText(displaySeedPhrase);
-    if (seedClipboardClearRef.current != null) {
-      window.clearTimeout(seedClipboardClearRef.current);
-    }
-    seedClipboardClearRef.current = window.setTimeout(() => {
-      void navigator.clipboard
-        .readText()
-        .then((value) => {
-          if (value === displaySeedPhrase) void navigator.clipboard.writeText("");
-        })
-        .catch(() => {});
-    }, 60_000);
+  const handleCopySeed = async () => {
+    if (!(await copySecretToClipboard(displaySeedPhrase))) return;
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -305,20 +261,8 @@ export function Settings({
     window.setTimeout(() => setGeneratedNpubCopied(false), 2_000);
   };
 
-  const handleCopyGeneratedNsec = () => {
-    if (!localNsecSecret) return;
-    void navigator.clipboard.writeText(localNsecSecret);
-    if (nsecClipboardClearRef.current != null) {
-      window.clearTimeout(nsecClipboardClearRef.current);
-    }
-    nsecClipboardClearRef.current = window.setTimeout(() => {
-      void navigator.clipboard
-        .readText()
-        .then((value) => {
-          if (value === localNsecSecret) void navigator.clipboard.writeText("");
-        })
-        .catch(() => {});
-    }, 60_000);
+  const handleCopyGeneratedNsec = async () => {
+    if (!localNsecSecret || !(await copySecretToClipboard(localNsecSecret))) return;
     setGeneratedNsecCopied(true);
     window.setTimeout(() => setGeneratedNsecCopied(false), 2_000);
   };
@@ -332,28 +276,7 @@ export function Settings({
     setNotificationPermission(getNotificationPermission());
   };
 
-  const trimmedNsec = nsecValue.trim();
-  const isNcryptsec = trimmedNsec.startsWith("ncryptsec1");
   const relayError = getRelayUrlValidationError(newRelayUrl);
-
-  const handleNsecSubmit = async () => {
-    if (!trimmedNsec) return;
-    if (isNcryptsec && !ncryptsecPassphrase) return;
-    setIsConnectingNsec(true);
-    try {
-      const success = await onNsecSubmit?.(
-        trimmedNsec,
-        isNcryptsec ? ncryptsecPassphrase : undefined,
-      );
-      if (success) {
-        setNsecValue("");
-        setNcryptsecPassphrase("");
-        setShowNsecInput(false);
-      }
-    } finally {
-      setIsConnectingNsec(false);
-    }
-  };
 
   const handleNip07Connect = async () => {
     setShowNip07Warning(false);
@@ -665,36 +588,19 @@ export function Settings({
         activeCategory={activeCategory}
         onToggle={onCategoryToggle}
       >
-        {/* Nostr Connection — only show connect buttons if not already connected */}
+        {/* The login dialog of the app bar menu is the one way to log in. */}
         {!signerConnected && !connectionPending && (
-          <div>
-            <h3 className="text-sm font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2">
-              {t("settings.connectNostr")}
-            </h3>
-            <p className="text-sm text-slate-600 dark:text-slate-400 mb-3">
-              {t("settings.signerModeDesc")}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              {t("settings.nostrNotLoggedIn")}
             </p>
-            <div className="space-y-3">
-              <button
-                onClick={() => setShowNip07Warning(true)}
-                disabled={connectionPending}
-                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700/50 text-slate-900 dark:text-white text-sm font-medium transition-colors border border-slate-200 dark:border-slate-600 disabled:opacity-60 disabled:cursor-not-allowed"
-              >
-                {isConnectingNip07 ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Plug className="w-4 h-4" />
-                )}
-                {t("settings.connectNip07")}
-              </button>
-              <button
-                onClick={() => setShowNsecInput(!showNsecInput)}
-                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700/50 text-slate-900 dark:text-white text-sm font-medium transition-colors border border-slate-200 dark:border-slate-600"
-              >
-                <KeyRound className="w-4 h-4" />
-                {t("settings.connectPrivateKey")}
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={onLogin}
+              className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-700"
+            >
+              {t("nav.login")}
+            </button>
           </div>
         )}
 
@@ -733,7 +639,6 @@ export function Settings({
               type="button"
               onClick={() => {
                 setIsConnectingNip07(false);
-                setIsConnectingNsec(false);
                 setShowNip07Warning(false);
                 onDisconnectNostr?.();
               }}
@@ -743,78 +648,6 @@ export function Settings({
             </button>
           </div>
         )}
-
-        {/* nsec Input (when user clicks Connect with Private Key) */}
-        {showNsecInput &&
-          (nsecEntryRequested ||
-            !(nostr.signerMode === "nip07" && (signerConnected || connectionPending))) &&
-          !isConnectingNip07 && (
-            <div className="space-y-3">
-              <div className="flex items-start gap-3 p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/50">
-                <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                <p className="text-sm text-amber-800 dark:text-amber-300">
-                  <span className="font-semibold">{t("settings.nsecPasteWarningLabel")}</span>{" "}
-                  {t("settings.nsecPasteWarning")}
-                </p>
-              </div>
-              <div>
-                <h3 className="text-sm font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2">
-                  {t("settings.privateKeyInputLabel")}
-                </h3>
-                <div className="relative">
-                  <input
-                    type={showNsec ? "text" : "password"}
-                    value={nsecValue}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      setNsecValue(v);
-                      if (!v.trim().startsWith("ncryptsec1")) setNcryptsecPassphrase("");
-                    }}
-                    onKeyDown={(e) => e.key === "Enter" && handleNsecSubmit()}
-                    placeholder={t("settings.nsecPlaceholder")}
-                    autoComplete="off"
-                    spellCheck={false}
-                    className="w-full px-3 py-2 pr-10 rounded-lg bg-slate-50 dark:bg-slate-700/50 border border-slate-200 dark:border-slate-600 text-sm font-mono text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    autoFocus
-                  />
-                  <button
-                    onClick={() => setShowNsec(!showNsec)}
-                    aria-label={showNsec ? t("settings.hideKey") : t("settings.showKey")}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300"
-                  >
-                    {showNsec ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-                {isNcryptsec && (
-                  <div className="mt-3">
-                    <label className="block text-sm font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2">
-                      {t("settings.passphrase")}
-                    </label>
-                    <input
-                      type="password"
-                      value={ncryptsecPassphrase}
-                      onChange={(e) => setNcryptsecPassphrase(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && handleNsecSubmit()}
-                      placeholder={t("settings.passphrasePlaceholder")}
-                      autoComplete="off"
-                      spellCheck={false}
-                      className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-700/50 border border-slate-200 dark:border-slate-600 text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                )}
-                <button
-                  onClick={handleNsecSubmit}
-                  disabled={
-                    isConnectingNsec || !trimmedNsec || (isNcryptsec && !ncryptsecPassphrase)
-                  }
-                  className="mt-3 w-full px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium transition-colors disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-                >
-                  {isConnectingNsec && <Loader2 className="w-4 h-4 animate-spin" />}
-                  {isNcryptsec ? t("settings.decryptAndConnect") : t("common.connect")}
-                </button>
-              </div>
-            </div>
-          )}
 
         {/* Profile Preview */}
         {signerConnected && (
@@ -878,13 +711,6 @@ export function Settings({
               </p>
             )}
           </div>
-        )}
-
-        {signerConnected && onLoadParticipationScoreHistory && (
-          <ParticipationScoreHistory
-            key={nostr.profileEditorKey ?? nostr.signerMode}
-            load={onLoadParticipationScoreHistory}
-          />
         )}
 
         {/* Relay Management */}
@@ -1033,7 +859,6 @@ export function Settings({
                     <button
                       onClick={() => {
                         setShowSeedPhrase(true);
-                        onViewSeedPhrase?.();
                       }}
                       className="flex-1 rounded-lg bg-blue-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-700"
                     >
@@ -1109,10 +934,7 @@ export function Settings({
                       Cancel
                     </button>
                     <button
-                      onClick={() => {
-                        onRevealGeneratedNsec?.();
-                        setShowGeneratedNsecSecret(true);
-                      }}
+                      onClick={() => setShowGeneratedNsecSecret(true)}
                       className="flex-1 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium transition-colors"
                     >
                       I Understand, Show nsec

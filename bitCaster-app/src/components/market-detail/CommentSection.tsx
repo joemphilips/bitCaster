@@ -1,119 +1,90 @@
-import { usePublicCommentProfiles } from "@/lib/usePublicCommentProfiles";
-import { useMemo, useRef, useState, useEffect } from "react";
+import { useRef, useState, useEffect, type ReactNode } from "react";
 import { ChevronUp, ChevronDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { Link } from "react-router";
 import type { Comment } from "@/types/market-detail";
 import { formatTimeAgo } from "@/lib/format";
-import { safeNostrProfilePictureUrl } from "@bitcaster/client-sdk/nostrProfilePage";
-import { CopyNpubButton } from "@/components/shared/CopyNpubButton";
-import { commentAuthorNpub } from "./commentAuthor";
+import { useMarketChatRoom } from "@/lib/marketChatRoom";
+import {
+  commentModeration,
+  useChatModerationMenu,
+  useChatOperator,
+  type ChatModerationItem,
+} from "./ChatModeration";
+import { CommentAuthor } from "./CommentAuthor";
+import type { SuperChatOutcomes } from "./commentTradePresentation";
+import { SuperChatBadge, superChatLook, toMarketComment } from "./SuperChat";
 
 interface CommentSectionProps {
+  /** The market of the comments. With it, an operator can hide a comment. */
+  conditionId?: string;
+  /** Top comments, the largest amount first. */
   comments: Comment[];
   /** The last comment read failed. An empty list is then not "no comments". */
   unavailable?: boolean;
-  onLoadMoreComments?: () => void;
+  /** Colors each super chat side icon. */
+  outcomes?: SuperChatOutcomes;
 }
 
-function CommentRow({ comment }: { comment: Comment }) {
-  const { t } = useTranslation();
-  const row = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(false);
-  useEffect(() => {
-    if (!row.current) return;
-    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
-    observer.observe(row.current);
-    return () => observer.disconnect();
-  }, []);
-  const profile = usePublicCommentProfiles(visible ? [comment.userId] : []).get(comment.userId);
-  const name = profile?.displayName.trim() || comment.userDisplayName;
-  const rawAvatar = profile?.avatar || comment.userAvatarUrl;
-  // A data image can be 64 KiB, so check it only when the raw value changes.
-  const safeAvatar = useMemo(() => safeNostrProfilePictureUrl(rawAvatar) ?? undefined, [rawAvatar]);
-  const [failedAvatar, setFailedAvatar] = useState<string>();
-  const npub = useMemo(() => commentAuthorNpub(comment.userId), [comment.userId]);
-  const avatar =
-    safeAvatar && failedAvatar !== safeAvatar ? (
-      <img
-        src={safeAvatar}
-        referrerPolicy="no-referrer"
-        onError={() => setFailedAvatar(safeAvatar)}
-        alt={name}
-        className="w-8 h-8 shrink-0 rounded-full"
-      />
-    ) : (
-      <div className="w-8 h-8 shrink-0 rounded-full bg-gradient-to-br from-blue-500 to-blue-600 flex items-center justify-center text-white text-xs font-bold">
-        {name.charAt(0).toUpperCase()}
-      </div>
-    );
-  const nameLabel = (
-    <span
-      className="block truncate text-sm font-medium text-slate-900 dark:text-white"
-      title={name}
-    >
-      {name}
-    </span>
-  );
-  return (
-    <div
-      ref={row}
-      className="py-4 border-b border-slate-100 dark:border-slate-700/50 last:border-0"
-    >
-      {/* Header */}
-      <div className="flex items-center gap-3 mb-2">
-        {npub ? (
-          // The name link is the accessible link. The avatar repeats it for pointer users.
-          <Link
-            to={`/user/${npub}`}
-            tabIndex={-1}
-            aria-hidden="true"
-            className="shrink-0 rounded-full transition-opacity hover:opacity-80"
-          >
-            {avatar}
-          </Link>
-        ) : (
-          avatar
-        )}
-        <div className="flex-1 min-w-0">
-          {npub ? (
-            <div className="flex min-w-0 items-center gap-1">
-              <Link to={`/user/${npub}`} className="min-w-0 hover:underline">
-                {nameLabel}
-              </Link>
-              {/* The negative margin keeps the name line height. */}
-              <CopyNpubButton
-                npub={npub}
-                label={t("comment.copyAuthorNpub", { name })}
-                copiedMessage={t("userProfile.npubCopied")}
-                failedMessage={t("userProfile.npubCopyFailed")}
-                className="-my-1.5 p-2 text-slate-500 hover:bg-slate-200 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-white"
-              />
-            </div>
-          ) : (
-            nameLabel
-          )}
-          <span className="text-xs text-slate-400 dark:text-slate-500">
-            {formatTimeAgo(comment.timestamp)}
-          </span>
-        </div>
-      </div>
+const NO_OUTCOMES: SuperChatOutcomes = { categorical: false, outcomes: [] };
 
-      {/* Content */}
+type CommentModeration = (commentId: string) => ChatModerationItem[];
+
+/** The chat room read of the market lists the operators. */
+function OperatorComments({
+  conditionId,
+  render,
+}: {
+  conditionId: string;
+  render: (moderate?: CommentModeration) => ReactNode;
+}) {
+  const operator = useChatOperator(useMarketChatRoom(conditionId).view);
+  return render(operator ? (commentId) => commentModeration(conditionId, commentId) : undefined);
+}
+
+function CommentRow({
+  comment,
+  outcomes,
+  moderation,
+}: {
+  comment: Comment;
+  outcomes: SuperChatOutcomes;
+  moderation: ChatModerationItem[] | null;
+}) {
+  const menu = useChatModerationMenu(moderation);
+  return (
+    <div className="py-4 border-b border-slate-100 dark:border-slate-700/50 last:border-0">
+      <CommentAuthor
+        userId={comment.userId}
+        fallbackName={comment.userDisplayName}
+        fallbackAvatarUrl={comment.userAvatarUrl}
+        badge={
+          <>
+            <SuperChatBadge look={superChatLook(toMarketComment(comment), outcomes)} />
+            {menu.trigger}
+          </>
+        }
+        className="mb-2"
+      >
+        <span className="text-xs text-slate-400 dark:text-slate-500">
+          {formatTimeAgo(comment.timestamp)}
+        </span>
+      </CommentAuthor>
       <p
         data-user-content
         className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed mb-2 pl-11"
       >
         {comment.content}
       </p>
+      {menu.actions && <div className="pl-11">{menu.actions}</div>}
     </div>
   );
 }
 
 export function CommentSection({
+  conditionId,
   comments,
   unavailable = false,
-  onLoadMoreComments,
+  outcomes = NO_OUTCOMES,
 }: CommentSectionProps) {
   const { t } = useTranslation();
   const showUnavailable = unavailable && comments.length === 0;
@@ -137,6 +108,16 @@ export function CommentSection({
     }
     return () => resizeObserver.disconnect();
   }, [comments]);
+
+  const rows = (moderate?: CommentModeration) =>
+    comments.map((comment) => (
+      <CommentRow
+        key={comment.id}
+        comment={comment}
+        outcomes={outcomes}
+        moderation={moderate?.(comment.id) ?? null}
+      />
+    ));
 
   const scroll = (direction: "up" | "down") => {
     if (scrollRef.current) {
@@ -184,17 +165,7 @@ export function CommentSection({
             </p>
           ) : (
             <>
-              {comments.map((comment) => (
-                <CommentRow key={comment.id} comment={comment} />
-              ))}
-              {comments.length >= 3 && (
-                <button
-                  onClick={onLoadMoreComments}
-                  className="w-full py-3 text-sm text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 font-medium"
-                >
-                  {t("comment.loadMore")}
-                </button>
-              )}
+              {conditionId ? <OperatorComments conditionId={conditionId} render={rows} /> : rows()}
             </>
           )}
         </div>

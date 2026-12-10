@@ -40,7 +40,6 @@ const REWORDED_ORDER_FAILURE_KEYS = [
   "settlementProgress.fundsReturned",
   "settlementProgress.dismissFailure",
   "settlementProgress.retryTrade",
-  "participationScore.kinds.reused-output-penalty",
   "walletRecovery.errors.order-attempt-ended",
   "walletRecovery.errors.settlement-capability-conflict",
   "walletRecovery.errors.order-capability-not-current",
@@ -61,7 +60,7 @@ const REPLACED_STATUS_KEYS = [
 ];
 
 describe("final order failure copy", () => {
-  it("uses the approved plain English reasons, heading and Score label", () => {
+  it("uses the approved plain English reasons and heading", () => {
     // Each reason starts with its cause.
     expect(en.settlementProgress.OwnOutputReused).toBe(
       "This wallet was used in another browser or device at the same time, so nothing was traded. A Participation Score penalty was charged.",
@@ -94,9 +93,6 @@ describe("final order failure copy", () => {
       "Your funds, less preparation and refund fees, were returned to this wallet.",
     );
     expect(en.settlementProgress.failedTitle).toBe("Trade failed");
-    expect(en.participationScore.kinds["reused-output-penalty"]).toBe(
-      "Penalty: wallet used in two places",
-    );
   });
 
   it.each([

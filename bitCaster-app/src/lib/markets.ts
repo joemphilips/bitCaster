@@ -1,6 +1,6 @@
 import { collectCtfListing, CTF_LISTING_PAGE_SIZE } from "@bitcaster/client-sdk/ctfListing";
 import type { CurrentOdds, LatestConfirmedTrade, Market, FilterState } from "@/types/market";
-import type { MarketDetail, OrderBook, Order, PriceHistory } from "@/types/market-detail";
+import type { Comment, MarketDetail, OrderBook, Order, PriceHistory } from "@/types/market-detail";
 import type { MarketSort } from "@/hooks/useMarketSort";
 import type { components } from "@/generated/api";
 import {
@@ -35,6 +35,7 @@ import {
   type DurableRecipientDeliveryStatus,
   type DurableRecipientDeliverySubmission,
 } from "@bitcaster/client-sdk/durableRecipientDelivery";
+import { NO_NOSTR_SIGNER_ERROR } from "./nostrSignerError";
 
 export { requiredMarketCreationOutcomeCollections } from "@bitcaster/client-sdk/ctfRegistration";
 export { CreateMarketError };
@@ -754,24 +755,31 @@ export async function fetchMarketComments(
   }).getMarketComments(conditionId, options);
 }
 
+/** The author name shown until the author's profile name loads. */
+export function commentAuthorFallbackName(pubkey: string): string {
+  return `${pubkey.slice(0, 8)}…${pubkey.slice(-8)}`;
+}
+
+export function marketCommentsFromResponse(response: MarketCommentsResponse): Comment[] {
+  return response.comments.map((comment) => ({
+    id: comment.commentId,
+    userId: comment.authorPubkey,
+    userDisplayName: commentAuthorFallbackName(comment.authorPubkey),
+    userAvatarUrl: undefined,
+    content: comment.content,
+    timestamp: comment.createdAt,
+    trade: comment.trade,
+    tradeValueSubunits: comment.tradeValueSubunits ?? null,
+    likeCount: 0,
+    isLiked: false,
+  }));
+}
+
 export function applyMarketComments(
   market: MarketDetail,
   response: MarketCommentsResponse,
 ): MarketDetail {
-  return {
-    ...market,
-    comments: response.comments.map((comment) => ({
-      id: comment.commentId,
-      userId: comment.authorPubkey,
-      userDisplayName: `${comment.authorPubkey.slice(0, 8)}…${comment.authorPubkey.slice(-8)}`,
-      userAvatarUrl: undefined,
-      content: comment.content,
-      timestamp: comment.createdAt,
-      trade: comment.trade,
-      likeCount: 0,
-      isLiked: false,
-    })),
-  };
+  return { ...market, comments: marketCommentsFromResponse(response) };
 }
 
 export function priceNumeratorToPercent(price: number, divisibility: number): number {
@@ -895,7 +903,7 @@ export async function signTradeComment(
   content: string,
 ): Promise<NostrKind1Event> {
   const ndk = getNdk();
-  if (!ndk.signer) throw new Error("No Nostr signer configured — connect in Settings first");
+  if (!ndk.signer) throw new Error(NO_NOSTR_SIGNER_ERROR);
   const event = new NDKEvent(ndk);
   const template = createTradeCommentTemplate({
     conditionId,
@@ -990,7 +998,7 @@ export async function generateNip98Header(
 ): Promise<string> {
   const ndk = getNdk();
   const signingSigner = signer ?? ndk.signer;
-  if (!signingSigner) throw new Error("No Nostr signer configured — connect in Settings first");
+  if (!signingSigner) throw new Error(NO_NOSTR_SIGNER_ERROR);
   const event = new NDKEvent(ndk);
   event.kind = 27235;
   event.created_at = Math.floor(Date.now() / 1000);
@@ -1101,8 +1109,6 @@ export function getMarketThumbnail(market: {
 }
 
 export type ParticipationScoreResponse = components["schemas"]["ParticipationScoreResponse"];
-export type ParticipationScoreHistoryResponse =
-  components["schemas"]["ParticipationScoreHistoryResponse"];
 
 /** Submit one exact durable Cashu delivery. The response never exposes the token. */
 export async function submitDurableCashuDelivery(
@@ -1121,13 +1127,6 @@ export async function getDurableCashuDeliveryStatus(
 
 export async function getParticipationScore(): Promise<ParticipationScoreResponse> {
   return createAuthenticatedBrowserEngineClient().getParticipationScore();
-}
-
-/** The caller's Score balance and its most recent changes, newest first. */
-export async function getParticipationScoreHistory(
-  signal?: AbortSignal,
-): Promise<ParticipationScoreHistoryResponse> {
-  return createAuthenticatedBrowserEngineClient().getParticipationScoreHistory(signal);
 }
 
 /**

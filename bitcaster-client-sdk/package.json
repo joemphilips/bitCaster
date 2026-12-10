@@ -479,6 +479,10 @@
       "types": "./dist/tradeComment.d.ts",
       "import": "./dist/tradeComment.js"
     },
+    "./marketChat": {
+      "types": "./dist/marketChat.d.ts",
+      "import": "./dist/marketChat.js"
+    },
     "./tradingClient": {
       "types": "./dist/tradingClient.d.ts",
       "import": "./dist/tradingClient.js"
@@ -510,6 +514,10 @@
     "./nostrProfileImageHeader": {
       "types": "./dist/nostrProfileImageHeader.d.ts",
       "import": "./dist/nostrProfileImageHeader.js"
+    },
+    "./nostrDefaultProfileIcon": {
+      "types": "./dist/nostrDefaultProfileIcon.d.ts",
+      "import": "./dist/nostrDefaultProfileIcon.js"
     },
     "./ctfConditionRegistration": {
       "types": "./dist/ctfConditionRegistration.d.ts",

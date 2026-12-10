@@ -30,6 +30,9 @@ public interface IMarketHubClient
     /// lifecycle state changes (e.g. open -> closed on oracle/deadline close).
     /// </summary>
     Task MarketStatusChanged(MarketStatusChanged status);
+
+    /// <summary>The chat changes of one room, sent to its chat group at most once each second.</summary>
+    Task MarketChatBatch(MarketChatBatchMessage message);
 }
 
 public sealed record OrderAcceptedDelta(
@@ -89,3 +92,13 @@ public sealed record MarketStatusChanged(
 
 /// <summary>An opaque display repair token. It carries no custody or settlement authority.</summary>
 public sealed record MarketResyncRequiredMessage(string Token, string? ConditionId);
+
+/// <summary>
+/// The chat changes of one room since its previous batch. Pins holds the complete pins after a pin change,
+/// or null when the pins did not change.
+/// </summary>
+public sealed record MarketChatBatchMessage(
+    string ConditionId,
+    IReadOnlyList<MarketChatMessage> Messages,
+    IReadOnlyList<Guid> HiddenMessageIds,
+    IReadOnlyList<MarketChatMessage>? Pins);

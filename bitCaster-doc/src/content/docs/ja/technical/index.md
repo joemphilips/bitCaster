@@ -766,6 +766,10 @@ bitcaster-cli wallet remove --preview-file "$preview_file" --acknowledge-loss
 `trade.faceAmountSubunits` は、そのコメントに関連する確定 fill の数量です。
 注文全体の数量やユーザーの支払額ではありません。`null` は数量が不明なことを示します。
 この endpoint は最大 500 件のコメントを保持します。完全なコメント履歴ではありません。
+`tradeValueSubunits` は、コメントが付いた注文の取引額で、単位は msat です。
+`sort=top` は、この値で順位を付けたトップコメントを返します。運営者が非表示にしたコメントは、
+すべての読み込みから消えます。これらのフィールドとチャットの操作は、
+[チャットとコメント](/ja/technical/reference/market-chat/)を参照してください。
 オラクルの結果説明は、有料の取引コメントとは別です。
 確定した約定の座標を提供しません。
 [結果の報告と報酬受取](/ja/technical/reference/resolution/)を参照してください。

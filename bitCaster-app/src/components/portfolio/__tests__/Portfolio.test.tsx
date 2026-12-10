@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi } from "vitest";
 import { MemoryRouter } from "react-router";
@@ -528,10 +528,57 @@ describe("Portfolio", () => {
         expect(notice).toHaveTextContent("Showing the last successful portfolio estimate.");
         expect(notice).toHaveTextContent("It is not a spendable balance.");
         expect(notice).toHaveTextContent("Loading…");
-        expect(notice).not.toHaveTextContent("Local wallet data is shown.");
+        expect(notice).not.toHaveTextContent("only the wallet data in this browser");
         if (error) expect(notice).toHaveTextContent("Portfolio monitoring is unavailable.");
       },
     );
+    const currentMonitoring = {
+      retainingDisplay: false,
+      stale: false,
+      incomplete: false,
+      building: false,
+      unvaluedAssetCount: 0,
+      hasPendingOutgoing: false,
+      pendingOutgoingValueMsat: null,
+      assetPageError: null,
+      hasMoreAssets: false,
+      loadingMoreAssets: false,
+      liveUpdateCoverageLimited: false,
+    } as const;
+    it("states what a Nostr login adds and offers one login action when no signer is connected", async () => {
+      const login = vi.fn();
+      renderPortfolio({
+        monitoring: { ...currentMonitoring, error: null },
+        showConnectNostrCta: true,
+        onConnectNostr: login,
+      });
+      const notice = screen
+        .getAllByRole("status")
+        .find((element) => element.textContent?.includes("Log in with Nostr to see"));
+      expect(notice).toHaveTextContent(
+        "Log in with Nostr to see the value of your positions and the value chart. Until then, this page shows only the wallet data in this browser.",
+      );
+      expect(screen.queryByText(/could not get the value/)).not.toBeInTheDocument();
+      // The profile button is the one login action on the page.
+      expect(within(notice!).queryByRole("button")).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Log in with Nostr" }));
+      expect(login).toHaveBeenCalledOnce();
+      // The profile login button is plain, not the gradient call to action.
+      expect(screen.getByRole("button", { name: "Log in with Nostr" })).not.toHaveClass(
+        "bg-gradient-to-r",
+      );
+    });
+    it("keeps the failed-read message when a signer is connected", () => {
+      renderPortfolio({ monitoring: { ...currentMonitoring, error: "unavailable" } });
+      const notice = screen
+        .getAllByRole("status")
+        .find((element) => element.textContent?.includes("could not get"));
+      expect(notice).toHaveTextContent(
+        "The app could not get the value of your positions from the server. This page shows only the wallet data in this browser.",
+      );
+      expect(screen.queryByRole("button", { name: "Log in" })).not.toBeInTheDocument();
+      expect(screen.queryByText(/Log in with Nostr to see/)).not.toBeInTheDocument();
+    });
     it.each([true, false])("shows value-level loading only during a request: %s", (loading) => {
       renderPortfolio({
         stats: {

@@ -120,8 +120,9 @@ channels:
         $ref: '#/components/messages/MarketCommentsChangedMessage'
     description: >
       Server sends this best-effort invalidation after a comment source event
-      commits. Every per-outcome market group for the condition receives it.
-      The message does not prove that the comment snapshot is ready.
+      commits, an operator comment hide included. Every per-outcome market
+      group for the condition receives it. The message does not prove that
+      the comment snapshot is ready.
 
   marketFundingUpdated:
     address: MarketFundingUpdated
@@ -141,6 +142,29 @@ channels:
       Server pushes a lifecycle-change notification (e.g. open -> closed) to
       every per-outcome market group of a condition and to clients with a
       Portfolio valuation subscription for that condition.
+
+  joinMarketChat:
+    address: JoinMarketChat
+    messages:
+      joinMarketChatRequest:
+        $ref: '#/components/messages/JoinMarketChatRequest'
+    description: Client joins the chat group of one condition.
+
+  leaveMarketChat:
+    address: LeaveMarketChat
+    messages:
+      leaveMarketChatRequest:
+        $ref: '#/components/messages/LeaveMarketChatRequest'
+    description: Client leaves the chat group of one condition.
+
+  marketChatBatch:
+    address: MarketChatBatch
+    messages:
+      marketChatBatchMessage:
+        $ref: '#/components/messages/MarketChatBatchMessage'
+    description: >
+      Server pushes the chat changes of one room to its chat group, at most
+      one batch each second. Outcome groups do not carry chat.
 
   joinOrder:
     address: JoinOrder
@@ -312,6 +336,42 @@ operations:
     messages:
       - $ref: '#/channels/marketStatusChanged/messages/marketStatusChangedMessage'
 
+  joinMarketChat:
+    action: send
+    channel:
+      $ref: '#/channels/joinMarketChat'
+    summary: Join the chat group of a condition
+    description: >
+      Client invokes JoinMarketChat with a conditionId. The server adds the
+      connection to the chat group of the room and sends no snapshot. The
+      server refuses an unregistered condition. After the join completes,
+      read the room over REST. The group does not survive a reconnect: join
+      again and read the room again.
+    messages:
+      - $ref: '#/channels/joinMarketChat/messages/joinMarketChatRequest'
+
+  leaveMarketChat:
+    action: send
+    channel:
+      $ref: '#/channels/leaveMarketChat'
+    summary: Leave the chat group of a condition
+    messages:
+      - $ref: '#/channels/leaveMarketChat/messages/leaveMarketChatRequest'
+
+  marketChatBatch:
+    action: receive
+    channel:
+      $ref: '#/channels/marketChatBatch'
+    summary: Receive the chat changes of a room
+    description: >
+      Delivery is best effort. A batch can repeat a message that a REST read
+      already returned; deduplicate by messageId. Keep the hiddenMessageIds
+      received since the join, and apply them to each REST read result. A
+      comment hide is not in a batch: the server sends MarketCommentsChanged
+      for it.
+    messages:
+      - $ref: '#/channels/marketChatBatch/messages/marketChatBatchMessage'
+
   joinOrder:
     action: send
     channel:
@@ -440,6 +500,18 @@ components:
     MarketStatusChangedMessage:
       payload:
         $ref: '#/components/schemas/MarketStatusChanged'
+
+    JoinMarketChatRequest:
+      payload:
+        $ref: '#/components/schemas/MarketChatGroupRequest'
+
+    LeaveMarketChatRequest:
+      payload:
+        $ref: '#/components/schemas/MarketChatGroupRequest'
+
+    MarketChatBatchMessage:
+      payload:
+        $ref: '#/components/schemas/MarketChatBatch'
 
     JoinOrderRequest:
       payload:
@@ -907,3 +979,68 @@ components:
           type: string
         settlementGroup:
           $ref: '#/components/schemas/SettlementGroupSummary'
+
+    MarketChatGroupRequest:
+      type: object
+      required:
+        - conditionId
+      properties:
+        conditionId:
+          type: string
+          description: The condition ID of a registered market.
+
+    MarketChatMessage:
+      type: object
+      additionalProperties: false
+      required: [messageId, clientMessageId, authorSubject, text, acceptedAt, operatorBadge]
+      description: Same fields and meaning as the REST `MarketChatMessage`.
+      properties:
+        messageId:
+          type: string
+          format: uuid
+        clientMessageId:
+          type: string
+          format: uuid
+        authorSubject:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '^[!-~]+$'
+        text:
+          type: string
+          minLength: 1
+          maxLength: 280
+        acceptedAt:
+          type: string
+          format: date-time
+        operatorBadge:
+          type: boolean
+
+    MarketChatBatch:
+      type: object
+      additionalProperties: false
+      required: [conditionId, messages, hiddenMessageIds, pins]
+      properties:
+        conditionId:
+          type: string
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/MarketChatMessage'
+          description: Messages that the room accepted since the previous batch, oldest first.
+        hiddenMessageIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: Messages that an operator hid since the previous batch. Remove them.
+        pins:
+          oneOf:
+            - type: array
+              maxItems: 8
+              items:
+                $ref: '#/components/schemas/MarketChatMessage'
+            - type: 'null'
+          description: >
+            The complete pins after the pin changes of this batch, oldest pin
+            first. Null when the pins did not change.

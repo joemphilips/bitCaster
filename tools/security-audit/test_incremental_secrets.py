@@ -83,15 +83,30 @@ class IncrementalTests(unittest.TestCase):
         other = save(self.repo, "other.md", "another commit")
         with self.assertRaises(ValueError):
             scanner.select_range(self.repo, "pull_request", event, other)
+        git(self.repo, "checkout", "-q", "--orphan", "unrelated")
+        unrelated = save(self.repo, "unrelated.md", "unrelated history")
         tree = git(self.repo, "rev-parse", self.head + "^{tree}")
-        for parents in [(self.head, self.base), (self.base, self.head, other), (other, self.head)]:
+        cases = {"reversed": (self.head, self.base), "three parents": (self.base, self.head, other),
+                 "unrelated first parent": (unrelated, self.head), "wrong second parent": (self.base, other)}
+        for case, parents in cases.items():
             args = ["-c", "commit.gpgsign=false", "commit-tree", tree, "-m", "synthetic merge"]
             for parent in parents:
                 args.extend(["-p", parent])
             candidate = git(self.repo, *args)
             git(self.repo, "reset", "--hard", candidate)
-            with self.subTest(parents=len(parents)), self.assertRaises(ValueError):
+            with self.subTest(case=case), self.assertRaises(ValueError):
                 scanner.select_range(self.repo, "pull_request", event, candidate)
+
+    def test_pr_merge_on_a_moved_target_uses_the_merge_first_parent(self):
+        event = {"pull_request": {"base": {"sha": self.base}, "head": {"sha": self.head}}}
+        git(self.repo, "checkout", "-q", "-b", "target", self.base)
+        tip = save(self.repo, "target.md", "target moved after the event base")
+        tree = git(self.repo, "rev-parse", self.head + "^{tree}")
+        candidate = git(self.repo, "-c", "commit.gpgsign=false", "commit-tree", tree,
+                        "-p", tip, "-p", self.head, "-m", "synthetic merge")
+        git(self.repo, "reset", "--hard", candidate)
+        self.assertEqual(scanner.select_range(self.repo, "pull_request", event, candidate),
+                         (tip, candidate))
 
     def test_unrelated_and_empty_ranges_fail(self):
         with self.assertRaises(ValueError):
@@ -374,6 +389,37 @@ class IncrementalTests(unittest.TestCase):
     def test_real_wallet_fixture_disposition_preserves_new_secret_detection(self):
         self.assert_real_exact_disposition_preserves_new_secret_detection(
             "bitCaster-app/src/stores/__tests__/fixtures/release4-wallet-databases.json")
+
+    @unittest.skipUnless(os.environ.get("GITLEAKS_TEST_BINARY"), "Set the pinned scanner for synthetic detection")
+    def test_real_passkey_vault_fixture_disposition_preserves_new_secret_detection(self):
+        binary = Path(os.environ["GITLEAKS_TEST_BINARY"])
+        scanner.validate_scanner(binary)
+        # The project rows bind a blob that the tree no longer contains. Copy the
+        # exact blob from the project history; this test needs a full clone.
+        path = "bitcaster-client-sdk/test/fixtures/passkey-vault-v1.json"
+        blob = "dbe738e7dd4a12d2cba59169cdde13033547f544"
+        fixture = subprocess.check_output(["git", "-C", str(Path(__file__).resolve().parent),
+                                           "cat-file", "blob", blob]).decode().split("\n")
+        base = save(self.repo, "reviewed.json", Path(__file__).with_name("reviewed-secret-findings.json").read_text())
+        reviewed = scanner.reviewed_findings(self.repo, base, "reviewed.json")
+        def observe(head):
+            commits, _ = scanner.inspect_range(self.repo, base, head)
+            with tempfile.TemporaryDirectory(dir=self.root) as temp:
+                return scanner.scan_findings(self.repo, binary, base, head, commits, Path(temp))
+        exact = save(self.repo, path, "\n".join(fixture))
+        self.assertEqual(scanner.counts(observe(exact), reviewed), (6, 6, 0))
+        # The same shape as the reviewed line 44, with a public synthetic value that was never issued.
+        new = '      "nostrSecretKey": "' + hashlib.sha256(b"new passkey vault secret never issued").hexdigest() + '",'
+        adjacent = save(self.repo, path, "\n".join(fixture[:44] + [new] + fixture[44:]))
+        self.assertEqual(scanner.counts(observe(adjacent), reviewed), (7, 6, 1))
+        # A new value on a reviewed line changes the blob, so it stays actionable.
+        git(self.repo, "checkout", "-q", "--detach", exact)
+        replaced = save(self.repo, path, "\n".join(fixture[:43] + [new] + fixture[44:]))
+        self.assertIn(("generic-api-key", blob, path, 44, 44, 9, 91), reviewed)
+        findings = observe(replaced)
+        self.assertEqual(scanner.counts(findings, reviewed), (7, 6, 1))
+        self.assertEqual([scanner.finding_key(f)[:5] for f in findings if scanner.finding_key(f) not in reviewed],
+                         [("generic-api-key", git(self.repo, "rev-parse", f"{replaced}:{path}"), path, 44, 44)])
 
     def assert_real_exact_disposition_preserves_new_secret_detection(self, fixture_path):
         binary = Path(os.environ["GITLEAKS_TEST_BINARY"])

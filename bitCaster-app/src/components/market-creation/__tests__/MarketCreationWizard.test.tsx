@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { MarketCreationWizard } from "../MarketCreationWizard";
 import i18n from "@/i18n";
 import { useSettingsStore } from "@/stores/settings";
+import { useLoginDialogStore } from "@/stores/loginDialog";
 import { useWalletStore } from "@/stores/wallet";
 import type { MarketCreationWizardProps, WizardDraft } from "@/types/market-creation";
 
@@ -21,6 +22,17 @@ vi.mock("@/stores/wallet", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/stores/wallet")>()),
   useBalance: () => 200_000_000,
 }));
+
+// jsdom cannot open another document. Stop that default after the app handled the click.
+function clickInAnotherTab(link: HTMLElement, init: MouseEventInit) {
+  const stopNavigation = (event: Event) => event.preventDefault();
+  window.addEventListener("click", stopNavigation);
+  try {
+    fireEvent.click(link, init);
+  } finally {
+    window.removeEventListener("click", stopNavigation);
+  }
+}
 
 function makeDraft(outcomeType: "yesno" | "categorical"): WizardDraft {
   return {
@@ -98,6 +110,7 @@ describe("MarketCreationWizard outcome-step rendering", () => {
   afterEach(() => {
     cleanup();
     useWalletStore.setState(previousWalletState);
+    useLoginDialogStore.setState({ isOpen: false });
     vi.useRealTimers();
   });
 
@@ -232,9 +245,15 @@ describe("MarketCreationWizard outcome-step rendering", () => {
         <MarketCreationWizard {...makeProps("yesno")} />
       </MemoryRouter>,
     );
-    expect(
-      screen.getByRole("link", { name: i18n.t("marketCreation.registerNsecDirectly") }),
-    ).toHaveAttribute("href", "/settings?category=nostr&connect=nsec");
+    const link = screen.getByRole("link", { name: i18n.t("marketCreation.registerNsecDirectly") });
+    expect(link).toHaveAttribute("href", "/settings?category=nostr");
+    // A link opened in another tab must not leave the dialog open for a later page.
+    clickInAnotherTab(link, { ctrlKey: true });
+    clickInAnotherTab(link, { button: 1 });
+    expect(useLoginDialogStore.getState().isOpen).toBe(false);
+    // The login dialog of the app shell takes the private key.
+    fireEvent.click(link);
+    expect(useLoginDialogStore.getState().isOpen).toBe(true);
     expect(screen.getByText(i18n.t("marketCreation.registerExtensionNsec"))).toBeInTheDocument();
     expect(screen.getAllByRole("link")).toHaveLength(1);
     expect(
@@ -249,9 +268,12 @@ describe("MarketCreationWizard outcome-step rendering", () => {
         <MarketCreationWizard {...makeProps("yesno")} />
       </MemoryRouter>,
     );
-    expect(
-      screen.getByRole("link", { name: i18n.t("marketCreation.registerOwnNostrKey") }),
-    ).toHaveAttribute("href", "/settings?category=nostr");
+    const link = screen.getByRole("link", { name: i18n.t("marketCreation.registerOwnNostrKey") });
+    expect(link).toHaveAttribute("href", "/settings?category=nostr");
+    clickInAnotherTab(link, { metaKey: true });
+    expect(useLoginDialogStore.getState().isOpen).toBe(false);
+    fireEvent.click(link);
+    expect(useLoginDialogStore.getState().isOpen).toBe(true);
     expect(
       screen.getByRole("button", { name: i18n.t("marketCreation.createNostrKey") }),
     ).toBeEnabled();

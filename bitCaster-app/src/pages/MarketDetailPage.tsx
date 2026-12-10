@@ -26,8 +26,9 @@ import { normalizeUrl } from "@/lib/url";
 import { MarketDetail } from "@/components/market-detail";
 import { InsufficientBalanceModal } from "@/components/shared/InsufficientBalanceModal";
 import { LoginModal } from "@/components/login/LoginModal";
-import { BackupSecretsReminderModal } from "@/components/shared/BackupSecretsReminderModal";
 import { TopUpOverlay } from "@/components/market-detail/TopUpOverlay";
+import { MarketChatPanel } from "@/components/market-detail/MarketChatPanel";
+import { superChatOutcomes } from "@/components/market-detail/commentTradePresentation";
 import { ParticipationScoreHelp } from "@/components/shared/ParticipationScoreHelp";
 import { db } from "@/stores/proof-db";
 import { useShareMarket } from "@/components/market-detail/useShareMarket";
@@ -48,6 +49,7 @@ import {
   type MarketPriceHistoryResponse,
   type MarketCommentsResponse,
 } from "@/lib/markets";
+import { NO_NOSTR_SIGNER_ERROR } from "@/lib/nostrSignerError";
 import { buildTradeTicket } from "@/lib/tradeTicket";
 import { hasExecutableLiquidity } from "@/components/market-detail/orderBookViewModel";
 import { buildProtectedTradeTicket, type TradeTicket } from "@bitcaster/client-sdk/tradeTicket";
@@ -63,7 +65,7 @@ import {
 } from "@/lib/outcomeSets";
 import { useMarketStatusLive } from "@/hooks/useMarketStatusLive";
 import { useMarketTradeRecovery, type SubmittedTradeOrder } from "@/hooks/useMarketTradeRecovery";
-import { useMarketDetailSnapshots } from "@/hooks/useMarketDetailSnapshots";
+import { useMarketDetailSnapshots, useMarketTopComments } from "@/hooks/useMarketDetailSnapshots";
 import { mergeMarketFundingObservation } from "@/lib/marketFunding";
 import {
   applyConfirmedTradeDelta,
@@ -1491,7 +1493,6 @@ export function MarketDetailPage() {
   const [topUpReason, setTopUpReason] = useState<TopUpReason | null>(null);
   const [balanceAtCheck, setBalanceAtCheck] = useState<number | null>(0);
   const [showLogin, setShowLogin] = useState(false);
-  const [showBackupReminder, setShowBackupReminder] = useState(false);
   const [pendingTopUpComment, setPendingTopUpComment] = useState<string | undefined>();
   const [pendingTopUpIntent, setPendingTopUpIntent] = useState<PendingTopUpOrderIntent | null>(
     null,
@@ -2002,6 +2003,7 @@ export function MarketDetailPage() {
     };
   }, [id, market?.id, isCurrentRoute, loadMarket]);
 
+  const topComments = useMarketTopComments(market);
   useMarketDetailSnapshots({
     market: market?.id === currentRouteId ? market : null,
     timeframe: chartTimeframe,
@@ -2748,9 +2750,6 @@ export function MarketDetailPage() {
           default:
             assertNever(response.status);
         }
-        if (useSettingsStore.getState().signerBackupState === "needs_backup") {
-          setShowBackupReminder(true);
-        }
         loadMarket({ showLoading: false });
       } catch (e) {
         if (
@@ -2802,7 +2801,7 @@ export function MarketDetailPage() {
           });
           return;
         }
-        if (e instanceof Error && e.message.includes("No Nostr signer configured")) {
+        if (e instanceof Error && e.message.includes(NO_NOSTR_SIGNER_ERROR)) {
           setShowLogin(true);
           return;
         }
@@ -2946,6 +2945,18 @@ export function MarketDetailPage() {
       message: "Trading identity changed. Review the new price preview and confirm again.",
     });
   }, [invalidateProtectedTradeAttempt, market, nostrSignerMode]);
+
+  // Chat stays open after the market closes, so it skips the order acceptance check.
+  const handleChatWalletRequired = useCallback(async () => {
+    if (nostrSignerMode === "none") {
+      setShowLogin(true);
+      return;
+    }
+    const result = await createImplicitWalletAndNostrIdentity();
+    if (!result.ok) throw new Error(result.error ?? "Could not create wallet");
+    // A new identity changes quote ownership, as after a login.
+    invalidateProtectedTradeAttempt();
+  }, [invalidateProtectedTradeAttempt, nostrSignerMode]);
 
   const handleLoggedIn = useCallback(async () => {
     const routeId = currentRouteId;
@@ -3333,6 +3344,18 @@ export function MarketDetailPage() {
           setTradeSide(side);
         }}
         onRelatedMarketClick={handleRelatedMarketClick}
+        topComments={topComments.comments}
+        topCommentsUnavailable={topComments.unavailable}
+        chatPanel={
+          <MarketChatPanel
+            key={market.id}
+            conditionId={market.id}
+            superChats={market.comments}
+            outcomes={superChatOutcomes(market)}
+            walletReady={walletReady}
+            onWalletRequired={handleChatWalletRequired}
+          />
+        }
         walletReady={walletReady}
         onWalletRequired={handleWalletRequired}
         onTopUpRequired={handleTradingPanelTopUp}
@@ -3391,12 +3414,6 @@ export function MarketDetailPage() {
       )}
       {showLogin && (
         <LoginModal onClose={() => setShowLogin(false)} onLoggedIn={() => void handleLoggedIn()} />
-      )}
-      {showBackupReminder && (
-        <BackupSecretsReminderModal
-          onDismiss={() => setShowBackupReminder(false)}
-          onOpenSettings={() => navigate("/settings?category=nostr")}
-        />
       )}
     </>
   );

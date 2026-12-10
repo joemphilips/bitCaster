@@ -34,59 +34,45 @@ function settingsState(overrides: Partial<SettingsState["nostr"]> = {}): Setting
   };
 }
 
-describe("Settings connection consent", () => {
+describe("Settings Nostr connection", () => {
   beforeEach(() => vi.stubGlobal("nostr", { getPublicKey: vi.fn() }));
   afterEach(() => vi.unstubAllGlobals());
 
-  it("asks about oracle capability before connecting and cancels without connecting", () => {
-    const connect = vi.fn();
+  it("shows that the user is not logged in and opens the login dialog", () => {
+    const login = vi.fn();
+    render(<Settings activeCategory="nostr" settings={settingsState()} onLogin={login} />);
+    expect(screen.getByText("You are not logged in to Nostr.")).toBeVisible();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Log in" }));
+    expect(login).toHaveBeenCalledOnce();
+  });
+
+  it("asks about oracle capability before an extension re-authenticates", () => {
+    const connect = vi.fn().mockResolvedValue(true);
     render(
-      <Settings activeCategory="nostr" settings={settingsState()} onSignerModeChange={connect} />,
+      <Settings
+        activeCategory="nostr"
+        settings={settingsState({ signerMode: "nip07" })}
+        onSignerModeChange={connect}
+      />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Connect with NIP-07 Extension" }));
+    fireEvent.click(screen.getByRole("button", { name: "Re-authenticate" }));
     expect(
       screen.getByText(/Market creation currently needs a local Nostr private key/),
     ).toBeVisible();
-    expect(connect).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(connect).not.toHaveBeenCalled();
-    expect(
-      screen.queryByText(/Market creation currently needs a local Nostr private key/),
-    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Re-authenticate" }));
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(connect).toHaveBeenCalledWith("nip07");
   });
 
-  it("shows pending authorization after OK and lets the user cancel", async () => {
-    let settle!: (ok: boolean) => void;
-    const connect = vi.fn(
-      () =>
-        new Promise<boolean>((resolve) => {
-          settle = resolve;
-        }),
-    );
+  it("does not present a cached extension identity as connected during rehydration", () => {
     const disconnect = vi.fn();
     render(
       <Settings
         activeCategory="nostr"
-        settings={settingsState()}
-        onSignerModeChange={connect}
         onDisconnectNostr={disconnect}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Connect with NIP-07 Extension" }));
-    fireEvent.click(screen.getByRole("button", { name: "OK" }));
-    expect(connect).toHaveBeenCalledWith("nip07");
-    expect(screen.getByRole("status")).toHaveTextContent("Connecting to Nostr");
-    expect(screen.queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(disconnect).toHaveBeenCalledOnce();
-    await act(async () => settle(false));
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
-  });
-
-  it("does not present a cached extension identity as connected during rehydration", () => {
-    render(
-      <Settings
-        activeCategory="nostr"
         settings={settingsState({
           signerMode: "nip07",
           connectionStatus: "connecting",
@@ -104,75 +90,9 @@ describe("Settings connection consent", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Connecting to Nostr");
     expect(screen.queryByText("Cached Alice")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();
-  });
-
-  it("clears an open private-key form when an extension connection commits", () => {
-    const view = render(<Settings activeCategory="nostr" settings={settingsState()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Connect with Private Key" }));
-    expect(screen.getByText("Private Key (nsec or ncryptsec)")).toBeVisible();
-    view.rerender(
-      <Settings activeCategory="nostr" settings={settingsState({ signerMode: "nip07" })} />,
-    );
-    expect(screen.queryByText("Private Key (nsec or ncryptsec)")).not.toBeInTheDocument();
-    view.rerender(<Settings activeCategory="nostr" settings={settingsState()} />);
-    expect(screen.queryByText("Private Key (nsec or ncryptsec)")).not.toBeInTheDocument();
-  });
-
-  it("allows local-key entry after saved extension authorization is refused", () => {
-    const view = render(
-      <Settings
-        activeCategory="nostr"
-        settings={settingsState({
-          signerMode: "nip07",
-          connectionStatus: "disconnected",
-        })}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Connect with Private Key" }));
-    expect(screen.getByText("Private Key (nsec or ncryptsec)")).toBeVisible();
-    view.rerender(
-      <Settings
-        activeCategory="nostr"
-        settings={settingsState({
-          signerMode: "nip07",
-          connectionStatus: "connected",
-        })}
-      />,
-    );
-    expect(screen.queryByText("Private Key (nsec or ncryptsec)")).not.toBeInTheDocument();
-    view.rerender(
-      <Settings
-        activeCategory="nostr"
-        settings={settingsState({
-          signerMode: "nip07",
-          connectionStatus: "disconnected",
-        })}
-      />,
-    );
-    expect(screen.queryByText("Private Key (nsec or ncryptsec)")).not.toBeInTheDocument();
-  });
-
-  it("opens the requested local-key entry while an extension is connected and submits it", async () => {
-    const submit = vi.fn().mockResolvedValue(true);
-    const nsec = nip19.nsecEncode(generateSecretKey());
-    render(
-      <Settings
-        activeCategory="nostr"
-        nsecEntryRequested
-        onNsecSubmit={submit}
-        settings={settingsState({ signerMode: "nip07", connectionStatus: "connected" })}
-      />,
-    );
-    expect(screen.getByRole("button", { name: "Log out" })).toBeVisible();
-    expect(screen.getByText("Private Key (nsec or ncryptsec)")).toBeVisible();
-    fireEvent.change(screen.getByPlaceholderText(i18n.t("settings.nsecPlaceholder")), {
-      target: { value: nsec },
-    });
-    fireEvent.click(screen.getByRole("button", { name: i18n.t("common.connect") }));
-    await waitFor(() => expect(submit).toHaveBeenCalledWith(nsec, undefined));
-    await waitFor(() =>
-      expect(screen.queryByText("Private Key (nsec or ncryptsec)")).not.toBeInTheDocument(),
-    );
+    expect(screen.queryByText("You are not logged in to Nostr.")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(disconnect).toHaveBeenCalledOnce();
   });
 });
 
@@ -391,8 +311,7 @@ describe("Settings wallet seed backup visibility", () => {
     ).toBeInTheDocument();
   });
 
-  it("acknowledges only after the seed is revealed and keeps backup confirmation separate", () => {
-    const onViewSeedPhrase = vi.fn();
+  it("confirms the wallet backup only with Done after the seed is shown", () => {
     const onConfirmWalletBackup = vi.fn();
     render(
       <Settings
@@ -400,7 +319,6 @@ describe("Settings wallet seed backup visibility", () => {
         settings={settingsState()}
         seedPhrase={walletSeedPhrase}
         walletBackupState="needs_backup"
-        onViewSeedPhrase={onViewSeedPhrase}
         onConfirmWalletBackup={onConfirmWalletBackup}
       />,
     );
@@ -408,24 +326,17 @@ describe("Settings wallet seed backup visibility", () => {
     fireEvent.click(screen.getByRole("button", { name: /view seed phrase/i }));
 
     expect(screen.getByRole("heading", { name: /security warning/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /i understand, show phrase/i })).toBeInTheDocument();
-    expect(onViewSeedPhrase).not.toHaveBeenCalled();
-
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(onViewSeedPhrase).not.toHaveBeenCalled();
     expect(onConfirmWalletBackup).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: /view seed phrase/i }));
-
     fireEvent.click(screen.getByRole("button", { name: /i understand, show phrase/i }));
 
-    expect(onViewSeedPhrase).toHaveBeenCalledOnce();
     expect(onConfirmWalletBackup).not.toHaveBeenCalled();
     expect(screen.getAllByText("abandon", { selector: "span" })).toHaveLength(11);
     expect(screen.getByText("about", { selector: "span" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    expect(onViewSeedPhrase).toHaveBeenCalledOnce();
     expect(onConfirmWalletBackup).toHaveBeenCalledOnce();
   });
 
@@ -611,18 +522,14 @@ describe("Settings language", () => {
     }
   });
 
-  it("shows the Nostr connection controls in Japanese", async () => {
+  it("shows the Nostr login state in Japanese", async () => {
     await i18n.changeLanguage("ja");
     try {
       render(<Settings activeCategory="nostr" settings={settingsState()} />);
-      expect(screen.getByText("Nostrに接続")).toBeInTheDocument();
-      expect(screen.getByText("Nostrの認証方法を選択します。")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "NIP-07拡張機能で接続" })).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: "秘密鍵で接続" }));
-      expect(screen.getByText("秘密鍵（nsec または ncryptsec）")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "鍵を表示" })).toBeInTheDocument();
+      expect(screen.getByText("Nostrにログインしていません。")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "ログイン" })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "リレーを追加" })).toBeInTheDocument();
-      expect(screen.queryByText(/Connect to Nostr|Pasting nsec|Private Key \(/)).toBeNull();
+      expect(screen.queryByText(/not logged in|Log in/)).toBeNull();
     } finally {
       await i18n.changeLanguage("en");
     }

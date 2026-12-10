@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
   replaceConditionIds: vi.fn(async () => {}),
   walletId: "a".repeat(64),
   wallet: { setupComplete: true, mnemonic: "test mnemonic", mints: [] },
-  settings: { nostrProfile: null, signerConnectionStatus: "disconnected" },
+  settings: { nostrProfile: null, signerConnectionStatus: "connected" },
   activity: { items: [] },
 }));
 const walletId = "a".repeat(64);

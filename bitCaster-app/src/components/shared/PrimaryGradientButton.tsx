@@ -20,10 +20,9 @@ interface PrimaryGradientButtonProps {
 
 /**
  * The "Create Market" style CTA — a blue gradient pill with a shimmer
- * animation, used for the two primary calls to action in the shell
- * (Create Market on /creator, Connect Nostr on /portfolio when Anon).
- * Any future tweaks to the CTA style land here instead of drifting
- * between two hand-copied className strings.
+ * animation, used for the primary calls to action. Any future tweaks to
+ * the CTA style land here instead of drifting between hand-copied
+ * className strings.
  */
 export function PrimaryGradientButton({
   onClick,

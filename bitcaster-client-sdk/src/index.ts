@@ -81,6 +81,7 @@ export * from './participationScore.ts'
 export * from './settlementSupport.ts'
 export * from './tradeTicket.ts'
 export * from './tradeComment.ts'
+export * from './marketChat.ts'
 export * from './tradingClient.ts'
 export * from './engineUrlSecurity.ts'
 export * from './durableWalletProofDerivationLocator.ts'
@@ -100,6 +101,7 @@ export * from './likedMarketClose.ts'
 export * from './nostrMediaUpload.ts'
 
 export * from './nostrProfileImageHeader.ts'
+export * from './nostrDefaultProfileIcon.ts'
 
 export { createPublicNostrProfileCache } from './publicNostrProfileCache.ts'
 

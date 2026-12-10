@@ -2,19 +2,18 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { useSearchParams, useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import { DeferredSettings } from "@/components/settings/DeferredSettings";
-import { getParticipationScoreHistory } from "@/lib/markets";
 import { WalletSetupModal } from "@/components/shared/WalletSetupModal";
 import { NostrLogoutConfirmModal } from "@/components/shared/NostrLogoutConfirmModal";
 import { useNostrLogout } from "@/hooks/useNostrLogout";
 import { useWalletStore, DEFAULT_MINT_URL, type WalletReplacementWarning } from "@/stores/wallet";
 import { useSettingsStore } from "@/stores/settings";
+import { useLoginDialogStore } from "@/stores/loginDialog";
 import { useToastStore } from "@/stores/toast";
 import { detectMintCapabilities, getMintIconUrl } from "@/lib/mints";
 import { requestNotificationPermission } from "@/lib/webNotifications";
 import {
   refreshNostrProfile,
   userConnectNostrSignerMode,
-  userConnectNsecIdentity,
   resolveCreatorPubkey,
 } from "@/lib/identityOps";
 import type { NostrProfileEditorPatch } from "@bitcaster/client-sdk/nostrProfile";
@@ -64,6 +63,7 @@ export function SettingsPage() {
   // zustand guarantees for actions — avoids re-running the deep-link effect
   // on every unrelated settings-store update.
   const openCategory = useSettingsStore((s) => s.openCategory);
+  const openLogin = useLoginDialogStore((s) => s.openLogin);
   const [searchParams] = useSearchParams();
   const [walletDialog, setWalletDialog] = useState<{
     mode: "setup" | "replace";
@@ -319,27 +319,6 @@ export function SettingsPage() {
     [confirmIdentityReplacement, t],
   );
 
-  const handleNsecSubmit = useCallback(
-    async (nsec: string, passphrase?: string): Promise<boolean> => {
-      if (!(await confirmIdentityReplacement())) return false;
-      const result = await userConnectNsecIdentity(nsec, passphrase);
-      if (result.superseded) return false;
-      if (result.ok) {
-        useToastStore.getState().addToast({
-          type: "success",
-          message: "Connected with private key",
-        });
-        return true;
-      }
-      useToastStore.getState().addToast({
-        type: "error",
-        message: result.error ?? "Invalid private key or connection failed",
-      });
-      return false;
-    },
-    [confirmIdentityReplacement],
-  );
-
   return (
     <>
       <DeferredSettings
@@ -353,7 +332,6 @@ export function SettingsPage() {
             ? settingsStore.nsecSecret
             : null
         }
-        nsecEntryRequested={searchParams.get("connect") === "nsec"}
         onCategoryToggle={settingsStore.setActiveCategory}
         onThemeChange={handleThemeChange}
         onLikedMarketCloseNotificationsChange={handleLikedMarketCloseNotificationsChange}
@@ -362,8 +340,7 @@ export function SettingsPage() {
         onRemoveMint={handleRemoveMint}
         onMintClick={handleMintClick}
         onSignerModeChange={handleSignerModeChange}
-        onNsecSubmit={handleNsecSubmit}
-        onViewSeedPhrase={walletStore.acknowledgeWalletSeedReminder}
+        onLogin={openLogin}
         onCreateWallet={() => openWalletDialog("setup")}
         onReplaceWallet={() => openWalletDialog("replace")}
         onConfirmWalletBackup={walletStore.markWalletBackupConfirmed}
@@ -374,7 +351,6 @@ export function SettingsPage() {
         onSaveNostrProfileEdit={saveBrowserNostrProfileEdit}
         onAddRelay={userAddRelay}
         onRemoveRelay={userRemoveRelay}
-        onLoadParticipationScoreHistory={getParticipationScoreHistory}
       />
       {walletDialog && (
         <WalletSetupModal
