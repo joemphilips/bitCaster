@@ -66,8 +66,6 @@ export interface DepositWithdrawProps {
   lightningInput: string;
   /** Error for a Lightning destination that cannot be paid (pay lightning). */
   lightningDestinationError?: string | null;
-  /** True when the Lightning text is a destination that can be paid. */
-  lightningDestinationReady?: boolean;
   /** Lightning address or LNURL of the amount step. */
   lightningAddress?: string | null;
   /** Error for an invoice or address amount outside a limit (pay lightning). */

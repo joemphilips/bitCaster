@@ -11,8 +11,6 @@ interface PayLightningProps {
   lightningInput: string;
   /** Error for a destination that cannot be paid. It comes before the limit error. */
   destinationError?: string | null;
-  /** True when the text is an invoice, address, or LNURL that can be paid. */
-  destinationReady?: boolean;
   /** Error for an invoice amount outside the mint limits. */
   invoiceError?: string | null;
   isLoading?: boolean;
@@ -31,7 +29,6 @@ export function PayLightning({
   statusMessage,
   lightningInput,
   destinationError = null,
-  destinationReady = false,
   invoiceError = null,
   isLoading = false,
   onMintChange,
@@ -108,11 +105,12 @@ export function PayLightning({
                 {fieldError}
               </p>
             )}
+            {/* A shown destination error disables Continue. Before it shows, a tap shows it. */}
             {lightningInput.trim() !== "" && (
               <button
                 type="button"
                 onClick={() => onContinueLightning?.()}
-                disabled={isLoading || !destinationReady}
+                disabled={isLoading || destinationError !== null}
                 className="mt-3 w-full py-4 rounded-xl text-base font-bold uppercase tracking-wide transition-colors disabled:opacity-40 disabled:cursor-not-allowed bg-slate-200 text-slate-900 hover:bg-white active:bg-slate-300 disabled:hover:bg-slate-200"
               >
                 {t("common.continue")}

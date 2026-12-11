@@ -10,11 +10,13 @@ beforeEach(async () => {
 });
 
 describe("PayLightning address entry", () => {
-  it("offers Continue for typed text and enables it only for a destination", () => {
+  it("offers Continue for typed text and disables it while a destination error shows", () => {
     const onContinueLightning = vi.fn();
     const { rerender } = render(<PayLightning mints={[]} selectedMintId="" lightningInput="  " />);
     expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
 
+    // The error of text that may be incomplete shows only after the user leaves or taps
+    // Continue, so Continue stays available until then.
     rerender(
       <PayLightning
         mints={[]}
@@ -23,20 +25,21 @@ describe("PayLightning address entry", () => {
         onContinueLightning={onContinueLightning}
       />,
     );
-    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(onContinueLightning).toHaveBeenCalledOnce();
 
     rerender(
       <PayLightning
         mints={[]}
         selectedMintId=""
-        lightningInput="alice@pay.example"
-        destinationReady
+        lightningInput="alice@pay"
+        destinationError="This is not a valid Lightning address."
         onContinueLightning={onContinueLightning}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    expect(onContinueLightning).toHaveBeenCalledOnce();
+    expect(screen.getByRole("alert")).toHaveTextContent("This is not a valid Lightning address.");
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
   });
 
   it("shows one destination error next to the field before a limit error", () => {

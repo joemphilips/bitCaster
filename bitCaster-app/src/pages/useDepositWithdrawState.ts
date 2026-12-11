@@ -113,8 +113,6 @@ export interface DepositWithdrawState {
   lightningInput: string;
   /** Error next to the Lightning field for a destination that cannot be paid. */
   lightningDestinationError: string | null;
-  /** True when the Lightning field holds an invoice, address, or LNURL that can be paid. */
-  lightningDestinationReady: boolean;
   /** The Lightning address or LNURL of the amount step, else null. */
   lightningAddress: string | null;
   /** Error next to the invoice or address amount when it is outside a limit. */
@@ -368,7 +366,6 @@ export function useDepositWithdrawState(
     (destinationEntered || DESTINATION_PROBLEMS[destinationProblem].whileTyping)
       ? t(DESTINATION_PROBLEMS[destinationProblem].key)
       : null;
-  const lightningDestinationReady = lightningDestination?.ok === true;
   const withdrawalLimit = useMintPaymentAmountLimit({
     mintUrl: mode === "withdraw" && selectedMintId ? selectedMintId : null,
     direction: "withdrawal",
@@ -761,8 +758,8 @@ export function useDepositWithdrawState(
   );
 
   const onContinueLightning = useCallback(() => {
-    // Continue is disabled while the field holds no destination. The field shows the problem.
     if (lightningDestination === null) return;
+    // A tap on Continue shows the problem next to the field and does not proceed.
     if (!lightningDestination.ok) {
       setDestinationEntered(true);
       return;
@@ -1008,8 +1005,9 @@ export function useDepositWithdrawState(
   // mint errors for an incomplete invoice.
   const onLightningInputChange = useCallback((value: string) => {
     setLightningInput(value);
-    // A cleared field starts a new entry. Its incomplete text shows no error while typed.
-    if (value.trim() === "") setDestinationEntered(false);
+    // Text that the user is typing can be incomplete. Leaving the field, paste, scan, or
+    // Continue shows its error again.
+    setDestinationEntered(false);
     setError(null);
   }, []);
 
@@ -1155,7 +1153,6 @@ export function useDepositWithdrawState(
     depositAmountError,
     lightningInput,
     lightningDestinationError,
-    lightningDestinationReady,
     lightningAddress,
     withdrawalInvoiceError,
     isLoading,

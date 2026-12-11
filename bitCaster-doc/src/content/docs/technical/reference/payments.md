@@ -27,9 +27,10 @@ remaining amount. The CLI refuses the same amounts with the error code
 
 In the app, paste, scan, or type the payment target. The app checks the text
 as you type, but it asks the mint or the recipient's service only when you
-select Continue. Continue stays unavailable until the text is a BOLT11 invoice
-for the Bitcoin network of the mint, a Lightning address, or an LNURL. An
-invoice for another network is refused before any request. The app accepts
+select Continue. The text must be a BOLT11 invoice for the Bitcoin network of
+the mint, a Lightning address, or an LNURL. For other text, Continue shows the
+problem next to the field and does not continue. An invoice for another
+network is refused before any request. The app accepts
 a BOLT11 invoice in upper or lower case, also with a `lightning:` prefix, and
 the `lightning` parameter of a BIP21 `bitcoin:` URI. On-chain payment is not
 supported. The app says so for a `bitcoin:` URI without a `lightning`

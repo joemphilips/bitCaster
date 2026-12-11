@@ -80,7 +80,6 @@ export function DepositWithdraw(props: DepositWithdrawProps) {
           statusMessage={statusMessage}
           lightningInput={props.lightningInput}
           destinationError={props.lightningDestinationError ?? null}
-          destinationReady={props.lightningDestinationReady ?? false}
           invoiceError={props.withdrawalInvoiceError ?? null}
           isLoading={props.isLoading ?? false}
           onMintChange={props.onMintChange}

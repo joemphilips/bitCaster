@@ -151,7 +151,6 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
         depositAmountError={state.depositAmountError}
         lightningInput={state.lightningInput}
         lightningDestinationError={state.lightningDestinationError}
-        lightningDestinationReady={state.lightningDestinationReady}
         lightningAddress={state.lightningAddress}
         withdrawalInvoiceError={state.withdrawalInvoiceError}
         isLoading={state.isLoading}

@@ -762,17 +762,23 @@ describe("useDepositWithdrawState", () => {
       act(() => result.current.onSelectMethod("lightning"));
       await act(async () => result.current.onLightningInputChange(text));
 
-      expect(result.current.lightningDestinationReady).toBe(false);
+      expect(result.current.lightningDestinationError).toBe(
+        shown === "while typing" ? message : null,
+      );
+      // A Continue tap shows the problem and does not proceed.
+      await act(async () => result.current.onContinueLightning());
+      expect(result.current.error).toBeNull();
+      expect(result.current.lightningDestinationError).toBe(message);
+      expect(result.current.currentView).toBe("pay-lightning");
+      expect(cashu.createMeltQuote).not.toHaveBeenCalled();
+
+      // Typing again hides an error that the next keystroke can fix. Leaving the field shows it.
+      act(() => result.current.onLightningInputChange(`${text} `));
       expect(result.current.lightningDestinationError).toBe(
         shown === "while typing" ? message : null,
       );
       act(() => result.current.onLightningInputBlur());
       expect(result.current.lightningDestinationError).toBe(message);
-      await act(async () => result.current.onContinueLightning());
-
-      expect(result.current.error).toBeNull();
-      expect(result.current.lightningDestinationError).toBe(message);
-      expect(result.current.currentView).toBe("pay-lightning");
       expect(cashu.createMeltQuote).not.toHaveBeenCalled();
     });
 
@@ -782,7 +788,6 @@ describe("useDepositWithdrawState", () => {
       act(() => result.current.onLightningInputBlur());
 
       expect(result.current.lightningDestinationError).toBeNull();
-      expect(result.current.lightningDestinationReady).toBe(false);
       // Leaving the empty field does not make the next incomplete text an error.
       act(() => result.current.onLightningInputChange("a"));
       expect(result.current.lightningDestinationError).toBeNull();
@@ -799,9 +804,10 @@ describe("useDepositWithdrawState", () => {
 
       act(() => result.current.onLightningInputChange("alice@pay.example"));
       expect(result.current.lightningDestinationError).toBeNull();
-      expect(result.current.lightningDestinationReady).toBe(true);
 
       act(() => result.current.onLightningInputChange("alice@pay."));
+      expect(result.current.lightningDestinationError).toBeNull();
+      act(() => result.current.onLightningInputBlur());
       expect(result.current.lightningDestinationError).toBe(
         "This is not a valid Lightning address.",
       );
@@ -810,16 +816,35 @@ describe("useDepositWithdrawState", () => {
       expect(result.current.lightningDestinationError).toBeNull();
     });
 
+    it("hides the error of a pasted destination while the user types over it", async () => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { readText: vi.fn().mockResolvedValue("alice@localhost") },
+      });
+      vi.stubGlobal("fetch", vi.fn<typeof fetch>());
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => result.current.onSelectMethod("lightning"));
+      await act(async () => result.current.onPaste());
+      expect(result.current.lightningDestinationError).toBe(
+        "This is not a valid Lightning address.",
+      );
+
+      act(() => result.current.onLightningInputChange("alice@localhos"));
+      expect(result.current.lightningDestinationError).toBeNull();
+      act(() => result.current.onLightningInputChange("alice@pay.examp"));
+      expect(result.current.lightningDestinationError).toBeNull();
+      act(() => result.current.onLightningInputBlur());
+      expect(result.current.lightningDestinationError).toBeNull();
+    });
+
     it("accepts an invoice of the configured network", () => {
       vi.stubEnv("VITE_BITCOIN_NETWORK", "signet");
       const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
       act(() => result.current.onSelectMethod("lightning"));
       act(() => result.current.onLightningInputChange(SIGNET_INVOICE_10_SAT));
-      expect(result.current.lightningDestinationReady).toBe(true);
       expect(result.current.lightningDestinationError).toBeNull();
 
       act(() => result.current.onLightningInputChange(INVOICE_10_SAT));
-      expect(result.current.lightningDestinationReady).toBe(false);
       expect(result.current.lightningDestinationError).toBe(
         "This invoice is for another Bitcoin network.",
       );
