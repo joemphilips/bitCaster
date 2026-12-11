@@ -472,6 +472,8 @@
     "sold": "Sold",
     "boughtOutcome": "Bought {{outcome}}",
     "soldOutcome": "Sold {{outcome}}",
+    "newMessages": "New messages",
+    "goToNewest": "Go to the newest message",
     "messageLabel": "Chat message",
     "placeholder": "Say something",
     "empty": "No messages yet.",

@@ -469,6 +469,8 @@
     "sold": "売却",
     "boughtOutcome": "{{outcome}}を購入",
     "soldOutcome": "{{outcome}}を売却",
+    "newMessages": "新しいメッセージ",
+    "goToNewest": "最新のメッセージへ移動",
     "messageLabel": "チャットメッセージ",
     "placeholder": "メッセージを入力",
     "empty": "まだメッセージがありません。",

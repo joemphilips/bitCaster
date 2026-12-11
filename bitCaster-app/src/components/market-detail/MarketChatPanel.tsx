@@ -1,13 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type FormEvent,
-} from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { Loader2, Pin, Send } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -24,6 +15,7 @@ import {
   type MarketChatMessage,
   type MarketChatRoomView,
   type MarketChatScorePurchase,
+  type MarketChatTimelineEntry,
 } from "@bitcaster/client-sdk/marketChat";
 import { formatMarketSubunits } from "@bitcaster/client-sdk/marketUnits";
 import { assertNever } from "@/lib/enumDiscipline";
@@ -44,6 +36,7 @@ import {
   useChatOperator,
   type ChatModerationItem,
 } from "./ChatModeration";
+import { ChatLog } from "./ChatLog";
 import { CommentAuthor } from "./CommentAuthor";
 import type { SuperChatOutcomes } from "./commentTradePresentation";
 import {
@@ -236,6 +229,10 @@ function sendFailureMessage(error: unknown, t: TFunction): string {
   }
 }
 
+function timelineKey(entry: MarketChatTimelineEntry): string {
+  return entry.kind === "message" ? `m-${entry.message.messageId}` : `s-${entry.comment.commentId}`;
+}
+
 function ChatMessageRow({
   message,
   moderation,
@@ -291,14 +288,6 @@ export function MarketChatPanel({
     () => mergeMarketChatTimeline(superChats.map(toMarketComment), view),
     [superChats, view],
   );
-
-  // Follow new entries while the reader is at the newest entry.
-  const listRef = useRef<HTMLDivElement>(null);
-  const atNewest = useRef(true);
-  useLayoutEffect(() => {
-    const list = listRef.current;
-    if (list && atNewest.current) list.scrollTop = list.scrollHeight;
-  }, [timeline]);
 
   const { purchase, overlay } = useChatScorePurchase();
   const [text, setText] = useState("");
@@ -401,21 +390,13 @@ export function MarketChatPanel({
           ))}
         </ul>
       )}
-      <div
-        ref={listRef}
-        role="log"
-        aria-label={t("chat.title")}
-        tabIndex={0}
-        onScroll={(event) => {
-          const list = event.currentTarget;
-          atNewest.current = list.scrollHeight - list.scrollTop - list.clientHeight < 32;
-        }}
-        className="app-scrollbar min-h-0 flex-1 space-y-1 overflow-y-auto px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
-      >
-        {timeline.map((entry) =>
+      <ChatLog
+        entries={timeline}
+        entryKey={timelineKey}
+        label={t("chat.title")}
+        renderEntry={(entry) =>
           entry.kind === "message" ? (
             <ChatMessageRow
-              key={`m-${entry.message.messageId}`}
               message={entry.message}
               moderation={
                 operator
@@ -425,19 +406,20 @@ export function MarketChatPanel({
             />
           ) : (
             <SuperChatRow
-              key={`s-${entry.comment.commentId}`}
               comment={entry.comment}
               outcomes={outcomes}
               moderation={operator ? commentModeration(conditionId, entry.comment.commentId) : null}
             />
-          ),
-        )}
-        {timeline.length === 0 && (room.unavailable || room.view !== null) && (
-          <p className="py-8 text-center text-sm text-slate-400 dark:text-slate-500">
-            {room.unavailable ? t("chat.unavailable") : t("chat.empty")}
-          </p>
-        )}
-      </div>
+          )
+        }
+        empty={
+          (room.unavailable || room.view !== null) && (
+            <p className="py-8 text-center text-sm text-slate-400 dark:text-slate-500">
+              {room.unavailable ? t("chat.unavailable") : t("chat.empty")}
+            </p>
+          )
+        }
+      />
       <form
         onSubmit={(event) => void submit(event)}
         className="shrink-0 border-t border-slate-200 p-3 dark:border-slate-700"

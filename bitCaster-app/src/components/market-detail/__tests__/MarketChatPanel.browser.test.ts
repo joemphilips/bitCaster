@@ -48,7 +48,9 @@ function message(n: number): MarketChatMessage {
     messageId: `00000000-0000-4000-8000-${suffix}`,
     clientMessageId: `11111111-0000-4000-8000-${suffix}`,
     authorSubject: AUTHOR,
-    text: `message ${n}`,
+    // Every fifth message wraps to more lines, so the rows have different heights.
+    text:
+      n % 5 === 0 ? `message ${n} ${"and more words to wrap ".repeat(6).trim()}` : `message ${n}`,
     acceptedAt: new Date(Date.UTC(2026, 11, 5, 10) + n * 1_000).toISOString(),
     operatorBadge: false,
   };
@@ -146,4 +148,118 @@ it.each([
     expect(style.scrollbarWidth).toBe("thin");
     expect(style.scrollbarColor).toBe(`${thumb} rgba(0, 0, 0, 0)`);
   }
+});
+
+const rowOf = (log: HTMLElement, n: number) =>
+  [...log.querySelectorAll<HTMLElement>("[data-user-content]")].find(
+    (text) => text.textContent === `message ${n}` || text.textContent?.startsWith(`message ${n} `),
+  );
+const atBottom = (log: HTMLElement) => log.scrollHeight - log.scrollTop - log.clientHeight < 2;
+const insideLog = (log: HTMLElement, row: HTMLElement | undefined) => {
+  if (!row) return false;
+  const box = row.getBoundingClientRect();
+  const area = log.getBoundingClientRect();
+  return box.top >= area.top - 1 && box.bottom <= area.bottom + 1;
+};
+const jumpControl = () =>
+  [...host!.querySelectorAll("button")].find(
+    (button) =>
+      button.textContent === "New messages" ||
+      button.getAttribute("aria-label") === "Go to the newest message",
+  );
+
+/** A phone layout: the chat has its own fixed height. */
+async function renderChat(messages: number) {
+  setRoom(messages);
+  await page.viewport(390, 844);
+  await i18n.changeLanguage("en");
+  host = document.body.appendChild(document.createElement("div"));
+  host.className = "p-4";
+  root = createRoot(host);
+  root.render(
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(MarketChatPanel, {
+        conditionId: CONDITION,
+        superChats: [],
+        outcomes: { categorical: false, outcomes: [] },
+        walletReady: true,
+        onWalletRequired: () => {},
+      }),
+    ),
+  );
+  await expect.poll(() => host!.querySelector('[role="log"] [data-user-content]')).not.toBeNull();
+  const log = host.querySelector<HTMLElement>('[role="log"]')!;
+  await expect.poll(() => atBottom(log)).toBe(true);
+  return log;
+}
+
+/** Scroll like a reader and wait for the list to render the new rows. */
+async function scrollLog(log: HTMLElement, top: number) {
+  log.scrollTop = top;
+  await new Promise<void>((resolve) =>
+    log.addEventListener("scroll", () => resolve(), { once: true }),
+  );
+  await frame();
+  await frame();
+}
+
+it("keeps the newest message at the bottom and renders only the rows near the visible area", async () => {
+  const log = await renderChat(256);
+
+  expect(insideLog(log, rowOf(log, 255))).toBe(true);
+  const rendered = log.querySelectorAll("[data-user-content]").length;
+  expect(rendered).toBeGreaterThan(0);
+  expect(rendered).toBeLessThan(60);
+  expect(rowOf(log, 0)).toBeUndefined();
+  expect(jumpControl()).toBeUndefined();
+
+  // The oldest messages render when the reader scrolls to them.
+  await scrollLog(log, 0);
+  await expect.poll(() => insideLog(log, rowOf(log, 0))).toBe(true);
+  expect(rowOf(log, 255)).toBeUndefined();
+});
+
+it("follows a new message while the reader is at the newest message", async () => {
+  const log = await renderChat(50);
+
+  setRoom(51);
+
+  await expect.poll(() => insideLog(log, rowOf(log, 50))).toBe(true);
+  expect(atBottom(log)).toBe(true);
+  expect(jumpControl()).toBeUndefined();
+});
+
+it("keeps the reading position after the reader scrolled up, and New messages goes to the newest", async () => {
+  const log = await renderChat(120);
+
+  await scrollLog(log, log.scrollTop - 1_500);
+  // Scrolled up with nothing new: the control goes to the newest message, with no text.
+  await expect
+    .poll(() => jumpControl()?.getAttribute("aria-label"))
+    .toBe("Go to the newest message");
+  expect(jumpControl()?.textContent).toBe("");
+  const area = log.getBoundingClientRect();
+  const firstVisible = [...log.querySelectorAll<HTMLElement>("[data-user-content]")].find(
+    (text) => text.getBoundingClientRect().top >= area.top,
+  )!;
+  const label = firstVisible.textContent;
+  const top = firstVisible.getBoundingClientRect().top;
+
+  setRoom(121);
+  await expect.poll(() => jumpControl()?.textContent).toBe("New messages");
+  await frame();
+
+  // The same message stays at the same place, and the list does not jump to the newest message.
+  const same = [...log.querySelectorAll<HTMLElement>("[data-user-content]")].find(
+    (text) => text.textContent === label,
+  )!;
+  expect(same.getBoundingClientRect().top).toBeCloseTo(top, 0);
+  expect(atBottom(log)).toBe(false);
+
+  jumpControl()!.click();
+  await expect.poll(() => insideLog(log, rowOf(log, 120))).toBe(true);
+  expect(atBottom(log)).toBe(true);
+  await expect.poll(() => jumpControl()).toBeUndefined();
 });
