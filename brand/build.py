@@ -83,6 +83,7 @@ def ts_const(name, value):
     f'export const RING_MAJOR_COLOR = "{BLUE}";\nexport const RING_MINOR_COLOR = "{ORANGE}";\n'
     + "\n".join(ts_const(n,v) for n,v in lockup_ts.items()) + "\n")
 (DOC_PUBLIC/"favicon.svg").write_text(files["favicon.svg"])
-(DOC_PUBLIC/"logo-light.svg").write_text(files["lockup-on-light.svg"])
-(DOC_PUBLIC/"logo.svg").write_text(files["lockup-on-dark.svg"])
+# The docs header shows the site title "bitCaster Docs" beside its logo, so the logo is the mark alone.
+(DOC_PUBLIC/"logo-light.svg").write_text(files["mark-on-light.svg"])
+(DOC_PUBLIC/"logo.svg").write_text(files["mark-on-dark.svg"])
 print("ok")

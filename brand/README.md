@@ -38,7 +38,7 @@ It also writes the copies that the app and the docs site serve:
 
 - `bitCaster-app/public/`: `favicon.svg`, `favicon.ico`, `apple-touch-icon.png`, `pwa-192x192.png`, `pwa-512x512.png`, `pwa-maskable-512x512.png`.
 - `bitCaster-app/src/components/shell/bitCasterLockup.ts`: the lockup geometry for the app header.
-- `bitCaster-doc/public/`: `favicon.svg`, `logo.svg` (dark pages), `logo-light.svg`.
+- `bitCaster-doc/public/`: `favicon.svg`, and the mark alone as `logo.svg` (dark pages) and `logo-light.svg`. The docs header shows the site title beside it.
 
 The wordmark is "bitCaster" in Inter Bold, converted to outlines. Make it again only when the wordmark changes. Run `npm ci` in `bitCaster-doc` first, because the script uses a font parser from the docs site dependencies:
 
