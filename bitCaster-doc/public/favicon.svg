@@ -1,4 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
-  <circle cx="16" cy="16" r="14" fill="#2563eb"/>
-  <text x="16" y="22" font-family="Inter, sans-serif" font-weight="700" font-size="18" fill="#ffffff" text-anchor="middle">B</text>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><style>@media (prefers-color-scheme: dark) { g * { stroke: #ffffff; } }</style><path d="M54.997 9.306 A41 41 0 1 1 21.829 79.79" fill="none" stroke="#2563eb" stroke-width="10"/><path d="M15.459 72.09 A41 41 0 0 1 45.003 9.306" fill="none" stroke="#f7931a" stroke-width="10"/><g transform="translate(-1.75 1.25)"><path d="M38 24 V74" fill="none" stroke="#0f172a" stroke-width="9" stroke-linecap="round"/><circle cx="52" cy="60" r="13.5" fill="none" stroke="#0f172a" stroke-width="9"/></g></svg>

@@ -14,9 +14,20 @@ describe("BitCasterLogo", () => {
     expect(screen.getByRole("img", { name: "bitCaster home" })).toBeInTheDocument();
   });
 
-  it("inherits the header color and accepts size classes", () => {
+  it("draws the Odds mark ring in blue and orange", () => {
+    const { container } = render(<BitCasterLogo />);
+    const strokes = [...container.querySelectorAll("path[stroke-width='10']")].map((ring) =>
+      ring.getAttribute("stroke"),
+    );
+    expect(strokes).toEqual(["#2563eb", "#f7931a"]);
+  });
+
+  it("draws the b and the wordmark as paths in the header color and accepts size classes", () => {
     const { container } = render(<BitCasterLogo className="h-8 w-auto" />);
     expect(screen.getByRole("img", { name: "bitCaster" })).toHaveClass("h-8", "w-auto");
-    expect(container.querySelector("text")).toHaveAttribute("fill", "currentColor");
+    // The wordmark is outlines, so it does not depend on a font.
+    expect(container.querySelector("text")).toBeNull();
+    expect(container.querySelector("g")).toHaveAttribute("stroke", "currentColor");
+    expect(container.querySelector("path[fill='currentColor']")).not.toBeNull();
   });
 });
