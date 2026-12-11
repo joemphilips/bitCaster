@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { bech32 } from '@scure/base'
-import { normalizeLightningPaymentInput } from '../src/lightningPaymentInput.ts'
+import {
+  checkLightningDestination,
+  normalizeLightningPaymentInput,
+} from '../src/lightningPaymentInput.ts'
 
 // BOLT11 specification example: mainnet, 2500 µBTC.
 const MAINNET =
@@ -77,5 +80,79 @@ test('reports an address of a non-public host as an invalid address', () => {
 test('reports other text as unrecognized', () => {
   for (const text of ['', '   ', 'hello', 'lnbc', 'cashuBo2F0', 'bitcoin:?lightning=hello']) {
     assert.deepEqual(normalizeLightningPaymentInput(text), { kind: 'unrecognized' })
+  }
+})
+
+/** The spec invoice with another human-readable part and a valid checksum. */
+function withPrefix(hrp: string): string {
+  const { words } = bech32.decode(MAINNET as `${string}1${string}`, 2_048)
+  return bech32.encode(hrp, words, 2_048)
+}
+
+test('a destination check accepts an invoice of the expected network, an address, and an LNURL', () => {
+  assert.deepEqual(checkLightningDestination(MAINNET, 'bitcoin'), {
+    ok: true,
+    destination: { kind: 'bolt11', invoice: MAINNET },
+  })
+  const signet = withPrefix('lntbs25u')
+  assert.deepEqual(checkLightningDestination(`lightning:${signet.toUpperCase()}`, 'signet'), {
+    ok: true,
+    destination: { kind: 'bolt11', invoice: signet },
+  })
+  assert.deepEqual(checkLightningDestination(' Alice@Pay.Example ', 'bitcoin'), {
+    ok: true,
+    destination: {
+      kind: 'lnurl-pay',
+      target: { url: 'https://pay.example/.well-known/lnurlp/alice', display: 'alice@pay.example' },
+    },
+  })
+  assert.deepEqual(checkLightningDestination(LNURL, 'signet'), {
+    ok: true,
+    destination: {
+      kind: 'lnurl-pay',
+      target: { url: 'https://pay.example/lnurlp/alice', display: LNURL },
+    },
+  })
+})
+
+test('a destination check refuses an invoice of another network', () => {
+  const wrongNetwork = { ok: false, problem: 'wrong-network' }
+  assert.deepEqual(checkLightningDestination(MAINNET, 'signet'), wrongNetwork)
+  assert.deepEqual(checkLightningDestination(withPrefix('lntbs25u'), 'bitcoin'), wrongNetwork)
+  assert.deepEqual(checkLightningDestination(withPrefix('lntb25u'), 'signet'), wrongNetwork)
+  assert.deepEqual(checkLightningDestination(withPrefix('lnbcrt25u'), 'bitcoin'), wrongNetwork)
+})
+
+test('a destination check refuses an invoice that does not decode', () => {
+  const invalid = { ok: false, problem: 'invalid-invoice' }
+  // One changed character breaks the bech32 checksum.
+  const typo = `${MAINNET.slice(0, -1)}${MAINNET.endsWith('q') ? 'p' : 'q'}`
+  for (const text of [
+    typo,
+    MAINNET.slice(0, 40),
+    'lnbc1qqqq',
+    bech32.encode('lnbc25u', [1, 2, 3]),
+  ]) {
+    assert.deepEqual(checkLightningDestination(text, 'bitcoin'), invalid, text.slice(0, 12))
+  }
+})
+
+test('a destination check names an invalid address, an on-chain target, and other text', () => {
+  assert.deepEqual(checkLightningDestination('alice@localhost', 'bitcoin'), {
+    ok: false,
+    problem: 'invalid-address',
+  })
+  assert.deepEqual(
+    checkLightningDestination('bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq', 'bitcoin'),
+    {
+      ok: false,
+      problem: 'on-chain',
+    },
+  )
+  for (const text of ['', 'alice', 'alice@', 'cashuBo2F0']) {
+    assert.deepEqual(checkLightningDestination(text, 'bitcoin'), {
+      ok: false,
+      problem: 'unrecognized',
+    })
   }
 })

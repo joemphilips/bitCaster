@@ -25,20 +25,26 @@ suggests the limit. After that deposit, continue and deposit the
 remaining amount. The CLI refuses the same amounts with the error code
 `amount-outside-mint-limits`.
 
-In the app, paste, scan, or type the payment target. Typed text is read only
-when you select Continue. The app accepts a BOLT11 invoice in upper or lower
-case, also with a `lightning:` prefix, and the `lightning` parameter of a
-BIP21 `bitcoin:` URI. On-chain payment is not supported. The app says so for
-a `bitcoin:` URI without a `lightning` parameter.
+In the app, paste, scan, or type the payment target. The app checks the text
+as you type, but it asks the mint or the recipient's service only when you
+select Continue. The text must be a BOLT11 invoice for the Bitcoin network of
+the mint, a Lightning address, or an LNURL. For other text, Continue shows the
+problem next to the field and does not continue. An invoice for another
+network is refused before any request. The app accepts
+a BOLT11 invoice in upper or lower case, also with a `lightning:` prefix, and
+the `lightning` parameter of a BIP21 `bitcoin:` URI. On-chain payment is not
+supported. The app says so for a `bitcoin:` URI without a `lightning`
+parameter.
 
 You can also withdraw to a Lightning address (`user@domain`) or an LNURL-pay
 code (`lnurl1…`, also with a `lightning:` prefix). The app reads the recipient's service over
 HTTPS, and the service sees your IP address and the amount. Enter an amount
 inside the range that the service accepts. The app then asks the service for
-an invoice and pays it only if the invoice is for the exact amount, is for
-the Bitcoin network of the mint, and commits to the service's payment
-description (LUD-06 description hash). Otherwise nothing is paid. Plain HTTP, local addresses,
-and redirects are refused.
+an invoice and pays it only if the invoice is for the exact amount and is for
+the Bitcoin network of the mint (LUD-06). Otherwise nothing is paid. The app
+does not check the description or the description hash of the invoice,
+because some services send only a plain description. Plain HTTP, local
+addresses, and redirects are refused.
 
 A Lightning withdrawal can take time to finish. While the payment is open,
 the wallet reads the payment state from the mint every 3 seconds. If the

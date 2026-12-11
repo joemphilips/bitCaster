@@ -181,7 +181,9 @@ export async function runBrowserOraclePublicationPass(
         undefined,
         { requireCurrent: pass.requireCurrent },
       );
-      failed = result.failures.length > 0;
+      // Wait for the relay copies, so a failed relay copy counts as a failed attempt. A close
+      // from Creator can still be sending the same saved event. A second copy is harmless.
+      failed = (await result.completed).failures.length > 0;
     } catch {
       pass.requireCurrent();
       // The saved failure state stays visible. Another owner's delivery continues.

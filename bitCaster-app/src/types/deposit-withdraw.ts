@@ -64,6 +64,8 @@ export interface DepositWithdrawProps {
 
   /** Lightning address or invoice text entered by user */
   lightningInput: string;
+  /** Error for a Lightning destination that cannot be paid (pay lightning). */
+  lightningDestinationError?: string | null;
   /** Lightning address or LNURL of the amount step. */
   lightningAddress?: string | null;
   /** Error for an invoice or address amount outside a limit (pay lightning). */
@@ -109,6 +111,9 @@ export interface DepositWithdrawProps {
 
   /** Called when lightning input text changes */
   onLightningInputChange?: (value: string) => void;
+
+  /** Called when the user leaves the Lightning field */
+  onLightningInputBlur?: () => void;
 
   /** Called when user continues with a typed invoice, address, or LNURL */
   onContinueLightning?: () => void;

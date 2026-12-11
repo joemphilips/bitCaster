@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { X, Bitcoin, ScanLine } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { MintInfo } from "@/types/deposit-withdraw";
@@ -9,11 +9,14 @@ interface PayLightningProps {
   selectedMintId: string;
   statusMessage?: ReactNode;
   lightningInput: string;
+  /** Error for a destination that cannot be paid. It comes before the limit error. */
+  destinationError?: string | null;
   /** Error for an invoice amount outside the mint limits. */
   invoiceError?: string | null;
   isLoading?: boolean;
   onMintChange?: (mintId: string) => void;
   onLightningInputChange?: (value: string) => void;
+  onLightningInputBlur?: () => void;
   onContinueLightning?: () => void;
   onPaste?: () => void;
   onScanQR?: () => void;
@@ -25,16 +28,21 @@ export function PayLightning({
   selectedMintId,
   statusMessage,
   lightningInput,
+  destinationError = null,
   invoiceError = null,
   isLoading = false,
   onMintChange,
   onLightningInputChange,
+  onLightningInputBlur,
   onContinueLightning,
   onPaste,
   onScanQR,
   onClose,
 }: PayLightningProps) {
   const { t } = useTranslation();
+  const errorId = useId();
+  // One error for the field: a destination that cannot be paid comes before a limit.
+  const fieldError = destinationError ?? invoiceError;
   return (
     <div className="fixed inset-0 z-[70] bg-slate-900 flex flex-col">
       {/* Header */}
@@ -71,6 +79,9 @@ export function PayLightning({
               <textarea
                 value={lightningInput}
                 onChange={(e) => onLightningInputChange?.(e.target.value)}
+                onBlur={() => onLightningInputBlur?.()}
+                aria-invalid={fieldError !== null}
+                aria-describedby={fieldError !== null ? errorId : undefined}
                 placeholder={t("deposit.lightningAddressOrInvoice")}
                 rows={3}
                 className="w-full bg-transparent text-white placeholder-slate-500 text-sm resize-none focus:outline-none"
@@ -84,24 +95,26 @@ export function PayLightning({
                 </button>
               </div>
             </div>
-            {lightningInput.trim() !== "" && (
-              <button
-                type="button"
-                onClick={() => onContinueLightning?.()}
-                disabled={isLoading}
-                className="mt-3 w-full py-4 rounded-xl text-base font-bold uppercase tracking-wide transition-colors disabled:opacity-40 disabled:cursor-not-allowed bg-slate-200 text-slate-900 hover:bg-white active:bg-slate-300 disabled:hover:bg-slate-200"
-              >
-                {t("common.continue")}
-              </button>
-            )}
-            {invoiceError !== null && (
+            {fieldError !== null && (
               <p
+                id={errorId}
                 role="alert"
                 data-testid="withdrawal-invoice-error"
                 className="mt-2 text-sm text-red-300"
               >
-                {invoiceError}
+                {fieldError}
               </p>
+            )}
+            {/* A shown destination error disables Continue. Before it shows, a tap shows it. */}
+            {lightningInput.trim() !== "" && (
+              <button
+                type="button"
+                onClick={() => onContinueLightning?.()}
+                disabled={isLoading || destinationError !== null}
+                className="mt-3 w-full py-4 rounded-xl text-base font-bold uppercase tracking-wide transition-colors disabled:opacity-40 disabled:cursor-not-allowed bg-slate-200 text-slate-900 hover:bg-white active:bg-slate-300 disabled:hover:bg-slate-200"
+              >
+                {t("common.continue")}
+              </button>
             )}
           </div>
 
