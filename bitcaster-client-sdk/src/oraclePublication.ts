@@ -105,6 +105,21 @@ export interface OraclePublicationResult {
   readonly failures: readonly OraclePublicationFailureStage[]
 }
 
+/**
+ * The delivery of a saved signed result. The mint stage and the relay stages
+ * run concurrently. Neither promise rejects.
+ */
+export interface OraclePublicationDelivery {
+  /**
+   * Settles when the mint stage settles. The verified mint record publishes the
+   * result, so a client can end its close here. The failures name only the
+   * companion preparation and the mint stage. Relay copies can still run.
+   */
+  readonly recorded: Promise<OraclePublicationResult>
+  /** Settles when every stage settles, with every failure in stage order. */
+  readonly completed: Promise<OraclePublicationResult>
+}
+
 export interface OraclePublicationOptions {
   /** Send the exact saved kind-89 artifact again. Preserve all retained progress. */
   readonly republishAttestation?: boolean
@@ -295,7 +310,7 @@ export function mergeOraclePublicationRecords(
   })
 }
 
-/** Choice -> local preparation -> exact durable save -> independent delivery. */
+/** Choice -> local preparation -> exact durable save -> delivery. Settles after every stage. */
 export async function publishOracleOutcome(
   adapters: OraclePublicationAdapters,
   input: OraclePublicationBinding,
@@ -303,6 +318,45 @@ export async function publishOracleOutcome(
   explanationText?: string,
   options: OraclePublicationOptions = {},
 ): Promise<OraclePublicationResult> {
+  return (await startOraclePublication(adapters, input, outcome, explanationText, options))
+    .completed
+}
+
+/**
+ * Reload the saved choice and resend its exact signed artifact. A saved choice without a
+ * signature comes from an interrupted signing: sign that same outcome once. Never select another.
+ */
+export async function retryOraclePublication(
+  adapters: OraclePublicationAdapters,
+  binding: OraclePublicationBinding,
+  options: OraclePublicationOptions = {},
+): Promise<OraclePublicationResult> {
+  return (await startOraclePublicationRetry(adapters, binding, options)).completed
+}
+
+/** `retryOraclePublication` that returns when delivery starts. */
+export async function startOraclePublicationRetry(
+  adapters: OraclePublicationAdapters,
+  binding: OraclePublicationBinding,
+  options: OraclePublicationOptions = {},
+): Promise<OraclePublicationDelivery> {
+  const stored = await adapters.store.read(binding.conditionId)
+  if (stored === null) throw new Error('Saved oracle publication is unavailable.')
+  return startOraclePublication(adapters, binding, stored.chosenOutcome, undefined, options)
+}
+
+/**
+ * Save the choice, prepare and save the exact signed artifact and the optional companion,
+ * then start delivery. Returns when delivery starts. A failure before delivery rejects and
+ * sends nothing.
+ */
+export async function startOraclePublication(
+  adapters: OraclePublicationAdapters,
+  input: OraclePublicationBinding,
+  outcome: string,
+  explanationText?: string,
+  options: OraclePublicationOptions = {},
+): Promise<OraclePublicationDelivery> {
   const binding = snapshotBinding(input)
   if (!binding.outcomes.includes(outcome)) throw new Error('Oracle outcome is foreign.')
   let retained = await adapters.store.read(binding.conditionId)
@@ -312,6 +366,7 @@ export async function publishOracleOutcome(
   else retained = await adapters.store.saveChoice(structuredClone(binding), outcome)
   assertRecord(retained, binding, outcome)
   let current = structuredClone(retained)
+  let verified = false
   if (current.attestation === null) {
     const prepared = structuredClone(
       await adapters.prepareAttestation(structuredClone(binding), outcome),
@@ -325,36 +380,75 @@ export async function publishOracleOutcome(
     if (saved.attestation === null || !sameAttestation(saved.attestation, prepared))
       throw new Error('Exact oracle attestation was not saved.')
     current = structuredClone(saved)
+    // The saved artifact is the exact artifact that was verified above.
+    verified = true
   }
   // Explicit republication sends already validated durable authority without private-core work.
-  if (options.republishAttestation !== true)
+  if (!verified && options.republishAttestation !== true)
     await verifyPrepared(adapters, binding, outcome, current.attestation!)
-  const failures: OraclePublicationFailureStage[] = []
+  const preparationFailures: OraclePublicationFailureStage[] = []
   if (explanationText !== undefined) {
     try {
       current = await retainExplanation(adapters, current, explanationText)
     } catch {
-      failures.push('explanation-preparation')
+      preparationFailures.push('explanation-preparation')
     }
   }
-  current = await attemptRelay(adapters, current, failures, options.republishAttestation === true)
-  current = await attemptEngine(adapters, current, failures)
-  current = await attemptExplanationRelay(adapters, current, failures)
-  return { record: current, failures }
+  return deliver(adapters, current, preparationFailures, options.republishAttestation === true)
 }
 
 /**
- * Reload the saved choice and resend its exact signed artifact. A saved choice without a
- * signature comes from an interrupted signing: sign that same outcome once. Never select another.
+ * The saved progress of one delivery. Each stage checks its saved confirmation
+ * against every confirmation that was saved before the stage asked the store.
+ * The store reads the latest durable record when it saves, so concurrent
+ * stages cannot drop each other's progress.
  */
-export async function retryOraclePublication(
+interface DeliveryProgress {
+  record: OraclePublicationRecord
+}
+
+/**
+ * The mint stage does not wait for a relay acknowledgment. The relay lane sends
+ * the attestation, then the companion. ADR-010 makes the relay copy optional.
+ */
+function deliver(
   adapters: OraclePublicationAdapters,
-  binding: OraclePublicationBinding,
-  options: OraclePublicationOptions = {},
-): Promise<OraclePublicationResult> {
-  const stored = await adapters.store.read(binding.conditionId)
-  if (stored === null) throw new Error('Saved oracle publication is unavailable.')
-  return publishOracleOutcome(adapters, binding, stored.chosenOutcome, undefined, options)
+  start: OraclePublicationRecord,
+  preparationFailures: readonly OraclePublicationFailureStage[],
+  republish: boolean,
+): OraclePublicationDelivery {
+  const progress: DeliveryProgress = { record: start }
+  const mintFailures: OraclePublicationFailureStage[] = []
+  const relayFailures: OraclePublicationFailureStage[] = []
+  const explanationFailures: OraclePublicationFailureStage[] = []
+  const mint = attemptEngine(adapters, progress, mintFailures)
+  const relays = attemptRelay(adapters, progress, relayFailures, republish).then(() =>
+    attemptExplanationRelay(adapters, progress, explanationFailures),
+  )
+  const result = (failures: readonly OraclePublicationFailureStage[]) => ({
+    record: structuredClone(progress.record),
+    failures: [...failures],
+  })
+  return {
+    recorded: mint.then(() => result([...preparationFailures, ...mintFailures])),
+    completed: Promise.all([mint, relays]).then(() =>
+      result([...preparationFailures, ...relayFailures, ...mintFailures, ...explanationFailures]),
+    ),
+  }
+}
+
+/** Save one confirmation. Throws when the saved record drops progress or lacks the change. */
+async function saveConfirmation(
+  progress: DeliveryProgress,
+  save: () => Promise<OraclePublicationRecord>,
+  confirmed: (saved: OraclePublicationRecord) => boolean,
+  missing: string,
+): Promise<void> {
+  const before = progress.record
+  const saved = await save()
+  assertTransition(before, saved)
+  if (!confirmed(saved)) throw new Error(missing)
+  progress.record = mergeOraclePublicationRecords(progress.record, saved)!
 }
 
 async function retainExplanation(
@@ -382,55 +476,57 @@ async function retainExplanation(
 
 async function attemptRelay(
   adapters: OraclePublicationAdapters,
-  current: OraclePublicationRecord,
+  progress: DeliveryProgress,
   failures: OraclePublicationFailureStage[],
-  republish = false,
-): Promise<OraclePublicationRecord> {
-  if (current.relayPublished && !republish) return current
+  republish: boolean,
+): Promise<void> {
+  const current = progress.record
+  if (current.relayPublished && !republish) return
   try {
     const id = readSignedOracleEvent(current.attestation!.eventJson, 89).id
     if ((await adapters.publishRelay(current.attestation!.eventJson)).eventId !== id)
       throw new Error('Relay acknowledgment is foreign.')
-    const saved = await adapters.store.confirmRelay(current.binding.conditionId, id)
-    assertTransition(current, saved)
-    if (!saved.relayPublished) throw new Error('Relay confirmation was not saved.')
-    return structuredClone(saved)
+    await saveConfirmation(
+      progress,
+      () => adapters.store.confirmRelay(current.binding.conditionId, id),
+      (saved) => saved.relayPublished,
+      'Relay confirmation was not saved.',
+    )
   } catch {
     failures.push('relay')
-    return current
   }
 }
 
 async function attemptEngine(
   adapters: OraclePublicationAdapters,
-  current: OraclePublicationRecord,
+  progress: DeliveryProgress,
   failures: OraclePublicationFailureStage[],
-): Promise<OraclePublicationRecord> {
-  if (current.engineEvidence !== null) return current
+): Promise<void> {
+  const current = progress.record
+  if (current.engineEvidence !== null) return
   try {
     const evidence = structuredClone(
       await adapters.submitEngine(structuredClone(current.binding), current.attestation!.eventJson),
     )
     assertEvidence(current.binding, current.chosenOutcome, current.attestation!, evidence)
-    const saved = await adapters.store.confirmEngine(
-      current.binding.conditionId,
-      structuredClone(evidence),
+    await saveConfirmation(
+      progress,
+      () => adapters.store.confirmEngine(current.binding.conditionId, structuredClone(evidence)),
+      (saved) => saved.engineEvidence !== null,
+      'Engine confirmation was not saved.',
     )
-    assertTransition(current, saved)
-    if (saved.engineEvidence === null) throw new Error('Engine confirmation was not saved.')
-    return structuredClone(saved)
   } catch (error) {
     failures.push(error instanceof OraclePublicationConflictError ? 'conflict' : 'engine')
-    return current
   }
 }
 
 async function attemptExplanationRelay(
   adapters: OraclePublicationAdapters,
-  current: OraclePublicationRecord,
+  progress: DeliveryProgress,
   failures: OraclePublicationFailureStage[],
-): Promise<OraclePublicationRecord> {
-  if (current.explanationEventJson === null || current.explanationRelayPublished) return current
+): Promise<void> {
+  const current = progress.record
+  if (current.explanationEventJson === null || current.explanationRelayPublished) return
   try {
     const event = verifyOracleResolutionExplanation(
       explanationContext(current),
@@ -438,16 +534,14 @@ async function attemptExplanationRelay(
     )
     if ((await adapters.publishRelay(current.explanationEventJson)).eventId !== event.id)
       throw new Error('Explanation acknowledgment is foreign.')
-    const saved = await adapters.store.confirmExplanationRelay(
-      current.binding.conditionId,
-      event.id,
+    await saveConfirmation(
+      progress,
+      () => adapters.store.confirmExplanationRelay(current.binding.conditionId, event.id),
+      (saved) => saved.explanationRelayPublished,
+      'Explanation confirmation was not saved.',
     )
-    assertTransition(current, saved)
-    if (!saved.explanationRelayPublished) throw new Error('Explanation confirmation was not saved.')
-    return structuredClone(saved)
   } catch {
     failures.push('explanation-relay')
-    return current
   }
 }
 

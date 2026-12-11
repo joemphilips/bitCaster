@@ -309,7 +309,10 @@ import {
   creatorOraclePublication,
 } from "@/test/creatorOracleFixture";
 import { fixtureOraclePrivateKey } from "@/test/creatorOracleFixture";
-import type { OraclePublicationRecord } from "@bitcaster/client-sdk/oraclePublication";
+import type {
+  OraclePublicationFailureStage,
+  OraclePublicationRecord,
+} from "@bitcaster/client-sdk/oraclePublication";
 
 function importedOwner(
   conditionId: string,
@@ -328,6 +331,38 @@ function importedOwner(
     },
   };
 }
+
+/** A close result. The relay copies can end with other failures. */
+function delivered(
+  failures: OraclePublicationFailureStage[] = [],
+  completedFailures: OraclePublicationFailureStage[] = failures,
+) {
+  return {
+    failures,
+    record: creatorOraclePublication,
+    completed: Promise.resolve({ failures: completedFailures, record: creatorOraclePublication }),
+  };
+}
+
+it("counts a relay copy that fails after the close as a failed attempt", async () => {
+  const id = "01".repeat(32);
+  const owners = [importedOwner(id, creatorOraclePublication)];
+  const failedAt = new Map<string, number>();
+  const pass = {
+    signerPublicKey: null,
+    relayUrls: ["wss://configured.example"],
+    visibleWake: false,
+    failedAt,
+    requireCurrent: vi.fn(),
+  };
+  const publish = vi.fn(async (..._request: unknown[]) => delivered([], ["relay"]));
+  await runBrowserOraclePublicationPass(pass, { owners: async () => owners, publish });
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(failedAt.has(id)).toBe(true);
+  publish.mockImplementation(async () => delivered());
+  await runBrowserOraclePublicationPass(pass, { owners: async () => owners, publish });
+  expect(failedAt.has(id)).toBe(false);
+});
 
 it("resends each saved result once per wake, signing an interrupted choice only with its own key", async () => {
   const evidence = {
@@ -352,7 +387,7 @@ it("resends each saved result once per wake, signing an interrupted choice only 
   ];
   const publish = vi.fn(async (conditionId: string, ..._request: unknown[]) => {
     if (conditionId === "01".repeat(32)) throw new Error("engine unavailable");
-    return { failures: [], record: creatorOraclePublication };
+    return delivered();
   });
   const requireCurrent = vi.fn();
   const pass = (signerPublicKey: string | null) => ({
@@ -485,10 +520,7 @@ it("does not resend a public mirror row that has no saved engine", async () => {
       },
     },
   });
-  const publish = vi.fn(async (..._request: unknown[]) => ({
-    failures: [],
-    record: creatorOraclePublication,
-  }));
+  const publish = vi.fn(async (..._request: unknown[]) => delivered());
   await runBrowserOraclePublicationPass(
     {
       signerPublicKey: null,
@@ -516,7 +548,7 @@ it("retries a failed result on a visible tab at most once in ten minutes", async
   let fail = true;
   const publish = vi.fn(async (..._request: unknown[]) => {
     if (fail) throw new Error("engine unavailable");
-    return { failures: [], record: creatorOraclePublication };
+    return delivered();
   });
   const passes = passRecorder();
   const stop = startBrowserOracleRecovery({

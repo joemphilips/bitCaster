@@ -14,9 +14,11 @@ import {
   mintRecordPublicationEvidence,
   OraclePublicationConflictError,
   oraclePublicationTerminal,
-  publishOracleOutcome,
-  retryOraclePublication,
+  startOraclePublication,
+  startOraclePublicationRetry,
   type OraclePublicationBinding,
+  type OraclePublicationDelivery,
+  type OraclePublicationResult,
   type PreparedOracleAttestation,
   type VerifiedOraclePublicationEvidence,
   type OraclePublicationOptions,
@@ -393,6 +395,22 @@ function browserOracleAdapters(
   };
 }
 
+/** A close that ended at the mint stage. The relay copies can still run. */
+export interface BrowserOraclePublication extends OraclePublicationResult {
+  /**
+   * Settles after every stage settles and its failures are saved. It rejects only when the
+   * operation stops being current.
+   */
+  readonly completed: Promise<OraclePublicationResult>;
+}
+
+/** The latest delivery of each condition in this tab. Only it saves the failures of late stages. */
+const latestDeliveries = new Map<string, symbol>();
+
+/**
+ * Close a market with the oracle's choice. The verified mint record publishes the result, so the
+ * close ends when the mint stage settles. The relay copies continue in the background (ADR-010).
+ */
 export async function publishBrowserOracleOutcome(
   conditionId: string,
   outcome: string,
@@ -401,7 +419,7 @@ export async function publishBrowserOracleOutcome(
   store = useCreatorMarketsStore,
   read?: OracleMintRecordReadPort,
   options: OraclePublicationOptions & { requireCurrent?: () => void } = {},
-) {
+): Promise<BrowserOraclePublication> {
   options.requireCurrent?.();
   if (!store.getState().hasOraclePersistence())
     throw new Error("Durable creator storage is unavailable.");
@@ -422,13 +440,20 @@ export async function publishBrowserOracleOutcome(
       market.oracle.destinations ? [...market.oracle.destinations.relayUrls] : relays,
     );
     options.requireCurrent?.();
-    await store.getState().retainOraclePreparation(conditionId, {
-      ...market.oracle,
-      oraclePubkey: readSignedOracleEvent(announcementEventJson, 88).pubkey,
-      announcementEventJson,
-    });
-    owner = await store.getState().readOracleOwner(conditionId);
-    if (!owner) throw new Error("Creator oracle record is unavailable.");
+    const oraclePubkey = readSignedOracleEvent(announcementEventJson, 88).pubkey;
+    // A saved announcement and key need no second write.
+    if (
+      market.oracle.announcementEventJson !== announcementEventJson ||
+      market.oracle.oraclePubkey !== oraclePubkey
+    ) {
+      await store.getState().retainOraclePreparation(conditionId, {
+        ...market.oracle,
+        oraclePubkey,
+        announcementEventJson,
+      });
+      owner = await store.getState().readOracleOwner(conditionId);
+      if (!owner) throw new Error("Creator oracle record is unavailable.");
+    }
   }
   const { binding, announcementHex, destinations } = browserOracleOwnerAuthority(owner);
   const announcementEventJson = binding.announcementEventJson;
@@ -522,27 +547,75 @@ export async function publishBrowserOracleOutcome(
     privateAdmission,
     options.requireCurrent,
   );
-  const result =
+  const delivery =
     exactRetry || retained?.attestation
-      ? await retryOraclePublication(adapters, binding, options)
-      : await publishOracleOutcome(
+      ? await startOraclePublicationRetry(adapters, binding, options)
+      : await startOraclePublication(
           adapters,
           binding,
           outcome,
           originalDraft?.trim() ? originalDraft : undefined,
           options,
         );
-  options.requireCurrent?.();
-  privateAdmission?.requireCurrent();
-  await store.getState().saveOraclePublicationFailures(conditionId, result.failures);
-  options.requireCurrent?.();
-  privateAdmission?.requireCurrent();
-  if (oraclePublicationTerminal(result.record)) {
+  const attempt = Symbol(conditionId);
+  latestDeliveries.set(conditionId, attempt);
+  const requireCurrent = () => {
+    options.requireCurrent?.();
+    privateAdmission?.requireCurrent();
+  };
+  const backup = () =>
     // A relay copy or the verified mint record makes the result public. The nonce-free
     // backup can then replace the nonce copy. Its failure does not undo the result.
     requestBrowserOracleBackup(conditionId, { store, requireCurrent: options.requireCurrent });
+  let recorded: OraclePublicationResult;
+  try {
+    recorded = await delivery.recorded;
+    requireCurrent();
+    await store.getState().saveOraclePublicationFailures(conditionId, recorded.failures);
+    requireCurrent();
+  } catch (error) {
+    // A stopped close rejects only after its started stages settle.
+    await delivery.completed;
+    if (latestDeliveries.get(conditionId) === attempt) latestDeliveries.delete(conditionId);
+    throw error;
   }
-  return result;
+  if (oraclePublicationTerminal(recorded.record)) backup();
+  const completed = finishBrowserDelivery(
+    conditionId,
+    attempt,
+    recorded,
+    delivery,
+    store,
+    requireCurrent,
+    backup,
+  );
+  // A caller can end at the mint stage and never read the relay result.
+  completed.catch(() => undefined);
+  return { ...recorded, completed };
+}
+
+/** Save the failures of the relay copies, and start the backup if a relay copy made the result public. */
+async function finishBrowserDelivery(
+  conditionId: string,
+  attempt: symbol,
+  recorded: OraclePublicationResult,
+  delivery: OraclePublicationDelivery,
+  store: typeof useCreatorMarketsStore,
+  requireCurrent: () => void,
+  backup: () => void,
+): Promise<OraclePublicationResult> {
+  const completed = await delivery.completed;
+  const latest = latestDeliveries.get(conditionId) === attempt;
+  if (latest) latestDeliveries.delete(conditionId);
+  requireCurrent();
+  // A later attempt in this tab owns the saved failures.
+  if (latest && JSON.stringify(completed.failures) !== JSON.stringify(recorded.failures)) {
+    await store.getState().saveOraclePublicationFailures(conditionId, completed.failures);
+    requireCurrent();
+  }
+  if (oraclePublicationTerminal(completed.record) && !oraclePublicationTerminal(recorded.record))
+    backup();
+  return completed;
 }
 
 /** This optional read runs after first paint and never supplies trading authority. */

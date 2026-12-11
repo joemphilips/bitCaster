@@ -5,7 +5,7 @@ import { NDKEvent } from "@nostr-dev-kit/ndk";
 import { nip19 } from "nostr-tools";
 import { finalizeEvent } from "nostr-tools/pure";
 import { hexToBytes } from "nostr-tools/utils";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { deriveDlcConditionId } from "@bitcaster/client-sdk";
 import type { ConditionResolution } from "@bitcaster/client-sdk/conditionResolution";
 import {
@@ -302,6 +302,7 @@ describe("production creator row and shared coordinator", () => {
       expect(result.record.attestation).toEqual(artifact);
       expect(result.record.chosenOutcome).toBe("YES");
       expect(result.record.engineEvidence).not.toBeNull();
+      expect((await result.completed).failures).toEqual([]);
       expect(publish).toHaveBeenCalledTimes(1);
       expect(network).toHaveBeenCalledTimes(1);
       expect(String(network.mock.calls[0]?.[0])).toMatch(/^https:\/\/original-engine\.example\//);
@@ -590,6 +591,7 @@ describe("production creator row and shared coordinator", () => {
         );
         expect(retried.record.attestation).toEqual(artifact);
         expect(retried.failures).toEqual(["engine"]);
+        expect((await retried.completed).failures).toEqual(["engine"]);
         expect(restore).not.toHaveBeenCalled();
         expect(publish).toHaveBeenCalledTimes(1);
       } finally {
@@ -676,8 +678,10 @@ describe("production creator row and shared coordinator", () => {
         writer,
         async () => recordedYes(),
       );
-      expect(first.failures).toEqual(["relay"]);
+      // The close ends at the mint record. The failed relay copy is saved after it.
+      expect(first.failures).toEqual([]);
       expect(first.record.engineEvidence).not.toBeNull();
+      expect((await first.completed).failures).toEqual(["relay"]);
       // A mint record of the saved signature makes the result public. The relay copy is optional.
       expect(requestBrowserOracleBackup).toHaveBeenCalledWith(conditionId, { store: writer });
       expect(network).toHaveBeenCalledTimes(1);
@@ -697,6 +701,7 @@ describe("production creator row and shared coordinator", () => {
         async () => recordedYes(),
       );
       expect(resumed.failures).toEqual([]);
+      expect((await resumed.completed).failures).toEqual([]);
       expect(requestBrowserOracleBackup).toHaveBeenLastCalledWith(conditionId, { store: reader });
       expect(network).toHaveBeenCalledTimes(1);
       expect(publish).toHaveBeenCalledTimes(2);
@@ -1005,5 +1010,247 @@ describe("production creator row and shared coordinator", () => {
       oracle: { ...market().oracle!, outcomes: ["A", "B"] },
     };
     expect(mergeCreatorMarket(local, remote).oracle).toEqual(local.oracle);
+  });
+});
+
+/** A promise that the test settles. */
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<void>((settle, fail) => {
+    resolve = settle;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("close at the mint record", () => {
+  const relayAck = new Set([{}]) as unknown as Awaited<ReturnType<NDKEvent["publish"]>>;
+  /** A mint record that holds another outcome. */
+  const recordedNo = (): ConditionResolution => ({
+    ...mintRecord(),
+    state: { status: "resolved", attestedOutcome: "NO", oracleWitness: { oracle_sigs: [] } },
+  });
+
+  async function savedSignedResult() {
+    const writer = createCreatorMarketsStore(() => localStorage);
+    await writer.getState().addCreatedMarket(market());
+    await writer.getState().saveOraclePublication(conditionId, {
+      binding,
+      chosenOutcome: "YES",
+      attestation: artifact,
+      relayPublished: false,
+      engineEvidence: null,
+      explanationEventJson: null,
+      explanationRelayPublished: false,
+    });
+    return writer;
+  }
+
+  /** Each relay copy waits until the test settles it. */
+  function heldRelays() {
+    const slots: { started: ReturnType<typeof deferred>; copy: ReturnType<typeof deferred> }[] = [];
+    const slot = (index: number) => (slots[index] ??= { started: deferred(), copy: deferred() });
+    let calls = 0;
+    const publish = vi.spyOn(NDKEvent.prototype, "publish").mockImplementation(async () => {
+      const current = slot(calls++);
+      current.started.resolve();
+      await current.copy.promise;
+      return relayAck;
+    });
+    onTestFinished(() => {
+      for (const current of slots) current.copy.resolve();
+      publish.mockRestore();
+      vi.unstubAllGlobals();
+    });
+    return {
+      /** Wait until relay copy `index` starts. Return its settlement. */
+      async copy(index: number) {
+        const current = slot(index);
+        await current.started.promise;
+        return current.copy;
+      },
+    };
+  }
+
+  async function savedFailures(store: ReturnType<typeof createCreatorMarketsStore>) {
+    const owner = await store.getState().readOracleOwner(conditionId);
+    if (owner?.kind !== "created") throw new Error("Created oracle owner required.");
+    return owner.market.oracle?.publicationFailures;
+  }
+
+  it.each([
+    ["acknowledges", [] as string[]],
+    ["fails", ["relay"]],
+  ] as const)(
+    "ends the close at the mint record while the relay copy waits, then saves that the copy %s",
+    async (relayResult, failures) => {
+      const writer = await savedSignedResult();
+      const relays = heldRelays();
+      const network = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        Response.json({}),
+      );
+      vi.stubGlobal("fetch", network);
+      const closed = await publishBrowserOracleOutcome(
+        conditionId,
+        "YES",
+        undefined,
+        ["wss://relay.example"],
+        writer,
+        async () => recordedYes(),
+      );
+      expect(closed.failures).toEqual([]);
+      expect(closed.record.engineEvidence).not.toBeNull();
+      expect(closed.record.relayPublished).toBe(false);
+      expect(await savedFailures(writer)).toEqual([]);
+      // The verified mint record makes the result public, so the terminal backup starts now.
+      expect(requestBrowserOracleBackup).toHaveBeenCalledTimes(1);
+      const copy = await relays.copy(0);
+      if (relayResult === "acknowledges") copy.resolve();
+      else copy.reject(new Error("relay down"));
+      const completed = await closed.completed;
+      expect(completed.failures).toEqual(failures);
+      expect(completed.record.relayPublished).toBe(relayResult === "acknowledges");
+      expect(completed.record.engineEvidence).toEqual(closed.record.engineEvidence);
+      expect(await savedFailures(writer)).toEqual(failures);
+      const saved = await writer.getState().readOraclePublication(conditionId);
+      expect(saved?.relayPublished).toBe(relayResult === "acknowledges");
+      expect(saved?.engineEvidence).toEqual(closed.record.engineEvidence);
+      expect(requestBrowserOracleBackup).toHaveBeenCalledTimes(1);
+      expect(network).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("starts the terminal backup when a late relay copy makes the result public", async () => {
+    const writer = await savedSignedResult();
+    const relays = heldRelays();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("engine unavailable");
+      }),
+    );
+    const closed = await publishBrowserOracleOutcome(
+      conditionId,
+      "YES",
+      undefined,
+      ["wss://relay.example"],
+      writer,
+      async () => mintRecord(),
+    );
+    expect(closed.failures).toEqual(["engine"]);
+    expect(await savedFailures(writer)).toEqual(["engine"]);
+    expect(requestBrowserOracleBackup).not.toHaveBeenCalled();
+    (await relays.copy(0)).resolve();
+    const completed = await closed.completed;
+    expect(completed.failures).toEqual(["engine"]);
+    expect(completed.record.relayPublished).toBe(true);
+    expect(await savedFailures(writer)).toEqual(["engine"]);
+    expect(requestBrowserOracleBackup).toHaveBeenCalledTimes(1);
+    expect(requestBrowserOracleBackup).toHaveBeenCalledWith(conditionId, { store: writer });
+  });
+
+  it("keeps the failures of a later attempt when an earlier relay copy ends", async () => {
+    const writer = await savedSignedResult();
+    const relays = heldRelays();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("engine unavailable");
+      }),
+    );
+    const earlier = await publishBrowserOracleOutcome(
+      conditionId,
+      "YES",
+      undefined,
+      ["wss://relay.example"],
+      writer,
+      async () => mintRecord(),
+    );
+    expect(earlier.failures).toEqual(["engine"]);
+    const pending = publishBrowserOracleOutcome(
+      conditionId,
+      "YES",
+      undefined,
+      ["wss://relay.example"],
+      writer,
+      async () => recordedNo(),
+    );
+    (await relays.copy(1)).resolve();
+    const later = await pending;
+    expect(later.failures).toEqual(["conflict"]);
+    expect((await later.completed).failures).toEqual(["conflict"]);
+    expect(await savedFailures(writer)).toEqual(["conflict"]);
+    (await relays.copy(0)).reject(new Error("relay down"));
+    expect((await earlier.completed).failures).toEqual(["relay", "engine"]);
+    // The later attempt read the mint record last. Its saved failures stay.
+    expect(await savedFailures(writer)).toEqual(["conflict"]);
+  });
+
+  it("rejects a stopped close only after its started relay copy settles", async () => {
+    const writer = await savedSignedResult();
+    const relays = heldRelays();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({})),
+    );
+    const readStarted = deferred();
+    const readHeld = deferred();
+    let stopped = false;
+    const pending = publishBrowserOracleOutcome(
+      conditionId,
+      "YES",
+      undefined,
+      ["wss://relay.example"],
+      writer,
+      async () => {
+        readStarted.resolve();
+        await readHeld.promise;
+        return recordedYes();
+      },
+      {
+        requireCurrent: () => {
+          if (stopped) throw new Error("The close stopped.");
+        },
+      },
+    );
+    pending.catch(() => undefined);
+    const copy = await relays.copy(0);
+    await readStarted.promise;
+    stopped = true;
+    readHeld.resolve();
+    copy.resolve();
+    await expect(pending).rejects.toThrow("The close stopped.");
+    // The acknowledged copy is saved before the close rejects. No stage runs after it.
+    const saved = await writer.getState().readOraclePublication(conditionId);
+    expect(saved?.relayPublished).toBe(true);
+    expect(saved?.engineEvidence).toBeNull();
+    expect(requestBrowserOracleBackup).not.toHaveBeenCalled();
+  });
+
+  it("does not write the saved announcement again before the close", async () => {
+    const writer = await savedSignedResult();
+    const retain = vi.fn(writer.getState().retainOraclePreparation);
+    writer.setState({ retainOraclePreparation: retain });
+    const publish = vi.spyOn(NDKEvent.prototype, "publish").mockResolvedValue(relayAck);
+    onTestFinished(() => {
+      publish.mockRestore();
+      vi.unstubAllGlobals();
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({})),
+    );
+    const closed = await publishBrowserOracleOutcome(
+      conditionId,
+      "YES",
+      undefined,
+      ["wss://relay.example"],
+      writer,
+      async () => recordedYes(),
+    );
+    expect(closed.failures).toEqual([]);
+    expect(retain).not.toHaveBeenCalled();
+    expect(fetchAnnouncement).not.toHaveBeenCalled();
   });
 });

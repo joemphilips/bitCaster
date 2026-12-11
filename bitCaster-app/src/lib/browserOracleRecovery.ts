@@ -181,7 +181,8 @@ export async function runBrowserOraclePublicationPass(
         undefined,
         { requireCurrent: pass.requireCurrent },
       );
-      failed = result.failures.length > 0;
+      // The pass waits for the relay copies, so one owner has one attempt at a time.
+      failed = (await result.completed).failures.length > 0;
     } catch {
       pass.requireCurrent();
       // The saved failure state stays visible. Another owner's delivery continues.
