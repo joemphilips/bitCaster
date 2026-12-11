@@ -7,6 +7,7 @@ import { finalizeEvent, getPublicKey, type Event } from "nostr-tools/pure";
 import type { Filter } from "nostr-tools/filter";
 import type { NostrProfileIndexerStats } from "@bitcaster/client-sdk/primalProfileIndexer";
 import { UserPage } from "../UserPage";
+import i18n from "@/i18n";
 import { ToastContainer } from "@/components/ui/Toast";
 import { useSettingsStore } from "@/stores/settings";
 import { useToastStore } from "@/stores/toast";
@@ -161,7 +162,7 @@ describe("UserPage", () => {
         expect.stringContaining("older note"),
       ]),
     );
-    const markets = screen.getByRole("region", { name: "Markets created by this key" });
+    const markets = screen.getByRole("region", { name: "Markets created by this user" });
     expect(
       await within(markets).findByRole("link", { name: /Will the oracle publish\?/ }),
     ).toHaveAttribute("href", `/markets/${market.id}`);
@@ -195,7 +196,7 @@ describe("UserPage", () => {
     serve(relays[0]!, [profileEvent({ name: "alice" })]);
     renderPage();
 
-    const markets = screen.getByRole("region", { name: "Markets created by this key" });
+    const markets = screen.getByRole("region", { name: "Markets created by this user" });
     const label = async (name: string) =>
       (await within(markets).findByRole("link", { name: new RegExp(name) })).textContent;
     expect(await label("Will the oracle publish")).toContain("Active");
@@ -348,6 +349,48 @@ describe("UserPage", () => {
     expect(copy.parentElement).toContainElement(screen.getByText(shortNpub));
   });
 
+  it.each([
+    {
+      language: "en",
+      contact: "Contact on Nostr",
+      copy: "Copy Nostr ID",
+      region: "Markets created by this user",
+    },
+    {
+      language: "ja",
+      contact: "Nostrで連絡",
+      copy: "Nostr IDをコピー",
+      region: "このユーザーが作成したマーケット",
+    },
+  ])(
+    "offers Contact on Nostr as a NIP-21 link and a copy control for the npub ($language)",
+    async ({ language, contact, copy, region }) => {
+      await i18n.changeLanguage(language);
+      try {
+        const user = userEvent.setup();
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: { writeText },
+        });
+        serve(relays[0]!, [profileEvent({ display_name: "Frank" })]);
+        renderPage();
+
+        await screen.findByRole("heading", { name: "Frank" });
+        // A Nostr app opens the profile from the link. Without one, the user copies the npub.
+        expect(screen.getByRole("link", { name: contact })).toHaveAttribute(
+          "href",
+          `nostr:${npub}`,
+        );
+        await user.click(screen.getByRole("button", { name: copy }));
+        expect(writeText).toHaveBeenCalledWith(npub);
+        expect(screen.getByRole("region", { name: region })).toBeInTheDocument();
+      } finally {
+        await i18n.changeLanguage("en");
+      }
+    },
+  );
+
   it("shows no banner placeholder without a banner and lists created markets before notes", async () => {
     serve(relays[0]!, [profileEvent({ display_name: "Carol" }), ...notes]);
     const { container } = renderPage();
@@ -355,7 +398,7 @@ describe("UserPage", () => {
     expect(await screen.findByRole("heading", { name: "Carol" })).toBeInTheDocument();
     expect(screen.queryByTestId("profile-banner")).not.toBeInTheDocument();
     expect(container.querySelector("header .bg-gradient-to-br")).toBeNull();
-    const markets = screen.getByRole("region", { name: "Markets created by this key" });
+    const markets = screen.getByRole("region", { name: "Markets created by this user" });
     const notesRegion = screen.getByRole("region", { name: "Notes" });
     expect(markets.compareDocumentPosition(notesRegion) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
@@ -447,6 +490,11 @@ describe("UserPage", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText(/following$/)).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: shortNpub })).toBeInTheDocument();
+    // The link needs only the key, so it stays without a relay answer.
+    expect(screen.getByRole("link", { name: "Contact on Nostr" })).toHaveAttribute(
+      "href",
+      `nostr:${npub}`,
+    );
   });
 
   it("renders hostile profile and note content as inert text", async () => {
