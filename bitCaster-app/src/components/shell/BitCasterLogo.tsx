@@ -1,4 +1,18 @@
-/** The app wordmark inherits its color from the surrounding header. */
+import {
+  B_TRANSFORM,
+  LOCKUP_VIEW_BOX,
+  RING_MAJOR_COLOR,
+  RING_MAJOR_D,
+  RING_MINOR_COLOR,
+  RING_MINOR_D,
+  WORDMARK_D,
+  WORDMARK_TRANSFORM,
+} from "./bitCasterLockup";
+
+/**
+ * The Odds mark and the wordmark. The b and the wordmark take the header text
+ * color; the ring keeps the brand colors. The class sets the height.
+ */
 export function BitCasterLogo({
   className,
   ariaLabel = "bitCaster",
@@ -10,27 +24,19 @@ export function BitCasterLogo({
     <svg
       role="img"
       aria-label={ariaLabel}
-      viewBox="0 0 118 28"
+      viewBox={LOCKUP_VIEW_BOX}
       className={className}
       xmlns="http://www.w3.org/2000/svg"
-      // Height defaults to 1em so the parent's `text-xl` / `text-2xl` controls size
-      style={{ height: "1.1em", width: "auto" }}
     >
-      {/* Wordmark — sized to dominate the lockup. */}
-      <text
-        x="0"
-        y="22"
-        fontFamily="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
-        fontWeight={700}
-        fontSize="24"
-        letterSpacing="-0.01em"
-        // Every system font then fills the same width, so a wide fallback font is not clipped.
-        textLength="117"
-        lengthAdjust="spacingAndGlyphs"
-        fill="currentColor"
-      >
-        bitCaster
-      </text>
+      {/* The outlines have no text, so the title gives the logo its text. */}
+      <title>{ariaLabel}</title>
+      <path d={RING_MAJOR_D} fill="none" stroke={RING_MAJOR_COLOR} strokeWidth="10" />
+      <path d={RING_MINOR_D} fill="none" stroke={RING_MINOR_COLOR} strokeWidth="10" />
+      <g transform={B_TRANSFORM} fill="none" stroke="currentColor" strokeWidth="9">
+        <path d="M38 24 V74" strokeLinecap="round" />
+        <circle cx="52" cy="60" r="13.5" />
+      </g>
+      <path transform={WORDMARK_TRANSFORM} d={WORDMARK_D} fill="currentColor" />
     </svg>
   );
 }

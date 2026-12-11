@@ -76,9 +76,13 @@ that amount, the largest first. The chat is directly below **Trade**. See
 Select the oracle in the market header to open its profile page. The page
 shows what the selected Nostr relays return for this key: the banner, the
 picture, the name, the description, and the follow count. Then it lists the
-markets created by this key, and after them the latest notes. A NIP-05
+markets created by this user, and after them the latest notes. A NIP-05
 address appears only when its domain confirms that the address belongs to
 this key.
+
+**Contact on Nostr** is a NIP-21 `nostr:` link to the npub of the user. A
+Nostr app on your device opens the profile. If no app opens it, copy the
+Nostr ID with the copy control beside the ID.
 
 An optional profile indexer, the Primal cache service, adds the follower
 count and the date when the indexer first saw activity for this key. The page

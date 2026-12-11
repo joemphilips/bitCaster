@@ -12,7 +12,13 @@ import {
 } from "./ChatModeration";
 import { CommentAuthor } from "./CommentAuthor";
 import type { SuperChatOutcomes } from "./commentTradePresentation";
-import { SuperChatBadge, superChatLook, toMarketComment } from "./SuperChat";
+import {
+  SuperChatAmount,
+  SuperChatDirectionBadge,
+  superChatLook,
+  superChatStyle,
+  toMarketComment,
+} from "./SuperChat";
 
 interface CommentSectionProps {
   /** The market of the comments. With it, an operator can hide a comment. */
@@ -51,27 +57,36 @@ function CommentRow({
   moderation: ChatModerationItem[] | null;
 }) {
   const menu = useChatModerationMenu(moderation);
+  const look = superChatLook(toMarketComment(comment), outcomes);
+  // The colors of a super chat in the chat: the outcome color and a tint of the amount tier.
   return (
-    <div className="py-4 border-b border-slate-100 dark:border-slate-700/50 last:border-0">
+    <div
+      data-testid="top-comment"
+      data-super-chat-tier={look.tier ?? undefined}
+      className="rounded-lg border-l-4 px-3 py-3"
+      style={superChatStyle(look)}
+    >
       <CommentAuthor
         userId={comment.userId}
         fallbackName={comment.userDisplayName}
         fallbackAvatarUrl={comment.userAvatarUrl}
         badge={
           <>
-            <SuperChatBadge look={superChatLook(toMarketComment(comment), outcomes)} />
+            <SuperChatAmount look={look} />
+            <SuperChatDirectionBadge look={look} />
             {menu.trigger}
           </>
         }
         className="mb-2"
       >
-        <span className="text-xs text-slate-400 dark:text-slate-500">
+        {/* The time sits on the tier tint, so it needs darker (or lighter) text than on the card. */}
+        <span className="text-xs text-slate-800 dark:text-white">
           {formatTimeAgo(comment.timestamp)}
         </span>
       </CommentAuthor>
       <p
         data-user-content
-        className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed mb-2 pl-11"
+        className="text-sm text-slate-900 dark:text-white leading-relaxed pl-11 [overflow-wrap:anywhere]"
       >
         {comment.content}
       </p>
@@ -156,7 +171,7 @@ export function CommentSection({
         <div
           ref={scrollRef}
           onScroll={checkScroll}
-          className="p-4 max-h-96 overflow-y-auto scrollbar-hide"
+          className="p-4 max-h-96 space-y-2 overflow-y-auto scrollbar-hide"
           style={{ scrollbarWidth: "none", msOverflowStyle: "none" }}
         >
           {comments.length === 0 ? (

@@ -109,6 +109,55 @@ describe("CommentSection", () => {
     expect(amounts[0]).toHaveTextContent("21 sats");
   });
 
+  it("gives each Top comment the super chat colors and states whether the trader bought or sold", () => {
+    const trade = (side: "Buy" | "Sell", tokenSide: "Outcome" | "Complement") =>
+      ({
+        fillId: "22222222-0000-4000-8000-000000000001",
+        outcomeId: "Yes",
+        executedAt: "2026-05-25T10:00:00Z",
+        price: 600,
+        priceDenominator: 1000,
+        faceAmountSubunits: 1000,
+        authorTrade: { side, outcomeId: "Yes", tokenSide },
+      }) as Comment["trade"];
+    const comments: Comment[] = [
+      {
+        ...authorComment(authorHex),
+        id: "sold-no",
+        trade: trade("Sell", "Complement"),
+        tradeValueSubunits: 5_000_000,
+      },
+      {
+        ...authorComment(authorHex),
+        id: "bought-yes",
+        trade: trade("Buy", "Outcome"),
+        tradeValueSubunits: 50_000,
+      },
+    ];
+    renderComments(
+      <CommentSection comments={comments} outcomes={{ categorical: false, outcomes: [] }} />,
+    );
+
+    const [soldNo, boughtYes] = screen.getAllByTestId("top-comment");
+    // The left bar takes the outcome color, and the tint grows with the amount tier.
+    expect(soldNo).toHaveStyle({ borderLeftColor: "#EF4444", backgroundColor: "#EF44446B" });
+    expect(soldNo).toHaveAttribute("data-super-chat-tier", "4");
+    expect(within(soldNo).getByTestId("super-chat-direction")).toHaveTextContent(/^Sold NO$/);
+    expect(boughtYes).toHaveStyle({ borderLeftColor: "#10B981", backgroundColor: "#10B98129" });
+    expect(within(boughtYes).getByTestId("super-chat-direction")).toHaveTextContent(/^Bought YES$/);
+    cleanup();
+
+    renderComments(
+      <CommentSection comments={comments} outcomes={{ categorical: false, outcomes: [] }} />,
+      "ja",
+    );
+    const [soldNoJa, boughtYesJa] = screen.getAllByTestId("top-comment");
+    expect(within(soldNoJa).getByTestId("super-chat-direction")).toHaveTextContent(/^NOを売却$/);
+    expect(within(boughtYesJa).getByTestId("super-chat-direction")).toHaveTextContent(
+      /^YESを購入$/,
+    );
+  });
+
   it("states that comments are unavailable instead of showing an empty list", () => {
     renderComments(<CommentSection comments={[]} unavailable />);
 
