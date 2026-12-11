@@ -386,7 +386,7 @@ export function MarketChatPanel({
       {view.pins.length > 0 && (
         <ul
           aria-label={t("chat.pinned")}
-          className="max-h-24 shrink-0 overflow-y-auto border-b border-slate-200 bg-slate-50 px-3 py-1 dark:border-slate-700 dark:bg-slate-900/40"
+          className="app-scrollbar max-h-24 shrink-0 overflow-y-auto border-b border-slate-200 bg-slate-50 px-3 py-1 dark:border-slate-700 dark:bg-slate-900/40"
         >
           {view.pins.map((pin) => (
             <li key={pin.messageId} className="flex items-start gap-2">
@@ -410,7 +410,7 @@ export function MarketChatPanel({
           const list = event.currentTarget;
           atNewest.current = list.scrollHeight - list.scrollTop - list.clientHeight < 32;
         }}
-        className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
+        className="app-scrollbar min-h-0 flex-1 space-y-1 overflow-y-auto px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
       >
         {timeline.map((entry) =>
           entry.kind === "message" ? (
