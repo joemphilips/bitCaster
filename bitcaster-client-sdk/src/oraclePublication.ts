@@ -47,6 +47,10 @@ export interface OraclePublicationRecord {
   readonly explanationRelayPublished: boolean
 }
 
+/**
+ * Each confirm* and save* method must apply its change atomically to the latest durable record
+ * and return the record that it reads back. Delivery stages save concurrently.
+ */
 export interface OraclePublicationStore {
   read(conditionId: string): Promise<OraclePublicationRecord | null>
   /** Atomically retain the binding and choice. Reject conflicts and preserve all saved progress. */
