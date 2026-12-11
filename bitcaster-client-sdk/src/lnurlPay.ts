@@ -1,6 +1,4 @@
 import { bech32 } from '@scure/base'
-import { sha256 } from '@noble/hashes/sha2.js'
-import { bytesToHex } from '@noble/hashes/utils.js'
 import { readAllocationBoundedJsonResponse } from './boundedJsonResponse.ts'
 import { bolt11InvoiceAmountMsat } from './mintPaymentLimits.ts'
 import { isPublicDnsName } from './nip05Verification.ts'
@@ -9,7 +7,8 @@ import { isPublicDnsName } from './nip05Verification.ts'
  * LNURL-pay (LUD-06) and Lightning address (LUD-16) for a withdrawal. The
  * service host sees the payer's IP address and the requested amount. The
  * service is not trusted: the wallet pays only an invoice for the exact
- * requested amount, on the expected network, that commits to the metadata.
+ * requested amount, on the expected network. LUD-06 requires only the amount
+ * check, so the description and its hash are not checked.
  */
 export const LNURL_TIMEOUT_MS = 10_000
 export const MAX_LNURL_RESPONSE_BYTES = 65_536
@@ -43,7 +42,6 @@ export interface LnurlPayRequest {
   readonly callback: string
   readonly minSendableMsat: number
   readonly maxSendableMsat: number
-  readonly metadata: string
 }
 
 export interface LnurlPayFetchOptions {
@@ -64,8 +62,6 @@ const BOLT11_CURRENCY: Readonly<Record<string, Bolt11Network>> = {
 const LIGHTNING_ADDRESS = /^([a-z0-9._+-]{1,64})@([^@]+)$/
 const BOLT11_TIMESTAMP_WORDS = 7
 const BOLT11_SIGNATURE_WORDS = 104
-const BOLT11_DESCRIPTION_HASH_TAG = 23
-const BOLT11_HASH_WORDS = 52
 
 /**
  * Read a Lightning address or a bech32 LNURL, with an optional `lightning:`
@@ -113,7 +109,6 @@ export async function resolveLnurlPay(
     callback,
     minSendableMsat: minSendable as number,
     maxSendableMsat: maxSendable as number,
-    metadata,
   }
 }
 
@@ -139,27 +134,20 @@ export async function requestLnurlPayInvoice(
   if (typeof body.pr !== 'string' || body.pr.length > MAX_BOLT11_LENGTH) {
     throw new LnurlPayError('invalid-response')
   }
-  verifyLnurlPayInvoice(body.pr, {
-    amountMsat,
-    metadata: request.metadata,
-    network: options.network,
-  })
+  verifyLnurlPayInvoice(body.pr, { amountMsat, network: options.network })
   return body.pr
 }
 
 /**
- * Accept an invoice only for the exact amount on the expected network, with a
- * description hash that is the SHA-256 of the metadata (LUD-06). The node
- * signature is not checked here: the mint checks the invoice when it quotes
- * the payment.
+ * Accept an invoice only for the exact amount on the expected network
+ * (LUD-06). Some services, for example Wallet of Satoshi, send a plain
+ * description and no description hash, so the `d` and `h` fields are not
+ * checked. The node signature is not checked here: the mint checks the
+ * invoice when it quotes the payment.
  */
 export function verifyLnurlPayInvoice(
   invoice: string,
-  expected: {
-    readonly amountMsat: number
-    readonly metadata: string
-    readonly network: Bolt11Network
-  },
+  expected: { readonly amountMsat: number; readonly network: Bolt11Network },
 ): void {
   const text = invoice.trim().toLowerCase()
   let decoded: { prefix: string; words: number[] }
@@ -176,38 +164,13 @@ export function verifyLnurlPayInvoice(
     amountMsat = null
   }
   if (
+    decoded.words.length < BOLT11_TIMESTAMP_WORDS + BOLT11_SIGNATURE_WORDS ||
     currency === undefined ||
     BOLT11_CURRENCY[currency] !== expected.network ||
     amountMsat !== expected.amountMsat
   ) {
     throw new LnurlPayError('invoice-mismatch')
   }
-  // LUD-06: the invoice commits to the metadata through its description hash.
-  const metadataHash = bytesToHex(sha256(new TextEncoder().encode(expected.metadata)))
-  const hashes = descriptionHashes(decoded.words)
-  if (hashes.length === 0 || hashes.some((hash) => hash !== metadataHash)) {
-    throw new LnurlPayError('invoice-mismatch')
-  }
-}
-
-function descriptionHashes(words: readonly number[]): string[] {
-  const end = words.length - BOLT11_SIGNATURE_WORDS
-  const hashes: string[] = []
-  let index = BOLT11_TIMESTAMP_WORDS
-  while (index < end) {
-    if (index + 3 > end) throw new LnurlPayError('invoice-mismatch')
-    const type = words[index]!
-    const length = words[index + 1]! * 32 + words[index + 2]!
-    const data = words.slice(index + 3, index + 3 + length)
-    index += 3 + length
-    if (index > end) throw new LnurlPayError('invoice-mismatch')
-    // BOLT11 readers skip an `h` field of another length.
-    if (type !== BOLT11_DESCRIPTION_HASH_TAG || length !== BOLT11_HASH_WORDS) continue
-    const bytes = bech32.fromWordsUnsafe(data)
-    if (bytes === undefined) throw new LnurlPayError('invoice-mismatch')
-    hashes.push(bytesToHex(bytes))
-  }
-  return hashes
 }
 
 function decodeLnurl(text: string): string {

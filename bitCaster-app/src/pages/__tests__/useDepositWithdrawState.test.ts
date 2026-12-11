@@ -1369,21 +1369,30 @@ describe("useDepositWithdrawState Lightning address", () => {
     );
   });
 
-  it("refuses an invoice without the description hash of the address metadata", async () => {
+  it("pays an invoice with a plain description and no description hash", async () => {
+    // Wallet of Satoshi returns this shape. LUD-06 requires only the exact amount.
     fetchMock
       .mockResolvedValueOnce(jsonResponse(payRequest(1_000, 100_000_000)))
       .mockResolvedValueOnce(jsonResponse({ pr: INVOICE_2000_SAT }));
+    const cashu = await import("@/lib/cashu");
+    vi.mocked(cashu.createMeltQuote).mockResolvedValueOnce({
+      quote: "q-plain-description",
+      amount: 2_000_000,
+      fee_reserve: 2_000,
+      unit: "msat",
+      request: INVOICE_2000_SAT,
+      state: "UNPAID",
+      expiry: 0,
+    } as never);
     const { result } = await openAmountStep("alice@pay.example");
     act(() => {
       for (const key of "2000") result.current.onNumpadPress(key);
     });
     await act(async () => result.current.onRequestAddressInvoice());
 
-    const cashu = await import("@/lib/cashu");
-    expect(cashu.createMeltQuote).not.toHaveBeenCalled();
-    expect(result.current.error).toBe(
-      "The recipient returned an invoice that does not match. Nothing was paid.",
-    );
+    expect(cashu.createMeltQuote).toHaveBeenCalledWith(INVOICE_2000_SAT, "http://localhost:8085");
+    expect(result.current.currentView).toBe("melt-confirm");
+    expect(result.current.error).toBeNull();
   });
 
   it("shows the service range only for an amount outside it", async () => {

@@ -35,10 +35,11 @@ You can also withdraw to a Lightning address (`user@domain`) or an LNURL-pay
 code (`lnurl1…`, also with a `lightning:` prefix). The app reads the recipient's service over
 HTTPS, and the service sees your IP address and the amount. Enter an amount
 inside the range that the service accepts. The app then asks the service for
-an invoice and pays it only if the invoice is for the exact amount, is for
-the Bitcoin network of the mint, and commits to the service's payment
-description (LUD-06 description hash). Otherwise nothing is paid. Plain HTTP, local addresses,
-and redirects are refused.
+an invoice and pays it only if the invoice is for the exact amount and is for
+the Bitcoin network of the mint (LUD-06). The app does not check the
+description or the description hash of the invoice, because some services
+send only a plain description. Otherwise nothing is paid. Plain HTTP, local
+addresses, and redirects are refused.
 
 A Lightning withdrawal can take time to finish. While the payment is open,
 the wallet reads the payment state from the mint every 3 seconds. If the
