@@ -79,7 +79,8 @@ function CommentRow({
         }
         className="mb-2"
       >
-        <span className="text-xs text-slate-600 dark:text-slate-300">
+        {/* The time sits on the tier tint, so it needs darker (or lighter) text than on the card. */}
+        <span className="text-xs text-slate-800 dark:text-white">
           {formatTimeAgo(comment.timestamp)}
         </span>
       </CommentAuthor>
