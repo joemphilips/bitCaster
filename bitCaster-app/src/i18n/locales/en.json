@@ -819,6 +819,8 @@
     "meltPending": "Payment in progress. The funds stay reserved until the mint confirms the result.",
     "meltForeignAnswer": "The mint answered for a different payment. The funds stay reserved until the wallet confirms this payment. Do not pay this invoice again.",
     "lnurlInvalidAddress": "This is not a valid Lightning address.",
+    "lightningInvoiceInvalid": "This is not a valid Lightning invoice.",
+    "lightningInvoiceWrongNetwork": "This invoice is for another Bitcoin network.",
     "lnurlUnreachable": "The Lightning address did not respond. Try again.",
     "lnurlInvalidResponse": "This Lightning address cannot receive this payment.",
     "lnurlInvoiceMismatch": "The recipient returned an invoice that does not match. Nothing was paid.",

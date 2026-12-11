@@ -79,10 +79,13 @@ export function DepositWithdraw(props: DepositWithdrawProps) {
           selectedMintId={props.selectedMintId}
           statusMessage={statusMessage}
           lightningInput={props.lightningInput}
+          destinationError={props.lightningDestinationError ?? null}
+          destinationReady={props.lightningDestinationReady ?? false}
           invoiceError={props.withdrawalInvoiceError ?? null}
           isLoading={props.isLoading ?? false}
           onMintChange={props.onMintChange}
           onLightningInputChange={props.onLightningInputChange}
+          onLightningInputBlur={props.onLightningInputBlur}
           onContinueLightning={props.onContinueLightning}
           onPaste={props.onPaste}
           onScanQR={props.onScanQR}

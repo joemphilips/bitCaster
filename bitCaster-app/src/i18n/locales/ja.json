@@ -813,6 +813,8 @@
     "meltPending": "支払い処理中です。ミントが結果を確認するまで、資金は確保されたままです。",
     "meltForeignAnswer": "ミントが別の支払いについて応答しました。ウォレットがこの支払いを確認するまで、資金は確保されたままです。この請求書を再度支払わないでください。",
     "lnurlInvalidAddress": "有効なLightningアドレスではありません。",
+    "lightningInvoiceInvalid": "有効なLightningインボイスではありません。",
+    "lightningInvoiceWrongNetwork": "別のBitcoinネットワークのインボイスです。",
     "lnurlUnreachable": "Lightningアドレスが応答しません。もう一度お試しください。",
     "lnurlInvalidResponse": "このLightningアドレスはこの支払いを受け取れません。",
     "lnurlInvoiceMismatch": "受取人から一致しないインボイスが返されました。支払いは行っていません。",

@@ -150,27 +150,38 @@ export function verifyLnurlPayInvoice(
   expected: { readonly amountMsat: number; readonly network: Bolt11Network },
 ): void {
   const text = invoice.trim().toLowerCase()
-  let decoded: { prefix: string; words: number[] }
-  try {
-    decoded = bech32.decode(text as `${string}1${string}`, MAX_BOLT11_LENGTH)
-  } catch {
-    throw new LnurlPayError('invoice-mismatch')
-  }
-  const currency = /^ln(bcrt|bc|tbs|tb)(?:\d+[munp]?)?$/.exec(decoded.prefix)?.[1]
   let amountMsat: number | null
   try {
     amountMsat = bolt11InvoiceAmountMsat(text)
   } catch {
     amountMsat = null
   }
-  if (
-    decoded.words.length < BOLT11_TIMESTAMP_WORDS + BOLT11_SIGNATURE_WORDS ||
-    currency === undefined ||
-    BOLT11_CURRENCY[currency] !== expected.network ||
-    amountMsat !== expected.amountMsat
-  ) {
+  if (bolt11InvoiceNetwork(text) !== expected.network || amountMsat !== expected.amountMsat) {
     throw new LnurlPayError('invoice-mismatch')
   }
+}
+
+/**
+ * The network of a BOLT11 invoice in lower case, or null when the text does
+ * not decode: a bech32 string of a bounded length, a BOLT11 prefix, and room
+ * for the timestamp and the signature. The tagged fields and the node
+ * signature are not checked.
+ */
+export function bolt11InvoiceNetwork(invoice: string): Bolt11Network | null {
+  let decoded: { prefix: string; words: number[] }
+  try {
+    decoded = bech32.decode(invoice as `${string}1${string}`, MAX_BOLT11_LENGTH)
+  } catch {
+    return null
+  }
+  const currency = /^ln(bcrt|bc|tbs|tb)(?:\d+[munp]?)?$/.exec(decoded.prefix)?.[1]
+  if (
+    currency === undefined ||
+    decoded.words.length < BOLT11_TIMESTAMP_WORDS + BOLT11_SIGNATURE_WORDS
+  ) {
+    return null
+  }
+  return BOLT11_CURRENCY[currency] ?? null
 }
 
 function decodeLnurl(text: string): string {

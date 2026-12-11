@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect } from "react";
+import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import {
   isMintUnavailableError,
@@ -61,7 +61,12 @@ import {
   DurableWalletMeltUnsettledError,
   type DurableWalletMeltUnpaidReason,
 } from "@bitcaster/client-sdk/durableWalletMelt";
-import { normalizeLightningPaymentInput } from "@bitcaster/client-sdk/lightningPaymentInput";
+import {
+  checkLightningDestination,
+  type LightningDestination,
+  type LightningDestinationCheck,
+  type LightningDestinationProblem,
+} from "@bitcaster/client-sdk/lightningPaymentInput";
 import {
   LnurlPayError,
   requestLnurlPayInvoice,
@@ -106,6 +111,10 @@ export interface DepositWithdrawState {
   /** Error next to the deposit amount when the mint does not accept it. */
   depositAmountError: string | null;
   lightningInput: string;
+  /** Error next to the Lightning field for a destination that cannot be paid. */
+  lightningDestinationError: string | null;
+  /** True when the Lightning field holds an invoice, address, or LNURL that can be paid. */
+  lightningDestinationReady: boolean;
   /** The Lightning address or LNURL of the amount step, else null. */
   lightningAddress: string | null;
   /** Error next to the invoice or address amount when it is outside a limit. */
@@ -158,6 +167,8 @@ export interface DepositWithdrawState {
   onScanQR: () => void;
   onScanResult: (data: string) => void;
   onLightningInputChange: (value: string) => void;
+  /** The user left the Lightning field. Its incomplete text can now show an error. */
+  onLightningInputBlur: () => void;
   /** Read the typed invoice, address, or LNURL and open its next step. */
   onContinueLightning: () => void;
   /** Request, verify, and quote the address invoice for the entered amount. */
@@ -232,6 +243,8 @@ export function useDepositWithdrawState(
   const [selectedMintId, setSelectedMintId] = useState(activeMintUrl);
   const [amountString, setAmountString] = useState("");
   const [lightningInput, setLightningInput] = useState("");
+  // True after the user left the field, pasted, or scanned: the text is then complete.
+  const [destinationEntered, setDestinationEntered] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // A failed status check of the shown invoice. The next successful check clears it.
@@ -341,6 +354,21 @@ export function useDepositWithdrawState(
     amountMsat: amountMsat > 0 ? amountMsat : null,
   });
   const onAddressAmountStep = currentView === "pay-lightning-amount" && resolvedAddress !== null;
+  const lightningDestination = useMemo(
+    () =>
+      lightningInput.trim() === ""
+        ? null
+        : checkLightningDestination(lightningInput, configuredLightningNetwork()),
+    [lightningInput],
+  );
+  const destinationProblem =
+    lightningDestination === null || lightningDestination.ok ? null : lightningDestination.problem;
+  const lightningDestinationError =
+    destinationProblem !== null &&
+    (destinationEntered || DESTINATION_PROBLEMS[destinationProblem].whileTyping)
+      ? t(DESTINATION_PROBLEMS[destinationProblem].key)
+      : null;
+  const lightningDestinationReady = lightningDestination?.ok === true;
   const withdrawalLimit = useMintPaymentAmountLimit({
     mintUrl: mode === "withdraw" && selectedMintId ? selectedMintId : null,
     direction: "withdrawal",
@@ -349,7 +377,7 @@ export function useDepositWithdrawState(
       ? amountMsat > 0
         ? amountMsat
         : null
-      : lightningInvoiceAmountMsat(lightningInput),
+      : destinationInvoiceAmountMsat(lightningDestination),
   });
   const addressAmountError =
     onAddressAmountStep && amountMsat > 0 && !addressAccepts(resolvedAddress.request, amountMsat)
@@ -652,7 +680,7 @@ export function useDepositWithdrawState(
    */
   const quoteWithdrawalInvoice = useCallback(
     async (invoice: string): Promise<MeltQuoteResponse | null> => {
-      const invoiceAmountMsat = lightningInvoiceAmountMsat(invoice);
+      const invoiceAmountMsat = readInvoiceAmountMsat(invoice);
       if (invoiceAmountMsat !== null && rejectsWithdrawalAmount(invoiceAmountMsat)) return null;
       try {
         return await createMeltQuote(invoice, selectedMintId);
@@ -703,20 +731,19 @@ export function useDepositWithdrawState(
   );
 
   /**
-   * Read scanned, pasted, or typed Lightning text and open its next step.
-   * Returns false when the text shows an error instead.
+   * Open the next step of a checked scanned, pasted, or typed destination.
+   * Returns false when an error shows instead.
    */
   const openLightningPayment = useCallback(
-    async (text: string, walletId: string): Promise<boolean> => {
+    async (destination: LightningDestination, walletId: string): Promise<boolean> => {
       setError(null);
-      const input = normalizeLightningPaymentInput(text);
-      switch (input.kind) {
+      switch (destination.kind) {
         case "bolt11":
           setIsLoading(true);
           try {
-            const quote = await quoteWithdrawalInvoice(input.invoice);
+            const quote = await quoteWithdrawalInvoice(destination.invoice);
             if (!isWalletScopeActive(walletId) || quote === null) return false;
-            presentMeltQuote(quote, input.invoice);
+            presentMeltQuote(quote, destination.invoice);
             return true;
           } catch (e) {
             if (isWalletScopeActive(walletId)) setError(withdrawalErrorMessage(e, t));
@@ -725,31 +752,28 @@ export function useDepositWithdrawState(
             setIsLoading(false);
           }
         case "lnurl-pay":
-          return openAddressAmountStep(input.target, walletId);
-        case "invalid-address":
-          setError(t("deposit.lnurlInvalidAddress"));
-          return false;
-        case "on-chain":
-          setError(t("deposit.onchainNotSupported"));
-          return false;
-        case "unrecognized":
-          setError(t("deposit.unrecognizedPaymentInput"));
-          return false;
+          return openAddressAmountStep(destination.target, walletId);
         default:
-          return assertNever(input);
+          return assertNever(destination);
       }
     },
     [openAddressAmountStep, presentMeltQuote, quoteWithdrawalInvoice, t],
   );
 
   const onContinueLightning = useCallback(() => {
+    // Continue is disabled while the field holds no destination. The field shows the problem.
+    if (lightningDestination === null) return;
+    if (!lightningDestination.ok) {
+      setDestinationEntered(true);
+      return;
+    }
     const walletId = activeWalletId();
     if (walletId === null || !isWalletScopeActive(walletId)) {
       setError(t("wallet.unavailable"));
       return;
     }
-    void openLightningPayment(lightningInput, walletId);
-  }, [lightningInput, openLightningPayment, t]);
+    void openLightningPayment(lightningDestination.destination, walletId);
+  }, [lightningDestination, openLightningPayment, t]);
 
   const onRequestAddressInvoice = useCallback(async () => {
     if (resolvedAddress === null || amountMsat <= 0 || withdrawalInvoiceError !== null) return;
@@ -848,12 +872,16 @@ export function useDepositWithdrawState(
       await receiveEcash(text, "paste");
     } else if (currentView === "pay-lightning") {
       setLightningInput(text);
+      // Pasted text is complete. Its problem shows next to the field, and nothing is asked.
+      setDestinationEntered(true);
+      const checked = checkLightningDestination(text, configuredLightningNetwork());
+      if (!checked.ok) return;
       const walletId = activeWalletId();
       if (walletId === null || !isWalletScopeActive(walletId)) {
         setError(t("wallet.unavailable"));
         return;
       }
-      await openLightningPayment(text, walletId);
+      await openLightningPayment(checked.destination, walletId);
     }
   }, [currentView, openLightningPayment, receiveEcash, t]);
 
@@ -980,8 +1008,14 @@ export function useDepositWithdrawState(
   // mint errors for an incomplete invoice.
   const onLightningInputChange = useCallback((value: string) => {
     setLightningInput(value);
+    // A cleared field starts a new entry. Its incomplete text shows no error while typed.
+    if (value.trim() === "") setDestinationEntered(false);
     setError(null);
   }, []);
+
+  const onLightningInputBlur = useCallback(() => {
+    if (lightningInput.trim() !== "") setDestinationEntered(true);
+  }, [lightningInput]);
 
   const onConfirmMelt = useCallback(async () => {
     if (!meltQuote || meltPending) return;
@@ -1040,8 +1074,18 @@ export function useDepositWithdrawState(
         returnToScanSource();
         return;
       }
-      if (normalizeLightningPaymentInput(trimmed).kind === "unrecognized") {
+      const checked = checkLightningDestination(trimmed, configuredLightningNetwork());
+      if (!checked.ok && checked.problem === "unrecognized") {
         setError(t("deposit.unrecognizedQr"));
+        returnToScanSource();
+        return;
+      }
+      if (!checked.ok) {
+        setLightningInput(trimmed);
+        setDestinationEntered(true);
+        // The Lightning form shows the problem next to its field. Another view states it above.
+        const formShowsProblem = scanReturnViewRef.current === "pay-lightning";
+        if (!formShowsProblem) setError(t(DESTINATION_PROBLEMS[checked.problem].key));
         returnToScanSource();
         return;
       }
@@ -1053,7 +1097,10 @@ export function useDepositWithdrawState(
       }
       setLightningInput(trimmed);
       // The scanner shows its loading state until the next step opens.
-      if (!(await openLightningPayment(trimmed, walletId)) && isWalletScopeActive(walletId)) {
+      if (
+        !(await openLightningPayment(checked.destination, walletId)) &&
+        isWalletScopeActive(walletId)
+      ) {
         returnToScanSource();
       }
     },
@@ -1107,6 +1154,8 @@ export function useDepositWithdrawState(
     amountLabel,
     depositAmountError,
     lightningInput,
+    lightningDestinationError,
+    lightningDestinationReady,
     lightningAddress,
     withdrawalInvoiceError,
     isLoading,
@@ -1140,6 +1189,7 @@ export function useDepositWithdrawState(
     onScanQR: onScan,
     onScanResult,
     onLightningInputChange,
+    onLightningInputBlur,
     onContinueLightning,
     onRequestAddressInvoice,
     onConfirmMelt,
@@ -1159,12 +1209,37 @@ function parseDisplayAmountMsat(value: string): number {
   }
 }
 
-/** The msat amount of a BOLT11 invoice, or null when the text has no readable amount. */
-function lightningInvoiceAmountMsat(text: string): number | null {
-  const input = normalizeLightningPaymentInput(text);
-  if (input.kind !== "bolt11") return null;
+/**
+ * A problem that more typed text cannot fix shows at once. Other text can be
+ * incomplete while typed, so its problem shows after the user leaves the field.
+ */
+const DESTINATION_PROBLEMS: Readonly<
+  Record<LightningDestinationProblem, { readonly key: string; readonly whileTyping: boolean }>
+> = {
+  "wrong-network": { key: "deposit.lightningInvoiceWrongNetwork", whileTyping: true },
+  "on-chain": { key: "deposit.onchainNotSupported", whileTyping: true },
+  "invalid-invoice": { key: "deposit.lightningInvoiceInvalid", whileTyping: false },
+  "invalid-address": { key: "deposit.lnurlInvalidAddress", whileTyping: false },
+  unrecognized: { key: "deposit.unrecognizedPaymentInput", whileTyping: false },
+};
+
+/** The msat amount of a checked invoice, or null for another destination or no readable amount. */
+function destinationInvoiceAmountMsat(check: LightningDestinationCheck | null): number | null {
+  if (check === null || !check.ok) return null;
+  switch (check.destination.kind) {
+    case "bolt11":
+      return readInvoiceAmountMsat(check.destination.invoice);
+    case "lnurl-pay":
+      return null;
+    default:
+      return assertNever(check.destination);
+  }
+}
+
+/** The msat amount of a normalized BOLT11 invoice, or null when it has no readable amount. */
+function readInvoiceAmountMsat(invoice: string): number | null {
   try {
-    return bolt11InvoiceAmountMsat(input.invoice);
+    return bolt11InvoiceAmountMsat(invoice);
   } catch {
     // The mint validates the invoice when it quotes the payment.
     return null;

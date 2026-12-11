@@ -1,4 +1,10 @@
-import { LnurlPayError, parseLnurlPayTarget, type LnurlPayTarget } from './lnurlPay.ts'
+import {
+  bolt11InvoiceNetwork,
+  LnurlPayError,
+  parseLnurlPayTarget,
+  type Bolt11Network,
+  type LnurlPayTarget,
+} from './lnurlPay.ts'
 
 /**
  * Text that a user scans, pastes, or types as a Lightning payment target.
@@ -10,6 +16,21 @@ export type LightningPaymentInput =
   | { readonly kind: 'invalid-address' }
   | { readonly kind: 'on-chain' }
   | { readonly kind: 'unrecognized' }
+
+/** A withdrawal destination that the wallet can quote or resolve. */
+export type LightningDestination = Extract<LightningPaymentInput, { kind: 'bolt11' | 'lnurl-pay' }>
+
+/** Why a withdrawal destination cannot be used. */
+export type LightningDestinationProblem =
+  | 'invalid-invoice'
+  | 'wrong-network'
+  | 'invalid-address'
+  | 'on-chain'
+  | 'unrecognized'
+
+export type LightningDestinationCheck =
+  | { readonly ok: true; readonly destination: LightningDestination }
+  | { readonly ok: false; readonly problem: LightningDestinationProblem }
 
 // BOLT11 human-readable part: `ln`, the network, an optional amount, then data.
 const BOLT11 = /^ln(?:bcrt|bc|tbs|tb)(?:\d+[munp]?)?1[0-9a-z]+$/
@@ -44,4 +65,37 @@ function readLightningTarget(text: string): LightningPaymentInput {
     if (error instanceof LnurlPayError) return { kind: 'invalid-address' }
     throw error
   }
+}
+
+/**
+ * Check a withdrawal destination before the wallet asks the mint or a
+ * service: a BOLT11 invoice that decodes and is for `network`, a Lightning
+ * address, or an LNURL. No network request is made. The mint still validates
+ * the invoice, and the service still answers for the address.
+ */
+export function checkLightningDestination(
+  input: string,
+  network: Bolt11Network,
+): LightningDestinationCheck {
+  const destination = normalizeLightningPaymentInput(input)
+  switch (destination.kind) {
+    case 'bolt11': {
+      const invoiceNetwork = bolt11InvoiceNetwork(destination.invoice)
+      if (invoiceNetwork === null) return { ok: false, problem: 'invalid-invoice' }
+      if (invoiceNetwork !== network) return { ok: false, problem: 'wrong-network' }
+      return { ok: true, destination }
+    }
+    case 'lnurl-pay':
+      return { ok: true, destination }
+    case 'invalid-address':
+    case 'on-chain':
+    case 'unrecognized':
+      return { ok: false, problem: destination.kind }
+    default:
+      return assertNever(destination)
+  }
+}
+
+function assertNever(value: never): never {
+  throw new Error(`unhandled Lightning payment input: ${JSON.stringify(value)}`)
 }

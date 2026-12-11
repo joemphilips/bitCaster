@@ -10,7 +10,7 @@ beforeEach(async () => {
 });
 
 describe("PayLightning address entry", () => {
-  it("offers Continue for any typed text", () => {
+  it("offers Continue for typed text and enables it only for a destination", () => {
     const onContinueLightning = vi.fn();
     const { rerender } = render(<PayLightning mints={[]} selectedMintId="" lightningInput="  " />);
     expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
@@ -19,12 +19,59 @@ describe("PayLightning address entry", () => {
       <PayLightning
         mints={[]}
         selectedMintId=""
-        lightningInput="lnbc100n1pexample"
+        lightningInput="alice@pay"
+        onContinueLightning={onContinueLightning}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    rerender(
+      <PayLightning
+        mints={[]}
+        selectedMintId=""
+        lightningInput="alice@pay.example"
+        destinationReady
         onContinueLightning={onContinueLightning}
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(onContinueLightning).toHaveBeenCalledOnce();
+  });
+
+  it("shows one destination error next to the field before a limit error", () => {
+    render(
+      <PayLightning
+        mints={[]}
+        selectedMintId=""
+        lightningInput="lntbs100n1..."
+        destinationError="This invoice is for another Bitcoin network."
+        invoiceError="This mint accepts 1 to 150,000 sats for each withdrawal. Withdraw in parts."
+      />,
+    );
+    const alert = screen.getByRole("alert");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(alert).toHaveTextContent("This invoice is for another Bitcoin network.");
+    const field = screen.getByPlaceholderText("Lightning address or invoice");
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAttribute("aria-describedby", alert.id);
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+  });
+
+  it("reports when the user leaves the field", () => {
+    const onLightningInputBlur = vi.fn();
+    render(
+      <PayLightning
+        mints={[]}
+        selectedMintId=""
+        lightningInput="alice@pay"
+        onLightningInputBlur={onLightningInputBlur}
+      />,
+    );
+    const field = screen.getByPlaceholderText("Lightning address or invoice");
+    expect(field).toHaveAttribute("aria-invalid", "false");
+    fireEvent.blur(field);
+    expect(onLightningInputBlur).toHaveBeenCalledOnce();
   });
 });
 
