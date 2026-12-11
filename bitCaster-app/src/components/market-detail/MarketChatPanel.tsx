@@ -46,7 +46,13 @@ import {
 } from "./ChatModeration";
 import { CommentAuthor } from "./CommentAuthor";
 import type { SuperChatOutcomes } from "./commentTradePresentation";
-import { SuperChatBadge, superChatLook, superChatStyle, toMarketComment } from "./SuperChat";
+import {
+  SuperChatAmount,
+  SuperChatDirectionBadge,
+  superChatLook,
+  superChatStyle,
+  toMarketComment,
+} from "./SuperChat";
 import { TopUpOverlay } from "./TopUpOverlay";
 
 const EMPTY_ROOM: MarketChatRoomView = {
@@ -515,7 +521,8 @@ function SuperChatRow({
         fallbackName={commentAuthorFallbackName(comment.authorPubkey)}
         badge={
           <>
-            <SuperChatBadge look={look} />
+            <SuperChatAmount look={look} />
+            <SuperChatDirectionBadge look={look} />
             {menu.trigger}
           </>
         }

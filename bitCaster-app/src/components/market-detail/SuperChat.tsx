@@ -20,6 +20,8 @@ export interface SuperChatLook {
   /** The outcome color of the traded token. */
   color: string;
   direction: SuperChatDirection | null;
+  /** The traded token, when the market lists its outcome. */
+  outcome: { label: string; complement: boolean } | null;
   tier: SuperChatTier | null;
   amountSubunits: number | null;
 }
@@ -47,6 +49,7 @@ export function superChatLook(comment: MarketComment, outcomes: SuperChatOutcome
   return {
     color: token?.color ?? NEUTRAL_OUTCOME_COLOR,
     direction: presentation?.direction ?? null,
+    outcome: token ? { label: token.outcome, complement: token.complement } : null,
     tier,
     amountSubunits: tier === null ? null : (comment.tradeValueSubunits as number),
   };
@@ -60,27 +63,54 @@ export function superChatStyle({ color, tier }: SuperChatLook): CSSProperties {
   };
 }
 
-/** The trend icon of the order side and the amount, when each is known. */
-export function SuperChatBadge({ look }: { look: SuperChatLook }) {
-  const { t } = useTranslation();
-  const Icon = look.direction === "down" ? TrendingDown : TrendingUp;
+/** The amount of the order, when it is known. */
+export function SuperChatAmount({ look }: { look: SuperChatLook }) {
+  if (look.amountSubunits === null) return null;
   return (
-    <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-slate-900 dark:text-white">
-      {look.direction !== null && (
-        <Icon
-          data-testid="super-chat-direction"
-          data-direction={look.direction}
-          role="img"
-          aria-label={t(look.direction === "up" ? "common.buy" : "common.sell")}
-          color={look.color}
-          className="h-3.5 w-3.5"
-        />
-      )}
-      {look.amountSubunits !== null && (
-        <span data-testid="super-chat-amount">
-          {formatMarketSubunits(look.amountSubunits, "sat")}
-        </span>
-      )}
+    <span
+      data-testid="super-chat-amount"
+      className="shrink-0 text-xs font-semibold text-slate-900 dark:text-white"
+    >
+      {formatMarketSubunits(look.amountSubunits, "sat")}
+    </span>
+  );
+}
+
+// Each order side has its own badge colors, so Buy and Sell do not look alike.
+const DIRECTION_BADGE: Record<SuperChatDirection, { icon: typeof TrendingUp; className: string }> =
+  {
+    up: { icon: TrendingUp, className: "bg-blue-600 text-white" },
+    down: { icon: TrendingDown, className: "bg-amber-400 text-slate-950" },
+  };
+
+/**
+ * "Bought" or "Sold" and the traded token, at the right end of the author line.
+ * A comment with no known order side shows no badge.
+ */
+export function SuperChatDirectionBadge({ look }: { look: SuperChatLook }) {
+  const { t } = useTranslation();
+  if (look.direction === null) return null;
+  const { icon: Icon, className } = DIRECTION_BADGE[look.direction];
+  const bought = look.direction === "up";
+  const outcome =
+    look.outcome === null
+      ? null
+      : look.outcome.complement
+        ? t("market.chartCommentComplement", { outcome: look.outcome.label })
+        : look.outcome.label;
+  const text =
+    outcome === null
+      ? t(bought ? "chat.bought" : "chat.sold")
+      : t(bought ? "chat.boughtOutcome" : "chat.soldOutcome", { outcome });
+  return (
+    <span
+      data-testid="super-chat-direction"
+      data-direction={look.direction}
+      // The author name truncates first. A long outcome name truncates at 60% of the line.
+      className={`ml-auto inline-flex max-w-[60%] shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-semibold leading-5 ${className}`}
+    >
+      <Icon aria-hidden="true" className="h-3 w-3 shrink-0" />
+      <span className="min-w-0 truncate">{text}</span>
     </span>
   );
 }

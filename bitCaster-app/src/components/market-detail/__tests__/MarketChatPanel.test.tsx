@@ -423,7 +423,7 @@ describe("MarketChatPanel super chats", () => {
     expect(row).not.toHaveTextContent("sats");
   });
 
-  it("colors a Buy of YES, a Sell of NO, and a categorical outcome, with the side's trend icon", async () => {
+  it("colors a Buy of YES and a Sell of NO, and names each with a different direction badge", async () => {
     renderPanel({
       superChats: [
         superChat("yes-buy", { executedAt: "2026-12-05T10:00:01Z" }),
@@ -437,26 +437,60 @@ describe("MarketChatPanel super chats", () => {
     });
     const [yes, no] = await screen.findAllByTestId("market-chat-super-chat");
     expect(yes).toHaveStyle({ borderLeftColor: "#10B981" });
-    expect(within(yes).getByTestId("super-chat-direction")).toHaveAttribute("data-direction", "up");
-    expect(within(yes).getByLabelText("Buy")).toBeInTheDocument();
+    const bought = within(yes).getByTestId("super-chat-direction");
+    expect(bought).toHaveAttribute("data-direction", "up");
+    expect(bought).toHaveTextContent(/^Bought YES$/);
     expect(no).toHaveStyle({ borderLeftColor: "#EF4444" });
-    expect(within(no).getByTestId("super-chat-direction")).toHaveAttribute(
-      "data-direction",
-      "down",
+    const sold = within(no).getByTestId("super-chat-direction");
+    expect(sold).toHaveAttribute("data-direction", "down");
+    expect(sold).toHaveTextContent(/^Sold NO$/);
+    // Buy and Sell must not look alike: each direction has its own badge colors.
+    expect(bought.className).not.toEqual(sold.className);
+    // The badge ends the author line.
+    expect(bought.parentElement?.lastElementChild).toBe(bought);
+  });
+
+  it("names a categorical outcome and its complement in English and Japanese", async () => {
+    const outcomes: SuperChatOutcomes = {
+      categorical: true,
+      outcomes: [{ id: "alice-route", label: "Alice", color: "#4E79A7" }],
+    };
+    const chats = [
+      superChat("alice", { outcomeId: "alice-route", executedAt: "2026-12-05T10:00:01Z" }),
+      superChat("not-alice", {
+        side: "Sell",
+        outcomeId: "alice-route",
+        tokenSide: "Complement",
+        executedAt: "2026-12-05T10:00:02Z",
+      }),
+    ];
+    renderPanel({ superChats: chats, outcomes });
+    const [alice, notAlice] = await screen.findAllByTestId("market-chat-super-chat");
+    expect(alice).toHaveStyle({ borderLeftColor: "#4E79A7" });
+    expect(within(alice).getByTestId("super-chat-direction")).toHaveTextContent(/^Bought Alice$/);
+    expect(within(notAlice).getByTestId("super-chat-direction")).toHaveTextContent(
+      /^Sold Not Alice$/,
     );
-    expect(within(no).getByLabelText("Sell")).toBeInTheDocument();
     cleanup();
 
+    renderPanel({ superChats: chats, outcomes }, "ja");
+    const [aliceJa, notAliceJa] = await screen.findAllByTestId("market-chat-super-chat");
+    expect(within(aliceJa).getByTestId("super-chat-direction")).toHaveTextContent(/^Aliceを購入$/);
+    expect(within(notAliceJa).getByTestId("super-chat-direction")).toHaveTextContent(
+      /^Alice以外を売却$/,
+    );
+  });
+
+  it("shows the verb without an outcome that the market does not list, and no badge without a side", async () => {
     renderPanel({
-      superChats: [superChat("alice", { outcomeId: "alice-route" })],
-      outcomes: {
-        categorical: true,
-        outcomes: [{ id: "alice-route", label: "Alice", color: "#4E79A7" }],
-      },
+      superChats: [
+        superChat("unknown", { outcomeId: "gone-route", executedAt: "2026-12-05T10:00:01Z" }),
+        { ...superChat("no-side"), trade: null, timestamp: "2026-12-05T10:00:02Z" },
+      ],
     });
-    expect(await screen.findByTestId("market-chat-super-chat")).toHaveStyle({
-      borderLeftColor: "#4E79A7",
-    });
+    const [unknown, noSide] = await screen.findAllByTestId("market-chat-super-chat");
+    expect(within(unknown).getByTestId("super-chat-direction")).toHaveTextContent(/^Bought$/);
+    expect(within(noSide).queryByTestId("super-chat-direction")).not.toBeInTheDocument();
   });
 });
 
