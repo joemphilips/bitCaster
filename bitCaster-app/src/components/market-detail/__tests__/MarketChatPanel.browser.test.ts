@@ -56,9 +56,10 @@ function message(n: number): MarketChatMessage {
   };
 }
 
-function setRoom(count: number) {
+/** The room view with `count` messages, from message `first` on. */
+function setRoom(count: number, first = 0) {
   room.view = {
-    messages: Array.from({ length: count }, (_, n) => message(n)),
+    messages: Array.from({ length: count }, (_, n) => message(first + n)),
     pins: [],
     hiddenMessageIds: new Set(),
     operatorSubjects: [],
@@ -168,6 +169,19 @@ const jumpControl = () =>
       button.getAttribute("aria-label") === "Go to the newest message",
   );
 
+/** The first message whose top is inside the log, and that top. */
+function firstVisibleRow(log: HTMLElement) {
+  const area = log.getBoundingClientRect();
+  const row = [...log.querySelectorAll<HTMLElement>("[data-user-content]")].find(
+    (text) => text.getBoundingClientRect().top >= area.top,
+  )!;
+  return { label: row.textContent, top: row.getBoundingClientRect().top };
+}
+const rowTop = (log: HTMLElement, label: string | null) =>
+  [...log.querySelectorAll<HTMLElement>("[data-user-content]")]
+    .find((text) => text.textContent === label)
+    ?.getBoundingClientRect().top;
+
 /** A phone layout: the chat has its own fixed height. */
 async function renderChat(messages: number) {
   setRoom(messages);
@@ -240,22 +254,14 @@ it("keeps the reading position after the reader scrolled up, and New messages go
     .poll(() => jumpControl()?.getAttribute("aria-label"))
     .toBe("Go to the newest message");
   expect(jumpControl()?.textContent).toBe("");
-  const area = log.getBoundingClientRect();
-  const firstVisible = [...log.querySelectorAll<HTMLElement>("[data-user-content]")].find(
-    (text) => text.getBoundingClientRect().top >= area.top,
-  )!;
-  const label = firstVisible.textContent;
-  const top = firstVisible.getBoundingClientRect().top;
+  const { label, top } = firstVisibleRow(log);
 
   setRoom(121);
   await expect.poll(() => jumpControl()?.textContent).toBe("New messages");
   await frame();
 
   // The same message stays at the same place, and the list does not jump to the newest message.
-  const same = [...log.querySelectorAll<HTMLElement>("[data-user-content]")].find(
-    (text) => text.textContent === label,
-  )!;
-  expect(same.getBoundingClientRect().top).toBeCloseTo(top, 0);
+  expect(rowTop(log, label)).toBeCloseTo(top, 0);
   expect(atBottom(log)).toBe(false);
 
   jumpControl()!.click();
@@ -263,3 +269,42 @@ it("keeps the reading position after the reader scrolled up, and New messages go
   expect(atBottom(log)).toBe(true);
   await expect.poll(() => jumpControl()).toBeUndefined();
 });
+
+it("keeps the reading position when a new message pushes the oldest message out of a full room", async () => {
+  const log = await renderChat(256);
+  await scrollLog(log, log.scrollTop - 1_500);
+  await expect
+    .poll(() => jumpControl()?.getAttribute("aria-label"))
+    .toBe("Go to the newest message");
+  const { label, top } = firstVisibleRow(log);
+
+  // The room keeps the newest 256 messages: message 256 arrives and message 0 leaves.
+  setRoom(256, 1);
+  await expect.poll(() => jumpControl()?.textContent).toBe("New messages");
+  await frame();
+
+  expect(rowTop(log, label)).toBeCloseTo(top, 0);
+  expect(atBottom(log)).toBe(false);
+});
+
+// The product surfaces: white with slate 900 text, or slate 800 with slate 100 text. A blue
+// pill would look like the Bought badge of a super chat, and the control is an action.
+it.each([
+  { theme: "light", background: "rgb(255, 255, 255)", text: "rgb(15, 23, 42)" },
+  { theme: "dark", background: "rgb(30, 41, 59)", text: "rgb(241, 245, 249)" },
+])(
+  "shows the jump control as a raised neutral surface in the $theme theme",
+  async ({ theme, background, text }) => {
+    const log = await renderChat(120);
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    await scrollLog(log, log.scrollTop - 1_500);
+    setRoom(121);
+    await expect.poll(() => jumpControl()?.textContent).toBe("New messages");
+
+    const style = getComputedStyle(jumpControl()!);
+    expect(style.backgroundColor).toBe(background);
+    expect(style.color).toBe(text);
+    expect(style.borderTopWidth).toBe("1px");
+    expect(style.boxShadow).not.toBe("none");
+  },
+);

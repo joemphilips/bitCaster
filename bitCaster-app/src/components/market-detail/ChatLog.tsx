@@ -243,7 +243,8 @@ export function ChatLog<T>({ entries, entryKey, renderEntry, empty, label }: Cha
           type="button"
           onClick={goToNewest}
           aria-label={unseen ? undefined : t("chat.goToNewest")}
-          className="absolute bottom-3 left-1/2 inline-flex -translate-x-1/2 items-center gap-1 rounded-full bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-lg transition-colors hover:bg-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-300"
+          // A raised neutral surface: a blue pill would look like the Bought badge of a super chat.
+          className="absolute bottom-3 left-1/2 inline-flex -translate-x-1/2 items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 shadow-lg transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
         >
           <ArrowDown aria-hidden="true" className="h-3.5 w-3.5" />
           {unseen && t("chat.newMessages")}
