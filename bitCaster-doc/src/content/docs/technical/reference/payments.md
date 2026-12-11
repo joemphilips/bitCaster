@@ -40,9 +40,9 @@ code (`lnurl1…`, also with a `lightning:` prefix). The app reads the recipient
 HTTPS, and the service sees your IP address and the amount. Enter an amount
 inside the range that the service accepts. The app then asks the service for
 an invoice and pays it only if the invoice is for the exact amount and is for
-the Bitcoin network of the mint (LUD-06). The app does not check the
-description or the description hash of the invoice, because some services
-send only a plain description. Otherwise nothing is paid. Plain HTTP, local
+the Bitcoin network of the mint (LUD-06). Otherwise nothing is paid. The app
+does not check the description or the description hash of the invoice,
+because some services send only a plain description. Plain HTTP, local
 addresses, and redirects are refused.
 
 A Lightning withdrawal can take time to finish. While the payment is open,

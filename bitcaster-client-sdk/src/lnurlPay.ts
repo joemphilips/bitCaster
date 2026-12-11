@@ -113,8 +113,8 @@ export async function resolveLnurlPay(
 }
 
 /**
- * Ask the service for an invoice of `amountMsat` and return it only after
- * `verifyLnurlPayInvoice` accepts it.
+ * Ask the service for an invoice of `amountMsat`. Return the text that
+ * `verifyLnurlPayInvoice` accepted, so the checked invoice is the paid invoice.
  */
 export async function requestLnurlPayInvoice(
   request: LnurlPayRequest,
@@ -134,8 +134,7 @@ export async function requestLnurlPayInvoice(
   if (typeof body.pr !== 'string' || body.pr.length > MAX_BOLT11_LENGTH) {
     throw new LnurlPayError('invalid-response')
   }
-  verifyLnurlPayInvoice(body.pr, { amountMsat, network: options.network })
-  return body.pr
+  return verifyLnurlPayInvoice(body.pr, { amountMsat, network: options.network })
 }
 
 /**
@@ -143,12 +142,13 @@ export async function requestLnurlPayInvoice(
  * (LUD-06). Some services, for example Wallet of Satoshi, send a plain
  * description and no description hash, so the `d` and `h` fields are not
  * checked. The node signature is not checked here: the mint checks the
- * invoice when it quotes the payment.
+ * invoice when it quotes the payment. Returns the checked text, trimmed and
+ * in lower case. Pay only that text.
  */
 export function verifyLnurlPayInvoice(
   invoice: string,
   expected: { readonly amountMsat: number; readonly network: Bolt11Network },
-): void {
+): string {
   const text = invoice.trim().toLowerCase()
   let amountMsat: number | null
   try {
@@ -159,6 +159,7 @@ export function verifyLnurlPayInvoice(
   if (bolt11InvoiceNetwork(text) !== expected.network || amountMsat !== expected.amountMsat) {
     throw new LnurlPayError('invoice-mismatch')
   }
+  return text
 }
 
 /**

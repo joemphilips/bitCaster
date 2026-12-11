@@ -278,6 +278,23 @@ test('an invoice with a plain description and no description hash is paid (Walle
   assert.equal(await requestLnurlPayInvoice(REQUEST, 2_100_000, { fetch, network: 'bitcoin' }), pr)
 })
 
+test('the returned invoice is the checked text: trimmed and in lower case', async () => {
+  const checked = walletOfSatoshiShape('lnbc21u')
+  const separator = checked.lastIndexOf('1')
+  const returned = [
+    ` ${checked.toUpperCase()}\n`,
+    `\t${checked.slice(0, separator).toUpperCase()}${checked.slice(separator)} `,
+  ]
+  for (const pr of returned) {
+    assert.equal(verifyLnurlPayInvoice(pr, { amountMsat: 2_100_000, network: 'bitcoin' }), checked)
+    const { fetch } = fakeFetch(() => json({ pr }))
+    assert.equal(
+      await requestLnurlPayInvoice(REQUEST, 2_100_000, { fetch, network: 'bitcoin' }),
+      checked,
+    )
+  }
+})
+
 test('the description hash of the invoice is not checked', () => {
   const expected = { amountMsat: 2_100_000, network: 'bitcoin' } as const
   verifyLnurlPayInvoice(invoice('lnbc21u', [hashTag(METADATA)]), expected)
