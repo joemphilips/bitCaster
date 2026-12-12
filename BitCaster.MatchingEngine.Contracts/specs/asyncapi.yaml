@@ -120,10 +120,12 @@ channels:
       marketCommentsChangedMessage:
         $ref: '#/components/messages/MarketCommentsChangedMessage'
     description: >
-      Server sends this best-effort invalidation after a comment source event
-      commits, an operator comment hide included. Every per-outcome market
-      group for the condition receives it. The message does not prove that
-      the comment snapshot is ready.
+      Server sends this best-effort invalidation after an order comment or an
+      operator comment hide commits. Every per-outcome market group for the
+      condition receives it. The message does not prove that the comment
+      snapshot is ready. An order with nostrNote sends no invalidation. Its
+      super chat shows with its confirmed trade, so a client reads the
+      comments again after ConfirmedTradeRecorded.
 
   marketFundingUpdated:
     address: MarketFundingUpdated
