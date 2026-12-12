@@ -19,7 +19,7 @@ bitCaster は、[Bitcoin](https://bitcoin.org/) と [Cashu](https://cashu.space/
 
 ### 予測市場に参加する
 
-Lightning 経由の bitcoin を原資にして、市場でポジションを持つことができます。ポジションとは ecash のトークンで、将来特定の事象が発生した場合にのみ、1 sat と交換できるようになります。このトークンを 0 ~ 1000 msats (= 1 sat) の間の値段で売買することが、bitCaster の基本機能です。まずは[オープン中のマーケット](https://bitcaster.market/markets)を見てみてください。
+Lightning またはオンチェーンで [bitcoin を入金](/ja/technical/reference/payments/)し、受け取った ecash でマーケットのポジションを持てます。ポジションとは ecash のトークンで、将来特定の事象が発生した場合にのみ、1 sat と交換できるようになります。このトークンを 0 ~ 1000 msats (= 1 sat) の間の値段で売買することが、bitCaster の基本機能です。まずは[オープン中のマーケット](https://bitcaster.market/markets)を見てみてください。
 
 ### 予測市場を作る
 

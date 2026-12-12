@@ -19,7 +19,7 @@ Your shares are [ecash tokens](/user-guide/core-concepts/conditional-tokens/). T
 
 ### Trade on a prediction market
 
-You bring in bitcoin over Lightning and use it to take a position in a market. A position is an ecash token that can be exchanged for 1 sat, but only if a particular event happens. Buying and selling these tokens, at any price between 0 and 1,000 msats (1 sat), is what bitCaster is for. Start with the [open markets](https://bitcaster.market/markets).
+You can [deposit bitcoin](/technical/reference/payments/) over Lightning or on-chain and use the ecash to take a position in a market. A position is an ecash token that can be exchanged for 1 sat, but only if a particular event happens. Buying and selling these tokens, at any price between 0 and 1,000 msats (1 sat), is what bitCaster is for. Start with the [open markets](https://bitcaster.market/markets).
 
 ### Create a prediction market
 
