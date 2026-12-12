@@ -14,6 +14,7 @@ export function DepositWithdraw(props: DepositWithdrawProps) {
     case "chooser":
       return (
         <MethodChooser
+          onchain={!!(props.mode === "deposit" ? props.onchainDeposit : props.onchainWithdrawal)}
           mode={props.mode}
           statusMessage={statusMessage}
           onSelectMethod={props.onSelectMethod}

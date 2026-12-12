@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { bech32 } from '@scure/base'
 import {
   checkLightningDestination,
+  incompleteLightningDestination,
   normalizeLightningPaymentInput,
 } from '../src/lightningPaymentInput.ts'
 
@@ -17,6 +18,16 @@ const LNURL = bech32.encode(
   bech32.toWords(new TextEncoder().encode('https://pay.example/lnurlp/alice')),
   2_048,
 )
+
+test('separates incomplete targets from malformed invoices and addresses', () => {
+  for (const target of ['alice@pay.example', 'lightning:' + MAINNET, LNURL]) {
+    for (let i = 1; i < target.length; i++)
+      assert.ok(incompleteLightningDestination(target.slice(0, i)), target.slice(0, i))
+  }
+  for (const text of ['alice@@', 'nonsense:', 'lnbc1b', MAINNET.slice(0, -1) + 'q']) {
+    assert.equal(incompleteLightningDestination(text), false, text)
+  }
+})
 
 test('reads a BOLT11 invoice of every supported network', () => {
   for (const invoice of [MAINNET, REGTEST, TESTNET, SIGNET]) {

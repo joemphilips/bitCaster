@@ -12,8 +12,19 @@ import { isPublicDnsName } from './nip05Verification.ts'
  */
 export const LNURL_TIMEOUT_MS = 10_000
 export const MAX_LNURL_RESPONSE_BYTES = 65_536
-const MAX_LNURL_TEXT_LENGTH = 2_048
-const MAX_BOLT11_LENGTH = 7_089
+export const MAX_LNURL_TEXT_LENGTH = 2_048
+export const MAX_BOLT11_LENGTH = 7_089
+export const BECH32_ALPHABET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'
+
+/** At ambiguous lengths a longer bech32 value can share the same prefix.
+ * Recognize a complete checksum or up to two mistyped checksum characters. */
+export function hasBech32Ending(text: string): boolean {
+  const split = text.lastIndexOf('1')
+  const data = text.slice(split + 1, -6)
+  const words = [...data].map((c) => BECH32_ALPHABET.indexOf(c))
+  const encoded = bech32.encode(text.slice(0, split), words, false)
+  return [...text.slice(-6)].filter((c, i) => c !== encoded.at(i - 6)).length <= 2
+}
 
 export type LnurlPayErrorCode =
   | 'invalid-address'

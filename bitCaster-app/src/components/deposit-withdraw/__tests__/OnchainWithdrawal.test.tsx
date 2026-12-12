@@ -93,6 +93,10 @@ describe("on-chain withdrawal view", () => {
       "This payment request needs a feature that the wallet does not support.",
     );
 
+    for (const invalid of ["xyz", ADDRESS.slice(0, -1) + "5"]) {
+      h.typeAddress(invalid);
+      expect(h.addressError()).toBe("This is not a valid Bitcoin address.");
+    }
     // An incomplete address shows its problem only after the user leaves the field.
     h.typeAddress(ADDRESS.slice(0, -1));
     expect(h.addressError()).toBeNull();
@@ -153,7 +157,7 @@ describe("on-chain withdrawal view", () => {
     expect(screen.getByTestId("onchain-melt-address")).toHaveTextContent(ADDRESS);
     expect(screen.getByText("20,000 sats")).toBeInTheDocument();
     expect(screen.getByText("up to 1,500 sats")).toBeInTheDocument();
-    expect(h.total()).toBe("up to 21,500 sats");
+    expect(h.total()).toBe("up to 21,500.001 sats");
     expect(screen.queryByRole("radiogroup")).toBeNull();
     expect(h.calls.withdraw).toEqual([]);
 
@@ -168,6 +172,7 @@ describe("on-chain withdrawal view", () => {
         amountMsat: AMOUNT_MSAT,
         feeIndex: 0,
         shownFeeReserveMsat: 1_500_000,
+        shownInputFeeMsat: 1,
       },
     ]);
     expect(screen.getByRole("button", { name: "Paying..." })).toBeDisabled();
@@ -191,11 +196,11 @@ describe("on-chain withdrawal view", () => {
     const [slow, fast] = within(choice).getAllByRole("radio");
     expect(slow).toBeChecked();
     expect(slow).toHaveAccessibleName("About 6 blocks up to 1,500 sats");
-    expect(h.total()).toBe("up to 21,500 sats");
+    expect(h.total()).toBe("up to 21,500.001 sats");
 
     fireEvent.click(fast!);
     expect(fast).toBeChecked();
-    expect(h.total()).toBe("up to 23,000 sats");
+    expect(h.total()).toBe("up to 23,000.002 sats");
 
     fireEvent.click(screen.getByRole("button", { name: "Pay" }));
     await h.settle();
@@ -290,8 +295,9 @@ describe("on-chain withdrawal view", () => {
 
     await h.resolveWithdraw({ state: "pending", outpoint: `${TXID}:1` });
 
+    expect(screen.getByRole("heading", { name: "Payment pending" })).toBeVisible();
     expect(screen.getByTestId("onchain-melt-pending")).toHaveTextContent(
-      "The payment waits for confirmations.",
+      "The wallet is checking the payment status.",
     );
     expect(screen.getByTestId("onchain-melt-transaction")).toHaveTextContent(TXID);
     expect(screen.queryByRole("button", { name: "Pay" })).toBeNull();
@@ -321,6 +327,7 @@ describe("on-chain withdrawal view", () => {
     await h.rejectWithdraw(new DurableWalletMeltUnsettledError("no answer"));
 
     expect(screen.getByTestId("onchain-melt-pending")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Payment pending" })).toBeVisible();
     expect(screen.queryByTestId("onchain-melt-transaction")).toBeNull();
     expect(screen.getByRole("button", { name: "Close" })).toBeEnabled();
 
@@ -415,7 +422,10 @@ function harness(input: { limits?: unknown } = {}) {
   const controller: OnchainWithdrawalController = {
     quote: (request) => {
       calls.quote.push(request);
-      return deferred(waiting.quote);
+      return deferred(waiting.quote).then((quote) => ({
+        quote,
+        inputFees: new Map(quote.fee_options.map(({ fee_index }) => [fee_index, fee_index + 1])),
+      }));
     },
     withdraw: (request) => {
       calls.withdraw.push(request);

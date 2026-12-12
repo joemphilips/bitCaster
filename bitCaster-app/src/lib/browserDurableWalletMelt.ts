@@ -1,3 +1,4 @@
+import { selectMeltInputs } from "@bitcaster/client-sdk/walletProofSelection";
 import Dexie from "dexie";
 import {
   createSpeculativeCounterTranscript,
@@ -107,6 +108,7 @@ interface BrowserMeltProtocolInput {
 
 export interface BrowserDurableWalletMeltWallet {
   ensureOperableKeysets?(ids: string[]): Promise<void>;
+  getFeesForProofs(proofs: Proof[]): Amount;
   selectProofsToSend(
     proofs: Proof[],
     amountToSend: Amount,
@@ -166,6 +168,7 @@ export interface BrowserDurableWalletMeltContext {
 
 export interface BrowserDurableWalletMeltInput {
   readonly quote: MeltQuoteResponse;
+  readonly shownInputFeeMsat?: number;
   readonly mintUrl: string;
   readonly proofs: readonly Proof[];
   readonly wallet: BrowserDurableWalletMeltWallet;
@@ -1021,9 +1024,13 @@ async function canonicalMeltProofs(
  * input fee. The rest of the wallet stays selectable.
  */
 function selectMeltProofs(input: BrowserMeltRunInput, proofs: Proof[]): Proof[] {
-  const target = input.plan.quote.amount.add(input.plan.feeReserve);
-  const selected = input.wallet.selectProofsToSend(proofs, target, true).send;
-  if (selected.length === 0) throw new Error("Not enough proofs to cover amount + fee");
+  const { quote, feeReserve } = input.plan;
+  const selection = selectMeltInputs(input.wallet, proofs, quote.amount, feeReserve);
+  if (!selection) throw new WalletUserError("wallet.withdrawalBalanceInsufficient");
+  if (selection.inputFeeMsat > (input.shownInputFeeMsat ?? 0)) {
+    throw new WalletUserError("trade.feeConsentRequired");
+  }
+  const { selected } = selection;
   const overage = selected.reduce(
     (sum, proof) => sum + Amount.from(proof.amount).toBigInt(),
     -input.plan.quote.amount.toBigInt(),

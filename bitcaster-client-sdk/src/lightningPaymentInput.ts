@@ -1,5 +1,9 @@
 import {
   bolt11InvoiceNetwork,
+  BECH32_ALPHABET as alphabet,
+  hasBech32Ending,
+  MAX_BOLT11_LENGTH,
+  MAX_LNURL_TEXT_LENGTH,
   LnurlPayError,
   parseLnurlPayTarget,
   type Bolt11Network,
@@ -94,6 +98,42 @@ export function checkLightningDestination(
     default:
       return assertNever(destination)
   }
+}
+
+/** A rejected target may still be a partial invoice, LNURL or Lightning address. */
+export function incompleteLightningDestination(input: string): boolean {
+  let text = input.trim().toLowerCase()
+  if (BIP21_PREFIX.test(text)) {
+    text = new URLSearchParams(text.slice(text.indexOf('?') + 1)).get('lightning') ?? ''
+  }
+  if ('lightning://'.startsWith(text)) return true
+  const target = text.replace(LIGHTNING_PREFIX, '')
+  const invoice = /^ln(?:bcrt|bc|tbs|tb)(?:\d+[munp]?)?1(.*)$/.exec(target)
+  if (invoice) {
+    if (/^ln[a-z]+\d+[munp]?$/.test(target)) return true
+    const data = invoice[1]!
+    if (target.length >= MAX_BOLT11_LENGTH || [...data].some((c) => !alphabet.includes(c)))
+      return false
+    // Seven timestamp words, variable-length tags, 104 signature words and six checksum words.
+    let offset = 7
+    while (data.length - offset > 110) {
+      offset += 3 + 32 * alphabet.indexOf(data[offset + 1]!) + alphabet.indexOf(data[offset + 2]!)
+    }
+    // The last signature byte is the recovery ID (0..3).
+    return (
+      data.length - offset !== 110 ||
+      (!/[qgsc][qpzr]$/.test(data.slice(0, -6)) && !hasBech32Ending(target))
+    )
+  }
+  if (target.startsWith('lnurl1'))
+    return (
+      /^lnurl1[023456789acdefghjklmnpqrstuvwxyz]*$/.test(target) &&
+      target.length < MAX_LNURL_TEXT_LENGTH &&
+      (target.length < 12 || !hasBech32Ending(target))
+    )
+  return /^[a-z0-9._+-]{1,64}(?:@(?:[a-z0-9][a-z0-9-]{0,62}\.)*(?:[a-z0-9][a-z0-9-]{0,62})?)?$/.test(
+    target,
+  )
 }
 
 function assertNever(value: never): never {

@@ -761,6 +761,12 @@ describe("useDepositWithdrawState", () => {
       ],
       ["an incomplete address", "alice@pay", "This is not a valid Lightning address.", "on leave"],
       [
+        "a bad invoice checksum",
+        INVOICE_10_SAT.slice(0, -1) + (INVOICE_10_SAT.endsWith("q") ? "p" : "q"),
+        "This is not a valid Lightning invoice.",
+        "while typing",
+      ],
+      [
         "an incomplete invoice",
         INVOICE_10_SAT.slice(0, -1),
         "This is not a valid Lightning invoice.",

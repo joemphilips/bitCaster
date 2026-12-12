@@ -169,7 +169,9 @@ describe("on-chain deposit view", () => {
     await h.showAddress();
 
     expect(screen.queryByRole("textbox", { name: "Quote ID" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Recover a deposit" }));
+    const recover = screen.getByRole("button", { name: "Recover a deposit" });
+    expect(recover).toHaveClass("text-slate-300", "underline");
+    fireEvent.click(recover);
     fireEvent.change(screen.getByRole("textbox", { name: "Quote ID" }), {
       target: { value: " quote-7 " },
     });

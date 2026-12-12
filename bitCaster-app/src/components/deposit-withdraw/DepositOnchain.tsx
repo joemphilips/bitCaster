@@ -115,7 +115,7 @@ function OnchainRecovery({ recovery }: { recovery: OnchainDepositView["recovery"
       <button
         type="button"
         onClick={recovery.onOpen}
-        className="mt-auto py-6 text-xs text-slate-500 underline-offset-2 hover:text-slate-300 hover:underline"
+        className="mt-auto py-6 text-xs text-slate-300 underline underline-offset-2 hover:text-white"
       >
         {t("deposit.onchainDeposit.recover")}
       </button>

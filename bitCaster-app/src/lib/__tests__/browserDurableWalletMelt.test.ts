@@ -929,8 +929,13 @@ describe("browser melt real private counter preparation", () => {
         .mockRejectedValue(new Error("lost response"));
       const status = vi.spyOn(wallet, "checkMeltQuote").mockRejectedValueOnce(new Error("offline"));
       const context = meltContext(database);
+      const payment = { mintUrl: MINT, quote, proofs: [input], wallet, context };
+      await expect(meltBrowserDurableWallet(payment)).rejects.toMatchObject({
+        messageKey: "trade.feeConsentRequired",
+      });
+      expect(complete).not.toHaveBeenCalled();
       await expect(
-        meltBrowserDurableWallet({ mintUrl: MINT, quote, proofs: [input], wallet, context }),
+        meltBrowserDurableWallet({ ...payment, shownInputFeeMsat: 1 }),
       ).rejects.toBeInstanceOf(DurableWalletMeltUnsettledError);
       database.close();
       await database.open();
@@ -1936,6 +1941,7 @@ function meltWallet(
   response: { state: string; change: Proof[]; quote?: string },
 ): BrowserDurableWalletMeltWallet {
   const wallet: BrowserDurableWalletMeltWallet = {
+    getFeesForProofs: () => Amount.zero(),
     selectProofsToSend: vi.fn((proofs: Proof[]) => ({ send: proofs })),
     prepareMelt: vi.fn(async () => preview),
     completeMelt: vi.fn(async () => ({

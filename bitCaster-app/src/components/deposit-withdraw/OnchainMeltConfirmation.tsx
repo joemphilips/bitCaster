@@ -19,6 +19,7 @@ export function OnchainMeltConfirmation({
   const { t } = useTranslation();
   const feeName = useId();
   const { stage, amountMsat, feeOptions, feeReserveMsat } = confirmation;
+  const selected = feeOptions.find((option) => option.feeIndex === confirmation.feeIndex)!;
   const paying = stage === "paying";
   const upTo = (msat: number) => t("deposit.upToAmount", { amount: formatAmount(msat, "sat") });
 
@@ -33,7 +34,9 @@ export function OnchainMeltConfirmation({
         >
           <X className="h-5 w-5" />
         </button>
-        <h2 className="text-lg font-semibold text-white">{t("deposit.confirmPayment")}</h2>
+        <h2 className="text-lg font-semibold text-white">
+          {t(stage === "pending" ? "deposit.onchainWithdrawal.pending" : "deposit.confirmPayment")}
+        </h2>
         <div className="p-1.5 text-slate-400">
           <Bitcoin className="h-5 w-5" />
         </div>
@@ -94,7 +97,7 @@ export function OnchainMeltConfirmation({
               data-testid="onchain-melt-total"
               className="font-mono text-base font-bold text-white"
             >
-              {upTo(amountMsat + feeReserveMsat)}
+              {upTo(amountMsat + feeReserveMsat + selected.inputFeeMsat)}
             </span>
           </div>
         </div>
@@ -140,7 +143,7 @@ export function OnchainMeltConfirmation({
   );
 }
 
-/** The payment waits for its confirmations. The transaction shows once the mint broadcasts it. */
+/** Show the transaction when the mint supplies an outpoint. */
 function PendingWithdrawal({ outpoint }: { outpoint: string | null }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);

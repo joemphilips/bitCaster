@@ -1,7 +1,7 @@
 import type { MeltQuoteOnchainResponse } from '@cashu/cashu-ts'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bech32, bech32m, createBase58check } from '@scure/base'
-import type { Bolt11Network } from './lnurlPay.ts'
+import { hasBech32Ending, type Bolt11Network } from './lnurlPay.ts'
 import { amountToNumber } from './proofSelection.ts'
 
 /**
@@ -55,6 +55,37 @@ const BIP21_AMOUNT = /^(\d{1,8})(?:\.(\d{1,8}))?$/
 const MAX_BTC = 21_000_000
 const SAT_PER_BTC = 100_000_000
 const base58check = createBase58check(sha256)
+
+/** Only for malformed destinations. A partial address or BIP21 amount can still be valid. */
+export function incompleteOnchainDestination(input: string, network: Bolt11Network): boolean {
+  const text = input.trim()
+  if ('bitcoin:'.startsWith(text.toLowerCase())) return true
+  const address = text.replace(BIP21_PREFIX, '')
+  if (address.includes('?')) {
+    if (!/[?&]amount(?:=[0-9.]*)?$/i.test(text)) return false
+    return ['=1', '1', '.1'].some(
+      (suffix) => parseOnchainWithdrawalDestination(text + suffix, network).ok,
+    )
+  }
+  if (/^[123mn][1-9A-HJ-NP-Za-km-z]*$/.test(address)) {
+    return (
+      (network === 'bitcoin' ? /^[13]/ : /^[2mn]/).test(address) &&
+      address.length < (address.startsWith('2') ? 35 : 34)
+    )
+  }
+  const prefix = SEGWIT_HRP[network] + '1'
+  const lower = address.toLowerCase()
+  if (address !== lower && address !== address.toUpperCase()) return false
+  if (prefix.startsWith(lower)) return true
+  if (!lower.startsWith(prefix)) return false
+  const data = lower.slice(prefix.length)
+  // Witness version, 32 or 52 program words, then six checksum words.
+  return (
+    /^[qp][023456789acdefghjklmnpqrstuvwxyz]*$/.test(data) &&
+    data.length < 59 &&
+    !(data.startsWith('q') && data.length === 39 && hasBech32Ending(lower))
+  )
+}
 
 /**
  * Read a Bitcoin address or a BIP21 `bitcoin:` URI for `network`. The scheme

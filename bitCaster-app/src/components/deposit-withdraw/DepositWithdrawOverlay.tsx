@@ -142,6 +142,7 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
         {fixedErrorBanner}
         <MeltConfirmation
           amountSats={amountToNumber(meltQuote.amount) / 1_000}
+          inputFeeMsat={meltQuote.inputFeeMsat}
           feeSats={amountToNumber(meltQuote.fee_reserve) / 1_000}
           invoice={state.meltInvoice ?? state.lightningInput}
           isPaying={state.meltIsPaying}

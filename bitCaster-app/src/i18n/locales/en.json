@@ -796,6 +796,7 @@
     "withdrawal": "Withdrawal",
     "ecash": "Ecash",
     "lightning": "Lightning",
+    "lightningOrOnchain": "Lightning / On-chain",
     "depositLightning": "Deposit Lightning",
     "sendEcash": "Send Ecash",
     "payLightning": "Pay Lightning",
@@ -886,7 +887,8 @@
       "amount": "Amount",
       "feeBlocks_one": "About {{count}} block",
       "feeBlocks_other": "About {{count}} blocks",
-      "waiting": "The payment waits for confirmations.",
+      "pending": "Payment pending",
+      "waiting": "The wallet is checking the payment status.",
       "transaction": "Transaction",
       "useOnchain": "Withdraw on-chain",
       "useOnchainTab": "This is a Bitcoin address. Use On-chain."
