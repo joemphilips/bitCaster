@@ -28,9 +28,16 @@ export interface DurableWalletMeltOperationStore {
   releaseUnpaidReservation(): Promise<void>
 }
 
+/** The saved melt request options. Pass them to cashu-ts `completeMelt` unchanged. */
+export type DurableWalletMeltRequestOptions =
+  DurableWalletMeltOperation['preview']['requestOptions']
+
 export interface DurableWalletMeltTransport {
-  completeMelt(preview: MeltPreview<Pick<MeltQuoteResponse, 'quote'>>): Promise<{
-    readonly quote: { readonly quote: string; readonly state: string }
+  completeMelt(
+    preview: MeltPreview<Pick<MeltQuoteResponse, 'quote'>>,
+    options: DurableWalletMeltRequestOptions,
+  ): Promise<{
+    readonly quote: { readonly quote: string; readonly state: string; readonly outpoint?: unknown }
     readonly change?: readonly Proof[]
   }>
   checkMeltQuote(
@@ -40,6 +47,8 @@ export interface DurableWalletMeltTransport {
     Pick<MeltQuoteBaseResponse, 'quote' | 'state'> & {
       readonly state: string
       readonly change?: readonly SerializedBlindedSignature[]
+      /** NUT-30 `txid:vout` of an on-chain payment. */
+      readonly outpoint?: unknown
     }
   >
   createMeltChangeProofs(
@@ -71,6 +80,22 @@ export interface DurableWalletMeltExecutionInput {
   readonly transport: DurableWalletMeltTransport
   readonly store: DurableWalletMeltOperationStore
   readonly statusWatch?: DurableWalletMeltStatusWatch
+}
+
+export interface DurableWalletOnchainMeltOperationStore extends DurableWalletMeltOperationStore {
+  /**
+   * Durably save that the mint answered PENDING for this operation, then
+   * resolve. The runner calls it before it returns a pending result while
+   * `pendingSeen` is false, so it must be idempotent. Read the saved fact
+   * back as `pendingSeen`.
+   */
+  recordPendingSeen(): Promise<void>
+}
+
+export interface DurableWalletOnchainMeltExecutionInput extends DurableWalletMeltExecutionInput {
+  readonly store: DurableWalletOnchainMeltOperationStore
+  /** True after `recordPendingSeen` was saved. A record without the fact reads false. */
+  readonly pendingSeen: boolean
 }
 
 /**
@@ -116,14 +141,80 @@ export type DurableWalletMeltExecutionResult =
       readonly proofs: readonly []
     }
 
-/** Execute or recover one persisted melt without changing its quote or output authority. */
+/**
+ * The mint accepted an on-chain payment and waits for its confirmations. This
+ * is a normal state that can last hours: the reservation stays, and recovery
+ * reads the quote again without a new request. `outpoint` is `txid:vout` once
+ * the mint broadcasts the transaction.
+ */
+export type DurableWalletOnchainMeltExecutionResult =
+  | DurableWalletMeltExecutionResult
+  | { readonly state: 'pending'; readonly outpoint: string | null; readonly proofs: readonly [] }
+
+/** Internal result. `cause` keeps the submission failure that a BOLT11 melt reports. */
+type MeltOutcome =
+  | DurableWalletMeltExecutionResult
+  | {
+      readonly state: 'pending'
+      readonly outpoint: string | null
+      readonly proofs: readonly []
+      readonly cause?: unknown
+    }
+
+/**
+ * Execute or recover one persisted BOLT11 melt without changing its quote or
+ * output authority. A pending payment is not over, and it throws
+ * `DurableWalletMeltUnsettledError`.
+ */
 export async function runDurableWalletMeltOperation(
   input: DurableWalletMeltExecutionInput,
 ): Promise<DurableWalletMeltExecutionResult> {
+  const outcome = await runMelt(input, 'bolt11')
+  if (outcome.state !== 'pending') return outcome
+  throw outcome.cause === undefined
+    ? new DurableWalletMeltUnsettledError(MELT_PENDING_MESSAGE)
+    : unsettled(outcome.cause)
+}
+
+/**
+ * Execute or recover one persisted NUT-30 on-chain melt with its saved
+ * `fee_index`. A PENDING quote returns the pending state.
+ */
+export async function runDurableWalletOnchainMeltOperation(
+  input: DurableWalletOnchainMeltExecutionInput,
+): Promise<DurableWalletOnchainMeltExecutionResult> {
+  if (typeof input.pendingSeen !== 'boolean') {
+    throw new Error('durable wallet melt pending fact is invalid')
+  }
+  // After PENDING, the saved request must not go out again. A caller that asks
+  // to execute gets the recovery, which reads the quote first.
+  const run =
+    input.pendingSeen && input.mode === 'execute' ? { ...input, mode: 'recover' as const } : input
+  const outcome = await runMelt(run, 'onchain', input.pendingSeen)
+  if (outcome.state !== 'pending') return outcome
+  if (!input.pendingSeen) {
+    try {
+      await input.store.recordPendingSeen()
+    } catch {
+      // The payment is still pending. Without the fact, the next recovery
+      // sends the exact saved request again on an unpaid quote.
+    }
+  }
+  return { state: 'pending', outpoint: outcome.outpoint, proofs: [] }
+}
+
+async function runMelt(
+  input: DurableWalletMeltExecutionInput,
+  method: DurableWalletMeltOperation['preview']['method'],
+  pendingSeen = false,
+): Promise<MeltOutcome> {
   if (input.mode !== 'execute' && input.mode !== 'recover') {
     throw new Error('durable wallet melt mode is invalid')
   }
   const operation = requireMeltOperation(input.operation)
+  if (operation.preview.method !== method) {
+    throw new Error(`durable wallet melt runner requires ${method}`)
+  }
 
   switch (input.resultState) {
     case 'applied':
@@ -140,7 +231,7 @@ export async function runDurableWalletMeltOperation(
   if (input.mode === 'execute') {
     return submitMelt(input, operation, preview)
   }
-  return recoverMelt(input, operation, preview)
+  return recoverMelt(input, operation, preview, pendingSeen)
 }
 
 /** Rebuild the exact saved NUT-08 request. */
@@ -166,7 +257,7 @@ async function submitMelt(
   input: DurableWalletMeltExecutionInput,
   operation: DurableWalletMeltOperation,
   preview: MeltPreview<Pick<MeltQuoteResponse, 'quote'>>,
-): Promise<DurableWalletMeltExecutionResult> {
+): Promise<MeltOutcome> {
   let response: Awaited<ReturnType<DurableWalletMeltTransport['completeMelt']>>
   try {
     response = await completeWithStatusWatch(input, operation, preview)
@@ -176,11 +267,14 @@ async function submitMelt(
   if (response.quote.quote !== operation.preview.quote.quote) {
     throw new DurableWalletMeltForeignQuoteError('wallet melt response quote is foreign')
   }
-  if (response.quote.state !== 'PAID') {
-    if (response.quote.state === 'UNPAID') return releaseUnpaid(input, 'payment-failed')
-    throw new DurableWalletMeltUnsettledError(MELT_PENDING_MESSAGE)
+  switch (response.quote.state) {
+    case 'PAID':
+      return applyPaidChange(input, response.change ?? [])
+    case 'UNPAID':
+      return releaseUnpaid(input, 'payment-failed')
+    default:
+      return pendingOrUnsettled(response.quote)
   }
-  return applyPaidChange(input, response.change ?? [])
 }
 
 /** Send the saved request, and read the quote status while the request stays open. */
@@ -192,7 +286,7 @@ async function completeWithStatusWatch(
   const stop = new AbortController()
   void watchOpenPayment(input, operation, stop.signal)
   try {
-    return await input.transport.completeMelt(preview)
+    return await input.transport.completeMelt(preview, operation.preview.requestOptions)
   } finally {
     stop.abort()
   }
@@ -244,12 +338,18 @@ function waitOrAbort(ms: number, signal: AbortSignal): Promise<void> {
  * finish. The mint answers the repeated request: a final failure answer
  * releases the reservation, so recovery sends at most one more payment
  * attempt for each such interruption.
+ *
+ * `pendingSeen` changes this for an on-chain melt. The mint answered PENDING,
+ * so it held the inputs. CDK moves a quote from PENDING back to UNPAID only in
+ * the rollback that also frees those inputs. An unpaid quote is then a failed
+ * payment: recovery releases the reservation and sends nothing.
  */
 async function recoverMelt(
   input: DurableWalletMeltExecutionInput,
   operation: DurableWalletMeltOperation,
   preview: MeltPreview<Pick<MeltQuoteResponse, 'quote'>>,
-): Promise<DurableWalletMeltExecutionResult> {
+  pendingSeen: boolean,
+): Promise<MeltOutcome> {
   let status: Awaited<ReturnType<typeof checkExactQuote>>
   try {
     status = await checkExactQuote(input, operation)
@@ -261,9 +361,8 @@ async function recoverMelt(
   if (status.state === 'PAID') {
     return recoverPaidChange(input, preview, status.change ?? [])
   }
-  if (status.state !== 'UNPAID') {
-    throw new DurableWalletMeltUnsettledError(MELT_PENDING_MESSAGE)
-  }
+  if (status.state !== 'UNPAID') return pendingOrUnsettled(status)
+  if (pendingSeen) return releaseUnpaid(input, 'payment-failed')
 
   let response: Awaited<ReturnType<DurableWalletMeltTransport['completeMelt']>>
   try {
@@ -278,7 +377,28 @@ async function recoverMelt(
     return applyPaidChange(input, response.change ?? [])
   }
   if (response.quote.state === 'UNPAID') return releaseUnpaid(input, 'payment-failed')
-  throw new DurableWalletMeltUnsettledError(MELT_PENDING_MESSAGE)
+  return pendingOrUnsettled(response.quote)
+}
+
+const OUTPOINT = /^[0-9a-f]{64}:\d{1,10}$/
+
+/**
+ * A PENDING quote is a normal state: the mint is paying it. Every other state
+ * that is not final leaves the payment unsettled. Both keep the reservation.
+ */
+function pendingOrUnsettled(
+  quote: { readonly state: string; readonly outpoint?: unknown },
+  cause?: unknown,
+): MeltOutcome {
+  if (quote.state !== 'PENDING') {
+    throw cause === undefined
+      ? new DurableWalletMeltUnsettledError(MELT_PENDING_MESSAGE)
+      : unsettled(cause)
+  }
+  // The outpoint is shown to the user only. A malformed value is dropped.
+  const outpoint =
+    typeof quote.outpoint === 'string' && OUTPOINT.test(quote.outpoint) ? quote.outpoint : null
+  return { state: 'pending', outpoint, proofs: [], ...(cause === undefined ? {} : { cause }) }
 }
 
 /**
@@ -296,7 +416,7 @@ async function settleFailedSubmission(
   operation: DurableWalletMeltOperation,
   preview: MeltPreview<Pick<MeltQuoteResponse, 'quote'>>,
   failure: unknown,
-): Promise<DurableWalletMeltExecutionResult> {
+): Promise<MeltOutcome> {
   let status: Awaited<ReturnType<typeof checkExactQuote>>
   try {
     status = await checkExactQuote(input, operation)
@@ -309,7 +429,7 @@ async function settleFailedSubmission(
   }
   const reason = status.state === 'UNPAID' ? finalUnpaidReason(failure) : null
   if (reason !== null) return releaseUnpaid(input, reason)
-  throw unsettled(failure)
+  return pendingOrUnsettled(status, failure)
 }
 
 /** NUT error 20004: the mint tried the Lightning payment and it failed. */

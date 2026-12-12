@@ -209,6 +209,62 @@ test('wallet melt serializer preserves the exact msat BOLT11 preview representat
   )
 })
 
+test('wallet melt stores the on-chain fee index in the request payload, and a BOLT11 record keeps none', () => {
+  const blank = OutputData.createSingleData(0, KEYSET_ID, 'melt-blank', 7n)
+  const preview: MeltPreview<Pick<MeltQuoteResponse, 'quote' | 'amount'>> = {
+    method: 'onchain',
+    inputs: [{ id: KEYSET_ID, amount: Amount.from('2'), secret: 'melt-input', C: 'melt-input-c' }],
+    outputData: [blank],
+    keysetId: KEYSET_ID,
+    quote: { quote: 'onchain-quote', amount: Amount.from('10') },
+  }
+  const serialize = (method: string, feeIndex?: number) =>
+    serializeDurableWalletMeltOperation({
+      operationId: 'wallet-melt-onchain',
+      mintUrl: 'https://mint.example',
+      unit: 'msat',
+      preview: { ...preview, method },
+      ...(feeIndex === undefined ? {} : { feeIndex }),
+    })
+  const operation = serialize('onchain', 3)
+  assert.equal(operation.preview.method, 'onchain')
+  assert.deepEqual(operation.preview.requestOptions, {
+    preferAsync: false,
+    extraPayload: { fee_index: 3 },
+  })
+  assert.deepEqual(decodeDurableWalletOperation(structuredClone(operation)), operation)
+  assert.throws(() => serialize('onchain'), /fee index/)
+  assert.throws(() => serialize('bolt11', 0), /fee index/)
+
+  const withOptions = (method: string, requestOptions: unknown) =>
+    decodeDurableWalletOperation({
+      ...structuredClone(operation),
+      preview: { ...structuredClone(operation.preview), method, requestOptions },
+    })
+  assert.deepEqual(
+    withOptions('bolt11', { preferAsync: false, extraPayload: {} }).preview.requestOptions,
+    { preferAsync: false, extraPayload: {} },
+  )
+  for (const [method, requestOptions] of [
+    ['bolt11', { preferAsync: false, extraPayload: { fee_index: 0 } }],
+    ['bolt11', { preferAsync: true, extraPayload: {} }],
+    ['onchain', { preferAsync: false, extraPayload: {} }],
+    ['onchain', { preferAsync: true, extraPayload: { fee_index: 0 } }],
+    ['onchain', { preferAsync: false, extraPayload: { fee_index: -1 } }],
+    ['onchain', { preferAsync: false, extraPayload: { fee_index: 1.5 } }],
+    ['onchain', { preferAsync: false, extraPayload: { fee_index: '1' } }],
+    ['onchain', { preferAsync: false, extraPayload: { fee_index: 2 ** 32 } }],
+    ['onchain', { preferAsync: false, extraPayload: { fee_index: 0, other: 1 } }],
+    ['bolt12', { preferAsync: false, extraPayload: {} }],
+  ] as const) {
+    assert.throws(
+      () => withOptions(method, requestOptions),
+      /durable wallet/,
+      JSON.stringify(requestOptions),
+    )
+  }
+})
+
 test('wallet mint, send, and receive output serializers still reject zero amounts', () => {
   const blank = OutputData.createSingleData(0, KEYSET_ID, 'zero-output', 7n)
   const positive = OutputData.createSingleData(1, KEYSET_ID, 'positive-output', 8n)
