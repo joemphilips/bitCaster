@@ -13,8 +13,9 @@ export function predecessorProfile(directory: string, version: number) {
       ),
     )
     db.exec(`PRAGMA foreign_keys = OFF;
-      DROP TABLE daemon_onchain_mint_quotes;
-      DROP TABLE daemon_nut20_counters;
+      ALTER TABLE custody_operations DROP COLUMN melt_outpoint;
+      ALTER TABLE custody_operations DROP COLUMN melt_pending_seen;
+      ${version < 18 ? 'DROP TABLE daemon_onchain_mint_quotes; DROP TABLE daemon_nut20_counters;' : ''}
       DROP TABLE profile_schema_marker;
       DROP TABLE daemon_ctf_range_preparations;
       ${sql.join(';')};

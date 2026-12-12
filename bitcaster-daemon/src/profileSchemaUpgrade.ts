@@ -15,6 +15,7 @@ import {
   FINAL_PROFILE_APPLICATION_ID,
   FINAL_PROFILE_SCHEMA_MARKERS,
   FINAL_PROFILE_SCHEMA_SQL,
+  MELT_SCHEMA,
   ONCHAIN_SCHEMA,
   FINAL_PROFILE_SCHEMA_VERSION,
   getFinalProfileSchemaManifest,
@@ -89,7 +90,9 @@ function release5aRangePreparationsTableSql(): string {
 export function release5aProfileSchemaSql(version = 16): readonly string[] {
   const finalMarker = profileSchemaMarkerTableSql(FINAL_PROFILE_SCHEMA_VERSION)
   const finalTable = finalRangePreparationsTableSql()
-  const previous = FINAL_PROFILE_SCHEMA_SQL.filter((sql) => !ONCHAIN_SCHEMA.includes(sql))
+  const previous = FINAL_PROFILE_SCHEMA_SQL.filter(
+    (sql) => !MELT_SCHEMA.includes(sql) && (version >= 18 || !ONCHAIN_SCHEMA.includes(sql)),
+  )
   return previous.map((statement) => {
     if (statement === finalMarker) {
       return profileSchemaMarkerTableSql(version)
@@ -129,7 +132,9 @@ export function getRelease5aProfileSchemaManifest(version = 16): ProfileSchemaMa
     const expected =
       version === 16
         ? RELEASE_5A_PROFILE_SCHEMA_MANIFEST_DIGEST
-        : '233feceb8902a49f393e9e80a51dd6656a06a2f5d3199a0d6b997e1e33184dbb'
+        : version === 18
+          ? 'b5b2ffaf061f5e5c35da878235f28ed2832a8fa251dd4622929e68108bf19c6a'
+          : '233feceb8902a49f393e9e80a51dd6656a06a2f5d3199a0d6b997e1e33184dbb'
     if (digest !== expected) {
       throw new Error(`release 5a profile schema reconstruction changed: ${digest}`)
     }
@@ -153,7 +158,7 @@ export async function assertUpgradeableProfile(
     )
     if (!wal?.isFile()) throw error
   }
-  for (const version of [16, 17, FINAL_PROFILE_SCHEMA_VERSION]) {
+  for (const version of [16, 17, 18, FINAL_PROFILE_SCHEMA_VERSION]) {
     try {
       return await withValidatedDaemonProfileReadSnapshot(
         directory,
@@ -192,10 +197,10 @@ function checkpoint(database: DatabaseSync) {
     throw new Error('daemon profile upgrade checkpoint did not complete')
 }
 
-/** Upgrade 16/17 or finish a committed upgrade under the daemon run lock. */
+/** Upgrade 16/17/18 or finish a committed upgrade under the daemon run lock. */
 export function upgradeOpenProfileDatabase(database: DatabaseSync): 'current' | 'upgraded' {
   const version = readUserVersion(database)
-  if (version !== 16 && version !== 17) {
+  if (version !== 16 && version !== 17 && version !== 18) {
     validateOpenProfileDatabase(database, getFinalProfileSchemaManifest())
     checkpoint(database)
     return 'current'
@@ -211,7 +216,8 @@ export function upgradeOpenProfileDatabase(database: DatabaseSync): 'current' | 
       validateOpenProfileDatabase(database, getRelease5aProfileSchemaManifest(version))
       rebuildProfileSchemaMarker(database)
       if (version === 16) rebuildRangePreparations(database)
-      for (const sql of ONCHAIN_SCHEMA) database.exec(sql)
+      if (version < 18) for (const sql of ONCHAIN_SCHEMA) database.exec(sql)
+      for (const sql of MELT_SCHEMA) database.exec(sql)
       database.exec(`PRAGMA user_version = ${FINAL_PROFILE_SCHEMA_VERSION}`)
       validateOpenProfileDatabase(database, getFinalProfileSchemaManifest())
       database.exec('COMMIT')
@@ -273,7 +279,7 @@ function rebuildRangePreparations(database: DatabaseSync): void {
 }
 
 /**
- * Upgrades the profile database of `directory` when it holds version 16 or 17. A
+ * Upgrades the profile database of `directory` when it holds version 16 to 18. A
  * missing database is left to the validator. The caller holds the run lock.
  */
 export async function upgradeDaemonProfileSchema(

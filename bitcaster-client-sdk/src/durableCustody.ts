@@ -2212,6 +2212,17 @@ function validateProofLineageInput(
   }
 }
 
+function validSuccessorCount(operation: DurableCustodyRecord['operation'], count: number) {
+  if (!operation.verification.hasOutputs) return count === 0
+  // The mint result verifier checks the saved fee bound before staging unused NUT-08 blanks.
+  return (
+    count > 0 ||
+    (operation.semanticKind === 'generic-send' &&
+      operation.proofStorage.lineage.successorAdmissionMode === 'subset' &&
+      ['/v1/melt/bolt11', '/v1/melt/onchain'].includes(operation.exactRequest.path))
+  )
+}
+
 function selectSuccessorProofIds(
   record: DurableCustodyRecord,
   selectedValue: readonly string[],
@@ -2230,8 +2241,7 @@ function selectSuccessorProofIds(
   if (
     canonical.length !== selected.length ||
     canonical.some((proofId, index) => proofId !== selected[index]) ||
-    (record.operation.verification.hasOutputs && selected.length === 0) ||
-    (!record.operation.verification.hasOutputs && selected.length !== 0) ||
+    !validSuccessorCount(record.operation, selected.length) ||
     (lineage.successorAdmissionMode === 'exact' &&
       selected.length !== lineage.successorProofIds.length)
   ) {
@@ -2339,11 +2349,10 @@ function validateProofStorage(
   validateSelectedSuccessorProofIds(value.lineage)
   const selected = value.lineage.selectedSuccessorProofIds as string[] | null
   const resultState = (operation.result as DurableCustodyRecord['operation']['result']).state
-  const hasOutputs = (operation.verification as DurableCustodyRecord['operation']['verification'])
-    .hasOutputs
   if (
     (resultState === 'none') !== (selected === null) ||
-    (selected !== null && hasOutputs !== selected.length > 0)
+    (selected !== null &&
+      !validSuccessorCount(operation as DurableCustodyRecord['operation'], selected.length))
   ) {
     throw new Error('custody successor selection and result state are inconsistent')
   }

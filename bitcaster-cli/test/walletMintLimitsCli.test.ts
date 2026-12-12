@@ -50,7 +50,7 @@ function preload(payResult?: unknown): string {
     import { configureDataDir } from ${JSON.stringify(`${DAEMON_SOURCE}dataDir.ts`)}
     import { dispatch } from ${JSON.stringify(`${DAEMON_SOURCE}server.ts`)}
     import { createNativeLightningOpsWithCoordinator } from ${JSON.stringify(`${DAEMON_SOURCE}nativeLightningOps.ts`)}
-    import { NativeWalletPaymentOps } from ${JSON.stringify(`${DAEMON_SOURCE}nativeWalletPaymentOps.ts`)}
+    import { NativeWalletPaymentOps, WithdrawalError } from ${JSON.stringify(`${DAEMON_SOURCE}nativeWalletPaymentOps.ts`)}
     configureDataDir(${JSON.stringify(directory)})
     globalThis[Symbol.for('bitcaster.test.daemon-url')] = 'http://daemon.test'
     const readMintInfo = async (mintUrl) => {
@@ -64,7 +64,20 @@ function preload(payResult?: unknown): string {
       { readMintInfo },
     )
     const payResult = ${JSON.stringify(payResult ?? null)}
-    const nativeWalletPaymentOps = payResult !== null ? { pay: async () => payResult } : new NativeWalletPaymentOps({
+    const nativeWalletPaymentOps = payResult !== null ? {
+      pay: async approval => approval.method === 'bolt11' ? payResult : { ...payResult, feeIndex: approval.feeIndex },
+      quoteOnchain: async ({address,amountSat,feeIndex,quoteId}) => {
+        const feeOptions = payResult.options ?? [{feeIndex:7,feeReserveMsat:23,estimatedBlocks:3}]
+        if (feeIndex === undefined) return {quoteId:'q',feeOptions}
+        if (payResult.single) assert.equal(quoteId,'q')
+        if (feeIndex === 0) throw Object.assign(new WithdrawalError('Insufficient funds'), {feeOptions})
+        return {
+        consent: {method:'onchain', invoice:address, amountMsat:amountSat*1000, feeIndex, quoteId:'q',
+          operationId:payResult.operationId, unit:'msat', walletId:'a'.repeat(64), mintUrl:'https://mint.example',
+          selectedInputFeeMsat:1, totalWalletDebitMsat:2024, state:'UNPAID', feeReserveMsat:23, expiryUnixSeconds:1900000000},
+        feeOptions
+      }}
+    } : new NativeWalletPaymentOps({
       profile: { engineBaseUrl: 'https://engine.example', mintUrl: ${JSON.stringify(MINT)}, initializedAt: new Date(1).toISOString() },
       secrets: { walletSeedHex: '11'.repeat(64) },
       directory: ${JSON.stringify(directory)},
@@ -196,4 +209,43 @@ test('wallet pay execute reports a reached mint payment limit with its code', as
 test('prints the on-chain quote ID and sat amount', async () => {
   const result = await run(['wallet', 'onchain', 'deposit', '--amount', '23'])
   assert.deepEqual(JSON.parse(result.stdout).result, { amountSat: 23, quoteId: 'q11' })
+})
+
+test('withdraw previews the fee and returns the pending payment with its outpoint', async (t) => {
+  const payment = {
+    operationId: 'wallet-melt:' + 'b'.repeat(64),
+    state: 'pending',
+    outpoint: 'a'.repeat(64) + ':0',
+  }
+  const address = '1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2'
+  const args = ['wallet', 'onchain', 'withdraw', '--address', address, '--amount', '2', '--fee']
+  const withoutFee = args.slice(0, -1)
+  await t.test('uses the only fee index on the same quote', async () => {
+    const single = await run(withoutFee, { ...payment, single: true })
+    assert.equal(single.code, 0, single.stderr)
+    assert.equal(JSON.parse(single.stdout).result.feeIndex, 7)
+  })
+  const options = [
+    { feeIndex: 0, feeReserveMsat: 2000 },
+    { feeIndex: 7, feeReserveMsat: 23 },
+  ]
+  for (const chosen of [false, true]) {
+    await t.test(
+      chosen ? 'keeps options on insufficient funds' : 'requires --fee for multiple options',
+      async () => {
+        const refusal = await run(chosen ? [...args, '0'] : withoutFee, { ...payment, options })
+        assert.equal(refusal.code, 1, refusal.stderr)
+        const failure = JSON.parse(refusal.stdout)
+        assert.match(failure.error, chosen ? /Insufficient funds/ : /--fee/)
+        assert.deepEqual(failure.result.feeOptions, options)
+      },
+    )
+  }
+  const result = await run([...args, '7'], payment)
+  assert.equal(result.code, 0, result.stderr)
+  const preview = JSON.parse(result.stderr)
+  assert.equal(preview.feeReserveMsat, 23)
+  assert.equal(preview.feeOptions[0].feeIndex, 7)
+  assert.deepEqual(JSON.parse(result.stdout).result, { ...payment, feeIndex: 7 })
+  assert.notEqual((await run([...args, '-1'], payment)).code, 0)
 })

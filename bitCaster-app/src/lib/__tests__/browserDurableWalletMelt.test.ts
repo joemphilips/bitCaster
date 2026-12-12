@@ -261,6 +261,7 @@ describe("browser durable wallet melt", () => {
     const quote = meltQuote("quote-retry");
     const preview = meltPreview(quote, input, change);
     const wallet = meltWallet(preview, { state: "PAID", change: [change] });
+    wallet.ensureOperableKeysets = vi.fn(async () => {});
     vi.mocked(wallet.completeMelt).mockRejectedValueOnce(new Error("lost melt response"));
     // The status read after the lost response finds the payment still pending.
     vi.mocked(wallet.checkMeltQuote).mockResolvedValueOnce({
@@ -292,6 +293,7 @@ describe("browser durable wallet melt", () => {
     expect(wallet.prepareMelt).toHaveBeenCalledOnce();
     expect(wallet.completeMelt).toHaveBeenCalledOnce();
     expect(wallet.checkMeltQuote).toHaveBeenCalledTimes(2);
+    expect(wallet.ensureOperableKeysets).toHaveBeenCalledWith([KEYSET_ID]);
     expect(wallet.createMeltChangeProofs).toHaveBeenCalledOnce();
   });
 
@@ -894,6 +896,62 @@ describe("browser melt real private counter preparation", () => {
       await expect(f.run()).rejects.toThrow("preparation rollback");
       expect(await preparationFacts(f.database)).toEqual(before);
       expect(f.complete).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([23, 1047])(
+    "checks empty Lightning change against the saved %i msat reserve",
+    async (reserve) => {
+      const keys = { "1024": KEYS["1"], "2048": KEYS["2"] };
+      const id = deriveKeysetId(keys, { unit: "msat", versionByte: 1, input_fee_ppk: 1 });
+      const sign = (output: OutputData, amount: number, key: Uint8Array) => {
+        const point = pointFromHex(output.blindedMessage.B_);
+        const { e, s } = createDLEQProof(point, key);
+        return {
+          id,
+          amount: Amount.from(amount),
+          C_: createBlindSignature(point, key, id).C_.toHex(true),
+          dleq: { e: bytesToHex(e), s: bytesToHex(s) },
+        };
+      };
+      const output = OutputData.createSingleData(2048, id, "fee-input", 7n);
+      const input = output.toProof(sign(output, 2048, TWO_PRIVATE_KEY), { id, keys });
+      const database = createDatabase();
+      await seedInput(database, input);
+      const quote = meltQuote("fee-test");
+      quote.amount = Amount.from(1000);
+      quote.fee_reserve = Amount.from(reserve);
+      const create = (source?: CounterSource) => loadTestMintWallet({ keys, fee: 1, source });
+      privateDraft.create = create;
+      const wallet = await create();
+      const complete = vi
+        .spyOn(wallet, "completeMelt")
+        .mockRejectedValue(new Error("lost response"));
+      const status = vi.spyOn(wallet, "checkMeltQuote").mockRejectedValueOnce(new Error("offline"));
+      const context = meltContext(database);
+      await expect(
+        meltBrowserDurableWallet({ mintUrl: MINT, quote, proofs: [input], wallet, context }),
+      ).rejects.toBeInstanceOf(DurableWalletMeltUnsettledError);
+      database.close();
+      await database.open();
+      const recover = () =>
+        recoverBrowserDurableWalletMeltsInPass({ walletForMint: async () => wallet, context });
+      const result = async () =>
+        (await database.custodyOperations.toArray())[0]!.record.operation.result.state;
+      const paid = { ...quote, state: "PAID" as const, change: [] };
+      status.mockResolvedValueOnce(paid);
+      if (reserve === 23) {
+        expect((await recover()).pending).toBe(1);
+        expect(await result()).toBe("none");
+        const blank = complete.mock.calls[0]![0].outputData[0] as OutputData;
+        status.mockResolvedValueOnce({ ...paid, change: [sign(blank, 1024, PRIVATE_KEY)] });
+      }
+      expect((await recover()).pending).toBe(0);
+      expect(await result()).toBe("applied");
+      expect((await database.proofs.toArray()).map((p) => p.amount)).toEqual(
+        reserve === 23 ? [1024] : [],
+      );
+      expect(complete).toHaveBeenCalledOnce();
     },
   );
 
@@ -1562,14 +1620,16 @@ async function realMeltFixture(
 
 /** A cashu-ts wallet over the test keyset. `request` answers the HTTP calls of the test mint. */
 async function loadTestMintWallet(options: {
+  keys?: Record<string, string>;
+  fee?: number;
   source?: CounterSource;
   request?: RequestFn;
   noChange?: boolean;
   legacy?: boolean;
 }): Promise<Wallet> {
-  const selectedId = options.legacy
-    ? deriveKeysetId(KEYS, { unit: "msat", versionByte: 0 })
-    : KEYSET_ID;
+  const { keys = KEYS, fee = 0 } = options;
+  const id = deriveKeysetId(keys, { unit: "msat", versionByte: 1, input_fee_ppk: fee });
+  const selectedId = options.legacy ? deriveKeysetId(KEYS, { unit: "msat", versionByte: 0 }) : id;
   const mint = new Mint(MINT, options.request ? { customRequest: options.request } : undefined);
   mint.getInfo = async () => ({
     name: "test",
@@ -1589,7 +1649,7 @@ async function loadTestMintWallet(options: {
   });
   mint.getKeySets = async () => ({
     keysets: [
-      { id: KEYSET_ID, unit: "msat", active: !options.noChange, input_fee_ppk: 0 },
+      { id, unit: "msat", active: !options.noChange, input_fee_ppk: fee },
       ...(options.legacy
         ? [{ id: selectedId, unit: "msat", active: false, input_fee_ppk: 0 }]
         : []),
@@ -1597,7 +1657,7 @@ async function loadTestMintWallet(options: {
   });
   mint.getKeys = async () => ({
     keysets: [
-      { id: KEYSET_ID, unit: "msat", keys: KEYS },
+      { id, unit: "msat", keys },
       ...(options.legacy ? [{ id: selectedId, unit: "msat", keys: KEYS }] : []),
     ],
   });
@@ -1827,7 +1887,7 @@ async function seedInput(database: BitcasterDB, proof: Proof): Promise<string> {
     database,
     scopeId: browserWalletScope(SEED).scopeId,
     isCurrentProfile: () => true,
-  }).restoreInContext({ mintUrl: MINT, unit: "msat" }, KEYSET_ID, 0, false, () => undefined);
+  }).restoreInContext({ mintUrl: MINT, unit: "msat" }, proof.id, 0, false, () => undefined);
   const row = createBrowserCustodyProofRow({
     scopeId: browserWalletScope(SEED).scopeId,
     normalizedMint: MINT,
