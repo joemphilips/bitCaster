@@ -20,5 +20,6 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="Fixtures/PreviousForms/*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../BitCaster.MatchingEngine.Contracts/specs/trade-note-vectors.json" Link="Vectors/trade-note-vectors.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

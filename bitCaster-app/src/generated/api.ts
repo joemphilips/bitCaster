@@ -135,7 +135,7 @@ export interface paths {
         put?: never;
         /**
          * Hide one comment of a market (operator only)
-         * @description An operator subject hides one comment. The comment then leaves every comments read, Top comments included, and the server sends `MarketCommentsChanged`. A hide is final. The request has an empty body.
+         * @description An operator subject hides one comment. The comment then leaves every comments read, Top comments included, and the server sends `MarketCommentsChanged`. A hide is final. When the comment came from a super chat note (NostrTradeNote), the server stops the publication of the note. After the first confirmed fill of the order, it sends the deletion request of the note (NostrNoteDeletion) to the note relays, unless it skipped the note before the hide, for example for a muted author, and so never sent it. The request has an empty body.
          */
         post: operations["hideMarketComment"];
         delete?: never;
@@ -239,9 +239,29 @@ export interface paths {
         put?: never;
         /**
          * Mute or unmute one account subject in all chat rooms (operator only)
-         * @description An operator subject mutes or unmutes one account subject in every chat room. A muted subject gets 403 market-chat-muted for each chat send. A mute refuses no order and no order comment. A mute stays after a server restart.
+         * @description An operator subject mutes or unmutes one account subject in every chat room. A muted subject gets 403 market-chat-muted for each chat send. A mute refuses no order and no order comment. The server does not publish a super chat note of a muted subject. A mute stays after a server restart.
          */
         post: operations["changeMarketChatMute"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/trade-notes/policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the publication policy of super chat notes
+         * @description Returns whether the server publishes super chat notes (NostrTradeNote) and the relays that it publishes them to. The relay set is public. Read this policy before you sign a note.
+         */
+        get: operations["getTradeNotePolicy"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1525,10 +1545,14 @@ export interface components {
         };
         /** @description Order submission. The server verifies and stores the capability, and one durable commit binds the capability and accepts the order, or nothing is written. The authenticated owner and route market must exactly match the order intent. The server no longer accepts the reference form settlementCapability: a body with only that form gets 410 order-reference-form-removed, and a body with both forms gets 400 order-invalid-request. */
         SubmitOrderRequest: {
-            /** @description The capability artifact and order intent. Its marketId must equal the route marketId. The client operation identity is the pair (stageIdempotencyKey, clientOrderId). An exact retry sends the same value again; comment and walletId are not part of that identity. The artifact is a sensitive bearer capability: it holds conditioned proof secrets and public blinded outputs, but never refund private keys, output secrets, or blinding factors. A stageIdempotencyKey that the removed stage route used conflicts here. */
+            /** @description The capability artifact and order intent. Its marketId must equal the route marketId. The client operation identity is the pair (stageIdempotencyKey, clientOrderId). An exact retry sends the same value again; comment, nostrNote, nostrNoteDeletion, and walletId are not part of that identity. The artifact is a sensitive bearer capability: it holds conditioned proof secrets and public blinded outputs, but never refund private keys, output secrets, or blinding factors. A stageIdempotencyKey that the removed stage route used conflicts here. */
             settlementCapabilityAdmission: components["schemas"]["CreateSettlementCapabilityRequest"];
-            /** @description Optional signed Nostr kind-1 event to index as a verified trade comment once this order produces a fill. The event pubkey must match the NIP-98 submitter and include an `r` tag for the market detail URL. */
+            /** @description Optional signed Nostr kind-1 event to index as a verified trade comment once this order produces a fill. The event pubkey must match the NIP-98 submitter and include an `r` tag for the market detail URL. Null when nostrNote is present. */
             comment: components["schemas"]["NostrKind1Event"] | null;
+            /** @description Optional signed super chat note. The note is also the verified trade comment of the order, so comment must be null. Send it only when GET /api/v1/trade-notes/policy returns enabled true, and send nostrNoteDeletion with it. An exact retry of an accepted order returns the prior result and keeps the note of the first acceptance. */
+            nostrNote?: components["schemas"]["NostrTradeNote"] | null;
+            /** @description The signed deletion request of nostrNote. Present exactly when nostrNote is present. */
+            nostrNoteDeletion?: components["schemas"]["NostrNoteDeletion"] | null;
             /** @description Display-only wallet attribution. It does not authorize custody or settlement. */
             walletId?: string;
         };
@@ -1545,6 +1569,60 @@ export interface components {
             tags: string[][];
             content: string;
             sig: string;
+        };
+        /**
+         * @description Signed Nostr kind-1 note (NIP-01) that is the super chat of its order. After the first confirmed fill of the order, the server publishes the note to the relays of GET /api/v1/trade-notes/policy, and the comments read returns the comment part of the note. The server never publishes the note of an order with no confirmed fill, and no read returns the note. Publication is best effort: the server can skip a note, for example after an operator hide, and it does not tell the author.
+         *     The content is `{headline}\n\n{comment}\n\n{url}\n#bitCaster`, where `\n` is a line feed. The client selects the language of the headline, and the server accepts both forms:
+         *
+         *       - `en`, Buy: `I bet {amount} sats on {label}: {title}`
+         *       - `en`, Sell: `I sold {label} for {amount} sats: {title}`
+         *       - `ja`, Buy: `「{title}」の{label}に{amount} sats賭けました`
+         *       - `ja`, Sell: `「{title}」の{label}を{amount} satsで売りました`
+         *
+         *     `{amount}` is the bound in whole sats, rounded down (`floor(bound / 1000)`), with `,` between groups of three digits from the right in both languages (for example `1,234,567`). The bound, in msat, is orderIntent.maxQuotePaymentSubunits of a Buy or orderIntent.minQuotePaymentSubunits of a Sell. A Buy bound must not be more than the quote payment of the order at its limit price: `(amountSubunits / divisibility) × price`, where divisibility is the market divisibility. amountSubunits is a whole multiple of divisibility, so the value is exact, with no rounding. The server does not publish a note whose bound is more than the confirmed trade value of the order by more than its claim tolerance. Thus set the bound to the accepted preview payment.
+         *     `{label}` is `YES` or `NO` on a market with exactly the two outcomes `yes` and `no` (case and order ignored); outcomeId and tokenSide select it. On another market, `{label}` is the outcome name for tokenSide `Outcome`, or `Not {name}` (`en`) or `{name}以外` (`ja`) for `Complement`.
+         *     `{title}` is the registered market title: MarketCatalogueEntry.title from GET /api/v1/markets/query with the `ids` filter. A title of more than 100 UTF-16 code units keeps its first 100 units, or 99 units when unit 100 is a high surrogate, and then gets `…` (U+2026).
+         *     `{comment}` is the super chat text, with 1 to 280 UTF-16 code units. The server does not trim it.
+         *     `{url}` is the canonical market URL, the same URL as the `r` tag of a comment.
+         *     The tags are exactly `[["r", {url}], ["t", "bitcaster"]]`, in this order.
+         *     Send comment and no note when the amount is below 1, when the title is null or empty or the client cannot read it, or when the comment, the full title, or the label contains `://`, `nostr:`, or `www.` after ASCII-only lowercasing.
+         *     The server renders the expected headline and suffix from the order intent, the market registration, and the canonical URL. The content must match them exactly. The pubkey must equal the NIP-98 submitter. The id must recompute (NIP-01), and sig must verify (BIP-340). createdAt must be from 600 seconds before to 60 seconds after the server time. The serialized note must not be more than 8,192 bytes; a note that obeys these rules is smaller. The shared test vectors are in specs/trade-note-vectors.json.
+         */
+        NostrTradeNote: {
+            id: string;
+            pubkey: string;
+            /**
+             * Format: int64
+             * @description NIP-01 created_at Unix timestamp.
+             */
+            createdAt: number;
+            /** @enum {integer} */
+            kind: 1;
+            tags: string[][];
+            content: string;
+            sig: string;
+        };
+        /** @description Signed NIP-09 deletion request (kind 5) for the note of nostrNote. The server sends it to the relays of GET /api/v1/trade-notes/policy only after an operator hide of the super chat and the first confirmed fill of the order. It does not send it when it skipped the note before the hide, for example for a muted author, and so never sent the note. No read returns it. A deletion request asks a relay to delete the note; a relay or a reader can keep a copy. The pubkey must equal the note pubkey. The tags are exactly `[["e", {note id}], ["k", "1"]]`, in this order. The content is empty. createdAt must not be before the note createdAt and must not be more than 60 seconds after the server time. The id must recompute (NIP-01), and sig must verify (BIP-340). The serialized request must not be more than 1,024 bytes. */
+        NostrNoteDeletion: {
+            id: string;
+            pubkey: string;
+            /**
+             * Format: int64
+             * @description NIP-01 created_at Unix timestamp.
+             */
+            createdAt: number;
+            /** @enum {integer} */
+            kind: 5;
+            tags: string[][];
+            content: string;
+            sig: string;
+        };
+        /** @description The publication policy of super chat notes (NostrTradeNote). */
+        TradeNotePolicyResponse: {
+            /** @description True when the server publishes notes. When it is false, send comment and no note. */
+            enabled: boolean;
+            /** @description The relay URLs (`wss://` or `ws://`) that receive the notes and the deletion requests. Empty when enabled is false. */
+            relays: string[];
         };
         OrderStatusResponse: {
             /**
@@ -2956,6 +3034,27 @@ export interface operations {
             409: components["responses"]["MarketChatStaleMutation"];
         };
     };
+    getTradeNotePolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The note publication policy */
+            200: {
+                headers: {
+                    "Cache-Control"?: "max-age=300";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TradeNotePolicyResponse"];
+                };
+            };
+        };
+    };
     getConditionAttestation: {
         parameters: {
             query?: never;
@@ -3229,7 +3328,7 @@ export interface operations {
                     "application/json": components["schemas"]["SubmitOrderResponse"];
                 };
             };
-            /** @description Application validation failed with order-invalid-request or order-invalid-comment. A body with both settlementCapability and settlementCapabilityAdmission, or with neither, gets order-invalid-request. settlement-capability-policy-rejected means the capability does not meet the admission policy, including an authorization that expires less than 15 seconds after the request; settlement-capability-invalid-artifact means the artifact is invalid or unsupported; settlement-capability-invalid-request means an invalid capability request field. Framework input validation can return a different body shape. */
+            /** @description Application validation failed with order-invalid-request, order-invalid-comment, or order-invalid-note. A body with both settlementCapability and settlementCapabilityAdmission, or with neither, gets order-invalid-request. A body with only one of nostrNote and nostrNoteDeletion, or with nostrNote and a comment, gets order-invalid-request. order-invalid-note means that nostrNote or nostrNoteDeletion fails a check of NostrTradeNote or NostrNoteDeletion; nothing is written and nothing is charged. settlement-capability-policy-rejected means the capability does not meet the admission policy, including an authorization that expires less than 15 seconds after the request; settlement-capability-invalid-artifact means the artifact is invalid or unsupported; settlement-capability-invalid-request means an invalid capability request field. Framework input validation can return a different body shape. */
             400: {
                 headers: {
                     [name: string]: unknown;
