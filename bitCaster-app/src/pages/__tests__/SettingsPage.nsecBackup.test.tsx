@@ -4,7 +4,7 @@ import { nip19 } from "nostr-tools";
 import { generateSecretKey } from "nostr-tools/pure";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import "fake-indexeddb/auto";
-import { createGeneratedNostrIdentity } from "@/lib/identityOps";
+import { createGeneratedNostrIdentity, guardStoredNostrIdentity } from "@/lib/identityOps";
 import * as bip39 from "@/lib/bip39";
 import {
   registerBrowserRecoveryIndex,
@@ -21,6 +21,11 @@ import { activateBrowserWalletDatabase, db } from "@/stores/proof-db";
 import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { useSettingsStore } from "@/stores/settings";
 import { useWalletStore } from "@/stores/wallet";
+import { until } from "@/test/secretWriterTabs";
+import { installTestLockManager } from "@/test/webLocks";
+
+// The app entry installs the identity guard at start.
+guardStoredNostrIdentity();
 
 const nostrNetwork = vi.hoisted(() => ({
   fetchAndStoreNostrProfile: vi.fn(async () => {}),
@@ -31,7 +36,6 @@ const nostrNetwork = vi.hoisted(() => ({
   }),
   rehydrateNostrSigner: vi.fn(async () => {}),
 }));
-const originalNavigatorLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
 const initialEnsureImplicitWallet = useWalletStore.getState().ensureImplicitWallet;
 const initialAddMint = useWalletStore.getState()._addMint;
 const initialRecoverFromMnemonic = useWalletStore.getState().recoverFromMnemonic;
@@ -161,8 +165,10 @@ async function clearMemoryAndRestorePersistedNsec(expectedNsec: string) {
 }
 
 describe("SettingsPage local Nostr-key backup", () => {
+  let locks: ReturnType<typeof installTestLockManager>;
   beforeEach(() => {
     window.localStorage.clear();
+    locks = installTestLockManager();
     setActiveBrowserWalletProfile("");
     useSettingsStore.setState({
       activeCategory: "general",
@@ -205,11 +211,7 @@ describe("SettingsPage local Nostr-key backup", () => {
       });
       usePendingTradesStore.setState({ byOrderId: {} });
     });
-    if (originalNavigatorLocks === undefined) {
-      delete (navigator as unknown as { locks?: LockManager }).locks;
-    } else {
-      Object.defineProperty(navigator, "locks", originalNavigatorLocks);
-    }
+    locks.restore();
     setActiveBrowserWalletProfile("");
     window.localStorage.clear();
   });
@@ -302,6 +304,7 @@ describe("SettingsPage local Nostr-key backup", () => {
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: LOGOUT_DIALOG })).not.toBeInTheDocument(),
     );
+    await act(() => until(useSettingsStore, (state) => state.nostrSignerMode === "none"));
     expect(useSettingsStore.getState()).toMatchObject({
       nostrSignerMode: "none",
       signerSource: "none",
@@ -385,6 +388,7 @@ describe("SettingsPage local Nostr-key backup", () => {
       fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
 
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      await act(() => until(useSettingsStore, (state) => state.nostrSignerMode === "none"));
       expect(useSettingsStore.getState()).toMatchObject({
         nostrSignerMode: "none",
         signerSource: "none",
@@ -398,6 +402,15 @@ describe("SettingsPage local Nostr-key backup", () => {
 });
 
 describe("SettingsPage wallet replacement", () => {
+  let locks: ReturnType<typeof installTestLockManager>;
+  beforeEach(() => {
+    localStorage.clear();
+    locks = installTestLockManager();
+  });
+  afterEach(() => {
+    locks.restore();
+  });
+
   it("replaces the wallet through the seed handoff and leaves the Nostr signer unchanged", async () => {
     const oldMnemonic = bip39.generate().join(" ");
     const oldScopeId = browserWalletScopeIdFromMnemonic(oldMnemonic);
@@ -415,15 +428,6 @@ describe("SettingsPage wallet replacement", () => {
       nsecSecret: makeNsec(),
     };
     useSettingsStore.setState(nostrBefore);
-
-    Object.defineProperty(navigator, "locks", {
-      configurable: true,
-      value: {
-        async request<T>(_name: string, _options: LockOptions, callback: LockGrantedCallback<T>) {
-          return callback(null);
-        },
-      },
-    });
 
     // The engine acknowledged the index of this wallet, which used no keyset.
     const unregisterIndex = registerBrowserRecoveryIndex(oldScopeId!, {
@@ -612,8 +616,10 @@ describe("SettingsPage wallet replacement", () => {
 });
 
 describe("SettingsPage explicit wallet setup", () => {
+  let locks: ReturnType<typeof installTestLockManager>;
   beforeEach(() => {
     localStorage.clear();
+    locks = installTestLockManager();
     setActiveBrowserWalletProfile("");
     useSettingsStore.setState({
       activeCategory: "cashu",
@@ -638,6 +644,7 @@ describe("SettingsPage explicit wallet setup", () => {
   });
   afterEach(() => {
     vi.restoreAllMocks();
+    locks.restore();
     useWalletStore.setState({
       mnemonic: "",
       walletBackupState: "none",

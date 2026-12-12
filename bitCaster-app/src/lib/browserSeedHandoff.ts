@@ -105,6 +105,8 @@ export async function browserSeedHandoffCounterGap(
  * index amendment, "Seed handoff"). The user restores the old wallet from its
  * written seed and the recovery index. The handoff waits while an operation
  * can still settle, or while the index of a local keyset is not acknowledged.
+ * The caller holds the secret writer lock, and the handoff takes the wallet
+ * profile lock inside it. `isCurrentProfile` also checks the stored seed.
  */
 export async function handoffBrowserSeed(input: {
   readonly database: BitcasterDB;

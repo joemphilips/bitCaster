@@ -6,10 +6,15 @@ import { generateSecretKey } from "nostr-tools/pure";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decodePrivateNostrSignerKey } from "@bitcaster/client-sdk";
 import i18n from "@/i18n";
+import { guardStoredNostrIdentity } from "@/lib/identityOps";
 import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { useSettingsStore, type NostrIdentityState } from "@/stores/settings";
+import { installTestLockManager } from "@/test/webLocks";
 import { LoginModal } from "../LoginModal";
 import { LOGIN_METHODS, type LoginMethod, type LoginStepProps } from "../loginMethods";
+
+// The app entry installs the identity guard at start.
+guardStoredNostrIdentity();
 
 // Mock only relay and extension I/O. The identity operations and the key
 // validation of the import path stay real.
@@ -121,9 +126,12 @@ function setExtension(present: boolean) {
   }
 }
 
+let locks: ReturnType<typeof installTestLockManager>;
+
 beforeEach(async () => {
   await i18n.changeLanguage("en");
   window.localStorage.clear();
+  locks = installTestLockManager();
   setIdentity(LOGGED_OUT);
   setExtension(false);
   nostrNetwork.loginWithExtension.mockClear();
@@ -132,6 +140,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  locks.restore();
   setExtension(false);
   act(() => {
     setIdentity(LOGGED_OUT);

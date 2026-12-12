@@ -283,10 +283,23 @@ export function isNip07Available(): boolean {
 // Signer helpers
 // ---------------------------------------------------------------------------
 
+/**
+ * Ask the extension for its public key. The prompt can stay open for a long
+ * time, so a caller does not hold a lock while it waits. A login with the
+ * returned signer does not ask again.
+ */
+export async function authorizeExtension(attempt: NostrIdentityAttempt): Promise<NDKNip07Signer> {
+  const signer = new NDKNip07Signer();
+  await awaitAbortable(signer.user(), attempt.signal);
+  return signer;
+}
+
 /** Authorize the extension before installing its signer. Relay reads are separate. */
-export async function loginWithExtension(options: NostrLoginOptions = {}): Promise<NDKSigner> {
+export async function loginWithExtension(
+  options: NostrLoginOptions & { readonly signer?: NDKNip07Signer } = {},
+): Promise<NDKSigner> {
   const attempt = options.attempt ?? beginNostrIdentityAttempt();
-  return authorizeAndInstall(new NDKNip07Signer(), null, { ...options, attempt });
+  return authorizeAndInstall(options.signer ?? new NDKNip07Signer(), null, { ...options, attempt });
 }
 
 /** Install a local signer without changing retained oracle authority. */

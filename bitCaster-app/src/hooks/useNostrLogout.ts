@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { useSettingsStore } from "@/stores/settings";
+import { useToastStore } from "@/stores/toast";
 import { disconnectNostrIdentity, nostrLogoutNeedsBackupConfirmation } from "@/lib/identityOps";
 import { hasLocalOrdersInProgress } from "@/lib/nostrLogoutGuard";
 
@@ -115,8 +116,11 @@ export function useNostrLogout(): {
   const requestLogout = useCallback(
     (returnFocusTo?: HTMLElement | null) =>
       start((proceed) => {
+        if (!proceed) return;
         // This also cancels a pending connection attempt.
-        if (proceed) disconnectNostrIdentity();
+        void disconnectNostrIdentity().then(({ error }) => {
+          if (error) useToastStore.getState().addToast({ type: "error", message: error });
+        });
       }, returnFocusTo),
     [start],
   );
