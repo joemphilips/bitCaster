@@ -54,6 +54,7 @@ test('config get and config list show the effective value and the layer that set
       assetMonitoringEnabled: { value: false, source: 'file' },
       autoRetireResolvedConditionInventory: { value: false, source: 'file' },
       recoveryIndexRealm: { value: 'bitcaster-staging', source: 'file' },
+      bitcoinNetwork: { value: 'bitcoin', source: 'default' },
       tradeNotes: { value: 'on', source: 'default' },
     })
     const unknown = await runCli(home, ['config', 'get', 'trustedEngineUrls'])

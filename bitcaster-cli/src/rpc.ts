@@ -17,7 +17,7 @@ import {
 import { once } from 'node:events'
 import type { Writable } from 'node:stream'
 import { awaitAbortable } from '@bitcaster-market/client-sdk/engineClient'
-import { readLiveRpcToken, rpcSocketPath } from '@bitcaster-market/daemon/rpcAuth'
+import { UpgradeRequired, readLiveRpcToken, rpcSocketPath } from '@bitcaster-market/daemon/rpcAuth'
 import { dataDir } from '@bitcaster-market/daemon/dataDir'
 import {
   DAEMON_SETTINGS_MISMATCH_CODE,
@@ -29,7 +29,7 @@ import {
   type NativeSettingOverrides,
 } from '@bitcaster-market/daemon/nativeConfigLayers'
 import { execFile, spawn } from 'node:child_process'
-import { closeSync, constants, openSync } from 'node:fs'
+import { closeSync, constants, existsSync, openSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { request, type IncomingMessage } from 'node:http'
 import { join } from 'node:path'
@@ -551,7 +551,7 @@ export function readDaemonRpcResponse<T = unknown>(
 function shouldAutoStartDaemon(err: unknown): boolean {
   if (daemonAutoStartPrevented) return false
   if (injectedDaemonBaseUrl() !== undefined) return false
-  if (!isNetworkFailure(err)) return false
+  if (!(err instanceof UpgradeRequired) && !isNetworkFailure(err)) return false
   const socketPath = daemonSocketPath()
   return Boolean(socketPath) || daemonBaseUrl() === defaultDaemonBaseUrl()
 }
@@ -645,7 +645,18 @@ export function daemonLogPath(): string {
 export async function waitForDaemon(signal?: AbortSignal): Promise<void> {
   const deadline = Date.now() + DAEMON_STARTUP_TIMEOUT_MS
   signal?.throwIfAborted()
-  const token = await readDaemonRpcToken()
+  let token: string | null | undefined
+  while (token === undefined) {
+    try {
+      token = await readDaemonRpcToken()
+    } catch (error) {
+      if (!(error instanceof UpgradeRequired) || Date.now() >= deadline) throw error
+      const socket = daemonSocketPath()
+      do {
+        await sleepWithSignal(DAEMON_STARTUP_POLL_MS, signal)
+      } while (socket && !existsSync(socket) && Date.now() < deadline)
+    }
+  }
   signal?.throwIfAborted()
   let lastErr: unknown
   while (Date.now() < deadline) {

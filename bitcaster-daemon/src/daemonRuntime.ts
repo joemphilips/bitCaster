@@ -47,7 +47,7 @@ async function upgradeProfileUnderRunLock(
   } catch {
     return
   }
-  const lock = await acquireDaemonRunLock()
+  const lock = await acquireDaemonRunLock(true)
   try {
     const { upgradeDaemonProfileSchema } = await import('./profileSchemaUpgrade.ts')
     await upgradeDaemonProfileSchema(profileDir())
@@ -162,6 +162,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
     return fence
   }
   const nativeLightningOps = createNativeLightningOps({
+    network: nativeConfig.daemon.bitcoinNetwork,
     directory: profileDir(),
     mintUrl: profile.mintUrl,
     walletSeedHex: secrets.walletSeedHex,

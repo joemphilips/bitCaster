@@ -3,6 +3,8 @@
 import {
   Amount,
   hashToCurve,
+  type Wallet,
+  type RequestFn,
   type OutputDataLike,
   type OutputData,
   type MintPreview,
@@ -645,6 +647,63 @@ export function hydrateDurableWalletMintPreview(
         : { expiry: operation.preview.quoteExpiryUnixSeconds }),
     },
   }
+}
+
+export async function confirmedRestore(
+  mint: Wallet['mint'],
+  payload: Parameters<typeof mint.restore>[0],
+) {
+  // cashu-ts accepts a per-call override but has no public getter for the configured transport.
+  const request: RequestFn = mint['_request']
+  let status: number | undefined
+  const result = await mint.restore(payload, (args) =>
+    request({
+      ...args,
+      onResponseMeta: (meta) => {
+        status = meta.status
+      },
+    }),
+  )
+  if (status !== 200) throw new Error('Unconfirmed restore response')
+  return result
+}
+
+/* NUT-09 can return any subset. Only a valid empty reply permits abandonment. */
+export async function restoreSignedOnchainMintOutputs(
+  wallet: Wallet,
+  input: Parameters<DurableWalletMintExecutionInput['restoreExactOutputs']>[0],
+): Promise<Proof[]> {
+  if (wallet.mint.mintUrl !== input.mintUrl) throw new Error('Foreign restore wallet')
+  return restoreSignedMintOutputs(wallet, input.unit, input.outputs.map(hydrateOutput))
+}
+
+export async function restoreSignedMintOutputs(
+  wallet: Wallet,
+  unit: string,
+  outputs: OutputDataLike[],
+) {
+  const id = outputs[0]?.blindedMessage.id
+  const requested = new Map(outputs.map((o) => [o.blindedMessage.B_, o]))
+  if (!id || requested.size !== outputs.length || outputs.some((o) => o.blindedMessage.id !== id))
+    throw new Error('Invalid restore request')
+  const { outputs: answers, signatures } = await confirmedRestore(wallet.mint, {
+    outputs: outputs.map((o) => o.blindedMessage),
+  })
+  if (!Array.isArray(answers) || !Array.isArray(signatures)) throw new Error('Bad restore')
+  if (answers.length !== signatures.length) throw new Error('Invalid restore response')
+  if (!answers.length) return []
+  await wallet.keyChain.ensureKeysetKeys(id)
+  const keyset = wallet.getKeyset(id)
+  if (keyset.unit !== unit || !keyset.verify()) throw new Error('Invalid restore keyset')
+  const proofs = new Map<string, Proof>()
+  for (const [i, answer] of answers.entries()) {
+    const output = requested.get(answer.B_)
+    requested.delete(answer.B_)
+    if (!output || answer.id !== id || !answer.amount.equals(output.blindedMessage.amount))
+      throw new Error('Foreign restore output')
+    proofs.set(answer.B_, output.toProof(signatures[i]!, keyset))
+  }
+  return outputs.flatMap((o) => proofs.get(o.blindedMessage.B_) ?? [])
 }
 
 /** Execute or recover a persisted mint without selecting fresh outputs. */

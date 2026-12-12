@@ -1,3 +1,4 @@
+import { predecessorProfile } from '../../bitcaster-daemon/test/support/predecessorProfile.ts'
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import {
@@ -1042,7 +1043,11 @@ test('bitcaster-cli refuses legacy default config before creating the new profil
   }
 })
 
-test('bitcaster-cli auto-starts default local daemon when RPC is unavailable', async () => {
+for (const version of [16, 17, 18]) {
+  test(`bitcaster-cli auto-starts the local daemon on schema ${version}`, () => autoStart(version))
+}
+
+async function autoStart(version: number) {
   const home = await mkdtemp(join(tmpdir(), 'bitcaster-cli-autostart-'))
   const env = {
     ...process.env,
@@ -1063,6 +1068,7 @@ test('bitcaster-cli auto-starts default local daemon when RPC is unavailable', a
       { env },
     )
 
+    if (version < 18) predecessorProfile(home, version)
     const result = await execFileAsync(
       process.execPath,
       [
@@ -1088,7 +1094,7 @@ test('bitcaster-cli auto-starts default local daemon when RPC is unavailable', a
     if (daemonPid) await terminateProcess(daemonPid)
     await rm(home, { recursive: true, force: true })
   }
-})
+}
 
 test('bitcaster-cli daemon stop refuses a stale pid file when process start time differs', async () => {
   const home = await mkdtemp(join(tmpdir(), 'bitcaster-cli-stale-pid-'))
@@ -1729,6 +1735,7 @@ test('bitcaster-cli config list does not rewrite already sanitized config', asyn
       assetMonitoringEnabled: { value: false, source: 'file' },
       autoRetireResolvedConditionInventory: { value: false, source: 'file' },
       recoveryIndexRealm: { value: 'bitcaster-production', source: 'default' },
+      bitcoinNetwork: { value: 'bitcoin', source: 'default' },
       tradeNotes: { value: 'on', source: 'default' },
     })
     const after = await stat(configPath)

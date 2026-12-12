@@ -285,6 +285,9 @@ export type DaemonCommand =
       method: 'wallet.send'
       params: { amountMsat: number; mintUrl?: string; operationId?: string }
     }
+  | { method: 'wallet.onchain.deposit'; params: { amountSat: number } }
+  | { method: 'wallet.onchain.show'; params: { quoteRecordId: string } }
+  | { method: 'wallet.onchain.recover'; params: { quoteId: string; counterStart?: number } }
   | { method: 'wallet.invoice.create'; params: { amountMsat: number } }
   | { method: 'wallet.invoice.show'; params: { quoteRecordId: string } }
   | { method: 'wallet.invoice.hide'; params: { quoteRecordId: string } }

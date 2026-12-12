@@ -79,6 +79,7 @@ import {
   createMarketViaEngine,
   conditionIdFromMarketId,
   isKind89NostrEvent,
+  NUT20_QUOTE_KEY_COUNTER_MAX,
   parseMarketOutcomes,
   validateMarketCreateEngineUrl,
   type CreateMarketOutcome,
@@ -133,7 +134,7 @@ import { signNativeTradeComment, signNativeTradeNote } from './nostrAuth.ts'
 import { CompleteSetSplitRefusedError, splitWalletCompleteSet } from './completeSetConversion.ts'
 import { composeStartupCustodyRecovery, outgoingCashuRecoveryStatus } from './startupRecovery.ts'
 import type { ManualCustodyRecoveryStatus } from './startupRecovery.ts'
-import type { NativeLightningOps } from './nativeLightningOps.ts'
+import { OnchainDepositError, type NativeLightningOps } from './nativeLightningOps.ts'
 import type { DaemonRecoveryIndexStatus } from './daemonRecoveryIndex.ts'
 import {
   NativeMintPaymentAmountError,
@@ -1045,6 +1046,9 @@ async function dispatchCommand(
     case 'wallet.pay.execute':
     case 'wallet.pay.status':
       return dispatchNativeWalletPayment(command, deps)
+    case 'wallet.onchain.deposit':
+    case 'wallet.onchain.recover':
+    case 'wallet.onchain.show':
     case 'wallet.invoice.create':
     case 'wallet.invoice.show':
     case 'wallet.invoice.hide':
@@ -2570,6 +2574,7 @@ function requiresReadyCustody(method: DaemonCommand['method']): boolean {
     method === 'wallet.send' ||
     method === 'wallet.pay.quote' ||
     method === 'wallet.pay.execute' ||
+    method === 'wallet.onchain.deposit' ||
     method === 'wallet.invoice.create' ||
     method === 'wallet.invoice.replace' ||
     method === 'wallet.splitCompleteSet' ||
@@ -2674,6 +2679,9 @@ type NativeLightningInvoiceCommand = Extract<
   DaemonCommand,
   {
     method:
+      | 'wallet.onchain.deposit'
+      | 'wallet.onchain.show'
+      | 'wallet.onchain.recover'
       | 'wallet.invoice.create'
       | 'wallet.invoice.show'
       | 'wallet.invoice.hide'
@@ -2686,6 +2694,8 @@ async function dispatchNativeLightningInvoice(
   deps: DispatchDependencies,
 ): Promise<DaemonResponse> {
   if (!isValidNativeLightningInvoiceParams(command.method, command.params as unknown)) {
+    if (command.method.startsWith('wallet.onchain.'))
+      return { ok: false, error: 'Invalid on-chain deposit request' }
     return invalidNativeLightningInvoiceRequest()
   }
 
@@ -2697,6 +2707,21 @@ async function dispatchNativeLightningInvoice(
 
   try {
     switch (command.method) {
+      case 'wallet.onchain.show':
+      case 'wallet.onchain.deposit':
+      case 'wallet.onchain.recover': {
+        if (!ops.onchain) throw new Error('Unavailable')
+        if (command.method === 'wallet.onchain.show') {
+          const result = await ops.onchain.show(command.params.quoteRecordId)
+          return result ? { ok: true, result } : { ok: false, error: 'Deposit not found' }
+        }
+        const result =
+          command.method === 'wallet.onchain.deposit'
+            ? await ops.onchain.deposit(command.params.amountSat)
+            : await ops.onchain.recover(command.params.quoteId, command.params.counterStart)
+        deps.triggerCustodyRecovery?.()
+        return { ok: true, result }
+      }
       case 'wallet.invoice.create': {
         const invoice = await ops.createInvoice(command.params.amountMsat)
         deps.triggerCustodyRecovery?.()
@@ -2721,6 +2746,9 @@ async function dispatchNativeLightningInvoice(
     }
   } catch (error) {
     if (error instanceof NativeMintPaymentAmountError) return nativeMintPaymentAmountFailure(error)
+    if (error instanceof OnchainDepositError) return { ok: false, error: error.message }
+    if (command.method.startsWith('wallet.onchain.'))
+      return { ok: false, error: 'On-chain deposit failed. Check the saved quote before retrying.' }
     return {
       ok: false,
       code: 'invoice-operation-failed',
@@ -2735,8 +2763,21 @@ function isValidNativeLightningInvoiceParams(
 ): boolean {
   if (!isRpcRecord(value)) return false
   switch (method) {
+    case 'wallet.onchain.deposit':
+      return isPositiveSafeMsat(value.amountSat) && Number.isSafeInteger(value.amountSat * 1000)
+    case 'wallet.onchain.recover':
+      const { counterStart: start = 0 } = value
+      return (
+        typeof value.quoteId === 'string' &&
+        !!value.quoteId.trim() &&
+        typeof start === 'number' &&
+        Number.isInteger(start) &&
+        start >= 0 &&
+        start <= NUT20_QUOTE_KEY_COUNTER_MAX
+      )
     case 'wallet.invoice.create':
       return isPositiveSafeMsat(value.amountMsat)
+    case 'wallet.onchain.show':
     case 'wallet.invoice.show':
     case 'wallet.invoice.hide':
       return isNativeInvoiceRecordId(value.quoteRecordId)
@@ -3895,6 +3936,9 @@ function requiresApplicationSigner(method: DaemonCommand['method']): boolean {
     case 'wallet.request.list':
     case 'wallet.request.recover':
     case 'wallet.send':
+    case 'wallet.onchain.deposit':
+    case 'wallet.onchain.recover':
+    case 'wallet.onchain.show':
     case 'wallet.invoice.create':
     case 'wallet.invoice.show':
     case 'wallet.invoice.hide':

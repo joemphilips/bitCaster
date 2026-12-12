@@ -1617,6 +1617,41 @@ function registerWalletCommand(program: Command): void {
       )
     })
 
+  const chain = wallet.command('onchain').description('Deposit on-chain Bitcoin.')
+  chain
+    .command('deposit')
+    .requiredOption('--amount <sat>')
+    .allowExcessArguments(false)
+    .action(async ({ amount }) => {
+      const params = { amountSat: parseSafeIntegerOption('amount')(amount) }
+      const method = 'wallet.onchain.deposit'
+      if (globalDryRun) return printDryRun(method, params)
+      await printDaemonResult(callDaemon({ method, params }))
+    })
+  chain
+    .command('recover')
+    .requiredOption('--quote <id>')
+    .option(
+      '--counter-start <n>',
+      'First of 1000 quote keys to scan (default 0)',
+      parseSafeNonNegativeIntegerOption('counter start'),
+    )
+    .allowExcessArguments(false)
+    .action(async ({ quote, counterStart }) => {
+      const params = { quoteId: requiredArg(quote, 'quote'), counterStart }
+      const method = 'wallet.onchain.recover'
+      if (globalDryRun) return printDryRun(method, params)
+      await printDaemonResult(callDaemon({ method, params }))
+    })
+  chain
+    .command('show <quoteRecordId>')
+    .allowExcessArguments(false)
+    .action(async (quoteRecordId) => {
+      await printDaemonResult(
+        callDaemon({ method: 'wallet.onchain.show', params: { quoteRecordId } }),
+      )
+    })
+
   const invoice = wallet
     .command('invoice')
     .description('Create and manage durable native BOLT11 invoices.')

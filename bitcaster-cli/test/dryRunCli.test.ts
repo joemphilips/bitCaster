@@ -41,6 +41,7 @@ const READ_DAEMON_METHODS = new Set([
   'wallet.portfolio',
   'wallet.assets',
   'wallet.backup.status',
+  'wallet.onchain.show',
   'wallet.invoice.show',
   'wallet.pay.status',
   'wallet.operations',
@@ -385,6 +386,14 @@ const SUPPORTED: Record<string, { args: Args; method: string }> = {
     args: (files) => ['wallet', 'backup', 'delete', '--wallet-seed-hex-file', files.seed],
     method: 'wallet.backup.delete',
   },
+  'wallet onchain deposit': {
+    args: () => ['wallet', 'onchain', 'deposit', '--amount', '25'],
+    method: 'wallet.onchain.deposit',
+  },
+  'wallet onchain recover': {
+    args: () => ['wallet', 'onchain', 'recover', '--quote', 'id'],
+    method: 'wallet.onchain.recover',
+  },
   'wallet invoice create': {
     args: () => ['wallet', 'invoice', 'create', '--amount-msat', '1000'],
     method: 'wallet.invoice.create',
@@ -543,6 +552,7 @@ const READ_ONLY: Record<string, Args> = {
   'wallet portfolio': () => ['wallet', 'portfolio'],
   'wallet assets': () => ['wallet', 'assets'],
   'wallet backup status': () => ['wallet', 'backup', 'status'],
+  'wallet onchain show': () => ['wallet', 'onchain', 'show', RECORD_ID],
   'wallet invoice show': () => ['wallet', 'invoice', 'show', RECORD_ID],
   'wallet pay status': () => ['wallet', 'pay', 'status', `wallet-melt:${RECORD_ID}`],
   'wallet operations': () => ['wallet', 'operations'],

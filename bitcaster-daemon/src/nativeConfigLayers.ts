@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { normalizeEndpointUrl } from './endpoint.ts'
 import {
+  bitcoinNetwork,
   DEFAULT_ENGINE_URL,
   DEFAULT_MINT_URL,
   DEFAULT_RECOVERY_INDEX_REALM,
@@ -30,6 +31,7 @@ export type NativeSettingSource = 'default' | 'file' | 'environment' | 'option'
 
 export interface NativeSettingValues {
   readonly engineUrl: string
+  readonly bitcoinNetwork: ReturnType<typeof bitcoinNetwork>
   readonly mintUrl: string
   readonly assetMonitoringEnabled: boolean
   readonly autoRetireResolvedConditionInventory: boolean
@@ -74,6 +76,13 @@ const TABLE: { readonly [K in NativeSettingKey]: NativeSettingRow<K> } = {
     defaultValue: DEFAULT_ENGINE_URL,
     fromFile: (config) => config.daemon.engineUrl,
     parse: (text, key) => normalizeEndpointUrl(text, key),
+  },
+  bitcoinNetwork: {
+    valueName: '<network>',
+    description: 'Mint network (bitcoin, testnet, signet, regtest)',
+    defaultValue: 'bitcoin',
+    fromFile: (config) => config.daemon.bitcoinNetwork,
+    parse: bitcoinNetwork,
   },
   mintUrl: {
     valueName: '<url>',
@@ -290,6 +299,7 @@ export function applyNativeSettingOverrides(
       ...config,
       daemon: {
         ...config.daemon,
+        bitcoinNetwork: overrides.bitcoinNetwork ?? config.daemon.bitcoinNetwork,
         ...(overrides.engineUrl === undefined ? {} : { engineUrl: overrides.engineUrl }),
         // The selected mint is always a configured mint.
         ...(mintUrl === undefined

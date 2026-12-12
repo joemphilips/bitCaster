@@ -1,8 +1,15 @@
+import { predecessorProfile } from './support/predecessorProfile.ts'
 import assert from 'node:assert/strict'
-import { mkdir, writeFile, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, writeFile, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync } from 'node:sqlite'
+import { DAEMON_PROFILE_DATABASE } from '../src/profileSchema.ts'
+import {
+  upgradeDaemonProfileSchema,
+  upgradeOpenProfileDatabase,
+} from '../src/profileSchemaUpgrade.ts'
+import { assertDaemonProfileStorageComplete } from '../src/profile.ts'
 import test from 'node:test'
 import {
   Amount,
@@ -155,11 +162,79 @@ test('offline seed recovery refuses target-first reserved and locked proofs befo
   }
 })
 
-test('offline seed recovery scans and commits a clean profile', async () => {
+for (const version of [16, 17]) {
+  testUpgradeLock(version, false)
+  testUpgradeLock(version, true)
+}
+
+function testUpgradeLock(version: number, partial: boolean) {
+  const stage = partial ? 'after the first checkpoint write' : 'before checkpoint'
+  test(`upgrade lock recovers schema 18 in WAL over schema ${version} ${stage}`, async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), 'bitcaster-upgrade-wal-'))
+    t.after(() => removeRecoveryTemp(directory))
+    await bootstrap(directory, '04'.repeat(64))
+    predecessorProfile(directory, version)
+    const path = join(directory, DAEMON_PROFILE_DATABASE)
+    const db = new DatabaseSync(path)
+    t.after(() => {
+      if (db.isOpen) db.close()
+    })
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0')
+    // Pin the old pages so the commit succeeds but its checkpoint cannot finish.
+    const reader = new DatabaseSync(path, { readOnly: true })
+    try {
+      reader.exec('BEGIN; SELECT * FROM profile_schema_marker')
+      assert.throws(() => upgradeOpenProfileDatabase(db), /checkpoint/)
+    } finally {
+      reader.close()
+    }
+    assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 18)
+    const main = await readFile(path)
+    assert.equal(main.readUInt32BE(60), version)
+    if (partial) {
+      db.exec('INSERT INTO daemon_nut20_counters SELECT wallet_scope_id, 7 FROM daemon_profile')
+      const wal = await readFile(`${path}-wal`)
+      db.close()
+      // Reproduce a crash after SQLite wrote page one, leaving all later pages untouched.
+      const checkpointed = await readFile(path)
+      const pageSize = wal.readUInt32BE(8)
+      checkpointed.copy(main, 0, 0, pageSize)
+      await writeFile(path, main)
+      await writeFile(`${path}-wal`, wal, { mode: 0o600 })
+    }
+    await withDaemonHome(directory, async () => {
+      if (partial) await assert.rejects(acquireDaemonRunLock(), { reason: 'sqlite-corrupt' })
+      const lock = await acquireDaemonRunLock(true)
+      try {
+        if (partial) {
+          await assert.rejects(assertDaemonProfileStorageComplete(), { reason: 'sqlite-corrupt' })
+        }
+        assert.equal(await upgradeDaemonProfileSchema(directory), 'current')
+        assert.equal((await readFile(path)).readUInt32BE(60), 18)
+        await assertDaemonProfileStorageComplete()
+        if (partial) {
+          await withDatabase(directory, (database) => {
+            assert.equal(database.prepare('SELECT next FROM daemon_nut20_counters').get()?.next, 7)
+          })
+        }
+      } finally {
+        await lock.release()
+      }
+    })
+  })
+}
+
+for (const version of [16, 17, 18]) {
+  test(`offline seed recovery scans and commits a clean schema ${version} profile`, () =>
+    recoverCleanProfile(version))
+}
+
+async function recoverCleanProfile(version: number) {
   const directory = await mkdtemp(join(tmpdir(), 'bitcaster-offline-recovery-clean-'))
   try {
     const walletSeedHex = '04'.repeat(64)
     await bootstrap(directory, walletSeedHex)
+    if (version < 18) predecessorProfile(directory, version)
     const seedPath = await writeSeedFile(directory, walletSeedHex)
     await withDaemonHome(directory, async () => {
       const result = await runOfflineDaemonSeedRecovery({
@@ -186,7 +261,7 @@ test('offline seed recovery scans and commits a clean profile', async () => {
   } finally {
     await removeRecoveryTemp(directory)
   }
-})
+}
 
 test('offline recovery imports only unspent change after operation and proof payload loss', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'bitcaster-offline-recovery-high-water-'))

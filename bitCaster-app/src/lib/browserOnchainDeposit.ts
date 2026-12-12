@@ -1,6 +1,5 @@
 import Dexie from "dexie";
 import {
-  isMintOperationError,
   type CounterSource,
   type MintQuoteOnchainResponse,
   type OperationCounters,
@@ -15,6 +14,7 @@ import {
 } from "@bitcaster/client-sdk/durableOnchainMintQuote";
 import {
   hydrateDurableWalletMintPreview,
+  restoreSignedMintOutputs,
   serializeDurableWalletMintOperation,
   toDurableCustodyProofOperationInput,
   type DurableWalletOutputData,
@@ -24,6 +24,7 @@ import type { MintPaymentLimits } from "@bitcaster/client-sdk/mintPaymentLimits"
 import { requireNut20QuoteKeyCounter } from "@bitcaster/client-sdk/nut20QuoteKey";
 import {
   checkOnchainDeposits,
+  isMintRefusal,
   mintOnchainDeposit,
   openOnchainDeposit,
   recoverOnchainDepositByQuoteId,
@@ -344,49 +345,7 @@ export async function restoreSignedOnchainMintOutputs(
       keysetId,
     },
   });
-  const requested = new Map(
-    preview.outputData.map((output) => [output.blindedMessage.B_, output] as const),
-  );
-  if (requested.size !== preview.outputData.length) {
-    throw new Error("mint restore request repeats an output");
-  }
-  // cashu-ts refuses an answer without paired output and signature lists.
-  const response = await wallet.mint.restore({
-    outputs: preview.outputData.map((output) => output.blindedMessage),
-  });
-  const signatures = new Map<string, (typeof response.signatures)[number]>();
-  response.outputs.forEach((answered, index) => {
-    const output = requested.get(answered.B_);
-    if (output === undefined) throw new Error("mint restore answers an output it was not asked");
-    if (signatures.has(answered.B_)) throw new Error("mint restore answers one output twice");
-    if (
-      answered.id !== output.blindedMessage.id ||
-      !answered.amount.equals(output.blindedMessage.amount)
-    ) {
-      throw new Error("mint restore answer conflicts with the requested output");
-    }
-    signatures.set(answered.B_, response.signatures[index]!);
-  });
-  if (signatures.size === 0) return [];
-  const keyset = wallet.getKeyset(keysetId);
-  if (keyset.unit !== input.unit || !keyset.verify()) {
-    throw new Error("mint restore keyset is invalid");
-  }
-  // `toProof` refuses a signature of another keyset or another amount.
-  return preview.outputData.flatMap((output) => {
-    const signature = signatures.get(output.blindedMessage.B_);
-    return signature === undefined ? [] : [output.toProof(signature, keyset)];
-  });
-}
-
-/**
- * A definitive answer of the mint: a NUT error code, or a keyset refusal that cashu-ts turns
- * into `StaleKeysetError`. A missing answer is not a refusal.
- */
-function isMintRefusal(error: unknown): boolean {
-  return (
-    isMintOperationError(error) || (error instanceof Error && error.name === "StaleKeysetError")
-  );
+  return restoreSignedMintOutputs(wallet, input.unit, preview.outputData);
 }
 
 /**

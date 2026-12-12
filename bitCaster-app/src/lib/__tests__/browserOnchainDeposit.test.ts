@@ -409,6 +409,17 @@ describe("on-chain restore port", { timeout: FUNDS_TEST_TIMEOUT_MS }, () => {
     );
   });
 
+  it.each([202, null])("rejects empty status %s despite a concurrent 200", async (status) => {
+    const h = await harness();
+    const input = restoreInput(await preparedOutputs(h, 3000));
+    h.intercept.status = status;
+    h.intercept.restore = async () => {
+      await h.wallet.mint.getKeys();
+      return { outputs: [], signatures: [] };
+    };
+    await expect(restoreSignedOnchainMintOutputs(h.wallet, input)).rejects.toThrow();
+  });
+
   it("throws on a malformed or a failed restore answer instead of reporting no signature", async () => {
     const h = await harness();
     const outputs = await preparedOutputs(h, 3_000);
@@ -449,6 +460,7 @@ async function harness() {
     nowUnixSeconds: NOW_MS / 1_000,
   });
   const intercept: {
+    status?: number | null;
     restore: ((body: unknown) => unknown) | null;
     afterQuote: (() => void) | null;
   } = { restore: null, afterQuote: null };
@@ -456,6 +468,9 @@ async function harness() {
   const customRequest = async <T>(args: RequestOptions): Promise<T> => {
     const path = new URL(args.endpoint).pathname;
     if (path === "/v1/restore" && intercept.restore !== null) {
+      const { status = 200 } = intercept;
+      if (status)
+        args.onResponseMeta?.({ endpoint: args.endpoint, status, headers: new Headers() });
       return intercept.restore(args.requestBody) as T;
     }
     const answer = await fake.customRequest<T>(args);
