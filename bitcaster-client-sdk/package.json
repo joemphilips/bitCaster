@@ -468,6 +468,10 @@
       "types": "./dist/passkeyVault.d.ts",
       "import": "./dist/passkeyVault.js"
     },
+    "./passkeyVaultStore": {
+      "types": "./dist/passkeyVaultStore.d.ts",
+      "import": "./dist/passkeyVaultStore.js"
+    },
     "./proofUnit": {
       "types": "./dist/proofUnit.d.ts",
       "import": "./dist/proofUnit.js"
