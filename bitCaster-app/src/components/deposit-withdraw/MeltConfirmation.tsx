@@ -4,6 +4,17 @@ import { formatAmount } from "@/lib/formatAmount";
 
 const formatSats = (sats: number) => formatAmount(Math.round(sats * 1_000), "sat");
 
+export function MintFeeRow({ inputFeeMsat }: { inputFeeMsat: number }) {
+  const { t } = useTranslation();
+  if (inputFeeMsat === 0) return null;
+  return (
+    <div className="flex items-center justify-between gap-4">
+      <span className="text-sm text-slate-400">{t("trade.mintFee")}</span>
+      <span className="font-mono text-sm text-white">{formatAmount(inputFeeMsat, "sat")}</span>
+    </div>
+  );
+}
+
 interface MeltConfirmationProps {
   amountSats: number;
   feeSats: number;
@@ -69,6 +80,7 @@ export function MeltConfirmation({
               {t("deposit.upToAmount", { amount: formatSats(feeSats) })}
             </span>
           </div>
+          <MintFeeRow inputFeeMsat={inputFeeMsat} />
           <div className="border-t border-slate-700 pt-4 flex justify-between items-center">
             <span className="text-base font-semibold text-white">
               {t("deposit.totalEstimated")}

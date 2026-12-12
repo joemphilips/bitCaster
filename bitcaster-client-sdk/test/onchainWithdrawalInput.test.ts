@@ -70,6 +70,7 @@ test('distinguishes incomplete addresses and amounts from malformed destinations
     p2wsh,
     p2wsh.toUpperCase(),
     'bitcoin:' + P2WPKH + '?amount=0.1',
+    `bitcoin:${P2WPKH}?amount=0.000%31`,
     `bitcoin:${P2WPKH}?amount=21000000.0`,
   ]) {
     assert.ok(destination(address, 'bitcoin').ok)
@@ -83,6 +84,18 @@ test('distinguishes incomplete addresses and amounts from malformed destinations
   }
   for (const text of ['zz', 'bc1qi', 'tb1q', '10', P2PKH.slice(0, -1) + '3']) {
     assert.equal(incompleteOnchainDestination(text, 'bitcoin'), false, text)
+  }
+})
+
+test('reports impossible decimal amounts and checksum endings while typing', () => {
+  for (const amount of ['x', '%78', '1.2%2E', '1e-3', '%25']) {
+    const uri = `bitcoin:${P2WPKH}?amount=${amount}`
+    assert.equal(incompleteOnchainDestination(uri, 'bitcoin'), false, uri)
+  }
+  for (const address of [TB_P2WSH, TB_P2TR]) {
+    const badPrefix = address.slice(0, -2) + 'q'
+    assert.equal(incompleteOnchainDestination(badPrefix, 'testnet'), false, badPrefix)
+    assert.equal(incompleteOnchainDestination(badPrefix + 'q', 'testnet'), false)
   }
 })
 

@@ -3,6 +3,7 @@ import { Bitcoin, Check, Copy, Loader2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { formatAmount } from "@/lib/formatAmount";
 import type { OnchainWithdrawalConfirmation } from "@/hooks/useOnchainWithdrawal";
+import { MintFeeRow } from "./MeltConfirmation";
 
 /**
  * The fee and the total of an on-chain withdrawal before the user confirms
@@ -91,6 +92,7 @@ export function OnchainMeltConfirmation({
               })}
             </div>
           )}
+          <MintFeeRow inputFeeMsat={selected.inputFeeMsat} />
           <div className="flex items-center justify-between gap-4 border-t border-slate-700 pt-4">
             <span className="text-base font-semibold text-white">{t("deposit.total")}</span>
             <span
