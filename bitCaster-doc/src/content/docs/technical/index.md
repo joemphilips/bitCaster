@@ -543,6 +543,28 @@ If the local record is missing, the daemon searches up to 1,000 NUT-20 quote
 keys from the same wallet seed. `--counter-start` sets the first counter (default `0`).
 If counters 0 to 999 give no match, try `--counter-start 1000`.
 
+### Withdraw bitcoin on-chain
+
+```bash
+bitcaster wallet onchain withdraw --address <address or BIP21> --amount <sat> [--fee <index>]
+bitcaster wallet pay status <operationId>
+```
+
+Use a Bitcoin address or a BIP21 `bitcoin:` URI. The daemon rejects an address that does not match `--bitcoin-network`.
+Specify a positive amount in whole sats. If the URI includes an amount, the two amounts must match.
+
+If the mint offers only one fee option, the CLI selects it automatically.
+If the mint offers more than one option, you must specify `--fee`.
+If you omit `--fee` in this case, the CLI writes `result.feeOptions` to `stdout` and stops before payment.
+Run `withdraw` again with one of the listed `feeIndex` values for `--fee`.
+Before payment, the CLI writes `feeOptions`, `feeIndex`, `feeReserveMsat`, `totalWalletDebitMsat`, and `operationId` to `stderr`.
+
+Save `operationId`. Use `wallet pay status` to read the local record.
+While `state` is `pending`, the wallet keeps the ecash in reserve. Do not repeat the withdrawal.
+After a restart, the daemon checks the same melt quote automatically.
+After broadcast, the status can include `outpoint`. It gives the transaction ID and the output index (`txid:vout`).
+Only `paid` confirms payment. If `state` is `unpaid`, the wallet releases the ecash.
+
 ### Receive payment requests
 
 Use `wallet request create` to save an amountless msat request for the configured mint.
