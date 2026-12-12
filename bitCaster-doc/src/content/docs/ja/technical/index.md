@@ -547,6 +547,28 @@ bitcaster wallet onchain recover --quote <quoteId> [--counter-start <n>]
 `--counter-start` は最初のカウンターを指定します（既定値は `0`）。
 0 から 999 までに一致する鍵がなければ、`--counter-start 1000` を試してください。
 
+### オンチェーンで bitcoin を出金する
+
+```bash
+bitcaster wallet onchain withdraw --address <address or BIP21> --amount <sat> [--fee <index>]
+bitcaster wallet pay status <operationId>
+```
+
+Bitcoin アドレスまたは BIP21 の `bitcoin:` URI を使ってください。デーモンは `--bitcoin-network` の設定に合わないアドレスを拒否します。
+金額は sats 単位で正の整数を指定してください。URI に金額があれば、その金額と一致する必要があります。
+
+ミントが提示する手数料の選択肢が 1 つだけなら、CLI が自動で選びます。
+選択肢が複数ある場合は `--fee` が必須です。
+省略すると、CLI は `result.feeOptions` を標準出力（`stdout`）に表示し、支払い前に終了します。
+一覧から `feeIndex` の値を 1 つ選び、`--fee` に指定して `withdraw` を再実行してください。
+支払いの前に、CLI は `feeOptions`、`feeIndex`、`feeReserveMsat`、`totalWalletDebitMsat`、`operationId` を標準エラー出力（`stderr`）に書き出します。
+
+`operationId` を保存してください。`wallet pay status` でローカルの記録を確認できます。
+`state` が `pending` の間、ウォレットは ecash を確保したままにします。同じ出金を再実行しないでください。
+デーモンは再起動後も、同じ出金の見積もりを自動で確認します。
+ブロードキャスト後は、状態の確認時に `outpoint` が返ることがあります。これはトランザクション ID と出力番号（`txid:vout`）を示します。
+支払いが確定するのは `paid` の場合だけです。`state` が `unpaid` になると、ウォレットは ecash の確保を解除します。
+
 ### 支払いリクエストで受け取る
 
 `wallet request create` は、設定済みミント向けに、金額を固定しない msat のリクエストを保存します。
