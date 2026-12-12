@@ -4,6 +4,8 @@ import { Loader2, X } from "lucide-react";
 import { SeedWordGrid } from "./SeedWordGrid";
 import { NativeDialog } from "./NativeDialog";
 import { CliCommandText } from "./CliCommandText";
+import { PasskeyRestore } from "./PasskeyRestore";
+import { usePasskeyOffer } from "@/hooks/usePasskeyBackup";
 import type { WalletReplacementWarning } from "@/stores/wallet";
 
 import { validate, validateWord } from "@/lib/bip39";
@@ -51,7 +53,9 @@ export function WalletSetupModal({
           ? t("wallet.seedphraseChecksumError")
           : null;
   const seedPhraseIsValid = hasSeedPhraseInput && !seedPhraseError;
-  const canDismiss = mode !== "replace" || !isCreating;
+  const passkeys = usePasskeyOffer();
+  const [restoring, setRestoring] = useState(false);
+  const canDismiss = (mode !== "replace" || !isCreating) && !restoring;
 
   return (
     <NativeDialog
@@ -113,7 +117,7 @@ export function WalletSetupModal({
                 <>
                   <button
                     onClick={onCreateNew}
-                    disabled={isCreating}
+                    disabled={isCreating || restoring}
                     className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     {isCreating && !showImport && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -126,6 +130,16 @@ export function WalletSetupModal({
                   >
                     {t("wallet.importExistingWallet")}
                   </button>
+                  {/* A passkey restores a seed only on a device with no seed. */}
+                  {passkeys && (
+                    <PasskeyRestore
+                      label={t("passkey.restore.start")}
+                      emphasis="secondary"
+                      disabled={isCreating}
+                      onRestored={onClose}
+                      onRestoringChange={setRestoring}
+                    />
+                  )}
                 </>
               )}
 

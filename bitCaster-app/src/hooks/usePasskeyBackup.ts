@@ -38,11 +38,17 @@ export interface PasskeyFailureView extends PasskeyFailure {
 /** The settled offers, so that a later dialog shows its control at once. */
 const settledOffers = new WeakMap<PasskeyRuntime, boolean>();
 
-/** True when this browser offers passkeys (ADR-058 decision 9). */
-export function usePasskeyOffer(): boolean {
+/**
+ * True when this browser offers passkeys (ADR-058 decision 9). Before the
+ * offer settles, `whileUnknown` gives the value for a supported browser, so
+ * that a layout that the offer changes does not change after its first view.
+ */
+export function usePasskeyOffer(whileUnknown = false): boolean {
   const runtime = browserPasskeyRuntime();
   const [offered, setOffered] = useState(() =>
-    runtime === null ? false : (settledOffers.get(runtime) ?? false),
+    runtime === null
+      ? false
+      : (settledOffers.get(runtime) ?? (whileUnknown && runtime.ceremonies.supported)),
   );
   useEffect(() => {
     if (runtime === null) return;

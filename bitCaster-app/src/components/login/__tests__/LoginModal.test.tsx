@@ -6,12 +6,16 @@ import { generateSecretKey } from "nostr-tools/pure";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decodePrivateNostrSignerKey } from "@bitcaster/client-sdk";
 import i18n from "@/i18n";
+import type { PasskeyRuntime } from "@/lib/browserPasskeyRuntime";
 import { guardStoredNostrIdentity } from "@/lib/identityOps";
 import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { useSettingsStore, type NostrIdentityState } from "@/stores/settings";
 import { installTestLockManager } from "@/test/webLocks";
 import { LoginModal } from "../LoginModal";
 import { LOGIN_METHODS, type LoginMethod, type LoginStepProps } from "../loginMethods";
+
+const passkeys = vi.hoisted(() => ({ runtime: null as unknown }));
+vi.mock("@/lib/browserPasskeyRuntime", () => ({ browserPasskeyRuntime: () => passkeys.runtime }));
 
 // The app entry installs the identity guard at start.
 guardStoredNostrIdentity();
@@ -107,7 +111,12 @@ const TEST_METHOD: LoginMethod = {
 };
 const HIDDEN_METHOD: LoginMethod = { ...TEST_METHOD, id: "test-hidden", isAvailable: () => false };
 
-/** Nostr is the only default method, so the dialog opens its step at once. */
+/** A browser with WebAuthn. `offer` settles whether it offers passkeys. */
+function setPasskeys(offer: Promise<boolean>) {
+  passkeys.runtime = { ceremonies: { supported: true }, offer } as unknown as PasskeyRuntime;
+}
+
+/** Without passkeys, Nostr is the only default method, so the dialog opens its step at once. */
 function nostrStep() {
   return screen.getByRole("dialog", { name: "Log in with Nostr" });
 }
@@ -132,6 +141,7 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
   window.localStorage.clear();
   locks = installTestLockManager();
+  passkeys.runtime = null;
   setIdentity(LOGGED_OUT);
   setExtension(false);
   nostrNetwork.loginWithExtension.mockClear();
@@ -151,10 +161,10 @@ afterEach(() => {
 
 describe("LoginModal method list", () => {
   it("opens the step of the only available method at once", () => {
-    expect(LOGIN_METHODS.map((method) => method.id)).toEqual(["nostr"]);
+    expect(LOGIN_METHODS.map((method) => method.id)).toEqual(["nostr", "passkey"]);
     renderModal([...LOGIN_METHODS, HIDDEN_METHOD]);
 
-    // No method list and no back button: the login choices, then account creation.
+    // No method list and no back button: the login choices, then account creation below the step.
     expect(buttonNames(nostrStep())).toEqual([
       "Close",
       "Show key",
@@ -168,10 +178,12 @@ describe("LoginModal method list", () => {
     renderModal([...LOGIN_METHODS, TEST_METHOD, HIDDEN_METHOD]);
 
     const list = screen.getByRole("dialog", { name: "Log in" });
+    // Account creation is below the methods.
     expect(buttonNames(list)).toEqual([
       "Close",
       "Continue with Nostr",
       "Continue with a test method",
+      "Create account",
     ]);
     // Only the main login method is primary. The other methods use the outline.
     expect(within(list).getByRole("button", { name: "Continue with Nostr" })).toHaveClass(
@@ -184,6 +196,8 @@ describe("LoginModal method list", () => {
     fireEvent.click(within(list).getByRole("button", { name: "Continue with Nostr" }));
     const step = nostrStep();
     expect(within(step).getByRole("heading", { name: "Log in with Nostr" })).toHaveFocus();
+    // A Nostr step that the user chose has no create row.
+    expect(within(step).queryByRole("button", { name: "Create account" })).not.toBeInTheDocument();
     fireEvent.click(within(step).getByRole("button", { name: "Back" }));
 
     expect(screen.getByRole("dialog", { name: "Log in" })).toBeInTheDocument();
@@ -194,12 +208,60 @@ describe("LoginModal method list", () => {
     await i18n.changeLanguage("ja");
     renderModal([...LOGIN_METHODS, TEST_METHOD]);
 
-    expect(screen.getByRole("dialog", { name: "ログイン" })).toBeInTheDocument();
+    const list = screen.getByRole("dialog", { name: "ログイン" });
+    expect(within(list).getByText("Nostrアカウントをお持ちでない場合")).toBeInTheDocument();
+    expect(within(list).getByRole("button", { name: "アカウントを作成" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Nostrで続ける" }));
     const step = screen.getByRole("dialog", { name: "Nostrでログイン" });
     expect(within(step).getByRole("button", { name: "秘密鍵でログイン" })).toBeInTheDocument();
-    expect(within(step).getByRole("button", { name: "アカウントを作成" })).toBeInTheDocument();
+    expect(
+      within(step).queryByRole("button", { name: "アカウントを作成" }),
+    ).not.toBeInTheDocument();
     expect(within(step).getByRole("button", { name: "戻る" })).toBeInTheDocument();
+  });
+
+  it("lists Restore with passkey as an outline method when the browser offers passkeys", async () => {
+    setPasskeys(Promise.resolve(true));
+    renderModal();
+
+    const list = screen.getByRole("dialog", { name: "Log in" });
+    expect(buttonNames(list)).toEqual([
+      "Close",
+      "Continue with Nostr",
+      "Restore with passkey",
+      "Create account",
+    ]);
+    const restore = within(list).getByRole("button", { name: "Restore with passkey" });
+    expect(restore).toHaveClass("border");
+    expect(restore).not.toHaveClass("bg-blue-600");
+
+    fireEvent.click(restore);
+    const step = screen.getByRole("dialog", { name: "Restore with passkey" });
+    // The step has one action. A restore is no account creation.
+    expect(buttonNames(step)).toEqual(["Back", "Close", "Use passkey"]);
+  });
+
+  it("names the passkey method and its step in Japanese", async () => {
+    await i18n.changeLanguage("ja");
+    setPasskeys(Promise.resolve(true));
+    renderModal();
+
+    fireEvent.click(screen.getByRole("button", { name: "パスキーで復元" }));
+
+    const step = screen.getByRole("dialog", { name: "パスキーで復元" });
+    expect(within(step).getByRole("button", { name: "パスキーを使う" })).toBeInTheDocument();
+  });
+
+  it("keeps the method list while the passkey offer is unknown, and opens the Nostr step when the browser offers none", async () => {
+    let settle!: (offered: boolean) => void;
+    setPasskeys(new Promise((resolve) => (settle = resolve)));
+    renderModal();
+
+    expect(screen.getByRole("button", { name: "Restore with passkey" })).toBeInTheDocument();
+    await act(async () => settle(false));
+
+    expect(screen.queryByRole("button", { name: "Restore with passkey" })).not.toBeInTheDocument();
+    expect(nostrStep()).toBeInTheDocument();
   });
 
   it("adds a method with one registry entry and its step", () => {

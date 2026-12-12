@@ -2,7 +2,6 @@ import { useId, useState } from "react";
 import { Eye, EyeOff, Loader2, Plug } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
-  createGeneratedNostrIdentity,
   userConnectNostrSignerMode,
   userConnectNsecIdentity,
   type IdentityActionResult,
@@ -19,14 +18,14 @@ const NOSTR_EXTENSIONS = [
   { name: "Keys.Band", href: "https://keys.band/" },
 ] as const;
 
-type NostrAction = "extension" | "secretKey" | "create";
+type NostrAction = "extension" | "secretKey";
 
 const INPUT =
   "w-full rounded-lg border bg-slate-50 px-3 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-slate-800 dark:text-white dark:placeholder-slate-500";
 const ERROR = "mt-2 text-sm text-red-600 dark:text-red-400";
 
-/** Log in with an extension or a secret key, or create a new local key. */
-export function NostrLoginStep({ login }: LoginStepProps) {
+/** Log in with an extension or a secret key. Account creation is below the login methods. */
+export function NostrLoginStep({ login, busy }: LoginStepProps) {
   const { t } = useTranslation();
   const ids = useId();
   const [pending, setPending] = useState<NostrAction | null>(null);
@@ -40,7 +39,7 @@ export function NostrLoginStep({ login }: LoginStepProps) {
   const secretKeyError = failed === "secretKey";
 
   const run = async (kind: NostrAction, action: () => Promise<IdentityActionResult>) => {
-    if (pending) return;
+    if (busy) return;
     setPending(kind);
     setFailed(null);
     try {
@@ -69,7 +68,7 @@ export function NostrLoginStep({ login }: LoginStepProps) {
           <div className="flex items-center gap-3">
             <button
               type="button"
-              disabled={pending !== null}
+              disabled={busy}
               onClick={() => void run("extension", () => userConnectNostrSignerMode("nip07"))}
               className={PRIMARY_BUTTON}
             >
@@ -192,33 +191,13 @@ export function NostrLoginStep({ login }: LoginStepProps) {
         )}
         <button
           type="submit"
-          disabled={pending !== null || !trimmedKey || (encrypted && !passphrase)}
+          disabled={busy || !trimmedKey || (encrypted && !passphrase)}
           className={`${SECONDARY_BUTTON} mt-3`}
         >
           {spinner("secretKey")}
           {t("login.nostr.secretKeyLogin")}
         </button>
       </form>
-
-      <div className="mt-6 border-t border-slate-200 pt-5 dark:border-slate-700">
-        <p className="mb-3 text-center text-sm text-slate-600 dark:text-slate-400">
-          {t("login.nostr.noAccount")}
-        </p>
-        <button
-          type="button"
-          disabled={pending !== null}
-          onClick={() => void run("create", createGeneratedNostrIdentity)}
-          className={PRIMARY_BUTTON}
-        >
-          {spinner("create")}
-          {t("login.nostr.create")}
-        </button>
-        {failed === "create" && (
-          <p role="alert" className={ERROR}>
-            {t("login.nostr.createFailed")}
-          </p>
-        )}
-      </div>
     </div>
   );
 }

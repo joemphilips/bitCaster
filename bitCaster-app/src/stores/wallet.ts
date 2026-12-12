@@ -23,6 +23,7 @@ import { WALLET_STORAGE_KEY, readPersistedWalletSecrets } from "@/lib/persistedW
 import {
   SecretWriterLockError,
   guardStoredSecrets,
+  holdsSecretWriterLock,
   loadStoredSecrets,
   secretsChangedMessage,
   syncStoredSecrets,
@@ -263,6 +264,60 @@ function walletReplacementRefusalResult(
 function recordBrowserSeedEntry(mnemonic: string): void {
   const scopeId = browserWalletScopeIdFromMnemonic(mnemonic);
   if (scopeId !== null) void recordEnteredBrowserSeed(scopeId).catch(() => undefined);
+}
+
+/**
+ * Store an entered seed on a device with no seed, and start the seed restore
+ * for it (ADR-039). The caller holds the secret writer lock.
+ */
+function enterSeed(
+  mnemonic: string,
+  seedState: Pick<WalletState, "walletBackupState"> &
+    Partial<Pick<WalletState, "walletBackupDialogShownScopeId">>,
+): void {
+  const { walletBackupState, walletBackupDialogShownScopeId } = useWalletStore.getState();
+  const previousSeedState = {
+    mnemonic: useWalletStore.getState().mnemonic,
+    walletBackupState,
+    walletBackupDialogShownScopeId,
+  };
+  try {
+    useWalletStore.setState({ mnemonic, ...seedState });
+  } catch (error) {
+    try {
+      useWalletStore.setState(previousSeedState);
+    } catch {
+      // Zustand resets memory before the synchronous rollback storage write.
+    }
+    throw error;
+  }
+  recordBrowserSeedEntry(mnemonic);
+  activateWalletProfile(mnemonic);
+  requestWalletStoragePersistence(mnemonic);
+}
+
+/**
+ * Store the seed of a passkey vault on a device with no seed (ADR-017
+ * "Restore with passkey"). The caller holds the secret writer lock, and it
+ * checked in the same task that this tab and storage hold no seed. It is a
+ * seed entry, so the seed restore and the index restore run as after a typed
+ * phrase. The seed needs a written backup, and it gets no backup dialog.
+ */
+export function enterPasskeySeed(mnemonic: string): void {
+  if (!holdsSecretWriterLock()) throw new Error("A seed write needs the secret writer lock.");
+  const scopeId = storedSeedScopeId(mnemonic);
+  if (scopeId === null) throw new Error("The passkey vault seed is invalid.");
+  if (
+    useWalletStore.getState().mnemonic.trim() !== "" ||
+    readPersistedWalletSecrets(localStorage).seedWords !== null
+  ) {
+    throw new Error("A passkey restore never replaces a seed.");
+  }
+  _walletCache = new Map();
+  enterSeed(mnemonic, {
+    walletBackupState: "needs_backup",
+    walletBackupDialogShownScopeId: scopeId,
+  });
 }
 
 function walletSecrets(state: Pick<WalletState, "mnemonic">): string {
@@ -540,23 +595,7 @@ export const useWalletStore = create<WalletState>()(
             requestWalletStoragePersistence(mnemonic);
             return { valid: true };
           }
-          const previousSeedState = {
-            mnemonic: get().mnemonic,
-            walletBackupState: get().walletBackupState,
-          };
-          try {
-            set({ mnemonic, walletBackupState: "confirmed" });
-          } catch (error) {
-            try {
-              set(previousSeedState);
-            } catch {
-              // Zustand resets memory before the synchronous rollback storage write.
-            }
-            throw error;
-          }
-          recordBrowserSeedEntry(mnemonic);
-          activateWalletProfile(mnemonic);
-          requestWalletStoragePersistence(mnemonic);
+          enterSeed(mnemonic, { walletBackupState: "confirmed" });
           return { valid: true };
         });
       },
