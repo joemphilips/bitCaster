@@ -579,30 +579,43 @@ function readEntries(
   return Object.freeze(entries)
 }
 
-/** A reader of the CBOR subset of the index: unsigned integers, strings, arrays, and maps. */
-class StrictCborReader {
+export {
+  head as deterministicCborHead,
+  text as deterministicCborText,
+  bytes as deterministicCborBytes,
+}
+
+/**
+ * A strict reader of a deterministic CBOR subset: unsigned integers, strings,
+ * arrays, and maps. `fail` makes the error of a refusal.
+ */
+export class StrictCborReader {
   offset = 0
   private readonly input: Uint8Array
+  private readonly fail: (reason: 'encoding' | 'content') => Error
 
-  constructor(input: Uint8Array) {
+  constructor(
+    input: Uint8Array,
+    fail = (reason: 'encoding' | 'content'): Error => new RecoveryIndexFormatError(reason),
+  ) {
     this.input = input
+    this.fail = fail
   }
 
   /** Read a head of one major type and return its argument. */
   expect(major: number): number {
     const item = this.head()
-    if (item.major !== major) throw content()
+    if (item.major !== major) throw this.fail('content')
     return item.value
   }
 
   text(): string {
-    const length = this.expect(3)
+    const encoded = this.take(this.expect(3))
     try {
       // Keep a leading byte order mark, so that one text has one encoding.
-      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(this.take(length))
-    } catch (error) {
-      if (error instanceof RecoveryIndexFormatError) throw error
-      throw new RecoveryIndexFormatError('encoding')
+      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(encoded)
+    } catch {
+      throw this.fail('encoding')
     }
   }
 
@@ -621,18 +634,18 @@ class StrictCborReader {
     if (additional < 24) return { major, value: additional }
     const size = ARGUMENT_BYTES[additional]
     // 28 to 30 are reserved, and 31 is an indefinite length.
-    if (size === undefined) throw new RecoveryIndexFormatError('encoding')
+    if (size === undefined) throw this.fail('encoding')
     const argument = this.take(size)
     let value = 0n
     for (const byte of argument) value = (value << 8n) | BigInt(byte)
     const minimum = size === 1 ? 24n : 1n << BigInt(4 * size)
-    if (value < minimum) throw new RecoveryIndexFormatError('encoding')
-    if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw content()
+    if (value < minimum) throw this.fail('encoding')
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw this.fail('content')
     return { major, value: Number(value) }
   }
 
   private take(length: number): Uint8Array {
-    if (length > this.input.length - this.offset) throw new RecoveryIndexFormatError('encoding')
+    if (length > this.input.length - this.offset) throw this.fail('encoding')
     const taken = this.input.subarray(this.offset, this.offset + length)
     this.offset += length
     return taken

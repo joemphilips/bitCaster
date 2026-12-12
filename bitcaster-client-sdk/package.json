@@ -464,6 +464,10 @@
       "types": "./dist/recoveryIndexRestore.d.ts",
       "import": "./dist/recoveryIndexRestore.js"
     },
+    "./passkeyVault": {
+      "types": "./dist/passkeyVault.d.ts",
+      "import": "./dist/passkeyVault.js"
+    },
     "./proofUnit": {
       "types": "./dist/proofUnit.d.ts",
       "import": "./dist/proofUnit.js"
