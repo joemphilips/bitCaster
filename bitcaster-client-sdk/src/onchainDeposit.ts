@@ -9,6 +9,7 @@ import {
   createDurableOnchainMintQuote,
   decodeDurableOnchainMintQuote,
   deriveDurableOnchainMintOperationId,
+  deriveDurableOnchainMintQuoteRecordId,
   durableOnchainMintQuoteMintableMsat,
   isReusableDurableOnchainMintQuote,
   markDurableOnchainMintQuoteUnknown,
@@ -28,10 +29,12 @@ import {
   type DurableWalletOutputData,
 } from './durableWalletOperation.ts'
 import type { MintPaymentLimits } from './mintPaymentLimits.ts'
-import { deriveNut20QuoteKey } from './nut20QuoteKey.ts'
+import { createNut20QuoteKeyDeriver, deriveNut20QuoteKey } from './nut20QuoteKey.ts'
 
 /** cashu-ts sends at most 100 quotes in one NUT-29 batch check. */
 export const ONCHAIN_QUOTE_CHECK_BATCH_SIZE_MAX = 100
+/** Recovery by quote ID scans the NUT-20 key counters 0 to 999. */
+export const ONCHAIN_DEPOSIT_RECOVERY_COUNTER_SCAN_MAX = 1_000
 // cdk answers an unknown quote ID with the generic code 50000 and this detail.
 const UNKNOWN_QUOTE_CODE = 50_000
 const UNKNOWN_QUOTE_DETAIL = 'Unknown quote'
@@ -121,6 +124,13 @@ export type OnchainDepositCheckResult =
       readonly outcome: OnchainDepositMintOutcome
     }
   | { readonly quoteRecordId: string; readonly kind: 'error'; readonly error: unknown }
+
+export type OnchainDepositRecoveryResult =
+  | { readonly kind: 'recovered'; readonly outcome: OnchainDepositMintOutcome }
+  /** The mint does not know the quote ID. */
+  | { readonly kind: 'unknown-at-mint' }
+  /** No scanned counter derives the quote pubkey: another seed, or a counter above the scan. */
+  | { readonly kind: 'key-not-found' }
 
 type QuoteRead =
   | { readonly kind: 'found'; readonly response: unknown }
@@ -232,6 +242,80 @@ export async function checkOnchainDeposits(
     }
   }
   return results
+}
+
+/**
+ * Recover a deposit whose quote record is lost. Read the quote, find the counter whose NUT-20 key
+ * matches its `pubkey`, store the record, and mint. A record that the device still has is used.
+ */
+export async function recoverOnchainDepositByQuoteId(
+  input: OnchainDepositContext & {
+    readonly quoteId: string
+    readonly limits: MintPaymentLimits
+  },
+): Promise<OnchainDepositRecoveryResult> {
+  const mintUrl = walletMintUrl(input.wallet)
+  const quoteRecordId = deriveDurableOnchainMintQuoteRecordId({
+    mintUrl,
+    unit: 'msat',
+    paymentMethod: 'onchain',
+    quoteId: input.quoteId,
+  })
+  const read = await readQuote(input.wallet, input.quoteId)
+  const stored = await input.store.loadQuote(quoteRecordId)
+  switch (read.kind) {
+    case 'error':
+      throw read.error
+    case 'unknown':
+      if (stored !== null) {
+        await save(input.store, stored, markDurableOnchainMintQuoteUnknown(stored))
+      }
+      return { kind: 'unknown-at-mint' }
+    case 'found':
+      break
+  }
+  if (stored !== null) {
+    return { kind: 'recovered', outcome: await mintAfterRead(input, stored, read) }
+  }
+  const pubkey = isRecord(read.response) ? read.response.pubkey : undefined
+  if (typeof pubkey !== 'string' || !/^0[23][0-9a-fA-F]{64}$/.test(pubkey)) {
+    throw new Error('on-chain deposit quote response pubkey is invalid')
+  }
+  const quotePubkey = pubkey.toLowerCase()
+  const counter = findNut20QuoteKeyCounter(
+    input.seed,
+    quotePubkey,
+    ONCHAIN_DEPOSIT_RECOVERY_COUNTER_SCAN_MAX,
+  )
+  if (counter === null) return { kind: 'key-not-found' }
+  const quote = createDurableOnchainMintQuote({
+    mintUrl,
+    quoteKeyCounter: counter,
+    quotePubkey,
+    response: read.response,
+  })
+  await input.store.insertQuote(quote)
+  return { kind: 'recovered', outcome: await mintAfterRead(input, quote, read) }
+}
+
+/** Find the counter, below `scanCount`, whose NUT-20 quote key has this pubkey. */
+export function findNut20QuoteKeyCounter(
+  seed: Uint8Array,
+  pubkey: string,
+  scanCount: number,
+): number | null {
+  if (
+    !Number.isSafeInteger(scanCount) ||
+    scanCount < 1 ||
+    scanCount > ONCHAIN_DEPOSIT_RECOVERY_COUNTER_SCAN_MAX
+  ) {
+    throw new Error('NUT-20 quote key scan count is invalid')
+  }
+  const derive = createNut20QuoteKeyDeriver(seed)
+  for (let counter = 0; counter < scanCount; counter += 1) {
+    if (derive(counter).pubkey === pubkey) return counter
+  }
+  return null
 }
 
 /** The NUT-29 batch size for on-chain quotes, or `null` when the mint has no batch check. */

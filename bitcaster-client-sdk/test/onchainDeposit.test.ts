@@ -15,9 +15,12 @@ import type { MintPaymentLimits } from '../src/mintPaymentLimits.ts'
 import { deriveNut20QuoteKey } from '../src/nut20QuoteKey.ts'
 import {
   checkOnchainDeposits,
+  findNut20QuoteKeyCounter,
   mintOnchainDeposit,
+  ONCHAIN_DEPOSIT_RECOVERY_COUNTER_SCAN_MAX,
   onchainQuoteCheckBatchSize,
   openOnchainDeposit,
+  recoverOnchainDepositByQuoteId,
   type OnchainDepositMintPreparation,
   type OnchainDepositStore,
 } from '../src/onchainDeposit.ts'
@@ -341,6 +344,70 @@ test('the batch size comes from the NUT-29 setting of the mint', () => {
   assert.equal(onchainQuoteCheckBatchSize({ nuts: {} }), null)
 })
 
+test('recovery by quote ID finds the key counter of a lost record and mints the deposit', async () => {
+  const lost = await depositHarness()
+  lost.store.nextQuoteKeyCounter = ONCHAIN_DEPOSIT_RECOVERY_COUNTER_SCAN_MAX - 1
+  const quote = await lost.open([])
+  lost.mint.pay(quote.quoteId, 3_000n)
+  const other = await depositHarness({ mint: lost.mint })
+
+  const result = await other.recover(quote.quoteId)
+
+  assert.equal(result.kind, 'recovered')
+  assert.equal(result.kind === 'recovered' && result.outcome.kind, 'settled')
+  assert.equal(result.kind === 'recovered' && result.outcome.mintedMsat, '3000')
+  assert.deepEqual(other.store.events, ['insert-quote'])
+  const saved = other.store.quotes.get(quote.quoteRecordId)!
+  assert.equal(saved.quoteKeyCounter, ONCHAIN_DEPOSIT_RECOVERY_COUNTER_SCAN_MAX - 1)
+  assert.equal(saved.address, quote.address)
+  assert.equal(proofTotal(other.store.proofs), 3_000n)
+  assert.equal(lost.mint.issued(quote.quoteId), 3_000n)
+})
+
+test('recovery scans at most 1,000 counters and stores nothing for a key it cannot find', async () => {
+  const lost = await depositHarness()
+  lost.store.nextQuoteKeyCounter = ONCHAIN_DEPOSIT_RECOVERY_COUNTER_SCAN_MAX
+  const quote = await lost.open([])
+  lost.mint.pay(quote.quoteId, 3_000n)
+  const other = await depositHarness({ mint: lost.mint })
+
+  assert.deepEqual(await other.recover(quote.quoteId), { kind: 'key-not-found' })
+  assert.equal(other.store.quotes.size, 0)
+  assert.equal(lost.mint.calls.mintRequests, 0)
+  assert.equal(ONCHAIN_DEPOSIT_RECOVERY_COUNTER_SCAN_MAX, 1_000)
+  const fifth = deriveNut20QuoteKey(SEED, 5).pubkey
+  assert.equal(findNut20QuoteKeyCounter(SEED, fifth, 5), null)
+  assert.equal(findNut20QuoteKeyCounter(SEED, fifth, 6), 5)
+  const foreign = deriveNut20QuoteKey(new Uint8Array(64).fill(6), 0).pubkey
+  assert.equal(findNut20QuoteKeyCounter(SEED, foreign, 10), null)
+  assert.throws(() => findNut20QuoteKeyCounter(SEED, fifth, 1_001), /scan count is invalid/)
+})
+
+test('recovery of a quote ID that the mint does not know stores no new record', async () => {
+  const lost = await depositHarness()
+  const quote = await lost.open([])
+  lost.mint.forget(quote.quoteId)
+  const other = await depositHarness({ mint: lost.mint })
+
+  assert.deepEqual(await other.recover(quote.quoteId), { kind: 'unknown-at-mint' })
+  assert.equal(other.store.quotes.size, 0)
+  assert.deepEqual(await lost.recover(quote.quoteId), { kind: 'unknown-at-mint' })
+  assert.equal(lost.store.quotes.get(quote.quoteRecordId)!.mintState, 'unknown')
+})
+
+test('recovery uses the stored record when the device still has it', async () => {
+  const harness = await depositHarness()
+  harness.store.nextQuoteKeyCounter = 3
+  const quote = await harness.open([])
+  harness.mint.pay(quote.quoteId, 3_000n)
+
+  const result = await harness.recover(quote.quoteId)
+
+  assert.equal(result.kind === 'recovered' && result.outcome.mintedMsat, '3000')
+  assert.deepEqual(harness.store.events, ['reserve-counter', 'insert-quote'])
+  assert.equal(harness.store.quotes.get(quote.quoteRecordId)!.mintOperationCount, 1)
+})
+
 async function depositHarness(
   shared: {
     mint?: ReturnType<typeof createFakeOnchainMint>
@@ -373,6 +440,8 @@ async function depositHarness(
       mintOnchainDeposit({ ...context, quoteRecordId: quote.quoteRecordId, limits }),
     check: (quotes: readonly DurableOnchainMintQuote[]) =>
       checkOnchainDeposits({ ...context, quotes, limits: LIMITS, batchSize: 100 }),
+    recover: (quoteId: string) =>
+      recoverOnchainDepositByQuoteId({ ...context, quoteId, limits: LIMITS }),
   }
 }
 
