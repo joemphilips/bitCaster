@@ -59,6 +59,7 @@ describe("DepositWithdrawOverlay", () => {
 
     expect(screen.getByText("1 sats")).toBeInTheDocument();
     expect(screen.getByText("up to 0.01 sats")).toBeInTheDocument();
+    expect(screen.getByText("Mint fee").parentElement).toHaveTextContent("0.001 sats");
     expect(screen.getByText("Estimated total")).toBeInTheDocument();
     expect(screen.getByText("up to 1.011 sats")).toBeInTheDocument();
   });
@@ -148,6 +149,7 @@ describe("DepositWithdrawOverlay", () => {
 
     expect(screen.getByRole("heading", { name: "Confirm Payment" })).toBeInTheDocument();
     expect(screen.getByTestId("onchain-melt-total")).toHaveTextContent("up to 21,500 sats");
+    expect(screen.queryByText("Mint fee")).toBeNull();
     fireEvent(
       screen.getByRole("dialog", { name: "Withdrawal" }),
       new Event("cancel", { cancelable: true }),

@@ -93,7 +93,13 @@ describe("on-chain withdrawal view", () => {
       "This payment request needs a feature that the wallet does not support.",
     );
 
-    for (const invalid of ["xyz", "bc1qi", "10"]) {
+    for (const invalid of [
+      "xyz",
+      "bc1qi",
+      "10",
+      `bitcoin:${ADDRESS}?amount=x`,
+      "bc1qkrhs6ar4upgx44ktsxul7c7patalwrztetfwgv2t706aq3ehum8qkvr4q",
+    ]) {
       h.typeAddress(invalid);
       expect(h.addressError()).toBe("This is not a valid Bitcoin address.");
     }
@@ -178,7 +184,12 @@ describe("on-chain withdrawal view", () => {
     expect(screen.getByTestId("onchain-melt-address")).toHaveTextContent(ADDRESS);
     expect(screen.getByText("20,000 sats")).toBeInTheDocument();
     expect(screen.getByText("up to 1,500 sats")).toBeInTheDocument();
+    expect(screen.getByText("Mint fee").parentElement).toHaveTextContent("0.001 sats");
     expect(h.total()).toBe("up to 21,500.001 sats");
+    const [amount, network, mint, total] = screen
+      .getAllByText(/ sats$/)
+      .map((row) => Number(row.textContent!.replace(/[^\d.]/g, "")));
+    expect(amount + network + mint).toBeCloseTo(total, 3);
     expect(screen.queryByRole("radiogroup")).toBeNull();
     expect(h.calls.withdraw).toEqual([]);
 
@@ -221,6 +232,7 @@ describe("on-chain withdrawal view", () => {
 
     fireEvent.click(fast!);
     expect(fast).toBeChecked();
+    expect(screen.getByText("Mint fee").parentElement).toHaveTextContent("0.002 sats");
     expect(h.total()).toBe("up to 23,000.002 sats");
 
     fireEvent.click(screen.getByRole("button", { name: "Pay" }));

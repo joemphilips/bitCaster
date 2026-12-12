@@ -1,7 +1,7 @@
 import type { MeltQuoteOnchainResponse } from '@cashu/cashu-ts'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bech32, bech32m, createBase58check } from '@scure/base'
-import type { Bolt11Network } from './lnurlPay.ts'
+import { BECH32_ALPHABET, type Bolt11Network } from './lnurlPay.ts'
 import { amountToNumber } from './proofSelection.ts'
 
 /**
@@ -63,8 +63,16 @@ export function incompleteOnchainDestination(input: string, network: Bolt11Netwo
   const address = text.replace(BIP21_PREFIX, '')
   const query = address.indexOf('?')
   // The address is fixed at '?', but the parameters may still be incomplete.
-  if (query >= 0)
-    return BIP21_PREFIX.test(text) && readAddress(address.slice(0, query), network, null).ok
+  if (query >= 0) {
+    if (!BIP21_PREFIX.test(text) || !readAddress(address.slice(0, query), network, null).ok)
+      return false
+    // A trailing escape may still become a dot (%2E) or digit (%30–%39).
+    const params = address.slice(query + 1).replace(/%[23]?$/, '')
+    for (const [key, value] of new URLSearchParams(params)) {
+      if (key.toLowerCase() === 'amount' && !/^\d*(?:\.\d*)?$/.test(value)) return false
+    }
+    return true
+  }
   if (/^[123mn][1-9A-HJ-NP-Za-km-z]*$/.test(address)) {
     return (
       (network === 'bitcoin' ? /^[13]/ : /^[2mn]/).test(address) &&
@@ -78,7 +86,12 @@ export function incompleteOnchainDestination(input: string, network: Bolt11Netwo
   if (!lower.startsWith(prefix)) return false
   const data = lower.slice(prefix.length)
   // Witness version, 32 or 52 program words, then six checksum words.
-  return /^[qp][023456789acdefghjklmnpqrstuvwxyz]*$/.test(data) && data.length < 59
+  if (data.length >= 59 || !/^[qp][023456789acdefghjklmnpqrstuvwxyz]*$/.test(data)) return false
+  if (data.length < 58) return true
+  // With one character left, the first five checksum words must already match.
+  const codec = data[0] === 'q' ? bech32 : bech32m
+  const words = [...data.slice(0, 53)].map((char) => BECH32_ALPHABET.indexOf(char))
+  return codec.encode(SEGWIT_HRP[network], words).startsWith(lower)
 }
 
 /**
