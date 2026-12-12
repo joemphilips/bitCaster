@@ -11,7 +11,7 @@ import type {
   MethodType,
   MintInfo,
 } from "@/types/deposit-withdraw";
-import type { MeltQuoteResponse } from "@cashu/cashu-ts";
+import type { BrowserMeltQuote } from "@/lib/cashu";
 import { useWalletStore } from "@/stores/wallet";
 import { useActivityLogStore } from "@/stores/activity-log";
 import { useLiveQuery } from "dexie-react-hooks";
@@ -58,6 +58,7 @@ import {
 import { DurableWalletMeltUnsettledError } from "@bitcaster/client-sdk/durableWalletMelt";
 import {
   checkLightningDestination,
+  incompleteLightningDestination,
   type LightningDestination,
   type LightningDestinationCheck,
   type LightningDestinationProblem,
@@ -92,6 +93,7 @@ export type ExtendedView =
 
 /** The views that show or offer an on-chain withdrawal. */
 const ONCHAIN_WITHDRAWAL_VIEWS: ReadonlySet<ExtendedView> = new Set([
+  "chooser",
   "pay-lightning",
   "melt-confirm",
 ]);
@@ -135,7 +137,7 @@ export interface DepositWithdrawState {
   invoiceExpiresAtSec: number | undefined;
   ecashToken: string | null;
   bearerWithdrawal: DurableOutgoingCashuTransfer | null;
-  meltQuote: MeltQuoteResponse | null;
+  meltQuote: BrowserMeltQuote | null;
   /** The normalized invoice that the melt quote pays. */
   meltInvoice: string | null;
   meltIsPaying: boolean;
@@ -264,7 +266,7 @@ export function useDepositWithdrawState(
   const [bearerWithdrawal, setBearerWithdrawal] = useState<DurableOutgoingCashuTransfer | null>(
     null,
   );
-  const [meltQuote, setMeltQuote] = useState<MeltQuoteResponse | null>(null);
+  const [meltQuote, setMeltQuote] = useState<BrowserMeltQuote | null>(null);
   const [meltInvoice, setMeltInvoice] = useState<string | null>(null);
   const [meltIsPaying, setMeltIsPaying] = useState(false);
   const [meltPending, setMeltPending] = useState(false);
@@ -373,6 +375,7 @@ export function useDepositWithdrawState(
       mode === "withdraw" && selectedMintId && ONCHAIN_WITHDRAWAL_VIEWS.has(currentView)
         ? selectedMintId
         : null,
+    chooser: currentView === "chooser",
     onPaid: handleOnchainWithdrawn,
   });
   const lightningDestination = useMemo(
@@ -386,7 +389,9 @@ export function useDepositWithdrawState(
     lightningDestination === null || lightningDestination.ok ? null : lightningDestination.problem;
   const lightningDestinationError =
     destinationProblem !== null &&
-    (destinationEntered || DESTINATION_PROBLEMS[destinationProblem].whileTyping)
+    (destinationEntered ||
+      DESTINATION_PROBLEMS[destinationProblem].whileTyping ||
+      !incompleteLightningDestination(lightningInput, configuredLightningNetwork()))
       ? // A mint that pays on-chain has its own tab for a Bitcoin address.
         t(
           destinationProblem === "on-chain" && onchainWithdrawal !== null
@@ -425,9 +430,12 @@ export function useDepositWithdrawState(
   }, []);
   const onchainDeposit = useOnchainDeposit({
     mintUrl:
-      mode === "deposit" && currentView === "deposit-lightning" && selectedMintId
+      mode === "deposit" &&
+      (currentView === "chooser" || currentView === "deposit-lightning") &&
+      selectedMintId
         ? selectedMintId
         : null,
+    chooser: currentView === "chooser",
     onMinted: handleOnchainMinted,
   });
 
@@ -717,7 +725,7 @@ export function useDepositWithdrawState(
    * amount. Returns null when the invoice field shows a limit error instead.
    */
   const quoteWithdrawalInvoice = useCallback(
-    async (invoice: string): Promise<MeltQuoteResponse | null> => {
+    async (invoice: string): Promise<BrowserMeltQuote | null> => {
       const invoiceAmountMsat = readInvoiceAmountMsat(invoice);
       if (invoiceAmountMsat !== null && rejectsWithdrawalAmount(invoiceAmountMsat)) return null;
       try {
@@ -734,7 +742,7 @@ export function useDepositWithdrawState(
     [mode, recordWithdrawalRefusal, rejectsWithdrawalAmount, selectedMintId],
   );
 
-  const presentMeltQuote = useCallback((quote: MeltQuoteResponse, invoice: string) => {
+  const presentMeltQuote = useCallback((quote: BrowserMeltQuote, invoice: string) => {
     setMeltQuote(quote);
     setMeltInvoice(invoice);
     setMeltPending(false);
@@ -1276,7 +1284,7 @@ const DESTINATION_PROBLEMS: Readonly<
   Record<LightningDestinationProblem, { readonly key: string; readonly whileTyping: boolean }>
 > = {
   "wrong-network": { key: "deposit.lightningInvoiceWrongNetwork", whileTyping: true },
-  "on-chain": { key: "deposit.onchainNotSupported", whileTyping: true },
+  "on-chain": { key: "deposit.onchainNotSupported", whileTyping: false },
   "invalid-invoice": { key: "deposit.lightningInvoiceInvalid", whileTyping: false },
   "invalid-address": { key: "deposit.lnurlInvalidAddress", whileTyping: false },
   unrecognized: { key: "deposit.unrecognizedPaymentInput", whileTyping: false },

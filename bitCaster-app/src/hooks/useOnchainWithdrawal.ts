@@ -13,6 +13,7 @@ import {
 import {
   checkOnchainMeltQuote,
   checkOnchainWithdrawal,
+  incompleteOnchainDestination,
   parseOnchainWithdrawalDestination,
   type OnchainWithdrawalProblem,
 } from "@bitcaster/client-sdk/onchainWithdrawalInput";
@@ -27,6 +28,7 @@ import {
 import { assertNever } from "@/lib/enumDiscipline";
 import { configuredLightningNetwork } from "@/lib/lightningNetwork";
 import {
+  WalletUserError,
   isMintUnavailableError,
   readClipboardText,
   walletOperationErrorMessage,
@@ -49,7 +51,7 @@ export interface OnchainWithdrawalController {
     mintUrl: string;
     address: string;
     amountMsat: number;
-  }): Promise<MeltQuoteOnchainResponse>;
+  }): ReturnType<typeof quoteBrowserOnchainWithdrawal>;
   withdraw(input: {
     mintUrl: string;
     quote: MeltQuoteOnchainResponse;
@@ -57,6 +59,7 @@ export interface OnchainWithdrawalController {
     amountMsat: number;
     feeIndex: number;
     shownFeeReserveMsat: number;
+    shownInputFeeMsat: number;
   }): Promise<BrowserDurableWalletOnchainMeltResult>;
   check(input: {
     mintUrl: string;
@@ -79,13 +82,14 @@ const systemClock: OnchainDepositClock = {
 export interface OnchainFeeOption {
   readonly feeIndex: number;
   readonly feeReserveMsat: number;
+  readonly inputFeeMsat: number;
   readonly estimatedBlocks: number;
 }
 
 /**
  * - `confirm`: the fee shows, and nothing is stored.
  * - `paying`: the wallet stores and sends the melt.
- * - `pending`: the payment waits for its confirmations. The funds stay reserved.
+ * - `pending`: the payment result is unknown. The funds stay reserved.
  * - `failed`: the mint did not pay. The funds are back in the wallet.
  */
 export type OnchainWithdrawalStage = "confirm" | "paying" | "pending" | "failed";
@@ -156,7 +160,7 @@ const ADDRESS_PROBLEMS: Readonly<
     whileTyping: true,
   },
   "invalid-amount": { key: "deposit.onchainWithdrawal.invalidAddress", whileTyping: false },
-  "amount-mismatch": { key: "deposit.onchainWithdrawal.amountMismatch", whileTyping: true },
+  "amount-mismatch": { key: "deposit.onchainWithdrawal.amountMismatch", whileTyping: false },
 };
 
 /**
@@ -166,6 +170,7 @@ const ADDRESS_PROBLEMS: Readonly<
  */
 export function useOnchainWithdrawal(input: {
   readonly mintUrl: string | null;
+  readonly chooser?: boolean;
   readonly onPaid: (amountMsat: number) => void;
   readonly controller?: OnchainWithdrawalController;
   readonly clock?: OnchainDepositClock;
@@ -205,25 +210,28 @@ export function useOnchainWithdrawal(input: {
     setConfirmation(null);
     setMessage(null);
     setIsLoading(false);
-    if (mintUrl !== null) return;
+    if (mintUrl !== null && !input.chooser) return;
     setMethod("lightning");
     setAddress("");
     setAddressEntered(false);
     setAmountString("");
-  }, [mintUrl]);
+  }, [mintUrl, input.chooser]);
 
   const parsed = address.trim() === "" ? null : parseOnchainWithdrawalDestination(address, network);
   const addressProblem = parsed === null || parsed.ok ? null : parsed.problem;
   const addressError =
-    addressProblem !== null && (addressEntered || ADDRESS_PROBLEMS[addressProblem].whileTyping)
+    addressProblem !== null &&
+    (addressEntered ||
+      ADDRESS_PROBLEMS[addressProblem].whileTyping ||
+      !incompleteOnchainDestination(address, network))
       ? t(ADDRESS_PROBLEMS[addressProblem].key)
       : null;
   const requestedSat = parsed?.ok === true ? parsed.destination.amountSat : null;
+  const mismatch = amountMsat > 0 && requestedSat !== null && requestedSat * 1_000 !== amountMsat;
   const amountError =
-    amountMsat > 0 && requestedSat !== null && requestedSat * 1_000 !== amountMsat
-      ? t(ADDRESS_PROBLEMS["amount-mismatch"].key)
-      : limit.error;
-  const canContinue = parsed?.ok === true && amountMsat > 0 && amountError === null && !isLoading;
+    addressEntered && mismatch ? t(ADDRESS_PROBLEMS["amount-mismatch"].key) : limit.error;
+  const canContinue =
+    parsed?.ok === true && amountMsat > 0 && !mismatch && limit.error === null && !isLoading;
 
   const applyResult = useCallback(
     (result: BrowserDurableWalletOnchainMeltResult, amount: number) => {
@@ -270,9 +278,9 @@ export function useOnchainWithdrawal(input: {
     controller
       .quote({ mintUrl, address: checked.address, amountMsat })
       .then(
-        (quote) => {
+        ({ quote, inputFees }) => {
           if (generation.current !== current) return;
-          const feeOptions = readFeeOptions(quote, checked.address, amountMsat);
+          const feeOptions = readFeeOptions(quote, checked.address, amountMsat, inputFees);
           if (feeOptions === null) {
             setMessage(t("deposit.onchainWithdrawal.quoteMismatch"));
             return;
@@ -290,6 +298,7 @@ export function useOnchainWithdrawal(input: {
         },
         (error: unknown) => {
           if (generation.current !== current) return;
+          if (error instanceof WalletUserError) return setMessage(t(error.messageKey));
           // The amount field shows the limits read again after this refusal.
           if (isMintAmountOutsideLimitError(error)) {
             recordMintRefusal(amountMsat);
@@ -324,6 +333,7 @@ export function useOnchainWithdrawal(input: {
         amountMsat: confirmation.amountMsat,
         feeIndex: option.feeIndex,
         shownFeeReserveMsat: option.feeReserveMsat,
+        shownInputFeeMsat: option.inputFeeMsat,
       })
       .then(
         (result) => {
@@ -475,15 +485,18 @@ function readFeeOptions(
   quote: MeltQuoteOnchainResponse,
   address: string,
   amountMsat: number,
+  inputFees: ReadonlyMap<number, number>,
 ): OnchainFeeOption[] | null {
   try {
-    const options = quote.fee_options.map((option) => ({
+    const payable = quote.fee_options.filter(({ fee_index }) => inputFees.has(fee_index));
+    const options = payable.map((option) => ({
       feeIndex: option.fee_index,
       feeReserveMsat: checkOnchainMeltQuote(quote, {
         address,
         amountMsat,
         feeIndex: option.fee_index,
       }).feeReserveMsat,
+      inputFeeMsat: inputFees.get(option.fee_index)!,
       estimatedBlocks: option.estimated_blocks,
     }));
     return options.length === 0 ? null : options;

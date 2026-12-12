@@ -505,7 +505,7 @@ describe("Passkeys card", () => {
   const LABEL = "bitCaster npub1zyg3zyg…xyz0 2027-01-15";
 
   function entry(credentialId: string, backupEligible = true): PasskeyRecordEntry {
-    return { credentialId, label: `${LABEL} ${credentialId}`, day: 20_833, backupEligible };
+    return { credentialId, label: LABEL, day: 20_833, backupEligible };
   }
 
   /** The device record, as an earlier page load stored it. */
@@ -569,14 +569,16 @@ describe("Passkeys card", () => {
     const rows = within(await card()).getAllByRole("listitem");
 
     expect(rows).toHaveLength(2);
-    expect(rows[0]).toHaveTextContent(`${LABEL} 01`);
-    expect(rows[0]).toHaveTextContent("2027-01-15");
+    expect(rows[0]).toHaveTextContent("npub1zyg3zyg…xyz0 · 01");
+    expect(rows[1]).toHaveTextContent("npub1zyg3zyg…xyz0 · 02");
+    expect(rows[0]!.textContent!.match(/2027-01-15/g)).toHaveLength(1);
     expect(within(rows[0]!).queryByText("This passkey works only on this device")).toBeNull();
     expect(within(rows[1]!).getByText("This passkey works only on this device")).toBeVisible();
     for (const row of rows)
       expect(within(row).getByRole("button", { name: "Remove" })).toBeVisible();
     const actions = within(await card());
     expect(actions.getByRole("button", { name: "Add passkey" })).toBeVisible();
+    expect(actions.getByRole("button", { name: "About passkey backup" })).toBeVisible();
     expect(actions.getByRole("button", { name: "Start a new backup" })).toBeVisible();
     expect(actions.getByRole("button", { name: "About a new backup" })).toBeVisible();
   });
@@ -715,6 +717,21 @@ describe("Passkeys card", () => {
     await waitFor(() => expect(storedRecord()).toEqual({ v: 1, vault, pending: null }));
     expect(fake.publicKeyCredential.signalUnknownCredential).toHaveBeenCalledOnce();
     expect(within(await card()).getAllByRole("listitem")).toHaveLength(1);
+  });
+
+  it("offers a new backup after the first wrap attempt without a confirmed vault", async () => {
+    await setDevice({ nsec: NSEC });
+    storeRecord({
+      vault: null,
+      pending: { ...pendingOf(true)!, newVault: { key: VAULT_KEY, version: 0 } },
+    });
+    renderCard();
+    const row = within(await card()).getByRole("listitem");
+    expect(row).toHaveTextContent("npub1zyg3zyg…xyz0 2027-01-15 pending · 0a0b");
+    fireEvent.click(await button("Discard"));
+    fireEvent.click(await button("Start a new backup"));
+    await waitFor(() => expect(storedRecord()).toBeNull());
+    expect(fake.publicKeyCredential.signalUnknownCredential).toHaveBeenCalledOnce();
   });
 
   it("offers Start a new backup in the warning, which drops the vault and the pending enrollment", async () => {

@@ -4,6 +4,7 @@ import { bech32 } from '@scure/base'
 import {
   checkOnchainMeltQuote,
   checkOnchainWithdrawal,
+  incompleteOnchainDestination,
   parseOnchainWithdrawalDestination,
 } from '../src/onchainWithdrawalInput.ts'
 
@@ -56,6 +57,32 @@ test('refuses an address of another network', () => {
     [`bitcoin:${TB_P2TR}?amount=0.001`, 'bitcoin'],
   ] as const) {
     assert.deepEqual(destination(input, network), { ok: false, problem: 'wrong-network' }, input)
+  }
+})
+
+test('distinguishes incomplete addresses and amounts from malformed destinations', () => {
+  for (let i = 1; i < TB_P2WSH.length; i++)
+    assert.ok(incompleteOnchainDestination(TB_P2WSH.slice(0, i), 'testnet'))
+  const p2wsh = 'bc1qkrhs6ar4upgx44ktsxul7c7patalwrztetfwgv2t706aq3ehum8qkvr4x5'
+  for (const address of [
+    P2TR,
+    P2PKH,
+    p2wsh,
+    p2wsh.toUpperCase(),
+    'bitcoin:' + P2WPKH + '?amount=0.1',
+    `bitcoin:${P2WPKH}?amount=21000000.0`,
+  ]) {
+    assert.ok(destination(address, 'bitcoin').ok)
+    for (let i = 1; i < address.length; i++) {
+      const prefix = address.slice(0, i)
+      assert.ok(
+        destination(prefix, 'bitcoin').ok || incompleteOnchainDestination(prefix, 'bitcoin'),
+        prefix,
+      )
+    }
+  }
+  for (const text of ['zz', 'bc1qi', 'tb1q', '10', P2PKH.slice(0, -1) + '3']) {
+    assert.equal(incompleteOnchainDestination(text, 'bitcoin'), false, text)
   }
 })
 

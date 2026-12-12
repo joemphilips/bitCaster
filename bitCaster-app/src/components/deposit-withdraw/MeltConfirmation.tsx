@@ -7,6 +7,7 @@ const formatSats = (sats: number) => formatAmount(Math.round(sats * 1_000), "sat
 interface MeltConfirmationProps {
   amountSats: number;
   feeSats: number;
+  inputFeeMsat?: number;
   invoice: string;
   isPaying: boolean;
   /** The mint has not confirmed the result. The funds stay reserved. */
@@ -20,6 +21,7 @@ interface MeltConfirmationProps {
 export function MeltConfirmation({
   amountSats,
   feeSats,
+  inputFeeMsat = 0,
   invoice,
   isPaying,
   pending = false,
@@ -28,7 +30,7 @@ export function MeltConfirmation({
   onUseOnchain,
 }: MeltConfirmationProps) {
   const { t } = useTranslation();
-  const total = amountSats + feeSats;
+  const total = Math.round(amountSats * 1000) + Math.round(feeSats * 1000) + inputFeeMsat;
 
   return (
     <div className="fixed inset-0 z-[70] bg-slate-900 flex flex-col">
@@ -71,7 +73,9 @@ export function MeltConfirmation({
             <span className="text-base font-semibold text-white">
               {t("deposit.totalEstimated")}
             </span>
-            <span className="text-base font-bold font-mono text-white">{formatSats(total)}</span>
+            <span className="text-base font-bold font-mono text-white">
+              {t("deposit.upToAmount", { amount: formatAmount(total, "sat") })}
+            </span>
           </div>
         </div>
 

@@ -50,10 +50,12 @@ export function PasskeySettings({ card }: { card: PasskeyCardState }) {
         {card.passkeys.map((entry) => {
           const day = new Date(entry.day * DAY_MS).toISOString().slice(0, 10);
           return (
-            <li key={entry.credentialId} className="flex items-center gap-3 py-2">
+            <li key={entry.credentialId} className="flex flex-wrap items-center gap-3 py-2">
               <Fingerprint aria-hidden="true" className="h-4 w-4 shrink-0 text-slate-400" />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm text-slate-900 dark:text-white">{entry.label}</p>
+              <div className="min-w-0 basis-[calc(100%-1.75rem)] sm:flex-1">
+                <p className="break-words text-sm text-slate-900 dark:text-white">
+                  {entry.label.replace(/ \d{4}-\d{2}-\d{2}$/, "")} · {entry.credentialId.slice(-6)}
+                </p>
                 {!entry.backupEligible && (
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     {t("passkey.deviceBound")}
@@ -78,8 +80,8 @@ export function PasskeySettings({ card }: { card: PasskeyCardState }) {
           <li className="py-2">
             <div className="flex flex-wrap items-center gap-3">
               <Fingerprint aria-hidden="true" className="h-4 w-4 shrink-0 text-amber-500" />
-              <p className="min-w-0 flex-1 truncate text-sm text-slate-900 dark:text-white">
-                {pending.label}
+              <p className="min-w-0 basis-[calc(100%-1.75rem)] break-words text-sm sm:flex-1 text-slate-900 dark:text-white">
+                {pending.label} · {pending.credentialId.slice(-6)}
               </p>
               <button
                 type="button"
@@ -119,11 +121,9 @@ export function PasskeySettings({ card }: { card: PasskeyCardState }) {
                   >
                     {t("passkey.discard")}
                   </button>
-                  {card.hasVault && (
-                    <button type="button" disabled={busy} onClick={newBackup} className={SMALL}>
-                      {t("passkey.newBackup")}
-                    </button>
-                  )}
+                  <button type="button" disabled={busy} onClick={newBackup} className={SMALL}>
+                    {t("passkey.newBackup")}
+                  </button>
                   <button type="button" onClick={() => setWarned(null)} className={SMALL}>
                     {t("common.cancel")}
                   </button>
@@ -135,15 +135,18 @@ export function PasskeySettings({ card }: { card: PasskeyCardState }) {
       </ul>
       <div className="mt-3 flex flex-wrap items-center gap-3">
         {card.add === "offer" && offered && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => run("create", () => addPasskey())}
-            className={ACTION}
-          >
-            <Plus aria-hidden="true" className="h-4 w-4" />
-            {t("passkey.add")}
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => run("create", () => addPasskey())}
+              className={ACTION}
+            >
+              <Plus aria-hidden="true" className="h-4 w-4" />
+              {t("passkey.add")}
+            </button>
+            <HelpTip label={t("passkey.helpLabel")} content={t("passkey.help")} />
+          </div>
         )}
         {card.add === "full" && (
           <p className="text-sm text-slate-600 dark:text-slate-400">{t("passkey.failure.full")}</p>

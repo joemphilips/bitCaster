@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { bech32 } from '@scure/base'
 import {
   checkLightningDestination,
+  incompleteLightningDestination,
   normalizeLightningPaymentInput,
 } from '../src/lightningPaymentInput.ts'
 
@@ -17,6 +18,31 @@ const LNURL = bech32.encode(
   bech32.toWords(new TextEncoder().encode('https://pay.example/lnurlp/alice')),
   2_048,
 )
+
+test('separates incomplete targets from malformed invoices and addresses', () => {
+  const lnurl = 'lnurl1dp68gurn8ghj7urp0yhx27rpd4cxcef0xserstmvde6hymrs9askc6trv5j6uj9p'
+  for (const target of [
+    'alice@pay.example',
+    'lnbc1bob@pay.example',
+    'lnurl1bob@pay.example',
+    'lightning:' + MAINNET,
+    LNURL,
+    lnurl,
+    lnurl.toUpperCase(),
+    'lnbc20u1p3u27nppp5pm074ffk6m42lvae8c6847z7xuvhyknwgkk7pzdce47grf2ksqwsdpv2phhwetjv4jzqcneypqyc6t8dp6xu6twva2xjuzzda6qcqzpgxqyz5vqsp5sw6n7cztudpl5m5jv3z6dtqpt2zhd3q6dwgftey9qxv09w82rgjq9qyyssqhtfl8wv7scwp5flqvmgjjh20nf6utvv5daw5h43h69yqfwjch7wnra3cn94qkscgewa33wvfh7guz76rzsfg9pwlk8mqd27wavf2udsq3yeuju',
+    'lnbc10n1pn449a7pp5eh3jn9p8hlcq0c0ppcfem2hg9ehptqr9hjk5gst6c0c9qfmrrvgsdq4gdshx6r4ypqkgerjv4ehxcqzpuxqr8pqsp539s9559pdth06j37kexk9zq2pusl4yvy97ruf36jqgyskawlls3s9p4gqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpqysgqy00qa3xgn03jtwrtpu93rqrp806czmpftj8g97cm0r3d2x4rsvlhp5vzgjyzzazl9xf4gpgd35gmys998tlfu8j5zrk7sf3n2nh3t3gpyul75t',
+  ]) {
+    assert.ok(checkLightningDestination(target, 'bitcoin').ok, target)
+    for (let i = 1; i < target.length; i++)
+      assert.ok(incompleteLightningDestination(target.slice(0, i), 'bitcoin'), target.slice(0, i))
+  }
+  assert.ok(incompleteLightningDestination(MAINNET.slice(0, -1) + 'q'))
+  assert.ok(incompleteLightningDestination(TESTNET.slice(0, 64), 'bitcoin'))
+  assert.equal(incompleteLightningDestination(TESTNET.slice(0, 65), 'bitcoin'), false)
+  for (const text of ['alice@@', 'nonsense:', MAINNET.slice(0, 80) + 'b', lnurl + 'i']) {
+    assert.equal(incompleteLightningDestination(text), false, text)
+  }
+})
 
 test('reads a BOLT11 invoice of every supported network', () => {
   for (const invoice of [MAINNET, REGTEST, TESTNET, SIGNET]) {

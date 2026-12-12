@@ -790,6 +790,7 @@
     "withdrawal": "出金",
     "ecash": "Ecash",
     "lightning": "Lightning",
+    "lightningOrOnchain": "Lightning / オンチェーン",
     "depositLightning": "Lightningで入金",
     "sendEcash": "Ecashを送る",
     "payLightning": "Lightningで支払う",
@@ -878,7 +879,8 @@
       "feeChanged": "この出金はすでに別のネットワーク手数料を使っています。新たな送金はしていません。続けるにはその手数料を選んでください。",
       "amount": "金額",
       "feeBlocks_other": "約{{count}}ブロック",
-      "waiting": "支払いは承認を待っています。",
+      "pending": "支払い処理中",
+      "waiting": "ウォレットが支払い状況を確認しています。",
       "transaction": "トランザクション",
       "useOnchain": "オンチェーンで出金",
       "useOnchainTab": "これはビットコインアドレスです。オンチェーンを使ってください。"

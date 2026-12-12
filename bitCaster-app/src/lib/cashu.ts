@@ -117,7 +117,8 @@ import {
   type ValidatedTokenImport,
 } from "@bitcaster/client-sdk/tokenImportValidation";
 import type { CtfRangeConditionalMintKeyset } from "@bitcaster/client-sdk/ctfRangeOrderProtocol";
-import { selectWalletProofs } from "@bitcaster/client-sdk/walletProofSelection";
+import { WalletUserError } from "./walletOperationError";
+import { selectMeltInputs, selectWalletProofs } from "@bitcaster/client-sdk/walletProofSelection";
 import {
   listBrowserDurableOutgoingCashuDueMints,
   recoverBrowserDurableOutgoingCashuDuePage,
@@ -2539,24 +2540,35 @@ async function repairMissingLegacyProofs(
   requireCurrentProfile();
 }
 
+export type BrowserMeltQuote = MeltQuoteResponse & { inputFeeMsat: number };
+
 /** Create a melt quote for a Lightning invoice. */
 export async function createMeltQuote(
   invoice: string,
   mintUrl?: string,
-): Promise<MeltQuoteResponse> {
+): Promise<BrowserMeltQuote> {
   const context = captureBrowserMintPersistenceContext();
   const normalizedMintUrl = normalizeUrl(mintUrl ?? context.activeMintUrl);
   const wallet = await getWalletForMnemonicUnit(normalizedMintUrl, "msat", context.mnemonic);
   context.requireCapturedProfile();
   return withWalletProfileLock(context.scopeId, async () => {
     context.requireCapturedProfile();
-    return wallet.createMeltQuote(invoice);
+    const quote = await wallet.createMeltQuote(invoice);
+    const proofs = await getBoundedCanonicalRegularProofs(
+      normalizedMintUrl,
+      { scopeId: context.scopeId, unit: "msat" },
+      context.database,
+    );
+    context.requireCapturedProfile();
+    const selection = selectMeltInputs(wallet, proofs, quote.amount, quote.fee_reserve);
+    if (!selection) throw new WalletUserError("wallet.withdrawalBalanceInsufficient");
+    return { ...quote, inputFeeMsat: selection.inputFeeMsat };
   });
 }
 
 /** Melt proofs to pay a Lightning invoice. */
 export async function meltProofs(
-  quote: MeltQuoteResponse,
+  quote: BrowserMeltQuote,
   mintUrl?: string,
   options: { readonly onPending?: () => void } = {},
 ): Promise<BrowserDurableWalletMeltResult> {
@@ -2570,6 +2582,7 @@ export async function meltProofs(
   );
   context.requireCapturedProfile();
   const response = await meltBrowserDurableWallet({
+    shownInputFeeMsat: quote.inputFeeMsat,
     quote,
     mintUrl: normalizedMintUrl,
     proofs,

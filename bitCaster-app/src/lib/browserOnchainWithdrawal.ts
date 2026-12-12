@@ -1,3 +1,5 @@
+import { selectMeltInputs } from "@bitcaster/client-sdk/walletProofSelection";
+import { WalletUserError } from "./walletOperationError";
 import type { MeltQuoteOnchainResponse } from "@cashu/cashu-ts";
 import {
   checkBrowserDurableWalletOnchainMelt,
@@ -16,7 +18,7 @@ export async function quoteBrowserOnchainWithdrawal(input: {
   readonly mintUrl: string;
   readonly address: string;
   readonly amountMsat: number;
-}): Promise<MeltQuoteOnchainResponse> {
+}) {
   const context = captureBrowserMintPersistenceContext();
   const wallet = await getWalletForMnemonicUnit(
     normalizeUrl(input.mintUrl),
@@ -26,7 +28,20 @@ export async function quoteBrowserOnchainWithdrawal(input: {
   context.requireCapturedProfile();
   return withWalletProfileLock(context.scopeId, async () => {
     context.requireCapturedProfile();
-    return wallet.createMeltQuoteOnchain(input.address, input.amountMsat);
+    const quote = await wallet.createMeltQuoteOnchain(input.address, input.amountMsat);
+    const proofs = await getBoundedCanonicalRegularProofs(
+      input.mintUrl,
+      { scopeId: context.scopeId, unit: "msat" },
+      context.database,
+    );
+    context.requireCapturedProfile();
+    const inputFees = new Map<number, number>();
+    for (const option of quote.fee_options) {
+      const selection = selectMeltInputs(wallet, proofs, quote.amount, option.fee_reserve);
+      if (selection) inputFees.set(option.fee_index, selection.inputFeeMsat);
+    }
+    if (!inputFees.size) throw new WalletUserError("wallet.withdrawalBalanceInsufficient");
+    return { quote, inputFees };
   });
 }
 
@@ -38,6 +53,7 @@ export async function withdrawBrowserOnchain(input: {
   readonly amountMsat: number;
   readonly feeIndex: number;
   readonly shownFeeReserveMsat: number;
+  readonly shownInputFeeMsat: number;
 }): Promise<BrowserDurableWalletOnchainMeltResult> {
   const context = captureBrowserMintPersistenceContext();
   const mintUrl = normalizeUrl(input.mintUrl);

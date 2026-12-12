@@ -7,6 +7,7 @@ import { WalletOperationTooLargeError } from "@bitcaster/client-sdk/walletOperat
 
 /** Every fixed user message that wallet code can raise. */
 export type WalletUserMessageKey =
+  | "trade.feeConsentRequired"
   | "wallet.unavailable"
   | "wallet.clipboardDenied"
   | "wallet.withdrawalBalanceInsufficient"

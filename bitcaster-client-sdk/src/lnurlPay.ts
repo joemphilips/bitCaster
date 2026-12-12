@@ -12,8 +12,9 @@ import { isPublicDnsName } from './nip05Verification.ts'
  */
 export const LNURL_TIMEOUT_MS = 10_000
 export const MAX_LNURL_RESPONSE_BYTES = 65_536
-const MAX_LNURL_TEXT_LENGTH = 2_048
-const MAX_BOLT11_LENGTH = 7_089
+export const MAX_LNURL_TEXT_LENGTH = 2_048
+export const MAX_BOLT11_LENGTH = 7_089
+export const BECH32_ALPHABET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'
 
 export type LnurlPayErrorCode =
   | 'invalid-address'
@@ -53,7 +54,7 @@ export interface LnurlPayFetchOptions {
 
 export type Bolt11Network = 'bitcoin' | 'testnet' | 'signet' | 'regtest'
 
-const BOLT11_CURRENCY: Readonly<Record<string, Bolt11Network>> = {
+export const BOLT11_CURRENCY: Readonly<Record<string, Bolt11Network>> = {
   bc: 'bitcoin',
   tb: 'testnet',
   tbs: 'signet',
@@ -72,10 +73,10 @@ export function parseLnurlPayTarget(input: string): LnurlPayTarget | null {
   let text = input.trim().toLowerCase()
   if (text.startsWith('lightning:')) text = text.slice('lightning:'.length)
   if (text.length === 0 || text.length > MAX_LNURL_TEXT_LENGTH) return null
-  if (text.startsWith('lnurl1')) {
+  const address = LIGHTNING_ADDRESS.exec(text)
+  if (address === null && text.startsWith('lnurl1')) {
     return { url: lnurlServiceUrl(decodeLnurl(text)), display: text }
   }
-  const address = LIGHTNING_ADDRESS.exec(text)
   if (address === null) return null
   const [, user, domain] = address as unknown as [string, string, string]
   if (!isServiceHost(domain)) throw new LnurlPayError('invalid-address')

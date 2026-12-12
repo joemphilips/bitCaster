@@ -105,6 +105,7 @@ interface Session {
 export function useOnchainDeposit(input: {
   readonly mintUrl: string | null;
   readonly onMinted: (mintedMsat: number) => void;
+  readonly chooser?: boolean;
   readonly controller?: OnchainDepositController;
   readonly clock?: OnchainDepositClock;
 }): OnchainDepositView | null {
@@ -133,7 +134,7 @@ export function useOnchainDeposit(input: {
   onMintedRef.current = onMinted;
 
   const available = mintUrl !== null && settings?.mintUrl === mintUrl ? settings.value : null;
-  const activeMethod: DepositMethod = available === null ? "lightning" : method;
+  const activeMethod: DepositMethod = available === null || input.chooser ? "lightning" : method;
 
   useEffect(() => {
     setSettings(null);

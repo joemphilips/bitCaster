@@ -1,5 +1,9 @@
 import {
   bolt11InvoiceNetwork,
+  BOLT11_CURRENCY,
+  BECH32_ALPHABET as alphabet,
+  MAX_BOLT11_LENGTH,
+  MAX_LNURL_TEXT_LENGTH,
   LnurlPayError,
   parseLnurlPayTarget,
   type Bolt11Network,
@@ -36,6 +40,8 @@ export type LightningDestinationCheck =
 const BOLT11 = /^ln(?:bcrt|bc|tbs|tb)(?:\d+[munp]?)?1[0-9a-z]+$/
 const SEGWIT_ADDRESS = /^(?:bc|tb|bcrt)1[02-9ac-hj-np-z]{6,87}$/
 const LIGHTNING_PREFIX = /^lightning:(?:\/\/)?/i
+const LIGHTNING_ADDRESS_PREFIX =
+  /^[a-z0-9._+-]{1,64}(?:@(?:[a-z0-9][a-z0-9-]{0,62}\.)*(?:[a-z0-9][a-z0-9-]{0,62})?)?$/
 const BIP21_PREFIX = /^bitcoin:/i
 
 /**
@@ -94,6 +100,28 @@ export function checkLightningDestination(
     default:
       return assertNever(destination)
   }
+}
+
+/** A rejected target may still be a partial invoice, LNURL or Lightning address. */
+export function incompleteLightningDestination(input: string, network?: Bolt11Network): boolean {
+  let text = input.trim().toLowerCase()
+  if (BIP21_PREFIX.test(text)) {
+    const query = text.slice(text.indexOf('?') + 1).replace(/%[0-9a-f]?$/, '')
+    text = new URLSearchParams(query).get('lightning')?.trim().toLowerCase() ?? ''
+  }
+  if ('lightning://'.startsWith(text)) return true
+  const target = text.replace(LIGHTNING_PREFIX, '')
+  // A Lightning address name can itself start with an invoice or LNURL prefix.
+  if (LIGHTNING_ADDRESS_PREFIX.test(target)) return true
+  if (target.startsWith('lnurl1'))
+    return (
+      target.length < MAX_LNURL_TEXT_LENGTH &&
+      /^lnurl1[023456789acdefghjklmnpqrstuvwxyz]*$/.test(target)
+    )
+  if (target.length >= MAX_BOLT11_LENGTH) return false
+  const invoice = /^ln(bcrt|bc|tbs|tb)(?:\d+[munp]?)?(?:1(.*))?$/.exec(target)
+  if (!invoice || (network && BOLT11_CURRENCY[invoice[1]!] !== network)) return false
+  return [...(invoice[2] ?? '')].every((c) => alphabet.includes(c))
 }
 
 function assertNever(value: never): never {

@@ -14,7 +14,7 @@ vi.mock("@/pages/useDepositWithdrawState", () => ({
     mode,
     onClose,
     currentView,
-    meltQuote: { amount: 1_000, fee_reserve: 10 },
+    meltQuote: { amount: 1_000, fee_reserve: 10, inputFeeMsat: 1 },
     meltIsPaying,
     successAmountMsat,
     successBaseAsset,
@@ -60,7 +60,7 @@ describe("DepositWithdrawOverlay", () => {
     expect(screen.getByText("1 sats")).toBeInTheDocument();
     expect(screen.getByText("up to 0.01 sats")).toBeInTheDocument();
     expect(screen.getByText("Estimated total")).toBeInTheDocument();
-    expect(screen.getByText("1.01 sats")).toBeInTheDocument();
+    expect(screen.getByText("up to 1.011 sats")).toBeInTheDocument();
   });
 
   it("renders a 1000 msat success amount as 1 sat", () => {
@@ -134,7 +134,9 @@ describe("DepositWithdrawOverlay", () => {
         stage: "paying",
         address: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
         amountMsat: 20_000_000,
-        feeOptions: [{ feeIndex: 0, feeReserveMsat: 1_500_000, estimatedBlocks: 6 }],
+        feeOptions: [
+          { feeIndex: 0, inputFeeMsat: 0, feeReserveMsat: 1_500_000, estimatedBlocks: 6 },
+        ],
         feeIndex: 0,
         feeReserveMsat: 1_500_000,
         outpoint: null,

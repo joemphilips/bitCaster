@@ -740,12 +740,26 @@ describe("useDepositWithdrawState", () => {
       expect(result.current.meltInvoice).toBe(INVOICE_10_SAT);
     });
 
+    it("accepts every prefix of a typed invoice and its BIP21 URI without an error", () => {
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => result.current.onSelectMethod("lightning"));
+      const uri = `bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?lightning=${INVOICE_2000_SAT}`;
+      for (const text of [INVOICE_2000_SAT, uri]) {
+        for (let i = 1; i <= text.length; i++) {
+          act(() => result.current.onLightningInputChange(text.slice(0, i)));
+          expect(result.current.lightningDestinationError, `prefix length ${i}`).toBeNull();
+        }
+        act(() => result.current.onLightningInputBlur());
+        expect(result.current.lightningDestinationError).toBeNull();
+      }
+    });
+
     it.each([
       [
         "a BIP21 URI without Lightning",
         `bitcoin:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq?amount=0.1`,
         "On-chain payments are not supported. Use a Lightning invoice or address.",
-        "while typing",
+        "on leave",
       ],
       [
         "an invoice of another network",
@@ -760,6 +774,18 @@ describe("useDepositWithdrawState", () => {
         "on leave",
       ],
       ["an incomplete address", "alice@pay", "This is not a valid Lightning address.", "on leave"],
+      [
+        "a bad invoice checksum",
+        INVOICE_10_SAT.slice(0, -1) + (INVOICE_10_SAT.endsWith("q") ? "p" : "q"),
+        "This is not a valid Lightning invoice.",
+        "on leave",
+      ],
+      [
+        "an invalid bech32 character",
+        INVOICE_10_SAT.slice(0, 80) + "b",
+        "This is not a valid Lightning invoice.",
+        "while typing",
+      ],
       [
         "an incomplete invoice",
         INVOICE_10_SAT.slice(0, -1),
@@ -1788,6 +1814,8 @@ describe("useDepositWithdrawState on-chain withdrawal", () => {
     serveOnchainLimits(ONCHAIN_LIMITS);
     const { result } = await openLightningForm();
     await act(async () => result.current.onLightningInputChange(ADDRESS));
+    expect(result.current.lightningDestinationError).toBeNull();
+    act(() => result.current.onLightningInputBlur());
 
     expect(result.current.lightningDestinationError).toBe(
       "This is a Bitcoin address. Use On-chain.",
@@ -1816,6 +1844,8 @@ describe("useDepositWithdrawState on-chain withdrawal", () => {
     serveOnchainLimits({ state: "disabled" });
     const { result } = await openLightningForm();
     await act(async () => result.current.onLightningInputChange(ADDRESS));
+    expect(result.current.lightningDestinationError).toBeNull();
+    act(() => result.current.onLightningInputBlur());
 
     expect(result.current.onchainWithdrawal).toBeNull();
     expect(result.current.lightningDestinationError).toBe(
