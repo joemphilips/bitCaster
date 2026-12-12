@@ -135,7 +135,18 @@ test('the reconstructed version 16 schema equals the frozen release 5a manifest'
   // The digest check inside the getter proves an exact reconstruction.
   assert.equal(getRelease5aProfileSchemaManifest().userVersion, RELEASE_5A_PROFILE_SCHEMA_VERSION)
   assert.equal(getFinalProfileSchemaManifest().userVersion, FINAL_PROFILE_SCHEMA_VERSION)
-  assert.equal(FINAL_PROFILE_SCHEMA_VERSION, RELEASE_5A_PROFILE_SCHEMA_VERSION + 1)
+  assert.equal(FINAL_PROFILE_SCHEMA_VERSION, RELEASE_5A_PROFILE_SCHEMA_VERSION + 2)
+})
+
+test('version 17 upgrades to an empty on-chain quote store', (t) => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec(`PRAGMA application_id = ${FINAL_PROFILE_APPLICATION_ID}; PRAGMA user_version = 17;
+    ${release5aProfileSchemaSql(17).join(';')}`)
+  insertProfileAuthority(db, 17)
+  assert.equal(upgradeOpenProfileDatabase(db), 'upgraded')
+  validateOpenProfileDatabase(db, getFinalProfileSchemaManifest())
+  assert.deepEqual(db.prepare('SELECT * FROM daemon_onchain_mint_quotes').all(), [])
 })
 
 test('a version 16 journal refuses the one-step states', (t) => {

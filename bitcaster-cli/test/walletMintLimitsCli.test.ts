@@ -75,7 +75,7 @@ function preload(payResult?: unknown): string {
     globalThis.fetch = async (url, init) => {
       assert.equal(url, 'http://daemon.test/rpc')
       const response = await dispatch(JSON.parse(init.body), {
-        nativeLightningOps,
+        nativeLightningOps:{...nativeLightningOps,onchain:{deposit:async amountSat=>({amountSat,quoteId:'q11'})}},
         nativeWalletPaymentOps,
         isCustodyReady: () => true,
       })
@@ -191,4 +191,9 @@ test('wallet pay execute reports a reached mint payment limit with its code', as
   } finally {
     await rm(consentDirectory, { recursive: true, force: true })
   }
+})
+
+test('prints the on-chain quote ID and sat amount', async () => {
+  const result = await run(['wallet', 'onchain', 'deposit', '--amount', '23'])
+  assert.deepEqual(JSON.parse(result.stdout).result, { amountSat: 23, quoteId: 'q11' })
 })

@@ -48,6 +48,7 @@ type BlindedOutput = { readonly amount: unknown; readonly id: string; readonly B
 export function createFakeOnchainMint(input: {
   readonly minMsat: number
   readonly maxMsat: number
+  readonly address?: string
   readonly nowUnixSeconds: number
 }) {
   const quotes = new Map<string, FakeQuote>()
@@ -67,6 +68,7 @@ export function createFakeOnchainMint(input: {
 
   const customRequest = async <T>(args: RequestOptions): Promise<T> => {
     const path = new URL(args.endpoint).pathname
+    args.onResponseMeta?.({ endpoint: args.endpoint, status: 200, headers: new Headers() })
     const body = (args.requestBody ?? {}) as Record<string, unknown>
     if (path === '/v1/info') return info(limits) as T
     if (path === '/v1/keysets') {
@@ -75,12 +77,15 @@ export function createFakeOnchainMint(input: {
       } as T
     }
     if (path.startsWith('/v1/keys')) {
-      return { keysets: keysets.map(({ id, keys }) => ({ id, unit: 'msat', keys })) } as T
+      const visible = keysets.filter((k) =>
+        path === '/v1/keys' ? k.active : path === '/v1/keys/' + k.id,
+      )
+      return { keysets: visible.map(({ id, keys }) => ({ id, unit: 'msat', keys })) } as T
     }
     if (path === '/v1/mint/quote/onchain') {
       const quote: FakeQuote = {
         quote: `quote-${quotes.size + 1}`,
-        request: `bcrt1qfakeaddress${quotes.size + 1}`,
+        request: input.address ?? `bcrt1qfakeaddress${quotes.size + 1}`,
         pubkey: String(body.pubkey),
         expiry: input.nowUnixSeconds + 24 * 60 * 60,
         paid: 0n,
@@ -196,6 +201,9 @@ export function createFakeOnchainMint(input: {
     /** Another holder of the seed minted this amount with its own outputs. */
     mintByOtherHolder(quoteId: string, amountMsat: bigint) {
       known(quoteId).issued += amountMsat
+    },
+    legacyKeyset() {
+      keysets = [{ ...FIRST, id: deriveKeysetId(FIRST.keys, { unit: 'msat', versionByte: 0 }) }]
     },
     /** Rotate the keyset: the first keyset becomes inactive, and a second keyset is active. */
     deactivateKeyset() {

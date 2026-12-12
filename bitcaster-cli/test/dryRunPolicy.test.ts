@@ -57,6 +57,7 @@ const READ_ONLY_COMMANDS = [
   'wallet backup status',
   'wallet balance',
   'wallet invoice show',
+  'wallet onchain show',
   'wallet operations',
   'wallet pay status',
   'wallet portfolio',

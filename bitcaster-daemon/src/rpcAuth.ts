@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { isMissingDaemonProfileError, profileDatabasePath, profileDir } from './profile.ts'
 import { readBootstrappedRpcToken, readLiveBootstrappedRpcToken } from './profileBootstrap.ts'
 import { withProfileStorageAccess } from './profileAccess.ts'
+import { assertUpgradeableProfile } from './profileSchemaUpgrade.ts'
 import { DAEMON_RPC_SOCKET } from './profileSchema.ts'
 
 /**
@@ -47,6 +48,8 @@ export async function readRpcToken(): Promise<string | null> {
   })
 }
 
+export class UpgradeRequired extends Error {}
+
 export async function readLiveRpcToken(): Promise<string | null> {
   return withProfileStorageAccess(async () => {
     try {
@@ -54,7 +57,8 @@ export async function readLiveRpcToken(): Promise<string | null> {
       return await readLiveBootstrappedRpcToken(profileDir())
     } catch (error) {
       if (await isMissingDaemonProfileError(error)) return null
-      throw error
+      await assertUpgradeableProfile(profileDir(), error)
+      throw new UpgradeRequired('Start the daemon to upgrade this profile')
     }
   })
 }

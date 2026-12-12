@@ -7,6 +7,7 @@ import {
   type MintPaymentAmountRejection,
   type MintPaymentDirection,
   type MintPaymentLimits,
+  type MintPaymentMethod,
 } from '@bitcaster-market/client-sdk/mintPaymentLimits'
 import type { NativeWalletPaymentResult } from './nativeWalletPaymentOps.ts'
 import type { DaemonResponse } from './protocol.ts'
@@ -27,11 +28,12 @@ export class NativeMintPaymentAmountError extends Error {
     amountMsat: number | null,
     rejection: MintPaymentAmountRejection,
     previousInvoiceHidden = false,
+    method: MintPaymentMethod = 'bolt11',
   ) {
     super(
       previousInvoiceHidden
         ? `${describeMintPaymentAmountRejection(direction, rejection)} The previous invoice is hidden. Inspect saved invoices before retrying.`
-        : describeMintPaymentAmountRejection(direction, rejection),
+        : describeMintPaymentAmountRejection(direction, rejection, method),
     )
     this.name = 'NativeMintPaymentAmountError'
     this.direction = direction

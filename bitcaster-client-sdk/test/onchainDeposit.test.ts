@@ -8,7 +8,9 @@ import {
   type DurableOnchainMintQuote,
 } from '../src/durableOnchainMintQuote.ts'
 import {
+  confirmedRestore,
   serializeDurableWalletMintOperation,
+  restoreSignedOnchainMintOutputs,
   type DurableWalletMintOperationSnapshot,
 } from '../src/durableWalletOperation.ts'
 import type { MintPaymentLimits } from '../src/mintPaymentLimits.ts'
@@ -238,6 +240,16 @@ test('an unsent part refused after another holder minted is abandoned, and a lat
   assert.equal(proofTotal(harness.store.proofs), 2_000n)
 })
 
+for (const missing of [true, false]) {
+  test(`restore rejects a ${missing ? 'missing' : 'non-callable'} _request`, async () => {
+    const { store } = await depositHarness()
+    const { mint } = store.cashuWallet!
+    if (missing) Reflect.deleteProperty(mint, '_request')
+    else Reflect.set(mint, '_request', {})
+    await assert.rejects(confirmedRestore(mint, { outputs: [] }))
+  })
+}
+
 test('a refused operation stays pending when the restore gets no answer', async () => {
   const harness = await depositHarness()
   const quote = await harness.open([])
@@ -428,7 +440,7 @@ async function depositHarness(
     wallet,
     store,
     restoreExactOutputs: (input: Parameters<typeof restoreExactFakeOutputs>[1]) =>
-      (shared.restore ?? restoreExactFakeOutputs)(cashuWallet, input),
+      (shared.restore ?? restoreSignedOnchainMintOutputs)(cashuWallet, input),
   }
   return {
     mint,

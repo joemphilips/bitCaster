@@ -131,9 +131,11 @@ test('the current daemon opens the shipped release 4 profile and reads every row
   // Every row stays; only the marker records the new version.
   assert.deepEqual(readAllRows(directory), {
     ...before,
+    daemon_onchain_mint_quotes: [],
+    daemon_nut20_counters: [],
     profile_schema_marker: (before.profile_schema_marker as Array<Record<string, unknown>>).map(
       // SQLite rows have a null prototype.
-      (row) => Object.assign(Object.create(null), row, { schema_version: 17 }),
+      (row) => Object.assign(Object.create(null), row, { schema_version: 18 }),
     ),
   })
 })

@@ -1,5 +1,6 @@
 import { lstat, open, readFile, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
+import { assertUpgradeableProfile } from './profileSchemaUpgrade.ts'
 import { ensureProfileDir, profileDir } from './profile.ts'
 
 export interface DaemonRunLock {
@@ -11,8 +12,13 @@ export function runLockPath(): string {
   return join(profileDir(), 'daemon-run.lock')
 }
 
-export async function acquireDaemonRunLock(): Promise<DaemonRunLock> {
-  await ensureProfileDir()
+export async function acquireDaemonRunLock(forUpgrade = false): Promise<DaemonRunLock> {
+  try {
+    await ensureProfileDir()
+  } catch (error) {
+    if (!forUpgrade) throw error
+    await assertUpgradeableProfile(profileDir(), error, forUpgrade)
+  }
   const path = runLockPath()
   try {
     return await createLock(path)

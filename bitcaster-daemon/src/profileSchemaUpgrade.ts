@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { access } from 'node:fs/promises'
+import { access, lstat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
@@ -7,6 +7,7 @@ import {
   DAEMON_PROFILE_DATABASE,
   ProfileSchemaRefusalError,
   validateOpenProfileDatabase,
+  withValidatedDaemonProfileReadSnapshot,
   type ProfileSchemaManifest,
   type ProfileSchemaMarker,
 } from './profileSchema.ts'
@@ -14,6 +15,7 @@ import {
   FINAL_PROFILE_APPLICATION_ID,
   FINAL_PROFILE_SCHEMA_MARKERS,
   FINAL_PROFILE_SCHEMA_SQL,
+  ONCHAIN_SCHEMA,
   FINAL_PROFILE_SCHEMA_VERSION,
   getFinalProfileSchemaManifest,
   profileSchemaMarkerTableSql,
@@ -84,56 +86,93 @@ function release5aRangePreparationsTableSql(): string {
 }
 
 /** The complete version 16 schema. Its manifest digest proves the reconstruction. */
-export function release5aProfileSchemaSql(): readonly string[] {
+export function release5aProfileSchemaSql(version = 16): readonly string[] {
   const finalMarker = profileSchemaMarkerTableSql(FINAL_PROFILE_SCHEMA_VERSION)
   const finalTable = finalRangePreparationsTableSql()
-  return FINAL_PROFILE_SCHEMA_SQL.map((statement) => {
+  const previous = FINAL_PROFILE_SCHEMA_SQL.filter((sql) => !ONCHAIN_SCHEMA.includes(sql))
+  return previous.map((statement) => {
     if (statement === finalMarker) {
-      return profileSchemaMarkerTableSql(RELEASE_5A_PROFILE_SCHEMA_VERSION)
+      return profileSchemaMarkerTableSql(version)
     }
-    if (statement === finalTable) return release5aRangePreparationsTableSql()
+    if (version === 16 && statement === finalTable) return release5aRangePreparationsTableSql()
     return statement
   })
 }
 
-const RELEASE_5A_MARKERS: readonly ProfileSchemaMarker[] = FINAL_PROFILE_SCHEMA_MARKERS.map(
-  (marker) =>
+const previousMarkers = (version: number): readonly ProfileSchemaMarker[] =>
+  FINAL_PROFILE_SCHEMA_MARKERS.map((marker) =>
     marker.name === 'schema-identity'
       ? {
           ...marker,
           expectedRows: marker.expectedRows.map((row) => ({
             ...row,
-            schemaVersion: RELEASE_5A_PROFILE_SCHEMA_VERSION,
+            schemaVersion: version,
           })),
         }
       : marker,
-)
+  )
 
-let cachedRelease5aManifest: ProfileSchemaManifest | undefined
-
-export function getRelease5aProfileSchemaManifest(): ProfileSchemaManifest {
-  if (cachedRelease5aManifest !== undefined) return cachedRelease5aManifest
+export function getRelease5aProfileSchemaManifest(version = 16): ProfileSchemaManifest {
   const database = new DatabaseSync(':memory:')
   try {
     database.exec(`
       PRAGMA application_id = ${FINAL_PROFILE_APPLICATION_ID};
-      PRAGMA user_version = ${RELEASE_5A_PROFILE_SCHEMA_VERSION};
-      ${release5aProfileSchemaSql().join(';\n')};
+      PRAGMA user_version = ${version};
+      ${release5aProfileSchemaSql(version).join(';\n')};
     `)
     const captured = captureProfileSchemaManifest(database, {
       applicationId: FINAL_PROFILE_APPLICATION_ID,
-      userVersion: RELEASE_5A_PROFILE_SCHEMA_VERSION,
-      markers: RELEASE_5A_MARKERS,
+      userVersion: version,
+      markers: previousMarkers(version),
     })
     const digest = createHash('sha256').update(JSON.stringify(captured)).digest('hex')
-    if (digest !== RELEASE_5A_PROFILE_SCHEMA_MANIFEST_DIGEST) {
+    const expected =
+      version === 16
+        ? RELEASE_5A_PROFILE_SCHEMA_MANIFEST_DIGEST
+        : '233feceb8902a49f393e9e80a51dd6656a06a2f5d3199a0d6b997e1e33184dbb'
+    if (digest !== expected) {
       throw new Error(`release 5a profile schema reconstruction changed: ${digest}`)
     }
-    cachedRelease5aManifest = captured
+    return captured
   } finally {
     database.close()
   }
-  return cachedRelease5aManifest
+}
+
+export async function assertUpgradeableProfile(
+  directory: string,
+  error: unknown,
+  forUpgradeLock = false,
+): Promise<void> {
+  if (!(error instanceof ProfileSchemaRefusalError)) throw error
+  if (error.reason !== 'sqlite-schema-mismatch') {
+    // A partial checkpoint can leave mixed pages in the immutable main file.
+    if (!forUpgradeLock || error.reason !== 'sqlite-corrupt') throw error
+    const wal = await lstat(join(directory, `${DAEMON_PROFILE_DATABASE}-wal`)).catch(
+      () => undefined,
+    )
+    if (!wal?.isFile()) throw error
+  }
+  for (const version of [16, 17, FINAL_PROFILE_SCHEMA_VERSION]) {
+    try {
+      return await withValidatedDaemonProfileReadSnapshot(
+        directory,
+        version === FINAL_PROFILE_SCHEMA_VERSION
+          ? getFinalProfileSchemaManifest()
+          : getRelease5aProfileSchemaManifest(version),
+        () => undefined,
+      )
+    } catch (failure) {
+      if (
+        !(failure instanceof ProfileSchemaRefusalError) ||
+        failure.reason !== 'sqlite-schema-mismatch'
+      ) {
+        throw failure
+      }
+      error = failure
+    }
+  }
+  throw error
 }
 
 function readUserVersion(database: DatabaseSync): number {
@@ -147,29 +186,35 @@ function readUserVersion(database: DatabaseSync): number {
   return version
 }
 
-/**
- * Upgrades one open profile database from version 16 to the final version in
- * one transaction. A final profile is unchanged. Any other version or shape is
- * left for the validator to refuse. The caller holds the daemon run lock.
- */
+function checkpoint(database: DatabaseSync) {
+  const result = database.prepare('PRAGMA wal_checkpoint(FULL)').get()
+  if (result?.busy !== 0 || result.log !== result.checkpointed)
+    throw new Error('daemon profile upgrade checkpoint did not complete')
+}
+
+/** Upgrade 16/17 or finish a committed upgrade under the daemon run lock. */
 export function upgradeOpenProfileDatabase(database: DatabaseSync): 'current' | 'upgraded' {
-  if (readUserVersion(database) !== RELEASE_5A_PROFILE_SCHEMA_VERSION) return 'current'
+  const version = readUserVersion(database)
+  if (version !== 16 && version !== 17) {
+    validateOpenProfileDatabase(database, getFinalProfileSchemaManifest())
+    checkpoint(database)
+    return 'current'
+  }
   // A table rebuild must not rewrite or check the references of other tables.
   database.exec('PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON')
   try {
     database.exec('BEGIN IMMEDIATE')
     try {
-      if (readUserVersion(database) !== RELEASE_5A_PROFILE_SCHEMA_VERSION) {
-        database.exec('ROLLBACK')
-        return 'current'
+      if (readUserVersion(database) !== version) {
+        throw new ProfileSchemaRefusalError('sqlite-schema-mismatch')
       }
-      validateOpenProfileDatabase(database, getRelease5aProfileSchemaManifest())
+      validateOpenProfileDatabase(database, getRelease5aProfileSchemaManifest(version))
       rebuildProfileSchemaMarker(database)
-      rebuildRangePreparations(database)
+      if (version === 16) rebuildRangePreparations(database)
+      for (const sql of ONCHAIN_SCHEMA) database.exec(sql)
       database.exec(`PRAGMA user_version = ${FINAL_PROFILE_SCHEMA_VERSION}`)
       validateOpenProfileDatabase(database, getFinalProfileSchemaManifest())
       database.exec('COMMIT')
-      return 'upgraded'
     } catch (error) {
       try {
         database.exec('ROLLBACK')
@@ -178,6 +223,8 @@ export function upgradeOpenProfileDatabase(database: DatabaseSync): 'current' | 
       }
       throw error
     }
+    checkpoint(database)
+    return 'upgraded'
   } finally {
     database.exec('PRAGMA legacy_alter_table = OFF; PRAGMA foreign_keys = ON')
   }
@@ -226,7 +273,7 @@ function rebuildRangePreparations(database: DatabaseSync): void {
 }
 
 /**
- * Upgrades the profile database of `directory` when it holds version 16. A
+ * Upgrades the profile database of `directory` when it holds version 16 or 17. A
  * missing database is left to the validator. The caller holds the run lock.
  */
 export async function upgradeDaemonProfileSchema(

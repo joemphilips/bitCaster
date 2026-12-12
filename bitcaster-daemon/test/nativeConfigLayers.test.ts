@@ -37,6 +37,7 @@ test('one table gives each setting its config key, environment variable, and opt
     ]),
     [
       ['engineUrl', 'BITCASTER_ENGINE_URL', '--engine-url'],
+      ['bitcoinNetwork', 'BITCASTER_BITCOIN_NETWORK', '--bitcoin-network'],
       ['mintUrl', 'BITCASTER_MINT_URL', '--mint-url'],
       [
         'assetMonitoringEnabled',

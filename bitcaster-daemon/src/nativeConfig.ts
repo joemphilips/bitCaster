@@ -28,6 +28,12 @@ import {
   type RecoveryIndexRealm,
 } from '@bitcaster-market/client-sdk/recoveryIndexEngine'
 
+export function bitcoinNetwork(value: unknown) {
+  if (value === 'bitcoin' || value === 'testnet' || value === 'regtest' || value === 'signet')
+    return value
+  throw new Error('Invalid bitcoinNetwork')
+}
+
 export const NATIVE_CONFIG_VERSION = 2
 export const DEFAULT_ENGINE_URL = 'http://localhost:5000'
 export const DEFAULT_MINT_URL = 'http://localhost:8085'
@@ -38,6 +44,7 @@ export interface NativeConfig {
   readonly version: 2
   readonly daemon: {
     readonly engineUrl: string
+    readonly bitcoinNetwork?: ReturnType<typeof bitcoinNetwork>
     readonly mintUrl: string
     readonly mintUrls: readonly string[]
     readonly autoRetireResolvedConditionInventory: boolean
@@ -247,7 +254,7 @@ export function parseNativeConfig(raw: string): NativeConfig {
       'nostrRelays',
     ],
     'config.daemon',
-    ['recoveryIndexRealm', 'tradeNotes'],
+    ['recoveryIndexRealm', 'tradeNotes', 'bitcoinNetwork'],
   )
   const cli = strictObject(root.cli, ['trustedEngineUrls'], 'config.cli')
   if (typeof daemon.autoRetireResolvedConditionInventory !== 'boolean') {
@@ -299,6 +306,9 @@ export function parseNativeConfig(raw: string): NativeConfig {
       engineUrl: normalizeEndpointUrl(daemon.engineUrl, 'config.daemon.engineUrl'),
       mintUrl,
       mintUrls,
+      ...(daemon.bitcoinNetwork === undefined
+        ? {}
+        : { bitcoinNetwork: bitcoinNetwork(daemon.bitcoinNetwork) }),
       autoRetireResolvedConditionInventory: daemon.autoRetireResolvedConditionInventory,
       assetMonitoringEnabled: daemon.assetMonitoringEnabled,
       nostrRelays: normalizeNostrRelayUrls(daemon.nostrRelays),

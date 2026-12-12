@@ -29,11 +29,16 @@ import {
   type DurableWalletOutputData,
 } from './durableWalletOperation.ts'
 import type { MintPaymentLimits } from './mintPaymentLimits.ts'
-import { createNut20QuoteKeyDeriver, deriveNut20QuoteKey } from './nut20QuoteKey.ts'
+import {
+  createNut20QuoteKeyDeriver,
+  deriveNut20QuoteKey,
+  NUT20_QUOTE_KEY_COUNTER_MAX,
+  requireNut20QuoteKeyCounter,
+} from './nut20QuoteKey.ts'
 
 /** cashu-ts sends at most 100 quotes in one NUT-29 batch check. */
 export const ONCHAIN_QUOTE_CHECK_BATCH_SIZE_MAX = 100
-/** Recovery by quote ID scans the NUT-20 key counters 0 to 999. */
+/** Recovery by quote ID scans one window of NUT-20 key counters. */
 export const ONCHAIN_DEPOSIT_RECOVERY_COUNTER_SCAN_MAX = 1_000
 // cdk answers an unknown quote ID with the generic code 50000 and this detail.
 const UNKNOWN_QUOTE_CODE = 50_000
@@ -251,6 +256,7 @@ export async function checkOnchainDeposits(
 export async function recoverOnchainDepositByQuoteId(
   input: OnchainDepositContext & {
     readonly quoteId: string
+    readonly counterStart?: number
     readonly limits: MintPaymentLimits
   },
 ): Promise<OnchainDepositRecoveryResult> {
@@ -286,6 +292,7 @@ export async function recoverOnchainDepositByQuoteId(
     input.seed,
     quotePubkey,
     ONCHAIN_DEPOSIT_RECOVERY_COUNTER_SCAN_MAX,
+    input.counterStart,
   )
   if (counter === null) return { kind: 'key-not-found' }
   const quote = createDurableOnchainMintQuote({
@@ -294,16 +301,19 @@ export async function recoverOnchainDepositByQuoteId(
     quotePubkey,
     response: read.response,
   })
+  if (quote.quoteRecordId !== quoteRecordId) throw new Error('foreign on-chain recovery quote')
   await input.store.insertQuote(quote)
   return { kind: 'recovered', outcome: await mintAfterRead(input, quote, read) }
 }
 
-/** Find the counter, below `scanCount`, whose NUT-20 quote key has this pubkey. */
+/** Find the counter in a window of `scanCount` keys whose NUT-20 quote key has this pubkey. */
 export function findNut20QuoteKeyCounter(
   seed: Uint8Array,
   pubkey: string,
   scanCount: number,
+  start = 0,
 ): number | null {
+  requireNut20QuoteKeyCounter(start)
   if (
     !Number.isSafeInteger(scanCount) ||
     scanCount < 1 ||
@@ -312,7 +322,8 @@ export function findNut20QuoteKeyCounter(
     throw new Error('NUT-20 quote key scan count is invalid')
   }
   const derive = createNut20QuoteKeyDeriver(seed)
-  for (let counter = 0; counter < scanCount; counter += 1) {
+  const end = Math.min(start + scanCount, NUT20_QUOTE_KEY_COUNTER_MAX + 1)
+  for (let counter = start; counter < end; counter += 1) {
     if (derive(counter).pubkey === pubkey) return counter
   }
   return null
@@ -550,7 +561,7 @@ async function restoreRefusedOperation(
  * A definitive answer of the mint to the mint request: a NUT error code, or a keyset refusal that
  * cashu-ts turns into `StaleKeysetError`. A missing answer is not a refusal.
  */
-function isMintRefusal(error: unknown): boolean {
+export function isMintRefusal(error: unknown): boolean {
   return (
     isMintOperationError(error) || (error instanceof Error && error.name === 'StaleKeysetError')
   )
