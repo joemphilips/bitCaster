@@ -93,19 +93,40 @@ describe("on-chain withdrawal view", () => {
       "This payment request needs a feature that the wallet does not support.",
     );
 
-    for (const invalid of ["xyz", ADDRESS.slice(0, -1) + "5"]) {
+    for (const invalid of ["xyz", "bc1qi", "10"]) {
       h.typeAddress(invalid);
       expect(h.addressError()).toBe("This is not a valid Bitcoin address.");
     }
-    // An incomplete address shows its problem only after the user leaves the field.
-    h.typeAddress(ADDRESS.slice(0, -1));
-    expect(h.addressError()).toBeNull();
-    fireEvent.blur(h.addressField());
-    expect(h.addressError()).toBe("This is not a valid Bitcoin address.");
-    expect(h.addressField()).toHaveAttribute("aria-invalid", "true");
+    // A bad short checksum may still be a longer address in progress.
+    for (const partial of [ADDRESS.slice(0, -1), ADDRESS.slice(0, -1) + "5"]) {
+      h.typeAddress(partial);
+      expect(h.addressError()).toBeNull();
+      fireEvent.blur(h.addressField());
+      expect(h.addressError()).toBe("This is not a valid Bitcoin address.");
+      expect(h.addressField()).toHaveAttribute("aria-invalid", "true");
+    }
 
     h.typeAddress(ADDRESS);
     expect(h.addressError()).toBeNull();
+  });
+
+  it("defers a typed BIP21 amount mismatch until blur and keeps Continue disabled", async () => {
+    const h = harness();
+    await h.selectOnchain();
+    h.press("20001");
+    const partial = `bitcoin:${ADDRESS}?amount=0.0002000`;
+    for (const uri of [partial + "1", partial + "%31"]) {
+      for (let i = 1; i <= uri.length; i++) {
+        h.typeAddress(uri.slice(0, i));
+        expect(h.addressError()).toBeNull();
+        expect(h.amountError()).toBeNull();
+      }
+      expect(h.continueButton()).toBeEnabled();
+    }
+    h.typeAddress(partial);
+    expect(h.continueButton()).toBeDisabled();
+    fireEvent.blur(h.addressField());
+    expect(h.amountError()).toBe("The amount differs from the amount in the payment request.");
   });
 
   it("takes whole sats within the on-chain limits", async () => {

@@ -1,7 +1,7 @@
 import type { MeltQuoteOnchainResponse } from '@cashu/cashu-ts'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bech32, bech32m, createBase58check } from '@scure/base'
-import { hasBech32Ending, type Bolt11Network } from './lnurlPay.ts'
+import type { Bolt11Network } from './lnurlPay.ts'
 import { amountToNumber } from './proofSelection.ts'
 
 /**
@@ -61,12 +61,10 @@ export function incompleteOnchainDestination(input: string, network: Bolt11Netwo
   const text = input.trim()
   if ('bitcoin:'.startsWith(text.toLowerCase())) return true
   const address = text.replace(BIP21_PREFIX, '')
-  if (address.includes('?')) {
-    if (!/[?&]amount(?:=[0-9.]*)?$/i.test(text)) return false
-    return ['=1', '1', '.1'].some(
-      (suffix) => parseOnchainWithdrawalDestination(text + suffix, network).ok,
-    )
-  }
+  const query = address.indexOf('?')
+  // The address is fixed at '?', but the parameters may still be incomplete.
+  if (query >= 0)
+    return BIP21_PREFIX.test(text) && readAddress(address.slice(0, query), network, null).ok
   if (/^[123mn][1-9A-HJ-NP-Za-km-z]*$/.test(address)) {
     return (
       (network === 'bitcoin' ? /^[13]/ : /^[2mn]/).test(address) &&
@@ -80,11 +78,7 @@ export function incompleteOnchainDestination(input: string, network: Bolt11Netwo
   if (!lower.startsWith(prefix)) return false
   const data = lower.slice(prefix.length)
   // Witness version, 32 or 52 program words, then six checksum words.
-  return (
-    /^[qp][023456789acdefghjklmnpqrstuvwxyz]*$/.test(data) &&
-    data.length < 59 &&
-    !(data.startsWith('q') && data.length === 39 && hasBech32Ending(lower))
-  )
+  return /^[qp][023456789acdefghjklmnpqrstuvwxyz]*$/.test(data) && data.length < 59
 }
 
 /**

@@ -63,7 +63,16 @@ test('refuses an address of another network', () => {
 test('distinguishes incomplete addresses and amounts from malformed destinations', () => {
   for (let i = 1; i < TB_P2WSH.length; i++)
     assert.ok(incompleteOnchainDestination(TB_P2WSH.slice(0, i), 'testnet'))
-  for (const address of [P2TR, P2PKH, 'bitcoin:' + P2WPKH + '?amount=0.1']) {
+  const p2wsh = 'bc1qkrhs6ar4upgx44ktsxul7c7patalwrztetfwgv2t706aq3ehum8qkvr4x5'
+  for (const address of [
+    P2TR,
+    P2PKH,
+    p2wsh,
+    p2wsh.toUpperCase(),
+    'bitcoin:' + P2WPKH + '?amount=0.1',
+    `bitcoin:${P2WPKH}?amount=21000000.0`,
+  ]) {
+    assert.ok(destination(address, 'bitcoin').ok)
     for (let i = 1; i < address.length; i++) {
       const prefix = address.slice(0, i)
       assert.ok(
@@ -72,7 +81,7 @@ test('distinguishes incomplete addresses and amounts from malformed destinations
       )
     }
   }
-  for (const text of ['zz', 'bc1qi', 'tb1q', P2PKH.slice(0, -1) + '3', P2WPKH.slice(0, -1) + '5']) {
+  for (const text of ['zz', 'bc1qi', 'tb1q', '10', P2PKH.slice(0, -1) + '3']) {
     assert.equal(incompleteOnchainDestination(text, 'bitcoin'), false, text)
   }
 })

@@ -160,7 +160,7 @@ const ADDRESS_PROBLEMS: Readonly<
     whileTyping: true,
   },
   "invalid-amount": { key: "deposit.onchainWithdrawal.invalidAddress", whileTyping: false },
-  "amount-mismatch": { key: "deposit.onchainWithdrawal.amountMismatch", whileTyping: true },
+  "amount-mismatch": { key: "deposit.onchainWithdrawal.amountMismatch", whileTyping: false },
 };
 
 /**
@@ -227,11 +227,11 @@ export function useOnchainWithdrawal(input: {
       ? t(ADDRESS_PROBLEMS[addressProblem].key)
       : null;
   const requestedSat = parsed?.ok === true ? parsed.destination.amountSat : null;
+  const mismatch = amountMsat > 0 && requestedSat !== null && requestedSat * 1_000 !== amountMsat;
   const amountError =
-    amountMsat > 0 && requestedSat !== null && requestedSat * 1_000 !== amountMsat
-      ? t(ADDRESS_PROBLEMS["amount-mismatch"].key)
-      : limit.error;
-  const canContinue = parsed?.ok === true && amountMsat > 0 && amountError === null && !isLoading;
+    addressEntered && mismatch ? t(ADDRESS_PROBLEMS["amount-mismatch"].key) : limit.error;
+  const canContinue =
+    parsed?.ok === true && amountMsat > 0 && !mismatch && limit.error === null && !isLoading;
 
   const applyResult = useCallback(
     (result: BrowserDurableWalletOnchainMeltResult, amount: number) => {

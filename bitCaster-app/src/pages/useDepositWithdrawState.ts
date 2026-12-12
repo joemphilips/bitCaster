@@ -391,7 +391,7 @@ export function useDepositWithdrawState(
     destinationProblem !== null &&
     (destinationEntered ||
       DESTINATION_PROBLEMS[destinationProblem].whileTyping ||
-      !incompleteLightningDestination(lightningInput))
+      !incompleteLightningDestination(lightningInput, configuredLightningNetwork()))
       ? // A mint that pays on-chain has its own tab for a Bitcoin address.
         t(
           destinationProblem === "on-chain" && onchainWithdrawal !== null
@@ -1284,7 +1284,7 @@ const DESTINATION_PROBLEMS: Readonly<
   Record<LightningDestinationProblem, { readonly key: string; readonly whileTyping: boolean }>
 > = {
   "wrong-network": { key: "deposit.lightningInvoiceWrongNetwork", whileTyping: true },
-  "on-chain": { key: "deposit.onchainNotSupported", whileTyping: true },
+  "on-chain": { key: "deposit.onchainNotSupported", whileTyping: false },
   "invalid-invoice": { key: "deposit.lightningInvoiceInvalid", whileTyping: false },
   "invalid-address": { key: "deposit.lnurlInvalidAddress", whileTyping: false },
   unrecognized: { key: "deposit.unrecognizedPaymentInput", whileTyping: false },
