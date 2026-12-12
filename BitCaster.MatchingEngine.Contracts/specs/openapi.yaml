@@ -2298,18 +2298,23 @@ paths:
   /api/v1/recovery-index:
     get:
       operationId: getRecoveryIndex
-      summary: Read the encrypted recovery index of one request key
+      summary: Read the encrypted document of one request key
       description: >
-        The engine stores one client-encrypted recovery index document for
-        each seed-derived request key. The route path is fixed. The request
-        key goes in a header. The route takes no account, Nostr key, or wallet
-        id, and it has no fee. A BIP340 signature by the request key
-        authenticates each request (see `RecoveryIndexSignature`). A read
-        signs version 0 and the SHA-256 digest of an empty body. The client
-        can send `If-None-Match` with the version that it holds. The engine
-        then returns 304 when that version is current. The client must refuse
-        a document whose embedded version differs from the returned version.
-        A refusal of a recovery index request never refuses a trade.
+        The engine stores one client-encrypted document for each request key.
+        The request key is a client-derived key that names one document. The
+        routes keep three classes of document: the recovery index of a seed,
+        one passkey wrap document for each passkey, and one passkey vault
+        document for each vault. The routes, the request signature, the
+        compare-and-swap, the tombstone, and the limits are the same for each
+        class. The route path is fixed. The request key goes in a header. The
+        route takes no account, Nostr key, or wallet id, and it has no fee. A
+        BIP340 signature by the request key authenticates each request (see
+        `RecoveryIndexSignature`). A read signs version 0 and the SHA-256
+        digest of an empty body. The client can send `If-None-Match` with the
+        version that it holds. The engine then returns 304 when that version
+        is current. The client must refuse a document whose embedded version
+        differs from the returned version. This rule applies to each class. A
+        refusal of a recovery index request never refuses a trade.
       parameters:
         - $ref: '#/components/parameters/RecoveryIndexKey'
         - $ref: '#/components/parameters/RecoveryIndexIssuedAt'
@@ -2359,7 +2364,7 @@ paths:
           $ref: '#/components/responses/RecoveryIndexUnavailable'
     put:
       operationId: putRecoveryIndex
-      summary: Write the encrypted recovery index with compare-and-swap
+      summary: Write the encrypted document of one request key with compare-and-swap
       description: >
         Stores the document when the expected version equals the current
         version of the document or of its tombstone, and increments the
@@ -2373,8 +2378,14 @@ paths:
         time. The engine reads the body at a minimum rate (16 KiB per second
         after 2 seconds by default) and within a deadline (10 seconds by
         default). A body that is slower gets 408 or a closed connection. A
-        minimum interval separates two accepted writes of one key. A refusal
-        of a recovery index request never refuses a trade.
+        minimum interval separates two accepted writes of one key. The client
+        sends the version that it read as the expected version, and it embeds
+        the version that the write creates, the expected version plus 1, in
+        the encrypted document. A write on a tombstone creates the document
+        again for each class. After the first write of a passkey vault, a
+        client does not write that vault on a tombstone or on a key with no
+        document. A refusal of a recovery index request never refuses a
+        trade.
       parameters:
         - $ref: '#/components/parameters/RecoveryIndexKey'
         - $ref: '#/components/parameters/RecoveryIndexIssuedAt'
@@ -2429,7 +2440,7 @@ paths:
           $ref: '#/components/responses/RecoveryIndexUnavailable'
     delete:
       operationId: deleteRecoveryIndex
-      summary: Delete the encrypted recovery index with compare-and-swap
+      summary: Delete the encrypted document of one request key with compare-and-swap
       description: >
         Replaces the document with a tombstone when the expected version is
         the current version. The tombstone keeps the key and gets the next
@@ -2511,8 +2522,11 @@ components:
       in: header
       required: true
       description: >
-        The BIP340 x-only public key of the seed-derived request key, as 64
-        lowercase hexadecimal characters. It names the document.
+        The BIP340 x-only public key of the request key, as 64 lowercase
+        hexadecimal characters. It names the document. The client derives the
+        request key: from the seed for a recovery index, from the passkey for
+        a passkey wrap document, and from the vault key for a passkey vault
+        document.
       schema:
         type: string
         pattern: '^[0-9a-f]{64}$'
@@ -2678,6 +2692,8 @@ components:
         recovery-index-global-new-keys, recovery-index-write-bytes,
         recovery-index-read-bytes, recovery-index-write-concurrency,
         recovery-index-write-interval, or recovery-index-storage-budget. The
+        document classes share each limit. Each creation of a document of any
+        class, also on a tombstone, counts for the new-key limits. The
         storage budget refuses only writes that create or grow a document.
         Reads, deletes, and writes that do not grow a document continue. A
         write can also get 429 from the shared request body bound, with
