@@ -901,18 +901,18 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Read the encrypted recovery index of one request key
-         * @description The engine stores one client-encrypted recovery index document for each seed-derived request key. The route path is fixed. The request key goes in a header. The route takes no account, Nostr key, or wallet id, and it has no fee. A BIP340 signature by the request key authenticates each request (see `RecoveryIndexSignature`). A read signs version 0 and the SHA-256 digest of an empty body. The client can send `If-None-Match` with the version that it holds. The engine then returns 304 when that version is current. The client must refuse a document whose embedded version differs from the returned version. A refusal of a recovery index request never refuses a trade.
+         * Read the encrypted document of one request key
+         * @description The engine stores one client-encrypted document for each request key. The request key is a client-derived key that names one document. The routes keep three classes of document: the recovery index of a seed, one passkey wrap document for each passkey, and one passkey vault document for each vault. The routes, the request signature, the compare-and-swap, the tombstone, and the limits are the same for each class. The route path is fixed. The request key goes in a header. The route takes no account, Nostr key, or wallet id, and it has no fee. A BIP340 signature by the request key authenticates each request (see `RecoveryIndexSignature`). A read signs version 0 and the SHA-256 digest of an empty body. The client can send `If-None-Match` with the version that it holds. The engine then returns 304 when that version is current. The client must refuse a document whose embedded version differs from the returned version. This rule applies to each class. A refusal of a recovery index request never refuses a trade.
          */
         get: operations["getRecoveryIndex"];
         /**
-         * Write the encrypted recovery index with compare-and-swap
-         * @description Stores the document when the expected version equals the current version of the document or of its tombstone, and increments the version. Expected version 0 creates version 1 when the key has no document and no tombstone. When the current version is the expected version plus 1 and the stored document is byte-identical, the write is an exact retry and succeeds with the current version. Every other write gets 409 with the current version. The engine refuses a body whose `Content-Length` is not 2^k + 37 bytes, with k from 12 to 16, before it reads the body. One client address can send one write at a time. The engine reads the body at a minimum rate (16 KiB per second after 2 seconds by default) and within a deadline (10 seconds by default). A body that is slower gets 408 or a closed connection. A minimum interval separates two accepted writes of one key. A refusal of a recovery index request never refuses a trade.
+         * Write the encrypted document of one request key with compare-and-swap
+         * @description Stores the document when the expected version equals the current version of the document or of its tombstone, and increments the version. Expected version 0 creates version 1 when the key has no document and no tombstone. When the current version is the expected version plus 1 and the stored document is byte-identical, the write is an exact retry and succeeds with the current version. Every other write gets 409 with the current version. The engine refuses a body whose `Content-Length` is not 2^k + 37 bytes, with k from 12 to 16, before it reads the body. One client address can send one write at a time. The engine reads the body at a minimum rate (16 KiB per second after 2 seconds by default) and within a deadline (10 seconds by default). A body that is slower gets 408 or a closed connection. A minimum interval separates two accepted writes of one key. The client sends the version that it read as the expected version, and it embeds the version that the write creates, the expected version plus 1, in the encrypted document. A write on a tombstone creates the document again for each class. After the first write of a passkey vault, a client does not write that vault on a tombstone or on a key with no document. A refusal of a recovery index request never refuses a trade.
          */
         put: operations["putRecoveryIndex"];
         post?: never;
         /**
-         * Delete the encrypted recovery index with compare-and-swap
+         * Delete the encrypted document of one request key with compare-and-swap
          * @description Replaces the document with a tombstone when the expected version is the current version. The tombstone keeps the key and gets the next version. The engine never removes a tombstone. A key with no document gets 404, which the client treats as a completed delete. The request has no body, and the signature covers the SHA-256 digest of an empty body.
          */
         delete: operations["deleteRecoveryIndex"];
@@ -2439,7 +2439,7 @@ export interface components {
                 "application/problem+json": components["schemas"]["RecoveryIndexProblemDetails"];
             };
         };
-        /** @description A recovery index limit refused the request. Retry after the `Retry-After` seconds. `limitCode` names the limit: recovery-index-ip-requests, recovery-index-ip-writes, recovery-index-ip-write-concurrency, recovery-index-ip-new-keys, recovery-index-global-new-keys, recovery-index-write-bytes, recovery-index-read-bytes, recovery-index-write-concurrency, recovery-index-write-interval, or recovery-index-storage-budget. The storage budget refuses only writes that create or grow a document. Reads, deletes, and writes that do not grow a document continue. A write can also get 429 from the shared request body bound, with `limitCode` request-body-concurrency and no `code`. Treat every other `limitCode` as a temporary refusal and retry after `Retry-After`. */
+        /** @description A recovery index limit refused the request. Retry after the `Retry-After` seconds. `limitCode` names the limit: recovery-index-ip-requests, recovery-index-ip-writes, recovery-index-ip-write-concurrency, recovery-index-ip-new-keys, recovery-index-global-new-keys, recovery-index-write-bytes, recovery-index-read-bytes, recovery-index-write-concurrency, recovery-index-write-interval, or recovery-index-storage-budget. The document classes share each limit. Each creation of a document of any class, also on a tombstone, counts for the new-key limits. The storage budget refuses only writes that create or grow a document. Reads, deletes, and writes that do not grow a document continue. A write can also get 429 from the shared request body bound, with `limitCode` request-body-concurrency and no `code`. Treat every other `limitCode` as a temporary refusal and retry after `Retry-After`. */
         RecoveryIndexLimited: {
             headers: {
                 /** @description Seconds before a retry can succeed. */
@@ -2513,7 +2513,7 @@ export interface components {
         };
     };
     parameters: {
-        /** @description The BIP340 x-only public key of the seed-derived request key, as 64 lowercase hexadecimal characters. It names the document. */
+        /** @description The BIP340 x-only public key of the request key, as 64 lowercase hexadecimal characters. It names the document. The client derives the request key: from the seed for a recovery index, from the passkey for a passkey wrap document, and from the vault key for a passkey vault document. */
         RecoveryIndexKey: string;
         /** @description The issue time of the request in Unix seconds. The engine accepts an issue time within 60 seconds of its clock. A refusal returns the engine time in `serverTime`, so the client can correct its clock offset once. */
         RecoveryIndexIssuedAt: string;
@@ -4922,7 +4922,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description The BIP340 x-only public key of the seed-derived request key, as 64 lowercase hexadecimal characters. It names the document. */
+                /** @description The BIP340 x-only public key of the request key, as 64 lowercase hexadecimal characters. It names the document. The client derives the request key: from the seed for a recovery index, from the passkey for a passkey wrap document, and from the vault key for a passkey vault document. */
                 "X-Recovery-Index-Key": components["parameters"]["RecoveryIndexKey"];
                 /** @description The issue time of the request in Unix seconds. The engine accepts an issue time within 60 seconds of its clock. A refusal returns the engine time in `serverTime`, so the client can correct its clock offset once. */
                 "X-Recovery-Index-Issued-At": components["parameters"]["RecoveryIndexIssuedAt"];
@@ -4968,7 +4968,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description The BIP340 x-only public key of the seed-derived request key, as 64 lowercase hexadecimal characters. It names the document. */
+                /** @description The BIP340 x-only public key of the request key, as 64 lowercase hexadecimal characters. It names the document. The client derives the request key: from the seed for a recovery index, from the passkey for a passkey wrap document, and from the vault key for a passkey vault document. */
                 "X-Recovery-Index-Key": components["parameters"]["RecoveryIndexKey"];
                 /** @description The issue time of the request in Unix seconds. The engine accepts an issue time within 60 seconds of its clock. A refusal returns the engine time in `serverTime`, so the client can correct its clock offset once. */
                 "X-Recovery-Index-Issued-At": components["parameters"]["RecoveryIndexIssuedAt"];
@@ -5034,7 +5034,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description The BIP340 x-only public key of the seed-derived request key, as 64 lowercase hexadecimal characters. It names the document. */
+                /** @description The BIP340 x-only public key of the request key, as 64 lowercase hexadecimal characters. It names the document. The client derives the request key: from the seed for a recovery index, from the passkey for a passkey wrap document, and from the vault key for a passkey vault document. */
                 "X-Recovery-Index-Key": components["parameters"]["RecoveryIndexKey"];
                 /** @description The issue time of the request in Unix seconds. The engine accepts an issue time within 60 seconds of its clock. A refusal returns the engine time in `serverTime`, so the client can correct its clock offset once. */
                 "X-Recovery-Index-Issued-At": components["parameters"]["RecoveryIndexIssuedAt"];
