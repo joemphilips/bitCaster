@@ -863,6 +863,25 @@
       "recoverUnknown": "The mint does not know this quote ID.",
       "recoverForeign": "This quote ID is not from this wallet."
     },
+    "onchainWithdrawal": {
+      "methods": "Withdrawal method",
+      "address": "Bitcoin address",
+      "invalidAddress": "This is not a valid Bitcoin address.",
+      "wrongNetwork": "This address is for another Bitcoin network.",
+      "unsupportedAddress": "This address type is not supported.",
+      "requiredParameter": "This payment request needs a feature that the wallet does not support.",
+      "amountMismatch": "The amount differs from the amount in the payment request.",
+      "quoteRefused": "The mint cannot send this withdrawal now. Nothing was sent. Try again later.",
+      "quoteMismatch": "The mint answered for a different withdrawal. Nothing was sent.",
+      "feeChanged": "This withdrawal already uses another network fee. Nothing new was sent. Select that fee to continue.",
+      "amount": "Amount",
+      "feeBlocks_one": "About {{count}} block",
+      "feeBlocks_other": "About {{count}} blocks",
+      "waiting": "The payment waits for confirmations.",
+      "transaction": "Transaction",
+      "useOnchain": "Withdraw on-chain",
+      "useOnchainTab": "This is a Bitcoin address. Use On-chain."
+    },
     "unrecognizedPaymentInput": "Enter a Lightning invoice, Lightning address, or LNURL.",
     "unrecognizedQr": "Unrecognized QR code format",
     "paymentRequestScanUnsupported": "Paying a scanned payment request is not supported yet.",
@@ -1170,7 +1189,7 @@
     "fees": "Preparation and refund fees can apply even when no trade completes."
   },
   "walletRecovery": {
-    "lightningPaymentPending": "A Lightning payment is in progress. Its funds stay reserved until the mint confirms the result.",
+    "withdrawalPending": "A withdrawal is in progress. Its funds stay reserved until the mint confirms the result.",
     "title": "Wallet recovery alerts",
     "orderFailure": "Trade failed",
     "fundsRecovery": "Funds recovery needs attention",

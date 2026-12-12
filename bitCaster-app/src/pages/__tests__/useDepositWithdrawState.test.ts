@@ -1357,9 +1357,15 @@ describe("useDepositWithdrawState mint payment limits", () => {
     vi.mocked(cashu.createMeltQuote).mockRejectedValueOnce(
       new MintOperationError(11006, "Amount must be between `1000` and `150000000` is `200000000`"),
     );
-    readBrowserMintPaymentLimits
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(WITHDRAWAL_LIMITS);
+    // The first Lightning read has no limits. The read after the refusal has them.
+    let lightningReads = 0;
+    readBrowserMintPaymentLimits.mockImplementation(
+      async (_mintUrl: string, selection: { method: string }) => {
+        if (selection.method !== "bolt11") return null;
+        lightningReads += 1;
+        return lightningReads === 1 ? null : WITHDRAWAL_LIMITS;
+      },
+    );
     const { result } = renderHook(() => useDepositWithdrawState("withdraw", vi.fn()));
     act(() => result.current.onSelectMethod("lightning"));
     await act(async () => undefined);
@@ -1700,6 +1706,121 @@ describe("useDepositWithdrawState melt result", () => {
     const { result } = await confirmMelt(async () => ({ paid: true, change: [] }));
     expect(result.current.currentView).toBe("success");
     expect(result.current.successAmountMsat).toBe(2_000_000);
+  });
+});
+
+describe("useDepositWithdrawState on-chain withdrawal", () => {
+  const ADDRESS = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+  const LIGHTNING_LIMITS: MintPaymentLimits = { state: "enabled", minSat: 1, maxSat: 150_000 };
+  const ONCHAIN_LIMITS: MintPaymentLimits = { state: "enabled", minSat: 1_000, maxSat: 5_000_000 };
+
+  function serveOnchainLimits(onchain: MintPaymentLimits | null) {
+    readBrowserMintPaymentLimits.mockImplementation(
+      async (_mintUrl: string, selection: { method: string }) =>
+        selection.method === "onchain" ? onchain : LIGHTNING_LIMITS,
+    );
+  }
+
+  async function openLightningForm() {
+    const hook = renderHook(() => useDepositWithdrawState("withdraw", vi.fn()));
+    act(() => hook.result.current.onSelectMethod("lightning"));
+    await act(async () => undefined);
+    return hook;
+  }
+
+  async function failLightning(unpaidReason: "payment-failed" | "mint-refused") {
+    const cashu = await import("@/lib/cashu");
+    vi.mocked(cashu.createMeltQuote).mockReset();
+    vi.mocked(cashu.createMeltQuote).mockResolvedValueOnce({
+      quote: "q1",
+      amount: 2_000_000,
+      fee_reserve: 2_000,
+      unit: "msat",
+      request: INVOICE_2000_SAT,
+      state: "UNPAID",
+      expiry: 0,
+    } as never);
+    vi.mocked(cashu.meltProofs).mockReset();
+    vi.mocked(cashu.meltProofs).mockResolvedValueOnce({
+      paid: false,
+      unpaidReason,
+      change: [],
+    } as never);
+    const hook = await openLightningForm();
+    await act(async () => hook.result.current.onLightningInputChange(INVOICE_2000_SAT));
+    await act(async () => hook.result.current.onContinueLightning());
+    await act(async () => hook.result.current.onConfirmMelt());
+    return hook;
+  }
+
+  it("offers on-chain with the same amount after a failed Lightning withdrawal", async () => {
+    serveOnchainLimits(ONCHAIN_LIMITS);
+    const { result } = await failLightning("payment-failed");
+    expect(result.current.error).toBe("Payment failed. The funds stay in your wallet.");
+    expect(result.current.onUseOnchain).not.toBeNull();
+
+    act(() => result.current.onUseOnchain!());
+
+    expect(result.current.currentView).toBe("pay-lightning");
+    expect(result.current.error).toBeNull();
+    expect(result.current.onchainWithdrawal?.method).toBe("onchain");
+    expect(result.current.onchainWithdrawal?.amountSats).toBe(2_000);
+    expect(result.current.onchainWithdrawal?.address).toBe("");
+  });
+
+  it.each([
+    [
+      "the amount is outside the on-chain limits",
+      { state: "enabled", minSat: 10_000, maxSat: null },
+      "payment-failed",
+    ],
+    ["the mint has no on-chain withdrawal", { state: "unsupported" }, "payment-failed"],
+    ["the mint refused the payment", ONCHAIN_LIMITS, "mint-refused"],
+  ] as const)("offers no on-chain withdrawal when %s", async (_case, limits, reason) => {
+    serveOnchainLimits(limits);
+    const { result } = await failLightning(reason);
+    expect(result.current.currentView).toBe("melt-confirm");
+    expect(result.current.error).not.toBeNull();
+    expect(result.current.onUseOnchain).toBeNull();
+  });
+
+  it("points a typed Bitcoin address to the On-chain tab when the mint pays on-chain", async () => {
+    serveOnchainLimits(ONCHAIN_LIMITS);
+    const { result } = await openLightningForm();
+    await act(async () => result.current.onLightningInputChange(ADDRESS));
+
+    expect(result.current.lightningDestinationError).toBe(
+      "This is a Bitcoin address. Use On-chain.",
+    );
+    expect(result.current.onchainWithdrawal?.method).toBe("lightning");
+  });
+
+  it("forgets the on-chain form when the user leaves the withdrawal method", async () => {
+    serveOnchainLimits(ONCHAIN_LIMITS);
+    const { result } = await openLightningForm();
+    act(() => result.current.onchainWithdrawal!.onMethodChange("onchain"));
+    act(() => result.current.onchainWithdrawal!.onAddressChange(ADDRESS));
+    act(() => result.current.onchainWithdrawal!.onNumpadPress("5"));
+    expect(result.current.onchainWithdrawal?.amountSats).toBe(5);
+
+    act(() => result.current.onBack());
+    act(() => result.current.onSelectMethod("lightning"));
+    await act(async () => undefined);
+
+    expect(result.current.onchainWithdrawal?.method).toBe("lightning");
+    expect(result.current.onchainWithdrawal?.address).toBe("");
+    expect(result.current.onchainWithdrawal?.amountSats).toBe(0);
+  });
+
+  it("keeps the on-chain refusal for a mint without on-chain withdrawal", async () => {
+    serveOnchainLimits({ state: "disabled" });
+    const { result } = await openLightningForm();
+    await act(async () => result.current.onLightningInputChange(ADDRESS));
+
+    expect(result.current.onchainWithdrawal).toBeNull();
+    expect(result.current.lightningDestinationError).toBe(
+      "On-chain payments are not supported. Use a Lightning invoice or address.",
+    );
   });
 });
 

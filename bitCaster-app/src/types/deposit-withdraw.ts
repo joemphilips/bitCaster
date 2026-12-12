@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { OnchainDepositView } from "@/hooks/useOnchainDeposit";
+import type { OnchainWithdrawalView } from "@/hooks/useOnchainWithdrawal";
 
 // =============================================================================
 // Deposit / Withdraw Types
@@ -73,6 +74,8 @@ export interface DepositWithdrawProps {
   lightningAddress?: string | null;
   /** Error for an invoice or address amount outside a limit (pay lightning). */
   withdrawalInvoiceError?: string | null;
+  /** The on-chain withdrawal method of the selected mint. Null when the mint has none. */
+  onchainWithdrawal?: OnchainWithdrawalView | null;
   /** True while an address or quote request runs. */
   isLoading?: boolean;
 

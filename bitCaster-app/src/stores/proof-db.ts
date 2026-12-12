@@ -231,6 +231,16 @@ export interface BrowserNut20QuoteKeyCounterRow {
   next: number;
 }
 
+/**
+ * The mint answered PENDING for this on-chain melt operation (custody
+ * operation ID). After it, recovery never sends the saved request again. A
+ * missing row reads as no PENDING answer.
+ */
+export interface BrowserWalletMeltPendingSeenRow {
+  scopeId: string;
+  operationId: string;
+}
+
 /** Local-only bearer authority. This table is deliberately not part of proof backup. */
 export interface BrowserOutgoingCashuTransferRow {
   scopeId: string;
@@ -549,6 +559,7 @@ export class BitcasterDB extends Dexie {
   mintQuotes!: Table<BrowserMintQuoteRow, [string, "bolt11", string]>;
   onchainMintQuotes!: Table<BrowserOnchainMintQuoteRow, [string, string]>;
   nut20QuoteKeyCounters!: Table<BrowserNut20QuoteKeyCounterRow, string>;
+  walletMeltPendingSeen!: Table<BrowserWalletMeltPendingSeenRow, [string, string]>;
   outgoingCashuTransfers!: Table<BrowserOutgoingCashuTransferRow, [string, string]>;
   marketFundingHeads!: Table<BrowserMarketFundingHeadRow, [string, string]>;
   outgoingCashuTransferAdmissions!: Table<
@@ -790,15 +801,18 @@ export class BitcasterDB extends Dexie {
     // cannot read those states, from opening this database. Every stored
     // record stays readable, and a release 4 record keeps its old-route recovery.
     this.version(23).stores({});
-    // Release 9: on-chain deposit quotes (ADR-055). The forward-only version
-    // adds two tables and changes no stored row.
+    // Release 9: on-chain deposit quotes and the PENDING fact of on-chain
+    // melts (ADR-055). The forward-only version adds three tables and changes
+    // no stored row.
     this.version(24).stores({
       onchainMintQuotes: "&[scopeId+quoteRecordId]",
       nut20QuoteKeyCounters: "&scopeId",
+      walletMeltPendingSeen: "&[scopeId+operationId]",
     });
     this.mintQuotes = this.table("mintQuotes");
     this.onchainMintQuotes = this.table("onchainMintQuotes");
     this.nut20QuoteKeyCounters = this.table("nut20QuoteKeyCounters");
+    this.walletMeltPendingSeen = this.table("walletMeltPendingSeen");
     this.outgoingCashuTransfers = this.table("outgoingCashuTransfers");
     this.marketFundingHeads = this.table("marketFundingHeads");
     this.outgoingCashuTransferAdmissions = this.table("outgoingCashuTransferAdmissions");

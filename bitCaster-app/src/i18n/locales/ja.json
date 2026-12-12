@@ -856,6 +856,24 @@
       "recoverUnknown": "ミントはこの見積もりIDを認識していません。",
       "recoverForeign": "この見積もりIDはこのウォレットのものではありません。"
     },
+    "onchainWithdrawal": {
+      "methods": "出金方法",
+      "address": "ビットコインアドレス",
+      "invalidAddress": "有効なビットコインアドレスではありません。",
+      "wrongNetwork": "このアドレスは別のビットコインネットワーク用です。",
+      "unsupportedAddress": "この種類のアドレスには対応していません。",
+      "requiredParameter": "この支払い要求には、ウォレットが対応していない機能が必要です。",
+      "amountMismatch": "金額が支払い要求の金額と異なります。",
+      "quoteRefused": "ミントは現在この出金を送れません。何も送金されていません。後でもう一度お試しください。",
+      "quoteMismatch": "ミントが別の出金に応答しました。何も送金されていません。",
+      "feeChanged": "この出金はすでに別のネットワーク手数料を使っています。新たな送金はしていません。続けるにはその手数料を選んでください。",
+      "amount": "金額",
+      "feeBlocks_other": "約{{count}}ブロック",
+      "waiting": "支払いは承認を待っています。",
+      "transaction": "トランザクション",
+      "useOnchain": "オンチェーンで出金",
+      "useOnchainTab": "これはビットコインアドレスです。オンチェーンを使ってください。"
+    },
     "unrecognizedPaymentInput": "Lightningインボイス、Lightningアドレス、またはLNURLを入力してください。",
     "unrecognizedQr": "読み取れない形式のQRコードです",
     "paymentRequestScanUnsupported": "スキャンした支払いリクエストへの支払いにはまだ対応していません。",
@@ -1161,7 +1179,7 @@
     "fees": "取引が完了しなくても、準備手数料や返金手数料がかかる場合があります。"
   },
   "walletRecovery": {
-    "lightningPaymentPending": "Lightningの支払いが処理中です。ミントが結果を確認するまで、その資金は確保されたままです。",
+    "withdrawalPending": "出金が処理中です。ミントが結果を確認するまで、その資金は確保されたままです。",
     "title": "ウォレット復旧アラート",
     "orderFailure": "取引が失敗しました",
     "fundsRecovery": "資金の復旧を確認してください",

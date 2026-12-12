@@ -13,6 +13,8 @@ interface MeltConfirmationProps {
   pending?: boolean;
   onConfirm?: () => void;
   onClose?: () => void;
+  /** Pay the same amount on-chain. Given after a failed Lightning payment. */
+  onUseOnchain?: () => void;
 }
 
 export function MeltConfirmation({
@@ -23,6 +25,7 @@ export function MeltConfirmation({
   pending = false,
   onConfirm,
   onClose,
+  onUseOnchain,
 }: MeltConfirmationProps) {
   const { t } = useTranslation();
   const total = amountSats + feeSats;
@@ -87,6 +90,16 @@ export function MeltConfirmation({
 
         {/* Action button */}
         <div className="py-6">
+          {onUseOnchain !== undefined && (
+            <button
+              type="button"
+              onClick={onUseOnchain}
+              disabled={isPaying || pending}
+              className="mb-3 w-full rounded-xl border border-slate-600 py-4 text-base font-bold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {t("deposit.onchainWithdrawal.useOnchain")}
+            </button>
+          )}
           <button
             onClick={() => onConfirm?.()}
             disabled={isPaying || pending}

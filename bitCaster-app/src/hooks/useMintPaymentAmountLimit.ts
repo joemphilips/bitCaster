@@ -8,6 +8,7 @@ import {
   type MintPaymentAmountRejection,
   type MintPaymentDirection,
   type MintPaymentLimits,
+  type MintPaymentMethod,
 } from "@bitcaster/client-sdk/mintPaymentLimits";
 import type { CashuProofUnit } from "@bitcaster/client-sdk/marketUnits";
 import {
@@ -21,12 +22,16 @@ export interface MintPaymentAmountLimitInput {
   /** The selected mint. Null reads no limits, for a flow that does not use this direction. */
   readonly mintUrl: string | null;
   readonly direction: MintPaymentDirection;
+  /** The payment method. Lightning when absent. */
+  readonly method?: MintPaymentMethod;
   readonly unit: CashuProofUnit;
   /** The msat amount in the field. Null or zero shows no error. */
   readonly amountMsat: number | null;
 }
 
 export interface MintPaymentAmountLimit {
+  /** The limits of the selected mint, method and unit. Null while they load or when unavailable. */
+  readonly limits: MintPaymentLimits | null;
   /** Translated error for an amount that the mint does not accept, or null. */
   readonly error: string | null;
   /** The largest msat amount for one payment, when the mint limits are known. */
@@ -55,12 +60,13 @@ interface KeyedRefusal {
 export function useMintPaymentAmountLimit({
   mintUrl,
   direction,
+  method = "bolt11",
   unit,
   amountMsat,
 }: MintPaymentAmountLimitInput): MintPaymentAmountLimit {
   const { t } = useTranslation();
   const normalizedMintUrl = mintUrl === null ? null : normalizeUrl(mintUrl);
-  const key = `${direction}|${unit}|${normalizedMintUrl ?? ""}`;
+  const key = `${direction}|${method}|${unit}|${normalizedMintUrl ?? ""}`;
   const [loaded, setLoaded] = useState<KeyedLimits | null>(null);
   const [refusal, setRefusal] = useState<KeyedRefusal | null>(null);
   const [readRevision, setReadRevision] = useState(0);
@@ -70,7 +76,7 @@ export function useMintPaymentAmountLimit({
     let current = true;
     void readBrowserMintPaymentLimits(normalizedMintUrl, {
       direction,
-      method: "bolt11",
+      method,
       unit,
     }).then((limits) => {
       if (current) setLoaded({ key, limits });
@@ -78,7 +84,7 @@ export function useMintPaymentAmountLimit({
     return () => {
       current = false;
     };
-  }, [direction, key, normalizedMintUrl, readRevision, unit]);
+  }, [direction, key, method, normalizedMintUrl, readRevision, unit]);
 
   // A response for another mint, direction, or unit is stale.
   const limits = loaded?.key === key ? loaded.limits : null;
@@ -108,6 +114,7 @@ export function useMintPaymentAmountLimit({
   const rejects = useCallback((amount: number) => rejectionFor(amount) !== null, [rejectionFor]);
   const rejection = rejectionFor(amountMsat);
   return {
+    limits,
     error: rejection === null ? null : mintPaymentRejectionMessage(direction, rejection, t),
     maxMsat: limits === null ? null : mintPaymentMaximumMsat(limits),
     rejects,
