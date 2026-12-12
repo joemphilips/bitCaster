@@ -76,6 +76,65 @@ capability とその結果を読み取るルートは引き続き使用できま
 その注文を作成できるリクエストは送信しません。
 認可の有効期限の後に、ロックされた資金を返金します。
 
+## スーパーチャットのノート
+
+FOK 注文の `POST /api/v1/{marketId}/orders` では、次のように指定します。
+
+- コメントなしの場合、`comment` を `null` にし、ノートの 2 項目は省略します。
+- 通常のコメントの場合、署名済みの kind-1 イベントを `comment` に入れ、ノートの 2 項目は省略します。
+- 公開ノートの場合、`comment` を `null` にし、`nostrNote` と `nostrNoteDeletion` を一緒に送ります。
+
+署名前に認証不要の `GET /api/v1/trade-notes/policy` を読み取ります。
+レスポンスは `Cache-Control: max-age=300` で、真偽値 `enabled` と最大 8 件のリレー URL の配列 `relays` を返します。
+ユーザーが投稿をオフにした場合、取得に失敗した場合、`enabled` が false の場合、または配列が空の場合は通常のコメントを送ります。
+
+### ノートの内容
+
+`nostrNote` は署名済みの kind-1 イベント（`NostrTradeNote`）です。
+本文は `{headline}\n\n{comment}\n\n{url}\n#bitCaster` です。`\n` は改行（LF）1 個です。
+`{url}` にはマーケットの正規 URL を使い、`tags` は `[["r", "{url}"], ["t", "bitcaster"]]` とします。
+見出しは次のいずれかです。
+
+- `en`, Buy — `I bet {amount} sats on {label}: {title}`
+- `en`, Sell — `I sold {label} for {amount} sats: {title}`
+- `ja`, Buy — `「{title}」の{label}に{amount} sats賭けました`
+- `ja`, Sell — `「{title}」の{label}を{amount} satsで売りました`
+
+ユーザーが承認したプレビューの支払額（msat）を、Buy では上限 `maxQuotePaymentSubunits`、
+Sell では下限 `minQuotePaymentSubunits` に設定します。Buy の上限は `(amountSubunits / divisibility) × price` 以下です。
+`{amount}` はこの上限または下限を 1,000 で割って小数点以下を切り捨て、`1,234` のように右から 3 桁ごとにカンマを入れます。
+
+`{label}` は `outcomeId` と `tokenSide` で決めます。アウトカムが大文字小文字や順序を問わず
+`yes` と `no` の 2 つだけなら、選択したトークンに応じて `YES` または `NO` とします。
+その他の場合、`Outcome` はアウトカム名、`Complement` は英語で `Not {name}`、日本語で `{name}以外` とします。
+
+`GET /api/v1/markets/query` の `ids` フィルターで `MarketCatalogueEntry.title` を取得し、空白をそのまま使います。
+UTF-16 で 100 コード単位を超える場合は先頭の 100 単位（100 番目が上位サロゲートなら 99 単位）を残し、末尾に `…` を付けます。
+コメントは UTF-16 で 1〜280 コード単位です。
+
+金額が 1 sat 未満、またはタイトルが空か取得できない場合は通常のコメントを送ります。
+コメント、短縮前のタイトル、ラベルのいずれかに `://`、`nostr:`、`www.` が含まれる場合も同様です。
+この検査では ASCII の英字だけを小文字に変換します。
+
+### 署名と配信
+
+先にノートに署名します。次に kind-5 の削除リクエスト `nostrNoteDeletion`（`NostrNoteDeletion`）に署名します。
+本文は空で、タグは `[["e", "{noteId}"], ["k", "1"]]` です。両方に NIP-98 の送信者と同じ鍵を使います。
+`id`、`pubkey`、`createdAt`、`kind`、`tags`、`content`、`sig` を送ります。イベント ID は NIP-01、署名は BIP-340 に従います。
+
+`createdAt` は Unix 時刻（秒）です。ノートはサーバー時刻の 600 秒前以降、削除リクエストはノートと同時刻以降とします。
+どちらもサーバー時刻の 60 秒後までです。ノートは 8,192 バイト以内、本文は UTF-16 で 1,200 コード単位以内です。
+削除リクエストは 1,024 バイト以内です。
+
+ペアの片方だけを送るか、ノートと通常のコメントを同時に送ると `400 order-invalid-request` になります。
+ノートが拒否された場合は注文を再送しないでください。再試行が許可された場合はリクエスト本文を一切変更しません。
+最初に受け付けた注文のノートが保持されます。
+
+サーバーが配信先のリレーにノートを送るのは、最初の約定が確定した後だけです。配信の保証はありません。
+上限または下限が確定取引額を許容範囲を超えて上回ると、配信されない場合があります。
+コメント API はノートのコメント部分だけを返します。運営者がスーパーチャットを非表示にすると、
+サーバーが署名済みの削除リクエストを送る場合があります。リレーにコピーが残ることがあります。
+
 ## Capability API のエラー
 
 capability を読み取るルート、注文リクエスト、および廃止したステージのルートは、以下のエラーを返します。
@@ -125,6 +184,7 @@ capability を読み取れても、ウォレットの復旧が完了したとは
 | --- | --- | --- |
 | 400 | `order-invalid-request` | 注文のリクエスト項目が無効です。 |
 | 400 | `order-invalid-comment` | 添付コメントが無効です。 |
+| 400 | `order-invalid-note` | ノートまたは削除リクエストが無効です。保存も Score の課金もありません。 |
 | 403 | `market-closed` | 送信前に市場が閉鎖されています。 |
 | 404 | `order-market-not-found` | 市場が登録されていません。 |
 | 404 | `order-capability-not-found` | この呼び出し元は capability を利用できません。 |

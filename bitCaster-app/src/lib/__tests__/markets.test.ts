@@ -25,7 +25,10 @@ import {
   fetchMarketRegistrationForRecovery,
   MintError,
 } from "../markets";
-import { EngineClientError } from "@bitcaster/client-sdk";
+import i18n from "@/i18n";
+import { useSettingsStore } from "@/stores/settings";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
+import { BitcasterEngineClient, EngineClientError } from "@bitcaster/client-sdk";
 import { applyConfirmedTradeDelta } from "@/lib/marketHub";
 import { marketResolutionState } from "@/lib/marketResolution";
 import { outcomeSetIdsForMarketBooks, resolveOutcomeSets } from "@/lib/outcomeSets";
@@ -1640,10 +1643,160 @@ describe("price history normalization", () => {
 });
 
 describe("trade comment signing", () => {
+  const request = {
+    side: "Buy",
+    tokenSide: "Outcome",
+    outcomeId: "YES",
+    timeInForce: "FOK",
+    price: 500,
+    amountSubunits: 5000,
+    maxQuotePaymentSubunits: 2200,
+    minQuotePaymentSubunits: null,
+  } as const;
+  const relays = ["ws://localhost:1234"];
+  const secret = generateSecretKey();
+  const pubkey = getPublicKey(secret);
+  const fetchMock = vi.fn();
+  beforeEach(() => {
+    vi.stubGlobal(
+      "fetch",
+      fetchMock
+        .mockReset()
+        .mockImplementation(async () => Response.json({ enabled: true, relays })),
+    );
+    useSettingsStore.setState({ signerPublicKey: pubkey });
+    mocks.globalSigner.sign
+      .mockReset()
+      .mockImplementation(async (event) => finalizeEvent(event, secret).sig);
+    mocks.eventSign.mockClear();
+  });
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    useSettingsStore.setState({ signerPublicKey: null });
+    useSettingsStore.getState().setTradeNotesEnabled(true);
+    await i18n.changeLanguage("en");
+  });
+
+  it("sends both signatures unchanged on a conflict and stops on order-invalid-note", async () => {
+    await i18n.changeLanguage("ja");
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ markets: [{ ...yesNoEntry, title: " BTC? " }] }),
+    );
+    const market = await fetchMarketDetail("abc123");
+    const fields = await signTradeComment(market, "理由", request);
+    const url = `${window.location.origin}/markets/abc123`;
+    expect(fetchMock.mock.calls[1][0]).toBe(`${window.location.origin}/api/v1/trade-notes/policy`);
+    expect(fields).toMatchObject({
+      comment: null,
+      nostrNote: {
+        kind: 1,
+        pubkey,
+        content: `「 BTC? 」のYESに2 sats賭けました\n\n理由\n\n${url}\n#bitCaster`,
+        tags: [
+          ["r", url],
+          ["t", "bitcaster"],
+        ],
+      },
+      nostrNoteDeletion: {
+        kind: 5,
+        pubkey,
+        content: "",
+        tags: [
+          ["e", fields.nostrNote?.id],
+          ["k", "1"],
+        ],
+      },
+    });
+    const bodies: string[] = [];
+    const client = new BitcasterEngineClient({
+      baseUrl: window.location.origin,
+      fetchImpl: async (_, init) => {
+        bodies.push(String(init?.body));
+        const [status, code] =
+          bodies.length === 1
+            ? ([409, "order-book-conflict"] as const)
+            : ([400, "order-invalid-note"] as const);
+        return Response.json(
+          { status, code, title: code, detail: code },
+          { status, headers: { "content-type": "application/problem+json" } },
+        );
+      },
+    });
+    const marketId = "abc123-YES";
+    await expect(
+      client.submitOrder(
+        marketId,
+        {
+          ...fields,
+          settlementCapabilityAdmission: {
+            marketId,
+            clientOrderId: "client",
+            stageIdempotencyKey: "stage",
+            artifact: "YWJj",
+            orderIntent: {
+              ...request,
+              minimumFillAmountSubunits: 5000,
+              baseAsset: "sat",
+              collateralUnit: "msat",
+              expiresAt: null,
+            },
+          },
+        },
+        {
+          quoteRefreshRetry: {
+            authorizationExpiresAtUnixSeconds: Math.floor(Date.now() / 1000) + 60,
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: "order-invalid-note" });
+    expect(bodies).toEqual([bodies[0], bodies[0]]);
+    expect(JSON.parse(bodies[0])).toMatchObject(fields);
+    expect(mocks.globalSigner.sign).toHaveBeenCalledTimes(2);
+    expect(mocks.eventSign).not.toHaveBeenCalled();
+  });
+
+  it.each(["opt-out", "missing title", "disabled", "no relays", "offline", "link", "sub-sat"])(
+    "sends a plain comment for %s",
+    async (reason) => {
+      const title = reason === "missing title" ? null : yesNoEntry.title;
+      fetchMock.mockResolvedValueOnce(Response.json({ markets: [{ ...yesNoEntry, title }] }));
+      const market = await fetchMarketDetail("abc123");
+      if (reason === "opt-out") useSettingsStore.getState().setTradeNotesEnabled(false);
+      if (reason === "disabled")
+        fetchMock.mockResolvedValueOnce(Response.json({ enabled: false, relays: [] }));
+      if (reason === "no relays")
+        fetchMock.mockResolvedValueOnce(Response.json({ enabled: true, relays: [] }));
+      if (reason === "offline") fetchMock.mockRejectedValueOnce(new Error("offline"));
+      const content = reason === "link" ? "WWW.example.org" : "Reason";
+      const fields = await signTradeComment(
+        market,
+        content,
+        reason === "sub-sat" ? { ...request, maxQuotePaymentSubunits: 999 } : request,
+      );
+      expect(fields).toEqual({ comment: expect.objectContaining({ kind: 1, content }) });
+      if (reason === "opt-out") expect(fetchMock).toHaveBeenCalledOnce();
+      expect(mocks.globalSigner.sign).not.toHaveBeenCalled();
+    },
+  );
+
+  it("stops if the signer refuses the deletion request", async () => {
+    mocks.globalSigner.sign
+      .mockImplementationOnce(async (event) => finalizeEvent(event, secret).sig)
+      .mockRejectedValueOnce(new Error("denied"));
+    await expect(
+      signTradeComment(
+        { id: "abc123", registeredTitle: "Title", registeredPrimitiveOutcomeIds: ["YES", "NO"] },
+        "Reason",
+        request,
+      ),
+    ).rejects.toThrow("The order was not submitted");
+    expect(mocks.eventSign).not.toHaveBeenCalled();
+  });
+
   it("signs the current frontend market URL and maps the signed timestamp", async () => {
     const now = vi.spyOn(Date, "now").mockReturnValue(1_790_000_000_000);
     try {
-      const comment = await signTradeComment("condition A", "My trade reason");
+      const { comment } = await signTradeComment({ id: "condition A" }, "My trade reason", request);
       expect(comment).toEqual({
         id: "mock",
         pubkey: "mock",
@@ -1663,8 +1816,8 @@ describe("trade comment signing", () => {
     // A comment is public. Its link names the public market host, not the host that serves the app.
     vi.stubEnv("VITE_MARKET_LINK_ORIGIN", "https://market.example");
     try {
-      const comment = await signTradeComment("condition A", "My trade reason");
-      expect(comment.tags).toEqual([["r", "https://market.example/markets/condition%20A"]]);
+      const { comment } = await signTradeComment({ id: "condition A" }, "My trade reason", request);
+      expect(comment?.tags).toEqual([["r", "https://market.example/markets/condition%20A"]]);
     } finally {
       vi.unstubAllEnvs();
     }

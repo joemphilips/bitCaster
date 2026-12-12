@@ -1,5 +1,5 @@
 import { Mint as CashuMint, splitAmount, type Proof } from "@cashu/cashu-ts";
-import { type NostrKind1Event, type SubmitOrderResponse } from "@bitcaster/client-sdk/engineClient";
+import type { SubmitOrderComment, SubmitOrderResponse } from "@bitcaster/client-sdk/engineClient";
 import {
   loadCtfRangeMintMetadata,
   type CtfRangeMintMetadataClient,
@@ -122,6 +122,7 @@ const ORDER_FAILURE_CODES = new Set<BrowserCtfRangeOrderErrorCode>([
   "settlement-capability-admission-unavailable",
   "order-invalid-request",
   "order-invalid-comment",
+  "order-invalid-note",
   "order-market-not-found",
   "order-capability-not-found",
   "order-capability-route-mismatch",
@@ -152,7 +153,7 @@ export interface BrowserCtfRangeOrderSubmission extends BrowserCtfRangeOrderSubm
   readonly clientOrderId: string;
   readonly mintUrl: string;
   readonly mnemonic: string;
-  readonly comment?: NostrKind1Event | null;
+  readonly orderComment?: SubmitOrderComment;
   readonly consentedFeeFacts: CtfRangeOrderFeeFacts;
   readonly onScoreTopUpRequired?: (input: {
     readonly requiredSats: number;
@@ -335,7 +336,7 @@ export async function submitBrowserCtfRangeOrder(
         });
         return { ...consolidated, maxOutputs };
       },
-      comment: input.comment ?? null,
+      orderComment: input.orderComment,
       consentedFeeFacts: input.consentedFeeFacts,
       signal: input.signal,
       onQuotesRefreshing: input.onQuotesRefreshing,

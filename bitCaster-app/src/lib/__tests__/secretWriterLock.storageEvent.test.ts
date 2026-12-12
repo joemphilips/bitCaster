@@ -37,6 +37,21 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("keeps another tab's note opt-out before the storage event and shows it afterwards", async () => {
+  const first = await openTab();
+  const other = await openTab();
+  other.settings.getState().setTradeNotesEnabled(false);
+  first.settings.getState().setLanguage("ja");
+  expect(stored("bitcaster-settings").tradeNotesEnabled).toBe(false);
+
+  window.dispatchEvent(new StorageEvent("storage", { key: "bitcaster-settings" }));
+  await vi.waitFor(() => expect(first.settings.getState().tradeNotesEnabled).toBe(false));
+
+  other.settings.getState().setTradeNotesEnabled(true);
+  window.dispatchEvent(new StorageEvent("storage", { key: "bitcaster-settings" }));
+  await vi.waitFor(() => expect(first.settings.getState().tradeNotesEnabled).toBe(true));
+});
+
 it("an idle tab loads the key and the seed that another tab stored", async () => {
   const first = await openTab();
   const idle = await openTab();

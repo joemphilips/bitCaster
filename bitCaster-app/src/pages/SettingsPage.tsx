@@ -159,6 +159,7 @@ export function SettingsPage() {
       profile: settingsStore.nostrProfile,
       profileFetchStatus: settingsStore.nostrProfileFetchStatus,
       relays: settingsStore.relays,
+      tradeNotesEnabled: settingsStore.tradeNotesEnabled,
       profileIndexerEnabled: settingsStore.profileIndexerEnabled,
       profileEditorKey: `${settingsStore.nostrSignerMode}:${signerRevision}:${resolveCreatorPubkey({ nostrSignerMode: settingsStore.nostrSignerMode, nsecSecret: settingsStore.nsecSecret }) ?? ""}`,
     },
@@ -335,6 +336,7 @@ export function SettingsPage() {
         onCategoryToggle={settingsStore.setActiveCategory}
         onThemeChange={handleThemeChange}
         onLikedMarketCloseNotificationsChange={handleLikedMarketCloseNotificationsChange}
+        onTradeNotesChange={settingsStore.setTradeNotesEnabled}
         onProfileIndexerChange={settingsStore.setProfileIndexerEnabled}
         onAddMint={handleAddMint}
         onRemoveMint={handleRemoveMint}

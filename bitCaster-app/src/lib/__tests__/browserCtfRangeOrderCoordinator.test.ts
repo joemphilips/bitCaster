@@ -2473,6 +2473,57 @@ describe("browser CTF range order coordinator", () => {
     },
   );
 
+  it("sends the signed pair once and never replaces a rejected note with a plain comment", async () => {
+    const database = createDatabase();
+    const preparation = persistedPreparation("range-note-refusal");
+    const event = {
+      id: "11".repeat(32),
+      pubkey: "22".repeat(32),
+      createdAt: 20,
+      sig: "33".repeat(64),
+    };
+    const orderComment = {
+      comment: null,
+      nostrNote: {
+        ...event,
+        kind: 1 as const,
+        tags: [
+          ["r", "https://example.test"],
+          ["t", "bitcaster"],
+        ],
+        content: "Reason",
+      },
+      nostrNoteDeletion: {
+        ...event,
+        id: "44".repeat(32),
+        kind: 5 as const,
+        tags: [
+          ["e", event.id],
+          ["k", "1"],
+        ],
+        content: "",
+      },
+    };
+    const engine = engineMock({
+      onSubmit: async (request) => {
+        expect(request).toMatchObject(orderComment);
+        throw new EngineClientError(400, "refused", "order-invalid-note");
+      },
+    });
+    const coordinator = createCoordinator(database, sourceWallet(), engine);
+    await expect(
+      coordinator.prepareAndSubmit({
+        seed: SEED,
+        preparation,
+        orderComment,
+        candidates: [sourceProof(preparation.offerKeyset.id)],
+      }),
+    ).rejects.toMatchObject({ code: "order-invalid-note" });
+    await coordinator.recoverPage({ seed: SEED, limit: 8 });
+    expect(engine.submitCalls).toBe(1);
+    expect(engine.lookupCalls).toBe(0);
+  });
+
   it("refunds a definitively refused order request after expiry", async () => {
     const database = createRefundDatabase();
     const preparation = persistedPreparation("range-capability-policy-refusal-expiry");

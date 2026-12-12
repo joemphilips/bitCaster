@@ -64,8 +64,12 @@ because that key signs the market result. The **?** beside
 
 ## Trade comments
 
-Trade comments are optional and public inside bitCaster. A comment is shown only after the attached order produces a settled trade, so the comment feed is limited to verified traders for that market. P20 comments are not published to public Nostr relays.
-A comment above 280 characters shows an error and blocks the order.
+You can add a comment to a FOK order. The app removes spaces at each end.
+The limit is 280 UTF-16 code units. A longer comment blocks the order.
+After a confirmed fill, the comment is public in bitCaster.
+By default, the app also prepares a [super chat note](/technical/protocol/atomic-swap/#super-chat-notes)
+in the app language. A browser extension can ask for two signatures.
+The setting at the time of signature applies to that order.
 A public comment also appears in the market chat as a super chat, with the
 trade amount of its order. **Top traders' comments** lists the comments by
 that amount, the largest first. The chat is directly below **Trade**. See
