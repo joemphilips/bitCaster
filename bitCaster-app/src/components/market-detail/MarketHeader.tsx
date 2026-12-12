@@ -1,6 +1,6 @@
 import { Heart, Share2, Clock, CheckCircle2, TrendingUp, Droplet, Landmark } from "lucide-react";
 import { nip19 } from "nostr-tools";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router";
 import type { MarketDetail } from "@/types/market-detail";
@@ -8,7 +8,6 @@ import { normalizeMarketBaseAsset } from "@bitcaster/client-sdk/marketUnits";
 import {
   MAX_NOSTR_PROFILE_NAME_CHARACTERS,
   parseNostrPublicKey,
-  safeNostrProfilePictureUrl,
   sanitizeNostrDisplayText,
 } from "@bitcaster/client-sdk/nostrProfilePage";
 import { CopyNpubButton } from "@/components/shared/CopyNpubButton";
@@ -85,18 +84,8 @@ export function MarketHeader({ market, onShare }: MarketHeaderProps) {
   // the outcome, and it can differ from the market creator.
   const oracleHex = market.oraclePubkey ? parseNostrPublicKey(market.oraclePubkey) : null;
   const oracleNpub = oracleHex ? nip19.npubEncode(oracleHex) : null;
-  const [oracleProfile, setOracleProfile] = useState<PublicNostrProfile | null>(null);
-  const [oracleProfileLoaded, setOracleProfileLoaded] = useState(false);
-  // A kind-0 picture names a host that the oracle chose. Load only https without a
-  // referrer, or an embedded data image. A data image can be 64 KiB, so check it
-  // only when the raw value changes.
-  const rawOracleAvatar = oracleProfile?.avatar;
-  const safeOracleAvatar = useMemo(
-    () => safeNostrProfilePictureUrl(rawOracleAvatar),
-    [rawOracleAvatar],
-  );
-  const [failedOracleAvatar, setFailedOracleAvatar] = useState<string>();
-  const oracleAvatar = safeOracleAvatar !== failedOracleAvatar ? safeOracleAvatar : null;
+  const [profile, setOracleProfile] = useState<PublicNostrProfile | null>(null);
+  const oracleProfile = profile?.pubkey === oracleHex ? profile : null;
   // An empty sanitized name has no visible character, so the label falls back to the key.
   const oracleName = sanitizeNostrDisplayText(
     oracleProfile?.displayName,
@@ -117,15 +106,10 @@ export function MarketHeader({ market, onShare }: MarketHeaderProps) {
   useEffect(() => {
     let cancelled = false;
     setOracleProfile(null);
-    setOracleProfileLoaded(false);
-    if (!oracleHex) {
-      setOracleProfileLoaded(true);
-      return;
-    }
+    if (!oracleHex) return;
     fetchPublicNostrProfile(oracleHex).then((profile) => {
       if (cancelled) return;
       setOracleProfile(profile);
-      setOracleProfileLoaded(true);
     });
     return () => {
       cancelled = true;
@@ -141,17 +125,10 @@ export function MarketHeader({ market, onShare }: MarketHeaderProps) {
 
   const oracleIdentity = (
     <>
-      {oracleAvatar ? (
-        <img
-          src={oracleAvatar}
-          alt={oracleLabel}
-          className="w-10 h-10 rounded-full"
-          referrerPolicy="no-referrer"
-          onError={() => setFailedOracleAvatar(oracleAvatar)}
-        />
-      ) : oracleHex ? (
+      {oracleHex ? (
         <DefaultProfileIcon
           pubkey={oracleHex}
+          picture={oracleProfile?.avatar}
           alt={oracleLabel}
           className="w-10 h-10 rounded-full"
         />
@@ -168,9 +145,9 @@ export function MarketHeader({ market, onShare }: MarketHeaderProps) {
         </p>
         {/* A name is text. Only the Nostr ID fallback is an identifier in monospace. */}
         <p
-          className={`truncate text-xs ${oracleProfileLoaded && !oracleName ? "font-mono" : ""} ${market.imageUrl ? "text-slate-400" : "text-slate-500 dark:text-slate-400"}`}
+          className={`truncate text-xs ${!oracleName ? "font-mono" : ""} ${market.imageUrl ? "text-slate-400" : "text-slate-500 dark:text-slate-400"}`}
         >
-          {oracleProfileLoaded ? oracleLabel : t("market.searchingNostr")}
+          {oracleLabel}
         </p>
       </div>
     </>

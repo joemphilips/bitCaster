@@ -158,7 +158,7 @@ function superChat(
   return {
     id,
     userId: AUTHOR,
-    userDisplayName: "aaaaaaaa…aaaaaaaa",
+    userDisplayName: "npub14242424...4qamrcaj",
     content: `super ${id}`,
     timestamp: "2026-12-05T09:59:00Z",
     trade: {
@@ -360,7 +360,7 @@ describe("MarketChatPanel timeline", () => {
     expect(within(authorRow as HTMLElement).queryByText("Operator")).not.toBeInTheDocument();
     expect(
       within(authorRow as HTMLElement).getByRole("img", {
-        name: "aaaaaaaa…aaaaaaaa",
+        name: "npub14242424...4qamrcaj",
         hidden: true,
       }),
     ).toHaveAttribute("src", defaultProfileIconSource(AUTHOR));

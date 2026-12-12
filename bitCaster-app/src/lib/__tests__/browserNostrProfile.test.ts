@@ -111,6 +111,7 @@ function transport(script: Script = {}) {
 }
 
 beforeEach(() => {
+  vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
   localStorage.clear();
   useSettingsStore.setState({
     nostrSignerMode: "nsec",
@@ -157,6 +158,13 @@ describe("verified browser profile editing", () => {
     );
     expect(result.status).toBe("saved");
     expect(result.retained).toBe(true);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      "/api/v1/nostr-profiles",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify(first.publications[0].event),
+      }),
+    );
     expect(first.publications.every(({ event }) => verifyEvent(event))).toBe(true);
     const reloaded = await loadBrowserNostrProfileEdit(undefined, transport());
     expect(reloaded.fields).toEqual({
@@ -316,6 +324,7 @@ describe("verified browser profile editing", () => {
     expect(write.acceptedRelays).toEqual([]);
     expect(write.unacknowledgedRelays).toEqual(relays);
     expect(write.published).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
     expect(write.retained).toBe(false);
   });
 
@@ -472,6 +481,7 @@ describe("verified browser profile editing", () => {
     const result = await saveBrowserNostrProfileEdit({ name: "Original" }, undefined, io);
     expect(result.status).toBe("selection-changed");
     expect(result.retained).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
     expect(useSettingsStore.getState().nostrProfile).toBeNull();
     expect(io.publications).toHaveLength(1);
   });

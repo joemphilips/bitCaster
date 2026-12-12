@@ -962,7 +962,7 @@ describe("PriceChart", () => {
     },
   );
 
-  it("requests only opened authors through the shared cache and preserves escaped text and date", async () => {
+  it("requests only selected authors through the shared cache and preserves escaped text and date", async () => {
     const timestamp = "2026-05-25T10:00:00.000Z";
     const author = "a".repeat(64);
     let resolveProfile!: (profile: PublicNostrProfile | null) => void;
@@ -989,7 +989,8 @@ describe("PriceChart", () => {
         }}
       />,
     );
-    expect(fetchPublicNostrProfile).not.toHaveBeenCalled();
+    expect(fetchPublicNostrProfile).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("default-profile-icon")).toHaveClass("h-4", "w-4");
 
     const marker = screen.getByTestId("price-chart-comment-marker");
     fireEvent.click(marker);
@@ -1002,7 +1003,7 @@ describe("PriceChart", () => {
       resolveProfile({
         pubkey: author,
         displayName: "<img src=x onerror=alert(1)>",
-        avatar: "",
+        avatar: `/api/v1/nostr-profiles/${author}/picture?v=x`,
       }),
     );
     const dialog = screen.getByRole("dialog", { name: "Price chart comments" });
@@ -1012,9 +1013,9 @@ describe("PriceChart", () => {
     expect(dialog).toHaveTextContent("Comment first");
     expect(dialog.querySelector("time")).toHaveAttribute("datetime", timestamp);
     fireEvent.keyDown(document, { key: "Escape" });
+    expect(marker).toContainElement(screen.getByTestId("profile-picture"));
     await act(async () => fireEvent.click(marker));
-    // Reopening consults the shared TTL cache; SDK tests prove network deduplication.
-    expect(fetchPublicNostrProfile).toHaveBeenCalledTimes(2);
+    expect(fetchPublicNostrProfile).toHaveBeenCalledTimes(1);
     expect(dialog).toHaveTextContent("<img src=x onerror=alert(1)>");
   });
 

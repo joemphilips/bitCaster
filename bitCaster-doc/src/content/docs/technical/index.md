@@ -771,6 +771,21 @@ An oracle resolution explanation is separate from paid trade comments.
 It does not supply a confirmed fill coordinate. See
 [reporting results](/technical/reference/resolution/).
 
+### Public Nostr profiles
+
+These operations need no authentication. Treat profile data as untrusted.
+For 429 or 503, wait for `Retry-After` before you retry.
+
+- `GET /api/v1/nostr-profiles?pubkeys=…` (`getNostrProfiles`) takes 1 to 50 comma-separated keys.
+  Use 64 lowercase hex characters per key. The `profiles` array keeps request order.
+  Each entry has `pubkey`, `name` and `picture`. Clean the name before display.
+  Use a short npub and a default icon for null fields.
+- `GET /api/v1/nostr-profiles/{pubkey}/picture?v=…` (`getNostrProfilePicture`) returns WebP up to 256 × 256 px.
+  Use the returned `picture` URL unchanged as an image. Keep the icon on failure.
+- `POST /api/v1/nostr-profiles` (`pushNostrProfile`) can shorten the 30-minute update delay.
+  After relay acceptance, send the signed kind-0 event in NIP-01 JSON (at most 128 KiB).
+  Each valid event gets 204. Only a newer event replaces the current one.
+
 ### Market subscriptions
 
 Invoke `JoinMarket` on the public market hub with an exact registered market ID

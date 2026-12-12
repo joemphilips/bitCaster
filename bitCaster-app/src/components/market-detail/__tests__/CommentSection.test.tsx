@@ -351,7 +351,7 @@ it.each([
   },
 );
 
-it("constrains long names while keeping their accessible text and replaces failed avatars", () => {
+it("constrains long names while keeping their accessible text and ignores external fallback avatars", () => {
   const name = "A".repeat(65536);
   renderComments(
     <CommentSection
@@ -373,8 +373,6 @@ it("constrains long names while keeping their accessible text and replaces faile
   const label = screen.getByText(name);
   expect(label).toHaveClass("block", "truncate");
   expect(label).toHaveAttribute("title", name);
-  const image = screen.getByRole("img", { name });
-  fireEvent.error(image);
   expect(screen.queryByRole("img")).not.toBeInTheDocument();
   expect(screen.getByText("A")).toBeVisible();
 });
@@ -411,7 +409,7 @@ describe("CommentSection author identity", () => {
     expect(icon.closest("a")).toHaveAttribute("href", `/user/${authorNpub}`);
   });
 
-  it("replaces a failed picture with the key's default icon", () => {
+  it("ignores a comment picture outside the profile service", () => {
     renderComments(
       <CommentSection
         comments={[
@@ -420,7 +418,7 @@ describe("CommentSection author identity", () => {
       />,
     );
 
-    fireEvent.error(screen.getByRole("img", { name: "Trader", hidden: true }));
+    expect(screen.queryByTestId("profile-picture")).toBeNull();
     expect(screen.getByRole("img", { name: "Trader", hidden: true })).toHaveAttribute(
       "src",
       defaultProfileIconSource(authorHex),

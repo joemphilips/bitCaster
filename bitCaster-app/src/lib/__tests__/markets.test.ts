@@ -1439,7 +1439,7 @@ describe("market comment mapping", () => {
 
       expect(mapped.timestamp).toBe(createdAt);
       expect(mapped.userId).toBe("a".repeat(64));
-      expect(mapped.userDisplayName).toBe("aaaaaaaa…aaaaaaaa");
+      expect(mapped.userDisplayName).toBe("npub14242424...4qamrcaj");
       expect(mapped.trade).toEqual(trade);
       expect(mapped.trade?.outcomeId).toBe(outcomeId);
     },

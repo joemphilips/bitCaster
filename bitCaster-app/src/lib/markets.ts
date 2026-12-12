@@ -16,6 +16,7 @@ import {
   signTradeNotePair,
   tradeCommentToWire,
 } from "@bitcaster/client-sdk";
+import { npubEncode } from "nostr-tools/nip19";
 import { getEventHash } from "nostr-tools/pure";
 import i18next from "i18next";
 import { storedTradeNotesEnabled, useSettingsStore } from "@/stores/settings";
@@ -768,6 +769,10 @@ export async function fetchMarketComments(
 
 /** The author name shown until the author's profile name loads. */
 export function commentAuthorFallbackName(pubkey: string): string {
+  if (/^[0-9a-f]{64}$/.test(pubkey)) {
+    const npub = npubEncode(pubkey);
+    return `${npub.slice(0, 12)}...${npub.slice(-8)}`;
+  }
   return `${pubkey.slice(0, 8)}…${pubkey.slice(-8)}`;
 }
 

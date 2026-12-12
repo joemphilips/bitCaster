@@ -774,6 +774,20 @@ bitcaster-cli wallet remove --preview-file "$preview_file" --acknowledge-loss
 確定した約定の座標を提供しません。
 [結果の報告と報酬受取](/ja/technical/reference/resolution/)を参照してください。
 
+### Nostr の公開プロフィール
+
+認証は不要です。プロフィール情報は信頼できないデータとして扱います。
+429 または 503 の場合は `Retry-After` が示す時間を待ってから再試行します。
+
+- `GET /api/v1/nostr-profiles?pubkeys=…`（`getNostrProfiles`）には、鍵を 1～50 個、カンマで区切って指定します。
+  各鍵は小文字の 16 進数 64 桁です。`profiles` 配列はリクエスト順に `pubkey`、`name`、`picture` を返します。
+  名前は表示前に無害化します。値が null の場合は短縮した npub と既定のアイコンを使います。
+- `GET /api/v1/nostr-profiles/{pubkey}/picture?v=…`（`getNostrProfilePicture`）は最大 256 × 256 px の WebP を返します。
+  返された `picture` の URL を変更せずに画像として使います。失敗時はアイコンを表示したままにします。
+- `POST /api/v1/nostr-profiles`（`pushNostrProfile`）で、最大 30 分の反映待ち時間を短縮できます。
+  リレーの受け入れ後、署名済みの kind-0 イベントを NIP-01 の JSON 形式（最大 128 KiB）で送信します。
+  古いため更新できないイベントでも、有効なら 204 が返ります。
+
 ### マーケットの購読
 
 公開 market hub の `JoinMarket` には、API が返す登録済みの正確なマーケット ID を指定します。
