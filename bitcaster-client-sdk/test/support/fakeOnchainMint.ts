@@ -1,9 +1,10 @@
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js'
+import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js'
 import {
   Amount,
   createBlindSignature,
+  createDLEQProof,
   createEphemeralCounterSource,
   deriveKeysetId,
   Mint,
@@ -50,7 +51,10 @@ export function createFakeOnchainMint(input: {
   readonly nowUnixSeconds: number
 }) {
   const quotes = new Map<string, FakeQuote>()
-  const signatures = new Map<string, { id: string; amount: string; C_: string }>()
+  const signatures = new Map<
+    string,
+    { id: string; amount: string; C_: string; dleq: { e: string; s: string } }
+  >()
   const calls = {
     batchChecks: [] as string[][],
     singleReads: [] as string[],
@@ -145,12 +149,16 @@ export function createFakeOnchainMint(input: {
     const signed = outputs.map((output) => {
       const amountText = Amount.from(output.amount as never).toString()
       const keyset = keysets.find(({ id }) => id === output.id)!
-      const signature = createBlindSignature(
-        pointFromHex(output.B_),
-        mintDenominationPrivateKey(keyset.root, amountText),
-        output.id,
-      )
-      const entry = { id: output.id, amount: amountText, C_: signature.C_.toHex(true) }
+      const privateKey = mintDenominationPrivateKey(keyset.root, amountText)
+      const signature = createBlindSignature(pointFromHex(output.B_), privateKey, output.id)
+      // cdk adds a NUT-12 DLEQ proof, and wallets that store proofs require it.
+      const dleq = createDLEQProof(pointFromHex(output.B_), privateKey)
+      const entry = {
+        id: output.id,
+        amount: amountText,
+        C_: signature.C_.toHex(true),
+        dleq: { e: bytesToHex(dleq.e), s: bytesToHex(dleq.s) },
+      }
       signatures.set(output.B_, entry)
       return entry
     })

@@ -77,6 +77,8 @@ const forgetBrowserMintPaymentLimits = vi.fn();
 vi.mock("@/lib/mintPaymentLimits", () => ({
   readBrowserMintPaymentLimits: (...args: unknown[]) => readBrowserMintPaymentLimits(...args),
   forgetBrowserMintPaymentLimits: (...args: unknown[]) => forgetBrowserMintPaymentLimits(...args),
+  // These mints have no on-chain deposit.
+  readBrowserOnchainDepositSettings: async () => null,
 }));
 
 // The SDK maps a full durable transfer. These tests use a reduced transfer.

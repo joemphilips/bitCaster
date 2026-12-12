@@ -82,6 +82,7 @@ import { withWalletProfileLock } from "@/lib/walletProfileLock";
 import { reportBrowserWalletUsedElsewhere } from "@/lib/browserWalletUsedElsewhere";
 import { toSeed } from "@/lib/bip39";
 import {
+  DURABLE_WALLET_OPERATION_METADATA_KEY,
   hydrateDurableWalletMintPreview,
   requireDurableWalletMintJournal,
   runDurableWalletMintOperation,
@@ -509,7 +510,11 @@ export async function restoreExactMintOutputs(
   return proofs;
 }
 
-/** Recover only persisted Lightning mints. Never create fresh blinded outputs at startup. */
+/**
+ * Recover only persisted Lightning mints. Never create fresh blinded outputs at startup.
+ * The on-chain deposit quote owns each on-chain mint operation: it sends an active one again,
+ * and an operation that it abandoned after a refusal stays prepared and is never sent.
+ */
 export async function recoverPendingWalletMints(): Promise<{ pending: number }> {
   let context: ReturnType<typeof captureBrowserMintPersistenceContext>;
   try {
@@ -525,6 +530,7 @@ export async function recoverPendingWalletMints(): Promise<{ pending: number }> 
   let pending = 0;
   for (const record of records) {
     if (hasValidBolt11MintQuoteOwnership(record.metadata)) continue;
+    if (isOnchainWalletMint(record.metadata)) continue;
     try {
       context.requireCapturedProfile();
       const operation = requireDurableWalletMintJournal({
@@ -627,6 +633,18 @@ export async function recoverBrowserDurableOutgoingCashuTransfersInPass(input: {
 function hasValidBolt11MintQuoteOwnership(metadata: Record<string, unknown>): boolean {
   const quoteRecordId = metadata[DURABLE_BOLT11_MINT_QUOTE_OPERATION_METADATA_KEY];
   return typeof quoteRecordId === "string" && /^[0-9a-f]{64}$/.test(quoteRecordId);
+}
+
+/** The payment method comes from the embedded operation, so a row without an owner key is found. */
+function isOnchainWalletMint(metadata: Record<string, unknown>): boolean {
+  const operation = metadata[DURABLE_WALLET_OPERATION_METADATA_KEY];
+  if (typeof operation !== "object" || operation === null) return false;
+  const preview = (operation as { preview?: unknown }).preview;
+  return (
+    typeof preview === "object" &&
+    preview !== null &&
+    (preview as { method?: unknown }).method === "onchain"
+  );
 }
 
 async function persistBrowserMintProofs(input: {

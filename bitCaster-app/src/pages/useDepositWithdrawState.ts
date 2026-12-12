@@ -75,6 +75,7 @@ import {
   type LnurlPayTarget,
 } from "@bitcaster/client-sdk/lnurlPay";
 import { useMintPaymentAmountLimit } from "@/hooks/useMintPaymentAmountLimit";
+import { useOnchainDeposit, type OnchainDepositView } from "@/hooks/useOnchainDeposit";
 import { assertNever } from "@/lib/enumDiscipline";
 import { configuredLightningNetwork } from "@/lib/lightningNetwork";
 import { recordBearerWithdrawalActivity } from "@/lib/withdrawalActivity";
@@ -110,6 +111,8 @@ export interface DepositWithdrawState {
   amountLabel: string;
   /** Error next to the deposit amount when the mint does not accept it. */
   depositAmountError: string | null;
+  /** The on-chain deposit method of the selected mint, else null. */
+  onchainDeposit: OnchainDepositView | null;
   lightningInput: string;
   /** Error next to the Lightning field for a destination that cannot be paid. */
   lightningDestinationError: string | null;
@@ -389,6 +392,19 @@ export function useDepositWithdrawState(
   const recordWithdrawalRefusal = withdrawalLimit.recordMintRefusal;
   const recordDepositRefusal = depositLimit.recordMintRefusal;
   const depositAmountError = depositLimit.error;
+  const handleOnchainMinted = useCallback((mintedMsat: number) => {
+    // The minted proofs are in custody. The wallet records no activity row for on-chain.
+    setSuccessAmountMsat(mintedMsat);
+    setSuccessBaseAsset("sat");
+    setCurrentView("success");
+  }, []);
+  const onchainDeposit = useOnchainDeposit({
+    mintUrl:
+      mode === "deposit" && currentView === "deposit-lightning" && selectedMintId
+        ? selectedMintId
+        : null,
+    onMinted: handleOnchainMinted,
+  });
 
   /**
    * Resume the retained token of one mint. The resumed transfer is set before
@@ -1151,6 +1167,7 @@ export function useDepositWithdrawState(
     amountSats,
     amountLabel,
     depositAmountError,
+    onchainDeposit,
     lightningInput,
     lightningDestinationError,
     lightningAddress,

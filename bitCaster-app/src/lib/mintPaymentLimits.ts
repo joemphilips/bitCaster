@@ -1,10 +1,22 @@
 import { readPublicMintInfo } from "@bitcaster/client-sdk/mintMetadata";
 import {
   parseMintPaymentLimits,
+  parseOnchainDepositConfirmations,
   type MintPaymentLimits,
   type MintPaymentSelection,
 } from "@bitcaster/client-sdk/mintPaymentLimits";
+import { onchainQuoteCheckBatchSize } from "@bitcaster/client-sdk/onchainDeposit";
+import { assertNever } from "@/lib/enumDiscipline";
 import { normalizeUrl } from "@/lib/url";
+
+/** The NUT-04 `onchain` / `msat` settings of a mint that accepts on-chain deposits. */
+export interface BrowserOnchainDepositSettings {
+  readonly limits: Extract<MintPaymentLimits, { readonly state: "enabled" }>;
+  /** The confirmation count before the mint credits a payment. Null when the mint gives none. */
+  readonly confirmations: number | null;
+  /** The NUT-29 batch size of the start check. Null reads each quote alone. */
+  readonly batchSize: number | null;
+}
 
 /** A mint can change its limits, so an open tab reads them again after this age. */
 const MINT_INFO_MAX_AGE_MS = 5 * 60 * 1000;
@@ -34,6 +46,39 @@ export async function readBrowserMintPaymentLimits(
 ): Promise<MintPaymentLimits | null> {
   try {
     return parseMintPaymentLimits(await readCachedMintInfo(normalizeUrl(mintUrl)), selection);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Read the on-chain deposit settings of one mint. Resolves to null when NUT-04
+ * has no enabled `onchain` / `msat` entry, or when the mint info is unavailable
+ * or malformed: the wallet then offers no on-chain deposit.
+ */
+export async function readBrowserOnchainDepositSettings(
+  mintUrl: string,
+): Promise<BrowserOnchainDepositSettings | null> {
+  try {
+    const info = await readCachedMintInfo(normalizeUrl(mintUrl));
+    const limits = parseMintPaymentLimits(info, {
+      direction: "deposit",
+      method: "onchain",
+      unit: "msat",
+    });
+    switch (limits.state) {
+      case "disabled":
+      case "unsupported":
+        return null;
+      case "enabled":
+        return {
+          limits,
+          confirmations: parseOnchainDepositConfirmations(info, "msat"),
+          batchSize: onchainQuoteCheckBatchSize(info),
+        };
+      default:
+        return assertNever(limits);
+    }
   } catch {
     return null;
   }
