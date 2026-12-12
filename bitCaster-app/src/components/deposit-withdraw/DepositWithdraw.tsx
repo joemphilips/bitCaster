@@ -50,6 +50,7 @@ export function DepositWithdraw(props: DepositWithdrawProps) {
           onNumpadPress={props.onNumpadPress}
           onCreateInvoice={props.onCreateInvoice}
           onClose={props.onClose}
+          onchain={props.onchainDeposit ?? null}
         />
       );
 

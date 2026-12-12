@@ -33,6 +33,8 @@ const currentTableNames = [
   "walletCounterCursors",
   "walletCounterAssociations",
   "mintQuotes",
+  "onchainMintQuotes",
+  "nut20QuoteKeyCounters",
   "outgoingCashuTransferAdmissions",
   "outgoingCashuTransfers",
   "marketFundingHeads",
@@ -50,8 +52,12 @@ describe("browser wallet databases", () => {
     activateBrowserWalletDatabase(scopes[1]!);
     await db.open();
 
-    expect(db.verno).toBe(23);
+    expect(db.verno).toBe(24);
     expect(db.tables.map(({ name }) => name).sort()).toEqual(currentTableNames);
+    expect(db.onchainMintQuotes.schema.primKey.keyPath).toEqual(["scopeId", "quoteRecordId"]);
+    // The scope rows are few. The SDK selects the rows of one mint, so no second index is stored.
+    expect(db.onchainMintQuotes.schema.indexes).toEqual([]);
+    expect(db.nut20QuoteKeyCounters.schema.primKey.keyPath).toBe("scopeId");
     expect(db.custodyProofs.schema.primKey.keyPath).toEqual(["scopeId", "proofId"]);
     expect(db.custodyProofs.schema.idxByName["[scopeId+selectability+proofId]"]).toBeDefined();
     expect(
@@ -174,11 +180,83 @@ describe("browser wallet databases", () => {
     const upgraded = new BitcasterDB(name);
     try {
       await upgraded.open();
-      expect(upgraded.verno).toBe(23);
+      expect(upgraded.verno).toBe(24);
       expect(upgraded.tables.map(({ name: table }) => table)).not.toEqual(
         expect.arrayContaining([expect.stringMatching(/^encryptedWalletBackup/)]),
       );
       expect(await upgraded.custodyProofBackupAuthorities.toArray()).toEqual([custody]);
+    } finally {
+      upgraded.close();
+      await Dexie.delete(name);
+    }
+  });
+
+  it("adds the on-chain quote tables to a version 23 database and keeps every row", async () => {
+    const name = `bitcaster-wallet-v23-upgrade-${crypto.randomUUID()}`;
+    const legacy = new Dexie(name);
+    // The release 8 stores of the tables that hold the rows below.
+    legacy.version(23).stores({
+      proofOperations: "operationId, state, kind, mintUrl, updatedAt",
+      walletCounterCursors: "&[scopeId+keysetId], scopeId",
+      mintQuotes:
+        "&[scopeId+paymentMethod+quoteRecordId], [scopeId+paymentMethod+observedState+quoteRecordId], [scopeId+paymentMethod+recoveryState+lastRecoveryAttemptAtMs+quoteRecordId]",
+    });
+    await legacy.open();
+    const operation = {
+      operationId: "wallet-mint:release8",
+      kind: "wallet-mint",
+      state: "prepared",
+      mintUrl: "https://mint.example",
+      inputs: [],
+      outputs: {},
+      metadata: { unit: "msat" },
+      createdAt: 1,
+      updatedAt: 2,
+    };
+    const cursor = { scopeId: scopes[0]!, keysetId: `01${"ab".repeat(32)}`, next: 7 };
+    const lightningQuote = {
+      scopeId: scopes[0]!,
+      paymentMethod: "bolt11",
+      quoteRecordId: "cd".repeat(32),
+      observedState: "UNPAID",
+      recoveryState: "pending",
+      lastRecoveryAttemptAtMs: 0,
+      quote: { quoteId: "release8-quote" },
+    };
+    await Promise.all([
+      legacy.table("proofOperations").put(operation),
+      legacy.table("walletCounterCursors").put(cursor),
+      legacy.table("mintQuotes").put(lightningQuote),
+    ]);
+    legacy.close();
+
+    const upgraded = new BitcasterDB(name);
+    try {
+      await upgraded.open();
+      expect(upgraded.verno).toBe(24);
+      expect(await upgraded.proofOperations.toArray()).toEqual([operation]);
+      expect(await upgraded.walletCounterCursors.toArray()).toEqual([cursor]);
+      expect(await upgraded.mintQuotes.toArray()).toEqual([lightningQuote]);
+      expect(await upgraded.onchainMintQuotes.count()).toBe(0);
+      expect(await upgraded.nut20QuoteKeyCounters.count()).toBe(0);
+      const row = {
+        scopeId: scopes[0]!,
+        quoteRecordId: "ef".repeat(32),
+        quote: { quoteId: "onchain-quote" } as never,
+      };
+      await upgraded.onchainMintQuotes.add(row);
+      await upgraded.nut20QuoteKeyCounters.put({ scopeId: scopes[0]!, next: 1 });
+      expect(
+        await upgraded.onchainMintQuotes
+          .where("[scopeId+quoteRecordId]")
+          .between([scopes[0]!, Dexie.minKey], [scopes[0]!, Dexie.maxKey])
+          .toArray(),
+      ).toEqual([row]);
+      expect(await upgraded.nut20QuoteKeyCounters.get(scopes[0]!)).toEqual({
+        scopeId: scopes[0]!,
+        next: 1,
+      });
+      await expect(upgraded.onchainMintQuotes.add(row)).rejects.toThrow();
     } finally {
       upgraded.close();
       await Dexie.delete(name);

@@ -1,14 +1,21 @@
 import Dexie from "dexie";
+import { decodeDurableOnchainMintQuote } from "@bitcaster/client-sdk/durableOnchainMintQuote";
 import { decodeDurableWalletProofDerivationLocator } from "@bitcaster/client-sdk/durableWalletProofDerivationLocator";
 import { seedCounterGapWarning } from "@bitcaster/client-sdk/recoveryIndexRestore";
 import { pageActiveCtfRangePreparations } from "../stores/ctf-range-order-db";
-import type { BitcasterDB } from "../stores/proof-db";
+import {
+  DURABLE_BOLT11_MINT_QUOTE_OPERATION_METADATA_KEY,
+  DURABLE_ONCHAIN_MINT_QUOTE_OPERATION_METADATA_KEY,
+  type BitcasterDB,
+  type ProofOperationRecord,
+} from "../stores/proof-db";
 import { deleteSeedRestoreDatabase } from "../stores/seed-restore-db";
 import {
   browserRecoveryIndexListsEveryLocalKeyset,
   type BrowserRecoveryIndexHandoff,
 } from "./browserRecoveryIndex";
 import { browserWalletDatabaseName } from "./browserWalletProfile";
+import { assertNever } from "./enumDiscipline";
 import { withWalletProfileLock } from "./walletProfileLock";
 
 const TEXT_KEY_MIN = "";
@@ -224,14 +231,14 @@ export async function handoffBrowserSeed(input: {
  * withdrawal keeps the old wallet database (ADR-034, "Seed handoff").
  */
 async function requireNoPendingWalletWork(database: BitcasterDB, scopeId: string): Promise<void> {
-  const [activeWork, preparedOperation, activeRanges, outgoingAuthority, pendingDeposit] =
+  const [activeWork, unownedOperation, activeRanges, outgoingAuthority, pendingDeposit, onchain] =
     await Promise.all([
       database.custodyActiveWork
         .where("[scopeId+operationId]")
         .between([scopeId, TEXT_KEY_MIN], [scopeId, TEXT_KEY_MAX])
         .limit(1)
         .first(),
-      database.proofOperations.where("state").equals("prepared").limit(1).first(),
+      hasUnownedPreparedOperation(database, scopeId),
       pageActiveCtfRangePreparations({ scopeId, limit: 1 }, database),
       database.outgoingCashuTransfers
         .where("[scopeId+localAuthorityState+transferId]")
@@ -248,13 +255,15 @@ async function requireNoPendingWalletWork(database: BitcasterDB, scopeId: string
         )
         .limit(1)
         .first(),
+      hasOpenOnchainDeposit(database, scopeId, Date.now()),
     ]);
   if (
     activeWork !== undefined ||
-    preparedOperation !== undefined ||
+    unownedOperation ||
     activeRanges.preparations.length > 0 ||
     outgoingAuthority !== undefined ||
-    pendingDeposit !== undefined
+    pendingDeposit !== undefined ||
+    onchain
   ) {
     throw new BrowserSeedHandoffRefusal(
       "active-wallet-work",
@@ -274,6 +283,85 @@ async function requireNoPendingWalletWork(database: BitcasterDB, scopeId: string
         "browser seed handoff has a reserved or unverified proof",
       );
     }
+  }
+}
+
+/**
+ * A prepared wallet mint that a stored deposit quote owns does not block by
+ * itself: the check of its quote decides. A BOLT11 quote blocks while its
+ * recovery is pending, and an on-chain quote while it can still credit. A part
+ * that a quote ended or abandoned stays prepared, so it would block for good.
+ */
+async function hasUnownedPreparedOperation(
+  database: BitcasterDB,
+  scopeId: string,
+): Promise<boolean> {
+  const prepared = await database.proofOperations.where("state").equals("prepared").toArray();
+  for (const operation of prepared) {
+    if (!(await hasStoredQuoteOwner(database, scopeId, operation))) return true;
+  }
+  return false;
+}
+
+async function hasStoredQuoteOwner(
+  database: BitcasterDB,
+  scopeId: string,
+  operation: ProofOperationRecord,
+): Promise<boolean> {
+  if (operation.kind !== "wallet-mint") return false;
+  const bolt11 = operation.metadata[DURABLE_BOLT11_MINT_QUOTE_OPERATION_METADATA_KEY];
+  const onchain = operation.metadata[DURABLE_ONCHAIN_MINT_QUOTE_OPERATION_METADATA_KEY];
+  if (typeof bolt11 === "string" && onchain === undefined) {
+    return (await database.mintQuotes.get([scopeId, "bolt11", bolt11])) !== undefined;
+  }
+  if (typeof onchain === "string" && bolt11 === undefined) {
+    return (await database.onchainMintQuotes.get([scopeId, onchain])) !== undefined;
+  }
+  return false;
+}
+
+/** A payment sent just before the expiry can still wait this long for its confirmations. */
+const ONCHAIN_DEPOSIT_CONFIRMATION_GRACE_MS = 6 * 60 * 60 * 1_000;
+
+/**
+ * An on-chain deposit quote keeps the old database while it binds a mint
+ * operation, while a paid amount is not minted, or while its address can get
+ * a credit: the mint knows the quote, and its expiry plus the confirmation
+ * grace is not past. A payment that waits for its confirmations looks like an
+ * unpaid quote. A record that does not decode also keeps the database.
+ */
+async function hasOpenOnchainDeposit(
+  database: BitcasterDB,
+  scopeId: string,
+  nowMs: number,
+): Promise<boolean> {
+  const rows = await database.onchainMintQuotes
+    .where("[scopeId+quoteRecordId]")
+    .between([scopeId, TEXT_KEY_MIN], [scopeId, TEXT_KEY_MAX])
+    .toArray();
+  return rows.some((row) => isOpenOnchainDeposit(row.quote, nowMs));
+}
+
+function isOpenOnchainDeposit(value: unknown, nowMs: number): boolean {
+  let quote: ReturnType<typeof decodeDurableOnchainMintQuote>;
+  try {
+    quote = decodeDurableOnchainMintQuote(value);
+  } catch {
+    return true;
+  }
+  if (quote.activeMintOperation !== null || BigInt(quote.amountPaid) > BigInt(quote.amountIssued)) {
+    return true;
+  }
+  switch (quote.mintState) {
+    case "unknown":
+      return false;
+    case "known":
+      return (
+        quote.expiryUnixSeconds === null ||
+        nowMs < quote.expiryUnixSeconds * 1_000 + ONCHAIN_DEPOSIT_CONFIRMATION_GRACE_MS
+      );
+    default:
+      return assertNever(quote.mintState);
   }
 }
 

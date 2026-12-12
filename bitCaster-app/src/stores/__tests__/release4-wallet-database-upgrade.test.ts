@@ -173,7 +173,7 @@ describe("release 4 browser databases", () => {
     const current = new BitcasterDB(wallet.name);
     try {
       await current.open();
-      expect(current.verno).toBe(23);
+      expect(current.verno).toBe(24);
       await expectEveryShippedRow(current, wallet, DROPPED_WALLET_TABLES);
 
       // The canonical custody proofs: one regular and one outcome proof.
@@ -296,7 +296,7 @@ describe("release 4 browser databases", () => {
     const current = new BitcasterDB(wallet.name);
     try {
       await current.open();
-      expect(current.verno).toBe(23);
+      expect(current.verno).toBe(24);
       const page = await pageActiveCtfRangePreparations(
         { scopeId: scope.scopeId, limit: 16 },
         current,

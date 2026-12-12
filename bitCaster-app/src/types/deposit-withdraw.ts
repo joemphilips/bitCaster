@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { OnchainDepositView } from "@/hooks/useOnchainDeposit";
 
 // =============================================================================
 // Deposit / Withdraw Types
@@ -61,6 +62,8 @@ export interface DepositWithdrawProps {
   amountLabel?: string;
   /** Error for a deposit amount outside the mint limits (deposit lightning). */
   depositAmountError?: string | null;
+  /** The on-chain deposit method of the selected mint. Null when the mint has none. */
+  onchainDeposit?: OnchainDepositView | null;
 
   /** Lightning address or invoice text entered by user */
   lightningInput: string;

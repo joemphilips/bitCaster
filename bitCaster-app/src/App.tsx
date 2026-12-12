@@ -25,6 +25,7 @@ import { useActivityLogSync } from "@/stores/useActivityLogSync";
 import { useOrderSettlementLifecycle } from "@/hooks/useOrderSettlementLifecycle";
 import { useLikedMarketCloseReconcile } from "@/hooks/useLikedMarketCloseReconcile";
 import { useHeldPositionCloseNotifications } from "@/hooks/useHeldPositionCloseNotifications";
+import { useOnchainDepositStartCheck } from "@/hooks/useOnchainDepositStartCheck";
 import { useSettingsStore } from "@/stores/settings";
 import {
   getWalletForMnemonicUnit,
@@ -280,6 +281,8 @@ function AppRoutes() {
       stopWatchingQuotes();
     };
   }, [nostrSignerReady, walletMnemonic]);
+
+  useOnchainDepositStartCheck(walletMnemonic, nostrSignerReady);
 
   // Wallet melts are persisted before mint I/O. Recover their bounded active
   // work after startup and when connectivity returns.

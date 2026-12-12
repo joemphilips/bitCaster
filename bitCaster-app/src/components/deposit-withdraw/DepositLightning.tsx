@@ -2,9 +2,11 @@ import type { ReactNode } from "react";
 import { X, Bitcoin } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { MintInfo } from "@/types/deposit-withdraw";
+import type { DepositMethod, OnchainDepositView } from "@/hooks/useOnchainDeposit";
 import { MintSelector } from "./MintSelector";
 import { AmountDisplay } from "./AmountDisplay";
 import { Numpad } from "./Numpad";
+import { DepositOnchain } from "./DepositOnchain";
 
 interface DepositLightningProps {
   mints: MintInfo[];
@@ -18,7 +20,11 @@ interface DepositLightningProps {
   onNumpadPress?: (key: string) => void;
   onCreateInvoice?: () => void;
   onClose?: () => void;
+  /** The on-chain method of the selected mint. Null when the mint has none. */
+  onchain?: OnchainDepositView | null;
 }
+
+const METHODS: readonly DepositMethod[] = ["lightning", "onchain"];
 
 export function DepositLightning({
   mints,
@@ -31,8 +37,10 @@ export function DepositLightning({
   onNumpadPress,
   onCreateInvoice,
   onClose,
+  onchain = null,
 }: DepositLightningProps) {
   const { t } = useTranslation();
+  const method = onchain?.method ?? "lightning";
   return (
     <div className="fixed inset-0 z-[70] bg-slate-900 flex flex-col">
       {/* Header */}
@@ -44,7 +52,9 @@ export function DepositLightning({
         >
           <X className="w-5 h-5" />
         </button>
-        <h2 className="text-lg font-semibold text-white">{t("deposit.depositLightning")}</h2>
+        <h2 className="text-lg font-semibold text-white">
+          {onchain === null ? t("deposit.depositLightning") : t("deposit.title")}
+        </h2>
         <div className="p-1.5 text-slate-400">
           <Bitcoin className="w-5 h-5" />
         </div>
@@ -64,35 +74,91 @@ export function DepositLightning({
             />
           </div>
 
-          {/* Amount */}
-          <div className="flex flex-1 flex-col items-center justify-center">
-            <AmountDisplay amountSats={amountSats} amountLabel={amountLabel} />
-            {amountError !== null && (
-              <p
-                role="alert"
-                data-testid="deposit-amount-error"
-                className="px-5 pb-4 text-center text-sm text-red-300"
-              >
-                {amountError}
-              </p>
-            )}
-          </div>
-
-          {/* Numpad */}
-          <Numpad onPress={onNumpadPress} />
-
-          {/* Action button */}
-          <div className="px-5 py-6">
-            <button
-              onClick={() => onCreateInvoice?.()}
-              disabled={amountSats === 0 || amountError !== null}
-              className="w-full py-4 rounded-xl text-base font-bold uppercase tracking-wide transition-colors disabled:opacity-40 disabled:cursor-not-allowed bg-slate-200 text-slate-900 hover:bg-white active:bg-slate-300 disabled:hover:bg-slate-200"
+          {onchain !== null && (
+            <div
+              role="tablist"
+              aria-label={t("deposit.onchainDeposit.methods")}
+              className="mx-5 mt-3 grid grid-cols-2"
             >
-              {t("deposit.createInvoice")}
-            </button>
-          </div>
+              {METHODS.map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  role="tab"
+                  aria-selected={method === option}
+                  data-testid={`deposit-method-${option}`}
+                  onClick={() => onchain.onMethodChange(option)}
+                  className={`border-b-2 py-2.5 text-sm font-semibold transition-colors ${
+                    method === option
+                      ? "border-white text-white"
+                      : "border-transparent text-slate-400 hover:text-slate-300"
+                  }`}
+                >
+                  {option === "lightning"
+                    ? t("deposit.lightning")
+                    : t("deposit.onchainDeposit.method")}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {onchain !== null && method === "onchain" ? (
+            <DepositOnchain onchain={onchain} />
+          ) : (
+            <LightningAmount
+              amountSats={amountSats}
+              amountLabel={amountLabel}
+              amountError={amountError}
+              onNumpadPress={onNumpadPress}
+              onCreateInvoice={onCreateInvoice}
+            />
+          )}
         </div>
       </div>
     </div>
+  );
+}
+
+function LightningAmount({
+  amountSats,
+  amountLabel,
+  amountError,
+  onNumpadPress,
+  onCreateInvoice,
+}: Pick<
+  DepositLightningProps,
+  "amountSats" | "amountLabel" | "onNumpadPress" | "onCreateInvoice"
+> & { amountError: string | null }) {
+  const { t } = useTranslation();
+  return (
+    <>
+      {/* Amount */}
+      <div className="flex flex-1 flex-col items-center justify-center">
+        <AmountDisplay amountSats={amountSats} amountLabel={amountLabel} />
+        {amountError !== null && (
+          <p
+            role="alert"
+            data-testid="deposit-amount-error"
+            className="px-5 pb-4 text-center text-sm text-red-300"
+          >
+            {amountError}
+          </p>
+        )}
+      </div>
+
+      {/* Numpad */}
+      <Numpad onPress={onNumpadPress} />
+
+      {/* Action button */}
+      <div className="px-5 py-6">
+        <button
+          onClick={() => onCreateInvoice?.()}
+          disabled={amountSats === 0 || amountError !== null}
+          className="w-full py-4 rounded-xl text-base font-bold uppercase tracking-wide transition-colors disabled:opacity-40 disabled:cursor-not-allowed bg-slate-200 text-slate-900 hover:bg-white active:bg-slate-300 disabled:hover:bg-slate-200"
+        >
+          {t("deposit.createInvoice")}
+        </button>
+      </div>
+    </>
   );
 }

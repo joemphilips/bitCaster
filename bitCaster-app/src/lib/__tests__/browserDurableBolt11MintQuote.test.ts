@@ -21,6 +21,7 @@ import { BrowserWalletCounterDexieStore } from "@/stores/browser-wallet-counter-
 import { browserWalletDatabaseName } from "../browserWalletProfile";
 import { browserWalletScope } from "../browserCtfRangeOrderSource";
 import { useActivityLogStore } from "@/stores/activity-log";
+import { seedHandoffWorkCheck } from "@/test/seedHandoff";
 
 const mocks = vi.hoisted(() => {
   const wallet = {
@@ -575,6 +576,28 @@ describe("browser durable BOLT11 mint quote coordinator", () => {
     expect(lockedChecks.at(-1)).toBe(true);
     expect(mocks.wallet.completeMint).not.toHaveBeenCalled();
     expect(useActivityLogStore.getState().items).toEqual([]);
+  });
+
+  it("lets the seed handoff go after an unpaid quote ends, and keeps it while the quote is pending", async () => {
+    // The default fixture quote expired at Unix time 50, long before the 24 h grace.
+    const created = await createBrowserDurableBolt11MintQuote({
+      amount: 100,
+      mintUrl: MINT_URL,
+      unit: UNIT,
+    });
+    const database = mocks.context().database;
+    expect(await seedHandoffWorkCheck(database, SCOPE)).toBe("active-wallet-work");
+
+    await recoverBrowserDurableBolt11MintQuotesInPass({ passCutoffMs: 10 });
+    await recoverBrowserDurableBolt11MintQuotesInPass({ passCutoffMs: 11 });
+
+    const row = await database.mintQuotes.get([SCOPE, "bolt11", created.quote.quoteRecordId]);
+    expect(row?.recoveryState).toBe("completed");
+    // The ended quote keeps its operation prepared. The quote owns the decision.
+    expect((await getProofOperation(created.quote.walletMintOperationId, database))?.state).toBe(
+      "prepared",
+    );
+    expect(await seedHandoffWorkCheck(database, SCOPE)).toBe("passed");
   });
 
   it("mints an expired quote whose check under the lock reports PAID", async () => {
