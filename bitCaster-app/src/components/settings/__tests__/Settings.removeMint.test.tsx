@@ -53,6 +53,7 @@ function renderSettings(onRemoveMint: (url: string) => void) {
       profileFetchStatus: "idle",
       relays: [],
       profileIndexerEnabled: true,
+      tradeNotesEnabled: true,
     },
   };
   return render(

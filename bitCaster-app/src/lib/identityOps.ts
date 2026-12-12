@@ -1,4 +1,4 @@
-import { useSettingsStore } from "@/stores/settings";
+import { storedTradeNotesEnabled, useSettingsStore } from "@/stores/settings";
 import { useWalletStore } from "@/stores/wallet";
 import type { NostrSignerMode } from "@/types/settings";
 import { generateSecretKey, nip19 } from "nostr-tools";
@@ -170,6 +170,8 @@ async function reloadStoredIdentity(): Promise<void> {
   if ((await loadStoredSecrets(useSettingsStore, nostrIdentitySecrets)) === "changed") {
     storedIdentityLoads += 1;
     await adoptStoredIdentity();
+  } else if (storedTradeNotesEnabled() !== useSettingsStore.getState().tradeNotesEnabled) {
+    await useSettingsStore.persist.rehydrate();
   }
 }
 

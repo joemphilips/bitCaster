@@ -2558,7 +2558,7 @@ export function MarketDetailPage() {
       try {
         if (abortIfAttemptStale()) return;
         const signedComment = comment?.trim()
-          ? await signTradeComment(latestMarket.id, comment.trim())
+          ? await signTradeComment(latestMarket, comment.trim(), ticket.request)
           : undefined;
         if (abortIfAttemptStale()) return;
         const walletState = useWalletStore.getState();
@@ -2600,7 +2600,7 @@ export function MarketDetailPage() {
           clientOrderId,
           mintUrl: activeMintUrl,
           mnemonic: walletState.mnemonic,
-          comment: signedComment ?? null,
+          orderComment: signedComment,
           consentedFeeFacts,
           signal: quoteRefreshController.signal,
           onQuotesRefreshing: () => {
@@ -2817,7 +2817,12 @@ export function MarketDetailPage() {
           return;
         setTradeSubmitStatus({
           kind: "error",
-          message: e instanceof Error ? e.message : "Failed to submit order.",
+          message:
+            e instanceof BrowserCtfRangeOrderError && e.code === "order-invalid-note"
+              ? t("walletRecovery.errors.order-invalid-note")
+              : e instanceof Error
+                ? e.message
+                : "Failed to submit order.",
           reviewedFeeFacts,
           reviewedFeeIdentityKey: capturedPreviewIdentityKey,
         });

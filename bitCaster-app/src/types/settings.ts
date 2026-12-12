@@ -82,6 +82,7 @@ export interface NostrSettings {
   relays: RelayConfig[];
   /** Read profile statistics from the optional indexer. */
   profileIndexerEnabled: boolean;
+  tradeNotesEnabled: boolean;
   profileEditorKey?: string;
 }
 
@@ -139,6 +140,7 @@ export interface SettingsProps {
   onConfirmSignerBackup?: () => void;
   onConfirmWalletBackup?: () => void;
   onDisconnectNostr?: () => void;
+  onTradeNotesChange?: (enabled: boolean) => void;
   onProfileIndexerChange?: (enabled: boolean) => void;
   onRetryNostrProfile?: () => Promise<void>;
   onLoadNostrProfileEdit?: (signal: AbortSignal) => Promise<BrowserProfileEditView>;

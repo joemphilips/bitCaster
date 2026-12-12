@@ -177,7 +177,7 @@ import {
   OrderQuoteRefreshWaitStopped,
   type CreateSettlementCapabilityRequest,
   type OrderLookupResponse,
-  type NostrKind1Event,
+  type SubmitOrderComment,
   type OrderStatusResponse,
   type SettlementCapabilityResultResponse,
   type SettlementCapabilityAdmissionPolicyResponse,
@@ -500,6 +500,7 @@ export const BROWSER_CTF_RANGE_ORDER_ERROR_CODES = [
   "settlement-capability-admission-unavailable",
   "order-invalid-request",
   "order-invalid-comment",
+  "order-invalid-note",
   "order-market-not-found",
   "order-capability-not-found",
   "order-capability-route-mismatch",
@@ -531,6 +532,7 @@ const SETTLEMENT_CAPABILITY_ERROR_CODES = new Set<string>([
 const DEFINITIVE_ORDER_SUBMISSION_ERROR_CODES = new Set<string>([
   "order-invalid-request",
   "order-invalid-comment",
+  "order-invalid-note",
   "order-market-not-found",
   "order-capability-not-found",
   "order-capability-route-mismatch",
@@ -748,7 +750,7 @@ export class BrowserCtfRangeOrderCoordinator {
       readonly collateralCandidates?: readonly Proof[];
       readonly maxOutputs?: number;
       readonly loadSourceInputs?: () => Promise<BrowserCtfRangeSourceInputs>;
-      readonly comment?: NostrKind1Event | null;
+      readonly orderComment?: SubmitOrderComment;
       readonly consentedFeeFacts: CtfRangeOrderFeeFacts;
       readonly paidConsolidationFeeSubunits?: string;
       readonly currentFeeFacts?: CtfRangeOrderFeeFacts;
@@ -835,7 +837,7 @@ export class BrowserCtfRangeOrderCoordinator {
             input.preparation,
             completed.operation,
             completed.capabilityRequest,
-            input.comment ?? null,
+            input.orderComment ?? { comment: null },
             input,
           );
         }),
@@ -3065,7 +3067,7 @@ export class BrowserCtfRangeOrderCoordinator {
     preparation: PersistedCtfRangeOrderPreparation,
     operation: DurableCtfRangeOperation,
     request: CreateSettlementCapabilityRequest,
-    comment: NostrKind1Event | null,
+    orderComment: SubmitOrderComment,
     control: BrowserCtfRangeOrderSubmitControl,
   ): Promise<SubmitOrderResponse> {
     if (Math.floor(this.#now() / 1_000) >= preparation.expiry) {
@@ -3105,8 +3107,8 @@ export class BrowserCtfRangeOrderCoordinator {
       submitted = await this.#engine.submitOrder(
         preparation.request.marketId,
         {
+          ...orderComment,
           settlementCapabilityAdmission: request,
-          comment,
           walletId: scope.walletId as WalletId,
         },
         {
@@ -4626,6 +4628,7 @@ export function browserCtfRangeOrderErrorMessage(code: BrowserCtfRangeOrderError
       "Capability admission is temporarily unavailable. The capability result may be uncertain.",
     "order-invalid-request":
       "The engine rejected the order request because its fields are invalid.",
+    "order-invalid-note": "The server rejected the super chat note or its deletion request.",
     "order-invalid-comment": "The engine rejected the order comment.",
     "order-market-not-found": "The engine could not find the market.",
     "order-capability-not-found": "The engine could not find the settlement capability.",

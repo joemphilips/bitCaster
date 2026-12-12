@@ -199,7 +199,8 @@ export async function planTradeNote(
   } catch {
     return { kind: 'comment', reason: 'policy-unavailable' }
   }
-  if (!policy.enabled) return { kind: 'comment', reason: 'policy-disabled' }
+  if (!policy.enabled || policy.relays.length === 0)
+    return { kind: 'comment', reason: 'policy-disabled' }
   let market: { title: string | null; outcomes: string[] }
   try {
     market = readTradeNoteMarket(await reads.getMarket(order.conditionId), order)

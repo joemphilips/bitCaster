@@ -29,6 +29,7 @@ function settingsState(overrides: Partial<SettingsState["nostr"]> = {}): Setting
       profileFetchStatus: "idle",
       relays: [],
       profileIndexerEnabled: true,
+      tradeNotesEnabled: true,
       ...overrides,
     },
   };
@@ -534,6 +535,21 @@ describe("Settings language", () => {
       await i18n.changeLanguage("en");
     }
   });
+});
+
+it("lets the user turn off public super chat notes in Nostr settings", () => {
+  const change = vi.fn();
+  const view = render(
+    <Settings activeCategory="nostr" settings={settingsState()} onTradeNotesChange={change} />,
+  );
+  const toggle = screen.getByRole("switch", { name: "Post super chats to Nostr" });
+  expect(toggle).toBeChecked();
+  fireEvent.click(toggle);
+  expect(change).toHaveBeenCalledExactlyOnceWith(false);
+  view.rerender(
+    <Settings activeCategory="nostr" settings={settingsState({ tradeNotesEnabled: false })} />,
+  );
+  expect(toggle).not.toBeChecked();
 });
 
 describe("Settings profile indexer", () => {

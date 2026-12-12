@@ -147,6 +147,7 @@ export function Settings({
   onConfirmSignerBackup,
   onConfirmWalletBackup,
   onDisconnectNostr,
+  onTradeNotesChange,
   onProfileIndexerChange,
   onRetryNostrProfile,
   onLoadNostrProfileEdit,
@@ -797,6 +798,19 @@ export function Settings({
             </button>
           )}
         </div>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={nostr.tradeNotesEnabled}
+          onClick={() => onTradeNotesChange?.(!nostr.tradeNotesEnabled)}
+          className="group flex w-full items-center justify-between gap-4 text-left text-sm font-medium text-slate-900 dark:text-white"
+        >
+          {t("settings.tradeNotes")}
+          <span className="inline-flex h-6 w-11 shrink-0 items-center rounded-full bg-slate-300 transition-colors group-aria-checked:bg-blue-600 dark:bg-slate-600 dark:group-aria-checked:bg-blue-600">
+            <span className="h-4 w-4 translate-x-1 rounded-full bg-white transition-transform group-aria-checked:translate-x-6" />
+          </span>
+        </button>
 
         {/* Optional profile indexer (ADR-028 amendment 2026-11-02) */}
         <div className="flex items-start justify-between gap-4">

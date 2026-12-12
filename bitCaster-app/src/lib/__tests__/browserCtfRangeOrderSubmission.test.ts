@@ -406,9 +406,21 @@ describe("submitBrowserCtfRangeOrder", () => {
       },
     };
 
+    const orderComment = {
+      comment: {
+        id: "11".repeat(32),
+        pubkey: "22".repeat(32),
+        sig: "33".repeat(64),
+        kind: 1 as const,
+        createdAt: 20,
+        tags: [["r", "https://example.test/markets/condition-1"]],
+        content: "Reason",
+      },
+    };
     await submitBrowserCtfRangeOrder({
       market: market(),
       ticket,
+      orderComment,
       clientOrderId: "client-1",
       mintUrl: "https://mint.example",
       mnemonic:
@@ -431,6 +443,7 @@ describe("submitBrowserCtfRangeOrder", () => {
     );
     expect(mocks.prepareAndSubmit).toHaveBeenCalledWith(
       expect.objectContaining({
+        orderComment,
         loadSourceInputs: expect.any(Function),
         preparation: expect.objectContaining({ operationId: "range-operation" }),
       }),

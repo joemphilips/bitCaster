@@ -85,15 +85,17 @@ sidebar:
 
 ## コメントのリアルタイム更新通知
 
-いずれかのアウトカムマーケットグループに参加したクライアントは、コメントの
-ソースイベントがコミットされた後に、ベストエフォートの
-`MarketCommentsChanged { conditionId, eventOrder }` 通知を受け取ります。
-取引確定後に送信したコメントも対象です。
-この通知は、コメントスナップショットを読み取れることを保証しません。
+通常のコメントが記録されたとき、または運営者がコメントを非表示にしたとき、サーバーは
+各アウトカムグループに `MarketCommentsChanged { conditionId, eventOrder }` を送ります。
+取引確定後に届いた通常のコメントも対象です。配信はベストエフォートです。
+`nostrNote` を含む注文では `MarketCommentsChanged` は届きません。
+`ConfirmedTradeRecorded` を受け取ったら、`latestConfirmedTrade.eventOrder` を
+`minimumEventOrder` に指定してコメントを再取得してください。
+どちらの通知も、コメントスナップショットを読み取れることを保証しません。
 上限付きの読み取りと再接続の規則は、
 [コメントと価格履歴の更新](/ja/technical/#コメントと価格履歴の更新)を参照してください。
 
-ネイティブの `market-watch` は、この通知を更新済みの `market.snapshot` に変換します。
+ネイティブの `market-watch` は、`MarketCommentsChanged` を更新済みの `market.snapshot` に変換します。
 マーケットと注文板の値が変わらない場合も、この更新トリガーを返します。
 元の通知やソース位置は転送しません。
 このトリガーでコメントを読み取る場合は、`refresh=true` を使ってください。

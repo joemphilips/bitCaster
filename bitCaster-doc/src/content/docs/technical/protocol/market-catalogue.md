@@ -109,14 +109,17 @@ The catalogue uses null for `fundingRevision` before the first payment.
 
 ## Real-time comment invalidation
 
-Clients in any outcome market group receive the best-effort
-`MarketCommentsChanged { conditionId, eventOrder }` notification after a comment
-source event commits. It also covers a comment submitted after trade confirmation.
-The notification does not prove that the comment snapshot is ready.
+The server sends `MarketCommentsChanged { conditionId, eventOrder }` to each
+outcome group after it records a plain comment or an operator hides a comment.
+This includes a plain comment that arrives after trade confirmation.
+Delivery is best effort. An order with `nostrNote` sends no `MarketCommentsChanged`.
+Read the comments again after `ConfirmedTradeRecorded`. Use
+`latestConfirmedTrade.eventOrder` as `minimumEventOrder`.
+Neither message proves that the comment snapshot is ready.
 See [Refresh comments and price history](/technical/#refresh-comments-and-price-history)
 for the bounded read and reconnect rules.
 
-Native `market-watch` converts this notification into a refreshed
+Native `market-watch` converts `MarketCommentsChanged` into a refreshed
 `market.snapshot` trigger, even when market and order-book values do not change.
 It does not forward the raw notification or its source position.
 Use `refresh=true` when this trigger causes a comment read.

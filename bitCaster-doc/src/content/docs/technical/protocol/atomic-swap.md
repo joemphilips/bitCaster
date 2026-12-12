@@ -87,6 +87,75 @@ current wallet reads the order records that an older client left in the same
 wallet profile. It sends no request that can create their orders. It refunds
 their locked funds after the authorization expires.
 
+## Super chat notes
+
+Use these fields in `POST /api/v1/{marketId}/orders` for a FOK order.
+
+- Without a comment, set `comment` to `null`. Omit both note fields.
+- For a plain comment, put the signed kind-1 event in `comment`. Omit both note fields.
+- For a public note, set `comment` to `null`. Send `nostrNote` and `nostrNoteDeletion` together.
+
+Before you sign a note, read `GET /api/v1/trade-notes/policy`. Authentication is
+not necessary. The response has `Cache-Control: max-age=300`. It gives the
+boolean `enabled` and up to eight relay URLs in `relays`.
+Use a plain comment if the user opts out, the read fails, `enabled` is false
+or the list is empty.
+
+### Note content
+
+Set `nostrNote` to a signed kind-1 event (`NostrTradeNote`).
+Use `{headline}\n\n{comment}\n\n{url}\n#bitCaster`. Each `\n` is one line feed.
+Use the canonical market URL for `{url}`. Set `tags` to
+`[["r", "{url}"], ["t", "bitcaster"]]`. Select the applicable headline.
+
+- `en`, Buy — `I bet {amount} sats on {label}: {title}`
+- `en`, Sell — `I sold {label} for {amount} sats: {title}`
+- `ja`, Buy — `「{title}」の{label}に{amount} sats賭けました`
+- `ja`, Sell — `「{title}」の{label}を{amount} satsで売りました`
+
+Use the accepted preview payment in msat as the bound. For Buy, use
+`maxQuotePaymentSubunits`. For Sell, use `minQuotePaymentSubunits`.
+The Buy bound must not exceed `(amountSubunits / divisibility) × price`.
+For `{amount}`, use `floor(bound / 1000)`. Separate groups of three digits
+from the right with a comma, for example `1,234`.
+
+Use `outcomeId` and `tokenSide` to select `{label}`. For a market with only
+`yes` and `no` in any order or case, use `YES` or `NO` for the selected token.
+Otherwise, use the outcome name for `Outcome`. For `Complement`, use
+`Not {name}` in English or `{name}以外` in Japanese.
+
+Read `MarketCatalogueEntry.title` with the `ids` filter of `GET /api/v1/markets/query`.
+Keep all spaces. If the title exceeds 100 UTF-16 code units, keep the first 100.
+Keep only 99 if unit 100 is a high surrogate. Add `…` after the cut.
+Use 1 to 280 UTF-16 code units for the comment.
+
+Use a plain comment if the amount is below 1 sat or the title is empty or unavailable.
+Also use a plain comment if the comment, full title or label contains `://`,
+`nostr:` or `www.`. For this check, convert only ASCII letters to lower case.
+
+### Signatures and delivery
+
+Sign the note first. Then sign `nostrNoteDeletion` (`NostrNoteDeletion`), a
+kind-5 deletion request with empty content and tags `[["e", "{noteId}"], ["k", "1"]]`.
+Use the NIP-98 submitter's key for both events. Send `id`, `pubkey`, `createdAt`,
+`kind`, `tags`, `content` and `sig`. Use NIP-01 event IDs and BIP-340 signatures.
+
+Use Unix seconds for `createdAt`. The note can precede server time by at most
+600 seconds. The deletion request cannot precede the note. Neither time can
+exceed server time by more than 60 seconds. The note limit is 8,192 bytes,
+with at most 1,200 UTF-16 code units of content. The deletion request limit is 1,024 bytes.
+
+An incomplete pair or a note with a non-null `comment` causes `400 order-invalid-request`.
+If the server refuses the note, do not send the order again.
+For a permitted retry, keep the complete request body unchanged.
+The first acceptance determines the note.
+
+The server sends the note to the specified relays only after the first confirmed fill.
+Delivery is not guaranteed. The server can skip a note if the bound exceeds the confirmed
+trade value by more than the permitted tolerance. The comments API returns only
+the comment text from the note. If the operator hides the super chat, the server
+can send the signed deletion request. Relays can keep copies.
+
 ## Capability API errors
 
 The capability read routes, the order request, and the removed stage route
@@ -136,6 +205,7 @@ is `/errors/` followed by the `code`. Use the code, not the message wording.
 | --- | --- | --- |
 | 400 | `order-invalid-request` | Order request fields are invalid. |
 | 400 | `order-invalid-comment` | The attached comment is invalid. |
+| 400 | `order-invalid-note` | The note or deletion request is invalid. The server saves nothing and charges no Score. |
 | 403 | `market-closed` | The market is closed before submission. |
 | 404 | `order-market-not-found` | The market is not registered. |
 | 404 | `order-capability-not-found` | The capability is unavailable to this caller. |

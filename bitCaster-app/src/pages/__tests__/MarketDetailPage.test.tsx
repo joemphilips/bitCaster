@@ -2642,6 +2642,18 @@ describe("MarketDetailPage live market status", () => {
       vi.mocked(fetchOrderBook).mockImplementation(async (id) =>
         id.endsWith("-Yes") ? askBook(400) : emptyBook,
       );
+      const signed = {
+        comment: {
+          kind: 1 as const,
+          id: "11".repeat(32),
+          pubkey: "22".repeat(32),
+          sig: "33".repeat(64),
+          createdAt: 20,
+          tags: [["r", "https://example.test/markets/condition-yesno"]],
+          content: "Captured reasoning",
+        },
+      };
+      vi.mocked(signTradeComment).mockResolvedValueOnce(signed);
       let accept!: (response: Awaited<ReturnType<typeof submitBrowserCtfRangeOrder>>) => void;
       let refuse!: (error: Error) => void;
       vi.mocked(submitBrowserCtfRangeOrder).mockReturnValue(
@@ -2667,9 +2679,11 @@ describe("MarketDetailPage live market status", () => {
       expect(screen.getByPlaceholderText("Share your reasoning...")).toHaveValue(
         "Captured reasoning",
       );
+      expect(vi.mocked(submitBrowserCtfRangeOrder).mock.calls[0][0].orderComment).toBe(signed);
       expect(signTradeComment).toHaveBeenCalledExactlyOnceWith(
-        "condition-yesno",
+        expect.objectContaining({ id: "condition-yesno" }),
         "Captured reasoning",
+        vi.mocked(submitBrowserCtfRangeOrder).mock.calls[0][0].ticket.request,
       );
 
       if (change === "amount") {
@@ -5410,8 +5424,9 @@ describe("MarketDetailPage live market status", () => {
         "Next Score reasoning",
       );
       expect(signTradeComment).toHaveBeenCalledExactlyOnceWith(
-        "condition-yesno",
+        expect.objectContaining({ id: "condition-yesno" }),
         "Captured Score reasoning",
+        vi.mocked(submitBrowserCtfRangeOrder).mock.calls[0][0].ticket.request,
       );
     },
   );

@@ -41,6 +41,7 @@ site gets another language.
 | The daemon's record of each proof that it can spend | custody record | カストディ記録 |
 | Live conversation of one market | market chat | チャット |
 | Trade comment shown in the market chat with its trade amount | super chat | スーパーチャット |
+| Public Nostr note for an order comment | super chat note | スーパーチャットのノート |
 | Trade comments ranked by trade amount | Top comments | トップコメント |
 | Market page section that shows Top comments | Top traders' comments | トップトレーダーのコメント |
 | Party that runs bitCaster and moderates the market chat | operator | 運営者 |

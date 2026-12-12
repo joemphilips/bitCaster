@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { useSettingsStore } from "@/stores/settings";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
@@ -397,6 +398,25 @@ describe("TradingPanel", () => {
     expect(screen.getByTestId("trade-confirm")).toHaveTextContent(message);
     expect(screen.getByTestId("trade-confirm")).toBeDisabled();
     expect(screen.queryByTestId("fok-preview-subsidy")).not.toBeInTheDocument();
+  });
+
+  it("shows the public Nostr setting at the comment field", () => {
+    render(
+      <TradingPanel
+        market={makeMarket()}
+        tradeSelection={{ side: "yes" }}
+        tradeAmount={5}
+        tradePreview={readyPreview()}
+        tradeSide="Buy"
+      />,
+    );
+    const comment = screen.getByRole("textbox", { name: "Leave a comment!" });
+    expect(comment).toHaveAccessibleDescription("Public Nostr notes on");
+    expect(screen.getByRole("img", { name: "Public Nostr notes on" })).toBeVisible();
+    act(() => useSettingsStore.getState().setTradeNotesEnabled(false));
+    expect(comment).toHaveAccessibleDescription("Public Nostr notes off");
+    expect(screen.getByRole("img", { name: "Public Nostr notes off" })).toBeVisible();
+    act(() => useSettingsStore.getState().setTradeNotesEnabled(true));
   });
 
   it("retains the draft at confirmation and passes its comment to the order callback once", () => {

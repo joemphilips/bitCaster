@@ -17,6 +17,22 @@ import { defaultRelayConfigs, normalizeRelayConfigs } from "@/lib/relayDefaults"
 import { RETIRED_PUBLIC_NOSTR_RELAYS } from "@bitcaster/client-sdk/nostrRelays";
 
 const DEFAULT_RELAYS: RelayConfig[] = defaultRelayConfigs();
+const SETTINGS_KEY = "bitcaster-settings";
+
+// Zustand persists the whole store synchronously, even for unrelated changes.
+// Only the preference setter may replace another tab's choice.
+let tradeNotesWrite: boolean | undefined;
+
+export function storedTradeNotesEnabled(): boolean {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "null");
+    const enabled = saved?.state?.tradeNotesEnabled;
+    return enabled === undefined || enabled === true;
+  } catch {
+    // Do not sign a public note when the preference cannot be read.
+    return false;
+  }
+}
 
 export interface NostrIdentityState {
   nostrSignerMode: NostrSignerMode;
@@ -60,6 +76,7 @@ interface SettingsStoreState {
    * profiles the user opens. The default is on; the user can turn it off.
    */
   profileIndexerEnabled: boolean;
+  tradeNotesEnabled: boolean;
 
   /**
    * The user closed the restore notice of a new empty wallet. The value
@@ -98,6 +115,7 @@ interface SettingsStoreState {
   setNsecSecret: (nsec: string | null) => void;
   setLikedMarketCloseNotifications: (enabled: boolean) => void;
   setProfileIndexerEnabled: (enabled: boolean) => void;
+  setTradeNotesEnabled: (enabled: boolean) => void;
   dismissWalletRestoreNotice: () => void;
   recordSignerBackupDialogShown: (publicKey: string) => void;
   addRelay: (url: string) => void;
@@ -138,6 +156,7 @@ export const useSettingsStore = create<SettingsStoreState>()(
       nsecSecret: null,
       likedMarketCloseNotifications: false,
       profileIndexerEnabled: true,
+      tradeNotesEnabled: true,
       walletRestoreNoticeDismissed: false,
       signerBackupDialogShownPubkey: null,
 
@@ -206,6 +225,14 @@ export const useSettingsStore = create<SettingsStoreState>()(
       setLikedMarketCloseNotifications: (enabled) =>
         set({ likedMarketCloseNotifications: enabled }),
       setProfileIndexerEnabled: (enabled) => set({ profileIndexerEnabled: enabled }),
+      setTradeNotesEnabled: (tradeNotesEnabled) => {
+        tradeNotesWrite = tradeNotesEnabled;
+        try {
+          set({ tradeNotesEnabled });
+        } finally {
+          tradeNotesWrite = undefined;
+        }
+      },
       dismissWalletRestoreNotice: () => set({ walletRestoreNoticeDismissed: true }),
       recordSignerBackupDialogShown: (publicKey) =>
         set({ signerBackupDialogShownPubkey: publicKey }),
@@ -222,7 +249,7 @@ export const useSettingsStore = create<SettingsStoreState>()(
       removeRelay: (url) => set((s) => ({ relays: s.relays.filter((r) => r.url !== url) })),
     }),
     {
-      name: "bitcaster-settings",
+      name: SETTINGS_KEY,
       // A build before the backup dialog stores no dialog flag. A confirmed key
       // gets no dialog; another key gets it once at this load. Keep the storage
       // version: a rollback to that build must still read this state.
@@ -251,6 +278,7 @@ export const useSettingsStore = create<SettingsStoreState>()(
         nsecSecret: state.nsecSecret,
         likedMarketCloseNotifications: state.likedMarketCloseNotifications,
         profileIndexerEnabled: state.profileIndexerEnabled,
+        tradeNotesEnabled: tradeNotesWrite ?? storedTradeNotesEnabled(),
         walletRestoreNoticeDismissed: state.walletRestoreNoticeDismissed,
         signerBackupDialogShownPubkey: state.signerBackupDialogShownPubkey,
       }),

@@ -194,6 +194,7 @@ function settingsState(nostr: Partial<SettingsState["nostr"]> = {}): SettingsSta
       profileFetchStatus: "idle",
       relays: [],
       profileIndexerEnabled: true,
+      tradeNotesEnabled: true,
       ...nostr,
     },
   };

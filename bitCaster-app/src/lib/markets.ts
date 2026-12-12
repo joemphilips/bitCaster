@@ -11,9 +11,19 @@ import {
   type PreparedMarketCreationRequest,
   submitOracleAttestationViaEngine,
   createTradeCommentTemplate,
+  createTradeNoteTemplate,
+  planTradeNote,
+  signTradeNotePair,
   tradeCommentToWire,
 } from "@bitcaster/client-sdk";
-import type { MarketSnapshotReadOptions } from "@bitcaster/client-sdk/engineClient";
+import { getEventHash } from "nostr-tools/pure";
+import i18next from "i18next";
+import { storedTradeNotesEnabled, useSettingsStore } from "@/stores/settings";
+import type { TradeTicket } from "@bitcaster/client-sdk/tradeTicket";
+import type {
+  MarketSnapshotReadOptions,
+  SubmitOrderComment,
+} from "@bitcaster/client-sdk/engineClient";
 import {
   marketUnitLabel,
   normalizeMarketBaseAsset,
@@ -583,6 +593,7 @@ function mapCatalogueEntryToMarketDetail(entry: MarketCatalogueEntry): MarketDet
     baseAsset,
     divisibility,
     baseUnit: marketUnitLabel(baseAsset),
+    registeredTitle: entry.title ?? null,
     registeredPrimitiveOutcomeIds,
     latestConfirmedTrades,
     latestConfirmedTradesValid,
@@ -899,17 +910,62 @@ export async function fetchOrderBook(
 }
 
 export async function signTradeComment(
-  conditionId: string,
+  market: Pick<MarketDetail, "id" | "registeredTitle" | "registeredPrimitiveOutcomeIds">,
   content: string,
-): Promise<NostrKind1Event> {
+  request: TradeTicket["request"],
+): Promise<SubmitOrderComment> {
   const ndk = getNdk();
-  if (!ndk.signer) throw new Error(NO_NOSTR_SIGNER_ERROR);
+  const signer = ndk.signer;
+  if (!signer) throw new Error(NO_NOSTR_SIGNER_ERROR);
+  const conditionId = market.id;
+  // Comments and notes must use the canonical market host even on another app origin.
+  const marketUrl = `${import.meta.env.VITE_MARKET_LINK_ORIGIN || window.location.origin}/markets/${encodeURIComponent(conditionId)}`;
+  const { tradeNotesEnabled, signerPublicKey } = useSettingsStore.getState();
+  if (tradeNotesEnabled) {
+    const client = new BitcasterEngineClient({ baseUrl: window.location.origin });
+    const plan = await planTradeNote(
+      {
+        getTradeNotePolicy: () => client.getTradeNotePolicy(AbortSignal.timeout(5000)),
+        // The final order check already read the catalogue row.
+        getMarket: async () => ({
+          conditionId,
+          title: market.registeredTitle,
+          outcomes: market.registeredPrimitiveOutcomeIds,
+        }),
+      },
+      {
+        ...request,
+        maxQuotePaymentSubunits: request.maxQuotePaymentSubunits ?? null,
+        minQuotePaymentSubunits: request.minQuotePaymentSubunits ?? null,
+        conditionId,
+        marketUrl,
+        comment: content,
+        language: i18next.resolvedLanguage === "ja" ? "ja" : "en",
+      },
+    );
+    if (plan.kind === "note" && storedTradeNotesEnabled()) {
+      if (!signerPublicKey) throw new Error(NO_NOSTR_SIGNER_ERROR);
+      try {
+        const pair = await signTradeNotePair(
+          createTradeNoteTemplate({ ...plan.input, createdAt: Math.floor(Date.now() / 1000) }),
+          async (template) => {
+            // NDKEvent.sign can add tags. Sign the exact SDK template instead.
+            const unsigned = { ...template, pubkey: signerPublicKey };
+            const id = getEventHash(unsigned);
+            return { ...unsigned, id, sig: await signer.sign(unsigned) };
+          },
+          signerPublicKey,
+        );
+        return { comment: null, ...pair };
+      } catch {
+        throw new Error(i18next.t("trade.noteSigningFailed"));
+      }
+    }
+  }
   const event = new NDKEvent(ndk);
   const template = createTradeCommentTemplate({
     conditionId,
-    // A comment is public. VITE_MARKET_LINK_ORIGIN keeps its link on the public market host
-    // when this app runs on another host. The engine checks the same origin.
-    marketUrl: `${import.meta.env.VITE_MARKET_LINK_ORIGIN || window.location.origin}/markets/${encodeURIComponent(conditionId)}`,
+    marketUrl,
     content,
     createdAt: Math.floor(Date.now() / 1000),
   });
@@ -917,9 +973,9 @@ export async function signTradeComment(
   event.created_at = template.created_at;
   event.content = template.content;
   event.tags = template.tags;
-  await event.sign();
+  await event.sign(signer, { skipContentTagging: true });
   const raw = event.rawEvent();
-  return tradeCommentToWire({
+  const comment = tradeCommentToWire({
     id: raw.id ?? "",
     pubkey: raw.pubkey ?? "",
     created_at: raw.created_at ?? template.created_at,
@@ -928,6 +984,7 @@ export async function signTradeComment(
     content: raw.content ?? content,
     sig: raw.sig ?? "",
   });
+  return { comment };
 }
 
 export function createAuthenticatedBrowserEngineClient(signer?: NDKSigner): BitcasterEngineClient {

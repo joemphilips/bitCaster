@@ -206,6 +206,13 @@ test('planTradeNote reads the policy and the catalogue title and states each fal
   const cases: Array<[TradeNoteReads, string]> = [
     [
       reads(
+        async () => ({ enabled: true, relays: [] }),
+        async () => entry,
+      ),
+      'policy-disabled',
+    ],
+    [
+      reads(
         async () => ({ enabled: false, relays: [] }),
         async () => entry,
       ),
