@@ -3,6 +3,7 @@ import { useWalletStore } from "@/stores/wallet";
 import type { NostrSignerMode } from "@/types/settings";
 import { generateSecretKey, nip19 } from "nostr-tools";
 import {
+  authorizeExtension,
   disconnectNostrSigner,
   hasInstalledNostrSigner,
   fetchAndStoreNostrProfile,
@@ -19,6 +20,14 @@ import {
 } from "./nostrIdentityAttempt";
 import type { NostrIdentityState } from "@/stores/settings";
 import { nsecIdentity } from "./nsecIdentity";
+import {
+  SecretWriterLockError,
+  guardStoredSecrets,
+  loadStoredSecrets,
+  secretsChangedMessage,
+  syncStoredSecrets,
+  withSecretWriterLock,
+} from "./secretWriterLock";
 
 export { resolveNsecIdentity } from "./nsecIdentity";
 
@@ -94,34 +103,182 @@ export function nostrLogoutNeedsBackupConfirmation(
   return identity.nostrSignerMode === "nsec" && identity.signerBackupState === "needs_backup";
 }
 
-export function disconnectNostrIdentity(): void {
+/**
+ * Remove the Nostr identity. When storage holds another identity than the one
+ * that this tab shows, this tab loads it and removes nothing.
+ */
+export async function disconnectNostrIdentity(): Promise<IdentityActionResult> {
+  const shown = nostrIdentitySecrets(useSettingsStore.getState());
+  // Stop signing at once. This also cancels a pending connection attempt.
   disconnectNostrSigner();
-  useSettingsStore.getState().commitNostrIdentity(
-    {
-      nostrSignerMode: "none",
-      nsecSecret: null,
-      signerSource: "none",
-      signerBackupState: "none",
-    },
-    null,
-  );
+  const attempt = captureNostrIdentityAttempt();
+  try {
+    return await writeIdentity(attempt, shown, async () => {
+      useSettingsStore.getState().commitNostrIdentity(
+        {
+          nostrSignerMode: "none",
+          nsecSecret: null,
+          signerSource: "none",
+          signerBackupState: "none",
+        },
+        null,
+      );
+      return { ok: true };
+    });
+  } catch (cause) {
+    if (!(cause instanceof SecretWriterLockError)) throw cause;
+    // The identity stays, so this tab signs with it again.
+    await rehydrateNostrSigner(attempt);
+    return { ok: false, error: cause.message };
+  }
 }
 
 export async function refreshNostrProfile(): Promise<void> {
   await fetchAndStoreNostrProfile();
 }
 
+type IdentityInstall = (
+  attempt: NostrIdentityAttempt,
+  commit: (nsec: string | null, publicKey: string) => void,
+) => Promise<unknown>;
+
+/** The secrets of the Nostr identity that a writer replaces. */
+function nostrIdentitySecrets(state: NostrIdentityState): string {
+  return JSON.stringify([state.nostrSignerMode, state.nsecSecret]);
+}
+
+/**
+ * This tab loaded another identity from storage. Sign with it, not with the
+ * signer of the identity that this tab showed. The user decides again.
+ */
+async function adoptStoredIdentity(): Promise<IdentityActionResult> {
+  disconnectNostrSigner();
+  useSettingsStore.setState({ signerPublicKey: null, signerConnectionStatus: "disconnected" });
+  await rehydrateNostrSigner();
+  return { ok: false, error: secretsChangedMessage() };
+}
+
+/** The loads of another stored identity into this tab. Each load cancels a pending attempt. */
+let storedIdentityLoads = 0;
+
+/** Load the identity that storage holds into this tab, with its signer. */
+async function reloadStoredIdentity(): Promise<void> {
+  if ((await loadStoredSecrets(useSettingsStore, nostrIdentitySecrets)) === "changed") {
+    storedIdentityLoads += 1;
+    await adoptStoredIdentity();
+  }
+}
+
+let identityGuarded = false;
+
+/**
+ * Keep the stored Nostr identity of other tabs (ADR-058). A change of the
+ * stored identity also changes the signer of this tab. The app calls this
+ * once at start, before the first render. The settings store cannot do it
+ * itself, because the signer module imports the settings store.
+ */
+export function guardStoredNostrIdentity(): void {
+  if (identityGuarded) return;
+  identityGuarded = true;
+  guardStoredSecrets(useSettingsStore, {
+    secretsOf: nostrIdentitySecrets,
+    fields: ["nostrSignerMode", "nsecSecret", "signerSource", "signerBackupState"],
+    reload: () => void reloadStoredIdentity(),
+  });
+}
+
+/**
+ * Write the Nostr identity under the secret writer lock. When storage holds
+ * another identity than `shown`, the identity that the user saw, this tab
+ * loads the stored identity and writes nothing.
+ */
+async function writeIdentity(
+  attempt: NostrIdentityAttempt,
+  shown: string,
+  write: () => Promise<IdentityActionResult>,
+): Promise<IdentityActionResult> {
+  // Without the guard, a write of a stale tab outside the lock can replace the stored identity.
+  if (!identityGuarded) {
+    throw new Error("Call guardStoredNostrIdentity before the first identity write.");
+  }
+  const result = await withSecretWriterLock(async () => {
+    if (!attempt.isCurrent()) return { ok: false, superseded: true };
+    if ((await syncStoredSecrets(useSettingsStore, nostrIdentitySecrets, shown)) === "changed") {
+      return "changed" as const;
+    }
+    return write();
+  });
+  // An extension signer can ask the user, so it loads after the lock.
+  return result === "changed" ? adoptStoredIdentity() : result;
+}
+
+/** A refused replacement keeps the previous key, its provenance, and its signer. */
+function keepIdentity(
+  attempt: NostrIdentityAttempt,
+  refusal: IdentityActionResult,
+): IdentityActionResult {
+  if (!attempt.isCurrent()) return { ok: false, superseded: true };
+  useSettingsStore
+    .getState()
+    .setSignerConnectionStatus(hasInstalledNostrSigner() ? "connected" : "disconnected");
+  return refusal;
+}
+
+/**
+ * Replace the Nostr identity. `authorize` waits for the user before the lock,
+ * for example at an extension prompt.
+ */
 async function connectIdentity(
-  install: (
-    attempt: NostrIdentityAttempt,
-    commit: (nsec: string | null, publicKey: string) => void,
-  ) => Promise<unknown>,
+  install: IdentityInstall,
+  identity: Omit<NostrIdentityState, "nsecSecret">,
+  error: string,
+  authorize?: (attempt: NostrIdentityAttempt) => Promise<void>,
+): Promise<IdentityActionResult> {
+  const loads = storedIdentityLoads;
+  const result = await replaceIdentity(install, identity, error, authorize);
+  // Another tab stored an identity, and this tab loaded it. Tell the user why the attempt ended.
+  return result.superseded && storedIdentityLoads !== loads
+    ? { ok: false, error: secretsChangedMessage() }
+    : result;
+}
+
+async function replaceIdentity(
+  install: IdentityInstall,
+  identity: Omit<NostrIdentityState, "nsecSecret">,
+  error: string,
+  authorize?: (attempt: NostrIdentityAttempt) => Promise<void>,
+): Promise<IdentityActionResult> {
+  const attempt = beginNostrIdentityAttempt();
+  const shown = nostrIdentitySecrets(useSettingsStore.getState());
+  try {
+    if (authorize) {
+      // A tab that shows an old identity loads the stored one before the prompt.
+      if ((await syncStoredSecrets(useSettingsStore, nostrIdentitySecrets)) === "changed") {
+        return await adoptStoredIdentity();
+      }
+      useSettingsStore.getState().setSignerConnectionStatus("connecting");
+      try {
+        await authorize(attempt);
+      } catch {
+        return keepIdentity(attempt, { ok: false, error });
+      }
+    }
+    return await writeIdentity(attempt, shown, () =>
+      installIdentity(attempt, install, identity, error),
+    );
+  } catch (cause) {
+    if (!(cause instanceof SecretWriterLockError)) throw cause;
+    return keepIdentity(attempt, { ok: false, error: cause.message });
+  }
+}
+
+async function installIdentity(
+  attempt: NostrIdentityAttempt,
+  install: IdentityInstall,
   identity: Omit<NostrIdentityState, "nsecSecret">,
   error: string,
 ): Promise<IdentityActionResult> {
-  const attempt = beginNostrIdentityAttempt();
-  const settings = useSettingsStore.getState();
-  settings.setSignerConnectionStatus("connecting");
+  useSettingsStore.getState().setSignerConnectionStatus("connecting");
   try {
     await install(attempt, (nsecSecret, publicKey) => {
       attempt.requireCurrent();
@@ -131,12 +288,7 @@ async function connectIdentity(
     void refreshNostrProfile();
     return { ok: true };
   } catch {
-    if (!attempt.isCurrent()) return { ok: false, superseded: true };
-    // A refused replacement does not delete the previous key or provenance.
-    useSettingsStore
-      .getState()
-      .setSignerConnectionStatus(hasInstalledNostrSigner() ? "connected" : "disconnected");
-    return { ok: false, error };
+    return keepIdentity(attempt, { ok: false, error });
   }
 }
 
@@ -144,15 +296,19 @@ export async function userConnectNostrSignerMode(
   mode: NostrSignerMode,
 ): Promise<IdentityActionResult> {
   switch (mode) {
-    case "nip07":
+    case "nip07": {
+      let signer: Awaited<ReturnType<typeof authorizeExtension>> | undefined;
       return connectIdentity(
-        (attempt, onCommit) => loginWithExtension({ attempt, onCommit }),
+        (attempt, onCommit) => loginWithExtension({ attempt, onCommit, signer }),
         { nostrSignerMode: "nip07", signerSource: "nip07", signerBackupState: "confirmed" },
         "Failed to connect with NIP-07 extension",
+        async (attempt) => {
+          signer = await authorizeExtension(attempt);
+        },
       );
+    }
     case "none":
-      disconnectNostrIdentity();
-      return { ok: true };
+      return disconnectNostrIdentity();
     case "nsec":
       return { ok: false, error: "A private key is required." };
     default:

@@ -136,7 +136,11 @@
     "unbackedKeyLogoutTitle": "Nostr鍵のバックアップがありません",
     "unbackedKeyLogoutDesc": "この鍵はこのブラウザーにしかありません。ログアウトすると鍵が削除され、このNostr IDは使えなくなります。",
     "unbackedKeyOrdersInProgressDesc": "進行中の注文があります。注文の完了にはこの鍵が必要です。ログアウトする前に鍵をバックアップしてください。",
-    "backUpKey": "鍵をバックアップ"
+    "backUpKey": "鍵をバックアップ",
+    "secretsChanged": "鍵またはウォレットが変更されました。もう一度お試しください。",
+    "secretLockUnavailable": "このブラウザーでは鍵とウォレットを安全にロックできません。ロックに対応したブラウザーを使用してください。",
+    "secretLockBusy": "別のタブで鍵またはウォレットを変更しています。もう一度お試しください。",
+    "secretStorageUnavailable": "このブラウザーは鍵とウォレットを保存できません。サイトのストレージを許可してから再読み込みしてください。"
   },
   "login": {
     "methods": {

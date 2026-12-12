@@ -2,6 +2,7 @@ import { renderHook, act } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { useDepositWithdrawState } from "../useDepositWithdrawState";
 import { useWalletStore } from "@/stores/wallet";
+import { installTestLockManager } from "@/test/webLocks";
 import { useActivityLogStore } from "@/stores/activity-log";
 import { usePaymentRequestInbox } from "@/stores/paymentRequestInbox";
 import { useToastStore } from "@/stores/toast";
@@ -131,7 +132,11 @@ vi.mock("@/lib/nip17", () => ({
   subscribeNip17DMs: vi.fn().mockReturnValue(() => {}),
 }));
 
+let locks: ReturnType<typeof installTestLockManager>;
+
 beforeEach(() => {
+  // A deposit creates the local wallet under the secret writer lock.
+  locks = installTestLockManager();
   // Limits that never load leave the mint to enforce them, as in production.
   readBrowserMintPaymentLimits.mockReset();
   readBrowserMintPaymentLimits.mockReturnValue(new Promise(() => undefined));
@@ -161,6 +166,10 @@ beforeEach(() => {
   });
   setActiveBrowserWalletProfile(useWalletStore.getState().mnemonic);
   useToastStore.setState({ toasts: [] });
+});
+
+afterEach(() => {
+  locks.restore();
 });
 
 describe("useDepositWithdrawState", () => {

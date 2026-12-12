@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installTestLockManager } from "@/test/webLocks";
 
 const mocks = vi.hoisted(() => ({
   ensureImplicitWallet: vi.fn().mockResolvedValue(undefined),
@@ -30,10 +31,12 @@ describe("identity lifecycle with real NDK and settings", () => {
   let nostr: typeof import("../nostr");
   let store: typeof import("@/stores/settings").useSettingsStore;
   let extension: ReturnType<typeof vi.fn>;
+  let locks: ReturnType<typeof installTestLockManager>;
 
   beforeEach(async () => {
     vi.resetModules();
     localStorage.clear();
+    locks = installTestLockManager();
     mocks.ensureImplicitWallet.mockReset().mockResolvedValue(undefined);
     mocks.invalidateOracle.mockClear();
     extension = vi.fn().mockResolvedValue(publicKey);
@@ -47,15 +50,33 @@ describe("identity lifecycle with real NDK and settings", () => {
     store.setState({ relays: [] });
     nostr = await import("../nostr");
     identity = await import("../identityOps");
+    // The app entry installs the identity guard at start.
+    identity.guardStoredNostrIdentity();
   });
   afterEach(() => {
+    locks.restore();
     vi.restoreAllMocks();
   });
 
+  /**
+   * Answer the next extension request with `answer`. The result settles when
+   * the extension is asked. The extension is asked before the secret writer
+   * lock is requested.
+   */
+  function askExtension(answer: Promise<string>): Promise<void> {
+    const asked = deferred<void>();
+    extension.mockImplementationOnce(() => {
+      asked.resolve();
+      return answer;
+    });
+    return asked.promise;
+  }
+
   it("waits for extension authorization before changing mode or reporting success", async () => {
     const pending = deferred<string>();
-    extension.mockReturnValue(pending.promise);
+    const asked = askExtension(pending.promise);
     const result = identity.userConnectNostrSignerMode("nip07");
+    await asked;
     expect(store.getState().nostrSignerMode).toBe("none");
     expect(store.getState().signerConnectionStatus).toBe("connecting");
     expect(nostr.getNdk().signer).toBeUndefined();
@@ -66,7 +87,7 @@ describe("identity lifecycle with real NDK and settings", () => {
     expect(nostr.getNdk().activeUser?.pubkey).toBe(publicKey);
     // The key stays known without a relay profile, so the default icon can use it.
     expect(store.getState().signerPublicKey).toBe(publicKey);
-    identity.disconnectNostrIdentity();
+    expect(await identity.disconnectNostrIdentity()).toEqual({ ok: true });
     expect(store.getState().signerPublicKey).toBeNull();
   });
 
@@ -92,21 +113,25 @@ describe("identity lifecycle with real NDK and settings", () => {
 
   it("ignores late extension success after disconnect", async () => {
     const pending = deferred<string>();
-    extension.mockReturnValue(pending.promise);
+    const asked = askExtension(pending.promise);
     const result = identity.userConnectNostrSignerMode("nip07");
-    identity.disconnectNostrIdentity();
+    await asked;
+    const loggedOut = identity.disconnectNostrIdentity();
     pending.resolve(publicKey);
     expect(await result).toEqual({ ok: false, superseded: true });
+    expect(await loggedOut).toEqual({ ok: true });
     expect(nostr.getNdk().signer).toBeUndefined();
     expect(nostr.getNdk().activeUser).toBeUndefined();
     expect(store.getState().nostrSignerMode).toBe("none");
   });
 
   it("settles a cancelled extension request without waiting for the extension", async () => {
-    extension.mockReturnValue(new Promise<string>(() => {}));
+    const asked = askExtension(new Promise<string>(() => {}));
     const result = identity.userConnectNostrSignerMode("nip07");
-    identity.disconnectNostrIdentity();
+    await asked;
+    const loggedOut = identity.disconnectNostrIdentity();
     expect(await result).toEqual({ ok: false, superseded: true });
+    expect(await loggedOut).toEqual({ ok: true });
     expect(store.getState().signerConnectionStatus).toBe("disconnected");
   });
 
@@ -146,8 +171,9 @@ describe("identity lifecycle with real NDK and settings", () => {
     "ignores late extension completion after local replacement (success=%s)",
     async (success) => {
       const pending = deferred<string>();
-      extension.mockReturnValue(pending.promise);
+      const asked = askExtension(pending.promise);
       const result = identity.userConnectNostrSignerMode("nip07");
+      await asked;
       await identity.userConnectNsecIdentity(privateKey);
       const selected = nostr.getNdk().signer;
       if (success) pending.resolve(publicKey);
@@ -161,8 +187,9 @@ describe("identity lifecycle with real NDK and settings", () => {
 
   it("does not revive an older request when the newest request fails", async () => {
     const pending = deferred<string>();
-    extension.mockReturnValue(pending.promise);
+    const asked = askExtension(pending.promise);
     const result = identity.userConnectNostrSignerMode("nip07");
+    await asked;
     expect((await identity.userConnectNsecIdentity("invalid")).ok).toBe(false);
     pending.resolve(publicKey);
     expect(await result).toEqual({ ok: false, superseded: true });
@@ -170,12 +197,14 @@ describe("identity lifecycle with real NDK and settings", () => {
   });
 
   it("prevents the real NDK activeUser microtask from restoring a disconnected identity", async () => {
+    let loggedOut: Promise<unknown> | undefined;
     const unsubscribe = nostr.subscribeToNostrSignerRevision(() => {
-      if (nostr.getNdk().signer) identity.disconnectNostrIdentity();
+      if (nostr.getNdk().signer) loggedOut = identity.disconnectNostrIdentity();
     });
     const result = await identity.userConnectNsecIdentity(privateKey);
     await Promise.resolve();
     unsubscribe();
+    await loggedOut;
     expect(result).toEqual({ ok: false, superseded: true });
     expect(nostr.getNdk().signer).toBeUndefined();
     expect(nostr.getNdk().activeUser).toBeUndefined();
@@ -259,9 +288,10 @@ describe("identity lifecycle with real NDK and settings", () => {
       return () => {};
     });
     const result = identity.rehydratePersistedNostrIdentity();
-    identity.disconnectNostrIdentity();
+    const loggedOut = identity.disconnectNostrIdentity();
     hydrated();
     await result;
+    expect(await loggedOut).toEqual({ ok: true });
     expect(extension).not.toHaveBeenCalled();
   });
 

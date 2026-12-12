@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import "fake-indexeddb/auto";
 import {
   createUncachedWalletForMnemonicUnit,
@@ -28,6 +28,7 @@ import { useToastStore } from "../toast";
 import { selectWalletProofs } from "@bitcaster/client-sdk/walletProofSelection";
 import { usePendingTradesStore } from "../pendingTrades";
 import i18n from "@/i18n";
+import { installTestLockManager } from "@/test/webLocks";
 
 const cashuMocks = vi.hoisted(() => ({
   loadMint: vi.fn().mockResolvedValue(undefined),
@@ -127,11 +128,14 @@ function immediateLockManager(): Pick<LockManager, "request"> {
   } as Pick<LockManager, "request">;
 }
 
+let webLocks: ReturnType<typeof installTestLockManager>;
+
 // Reset store state before each test
 beforeEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
   window.localStorage.clear();
+  webLocks = installTestLockManager();
   useToastStore.setState({ toasts: [] });
   usePendingTradesStore.setState({ byOrderId: {} });
   seedHandoffMocks.handoff.mockResolvedValue({ backupPartial: false });
@@ -146,6 +150,9 @@ beforeEach(() => {
     _addMint: initialAddMint,
     _addMintWithoutActivating: initialAddMintWithoutActivating,
   });
+});
+afterEach(() => {
+  webLocks.restore();
 });
 
 describe("useWalletStore", () => {

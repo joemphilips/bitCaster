@@ -7,13 +7,18 @@ import i18n from "@/i18n";
 import {
   createGeneratedNostrIdentity,
   createImplicitWalletAndNostrIdentity,
+  guardStoredNostrIdentity,
   nostrLogoutNeedsBackupConfirmation,
   userConnectNsecIdentity,
 } from "@/lib/identityOps";
 import { WALLET_STORAGE_KEY } from "@/lib/persistedWalletSecrets";
 import { useSettingsStore } from "@/stores/settings";
+import { installTestLockManager } from "@/test/webLocks";
 import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { SecretBackupDialogs } from "../SecretBackupDialogs";
+
+// The app entry installs the identity guard at start.
+guardStoredNostrIdentity();
 
 // Mock only relay I/O. The identity and wallet operations stay real.
 vi.mock("@/lib/nostr", async () => {
@@ -113,15 +118,18 @@ function resetStores() {
   });
 }
 
+let locks: ReturnType<typeof installTestLockManager>;
+
 beforeEach(async () => {
   localStorage.clear();
+  locks = installTestLockManager();
   resetStores();
   await i18n.changeLanguage("en");
 });
 
 afterEach(() => {
   vi.useRealTimers();
-  Reflect.deleteProperty(navigator, "locks");
+  locks.restore();
   Reflect.deleteProperty(navigator, "clipboard");
 });
 
@@ -177,7 +185,6 @@ describe("SecretBackupDialogs", () => {
     expect(dialog(SEED_DIALOG)).toBeNull();
 
     // The handoff refuses to replace a seed without a confirmed backup.
-    Object.defineProperty(navigator, "locks", { configurable: true, value: { request: vi.fn() } });
     const result = await useWalletStore.getState().recoverFromMnemonic(RESTORED_WORDS);
     expect(result).toEqual({ valid: false, error: i18n.t("wallet.replaceBlockedSeedBackup") });
     expect(useWalletStore.getState().mnemonic.split(" ")).toEqual(words);
