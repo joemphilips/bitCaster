@@ -67,9 +67,17 @@ test('the card shows display_name, displayName, then name, and about before bio'
 // The engine profile service reads the same fixture, so the two agree on the shown name and the picture source.
 test('the shared fixture gives the shown name and the picture source of each signed kind-0 event', async () => {
   const fixture = JSON.parse(
-    await readFile(new URL('./fixtures/nostr-profile-shown-fields-v1.json', import.meta.url), 'utf8'),
+    await readFile(
+      new URL('./fixtures/nostr-profile-shown-fields-v1.json', import.meta.url),
+      'utf8',
+    ),
   ) as {
-    cases: { description: string; event: { pubkey: string }; name: string | null; picture: string | null }[]
+    cases: {
+      description: string
+      event: { pubkey: string }
+      name: string | null
+      picture: string | null
+    }[]
   }
   for (const entry of fixture.cases) {
     const decoded = decodeNostrProfileEvent(entry.event, entry.event.pubkey)
