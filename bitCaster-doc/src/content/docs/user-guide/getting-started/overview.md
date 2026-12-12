@@ -43,7 +43,7 @@ See [Market resolution](/user-guide/core-concepts/resolution/).
 
 Your tokens are just signed data stored in your browser. That lets you send and swap them freely, even outside bitCaster, and it keeps the risk of a data leak to a minimum. It also means nobody can reset a password for you.
 
-When you create a wallet you get a 12-word recovery phrase. Write it down and keep it offline. The app asks you to save it, and any Nostr key it creates for you, only once. With the phrase, you can restore your funds and positions in any browser. Without it, losing the browser means losing the funds. The browser keeps each wallet for one web address, so if the bitCaster address changes, restore your wallet with the phrase at the new address. See [Wallet backup and recovery](/technical/reference/wallet-recovery/).
+When you create a wallet, you get a 12-word recovery phrase. Write it down and keep it offline. Do the same for any Nostr key the app creates for you. The app shows each backup dialog once. Use the phrase to restore your funds and positions in a new browser or if the bitCaster address changes. An optional [passkey backup](/technical/reference/wallet-recovery/#passkey-backup) gives you another way to recover the secrets you save.
 
 ## What you still have to trust
 
@@ -52,7 +52,7 @@ bitCaster removes a lot of trust, but not all of it.
 - The mint: it holds the bitcoin behind your tokens, so you rely on it to honor withdrawals.
 - The oracle: it decides the result. A valid signature shows who reported the result, not that it is true, and as described above, an oracle can lie.
 
-As long as those two hold up, you will not lose your funds. bitCaster itself is only a matching engine, a convenient way to find someone to trade with.
+Anyone who can use your passkey can restore the key or phrase you saved with it. Protect your passkey account and your devices.
 
 ## Identity
 
