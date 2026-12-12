@@ -107,6 +107,7 @@ CLI の各設定には、`config.json` の `daemon` オブジェクトのキー�
 | -------------------------------------- | ---------------------------------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------- | ----------------------- |
 | `engineUrl`                            | `BITCASTER_ENGINE_URL`                               | `--engine-url`                               | https またはループバックの http の URL                                            | `http://localhost:5000` |
 | `mintUrl`                              | `BITCASTER_MINT_URL`                                 | `--mint-url`                                 | https またはループバックの http の URL                                            | `http://localhost:8085` |
+| `bitcoinNetwork`                       | `BITCASTER_BITCOIN_NETWORK`                          | `--bitcoin-network`                          | `bitcoin`、`testnet`、`signet`、または `regtest`                                  | `bitcoin`               |
 | `assetMonitoringEnabled`               | `BITCASTER_ASSET_MONITORING_ENABLED`                 | `--asset-monitoring-enabled`                 | `true` または `false`                                                             | `false`                 |
 | `autoRetireResolvedConditionInventory` | `BITCASTER_AUTO_RETIRE_RESOLVED_CONDITION_INVENTORY` | `--auto-retire-resolved-condition-inventory` | `true` または `false`                                                             | `true`                  |
 | `recoveryIndexRealm`                   | `BITCASTER_RECOVERY_INDEX_REALM`                     | `--recovery-index-realm`                     | `bitcaster-production`、`bitcaster-staging`、`bitcaster-local`、または `disabled` | `bitcaster-production`  |
@@ -513,6 +514,38 @@ Ctrl+C で監視を終了します。注文やウォレット操作は取り消�
 `type: "complete"` はストリームの終了を示します。支払いの完了ではありません。
 出力にプルーフの秘密情報は含まれませんが、非公開のウォレット情報が含まれる場合があります。
 保存した出力は、他のウォレット記録と同じように保護してください。
+
+### オンチェーンで bitcoin を入金する
+
+`--bitcoin-network` にミントのネットワークを指定してください。デーモンは別のネットワークのアドレスを拒否します。
+すべてのコマンドで同じ設定を使ってください。
+
+```bash
+bitcaster wallet onchain deposit --amount <sat>
+bitcaster wallet onchain show <quoteRecordId>
+```
+
+`deposit` は、sats 単位で指定した整数の金額がミントの制限内か確認します。
+`address` を返します。bitcoin は送金しません。
+`quoteRecordId` と `quoteId` を保存してください。`expiryUnixSeconds` に期限があれば、その期限までにアドレスに bitcoin を送金してください。
+承認と残高への反映については[オンチェーンでの入出金](/ja/technical/reference/payments/#オンチェーンでの入出金)を参照してください。
+
+見積もりの状態を確認するため、デーモンを起動したままにしてください。
+`show` は `quoteRecordId` でローカルの記録を読みます。ミントには問い合わせません。
+`amountPaid` と `amountIssued` の単位は msat です。`status` が `issued` なら、
+ミントは記録済みの支払いの全額に対して ecash を発行済みです。
+`pending` は入金が未完了であることを示します。未払いの見積もりは `unpaid` または `expired` になります。
+ミントが見積もりを認識しない場合は `unknown` になります。
+
+ミントに問い合わせて未発行分の ecash を要求するには、ミントの `quoteId` を使ってください。
+
+```bash
+bitcaster wallet onchain recover --quote <quoteId> [--counter-start <n>]
+```
+
+ローカルの記録がない場合、デーモンは同じウォレットのシードから導出した NUT-20 の見積もり用の鍵を最大 1,000 個調べます。
+`--counter-start` は最初のカウンターを指定します（既定値は `0`）。
+0 から 999 までに一致する鍵がなければ、`--counter-start 1000` を試してください。
 
 ### 支払いリクエストで受け取る
 

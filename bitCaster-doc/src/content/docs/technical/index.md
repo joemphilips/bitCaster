@@ -110,6 +110,7 @@ environment variable, and a global option:
 | -------------------------------------- | ---------------------------------------------------- | -------------------------------------------- | ----------------------------------------------------------------------------- | ----------------------- |
 | `engineUrl`                            | `BITCASTER_ENGINE_URL`                               | `--engine-url`                               | https or loopback http URL                                                    | `http://localhost:5000` |
 | `mintUrl`                              | `BITCASTER_MINT_URL`                                 | `--mint-url`                                 | https or loopback http URL                                                    | `http://localhost:8085` |
+| `bitcoinNetwork`                       | `BITCASTER_BITCOIN_NETWORK`                          | `--bitcoin-network`                          | `bitcoin`, `testnet`, `signet`, or `regtest`                                  | `bitcoin`               |
 | `assetMonitoringEnabled`               | `BITCASTER_ASSET_MONITORING_ENABLED`                 | `--asset-monitoring-enabled`                 | `true` or `false`                                                             | `false`                 |
 | `autoRetireResolvedConditionInventory` | `BITCASTER_AUTO_RETIRE_RESOLVED_CONDITION_INVENTORY` | `--auto-retire-resolved-condition-inventory` | `true` or `false`                                                             | `true`                  |
 | `recoveryIndexRealm`                   | `BITCASTER_RECOVERY_INDEX_REALM`                     | `--recovery-index-realm`                     | `bitcaster-production`, `bitcaster-staging`, `bitcaster-local`, or `disabled` | `bitcaster-production`  |
@@ -509,6 +510,38 @@ A `type: "error"` line ends the command with exit code 1.
 A `type: "complete"` line marks the end of a stream, not a completed payment.
 Watch output excludes proof secrets, but it can contain private wallet metadata.
 Protect saved output as you protect other wallet records.
+
+### Deposit bitcoin on-chain
+
+Set `--bitcoin-network` to the network of the mint. The daemon rejects an
+address for a different network. Use the same setting for all commands.
+
+```bash
+bitcaster wallet onchain deposit --amount <sat>
+bitcaster wallet onchain show <quoteRecordId>
+```
+
+`deposit` checks the amount in whole sats against the mint limits.
+It returns an `address` and does not send bitcoin.
+Save `quoteRecordId` and `quoteId`. Send bitcoin to the address before `expiryUnixSeconds`, if set.
+See [on-chain payments](/technical/reference/payments/#on-chain-payments) for confirmation and credit.
+
+Keep the daemon running to check the quote.
+`show` reads the local record by `quoteRecordId`. It does not contact the mint.
+`amountPaid` and `amountIssued` are in msat. A `status` of `issued` means that
+the mint issued ecash for the full recorded payment.
+`pending` means that the deposit is incomplete. An unpaid quote can show
+`unpaid` or `expired`. If the mint does not recognize the quote, the status is `unknown`.
+
+To check the mint and request any remaining ecash, use the mint's `quoteId`.
+
+```bash
+bitcaster wallet onchain recover --quote <quoteId> [--counter-start <n>]
+```
+
+If the local record is missing, the daemon searches up to 1,000 NUT-20 quote
+keys from the same wallet seed. `--counter-start` sets the first counter (default `0`).
+If counters 0 to 999 give no match, try `--counter-start 1000`.
 
 ### Receive payment requests
 

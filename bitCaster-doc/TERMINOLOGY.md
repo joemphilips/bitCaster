@@ -34,6 +34,10 @@ site gets another language.
 | An order is matched                                           | fill                  | 約定                       |
 | Move bitcoin into the wallet                                  | deposit               | 入金                       |
 | Move bitcoin out of the wallet                                | withdraw              | 出金                       |
+| Use a Bitcoin transaction for a payment                       | on-chain              | オンチェーン               |
+| Mint record for a deposit                                     | mint quote            | 入金の見積もり             |
+| Mint record for a withdrawal                                  | melt quote            | 出金の見積もり             |
+| Maximum amount set aside for the network fee                  | fee reserve           | 手数料の確保分             |
 | Amount charged for an action                                  | fee                   | 手数料                     |
 | Bot that quotes both sides of a market                        | market maker          | マーケットメーカー         |
 | Non-refundable budget given to the market maker               | funding               | 資金提供                   |

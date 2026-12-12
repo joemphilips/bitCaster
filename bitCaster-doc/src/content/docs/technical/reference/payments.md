@@ -1,6 +1,6 @@
 ---
 title: 'Deposits, withdrawals, and mint fees'
-description: 'Lightning deposits and withdrawals, mint limits, invoice tracking, Cashu payment requests, and input fees.'
+description: 'Lightning and on-chain deposits and withdrawals, mint limits, invoice tracking, Cashu payment requests, and input fees.'
 sidebar:
   order: 3
   label: 'Payments and fees'
@@ -10,7 +10,8 @@ sidebar:
 
 The first release supports one mint operated by bitCaster. You can add funds
 to your wallet by paying a Lightning invoice or importing a Cashu token from
-that mint. You can withdraw ordinary ecash by paying a Lightning invoice
+that mint. You can also [deposit and withdraw bitcoin on-chain](#on-chain-payments).
+You can withdraw ordinary ecash by paying a Lightning invoice
 through the mint. Before confirmation, check the amount, the maximum network
 fee, and the estimated total. The estimated total does not include a mint
 input fee. The mint returns the unused part of the fee reserve as change. If
@@ -25,16 +26,15 @@ suggests the limit. After that deposit, continue and deposit the
 remaining amount. The CLI refuses the same amounts with the error code
 `amount-outside-mint-limits`.
 
-In the app, paste, scan, or type the payment target. The app checks the text
+For a Lightning withdrawal, paste, scan, or type the payment target. The app checks the text
 as you type, but it asks the mint or the recipient's service only when you
 select Continue. The text must be a BOLT11 invoice for the Bitcoin network of
 the mint, a Lightning address, or an LNURL. For other text, Continue shows the
 problem next to the field and does not continue. An invoice for another
 network is refused before any request. The app accepts
 a BOLT11 invoice in upper or lower case, also with a `lightning:` prefix, and
-the `lightning` parameter of a BIP21 `bitcoin:` URI. On-chain payment is not
-supported. The app says so for a `bitcoin:` URI without a `lightning`
-parameter.
+the `lightning` parameter of a BIP21 `bitcoin:` URI. To pay the Bitcoin
+address in the URI, use an on-chain withdrawal.
 
 You can also withdraw to a Lightning address (`user@domain`) or an LNURL-pay
 code (`lnurl1…`, also with a `lightning:` prefix). The app reads the recipient's service over
@@ -104,6 +104,68 @@ default bitCaster mint cannot be removed.
 Adding funds to your wallet is not the same as funding a market's bot.
 [Bot funding](/technical/reference/market-funding/) is a separate,
 non-refundable subsidy. It does not add to your spendable wallet balance.
+
+## On-chain payments
+
+bitCaster uses the NUT-30 method `onchain` with the unit `msat` (1 sat = 1,000 msat).
+The mint must enable this method and unit separately for deposits (NUT-04)
+and withdrawals (NUT-05). The app shows only the operations that the mint enables.
+
+### Deposit
+
+The wallet saves a mint quote before it shows the Bitcoin address.
+The quote contains the address in `request` and the quote ID in `quote`.
+The mint locks the quote to a public key from your wallet seed.
+The wallet can reuse an unpaid quote if it has no expiry or at least 12 hours left.
+
+Check the minimum amount and the required number of confirmations, if shown.
+Send bitcoin to the address before the quote expires. An `expiry` of `null` means no expiry.
+At expiry, the app hides the address. Get a new address for a new payment.
+The app still checks the saved quote because a payment can get its confirmations after expiry.
+
+After the required confirmations, the mint adds the eligible amount to `amount_paid`.
+The wallet requests ecash for `amount_paid - amount_issued`, in parts if necessary.
+Your balance increases when the wallet receives the ecash.
+To recover a deposit, use the same mint, wallet seed and quote ID.
+See also [CLI deposit commands](/technical/#deposit-bitcoin-on-chain).
+
+During an active on-chain operation, the app prevents seed replacement and keeps the old wallet.
+This also applies if the mint has issued only part or none of the paid amount (`amount_paid > amount_issued`).
+A quote can show no payment while you wait for confirmations.
+If the mint still knows the quote, the app also prevents replacement until 6 hours after expiry.
+This restriction has no time limit for a quote without an expiry.
+
+### Withdrawal in the app
+
+Use a Bitcoin address or a BIP21 `bitcoin:` URI.
+The app checks the address before it requests a melt quote.
+It rejects addresses that do not match the configured Bitcoin network.
+Enter a positive amount in whole sats. If the URI specifies an `amount` in BTC, the two amounts must match.
+The app rejects unsupported `req-` parameters.
+
+After a failed Lightning payment, the app offers an on-chain withdrawal if the mint accepts the amount.
+The app copies the amount. Enter the recipient's Bitcoin address and confirm the new withdrawal.
+Do not use this alternative while the Lightning payment is pending.
+
+Each entry in `fee_options` gives the maximum network fee (`fee_reserve`)
+and the estimated number of blocks until confirmation (`estimated_blocks`).
+If there are several options, select one before you confirm the withdrawal.
+The wallet sends its `fee_index`. The mint records the choice in `selected_fee_index`.
+The app shows the amount plus the fee reserve. You also need ecash for the mint input fee.
+The mint returns any unused reserve as change.
+
+`PENDING` means that the mint is processing the payment or waiting for confirmations.
+The wallet keeps the ecash in reserve and checks the same quote.
+Do not send the payment again. After broadcast, `outpoint` identifies the transaction
+and its output index (`txid:vout`). The app shows the transaction ID.
+`PAID` means that the transaction has the required confirmations.
+If the quote returns to `UNPAID`, the wallet releases the ecash.
+
+### Risk of a chain reorganization
+
+A Bitcoin chain reorganization can replace a block that contains your deposit or withdrawal.
+The payment can lose confirmations or disappear from the chain.
+More confirmations reduce this risk.
 
 ## Receive a Cashu payment request in the CLI
 
