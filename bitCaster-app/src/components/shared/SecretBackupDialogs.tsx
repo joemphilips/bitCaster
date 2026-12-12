@@ -5,7 +5,9 @@ import { resolveNsecIdentity } from "@/lib/identityOps";
 import { copySecretToClipboard } from "@/lib/secretClipboard";
 import { useSettingsStore } from "@/stores/settings";
 import { storedSeedScopeId, useWalletStore } from "@/stores/wallet";
+import type { PasskeySecret } from "@/lib/browserPasskeyVault";
 import { NativeDialog } from "./NativeDialog";
+import { PasskeySaveButton } from "./PasskeySaveButton";
 import { SeedPhraseWords } from "./SeedPhraseWords";
 
 interface NostrKeyDue {
@@ -23,7 +25,8 @@ interface SeedDue {
  * amendment 2026-12-05). A generated secret starts with `needs_backup`; an
  * imported or restored secret starts confirmed and gets no dialog. After the
  * user closes the dialog of a secret, it does not show again for that secret.
- * When one action creates both secrets, the key dialog comes first.
+ * When one action creates both secrets, the key dialog comes first. Each
+ * dialog can also save its secret with a passkey (ADR-058).
  */
 export function SecretBackupDialogs() {
   const { t } = useTranslation();
@@ -36,6 +39,7 @@ export function SecretBackupDialogs() {
         title={t("backupDialog.nostrKeyTitle")}
         copyLabel={t("settings.copyNsec")}
         secret={nostrKey.nsec}
+        passkeySecret="nostr-key"
         onClose={(saved) => closeNostrKeyDialog(nostrKey, saved)}
       >
         <p className="mb-4 break-all rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-sm text-slate-900 dark:border-slate-600 dark:bg-slate-700/50 dark:text-white">
@@ -51,6 +55,7 @@ export function SecretBackupDialogs() {
         title={t("backupDialog.seedPhraseTitle")}
         copyLabel={t("seed.copySeedPhrase")}
         secret={seed.mnemonic}
+        passkeySecret="seed"
         onClose={(saved) => closeSeedDialog(seed, saved)}
       >
         <SeedPhraseWords words={seed.mnemonic.split(" ")} />
@@ -102,12 +107,14 @@ function SecretBackupDialog({
   title,
   copyLabel,
   secret,
+  passkeySecret,
   children,
   onClose,
 }: {
   title: string;
   copyLabel: string;
   secret: string;
+  passkeySecret: PasskeySecret;
   children: ReactNode;
   onClose: (saved: boolean) => void;
 }) {
@@ -128,6 +135,7 @@ function SecretBackupDialog({
               {copied ? <Check className="h-4 w-4 text-green-500" /> : <Copy className="h-4 w-4" />}
               {copied ? t("common.copied") : copyLabel}
             </button>
+            <PasskeySaveButton secret={passkeySecret} variant="dialog" className="mb-3" />
             <div className="flex gap-3">
               <button
                 type="button"

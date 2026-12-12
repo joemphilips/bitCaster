@@ -36,6 +36,7 @@ import {
 } from "@bitcaster/client-sdk/recoveryIndexRestore";
 import { BrowserSeedHandoffRefusal, handoffBrowserSeed } from "@/lib/browserSeedHandoff";
 import { prepareBrowserRecoveryIndexHandoff } from "@/lib/browserRecoveryIndex";
+import { dropPasskeyBackup } from "@/lib/browserPasskeyRecord";
 import {
   activateBrowserWalletDatabase,
   db,
@@ -515,6 +516,8 @@ export const useWalletStore = create<WalletState>()(
                 },
                 invalidateOldProfile: () => setActiveBrowserWalletProfile(""),
                 activateNewProfile: async () => {
+                  // ADR-058: a seed handoff drops the passkey vault of this device first.
+                  dropPasskeyBackup();
                   recordBrowserSeedEntry(mnemonic);
                   activateWalletProfile(mnemonic);
                   set({ mnemonic, walletBackupState: "confirmed" });

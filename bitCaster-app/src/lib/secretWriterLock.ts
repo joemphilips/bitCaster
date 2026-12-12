@@ -39,20 +39,31 @@ export class SecretStorageUnavailableError extends SecretWriterLockError {
 /** The secret writer locks that this tab holds now. */
 let heldLocks = 0;
 
+/** Whether a secret writer of this tab holds the lock now. */
+export function holdsSecretWriterLock(): boolean {
+  return heldLocks > 0;
+}
+
 /**
- * The bound of one lock wait. Safari 15.4 to 15.6 has Web Locks, but not
- * `AbortSignal.timeout`, so a timer aborts the wait there.
+ * A signal that aborts with a `TimeoutError` after `ms`. Safari 15.4 to 15.6
+ * has Web Locks, but not `AbortSignal.timeout`, so a timer aborts the signal
+ * there. `stop` ends that timer.
  */
-function lockWait(): { readonly signal: AbortSignal; stop(): void } {
+export function timeoutSignal(
+  ms: number,
+  message: string,
+): { readonly signal: AbortSignal; stop(): void } {
   if (typeof AbortSignal.timeout === "function") {
-    return { signal: AbortSignal.timeout(SECRET_WRITER_LOCK_WAIT_MS), stop: () => undefined };
+    return { signal: AbortSignal.timeout(ms), stop: () => undefined };
   }
   const controller = new AbortController();
-  const timer = setTimeout(
-    () => controller.abort(new DOMException("The lock wait timed out.", "TimeoutError")),
-    SECRET_WRITER_LOCK_WAIT_MS,
-  );
+  const timer = setTimeout(() => controller.abort(new DOMException(message, "TimeoutError")), ms);
   return { signal: controller.signal, stop: () => clearTimeout(timer) };
+}
+
+/** The bound of one lock wait. */
+function lockWait(): { readonly signal: AbortSignal; stop(): void } {
+  return timeoutSignal(SECRET_WRITER_LOCK_WAIT_MS, "The lock wait timed out.");
 }
 
 /**
@@ -61,7 +72,9 @@ function lockWait(): { readonly signal: AbortSignal; stop(): void } {
  * the stored secrets before the lock is granted, so the writer reads them
  * again inside it with `syncStoredSecrets`. A writer that also takes the
  * wallet profile lock takes it inside this lock. A writer does not wait for
- * the user or for a mint inside the lock. A writer waits for the lock until
+ * the user or for a mint inside the lock. A passkey writer waits for the
+ * engine inside the lock, and each engine request stops after
+ * `PASSKEY_ENGINE_REQUEST_TIMEOUT_MS`. A writer waits for the lock until
  * `signal` aborts, or for `SECRET_WRITER_LOCK_WAIT_MS` without a signal.
  */
 export async function withSecretWriterLock<T>(

@@ -35,6 +35,7 @@ import { AddMintForm } from "@/components/shared/AddMintForm";
 import { NativeDialog } from "@/components/shared/NativeDialog";
 import { MintRemovalPanel, useMintRemoval } from "@/components/shared/MintRemoval";
 import { SeedPhraseWords } from "@/components/shared/SeedPhraseWords";
+import { PasskeySaveButton } from "@/components/shared/PasskeySaveButton";
 import { NostrProfilePanel } from "./NostrProfilePanel";
 import { PrimaryGradientButton } from "@/components/shared/PrimaryGradientButton";
 
@@ -560,6 +561,7 @@ export function Settings({
               <Eye className="w-4 h-4" />
               {t("settings.viewSeedPhrase")}
             </button>
+            <PasskeySaveButton secret="seed" variant="settings" className="mt-3" />
             {onReplaceWallet && (
               <>
                 <button
@@ -683,8 +685,14 @@ export function Settings({
                 {t("nav.logout")}
               </button>
             </div>
+            {nostr.signerMode === "nsec" && !nostr.canRevealLocalNsec && (
+              <PasskeySaveButton secret="nostr-key" variant="settings" className="mt-4" />
+            )}
             {nostr.canRevealLocalNsec && (
-              <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 dark:border-amber-700/50 dark:bg-amber-900/20">
+              <div
+                data-testid="settings-local-nostr-key"
+                className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 dark:border-amber-700/50 dark:bg-amber-900/20"
+              >
                 <div className="flex items-start gap-3">
                   <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
                   <div className="min-w-0 flex-1">
@@ -694,13 +702,16 @@ export function Settings({
                     <p className="mt-1 text-sm text-amber-800 dark:text-amber-300">
                       {t("settings.localNsecBackupHint")}
                     </p>
-                    <button
-                      onClick={() => setShowGeneratedNsecConfirm(true)}
-                      className="mt-3 inline-flex items-center gap-2 rounded-lg bg-amber-600 px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-amber-700"
-                    >
-                      <Eye className="h-4 w-4" />
-                      {t("settings.viewNsec")}
-                    </button>
+                    <div className="mt-3 flex flex-wrap items-start gap-3">
+                      <button
+                        onClick={() => setShowGeneratedNsecConfirm(true)}
+                        className="inline-flex items-center gap-2 rounded-lg bg-amber-600 px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-amber-700"
+                      >
+                        <Eye className="h-4 w-4" />
+                        {t("settings.viewNsec")}
+                      </button>
+                      <PasskeySaveButton secret="nostr-key" variant="settings" />
+                    </div>
                   </div>
                 </div>
               </div>

@@ -1,0 +1,166 @@
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import i18n from "@/i18n";
+import {
+  reportPasskeyFailure,
+  type PasskeyFailure,
+  type PasskeyFailureKind,
+  type PasskeyStep,
+} from "@/lib/browserPasskey";
+import {
+  passkeyRecordViewSnapshot,
+  subscribePasskeyRecord,
+  type PasskeyRecordView,
+} from "@/lib/browserPasskeyRecord";
+import { browserPasskeyRuntime, type PasskeyRuntime } from "@/lib/browserPasskeyRuntime";
+import {
+  passkeyNostrPublicKey,
+  passkeySaveState,
+  passkeyWalletId,
+  PasskeyTargetChangedError,
+  type PasskeySaveState,
+  type PasskeySecret,
+} from "@/lib/browserPasskeyVault";
+import { SecretWriterLockError } from "@/lib/secretWriterLock";
+import { useSettingsStore } from "@/stores/settings";
+import { useWalletStore } from "@/stores/wallet";
+
+/** A failure that a view shows. It holds no key and no secret. */
+export interface PasskeyFailureView extends PasskeyFailure {
+  /** At "Confirm passkey", the pending passkey targets another vault than this device. */
+  readonly backupChanged?: boolean;
+  /** The message of a secret writer lock refusal. Its kind is `internal`. */
+  readonly lockMessage?: string | null;
+}
+
+/** The settled offers, so that a later dialog shows its control at once. */
+const settledOffers = new WeakMap<PasskeyRuntime, boolean>();
+
+/** True when this browser offers passkeys (ADR-058 decision 9). */
+export function usePasskeyOffer(): boolean {
+  const runtime = browserPasskeyRuntime();
+  const [offered, setOffered] = useState(() =>
+    runtime === null ? false : (settledOffers.get(runtime) ?? false),
+  );
+  useEffect(() => {
+    if (runtime === null) return;
+    let current = true;
+    void runtime.offer.then((value) => {
+      settledOffers.set(runtime, value);
+      if (current) setOffered(value);
+    });
+    return () => {
+      current = false;
+    };
+  }, [runtime]);
+  return runtime !== null && offered;
+}
+
+/** The control of one secret, from the device record and the secrets of this device. */
+export function usePasskeySaveState(secret: PasskeySecret): {
+  readonly state: PasskeySaveState;
+  /** Each passkey of the vault works only on its own device. */
+  readonly deviceBound: boolean;
+} {
+  const nostrPublicKey = useSettingsStore((s) =>
+    passkeyNostrPublicKey(s.nostrSignerMode, s.nsecSecret),
+  );
+  const mnemonic = useWalletStore((s) => s.mnemonic);
+  // The wallet id stretches the seed. Derive it once for each seed.
+  const walletId = useMemo(() => passkeyWalletId(mnemonic), [mnemonic]);
+  const snapshot = useSyncExternalStore(subscribePasskeyRecord, passkeyRecordViewSnapshot);
+  return useMemo(() => {
+    const view = JSON.parse(snapshot) as PasskeyRecordView;
+    const state = passkeySaveState(view, { nostrPublicKey, walletId }, secret);
+    return {
+      state,
+      deviceBound:
+        state === "saved" && view.vault!.passkeys.every(({ backupEligible }) => !backupEligible),
+    };
+  }, [nostrPublicKey, secret, snapshot, walletId]);
+}
+
+/** One passkey action at a time, with its last failure. */
+export function usePasskeyAction() {
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<{ view: PasskeyFailureView; atMs: number } | null>(null);
+  const run = useCallback((step: PasskeyStep, start: () => Promise<void>) => {
+    setBusy(true);
+    setFailure(null);
+    // The action starts its ceremony in this click task (ADR-058 decision 7).
+    void start()
+      .catch((error: unknown) => {
+        setFailure({
+          view: {
+            ...reportPasskeyFailure(step, error),
+            backupChanged: error instanceof PasskeyTargetChangedError,
+            lockMessage: error instanceof SecretWriterLockError ? error.message : null,
+          },
+          atMs: Date.now(),
+        });
+      })
+      .finally(() => setBusy(false));
+  }, []);
+  return { busy, failure, run };
+}
+
+/** The translation key of each failure kind. A save with no secret shows no message. */
+const FAILURE_MESSAGE_KEYS: Record<PasskeyFailureKind, string | null> = {
+  closed: "passkey.failure.closed",
+  "already-saved": "passkey.failure.alreadySaved",
+  "not-supported": "passkey.failure.notSupported",
+  "no-prf": "passkey.failure.noPrf",
+  "no-uv": "passkey.failure.noUv",
+  "other-credential": "passkey.failure.otherCredential",
+  configuration: "passkey.failure.configuration",
+  "provider-error": "passkey.failure.providerError",
+  changed: "passkey.failure.changed",
+  "no-secret": null,
+  "other-secret": "passkey.failure.otherSecret",
+  "no-backup": "passkey.failure.noBackup",
+  "vault-unavailable": "passkey.failure.vaultUnavailable",
+  "device-secret": "passkey.failure.deviceSecret",
+  conflict: "passkey.failure.conflict",
+  limit: "passkey.failure.limit",
+  clock: "passkey.failure.clock",
+  unauthenticated: "passkey.failure.unauthenticated",
+  network: "passkey.failure.network",
+  engine: "passkey.failure.engine",
+  internal: "passkey.failure.internal",
+};
+
+/**
+ * The message of a failure in the current language (ADR-058 decision 8). A
+ * limit names the local time of `nowMs` plus its `Retry-After`.
+ */
+export function passkeyFailureText(
+  failure: PasskeyFailureView,
+  nowMs: number,
+): { readonly message: string | null; readonly hint: string | null } {
+  const hint =
+    failure.kind === "closed" && failure.step === "confirm"
+      ? i18n.t("passkey.failure.closedConfirmHint")
+      : null;
+  if (failure.lockMessage) return { message: failure.lockMessage, hint };
+  if (failure.kind === "changed" && failure.backupChanged) {
+    return { message: i18n.t("passkey.failure.changedBackup"), hint };
+  }
+  if (failure.kind === "vault-unavailable" && failure.step === "grow") {
+    // The device dropped the vault, so its save control starts a new vault.
+    return { message: i18n.t("passkey.failure.vaultUnavailableGrow"), hint };
+  }
+  if (failure.kind === "limit") {
+    const message =
+      failure.retryAfterMs === null
+        ? i18n.t("passkey.failure.limitLater")
+        : i18n.t("passkey.failure.limit", {
+            time: new Intl.DateTimeFormat(i18n.language, {
+              hour: "2-digit",
+              minute: "2-digit",
+              hourCycle: "h23",
+            }).format(new Date(nowMs + failure.retryAfterMs)),
+          });
+    return { message, hint };
+  }
+  const key = FAILURE_MESSAGE_KEYS[failure.kind];
+  return { message: key === null ? null : i18n.t(key), hint };
+}

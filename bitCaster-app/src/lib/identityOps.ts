@@ -20,6 +20,7 @@ import {
 } from "./nostrIdentityAttempt";
 import type { NostrIdentityState } from "@/stores/settings";
 import { nsecIdentity } from "./nsecIdentity";
+import { dropPasskeyBackup } from "./browserPasskeyRecord";
 import {
   SecretWriterLockError,
   guardStoredSecrets,
@@ -114,6 +115,8 @@ export async function disconnectNostrIdentity(): Promise<IdentityActionResult> {
   const attempt = captureNostrIdentityAttempt();
   try {
     return await writeIdentity(attempt, shown, async () => {
+      // ADR-058: a logout drops the passkey vault of this device.
+      dropPasskeyBackup();
       useSettingsStore.getState().commitNostrIdentity(
         {
           nostrSignerMode: "none",
@@ -282,7 +285,15 @@ async function installIdentity(
   try {
     await install(attempt, (nsecSecret, publicKey) => {
       attempt.requireCurrent();
-      useSettingsStore.getState().commitNostrIdentity({ ...identity, nsecSecret }, publicKey);
+      const previous = useSettingsStore.getState();
+      // ADR-058: a key change drops the passkey vault of this device. A first key adds a secret.
+      if (
+        previous.nostrSignerMode !== "none" &&
+        nostrIdentitySecrets(previous) !== nostrIdentitySecrets({ ...identity, nsecSecret })
+      ) {
+        dropPasskeyBackup();
+      }
+      previous.commitNostrIdentity({ ...identity, nsecSecret }, publicKey);
     });
     if (!attempt.isCurrent()) return { ok: false, superseded: true };
     void refreshNostrProfile();

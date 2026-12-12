@@ -1107,6 +1107,41 @@
     "saved": "I saved it",
     "later": "Later"
   },
+  "passkey": {
+    "save": "Also save with passkey",
+    "backup": "Back up with passkey",
+    "confirm": "Confirm passkey",
+    "saved": "Saved with passkey",
+    "deviceBound": "This passkey works only on this device",
+    "helpLabel": "About passkey backup",
+    "help": "A passkey backup keeps a copy of your Nostr key and seed phrase on bitCaster, encrypted with your passkey. bitCaster cannot read it. It does not protect them on this device. Each device that has this passkey can restore them, for example a device that iCloud Keychain or Google Password Manager syncs. A person who controls your passkey account or your unlocked device can also restore them and spend your funds. bitCaster can lose the copy. Keep your written seed phrase and key.",
+    "failure": {
+      "closed": "The passkey prompt closed.",
+      "closedConfirmHint": "If this happens again, this provider cannot keep a passkey backup. Discard it and use another provider.",
+      "alreadySaved": "This passkey provider already holds a bitCaster passkey for this account. Choose another provider.",
+      "notSupported": "Passkeys are not available in this browser.",
+      "noPrf": "This passkey provider cannot protect a backup. Use another provider.",
+      "noUv": "This passkey did not verify you.",
+      "otherCredential": "Use the passkey that you just made.",
+      "configuration": "Passkeys do not work on this address.",
+      "providerError": "The passkey provider failed.",
+      "changed": "Your key or wallet changed. Try again.",
+      "changedBackup": "Your backup changed. Discard this passkey and save again.",
+      "otherSecret": "This passkey holds another key or seed phrase.",
+      "noBackup": "No bitCaster backup for this passkey.",
+      "vaultUnavailable": "This backup is not available. Use your written seed phrase and key.",
+      "vaultUnavailableGrow": "Your passkey backup is gone. Save again with a passkey.",
+      "deviceSecret": "This device has another key or seed phrase. Log out first, or restore from your written key and seed phrase.",
+      "conflict": "Your backup changed on another device. Try again.",
+      "limit": "Try again after {{time}}.",
+      "limitLater": "Try again later.",
+      "clock": "Check the clock of this device.",
+      "unauthenticated": "The backup server refused this request.",
+      "network": "No connection. Try again.",
+      "engine": "The backup server failed. Try again later.",
+      "internal": "Something went wrong."
+    }
+  },
   "loading": {
     "tagline": "Finance wants to be free | Fake must be expensive"
   },
