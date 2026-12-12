@@ -5,6 +5,7 @@ import { nip19 } from "nostr-tools";
 import {
   createPasskeyVaultKey,
   derivePasskeyVaultKeys,
+  PASSKEY_VAULT_PASSKEYS_MAX,
   type PasskeyVaultContent,
   type PasskeyVaultEntry,
   type PasskeyVaultKeys,
@@ -26,10 +27,12 @@ import {
   type PasskeyAssertion,
 } from "./browserPasskey";
 import {
+  dropPasskeyBackup,
   readPasskeyRecord,
   writePasskeyRecord,
   type PasskeyDeviceRecord,
   type PasskeyPendingRecord,
+  type PasskeyRecordEntry,
   type PasskeyRecordView,
   type PasskeyVaultRecord,
 } from "./browserPasskeyRecord";
@@ -69,6 +72,17 @@ export interface PasskeyShownSecrets {
  * enrollment, and `saved` when the vault holds the secret.
  */
 export type PasskeySaveState = "hidden" | "save" | "grow" | "confirm" | "saved";
+
+/** The Settings "Passkeys" card of this device (ADR-058 decision 7). */
+export interface PasskeyCardState {
+  /** The passkeys of the vault of this device. */
+  readonly passkeys: readonly PasskeyRecordEntry[];
+  readonly pending: Pick<PasskeyPendingRecord, "credentialId" | "label" | "wrapAttempted"> | null;
+  /** This device has a vault, so "Start a new backup" has a vault to drop. */
+  readonly hasVault: boolean;
+  /** "Add passkey": `full` at the cap; `hidden` with no vault or with a pending enrollment. */
+  readonly add: "offer" | "full" | "hidden";
+}
 
 /** The pending passkey targets another vault than the vault of this device. */
 export class PasskeyTargetChangedError extends PasskeyActionError {
@@ -113,14 +127,47 @@ export function passkeySaveState(
 ): PasskeySaveState {
   const own = identityOf(device, secret);
   if (own === null) return "hidden";
-  const pending = bound(view.pending, device);
-  if (pending !== null && identityOf(pending, secret) === own) return "confirm";
+  // A secret in the vault stays saved while an added passkey is pending. The
+  // Passkeys card confirms that passkey.
   const vault = bound(view.vault, device);
   if (vault !== null && identityOf(vault, secret) === own) return "saved";
+  const pending = bound(view.pending, device);
+  if (pending !== null && identityOf(pending, secret) === own) return "confirm";
   // Q15m: the user agreed to the secrets of the pending enrollment only. This
   // secret gets its own save after the confirmation.
   if (pending !== null) return "hidden";
   return vault === null ? "save" : "grow";
+}
+
+/**
+ * The card of this device, or null when the device has no vault and no
+ * pending enrollment: the save controls of the secrets make the first vault.
+ */
+export function passkeyCardState(
+  view: PasskeyRecordView,
+  device: PasskeyDeviceSecrets,
+): PasskeyCardState | null {
+  const vault = bound(view.vault, device);
+  const pending = bound(view.pending, device);
+  if (vault === null && pending === null) return null;
+  const passkeys = vault?.passkeys ?? [];
+  let add: PasskeyCardState["add"] = "hidden";
+  if (vault !== null && pending === null) {
+    add = passkeys.length < PASSKEY_VAULT_PASSKEYS_MAX ? "offer" : "full";
+  }
+  return {
+    passkeys,
+    pending:
+      pending === null
+        ? null
+        : {
+            credentialId: pending.credentialId,
+            label: pending.label,
+            wrapAttempted: pending.wrapAttempted,
+          },
+    hasVault: vault !== null,
+    add,
+  };
 }
 
 /**
@@ -139,11 +186,7 @@ export function passkeyUserName(device: PasskeyDeviceSecrets, nowMs: number): st
   return parts.join(" ");
 }
 
-/**
- * Enrollment step 1: `create()` in the click task, then the pending
- * enrollment. A first passkey gets a new vault key. With a vault on this
- * device, the passkey joins that vault.
- */
+/** Enrollment step 1 of the save control of one secret. The enrollment covers that secret. */
 export function startPasskeyEnrollment(secret: PasskeySecret): Promise<void> {
   try {
     const runtime = requireRuntime();
@@ -151,24 +194,72 @@ export function startPasskeyEnrollment(secret: PasskeySecret): Promise<void> {
     const device = passkeyDeviceSecrets(shown);
     if (identityOf(device, secret) === null) throw new PasskeyActionError("no-secret");
     const vault = bound(readPasskeyRecord().vault, device);
-    const label = passkeyUserName(device, nowMs(runtime));
-    const created = runtime.ceremonies.create({
-      userName: label,
-      excludeCredentialIds: (vault?.passkeys ?? []).map(({ credentialId }) =>
-        hexToBytes(credentialId),
-      ),
-    });
-    const start = {
-      shown,
-      device,
-      label,
-      agreed: agreedSecret(device, secret),
-      vaultLocator: vault === null ? null : vaultLocator(runtime, vault.key),
-    };
-    return storePending(runtime, created, start);
+    return createPending(runtime, { shown, device, vault, agreed: agreedSecret(device, secret) });
   } catch (error) {
     return Promise.reject(error);
   }
+}
+
+/**
+ * "Add passkey": enrollment step 1 of another passkey of the vault of this
+ * device. The enrollment covers exactly the secrets that the vault holds for
+ * this device, and adds none. A secret that the vault lacks gets its own
+ * click after the confirmation (Q15m).
+ */
+export function addPasskey(): Promise<void> {
+  try {
+    const runtime = requireRuntime();
+    const shown = passkeyShownSecrets();
+    const device = passkeyDeviceSecrets(shown);
+    const vault = bound(readPasskeyRecord().vault, device);
+    if (vault === null) throw new PasskeyActionError("changed");
+    const agreed = { nostrPublicKey: vault.nostrPublicKey, walletId: vault.walletId };
+    return createPending(runtime, { shown, device, vault, agreed });
+  } catch (error) {
+    return Promise.reject(error);
+  }
+}
+
+/**
+ * "Remove" (ADR-058 decision 7): the `get()` bound to the passkey in the click
+ * task, a delete of its wrap document, and a vault rewrite without it. The
+ * last removal deletes the vault, and the device drops the vault key and the
+ * list. Each delete uses the version of a successful read, never the version
+ * of a 409.
+ */
+export function removePasskey(credentialId: string): Promise<void> {
+  try {
+    const runtime = requireRuntime();
+    const shown = passkeyShownSecrets();
+    const asserted = runtime.ceremonies.get({ credentialId: hexToBytes(credentialId) });
+    return finishRemoval(runtime, asserted, { shown, credentialId });
+  } catch (error) {
+    return Promise.reject(error);
+  }
+}
+
+/**
+ * "Discard": drop the pending enrollment with no ceremony, and signal its
+ * passkey as unknown (ADR-058 decisions 7 and 9). After `wrapAttempted`, a
+ * wrap document can still name the passkey, so the card warns first.
+ */
+export function discardPasskeyEnrollment(credentialId: string): Promise<void> {
+  return withSecretWriterLock(async () => {
+    const record = readPasskeyRecord();
+    if (record.pending === null) return;
+    if (record.pending.credentialId !== credentialId) throw new PasskeyActionError("changed");
+    writePasskeyRecord({ ...record, pending: null });
+    void browserPasskeyRuntime()?.ceremonies.signalUnknown(hexToBytes(credentialId));
+  });
+}
+
+/**
+ * "Start a new backup" (Q15e): this device drops the vault key, the list, and
+ * a pending enrollment, as a secret replacement does. The old vault and its
+ * passkeys stay as they are. The next save starts a new vault.
+ */
+export function startNewPasskeyBackup(): Promise<void> {
+  return withSecretWriterLock(async () => dropPasskeyBackup());
 }
 
 /**
@@ -200,6 +291,41 @@ export function growPasskeyVault(secret: PasskeySecret): Promise<void> {
   } catch (error) {
     return Promise.reject(error);
   }
+}
+
+/**
+ * `create()` in the click task, then the pending enrollment. A first passkey
+ * gets a new vault key. With a vault on this device, the passkey joins that
+ * vault. A vault holds at most 5 passkeys (ADR-058 decision 5).
+ */
+function createPending(
+  runtime: PasskeyRuntime,
+  input: {
+    readonly shown: PasskeyShownSecrets;
+    readonly device: PasskeyDeviceSecrets;
+    readonly vault: PasskeyVaultRecord | null;
+    readonly agreed: PasskeyDeviceSecrets;
+  },
+): Promise<void> {
+  const { shown, device, vault, agreed } = input;
+  if (vault !== null && vault.passkeys.length >= PASSKEY_VAULT_PASSKEYS_MAX) {
+    throw new PasskeyActionError("full");
+  }
+  const label = passkeyUserName(device, nowMs(runtime));
+  const created = runtime.ceremonies.create({
+    userName: label,
+    excludeCredentialIds: (vault?.passkeys ?? []).map(({ credentialId }) =>
+      hexToBytes(credentialId),
+    ),
+  });
+  const vaultTarget = vault === null ? null : vaultLocator(runtime, vault.key);
+  return storePending(runtime, created, {
+    shown,
+    device,
+    label,
+    agreed,
+    vaultLocator: vaultTarget,
+  });
 }
 
 interface EnrollmentStart {
@@ -247,7 +373,8 @@ async function storePending(
   }
 }
 
-interface ConfirmationClick {
+/** The secrets that the user saw at the click of a bound `get()`, and its passkey. */
+interface CeremonyClick {
   readonly shown: PasskeyShownSecrets;
   readonly credentialId: string;
 }
@@ -255,7 +382,7 @@ interface ConfirmationClick {
 async function finishConfirmation(
   runtime: PasskeyRuntime,
   asserted: Promise<PasskeyAssertion>,
-  click: ConfirmationClick,
+  click: CeremonyClick,
 ): Promise<void> {
   let assertion: PasskeyAssertion;
   try {
@@ -277,7 +404,7 @@ async function finishConfirmation(
 async function confirmInLock(
   runtime: PasskeyRuntime,
   assertion: PasskeyAssertion,
-  click: ConfirmationClick,
+  click: CeremonyClick,
 ): Promise<void> {
   await requireShown(click.shown);
   const device = passkeyDeviceSecrets(click.shown);
@@ -287,7 +414,11 @@ async function confirmInLock(
     throw new PasskeyActionError("changed");
   }
   let target = confirmationTarget(runtime, record, pending, device);
-  if (target === null || (await isAbsent(runtime, target))) {
+  const stored =
+    target === null ? "absent" : await storedTarget(runtime, target, pending.credentialId);
+  // ADR-058 decision 5: no room for the passkey. Refuse before the wrap write.
+  if (stored === "full") throw new PasskeyActionError("full");
+  if (target === null || stored === "absent") {
     // ADR-058 decision 5: a vault of the device that is absent or a tombstone
     // gets no write. The confirmation starts a new vault before any write.
     pending = withNewVault(runtime, pending);
@@ -371,11 +502,16 @@ function confirmationTarget(
   return vault;
 }
 
-/** The vault has no row after its first write, or it is a tombstone. */
-async function isAbsent(
+/**
+ * The stored target vault: `absent` when it has no row after its first write
+ * or it is a tombstone, `full` when it has no room for the passkey, else
+ * `open`.
+ */
+async function storedTarget(
   runtime: PasskeyRuntime,
   target: { readonly key: string; readonly version: number },
-): Promise<boolean> {
+  credentialId: string,
+): Promise<"absent" | "full" | "open"> {
   const vaultKey = hexToBytes(target.key);
   const keys = derivePasskeyVaultKeys(vaultKey, runtime.realm);
   try {
@@ -385,11 +521,26 @@ async function isAbsent(
       vault: vaultState(target.version),
     });
     const read = await store.read();
-    return read.status !== "found" && (target.version > 0 || read.version > 0);
+    switch (read.status) {
+      case "absent":
+        return target.version > 0 || read.version > 0 ? "absent" : "open";
+      case "found":
+        return isFull(read.content.passkeys, hexToBytes(credentialId)) ? "full" : "open";
+      default:
+        return assertNever(read);
+    }
   } finally {
     vaultKey.fill(0);
     zeroVaultKeys(keys);
   }
+}
+
+/** The list holds 5 passkeys, and the passkey is not one of them (ADR-058 decision 5). */
+function isFull(passkeys: readonly PasskeyVaultEntry[], credentialId: Uint8Array): boolean {
+  return (
+    passkeys.length >= PASSKEY_VAULT_PASSKEYS_MAX &&
+    !passkeys.some((entry) => equalBytes(entry.credentialId, credentialId))
+  );
 }
 
 /** Read both documents back and decrypt them before success (ADR-058 decision 7, step 4). */
@@ -416,6 +567,121 @@ async function readBack(
     throw new RecoveryIndexEngineError("invalid-response");
   }
   return { version: vaultRead.version, content: vaultRead.content };
+}
+
+async function finishRemoval(
+  runtime: PasskeyRuntime,
+  asserted: Promise<PasskeyAssertion>,
+  click: CeremonyClick,
+): Promise<void> {
+  const assertion = await asserted;
+  try {
+    await withSecretWriterLock(() => removeInLock(runtime, assertion, click));
+  } finally {
+    zeroPasskeyWrapKeys(assertion.wrapKeys);
+  }
+}
+
+async function removeInLock(
+  runtime: PasskeyRuntime,
+  assertion: PasskeyAssertion,
+  click: CeremonyClick,
+): Promise<void> {
+  await requireShown(click.shown);
+  const device = passkeyDeviceSecrets(click.shown);
+  const record = readPasskeyRecord();
+  const current = bound(record.vault, device);
+  if (!current?.passkeys.some(({ credentialId }) => credentialId === click.credentialId)) {
+    throw new PasskeyActionError("changed");
+  }
+  const credentialId = hexToBytes(click.credentialId);
+  const vaultKey = hexToBytes(current.key);
+  const keys = derivePasskeyVaultKeys(vaultKey, runtime.realm);
+  try {
+    await removeWrap(
+      new PasskeyWrapStore({ ...runtime.store, keys: assertion.wrapKeys }),
+      vaultKey,
+    );
+    const vault = new PasskeyVaultStore({
+      ...runtime.store,
+      keys,
+      vault: vaultState(current.version),
+    });
+    const read = await vault.read();
+    switch (read.status) {
+      case "absent":
+        // ADR-058 decision 5: drop the vault key and the list, and write nothing to that vault.
+        writePasskeyRecord({ ...record, vault: null });
+        throw new PasskeyActionError("vault-unavailable");
+      case "found":
+        break;
+      default:
+        return assertNever(read);
+    }
+    if (read.content.passkeys.every((entry) => equalBytes(entry.credentialId, credentialId))) {
+      // The last passkey. The delete uses the version of this read.
+      const deleted = await vault.remove(read.version);
+      if (deleted.status === "conflict") throw new PasskeyActionError("conflict");
+      writePasskeyRecord({ ...record, vault: null });
+      return;
+    }
+    const updated = await vault.update(withoutPasskey(runtime, credentialId));
+    switch (updated.status) {
+      case "absent":
+        writePasskeyRecord({ ...record, vault: null });
+        throw new PasskeyActionError("vault-unavailable");
+      case "conflict":
+        throw new PasskeyActionError("conflict");
+      case "written":
+      case "unchanged":
+        // A removal checks no secret, so the record keeps the secrets that it claims.
+        writePasskeyRecord({
+          ...record,
+          vault: { ...current, version: updated.version, passkeys: recordEntries(updated.content) },
+        });
+        return;
+      default:
+        return assertNever(updated);
+    }
+  } finally {
+    vaultKey.fill(0);
+    zeroVaultKeys(keys);
+  }
+}
+
+/**
+ * Delete the wrap document of the passkey when it holds this vault key, at
+ * the version of this read. A wrap that holds another vault key opens another
+ * vault, so it stays.
+ */
+async function removeWrap(wrap: PasskeyWrapStore, vaultKey: Uint8Array): Promise<void> {
+  const read = await wrap.read();
+  switch (read.status) {
+    case "absent":
+      return;
+    case "found": {
+      const holds = equalBytes(read.vaultKey, vaultKey);
+      read.vaultKey.fill(0);
+      if (!holds) return;
+      const deleted = await wrap.remove(read.version);
+      if (deleted.status === "conflict") throw new PasskeyActionError("conflict");
+      return;
+    }
+    default:
+      return assertNever(read);
+  }
+}
+
+/** The vault change of a removal. It gives the same result when the vault lacks the passkey. */
+function withoutPasskey(runtime: PasskeyRuntime, credentialId: Uint8Array): PasskeyVaultChange {
+  return (current) => {
+    const passkeys =
+      current?.passkeys.filter((entry) => !equalBytes(entry.credentialId, credentialId)) ?? [];
+    if (current !== null && passkeys.length === current.passkeys.length) return null;
+    // Another device removed the other passkeys after the read. A vault list is never empty.
+    if (current === null || passkeys.length === 0) throw new PasskeyActionError("conflict");
+    return { ...current, writtenAtSeconds: Math.floor(nowMs(runtime) / 1000), passkeys };
+  };
 }
 
 async function growInLock(
@@ -497,6 +763,10 @@ function vaultChange(input: {
     const listed =
       entry === null ||
       passkeys.some(({ credentialId }) => equalBytes(credentialId, entry.credentialId));
+    // Other devices filled the vault after the confirmation read it.
+    if (!listed && passkeys.length >= PASSKEY_VAULT_PASSKEYS_MAX) {
+      throw new PasskeyActionError("full");
+    }
     if (
       current !== null &&
       listed &&
@@ -540,15 +810,19 @@ function vaultRecord(
   return {
     key,
     version,
-    passkeys: content.passkeys.map((entry) => ({
-      credentialId: bytesToHex(entry.credentialId),
-      label: entry.label,
-      day: entry.day,
-      backupEligible: entry.backupEligible,
-    })),
+    passkeys: recordEntries(content),
     nostrPublicKey: content.nostrSecretKey === null ? null : device.nostrPublicKey,
     walletId: content.recoveryEntropy === null ? null : device.walletId,
   };
+}
+
+function recordEntries(content: PasskeyVaultContent): PasskeyRecordEntry[] {
+  return content.passkeys.map((entry) => ({
+    credentialId: bytesToHex(entry.credentialId),
+    label: entry.label,
+    day: entry.day,
+    backupEligible: entry.backupEligible,
+  }));
 }
 
 function withNewVault(

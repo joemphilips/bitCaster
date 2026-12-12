@@ -5,6 +5,7 @@ import {
   usePasskeyAction,
   usePasskeyOffer,
   usePasskeySaveState,
+  type PasskeyFailureView,
 } from "@/hooks/usePasskeyBackup";
 import { passkeyFailureStyle } from "@/lib/browserPasskey";
 import {
@@ -57,8 +58,6 @@ export function PasskeySaveButton({
         return assertNever(state);
     }
   };
-  const style = failure === null ? null : passkeyFailureStyle(failure.view.kind);
-  const text = failure === null ? null : passkeyFailureText(failure.view, failure.atMs);
   return (
     <div className={className}>
       <div className="flex items-center gap-3">
@@ -89,15 +88,31 @@ export function PasskeySaveButton({
           {t("passkey.deviceBound")}
         </p>
       )}
-      {failure !== null && text?.message && style !== "hidden" && (
-        <div
-          role={style === "notice" ? "status" : "alert"}
-          className={`mt-2 text-sm ${style === "notice" ? "text-slate-600 dark:text-slate-300" : "text-red-600 dark:text-red-400"}`}
-        >
-          <p>{text.hint === null ? text.message : `${text.message} ${text.hint}`}</p>
-          <p className="mt-0.5 font-mono text-xs opacity-75">{failure.view.code}</p>
-        </div>
-      )}
+      <PasskeyFailureNotice failure={failure} />
+    </div>
+  );
+}
+
+/**
+ * The message and the code of the last failure of a passkey action (ADR-058
+ * decision 8). A closed prompt is a notice, not an error.
+ */
+export function PasskeyFailureNotice({
+  failure,
+}: {
+  failure: { readonly view: PasskeyFailureView; readonly atMs: number } | null;
+}) {
+  if (failure === null) return null;
+  const style = passkeyFailureStyle(failure.view.kind);
+  const text = passkeyFailureText(failure.view, failure.atMs);
+  if (!text.message || style === "hidden") return null;
+  return (
+    <div
+      role={style === "notice" ? "status" : "alert"}
+      className={`mt-2 text-sm ${style === "notice" ? "text-slate-600 dark:text-slate-300" : "text-red-600 dark:text-red-400"}`}
+    >
+      <p>{text.hint === null ? text.message : `${text.message} ${text.hint}`}</p>
+      <p className="mt-0.5 font-mono text-xs opacity-75">{failure.view.code}</p>
     </div>
   );
 }

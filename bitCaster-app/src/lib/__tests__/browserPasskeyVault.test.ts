@@ -7,7 +7,9 @@ import { getPublicKey } from "nostr-tools/pure";
 import {
   derivePasskeyVaultKeys,
   derivePasskeyWrapKeys,
+  PASSKEY_WRAP_DOCUMENT_BYTES,
   sealPasskeyVault,
+  type PasskeyVaultContent,
 } from "@bitcaster/client-sdk/passkeyVault";
 import {
   PasskeyVaultStore,
@@ -37,9 +39,13 @@ import {
   writePasskeyRecord,
 } from "../browserPasskeyRecord";
 import {
+  addPasskey,
   confirmPasskeyEnrollment,
+  discardPasskeyEnrollment,
   growPasskeyVault,
   PasskeyTargetChangedError,
+  removePasskey,
+  startNewPasskeyBackup,
   startPasskeyEnrollment,
 } from "../browserPasskeyVault";
 import { browserWalletIdFromMnemonic } from "../browserWalletProfile";
@@ -48,7 +54,7 @@ import {
   guardStoredNostrIdentity,
   userConnectNsecIdentity,
 } from "../identityOps";
-import { SECRET_WRITER_LOCK_NAME } from "../secretWriterLock";
+import { SECRET_WRITER_LOCK_NAME, SecretWriterLockUnavailableError } from "../secretWriterLock";
 
 const harness = vi.hoisted(() => ({ runtime: null as unknown }));
 vi.mock("../browserPasskeyRuntime", () => ({ browserPasskeyRuntime: () => harness.runtime }));
@@ -857,5 +863,528 @@ describe("release 8 data", () => {
 
     expect(localStorage.getItem("bitcaster-passkeys")).toBeNull();
     expect(localStorage.getItem("bitcaster-other")).toBe("kept");
+  });
+});
+
+describe("passkeys card", () => {
+  function wrapLocatorOf(fake: FakePasskeyAuthenticator, credentialId: string): string {
+    return derivePasskeyWrapKeys(fake.prfOutput(credentialId, PRF_INPUT), REALM).locatorPublicKey;
+  }
+
+  /** Each delete request as [locator, expected version]. */
+  function deletes(): string[][] {
+    return engine.requests
+      .filter((request) => request.method === "DELETE")
+      .map((request) => [
+        request.headers["x-recovery-index-key"]!,
+        request.headers["x-recovery-index-expected-version"]!,
+      ]);
+  }
+
+  /**
+   * A vault write of another device, sealed now from the stored content. The
+   * returned function stores it, so that an engine hook can apply it between
+   * two requests of this device.
+   */
+  async function otherDeviceWrite(
+    vaultKey: string,
+    change: (content: PasskeyVaultContent) => PasskeyVaultContent,
+  ): Promise<() => void> {
+    const keys = derivePasskeyVaultKeys(hexToBytes(vaultKey), REALM);
+    const read = await new PasskeyVaultStore({ ...storeOptions, keys, vault: "written" }).read();
+    if (read.status !== "found") throw new Error("the vault is absent");
+    const document = sealPasskeyVault({
+      keys,
+      content: change(read.content),
+      writtenVersion: read.version + 1,
+    });
+    return () => engine.rows.set(keys.locatorPublicKey, { version: read.version + 1, document });
+  }
+
+  /** Passkeys of other devices, to fill a vault. */
+  function otherPasskeys(count: number) {
+    return Array.from({ length: count }, (_, index) => ({
+      credentialId: Uint8Array.of(0xa0 + index),
+      label: "bitCaster other device",
+      day: 20_000,
+      backupEligible: true,
+    }));
+  }
+
+  /** Both documents of a first passkey and the wrap of an added passkey in another provider. */
+  async function twoPasskeys() {
+    const first = useProvider();
+    await setDevice({ nsec: NSEC });
+    const firstId = await enroll(first, "nostr-key");
+    const second = useProvider(new FakePasskeyAuthenticator());
+    await addPasskey();
+    await confirmPasskeyEnrollment();
+    const [secondId] = passkeyIds(second.fake);
+    return { first, firstId, second, secondId: secondId!, vaultKey: stored()!.vault.key as string };
+  }
+
+  function expectZeroed(provider: Provider, count: number): void {
+    expect(provider.assertions).toHaveLength(count);
+    for (const { wrapKeys } of provider.assertions) {
+      expect(wrapKeys.wrappingKey.every((byte) => byte === 0)).toBe(true);
+      expect(wrapKeys.locatorSecretKey.every((byte) => byte === 0)).toBe(true);
+    }
+  }
+
+  it.each(["nostr-key", "seed"] as const)(
+    "adds a passkey that covers exactly the secrets of a vault of the %s: one wrap document and no new vault",
+    async (saved) => {
+      const first = useProvider();
+      // The vault holds one secret. The other secret of this device is not in it.
+      await setDevice({ nsec: NSEC, mnemonic: SEED_1 });
+      const firstId = await enroll(first, saved);
+      const vaultKey = stored()!.vault.key;
+      const walletId = browserWalletIdFromMnemonic(SEED_1)!;
+      const locator = locatorOf(vaultKey);
+      const second = useProvider(new FakePasskeyAuthenticator());
+      const writes = engine.count("PUT");
+
+      await addPasskey();
+
+      const created = second.fake.credentials.create.mock.calls[0]![0].publicKey!;
+      expect(created.excludeCredentials!.map(({ id }) => bytesToHex(id as Uint8Array))).toEqual([
+        firstId,
+      ]);
+      // Q15m: the enrollment covers the secret that the vault holds, and adds no secret.
+      expect(stored()!.pending).toMatchObject({
+        vaultLocator: locator,
+        newVault: null,
+        nostrPublicKey: saved === "nostr-key" ? PUBLIC_KEY : null,
+        walletId: saved === "seed" ? walletId : null,
+      });
+
+      await confirmPasskeyEnrollment();
+
+      const [secondId] = passkeyIds(second.fake);
+      expect(await wrapOf(second.fake, secondId!)).toBe(vaultKey);
+      expect(engine.count("PUT") - writes).toBe(2);
+      expect(puts(wrapLocatorOf(second.fake, secondId!))).toBe(1);
+      expect(puts(locator)).toBe(2);
+      // One vault and two wrap documents.
+      expect(engine.rows.size).toBe(3);
+      expect(await vaultOf(vaultKey)).toMatchObject({
+        version: 2,
+        nsec: saved === "nostr-key" ? NSEC_HEX : null,
+        entropy: saved === "seed" ? SEED_1_ENTROPY : null,
+        passkeys: [{ credentialId: firstId }, { credentialId: secondId }],
+      });
+      expect(stored()).toMatchObject({
+        pending: null,
+        vault: {
+          key: vaultKey,
+          version: 2,
+          nostrPublicKey: saved === "nostr-key" ? PUBLIC_KEY : null,
+          walletId: saved === "seed" ? walletId : null,
+        },
+      });
+    },
+  );
+
+  it("refuses an added passkey in a provider that holds a passkey of the list", async () => {
+    const provider = useProvider();
+    await setDevice({ nsec: NSEC });
+    await enroll(provider, "nostr-key");
+
+    const refused = await rejection(addPasskey());
+
+    expect(passkeyFailure("create", refused).code).toBe(
+      "PK-create-already-saved-InvalidStateError",
+    );
+    expect(stored()!.pending).toBeNull();
+  });
+
+  it("refuses a confirmation of an added passkey with other-secret when the vault holds a secret that this device lacks", async () => {
+    const first = useProvider();
+    await setDevice({ nsec: NSEC });
+    await enroll(first, "nostr-key");
+    const vaultKey = stored()!.vault.key;
+    // Another device adds its seed to the vault.
+    (
+      await otherDeviceWrite(vaultKey, (content) => ({
+        ...content,
+        recoveryEntropy: hexToBytes(SEED_2_ENTROPY),
+      }))
+    )();
+    useProvider(new FakePasskeyAuthenticator());
+    await addPasskey();
+    const vaultWrites = puts(locatorOf(vaultKey));
+
+    const refused = await rejection(confirmPasskeyEnrollment());
+
+    expect(passkeyFailure("confirm", refused).code).toBe("PK-confirm-other-secret");
+    expect(puts(locatorOf(vaultKey))).toBe(vaultWrites);
+    expect(await vaultOf(vaultKey)).toMatchObject({ version: 2, passkeys: [{}] });
+  });
+
+  it("refuses a sixth passkey with full before create()", async () => {
+    const provider = useProvider();
+    await setDevice({ nsec: NSEC });
+    await enroll(provider, "nostr-key");
+    const record = stored()!;
+    const listed = record.vault.passkeys[0];
+    const full = Array.from({ length: 5 }, (_, index) => ({
+      ...listed,
+      credentialId: index === 0 ? listed.credentialId : `0${index}`,
+    }));
+    localStorage.setItem(
+      PASSKEY_RECORD_STORAGE_KEY,
+      JSON.stringify({ ...record, vault: { ...record.vault, passkeys: full } }),
+    );
+    const other = useProvider(new FakePasskeyAuthenticator());
+
+    const refused = await rejection(addPasskey());
+
+    expect(passkeyFailure("create", refused).code).toBe("PK-create-full");
+    expect(other.fake.credentials.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses a confirmation with full before the wrap write when other devices filled the vault", async () => {
+    const first = useProvider();
+    await setDevice({ nsec: NSEC });
+    await enroll(first, "nostr-key");
+    const vaultKey = stored()!.vault.key;
+    useProvider(new FakePasskeyAuthenticator());
+    await addPasskey();
+    (
+      await otherDeviceWrite(vaultKey, (content) => ({
+        ...content,
+        passkeys: [...content.passkeys, ...otherPasskeys(4)],
+      }))
+    )();
+    const writes = engine.count("PUT");
+
+    const refused = await rejection(confirmPasskeyEnrollment());
+
+    expect(passkeyFailure("confirm", refused).code).toBe("PK-confirm-full");
+    expect(engine.count("PUT")).toBe(writes);
+    expect(stored()!.pending).toMatchObject({ wrapAttempted: false });
+  });
+
+  it("refuses a confirmation with full when another device fills the vault after the wrap write", async () => {
+    const first = useProvider();
+    await setDevice({ nsec: NSEC });
+    await enroll(first, "nostr-key");
+    const vaultKey = stored()!.vault.key;
+    const locator = locatorOf(vaultKey);
+    const second = useProvider(new FakePasskeyAuthenticator());
+    await addPasskey();
+    const fill = await otherDeviceWrite(vaultKey, (content) => ({
+      ...content,
+      passkeys: [...content.passkeys, ...otherPasskeys(4)],
+    }));
+    const [secondId] = passkeyIds(second.fake);
+    const wrapLocator = wrapLocatorOf(second.fake, secondId!);
+    engine.onRequest = (request) => {
+      if (request.method === "PUT" && request.headers["x-recovery-index-key"] === wrapLocator) {
+        fill();
+      }
+    };
+    const vaultWrites = puts(locator);
+
+    const refused = await rejection(confirmPasskeyEnrollment());
+
+    expect(passkeyFailure("confirm", refused).code).toBe("PK-confirm-full");
+    expect(puts(locator)).toBe(vaultWrites);
+    expect(stored()!.pending).toMatchObject({ wrapAttempted: true });
+  });
+
+  it("removes a passkey with its bound get(): a wrap delete at the version that it read, then a vault rewrite", async () => {
+    const { first, firstId, second, secondId, vaultKey } = await twoPasskeys();
+    const wrapLocator = wrapLocatorOf(second.fake, secondId);
+
+    await removePasskey(secondId);
+
+    const request = second.fake.credentials.get.mock.calls.at(-1)![0].publicKey!;
+    expect(request.allowCredentials!.map(({ id }) => bytesToHex(id as Uint8Array))).toEqual([
+      secondId,
+    ]);
+    expect(deletes()).toEqual([[wrapLocator, "1"]]);
+    expect(engine.rows.get(wrapLocator)).toEqual({ version: 2, document: null });
+    expect(await vaultOf(vaultKey)).toMatchObject({
+      version: 3,
+      nsec: NSEC_HEX,
+      passkeys: [{ credentialId: firstId }],
+    });
+    expect(await wrapOf(first.fake, firstId)).toBe(vaultKey);
+    expect(stored()).toMatchObject({
+      pending: null,
+      vault: { key: vaultKey, version: 3, passkeys: [{ credentialId: firstId }] },
+    });
+    expectZeroed(second, 2);
+  });
+
+  it("removes the last passkey and its vault, and then never writes that vault again", async () => {
+    const provider = useProvider();
+    await setDevice({ nsec: NSEC });
+    const credentialId = await enroll(provider, "nostr-key");
+    const vaultKey = stored()!.vault.key;
+    const locator = locatorOf(vaultKey);
+
+    await removePasskey(credentialId);
+
+    expect(deletes()).toEqual([
+      [wrapLocatorOf(provider.fake, credentialId), "1"],
+      [locator, "1"],
+    ]);
+    expect(engine.rows.get(locator)).toEqual({ version: 2, document: null });
+    expect(stored()).toEqual({ v: 1, vault: null, pending: null });
+    expectZeroed(provider, 2);
+
+    // ADR-058 decision 5: a later secret of this device goes to a new vault, not the tombstone.
+    await setDevice({ nsec: NSEC, mnemonic: SEED_1 });
+    const grown = await rejection(growPasskeyVault("seed"));
+    expect(passkeyFailure("grow", grown).code).toBe("PK-grow-changed");
+    await enroll(useProvider(new FakePasskeyAuthenticator()), "seed");
+    expect(stored()!.vault.key).not.toBe(vaultKey);
+    expect(puts(locator)).toBe(1);
+    expect(engine.rows.get(locator)!.document).toBeNull();
+  });
+
+  it("keeps a wrap that holds another vault key, and removes the passkey from this vault", async () => {
+    const { first, firstId, second, secondId, vaultKey } = await twoPasskeys();
+    const wrapKeys = derivePasskeyWrapKeys(second.fake.prfOutput(secondId, PRF_INPUT), REALM);
+    await new PasskeyWrapStore({ ...storeOptions, keys: wrapKeys }).put(
+      hexToBytes("6b".repeat(32)),
+    );
+
+    await removePasskey(secondId);
+
+    expect(deletes()).toEqual([]);
+    expect(await wrapOf(second.fake, secondId)).toBe("6b".repeat(32));
+    expect(await vaultOf(vaultKey)).toMatchObject({ passkeys: [{ credentialId: firstId }] });
+    expect(await wrapOf(first.fake, firstId)).toBe(vaultKey);
+    expect(stored()!.vault.passkeys).toEqual([expect.objectContaining({ credentialId: firstId })]);
+  });
+
+  it("deletes nothing when the wrap does not open", async () => {
+    const { second, secondId, vaultKey } = await twoPasskeys();
+    const wrapLocator = wrapLocatorOf(second.fake, secondId);
+    engine.rows.set(wrapLocator, {
+      version: 4,
+      document: new Uint8Array(PASSKEY_WRAP_DOCUMENT_BYTES),
+    });
+    const writes = engine.count("PUT");
+
+    const failed = await rejection(removePasskey(secondId));
+
+    expect(passkeyFailure("remove", failed).code).toBe("PK-remove-internal");
+    expect(deletes()).toEqual([]);
+    expect(engine.count("PUT")).toBe(writes);
+    expect(await vaultOf(vaultKey)).toMatchObject({ version: 2, passkeys: [{}, {}] });
+    expectZeroed(second, 2);
+  });
+
+  it("never deletes with the version of a 409", async () => {
+    const { second, secondId, vaultKey } = await twoPasskeys();
+    const wrapLocator = wrapLocatorOf(second.fake, secondId);
+    // Another device writes the wrap between the read and the delete of this device.
+    engine.onRequest = (request) => {
+      const row = engine.rows.get(wrapLocator)!;
+      if (request.method === "DELETE" && row.version === 1) row.version = 2;
+    };
+    const writes = engine.count("PUT");
+
+    const failed = await rejection(removePasskey(secondId));
+
+    expect(passkeyFailure("remove", failed).code).toBe("PK-remove-conflict");
+    expect(deletes()).toEqual([[wrapLocator, "1"]]);
+    expect(engine.count("PUT")).toBe(writes);
+    expect(await vaultOf(vaultKey)).toMatchObject({ version: 2, passkeys: [{}, {}] });
+    expect(stored()!.vault.passkeys).toHaveLength(2);
+    expectZeroed(second, 2);
+  });
+
+  it("writes no vault when a removal finds it a tombstone, and drops the vault key and the list", async () => {
+    const { second, secondId, vaultKey } = await twoPasskeys();
+    const locator = locatorOf(vaultKey);
+    engine.rows.set(locator, { version: 3, document: null });
+    const pending = stored()!.pending;
+
+    const failed = await rejection(removePasskey(secondId));
+
+    expect(passkeyFailure("remove", failed).code).toBe("PK-remove-vault-unavailable");
+    expect(puts(locator)).toBe(2);
+    expect(deletes()).toEqual([[wrapLocatorOf(second.fake, secondId), "1"]]);
+    expect(stored()).toEqual({ v: 1, vault: null, pending });
+    expectZeroed(second, 2);
+  });
+
+  it("refuses a removal when the provider answers with another passkey", async () => {
+    const provider = useProvider();
+    await setDevice({ nsec: NSEC });
+    const credentialId = await enroll(provider, "nostr-key");
+    // A faulty provider offers another passkey of the RP ID.
+    await provider.fake.credentials.create({
+      publicKey: {
+        rp: { id: "localhost", name: "bitCaster" },
+        user: { id: new Uint8Array(16), name: "other", displayName: "other" },
+        challenge: new Uint8Array(32),
+        pubKeyCredParams: [],
+      },
+    });
+    provider.fake.picked = passkeyIds(provider.fake).at(-1)!;
+    provider.fake.ignoresAllowList = true;
+    const record = stored();
+
+    const failed = await rejection(removePasskey(credentialId));
+
+    expect(passkeyFailure("remove", failed).code).toBe("PK-remove-other-credential");
+    expect(deletes()).toEqual([]);
+    expect(stored()).toEqual(record);
+  });
+
+  it("keeps the keys of a removal out of its error", async () => {
+    const { second, secondId, vaultKey } = await twoPasskeys();
+    const prfOutput = second.fake.prfOutput(secondId, PRF_INPUT);
+    const wrapKeys = derivePasskeyWrapKeys(prfOutput, REALM);
+    const secrets = [
+      prfOutput,
+      wrapKeys.wrappingKey,
+      wrapKeys.locatorSecretKey,
+      hexToBytes(vaultKey),
+      hexToBytes(NSEC_HEX),
+    ].map(bytesToHex);
+    engine.rows.set(locatorOf(vaultKey), { version: 3, document: null });
+
+    const failed = await rejection(removePasskey(secondId));
+
+    const shown = `${String(failed)}\n${(failed as Error).stack ?? ""}\n${inspect(failed)}`;
+    for (const secret of secrets) expect(shown.includes(secret)).toBe(false);
+  });
+
+  it("discards a pending enrollment with no ceremony and signals its passkey as unknown", async () => {
+    const provider = useProvider();
+    await setDevice({ nsec: NSEC });
+    await startPasskeyEnrollment("nostr-key");
+    const [credentialId] = passkeyIds(provider.fake);
+
+    await discardPasskeyEnrollment(credentialId!);
+
+    expect(stored()).toEqual({ v: 1, vault: null, pending: null });
+    expect(provider.fake.credentials.create).toHaveBeenCalledOnce();
+    expect(provider.fake.credentials.get).not.toHaveBeenCalled();
+    expect(provider.fake.publicKeyCredential.signalUnknownCredential.mock.calls).toEqual([
+      [
+        {
+          rpId: "localhost",
+          credentialId: Buffer.from(hexToBytes(credentialId!)).toString("base64url"),
+        },
+      ],
+    ]);
+    expect(engine.requests).toEqual([]);
+  });
+
+  it("discards an added passkey after its wrap write and keeps the vault of the device", async () => {
+    const first = useProvider();
+    await setDevice({ nsec: NSEC });
+    await enroll(first, "nostr-key");
+    const vault = stored()!.vault;
+    const second = useProvider(new FakePasskeyAuthenticator());
+    await addPasskey();
+    const [credentialId] = passkeyIds(second.fake);
+    failRequests(locatorOf(vault.key), "PUT", 2);
+    await rejection(confirmPasskeyEnrollment());
+    expect(stored()!.pending).toMatchObject({ wrapAttempted: true });
+
+    await discardPasskeyEnrollment(credentialId!);
+
+    expect(stored()).toEqual({ v: 1, vault, pending: null });
+    expect(second.fake.publicKeyCredential.signalUnknownCredential).toHaveBeenCalledOnce();
+    // ADR-058 accepted risk 7: the wrap still opens the vault until the provider deletes the passkey.
+    expect(await wrapOf(second.fake, credentialId!)).toBe(vault.key);
+  });
+
+  it("starts a new backup on this device only: a later save makes a new vault, and the old vault stays", async () => {
+    const first = useProvider();
+    await setDevice({ nsec: NSEC });
+    const firstId = await enroll(first, "nostr-key");
+    const oldKey = stored()!.vault.key;
+    const second = useProvider(new FakePasskeyAuthenticator());
+    await addPasskey();
+    const [pendingId] = passkeyIds(second.fake);
+    const requests = engine.requests.length;
+
+    await startNewPasskeyBackup();
+
+    expect(localStorage.getItem(PASSKEY_RECORD_STORAGE_KEY)).toBeNull();
+    expect(engine.requests).toHaveLength(requests);
+    expect(second.fake.publicKeyCredential.signalUnknownCredential.mock.calls).toEqual([
+      [
+        {
+          rpId: "localhost",
+          credentialId: Buffer.from(hexToBytes(pendingId!)).toString("base64url"),
+        },
+      ],
+    ]);
+
+    // A wallet after the new backup reaches only the new vault.
+    await setDevice({ nsec: NSEC, mnemonic: SEED_1 });
+    await enroll(useProvider(new FakePasskeyAuthenticator()), "seed");
+    const newKey = stored()!.vault.key;
+    expect(newKey).not.toBe(oldKey);
+    expect(await vaultOf(newKey)).toMatchObject({ nsec: null, entropy: SEED_1_ENTROPY });
+    expect(await wrapOf(first.fake, firstId)).toBe(oldKey);
+    expect(await vaultOf(oldKey)).toMatchObject({
+      version: 1,
+      nsec: NSEC_HEX,
+      entropy: null,
+      passkeys: [{ credentialId: firstId }],
+    });
+    expect(puts(locatorOf(oldKey))).toBe(1);
+  });
+
+  it("a discard and a new backup write nothing without the secret writer lock", async () => {
+    const provider = useProvider();
+    await setDevice({ nsec: NSEC });
+    await startPasskeyEnrollment("nostr-key");
+    const [credentialId] = passkeyIds(provider.fake);
+    const record = stored();
+    locks.restore();
+    Reflect.deleteProperty(navigator, "locks");
+
+    expect(await rejection(discardPasskeyEnrollment(credentialId!))).toBeInstanceOf(
+      SecretWriterLockUnavailableError,
+    );
+    expect(await rejection(startNewPasskeyBackup())).toBeInstanceOf(
+      SecretWriterLockUnavailableError,
+    );
+    expect(stored()).toEqual(record);
+    expect(provider.fake.publicKeyCredential.signalUnknownCredential).not.toHaveBeenCalled();
+  });
+
+  it("a logout in another tab waits for a removal that holds the secret writer lock", async () => {
+    const { first, firstId, vaultKey } = await twoPasskeys();
+    const otherTab = await openSecretWriterTab();
+    const reached = deferred();
+    const release = deferred();
+    storeOptions = {
+      ...storeOptions,
+      fetchImpl: async (input, init) => {
+        if (init?.method === "DELETE") {
+          reached.resolve();
+          await release.promise;
+        }
+        return engine.fetch(input, init);
+      },
+    };
+    useProvider(first.fake);
+
+    const removal = removePasskey(firstId);
+    await reached.promise;
+    expect(locks.manager.held(SECRET_WRITER_LOCK_NAME)).toBe(true);
+    const logout = otherTab.identity.disconnectNostrIdentity();
+    expect(locks.manager.waiting(SECRET_WRITER_LOCK_NAME)).toBe(1);
+    expect(stored()!.vault.passkeys).toHaveLength(2);
+    release.resolve();
+
+    await removal;
+    expect(await logout).toEqual({ ok: true });
+    expect(localStorage.getItem(PASSKEY_RECORD_STORAGE_KEY)).toBeNull();
+    expect(await vaultOf(vaultKey)).toMatchObject({ passkeys: [{}] });
   });
 });

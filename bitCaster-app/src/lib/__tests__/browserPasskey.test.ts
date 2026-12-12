@@ -461,7 +461,7 @@ describe("passkey failures", () => {
       (kind) => kind !== "closed" && kind !== "no-secret",
     );
     expect(errors.map(passkeyFailureStyle)).toEqual(errors.map(() => "error"));
-    expect(PASSKEY_FAILURE_KINDS).toHaveLength(21);
+    expect(PASSKEY_FAILURE_KINDS).toHaveLength(22);
   });
 });
 
