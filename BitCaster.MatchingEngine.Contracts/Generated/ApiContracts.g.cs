@@ -2065,26 +2065,42 @@ namespace BitCaster.MatchingEngine.Contracts
     public partial class SubmitOrderRequest
     {
         [System.Text.Json.Serialization.JsonConstructor]
-        public SubmitOrderRequest(NostrKind1Event? @comment, CreateSettlementCapabilityRequest @settlementCapabilityAdmission, string? @walletId)
+        public SubmitOrderRequest(NostrKind1Event? @comment, NostrTradeNote? @nostrNote, NostrNoteDeletion? @nostrNoteDeletion, CreateSettlementCapabilityRequest @settlementCapabilityAdmission, string? @walletId)
         {
             this.SettlementCapabilityAdmission = @settlementCapabilityAdmission;
             this.Comment = @comment;
+            this.NostrNote = @nostrNote;
+            this.NostrNoteDeletion = @nostrNoteDeletion;
             this.WalletId = @walletId;
         }
 
         /// <summary>
-        /// The capability artifact and order intent. Its marketId must equal the route marketId. The client operation identity is the pair (stageIdempotencyKey, clientOrderId). An exact retry sends the same value again; comment and walletId are not part of that identity. The artifact is a sensitive bearer capability: it holds conditioned proof secrets and public blinded outputs, but never refund private keys, output secrets, or blinding factors. A stageIdempotencyKey that the removed stage route used conflicts here.
+        /// The capability artifact and order intent. Its marketId must equal the route marketId. The client operation identity is the pair (stageIdempotencyKey, clientOrderId). An exact retry sends the same value again; comment, nostrNote, nostrNoteDeletion, and walletId are not part of that identity. The artifact is a sensitive bearer capability: it holds conditioned proof secrets and public blinded outputs, but never refund private keys, output secrets, or blinding factors. A stageIdempotencyKey that the removed stage route used conflicts here.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("settlementCapabilityAdmission")]
         public CreateSettlementCapabilityRequest SettlementCapabilityAdmission { get; }
 
         /// <summary>
-        /// Optional signed Nostr kind-1 event to index as a verified trade comment once this order produces a fill. The event pubkey must match the NIP-98 submitter and include an `r` tag for the market detail URL.
+        /// Optional signed Nostr kind-1 event to index as a verified trade comment once this order produces a fill. The event pubkey must match the NIP-98 submitter and include an `r` tag for the market detail URL. Null when nostrNote is present.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("comment")]
         public NostrKind1Event? Comment { get; }
+
+        /// <summary>
+        /// Optional signed super chat note. The note is also the verified trade comment of the order, so comment must be null. Send it only when GET /api/v1/trade-notes/policy returns enabled true, and send nostrNoteDeletion with it. An exact retry of an accepted order returns the prior result and keeps the note of the first acceptance.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("nostrNote")]
+        public NostrTradeNote? NostrNote { get; }
+
+        /// <summary>
+        /// The signed deletion request of nostrNote. Present exactly when nostrNote is present.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("nostrNoteDeletion")]
+        public NostrNoteDeletion? NostrNoteDeletion { get; }
 
         /// <summary>
         /// Display-only wallet attribution. It does not authorize custody or settlement.
@@ -2141,6 +2157,141 @@ namespace BitCaster.MatchingEngine.Contracts
             get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
             set { _additionalProperties = value; }
         }
+
+    }
+
+    /// <summary>
+    /// Signed Nostr kind-1 note (NIP-01) that is the super chat of its order. After the first confirmed fill of the order, the server publishes the note to the relays of GET /api/v1/trade-notes/policy, and the comments read returns the comment part of the note. The server never publishes the note of an order with no confirmed fill, and no read returns the note. Publication is best effort: the server can skip a note, for example after an operator hide, and it does not tell the author.
+    /// <br/>The content is `{headline}\n\n{comment}\n\n{url}\n#bitCaster`, where `\n` is a line feed. The client selects the language of the headline, and the server accepts both forms:
+    /// <br/>
+    /// <br/>  - `en`, Buy: `I bet {amount} sats on {label}: {title}`
+    /// <br/>  - `en`, Sell: `I sold {label} for {amount} sats: {title}`
+    /// <br/>  - `ja`, Buy: `「{title}」の{label}に{amount} sats賭けました`
+    /// <br/>  - `ja`, Sell: `「{title}」の{label}を{amount} satsで売りました`
+    /// <br/>
+    /// <br/>`{amount}` is the bound in whole sats, rounded down (`floor(bound / 1000)`), with `,` between groups of three digits from the right in both languages (for example `1,234,567`). The bound, in msat, is orderIntent.maxQuotePaymentSubunits of a Buy or orderIntent.minQuotePaymentSubunits of a Sell. A Buy bound must not be more than the quote payment of the order at its limit price: `(amountSubunits / divisibility) × price`, where divisibility is the market divisibility. amountSubunits is a whole multiple of divisibility, so the value is exact, with no rounding. The server does not publish a note whose bound is more than the confirmed trade value of the order by more than its claim tolerance. Thus set the bound to the accepted preview payment.
+    /// <br/>`{label}` is `YES` or `NO` on a market with exactly the two outcomes `yes` and `no` (case and order ignored); outcomeId and tokenSide select it. On another market, `{label}` is the outcome name for tokenSide `Outcome`, or `Not {name}` (`en`) or `{name}以外` (`ja`) for `Complement`.
+    /// <br/>`{title}` is the registered market title: MarketCatalogueEntry.title from GET /api/v1/markets/query with the `ids` filter. A title of more than 100 UTF-16 code units keeps its first 100 units, or 99 units when unit 100 is a high surrogate, and then gets `…` (U+2026).
+    /// <br/>`{comment}` is the super chat text, with 1 to 280 UTF-16 code units. The server does not trim it.
+    /// <br/>`{url}` is the canonical market URL, the same URL as the `r` tag of a comment.
+    /// <br/>The tags are exactly `[["r", {url}], ["t", "bitcaster"]]`, in this order.
+    /// <br/>Send comment and no note when the amount is below 1, when the title is null or empty or the client cannot read it, or when the comment, the full title, or the label contains `://`, `nostr:`, or `www.` after ASCII-only lowercasing.
+    /// <br/>The server renders the expected headline and suffix from the order intent, the market registration, and the canonical URL. The content must match them exactly. The pubkey must equal the NIP-98 submitter. The id must recompute (NIP-01), and sig must verify (BIP-340). createdAt must be from 600 seconds before to 60 seconds after the server time. The serialized note must not be more than 8,192 bytes; a note that obeys these rules is smaller. The shared test vectors are in specs/trade-note-vectors.json.
+    /// <br/>
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NostrTradeNote
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NostrTradeNote(string @content, long @createdAt, string @id, NostrTradeNoteKind @kind, string @pubkey, string @sig, System.Collections.Generic.List<System.Collections.Generic.List<string>> @tags)
+        {
+            this.Id = @id;
+            this.Pubkey = @pubkey;
+            this.CreatedAt = @createdAt;
+            this.Kind = @kind;
+            this.Tags = @tags;
+            this.Content = @content;
+            this.Sig = @sig;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("id")]
+        public string Id { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("pubkey")]
+        public string Pubkey { get; }
+
+        /// <summary>
+        /// NIP-01 created_at Unix timestamp.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("createdAt")]
+        public long CreatedAt { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("kind")]
+        public NostrTradeNoteKind Kind { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("tags")]
+        public System.Collections.Generic.List<System.Collections.Generic.List<string>> Tags { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("content")]
+        public string Content { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("sig")]
+        public string Sig { get; }
+
+    }
+
+    /// <summary>
+    /// Signed NIP-09 deletion request (kind 5) for the note of nostrNote. The server sends it to the relays of GET /api/v1/trade-notes/policy only after an operator hide of the super chat and the first confirmed fill of the order. It does not send it when it skipped the note before the hide, for example for a muted author, and so never sent the note. No read returns it. A deletion request asks a relay to delete the note; a relay or a reader can keep a copy. The pubkey must equal the note pubkey. The tags are exactly `[["e", {note id}], ["k", "1"]]`, in this order. The content is empty. createdAt must not be before the note createdAt and must not be more than 60 seconds after the server time. The id must recompute (NIP-01), and sig must verify (BIP-340). The serialized request must not be more than 1,024 bytes.
+    /// <br/>
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NostrNoteDeletion
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NostrNoteDeletion(string @content, long @createdAt, string @id, NostrNoteDeletionKind @kind, string @pubkey, string @sig, System.Collections.Generic.List<System.Collections.Generic.List<string>> @tags)
+        {
+            this.Id = @id;
+            this.Pubkey = @pubkey;
+            this.CreatedAt = @createdAt;
+            this.Kind = @kind;
+            this.Tags = @tags;
+            this.Content = @content;
+            this.Sig = @sig;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("id")]
+        public string Id { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("pubkey")]
+        public string Pubkey { get; }
+
+        /// <summary>
+        /// NIP-01 created_at Unix timestamp.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("createdAt")]
+        public long CreatedAt { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("kind")]
+        public NostrNoteDeletionKind Kind { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("tags")]
+        public System.Collections.Generic.List<System.Collections.Generic.List<string>> Tags { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("content")]
+        public string Content { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("sig")]
+        public string Sig { get; }
+
+    }
+
+    /// <summary>
+    /// The publication policy of super chat notes (NostrTradeNote).
+    /// <br/>
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class TradeNotePolicyResponse
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public TradeNotePolicyResponse(bool @enabled, System.Collections.Generic.List<string> @relays)
+        {
+            this.Enabled = @enabled;
+            this.Relays = @relays;
+        }
+
+        /// <summary>
+        /// True when the server publishes notes. When it is false, send comment and no note.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("enabled")]
+        public bool Enabled { get; }
+
+        /// <summary>
+        /// The relay URLs (`wss://` or `ws://`) that receive the notes and the deletion requests. Empty when enabled is false.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("relays")]
+        public System.Collections.Generic.List<string> Relays { get; }
 
     }
 
@@ -4569,6 +4720,22 @@ namespace BitCaster.MatchingEngine.Contracts
     {
 
         _1 = 1,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum NostrTradeNoteKind
+    {
+
+        _1 = 1,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum NostrNoteDeletionKind
+    {
+
+        _5 = 5,
 
     }
 
