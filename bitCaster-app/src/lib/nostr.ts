@@ -1,5 +1,4 @@
 import { createPublicNostrProfileCache } from "@bitcaster/client-sdk/publicNostrProfileCache";
-import { queryBrowserProfileRelay } from "./browserProfileRelay";
 /**
  * NDK singleton and helpers for bitCaster.
  *
@@ -433,26 +432,16 @@ export interface PublicNostrProfile {
   avatar: string;
 }
 
-const publicProfileCache = createPublicNostrProfileCache((url, filter, onEvent, signal) =>
-  queryBrowserProfileRelay(url, filter, onEvent, {
-    requireCurrent: () => {},
-    timeoutMs: 5000,
-    signal,
-  }),
-);
+const publicProfileCache = createPublicNostrProfileCache();
 
 export async function fetchPublicNostrProfile(
   pubkey: string,
   signal?: AbortSignal,
 ): Promise<PublicNostrProfile | null> {
   try {
-    const profile = await publicProfileCache.read(
-      pubkey,
-      effectiveRelayUrls(useSettingsStore.getState().relays),
-      signal,
-    );
+    const profile = await publicProfileCache.read(pubkey, signal);
     return profile
-      ? { pubkey: profile.pubkey, displayName: profile.displayName, avatar: profile.avatar }
+      ? { pubkey, displayName: profile.name ?? "", avatar: profile.picture ?? "" }
       : null;
   } catch {
     return null;

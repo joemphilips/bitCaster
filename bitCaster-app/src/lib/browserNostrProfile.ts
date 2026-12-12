@@ -20,6 +20,7 @@ import { getNostrSignerRevision, subscribeToNostrSignerRevision } from "./nostrS
 import { awaitAbortable } from "@bitcaster/client-sdk/engineClient";
 import { effectiveRelayUrls, PROFILE_INDEX_NOSTR_RELAYS } from "./relayDefaults";
 import { withBrowserProfileEditSession } from "./browserProfileCache";
+import { pushNostrProfile } from "@bitcaster/client-sdk/publicNostrProfileCache";
 import { publishBrowserProfileRelay, queryBrowserProfileRelayFilters } from "./browserProfileRelay";
 
 export type BrowserProfileErrorCode =
@@ -370,7 +371,9 @@ async function saveInSession(
       };
     }
   }
-  return finishProfileSave(selection, event, delivery, published);
+  const result = finishProfileSave(selection, event, delivery, published);
+  if (result.status === "saved") void pushNostrProfile(event);
+  return result;
 }
 
 function finishProfileSave(

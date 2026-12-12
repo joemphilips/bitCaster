@@ -40,6 +40,8 @@ vi.mock("@bitcaster/client-sdk/nip05Verification", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@bitcaster/client-sdk/nip05Verification")>()),
   verifyNip05Address,
 }));
+const fetchPublicNostrProfile = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/nostr", () => ({ fetchPublicNostrProfile }));
 const getMarkets = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/markets", () => ({
   getMarkets,
@@ -98,6 +100,7 @@ function renderPage(route = `/user/${npub}`) {
 }
 
 beforeEach(() => {
+  fetchPublicNostrProfile.mockResolvedValue(null);
   relayBehavior.clear();
   useToastStore.setState({ toasts: [] });
   useSettingsStore.setState({
@@ -123,6 +126,8 @@ describe("UserPage", () => {
     const user = userEvent.setup();
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const avatar = `/api/v1/nostr-profiles/${pubkey}/picture?v=xyz`;
+    fetchPublicNostrProfile.mockResolvedValue({ pubkey, avatar });
     const metadata = profileEvent({
       name: "alice",
       display_name: "Alice Oracle",
@@ -141,6 +146,7 @@ describe("UserPage", () => {
     const banner = screen.getByTestId("profile-banner");
     expect(banner).toHaveAttribute("src", "https://img.example/banner.jpg");
     expect(banner).toHaveAttribute("referrerpolicy", "no-referrer");
+    expect(screen.getByTestId("profile-picture")).toHaveAttribute("src", avatar);
     expect(screen.getByTestId("profile-picture")).toHaveAttribute("referrerpolicy", "no-referrer");
     const website = screen.getByRole("link", { name: "alice.example" });
     expect(website).toHaveAttribute("href", "https://alice.example/");
@@ -422,7 +428,7 @@ describe("UserPage", () => {
     },
   );
 
-  it("shows a data image picture as an image source and no data banner", async () => {
+  it("ignores the relay picture and a data banner", async () => {
     const picture =
       "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E";
     serve(relays[0]!, [
@@ -435,7 +441,7 @@ describe("UserPage", () => {
     const { container } = renderPage();
 
     expect(await screen.findByRole("heading", { name: "alice" })).toBeInTheDocument();
-    expect(screen.getByTestId("profile-picture")).toHaveAttribute("src", picture);
+    expect(screen.queryByTestId("profile-picture")).toBeNull();
     expect(screen.queryByTestId("profile-banner")).not.toBeInTheDocument();
     expect(container.querySelector("object, iframe, embed")).toBeNull();
   });

@@ -69,7 +69,6 @@ function CommentRow({
       <CommentAuthor
         userId={comment.userId}
         fallbackName={comment.userDisplayName}
-        fallbackAvatarUrl={comment.userAvatarUrl}
         badge={
           <>
             <SuperChatAmount look={look} />

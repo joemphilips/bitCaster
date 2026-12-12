@@ -9,7 +9,7 @@ afterEach(() => {
 });
 const author = "a".repeat(64);
 function Consumer({ label }: { label: string }) {
-  const profiles = usePublicCommentProfiles([author]);
+  const profiles = usePublicCommentProfiles([author, author, "invalid"]);
   return <div data-testid={label}>{profiles.get(author)?.displayName ?? author}</div>;
 }
 it("shares refreshed names between mounted chart and thread consumers", async () => {
@@ -44,6 +44,7 @@ it("cancels its read lease on unmount and does not broadcast late results", asyn
     }),
   );
   const view = render(<Consumer label="chart" />);
+  expect(fetchProfile).toHaveBeenCalledExactlyOnceWith(author, expect.any(AbortSignal));
   const signal = fetchProfile.mock.calls[0]![1] as AbortSignal;
   expect(signal.aborted).toBe(false);
   view.unmount();

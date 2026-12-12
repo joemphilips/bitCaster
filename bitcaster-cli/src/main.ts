@@ -392,7 +392,10 @@ function registerCommands(program: Command): void {
   registerOrderCommand(program)
   registerDaemonCommand(program)
   registerConfigCommand(program)
-  registerSignerCommands(program, { isDryRun: () => globalDryRun })
+  registerSignerCommands(program, {
+    isDryRun: () => globalDryRun,
+    engineUrl: () => globalEngineUrl,
+  })
 
   program
     .command('completion')

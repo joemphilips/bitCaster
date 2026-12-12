@@ -7,6 +7,7 @@ import { Link } from "react-router";
 import { X } from "lucide-react";
 import type { PriceChartRender } from "./PriceChartCanvas";
 import { confirmedPriceAtOrBefore } from "@/lib/priceHistory";
+import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
 import { usePublicCommentProfiles } from "@/lib/usePublicCommentProfiles";
 import type { ChartTimeframe } from "@/types/market-detail";
 import { CopyNpubButton } from "@/components/shared/CopyNpubButton";
@@ -121,9 +122,8 @@ export function PriceChartAnnotations({
     document.addEventListener("pointermove", onPointerMove, true);
     return () => document.removeEventListener("pointermove", onPointerMove, true);
   }, []);
-  const activeGroup = commentGroupResult.groups.find((group) => group.id === activeCommentGroupId);
   const authorProfiles = usePublicCommentProfiles(
-    activeGroup?.comments.map((comment) => comment.userId) ?? [],
+    commentGroupResult.groups.flatMap((group) => group.comments.map((comment) => comment.userId)),
   );
   const commentPlacement = useMemo(() => {
     if (!xScale || !yScale || !plot) return { groups: [], overflowHeight: 0 };
@@ -431,6 +431,7 @@ export function PriceChartAnnotations({
               });
               const label = group.seriesLabel ? `${group.seriesLabel}: ${markerText}` : markerText;
               const expanded = activeCommentGroupId === group.id;
+              const author = group.comments[0].userId;
               const resting = commentMarkerPresentation(group.comments, plot?.width);
               const left = expanded ? commentPopoverLeft : group.left;
               const top = expanded ? commentPopoverTop : group.top;
@@ -533,6 +534,14 @@ export function PriceChartAnnotations({
                         activateCommentMarker(group, event.currentTarget, "pin");
                       }}
                     >
+                      {commentAuthorNpub(author) && (
+                        <DefaultProfileIcon
+                          pubkey={author}
+                          picture={authorProfiles.get(author)?.avatar}
+                          alt=""
+                          className="mr-1 h-4 w-4 shrink-0 rounded-full"
+                        />
+                      )}
                       <span
                         data-testid="price-chart-comment-preview"
                         data-user-content

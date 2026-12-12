@@ -78,8 +78,8 @@ that amount, the largest first. The chat is directly below **Trade**. See
 ## Oracle profile pages
 
 Select the oracle in the market header to open its profile page. The page
-shows what the selected Nostr relays return for this key: the banner, the
-picture, the name, the description, and the follow count. Then it lists the
+gets the banner, name, description and follow count from the selected
+Nostr relays. It gets the picture from bitCaster. Then it lists the
 markets created by this user, and after them the latest notes. A NIP-05
 address appears only when its domain confirms that the address belongs to
 this key.
@@ -98,15 +98,19 @@ Settings.
 The selected relays also receive the key of each profile that you open.
 The bitCaster engine also receives the key to list the markets created by it.
 Primal runs one of the default relays. On this page, the setting stops only
-the indexer request, not the relay requests. The browser loads the images and the NIP-05
-check from the hosts that the profile names. It contacts no host for a PNG,
-JPEG, GIF, WebP, or SVG picture that the profile embeds as a `data:` URI. The
-page does not show other `data:` content. The relays, the indexer and
+the indexer request. The browser contacts the hosts for the banner
+and the NIP-05 check directly. The relays, the indexer and
 these hosts see your IP address and the profile that you open. A long
 history and real followers help you judge the identity. They do not prove
 that a result is true.
 
 ## Nostr profile pictures and relays
+
+bitCaster supplies names and pictures for comments, chat, charts and market headers.
+The relay selection and **Profile indexer** do not affect these requests.
+bitCaster sees your IP address and the requested keys. The browser does not
+contact picture hosts or relays for these requests. If a picture fails, the
+default icon stays visible. A short npub replaces a missing name.
 
 Choose **Choose image**, or drop one image into the picture area. JPEG, PNG, and
 WebP files can contain up to 5 MiB and 16 million pixels. The browser reduces each
@@ -114,7 +118,7 @@ side to at most 1024 pixels and re-encodes the image without its original metada
 The upload goes to the public nostr.build service with your Nostr signer.
 Uploading does not publish the profile. Choose **Save profile** to publish its URL.
 You can still enter an existing HTTPS image URL instead.
-The card also shows a PNG, JPEG, GIF, WebP, or SVG picture that the profile
+Your profile card also shows a PNG, JPEG, GIF, WebP, or SVG picture that the profile
 embeds as a `data:` URI. Other `data:` content does not appear.
 
 The card, the editor, and **Save profile** read your profile from the selected
@@ -131,7 +135,8 @@ If publication succeeds but local retention fails, the app reports both facts.
 After a successful durable save, this client preserves that metadata when a
 later relay reply is older. This does not prevent concurrent edits on other devices.
 Profile names and NIP-05 address claims are not proof of identity.
-The app publishes the profile only to your saved relays. An empty relay list is an
+The app publishes to your saved relays. After a save, the app and CLI also
+send the signed profile to bitCaster. An empty relay list is an
 explicit opt-out from Nostr relay traffic: the app then reads no index relay and no
 relay list, and it uses no fallback relays.
 Liked markets and other preferences are not a backup of wallet funds.

@@ -4,6 +4,7 @@ import { Command } from 'commander'
 import { printDryRun } from './dryRunPolicy.ts'
 
 interface SignerCommandContext {
+  readonly engineUrl: () => string | undefined
   readonly isDryRun: () => boolean
 }
 
@@ -49,7 +50,7 @@ export function registerSignerCommands(program: Command, context: SignerCommandC
       if (context.isDryRun()) return printDryRun('signer.profile.edit', validated)
       const { editNativeSignerProfile } =
         await import('@bitcaster-market/daemon/nativeSignerProfile')
-      const result = await editNativeSignerProfile(validated)
+      const result = await editNativeSignerProfile(validated, { engineUrl: context.engineUrl() })
       print(result)
       switch (result.status) {
         case 'saved':
