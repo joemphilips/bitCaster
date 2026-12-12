@@ -33,12 +33,12 @@ beforeEach(async () => {
 });
 
 describe("PendingWalletMelts", () => {
-  it("shows an unsettled Lightning payment of the active wallet", () => {
+  it("shows an unsettled withdrawal of the active wallet", () => {
     mocks.inProgress = true;
     render(<PendingWalletMelts />);
 
     expect(screen.getByRole("status")).toHaveTextContent(
-      "A Lightning payment is in progress. Its funds stay reserved until the mint confirms the result.",
+      "A withdrawal is in progress. Its funds stay reserved until the mint confirms the result.",
     );
     expect(mocks.hasBrowserWalletMeltInProgress).toHaveBeenCalledWith(
       browserWalletScopeIdFromMnemonic(MNEMONIC),

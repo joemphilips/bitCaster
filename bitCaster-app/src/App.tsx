@@ -39,7 +39,10 @@ import {
   recoverBrowserDurableBolt11MintQuotesInPass,
   watchPendingBrowserDurableBolt11MintQuotes,
 } from "@/lib/browserDurableBolt11MintQuote";
-import { recoverBrowserDurableWalletMeltsInPass } from "@/lib/browserDurableWalletMelt";
+import {
+  recoverBrowserDurableWalletMeltsInPass,
+  walletMeltRecoveryDelayMs,
+} from "@/lib/browserDurableWalletMelt";
 import { startNip17Listener, stopNip17Listener } from "@/lib/nip17-listener";
 import { effectiveRelayUrls } from "@/lib/relayDefaults";
 import { refreshMintInfoWithoutActivating, userAddAndSelectMint } from "@/lib/walletOps";
@@ -62,8 +65,6 @@ import { NostrLogoutConfirmModal } from "@/components/shared/NostrLogoutConfirmM
 import { SecretBackupDialogs } from "@/components/shared/SecretBackupDialogs";
 import { LoginModal } from "@/components/login/LoginModal";
 import { useLoginDialogStore } from "@/stores/loginDialog";
-
-const RANGE_RECOVERY_RETRY_MS = 15_000;
 
 /**
  * Paths that render full-window wizards without the app shell. Keeping
@@ -294,12 +295,21 @@ function AppRoutes() {
     let running = false;
     let rerunRequested = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const schedule = () => {
-      if (cancelled || timer !== undefined) return;
+    let timerDueAt = 0;
+    // A shorter delay replaces a later timer, so an unsettled melt never waits for the slow
+    // on-chain cadence.
+    const schedule = (delayMs: number) => {
+      if (cancelled) return;
+      const dueAt = Date.now() + delayMs;
+      if (timer !== undefined) {
+        if (dueAt >= timerDueAt) return;
+        clearTimeout(timer);
+      }
+      timerDueAt = dueAt;
       timer = setTimeout(() => {
         timer = undefined;
         void runPass();
-      }, RANGE_RECOVERY_RETRY_MS);
+      }, delayMs);
     };
     const runPass = async () => {
       if (running) {
@@ -307,7 +317,7 @@ function AppRoutes() {
         return;
       }
       running = true;
-      let retryRequired = false;
+      const waiting = { pending: 0, waitingOnchain: 0 };
       try {
         do {
           rerunRequested = false;
@@ -326,16 +336,18 @@ function AppRoutes() {
                   walletMnemonic,
                 )) as import("@/lib/browserDurableWalletMelt").BrowserDurableWalletMeltWallet,
             });
-            retryRequired ||= result.pending > 0;
+            waiting.pending += result.pending;
+            waiting.waitingOnchain += result.waitingOnchain;
             cursor = result.nextCursor;
             hasMore = result.hasMore;
           } while (!cancelled && hasMore);
         } while (!cancelled && rerunRequested);
       } catch {
-        retryRequired = true;
+        waiting.pending += 1;
       } finally {
         running = false;
-        if (retryRequired) schedule();
+        const delayMs = walletMeltRecoveryDelayMs(waiting);
+        if (delayMs !== null) schedule(delayMs);
         if (rerunRequested && !cancelled) {
           rerunRequested = false;
           void runPass();

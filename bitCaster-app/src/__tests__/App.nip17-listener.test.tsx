@@ -111,7 +111,9 @@ vi.mock("@/lib/browserDurableBolt11MintQuote", () => ({
   recoverBrowserDurableBolt11MintQuotesInPass: mocks.recoverBolt11,
   watchPendingBrowserDurableBolt11MintQuotes: mocks.watchBolt11,
 }));
-vi.mock("@/lib/browserDurableWalletMelt", () => ({
+// The recovery schedule is the real one.
+vi.mock("@/lib/browserDurableWalletMelt", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/browserDurableWalletMelt")>()),
   recoverBrowserDurableWalletMeltsInPass: mocks.recoverMelts,
 }));
 
@@ -128,7 +130,7 @@ beforeEach(() => {
   mocks.watchBolt11.mockReset().mockReturnValue(mocks.stopWatchingBolt11);
   mocks.recoverMelts
     .mockReset()
-    .mockResolvedValue({ pending: 0, nextCursor: null, hasMore: false });
+    .mockResolvedValue({ pending: 0, waitingOnchain: 0, nextCursor: null, hasMore: false });
 });
 
 describe("App NIP-17 listener lifecycle", () => {
@@ -205,6 +207,25 @@ describe("App NIP-17 listener lifecycle", () => {
 
     view.unmount();
     expect(mocks.stopWatchingBolt11).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("App wallet melt recovery schedule", () => {
+  it.each([
+    ["an on-chain withdrawal waits for confirmations", { pending: 0, waitingOnchain: 1 }, 120_000],
+    ["a melt has no final result", { pending: 1, waitingOnchain: 1 }, 15_000],
+  ] as const)("schedules the next pass when %s", async (_case, counts, delayMs) => {
+    const timeouts = vi.spyOn(globalThis, "setTimeout");
+    try {
+      mocks.recoverMelts.mockResolvedValue({ ...counts, nextCursor: null, hasMore: false });
+      render(<App />);
+      await waitFor(() => expect(mocks.recoverMelts).toHaveBeenCalledOnce());
+      const delays = () => timeouts.mock.calls.map(([, ms]) => ms);
+      await waitFor(() => expect(delays()).toContain(delayMs));
+      expect(delays()).not.toContain(delayMs === 15_000 ? 120_000 : 15_000);
+    } finally {
+      timeouts.mockRestore();
+    }
   });
 });
 

@@ -13,6 +13,7 @@ import {
   type MeltPreview,
   type OperationCounters,
   type MeltQuoteBaseResponse,
+  type MeltQuoteOnchainResponse,
   type MeltQuoteResponse,
   type OutputDataLike,
   type Proof,
@@ -22,8 +23,12 @@ import {
   DurableWalletMeltForeignQuoteError,
   DurableWalletMeltUnsettledError,
   runDurableWalletMeltOperation,
+  runDurableWalletOnchainMeltOperation,
+  type DurableWalletMeltExecutionInput,
+  type DurableWalletMeltRequestOptions,
   type DurableWalletMeltUnpaidReason,
 } from "@bitcaster/client-sdk/durableWalletMelt";
+import { checkOnchainMeltQuote } from "@bitcaster/client-sdk/onchainWithdrawalInput";
 import {
   assertDurableCustodyMintOperationAuthority,
   prepareDurableCustodyMintOperationAuthority,
@@ -62,6 +67,7 @@ import {
 import { assertNewWalletOperationFits } from "@bitcaster/client-sdk/walletOperationSize";
 import { localizedWalletOperationRefusal } from "./walletOperationRefusal";
 import { recordLightningWithdrawalActivity } from "./withdrawalActivity";
+import { WalletUserError } from "./walletOperationError";
 import { db, type BitcasterDB, type StoredProof } from "../stores/proof-db";
 
 const SCOPE_LEASE_MS = 10 * 60 * 1_000;
@@ -73,8 +79,24 @@ type BrowserMeltOperationSnapshot = NonNullable<
   Awaited<ReturnType<BrowserDurableCustodyAdapter["readOperationSnapshot"]>>
 >;
 
+/** The quote and request of one melt. */
+interface BrowserMeltPlan {
+  readonly method: DurableWalletMeltOperation["preview"]["method"];
+  readonly quote: { readonly quote: string; readonly amount: Amount };
+  /** The fee bound of the proof selection. */
+  readonly feeReserve: Amount;
+  /** NUT-30 `fee_index` of an on-chain melt. */
+  readonly feeIndex: number | undefined;
+  /** The paid BOLT11 invoice for the activity row. */
+  readonly invoice: string | null;
+}
+
+type BrowserMeltRunInput = Omit<BrowserDurableWalletMeltInput, "quote"> & {
+  readonly plan: BrowserMeltPlan;
+};
+
 interface BrowserMeltProtocolInput {
-  readonly input: BrowserDurableWalletMeltInput;
+  readonly input: BrowserMeltRunInput;
   readonly scope: ReturnType<typeof browserWalletScope>;
   readonly adapter: BrowserDurableCustodyAdapter;
   readonly owner: DurableCustodyOwnerAuthorization;
@@ -91,19 +113,24 @@ export interface BrowserDurableWalletMeltWallet {
   ): { readonly send: Proof[] };
   prepareMelt(
     method: string,
-    quote: MeltQuoteResponse,
+    quote: Pick<MeltQuoteResponse, "quote" | "amount">,
     proofs: Proof[],
     config?: { keysetId: string; onCountersReserved: (range: OperationCounters) => void },
-  ): Promise<MeltPreview<MeltQuoteResponse>>;
+  ): Promise<MeltPreview<Pick<MeltQuoteResponse, "quote" | "amount">>>;
+  /** `options` are the saved request options, for example the NUT-30 `fee_index`. */
   completeMelt(
     preview: MeltPreview<Pick<MeltQuoteResponse, "quote">>,
-  ): Promise<{ quote: { quote: string; state: string }; change: Proof[] }>;
+    privkey?: undefined,
+    options?: DurableWalletMeltRequestOptions,
+  ): Promise<{ quote: { quote: string; state: string; outpoint?: unknown }; change: Proof[] }>;
+  /** For the method `onchain`, the answer has the NUT-30 `outpoint`. */
   checkMeltQuote(
     method: string,
     quote: string,
   ): Promise<
     Pick<MeltQuoteBaseResponse, "quote" | "state"> & {
       change?: SerializedBlindedSignature[];
+      outpoint?: unknown;
     }
   >;
   createMeltChangeProofs(
@@ -154,25 +181,157 @@ export type BrowserDurableWalletMeltResult =
       readonly change: readonly [];
     };
 
+/** An on-chain withdrawal checked by `checkOnchainMeltQuote` before it is stored. */
+export interface BrowserDurableWalletOnchainMeltInput extends Omit<
+  BrowserDurableWalletMeltInput,
+  "quote"
+> {
+  readonly quote: MeltQuoteOnchainResponse;
+  readonly address: string;
+  readonly amountMsat: number;
+  readonly feeIndex: number;
+  /** The fee reserve that the user saw before the confirmation. */
+  readonly shownFeeReserveMsat: number;
+}
+
+/**
+ * An on-chain melt can wait hours for its confirmations. A pending result
+ * keeps the reservation. `outpoint` is `txid:vout` once the mint broadcasts.
+ */
+export type BrowserDurableWalletOnchainMeltResult =
+  | { readonly state: "paid"; readonly change: readonly Proof[] }
+  | { readonly state: "unpaid"; readonly unpaidReason: DurableWalletMeltUnpaidReason }
+  | { readonly state: "pending"; readonly outpoint: string | null };
+
 export async function meltBrowserDurableWallet(
   input: BrowserDurableWalletMeltInput,
 ): Promise<BrowserDurableWalletMeltResult> {
   if (input.quote.unit !== "msat") throw new Error(PRODUCT_MSAT_ERROR);
+  const { quote, ...rest } = input;
+  const result = await runBrowserMelt({
+    ...rest,
+    plan: {
+      method: "bolt11",
+      quote: { quote: quote.quote, amount: Amount.from(quote.amount) },
+      feeReserve: Amount.from(quote.fee_reserve),
+      feeIndex: undefined,
+      invoice: quote.request,
+    },
+  });
+  switch (result.state) {
+    case "paid":
+      return { paid: true, change: result.change };
+    case "unpaid":
+      return { paid: false, unpaidReason: result.unpaidReason, change: [] };
+    case "pending":
+      // The BOLT11 runner reports a pending payment as unsettled.
+      throw new DurableWalletMeltUnsettledError("wallet melt remains pending");
+    default:
+      return assertNever(result);
+  }
+}
+
+/**
+ * Store and send one NUT-30 on-chain melt. The operation stores the quote ID
+ * and `fee_index` that `checkOnchainMeltQuote` accepted, and the proof
+ * selection covers the fee reserve that the user saw.
+ */
+export async function meltBrowserDurableWalletOnchain(
+  input: BrowserDurableWalletOnchainMeltInput,
+): Promise<BrowserDurableWalletOnchainMeltResult> {
+  const { quote, address, amountMsat, feeIndex, shownFeeReserveMsat, ...rest } = input;
+  const checked = checkOnchainMeltQuote(quote, { address, amountMsat, feeIndex });
+  if (checked.feeReserveMsat !== shownFeeReserveMsat) {
+    throw new Error("browser wallet melt fee reserve differs from the shown fee");
+  }
+  return runBrowserMelt({
+    ...rest,
+    plan: {
+      method: "onchain",
+      quote: { quote: quote.quote, amount: Amount.from(amountMsat) },
+      feeReserve: Amount.from(checked.feeReserveMsat),
+      feeIndex: checked.feeIndex,
+      invoice: null,
+    },
+  });
+}
+
+/**
+ * Read the stored on-chain melt of this quote again, after the user confirmed
+ * it. This never stores a new melt: a released melt stays released.
+ */
+export async function checkBrowserDurableWalletOnchainMelt(input: {
+  readonly mintUrl: string;
+  readonly quote: Pick<MeltQuoteOnchainResponse, "quote" | "amount">;
+  readonly wallet: BrowserDurableWalletMeltWallet;
+  readonly context: BrowserDurableWalletMeltContext;
+}): Promise<BrowserDurableWalletOnchainMeltResult> {
+  const scope = browserWalletScope(input.context.seed);
+  const adapter = new BrowserDurableCustodyAdapter(input.context.database ?? db);
+  return withMeltOwner(input.context, scope, adapter, async (owner, now) => {
+    input.context.requireCapturedProfile();
+    const snapshot = await latestMeltAttempt(
+      adapter,
+      scope,
+      meltOperationKey(input.mintUrl, input.quote),
+    );
+    const operation = meltOperationFromSnapshot(snapshot.record, snapshot.artifacts);
+    if (operation.preview.method !== "onchain") {
+      throw new Error("browser wallet melt is not on-chain");
+    }
+    return pendingOnFailure(() =>
+      runMeltProtocolWithSnapshot(
+        {
+          input: {
+            mintUrl: operation.mintUrl,
+            proofs: [],
+            wallet: input.wallet,
+            context: input.context,
+            plan: persistedMeltPlan(operation),
+          },
+          scope,
+          adapter,
+          owner,
+          now,
+          snapshot,
+          operation,
+        },
+        "recover",
+      ),
+    );
+  });
+}
+
+async function runBrowserMelt(
+  input: BrowserMeltRunInput,
+): Promise<BrowserDurableWalletOnchainMeltResult> {
   input = {
     ...input,
     context: Object.create(input.context, { seed: { value: input.context.seed.slice() } }),
   };
   const scope = browserWalletScope(input.context.seed);
   const adapter = new BrowserDurableCustodyAdapter(input.context.database ?? db);
-  const now = input.context.now ?? Date.now;
-  const randomId = input.context.randomId ?? (() => crypto.randomUUID());
+  return withMeltOwner(input.context, scope, adapter, (owner, now) =>
+    runMeltWithOwner(input, scope, adapter, owner, now),
+  );
+}
+
+/** Run `action` as the custody owner of the scope, inside the wallet profile lock. */
+async function withMeltOwner<T>(
+  context: BrowserDurableWalletMeltContext,
+  scope: ReturnType<typeof browserWalletScope>,
+  adapter: BrowserDurableCustodyAdapter,
+  action: (owner: DurableCustodyOwnerAuthorization, now: () => number) => Promise<T>,
+): Promise<T> {
+  const now = context.now ?? Date.now;
+  const randomId = context.randomId ?? (() => crypto.randomUUID());
   return withWalletProfileLock(
     scope.scopeId,
     async () => {
       const owner = await claimOwner(adapter, scope, now, randomId);
       let actionFailed = false;
       try {
-        return await runMeltWithOwner(input, scope, adapter, owner, now);
+        return await action(owner, now);
       } catch (error) {
         actionFailed = true;
         throw error;
@@ -186,7 +345,7 @@ export async function meltBrowserDurableWallet(
         }
       }
     },
-    input.context.lockManager,
+    context.lockManager,
   );
 }
 
@@ -234,7 +393,29 @@ export async function hasBrowserWalletMeltInProgress(
   return inProgress !== undefined;
 }
 
-/** Resume one bounded page of persisted wallet melts after a reload. */
+/** The next recovery pass after a melt without a final result. */
+const WALLET_MELT_RECOVERY_RETRY_MS = 15_000;
+/** An on-chain melt waits for blocks, about 10 minutes each. Its reads can be rare. */
+const ONCHAIN_MELT_RECOVERY_RETRY_MS = 120_000;
+
+/**
+ * The delay of the next recovery pass, or null when no melt waits. An on-chain
+ * melt that waits for confirmations is read less often. The open withdrawal
+ * view reads it every 30 seconds.
+ */
+export function walletMeltRecoveryDelayMs(result: {
+  readonly pending: number;
+  readonly waitingOnchain: number;
+}): number | null {
+  if (result.pending > 0) return WALLET_MELT_RECOVERY_RETRY_MS;
+  return result.waitingOnchain > 0 ? ONCHAIN_MELT_RECOVERY_RETRY_MS : null;
+}
+
+/**
+ * Resume one bounded page of persisted wallet melts after a reload.
+ * `pending` counts melts without a final result. `waitingOnchain` counts the
+ * on-chain melts that the mint reports PENDING.
+ */
 export async function recoverBrowserDurableWalletMeltsInPass(input: {
   readonly walletForMint: (
     mintUrl: string,
@@ -242,7 +423,12 @@ export async function recoverBrowserDurableWalletMeltsInPass(input: {
   ) => Promise<BrowserDurableWalletMeltWallet>;
   readonly context: BrowserDurableWalletMeltContext;
   readonly cursor?: string | null;
-}): Promise<{ pending: number; hasMore: boolean; nextCursor: string | null }> {
+}): Promise<{
+  pending: number;
+  waitingOnchain: number;
+  hasMore: boolean;
+  nextCursor: string | null;
+}> {
   const scope = browserWalletScope(input.context.seed);
   const adapter = new BrowserDurableCustodyAdapter(input.context.database ?? db);
   const now = input.context.now ?? Date.now;
@@ -253,6 +439,7 @@ export async function recoverBrowserDurableWalletMeltsInPass(input: {
     limit: RECOVERY_PAGE_LIMIT,
   });
   let pending = 0;
+  let waitingOnchain = 0;
   await withWalletProfileLock(
     scope.scopeId,
     async () => {
@@ -272,14 +459,14 @@ export async function recoverBrowserDurableWalletMeltsInPass(input: {
             const operation = meltOperationFromSnapshot(snapshot.record, snapshot.artifacts);
             const wallet = await input.walletForMint(operation.mintUrl, "msat");
             input.context.requireCapturedProfile();
-            await runMeltProtocolWithSnapshot(
+            const result = await runMeltProtocolWithSnapshot(
               {
                 input: {
-                  quote: persistedMeltQuote(operation),
                   mintUrl: operation.mintUrl,
                   proofs: [],
                   wallet,
                   context: input.context,
+                  plan: persistedMeltPlan(operation),
                 },
                 scope,
                 adapter,
@@ -291,6 +478,8 @@ export async function recoverBrowserDurableWalletMeltsInPass(input: {
               "recover",
             );
             input.context.requireCapturedProfile();
+            // An on-chain payment that waits for its confirmations is read again later.
+            if (result.state === "pending") waitingOnchain += 1;
           } catch {
             pending += 1;
           }
@@ -310,20 +499,21 @@ export async function recoverBrowserDurableWalletMeltsInPass(input: {
   );
   return {
     pending,
+    waitingOnchain,
     hasMore: page.nextCursor !== null,
     nextCursor: page.nextCursor,
   };
 }
 
 async function runMeltWithOwner(
-  input: BrowserDurableWalletMeltInput,
+  input: BrowserMeltRunInput,
   scope: ReturnType<typeof browserWalletScope>,
   adapter: BrowserDurableCustodyAdapter,
   owner: DurableCustodyOwnerAuthorization,
   now: () => number,
-): Promise<BrowserDurableWalletMeltResult> {
+): Promise<BrowserDurableWalletOnchainMeltResult> {
   input.context.requireCapturedProfile();
-  const operationKey = meltOperationKey(input.mintUrl, input.quote);
+  const operationKey = meltOperationKey(input.mintUrl, input.plan.quote);
   let operationId = operationKey;
   let snapshot = await pendingOnFailure(() => readMeltSnapshot(adapter, scope, operationId));
   if (snapshot?.record.operation.state === "aborted") {
@@ -344,7 +534,7 @@ async function runMeltWithOwner(
     const selected = input.wallet.getKeyset();
     const hasChange =
       canonicalProofs.reduce((sum, proof) => sum + Amount.from(proof.amount).toBigInt(), 0n) >
-      Amount.from(input.quote.amount).toBigInt();
+      input.plan.quote.amount.toBigInt();
     const pinned = {
       id: selected.id,
       unit: selected.unit,
@@ -406,13 +596,18 @@ async function runMeltWithOwner(
       }
       let callbacks = 0;
       let reserved: OperationCounters | undefined;
-      const preview = await wallet.prepareMelt("bolt11", input.quote, canonicalProofs, {
-        keysetId: pinned.id,
-        onCountersReserved: (range) => {
-          callbacks += 1;
-          reserved = range;
+      const preview = await wallet.prepareMelt(
+        input.plan.method,
+        input.plan.quote,
+        canonicalProofs,
+        {
+          keysetId: pinned.id,
+          onCountersReserved: (range) => {
+            callbacks += 1;
+            reserved = range;
+          },
         },
-      });
+      );
       const allocations = transcript?.allocations() ?? [];
       const allocation = allocations[0];
       if (
@@ -442,6 +637,7 @@ async function runMeltWithOwner(
         mintUrl: input.mintUrl,
         unit: "msat",
         preview,
+        ...(input.plan.feeIndex === undefined ? {} : { feeIndex: input.plan.feeIndex }),
       });
       const binding = createMeltBinding(scope, operation, wallet);
       await input.context.observePrepared?.(structuredClone(operation));
@@ -481,6 +677,7 @@ async function runMeltWithOwner(
     }
   }
   if (snapshot === null) throw new Error("browser wallet melt operation was not persisted");
+  if (recover) assertSavedFeeChoice(snapshot, input.plan);
 
   const persisted = snapshot;
   return pendingOnFailure(async () => {
@@ -490,6 +687,18 @@ async function runMeltWithOwner(
       recover ? "recover" : "execute",
     );
   });
+}
+
+/**
+ * A stored attempt keeps the fee option that it saved. A different choice for
+ * the same quote is refused before any request, and the reservation stays.
+ */
+function assertSavedFeeChoice(snapshot: BrowserMeltOperationSnapshot, plan: BrowserMeltPlan): void {
+  if (plan.feeIndex === undefined) return;
+  const saved = meltOperationFromSnapshot(snapshot.record, snapshot.artifacts);
+  if (saved.preview.requestOptions.extraPayload.fee_index !== plan.feeIndex) {
+    throw new WalletUserError("deposit.onchainWithdrawal.feeChanged");
+  }
 }
 
 function assertSavedMeltSelection(
@@ -508,7 +717,7 @@ function assertSavedMeltSelection(
 }
 
 async function persistMeltPreparation(input: {
-  input: BrowserDurableWalletMeltInput;
+  input: BrowserMeltRunInput;
   scope: ReturnType<typeof browserWalletScope>;
   adapter: BrowserDurableCustodyAdapter;
   owner: DurableCustodyOwnerAuthorization;
@@ -601,10 +810,15 @@ async function persistMeltPreparation(input: {
 async function runMeltProtocolWithSnapshot(
   input: BrowserMeltProtocolInput,
   mode: "execute" | "recover",
-): Promise<BrowserDurableWalletMeltResult> {
+): Promise<BrowserDurableWalletOnchainMeltResult> {
   input.input.context.requireCapturedProfile();
   const { scope, adapter, owner, now, operation } = input;
   const snapshot = input.snapshot;
+  // A released melt is over. Its saved request must not go out again, also
+  // when a recovery page was read before the release.
+  if (mode === "recover" && snapshot.record.operation.state === "aborted") {
+    return { state: "unpaid", unpaidReason: "payment-failed" };
+  }
   const requireOwnedOperation = async () => {
     input.input.context.requireCapturedProfile();
     await adapter.transact(
@@ -622,7 +836,7 @@ async function runMeltProtocolWithSnapshot(
     );
     input.input.context.requireCapturedProfile();
   };
-  const result = await runDurableWalletMeltOperation({
+  const run: DurableWalletMeltExecutionInput = {
     mode,
     operation,
     resultState: snapshot.record.operation.result.state,
@@ -630,9 +844,9 @@ async function runMeltProtocolWithSnapshot(
       ? {}
       : { statusWatch: { onPending: input.input.onPending } }),
     transport: {
-      completeMelt: async (preview) => {
+      completeMelt: async (preview, options) => {
         await requireOwnedOperation();
-        const response = await input.input.wallet.completeMelt(preview);
+        const response = await input.input.wallet.completeMelt(preview, undefined, options);
         input.input.context.requireCapturedProfile();
         return response;
       },
@@ -674,27 +888,56 @@ async function runMeltProtocolWithSnapshot(
       releaseUnpaidReservation: () =>
         releaseUnpaidMelt({ scope, adapter, owner, now, record: snapshot.record }),
     },
-  });
-  switch (result.state) {
-    case "paid":
+  };
+  switch (operation.preview.method) {
+    case "bolt11": {
+      const result = await runDurableWalletMeltOperation(run);
+      if (result.state === "unpaid") return { state: "unpaid", unpaidReason: result.unpaidReason };
       // Execute and recovery both reach this point. The row is keyed by the
       // durable melt, so a payment that settles late is recorded once.
       recordLightningWithdrawalActivity({
         walletId: scope.walletId,
         operationKey: persistedMeltOperationKey(operation),
         amountMsat: Number(operation.preview.quote.amount),
-        invoice: mode === "execute" ? input.input.quote.request : null,
+        invoice: mode === "execute" ? input.input.plan.invoice : null,
       });
-      return { paid: true, change: result.proofs };
-    case "unpaid":
-      return { paid: false, unpaidReason: result.unpaidReason, change: [] };
+      return { state: "paid", change: result.proofs };
+    }
+    case "onchain": {
+      // The caller holds the wallet profile lock, so no other runner changes the fact now.
+      const database = input.input.context.database ?? db;
+      const seen = { scopeId: scope.scopeId, operationId: snapshot.record.operation.operationId };
+      const pendingSeen =
+        (await database.walletMeltPendingSeen.get([seen.scopeId, seen.operationId])) !== undefined;
+      const result = await runDurableWalletOnchainMeltOperation({
+        ...run,
+        pendingSeen,
+        store: {
+          ...run.store,
+          recordPendingSeen: async () => {
+            input.input.context.requireCapturedProfile();
+            await database.walletMeltPendingSeen.put(seen);
+          },
+        },
+      });
+      switch (result.state) {
+        case "paid":
+          return { state: "paid", change: result.proofs };
+        case "unpaid":
+          return { state: "unpaid", unpaidReason: result.unpaidReason };
+        case "pending":
+          return { state: "pending", outpoint: result.outpoint };
+        default:
+          return assertNever(result);
+      }
+    }
     default:
-      return assertNever(result);
+      return assertNever(operation.preview.method);
   }
 }
 
 async function stageAndApplyMeltChange(input: {
-  input: BrowserDurableWalletMeltInput;
+  input: BrowserMeltRunInput;
   scope: ReturnType<typeof browserWalletScope>;
   adapter: BrowserDurableCustodyAdapter;
   owner: DurableCustodyOwnerAuthorization;
@@ -740,7 +983,7 @@ async function stageAndApplyMeltChange(input: {
 async function canonicalMeltProofs(
   adapter: BrowserDurableCustodyAdapter,
   scope: ReturnType<typeof browserWalletScope>,
-  input: BrowserDurableWalletMeltInput,
+  input: BrowserMeltRunInput,
 ): Promise<Proof[]> {
   return Promise.all(
     input.proofs.map(async (candidate) => {
@@ -770,14 +1013,17 @@ async function canonicalMeltProofs(
   );
 }
 
-/** Pay with the proofs that the invoice needs. The rest of the wallet stays selectable. */
-function selectMeltProofs(input: BrowserDurableWalletMeltInput, proofs: Proof[]): Proof[] {
-  const target = Amount.from(input.quote.amount).add(Amount.from(input.quote.fee_reserve));
+/**
+ * Pay with the proofs that the amount and the fee reserve need, with their
+ * input fee. The rest of the wallet stays selectable.
+ */
+function selectMeltProofs(input: BrowserMeltRunInput, proofs: Proof[]): Proof[] {
+  const target = input.plan.quote.amount.add(input.plan.feeReserve);
   const selected = input.wallet.selectProofsToSend(proofs, target, true).send;
   if (selected.length === 0) throw new Error("Not enough proofs to cover amount + fee");
   const overage = selected.reduce(
     (sum, proof) => sum + Amount.from(proof.amount).toBigInt(),
-    -Amount.from(input.quote.amount).toBigInt(),
+    -input.plan.quote.amount.toBigInt(),
   );
   // The mint returns an unused reserve in at most one blank output for each bit of the overage.
   try {
@@ -883,7 +1129,7 @@ async function meltPredecessorRows(
 }
 
 async function applyMeltResult(input: {
-  input: BrowserDurableWalletMeltInput;
+  input: BrowserMeltRunInput;
   scope: ReturnType<typeof browserWalletScope>;
   adapter: BrowserDurableCustodyAdapter;
   owner: DurableCustodyOwnerAuthorization;
@@ -977,7 +1223,7 @@ function toLegacyStoredProof(proof: Proof, mintUrl: string): StoredProof {
 }
 
 async function stageMeltResult(input: {
-  input: BrowserDurableWalletMeltInput;
+  input: BrowserMeltRunInput;
   scope: ReturnType<typeof browserWalletScope>;
   adapter: BrowserDurableCustodyAdapter;
   owner: DurableCustodyOwnerAuthorization;
@@ -1080,6 +1326,22 @@ async function readMeltSnapshot(
   return adapter.readOperationSnapshot(scope, browserCustodyOperationId(scope, operationId));
 }
 
+/** The last stored attempt of a melt. Only the last attempt can be other than released. */
+async function latestMeltAttempt(
+  adapter: BrowserDurableCustodyAdapter,
+  scope: ReturnType<typeof browserWalletScope>,
+  operationKey: string,
+): Promise<BrowserMeltOperationSnapshot> {
+  let latest = await readMeltSnapshot(adapter, scope, operationKey);
+  if (latest === null) throw new Error("browser wallet melt operation is missing");
+  for (let ordinal = 1; latest.record.operation.state === "aborted"; ordinal += 1) {
+    const next = await readMeltSnapshot(adapter, scope, `${operationKey}:${ordinal}`);
+    if (next === null) break;
+    latest = next;
+  }
+  return latest;
+}
+
 async function selectMeltAttempt(
   adapter: BrowserDurableCustodyAdapter,
   scope: ReturnType<typeof browserWalletScope>,
@@ -1174,7 +1436,10 @@ function requiredArtifact(
   return artifact as ReturnType<typeof prepareDurableCustodyExactArtifact>;
 }
 
-function meltOperationKey(mintUrl: string, quote: MeltQuoteResponse): string {
+function meltOperationKey(
+  mintUrl: string,
+  quote: Pick<MeltQuoteResponse, "quote" | "amount">,
+): string {
   return `wallet-melt:${deriveDurableCustodyArtifactFingerprint({
     mintUrl,
     unit: "msat",
@@ -1190,16 +1455,17 @@ function persistedMeltOperationKey(operation: DurableWalletMeltOperation): strin
   })}`;
 }
 
-function persistedMeltQuote(operation: DurableWalletMeltOperation): MeltQuoteResponse {
+/** Recovery runs the saved request. It selects no proofs and records no invoice. */
+function persistedMeltPlan(operation: DurableWalletMeltOperation): BrowserMeltPlan {
   return {
-    quote: operation.preview.quote.quote,
-    amount: Amount.from(operation.preview.quote.amount),
-    unit: "msat",
-    state: "UNPAID",
-    expiry: Number.MAX_SAFE_INTEGER,
-    request: "persisted-wallet-melt",
-    fee_reserve: Amount.from(0),
-    payment_preimage: null,
+    method: operation.preview.method,
+    quote: {
+      quote: operation.preview.quote.quote,
+      amount: Amount.from(operation.preview.quote.amount),
+    },
+    feeReserve: Amount.from(0),
+    feeIndex: undefined,
+    invoice: null,
   };
 }
 

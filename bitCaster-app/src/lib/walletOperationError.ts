@@ -14,6 +14,7 @@ export type WalletUserMessageKey =
   | "wallet.previousTokenPending"
   | "wallet.previousSendUnfinished"
   | "deposit.tooManyProofsAmount"
+  | "deposit.onchainWithdrawal.feeChanged"
   | "mintLimits.withdrawal.refused";
 
 /** A wallet refusal with a fixed, translated user message. */

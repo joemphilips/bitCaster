@@ -90,6 +90,7 @@ export function DepositWithdraw(props: DepositWithdrawProps) {
           onPaste={props.onPaste}
           onScanQR={props.onScanQR}
           onClose={props.onClose}
+          onchain={props.onchainWithdrawal ?? null}
         />
       );
 

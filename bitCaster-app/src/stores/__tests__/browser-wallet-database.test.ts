@@ -35,6 +35,7 @@ const currentTableNames = [
   "mintQuotes",
   "onchainMintQuotes",
   "nut20QuoteKeyCounters",
+  "walletMeltPendingSeen",
   "outgoingCashuTransferAdmissions",
   "outgoingCashuTransfers",
   "marketFundingHeads",
@@ -58,6 +59,7 @@ describe("browser wallet databases", () => {
     // The scope rows are few. The SDK selects the rows of one mint, so no second index is stored.
     expect(db.onchainMintQuotes.schema.indexes).toEqual([]);
     expect(db.nut20QuoteKeyCounters.schema.primKey.keyPath).toBe("scopeId");
+    expect(db.walletMeltPendingSeen.schema.primKey.keyPath).toEqual(["scopeId", "operationId"]);
     expect(db.custodyProofs.schema.primKey.keyPath).toEqual(["scopeId", "proofId"]);
     expect(db.custodyProofs.schema.idxByName["[scopeId+selectability+proofId]"]).toBeDefined();
     expect(
@@ -191,7 +193,7 @@ describe("browser wallet databases", () => {
     }
   });
 
-  it("adds the on-chain quote tables to a version 23 database and keeps every row", async () => {
+  it("adds the on-chain tables to a version 23 database and keeps every row", async () => {
     const name = `bitcaster-wallet-v23-upgrade-${crypto.randomUUID()}`;
     const legacy = new Dexie(name);
     // The release 8 stores of the tables that hold the rows below.
@@ -239,6 +241,7 @@ describe("browser wallet databases", () => {
       expect(await upgraded.mintQuotes.toArray()).toEqual([lightningQuote]);
       expect(await upgraded.onchainMintQuotes.count()).toBe(0);
       expect(await upgraded.nut20QuoteKeyCounters.count()).toBe(0);
+      expect(await upgraded.walletMeltPendingSeen.count()).toBe(0);
       const row = {
         scopeId: scopes[0]!,
         quoteRecordId: "ef".repeat(32),

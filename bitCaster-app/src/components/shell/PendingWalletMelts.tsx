@@ -6,8 +6,8 @@ import { browserWalletScopeIdFromMnemonic } from "@/lib/browserWalletProfile";
 import { useWalletStore } from "@/stores/wallet";
 
 /**
- * A Lightning payment without a final mint result. The wallet recovery
- * settles it; this notice ends when the durable operation ends.
+ * A Lightning or on-chain withdrawal without a final mint result. The wallet
+ * recovery settles it; this notice ends when the durable operation ends.
  */
 export function PendingWalletMelts() {
   const { t } = useTranslation();
@@ -24,7 +24,7 @@ export function PendingWalletMelts() {
       className="mb-4 flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-100"
     >
       <Clock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-      {t("walletRecovery.lightningPaymentPending")}
+      {t("walletRecovery.withdrawalPending")}
     </p>
   );
 }
