@@ -6,7 +6,8 @@ import type { CashuProofUnit } from './marketUnits.ts'
  * pay (NUT-05). Each direction has its own mint settings.
  */
 export type MintPaymentDirection = 'deposit' | 'withdrawal'
-export type MintPaymentMethod = 'bolt11'
+/** NUT-23 Lightning, or NUT-30 on-chain Bitcoin. */
+export type MintPaymentMethod = 'bolt11' | 'onchain'
 
 export interface MintPaymentSelection {
   readonly direction: MintPaymentDirection
@@ -53,24 +54,9 @@ export function parseMintPaymentLimits(
   selection: MintPaymentSelection,
 ): MintPaymentLimits {
   const label = sectionLabel(selection.direction)
-  const nuts = requireRecord(requireRecord(info, 'mint info').nuts, 'mint info nuts')
-  const section = requireRecord(nuts[label], `mint info nuts.${label}`)
-  if (typeof section.disabled !== 'boolean') {
-    throw new Error(`mint info nuts.${label}.disabled is not a boolean`)
-  }
-  if (section.disabled) return { state: 'disabled' }
-  if (!Array.isArray(section.methods)) {
-    throw new Error(`mint info nuts.${label}.methods is not an array`)
-  }
-  const settings = section.methods.filter(
-    (entry): entry is Record<string, unknown> =>
-      isRecord(entry) && entry.method === selection.method && entry.unit === selection.unit,
-  )
-  if (settings.length === 0) return { state: 'unsupported' }
-  if (settings.length > 1) {
-    throw new Error(`mint info nuts.${label} repeats ${selection.method} ${selection.unit}`)
-  }
-  const setting = settings[0]!
+  const found = findMintMethodSetting(info, selection)
+  if (found.state === 'disabled' || found.state === 'unsupported') return found
+  const setting = found.setting
   const minimum = parseLimit(setting.min_amount, `nuts.${label} min_amount`)
   const maximum = parseLimit(setting.max_amount, `nuts.${label} max_amount`)
   const minSat = minimum === null ? null : minimumSats(minimum, selection.unit)
@@ -79,6 +65,30 @@ export function parseMintPaymentLimits(
     throw new Error(`mint info nuts.${label} limits contain no whole-sat amount`)
   }
   return { state: 'enabled', minSat: minSat === 0 ? null : minSat, maxSat }
+}
+
+/**
+ * Read the NUT-30 confirmation count of on-chain deposits. Returns null when
+ * the mint advertises none. Throws when the setting is malformed.
+ */
+export function parseOnchainDepositConfirmations(
+  info: unknown,
+  unit: CashuProofUnit,
+): number | null {
+  const found = findMintMethodSetting(info, { direction: 'deposit', method: 'onchain', unit })
+  if (found.state === 'disabled' || found.state === 'unsupported') return null
+  const options = found.setting.options
+  if (options === undefined || options === null) return null
+  const confirmations = requireRecord(options, 'mint info nuts.4 onchain options').confirmations
+  if (confirmations === undefined) return null
+  if (
+    typeof confirmations !== 'number' ||
+    !Number.isSafeInteger(confirmations) ||
+    confirmations < 1
+  ) {
+    throw new Error('mint info nuts.4 onchain confirmations is not a positive integer')
+  }
+  return confirmations
 }
 
 /** Check one positive msat amount against the limits. */
@@ -145,6 +155,7 @@ export function classifyMintAmountRefusal(
 export function describeMintPaymentAmountRejection(
   direction: MintPaymentDirection,
   rejection: MintPaymentAmountRejection,
+  method: MintPaymentMethod = 'bolt11',
 ): string {
   const words = directionWords(direction)
   switch (rejection.kind) {
@@ -157,7 +168,7 @@ export function describeMintPaymentAmountRejection(
         ? `This mint accepts at least ${sats(rejection.minSat)} sats for each ${words.noun}.`
         : `This mint accepts ${sats(rejection.minSat)} to ${sats(rejection.maxSat)} sats for each ${words.noun}.`
     case 'not-accepted':
-      return `This mint does not accept Lightning ${words.noun}s.`
+      return `This mint does not accept ${methodWord(method)} ${words.noun}s.`
     case 'refused':
       return `This mint does not accept this ${words.noun} amount.`
     default:
@@ -215,6 +226,44 @@ export function bolt11InvoiceAmountMsat(invoice: string): number | null {
   }
   if (amountMsat > MAX_SAFE_MSAT) throw new Error('Invalid BOLT11 amount')
   return Number(amountMsat)
+}
+
+type MintMethodSetting =
+  | { readonly state: 'enabled'; readonly setting: Record<string, unknown> }
+  | { readonly state: 'disabled' }
+  | { readonly state: 'unsupported' }
+
+function findMintMethodSetting(info: unknown, selection: MintPaymentSelection): MintMethodSetting {
+  const label = sectionLabel(selection.direction)
+  const nuts = requireRecord(requireRecord(info, 'mint info').nuts, 'mint info nuts')
+  const section = requireRecord(nuts[label], `mint info nuts.${label}`)
+  if (typeof section.disabled !== 'boolean') {
+    throw new Error(`mint info nuts.${label}.disabled is not a boolean`)
+  }
+  if (section.disabled) return { state: 'disabled' }
+  if (!Array.isArray(section.methods)) {
+    throw new Error(`mint info nuts.${label}.methods is not an array`)
+  }
+  const settings = section.methods.filter(
+    (entry): entry is Record<string, unknown> =>
+      isRecord(entry) && entry.method === selection.method && entry.unit === selection.unit,
+  )
+  if (settings.length === 0) return { state: 'unsupported' }
+  if (settings.length > 1) {
+    throw new Error(`mint info nuts.${label} repeats ${selection.method} ${selection.unit}`)
+  }
+  return { state: 'enabled', setting: settings[0]! }
+}
+
+function methodWord(method: MintPaymentMethod): string {
+  switch (method) {
+    case 'bolt11':
+      return 'Lightning'
+    case 'onchain':
+      return 'on-chain'
+    default:
+      return assertNever(method)
+  }
 }
 
 function sectionLabel(direction: MintPaymentDirection): '4' | '5' {

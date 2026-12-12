@@ -276,6 +276,18 @@
       "types": "./dist/durableBolt11MintQuote.d.ts",
       "import": "./dist/durableBolt11MintQuote.js"
     },
+    "./durableOnchainMintQuote": {
+      "types": "./dist/durableOnchainMintQuote.d.ts",
+      "import": "./dist/durableOnchainMintQuote.js"
+    },
+    "./nut20QuoteKey": {
+      "types": "./dist/nut20QuoteKey.d.ts",
+      "import": "./dist/nut20QuoteKey.js"
+    },
+    "./onchainDeposit": {
+      "types": "./dist/onchainDeposit.d.ts",
+      "import": "./dist/onchainDeposit.js"
+    },
     "./durableWalletMelt": {
       "types": "./dist/durableWalletMelt.d.ts",
       "import": "./dist/durableWalletMelt.js"
@@ -545,6 +557,7 @@
     "registry": "https://registry.npmjs.org/"
   },
   "dependencies": {
+    "@scure/bip32": "2.4.0",
     "@scure/bip39": "2.4.0",
     "@cashu/cashu-ts": "file:../cashu-ts",
     "@ngraveio/bc-ur": "1.1.13",
