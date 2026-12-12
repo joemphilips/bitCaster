@@ -268,6 +268,50 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/api/v1/nostr-profiles': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read the shown names and pictures of Nostr profiles
+     * @description Returns the shown name and the picture of the Nostr profile (kind 0) of each requested key, in request order. The server reads public Nostr relays and uses the newest kind-0 event of the key with a valid id and signature (NIP-01 order: the newer `created_at`, then the lower id). The data is public and untrusted. It is not proof of identity, and it authorizes nothing. A profile change can take up to 30 minutes to show. A push (POST) after a save shows it sooner. A key that the server has not read can make the request wait up to about 4 seconds. For each caller address, the server starts reads for at most 60 such keys in a minute. A key above that limit gets null fields. A key without a profile, or a key that the server cannot read now, also gets null fields. Read such a key again later.
+     */
+    get: operations['getNostrProfiles']
+    put?: never
+    /**
+     * Push a signed profile event after a save
+     * @description Sends one signed Nostr kind-0 event in NIP-01 form, after the client publishes it to its relays. The server does not publish the event. It checks the id (NIP-01), the signature (BIP-340), kind 0, a content of at most 65,536 UTF-8 bytes, and a `created_at` of at most 3,600 seconds after the server time. The server keeps the event only when it is newer than the event that it has for the key, by NIP-01 order. It then reads the relays for the key. Until the relays have the event, a later answer can show the older relay profile again. The answer is 204 for each valid event, also for an older event. The body limit is 131,072 bytes.
+     */
+    post: operations['pushNostrProfile']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/nostr-profiles/{pubkey}/picture': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read the profile picture of a Nostr key
+     * @description Returns the profile picture of the key as a WebP image of at most 256 x 256 pixels. Use the `picture` URL of getNostrProfiles; do not make the URL. Show the answer only as an image. The server converts the picture source of the profile. It does not fetch SVG. Each answer has `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, and `Cross-Origin-Resource-Policy: same-site`.
+     */
+    get: operations['getNostrProfilePicture']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/v1/conditions/{conditionId}/attestation': {
     parameters: {
       query?: never
@@ -1663,6 +1707,35 @@ export interface components {
       /** @description The relay URLs (`wss://` or `ws://`) that receive the notes and the deletion requests. Empty when enabled is false. */
       relays: string[]
     }
+    NostrProfilesResponse: {
+      /** @description One entry for each requested key, in request order. */
+      profiles: components['schemas']['NostrProfile'][]
+    }
+    /** @description The shown name and the picture of one Nostr profile. Both fields are null when the server has no profile for the key. */
+    NostrProfile: {
+      /** @description The requested key. */
+      pubkey: string
+      /** @description The first of `display_name`, `displayName`, and `name` in the profile content that is a string with a character other than white space, with white space removed at the two ends (as JavaScript `String.prototype.trim`). A longer value keeps its first 100 Unicode code points. Null when no field qualifies. The text is untrusted: it can hold control, bidirectional, or invisible characters. Clean it before display. */
+      name: string | null
+      /** @description The URL of getNostrProfilePicture for the key, with a picture version `v`. Show it only as an image, and show a default icon when it fails to load. Null when the profile has no accepted picture source. The source is the first of `picture` and `image` that is a string with a character other than white space. An accepted source is an `https` URL of at most 2,048 characters on port 443, with a DNS host name and no user information, or a base64 `data:` URI of a PNG, JPEG, GIF, or WebP image of at most 65,536 characters. */
+      picture: string | null
+    }
+    /** @description A signed Nostr kind-0 event in NIP-01 form, as the client publishes it. The server ignores other members. */
+    NostrProfileEvent: {
+      id: string
+      pubkey: string
+      /**
+       * Format: int64
+       * @description NIP-01 created_at Unix timestamp.
+       */
+      created_at: number
+      /** @enum {integer} */
+      kind: 0
+      tags: string[][]
+      /** @description The profile metadata JSON, with at most 65,536 UTF-8 bytes. */
+      content: string
+      sig: string
+    }
     OrderStatusResponse: {
       /**
        * Format: uuid
@@ -2364,6 +2437,17 @@ export interface components {
     }
   }
   responses: {
+    /** @description The caller address sent more requests of this operation than its limit. Send again after `Retry-After`. */
+    NostrProfileRateLimited: {
+      headers: {
+        /** @description Seconds before a retry can pass the limit. */
+        'Retry-After'?: number
+        [name: string]: unknown
+      }
+      content: {
+        'application/problem+json': components['schemas']['ProblemDetails']
+      }
+    }
     /** @description A header is missing or malformed, a body has a length that is not permitted or is shorter than its `Content-Length`, or a read or delete has a body. Application code: recovery-index-invalid-request. */
     RecoveryIndexInvalidRequest: {
       headers: {
@@ -3098,6 +3182,148 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['TradeNotePolicyResponse']
+        }
+      }
+    }
+  }
+  getNostrProfiles: {
+    parameters: {
+      query: {
+        /** @description 1 to 50 public keys, each with 64 lowercase hexadecimal characters, separated by commas. Send the parameter one time. A key can repeat; each position gets an entry. */
+        pubkeys: string
+      }
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description One entry for each requested key, in request order. */
+      200: {
+        headers: {
+          'Cache-Control'?: 'public, max-age=60'
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['NostrProfilesResponse']
+        }
+      }
+      /** @description invalid-nostr-pubkeys. The pubkeys parameter is missing, repeated, or not 1 to 50 lowercase hexadecimal keys. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
+      429: components['responses']['NostrProfileRateLimited']
+    }
+  }
+  pushNostrProfile: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['NostrProfileEvent']
+      }
+    }
+    responses: {
+      /** @description The event is valid. The server keeps it when it is newer. */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description invalid-nostr-profile-event. The body is not a valid signed kind-0 event by these rules. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
+      /** @description The body exceeds 131,072 bytes; the server refuses it with no body. */
+      413: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      429: components['responses']['NostrProfileRateLimited']
+    }
+  }
+  getNostrProfilePicture: {
+    parameters: {
+      query?: {
+        /** @description An opaque picture version from the `picture` URL. It changes when the picture source of the profile changes. */
+        v?: string
+      }
+      header?: never
+      path: {
+        /** @description The public key, as 64 lowercase hexadecimal characters. */
+        pubkey: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The picture. */
+      200: {
+        headers: {
+          /** @description `public, max-age=86400` when `v` names the current picture, else `public, max-age=300`. */
+          'Cache-Control'?: string
+          /** @description An entity tag of the image. Send it in `If-None-Match`. */
+          ETag?: string
+          [name: string]: unknown
+        }
+        content: {
+          'image/webp': string
+        }
+      }
+      /** @description The image of `If-None-Match` is current. The body is empty. */
+      304: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description invalid-nostr-pubkeys. The key is not 64 lowercase hexadecimal characters. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
+      /** @description nostr-profile-picture-unavailable. The key has no profile picture, or the server cannot get or convert it. Show a default icon. */
+      404: {
+        headers: {
+          'Cache-Control'?: 'public, max-age=600'
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
+      429: components['responses']['NostrProfileRateLimited']
+      /** @description nostr-profile-picture-busy. The server cannot convert the picture now. Show a default icon, and read again after `Retry-After`. */
+      503: {
+        headers: {
+          /** @description Seconds before a retry. */
+          'Retry-After'?: number
+          'Cache-Control'?: 'no-store'
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
     }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { finalizeEvent } from 'nostr-tools/pure'
 import { decodeNostrProfileEvent, readNostrProfile } from '../src/nostrProfile.ts'
@@ -60,6 +61,25 @@ test('the card shows display_name, displayName, then name, and about before bio'
     const decoded = decodeNostrProfileEvent(input, input.pubkey)!
     assert.equal(decoded.displayName, displayName ?? input.pubkey.slice(0, 8))
     assert.equal(decoded.bio, bio)
+  }
+})
+
+// The engine profile service reads the same fixture, so the two agree on the shown name and the picture source.
+test('the shared fixture gives the shown name and the picture source of each signed kind-0 event', async () => {
+  const fixture = JSON.parse(
+    await readFile(new URL('./fixtures/nostr-profile-shown-fields-v1.json', import.meta.url), 'utf8'),
+  ) as {
+    cases: { description: string; event: { pubkey: string }; name: string | null; picture: string | null }[]
+  }
+  for (const entry of fixture.cases) {
+    const decoded = decodeNostrProfileEvent(entry.event, entry.event.pubkey)
+    const shown = decoded && { name: decoded.displayName, picture: decoded.avatar }
+    const expected = decoded && {
+      name: entry.name ?? entry.event.pubkey.slice(0, 8),
+      picture: entry.picture ?? '',
+    }
+    assert.deepEqual(shown, expected, entry.description)
+    if (!decoded) assert.deepEqual([entry.name, entry.picture], [null, null], entry.description)
   }
 })
 

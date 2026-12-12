@@ -1,0 +1,159 @@
+{
+  "description": "Signed kind-0 events and the shown name and picture source that each gives. The name is the first of display_name, displayName and name that is a string and is not blank after JavaScript trim, trimmed. The picture source is the first of picture and image that is a string and is not blank after trim, trimmed. Null means none. A content that is not a JSON object gives null for both. nostr-tools finalizeEvent signed each event with the secret key 0x01 repeated 32 times. The SDK decoder test and the engine profile cache test read this file.",
+  "cases": [
+    {
+      "description": "display_name comes before displayName and name.",
+      "event": {
+        "id": "d89f37d88cf707ede669bab7960c011f50b0f1c19321dfdece38cbeadd55acbd",
+        "pubkey": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+        "created_at": 10,
+        "kind": 0,
+        "tags": [],
+        "content": "{\"name\":\"Name\",\"display_name\":\"Display\",\"displayName\":\"Legacy\",\"picture\":\"https://image.example/a\"}",
+        "sig": "580c01a01f3611af6cde84dd545527671d896325cdc34ccfa932ff8131319dbcde7632530b571b6d20de48c4785ce7efefeb6063e8e0f232c6243c1eda6979d4"
+      },
+      "name": "Display",
+      "picture": "https://image.example/a"
+    },
+    {
+      "description": "A blank display_name gives displayName.",
+      "event": {
+        "id": "25b97c029de0da002ffecb1f05c04f0d1356e677670b1bab32831b463900a614",
+        "pubkey": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+        "created_at": 10,
+        "kind": 0,
+        "tags": [],
+        "content": "{\"name\":\"Name\",\"display_name\":\" \",\"displayName\":\"Legacy\"}",
+        "sig": "fe8f78a7f72122540614c62dee09328d4a5c3e1043df973ea43d6200a13cf2ad08760570c8681cf927f28a5f9be1906b4727d9fbf28302565651c6bb4314fead"
+      },
+      "name": "Legacy",
+      "picture": null
+    },
+    {
+      "description": "Blank display names give name, trimmed.",
+      "event": {
+        "id": "4c475e4a71ebdf9d16aa409b5224dc83147a04c4949614f3f9e846fc63309dc2",
+        "pubkey": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+        "created_at": 10,
+        "kind": 0,
+        "tags": [],
+        "content": "{\"name\":\" Name \",\"display_name\":\"\",\"displayName\":\"\"}",
+        "sig": "b8f2bbfe5e292763678d470e0e965804d259df4a105fabd1d75d7bbd9f60150da358a095972301c68d120846bfd844dc58dccaa739f0c2e6043c226d805dd05e"
+      },
+      "name": "Name",
+      "picture": null
+    },
+    {
+      "description": "A value that is not a string does not count.",
+      "event": {
+        "id": "ab24a07949fc6f54b77ea0a2eebf66a7cf9048a91d5df6d057d627216fef08ce",
+        "pubkey": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+        "created_at": 10,
+        "kind": 0,
+        "tags": [],
+        "content": "{\"name\":42,\"display_name\":{},\"displayName\":null,\"picture\":false,\"image\":[]}",
+        "sig": "a4747d71e748d537151f9226a43f1c8b5387cb4dfbbc02a9fa04ae43990a8a7c93f696a2c01b5692bfadee21d9c6232391d6a10de15428f3f620bb00ab6e15ac"
+      },
+      "name": null,
+      "picture": null
+    },
+    {
+      "description": "Trim removes JavaScript white space: no-break space, BOM, line separator, ideographic space.",
+      "event": {
+        "id": "0467ecea37f6c11bba63829882e7e839210d27b2ddf673047e09ee13a3da783a",
+        "pubkey": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+        "created_at": 10,
+        "kind": 0,
+        "tags": [],
+        "content": "{\"display_name\":\" ﻿  Zoë 🌸　\"}",
+        "sig": "c1ddefd83f99f9e966a5c439ccdf2af674ecc37f81a61ffd5d3d15f418416893a389e91dccddedc93513f3153cc17bcdb4e7f3fc2fc67bfa358fea88c27de9ca"
+      },
+      "name": "Zoë 🌸",
+      "picture": null
+    },
+    {
+      "description": "Trim keeps U+0085, as JavaScript trim does.",
+      "event": {
+        "id": "4c47fcafc3db910d0af6d2db7bb8274360f40b9aca07a08ef8ce7501f55959ae",
+        "pubkey": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+        "created_at": 10,
+        "kind": 0,
+        "tags": [],
+        "content": "{\"name\":\"Bob\"}",
+        "sig": "4071198c6691c8043b7969c9f969a797ab3d5e5712260479902bcadc8c2a8483270a0f535c84b0822b74aec43d43dac73226565f1ed47d9ba5778242e4863a73"
+      },
+      "name": "Bob",
+      "picture": null
+    },
+    {
+      "description": "DEL, emoji and CJK stay in the content as they are.",
+      "event": {
+        "id": "dec9d6e08ad65ed09bfa19d4f205de77d02482e975b895eb5bc23e755ac6b27d",
+        "pubkey": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+        "created_at": 10,
+        "kind": 0,
+        "tags": [],
+        "content": "{\"name\":\"名前😀🚀\",\"picture\":\" https://image.example/b \"}",
+        "sig": "2ba32a4f45c3033bcf8f3a49ec4d989254e5273867e6b8fc1bca187cd5a86c9ecd3367f749cade5699239c5c4df13ccd432b3d11acbf216818b57d486d25cb49"
+      },
+      "name": "名前😀🚀",
+      "picture": "https://image.example/b"
+    },
+    {
+      "description": "Quotes and backslashes stay.",
+      "event": {
+        "id": "9746e3787e638d5a231f91315af8e19ca2e0def03c4affe97e34e5be26a1034f",
+        "pubkey": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+        "created_at": 10,
+        "kind": 0,
+        "tags": [],
+        "content": "{\"name\":\"Say \\\"hi\\\" \\\\ there\"}",
+        "sig": "4efb1c73488e75ba58bd5556da684b9ad1971098b454815dca3c55adba4e05a64ad4ce0468d15468a818a0db6ca8f932dd5f3a549dee64085ad296107c7368d8"
+      },
+      "name": "Say \"hi\" \\ there",
+      "picture": null
+    },
+    {
+      "description": "A blank picture gives image, trimmed.",
+      "event": {
+        "id": "0bb310dbe645dd3c7f2f52da935dc7ff1ed2a10a94af22c694a48b09d3d6d03b",
+        "pubkey": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+        "created_at": 10,
+        "kind": 0,
+        "tags": [],
+        "content": "{\"name\":\"P\",\"picture\":\"  \",\"image\":\" https://image.example/c \"}",
+        "sig": "fe997930a5758623f6db921809368edafdee4eafaa983186bd63038148df056141fcd08dbabd2b50574e42c77e1cf08a018dadd271ecf1a25cebbb7dca4cf8b7"
+      },
+      "name": "P",
+      "picture": "https://image.example/c"
+    },
+    {
+      "description": "A content that is not an object has no name.",
+      "event": {
+        "id": "20e760a1e8db26c00c68f438d7e263f75812a5905176f7bb6228288067d35f24",
+        "pubkey": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+        "created_at": 10,
+        "kind": 0,
+        "tags": [],
+        "content": "[]",
+        "sig": "3a39573f04d3baa1191853eb5d37b02ba1b719016ad59fccc0d6d20f96c74169b7ff0c8d9ee6cd06390fdd106d68118940854383c45779178336cddf8e3faffe"
+      },
+      "name": null,
+      "picture": null
+    },
+    {
+      "description": "A content with a raw control character is not JSON, so it has no name.",
+      "event": {
+        "id": "42edcea508e43f650749dee071acabf514e3677e4d9c558b9510b4317a9e89f3",
+        "pubkey": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+        "created_at": 10,
+        "kind": 0,
+        "tags": [],
+        "content": "{\"name\":\"A\u001fB\"}",
+        "sig": "c9560ec494ec1bb99e9fbe2ac149ae9ef6db92072562da99eeff7b037423041b277f80508b7a529e7cd46956b08bcab05d083e206b67fe9ab244ab6457bcbc0e"
+      },
+      "name": null,
+      "picture": null
+    }
+  ]
+}
