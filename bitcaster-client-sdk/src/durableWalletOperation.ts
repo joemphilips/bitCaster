@@ -782,6 +782,17 @@ async function persistExactMintResult(
   return { state, proofs: receive }
 }
 
+/** Verify proofs from a mint or an exact restore against one persisted wallet-mint plan. */
+export function verifyDurableWalletMintResult(
+  operation: DurableWalletMintOperation,
+  result: readonly Proof[],
+): Proof[] {
+  return requireExactMintResult(
+    requireMintOperation(decodeDurableWalletOperation(operation)),
+    result,
+  )
+}
+
 function requireExactMintResult(
   operation: DurableWalletMintOperation,
   result: readonly Proof[],
