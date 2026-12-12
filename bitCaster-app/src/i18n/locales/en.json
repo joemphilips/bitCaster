@@ -144,7 +144,8 @@
   },
   "login": {
     "methods": {
-      "nostr": "Continue with Nostr"
+      "nostr": "Continue with Nostr",
+      "passkey": "Restore with passkey"
     },
     "nostr": {
       "title": "Log in with Nostr",
@@ -161,6 +162,10 @@
       "noAccount": "No Nostr account?",
       "create": "Create account",
       "createFailed": "Could not create the account. Try again."
+    },
+    "passkey": {
+      "title": "Restore with passkey",
+      "use": "Use passkey"
     }
   },
   "welcome": {
@@ -1145,6 +1150,13 @@
     "newBackup": "Start a new backup",
     "newBackupHelpLabel": "About a new backup",
     "newBackupHelp": "This works only on this device. Your passkeys still open the old backup until you delete them in your passkey provider. Later secrets of this device go only to the new backup.",
+    "restore": {
+      "start": "Restore with passkey",
+      "confirm": "Restore",
+      "walletId": "Wallet ID",
+      "savedAt": "Saved",
+      "oracleWarning": "If this key created markets, sign their results on one device only. Two different outcome signatures for one announcement can reveal your oracle private key."
+    },
     "failure": {
       "closed": "The passkey prompt closed.",
       "closedConfirmHint": "If this happens again, this provider cannot keep a passkey backup. Discard it and use another provider.",

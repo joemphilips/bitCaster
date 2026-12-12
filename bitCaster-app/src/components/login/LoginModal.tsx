@@ -4,9 +4,13 @@ import { useTranslation } from "react-i18next";
 import { NativeDialog } from "@/components/shared/NativeDialog";
 import { NostrLogoutConfirmModal } from "@/components/shared/NostrLogoutConfirmModal";
 import { useNostrLogout } from "@/hooks/useNostrLogout";
+import { usePasskeyOffer } from "@/hooks/usePasskeyBackup";
 import type { IdentityActionResult } from "@/lib/identityOps";
+import { hasInstalledNostrSigner } from "@/lib/nostr";
+import { useSettingsStore } from "@/stores/settings";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "./loginButtons";
 import { LOGIN_METHODS, type LoginMethod } from "./loginMethods";
+import { NostrCreateAccount } from "./NostrCreateAccount";
 
 interface LoginModalProps {
   onClose: () => void;
@@ -24,16 +28,21 @@ const ICON_BUTTON =
 
 /**
  * The one login dialog: a method list, then the step of the chosen method.
- * With one available method, the dialog opens its step at once.
+ * With one available method, the dialog opens its step at once. Account
+ * creation shows below the method list, and below a step that opened at once.
  */
 export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: LoginModalProps) {
   const { t } = useTranslation();
   const [methodId, setMethodId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [closable, setClosable] = useState(true);
   const { confirmIdentityReplacement, confirmation } = useNostrLogout();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const shownMethodId = useRef(methodId);
+  // Before the offer settles, a browser with WebAuthn shows the passkey method, so that the list does not change.
+  const passkeys = usePasskeyOffer(true);
 
-  const available = methods.filter((method) => method.isAvailable());
+  const available = methods.filter((method) => method.isAvailable({ passkeys }));
   const only = available.length === 1 ? available[0] : null;
   const method = only ?? available.find(({ id }) => id === methodId) ?? null;
   const title = t(method ? method.titleKey : "nav.login");
@@ -47,19 +56,32 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
 
   const login = useCallback(
     async (action: () => Promise<IdentityActionResult>) => {
-      // A new identity replaces the stored key, so it uses the logout guard.
-      if (!(await confirmIdentityReplacement())) return null;
-      const result = await action();
-      if (result.superseded) return null;
-      if (result.ok) onLoggedIn();
-      return result;
+      setBusy(true);
+      try {
+        // A new identity replaces the stored key, so it uses the logout guard.
+        if (!(await confirmIdentityReplacement())) return null;
+        const result = await action();
+        if (result.superseded) return null;
+        if (result.ok) onLoggedIn();
+        return result;
+      } finally {
+        setBusy(false);
+      }
     },
     [confirmIdentityReplacement, onLoggedIn],
   );
 
+  // A restore can leave the device without a signer. Then the dialog closes with no login.
+  const done = useCallback(() => {
+    const { signerConnectionStatus, signerPublicKey } = useSettingsStore.getState();
+    if (signerConnectionStatus === "connected" && signerPublicKey && hasInstalledNostrSigner()) {
+      onLoggedIn();
+    } else onClose();
+  }, [onClose, onLoggedIn]);
+
   return (
     <>
-      <NativeDialog ariaLabel={title} onDismiss={onClose}>
+      <NativeDialog ariaLabel={title} canDismiss={closable} onDismiss={onClose}>
         {(dismiss) => (
           <div
             data-testid="login-dialog-backdrop"
@@ -75,6 +97,7 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
                   <button
                     type="button"
                     onClick={() => setMethodId(null)}
+                    disabled={!closable}
                     aria-label={t("common.back")}
                     className={ICON_BUTTON}
                   >
@@ -86,6 +109,7 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
                 <button
                   type="button"
                   onClick={dismiss}
+                  disabled={!closable}
                   aria-label={t("common.close")}
                   className={ICON_BUTTON}
                 >
@@ -100,7 +124,7 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
                 {title}
               </h2>
               {method ? (
-                <method.Step login={login} />
+                <method.Step login={login} busy={busy} done={done} setClosable={setClosable} />
               ) : (
                 <div className="space-y-3">
                   {available.map(({ id, labelKey, icon: Icon, emphasis }) => (
@@ -108,6 +132,7 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
                       key={id}
                       type="button"
                       onClick={() => setMethodId(id)}
+                      disabled={busy}
                       className={METHOD_BUTTON[emphasis]}
                     >
                       <Icon className="h-4 w-4" />
@@ -115,6 +140,9 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
                     </button>
                   ))}
                 </div>
+              )}
+              {(method === null || only !== null) && (
+                <NostrCreateAccount login={login} busy={busy} />
               )}
             </section>
           </div>

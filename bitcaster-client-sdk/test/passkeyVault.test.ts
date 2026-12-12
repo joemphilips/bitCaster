@@ -6,6 +6,7 @@ import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { numberToBytesBE } from '@noble/curves/utils.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils.js'
+import { StrictCborReader } from '../src/recoveryIndexDocument.ts'
 import {
   PASSKEY_VAULT_PASSKEYS_MAX,
   PASSKEY_WRAP_DOCUMENT_BYTES,
@@ -324,6 +325,36 @@ test('the vault writer gives the golden documents, and the reader gives back the
   // The vectors use both plaintext sizes.
   const sizes = new Set(VECTORS.vaultDocuments.map(({ plaintextBytes }) => plaintextBytes))
   assert.deepEqual([...sizes].sort(), [4096, 8192])
+})
+
+test('a version mismatch clears the decrypted wrap and vault buffers', (t) => {
+  const reads = t.mock.method(StrictCborReader.prototype, 'byteString')
+  const wrap = VECTORS.wrapDocuments[0]!
+  const vault = VECTORS.vaultDocuments[0]!
+  const storeVersion = 0
+  refusal(
+    () =>
+      openPasskeyWrap({
+        keys: wrapKeysOf(wrap),
+        document: hexToBytes(wrap.document),
+        storeVersion,
+      }),
+    'wrap',
+    'stored-version',
+  )
+  refusal(
+    () =>
+      openPasskeyVault({
+        keys: vaultKeysOf(vault),
+        document: hexToBytes(vault.document),
+        storeVersion,
+      }),
+    'vault',
+    'stored-version',
+  )
+  const buffers = new Set(reads.mock.calls.map(({ result }) => result!.buffer))
+  assert.equal(buffers.size, 2)
+  for (const buffer of buffers) assert.ok(new Uint8Array(buffer).every((byte) => byte === 0))
 })
 
 test('the wrap reader refuses each invalid golden document with its reason', () => {

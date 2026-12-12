@@ -24,6 +24,7 @@ import { dropPasskeyBackup } from "./browserPasskeyRecord";
 import {
   SecretWriterLockError,
   guardStoredSecrets,
+  holdsSecretWriterLock,
   loadStoredSecrets,
   secretsChangedMessage,
   syncStoredSecrets,
@@ -200,10 +201,7 @@ async function writeIdentity(
   shown: string,
   write: () => Promise<IdentityActionResult>,
 ): Promise<IdentityActionResult> {
-  // Without the guard, a write of a stale tab outside the lock can replace the stored identity.
-  if (!identityGuarded) {
-    throw new Error("Call guardStoredNostrIdentity before the first identity write.");
-  }
+  requireIdentityGuard();
   const result = await withSecretWriterLock(async () => {
     if (!attempt.isCurrent()) return { ok: false, superseded: true };
     if ((await syncStoredSecrets(useSettingsStore, nostrIdentitySecrets, shown)) === "changed") {
@@ -213,6 +211,72 @@ async function writeIdentity(
   });
   // An extension signer can ask the user, so it loads after the lock.
   return result === "changed" ? adoptStoredIdentity() : result;
+}
+
+function requireIdentityGuard(): void {
+  // Without the guard, a write of a stale tab outside the lock can replace the stored identity.
+  if (!identityGuarded) {
+    throw new Error("Call guardStoredNostrIdentity before the first identity write.");
+  }
+}
+
+/**
+ * Store the Nostr key of a passkey vault on a device with no key (ADR-017
+ * "Restore with passkey"). The caller holds the secret writer lock, and it
+ * checked the stored identity in the same task. A restored key needs a
+ * written backup: it gets `needs_backup` and the provenance of a generated
+ * key, so Settings shows its backup section. It gets no backup dialog.
+ * `installRestoredNostrKey` installs its signer after the lock.
+ */
+export function commitRestoredNostrKey(nsec: string, publicKey: string): NostrIdentityAttempt {
+  requireIdentityGuard();
+  if (!holdsSecretWriterLock()) throw new Error("A key write needs the secret writer lock.");
+  // Earlier identity work of this tab stops, so that it cannot replace the restored key.
+  const attempt = beginNostrIdentityAttempt();
+  const settings = useSettingsStore.getState();
+  settings.recordSignerBackupDialogShown(publicKey);
+  // No signer is installed yet, so the signer key stays unknown until the install.
+  settings.commitNostrIdentity(
+    {
+      nostrSignerMode: "nsec",
+      signerSource: "implicit-generated",
+      signerBackupState: "needs_backup",
+      nsecSecret: nsec,
+    },
+    null,
+  );
+  settings.setSignerConnectionStatus("connecting");
+  return attempt;
+}
+
+/** Install the signer of a key that `commitRestoredNostrKey` stored. A failure keeps the stored key, as at a page load. */
+export async function installRestoredNostrKey(
+  nsec: string,
+  attempt: NostrIdentityAttempt,
+): Promise<void> {
+  try {
+    await loginWithNsec(nsec, {
+      attempt,
+      onCommit: (_nsec, publicKey) => useSettingsStore.getState().confirmNostrIdentity(publicKey),
+    });
+    if (attempt.isCurrent()) void refreshNostrProfile();
+  } catch {
+    if (attempt.isCurrent()) useSettingsStore.getState().setSignerConnectionStatus("disconnected");
+  }
+}
+
+/**
+ * The public key that the NIP-07 extension gives now, or null when it gives
+ * none. The extension can wait for the user, so the caller holds no lock.
+ */
+export async function currentExtensionPublicKey(): Promise<string | null> {
+  const extension = (window as { nostr?: { getPublicKey?: () => Promise<unknown> } }).nostr;
+  try {
+    const publicKey = await extension?.getPublicKey?.();
+    return normalizePubkey(typeof publicKey === "string" ? publicKey : null);
+  } catch {
+    return null;
+  }
 }
 
 /** A refused replacement keeps the previous key, its provenance, and its signer. */

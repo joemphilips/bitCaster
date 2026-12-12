@@ -238,11 +238,11 @@ export function openPasskeyWrap(input: {
   readonly storeVersion: number
 }): Uint8Array {
   const plaintext = openDocument(WRAP, input.keys.wrappingKey, input.keys, input.document)
-  const { writtenVersion, vaultKey } = decodeWrap(plaintext)
-  if (writtenVersion !== input.storeVersion) {
-    throw new PasskeyVaultFormatError('wrap', 'stored-version')
+  try {
+    return decodeWrap(plaintext, input.storeVersion)
+  } finally {
+    plaintext.fill(0)
   }
-  return vaultKey
 }
 
 /** Encrypt the content as the vault document of store version `writtenVersion`. */
@@ -267,17 +267,15 @@ export function openPasskeyVault(input: {
   readonly storeVersion: number
 }): PasskeyVaultContent {
   const plaintext = openDocument(VAULT, input.keys.encryptionKey, input.keys, input.document)
-  const { writtenVersion, content } = decodeVault(plaintext)
-  if (writtenVersion !== input.storeVersion) {
-    throw new PasskeyVaultFormatError('vault', 'stored-version')
+  try {
+    return decodeVault(plaintext, input.storeVersion)
+  } finally {
+    plaintext.fill(0)
   }
-  return content
 }
 
-function decodeWrap(plaintext: Uint8Array): {
-  readonly writtenVersion: number
-  readonly vaultKey: Uint8Array
-} {
+// Keep secrets as views into the plaintext until all content and version checks pass.
+function decodeWrap(plaintext: Uint8Array, storeVersion: number): Uint8Array {
   const fail = (reason: PasskeyVaultFormatErrorReason) =>
     new PasskeyVaultFormatError('wrap', reason)
   const reader = new StrictCborReader(plaintext, fail)
@@ -291,7 +289,7 @@ function decodeWrap(plaintext: Uint8Array): {
         fields.ver = reader.expect(0)
         break
       case 'vaultKey':
-        fields.vaultKey = reader.byteString().slice()
+        fields.vaultKey = reader.byteString()
         break
       default:
         return assertNever(field)
@@ -302,7 +300,8 @@ function decodeWrap(plaintext: Uint8Array): {
   if (v !== 1 || ver === undefined || ver < 1 || vaultKey === undefined || !isVaultKey(vaultKey)) {
     throw fail('content')
   }
-  return { writtenVersion: ver, vaultKey }
+  if (ver !== storeVersion) throw fail('stored-version')
+  return vaultKey.slice()
 }
 
 function encodeVault(content: PasskeyVaultContent, writtenVersion: number): Uint8Array {
@@ -359,10 +358,7 @@ function encodePasskeys(passkeys: readonly PasskeyVaultEntry[]): Uint8Array {
   return concatBytes(head(4, entries.length), ...entries)
 }
 
-function decodeVault(plaintext: Uint8Array): {
-  readonly writtenVersion: number
-  readonly content: PasskeyVaultContent
-} {
+function decodeVault(plaintext: Uint8Array, storeVersion: number): PasskeyVaultContent {
   const fail = (reason: PasskeyVaultFormatErrorReason) =>
     new PasskeyVaultFormatError('vault', reason)
   const reader = new StrictCborReader(plaintext, fail)
@@ -383,10 +379,10 @@ function decodeVault(plaintext: Uint8Array): {
         fields.ver = reader.expect(0)
         break
       case 'nsec':
-        fields.nsec = reader.byteString().slice()
+        fields.nsec = reader.byteString()
         break
       case 'entropy':
-        fields.entropy = reader.byteString().slice()
+        fields.entropy = reader.byteString()
         break
       case 'written':
         fields.written = reader.expect(0)
@@ -412,15 +408,13 @@ function decodeVault(plaintext: Uint8Array): {
   ) {
     throw fail('content')
   }
-  return {
-    writtenVersion: ver,
-    content: Object.freeze({
-      nostrSecretKey: nsec,
-      recoveryEntropy: entropy,
-      writtenAtSeconds: written,
-      passkeys,
-    }),
-  }
+  if (ver !== storeVersion) throw fail('stored-version')
+  return Object.freeze({
+    nostrSecretKey: nsec?.slice() ?? null,
+    recoveryEntropy: entropy?.slice() ?? null,
+    writtenAtSeconds: written,
+    passkeys,
+  })
 }
 
 function readPasskeys(reader: StrictCborReader): readonly PasskeyVaultEntry[] {

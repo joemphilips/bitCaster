@@ -856,7 +856,7 @@ function vaultState(version: number): PasskeyVaultState {
 }
 
 /** The value, when each secret that it names is a secret of this device. */
-function bound<T extends PasskeyDeviceSecrets>(
+export function bound<T extends PasskeyDeviceSecrets>(
   value: T | null,
   device: PasskeyDeviceSecrets,
 ): T | null {
@@ -890,7 +890,7 @@ function agreedSecret(device: PasskeyDeviceSecrets, secret: PasskeySecret): Pass
  * the user saw (P2 `syncStoredSecrets`). Another tab can have changed them
  * before the lock. Then this tab loads them, and the action writes nothing.
  */
-async function requireShown(shown: PasskeyShownSecrets): Promise<void> {
+export async function requireShown(shown: PasskeyShownSecrets): Promise<void> {
   const nostr = await syncStoredSecrets(useSettingsStore, nostrSecrets, nostrSecrets(shown));
   const seed = await syncStoredSecrets(useWalletStore, seedSecret, seedSecret(shown));
   const current = passkeyShownSecrets();
