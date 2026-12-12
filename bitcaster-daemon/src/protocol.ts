@@ -9,6 +9,7 @@ import type { WalletPaymentQuote } from '@bitcaster-market/client-sdk/walletPaym
 export type { WalletPaymentQuote } from '@bitcaster-market/client-sdk/walletPaymentQuote'
 import type { MarketFundingDeliveryAttempt } from '@bitcaster-market/client-sdk/marketFundingDelivery'
 import type { CtfRangeOrderFeeFacts } from '@bitcaster-market/client-sdk/ctfRangeOrderFeeComposition'
+import type { TradeNoteLanguage } from '@bitcaster-market/client-sdk/tradeNote'
 import { DURABLE_CUSTODY_RECOVERY_PAGE_BYTES_MAX } from '@bitcaster-market/client-sdk/durableCustody'
 
 export const DAEMON_WATCH_MEDIA_TYPE = 'application/x-ndjson'
@@ -382,6 +383,12 @@ export interface OrderFeeConsent {
 export interface SubmitOrderParams extends OrderDraftParams {
   feeConsent: OrderFeeConsent
   comment?: { content: string; marketUrl: string }
+  /**
+   * Post the comment as a super chat note on Nostr, only with `comment`. The
+   * daemon sends a plain comment when the server policy is off or the note is
+   * not possible, and the result states why.
+   */
+  nostrNote?: { language: TradeNoteLanguage }
 }
 
 export interface QueryMarketsParams {

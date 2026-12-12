@@ -48,6 +48,11 @@ export interface NativeConfig {
      * until a user sets it, and an absent value is the production realm.
      */
     readonly recoveryIndexRealm?: RecoveryIndexSetting
+    /**
+     * `off` makes the CLI send an order comment without a super chat note
+     * (ADR-056). It is absent until a user sets it, and an absent value is `on`.
+     */
+    readonly tradeNotes?: TradeNotesSetting
   }
   readonly cli: {
     readonly trustedEngineUrls: readonly string[]
@@ -81,6 +86,13 @@ export const RECOVERY_INDEX_SETTINGS: readonly RecoveryIndexSetting[] = Object.f
   ...Object.values(RECOVERY_INDEX_REALMS),
   RECOVERY_INDEX_DISABLED,
 ])
+
+export type TradeNotesSetting = 'on' | 'off'
+export const TRADE_NOTES_SETTINGS: readonly TradeNotesSetting[] = Object.freeze(['on', 'off'])
+
+export function isTradeNotesSetting(value: unknown): value is TradeNotesSetting {
+  return TRADE_NOTES_SETTINGS.includes(value as TradeNotesSetting)
+}
 
 export function isRecoveryIndexSetting(value: unknown): value is RecoveryIndexSetting {
   return value === RECOVERY_INDEX_DISABLED || isRecoveryIndexRealm(value)
@@ -235,7 +247,7 @@ export function parseNativeConfig(raw: string): NativeConfig {
       'nostrRelays',
     ],
     'config.daemon',
-    ['recoveryIndexRealm'],
+    ['recoveryIndexRealm', 'tradeNotes'],
   )
   const cli = strictObject(root.cli, ['trustedEngineUrls'], 'config.cli')
   if (typeof daemon.autoRetireResolvedConditionInventory !== 'boolean') {
@@ -251,6 +263,9 @@ export function parseNativeConfig(raw: string): NativeConfig {
     throw new Error(
       `config.daemon.recoveryIndexRealm must be one of ${RECOVERY_INDEX_SETTINGS.join(', ')}`,
     )
+  }
+  if (daemon.tradeNotes !== undefined && !isTradeNotesSetting(daemon.tradeNotes)) {
+    throw new Error('config.daemon.tradeNotes must be on or off')
   }
   if (
     !Array.isArray(daemon.nostrRelays) ||
@@ -290,6 +305,7 @@ export function parseNativeConfig(raw: string): NativeConfig {
       ...(daemon.recoveryIndexRealm === undefined
         ? {}
         : { recoveryIndexRealm: daemon.recoveryIndexRealm }),
+      ...(daemon.tradeNotes === undefined ? {} : { tradeNotes: daemon.tradeNotes }),
     },
     cli: { trustedEngineUrls },
   }

@@ -61,6 +61,7 @@ import {
   type SettlementCapabilityAdmissionPolicyResponse,
   type SettlementCapabilityResponse,
   type SettlementCapabilityResultResponse,
+  type SubmitOrderComment,
   type SubmitOrderRequest,
   type SubmitOrderResponse,
 } from '@bitcaster-market/client-sdk/engineClient'
@@ -104,6 +105,14 @@ import {
   type CtfRangeOrderFeeFacts,
 } from '@bitcaster-market/client-sdk/ctfRangeOrderFeeComposition'
 import { createTradeCommentTemplate } from '@bitcaster-market/client-sdk/tradeComment'
+import {
+  isTradeNoteLanguage,
+  planTradeNote,
+  type TradeNoteLanguage,
+  type TradeNotePlan,
+  type TradeNotePolicyResponse,
+  type TradeNoteSkipReason,
+} from '@bitcaster-market/client-sdk/tradeNote'
 import type {
   PreviewFokOrderRequest,
   PreviewFokOrderResponse,
@@ -120,7 +129,7 @@ import {
   parseMarketDivisibility,
   type MarketBaseAsset,
 } from '@bitcaster-market/client-sdk/marketUnits'
-import { signNativeTradeComment } from './nostrAuth.ts'
+import { signNativeTradeComment, signNativeTradeNote } from './nostrAuth.ts'
 import { CompleteSetSplitRefusedError, splitWalletCompleteSet } from './completeSetConversion.ts'
 import { composeStartupCustodyRecovery, outgoingCashuRecoveryStatus } from './startupRecovery.ts'
 import type { ManualCustodyRecoveryStatus } from './startupRecovery.ts'
@@ -154,7 +163,12 @@ import {
 } from './profile.ts'
 import { readDaemonConditionalKeysetExpiryWarnings } from './conditionalKeysetExpiryWarnings.ts'
 import { bearerToken, readRpcToken, rpcSocketPath, tokenMatches } from './rpcAuth.ts'
-import { readSecrets, readSelectedDaemonSigner, hasUnfinishedDaemonAccountWork } from './secrets.ts'
+import {
+  readSecrets,
+  readSelectedDaemonSigner,
+  hasUnfinishedDaemonAccountWork,
+  type DaemonSecrets,
+} from './secrets.ts'
 import {
   CustodyRepairRequiredError,
   ensureState,
@@ -293,6 +307,7 @@ export interface EngineClientLike {
     clientOrderId: string,
   ): Promise<OrderLookupResponse | null>
   getSettlementCapabilityAdmissionPolicy?(): Promise<SettlementCapabilityAdmissionPolicyResponse>
+  getTradeNotePolicy?(): Promise<TradeNotePolicyResponse>
   getSettlementCapabilityResultByOperation?(
     operationId: string,
   ): Promise<SettlementCapabilityResultResponse | null>
@@ -2161,6 +2176,15 @@ async function dispatchProtectedOrderSubmit(
       return { ok: false, error: 'Order comment is invalid' }
     }
   }
+  const note = (params as { nostrNote?: unknown }).nostrNote
+  if (note !== undefined && (comment === undefined || !isOrderNoteRequest(note))) {
+    return { ok: false, error: 'Order note is invalid' }
+  }
+  // Read the policy and the title before funds work; sign only after it, close to the request.
+  const notePlan =
+    note === undefined
+      ? undefined
+      : await planDaemonTradeNote(client, request, conditionId, comment as OrderComment, note)
   if (!deps.prepareSettlementCapability) {
     return { ok: false, error: 'daemon settlement capability coordinator is unavailable' }
   }
@@ -2252,19 +2276,14 @@ async function dispatchProtectedOrderSubmit(
     inFlightOrderSubmissions -= 1
   }
   let submitted: SubmitOrderResponse
+  let signedComment: Awaited<ReturnType<typeof signOrderComment>>
   try {
-    const signedComment =
-      comment === undefined
-        ? null
-        : signNativeTradeComment(
-            { privateKeyHex: secrets.nostrSecretKeyHex },
-            {
-              conditionId,
-              content: (comment as { content: string }).content,
-              marketUrl: (comment as { marketUrl: string }).marketUrl,
-              createdAt: Math.floor(Date.now() / 1_000),
-            },
-          )
+    signedComment = await signOrderComment(
+      secrets,
+      conditionId,
+      comment as OrderComment | undefined,
+      notePlan,
+    )
     submitted = await measureOrderPhase(
       deps.observeOrderTimeline,
       'order-submit',
@@ -2278,7 +2297,7 @@ async function dispatchProtectedOrderSubmit(
           request.marketId,
           {
             settlementCapabilityAdmission: prepared.admission,
-            comment: signedComment,
+            ...signedComment.fields,
           },
           {
             signal: deps.orderSubmissionSignal,
@@ -2370,6 +2389,7 @@ async function dispatchProtectedOrderSubmit(
         settlementCapability,
         operationId,
         consolidation: prepared.consolidation,
+        ...(signedComment.nostrNote === undefined ? {} : { nostrNote: signedComment.nostrNote }),
       },
     }
   } catch {
@@ -2381,6 +2401,78 @@ async function dispatchProtectedOrderSubmit(
       operationId,
       orderId,
     }
+  }
+}
+
+type OrderComment = NonNullable<SubmitOrderParams['comment']>
+
+/** The result states the note ID, or why the order sent a plain comment. */
+type OrderNoteResult = { noteId: string } | { noteId: null; reason: TradeNoteSkipReason }
+
+function isOrderNoteRequest(value: unknown): value is { language: TradeNoteLanguage } {
+  return (
+    isRpcRecord(value) && Object.keys(value).length === 1 && isTradeNoteLanguage(value.language)
+  )
+}
+
+function planDaemonTradeNote(
+  client: EngineClientLike,
+  request: ProtectedOrderConsentRequest,
+  conditionId: string,
+  comment: OrderComment,
+  note: { language: TradeNoteLanguage },
+): Promise<TradeNotePlan> {
+  const unavailable = () => Promise.reject(new Error('engine client cannot read the note inputs'))
+  return planTradeNote(
+    {
+      getTradeNotePolicy: () => client.getTradeNotePolicy?.() ?? unavailable(),
+      getMarket: (id) => client.getMarket?.(id) ?? unavailable(),
+    },
+    {
+      language: note.language,
+      conditionId,
+      marketUrl: comment.marketUrl,
+      comment: comment.content,
+      side: request.side,
+      outcomeId: request.outcomeId,
+      tokenSide: request.tokenSide,
+      maxQuotePaymentSubunits: request.maxQuotePaymentSubunits,
+      minQuotePaymentSubunits: request.minQuotePaymentSubunits,
+    },
+  )
+}
+
+async function signOrderComment(
+  secrets: Pick<DaemonSecrets, 'nostrSecretKeyHex' | 'nostrPublicKeyHex'>,
+  conditionId: string,
+  comment: OrderComment | undefined,
+  notePlan: TradeNotePlan | undefined,
+): Promise<{ fields: SubmitOrderComment; nostrNote?: OrderNoteResult }> {
+  if (comment === undefined) return { fields: { comment: null } }
+  const identity = { privateKeyHex: secrets.nostrSecretKeyHex }
+  const createdAt = Math.floor(Date.now() / 1_000)
+  switch (notePlan?.kind) {
+    case 'note': {
+      // The NIP-98 identity of the order request must also sign the note.
+      const pair = await signNativeTradeNote(identity, secrets.nostrPublicKeyHex, {
+        ...notePlan.input,
+        createdAt,
+      })
+      return { fields: { comment: null, ...pair }, nostrNote: { noteId: pair.nostrNote.id } }
+    }
+    case 'comment':
+    case undefined:
+      return {
+        fields: {
+          comment: signNativeTradeComment(identity, {
+            conditionId,
+            content: comment.content,
+            marketUrl: comment.marketUrl,
+            createdAt,
+          }),
+        },
+        ...(notePlan === undefined ? {} : { nostrNote: { noteId: null, reason: notePlan.reason } }),
+      }
   }
 }
 

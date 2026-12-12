@@ -1729,6 +1729,7 @@ test('bitcaster-cli config list does not rewrite already sanitized config', asyn
       assetMonitoringEnabled: { value: false, source: 'file' },
       autoRetireResolvedConditionInventory: { value: false, source: 'file' },
       recoveryIndexRealm: { value: 'bitcaster-production', source: 'default' },
+      tradeNotes: { value: 'on', source: 'default' },
     })
     const after = await stat(configPath)
     assert.equal(after.mtimeMs, before.mtimeMs)
@@ -3563,6 +3564,7 @@ test('order submit forwards exact fee-preview consent for explicit and Auto requ
         },
         feeConsent: { request: explicitRequest, feeFacts },
         comment: { content: 'hello market', marketUrl: 'https://market.example/condition-1-YES' },
+        nostrNote: { language: 'en' },
       },
       {
         path: autoPath,
@@ -3608,6 +3610,7 @@ test('order submit forwards exact fee-preview consent for explicit and Auto requ
                 ...testCase.request,
                 feeConsent: testCase.feeConsent,
                 ...(testCase.comment === undefined ? {} : { comment: testCase.comment }),
+                ...(testCase.nostrNote === undefined ? {} : { nostrNote: testCase.nostrNote }),
               },
             },
             response,
@@ -3621,6 +3624,233 @@ test('order submit forwards exact fee-preview consent for explicit and Auto requ
     await rm(home, { recursive: true, force: true })
   }
 })
+
+test('order submit asks for a super chat note unless the order or the config turns it off', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'bitcaster-cli-order-note-'))
+  const request = noteOrderRequest()
+  const consentPath = join(home, 'fees.json')
+  await writeFile(consentPath, JSON.stringify(orderFeeConsentEnvelope(request)))
+  const comment = { content: 'hello market', marketUrl: NOTE_MARKET_URL }
+  const submit = (
+    extra: string[],
+    nostrNote: object | undefined,
+    env: NodeJS.ProcessEnv = {},
+  ): Promise<{ stdout: string; stderr: string }> =>
+    runCliWithEnv([...noteOrderArgs(consentPath), ...extra], {
+      ...process.env,
+      ...env,
+      BITCASTER_TEST_DAEMON_URL: 'http://daemon.test',
+      BITCASTER_TEST_FETCH_MODULE: daemonRpcFetchModule([
+        { command: { method: 'health' }, response: { ok: true, result: { status: 'ok' } } },
+        {
+          command: {
+            method: 'order.submit',
+            params: {
+              ...noteOrderDraft(request),
+              feeConsent: { request, feeFacts: orderFeeFactsFixture() },
+              comment,
+              ...(nostrNote === undefined ? {} : { nostrNote }),
+            },
+          },
+          response: { ok: true, result: { nostrNote: { noteId: 'ab'.repeat(32) } } },
+        },
+      ]),
+    })
+  const configured = join(home, 'datadir')
+  await mkdir(configured, { mode: 0o700 })
+  const config = nativeConfigFixture('http://localhost:5000', 'http://localhost:8085') as {
+    daemon: Record<string, unknown>
+  }
+  await writeFile(
+    join(configured, 'config.json'),
+    JSON.stringify({ ...config, daemon: { ...config.daemon, tradeNotes: 'off' } }),
+    { mode: 0o600 },
+  )
+  try {
+    const defaultNote = await submit([], { language: 'en' })
+    assert.deepEqual(JSON.parse(defaultNote.stdout).result.nostrNote, { noteId: 'ab'.repeat(32) })
+    await submit(['--note-language', 'ja'], { language: 'ja' })
+    await submit(['--no-nostr-note'], undefined)
+    await submit([], undefined, { BITCASTER_DAEMON_HOME: configured })
+    for (const [extra, message] of [
+      [['--note-language', 'fr'], /note language must be en or ja/],
+      [['--note-language', 'ja', '--no-nostr-note'], /--note-language or --no-nostr-note/],
+    ] as const)
+      await assert.rejects(
+        runCliWithEnv([...noteOrderArgs(consentPath), ...extra], process.env),
+        (error: { code?: number; stdout?: string; stderr?: string }) =>
+          error.code === 2 && message.test(`${error.stdout}${error.stderr}`),
+      )
+    await assert.rejects(
+      runCliWithEnv(
+        [...noteOrderArgs(consentPath).slice(0, -4), '--note-language', 'en'],
+        process.env,
+      ),
+      (error: { code?: number; stdout?: string; stderr?: string }) =>
+        error.code === 2 &&
+        /--note-language needs --comment/.test(`${error.stdout}${error.stderr}`),
+    )
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('order submit --dry-run prints the super chat note content from public engine reads', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'bitcaster-cli-order-note-dry-run-'))
+  const request = noteOrderRequest()
+  const consentPath = join(home, 'fees.json')
+  await writeFile(consentPath, JSON.stringify(orderFeeConsentEnvelope(request)))
+  const engine = 'https://engine.example'
+  const policy = (enabled: boolean) => ({
+    url: `${engine}/api/v1/trade-notes/policy`,
+    response: { enabled, relays: enabled ? ['wss://relay.example'] : [] },
+  })
+  const market = {
+    url: `${engine}/api/v1/markets/query?state=All&ids=${NOTE_CONDITION_ID}&page_size=1`,
+    response: {
+      markets: [
+        { conditionId: NOTE_CONDITION_ID, outcomes: ['YES', 'NO'], title: 'Will it rain?' },
+      ],
+      nextCursor: null,
+    },
+  }
+  const dryRun = async (extra: string[], engineReads: Array<{ url: string; response: unknown }>) =>
+    JSON.parse(
+      (
+        await runCliWithEnv(['--dry-run', ...noteOrderArgs(consentPath), ...extra], {
+          ...process.env,
+          BITCASTER_TEST_ENGINE_URL: engine,
+          BITCASTER_TEST_FETCH_MODULE: publicEngineGetSequenceModule(engineReads),
+        })
+      ).stdout,
+    )
+  try {
+    assert.deepEqual(await dryRun(['--note-language', 'ja'], [policy(true), market]), {
+      dryRun: true,
+      method: 'order.submit',
+      params: {
+        ...noteOrderDraft(request),
+        comment: { content: 'hello market', marketUrl: NOTE_MARKET_URL },
+        nostrNote: { language: 'ja' },
+      },
+      nostrNote: {
+        content: `「Will it rain?」のYESに4 sats賭けました\n\nhello market\n\n${NOTE_MARKET_URL}\n#bitCaster`,
+      },
+    })
+    assert.deepEqual((await dryRun([], [policy(false)])).nostrNote, {
+      content: null,
+      reason: 'policy-disabled',
+    })
+    // An order without a note previews with no engine read.
+    const plain = await dryRun(['--no-nostr-note'], [])
+    assert.deepEqual(Object.keys(plain), ['dryRun', 'method', 'params'])
+    assert.equal('nostrNote' in plain.params, false)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('order submit --dry-run previews no note content without the fee consent of this order', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'bitcaster-cli-order-note-no-consent-'))
+  // The consent file is for the NO outcome; the command is for YES.
+  const otherPath = join(home, 'other-fees.json')
+  await writeFile(
+    otherPath,
+    JSON.stringify(
+      orderFeeConsentEnvelope({
+        ...noteOrderRequest(),
+        marketId: `${NOTE_CONDITION_ID}-NO`,
+        outcomeId: 'NO',
+      }),
+    ),
+  )
+  const dryRun = async (args: string[]) =>
+    JSON.parse(
+      (
+        await runCliWithEnv(['--dry-run', ...args], {
+          ...process.env,
+          BITCASTER_TEST_ENGINE_URL: 'https://engine.example',
+          // No step: an engine read fails the command.
+          BITCASTER_TEST_FETCH_MODULE: publicEngineGetSequenceModule([]),
+        })
+      ).stdout,
+    )
+  try {
+    assert.deepEqual(await dryRun(noteOrderArgs()), {
+      dryRun: true,
+      method: 'order.submit',
+      params: {
+        ...noteOrderDraft(noteOrderRequest()),
+        comment: { content: 'hello market', marketUrl: NOTE_MARKET_URL },
+        nostrNote: { language: 'en' },
+      },
+      nostrNote: { content: null, reason: 'fee-consent-file-needed' },
+    })
+    assert.deepEqual((await dryRun(noteOrderArgs(otherPath))).nostrNote, {
+      content: null,
+      reason: 'fee-consent-mismatch',
+    })
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+const NOTE_CONDITION_ID = 'cd'.repeat(32)
+const NOTE_MARKET_URL = `https://bitcaster.example/markets/${NOTE_CONDITION_ID}`
+
+/** The accepted Buy bound is 4,200 msat, so the note states 4 sats. */
+function noteOrderRequest() {
+  return {
+    marketId: `${NOTE_CONDITION_ID}-YES`,
+    outcomeId: 'YES',
+    tokenSide: 'Outcome',
+    side: 'Buy',
+    price: 420,
+    maxQuotePaymentSubunits: 4_200,
+    minQuotePaymentSubunits: null,
+    amountSubunits: 10_000,
+    minimumFillAmountSubunits: 1_000,
+    consolidateProofs: false,
+    timeInForce: 'FOK',
+  }
+}
+
+function noteOrderDraft(request: ReturnType<typeof noteOrderRequest>) {
+  return {
+    marketId: request.marketId,
+    outcomeId: request.outcomeId,
+    tokenSide: 'Outcome',
+    side: 'Buy',
+    price: request.price,
+    amountSubunits: request.amountSubunits,
+    consolidateProofs: false,
+    timeInForce: 'FOK',
+    expiresAt: null,
+  }
+}
+
+function noteOrderArgs(consentPath?: string): string[] {
+  const request = noteOrderRequest()
+  return [
+    'order',
+    'submit',
+    '--market',
+    request.marketId,
+    '--outcome',
+    request.outcomeId,
+    '--side',
+    'Buy',
+    '--price',
+    String(request.price),
+    '--amount-msat',
+    String(request.amountSubunits),
+    ...(consentPath === undefined ? [] : ['--fee-consent-file', consentPath]),
+    '--comment',
+    'hello market',
+    '--market-url',
+    NOTE_MARKET_URL,
+  ]
+}
 
 test('order submit validates fee consent files before any daemon RPC and keeps errors safe', async () => {
   const home = await mkdtemp(join(tmpdir(), 'bitcaster-cli-order-fee-consent-invalid-'))

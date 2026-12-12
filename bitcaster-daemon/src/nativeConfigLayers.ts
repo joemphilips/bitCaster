@@ -6,9 +6,11 @@ import {
   DEFAULT_RECOVERY_INDEX_REALM,
   RECOVERY_INDEX_SETTINGS,
   isRecoveryIndexSetting,
+  isTradeNotesSetting,
   parseNativeConfig,
   type NativeConfig,
   type RecoveryIndexSetting,
+  type TradeNotesSetting,
 } from './nativeConfig.ts'
 
 /**
@@ -32,6 +34,7 @@ export interface NativeSettingValues {
   readonly assetMonitoringEnabled: boolean
   readonly autoRetireResolvedConditionInventory: boolean
   readonly recoveryIndexRealm: RecoveryIndexSetting
+  readonly tradeNotes: TradeNotesSetting
 }
 
 export type NativeSettingKey = keyof NativeSettingValues
@@ -57,6 +60,11 @@ interface NativeSettingRow<K extends NativeSettingKey> {
   readonly fromFile: (config: NativeConfig) => NativeSettingValues[K] | undefined
   /** Parse one text value. Throw an error that names the key. */
   readonly parse: (text: string, key: K) => NativeSettingValues[K]
+  /**
+   * Only the CLI reads the setting. The launch-settings check leaves it out,
+   * so one CLI call can change it while the same daemon runs.
+   */
+  readonly cliOnly?: true
 }
 
 const TABLE: { readonly [K in NativeSettingKey]: NativeSettingRow<K> } = {
@@ -97,6 +105,17 @@ const TABLE: { readonly [K in NativeSettingKey]: NativeSettingRow<K> } = {
       if (isRecoveryIndexSetting(text)) return text
       throw new Error(`Invalid ${key}: expected one of ${RECOVERY_INDEX_SETTINGS.join(', ')}`)
     },
+  },
+  tradeNotes: {
+    valueName: '<on|off>',
+    description: 'Post an order comment as a super chat note on Nostr',
+    defaultValue: 'on',
+    fromFile: (config) => config.daemon.tradeNotes,
+    parse: (text, key) => {
+      if (isTradeNotesSetting(text)) return text
+      throw new Error(`Invalid ${key}: expected on or off`)
+    },
+    cliOnly: true,
   },
 }
 
@@ -219,11 +238,12 @@ export function parseNativeSettingLaunchArguments(args: readonly string[]): Nati
 /**
  * The header text of the overrides: `key=digest` for each override, in table
  * order, separated by commas. Each digest hides its value, so the daemon can
- * name a setting that differs without the value.
+ * name a setting that differs without the value. A CLI-only setting has no
+ * digest.
  */
 export function nativeSettingOverrideDigests(overrides: NativeSettingOverrides): string {
   return NATIVE_SETTING_KEYS.flatMap((key) =>
-    overrides[key] === undefined
+    overrides[key] === undefined || TABLE[key].cliOnly
       ? []
       : [
           `${key}=${createHash('sha256')
@@ -286,6 +306,7 @@ export function applyNativeSettingOverrides(
         ...(overrides.recoveryIndexRealm === undefined
           ? {}
           : { recoveryIndexRealm: overrides.recoveryIndexRealm }),
+        ...(overrides.tradeNotes === undefined ? {} : { tradeNotes: overrides.tradeNotes }),
       },
     }),
   )
