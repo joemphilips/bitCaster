@@ -2296,6 +2296,117 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NostrProfilesResponse
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NostrProfilesResponse(System.Collections.Generic.List<NostrProfile> @profiles)
+        {
+            this.Profiles = @profiles;
+        }
+
+        /// <summary>
+        /// One entry for each requested key, in request order.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("profiles")]
+        public System.Collections.Generic.List<NostrProfile> Profiles { get; }
+
+    }
+
+    /// <summary>
+    /// The shown name and the picture of one Nostr profile. Both fields are null when the server has no profile for the key.
+    /// <br/>
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NostrProfile
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NostrProfile(string? @name, string? @picture, string @pubkey)
+        {
+            this.Pubkey = @pubkey;
+            this.Name = @name;
+            this.Picture = @picture;
+        }
+
+        /// <summary>
+        /// The requested key.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("pubkey")]
+        public string Pubkey { get; }
+
+        /// <summary>
+        /// The first of `display_name`, `displayName`, and `name` in the profile content that is a string with a character other than white space, with white space removed at the two ends (as JavaScript `String.prototype.trim`). A longer value keeps its first 100 Unicode code points. Null when no field qualifies. The text is untrusted: it can hold control, bidirectional, or invisible characters. Clean it before display.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("name")]
+        public string? Name { get; }
+
+        /// <summary>
+        /// The URL of getNostrProfilePicture for the key, with a picture version `v`. Show it only as an image, and show a default icon when it fails to load. Null when the profile has no accepted picture source. The source is the first of `picture` and `image` that is a string with a character other than white space. An accepted source is an `https` URL of at most 2,048 characters on port 443, with a DNS host name and no user information, or a base64 `data:` URI of a PNG, JPEG, GIF, or WebP image of at most 65,536 characters.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("picture")]
+        public string? Picture { get; }
+
+    }
+
+    /// <summary>
+    /// A signed Nostr kind-0 event in NIP-01 form, as the client publishes it. The server ignores other members.
+    /// <br/>
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NostrProfileEvent
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NostrProfileEvent(string @content, long @created_at, string @id, NostrProfileEventKind @kind, string @pubkey, string @sig, System.Collections.Generic.List<System.Collections.Generic.List<string>> @tags)
+        {
+            this.Id = @id;
+            this.Pubkey = @pubkey;
+            this.Created_at = @created_at;
+            this.Kind = @kind;
+            this.Tags = @tags;
+            this.Content = @content;
+            this.Sig = @sig;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("id")]
+        public string Id { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("pubkey")]
+        public string Pubkey { get; }
+
+        /// <summary>
+        /// NIP-01 created_at Unix timestamp.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("created_at")]
+        public long Created_at { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("kind")]
+        public NostrProfileEventKind Kind { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("tags")]
+        public System.Collections.Generic.List<System.Collections.Generic.List<string>> Tags { get; }
+
+        /// <summary>
+        /// The profile metadata JSON, with at most 65,536 UTF-8 bytes.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("content")]
+        public string Content { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("sig")]
+        public string Sig { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
     public partial class OrderStatusResponse
     {
         [System.Text.Json.Serialization.JsonConstructor]
@@ -4736,6 +4847,14 @@ namespace BitCaster.MatchingEngine.Contracts
     {
 
         _5 = 5,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum NostrProfileEventKind
+    {
+
+        _0 = 0,
 
     }
 
