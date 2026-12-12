@@ -690,9 +690,10 @@ paths:
         Returns the profile picture of the key as a WebP image of at most 256
         x 256 pixels. Use the `picture` URL of getNostrProfiles; do not make
         the URL. Show the answer only as an image. The server converts the
-        picture source of the profile. It does not fetch SVG. Each answer has
-        `X-Content-Type-Options: nosniff`, `Content-Security-Policy:
-        default-src 'none'; sandbox`, and `Cross-Origin-Resource-Policy:
+        picture source of the profile. The server rejects SVG images.
+        Each answer has
+        `X-Content-Type-Options: nosniff`, a `Content-Security-Policy` with
+        `default-src 'none'` and `sandbox`, and `Cross-Origin-Resource-Policy:
         same-site`.
       parameters:
         - name: pubkey
@@ -756,16 +757,19 @@ paths:
           $ref: '#/components/responses/NostrProfileRateLimited'
         '503':
           description: >
-            nostr-profile-picture-busy. The server cannot convert the picture
-            now. Show a default icon, and read again after `Retry-After`.
+            nostr-profile-picture-busy. The server has not yet read the
+            profile or cannot convert the picture now. Show a default icon.
+            Try again after `Retry-After`.
           headers:
             Retry-After:
+              required: true
               description: Seconds before a retry.
               schema:
                 type: integer
                 format: int32
                 minimum: 1
             Cache-Control:
+              required: true
               schema:
                 type: string
                 const: no-store

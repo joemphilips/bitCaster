@@ -301,7 +301,7 @@ export interface paths {
     }
     /**
      * Read the profile picture of a Nostr key
-     * @description Returns the profile picture of the key as a WebP image of at most 256 x 256 pixels. Use the `picture` URL of getNostrProfiles; do not make the URL. Show the answer only as an image. The server converts the picture source of the profile. It does not fetch SVG. Each answer has `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, and `Cross-Origin-Resource-Policy: same-site`.
+     * @description Returns the profile picture of the key as a WebP image of at most 256 x 256 pixels. Use the `picture` URL of getNostrProfiles; do not make the URL. Show the answer only as an image. The server converts the picture source of the profile. The server rejects SVG images. Each answer has `X-Content-Type-Options: nosniff`, a `Content-Security-Policy` with `default-src 'none'` and `sandbox`, and `Cross-Origin-Resource-Policy: same-site`.
      */
     get: operations['getNostrProfilePicture']
     put?: never
@@ -3314,12 +3314,12 @@ export interface operations {
         }
       }
       429: components['responses']['NostrProfileRateLimited']
-      /** @description nostr-profile-picture-busy. The server cannot convert the picture now. Show a default icon, and read again after `Retry-After`. */
+      /** @description nostr-profile-picture-busy. The server has not yet read the profile or cannot convert the picture now. Show a default icon. Try again after `Retry-After`. */
       503: {
         headers: {
           /** @description Seconds before a retry. */
-          'Retry-After'?: number
-          'Cache-Control'?: 'no-store'
+          'Retry-After': number
+          'Cache-Control': 'no-store'
           [name: string]: unknown
         }
         content: {
