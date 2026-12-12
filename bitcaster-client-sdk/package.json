@@ -288,6 +288,10 @@
       "types": "./dist/onchainDeposit.d.ts",
       "import": "./dist/onchainDeposit.js"
     },
+    "./onchainWithdrawalInput": {
+      "types": "./dist/onchainWithdrawalInput.d.ts",
+      "import": "./dist/onchainWithdrawalInput.js"
+    },
     "./durableWalletMelt": {
       "types": "./dist/durableWalletMelt.d.ts",
       "import": "./dist/durableWalletMelt.js"

@@ -11,7 +11,9 @@ import {
   DurableWalletMeltForeignQuoteError,
   DurableWalletMeltUnsettledError,
   runDurableWalletMeltOperation,
+  runDurableWalletOnchainMeltOperation,
   type DurableWalletMeltExecutionInput,
+  type DurableWalletOnchainMeltExecutionInput,
 } from '../src/durableWalletMelt.ts'
 import { serializeDurableCustodyOutput } from '../src/durableCustodyProofOperation.ts'
 import {
@@ -39,10 +41,12 @@ test('executes the saved melt preview and stages only a paid response', async ()
   const operation = meltOperation()
   const calls: string[] = []
   let suppliedPreview: MeltPreview<{ quote: string }> | null = null
+  let suppliedOptions: unknown = null
   const input = meltInput(operation, {
     calls,
-    async completeMelt(preview) {
+    async completeMelt(preview, options) {
       suppliedPreview = preview
+      suppliedOptions = options
       return { quote: { quote: 'quote-1', state: 'PAID' }, change: [CHANGE] }
     },
   })
@@ -54,6 +58,7 @@ test('executes the saved melt preview and stages only a paid response', async ()
   assert.deepEqual(calls, ['complete', 'stage-paid'])
   assert.equal(suppliedPreview?.quote.quote, 'quote-1')
   assert.equal(suppliedPreview?.outputData[0] instanceof OutputData, true)
+  assert.deepEqual(suppliedOptions, { preferAsync: false, extraPayload: {} })
 })
 
 test('returns exact applied change without transport calls', async () => {
@@ -793,6 +798,306 @@ test('a pending payment response stays reserved as unsettled', async () => {
   assert.deepEqual(calls, ['complete'])
 })
 
+const TXID = 'ab'.repeat(32)
+
+test('an on-chain melt sends its fee index and stays pending with its inputs reserved', async () => {
+  const calls: string[] = []
+  const sent: unknown[] = []
+  const result = await runDurableWalletOnchainMeltOperation(
+    onchainInput({
+      calls,
+      async completeMelt(preview, options) {
+        sent.push(options)
+        assert.equal(preview.method, 'onchain')
+        return { quote: { quote: 'quote-1', state: 'PENDING', outpoint: null }, change: [] }
+      },
+    }),
+  )
+
+  assert.deepEqual(result, { state: 'pending', outpoint: null, proofs: [] })
+  assert.deepEqual(sent, [{ preferAsync: false, extraPayload: { fee_index: 1 } }])
+  assert.deepEqual(calls, ['complete', 'record-pending'])
+})
+
+test('on-chain recovery of a pending melt reads the quote and sends nothing', async () => {
+  for (const [outpoint, expected] of [
+    [`${TXID}:1`, `${TXID}:1`],
+    ['not-an-outpoint', null],
+    [undefined, null],
+  ] as const) {
+    const calls: string[] = []
+    const result = await runDurableWalletOnchainMeltOperation(
+      onchainInput({
+        mode: 'recover',
+        calls,
+        async checkMeltQuote(_method, quote) {
+          return { quote, state: 'PENDING', ...(outpoint === undefined ? {} : { outpoint }) }
+        },
+      }),
+    )
+    assert.deepEqual(result, { state: 'pending', outpoint: expected, proofs: [] })
+    assert.deepEqual(calls, ['check:quote-1', 'record-pending'])
+  }
+  // A saved fact is not written again.
+  const calls: string[] = []
+  await runDurableWalletOnchainMeltOperation(
+    onchainInput({
+      mode: 'recover',
+      pendingSeen: true,
+      calls,
+      async checkMeltQuote(_method, quote) {
+        return { quote, state: 'PENDING' }
+      },
+    }),
+  )
+  assert.deepEqual(calls, ['check:quote-1'])
+})
+
+test('the PENDING fact is written before the pending result, and a failed write still returns pending', async () => {
+  const calls: string[] = []
+  let finishWrite!: () => void
+  let writeStarted!: () => void
+  const started = new Promise<void>((resolve) => (writeStarted = resolve))
+  let settled = false
+  const running = runDurableWalletOnchainMeltOperation(
+    onchainInput({
+      calls,
+      async completeMelt() {
+        return { quote: { quote: 'quote-1', state: 'PENDING' }, change: [] }
+      },
+      recordPendingSeen: () =>
+        new Promise<void>((resolve) => {
+          finishWrite = resolve
+          writeStarted()
+        }),
+    }),
+  ).then((result) => {
+    settled = true
+    return result
+  })
+  // The run must start the write before it returns a result.
+  assert.equal(
+    await Promise.race([started.then(() => 'write'), running.then(() => 'result')]),
+    'write',
+  )
+  // Drain every queued microtask: the result must still wait for the write.
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.equal(settled, false)
+  finishWrite()
+  assert.deepEqual(await running, { state: 'pending', outpoint: null, proofs: [] })
+
+  const failedCalls: string[] = []
+  const result = await runDurableWalletOnchainMeltOperation(
+    onchainInput({
+      mode: 'recover',
+      calls: failedCalls,
+      async checkMeltQuote(_method, quote) {
+        return { quote, state: 'PENDING' }
+      },
+      async recordPendingSeen() {
+        throw new Error('storage is full')
+      },
+    }),
+  )
+  assert.deepEqual(result, { state: 'pending', outpoint: null, proofs: [] })
+  assert.deepEqual(failedCalls, ['check:quote-1', 'record-pending'])
+})
+
+test('on-chain recovery releases once without a request when the quote reads unpaid after PENDING', async () => {
+  const calls: string[] = []
+  const input = onchainInput({
+    mode: 'recover',
+    pendingSeen: true,
+    calls,
+    async checkMeltQuote(_method, quote) {
+      return { quote, state: 'UNPAID' }
+    },
+  })
+  const expected = { state: 'unpaid', unpaidReason: 'payment-failed', proofs: [] }
+
+  assert.deepEqual(await runDurableWalletOnchainMeltOperation(input), expected)
+  assert.deepEqual(calls, ['check:quote-1', 'release-unpaid'])
+  // A second recovery sends nothing. It repeats only the idempotent release.
+  assert.deepEqual(await runDurableWalletOnchainMeltOperation(input), expected)
+  assert.deepEqual(calls, ['check:quote-1', 'release-unpaid', 'check:quote-1', 'release-unpaid'])
+})
+
+test('an on-chain execute after PENDING runs the recovery and sends no request', async () => {
+  const calls: string[] = []
+  const input = onchainInput({
+    mode: 'execute',
+    pendingSeen: true,
+    calls,
+    async checkMeltQuote(_method, quote) {
+      return { quote, state: 'UNPAID' }
+    },
+  })
+
+  assert.deepEqual(await runDurableWalletOnchainMeltOperation(input), {
+    state: 'unpaid',
+    unpaidReason: 'payment-failed',
+    proofs: [],
+  })
+  assert.deepEqual(calls, ['check:quote-1', 'release-unpaid'])
+})
+
+test('on-chain recovery of a paid melt restores change from the saved blank outputs', async () => {
+  for (const pendingSeen of [false, true]) {
+    const calls: string[] = []
+    const operation = meltOperation('onchain')
+    const signatures = [{ id: KEYSET_ID, amount: 1, C_: 'change-signature' }]
+    let restored: unknown = null
+    const result = await runDurableWalletOnchainMeltOperation(
+      onchainInput({
+        operation,
+        mode: 'recover',
+        pendingSeen,
+        calls,
+        async checkMeltQuote(method, quote) {
+          assert.equal(method, 'onchain')
+          return { quote, state: 'PAID', outpoint: `${TXID}:0`, change: signatures }
+        },
+        createMeltChangeProofs(outputs, changeSigs) {
+          calls.push('restore-change')
+          restored = { blindedMessages: outputs.map((o) => o.blindedMessage.B_), changeSigs }
+          return [CHANGE]
+        },
+      }),
+    )
+
+    assert.deepEqual(result, { state: 'paid', proofs: [CHANGE] })
+    assert.deepEqual(calls, ['check:quote-1', 'restore-change', 'stage-paid'])
+    assert.deepEqual(restored, {
+      blindedMessages: [operation.preview.outputData[0]?.blindedMessage.B_],
+      changeSigs: signatures,
+    })
+  }
+})
+
+test('without the PENDING fact, a lost on-chain answer resends only the exact saved request', async () => {
+  const operation = meltOperation('onchain')
+  const sent: unknown[] = []
+  const lost = new Error('network connection lost')
+  const transport = {
+    async completeMelt(preview: MeltPreview<{ quote: string }>, options: unknown) {
+      sent.push({
+        preview: JSON.stringify(preview, (_key, v) => (typeof v === 'bigint' ? `${v}` : v)),
+        options,
+      })
+      if (sent.length === 1) throw lost
+      return { quote: { quote: 'quote-1', state: 'PENDING', outpoint: `${TXID}:2` }, change: [] }
+    },
+    async checkMeltQuote(_method: string, quote: string) {
+      return { quote, state: 'UNPAID' }
+    },
+  }
+  const calls: string[] = []
+  await assert.rejects(
+    runDurableWalletOnchainMeltOperation(onchainInput({ operation, calls, ...transport })),
+    unsettledBy(lost),
+  )
+  const result = await runDurableWalletOnchainMeltOperation(
+    onchainInput({ operation, mode: 'recover', calls, ...transport }),
+  )
+
+  assert.deepEqual(result, { state: 'pending', outpoint: `${TXID}:2`, proofs: [] })
+  assert.deepEqual(calls, [
+    'complete',
+    'check:quote-1',
+    'check:quote-1',
+    'complete',
+    'record-pending',
+  ])
+  assert.equal(sent.length, 2)
+  assert.deepEqual(sent[1], sent[0])
+  assert.deepEqual((sent[0] as { options: unknown }).options, {
+    preferAsync: false,
+    extraPayload: { fee_index: 1 },
+  })
+})
+
+// cdk adds the inputs before it reads the quote state, so a second request
+// for a PENDING quote fails as a duplicate input: 11002, token pending.
+test('a resend that the mint refuses as token pending (11002) stays pending and reserved', async () => {
+  const calls: string[] = []
+  let reads = 0
+  const tokenPending = new MintOperationError(11002, 'Token is pending')
+  const result = await runDurableWalletOnchainMeltOperation(
+    onchainInput({
+      mode: 'recover',
+      calls,
+      async completeMelt() {
+        throw tokenPending
+      },
+      async checkMeltQuote(_method, quote) {
+        reads += 1
+        // Another run sent the request between the two reads.
+        return { quote, state: reads === 1 ? 'UNPAID' : 'PENDING' }
+      },
+    }),
+  )
+
+  assert.deepEqual(result, { state: 'pending', outpoint: null, proofs: [] })
+  assert.deepEqual(calls, ['check:quote-1', 'complete', 'check:quote-1', 'record-pending'])
+})
+
+test('an on-chain melt keeps its reservation after a generic mint error', async () => {
+  for (const state of ['UNPAID', 'PENDING']) {
+    const calls: string[] = []
+    const generic = new MintOperationError(50000, 'internal error')
+    const running = runDurableWalletOnchainMeltOperation(
+      onchainInput({
+        calls,
+        async completeMelt() {
+          throw generic
+        },
+        async checkMeltQuote(_method, quote) {
+          return { quote, state }
+        },
+      }),
+    )
+    if (state === 'UNPAID') {
+      await assert.rejects(running, unsettledBy(generic))
+      assert.deepEqual(calls, ['complete', 'check:quote-1'], state)
+    } else {
+      assert.deepEqual(await running, { state: 'pending', outpoint: null, proofs: [] })
+      assert.deepEqual(calls, ['complete', 'check:quote-1', 'record-pending'], state)
+    }
+  }
+})
+
+test('each melt runner refuses an operation of the other method', async () => {
+  await assert.rejects(
+    runDurableWalletMeltOperation(meltInput(meltOperation('onchain'), { calls: [] })),
+    /bolt11/,
+  )
+  await assert.rejects(
+    runDurableWalletOnchainMeltOperation(onchainInput({ operation: meltOperation(), calls: [] })),
+    /onchain/,
+  )
+})
+
+function onchainInput(
+  options: Parameters<typeof meltInput>[1] & {
+    operation?: DurableWalletMeltOperation
+    pendingSeen?: boolean
+    recordPendingSeen?: () => Promise<void>
+  },
+): DurableWalletOnchainMeltExecutionInput {
+  const input = meltInput(options.operation ?? meltOperation('onchain'), options)
+  return {
+    ...input,
+    pendingSeen: options.pendingSeen ?? false,
+    store: {
+      ...input.store,
+      async recordPendingSeen() {
+        options.calls.push('record-pending')
+        await options.recordPendingSeen?.()
+      },
+    },
+  }
+}
+
 function meltInput(
   operation: DurableWalletMeltOperation,
   options: {
@@ -815,9 +1120,9 @@ function meltInput(
     operation,
     resultState: options.resultState ?? 'none',
     transport: {
-      async completeMelt(preview) {
+      async completeMelt(preview, requestOptions) {
         options.calls.push('complete')
-        if (options.completeMelt !== undefined) return options.completeMelt(preview)
+        if (options.completeMelt !== undefined) return options.completeMelt(preview, requestOptions)
         return { quote: { quote: 'quote-1', state: 'PAID' }, change: [CHANGE] }
       },
       async checkMeltQuote(method, quote) {
@@ -861,7 +1166,7 @@ function meltInput(
   }
 }
 
-function meltOperation(): DurableWalletMeltOperation {
+function meltOperation(method: 'bolt11' | 'onchain' = 'bolt11'): DurableWalletMeltOperation {
   const output = OutputData.createSingleData(0, KEYSET_ID, 'planned-change', 7n)
   const serializedOutput = serializeDurableCustodyOutput(output)
   return decodeDurableWalletOperation({
@@ -871,7 +1176,7 @@ function meltOperation(): DurableWalletMeltOperation {
     mintUrl: 'https://mint.example',
     unit: 'msat',
     preview: {
-      method: 'bolt11',
+      method,
       inputs: [
         {
           id: INPUT.id,
@@ -886,7 +1191,10 @@ function meltOperation(): DurableWalletMeltOperation {
       outputData: [{ ...serializedOutput, ephemeralE: serializedOutput.ephemeralE ?? null }],
       keysetId: KEYSET_ID,
       quote: { quote: 'quote-1', amount: '1' },
-      requestOptions: { preferAsync: false, extraPayload: {} },
+      requestOptions: {
+        preferAsync: false,
+        extraPayload: method === 'onchain' ? { fee_index: 1 } : {},
+      },
     },
   }) as DurableWalletMeltOperation
 }
