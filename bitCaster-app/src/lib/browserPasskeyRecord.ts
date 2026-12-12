@@ -66,7 +66,10 @@ export interface PasskeyDeviceRecord {
 /** The part of the record that a view can show. It holds no vault key. */
 export interface PasskeyRecordView {
   readonly vault: Omit<PasskeyVaultRecord, "key" | "version"> | null;
-  readonly pending: Pick<PasskeyPendingRecord, "nostrPublicKey" | "walletId"> | null;
+  readonly pending: Pick<
+    PasskeyPendingRecord,
+    "credentialId" | "label" | "wrapAttempted" | "nostrPublicKey" | "walletId"
+  > | null;
 }
 
 const EMPTY: PasskeyDeviceRecord = Object.freeze({ vault: null, pending: null });
@@ -140,7 +143,13 @@ export function passkeyRecordViewSnapshot(): string {
     pending:
       pending === null
         ? null
-        : { nostrPublicKey: pending.nostrPublicKey, walletId: pending.walletId },
+        : {
+            credentialId: pending.credentialId,
+            label: pending.label,
+            wrapAttempted: pending.wrapAttempted,
+            nostrPublicKey: pending.nostrPublicKey,
+            walletId: pending.walletId,
+          },
   };
   return JSON.stringify(view);
 }

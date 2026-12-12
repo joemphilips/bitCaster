@@ -25,6 +25,7 @@ import {
   Loader2,
   Plug,
   AlertTriangle,
+  Fingerprint,
 } from "lucide-react";
 import { useToastStore } from "@/stores/toast";
 import { isNip07Available } from "@/lib/nostr";
@@ -36,7 +37,9 @@ import { NativeDialog } from "@/components/shared/NativeDialog";
 import { MintRemovalPanel, useMintRemoval } from "@/components/shared/MintRemoval";
 import { SeedPhraseWords } from "@/components/shared/SeedPhraseWords";
 import { PasskeySaveButton } from "@/components/shared/PasskeySaveButton";
+import { usePasskeyCard } from "@/hooks/usePasskeyBackup";
 import { NostrProfilePanel } from "./NostrProfilePanel";
+import { PasskeySettings } from "./PasskeySettings";
 import { PrimaryGradientButton } from "@/components/shared/PrimaryGradientButton";
 
 //─── Segmented Control ──────────────────────────────────────────────────────
@@ -153,6 +156,7 @@ export function Settings({
 }: SettingsProps) {
   const { t } = useTranslation();
   const mintRemoval = useMintRemoval((url) => onRemoveMint?.(url));
+  const passkeyCard = usePasskeyCard();
   const { general, cashu, nostr } = settings;
 
   // Local state for UI interactions. The add-mint subform is owned by
@@ -835,6 +839,19 @@ export function Settings({
           </button>
         </div>
       </CategoryCard>
+
+      {/* 4. Passkeys: shown while this device has a vault or a pending enrollment. */}
+      {passkeyCard !== null && (
+        <CategoryCard
+          icon={Fingerprint}
+          label={t("passkey.title")}
+          category="passkeys"
+          activeCategory={activeCategory}
+          onToggle={onCategoryToggle}
+        >
+          <PasskeySettings card={passkeyCard} />
+        </CategoryCard>
+      )}
 
       {/* ── Seed Phrase Confirmation Modal ──────────────────────────────── */}
       {showSeedConfirm && hasWallet && (

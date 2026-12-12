@@ -54,6 +54,7 @@ export const PASSKEY_FAILURE_KINDS = [
   "changed",
   "no-secret",
   "other-secret",
+  "full",
   "no-backup",
   "vault-unavailable",
   "device-secret",
@@ -89,6 +90,7 @@ export type PasskeyActionFailureKind = Extract<
   | "changed"
   | "no-secret"
   | "other-secret"
+  | "full"
   | "no-backup"
   | "vault-unavailable"
   | "device-secret"
@@ -170,6 +172,7 @@ export function passkeyFailureStyle(kind: PasskeyFailureKind): "notice" | "hidde
     case "provider-error":
     case "changed":
     case "other-secret":
+    case "full":
     case "no-backup":
     case "vault-unavailable":
     case "device-secret":

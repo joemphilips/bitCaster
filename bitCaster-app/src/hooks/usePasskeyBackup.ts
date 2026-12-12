@@ -13,10 +13,13 @@ import {
 } from "@/lib/browserPasskeyRecord";
 import { browserPasskeyRuntime, type PasskeyRuntime } from "@/lib/browserPasskeyRuntime";
 import {
+  passkeyCardState,
   passkeyNostrPublicKey,
   passkeySaveState,
   passkeyWalletId,
   PasskeyTargetChangedError,
+  type PasskeyCardState,
+  type PasskeyDeviceSecrets,
   type PasskeySaveState,
   type PasskeySecret,
 } from "@/lib/browserPasskeyVault";
@@ -55,11 +58,10 @@ export function usePasskeyOffer(): boolean {
   return runtime !== null && offered;
 }
 
-/** The control of one secret, from the device record and the secrets of this device. */
-export function usePasskeySaveState(secret: PasskeySecret): {
-  readonly state: PasskeySaveState;
-  /** Each passkey of the vault works only on its own device. */
-  readonly deviceBound: boolean;
+/** The secrets of this device and the stored record view, as text. */
+function usePasskeyRecordView(): {
+  readonly device: PasskeyDeviceSecrets;
+  readonly snapshot: string;
 } {
   const nostrPublicKey = useSettingsStore((s) =>
     passkeyNostrPublicKey(s.nostrSignerMode, s.nsecSecret),
@@ -67,16 +69,39 @@ export function usePasskeySaveState(secret: PasskeySecret): {
   const mnemonic = useWalletStore((s) => s.mnemonic);
   // The wallet id stretches the seed. Derive it once for each seed.
   const walletId = useMemo(() => passkeyWalletId(mnemonic), [mnemonic]);
+  const device = useMemo(() => ({ nostrPublicKey, walletId }), [nostrPublicKey, walletId]);
   const snapshot = useSyncExternalStore(subscribePasskeyRecord, passkeyRecordViewSnapshot);
+  return { device, snapshot };
+}
+
+/** The control of one secret, from the device record and the secrets of this device. */
+export function usePasskeySaveState(secret: PasskeySecret): {
+  readonly state: PasskeySaveState;
+  /** Each passkey of the vault works only on its own device. */
+  readonly deviceBound: boolean;
+} {
+  const { device, snapshot } = usePasskeyRecordView();
   return useMemo(() => {
     const view = JSON.parse(snapshot) as PasskeyRecordView;
-    const state = passkeySaveState(view, { nostrPublicKey, walletId }, secret);
+    const state = passkeySaveState(view, device, secret);
     return {
       state,
       deviceBound:
         state === "saved" && view.vault!.passkeys.every(({ backupEligible }) => !backupEligible),
     };
-  }, [nostrPublicKey, secret, snapshot, walletId]);
+  }, [device, secret, snapshot]);
+}
+
+/** The Settings "Passkeys" card of this device, or null when Settings shows no such card. */
+export function usePasskeyCard(): PasskeyCardState | null {
+  const { device, snapshot } = usePasskeyRecordView();
+  return useMemo(
+    () =>
+      browserPasskeyRuntime() === null
+        ? null
+        : passkeyCardState(JSON.parse(snapshot) as PasskeyRecordView, device),
+    [device, snapshot],
+  );
 }
 
 /** One passkey action at a time, with its last failure. */
@@ -116,6 +141,7 @@ const FAILURE_MESSAGE_KEYS: Record<PasskeyFailureKind, string | null> = {
   changed: "passkey.failure.changed",
   "no-secret": null,
   "other-secret": "passkey.failure.otherSecret",
+  full: "passkey.failure.full",
   "no-backup": "passkey.failure.noBackup",
   "vault-unavailable": "passkey.failure.vaultUnavailable",
   "device-secret": "passkey.failure.deviceSecret",
@@ -144,9 +170,15 @@ export function passkeyFailureText(
   if (failure.kind === "changed" && failure.backupChanged) {
     return { message: i18n.t("passkey.failure.changedBackup"), hint };
   }
-  if (failure.kind === "vault-unavailable" && failure.step === "grow") {
+  if (
+    failure.kind === "vault-unavailable" &&
+    (failure.step === "grow" || failure.step === "remove")
+  ) {
     // The device dropped the vault, so its save control starts a new vault.
     return { message: i18n.t("passkey.failure.vaultUnavailableGrow"), hint };
+  }
+  if (failure.kind === "other-credential" && failure.step === "remove") {
+    return { message: i18n.t("passkey.failure.otherCredentialRemove"), hint };
   }
   if (failure.kind === "limit") {
     const message =
