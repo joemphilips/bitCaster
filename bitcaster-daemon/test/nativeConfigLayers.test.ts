@@ -49,7 +49,39 @@ test('one table gives each setting its config key, environment variable, and opt
         '--auto-retire-resolved-condition-inventory',
       ],
       ['recoveryIndexRealm', 'BITCASTER_RECOVERY_INDEX_REALM', '--recovery-index-realm'],
+      ['tradeNotes', 'BITCASTER_TRADE_NOTES', '--trade-notes'],
     ],
+  )
+})
+
+test('super chat notes are on by default, and each layer can turn them off', () => {
+  assert.deepEqual(resolveNativeSettings({ file: null, environment: {}, options: {} }).tradeNotes, {
+    value: 'on',
+    source: 'default',
+  })
+  // A file without the optional key keeps the default.
+  assert.equal(defaultNativeConfig().daemon.tradeNotes, undefined)
+  const file = fileConfig({ tradeNotes: 'off' })
+  assert.deepEqual(resolveNativeSettings({ file, environment: {}, options: {} }).tradeNotes, {
+    value: 'off',
+    source: 'file',
+  })
+  const environment = parseNativeSettingEnvironment({ BITCASTER_TRADE_NOTES: 'on' })
+  assert.deepEqual(resolveNativeSettings({ file, environment, options: {} }).tradeNotes, {
+    value: 'on',
+    source: 'environment',
+  })
+  assert.equal(
+    applyNativeSettingOverrides(defaultNativeConfig(), { tradeNotes: 'off' }).daemon.tradeNotes,
+    'off',
+  )
+  assert.throws(
+    () => parseNativeSettingOptions({ tradeNotes: 'true' }),
+    /option --trade-notes: Invalid tradeNotes: expected on or off/,
+  )
+  assert.throws(
+    () => fileConfig({ tradeNotes: 'disabled' as never }),
+    /config.daemon.tradeNotes must be on or off/,
   )
 })
 
@@ -204,18 +236,42 @@ test('the daemon applies the settings that the CLI passes at its start', () => {
 })
 
 test('a running daemon refuses a CLI with other environment or option settings', async () => {
-  // The health answer reads the profile; an empty directory has none.
+  await withEmptyDaemonHome(assertLaunchSettingsCheck)
+})
+
+test('a running daemon accepts a CLI whose other setting only the CLI reads', async () => {
+  await withEmptyDaemonHome(async () => {
+    const engineUrl = parseNativeSettingOptions({ engineUrl: 'https://option.example' })
+    const daemonDigests = nativeSettingOverrideDigests(engineUrl)
+    // BITCASTER_TRADE_NOTES=off on one CLI call.
+    const cliDigests = nativeSettingOverrideDigests({
+      ...parseNativeSettingEnvironment({ BITCASTER_TRADE_NOTES: 'off' }),
+      ...engineUrl,
+    })
+    assert.equal(cliDigests, daemonDigests)
+    assert.equal(
+      (await health({ [NATIVE_SETTING_DIGEST_HEADER]: cliDigests }, daemonDigests)).status,
+      200,
+    )
+    // A daemon that a CLI with --trade-notes off started accepts a CLI without it.
+    const started = nativeSettingOverrideDigests(parseNativeSettingOptions({ tradeNotes: 'off' }))
+    assert.equal((await health({}, started)).status, 200)
+  })
+})
+
+/** The health answer reads the profile; an empty directory has none. */
+async function withEmptyDaemonHome(run: () => Promise<void>): Promise<void> {
   const home = await mkdtemp(join(tmpdir(), 'bitcaster-daemon-settings-'))
   const previous = process.env.BITCASTER_DAEMON_HOME
   process.env.BITCASTER_DAEMON_HOME = home
   try {
-    await assertLaunchSettingsCheck()
+    await run()
   } finally {
     if (previous === undefined) delete process.env.BITCASTER_DAEMON_HOME
     else process.env.BITCASTER_DAEMON_HOME = previous
     await rm(home, { recursive: true, force: true })
   }
-})
+}
 
 const RESTART = 'Run bitcaster-cli daemon restart with the settings of this command.'
 

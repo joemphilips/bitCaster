@@ -60,6 +60,13 @@ import {
 } from '@bitcaster-market/client-sdk/walletPaymentQuote'
 import { Command, CommanderError, Option } from 'commander'
 import { decodeOrderQuotePaymentBounds } from '@bitcaster-market/client-sdk/tradeTicket'
+import { conditionIdFromMarketId } from '@bitcaster-market/client-sdk/orderRoute'
+import {
+  isTradeNoteLanguage,
+  planTradeNote,
+  type TradeNoteLanguage,
+  type TradeNoteSkipReason,
+} from '@bitcaster-market/client-sdk/tradeNote'
 import { configureDataDir, dataDir } from '@bitcaster-market/daemon/dataDir'
 import { RECOVERY_INDEX_DISABLED } from '@bitcaster-market/daemon/nativeConfig'
 import {
@@ -2757,24 +2764,35 @@ function registerOrderCommand(program: Command): void {
     )
     .option('--comment <content>', 'Optional order comment content')
     .option('--market-url <url>', 'Market URL to include with the optional order comment')
+    .option('--no-nostr-note', 'Send the comment as a plain comment, with no super chat note')
+    .option(
+      '--note-language <language>',
+      'Language of the super chat note: en or ja (default: en)',
+      parseNoteLanguage,
+    )
+    .addHelpText(
+      'after',
+      '\nSuper chat note: with --comment and --market-url, the daemon also signs the comment as a public Nostr note ("I bet ...") and its deletion request. The engine posts the note to its relays after the first confirmed fill. The daemon sends a plain comment when the engine does not publish notes, or when the note is not possible. The result field nostrNote gives the note ID, or the reason for a plain comment. --no-nostr-note or `config set --trade-notes off` sends a plain comment. With --dry-run and the --fee-consent-file of this order, the output field nostrNote gives the note content. Without that file, it gives the reason and no content, because the note states the accepted payment.',
+    )
     .addHelpText(
       'after',
       '\nThe daemon sends one order request that carries the settlement capability. While you wait, it sends the same request again only when the engine answers that the order book changed or quotes are updating; it stops after 60 seconds or 30 attempts. If the answer is lost, recovery only reads the order and never sends it again. Reserved funds return after the authorization expires.\n\nExample:\n  bitcaster-cli order submit --market cond-YES --outcome YES --side Buy --price 420 --amount-msat 1000 --fee-consent-file fees.json\n  bitcaster-cli --dry-run order submit --market cond-YES --outcome YES --side Buy --amount-msat 1000',
     )
     .action(async (options: OrderSubmitOptions, command: Command) => {
       const draft = orderDraftParams(options, command.args)
+      const comment = orderSubmitComment(options)
+      const nostrNote = orderSubmitNote(options, comment)
+      const commentParams = {
+        ...(comment === undefined ? {} : { comment }),
+        ...(nostrNote === undefined ? {} : { nostrNote }),
+      }
       if (globalDryRun) {
-        printDryRun('order.submit', draft)
+        await printOrderSubmitDryRun({ ...draft, ...commentParams }, options.feeConsentFile)
         return
       }
       const consentPath = requiredArg(options.feeConsentFile, 'fee-consent-file')
       const feeConsent = await readOrderFeeConsentFile(consentPath)
-      const comment = orderSubmitComment(options)
-      const params: SubmitOrderParams = {
-        ...draft,
-        feeConsent,
-        ...(comment === undefined ? {} : { comment }),
-      }
+      const params: SubmitOrderParams = { ...draft, feeConsent, ...commentParams }
       const controller = new AbortController()
       const cancel = () => controller.abort()
       process.once('SIGINT', cancel)
@@ -3127,6 +3145,9 @@ interface OrderSubmitOptions extends OrderDraftOptions {
   feeConsentFile?: string
   comment?: string
   marketUrl?: string
+  /** False with --no-nostr-note. */
+  nostrNote: boolean
+  noteLanguage?: TradeNoteLanguage
 }
 
 function orderDraftParams(options: OrderDraftOptions, positionals: string[]): OrderDraftParams {
@@ -3172,6 +3193,91 @@ function orderSubmitComment(
     throwUsage('--comment and --market-url must be used together')
   }
   return { content: options.comment, marketUrl: options.marketUrl }
+}
+
+/** A note request goes with a comment, unless this order or the config turns notes off. */
+function orderSubmitNote(
+  options: OrderSubmitOptions,
+  comment: SubmitOrderParams['comment'],
+): SubmitOrderParams['nostrNote'] {
+  if (options.noteLanguage !== undefined && comment === undefined) {
+    throwUsage('--note-language needs --comment and --market-url')
+  }
+  if (options.noteLanguage !== undefined && !options.nostrNote) {
+    throwUsage('Specify --note-language or --no-nostr-note, not both.')
+  }
+  if (comment === undefined || !options.nostrNote) return undefined
+  const setting = requireSettings().tradeNotes.value
+  switch (setting) {
+    case 'on':
+      return { language: options.noteLanguage ?? 'en' }
+    case 'off':
+      return undefined
+    default:
+      throw new Error(`unknown tradeNotes setting: ${String(setting satisfies never)}`)
+  }
+}
+
+type OrderSubmitDryRunParams = OrderDraftParams & Pick<SubmitOrderParams, 'comment' | 'nostrNote'>
+
+/** A dry run with a note request reads the public policy and title, and prints the note content. */
+async function printOrderSubmitDryRun(
+  params: OrderSubmitDryRunParams,
+  feeConsentFile: string | undefined,
+): Promise<void> {
+  if (params.comment === undefined || params.nostrNote === undefined) {
+    printDryRun('order.submit', params)
+    return
+  }
+  printDryRun('order.submit', params, {
+    nostrNote: await previewOrderNote(params, params.comment, params.nostrNote, feeConsentFile),
+  })
+}
+
+/**
+ * The note states the accepted preview payment, so only the fee consent of
+ * this order gives the content. Without it, the preview reads nothing and
+ * gives a CLI reason.
+ */
+async function previewOrderNote(
+  draft: OrderDraftParams,
+  comment: NonNullable<SubmitOrderParams['comment']>,
+  nostrNote: NonNullable<SubmitOrderParams['nostrNote']>,
+  feeConsentFile: string | undefined,
+): Promise<
+  | { content: string }
+  | {
+      content: null
+      reason: TradeNoteSkipReason | 'fee-consent-file-needed' | 'fee-consent-mismatch'
+    }
+> {
+  if (feeConsentFile === undefined) return { content: null, reason: 'fee-consent-file-needed' }
+  const { request } = await readOrderFeeConsentFile(feeConsentFile)
+  if (
+    request.marketId !== draft.marketId ||
+    request.outcomeId !== draft.outcomeId ||
+    request.tokenSide !== (draft.tokenSide ?? 'Outcome') ||
+    request.side !== draft.side
+  ) {
+    return { content: null, reason: 'fee-consent-mismatch' }
+  }
+  const plan = await planTradeNote(directEngineClient(), {
+    language: nostrNote.language,
+    conditionId: conditionIdFromMarketId(request.marketId),
+    marketUrl: comment.marketUrl,
+    comment: comment.content,
+    side: request.side,
+    outcomeId: request.outcomeId,
+    tokenSide: request.tokenSide,
+    maxQuotePaymentSubunits: request.maxQuotePaymentSubunits,
+    minQuotePaymentSubunits: request.minQuotePaymentSubunits,
+  })
+  return plan.kind === 'note' ? { content: plan.content } : { content: null, reason: plan.reason }
+}
+
+function parseNoteLanguage(value: string): TradeNoteLanguage {
+  if (isTradeNoteLanguage(value)) return value
+  throwUsage('The note language must be en or ja')
 }
 
 function requiredParsedOption<T>(value: T | undefined, name: string): T {

@@ -500,6 +500,10 @@
       "types": "./dist/tradeComment.d.ts",
       "import": "./dist/tradeComment.js"
     },
+    "./tradeNote": {
+      "types": "./dist/tradeNote.d.ts",
+      "import": "./dist/tradeNote.js"
+    },
     "./marketChat": {
       "types": "./dist/marketChat.d.ts",
       "import": "./dist/marketChat.js"

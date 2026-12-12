@@ -54,6 +54,7 @@ test('config get and config list show the effective value and the layer that set
       assetMonitoringEnabled: { value: false, source: 'file' },
       autoRetireResolvedConditionInventory: { value: false, source: 'file' },
       recoveryIndexRealm: { value: 'bitcaster-staging', source: 'file' },
+      tradeNotes: { value: 'on', source: 'default' },
     })
     const unknown = await runCli(home, ['config', 'get', 'trustedEngineUrls'])
     assert.equal(unknown.code, 2)
@@ -271,10 +272,17 @@ test('config set writes only the file, and the release 6 option names still work
       'true',
     ])
     assert.equal(retire.code, 0, retire.stderr)
+    const notes = await runCli(home, ['config', 'set', '--trade-notes', 'off'])
+    assert.equal(notes.code, 0, notes.stderr)
     saved = JSON.parse(await readFile(configPath, 'utf8')) as { daemon: FileDaemon }
     assert.equal(saved.daemon.assetMonitoringEnabled, true)
     assert.equal(saved.daemon.recoveryIndexRealm, 'disabled')
     assert.equal(saved.daemon.autoRetireResolvedConditionInventory, true)
+    assert.equal(saved.daemon.tradeNotes, 'off')
+    assert.deepEqual(await getJson(home, ['config', 'get', 'tradeNotes']), {
+      value: 'off',
+      source: 'file',
+    })
   } finally {
     await rm(home, { recursive: true, force: true })
   }
