@@ -43,11 +43,140 @@ confirmed.
 Your Nostr private key (`nsec`) is separate from your wallet recovery phrase.
 The phrase does not restore this key.
 
-For an imported key, keep your original backup. Settings does not show backup
-controls for imported keys.
+Keep the original backup of an imported key. You can also save an imported
+`nsec` with a passkey.
 
 If you use a NIP-07 external signer, back up the key in that signer.
 bitCaster cannot display its private key.
+
+## Passkey backup
+
+The recovery phrase (seed phrase in the app) is the primary backup of your
+wallet. Keep it and your Nostr private key in writing. The automatic wallet
+backup lists keysets. A separate, optional passkey backup can contain the
+phrase, the key, or both.
+
+The app encrypts the copy before it sends it to bitCaster. Your passkey
+opens the copy. bitCaster cannot read it, but can lose it.
+The passkey does not lock the app. The browser keeps the local secrets
+and the key that opens the backup in plain text.
+A person who controls your passkey account or your unlocked device can
+restore the copy. If it contains the phrase, that person can spend your funds.
+
+### Save a key or phrase
+
+Select **Also save with passkey** in the backup dialog for the secret.
+In Settings, use **Back up with passkey** under Cashu for the phrase or
+under Nostr for the key. With a NIP-07 extension, you can save only the phrase.
+
+Create a passkey with your provider. Select **Confirm passkey** and use the
+same passkey again. The app requires user verification and the WebAuthn
+`prf` extension. Check for **Saved with passkey**. This does not confirm
+that you have a written backup.
+
+Save each secret separately. For example, if you saved the key first,
+select **Also save with passkey** when you create the wallet. The app adds
+the phrase to the same backup without another passkey prompt. Each passkey
+for that backup can then restore both secrets.
+
+### Manage passkeys
+
+Settings shows the **Passkeys** card when this device has a passkey backup
+or a pending passkey. The card lists each passkey by label and date.
+For a device-bound passkey, the card shows **This passkey works only on this device**.
+
+If confirmation fails or you close the prompt, the pending passkey stays
+on the card after a reload. Select **Confirm passkey** to try again or
+**Discard** to cancel enrollment. If **Discard** shows a warning, the
+passkey can still open the backup. Delete it in your passkey provider.
+
+Use **Add passkey** to give another passkey access to the same backup.
+Each backup can have at most 5 passkeys. To remove one, select **Remove**
+and use that passkey. If you remove the last passkey, the app deletes the
+passkey backup.
+
+If you already deleted a passkey in its provider, you cannot remove it
+from the list. Select **Start a new backup**. This clears the list and any
+pending enrollment on this device only. Save each secret again. Only the
+new backup gets secrets that you add on this device. Other devices can
+still add secrets to the old backup. The old passkeys still open it until
+you delete them in the provider.
+
+If you log out, change your Nostr key, or replace your wallet, the app
+keeps the old backup. The next time you save a secret with a passkey,
+this device starts a new backup.
+
+### Restore with a passkey
+
+In a new browser, select **Restore with passkey** in the
+[login dialog](/technical/reference/web-app/#log-in) or during wallet setup.
+Use a passkey for the backup. On another device, you can use a passkey
+that your provider synchronized to that device. Check the save time in the preview.
+For a key, check the profile icon and short Nostr public key (`npub`).
+For a phrase, check the short wallet ID. Select **Restore** only if the
+details agree with your records.
+
+The app restores only missing secrets. If a key or phrase in the backup
+differs from its value on the device, the app refuses the entire restore.
+An active NIP-07 extension stays active. If the backup contains a Nostr
+key, the extension must supply the same public key at confirmation.
+
+If you created markets with the restored key, sign results on one device
+only. Two signatures for different outcomes of one announcement can reveal
+your oracle private key.
+
+When the app restores the phrase, it starts the same
+[wallet recovery](#open-your-wallet-in-a-new-browser) as when you enter
+the phrase yourself. The app also checks the automatic wallet backup.
+A key alone cannot restore the wallet. Each secret that the app restores
+with a passkey gets the "needs backup" state without a new backup dialog.
+
+If you cannot use the passkey, select **Import Existing Wallet** during
+wallet setup. Enter your written phrase and select **Restore Wallet**.
+The app marks the phrase as confirmed. Use your separate key backup for Nostr.
+
+### Passkey messages
+
+The code below a failure message identifies the action and the type of failure.
+Both **Discard** and **Start a new backup** use the action `discard`.
+The code can end with the name of a browser error.
+
+For example, `PK-restore-no-backup` means that the app could not find or
+open the backup key for this passkey. Check that you chose the correct
+passkey. With `PK-restore-vault-unavailable`, the app got the backup key
+but could not find or open the backup itself.
+
+| Part of the code                                      | Message                                                                                                      |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `no-backup`                                           | No bitCaster backup for this passkey.                                                                        |
+| `restore-vault-unavailable`                           | This backup is not available. Use your written seed phrase and key.                                          |
+| `device-secret`                                       | This device has another key or seed phrase. Log out first, or restore from your written key and seed phrase. |
+| `closed`                                              | The passkey prompt closed.                                                                                   |
+| `confirm-closed` (additional help)                    | If this happens again, this provider cannot keep a passkey backup. Discard it and use another provider.      |
+| `already-saved`                                       | This passkey provider already holds a bitCaster passkey for this account. Choose another provider.           |
+| `not-supported`                                       | Passkeys are not available in this browser.                                                                  |
+| `no-prf`                                              | This passkey provider cannot protect a backup. Use another provider.                                         |
+| `no-uv`                                               | This passkey did not verify you.                                                                             |
+| `confirm-other-credential`                            | Use the passkey that you just made.                                                                          |
+| `remove-other-credential`                             | Use the passkey that you want to remove.                                                                     |
+| `configuration`                                       | Passkeys do not work on this address.                                                                        |
+| `provider-error`                                      | The passkey provider failed.                                                                                 |
+| `changed`                                             | Your key or wallet changed. Try again.                                                                       |
+| `confirm-changed` (different backup)                  | Your backup changed. Discard this passkey and save again.                                                    |
+| `other-secret`                                        | This passkey holds another key or seed phrase.                                                               |
+| `full`                                                | A backup can have at most 5 passkeys. Remove one to add another.                                             |
+| `grow-vault-unavailable` / `remove-vault-unavailable` | Your passkey backup is gone. Save again with a passkey.                                                      |
+| `conflict`                                            | Your backup changed on another device. Try again.                                                            |
+| `limit`                                               | Try again after _time_.                                                                                      |
+| `limit`                                               | Try again later.                                                                                             |
+| `clock`                                               | Check the clock of this device.                                                                              |
+| `unauthenticated`                                     | The backup server refused this request.                                                                      |
+| `network`                                             | No connection. Try again.                                                                                    |
+| `engine`                                              | The backup server failed. Try again later.                                                                   |
+| `internal`                                            | Something went wrong.                                                                                        |
+| `internal`                                            | This browser cannot safely lock your key and wallet. Use a browser that supports locking.                    |
+| `internal`                                            | Another tab is changing your key or wallet. Try again.                                                       |
+| `internal`                                            | This browser cannot store your key and wallet. Allow site storage, then reload.                              |
 
 ## What you must keep
 
