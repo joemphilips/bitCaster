@@ -29,6 +29,8 @@ function normalizeNativeWalletPaymentOutcome(
   switch (outcome.outcome) {
     case 'recovered':
       return { kind: 'recovered', operationId: outcome.operationId }
+    case 'confirming':
+      return { kind: 'retry' }
     case 'pending':
       return {
         kind: 'blocking',
@@ -39,7 +41,7 @@ function normalizeNativeWalletPaymentOutcome(
       return {
         kind: 'blocking',
         operationId: outcome.operationId,
-        error: 'wallet payment recovery needs attention',
+        error: outcome.error ?? 'wallet payment recovery needs attention',
       }
     default:
       return assertNever(outcome.outcome)

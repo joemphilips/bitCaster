@@ -16,10 +16,10 @@ export const FINAL_PROFILE_APPLICATION_ID = 0x4243444d
 // The unit reset intentionally refuses every pre-release profile authority.
 // Version 17 (release 5b) adds the one-step order journal states. A version 16
 // profile upgrades forward only (profileSchemaUpgrade.ts).
-export const FINAL_PROFILE_SCHEMA_VERSION = 18
+export const FINAL_PROFILE_SCHEMA_VERSION = 19
 export const FINAL_PROFILE_SCHEMA_NAME = 'bitcaster-daemon-profile'
 export const FINAL_PROFILE_SCHEMA_MANIFEST_DIGEST =
-  'b5b2ffaf061f5e5c35da878235f28ed2832a8fa251dd4622929e68108bf19c6a'
+  '890c5925f3e01e5dcf66d27e81ccf29f3ebc47e9f4ec2cf397dd8c31e93dd094'
 
 const artifactBytesMax = 16 * 1_024 * 1_024
 const recordBytesMax = 64 * 1_024
@@ -49,6 +49,11 @@ export const ONCHAIN_SCHEMA = [
     scope_id TEXT PRIMARY KEY REFERENCES custody_scopes(scope_id),
     next INTEGER NOT NULL CHECK (next BETWEEN 1 AND 2147483648)
   ) STRICT`,
+]
+
+export const MELT_SCHEMA = [
+  'ALTER TABLE custody_operations ADD COLUMN melt_pending_seen INTEGER NOT NULL DEFAULT 0 CHECK (melt_pending_seen IN (0, 1))',
+  'ALTER TABLE custody_operations ADD COLUMN melt_outpoint TEXT',
 ]
 
 export const FINAL_PROFILE_SCHEMA_SQL = [
@@ -808,6 +813,7 @@ export const FINAL_PROFILE_SCHEMA_SQL = [
       OR not_before_ms <= not_after_ms
     )
   ) STRICT`,
+  ...MELT_SCHEMA,
   `CREATE TABLE custody_operation_inputs (
     scope_id TEXT NOT NULL,
     operation_id TEXT NOT NULL,

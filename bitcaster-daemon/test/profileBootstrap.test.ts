@@ -773,7 +773,7 @@ test('a missing Activity display table is refused without schema repair', async 
 test('production schema manifest is pinned and excludes source-only recovery authority', () => {
   assert.equal(finalProfileSchemaManifestDigest(), FINAL_PROFILE_SCHEMA_MANIFEST_DIGEST)
   const manifest = getFinalProfileSchemaManifest()
-  assert.equal(FINAL_PROFILE_SCHEMA_VERSION, 18)
+  assert.equal(FINAL_PROFILE_SCHEMA_VERSION, 19)
   assert.equal(Object.isFrozen(manifest), true)
   assert.equal(Object.isFrozen(manifest.objects), true)
   const names = new Set(manifest.objects.map((object) => object.name))
@@ -1782,6 +1782,8 @@ test('exact v15 recovery jobs remain byte-identical and cannot enter the current
     database.exec(`PRAGMA foreign_keys=OFF;
       DROP TRIGGER profile_schema_marker_no_update;
       DROP TRIGGER profile_schema_marker_no_delete;
+      ALTER TABLE custody_operations DROP COLUMN melt_outpoint;
+      ALTER TABLE custody_operations DROP COLUMN melt_pending_seen;
       DROP TABLE daemon_onchain_mint_quotes;
       DROP TABLE daemon_nut20_counters;
       DROP TRIGGER seed_recovery_jobs_no_rebind;

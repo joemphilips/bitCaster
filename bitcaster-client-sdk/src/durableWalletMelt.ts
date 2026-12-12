@@ -1,4 +1,5 @@
 import {
+  Amount,
   isMintOperationError,
   type MeltPreview,
   type MeltQuoteBaseResponse,
@@ -23,7 +24,10 @@ export interface DurableWalletMeltOperationStore {
   /** Finish custody admission for the exact staged result, then return its saved change. */
   applyStagedResult(): Promise<readonly Proof[]>
   /** Verify, stage, and admit change returned by an authenticated paid response. */
-  stageAndApplyPaidChange(change: readonly Proof[]): Promise<readonly Proof[]>
+  stageAndApplyPaidChange(
+    change: readonly Proof[],
+    outpoint?: string | null,
+  ): Promise<readonly Proof[]>
   /** Release the exact reservation after an explicit unpaid response or a limit refusal. */
   releaseUnpaidReservation(): Promise<void>
 }
@@ -33,6 +37,7 @@ export type DurableWalletMeltRequestOptions =
   DurableWalletMeltOperation['preview']['requestOptions']
 
 export interface DurableWalletMeltTransport {
+  ensureOperableKeysets?(ids: string[]): Promise<void>
   completeMelt(
     preview: MeltPreview<Pick<MeltQuoteResponse, 'quote'>>,
     options: DurableWalletMeltRequestOptions,
@@ -89,7 +94,7 @@ export interface DurableWalletOnchainMeltOperationStore extends DurableWalletMel
    * `pendingSeen` is false, so it must be idempotent. Read the saved fact
    * back as `pendingSeen`.
    */
-  recordPendingSeen(): Promise<void>
+  recordPendingSeen(outpoint?: string | null): Promise<void>
 }
 
 export interface DurableWalletOnchainMeltExecutionInput extends DurableWalletMeltExecutionInput {
@@ -194,7 +199,7 @@ export async function runDurableWalletOnchainMeltOperation(
   if (outcome.state !== 'pending') return outcome
   if (!input.pendingSeen) {
     try {
-      await input.store.recordPendingSeen()
+      await input.store.recordPendingSeen(outcome.outpoint)
     } catch {
       // The payment is still pending. Without the fact, the next recovery
       // sends the exact saved request again on an unpaid quote.
@@ -269,7 +274,7 @@ async function submitMelt(
   }
   switch (response.quote.state) {
     case 'PAID':
-      return applyPaidChange(input, response.change ?? [])
+      return applyPaidChange(input, response.change ?? [], response.quote.outpoint)
     case 'UNPAID':
       return releaseUnpaid(input, 'payment-failed')
     default:
@@ -359,7 +364,7 @@ async function recoverMelt(
     throw unsettled(error)
   }
   if (status.state === 'PAID') {
-    return recoverPaidChange(input, preview, status.change ?? [])
+    return recoverPaidChange(input, preview, status.change ?? [], status.outpoint)
   }
   if (status.state !== 'UNPAID') return pendingOrUnsettled(status)
   if (pendingSeen) return releaseUnpaid(input, 'payment-failed')
@@ -374,13 +379,17 @@ async function recoverMelt(
     throw new DurableWalletMeltForeignQuoteError('wallet melt response quote is foreign')
   }
   if (response.quote.state === 'PAID') {
-    return applyPaidChange(input, response.change ?? [])
+    return applyPaidChange(input, response.change ?? [], response.quote.outpoint)
   }
   if (response.quote.state === 'UNPAID') return releaseUnpaid(input, 'payment-failed')
   return pendingOrUnsettled(response.quote)
 }
 
 const OUTPOINT = /^[0-9a-f]{64}:\d{1,10}$/
+
+function readOutpoint(value: unknown): string | null {
+  return typeof value === 'string' && OUTPOINT.test(value) ? value : null
+}
 
 /**
  * A PENDING quote is a normal state: the mint is paying it. Every other state
@@ -396,8 +405,7 @@ function pendingOrUnsettled(
       : unsettled(cause)
   }
   // The outpoint is shown to the user only. A malformed value is dropped.
-  const outpoint =
-    typeof quote.outpoint === 'string' && OUTPOINT.test(quote.outpoint) ? quote.outpoint : null
+  const outpoint = readOutpoint(quote.outpoint)
   return { state: 'pending', outpoint, proofs: [], ...(cause === undefined ? {} : { cause }) }
 }
 
@@ -425,7 +433,7 @@ async function settleFailedSubmission(
     throw unsettled(failure)
   }
   if (status.state === 'PAID') {
-    return recoverPaidChange(input, preview, status.change ?? [])
+    return recoverPaidChange(input, preview, status.change ?? [], status.outpoint)
   }
   const reason = status.state === 'UNPAID' ? finalUnpaidReason(failure) : null
   if (reason !== null) return releaseUnpaid(input, reason)
@@ -493,24 +501,31 @@ async function recoverPaidChange(
   input: DurableWalletMeltExecutionInput,
   preview: MeltPreview<Pick<MeltQuoteResponse, 'quote'>>,
   signatures: readonly SerializedBlindedSignature[],
+  outpoint: unknown,
 ): Promise<DurableWalletMeltExecutionResult> {
   return {
     state: 'paid',
-    proofs: await paidOrUnsettled(() =>
-      input.store.stageAndApplyPaidChange(
+    proofs: await paidOrUnsettled(async () => {
+      const ids = signatures.filter((s) => !Amount.from(s.amount).isZero()).map((s) => s.id)
+      if (ids.length) await input.transport.ensureOperableKeysets?.(ids)
+      return input.store.stageAndApplyPaidChange(
         input.transport.createMeltChangeProofs(preview.outputData, [...signatures]),
-      ),
-    ),
+        readOutpoint(outpoint),
+      )
+    }),
   }
 }
 
 async function applyPaidChange(
   input: DurableWalletMeltExecutionInput,
   change: readonly Proof[],
+  outpoint: unknown,
 ): Promise<DurableWalletMeltExecutionResult> {
   return {
     state: 'paid',
-    proofs: await paidOrUnsettled(() => input.store.stageAndApplyPaidChange(change)),
+    proofs: await paidOrUnsettled(() =>
+      input.store.stageAndApplyPaidChange(change, readOutpoint(outpoint)),
+    ),
   }
 }
 

@@ -386,6 +386,10 @@ const SUPPORTED: Record<string, { args: Args; method: string }> = {
     args: (files) => ['wallet', 'backup', 'delete', '--wallet-seed-hex-file', files.seed],
     method: 'wallet.backup.delete',
   },
+  'wallet onchain withdraw': {
+    args: () => ['wallet', 'onchain', 'withdraw', '--address', 'destination', '--amount', '25'],
+    method: 'wallet.onchain.quote',
+  },
   'wallet onchain deposit': {
     args: () => ['wallet', 'onchain', 'deposit', '--amount', '25'],
     method: 'wallet.onchain.deposit',

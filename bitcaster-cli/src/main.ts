@@ -1620,7 +1620,66 @@ function registerWalletCommand(program: Command): void {
       )
     })
 
-  const chain = wallet.command('onchain').description('Deposit on-chain Bitcoin.')
+  const chain = wallet.command('onchain').description('Deposit or withdraw Bitcoin.')
+  chain
+    .command('withdraw')
+    .description('Withdraw Bitcoin. Check a pending payment with wallet pay status <operationId>.')
+    .requiredOption('--address <address>', 'Bitcoin address or BIP21 URI')
+    .requiredOption('--amount <sat>', 'Whole sats', parseSafeIntegerOption('amount'))
+    .option(
+      '--fee <index>',
+      'Mint fee index (required for multiple options)',
+      parseSafeNonNegativeIntegerOption('fee'),
+    )
+    .allowExcessArguments(false)
+    .action(async ({ address, amount, fee }) => {
+      const params = { address: requiredArg(address, 'address'), amountSat: amount, feeIndex: fee }
+      const method = 'wallet.onchain.quote'
+      if (globalDryRun) return printDryRun(method, params)
+      type Quote = {
+        quoteId?: string
+        consent?: WalletPaymentQuote
+        feeOptions: { feeIndex: number; feeReserveMsat: number }[]
+      }
+      let response = await callDaemon<Quote>({ method, params })
+      if (response.ok && fee === undefined) {
+        const { quoteId, feeOptions } = response.result!
+        if (!quoteId || !feeOptions?.length) throw new Error('Invalid withdrawal quote')
+        if (feeOptions.length > 1)
+          return printDaemonResult(
+            Promise.resolve({
+              ok: false,
+              error: 'Choose a fee index with --fee.',
+              result: { feeOptions },
+            }),
+          )
+        fee = feeOptions[0]!.feeIndex
+        response = await callDaemon<Quote>({
+          method,
+          params: { ...params, quoteId, feeIndex: fee },
+        })
+      }
+      if (!response.ok) return printDaemonResult(Promise.resolve(response))
+      const { consent, feeOptions } = response.result!
+      if (
+        !isWalletPaymentQuote(consent) ||
+        consent.method !== 'onchain' ||
+        !feeOptions?.some(
+          (o) => o.feeIndex === fee && o.feeReserveMsat === consent.feeReserveMsat,
+        ) ||
+        consent.amountMsat !== amount * 1000 ||
+        consent.feeIndex !== fee
+      )
+        throw new Error('Invalid withdrawal quote')
+      const { feeIndex, feeReserveMsat, totalWalletDebitMsat, operationId } = consent
+      const preview = { feeOptions, feeIndex, feeReserveMsat, totalWalletDebitMsat, operationId }
+      await new Promise<void>((resolve, reject) => {
+        process.stderr.write(JSON.stringify(preview) + '\n', (error) =>
+          error ? reject(error) : resolve(),
+        )
+      })
+      await printDaemonResult(callDaemon({ method: 'wallet.pay.execute', params: { consent } }))
+    })
   chain
     .command('deposit')
     .requiredOption('--amount <sat>')
@@ -3886,7 +3945,8 @@ async function readWalletPaymentQuoteFile(path: string): Promise<WalletPaymentQu
     if (
       !isPlainRecord(envelope) ||
       envelope.ok !== true ||
-      !isWalletPaymentQuote(envelope.result)
+      !isWalletPaymentQuote(envelope.result) ||
+      envelope.result.method !== 'bolt11'
     ) {
       throw new Error('invalid wallet payment quote envelope')
     }

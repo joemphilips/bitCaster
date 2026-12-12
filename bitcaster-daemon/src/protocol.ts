@@ -273,6 +273,10 @@ export type DaemonCommand =
       method: 'wallet.assets'
       params?: Pick<AssetMonitoringAssetsQuery, 'cursor' | 'pageSize'>
     }
+  | {
+      method: 'wallet.onchain.quote'
+      params: { address: string; amountSat: number; feeIndex?: number; quoteId?: string }
+    }
   | { method: 'wallet.pay.quote'; params: { invoice: string } }
   | { method: 'wallet.pay.execute'; params: { consent: WalletPaymentQuote } }
   | { method: 'wallet.pay.status'; params: { operationId: string } }

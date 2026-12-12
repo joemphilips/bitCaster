@@ -41,3 +41,11 @@ test('wallet payment quote validator accepts only the exact approved debit view'
   ]
   for (const value of invalid) assert.equal(isWalletPaymentQuote(value), false)
 })
+
+test('only an on-chain approval has a NUT-30 fee index', () => {
+  const chain = { ...quote, method: 'onchain' }
+  assert.equal(isWalletPaymentQuote({ ...chain, feeIndex: 0 }), true)
+  for (const feeIndex of [undefined, -1, 1.5, 2 ** 32])
+    assert.equal(isWalletPaymentQuote({ ...chain, feeIndex }), false)
+  assert.equal(isWalletPaymentQuote({ ...quote, feeIndex: 0 }), false)
+})

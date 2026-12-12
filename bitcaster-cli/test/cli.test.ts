@@ -1043,7 +1043,7 @@ test('bitcaster-cli refuses legacy default config before creating the new profil
   }
 })
 
-for (const version of [16, 17, 18]) {
+for (const version of [16, 17, 18, 19]) {
   test(`bitcaster-cli auto-starts the local daemon on schema ${version}`, () => autoStart(version))
 }
 
@@ -1068,7 +1068,7 @@ async function autoStart(version: number) {
       { env },
     )
 
-    if (version < 18) predecessorProfile(home, version)
+    if (version < 19) predecessorProfile(home, version)
     const result = await execFileAsync(
       process.execPath,
       [

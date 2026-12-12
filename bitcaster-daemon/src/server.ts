@@ -154,7 +154,7 @@ import type {
   SubmitOrderParams,
   WalletPaymentQuote,
 } from './protocol.ts'
-import type { NativeWalletPaymentOps } from './nativeWalletPaymentOps.ts'
+import { WithdrawalError, type NativeWalletPaymentOps } from './nativeWalletPaymentOps.ts'
 import type { NativeWalletPaymentRecoveryScan } from './nativeWalletPaymentRecovery.ts'
 import {
   isMissingDaemonProfileError,
@@ -419,7 +419,10 @@ export interface DispatchDependencies extends WalletOpsDependencies {
     quote: typeof quoteParticipationScoreCashu
     deliver: typeof deliverParticipationScoreCashu
   }
-  nativeWalletPaymentOps?: Pick<NativeWalletPaymentOps, 'quote' | 'pay' | 'status'> & {
+  nativeWalletPaymentOps?: Pick<
+    NativeWalletPaymentOps,
+    'quote' | 'quoteOnchain' | 'pay' | 'status'
+  > & {
     recoverPage(): Promise<NativeWalletPaymentRecoveryScan>
   }
   prepareSettlementCapability?: PrepareSettlementCapability
@@ -1042,6 +1045,7 @@ async function dispatchCommand(
       return dispatchWalletPortfolio(command.params, deps)
     case 'wallet.assets':
       return dispatchWalletAssets(command.params, deps)
+    case 'wallet.onchain.quote':
     case 'wallet.pay.quote':
     case 'wallet.pay.execute':
     case 'wallet.pay.status':
@@ -2572,6 +2576,7 @@ function requiresReadyCustody(method: DaemonCommand['method']): boolean {
     method === 'wallet.receive' ||
     method === 'wallet.request.create' ||
     method === 'wallet.send' ||
+    method === 'wallet.onchain.quote' ||
     method === 'wallet.pay.quote' ||
     method === 'wallet.pay.execute' ||
     method === 'wallet.onchain.deposit' ||
@@ -2801,7 +2806,9 @@ function isNativeInvoiceRecordId(value: unknown): value is string {
 
 type NativeWalletPaymentCommand = Extract<
   DaemonCommand,
-  { method: 'wallet.pay.quote' | 'wallet.pay.execute' | 'wallet.pay.status' }
+  {
+    method: 'wallet.onchain.quote' | 'wallet.pay.quote' | 'wallet.pay.execute' | 'wallet.pay.status'
+  }
 >
 
 async function dispatchNativeWalletPayment(
@@ -2819,6 +2826,23 @@ async function dispatchNativeWalletPayment(
     ) {
       return invalidNativeWalletPaymentRequest()
     }
+  } else if (command.method === 'wallet.onchain.quote') {
+    const { address, amountSat, feeIndex, quoteId } = command.params
+    if (
+      typeof address !== 'string' ||
+      !address.trim() ||
+      address.length > 10000 ||
+      !isPositiveSafeMsat(amountSat) ||
+      !Number.isSafeInteger(amountSat * 1000) ||
+      (quoteId !== undefined &&
+        (typeof quoteId !== 'string' ||
+          !quoteId ||
+          quoteId.length > 2048 ||
+          feeIndex === undefined)) ||
+      (feeIndex !== undefined &&
+        (!Number.isInteger(feeIndex) || feeIndex < 0 || feeIndex > 0xffff_ffff))
+    )
+      return invalidNativeWalletPaymentRequest()
   } else if (command.method === 'wallet.pay.execute') {
     if (!isWalletPaymentQuote(params.consent)) return invalidNativeWalletPaymentRequest()
   } else if (!isWalletPaymentOperationId(params.operationId)) {
@@ -2834,10 +2858,19 @@ async function dispatchNativeWalletPayment(
   }
 
   switch (command.method) {
+    case 'wallet.onchain.quote':
     case 'wallet.pay.quote':
       try {
+        if (command.method === 'wallet.onchain.quote')
+          return { ok: true, result: await ops.quoteOnchain(command.params) }
         return { ok: true, result: await ops.quote({ invoice: params.invoice as string }) }
       } catch (error) {
+        if (error instanceof WithdrawalError)
+          return {
+            ok: false,
+            error: error.message,
+            ...(error.feeOptions && { result: { feeOptions: error.feeOptions } }),
+          }
         if (error instanceof NativeMintPaymentAmountError) {
           return nativeMintPaymentAmountFailure(error)
         }
@@ -2846,7 +2879,10 @@ async function dispatchNativeWalletPayment(
         return {
           ok: false,
           code: 'wallet-payment-quote-unavailable',
-          error: 'Invoice payment quote is unavailable; no payment was started',
+          error:
+            command.method === 'wallet.onchain.quote'
+              ? 'Withdrawal quote unavailable. No payment was started.'
+              : 'Invoice payment quote is unavailable; no payment was started',
         }
       }
     case 'wallet.pay.execute': {
@@ -2860,6 +2896,8 @@ async function dispatchNativeWalletPayment(
           ? nativeMintPaymentLimitReachedFailure(result)
           : { ok: true, result }
       } catch (error) {
+        if (error instanceof NativeMintPaymentAmountError)
+          return nativeMintPaymentAmountFailure(error)
         const repair = walletRefusalResponse(error, USE_SMALLER_AMOUNT)
         if (repair !== null) return repair
         return {
@@ -3927,6 +3965,7 @@ function requiresApplicationSigner(method: DaemonCommand['method']): boolean {
     case 'wallet.positions':
     case 'wallet.portfolio':
     case 'wallet.assets':
+    case 'wallet.onchain.quote':
     case 'wallet.pay.quote':
     case 'wallet.pay.execute':
     case 'wallet.pay.status':

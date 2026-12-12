@@ -1,10 +1,12 @@
-/** Exact wire view used to approve one wallet BOLT11 payment. */
+/** Exact wire view used to approve one wallet payment. */
 export interface WalletPaymentQuote {
   readonly operationId: string
   readonly walletId: string
   readonly mintUrl: string
   readonly unit: 'msat'
-  readonly method: 'bolt11'
+  readonly method: 'bolt11' | 'onchain'
+  readonly feeIndex?: number
+  /** The BOLT11 invoice or the checked Bitcoin address. */
   readonly invoice: string
   readonly quoteId: string
   readonly amountMsat: number
@@ -35,9 +37,16 @@ const WALLET_PAYMENT_QUOTE_KEYS = [
 export function isWalletPaymentQuote(value: unknown): value is WalletPaymentQuote {
   if (!isRecord(value)) return false
   const keys = Object.keys(value).sort()
+  const onchain = value.method === 'onchain'
+  const expected = onchain
+    ? [...WALLET_PAYMENT_QUOTE_KEYS, 'feeIndex'].sort()
+    : WALLET_PAYMENT_QUOTE_KEYS
   if (
-    keys.length !== WALLET_PAYMENT_QUOTE_KEYS.length ||
-    keys.some((key, index) => key !== WALLET_PAYMENT_QUOTE_KEYS[index]) ||
+    keys.length !== expected.length ||
+    keys.some((key, index) => key !== expected[index]) ||
+    (onchain
+      ? !isNonNegativeSafeInteger(value.feeIndex) || value.feeIndex > 0xffff_ffff
+      : value.method !== 'bolt11') ||
     !isWalletPaymentOperationId(value.operationId) ||
     typeof value.walletId !== 'string' ||
     !/^[0-9a-f]{64}$/.test(value.walletId) ||
@@ -45,7 +54,6 @@ export function isWalletPaymentQuote(value: unknown): value is WalletPaymentQuot
     value.mintUrl.length === 0 ||
     value.mintUrl.length > 2_048 ||
     value.unit !== 'msat' ||
-    value.method !== 'bolt11' ||
     typeof value.invoice !== 'string' ||
     value.invoice.length === 0 ||
     value.invoice.length > 10_000 ||

@@ -73,6 +73,7 @@ export const DRY_RUN_MODES: Readonly<Record<string, DryRunMode>> = {
   'wallet positions': 'read-only',
   'wallet portfolio': 'read-only',
   'wallet assets': 'read-only',
+  'wallet onchain withdraw': 'supported',
   'wallet onchain deposit': 'supported',
   'wallet onchain recover': 'supported',
   'wallet onchain show': 'read-only',

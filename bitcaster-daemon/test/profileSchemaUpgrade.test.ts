@@ -135,7 +135,7 @@ test('the reconstructed version 16 schema equals the frozen release 5a manifest'
   // The digest check inside the getter proves an exact reconstruction.
   assert.equal(getRelease5aProfileSchemaManifest().userVersion, RELEASE_5A_PROFILE_SCHEMA_VERSION)
   assert.equal(getFinalProfileSchemaManifest().userVersion, FINAL_PROFILE_SCHEMA_VERSION)
-  assert.equal(FINAL_PROFILE_SCHEMA_VERSION, RELEASE_5A_PROFILE_SCHEMA_VERSION + 2)
+  assert.equal(FINAL_PROFILE_SCHEMA_VERSION, RELEASE_5A_PROFILE_SCHEMA_VERSION + 3)
 })
 
 test('version 17 upgrades to an empty on-chain quote store', (t) => {

@@ -106,6 +106,7 @@ interface BrowserMeltProtocolInput {
 }
 
 export interface BrowserDurableWalletMeltWallet {
+  ensureOperableKeysets?(ids: string[]): Promise<void>;
   selectProofsToSend(
     proofs: Proof[],
     amountToSend: Amount,
@@ -596,6 +597,7 @@ async function runMeltWithOwner(
       }
       let callbacks = 0;
       let reserved: OperationCounters | undefined;
+      await wallet.ensureOperableKeysets?.(canonicalProofs.map(({ id }) => id));
       const preview = await wallet.prepareMelt(
         input.plan.method,
         input.plan.quote,
@@ -639,7 +641,7 @@ async function runMeltWithOwner(
         preview,
         ...(input.plan.feeIndex === undefined ? {} : { feeIndex: input.plan.feeIndex }),
       });
-      const binding = createMeltBinding(scope, operation, wallet);
+      const binding = createMeltBinding(scope, operation, wallet, input.plan.feeReserve);
       await input.context.observePrepared?.(structuredClone(operation));
       input.context.requireCapturedProfile();
       try {
@@ -854,6 +856,7 @@ async function runMeltProtocolWithSnapshot(
         await requireOwnedOperation();
         return input.input.wallet.checkMeltQuote(method, quote);
       },
+      ensureOperableKeysets: input.input.wallet.ensureOperableKeysets?.bind(input.input.wallet),
       createMeltChangeProofs: (outputData, signatures) =>
         input.input.wallet.createMeltChangeProofs(outputData, signatures),
     },
@@ -1039,11 +1042,16 @@ function createMeltBinding(
   scope: ReturnType<typeof browserWalletScope>,
   operation: DurableWalletMeltOperation,
   wallet: BrowserDurableWalletMeltWallet,
+  feeReserve: Amount,
 ) {
   const custody = toDurableCustodyProofOperationInput(operation);
   const authority = prepareDurableCustodyMintOperationAuthority({
     operation: custody,
     keysets: meltKeysets(custody, wallet),
+    applicationAuthority: {
+      quoteAmountMsat: Number(operation.preview.quote.amount),
+      feeReserveMsat: feeReserve.toNumber(),
+    },
   });
   return {
     record: createDurableCustodyProofOperation({
