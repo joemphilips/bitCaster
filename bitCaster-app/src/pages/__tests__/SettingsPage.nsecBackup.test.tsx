@@ -20,7 +20,7 @@ import { SettingsPage } from "@/pages/SettingsPage";
 import { activateBrowserWalletDatabase, db } from "@/stores/proof-db";
 import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { useSettingsStore } from "@/stores/settings";
-import { useWalletStore } from "@/stores/wallet";
+import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { until } from "@/test/secretWriterTabs";
 import { installTestLockManager } from "@/test/webLocks";
 
@@ -217,6 +217,7 @@ describe("SettingsPage local Nostr-key backup", () => {
   });
 
   it("shows the backup controls only for a locally generated key", async () => {
+    useWalletStore.setState({ mints: [{ url: DEFAULT_MINT_URL }] });
     await act(async () => {
       const result = await createGeneratedNostrIdentity();
       expect(result.ok).toBe(true);

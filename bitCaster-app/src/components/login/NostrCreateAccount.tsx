@@ -6,7 +6,7 @@ import type { LoginStepProps } from "./loginMethods";
 
 /**
  * "No Nostr account? Create account" below the login methods (ADR-017). It
- * creates a new local key, and its backup dialog opens.
+ * creates a local key and any missing wallet. The key backup opens first.
  */
 export function NostrCreateAccount({ login, busy }: Pick<LoginStepProps, "login" | "busy">) {
   const { t } = useTranslation();
