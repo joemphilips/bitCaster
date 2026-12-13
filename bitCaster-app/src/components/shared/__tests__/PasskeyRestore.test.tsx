@@ -27,7 +27,7 @@ import {
   NOW_MS,
   NSEC,
   PUBLIC_KEY,
-  saveVault,
+  saveSnapshot,
   SEED_1,
   SEED_2,
   setExtension,
@@ -115,7 +115,7 @@ afterEach(() => {
 
 describe("PasskeyRestore", () => {
   it("calls the discoverable get() in the click task, then restores after the preview", async () => {
-    await saveVault(provider, { nsec: NSEC, mnemonic: SEED_1 }, ["nostr-key", "seed"]);
+    await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice();
     const { onRestored } = renderRestore();
     const calls = provider.fake.credentials.get.mock.calls.length;
@@ -130,13 +130,10 @@ describe("PasskeyRestore", () => {
     const restore = await screen.findByRole("button", { name: "Restore" });
     expect(screen.getByText(`${NPUB.slice(0, 12)}…${NPUB.slice(-4)}`)).toBeInTheDocument();
     expect(screen.getByText("Wallet ID").nextSibling).toHaveTextContent(WALLET_1.slice(0, 8));
-    expect(screen.getByText("Saved").nextSibling).toHaveTextContent(
+    expect(screen.getByText("Created").nextSibling).toHaveTextContent(
       new Date(NOW_MS).toLocaleString("en"),
     );
-    // A restored key has another copy: the ADR-050 warning.
-    expect(screen.getByRole("note")).toHaveTextContent(
-      "If this key created markets, sign their results on one device only. Two different outcome signatures for one announcement can reveal your oracle private key.",
-    );
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
     // The preview writes nothing.
     expect(useSettingsStore.getState().nsecSecret).toBeNull();
 
@@ -153,8 +150,8 @@ describe("PasskeyRestore", () => {
     });
   });
 
-  it("shows no key and no warning for a vault of the seed only", async () => {
-    await saveVault(provider, { nsec: NSEC, mnemonic: SEED_1 }, ["seed"]);
+  it("shows no key and no warning for a wallet-only snapshot", async () => {
+    await saveSnapshot({ mnemonic: SEED_1 });
     await newDevice();
     renderRestore();
 
@@ -167,7 +164,7 @@ describe("PasskeyRestore", () => {
   });
 
   it("zeroes the secrets of a preview at Cancel and at unmount", async () => {
-    await saveVault(provider, { nsec: NSEC }, ["nostr-key"]);
+    await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice();
     const discard = vi.spyOn(PendingPasskeyRestore.prototype, "discard");
     const { unmount } = renderRestore();
@@ -185,7 +182,7 @@ describe("PasskeyRestore", () => {
   });
 
   it("zeroes the secrets of a read that ends after the owner closed", async () => {
-    await saveVault(provider, { nsec: NSEC }, ["nostr-key"]);
+    await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice();
     const discard = vi.spyOn(PendingPasskeyRestore.prototype, "discard");
     const { unmount } = renderRestore();
@@ -200,7 +197,7 @@ describe("PasskeyRestore", () => {
   });
 
   it("shows a closed prompt as a notice and writes only the code to the console", async () => {
-    await saveVault(provider, { nsec: NSEC }, ["nostr-key"]);
+    await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice();
     provider.fake.rejectNext("get", new DOMException("closed", "NotAllowedError"));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -218,7 +215,7 @@ describe("PasskeyRestore", () => {
   });
 
   it("needs a new read after a failed confirmation", async () => {
-    await saveVault(provider, { nsec: NSEC }, ["nostr-key"]);
+    await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice();
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     vi.mocked(applyPasskeyRestore).mockRejectedValueOnce(new PasskeyActionError("changed"));
@@ -258,9 +255,9 @@ describe("PasskeyRestore", () => {
         "このパスキーにはbitCasterのバックアップがありません。",
       ],
       [
-        "vault-unavailable",
-        () => new PasskeyActionError("vault-unavailable"),
-        "PK-restore-vault-unavailable",
+        "invalid-snapshot",
+        () => new PasskeyActionError("invalid-snapshot"),
+        "PK-restore-invalid-snapshot",
         "This backup is not available. Use your written seed phrase and key.",
         "このバックアップは利用できません。書き留めたシードフレーズと鍵を使ってください。",
       ],
@@ -336,7 +333,7 @@ describe("Restore with passkey in the login dialog", () => {
   }
 
   it("closes as a login after it restores a key", async () => {
-    await saveVault(provider, { nsec: NSEC, mnemonic: SEED_1 }, ["nostr-key", "seed"]);
+    await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice();
     const { onClose, onLoggedIn } = renderLogin();
 
@@ -348,7 +345,7 @@ describe("Restore with passkey in the login dialog", () => {
   });
 
   it("closes with no login after it restores only a seed", async () => {
-    await saveVault(provider, { nsec: NSEC, mnemonic: SEED_1 }, ["seed"]);
+    await saveSnapshot({ mnemonic: SEED_1 });
     await newDevice();
     const { onClose, onLoggedIn } = renderLogin();
 
@@ -362,7 +359,7 @@ describe("Restore with passkey in the login dialog", () => {
   });
 
   it("closes without login after a seed restore with a disconnected NIP-07 mode", async () => {
-    await saveVault(provider, { mnemonic: SEED_1 }, ["seed"]);
+    await saveSnapshot({ mnemonic: SEED_1 });
     await newDevice({ mode: "nip07" });
     const { onClose, onLoggedIn } = renderLogin();
     await restoreInDialog();
@@ -372,7 +369,7 @@ describe("Restore with passkey in the login dialog", () => {
   });
 
   it.each(["timeout", "unmount"])("stops waiting for the extension on %s", async (stop) => {
-    await saveVault(provider, { nsec: NSEC, mnemonic: SEED_2 }, ["nostr-key", "seed"]);
+    await saveSnapshot({ nsec: NSEC, mnemonic: SEED_2 });
     await newDevice({ mode: "nip07" });
     let answer!: (key: string) => void;
     setExtension(() => new Promise<string>((resolve) => (answer = resolve)));
@@ -391,7 +388,7 @@ describe("Restore with passkey in the login dialog", () => {
       expect(close).toBeEnabled();
       expect(screen.getByRole("alert")).toHaveTextContent("PK-restore-changed");
     }
-    for (const bytes of [secrets.vaultKey, secrets.nostrSecretKey, secrets.recoveryEntropy]) {
+    for (const bytes of [secrets.nostrSecretKey, secrets.recoveryEntropy]) {
       expect(bytes.every((byte: number) => byte === 0)).toBe(true);
     }
     await act(async () => answer(PUBLIC_KEY));
@@ -401,7 +398,7 @@ describe("Restore with passkey in the login dialog", () => {
   });
 
   it("keeps the dialog open while the restore writes", async () => {
-    await saveVault(provider, { nsec: NSEC }, ["nostr-key"]);
+    await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice();
     let finish!: () => void;
     vi.mocked(applyPasskeyRestore).mockImplementationOnce(
@@ -441,8 +438,8 @@ describe("Restore with passkey in the wallet chooser", () => {
     return { onClose };
   }
 
-  it("restores the seed of a vault in setup mode and closes", async () => {
-    await saveVault(provider, { nsec: NSEC, mnemonic: SEED_1 }, ["seed"]);
+  it("restores the seed of a snapshot in setup mode and closes", async () => {
+    await saveSnapshot({ mnemonic: SEED_1 });
     await newDevice();
     const { onClose } = renderChooser("setup");
 

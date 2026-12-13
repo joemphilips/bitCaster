@@ -10,7 +10,6 @@ import {
 import { passkeyFailureStyle } from "@/lib/browserPasskey";
 import {
   confirmPasskeyEnrollment,
-  growPasskeyVault,
   startPasskeyEnrollment,
   type PasskeySecret,
 } from "@/lib/browserPasskeyVault";
@@ -23,13 +22,7 @@ const BUTTON = {
     "flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-100 px-4 py-2.5 text-sm font-medium text-slate-900 transition-colors hover:bg-slate-200 disabled:opacity-60 dark:border-slate-600 dark:bg-slate-700 dark:text-white dark:hover:bg-slate-600",
 } as const;
 
-/**
- * The passkey save of one secret (ADR-058 decision 7, ADR-017 "Passkey
- * backup"): "Also save with passkey" in a backup dialog, "Back up with
- * passkey" in Settings. A vault that lacks the secret gets it with one click.
- * A pending enrollment shows "Confirm passkey". A vault never confirms a
- * backup: the written backup stays the backup of record.
- */
+/** Both backup dialogs save the same complete account snapshot. */
 export function PasskeySaveButton({
   secret,
   variant,
@@ -47,10 +40,9 @@ export function PasskeySaveButton({
   const onClick = () => {
     switch (state) {
       case "save":
-        return run("create", () => startPasskeyEnrollment(secret));
-      case "grow":
-        return run("grow", () => growPasskeyVault(secret));
-      case "confirm":
+        return run("create", startPasskeyEnrollment);
+      case "pending":
+      case "unverified":
         return run("confirm", () => confirmPasskeyEnrollment());
       case "saved":
         return undefined;
@@ -73,7 +65,7 @@ export function PasskeySaveButton({
             ) : (
               <Fingerprint aria-hidden="true" className="h-4 w-4" />
             )}
-            {state === "confirm"
+            {state === "pending" || state === "unverified"
               ? t("passkey.confirm")
               : variant === "dialog"
                 ? t("passkey.save")
@@ -83,6 +75,9 @@ export function PasskeySaveButton({
         {/* The risk and the security model of the backup. */}
         <HelpTip label={t("passkey.helpLabel")} content={t("passkey.help")} />
       </div>
+      {state === "unverified" && !busy && failure?.view.kind !== "unverified" && (
+        <p role="status">{t("passkey.unverified")}</p>
+      )}
       {deviceBound && (
         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
           {t("passkey.deviceBound")}

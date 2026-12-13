@@ -21,7 +21,7 @@ const EMPHASIS = {
 
 /**
  * "Restore with passkey" (ADR-017, ADR-058 decision 7): the click reads the
- * vault of a passkey, the preview shows what it holds, and "Restore" stores
+ * snapshot of a passkey, the preview shows what it holds, and "Restore" stores
  * it on this device. It creates and replaces no secret. The view keeps only
  * the preview: the secrets stay in the pending restore, which a cancel or an
  * unmount zeroes.
@@ -124,20 +124,13 @@ export function PasskeyRestore({
         </div>
       )}
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-slate-600 dark:text-slate-400">
-        {view.walletId !== null && (
-          <>
-            <dt>{t("passkey.restore.walletId")}</dt>
-            <dd className="font-mono">{view.walletId.slice(0, 8)}</dd>
-          </>
-        )}
-        <dt>{t("passkey.restore.savedAt")}</dt>
-        <dd>{new Date(view.writtenAtSeconds * 1000).toLocaleString(i18n.language)}</dd>
+        <dt>{t("passkey.restore.walletId")}</dt>
+        <dd className="font-mono" title={view.walletId}>
+          {view.walletId.slice(0, 8)}
+        </dd>
+        <dt>{t("passkey.restore.createdAt")}</dt>
+        <dd>{new Date(view.createdAtSeconds * 1000).toLocaleString(i18n.language)}</dd>
       </dl>
-      {view.restoresNostrKey && (
-        <p role="note" className="text-amber-800 dark:text-amber-300">
-          {t("passkey.restore.oracleWarning")}
-        </p>
-      )}
       <div className="flex gap-2">
         <button type="button" disabled={busy} onClick={cancel} className={EMPHASIS.secondary}>
           {t("common.cancel")}

@@ -7,74 +7,26 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js'
 import {
   StrictCborReader,
-  deterministicCborBytes as bytes,
   deterministicCborHead as head,
   deterministicCborText as text,
   requireRecoveryIndexContext,
 } from './recoveryIndexDocument.ts'
 
-/**
- * ADR-058 snapshots and the previous wrap/vault API share only the ADR-051
- * envelope helpers. The snapshot reader accepts just the snapshot magic.
- */
-
-/** The salt of the wrap keys, and the prefix of the PRF input. */
-export const PASSKEY_PRF_DOMAIN = 'bitcaster/passkey/v2'
-/** The salt of the vault keys. */
-export const PASSKEY_VAULT_KEY_DOMAIN = 'bitcaster/passkey-vault/v2'
-export const PASSKEY_WRAP_MAGIC = 'BCPKWRP'
-export const PASSKEY_VAULT_MAGIC = 'BCPKVLT'
 export const PASSKEY_DOCUMENT_FORMAT_VERSION = 0x01
 export const PASSKEY_DOCUMENT_CIPHER_CHACHA20_POLY1305 = 0x01
-export const PASSKEY_VAULT_KEY_BYTES = 32
-export const PASSKEY_VAULT_PASSKEYS_MAX = 5
 /** WebAuthn refuses a longer credential id. */
 export const PASSKEY_CREDENTIAL_ID_BYTES_MAX = 1_023
-export const PASSKEY_LABEL_BYTES_MAX = 128
 const PLAINTEXT_BYTES_MIN = 4_096
 const HEADER_BYTES = 9
 const NONCE_BYTES = 12
 const ENVELOPE_BYTES = HEADER_BYTES + NONCE_BYTES + 16
-export const PASSKEY_WRAP_DOCUMENT_BYTES = PLAINTEXT_BYTES_MIN + ENVELOPE_BYTES
-/** The canonical map keys, in the bytewise order of their deterministic encodings. */
-const WRAP_FIELDS = ['v', 'ver', 'vaultKey'] as const
-const VAULT_FIELDS = ['v', 'ver', 'nsec', 'entropy', 'written', 'passkeys'] as const
-const CBOR_FALSE = 20
-const CBOR_TRUE = 21
 
-export type PasskeyDocument = 'snapshot' | 'wrap' | 'vault'
+export type PasskeyDocument = 'snapshot'
 
 interface Envelope {
   readonly document: PasskeyDocument
   readonly header: Uint8Array
-  /**
-   * The largest padded plaintext. A wrap is always 4 KiB. A vault of 5
-   * passkeys with the largest credential ids and labels is less than 6 KiB,
-   * so a vault is 4 KiB or 8 KiB.
-   */
   readonly plaintextBytesMax: number
-}
-
-const WRAP: Envelope = {
-  document: 'wrap',
-  header: envelopeHeader(PASSKEY_WRAP_MAGIC),
-  plaintextBytesMax: 4_096,
-}
-const VAULT: Envelope = {
-  document: 'vault',
-  header: envelopeHeader(PASSKEY_VAULT_MAGIC),
-  plaintextBytesMax: 8_192,
-}
-
-/** The keys of one passkey in one realm. Zero them after the action. */
-export interface PasskeyWrapKeys {
-  readonly realm: string
-  /** The ChaCha20-Poly1305 key of the wrap document. */
-  readonly wrappingKey: Uint8Array
-  /** The BIP340 secret key that signs the store requests of the wrap document. */
-  readonly locatorSecretKey: Uint8Array
-  /** The BIP340 x-only public key, 64 lowercase hexadecimal characters. It names the wrap document. */
-  readonly locatorPublicKey: string
 }
 
 /** One snapshot's keys. Clear both secret arrays after the action. */
@@ -88,32 +40,7 @@ export interface PasskeySnapshotKeys {
   readonly locatorPublicKey: string
 }
 
-export type PasskeyVaultKeys = PasskeySnapshotKeys
-
-/** One passkey of a vault. It holds no secret key. */
-export interface PasskeyVaultEntry {
-  /** The WebAuthn credential id, 1 to 1,023 bytes. */
-  readonly credentialId: Uint8Array
-  /** The name that the user sees, 1 to 128 UTF-8 bytes. */
-  readonly label: string
-  /** The day that the passkey joined the vault, in UTC days since 1970-01-01. */
-  readonly day: number
-  /** The WebAuthn BE flag. A passkey with BE 0 works only on its device. */
-  readonly backupEligible: boolean
-}
-
-/** The content of a vault. A vault holds at least one secret and 1 to 5 passkeys. */
-export interface PasskeyVaultContent {
-  /** The 32-byte Nostr secret key, or null when the vault does not hold it. */
-  readonly nostrSecretKey: Uint8Array | null
-  /** The BIP-39 entropy (16 or 32 bytes), or null when the vault does not hold it. */
-  readonly recoveryEntropy: Uint8Array | null
-  /** The write time in Unix seconds. */
-  readonly writtenAtSeconds: number
-  readonly passkeys: readonly PasskeyVaultEntry[]
-}
-
-export type PasskeyVaultFormatErrorReason =
+export type PasskeySnapshotFormatErrorReason =
   | 'size'
   | 'magic'
   | 'unsupported-version'
@@ -126,13 +53,13 @@ export type PasskeyVaultFormatErrorReason =
   | 'stored-version'
 
 /** The reader refused a document. The message never holds a key or a secret. */
-export class PasskeyVaultFormatError extends Error {
+export class PasskeySnapshotFormatError extends Error {
   readonly document: PasskeyDocument
-  readonly reason: PasskeyVaultFormatErrorReason
+  readonly reason: PasskeySnapshotFormatErrorReason
 
-  constructor(document: PasskeyDocument, reason: PasskeyVaultFormatErrorReason) {
+  constructor(document: PasskeyDocument, reason: PasskeySnapshotFormatErrorReason) {
     super(`passkey ${document} document is invalid (${reason})`)
-    this.name = 'PasskeyVaultFormatError'
+    this.name = 'PasskeySnapshotFormatError'
     this.document = document
     this.reason = reason
   }
@@ -156,6 +83,18 @@ export interface PasskeySnapshotSecrets {
 export interface PasskeySnapshotContent extends PasskeySnapshotSecrets {
   /** Unix seconds at registration, unchanged on retry. */
   readonly createdAtSeconds: number
+}
+
+export function samePasskeySnapshotSecrets(
+  a: PasskeySnapshotSecrets,
+  b: PasskeySnapshotSecrets,
+): boolean {
+  return (
+    equalBytes(a.recoveryEntropy, b.recoveryEntropy) &&
+    (a.nostrSecretKey === null || b.nostrSecretKey === null
+      ? a.nostrSecretKey === b.nostrSecretKey
+      : equalBytes(a.nostrSecretKey, b.nostrSecretKey))
+  )
 }
 
 export function passkeySnapshotPrfInput(realm: string): Uint8Array {
@@ -187,7 +126,7 @@ function requireSnapshotSecrets({ recoveryEntropy, nostrSecretKey }: PasskeySnap
     !isRecoveryEntropy(recoveryEntropy) ||
     (nostrSecretKey !== null && !isNostrSecretKey(nostrSecretKey))
   ) {
-    throw new PasskeyVaultFormatError('snapshot', 'content')
+    throw new PasskeySnapshotFormatError('snapshot', 'content')
   }
 }
 
@@ -216,7 +155,8 @@ export function sealPasskeySnapshot(input: {
   const { keys, content } = input
   requireSnapshotSecrets(content)
   const { nostrSecretKey, recoveryEntropy, createdAtSeconds } = content
-  if (!isUnsignedInteger(createdAtSeconds)) throw new PasskeyVaultFormatError('snapshot', 'content')
+  if (!isUnsignedInteger(createdAtSeconds))
+    throw new PasskeySnapshotFormatError('snapshot', 'content')
   const map = concatBytes(
     head(5, nostrSecretKey === null ? 4 : 5),
     text('v'),
@@ -245,8 +185,8 @@ export function openPasskeySnapshot(input: {
   const { keys, document, storeVersion } = input
   const plaintext = openDocument(SNAPSHOT, keys.encryptionKey, keys, document)
   try {
-    const fail = (reason: PasskeyVaultFormatErrorReason) =>
-      new PasskeyVaultFormatError('snapshot', reason)
+    const fail = (reason: PasskeySnapshotFormatErrorReason) =>
+      new PasskeySnapshotFormatError('snapshot', reason)
     const reader = new StrictCborReader(plaintext, fail)
     const fields: {
       v?: number
@@ -276,42 +216,6 @@ export function openPasskeySnapshot(input: {
   }
 }
 
-/** The WebAuthn `prf` evaluation input: UTF-8 `bitcaster/passkey/v2/prf/<realm>`. */
-export function passkeyPrfInput(realm: string): Uint8Array {
-  requireRealm(realm)
-  return utf8ToBytes(`${PASSKEY_PRF_DOMAIN}/prf/${realm}`)
-}
-
-/**
- * HKDF-SHA256 of the PRF output with salt `bitcaster/passkey/v2` and info
- * `len(realm) || realm || label`: label `wrap-key` gives the wrapping key, and
- * label `wrap-locator` gives the wrap locator scalar mod N.
- */
-export function derivePasskeyWrapKeys(prfOutput: Uint8Array, realm: string): PasskeyWrapKeys {
-  requirePrfOutput(prfOutput)
-  const expand = expander(prfOutput, PASSKEY_PRF_DOMAIN, realm)
-  return Object.freeze({
-    realm,
-    wrappingKey: expand('wrap-key'),
-    ...passkeyLocatorKeys(expand('wrap-locator')),
-  })
-}
-
-/**
- * HKDF-SHA256 of the vault key with salt `bitcaster/passkey-vault/v2` and info
- * `len(realm) || realm || label`: label `vault-key` gives the vault encryption
- * key, and label `vault-locator` gives the vault locator scalar mod N.
- */
-export function derivePasskeyVaultKeys(vaultKey: Uint8Array, realm: string): PasskeyVaultKeys {
-  requireVaultKey(vaultKey)
-  const expand = expander(vaultKey, PASSKEY_VAULT_KEY_DOMAIN, realm)
-  return Object.freeze({
-    realm,
-    encryptionKey: expand('vault-key'),
-    ...passkeyLocatorKeys(expand('vault-locator')),
-  })
-}
-
 /**
  * The locator key of 32 bytes of key material: the scalar `material mod N`.
  * A scalar of 0 is refused (ADR-051).
@@ -332,247 +236,6 @@ export function passkeyLocatorKeys(material: Uint8Array): {
   })
 }
 
-/** A new random vault key. Each vault has its own. */
-export function createPasskeyVaultKey(
-  randomBytes: (length: number) => Uint8Array = secureRandomBytes,
-): Uint8Array {
-  const vaultKey = randomBytes(PASSKEY_VAULT_KEY_BYTES)
-  // An all-zero result means a broken random source.
-  requireVaultKey(vaultKey)
-  return vaultKey
-}
-
-/** Encrypt the vault key as the wrap document of store version `writtenVersion`. */
-export function sealPasskeyWrap(input: {
-  readonly keys: PasskeyWrapKeys
-  readonly vaultKey: Uint8Array
-  readonly writtenVersion: number
-  /** The nonce source. The default is the platform CSPRNG. */
-  readonly randomBytes?: (length: number) => Uint8Array
-}): Uint8Array {
-  requireVaultKey(input.vaultKey)
-  const map = concatBytes(
-    head(5, WRAP_FIELDS.length),
-    text('v'),
-    head(0, 1),
-    text('ver'),
-    head(0, requireVersion(WRAP, input.writtenVersion)),
-    text('vaultKey'),
-    bytes(input.vaultKey),
-  )
-  return sealDocument(WRAP, input.keys.wrappingKey, input.keys, map, input.randomBytes)
-}
-
-/**
- * Decrypt and read one wrap document strictly, and return its vault key.
- * `storeVersion` is the version that the store reported; a document written
- * for another version is refused.
- */
-export function openPasskeyWrap(input: {
-  readonly keys: PasskeyWrapKeys
-  readonly document: Uint8Array
-  readonly storeVersion: number
-}): Uint8Array {
-  const plaintext = openDocument(WRAP, input.keys.wrappingKey, input.keys, input.document)
-  try {
-    return decodeWrap(plaintext, input.storeVersion)
-  } finally {
-    plaintext.fill(0)
-  }
-}
-
-/** Encrypt the content as the vault document of store version `writtenVersion`. */
-export function sealPasskeyVault(input: {
-  readonly keys: PasskeyVaultKeys
-  readonly content: PasskeyVaultContent
-  readonly writtenVersion: number
-  /** The nonce source. The default is the platform CSPRNG. */
-  readonly randomBytes?: (length: number) => Uint8Array
-}): Uint8Array {
-  const map = encodeVault(input.content, requireVersion(VAULT, input.writtenVersion))
-  return sealDocument(VAULT, input.keys.encryptionKey, input.keys, map, input.randomBytes)
-}
-
-/**
- * Decrypt and read one vault document strictly. `storeVersion` is the version
- * that the store reported; a document written for another version is refused.
- */
-export function openPasskeyVault(input: {
-  readonly keys: PasskeyVaultKeys
-  readonly document: Uint8Array
-  readonly storeVersion: number
-}): PasskeyVaultContent {
-  const plaintext = openDocument(VAULT, input.keys.encryptionKey, input.keys, input.document)
-  try {
-    return decodeVault(plaintext, input.storeVersion)
-  } finally {
-    plaintext.fill(0)
-  }
-}
-
-// Keep secrets as views into the plaintext until all content and version checks pass.
-function decodeWrap(plaintext: Uint8Array, storeVersion: number): Uint8Array {
-  const fail = (reason: PasskeyVaultFormatErrorReason) =>
-    new PasskeyVaultFormatError('wrap', reason)
-  const reader = new StrictCborReader(plaintext, fail)
-  const fields: { v?: number; ver?: number; vaultKey?: Uint8Array } = {}
-  readMap(WRAP, reader, WRAP_FIELDS, (field) => {
-    switch (field) {
-      case 'v':
-        fields.v = reader.expect(0)
-        break
-      case 'ver':
-        fields.ver = reader.expect(0)
-        break
-      case 'vaultKey':
-        fields.vaultKey = reader.byteString()
-        break
-      default:
-        return assertNever(field)
-    }
-  })
-  requirePadding(WRAP, plaintext, reader.offset)
-  const { v, ver, vaultKey } = fields
-  if (v !== 1 || ver === undefined || ver < 1 || vaultKey === undefined || !isVaultKey(vaultKey)) {
-    throw fail('content')
-  }
-  if (ver !== storeVersion) throw fail('stored-version')
-  return vaultKey.slice()
-}
-
-function encodeVault(content: PasskeyVaultContent, writtenVersion: number): Uint8Array {
-  const { nostrSecretKey, recoveryEntropy, writtenAtSeconds, passkeys } = content
-  if (nostrSecretKey === null && recoveryEntropy === null) {
-    throw new Error('passkey vault needs a secret')
-  }
-  if (nostrSecretKey !== null && !isNostrSecretKey(nostrSecretKey)) {
-    throw new Error('passkey vault Nostr secret key is invalid')
-  }
-  if (recoveryEntropy !== null && !isRecoveryEntropy(recoveryEntropy)) {
-    throw new Error('passkey vault entropy must be 16 or 32 bytes')
-  }
-  if (!isUnsignedInteger(writtenAtSeconds)) throw new Error('passkey vault write time is invalid')
-  const fields = [
-    [text('v'), head(0, 1)],
-    [text('ver'), head(0, writtenVersion)],
-    nostrSecretKey === null ? [] : [text('nsec'), bytes(nostrSecretKey)],
-    recoveryEntropy === null ? [] : [text('entropy'), bytes(recoveryEntropy)],
-    [text('written'), head(0, writtenAtSeconds)],
-    [text('passkeys'), encodePasskeys(passkeys)],
-  ].filter((field) => field.length > 0)
-  return concatBytes(head(5, fields.length), ...fields.flat())
-}
-
-function encodePasskeys(passkeys: readonly PasskeyVaultEntry[]): Uint8Array {
-  if (
-    !Array.isArray(passkeys) ||
-    passkeys.length < 1 ||
-    passkeys.length > PASSKEY_VAULT_PASSKEYS_MAX
-  ) {
-    throw new Error(`passkey vault needs 1 to ${PASSKEY_VAULT_PASSKEYS_MAX} passkeys`)
-  }
-  const entries = passkeys.map((passkey) => {
-    if (!isCredentialId(passkey.credentialId)) {
-      throw new Error('passkey vault credential id must be 1 to 1,023 bytes')
-    }
-    if (!isLabel(passkey.label)) {
-      throw new Error('passkey vault label must be 1 to 128 bytes of well-formed text')
-    }
-    if (!isUnsignedInteger(passkey.day)) throw new Error('passkey vault day is invalid')
-    if (typeof passkey.backupEligible !== 'boolean') {
-      throw new Error('passkey vault backup eligible flag must be a boolean')
-    }
-    return concatBytes(
-      head(4, 4),
-      bytes(passkey.credentialId),
-      text(passkey.label),
-      head(0, passkey.day),
-      head(7, passkey.backupEligible ? CBOR_TRUE : CBOR_FALSE),
-    )
-  })
-  if (repeatsCredentialId(passkeys)) throw new Error('passkey vault repeats a credential id')
-  return concatBytes(head(4, entries.length), ...entries)
-}
-
-function decodeVault(plaintext: Uint8Array, storeVersion: number): PasskeyVaultContent {
-  const fail = (reason: PasskeyVaultFormatErrorReason) =>
-    new PasskeyVaultFormatError('vault', reason)
-  const reader = new StrictCborReader(plaintext, fail)
-  const fields: {
-    v?: number
-    ver?: number
-    nsec?: Uint8Array
-    entropy?: Uint8Array
-    written?: number
-    passkeys?: readonly PasskeyVaultEntry[]
-  } = {}
-  readMap(VAULT, reader, VAULT_FIELDS, (field) => {
-    switch (field) {
-      case 'v':
-        fields.v = reader.expect(0)
-        break
-      case 'ver':
-        fields.ver = reader.expect(0)
-        break
-      case 'nsec':
-        fields.nsec = reader.byteString()
-        break
-      case 'entropy':
-        fields.entropy = reader.byteString()
-        break
-      case 'written':
-        fields.written = reader.expect(0)
-        break
-      case 'passkeys':
-        fields.passkeys = readPasskeys(reader)
-        break
-      default:
-        return assertNever(field)
-    }
-  })
-  requirePadding(VAULT, plaintext, reader.offset)
-  const { v, ver, nsec = null, entropy = null, written, passkeys } = fields
-  if (
-    v !== 1 ||
-    ver === undefined ||
-    ver < 1 ||
-    written === undefined ||
-    passkeys === undefined ||
-    (nsec === null && entropy === null) ||
-    (nsec !== null && !isNostrSecretKey(nsec)) ||
-    (entropy !== null && !isRecoveryEntropy(entropy))
-  ) {
-    throw fail('content')
-  }
-  if (ver !== storeVersion) throw fail('stored-version')
-  return Object.freeze({
-    nostrSecretKey: nsec?.slice() ?? null,
-    recoveryEntropy: entropy?.slice() ?? null,
-    writtenAtSeconds: written,
-    passkeys,
-  })
-}
-
-function readPasskeys(reader: StrictCborReader): readonly PasskeyVaultEntry[] {
-  const content = () => new PasskeyVaultFormatError('vault', 'content')
-  const count = reader.expect(4)
-  if (count < 1 || count > PASSKEY_VAULT_PASSKEYS_MAX) throw content()
-  const passkeys: PasskeyVaultEntry[] = []
-  for (let index = 0; index < count; index += 1) {
-    if (reader.expect(4) !== 4) throw content()
-    const credentialId = reader.byteString().slice()
-    const label = reader.text()
-    const day = reader.expect(0)
-    const flag = reader.expect(7)
-    if (!isCredentialId(credentialId) || !isLabel(label)) throw content()
-    if (flag !== CBOR_FALSE && flag !== CBOR_TRUE) throw content()
-    passkeys.push(Object.freeze({ credentialId, label, day, backupEligible: flag === CBOR_TRUE }))
-  }
-  if (repeatsCredentialId(passkeys)) throw content()
-  return Object.freeze(passkeys)
-}
-
-/** Read a map whose keys are a subset of `fields`, which lists them in canonical order. */
 function readMap<const Field extends string>(
   envelope: Envelope,
   reader: StrictCborReader,
@@ -583,9 +246,9 @@ function readMap<const Field extends string>(
   for (let count = reader.expect(5); count > 0; count -= 1) {
     const key = reader.text()
     const rank = fields.findIndex((field) => field === key)
-    if (rank === -1) throw new PasskeyVaultFormatError(envelope.document, 'content')
+    if (rank === -1) throw new PasskeySnapshotFormatError(envelope.document, 'content')
     // Deterministic CBOR orders map keys bytewise by their encodings, with no duplicate.
-    if (rank <= previousRank) throw new PasskeyVaultFormatError(envelope.document, 'encoding')
+    if (rank <= previousRank) throw new PasskeySnapshotFormatError(envelope.document, 'encoding')
     previousRank = rank
     readField(fields[rank]!)
   }
@@ -597,7 +260,7 @@ function requirePadding(envelope: Envelope, plaintext: Uint8Array, end: number):
     !plaintext.subarray(end).every((byte) => byte === 0) ||
     plaintext.length !== paddedSize(end)
   ) {
-    throw new PasskeyVaultFormatError(envelope.document, 'padding')
+    throw new PasskeySnapshotFormatError(envelope.document, 'padding')
   }
 }
 
@@ -634,8 +297,8 @@ function openDocument(
   // A malformed keys object is a caller error, so check it before the document.
   const associatedData = documentAssociatedData(envelope, binding)
   requireDocumentKey(envelope, key)
-  const fail = (reason: PasskeyVaultFormatErrorReason) =>
-    new PasskeyVaultFormatError(envelope.document, reason)
+  const fail = (reason: PasskeySnapshotFormatErrorReason) =>
+    new PasskeySnapshotFormatError(envelope.document, reason)
   if (!(document instanceof Uint8Array) || document.length < HEADER_BYTES) throw fail('size')
   if (!equalBytes(document.subarray(0, 7), envelope.header.subarray(0, 7))) throw fail('magic')
   // The version comes before the size, so a later format with other sizes asks for an update.
@@ -739,14 +402,6 @@ function requirePrfOutput(prfOutput: Uint8Array): void {
   }
 }
 
-function requireVaultKey(value: Uint8Array): void {
-  if (!isVaultKey(value)) throw new Error('passkey vault key must be 32 bytes and not zero')
-}
-
-function isVaultKey(value: unknown): value is Uint8Array {
-  return value instanceof Uint8Array && value.length === PASSKEY_VAULT_KEY_BYTES && !isZero(value)
-}
-
 function isNostrSecretKey(value: unknown): value is Uint8Array {
   return (
     value instanceof Uint8Array && value.length === 32 && secp256k1.utils.isValidSecretKey(value)
@@ -757,39 +412,10 @@ function isRecoveryEntropy(value: unknown): value is Uint8Array {
   return value instanceof Uint8Array && (value.length === 16 || value.length === 32)
 }
 
-function isCredentialId(value: unknown): value is Uint8Array {
-  return (
-    value instanceof Uint8Array &&
-    value.length >= 1 &&
-    value.length <= PASSKEY_CREDENTIAL_ID_BYTES_MAX
-  )
-}
-
-/** 1 to 128 UTF-8 bytes. A lone surrogate has no UTF-8 encoding, so it is refused. */
-function isLabel(value: unknown): value is string {
-  if (typeof value !== 'string') return false
-  const encoded = utf8ToBytes(value)
-  return (
-    encoded.length >= 1 &&
-    encoded.length <= PASSKEY_LABEL_BYTES_MAX &&
-    new TextDecoder('utf-8', { ignoreBOM: true }).decode(encoded) === value
-  )
-}
-
 function isUnsignedInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 }
 
-function repeatsCredentialId(passkeys: readonly PasskeyVaultEntry[]): boolean {
-  return (
-    new Set(passkeys.map(({ credentialId }) => bytesToHex(credentialId))).size !== passkeys.length
-  )
-}
-
 function isZero(value: Uint8Array): boolean {
   return value.every((byte) => byte === 0)
-}
-
-function assertNever(value: never): never {
-  throw new Error(`unhandled passkey document field: ${String(value)}`)
 }

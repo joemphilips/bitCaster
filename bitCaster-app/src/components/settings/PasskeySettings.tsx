@@ -5,15 +5,12 @@ import { HelpTip } from "@/components/shared/HelpTip";
 import { PasskeyFailureNotice } from "@/components/shared/PasskeySaveButton";
 import { usePasskeyAction, usePasskeyOffer } from "@/hooks/usePasskeyBackup";
 import {
-  addPasskey,
+  startPasskeyEnrollment,
   confirmPasskeyEnrollment,
   discardPasskeyEnrollment,
   removePasskey,
-  startNewPasskeyBackup,
   type PasskeyCardState,
 } from "@/lib/browserPasskeyVault";
-
-const DAY_MS = 86_400_000;
 
 const ACTION =
   "flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-100 px-4 py-2.5 text-sm font-medium text-slate-900 transition-colors hover:bg-slate-200 disabled:opacity-60 dark:border-slate-600 dark:bg-slate-700 dark:text-white dark:hover:bg-slate-600";
@@ -22,12 +19,6 @@ const SMALL =
 const DANGER =
   "shrink-0 rounded-lg border border-red-300 px-3 py-1.5 text-sm font-medium text-red-700 transition-colors hover:bg-red-50 disabled:opacity-60 dark:border-red-700 dark:text-red-300 dark:hover:bg-red-900/20";
 
-/**
- * Settings "Passkeys" (ADR-058 decision 7): the passkeys of the vault of this
- * device, a pending enrollment with "Confirm passkey" and "Discard", "Add
- * passkey", and "Start a new backup". "Remove" and "Confirm passkey" start
- * their ceremony in the click task. "Discard" needs no ceremony.
- */
 export function PasskeySettings({ card }: { card: PasskeyCardState }) {
   const { t } = useTranslation();
   const offered = usePasskeyOffer();
@@ -40,15 +31,11 @@ export function PasskeySettings({ card }: { card: PasskeyCardState }) {
     setWarned(null);
     run("discard", () => discardPasskeyEnrollment(credentialId));
   };
-  const newBackup = () => {
-    setWarned(null);
-    run("discard", () => startNewPasskeyBackup());
-  };
   return (
     <div>
       <ul className="divide-y divide-slate-100 dark:divide-slate-700">
         {card.passkeys.map((entry) => {
-          const day = new Date(entry.day * DAY_MS).toISOString().slice(0, 10);
+          const day = new Date(entry.createdAtSeconds * 1000).toISOString().slice(0, 10);
           return (
             <li key={entry.credentialId} className="flex flex-wrap items-center gap-3 py-2">
               <Fingerprint aria-hidden="true" className="h-4 w-4 shrink-0 text-slate-400" />
@@ -96,7 +83,7 @@ export function PasskeySettings({ card }: { card: PasskeyCardState }) {
                   type="button"
                   disabled={busy}
                   onClick={() =>
-                    pending.wrapAttempted
+                    pending.writeAttempted
                       ? setWarned(pending.credentialId)
                       : discard(pending.credentialId)
                   }
@@ -106,6 +93,9 @@ export function PasskeySettings({ card }: { card: PasskeyCardState }) {
                 </button>
               )}
             </div>
+            {pending.writeAttempted && !busy && failure?.view.kind !== "unverified" && (
+              <p role="status">{t("passkey.unverified")}</p>
+            )}
             {warning && (
               <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-3 dark:border-amber-700/50 dark:bg-amber-900/20">
                 <p className="flex gap-2 text-sm text-amber-800 dark:text-amber-300">
@@ -121,9 +111,6 @@ export function PasskeySettings({ card }: { card: PasskeyCardState }) {
                   >
                     {t("passkey.discard")}
                   </button>
-                  <button type="button" disabled={busy} onClick={newBackup} className={SMALL}>
-                    {t("passkey.newBackup")}
-                  </button>
                   <button type="button" onClick={() => setWarned(null)} className={SMALL}>
                     {t("common.cancel")}
                   </button>
@@ -134,29 +121,18 @@ export function PasskeySettings({ card }: { card: PasskeyCardState }) {
         )}
       </ul>
       <div className="mt-3 flex flex-wrap items-center gap-3">
-        {card.add === "offer" && offered && (
+        {card.add && offered && (
           <div className="flex items-center gap-1">
             <button
               type="button"
               disabled={busy}
-              onClick={() => run("create", () => addPasskey())}
+              onClick={() => run("create", startPasskeyEnrollment)}
               className={ACTION}
             >
               <Plus aria-hidden="true" className="h-4 w-4" />
               {t("passkey.add")}
             </button>
             <HelpTip label={t("passkey.helpLabel")} content={t("passkey.help")} />
-          </div>
-        )}
-        {card.add === "full" && (
-          <p className="text-sm text-slate-600 dark:text-slate-400">{t("passkey.failure.full")}</p>
-        )}
-        {card.hasVault && !warning && (
-          <div className="flex items-center gap-1">
-            <button type="button" disabled={busy} onClick={newBackup} className={SMALL}>
-              {t("passkey.newBackup")}
-            </button>
-            <HelpTip label={t("passkey.newBackupHelpLabel")} content={t("passkey.newBackupHelp")} />
           </div>
         )}
       </div>
