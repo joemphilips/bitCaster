@@ -2306,18 +2306,18 @@ paths:
       description: >
         The engine stores one client-encrypted document for each request key.
         The request key is a client-derived key that names one document. The
-        routes keep three classes of document: the recovery index of a seed,
-        one passkey wrap document for each passkey, and one passkey vault
-        document for each vault. The routes, the request signature, the
-        compare-and-swap, the tombstone, and the limits are the same for each
-        class. The route path is fixed. The request key goes in a header. The
+        routes store one recovery index per seed and one complete encrypted
+        snapshot per passkey. Each passkey has its own encryption key and
+        request key. Both document types use the same routes, request signature,
+        compare-and-swap rules, tombstones, and limits.
+        The route path is fixed. The request key goes in a header. The
         route takes no account, Nostr key, or wallet id, and it has no fee. A
         BIP340 signature by the request key authenticates each request (see
         `RecoveryIndexSignature`). A read signs version 0 and the SHA-256
         digest of an empty body. The client can send `If-None-Match` with the
         version that it holds. The engine then returns 304 when that version
         is current. The client must refuse a document whose embedded version
-        differs from the returned version. This rule applies to each class. A
+        differs from the returned version. This rule applies to both types. A
         refusal of a recovery index request never refuses a trade.
       parameters:
         - $ref: '#/components/parameters/RecoveryIndexKey'
@@ -2385,11 +2385,10 @@ paths:
         minimum interval separates two accepted writes of one key. The client
         sends the version that it read as the expected version, and it embeds
         the version that the write creates, the expected version plus 1, in
-        the encrypted document. A write on a tombstone creates the document
-        again for each class. After the first write of a passkey vault, a
-        client does not write that vault on a tombstone or on a key with no
-        document. A refusal of a recovery index request never refuses a
-        trade.
+        the encrypted document. A client can recreate a recovery index on a
+        tombstone. For a passkey snapshot, the client must use expected
+        version 0. It must never overwrite a snapshot or recreate it on a
+        tombstone. A refusal of a recovery index request never refuses a trade.
       parameters:
         - $ref: '#/components/parameters/RecoveryIndexKey'
         - $ref: '#/components/parameters/RecoveryIndexIssuedAt'
@@ -2527,10 +2526,9 @@ components:
       required: true
       description: >
         The BIP340 x-only public key of the request key, as 64 lowercase
-        hexadecimal characters. It names the document. The client derives the
-        request key: from the seed for a recovery index, from the passkey for
-        a passkey wrap document, and from the vault key for a passkey vault
-        document.
+        hexadecimal characters. It names the document. For a recovery index,
+        the client derives the request key from the seed. For a snapshot,
+        the client derives the request key from the passkey.
       schema:
         type: string
         pattern: '^[0-9a-f]{64}$'

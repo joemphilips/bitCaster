@@ -43,7 +43,7 @@ See [Market resolution](/user-guide/core-concepts/resolution/).
 
 Your tokens are just signed data stored in your browser. That lets you send and swap them freely, even outside bitCaster, and it keeps the risk of a data leak to a minimum. It also means nobody can reset a password for you.
 
-When you create a wallet, you get a 12-word recovery phrase. Write it down and keep it offline. Do the same for any Nostr key the app creates for you. The app shows each backup dialog once. Use the phrase to restore your funds and positions in a new browser or if the bitCaster address changes. An optional [passkey backup](/technical/reference/wallet-recovery/#passkey-backup) gives you another way to recover the secrets you save.
+When you create an account in a browser without a wallet, the app creates your Nostr private key and wallet seed together. Write down the key and the 12-word recovery phrase. Keep both offline. Use the phrase to restore your funds and positions in a new browser or if the bitCaster address changes. The phrase cannot restore your Nostr key. If you use [passkey backup](/technical/reference/wallet-recovery/#passkey-backup), each passkey protects its own encrypted copy of both the key and the phrase.
 
 ## What you still have to trust
 
@@ -52,7 +52,7 @@ bitCaster removes a lot of trust, but not all of it.
 - The mint: it holds the bitcoin behind your tokens, so you rely on it to honor withdrawals.
 - The oracle: it decides the result. A valid signature shows who reported the result, not that it is true, and as described above, an oracle can lie.
 
-Anyone who can use your passkey can restore the key or phrase you saved with it. Protect your passkey account and your devices.
+Anyone who can use your passkey can restore its entire backup. Protect your passkey account and your devices.
 
 ## Identity
 
@@ -60,4 +60,4 @@ For now, bitCaster uses your [Nostr](https://en.wikipedia.org/wiki/Nostr) accoun
 
 ## Get started
 
-Open [bitcaster.market](https://bitcaster.market/markets), create a wallet, write down the recovery phrase, and try a small trade. If you would rather use the command line or an AI agent, see [Trade through an AI agent](/user-guide/getting-started/ai-trading/).
+Open [bitcaster.market](https://bitcaster.market/markets) and create an account. Write down the key and recovery phrase before you try a small trade. If you would rather use the command line or an AI agent, see [Trade through an AI agent](/user-guide/getting-started/ai-trading/).
