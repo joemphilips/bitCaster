@@ -168,13 +168,17 @@ async function adoptStoredIdentity(): Promise<IdentityActionResult> {
 let storedIdentityLoads = 0;
 
 /** Load the identity that storage holds into this tab, with its signer. */
-async function reloadStoredIdentity(): Promise<void> {
+export async function reloadStoredIdentity(): Promise<boolean> {
   if ((await loadStoredSecrets(useSettingsStore, nostrIdentitySecrets)) === "changed") {
     storedIdentityLoads += 1;
-    await adoptStoredIdentity();
+    // An extension can wait for the user. Never hold a passkey writer lock for it.
+    const adoption = adoptStoredIdentity();
+    if (useSettingsStore.getState().nostrSignerMode !== "nip07") await adoption;
+    return true;
   } else if (storedTradeNotesEnabled() !== useSettingsStore.getState().tradeNotesEnabled) {
     await useSettingsStore.persist.rehydrate();
   }
+  return false;
 }
 
 let identityGuarded = false;
@@ -415,7 +419,8 @@ export async function createGeneratedNostrIdentity(): Promise<IdentityActionResu
   const { nostrSignerMode, signerSource } = useSettingsStore.getState();
   if (nostrSignerMode === "nip07" || signerSource === "user-nsec") return { ok: false };
   let createdWallet = false;
-  let failedSeedAttempt: NostrIdentityAttempt | undefined;
+  let failedAttempt: NostrIdentityAttempt | undefined;
+  const error = "Failed to create Nostr key";
   const result = await connectIdentity(
     async (attempt, onCommit) => {
       await syncStoredSeed();
@@ -425,16 +430,24 @@ export async function createGeneratedNostrIdentity(): Promise<IdentityActionResu
         onCommit(nsec, publicKey) {
           // Write both secrets synchronously so the key backup dialog opens first.
           const wallet = useWalletStore.getState();
-          if (!wallet.mnemonic) {
-            try {
+          const previous = useSettingsStore.getState();
+          try {
+            if (!wallet.mnemonic) {
               wallet.generateMnemonic({ setupComplete: true });
               createdWallet = true;
-            } catch (error) {
-              failedSeedAttempt = attempt;
-              throw error;
             }
+            onCommit(nsec, publicKey);
+          } catch (cause) {
+            // NDK installs before commit, and Zustand changes memory before storage.
+            disconnectNostrSigner();
+            failedAttempt = captureNostrIdentityAttempt();
+            useSettingsStore.setState({
+              ...previous,
+              signerPublicKey: null,
+              signerConnectionStatus: "disconnected",
+            });
+            throw cause;
           }
-          onCommit(nsec, publicKey);
         },
       });
     },
@@ -443,15 +456,13 @@ export async function createGeneratedNostrIdentity(): Promise<IdentityActionResu
       signerSource: "implicit-generated",
       signerBackupState: "needs_backup",
     },
-    "Failed to create Nostr key",
+    error,
   );
-  if (failedSeedAttempt?.isCurrent()) {
-    // NDK installs the signer before onCommit. Never sign with an unsaved key.
-    disconnectNostrSigner();
-    useSettingsStore.getState().setSignerConnectionStatus("disconnected");
-    await rehydrateNostrSigner();
-  }
   if (createdWallet) void useWalletStore.getState().registerDefaultMint();
+  if (failedAttempt?.isCurrent()) {
+    await rehydrateNostrSigner(failedAttempt);
+    return { ok: false, error };
+  }
   return result;
 }
 

@@ -21,7 +21,7 @@ import {
   storedRecord,
   type PasskeyTestBench,
 } from "@/test/passkeyRestoreFixture";
-import { storeState } from "@/test/secretWriterTabs";
+import { storedState, storeState } from "@/test/secretWriterTabs";
 import { installTestLockManager } from "@/test/webLocks";
 import { useWalletStore } from "@/stores/wallet";
 import {
@@ -67,8 +67,10 @@ describe("snapshot setup", () => {
       const { engine } = bench;
       const { fake } = bench.useProvider(new FakePasskeyAuthenticator({ prfAtCreate }));
       const attempted: boolean[] = [];
-      engine.onRequest = () =>
-        attempted.push(holdsSecretWriterLock() && storedRecord()?.pending.writeAttempted);
+      engine.onRequest = () => {
+        expect(holdsSecretWriterLock()).toBe(true);
+        attempted.push(storedRecord()?.pending.writeAttempted);
+      };
       const setup = startPasskeyEnrollment();
       expect(fake.credentials.create).toHaveBeenCalledOnce();
       await setup;
@@ -87,7 +89,7 @@ describe("snapshot setup", () => {
         ]);
         await save;
       }
-      expect(attempted).toEqual([true, true, true]);
+      expect(attempted).toEqual([false, true, true]);
       expect(engine.requests.map((r) => r.method)).toEqual(["GET", "PUT", "GET"]);
       const record = readPasskeyRecord();
       expect(record.pending).toBeNull();
@@ -182,6 +184,19 @@ describe("snapshot setup", () => {
       expect(fake.credentials.create).toHaveBeenCalledOnce();
     },
   );
+
+  it("signals on discard when the preliminary GET failed before any PUT", async () => {
+    const { fake } = bench.useProvider(new FakePasskeyAuthenticator({ prfAtCreate: true }));
+    bench.engine.interruptions.push(() => {
+      throw new TypeError("offline");
+    });
+    await expect(startPasskeyEnrollment()).rejects.toMatchObject({ kind: "network" });
+    expect(bench.engine.count("PUT")).toBe(0);
+    const pending = readPasskeyRecord().pending!;
+    expect(pending.writeAttempted).toBe(false);
+    await discardPasskeyEnrollment(pending.credentialId);
+    expect(fake.publicKeyCredential.signalUnknownCredential).toHaveBeenCalledOnce();
+  });
 
   it("leaves an absent read-back unverified and never signals on discard after an attempt", async () => {
     const { engine } = bench;
@@ -287,6 +302,14 @@ describe("snapshot setup", () => {
     expect(assertions[0]!.prfOutput).toEqual(new Uint8Array(32));
     expect(readPasskeyRecord().pending).toEqual(pending);
     expect(bench.engine.requests).toHaveLength(0);
+  });
+
+  it("repairs an empty stored seed during enrollment without losing the in-memory seed", async () => {
+    bench.useProvider();
+    storeState("bitcaster-wallet", { mnemonic: "" });
+    await startPasskeyEnrollment();
+    expect(useWalletStore.getState().mnemonic).toBe(SEED_1);
+    expect(storedState("bitcaster-wallet").mnemonic).toBe(SEED_1);
   });
 
   it("stores no pending enrollment for a seed that another tab replaced after the click", async () => {

@@ -96,7 +96,9 @@ export function usePasskeySaveState(secret: PasskeySecret): {
       state,
       deviceBound:
         state === "saved" &&
-        passkeyCardState(view, device)!.passkeys.every(({ backupEligible }) => !backupEligible),
+        passkeyCardState(view, device)!.passkeys.every(
+          (entry) => entry.nostrPublicKey !== device.nostrPublicKey || !entry.backupEligible,
+        ),
     };
   }, [device, secret, snapshot]);
 }
@@ -104,10 +106,11 @@ export function usePasskeySaveState(secret: PasskeySecret): {
 /** The Settings "Passkeys" card of this device, or null when Settings shows no such card. */
 export function usePasskeyCard(): PasskeyCardState | null {
   const { device, snapshot } = usePasskeyDeviceRecord();
-  return useMemo(
-    () => passkeyCardState(JSON.parse(snapshot) as PasskeyDeviceRecord, device),
-    [device, snapshot],
-  );
+  const offered = usePasskeyOffer();
+  return useMemo(() => {
+    const card = passkeyCardState(JSON.parse(snapshot) as PasskeyDeviceRecord, device);
+    return offered || card?.pending || card?.passkeys.length ? card : null;
+  }, [device, snapshot, offered]);
 }
 
 export type PasskeyAction = ReturnType<typeof usePasskeyAction>;

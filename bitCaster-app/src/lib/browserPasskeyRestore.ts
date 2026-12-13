@@ -266,7 +266,9 @@ async function commitRestore(
   await requireShown(restore.shown);
   // No await from here to the last write: no other writer of this tab runs between the checks and the writes.
   const record = readPasskeyRecord();
-  if (JSON.stringify(record) !== restore.recordSnapshot) throw new PasskeyActionError("changed");
+  if (record.pending?.credentialId === null || JSON.stringify(record) !== restore.recordSnapshot) {
+    throw new PasskeyActionError("changed");
+  }
   const mnemonic = entropyToMnemonic(restore.secrets.recoveryEntropy, wordlist);
   const plan = restorePlan(
     passkeyShownSecrets(),

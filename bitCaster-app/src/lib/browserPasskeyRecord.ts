@@ -25,33 +25,39 @@ export interface PasskeyPendingRecord extends PasskeyRecordEntry {
 
 export interface PasskeyDeviceRecord {
   readonly passkeys: readonly PasskeyRecordEntry[];
-  readonly pending: PasskeyPendingRecord | null;
+  /** A null credential ID blocks replacement until explicit discard of unreadable metadata. */
+  readonly pending: PasskeyPendingRecord | typeof UNREADABLE | null;
 }
 
 const EMPTY: PasskeyDeviceRecord = { passkeys: [], pending: null };
+const UNREADABLE = { credentialId: null, writeAttempted: null } as const;
 const listeners = new Set<() => void>();
 
 /** Read storage on every action so that a stale tab sees changes by another tab. */
 export function readPasskeyRecord(): PasskeyDeviceRecord {
   let value: unknown;
   try {
-    value = JSON.parse(globalThis.localStorage.getItem(PASSKEY_RECORD_STORAGE_KEY) ?? "null");
+    const raw = globalThis.localStorage.getItem(PASSKEY_RECORD_STORAGE_KEY);
+    if (raw === null) return EMPTY;
+    value = JSON.parse(raw);
   } catch {
-    return EMPTY;
+    return { passkeys: [], pending: UNREADABLE };
   }
-  if (!isObject(value) || value.v !== RECORD_FORMAT) return EMPTY;
+  if (!isObject(value) || value.v !== RECORD_FORMAT) return { passkeys: [], pending: UNREADABLE };
   const { passkeys, pending } = value;
-  return {
-    passkeys: Array.isArray(passkeys) ? passkeys.filter(isEntry) : [],
-    pending:
-      isObject(pending) && typeof pending.writeAttempted === "boolean" && isEntry(pending)
-        ? { ...pending, writeAttempted: pending.writeAttempted }
-        : null,
-  };
+  const entries = Array.isArray(passkeys) ? passkeys.filter(isEntry) : [];
+  if (Array.isArray(passkeys) && entries.length === passkeys.length) {
+    if (pending === null) return { passkeys: entries, pending };
+    if (isObject(pending) && typeof pending.writeAttempted === "boolean" && isEntry(pending)) {
+      return { passkeys: entries, pending: { ...pending, writeAttempted: pending.writeAttempted } };
+    }
+  }
+  return { passkeys: entries, pending: UNREADABLE };
 }
 
 export function writePasskeyRecord(record: PasskeyDeviceRecord): void {
   requireLock();
+  if (record.pending?.credentialId === null) throw new Error("Unreadable passkey record");
   globalThis.localStorage.setItem(
     PASSKEY_RECORD_STORAGE_KEY,
     JSON.stringify({ v: RECORD_FORMAT, ...record }),
@@ -63,6 +69,7 @@ export function writePasskeyRecord(record: PasskeyDeviceRecord): void {
 export function dropPasskeyBackup(): void {
   requireLock();
   const { pending } = readPasskeyRecord();
+  if (pending?.credentialId === null) return;
   if (pending) return writePasskeyRecord({ passkeys: [], pending });
   globalThis.localStorage.removeItem(PASSKEY_RECORD_STORAGE_KEY);
   notify();

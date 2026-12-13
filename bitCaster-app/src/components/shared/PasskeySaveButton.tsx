@@ -15,7 +15,7 @@ import {
   startPasskeyEnrollment,
   type PasskeySecret,
 } from "@/lib/browserPasskeyVault";
-import type { PasskeyPendingRecord } from "@/lib/browserPasskeyRecord";
+import type { PasskeyDeviceRecord } from "@/lib/browserPasskeyRecord";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../login/loginButtons";
 import { HelpTip } from "./HelpTip";
 
@@ -111,11 +111,27 @@ export function PasskeySetup({
   pending,
   action: { busy, failure, run },
 }: {
-  pending: PasskeyPendingRecord;
+  pending: NonNullable<PasskeyDeviceRecord["pending"]>;
   action: PasskeyAction;
 }) {
   const { t } = useTranslation();
   const [warned, setWarned] = useState<string | null>(null);
+  if (pending.credentialId === null) {
+    return (
+      <div className="space-y-3 text-sm">
+        <p role="alert">{t("passkey.unreadable")}</p>
+        <PasskeyFailureNotice failure={failure} />
+        <button
+          type="button"
+          disabled={busy}
+          className={SECONDARY_BUTTON}
+          onClick={() => run("discard", () => discardPasskeyEnrollment(null))}
+        >
+          {t("passkey.discardRecord")}
+        </button>
+      </div>
+    );
+  }
   const warning = warned === pending.credentialId;
   const cancel = () => {
     if (pending.writeAttempted && !warning) {

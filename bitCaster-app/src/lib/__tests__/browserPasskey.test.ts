@@ -269,7 +269,16 @@ describe("passkey failures", () => {
     },
   );
 
-  it("names a provider error only by a short safe name", async () => {
+  it("never logs an arbitrary alphanumeric provider name", async () => {
+    const { fake, ceremonies } = setup();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    fake.rejectNext("get", { name: "a".repeat(64) });
+    const error = await ceremonies.get({ credentialId: null }).catch((reason: unknown) => reason);
+    expect(reportPasskeyFailure("restore", error).code).toBe("PK-restore-internal");
+    expect(warn.mock.calls).toEqual([["passkey action failed", "PK-restore-internal"]]);
+  });
+
+  it("names a provider error only by a recognized DOMException name", async () => {
     const { fake, ceremonies } = setup();
     // A getter that gives a safe name to the first reads and other text to a later read.
     let reads = 0;
@@ -292,9 +301,9 @@ describe("passkey failures", () => {
       codes.push(passkeyFailure("restore", error).code);
     }
     expect(codes).toEqual([
-      "PK-restore-provider-error-ProviderExtensionError",
-      "PK-restore-provider-error",
-      "PK-restore-provider-error",
+      "PK-restore-internal",
+      "PK-restore-internal",
+      "PK-restore-internal",
       "PK-restore-provider-error-UnknownError",
     ]);
     expect(reads).toBe(1);

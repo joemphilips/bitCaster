@@ -37,8 +37,6 @@ const USER_VERIFIED_FLAG = 0x04;
 const BACKUP_ELIGIBLE_FLAG = 0x08;
 /** ES256 and RS256. The app verifies no signature, so each algorithm of a provider serves. */
 const PUBLIC_KEY_ALGORITHMS = [-7, -257];
-/** A browser error name goes into a code only when it has this form. */
-const SAFE_ERROR_NAME = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
 
 /** The failure kinds of ADR-058 decision 8. Each failure has exactly one. */
 export const PASSKEY_FAILURE_KINDS = [
@@ -99,7 +97,7 @@ export type PasskeyActionFailureKind = Extract<
 /** A ceremony failed. It holds no PRF output, key, or browser message. */
 export class PasskeyCeremonyError extends Error {
   readonly kind: PasskeyCeremonyFailureKind;
-  /** The name of the browser error, when it has a safe form. */
+  /** Only recognized DOMException names may appear in diagnostics. */
   readonly errorName: string | null;
 
   constructor(kind: PasskeyCeremonyFailureKind, errorName: string | null = null) {
@@ -382,18 +380,21 @@ async function ceremony(
 }
 
 /** The kind of a browser or provider refusal of one ceremony (ADR-058 failure table). */
-function browserFailure(name: "create" | "get", error: unknown): PasskeyCeremonyError {
+function browserFailure(name: "create" | "get", error: unknown): Error {
   // One read: a getter can give a safe name to a check and other text to a later read.
   const value: unknown =
     typeof error === "object" && error !== null && "name" in error ? error.name : undefined;
-  const errorName = typeof value === "string" && SAFE_ERROR_NAME.test(value) ? value : null;
-  return new PasskeyCeremonyError(browserFailureKind(name, errorName), errorName);
+  const errorName = typeof value === "string" ? value : null;
+  const kind = browserFailureKind(name, errorName);
+  return kind === null
+    ? new Error("Unexpected passkey failure")
+    : new PasskeyCeremonyError(kind, errorName);
 }
 
 function browserFailureKind(
   name: "create" | "get",
   errorName: string | null,
-): PasskeyCeremonyFailureKind {
+): PasskeyCeremonyFailureKind | null {
   switch (errorName) {
     // A browser gives NotAllowedError for a cancel, a timeout, and no passkey alike.
     case "NotAllowedError":
@@ -414,8 +415,16 @@ function browserFailureKind(
       return "not-supported";
     case "SecurityError":
       return "configuration";
-    default:
+    case "UnknownError":
+    case "NotReadableError":
+    case "DataError":
+    case "EncodingError":
+    case "NetworkError":
+    case "OperationError":
+    case "TimeoutError":
       return "provider-error";
+    default:
+      return null;
   }
 }
 

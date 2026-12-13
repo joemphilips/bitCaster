@@ -82,11 +82,15 @@ export class PasskeySnapshotStore {
     }
   }
 
-  /** Call after recording the attempt. A retry checks for a previous commit first. */
-  async save(content: PasskeySnapshotContent): Promise<PasskeySnapshotSaveResult> {
+  /** A retry checks for a previous commit before recording a new write attempt. */
+  async save(
+    content: PasskeySnapshotContent,
+    beforePut?: () => void,
+  ): Promise<PasskeySnapshotSaveResult> {
     const before = await this.readBack(content)
     if (before.status !== 'absent' || before.version !== 0) return before
     const document = sealPasskeySnapshot({ keys: this.#keys, content, writtenVersion: 1 })
+    beforePut?.()
     try {
       const result = await this.#documents.write(document, 0)
       if (result.status === 'conflict') return result

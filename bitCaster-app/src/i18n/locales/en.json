@@ -1180,6 +1180,8 @@
     "testMismatch": "This backup does not match your current account.",
     "remove": "Remove",
     "discard": "Cancel setup",
+    "unreadable": "This browser can’t read the passkey record. Discarding it cancels any unfinished setup and leaves saved backups intact.",
+    "discardRecord": "Discard local passkey record",
     "discardWarning": "A backup may already exist. Canceling setup will not delete it.",
     "restore": {
       "start": "Restore with passkey",

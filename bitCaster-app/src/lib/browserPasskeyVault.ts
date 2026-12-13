@@ -8,7 +8,7 @@ import {
 } from "@bitcaster/client-sdk/passkeyVault";
 import { PasskeySnapshotStore } from "@bitcaster/client-sdk/passkeyVaultStore";
 import { useSettingsStore } from "@/stores/settings";
-import { useWalletStore } from "@/stores/wallet";
+import { syncStoredSeed, useWalletStore } from "@/stores/wallet";
 import * as bip39 from "./bip39";
 import { PasskeyActionError, PasskeyCeremonyError } from "./browserPasskey";
 import {
@@ -21,7 +21,8 @@ import {
 import { browserPasskeyRuntime, type PasskeyRuntime } from "./browserPasskeyRuntime";
 import { browserWalletIdFromMnemonic } from "./browserWalletProfile";
 import { resolveNsecIdentity } from "./nsecIdentity";
-import { loadStoredSecrets, withSecretWriterLock } from "./secretWriterLock";
+import { reloadStoredIdentity } from "./identityOps";
+import { withSecretWriterLock } from "./secretWriterLock";
 
 export type PasskeySecret = "nostr-key" | "seed";
 
@@ -70,22 +71,28 @@ export function passkeyWalletId(mnemonic: string): string | null {
   return seedWords(mnemonic) === null ? null : browserWalletIdFromMnemonic(mnemonic);
 }
 
-function matches(entry: PasskeyRecordEntry, device: PasskeyDeviceSecrets): boolean {
+function sameAccount(entry: PasskeyRecordEntry, device: PasskeyDeviceSecrets): boolean {
   return (
     entry.realm === browserPasskeyRuntime()?.realm &&
     entry.walletId === device.walletId &&
-    entry.nostrPublicKey === device.nostrPublicKey
+    (!entry.nostrPublicKey ||
+      !device.nostrPublicKey ||
+      entry.nostrPublicKey === device.nostrPublicKey)
   );
+}
+
+function matches(entry: PasskeyRecordEntry, device: PasskeyDeviceSecrets): boolean {
+  return sameAccount(entry, device) && entry.nostrPublicKey === device.nostrPublicKey;
 }
 
 export function passkeyCardState(
   record: PasskeyDeviceRecord,
   device: PasskeyDeviceSecrets,
 ): PasskeyCardState | null {
-  const passkeys = record.passkeys.filter((entry) => matches(entry, device));
+  const passkeys = record.passkeys.filter((entry) => sameAccount(entry, device));
   const { pending } = record;
-  if (!passkeys.length && !pending) return null;
-  return { passkeys, pending, add: !pending };
+  if (!device.walletId && !pending) return null;
+  return { passkeys, pending, add: !pending && passkeys.length > 0 };
 }
 
 export function passkeySaveState(
@@ -95,7 +102,7 @@ export function passkeySaveState(
 ): PasskeySaveState {
   if (!device.walletId || (secret === "nostr-key" && !device.nostrPublicKey)) return "hidden";
   if (record.pending) {
-    if (!matches(record.pending, device)) return "hidden";
+    if (record.pending.credentialId === null || !matches(record.pending, device)) return "hidden";
     return record.pending.writeAttempted ? "unverified" : "pending";
   }
   return record.passkeys.some((entry) => matches(entry, device)) ? "saved" : "save";
@@ -214,7 +221,7 @@ export async function confirmPasskeyEnrollment(): Promise<void> {
   const runtime = requireRuntime();
   const shown = passkeyShownSecrets();
   const { pending } = readPasskeyRecord();
-  if (!pending || !matches(pending, passkeyDeviceSecrets(shown))) {
+  if (!pending || pending.credentialId === null || !matches(pending, passkeyDeviceSecrets(shown))) {
     throw new PasskeyActionError("changed");
   }
   const { prfOutput } = await runtime.ceremonies.get({
@@ -247,11 +254,12 @@ async function saveSnapshot(
     throw new PasskeyActionError("changed");
   }
   const { writeAttempted, ...entry } = pending;
-  if (!writeAttempted) {
-    writePasskeyRecord({ ...record, pending: { ...pending, writeAttempted: true } });
-  }
   const result = await withPasskeySnapshot(runtime, prfOutput, (store) =>
-    store.save({ ...secrets, createdAtSeconds: entry.createdAtSeconds }),
+    store.save({ ...secrets, createdAtSeconds: entry.createdAtSeconds }, () => {
+      if (!writeAttempted) {
+        writePasskeyRecord({ ...record, pending: { ...pending, writeAttempted: true } });
+      }
+    }),
   );
   if (result.status !== "verified") {
     throw new PasskeyActionError(
@@ -261,12 +269,12 @@ async function saveSnapshot(
   writePasskeyRecord({ passkeys: [...record.passkeys, entry], pending: null });
 }
 
-export async function discardPasskeyEnrollment(credentialId: string): Promise<void> {
+export async function discardPasskeyEnrollment(credentialId: string | null): Promise<void> {
   await withSecretWriterLock(async () => {
     const record = readPasskeyRecord();
     if (record.pending?.credentialId !== credentialId) throw new PasskeyActionError("changed");
     writePasskeyRecord({ ...record, pending: null });
-    if (!record.pending.writeAttempted) {
+    if (credentialId !== null && !record.pending.writeAttempted) {
       void browserPasskeyRuntime()?.ceremonies.signalUnknown(hexToBytes(credentialId));
     }
   });
@@ -281,7 +289,11 @@ export async function removePasskey(credentialId: string): Promise<void> {
       await requireShown(shown);
       const record = readPasskeyRecord();
       const entry = record.passkeys.find((entry) => entry.credentialId === credentialId);
-      if (!entry || !matches(entry, passkeyDeviceSecrets(shown))) {
+      if (
+        record.pending?.credentialId === null ||
+        !entry ||
+        !sameAccount(entry, passkeyDeviceSecrets(shown))
+      ) {
         throw new PasskeyActionError("changed");
       }
       if ((await store.remove()).status === "conflict") throw new PasskeyActionError("conflict");
@@ -295,28 +307,17 @@ export async function removePasskey(credentialId: string): Promise<void> {
  * out while the provider prompt was open.
  */
 export async function requireShown(shown: PasskeyShownSecrets): Promise<void> {
-  const nostr = await loadStoredSecrets(useSettingsStore, nostrSecrets);
-  const seed = await loadStoredSecrets(useWalletStore, seedSecret);
+  const identityChanged = await reloadStoredIdentity();
+  await syncStoredSeed();
   const current = passkeyShownSecrets();
   if (
-    nostr === "changed" ||
-    seed === "changed" ||
-    nostrSecrets(current) !== nostrSecrets(shown) ||
-    seedSecret(current) !== seedSecret(shown)
+    identityChanged ||
+    current.nostrSignerMode !== shown.nostrSignerMode ||
+    current.nsecSecret !== shown.nsecSecret ||
+    current.mnemonic !== shown.mnemonic
   ) {
     throw new PasskeyActionError("changed");
   }
-}
-
-function nostrSecrets(state: {
-  readonly nostrSignerMode: string;
-  readonly nsecSecret: string | null;
-}) {
-  return JSON.stringify([state.nostrSignerMode, state.nsecSecret]);
-}
-
-function seedSecret(state: { readonly mnemonic: string }): string {
-  return state.mnemonic;
 }
 
 function seedWords(mnemonic: string): string[] | null {

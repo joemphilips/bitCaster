@@ -25,6 +25,7 @@ import { guardStoredNostrIdentity } from "@/lib/identityOps";
 import { useSettingsStore } from "@/stores/settings";
 import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { FakePasskeyAuthenticator } from "@/test/fakePasskeyAuthenticator";
+import { setDevice as setRestoredDevice } from "@/test/passkeyRestoreFixture";
 import { installTestLockManager } from "@/test/webLocks";
 import type { SettingsState } from "@/types/settings";
 import { SecretBackupDialogs } from "../SecretBackupDialogs";
@@ -619,13 +620,35 @@ describe("Passkeys card", () => {
     });
   }
 
-  it("shows no card without a snapshot or a pending enrollment", async () => {
+  it("starts discoverable Test restore without a local credential", async () => {
     await setDevice({ nsec: NSEC, mnemonic: SEED });
+    useProvider(new FakePasskeyAuthenticator({ prfAtCreate: true }));
+    await startPasskeyEnrollment();
+    localStorage.removeItem(PASSKEY_RECORD_STORAGE_KEY);
     renderCard();
     await settled();
-
-    expect(screen.queryByRole("button", { name: "Passkeys" })).toBeNull();
+    fireEvent.click(await button("Test restore"));
+    expect(fake.credentials.get.mock.calls[0]![0].publicKey?.allowCredentials).toBeUndefined();
+    expect(await screen.findByText("Restore test passed.")).toBeVisible();
+    expect(storedRecord()).toBeNull();
   });
+
+  it.each([true, false])(
+    "removes a known partial match without claiming full coverage (NIP-07 %s)",
+    async (extension) => {
+      await setDevice({ nsec: extension ? NSEC : null, mnemonic: SEED });
+      await startPasskeyEnrollment();
+      await confirmPasskeyEnrollment();
+      await setRestoredDevice(
+        extension ? { mode: "nip07", mnemonic: SEED } : { nsec: NSEC, mnemonic: SEED },
+      );
+      renderCard(<Settings activeCategory="cashu" settings={settingsState()} seedPhrase={SEED} />);
+      const remove = await button("Remove");
+      expect(screen.queryByText("Saved with passkey")).toBeNull();
+      fireEvent.click(remove);
+      await waitFor(() => expect(engine.count("DELETE")).toBe(1));
+    },
+  );
 
   it("lists each passkey with its label and day, and marks a device-bound passkey", async () => {
     await setDevice({ nsec: NSEC, mnemonic: SEED });
@@ -682,7 +705,7 @@ describe("Passkeys card", () => {
     expect(fake.credentials.get).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(screen.queryByRole("button", { name: "Remove" })).toBeNull());
     expect(await button("Back up with passkey")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Passkeys" })).toBeNull();
+    expect(await button("Test restore")).toBeVisible();
     expect(storedRecord()).toEqual({ v: 1, passkeys: [], pending: null });
   });
 
@@ -716,7 +739,7 @@ describe("Passkeys card", () => {
     render(settings);
     fireEvent.click(await button("Cancel setup"));
     expect(await button("Back up with passkey")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Passkeys" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save backup" })).toBeNull();
     expect(storedRecord()).toEqual({ v: 1, passkeys: [], pending: null });
     expect(fake.credentials.get).not.toHaveBeenCalled();
     expect(fake.publicKeyCredential.signalUnknownCredential.mock.calls).toEqual([

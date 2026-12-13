@@ -108,6 +108,36 @@ describe("identity lifecycle with real NDK and settings", () => {
     expect(store.getState().nostrSignerMode).toBe("none");
   });
 
+  it.each(["{", "{}", '{"v":1,"passkeys":[],"pending":{}}'])(
+    "blocks logout and wallet replacement until explicit discard of damaged setup %s",
+    async (record) => {
+      await identity.createGeneratedNostrIdentity();
+      store.getState().setSignerBackupState("confirmed");
+      wallet.getState().markWalletBackupConfirmed();
+      localStorage.setItem(PASSKEY_RECORD_STORAGE_KEY, record);
+      expect((await identity.disconnectNostrIdentity()).ok).toBe(false);
+      const replacement = await wallet.getState().recoverFromMnemonic(SEED_2.split(" "));
+      expect(replacement.error).toBe((await import("@/i18n")).default.t("passkey.finish"));
+      expect(localStorage.getItem(PASSKEY_RECORD_STORAGE_KEY)).toBe(record);
+      await (await import("../browserPasskeyVault")).discardPasskeyEnrollment(null);
+      expect((await identity.disconnectNostrIdentity()).ok).toBe(true);
+    },
+  );
+
+  it("disconnects the live signer when a passkey check discovers another tab logged out", async () => {
+    const { passkeyShownSecrets, requireShown } = await import("../browserPasskeyVault");
+    const { withSecretWriterLock } = await import("../secretWriterLock");
+    await identity.userConnectNsecIdentity(privateKey);
+    const shown = passkeyShownSecrets();
+    expect(nostr.hasInstalledNostrSigner()).toBe(true);
+    storeState("bitcaster-settings", { nostrSignerMode: "none", nsecSecret: null });
+    await expect(withSecretWriterLock(() => requireShown(shown))).rejects.toMatchObject({
+      kind: "changed",
+    });
+    expect(nostr.hasInstalledNostrSigner()).toBe(false);
+    expect(store.getState().signerPublicKey).toBeNull();
+  });
+
   it.each([true, false])(
     "rechecks setup after waiting for the writer lock (write attempted %s)",
     async (writeAttempted) => {
@@ -421,6 +451,40 @@ describe("identity lifecycle with real NDK and settings", () => {
     expect(wallet.getState().mnemonic).toBe("");
     expect(mocks.addMint).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    "restores the previous identity on a failed key write (existing %s)",
+    async (existing) => {
+      if (existing) {
+        await identity.createGeneratedNostrIdentity();
+        store.getState().setSignerBackupState("confirmed");
+      }
+      const before = store.getState();
+      const write = Storage.prototype.setItem;
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+        this: Storage,
+        key,
+        value,
+      ) {
+        if (
+          key === "bitcaster-settings" &&
+          JSON.parse(value).state.nsecSecret !== before.nsecSecret
+        )
+          throw new Error("storage full");
+        write.call(this, key, value);
+      });
+      expect(await identity.createGeneratedNostrIdentity()).toMatchObject({
+        ok: false,
+        error: expect.any(String),
+      });
+      expect(nostr.hasInstalledNostrSigner()).toBe(existing);
+      expect(nostr.getNdk().activeUser?.pubkey ?? null).toBe(before.signerPublicKey);
+      expect(store.getState().nsecSecret === before.nsecSecret).toBe(true);
+      expect(storedState("bitcaster-settings").nsecSecret === before.nsecSecret).toBe(true);
+      expect(wallet.getState().mnemonic.length).toBeGreaterThan(0);
+      expect(storedState("bitcaster-wallet").mnemonic === wallet.getState().mnemonic).toBe(true);
+    },
+  );
 
   it("does not keep an unsaved signer if the wallet write fails", async () => {
     const write = Storage.prototype.setItem;
