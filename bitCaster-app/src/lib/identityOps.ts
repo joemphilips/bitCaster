@@ -10,6 +10,7 @@ import type { NostrSignerMode } from "@/types/settings";
 import { generateSecretKey, nip19 } from "nostr-tools";
 import {
   authorizeExtension,
+  disconnectIncompatibleSigner,
   disconnectNostrSigner,
   fetchAndStoreNostrProfile,
   loginWithExtension,
@@ -44,6 +45,9 @@ import {
   setActiveBrowserWalletProfile,
 } from "./browserWalletProfile";
 import { db } from "@/stores/proof-db";
+import { useActivityLogStore } from "@/stores/activity-log";
+import { useNotificationsStore } from "@/stores/notifications";
+import { useHeldPositionCloseMarkerStore } from "./heldPositionCloseNotifications";
 import { deleteSeedRestoreDatabase } from "@/stores/seed-restore-db";
 import {
   passkeyDeviceSecrets,
@@ -211,6 +215,15 @@ export interface RemovalWarning {
   commands: string[];
 }
 
+function clearWalletNotifications() {
+  useHeldPositionCloseMarkerStore.setState({ markers: {} });
+  useActivityLogStore.getState().clear();
+  useNotificationsStore.getState().clear();
+  useHeldPositionCloseMarkerStore.persist.clearStorage();
+  useActivityLogStore.persist.clearStorage();
+  useNotificationsStore.persist.clearStorage();
+}
+
 /** Bind consent to the account shown when Settings opened the dialog. */
 export function prepareAccountRemoval() {
   const shown = passkeyShownSecrets();
@@ -253,13 +266,9 @@ export function prepareAccountRemoval() {
         }
         dropPasskeyBackup();
         useWalletStore.setState({ ...useWalletStore.getInitialState(), removed: true });
-        for (const name of [
-          "bitcaster-activity-log",
-          "bitcaster-notifications",
-          "bitcaster-order-failures",
-          "bitcaster-pending-trades",
-        ])
-          localStorage.removeItem(name);
+        clearWalletNotifications();
+        localStorage.removeItem("bitcaster-order-failures");
+        localStorage.removeItem("bitcaster-pending-trades");
         return null;
       };
       if (!scope) return commit();
@@ -334,6 +343,13 @@ let identityGuarded = false;
 export function guardStoredNostrIdentity(): void {
   if (identityGuarded) return;
   identityGuarded = true;
+  useWalletStore.subscribe((wallet, previous) => {
+    if (wallet.pairedPubkey && wallet.pairedPubkey !== previous.pairedPubkey)
+      disconnectIncompatibleSigner(wallet.pairedPubkey);
+  });
+  useWalletStore.persist?.onFinishHydration((wallet) => {
+    if (wallet.removed) clearWalletNotifications();
+  });
   guardStoredSecrets(useSettingsStore, {
     secretsOf: nostrIdentitySecrets,
     fields: ["nostrSignerMode", "nsecSecret", "signerSource", "signerBackupState"],

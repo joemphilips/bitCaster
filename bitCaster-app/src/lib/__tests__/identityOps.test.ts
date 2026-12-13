@@ -438,13 +438,15 @@ describe("identity lifecycle with real NDK and settings", () => {
     },
   );
 
-  it.each(["unused", "counter", "snapshot"])(
+  it.each(["unused", "counter", "failed deposit", "snapshot"])(
     "limits seed entry on a generated wallet (%s)",
     async (use) => {
       await identity.createGeneratedNostrIdentity();
       const { db } = await import("@/stores/proof-db");
       const { activeBrowserWalletScopeId } = await import("../browserWalletProfile");
       const { mnemonic, pairedPubkey, recoverFromMnemonic } = wallet.getState();
+      if (use === "failed deposit")
+        await db.nut20QuoteKeyCounters.put({ scopeId: activeBrowserWalletScopeId()!, next: 1 });
       if (use === "counter")
         await db.walletCounterCursors.put({
           scopeId: activeBrowserWalletScopeId()!,
@@ -481,6 +483,29 @@ describe("identity lifecycle with real NDK and settings", () => {
     expect((await identity.userConnectNsecIdentity(privateKey)).ok).toBe(true);
   });
 
+  it.each(["nip07", "nsec", "rehydrate"])(
+    "disconnects a signer incompatible with another tab's pair (%s)",
+    async (mode) => {
+      if (mode === "nsec") await identity.userConnectNsecIdentity(privateKey);
+      else await identity.userConnectNostrSignerMode("nip07");
+      const signer = nostr.getNdk().signer!;
+      storeState("bitcaster-wallet", { mnemonic: SEED_2, pairedPubkey: "33".repeat(32) });
+      if (mode === "rehydrate") await wallet.persist.rehydrate();
+      else {
+        const event = {
+          kind: 1,
+          pubkey: store.getState().signerPublicKey!,
+          content: "",
+          tags: [],
+          created_at: 1,
+        };
+        await expect(signer.sign(event)).rejects.toThrow(/account changed/);
+      }
+      expect(nostr.hasInstalledNostrSigner()).toBe(false);
+      expect(store.getState().signerConnectionStatus).toBe("disconnected");
+    },
+  );
+
   it("signs out when an extension changes keys before signing or on reload", async () => {
     await identity.userConnectNostrSignerMode("nip07");
     await wallet.getState().ensureImplicitWallet();
@@ -510,7 +535,19 @@ describe("identity lifecycle with real NDK and settings", () => {
     await expect(remove(warning!)).rejects.toThrow();
     expect(wallet.getState().pairedPubkey).toBeTruthy();
     localStorage.removeItem("bitcaster-pending-trades");
+    const { useHeldPositionCloseMarkerStore: markers } =
+      await import("../heldPositionCloseNotifications");
+    markers
+      .getState()
+      .record(activeBrowserWalletScopeId()!, new Set(["condition"]), ["condition"], 1);
     expect(await remove(warning!)).toBeNull();
+    expect(localStorage.getItem("bitcaster-held-position-close-markers")).toBeNull();
+    expect(markers.getState().markers).toEqual({});
+    // An idle tab still has its old markers when it loads the removal.
+    markers.getState().record("previous", new Set(["condition"]), ["condition"], 1);
+    await wallet.persist.rehydrate();
+    expect(markers.getState().markers).toEqual({});
+    expect(localStorage.getItem("bitcaster-held-position-close-markers")).toBeNull();
     expect(storedState("bitcaster-wallet")).toMatchObject({ mnemonic: "", pairedPubkey: null });
     expect(storedState("bitcaster-settings").nsecSecret).toBeNull();
     expect(await indexedDB.databases()).not.toContainEqual(

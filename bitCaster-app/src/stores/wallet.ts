@@ -227,7 +227,8 @@ export async function unusedGeneratedSeed(mnemonic: string) {
     activeBrowserWalletScopeId() === scope &&
     db.name === browserWalletDatabaseName(scope) &&
     (await isBrowserSeedGeneratedHere(scope)) &&
-    !(await db.walletCounterCursors.count())
+    !(await db.walletCounterCursors.count()) &&
+    !(await db.nut20QuoteKeyCounters.get(scope))
   );
 }
 

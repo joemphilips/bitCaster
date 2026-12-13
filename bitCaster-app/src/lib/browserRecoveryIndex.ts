@@ -1,5 +1,9 @@
 import Dexie from "dexie";
-import { decodeDurableOnchainMintQuote } from "@bitcaster/client-sdk/durableOnchainMintQuote";
+import { Mint } from "@cashu/cashu-ts";
+import {
+  decodeDurableOnchainMintQuote,
+  observeDurableOnchainMintQuote,
+} from "@bitcaster/client-sdk/durableOnchainMintQuote";
 import { decodeDurableWalletProofDerivationLocator } from "@bitcaster/client-sdk/durableWalletProofDerivationLocator";
 import { seedCounterGapWarning } from "@bitcaster/client-sdk/recoveryIndexRestore";
 import { hasActiveCtfRangePreparation } from "../stores/ctf-range-order-db";
@@ -351,7 +355,7 @@ export class BrowserRecoveryIndex {
           ? { kind: "growing-write-refused" }
           : { kind: "unavailable" };
       case "retry":
-        return outcome.reason === "limited"
+        return outcome.reason === "limited" && outcome.operation === "growing-write"
           ? { kind: "growing-write-refused" }
           : { kind: "unavailable" };
       default:
@@ -639,10 +643,13 @@ async function hasOpenOnchainDeposit(
     .where("[scopeId+quoteRecordId]")
     .between([scopeId, TEXT_KEY_MIN], [scopeId, TEXT_KEY_MAX])
     .toArray();
-  return rows.some((row) => isOpenOnchainDeposit(row.quote, nowMs));
+  for (const row of rows) {
+    if (await isOpenOnchainDeposit(row.quote, nowMs)) return true;
+  }
+  return false;
 }
 
-function isOpenOnchainDeposit(value: unknown, nowMs: number): boolean {
+async function isOpenOnchainDeposit(value: unknown, nowMs: number): Promise<boolean> {
   let quote: ReturnType<typeof decodeDurableOnchainMintQuote>;
   try {
     quote = decodeDurableOnchainMintQuote(value);
@@ -656,10 +663,18 @@ function isOpenOnchainDeposit(value: unknown, nowMs: number): boolean {
     case "unknown":
       return false;
     case "known":
-      return (
+      if (
         quote.expiryUnixSeconds === null ||
         nowMs < quote.expiryUnixSeconds * 1_000 + ONCHAIN_DEPOSIT_CONFIRMATION_GRACE_MS
-      );
+      )
+        return true;
+      try {
+        const response = await new Mint(quote.mintUrl).checkMintQuoteOnchain(quote.quoteId);
+        const current = observeDurableOnchainMintQuote(quote, response);
+        return current.amountPaid !== current.amountIssued;
+      } catch {
+        return true;
+      }
     default:
       return assertNever(quote.mintState);
   }

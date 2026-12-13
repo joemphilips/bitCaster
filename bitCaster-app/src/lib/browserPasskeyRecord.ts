@@ -17,6 +17,7 @@ export interface PasskeyRecordEntry {
   readonly walletId: string;
   readonly nostrPublicKey: string;
   readonly hasNsec: boolean;
+  readonly deletionPending?: true;
 }
 
 export interface PasskeyPendingRecord extends PasskeyRecordEntry {
@@ -127,6 +128,7 @@ function isEntry(value: unknown): value is PasskeyRecordEntry {
     typeof value.backupEligible === "boolean" &&
     isKey(value.nostrPublicKey) &&
     typeof value.hasNsec === "boolean" &&
+    (value.deletionPending === undefined || value.deletionPending === true) &&
     isKey(value.walletId)
   );
 }

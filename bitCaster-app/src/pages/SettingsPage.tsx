@@ -339,7 +339,7 @@ export function SettingsPage() {
           onDismiss={() => setRemoval(null)}
         >
           {(dismiss) => (
-            <div className="mx-auto mt-20 max-w-md space-y-4 rounded-xl bg-white p-5 dark:bg-slate-900">
+            <div className="mx-auto mt-20 max-w-md space-y-4 rounded-xl bg-white p-5 text-slate-900 dark:bg-slate-900 dark:text-white">
               <h2 className="font-semibold">{t("auth.remove")}</h2>
               <p>{t("auth.removeDesc")}</p>
               {removal.warning.dangerous && <p role="alert">{t("auth.removeRisk")}</p>}

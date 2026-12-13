@@ -50,6 +50,7 @@ import { pinMintKeyset, requirePinnedMintKeyset } from "@/lib/browserMintKeysetP
 import { assertNever } from "@/lib/enumDiscipline";
 import { normalizeUrl } from "@/lib/url";
 import { withWalletProfileLock } from "@/lib/walletProfileLock";
+import { readPersistedWalletSecrets } from "./persistedWalletSecrets";
 import {
   BrowserWalletCounterDexieStore,
   BrowserWalletCounterSnapshotConflictError,
@@ -73,7 +74,7 @@ const KEYSET_LABEL = "on-chain deposit mint";
 
 /** The browser services of the on-chain deposit flow. Tests give fakes and a clock. */
 export interface BrowserOnchainDepositRuntime {
-  readonly context: BrowserMintPersistenceContext;
+  readonly context: ReturnType<typeof captureBrowserMintPersistenceContext>;
   readonly lockManager: Pick<LockManager, "request">;
   readonly backoff: BrowserOnchainRefusalBackoff;
   /** The msat wallet of the mint that sends the quote reads and the mint requests. */
@@ -190,7 +191,7 @@ export async function openBrowserOnchainDeposit(
     if (stored === null || stored.quoteId !== quote.quoteId || stored.address !== quote.address) {
       throw new Error("on-chain deposit quote record is not stored");
     }
-    runtime.context.requireCapturedProfile();
+    requireStoredProfile(runtime);
     return {
       quoteRecordId: stored.quoteRecordId,
       quoteId: stored.quoteId,
@@ -420,6 +421,12 @@ function walletPort(wallet: CashuWallet, mintUrl: string): OnchainDepositWallet 
   };
 }
 
+function requireStoredProfile({ context }: BrowserOnchainDepositRuntime) {
+  context.requireCapturedProfile();
+  if (readPersistedWalletSecrets(localStorage).seedWords?.join(" ") !== context.mnemonic)
+    throw new Error("The wallet profile changed during deposit.");
+}
+
 function browserOnchainDepositStore(
   runtime: BrowserOnchainDepositRuntime,
   mintUrl: string,
@@ -427,6 +434,16 @@ function browserOnchainDepositStore(
 ): OnchainDepositStore {
   const { context } = runtime;
   const { database, scopeId } = context;
+  // Removal can run while the mint creates the quote. Recheck inside each write lock.
+  const withQuoteWrite = <T>(write: () => Promise<T>) =>
+    withWalletProfileLock(
+      scopeId,
+      () => {
+        requireStoredProfile(runtime);
+        return write();
+      },
+      runtime.lockManager,
+    );
   const operations = browserDurableWalletMintStore({
     baseAsset: COLLATERAL_UNIT_REGISTRY[UNIT].baseAsset,
     context,
@@ -437,36 +454,39 @@ function browserOnchainDepositStore(
     loadOperation: operations.loadOperation,
     persistCompletedResult: operations.persistCompletedResult,
 
-    reserveQuoteKeyCounter: async () => {
-      context.requireCapturedProfile();
-      return database.transaction("rw", database.nut20QuoteKeyCounters, async () => {
-        context.requireCapturedProfile();
-        const next = (await database.nut20QuoteKeyCounters.get(scopeId))?.next ?? 0;
-        requireNut20QuoteKeyCounter(next);
-        await database.nut20QuoteKeyCounters.put({ scopeId, next: next + 1 });
-        return next;
-      });
-    },
-
-    insertQuote: async (input) => {
-      const quote = decodeDurableOnchainMintQuote(input);
-      if (quote.mintUrl !== mintUrl) throw new Error("on-chain deposit quote is of another mint");
-      context.requireCapturedProfile();
-      await database.transaction(
-        "rw",
-        [database.onchainMintQuotes, database.nut20QuoteKeyCounters],
-        async () => {
+    reserveQuoteKeyCounter: () =>
+      withQuoteWrite(async () => {
+        return database.transaction("rw", database.nut20QuoteKeyCounters, async () => {
           context.requireCapturedProfile();
-          await database.onchainMintQuotes.add(quoteRow(scopeId, quote));
-          // A recovered record can come from a counter above the stored one. Never give it again.
           const next = (await database.nut20QuoteKeyCounters.get(scopeId))?.next ?? 0;
-          if (next <= quote.quoteKeyCounter) {
-            await database.nut20QuoteKeyCounters.put({ scopeId, next: quote.quoteKeyCounter + 1 });
-          }
-        },
-      );
-      context.requireCapturedProfile();
-    },
+          requireNut20QuoteKeyCounter(next);
+          await database.nut20QuoteKeyCounters.put({ scopeId, next: next + 1 });
+          return next;
+        });
+      }),
+
+    insertQuote: (input) =>
+      withQuoteWrite(async () => {
+        const quote = decodeDurableOnchainMintQuote(input);
+        if (quote.mintUrl !== mintUrl) throw new Error("on-chain deposit quote is of another mint");
+        await database.transaction(
+          "rw",
+          [database.onchainMintQuotes, database.nut20QuoteKeyCounters],
+          async () => {
+            context.requireCapturedProfile();
+            await database.onchainMintQuotes.add(quoteRow(scopeId, quote));
+            // A recovered record can come from a counter above the stored one. Never give it again.
+            const next = (await database.nut20QuoteKeyCounters.get(scopeId))?.next ?? 0;
+            if (next <= quote.quoteKeyCounter) {
+              await database.nut20QuoteKeyCounters.put({
+                scopeId,
+                next: quote.quoteKeyCounter + 1,
+              });
+            }
+          },
+        );
+        context.requireCapturedProfile();
+      }),
 
     loadQuote: async (quoteRecordId) => {
       context.requireCapturedProfile();

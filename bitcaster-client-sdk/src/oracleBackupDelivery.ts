@@ -462,7 +462,7 @@ export async function prepareOracleBackupDelivery(input: {
           state.current.attestationEventId
       )
         fail('conflict')
-      return completeDeletionPreparation(state, input.privateKey, input.nowSeconds)
+      return completeDeletionPreparation(state, input.privateKey, input.nowSeconds, input.validator)
     }
     if (state.current !== null && !terminal) return state
     state = await retainObserved(state, record, input, terminal)
@@ -504,7 +504,7 @@ export async function prepareOracleBackupDelivery(input: {
         : null,
       terminalCommitPending: terminal,
     })
-    return completeDeletionPreparation(state, input.privateKey, input.nowSeconds)
+    return completeDeletionPreparation(state, input.privateKey, input.nowSeconds, input.validator)
   } catch (error) {
     if (error instanceof OracleBackupDeliveryError) throw error
     if (error instanceof OracleBackupError && error.reason === 'oversized')
@@ -554,6 +554,7 @@ function completeDeletionPreparation(
   state: OracleBackupDeliveryState,
   privateKey: Uint8Array | null,
   now: number,
+  validator: OracleBackupValidator,
 ): OracleBackupDeliveryState {
   if (
     state.current?.mode !== 'terminal' ||
@@ -564,6 +565,7 @@ function completeDeletionPreparation(
   if (privateKey === null) fail('preparation-key-unavailable')
   if (getPublicKey(privateKey) !== state.binding.oraclePubkey || !timestamp(now))
     fail('invalid-source')
+  validator.requireSigningKey?.(state.binding.oraclePubkey)
   const event = finalizeEvent(
     { kind: 5, created_at: now, tags: deletionTags(state.knownEventIds), content: '' },
     privateKey,

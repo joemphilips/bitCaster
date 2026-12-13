@@ -23,6 +23,7 @@ import type { NDKNWCWallet } from "@nostr-dev-kit/ndk-wallet";
 import { decodePrivateNostrSignerKey } from "@bitcaster/client-sdk";
 import { setPendingKormirNsec } from "./kormir";
 import { useSettingsStore } from "@/stores/settings";
+import { requirePersistedSignerPair } from "./persistedWalletSecrets";
 import { DEFAULT_NOSTR_RELAYS, effectiveRelayUrls } from "./relayDefaults";
 import { selectNostrRelayUrls } from "@bitcaster/client-sdk/nostrRelays";
 import { awaitAbortable } from "@bitcaster/client-sdk/engineClient";
@@ -84,18 +85,22 @@ async function authorizeAndInstall(
   attempt.requireCurrent();
   options.onCommit?.(nsec, user.pubkey);
   attempt.requireCurrent();
-  if (nsec === null) {
-    const sign = signer.sign;
-    signer.sign = async (...args) => {
-      const extension = (window as { nostr?: { getPublicKey(): Promise<string> } }).nostr;
-      const key = await extension?.getPublicKey().catch(() => null);
-      if (_ndk?.signer !== signer || key !== user.pubkey) {
-        if (_ndk?.signer === signer) disconnectChangedExtension();
-        throw new Error("The extension account changed.");
+  const sign = signer.sign;
+  signer.sign = async (...args) => {
+    try {
+      if (nsec === null) {
+        const extension = (window as { nostr?: { getPublicKey(): Promise<string> } }).nostr;
+        if ((await extension?.getPublicKey()) !== user.pubkey)
+          throw new Error("The extension account changed.");
       }
-      return sign.apply(signer, args);
-    };
-  }
+      if (_ndk?.signer !== signer) throw new Error("The signing account changed.");
+      requirePersistedSignerPair(user.pubkey);
+    } catch (error) {
+      if (_ndk?.signer === signer) disconnectChangedSigner();
+      throw error;
+    }
+    return sign.apply(signer, args);
+  };
   const ndk = getNdk();
   const previous = ndk.signer;
   authorizedUsers.set(signer, user);
@@ -111,7 +116,12 @@ async function authorizeAndInstall(
   return signer;
 }
 
-function disconnectChangedExtension() {
+export function disconnectIncompatibleSigner(paired: string) {
+  const signer = _ndk?.signer;
+  if (signer && authorizedUsers.get(signer)?.pubkey !== paired) disconnectChangedSigner();
+}
+
+function disconnectChangedSigner() {
   disconnectNostrSigner();
   useSettingsStore.setState({
     signerConnectionStatus: "disconnected",
@@ -197,6 +207,14 @@ export async function withTemporaryRelayNdk<T>(
   const relays = selectNostrRelayUrls(options.relays, selectedRelayUrls());
   if (relays.length === 0) return undefined;
   const signal = options.signal ?? new AbortController().signal;
+  // NIP-78 publishes with a separate local signer after the relay connection opens.
+  if (signer instanceof NDKPrivateKeySigner) {
+    const sign = signer.sign.bind(signer);
+    signer.sign = async (...args) => {
+      requirePersistedSignerPair(signer.pubkey);
+      return sign(...args);
+    };
+  }
   const ndk = createExplicitRelayNdk({ explicitRelayUrls: relays, signer });
   const dispose = () => {
     for (const subscription of ndk.subManager.subscriptions.values()) subscription.stop();
@@ -397,7 +415,7 @@ export async function rehydrateNostrSigner(
     if (attempt.isCurrent()) void fetchAndStoreNostrProfile();
   } catch {
     if (!attempt.isCurrent()) return;
-    if (nostrSignerMode === "nip07") return disconnectChangedExtension();
+    if (nostrSignerMode === "nip07") return disconnectChangedSigner();
     // Keep persisted provenance for retry. Cached settings do not prove authorization.
     useSettingsStore.getState().setSignerConnectionStatus("disconnected");
   }

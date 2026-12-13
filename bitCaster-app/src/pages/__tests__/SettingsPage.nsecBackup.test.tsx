@@ -180,6 +180,17 @@ describe("SettingsPage local Nostr-key backup", () => {
     nostrNetwork.rehydrateNostrSigner.mockClear();
   });
 
+  it("sets readable light and dark text on the account removal panel", async () => {
+    storeState("bitcaster-settings", {
+      nostrSignerMode: "nsec",
+      nsecSecret: setUnbackedLocalKey(),
+    });
+    await renderSettingsPage();
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("auth.remove") }));
+    const risk = await screen.findByText(i18n.t("auth.removeRisk"));
+    expect(risk.parentElement).toHaveClass("text-slate-900", "dark:text-white");
+  });
+
   afterEach(() => {
     act(() => {
       useSettingsStore.setState({

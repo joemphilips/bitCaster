@@ -76,16 +76,49 @@ let locks: ReturnType<typeof installTestLockManager>;
 const databases: BitcasterDB[] = [];
 
 beforeEach(() => {
+  vi.stubGlobal("localStorage", {
+    getItem: (name: string) =>
+      name === "bitcaster-wallet" ? JSON.stringify({ state: { mnemonic: MNEMONIC } }) : null,
+  });
   locks = installTestLockManager(createTestLockManager());
 });
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   locks.restore();
   for (const database of databases.splice(0)) database.close();
   await Dexie.delete(browserWalletDatabaseName(SCOPE));
 });
 
 describe("on-chain deposit address", { timeout: FUNDS_TEST_TIMEOUT_MS }, () => {
+  it("locks both quote writes and refuses a late address after another tab removed the wallet", async () => {
+    const h = await harness();
+    const held: boolean[] = [];
+    const checkLock = () => {
+      held.push(locks.manager.held(`bitcaster:wallet-profile:${SCOPE}`));
+    };
+    h.database.nut20QuoteKeyCounters.hook("creating", checkLock);
+    h.database.onchainMintQuotes.hook("creating", checkLock);
+    await openBrowserOnchainDeposit(MINT_URL, h.runtime);
+    expect.soft(held).toEqual([true, true]);
+    h.clock.nowMs += 13 * HOUR_MS;
+    h.intercept.afterQuote = () => vi.stubGlobal("localStorage", { getItem: () => null });
+    await expect(openBrowserOnchainDeposit(MINT_URL, h.runtime)).rejects.toThrow(/profile changed/);
+    expect(await h.database.onchainMintQuotes.count()).toBe(1);
+  });
+
+  it("requires a fresh unpaid quote after grace before releasing the wallet", async () => {
+    const h = await harness();
+    const { quoteId } = await openBrowserOnchainDeposit(MINT_URL, h.runtime);
+    const gate = () => handoffAt(h.database, AFTER_CONFIRMATION_GRACE_MS);
+    vi.mocked(Mint.prototype.checkMintQuoteOnchain).mockRejectedValueOnce(new Error("offline"));
+    expect(await gate()).toBe("active-wallet-work");
+    expect(await gate()).toBe("passed");
+    h.fake.pay(quoteId, 3_000n);
+    expect(await gate()).toBe("active-wallet-work");
+  });
+
   it("stores the quote record before it returns the address, and never gives a key counter twice", async () => {
     const h = await harness();
 
@@ -504,12 +537,15 @@ async function harness() {
   databases.push(database);
   await database.open();
   const wallet = await walletWith();
+  const checkQuote = wallet.mint.checkMintQuoteOnchain.bind(wallet.mint);
+  vi.spyOn(Mint.prototype, "checkMintQuoteOnchain").mockImplementation(checkQuote);
   const profile = { changed: false };
   const clock = { nowMs: NOW_MS };
   const forgotten: string[] = [];
   const state = { settings: SETTINGS as BrowserOnchainDepositSettings | null };
   const runtime: BrowserOnchainDepositRuntime = {
     context: {
+      mnemonic: MNEMONIC,
       activeMintUrl: MINT_URL,
       database,
       seed: SEED,

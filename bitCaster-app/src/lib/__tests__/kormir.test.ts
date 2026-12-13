@@ -233,4 +233,16 @@ describe("captured browser oracle mutation", () => {
     expect(provider.construct.mock.calls.length).toBe(1);
     expect(provider.calls.local).toBe(1);
   });
+  it("checks the persisted pair again before an admitted oracle signs", async () => {
+    fakeProvider();
+    installLock();
+    await expect(
+      withBrowserOracleMutation(pubkeyA, async (core) => {
+        vi.stubGlobal("localStorage", {
+          getItem: () => JSON.stringify({ state: { pairedPubkey: keyB } }),
+        });
+        return prepareEnumAnnouncement(core, "event", ["Yes", "No"], 1800000000);
+      }),
+    ).rejects.toThrow();
+  });
 });

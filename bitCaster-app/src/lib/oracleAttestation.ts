@@ -49,6 +49,7 @@ import {
 } from "./kormir";
 import { browserOracleOwnerAuthority, reconcileLockedBrowserOracle } from "./browserOracleBackup";
 import { resolveNsecIdentity } from "./identityOps";
+import { requirePersistedSignerPair } from "./persistedWalletSecrets";
 import {
   boundedOracleRelay as boundedRelay,
   publishRetainedOracleEvent,
@@ -385,6 +386,7 @@ function browserOracleAdapters(
     async prepareExplanation(context: OracleExplanationContext, text: string) {
       requireCurrent();
       const signer = requireSigner();
+      requirePersistedSignerPair(signer.publicKey);
       return JSON.stringify(
         finalizeEvent(
           createOracleExplanationTemplate(context, text, Math.floor(Date.now() / 1000)),

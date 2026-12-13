@@ -377,6 +377,16 @@ describe("browser recovery index", () => {
       expected: "acknowledged",
     },
     {
+      label: "unavailable on a rate-limited conflict read",
+      setUp: (engine: RecoveryIndexFakeEngine) =>
+        engine.interruptions.push(
+          () => problem(404, "recovery-index-not-found", { currentVersion: 0 }),
+          () => problem(409, "recovery-index-version-conflict", { currentVersion: 1 }),
+          () => problem(429, "recovery-index-limited", { limitCode: "ip-requests" }),
+        ),
+      expected: "unavailable",
+    },
+    {
       label: "refused as a limited growing write",
       setUp: (engine: RecoveryIndexFakeEngine) =>
         engine.interruptions.push(

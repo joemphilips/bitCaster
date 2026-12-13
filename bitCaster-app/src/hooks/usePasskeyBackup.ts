@@ -102,7 +102,10 @@ export function usePasskeySaveState(secret: PasskeySecret): {
       deviceBound:
         state === "saved" &&
         passkeyCardState(view, device)!.passkeys.every(
-          (entry) => (secret === "nostr-key" && !entry.hasNsec) || !entry.backupEligible,
+          (entry) =>
+            entry.deletionPending ||
+            (secret === "nostr-key" && !entry.hasNsec) ||
+            !entry.backupEligible,
         ),
     };
   }, [device, secret, snapshot]);

@@ -37,6 +37,9 @@ import {
 import {
   confirmPasskeyEnrollment,
   discardPasskeyEnrollment,
+  passkeyDeviceSecrets,
+  passkeySaveState,
+  passkeyShownSecrets,
   removePasskey,
   startPasskeyEnrollment,
 } from "../browserPasskeyVault";
@@ -292,6 +295,30 @@ describe("snapshot setup", () => {
 
     confirmNostrIdentity(PUBLIC_KEY);
     await removePasskey(entry.credentialId);
+    expect(bench.engine.count("DELETE")).toBe(1);
+  });
+
+  it("does not count either secret as backed up after a lost DELETE response", async () => {
+    let pending = false;
+    bench.storeOptions = {
+      ...bench.storeOptions,
+      fetchImpl: async (input, init) => {
+        if (init?.method === "DELETE") pending = storedRecord()?.passkeys[0].deletionPending;
+        const response = await bench.engine.fetch(input, init);
+        if (init?.method === "DELETE") throw new TypeError("lost response");
+        return response;
+      },
+    };
+    bench.useProvider(new FakePasskeyAuthenticator({ prfAtCreate: true }));
+    await startPasskeyEnrollment();
+    const { credentialId } = readPasskeyRecord().passkeys[0]!;
+    await expect(removePasskey(credentialId)).rejects.toThrow();
+    expect(pending).toBe(true);
+    const device = passkeyDeviceSecrets(passkeyShownSecrets());
+    for (const secret of ["nostr-key", "seed"] as const)
+      expect(passkeySaveState(readPasskeyRecord(), device, secret)).toBe("save");
+    await removePasskey(credentialId);
+    expect(readPasskeyRecord().passkeys).toEqual([]);
     expect(bench.engine.count("DELETE")).toBe(1);
   });
 

@@ -121,7 +121,8 @@ export function passkeySaveState(
     return record.pending.writeAttempted ? "unverified" : "pending";
   }
   return record.passkeys.some(
-    (entry) => sameAccount(entry, device) && (secret === "seed" || entry.hasNsec),
+    (entry) =>
+      !entry.deletionPending && sameAccount(entry, device) && (secret === "seed" || entry.hasNsec),
   )
     ? "saved"
     : "save";
@@ -333,6 +334,12 @@ export async function removePasskey(credentialId: string): Promise<void> {
       ) {
         throw new PasskeyActionError("changed");
       }
+      writePasskeyRecord({
+        ...record,
+        passkeys: record.passkeys.map((item) =>
+          item === entry ? { ...item, deletionPending: true } : item,
+        ),
+      });
       if ((await store.remove()).status === "conflict") throw new PasskeyActionError("conflict");
       writePasskeyRecord({ ...record, passkeys: record.passkeys.filter((item) => item !== entry) });
     }),

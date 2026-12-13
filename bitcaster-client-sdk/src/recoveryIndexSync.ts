@@ -111,6 +111,7 @@ export type RecoveryIndexUploadOutcome =
   | {
       readonly status: 'retry'
       readonly reason: RecoveryIndexUploadRetryReason
+      readonly operation?: 'read' | 'write' | 'growing-write'
       readonly retryAtMs: number
       readonly limitCode: string | null
     }
@@ -195,6 +196,7 @@ export interface RecoveryIndexSyncOptions {
 export class RecoveryIndexSync {
   private readonly options: RecoveryIndexSyncOptions
   private known: RecoveryIndexKnownDocument = { status: 'unread' }
+  private storedBytes = 0
   /** The local keysets at the last read or write. A keyset outside it needs a read first. */
   private readKeys = new Set<string>()
   private mustRead = false
@@ -257,7 +259,7 @@ export class RecoveryIndexSync {
       const local = await this.options.localEntries()
       if (this.needsRead(local)) {
         const error = await this.readNow(local)
-        if (error !== null) return this.retry(error.kind, this.retryAtMs, error.limitCode)
+        if (error !== null) return this.retry(error.kind, this.retryAtMs, error.limitCode, 'read')
       }
       const known = this.known
       switch (known.status) {
@@ -326,12 +328,18 @@ export class RecoveryIndexSync {
     } catch (error) {
       const failure = engineError(error)
       this.recordFailure(failure)
-      return this.retry(failure.kind, this.retryAtMs, failure.limitCode)
+      return this.retry(
+        failure.kind,
+        this.retryAtMs,
+        failure.limitCode,
+        document.byteLength > this.storedBytes ? 'growing-write' : 'write',
+      )
     }
     switch (result.status) {
       case 'written':
         this.succeeded()
         this.known = { status: 'listed', version: result.version, entries: merged }
+        this.storedBytes = document.byteLength
         this.readKeys = keysOf(local)
         this.lastWriteAtMs = this.options.nowMs()
         return { status: 'written', version: result.version }
@@ -381,9 +389,11 @@ export class RecoveryIndexSync {
         break
       case 'absent':
         this.known = { status: 'absent', version: result.version }
+        this.storedBytes = 0
         break
       case 'found':
         this.known = this.decode(result.document, result.version)
+        this.storedBytes = result.document.byteLength
         break
       default:
         return assertNever(result)
@@ -435,8 +445,10 @@ export class RecoveryIndexSync {
     reason: RecoveryIndexUploadRetryReason,
     retryAtMs: number,
     limitCode: string | null,
+    operation?: 'read' | 'write' | 'growing-write',
   ): RecoveryIndexUploadOutcome {
-    return { status: 'retry', reason, retryAtMs, limitCode }
+    const outcome = { status: 'retry', reason, retryAtMs, limitCode } as const
+    return reason === 'limited' && operation ? { ...outcome, operation } : outcome
   }
 
   private exclusive<T>(work: () => Promise<T>): Promise<T> {

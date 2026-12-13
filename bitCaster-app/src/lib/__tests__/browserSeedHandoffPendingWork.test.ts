@@ -1,6 +1,7 @@
 // @vitest-environment node
 import "fake-indexeddb/auto";
 import Dexie from "dexie";
+import { Amount, Mint } from "@cashu/cashu-ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createDurableOnchainMintQuote,
@@ -37,6 +38,18 @@ const AFTER_CONFIRMATION_GRACE_MS = EXPIRY_SECONDS * 1_000 + 6 * HOUR_MS + 1_000
 let database: BitcasterDB;
 
 beforeEach(async () => {
+  vi.spyOn(Mint.prototype, "checkMintQuoteOnchain").mockImplementation(async () => {
+    const [{ quote }] = await database.onchainMintQuotes.toArray();
+    return {
+      quote: quote.quoteId,
+      request: quote.address,
+      unit: quote.unit,
+      pubkey: quote.quotePubkey,
+      expiry: EXPIRY_SECONDS,
+      amount_paid: Amount.from(quote.amountPaid),
+      amount_issued: Amount.from(quote.amountIssued),
+    };
+  });
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW_MS);
   database = new BitcasterDB(browserWalletDatabaseName(SCOPE));
@@ -44,6 +57,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   database.close();
   await Dexie.delete(browserWalletDatabaseName(SCOPE));
