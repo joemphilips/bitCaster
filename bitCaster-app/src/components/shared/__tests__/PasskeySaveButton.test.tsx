@@ -642,6 +642,7 @@ describe("Passkeys card", () => {
       await setRestoredDevice(
         extension ? { mode: "nip07", mnemonic: SEED } : { nsec: NSEC, mnemonic: SEED },
       );
+      if (extension) useSettingsStore.getState().confirmNostrIdentity(PUBLIC_KEY);
       renderCard(<Settings activeCategory="cashu" settings={settingsState()} seedPhrase={SEED} />);
       const remove = await button("Remove");
       expect(screen.queryByText("Saved with passkey")).toBeNull();

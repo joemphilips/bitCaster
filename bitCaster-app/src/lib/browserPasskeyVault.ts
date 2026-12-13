@@ -71,13 +71,23 @@ export function passkeyWalletId(mnemonic: string): string | null {
   return seedWords(mnemonic) === null ? null : browserWalletIdFromMnemonic(mnemonic);
 }
 
-function sameAccount(entry: PasskeyRecordEntry, device: PasskeyDeviceSecrets): boolean {
+/** A connected extension can manage a matching backup without supplying a local secret. */
+export function passkeyExtensionPublicKey(s: ReturnType<typeof useSettingsStore.getState>) {
+  return s.nostrSignerMode === "nip07" && s.signerConnectionStatus === "connected"
+    ? s.signerPublicKey
+    : null;
+}
+
+function sameAccount(
+  entry: PasskeyRecordEntry,
+  device: PasskeyDeviceSecrets,
+  extensionKey: string | null = null,
+): boolean {
   return (
     entry.realm === browserPasskeyRuntime()?.realm &&
     entry.walletId === device.walletId &&
-    (!entry.nostrPublicKey ||
-      !device.nostrPublicKey ||
-      entry.nostrPublicKey === device.nostrPublicKey)
+    (entry.nostrPublicKey === null ||
+      entry.nostrPublicKey === (device.nostrPublicKey ?? extensionKey))
   );
 }
 
@@ -88,8 +98,9 @@ function matches(entry: PasskeyRecordEntry, device: PasskeyDeviceSecrets): boole
 export function passkeyCardState(
   record: PasskeyDeviceRecord,
   device: PasskeyDeviceSecrets,
+  extensionKey: string | null = null,
 ): PasskeyCardState | null {
-  const passkeys = record.passkeys.filter((entry) => sameAccount(entry, device));
+  const passkeys = record.passkeys.filter((entry) => sameAccount(entry, device, extensionKey));
   const { pending } = record;
   if (!device.walletId && !pending) return null;
   return { passkeys, pending, add: !pending && passkeys.length > 0 };
@@ -289,10 +300,11 @@ export async function removePasskey(credentialId: string): Promise<void> {
       await requireShown(shown);
       const record = readPasskeyRecord();
       const entry = record.passkeys.find((entry) => entry.credentialId === credentialId);
+      const extensionKey = passkeyExtensionPublicKey(useSettingsStore.getState());
       if (
         record.pending?.credentialId === null ||
         !entry ||
-        !sameAccount(entry, passkeyDeviceSecrets(shown))
+        !sameAccount(entry, passkeyDeviceSecrets(shown), extensionKey)
       ) {
         throw new PasskeyActionError("changed");
       }

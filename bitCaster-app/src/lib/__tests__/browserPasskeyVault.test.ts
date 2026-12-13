@@ -1,4 +1,5 @@
 import "fake-indexeddb/auto";
+import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import {
@@ -6,12 +7,15 @@ import {
   openPasskeySnapshot,
   passkeySnapshotPrfInput,
 } from "@bitcaster/client-sdk/passkeyVault";
+import { usePasskeyCard } from "@/hooks/usePasskeyBackup";
+import { useSettingsStore } from "@/stores/settings";
 import { FakePasskeyAuthenticator } from "@/test/fakePasskeyAuthenticator";
 import {
   createPasskeyTestBench,
   NOW_MS,
   NSEC,
   NSEC_HEX,
+  OTHER_PUBLIC_KEY,
   PUBLIC_KEY,
   REALM,
   SEED_1,
@@ -267,6 +271,27 @@ describe("snapshot setup", () => {
     expect(assertions.at(-1)?.prfOutput).toEqual(new Uint8Array(32));
     expect(fake.publicKeyCredential.signalUnknownCredential).toHaveBeenCalledOnce();
     expect(bench.engine.requests).toHaveLength(0);
+  });
+
+  it("only lists and removes a Nostr snapshot for the matching NIP-07 signer", async () => {
+    bench.useProvider(new FakePasskeyAuthenticator({ prfAtCreate: true }));
+    await startPasskeyEnrollment();
+    const entry = readPasskeyRecord().passkeys[0]!;
+    await setDevice({ mode: "nip07", mnemonic: SEED_1 });
+    const { confirmNostrIdentity } = useSettingsStore.getState();
+    confirmNostrIdentity(PUBLIC_KEY);
+    const { result, unmount } = renderHook(usePasskeyCard);
+    expect(result.current?.passkeys).toEqual([entry]);
+
+    await act(async () => confirmNostrIdentity(OTHER_PUBLIC_KEY));
+    expect.soft(result.current?.passkeys).toEqual([]);
+    unmount();
+    await expect(removePasskey(entry.credentialId)).rejects.toMatchObject({ kind: "changed" });
+    expect(bench.engine.count("DELETE")).toBe(0);
+
+    confirmNostrIdentity(PUBLIC_KEY);
+    await removePasskey(entry.credentialId);
+    expect(bench.engine.count("DELETE")).toBe(1);
   });
 
   it("removes just the selected snapshot and keeps the other credential", async () => {

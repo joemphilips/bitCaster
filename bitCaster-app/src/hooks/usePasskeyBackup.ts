@@ -14,6 +14,7 @@ import {
 import { browserPasskeyRuntime, type PasskeyRuntime } from "@/lib/browserPasskeyRuntime";
 import {
   passkeyCardState,
+  passkeyExtensionPublicKey,
   passkeyNostrPublicKey,
   passkeySaveState,
   passkeyWalletId,
@@ -106,11 +107,13 @@ export function usePasskeySaveState(secret: PasskeySecret): {
 /** The Settings "Passkeys" card of this device, or null when Settings shows no such card. */
 export function usePasskeyCard(): PasskeyCardState | null {
   const { device, snapshot } = usePasskeyDeviceRecord();
+  const extensionKey = useSettingsStore(passkeyExtensionPublicKey);
   const offered = usePasskeyOffer();
   return useMemo(() => {
-    const card = passkeyCardState(JSON.parse(snapshot) as PasskeyDeviceRecord, device);
+    const view = JSON.parse(snapshot) as PasskeyDeviceRecord;
+    const card = passkeyCardState(view, device, extensionKey);
     return offered || card?.pending || card?.passkeys.length ? card : null;
-  }, [device, snapshot, offered]);
+  }, [device, snapshot, extensionKey, offered]);
 }
 
 export type PasskeyAction = ReturnType<typeof usePasskeyAction>;
