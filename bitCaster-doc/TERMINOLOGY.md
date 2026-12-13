@@ -50,7 +50,10 @@ site gets another language.
 | Market page section that shows Top comments                   | Top traders' comments | トップトレーダーのコメント |
 | Party that runs bitCaster and moderates the market chat       | operator              | 運営者                     |
 | One-time dialog that shows a new secret for backup            | backup dialog         | バックアップダイアログ     |
-| Encrypted copy of the key, the phrase, or both                | passkey backup        | パスキーバックアップ       |
+| One encrypted copy per passkey (phrase and local Nostr key)   | passkey backup        | パスキーバックアップ       |
+| Save the backup to finish passkey setup                       | Save backup           | バックアップを保存         |
+| Stop unfinished passkey setup                                 | Cancel setup          | 設定を中止                 |
+| Check the backup without changing anything                    | Test restore          | 復元をテスト               |
 
 Do not replace settlement terms with resolution terms. Keep the result text
 available to assistive technology. Do not use an emoji as the only result cue.
