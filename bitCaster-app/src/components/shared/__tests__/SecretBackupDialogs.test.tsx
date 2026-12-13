@@ -338,9 +338,10 @@ describe("state that a build before the backup dialog stored", () => {
     });
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    // A key that this build creates gets its dialog.
+    // Once the written backup is confirmed, a new key gets its own dialog.
     await act(async () => {
-      await createGeneratedNostrIdentity();
+      useSettingsStore.getState().setSignerBackupState("confirmed");
+      expect((await createGeneratedNostrIdentity()).ok).toBe(true);
     });
     expect(dialog(KEY_DIALOG)).not.toBeNull();
   });

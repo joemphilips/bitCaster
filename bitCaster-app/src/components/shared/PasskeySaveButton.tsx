@@ -1,19 +1,22 @@
+import { useState } from "react";
 import { Check, Fingerprint, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   passkeyFailureText,
-  usePasskeyAction,
   usePasskeyOffer,
   usePasskeySaveState,
   type PasskeyFailureView,
+  type PasskeyAction,
 } from "@/hooks/usePasskeyBackup";
 import { passkeyFailureStyle } from "@/lib/browserPasskey";
 import {
   confirmPasskeyEnrollment,
-  growPasskeyVault,
+  discardPasskeyEnrollment,
   startPasskeyEnrollment,
   type PasskeySecret,
 } from "@/lib/browserPasskeyVault";
+import type { PasskeyDeviceRecord } from "@/lib/browserPasskeyRecord";
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../login/loginButtons";
 import { HelpTip } from "./HelpTip";
 
 const BUTTON = {
@@ -23,18 +26,14 @@ const BUTTON = {
     "flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-100 px-4 py-2.5 text-sm font-medium text-slate-900 transition-colors hover:bg-slate-200 disabled:opacity-60 dark:border-slate-600 dark:bg-slate-700 dark:text-white dark:hover:bg-slate-600",
 } as const;
 
-/**
- * The passkey save of one secret (ADR-058 decision 7, ADR-017 "Passkey
- * backup"): "Also save with passkey" in a backup dialog, "Back up with
- * passkey" in Settings. A vault that lacks the secret gets it with one click.
- * A pending enrollment shows "Confirm passkey". A vault never confirms a
- * backup: the written backup stays the backup of record.
- */
+/** Both backup dialogs save the same complete account snapshot. */
 export function PasskeySaveButton({
+  action,
   secret,
   variant,
   className = "",
 }: {
+  action: PasskeyAction;
   secret: PasskeySecret;
   variant: keyof typeof BUTTON;
   className?: string;
@@ -42,42 +41,32 @@ export function PasskeySaveButton({
   const { t } = useTranslation();
   const offered = usePasskeyOffer();
   const { state, deviceBound } = usePasskeySaveState(secret);
-  const { busy, failure, run } = usePasskeyAction();
+  const { busy, failure, run } = action;
   if (!offered || state === "hidden") return null;
-  const onClick = () => {
-    switch (state) {
-      case "save":
-        return run("create", () => startPasskeyEnrollment(secret));
-      case "grow":
-        return run("grow", () => growPasskeyVault(secret));
-      case "confirm":
-        return run("confirm", () => confirmPasskeyEnrollment());
-      case "saved":
-        return undefined;
-      default:
-        return assertNever(state);
-    }
-  };
   return (
     <div className={className}>
       <div className="flex items-center gap-3">
         {state === "saved" ? (
-          <p className="flex items-center gap-2 text-sm font-medium text-green-700 dark:text-green-400">
+          <p
+            role="status"
+            className="flex items-center gap-2 text-sm font-medium text-green-700 dark:text-green-400"
+          >
             <Check aria-hidden="true" className="h-4 w-4" />
             {t("passkey.saved")}
           </p>
         ) : (
-          <button type="button" disabled={busy} onClick={onClick} className={BUTTON[variant]}>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => run("create", startPasskeyEnrollment)}
+            className={BUTTON[variant]}
+          >
             {busy ? (
               <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
             ) : (
               <Fingerprint aria-hidden="true" className="h-4 w-4" />
             )}
-            {state === "confirm"
-              ? t("passkey.confirm")
-              : variant === "dialog"
-                ? t("passkey.save")
-                : t("passkey.backup")}
+            {variant === "dialog" ? t("passkey.save") : t("passkey.backup")}
           </button>
         )}
         {/* The risk and the security model of the backup. */}
@@ -88,7 +77,7 @@ export function PasskeySaveButton({
           {t("passkey.deviceBound")}
         </p>
       )}
-      <PasskeyFailureNotice failure={failure} />
+      {failure?.view.step === "create" && <PasskeyFailureNotice failure={failure} />}
     </div>
   );
 }
@@ -117,6 +106,79 @@ export function PasskeyFailureNotice({
   );
 }
 
-function assertNever(value: never): never {
-  throw new Error(`unhandled passkey save state: ${String(value)}`);
+/** An unfinished snapshot replaces all written-backup and passkey controls. */
+export function PasskeySetup({
+  pending,
+  action: { busy, failure, run },
+}: {
+  pending: NonNullable<PasskeyDeviceRecord["pending"]>;
+  action: PasskeyAction;
+}) {
+  const { t } = useTranslation();
+  const [warned, setWarned] = useState<string | null>(null);
+  if (pending.credentialId === null) {
+    return (
+      <div className="space-y-3 text-sm">
+        <p role="alert">{t("passkey.unreadable")}</p>
+        <PasskeyFailureNotice failure={failure} />
+        <button
+          type="button"
+          disabled={busy}
+          className={SECONDARY_BUTTON}
+          onClick={() => run("discard", () => discardPasskeyEnrollment(null))}
+        >
+          {t("passkey.discardRecord")}
+        </button>
+      </div>
+    );
+  }
+  const warning = warned === pending.credentialId;
+  const cancel = () => {
+    if (pending.writeAttempted && !warning) {
+      setWarned(pending.credentialId);
+      return;
+    }
+    run("discard", () => discardPasskeyEnrollment(pending.credentialId));
+  };
+
+  return (
+    <div className="space-y-3 text-sm text-slate-700 dark:text-slate-300">
+      <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+        {t("passkey.finish")}
+      </h2>
+      {!busy && failure?.view.kind !== "unverified" && (
+        <p>{t(pending.writeAttempted ? "passkey.unverified" : "passkey.pending")}</p>
+      )}
+      <PasskeyFailureNotice failure={failure} />
+      {warning ? (
+        <p className="text-amber-800 dark:text-amber-300">{t("passkey.discardWarning")}</p>
+      ) : (
+        <button
+          type="button"
+          className={PRIMARY_BUTTON}
+          disabled={busy}
+          onClick={() => run("confirm", confirmPasskeyEnrollment)}
+        >
+          {busy ? (
+            <Loader2 aria-label={t("common.loading")} className="h-4 w-4 animate-spin" />
+          ) : (
+            t(pending.writeAttempted ? "passkey.retry" : "passkey.confirm")
+          )}
+        </button>
+      )}
+      <button type="button" disabled={busy} onClick={cancel} className={SECONDARY_BUTTON}>
+        {t("passkey.discard")}
+      </button>
+      {warning && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => setWarned(null)}
+          className={SECONDARY_BUTTON}
+        >
+          {t("common.back")}
+        </button>
+      )}
+    </div>
+  );
 }

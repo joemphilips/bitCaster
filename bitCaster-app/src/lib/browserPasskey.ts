@@ -1,9 +1,11 @@
 import { equalBytes } from "@noble/curves/utils.js";
 import {
-  derivePasskeyWrapKeys,
-  passkeyPrfInput,
-  PasskeyVaultFormatError,
-  type PasskeyWrapKeys,
+  derivePasskeyAccountHandle,
+  isValidPasskeyPrfOutput,
+  PASSKEY_CREDENTIAL_ID_BYTES_MAX,
+  passkeySnapshotPrfInput,
+  PasskeySnapshotFormatError,
+  type PasskeySnapshotSecrets,
 } from "@bitcaster/client-sdk/passkeyVault";
 import {
   RECOVERY_INDEX_REALMS,
@@ -16,9 +18,8 @@ import { browserRecoveryIndexRealm } from "./browserRecoveryIndex";
 /**
  * The WebAuthn adapter of the ADR-058 passkey backup: the RP ID of the build,
  * the ceremonies, the failure kinds and codes, the console line, and the
- * Signal API call. It keeps nothing and writes no secret. The PRF output stays
- * inside `get()`, which gives the wrap keys of the realm instead. The caller
- * zeroes them after the action with `zeroPasskeyWrapKeys`.
+ * Signal API call. The snapshot caller clears the returned PRF output after
+ * key derivation. The browser's original buffer is cleared here.
  */
 
 /** The RP ID of each realm (ADR-058 decision 3). */
@@ -28,9 +29,7 @@ const PASSKEY_RP_IDS = {
   [RECOVERY_INDEX_REALMS.production]: "bitcaster.market",
 } as const satisfies Record<RecoveryIndexRealm, string>;
 
-const USER_ID_BYTES = 16;
 const CHALLENGE_BYTES = 32;
-const PRF_OUTPUT_BYTES = 32;
 /** The flags byte follows the 32-byte RP ID hash. The sign count follows it. */
 const FLAGS_OFFSET = 32;
 const AUTHENTICATOR_DATA_MIN_BYTES = 37;
@@ -38,8 +37,6 @@ const USER_VERIFIED_FLAG = 0x04;
 const BACKUP_ELIGIBLE_FLAG = 0x08;
 /** ES256 and RS256. The app verifies no signature, so each algorithm of a provider serves. */
 const PUBLIC_KEY_ALGORITHMS = [-7, -257];
-/** A browser error name goes into a code only when it has this form. */
-const SAFE_ERROR_NAME = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
 
 /** The failure kinds of ADR-058 decision 8. Each failure has exactly one. */
 export const PASSKEY_FAILURE_KINDS = [
@@ -53,10 +50,10 @@ export const PASSKEY_FAILURE_KINDS = [
   "provider-error",
   "changed",
   "no-secret",
-  "other-secret",
-  "full",
+  "unverified",
+  "snapshot-version",
   "no-backup",
-  "vault-unavailable",
+  "invalid-snapshot",
   "device-secret",
   "conflict",
   "limit",
@@ -69,7 +66,7 @@ export const PASSKEY_FAILURE_KINDS = [
 export type PasskeyFailureKind = (typeof PASSKEY_FAILURE_KINDS)[number];
 
 /** The step names of the failure codes. */
-export type PasskeyStep = "create" | "confirm" | "grow" | "restore" | "remove" | "discard";
+export type PasskeyStep = "create" | "confirm" | "test" | "restore" | "remove" | "discard";
 
 /** The kinds that a ceremony gives. */
 export type PasskeyCeremonyFailureKind = Extract<
@@ -89,10 +86,10 @@ export type PasskeyActionFailureKind = Extract<
   PasskeyFailureKind,
   | "changed"
   | "no-secret"
-  | "other-secret"
-  | "full"
+  | "unverified"
+  | "snapshot-version"
   | "no-backup"
-  | "vault-unavailable"
+  | "invalid-snapshot"
   | "device-secret"
   | "conflict"
 >;
@@ -100,7 +97,7 @@ export type PasskeyActionFailureKind = Extract<
 /** A ceremony failed. It holds no PRF output, key, or browser message. */
 export class PasskeyCeremonyError extends Error {
   readonly kind: PasskeyCeremonyFailureKind;
-  /** The name of the browser error, when it has a safe form. */
+  /** Only recognized DOMException names may appear in diagnostics. */
   readonly errorName: string | null;
 
   constructor(kind: PasskeyCeremonyFailureKind, errorName: string | null = null) {
@@ -139,9 +136,11 @@ export function passkeyFailure(step: PasskeyStep, error: unknown): PasskeyFailur
     const kind = storeFailureKind(error.kind);
     return failure(step, kind, null, kind === "limit" ? error.retryAfterMs : null);
   }
-  // At a restore, a wrap or a vault that does not open is no backup of this passkey.
-  if (error instanceof PasskeyVaultFormatError && step === "restore") {
-    return failure(step, "no-backup");
+  if (error instanceof PasskeySnapshotFormatError) {
+    return failure(
+      step,
+      error.reason === "stored-version" ? "snapshot-version" : "invalid-snapshot",
+    );
   }
   return failure(step, "internal");
 }
@@ -171,10 +170,10 @@ export function passkeyFailureStyle(kind: PasskeyFailureKind): "notice" | "hidde
     case "configuration":
     case "provider-error":
     case "changed":
-    case "other-secret":
-    case "full":
+    case "unverified":
+    case "snapshot-version":
     case "no-backup":
-    case "vault-unavailable":
+    case "invalid-snapshot":
     case "device-secret":
     case "conflict":
     case "limit":
@@ -246,41 +245,47 @@ export interface PasskeyCredentialInterface {
   }): Promise<void>;
 }
 
-export interface PasskeyAssertion {
-  readonly credentialId: Uint8Array;
-  /** The WebAuthn BE flag. A passkey with BE 0 works only on its device. */
-  readonly backupEligible: boolean;
-  /** The wrap keys of the PRF output in the realm. Zero them after the action. */
-  readonly wrapKeys: PasskeyWrapKeys;
+interface PasskeyRegistration {
+  readonly userName: string;
+  readonly excludeCredentialIds: readonly Uint8Array[];
 }
 
-export interface PasskeyCeremonies {
+interface PasskeyProvider {
   /** False when this build has no RP ID or the browser has no WebAuthn API. */
   readonly supported: boolean;
   /**
    * False when the ceremonies are not supported or the browser reports no
-   * PRF. An unknown capability gives true: only the bound `get()` proves PRF.
+   * PRF. An unknown capability gives true until a ceremony checks the result.
    */
   offersPasskeys(): Promise<boolean>;
-  /** Enrollment step 1. It gives no key. */
-  create(input: {
-    readonly userName: string;
-    readonly excludeCredentialIds: readonly Uint8Array[];
-  }): Promise<{ readonly credentialId: Uint8Array }>;
-  /**
-   * The `get()` bound to `credentialId`, or the restore `get()` when it is
-   * null. It refuses another passkey, no UV flag, and no 32-byte PRF result.
-   */
-  get(input: { readonly credentialId: Uint8Array | null }): Promise<PasskeyAssertion>;
   /** Tell the provider that the passkey opens no backup, where the browser can. It never fails. */
   signalUnknown(credentialId: Uint8Array): Promise<void>;
 }
 
-export function createPasskeyCeremonies(
+export interface PasskeySnapshotRegistration {
+  readonly credentialId: Uint8Array;
+  readonly backupEligible: boolean;
+  /** Null requires a separate user action for a credential-bound get(). */
+  readonly prfOutput: Uint8Array | null;
+}
+
+export interface PasskeySnapshotAssertion extends PasskeySnapshotRegistration {
+  readonly prfOutput: Uint8Array;
+}
+
+export interface PasskeySnapshotCeremonies extends PasskeyProvider {
+  create(
+    input: PasskeyRegistration & { readonly secrets: PasskeySnapshotSecrets },
+  ): Promise<PasskeySnapshotRegistration>;
+  /** Pass null for discoverable restore, or the exact credential ID for setup and removal. */
+  get(input: { readonly credentialId: Uint8Array | null }): Promise<PasskeySnapshotAssertion>;
+}
+
+export function createPasskeySnapshotCeremonies(
   environment: PasskeyEnvironment | null,
   credentials: PasskeyCredentialsContainer | undefined,
   publicKeyCredential: PasskeyCredentialInterface | undefined,
-): PasskeyCeremonies {
+): PasskeySnapshotCeremonies {
   const browser =
     environment === null || credentials === undefined || publicKeyCredential === undefined
       ? null
@@ -298,13 +303,18 @@ export function createPasskeyCeremonies(
       }
       return capabilities?.["extension:prf"] !== false;
     },
-    async create({ userName, excludeCredentialIds }) {
+    async create({ userName, excludeCredentialIds, secrets }) {
       if (browser === null) throw new PasskeyCeremonyError("not-supported");
+      const userId = derivePasskeyAccountHandle(secrets, browser.environment.realm);
       const credential = await ceremony("create", () =>
         browser.credentials.create({
           publicKey: {
             rp: { id: browser.environment.rpId, name: "bitCaster" },
-            user: { id: randomBytes(USER_ID_BYTES), name: userName, displayName: userName },
+            user: {
+              id: new Uint8Array(userId),
+              name: userName,
+              displayName: userName,
+            },
             // The app verifies no signature, so the challenge only has to be fresh.
             challenge: randomBytes(CHALLENGE_BYTES),
             pubKeyCredParams: PUBLIC_KEY_ALGORITHMS.map((alg) => ({ type: "public-key", alg })),
@@ -315,16 +325,13 @@ export function createPasskeyCeremonies(
             },
             excludeCredentials: excludeCredentialIds.map(descriptor),
             attestation: "none",
-            // Enable the PRF only. The keys come from the bound get() (ADR-058 Q15j).
-            extensions: { prf: {} },
+            extensions: prfEvaluation(passkeySnapshotPrfInput(browser.environment.realm)),
           },
         }),
       );
-      const credentialId = copyBytes(credential.rawId);
-      if (credentialId === null) throw new PasskeyCeremonyError("provider-error");
-      return { credentialId };
+      return verifiedResponse(credential, "create", null);
     },
-    async get({ credentialId: boundId }) {
+    async get({ credentialId: boundId }: { readonly credentialId: Uint8Array | null }) {
       if (browser === null) throw new PasskeyCeremonyError("not-supported");
       const { realm, rpId } = browser.environment;
       const credential = await ceremony("get", () =>
@@ -336,13 +343,15 @@ export function createPasskeyCeremonies(
             // A restore names no passkey, so the provider offers each passkey of the RP ID.
             ...(boundId === null ? {} : { allowCredentials: [descriptor(boundId)] }),
             // The PRF input is public and fixed (ADR-058 Q15d), so a restore needs no credential id.
-            extensions: { prf: { eval: { first: new Uint8Array(passkeyPrfInput(realm)) } } },
+            extensions: prfEvaluation(passkeySnapshotPrfInput(realm)),
           },
         }),
       );
-      return verifiedAssertion(credential, boundId, realm);
+      const result = verifiedResponse(credential, "get", boundId);
+      if (result.prfOutput === null) throw new PasskeyCeremonyError("no-prf");
+      return { ...result, prfOutput: result.prfOutput };
     },
-    async signalUnknown(credentialId) {
+    async signalUnknown(credentialId: Uint8Array) {
       if (browser === null) return;
       try {
         await browser.publicKeyCredential.signalUnknownCredential?.({
@@ -354,12 +363,6 @@ export function createPasskeyCeremonies(
       }
     },
   };
-}
-
-/** Zero the keys of one assertion after the action. */
-export function zeroPasskeyWrapKeys(keys: PasskeyWrapKeys): void {
-  keys.wrappingKey.fill(0);
-  keys.locatorSecretKey.fill(0);
 }
 
 async function ceremony(
@@ -377,18 +380,21 @@ async function ceremony(
 }
 
 /** The kind of a browser or provider refusal of one ceremony (ADR-058 failure table). */
-function browserFailure(name: "create" | "get", error: unknown): PasskeyCeremonyError {
+function browserFailure(name: "create" | "get", error: unknown): Error {
   // One read: a getter can give a safe name to a check and other text to a later read.
   const value: unknown =
     typeof error === "object" && error !== null && "name" in error ? error.name : undefined;
-  const errorName = typeof value === "string" && SAFE_ERROR_NAME.test(value) ? value : null;
-  return new PasskeyCeremonyError(browserFailureKind(name, errorName), errorName);
+  const errorName = typeof value === "string" ? value : null;
+  const kind = browserFailureKind(name, errorName);
+  return kind === null
+    ? new Error("Unexpected passkey failure")
+    : new PasskeyCeremonyError(kind, errorName);
 }
 
 function browserFailureKind(
   name: "create" | "get",
   errorName: string | null,
-): PasskeyCeremonyFailureKind {
+): PasskeyCeremonyFailureKind | null {
   switch (errorName) {
     // A browser gives NotAllowedError for a cancel, a timeout, and no passkey alike.
     case "NotAllowedError":
@@ -409,63 +415,63 @@ function browserFailureKind(
       return "not-supported";
     case "SecurityError":
       return "configuration";
-    default:
+    case "UnknownError":
+    case "NotReadableError":
+    case "DataError":
+    case "EncodingError":
+    case "NetworkError":
+    case "OperationError":
+    case "TimeoutError":
       return "provider-error";
+    default:
+      return null;
   }
 }
 
-function verifiedAssertion(
+function prfEvaluation(input: Uint8Array): AuthenticationExtensionsClientInputs {
+  return { prf: { eval: { first: new Uint8Array(input) } } };
+}
+
+function verifiedResponse(
   credential: PublicKeyCredential,
+  ceremony: "create" | "get",
   boundId: Uint8Array | null,
-  realm: RecoveryIndexRealm,
-): PasskeyAssertion {
-  const first = credential.getClientExtensionResults().prf?.results?.first;
+): PasskeySnapshotRegistration {
+  const results = credential.getClientExtensionResults().prf?.results;
+  const first = results?.first;
   try {
-    return checkedAssertion(credential, boundId, realm, first);
+    const response = credential.response;
+    const data =
+      ceremony === "create"
+        ? (response as AuthenticatorAttestationResponse)?.getAuthenticatorData?.()
+        : (response as AuthenticatorAssertionResponse)?.authenticatorData;
+    const credentialId = copyBytes(credential.rawId);
+    const authenticatorData = copyBytes(data);
+    if (
+      !credentialId?.length ||
+      credentialId.length > PASSKEY_CREDENTIAL_ID_BYTES_MAX ||
+      !authenticatorData ||
+      authenticatorData.length < AUTHENTICATOR_DATA_MIN_BYTES
+    ) {
+      throw new PasskeyCeremonyError("provider-error");
+    }
+    if (boundId !== null && !equalBytes(credentialId, boundId)) {
+      throw new PasskeyCeremonyError("other-credential");
+    }
+    const flags = authenticatorData[FLAGS_OFFSET]!;
+    if ((flags & USER_VERIFIED_FLAG) === 0) throw new PasskeyCeremonyError("no-uv");
+    const backupEligible = (flags & BACKUP_ELIGIBLE_FLAG) !== 0;
+    if (results === undefined) return { credentialId, backupEligible, prfOutput: null };
+    const prfOutput = copyBytes(first);
+    if (prfOutput === null || !isValidPasskeyPrfOutput(prfOutput)) {
+      prfOutput?.fill(0);
+      throw new PasskeyCeremonyError("no-prf");
+    }
+    return { credentialId, backupEligible, prfOutput };
   } finally {
     // The browser buffer of the PRF output is zeroed after a success and a refusal alike.
     zeroBytes(first);
-  }
-}
-
-function checkedAssertion(
-  credential: PublicKeyCredential,
-  boundId: Uint8Array | null,
-  realm: RecoveryIndexRealm,
-  first: BufferSource | undefined,
-): PasskeyAssertion {
-  const credentialId = copyBytes(credential.rawId);
-  const response = credential.response as Partial<AuthenticatorAssertionResponse> | undefined;
-  const authenticatorData = copyBytes(response?.authenticatorData);
-  if (
-    credentialId === null ||
-    authenticatorData === null ||
-    authenticatorData.length < AUTHENTICATOR_DATA_MIN_BYTES
-  ) {
-    throw new PasskeyCeremonyError("provider-error");
-  }
-  if (boundId !== null && !equalBytes(credentialId, boundId)) {
-    throw new PasskeyCeremonyError("other-credential");
-  }
-  const flags = authenticatorData[FLAGS_OFFSET]!;
-  // ADR-058 decision 4: refuse a response without the UV flag before a key exists.
-  if ((flags & USER_VERIFIED_FLAG) === 0) throw new PasskeyCeremonyError("no-uv");
-  const prfOutput = copyBytes(first);
-  try {
-    if (
-      prfOutput === null ||
-      prfOutput.length !== PRF_OUTPUT_BYTES ||
-      prfOutput.every((byte) => byte === 0)
-    ) {
-      throw new PasskeyCeremonyError("no-prf");
-    }
-    return {
-      credentialId,
-      backupEligible: (flags & BACKUP_ELIGIBLE_FLAG) !== 0,
-      wrapKeys: derivePasskeyWrapKeys(prfOutput, realm),
-    };
-  } finally {
-    prfOutput?.fill(0);
+    zeroBytes(results?.second);
   }
 }
 

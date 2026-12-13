@@ -5,6 +5,7 @@ import { generateSecretKey } from "nostr-tools/pure";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import "fake-indexeddb/auto";
 import { createGeneratedNostrIdentity, guardStoredNostrIdentity } from "@/lib/identityOps";
+import i18n from "@/i18n";
 import * as bip39 from "@/lib/bip39";
 import {
   registerBrowserRecoveryIndex,
@@ -20,7 +21,7 @@ import { SettingsPage } from "@/pages/SettingsPage";
 import { activateBrowserWalletDatabase, db } from "@/stores/proof-db";
 import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { useSettingsStore } from "@/stores/settings";
-import { useWalletStore } from "@/stores/wallet";
+import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { until } from "@/test/secretWriterTabs";
 import { installTestLockManager } from "@/test/webLocks";
 
@@ -64,7 +65,7 @@ function makeNsec(): string {
   return nip19.nsecEncode(generateSecretKey());
 }
 
-const LOGOUT_DIALOG = "Your Nostr key is not backed up";
+const LOGOUT_DIALOG = "Write down your Nostr key";
 const ORDERS_IN_PROGRESS = /orders are in progress/i;
 const ALL_CONDITIONS_COMMAND = "bitcaster wallet recover-seed --all-conditions";
 
@@ -217,6 +218,7 @@ describe("SettingsPage local Nostr-key backup", () => {
   });
 
   it("shows the backup controls only for a locally generated key", async () => {
+    useWalletStore.setState({ mints: [{ url: DEFAULT_MINT_URL }] });
     await act(async () => {
       const result = await createGeneratedNostrIdentity();
       expect(result.ok).toBe(true);
@@ -277,43 +279,61 @@ describe("SettingsPage local Nostr-key backup", () => {
     expectNoSecretText();
   });
 
-  it("asks before the Settings logout deletes a local key that has no backup", async () => {
-    const mnemonic = bip39.generate().join(" ");
-    useWalletStore.setState({ mnemonic, walletBackupState: "confirmed" });
-    const secret = setUnbackedLocalKey();
-    await renderSettingsPage();
-
-    fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
-    const dialog = await screen.findByRole("dialog", { name: LOGOUT_DIALOG });
-    expect(within(dialog).queryByText(ORDERS_IN_PROGRESS)).not.toBeInTheDocument();
-    expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
-
-    // Back up keeps the key and leaves its backup control in view.
-    fireEvent.click(within(dialog).getByRole("button", { name: "Back up key" }));
-    expect(screen.queryByRole("dialog", { name: LOGOUT_DIALOG })).not.toBeInTheDocument();
-    expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
-    expect(useSettingsStore.getState().signerBackupState).toBe("needs_backup");
-    expect(screen.getByRole("button", { name: /view nsec/i })).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Log out" }));
-    fireEvent.click(
-      within(await screen.findByRole("dialog", { name: LOGOUT_DIALOG })).getByRole("button", {
-        name: "Log out",
-      }),
-    );
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: LOGOUT_DIALOG })).not.toBeInTheDocument(),
-    );
-    await act(() => until(useSettingsStore, (state) => state.nostrSignerMode === "none"));
-    expect(useSettingsStore.getState()).toMatchObject({
-      nostrSignerMode: "none",
-      signerSource: "none",
-      signerBackupState: "none",
-    });
-    expect(useSettingsStore.getState().nsecSecret === null).toBe(true);
-    expect(useWalletStore.getState().mnemonic === mnemonic).toBe(true);
-    expect(screen.queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();
-  });
+  it.each([
+    [
+      "en",
+      "Log out",
+      LOGOUT_DIALOG,
+      "Back up key",
+      "Nostr private-key backup",
+      "I Understand, Show nsec",
+      "Done",
+    ],
+    [
+      "ja",
+      "ログアウト",
+      "Nostr鍵を書き留めてください",
+      "鍵をバックアップ",
+      "Nostr秘密鍵をバックアップ",
+      "理解した上でnsecを表示",
+      "完了",
+    ],
+  ])(
+    "opens written key backup before allowing logout in %s",
+    async (language, logout, title, backup, warning, reveal, done) => {
+      await i18n.changeLanguage(language);
+      const mnemonic = bip39.generate().join(" ");
+      useWalletStore.setState({ mnemonic, walletBackupState: "confirmed" });
+      const secret = setUnbackedLocalKey();
+      render(
+        <MemoryRouter initialEntries={["/settings?category=nostr"]}>
+          <SettingsPage />
+        </MemoryRouter>,
+      );
+      fireEvent.click(await screen.findByRole("button", { name: logout }));
+      const dialog = await screen.findByRole("dialog", { name: title });
+      expect(within(dialog).queryByRole("button", { name: logout })).toBeNull();
+      fireEvent.click(within(dialog).getByRole("button", { name: backup }));
+      const written = await screen.findByRole("dialog", { name: warning });
+      expectNoSecretText();
+      expect(useSettingsStore.getState().signerBackupState).toBe("needs_backup");
+      fireEvent.click(within(written).getByRole("button", { name: reveal }));
+      expect(screen.getByTestId("generated-nsec-value").textContent === secret).toBe(true);
+      fireEvent.click(within(written).getByRole("button", { name: done }));
+      expect(useSettingsStore.getState().signerBackupState).toBe("confirmed");
+      fireEvent.click(screen.getByRole("button", { name: logout }));
+      await act(() => until(useSettingsStore, (state) => state.nostrSignerMode === "none"));
+      expect(useSettingsStore.getState()).toMatchObject({
+        nostrSignerMode: "none",
+        signerSource: "none",
+        signerBackupState: "none",
+      });
+      expect(useSettingsStore.getState().nsecSecret === null).toBe(true);
+      expect(useWalletStore.getState().mnemonic === mnemonic).toBe(true);
+      expect(screen.queryByRole("button", { name: logout })).not.toBeInTheDocument();
+      await i18n.changeLanguage("en");
+    },
+  );
 
   it("keeps a local key without a backup while an order is in progress", async () => {
     const mnemonic = bip39.generate().join(" ");
@@ -332,28 +352,6 @@ describe("SettingsPage local Nostr-key backup", () => {
     expect(screen.queryByRole("dialog", { name: LOGOUT_DIALOG })).not.toBeInTheDocument();
     expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
     expect(screen.getByRole("button", { name: /view nsec/i })).toBeInTheDocument();
-  });
-
-  it("checks orders again when the user confirms the Settings logout", async () => {
-    const mnemonic = bip39.generate().join(" ");
-    useWalletStore.setState({ mnemonic, walletBackupState: "confirmed" });
-    const secret = setUnbackedLocalKey();
-    await renderSettingsPage();
-
-    fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
-    const dialog = await screen.findByRole("dialog", { name: LOGOUT_DIALOG });
-    // An order starts while the dialog is open.
-    addPendingOrder(mnemonic);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Log out" }));
-
-    expect(await screen.findByText(ORDERS_IN_PROGRESS)).toBeInTheDocument();
-    expect(
-      within(screen.getByRole("dialog", { name: LOGOUT_DIALOG })).queryByRole("button", {
-        name: "Log out",
-      }),
-    ).not.toBeInTheDocument();
-    expect(useSettingsStore.getState().nostrSignerMode).toBe("nsec");
-    expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
   });
 
   it.each([

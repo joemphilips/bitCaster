@@ -36,8 +36,8 @@ import { AddMintForm } from "@/components/shared/AddMintForm";
 import { NativeDialog } from "@/components/shared/NativeDialog";
 import { MintRemovalPanel, useMintRemoval } from "@/components/shared/MintRemoval";
 import { SeedPhraseWords } from "@/components/shared/SeedPhraseWords";
-import { PasskeySaveButton } from "@/components/shared/PasskeySaveButton";
-import { usePasskeyCard } from "@/hooks/usePasskeyBackup";
+import { PasskeySaveButton, PasskeySetup } from "@/components/shared/PasskeySaveButton";
+import { usePasskeyAction, usePasskeyCard } from "@/hooks/usePasskeyBackup";
 import { NostrProfilePanel } from "./NostrProfilePanel";
 import { PasskeySettings } from "./PasskeySettings";
 import { PrimaryGradientButton } from "@/components/shared/PrimaryGradientButton";
@@ -134,6 +134,7 @@ export function Settings({
   seedPhrase,
   walletBackupState,
   localNsecSecret,
+  keyBackupRequest,
   onCategoryToggle,
   onThemeChange,
   onLikedMarketCloseNotificationsChange,
@@ -158,6 +159,7 @@ export function Settings({
   const { t } = useTranslation();
   const mintRemoval = useMintRemoval((url) => onRemoveMint?.(url));
   const passkeyCard = usePasskeyCard();
+  const passkeyAction = usePasskeyAction();
   const { general, cashu, nostr } = settings;
 
   // Local state for UI interactions. The add-mint subform is owned by
@@ -194,6 +196,12 @@ export function Settings({
     setGeneratedNsecCopied(false);
     setGeneratedNpubCopied(false);
   }, []);
+
+  useEffect(() => {
+    if (keyBackupRequest && nostr.canRevealLocalNsec && nostr.signerBackupState !== "confirmed") {
+      setShowGeneratedNsecConfirm(true);
+    }
+  }, [keyBackupRequest, nostr.canRevealLocalNsec, nostr.signerBackupState]);
 
   useEffect(() => {
     if (!showGeneratedNsecSecret) return;
@@ -314,6 +322,14 @@ export function Settings({
     setNewRelayUrl("");
     setShowAddRelay(false);
   };
+
+  if (passkeyCard?.pending && passkeyAction.running !== "create") {
+    return (
+      <div className="mx-auto max-w-md p-6">
+        <PasskeySetup pending={passkeyCard.pending} action={passkeyAction} />
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-3xl mx-auto px-4 py-6 space-y-4">
@@ -566,7 +582,12 @@ export function Settings({
               <Eye className="w-4 h-4" />
               {t("settings.viewSeedPhrase")}
             </button>
-            <PasskeySaveButton secret="seed" variant="settings" className="mt-3" />
+            <PasskeySaveButton
+              action={passkeyAction}
+              secret="seed"
+              variant="settings"
+              className="mt-3"
+            />
             {onReplaceWallet && (
               <>
                 <button
@@ -691,7 +712,12 @@ export function Settings({
               </button>
             </div>
             {nostr.signerMode === "nsec" && !nostr.canRevealLocalNsec && (
-              <PasskeySaveButton secret="nostr-key" variant="settings" className="mt-4" />
+              <PasskeySaveButton
+                action={passkeyAction}
+                secret="nostr-key"
+                variant="settings"
+                className="mt-4"
+              />
             )}
             {nostr.canRevealLocalNsec && (
               <div
@@ -715,7 +741,11 @@ export function Settings({
                         <Eye className="h-4 w-4" />
                         {t("settings.viewNsec")}
                       </button>
-                      <PasskeySaveButton secret="nostr-key" variant="settings" />
+                      <PasskeySaveButton
+                        action={passkeyAction}
+                        secret="nostr-key"
+                        variant="settings"
+                      />
                     </div>
                   </div>
                 </div>
@@ -854,7 +884,7 @@ export function Settings({
         </div>
       </CategoryCard>
 
-      {/* 4. Passkeys: shown while this device has a vault or a pending enrollment. */}
+      {/* 4. Known passkey backups for this account. */}
       {passkeyCard !== null && (
         <CategoryCard
           icon={Fingerprint}
@@ -863,7 +893,7 @@ export function Settings({
           activeCategory={activeCategory}
           onToggle={onCategoryToggle}
         >
-          <PasskeySettings card={passkeyCard} />
+          <PasskeySettings action={passkeyAction} card={passkeyCard} />
         </CategoryCard>
       )}
 
@@ -882,12 +912,11 @@ export function Settings({
                     <Shield className="h-5 w-5 text-amber-600 dark:text-amber-400" />
                   </div>
                   <h3 className="text-lg font-semibold text-slate-900 dark:text-white">
-                    Security Warning
+                    {t("settings.securityWarning")}
                   </h3>
                 </div>
                 <p className="mb-6 text-sm text-slate-600 dark:text-slate-400">
-                  Your seed phrase is the master key to your wallet. Never share it with anyone.
-                  Make sure no one is looking at your screen before proceeding.
+                  {t("settings.securityWarningDesc")}
                 </p>
 
                 {!showSeedPhrase ? (
@@ -896,7 +925,7 @@ export function Settings({
                       onClick={dismiss}
                       className="flex-1 rounded-lg bg-slate-100 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-200 dark:bg-slate-700 dark:text-slate-300 dark:hover:bg-slate-600"
                     >
-                      Cancel
+                      {t("common.cancel")}
                     </button>
                     <button
                       onClick={() => {
@@ -904,7 +933,7 @@ export function Settings({
                       }}
                       className="flex-1 rounded-lg bg-blue-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-700"
                     >
-                      I Understand, Show Phrase
+                      {t("settings.iUnderstandShowPhrase")}
                     </button>
                   </div>
                 ) : (
@@ -918,12 +947,12 @@ export function Settings({
                         {copied ? (
                           <>
                             <Check className="h-4 w-4 text-green-500" />
-                            Copied
+                            {t("common.copied")}
                           </>
                         ) : (
                           <>
                             <Copy className="h-4 w-4" />
-                            Copy to Clipboard
+                            {t("common.copy")}
                           </>
                         )}
                       </button>
@@ -934,7 +963,7 @@ export function Settings({
                         }}
                         className="flex-1 rounded-lg bg-blue-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-700"
                       >
-                        Done
+                        {t("common.done")}
                       </button>
                     </div>
                   </>
@@ -960,7 +989,7 @@ export function Settings({
                     <Shield className="w-5 h-5 text-amber-600 dark:text-amber-400" />
                   </div>
                   <h3 className="text-lg font-semibold text-slate-900 dark:text-white">
-                    Security Warning
+                    {t("settings.securityWarning")}
                   </h3>
                 </div>
                 <p className="text-sm text-slate-600 dark:text-slate-400 mb-6">
@@ -973,13 +1002,13 @@ export function Settings({
                       onClick={dismiss}
                       className="flex-1 py-2.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-300 text-sm font-medium transition-colors"
                     >
-                      Cancel
+                      {t("common.cancel")}
                     </button>
                     <button
                       onClick={() => setShowGeneratedNsecSecret(true)}
                       className="flex-1 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium transition-colors"
                     >
-                      I Understand, Show nsec
+                      {t("settings.iUnderstandShowNsec")}
                     </button>
                   </div>
                 ) : (
@@ -1011,7 +1040,7 @@ export function Settings({
                           {generatedNpubCopied ? (
                             <>
                               <Check className="h-4 w-4 text-green-500" />
-                              Copied
+                              {t("common.copied")}
                             </>
                           ) : (
                             <>
@@ -1046,7 +1075,7 @@ export function Settings({
                           onClick={() => setGeneratedNsecBlurred(false)}
                           className="mt-3 text-sm font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400"
                         >
-                          Show again
+                          {t("settings.showAgain")}
                         </button>
                       )}
                     </div>
@@ -1059,7 +1088,7 @@ export function Settings({
                         {generatedNsecCopied ? (
                           <>
                             <Check className="w-4 h-4 text-green-500" />
-                            Copied
+                            {t("common.copied")}
                           </>
                         ) : (
                           <>
@@ -1075,7 +1104,7 @@ export function Settings({
                         }}
                         className="flex-1 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium transition-colors"
                       >
-                        Done
+                        {t("common.done")}
                       </button>
                     </div>
                   </>

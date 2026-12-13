@@ -14,6 +14,8 @@ const FLAGS_OFFSET = 32;
 export interface FakePasskeyProvider {
   /** The provider evaluates the PRF extension. */
   readonly prf: boolean;
+  /** Some providers first evaluate PRF on an assertion. */
+  readonly prfAtCreate: boolean;
   /** The provider sets the UV flag. */
   readonly userVerified: boolean;
   /** The BE flag of each passkey that the provider creates. */
@@ -30,6 +32,7 @@ export interface FakePasskeyProvider {
 
 interface FakePasskey {
   readonly rpId: string;
+  readonly userId: string;
   readonly userName: string;
   readonly prfSecret: Uint8Array;
   readonly backupEligible: boolean;
@@ -47,7 +50,7 @@ export class FakePasskeyAuthenticator {
   readonly provider: FakePasskeyProvider;
   /** The passkeys of the provider, by credential id in lowercase hexadecimal. */
   readonly passkeys = new Map<string, FakePasskey>();
-  /** Each PRF result buffer that a `get()` gave, so that a test can check that it was zeroed. */
+  /** Each PRF result buffer, so that a test can check that it was zeroed. */
   readonly prfResults: ArrayBuffer[] = [];
   /** The passkey that the user picks when no allow list binds a `get()`. */
   picked: string | null = null;
@@ -58,6 +61,7 @@ export class FakePasskeyAuthenticator {
   constructor(provider: Partial<FakePasskeyProvider> = {}) {
     this.provider = {
       prf: true,
+      prfAtCreate: false,
       userVerified: true,
       backupEligible: true,
       prfBytes: 32,
@@ -78,18 +82,28 @@ export class FakePasskeyAuthenticator {
           throw new DOMException("The provider holds an excluded passkey.", "InvalidStateError");
         }
       }
+      const userId = bytesToHex(bytesOf(publicKey.user.id));
+      for (const [id, existing] of this.passkeys) {
+        if (existing.rpId === publicKey.rp.id && existing.userId === userId)
+          this.passkeys.delete(id);
+      }
       const id = crypto.getRandomValues(new Uint8Array(16));
-      this.passkeys.set(bytesToHex(id), {
+      const passkey = {
         rpId: publicKey.rp.id!,
+        userId,
         userName: publicKey.user.name,
         prfSecret: crypto.getRandomValues(new Uint8Array(32)),
         backupEligible: this.provider.backupEligible,
-      });
+      };
+      this.passkeys.set(bytesToHex(id), passkey);
+      const input = this.provider.prfAtCreate ? publicKey.extensions?.prf?.eval?.first : undefined;
+      const extensions = this.#extensions(bytesToHex(id), input);
+      const data = this.#authenticatorData(passkey);
       return {
         type: "public-key",
         rawId: id.slice().buffer,
-        response: {},
-        getClientExtensionResults: () => ({ prf: { enabled: this.provider.prf } }),
+        response: { getAuthenticatorData: () => data.buffer },
+        getClientExtensionResults: () => extensions,
       } as unknown as Credential;
     }),
     get: vi.fn(async (options: CredentialRequestOptions): Promise<Credential | null> => {
@@ -104,16 +118,7 @@ export class FakePasskeyAuthenticator {
       if (id === undefined || passkey === undefined || passkey.rpId !== publicKey.rpId) {
         throw new DOMException("No passkey.", "NotAllowedError");
       }
-      const input = publicKey.extensions?.prf?.eval?.first;
-      let extensions: AuthenticationExtensionsClientOutputs = {};
-      if (this.provider.prf && input !== undefined) {
-        const output = this.provider.zeroPrf
-          ? new Uint8Array(32)
-          : this.prfOutput(id, bytesOf(input));
-        const first = output.slice(0, this.provider.prfBytes).buffer;
-        this.prfResults.push(first);
-        extensions = { prf: { results: { first } } };
-      }
+      const extensions = this.#extensions(id, publicKey.extensions?.prf?.eval?.first);
       return {
         type: "public-key",
         rawId: hexToBytes(id).buffer,
@@ -148,6 +153,15 @@ export class FakePasskeyAuthenticator {
 
   #throwNext(ceremony: Ceremony): void {
     if (this.#failures[ceremony].length > 0) throw this.#failures[ceremony].shift();
+  }
+
+  #extensions(id: string, input: BufferSource | undefined): AuthenticationExtensionsClientOutputs {
+    if (!this.provider.prf || input === undefined) return { prf: { enabled: this.provider.prf } };
+    const output = new Uint8Array(this.provider.prfBytes);
+    if (!this.provider.zeroPrf)
+      output.set(this.prfOutput(id, bytesOf(input)).subarray(0, output.length));
+    this.prfResults.push(output.buffer);
+    return { prf: { results: { first: output.buffer } } };
   }
 
   #authenticatorData(passkey: FakePasskey): Uint8Array {

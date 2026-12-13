@@ -4,18 +4,13 @@ import { getPublicKey } from "nostr-tools/pure";
 import type { PasskeyStoreOptions } from "@bitcaster/client-sdk/passkeyVaultStore";
 import { RecoveryIndexFakeEngine } from "../../../bitcaster-client-sdk/test/support/recoveryIndexFakeEngine";
 import {
-  createPasskeyCeremonies,
-  type PasskeyAssertion,
-  type PasskeyCeremonies,
+  createPasskeySnapshotCeremonies,
+  type PasskeySnapshotAssertion,
+  type PasskeySnapshotCeremonies,
 } from "@/lib/browserPasskey";
 import type { PasskeyRuntime } from "@/lib/browserPasskeyRuntime";
 import { PASSKEY_RECORD_STORAGE_KEY } from "@/lib/browserPasskeyRecord";
-import {
-  confirmPasskeyEnrollment,
-  growPasskeyVault,
-  startPasskeyEnrollment,
-  type PasskeySecret,
-} from "@/lib/browserPasskeyVault";
+import { confirmPasskeyEnrollment, startPasskeyEnrollment } from "@/lib/browserPasskeyVault";
 import { useSettingsStore } from "@/stores/settings";
 import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { FakePasskeyAuthenticator } from "./fakePasskeyAuthenticator";
@@ -29,7 +24,6 @@ import { FakePasskeyAuthenticator } from "./fakePasskeyAuthenticator";
 
 export const REALM = "bitcaster-local";
 export const NOW_MS = 1_800_000_000_000;
-export const PRF_INPUT = new TextEncoder().encode("bitcaster/passkey/v2/prf/bitcaster-local");
 export const NSEC_HEX = "11".repeat(32);
 export const NSEC = nip19.nsecEncode(hexToBytes(NSEC_HEX));
 export const PUBLIC_KEY = getPublicKey(hexToBytes(NSEC_HEX));
@@ -42,8 +36,8 @@ export const SEED_2 = "legal winner thank year wave sausage worth useful legal w
 
 export interface PasskeyTestProvider {
   readonly fake: FakePasskeyAuthenticator;
-  /** Each assertion that a `get()` gave, so that a test can check that its keys were zeroed. */
-  readonly assertions: PasskeyAssertion[];
+  /** Each assertion that a `get()` gave, so that a test can check that its PRF output was zeroed. */
+  readonly assertions: PasskeySnapshotAssertion[];
 }
 
 export interface PasskeyTestBench {
@@ -61,13 +55,13 @@ export function createPasskeyTestBench(setRuntime: (runtime: PasskeyRuntime) => 
     engine,
     storeOptions: { engineBaseUrl: engine.baseUrl, fetchImpl: engine.fetch, nowMs: () => NOW_MS },
     useProvider(fake = new FakePasskeyAuthenticator()) {
-      const assertions: PasskeyAssertion[] = [];
-      const ceremonies = createPasskeyCeremonies(
+      const assertions: PasskeySnapshotAssertion[] = [];
+      const ceremonies = createPasskeySnapshotCeremonies(
         { realm: REALM, rpId: "localhost" },
         fake.credentials,
         fake.publicKeyCredential,
       );
-      const recorded: PasskeyCeremonies = {
+      const recorded: PasskeySnapshotCeremonies = {
         ...ceremonies,
         get: (input) => {
           const assertion = ceremonies.get(input);
@@ -134,25 +128,11 @@ export async function setDevice(device: TestDevice): Promise<void> {
   useSettingsStore.setState({ signerPublicKey: null, signerConnectionStatus: "disconnected" });
 }
 
-/**
- * Save `secrets` of `device` with one new passkey of `provider`, as the backup
- * dialogs do: the first secret by enrollment, each other secret by growth.
- */
-export async function saveVault(
-  provider: PasskeyTestProvider,
-  device: TestDevice,
-  secrets: readonly [PasskeySecret, ...PasskeySecret[]],
-): Promise<{ readonly vaultKey: string; readonly version: number; readonly credentialId: string }> {
+export async function saveSnapshot(device: TestDevice) {
   await setDevice(device);
-  await startPasskeyEnrollment(secrets[0]);
-  await confirmPasskeyEnrollment();
-  for (const secret of secrets.slice(1)) await growPasskeyVault(secret);
-  const { vault } = storedRecord()!;
-  return {
-    vaultKey: vault.key,
-    version: vault.version,
-    credentialId: [...provider.fake.passkeys.keys()].at(-1)!,
-  };
+  await startPasskeyEnrollment();
+  if (storedRecord()?.pending) await confirmPasskeyEnrollment();
+  return storedRecord()!.passkeys.at(-1);
 }
 
 /** A new browser profile: no secret, no device record. */

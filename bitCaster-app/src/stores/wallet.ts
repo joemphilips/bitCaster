@@ -37,7 +37,7 @@ import {
 } from "@bitcaster/client-sdk/recoveryIndexRestore";
 import { BrowserSeedHandoffRefusal, handoffBrowserSeed } from "@/lib/browserSeedHandoff";
 import { prepareBrowserRecoveryIndexHandoff } from "@/lib/browserRecoveryIndex";
-import { dropPasskeyBackup } from "@/lib/browserPasskeyRecord";
+import { dropPasskeyBackup, readPasskeyRecord } from "@/lib/browserPasskeyRecord";
 import {
   activateBrowserWalletDatabase,
   db,
@@ -94,7 +94,8 @@ interface WalletState {
   activeMintUrl: string;
   mintConnectionStatuses: Record<string, MintConnectionTestStatus>;
 
-  generateMnemonic: () => void;
+  generateMnemonic: (options?: { setupComplete: boolean }) => void;
+  registerDefaultMint: () => Promise<void>;
   ensureImplicitWallet: () => Promise<void>;
   markWalletBackupConfirmed: () => void;
   recordWalletBackupDialogShown: (scopeId: string) => void;
@@ -344,7 +345,7 @@ function storageLostSeed(): boolean {
 async function reloadStoredSeed(): Promise<void> {
   if (storageLostSeed()) {
     // A refused lock leaves the seed in this tab. The next seed writer stores it.
-    await withStoredSeed(async () => undefined).catch(() => undefined);
+    await withSecretWriterLock(syncStoredSeed).catch(() => undefined);
     return;
   }
   if ((await loadStoredSecrets(useWalletStore, walletSecrets)) === "changed") {
@@ -353,20 +354,17 @@ async function reloadStoredSeed(): Promise<void> {
 }
 
 /**
- * Run one seed writer under the secret writer lock. The writer first reads
- * the stored seed: when another tab stored another seed, this tab opens it.
- * When storage lost the seed of this tab, this tab stores it again first.
+ * Under the writer lock, open a wallet another tab created first, or
+ * persist this tab's seed again if storage lost it.
  */
-function withStoredSeed<T>(writer: () => Promise<T>): Promise<T> {
-  return withSecretWriterLock(async () => {
-    if ((await syncStoredSecrets(useWalletStore, walletSecrets)) === "changed") {
-      _walletCache = new Map();
-    } else if (storageLostSeed()) {
-      // Zustand writes the whole persisted state at each change.
-      useWalletStore.setState({});
-    }
-    return writer();
-  });
+export async function syncStoredSeed(): Promise<void> {
+  if (!holdsSecretWriterLock()) throw new Error("A seed write needs the secret writer lock.");
+  if ((await syncStoredSecrets(useWalletStore, walletSecrets)) === "changed") {
+    _walletCache = new Map();
+  } else if (storageLostSeed()) {
+    // Zustand writes the whole persisted state at each change.
+    useWalletStore.setState({});
+  }
 }
 
 /**
@@ -455,7 +453,7 @@ export const useWalletStore = create<WalletState>()(
       activeMintUrl: DEFAULT_MINT_URL,
       mintConnectionStatuses: {},
 
-      generateMnemonic: () => {
+      generateMnemonic: (options) => {
         const previousWallet = get();
         if (previousWallet.mnemonic) {
           throw new Error("Seed switching uses recoverFromMnemonic.");
@@ -464,13 +462,18 @@ export const useWalletStore = create<WalletState>()(
         const mnemonic = words.join(" ");
 
         try {
-          set({ mnemonic, walletBackupState: "needs_backup" });
+          set({
+            mnemonic,
+            walletBackupState: "needs_backup",
+            setupComplete: options?.setupComplete ?? previousWallet.setupComplete,
+          });
         } catch (error) {
           // Zustand updates memory before localStorage. Restore only the seed
           // fields so a failed initial write leaves creation retryable.
           try {
             set({
               mnemonic: previousWallet.mnemonic,
+              setupComplete: previousWallet.setupComplete,
               walletBackupState: previousWallet.walletBackupState,
             });
           } catch {
@@ -487,23 +490,20 @@ export const useWalletStore = create<WalletState>()(
         if (generatedScopeId !== null) {
           void recordGeneratedBrowserSeed(generatedScopeId).catch(() => undefined);
         }
+        useToastStore.getState().addToast({ type: "success", message: i18n.t("wallet.created") });
       },
 
       ensureImplicitWallet: async () => {
-        // A wallet that another tab created first is also the wallet of this tab.
-        await withStoredSeed(async () => {
-          if (!get().mnemonic) {
-            get().generateMnemonic();
-            useToastStore.getState().addToast({
-              type: "success",
-              message: i18n.t("wallet.created"),
-            });
-          } else if (get().walletBackupState === "none") {
-            set({ walletBackupState: "needs_backup" });
-          }
+        await withSecretWriterLock(async () => {
+          await syncStoredSeed();
+          if (!get().mnemonic) get().generateMnemonic();
+          else if (get().walletBackupState === "none") set({ walletBackupState: "needs_backup" });
         });
+        await get().registerDefaultMint();
+        set({ setupComplete: true });
+      },
 
-        // The mint can answer slowly, so this runs after the lock.
+      registerDefaultMint: async () => {
         const { mints } = get();
         if (!mints.some((m) => m.url === DEFAULT_MINT_URL)) {
           try {
@@ -516,7 +516,6 @@ export const useWalletStore = create<WalletState>()(
             /* retry on next app load */
           }
         }
-        set({ setupComplete: true });
       },
 
       markWalletBackupConfirmed: () => set({ walletBackupState: "confirmed" }),
@@ -540,6 +539,9 @@ export const useWalletStore = create<WalletState>()(
             return { valid: true };
           }
           if (currentMnemonic) {
+            if (readPasskeyRecord().pending) {
+              return { valid: false, error: i18n.t("passkey.finish") };
+            }
             const previousWalletBackupState = get().walletBackupState;
             const oldScopeId = browserWalletScopeIdFromMnemonic(currentMnemonic);
             if (oldScopeId === null) {
@@ -571,7 +573,7 @@ export const useWalletStore = create<WalletState>()(
                 },
                 invalidateOldProfile: () => setActiveBrowserWalletProfile(""),
                 activateNewProfile: async () => {
-                  // ADR-058: a seed handoff drops the passkey vault of this device first.
+                  // ADR-058: forget backup metadata for the old seed.
                   dropPasskeyBackup();
                   recordBrowserSeedEntry(mnemonic);
                   activateWalletProfile(mnemonic);

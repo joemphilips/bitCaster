@@ -1,30 +1,17 @@
 import "fake-indexeddb/auto";
-import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { mnemonicToSeedSync } from "@scure/bip39";
-import {
-  derivePasskeyVaultKeys,
-  derivePasskeyWrapKeys,
-  sealPasskeyVault,
-  sealPasskeyWrap,
-} from "@bitcaster/client-sdk/passkeyVault";
-import { PasskeyVaultStore } from "@bitcaster/client-sdk/passkeyVaultStore";
 import { FakePasskeyAuthenticator } from "@/test/fakePasskeyAuthenticator";
 import {
   createPasskeyTestBench,
   newDevice,
   NOW_MS,
   NSEC,
-  NSEC_HEX,
   OTHER_NSEC,
   OTHER_PUBLIC_KEY,
-  PRF_INPUT,
   PUBLIC_KEY,
-  REALM,
-  saveVault,
+  saveSnapshot,
   SEED_1,
-  SEED_1_ENTROPY,
   SEED_2,
   setDevice,
   setExtension,
@@ -38,21 +25,18 @@ import { useSettingsStore } from "@/stores/settings";
 import { browserSeedOrigin } from "@/stores/seed-restore-db";
 import { enterPasskeySeed, useWalletStore } from "@/stores/wallet";
 import { passkeyFailure, passkeyFailureStyle } from "../browserPasskey";
-import {
-  passkeyRecordViewSnapshot,
-  readPasskeyRecord,
-  writePasskeyRecord,
-  type PasskeyRecordView,
-} from "../browserPasskeyRecord";
+import { passkeyRecordViewSnapshot, type PasskeyDeviceRecord } from "../browserPasskeyRecord";
 import type { PasskeyRuntime } from "../browserPasskeyRuntime";
-import { applyPasskeyRestore, readPasskeyRestore } from "../browserPasskeyRestore";
 import {
-  growPasskeyVault,
+  applyPasskeyRestore,
+  readPasskeyRestore,
+  testPasskeyRestore,
+} from "../browserPasskeyRestore";
+import {
   passkeyDeviceSecrets,
   passkeySaveState,
   passkeyShownSecrets,
   removePasskey,
-  startNewPasskeyBackup,
 } from "../browserPasskeyVault";
 import {
   browserWalletIdFromMnemonic,
@@ -152,18 +136,9 @@ function secretsNow() {
   };
 }
 
-function wrapLocatorOf(provider: PasskeyTestProvider, credentialId: string): string {
-  return derivePasskeyWrapKeys(provider.fake.prfOutput(credentialId, PRF_INPUT), REALM)
-    .locatorPublicKey;
-}
-
-function vaultLocatorOf(vaultKey: string): string {
-  return derivePasskeyVaultKeys(hexToBytes(vaultKey), REALM).locatorPublicKey;
-}
-
 /** The control of one secret in the backup dialog and in Settings. */
 function saveState(secret: "nostr-key" | "seed") {
-  const view = JSON.parse(passkeyRecordViewSnapshot()) as PasskeyRecordView;
+  const view = JSON.parse(passkeyRecordViewSnapshot()) as PasskeyDeviceRecord;
   return passkeySaveState(view, passkeyDeviceSecrets(passkeyShownSecrets()), secret);
 }
 
@@ -187,10 +162,7 @@ afterEach(() => {
 describe("restore on a clean device", () => {
   it("restores the key and the seed with needs_backup and no backup dialog", async () => {
     const provider = useProvider();
-    const saved = await saveVault(provider, { nsec: NSEC, mnemonic: SEED_1 }, [
-      "nostr-key",
-      "seed",
-    ]);
+    const saved = await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice();
     const writes = bench.engine.count("PUT");
 
@@ -202,8 +174,7 @@ describe("restore on a clean device", () => {
     expect(pending.view).toEqual({
       publicKey: PUBLIC_KEY,
       walletId: WALLET_1,
-      writtenAtSeconds: NOW_MS / 1000,
-      restoresNostrKey: true,
+      createdAtSeconds: NOW_MS / 1000,
     });
     // The preview writes nothing.
     expect(useSettingsStore.getState().nostrSignerMode).toBe("none");
@@ -245,57 +216,56 @@ describe("restore on a clean device", () => {
     expect(storedRecord()).toEqual({
       v: 1,
       pending: null,
-      vault: {
-        key: saved.vaultKey,
-        version: saved.version,
-        nostrPublicKey: PUBLIC_KEY,
-        walletId: WALLET_1,
-        passkeys: [
-          expect.objectContaining({ credentialId: saved.credentialId, backupEligible: true }),
-        ],
-      },
+      passkeys: [saved],
     });
     expect(saveState("nostr-key")).toBe("saved");
     expect(saveState("seed")).toBe("saved");
   });
 
-  it("restores only the key of a vault that holds the key only", async () => {
-    const provider = useProvider();
-    const saved = await saveVault(provider, { nsec: NSEC, mnemonic: SEED_1 }, ["nostr-key"]);
-    await newDevice();
-
-    await restore();
-
-    expect(useSettingsStore.getState().nsecSecret).toBe(NSEC);
-    expect(useWalletStore.getState().mnemonic).toBe("");
-    expect(storedRecord()!.vault).toMatchObject({
-      key: saved.vaultKey,
-      nostrPublicKey: PUBLIC_KEY,
-      walletId: null,
-    });
-  });
-
-  it("restores only the seed of a vault that holds the seed only", async () => {
-    const provider = useProvider();
-    const saved = await saveVault(provider, { nsec: NSEC, mnemonic: SEED_1 }, ["seed"]);
-    await newDevice();
-
+  it("backs up only the wallet with NIP-07 and leaves the destination signer alone", async () => {
+    useProvider();
+    const extension = vi.fn(async () => PUBLIC_KEY);
+    setExtension(extension);
+    const saved = await saveSnapshot({ mode: "nip07", mnemonic: SEED_1 });
+    await testPasskeyRestore();
+    await newDevice({ nsec: OTHER_NSEC });
     const pending = await readPasskeyRestore();
-    expect(pending.view).toMatchObject({ publicKey: null, restoresNostrKey: false });
+    expect(pending.view.publicKey).toBeNull();
     await applyPasskeyRestore(pending);
-
-    expect(useSettingsStore.getState().nostrSignerMode).toBe("none");
-    expect(useWalletStore.getState()).toMatchObject({
-      mnemonic: SEED_1,
-      walletBackupState: "needs_backup",
-    });
-    expect(nostr.loginWithNsec).not.toHaveBeenCalled();
-    expect(storedRecord()!.vault).toMatchObject({
-      key: saved.vaultKey,
-      nostrPublicKey: null,
-      walletId: WALLET_1,
-    });
+    expect(extension).not.toHaveBeenCalled();
+    expect(useSettingsStore.getState().nsecSecret).toBe(OTHER_NSEC);
+    expect(useWalletStore.getState().mnemonic).toBe(SEED_1);
+    expect(storedRecord()!.passkeys).toEqual([saved]);
   });
+});
+
+describe("Test restore", () => {
+  it.each([
+    ["same account", { nsec: NSEC, mnemonic: SEED_1 }, true],
+    ["different key", { nsec: OTHER_NSEC, mnemonic: SEED_1 }, false],
+    ["different seed", { nsec: NSEC, mnemonic: SEED_2 }, false],
+    ["missing key", { mnemonic: SEED_1 }, false],
+    ["missing wallet", { nsec: NSEC }, false],
+  ] as const)(
+    "compares the whole account without changes (%s)",
+    async (_scenario, device, match) => {
+      const provider = useProvider();
+      await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
+      await newDevice(device);
+      const before = secretsNow();
+      const get = provider.fake.credentials.get.mockClear();
+      const count = bench.engine.requests.length;
+      const result = testPasskeyRestore();
+      expect(get).toHaveBeenCalledOnce();
+      expect(get.mock.calls[0]![0].publicKey!.allowCredentials).toBeUndefined();
+      if (match) await expect(result).resolves.toBeUndefined();
+      else await expect(result).rejects.toMatchObject({ kind: "device-secret" });
+      expect(bench.engine.requests.slice(count).map((r) => r.method)).toEqual(["GET"]);
+      expect(secretsNow()).toEqual(before);
+      expect(nostr.loginWithNsec).not.toHaveBeenCalled();
+      expect(provider.assertions.at(-1)!.prfOutput).toEqual(new Uint8Array(32));
+    },
+  );
 });
 
 describe("the restore rule on a device with secrets", () => {
@@ -304,8 +274,8 @@ describe("the restore rule on a device with secrets", () => {
     ["another seed", { mnemonic: SEED_2 }],
     ["the same key and another seed", { nsec: NSEC, mnemonic: SEED_2 }],
   ] as const)("refuses on a device with %s and changes nothing", async (_name, device) => {
-    const provider = useProvider();
-    await saveVault(provider, { nsec: NSEC, mnemonic: SEED_1 }, ["nostr-key", "seed"]);
+    useProvider();
+    await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice(device);
     const before = secretsNow();
 
@@ -317,13 +287,11 @@ describe("the restore rule on a device with secrets", () => {
   });
 
   it("keeps an equal key with its backup state and restores the absent seed", async () => {
-    const provider = useProvider();
-    await saveVault(provider, { nsec: NSEC, mnemonic: SEED_1 }, ["nostr-key", "seed"]);
+    useProvider();
+    await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice({ nsec: NSEC });
 
     const pending = await readPasskeyRestore();
-    // No other copy of the key comes to this device, so no ADR-050 warning.
-    expect(pending.view.restoresNostrKey).toBe(false);
     await applyPasskeyRestore(pending);
 
     expect(useSettingsStore.getState()).toMatchObject({
@@ -336,12 +304,15 @@ describe("the restore rule on a device with secrets", () => {
       mnemonic: SEED_1,
       walletBackupState: "needs_backup",
     });
-    expect(storedRecord()!.vault).toMatchObject({ nostrPublicKey: PUBLIC_KEY, walletId: WALLET_1 });
+    expect(storedRecord()!.passkeys[0]).toMatchObject({
+      nostrPublicKey: PUBLIC_KEY,
+      walletId: WALLET_1,
+    });
   });
 
   it("keeps an equal seed with its backup state and restores the absent key", async () => {
-    const provider = useProvider();
-    await saveVault(provider, { nsec: NSEC, mnemonic: SEED_1 }, ["nostr-key", "seed"]);
+    useProvider();
+    await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice({ mnemonic: SEED_1 });
 
     await restore();
@@ -356,9 +327,9 @@ describe("the restore rule on a device with secrets", () => {
     });
   });
 
-  it("keeps a NIP-07 signer with the vault key, asks it before the lock, and restores the seed", async () => {
-    const provider = useProvider();
-    await saveVault(provider, { nsec: NSEC, mnemonic: SEED_1 }, ["nostr-key", "seed"]);
+  it("keeps a NIP-07 signer with the snapshot key, asks it before the lock, and restores the seed", async () => {
+    useProvider();
+    await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice({ mode: "nip07" });
     const lockHeld: boolean[] = [];
     setExtension(async () => {
@@ -367,7 +338,6 @@ describe("the restore rule on a device with secrets", () => {
     });
 
     const pending = await readPasskeyRestore();
-    expect(pending.view.restoresNostrKey).toBe(false);
     await applyPasskeyRestore(pending);
 
     // The extension can wait for the user, so the restore asks it outside the lock.
@@ -377,8 +347,10 @@ describe("the restore rule on a device with secrets", () => {
       nsecSecret: null,
     });
     expect(useWalletStore.getState().mnemonic).toBe(SEED_1);
-    // This device holds no copy of the key, so the record claims the seed only.
-    expect(storedRecord()!.vault).toMatchObject({ nostrPublicKey: null, walletId: WALLET_1 });
+    expect(storedRecord()!.passkeys[0]).toMatchObject({
+      nostrPublicKey: PUBLIC_KEY,
+      walletId: WALLET_1,
+    });
   });
 
   it.each([
@@ -387,8 +359,8 @@ describe("the restore rule on a device with secrets", () => {
   ] as const)(
     "refuses when the NIP-07 extension gives %s at the confirmation",
     async (_name, getPublicKey, code) => {
-      const provider = useProvider();
-      await saveVault(provider, { nsec: NSEC, mnemonic: SEED_1 }, ["nostr-key", "seed"]);
+      useProvider();
+      await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
       await newDevice({ mode: "nip07" });
       setExtension(getPublicKey);
       const pending = await readPasskeyRestore();
@@ -403,9 +375,9 @@ describe("the restore rule on a device with secrets", () => {
 });
 
 describe("restore failures", () => {
-  it("shows no backup for a passkey without a release 9 wrap, such as a release 8 passkey", async () => {
+  it("shows no backup for a passkey without a snapshot", async () => {
     const provider = useProvider();
-    // A passkey that the provider holds, with no wrap document of this design.
+    // A passkey that the provider holds, with no snapshot of this design.
     await provider.fake.credentials.create({
       publicKey: {
         rp: { id: "localhost", name: "bitCaster" },
@@ -423,91 +395,26 @@ describe("restore failures", () => {
     expect(bench.engine.count("PUT")).toBe(0);
   });
 
-  it.each(["a tombstone", "a document of another key", "another version"] as const)(
-    "shows no backup when the wrap is %s",
-    async (damage) => {
+  it.each(["invalid-snapshot", "snapshot-version", "no-backup"])(
+    "changes nothing on %s",
+    async (kind) => {
       const provider = useProvider();
-      const saved = await saveVault(provider, { nsec: NSEC }, ["nostr-key"]);
+      await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
       await newDevice();
-      const locator = wrapLocatorOf(provider, saved.credentialId);
-      const row = bench.engine.rows.get(locator)!;
-      switch (damage) {
-        case "a tombstone":
-          bench.engine.rows.set(locator, { version: row.version + 1, document: null });
-          break;
-        case "a document of another key":
-          // An AEAD failure, as after a provider changed the PRF output.
-          bench.engine.rows.set(locator, {
-            version: row.version,
-            document: sealPasskeyWrap({
-              keys: derivePasskeyWrapKeys(new Uint8Array(32).fill(9), REALM),
-              vaultKey: hexToBytes(saved.vaultKey),
-              writtenVersion: row.version,
-            }),
-          });
-          break;
-        case "another version":
-          // The engine serves the document at a version that it was not written for.
-          bench.engine.rows.set(locator, { version: row.version + 1, document: row.document });
-          break;
-      }
-
-      const refused = await rejection(readPasskeyRestore());
-
-      expect(passkeyFailure("restore", refused).code).toBe("PK-restore-no-backup");
-      expect(storedRecord()).toBeNull();
-    },
-  );
-
-  // The wrap opened, so a backup existed: the user needs the written phrase and key.
-  it.each(["a document of another key", "another version", "a tombstone", "no row"] as const)(
-    "shows that the backup is not available when the wrap opens and the vault is %s",
-    async (damage) => {
-      const provider = useProvider();
-      const saved = await saveVault(provider, { nsec: NSEC }, ["nostr-key"]);
-      await newDevice();
-      const locator = vaultLocatorOf(saved.vaultKey);
-      const row = bench.engine.rows.get(locator)!;
-      switch (damage) {
-        case "a document of another key":
-          bench.engine.rows.set(locator, {
-            version: row.version,
-            document: sealPasskeyVault({
-              keys: derivePasskeyVaultKeys(new Uint8Array(32).fill(9), REALM),
-              content: {
-                nostrSecretKey: hexToBytes(NSEC_HEX),
-                recoveryEntropy: null,
-                writtenAtSeconds: NOW_MS / 1000,
-                passkeys: [
-                  { credentialId: Uint8Array.of(1), label: "x", day: 1, backupEligible: true },
-                ],
-              },
-              writtenVersion: row.version,
-            }),
-          });
-          break;
-        case "another version":
-          bench.engine.rows.set(locator, { version: row.version + 1, document: row.document });
-          break;
-        case "a tombstone":
-          bench.engine.rows.set(locator, { version: row.version + 1, document: null });
-          break;
-        case "no row":
-          bench.engine.rows.delete(locator);
-          break;
-      }
       const before = secretsNow();
-
-      const refused = await rejection(readPasskeyRestore());
-
-      expect(passkeyFailure("restore", refused).code).toBe("PK-restore-vault-unavailable");
+      const row = [...bench.engine.rows.values()][0]!;
+      if (kind === "invalid-snapshot") row.document![21] ^= 1;
+      else if (kind === "snapshot-version") row.version++;
+      else row.document = null;
+      expect(passkeyFailure("restore", await rejection(readPasskeyRestore())).kind).toBe(kind);
       expect(secretsNow()).toEqual(before);
+      expect(provider.assertions.at(-1)!.prfOutput).toEqual(new Uint8Array(32));
     },
   );
 
   it("treats a closed prompt as a notice and writes nothing", async () => {
     const provider = useProvider();
-    await saveVault(provider, { nsec: NSEC }, ["nostr-key"]);
+    await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice();
     provider.fake.rejectNext("get", new DOMException("closed", "NotAllowedError"));
 
@@ -521,7 +428,7 @@ describe("restore failures", () => {
 
   it("refuses a provider without PRF and writes nothing", async () => {
     const saver = useProvider();
-    await saveVault(saver, { nsec: NSEC }, ["nostr-key"]);
+    await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice();
     // The same passkey, in a provider that gives no PRF result.
     const provider = useProvider(new FakePasskeyAuthenticator({ prf: false }));
@@ -534,61 +441,9 @@ describe("restore failures", () => {
     expect(storedRecord()).toBeNull();
   });
 
-  it("zeroes the wrap keys after a success and after each later failure, and shows no secret", async () => {
-    const provider = useProvider();
-    const saved = await saveVault(provider, { nsec: NSEC, mnemonic: SEED_1 }, [
-      "nostr-key",
-      "seed",
-    ]);
-    await newDevice({ nsec: OTHER_NSEC });
-    const prfOutput = provider.fake.prfOutput(saved.credentialId, PRF_INPUT);
-    const wrapKeys = derivePasskeyWrapKeys(prfOutput, REALM);
-    const secrets = [
-      prfOutput,
-      wrapKeys.wrappingKey,
-      wrapKeys.locatorSecretKey,
-      hexToBytes(saved.vaultKey),
-      hexToBytes(NSEC_HEX),
-      hexToBytes(SEED_1_ENTROPY),
-    ].map(bytesToHex);
-    const shown = (error: unknown) =>
-      `${String(error)}\n${(error as Error).stack ?? ""}\n${inspect(error)}`;
-    const failures: unknown[] = [];
-
-    // A refusal by the restore rule, after both reads.
-    failures.push(await rejection(readPasskeyRestore()));
-    await newDevice();
-    // A vault read that gets no response, after the wrap opened.
-    const vaultLocator = vaultLocatorOf(saved.vaultKey);
-    bench.engine.onRequest = (request) => {
-      if (request.headers["x-recovery-index-key"] === vaultLocator) {
-        bench.engine.interruptions.push(() => Promise.reject(new TypeError("fetch failed")));
-      }
-    };
-    failures.push(await rejection(readPasskeyRestore()));
-    bench.engine.onRequest = null;
-    const pending = await readPasskeyRestore();
-    expect(inspect(pending)).not.toContain(NSEC_HEX);
-    await applyPasskeyRestore(pending);
-
-    expect(failures.map((error) => passkeyFailure("restore", error).code)).toEqual([
-      "PK-restore-device-secret",
-      "PK-restore-network",
-    ]);
-    for (const error of failures) {
-      for (const secret of secrets) expect(shown(error).includes(secret)).toBe(false);
-    }
-    // The confirmation of the save, then three restores.
-    expect(provider.assertions).toHaveLength(4);
-    for (const { wrapKeys: keys } of provider.assertions) {
-      expect(keys.wrappingKey.every((byte) => byte === 0)).toBe(true);
-      expect(keys.locatorSecretKey.every((byte) => byte === 0)).toBe(true);
-    }
-  });
-
-  it("reads both documents outside the secret writer lock and sends no request inside it", async () => {
-    const provider = useProvider();
-    await saveVault(provider, { nsec: NSEC, mnemonic: SEED_1 }, ["nostr-key", "seed"]);
+  it("reads the snapshot outside the secret writer lock and sends no request inside it", async () => {
+    useProvider();
+    await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice();
     const lockHeld: boolean[] = [];
     bench.engine.onRequest = () => lockHeld.push(locks.manager.held(SECRET_WRITER_LOCK_NAME));
@@ -597,12 +452,13 @@ describe("restore failures", () => {
     const reads = lockHeld.length;
     await applyPasskeyRestore(pending);
 
-    expect(reads).toBe(2);
-    expect(lockHeld).toEqual([false, false]);
+    expect(reads).toBe(1);
+    expect(lockHeld).toEqual([false]);
   });
 
   it("leaves the active seed cache intact and zeroes the preview seed on cancel", async () => {
-    await saveVault(useProvider(), { mnemonic: SEED_1 }, ["seed"]);
+    useProvider();
+    await saveSnapshot({ mnemonic: SEED_1 });
     await newDevice();
     browserWalletIdFromMnemonic(SEED_2);
     const derive = vi.mocked(mnemonicToSeedSync).mockClear();
@@ -616,8 +472,8 @@ describe("restore failures", () => {
   });
 
   it("restores nothing from a preview that the user left", async () => {
-    const provider = useProvider();
-    await saveVault(provider, { nsec: NSEC, mnemonic: SEED_1 }, ["nostr-key", "seed"]);
+    useProvider();
+    await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice();
     const pending = await readPasskeyRestore();
 
@@ -632,31 +488,18 @@ describe("restore failures", () => {
 });
 
 describe("two tabs", () => {
-  it.each(["new backup", "last removal", "newer version", "other key"])(
-    "refuses a device vault change after preview (%s) before writing",
-    async (change) => {
-      const saved = await saveVault(useProvider(), { nsec: NSEC }, ["nostr-key"]);
-      const pending = await readPasskeyRestore();
-      if (change === "new backup") await startNewPasskeyBackup();
-      else if (change === "last removal") await removePasskey(saved.credentialId);
-      else {
-        await withSecretWriterLock(async () => {
-          const vault = readPasskeyRecord().vault!;
-          const update =
-            change === "other key" ? { key: "33".repeat(32) } : { version: vault.version + 1 };
-          writePasskeyRecord({ vault: { ...vault, ...update }, pending: null });
-        });
-      }
-      const before = secretsNow();
-      const refused = await rejection(applyPasskeyRestore(pending));
-      expect(passkeyFailure("restore", refused).code).toBe("PK-restore-changed");
-      expect(secretsNow()).toEqual(before);
-    },
-  );
-
+  it("refuses a credential removal between preview and approval", async () => {
+    useProvider();
+    const saved = await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
+    const pending = await readPasskeyRestore();
+    await removePasskey(saved.credentialId);
+    const before = secretsNow();
+    await expect(applyPasskeyRestore(pending)).rejects.toMatchObject({ kind: "changed" });
+    expect(secretsNow()).toEqual(before);
+  });
   it("writes nothing when another tab logged in between the preview and the confirmation", async () => {
-    const provider = useProvider();
-    await saveVault(provider, { nsec: NSEC, mnemonic: SEED_1 }, ["nostr-key", "seed"]);
+    useProvider();
+    await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice();
     const pending = await readPasskeyRestore();
     const otherTab = await openSecretWriterTab();
@@ -674,8 +517,8 @@ describe("two tabs", () => {
   });
 
   it("waits for a secret writer of another tab, then writes nothing over its seed", async () => {
-    const provider = useProvider();
-    await saveVault(provider, { nsec: NSEC, mnemonic: SEED_1 }, ["nostr-key", "seed"]);
+    useProvider();
+    await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice();
     const pending = await readPasskeyRestore();
     // The secret writer lock module of another tab, over the shared lock manager.
@@ -715,112 +558,5 @@ describe("two tabs", () => {
       enterPasskeySeed(SEED_1);
     });
     expect(useWalletStore.getState().mnemonic).toBe(SEED_1);
-  });
-});
-
-describe("the device record after a restore", () => {
-  it("takes the stored vault version, so that a vault row lost later is never a new vault", async () => {
-    const provider = useProvider();
-    const saved = await saveVault(provider, { nsec: NSEC }, ["nostr-key"]);
-    await newDevice({ mnemonic: SEED_1 });
-    await restore();
-    expect(storedRecord()!.vault.version).toBe(saved.version);
-    const locator = vaultLocatorOf(saved.vaultKey);
-    bench.engine.rows.delete(locator);
-    const writes = bench.engine.count("PUT");
-
-    const failed = await rejection(growPasskeyVault("seed"));
-
-    expect(passkeyFailure("grow", failed).code).toBe("PK-grow-vault-unavailable");
-    expect(bench.engine.count("PUT")).toBe(writes);
-  });
-
-  it("shows Saved with passkey for the restored key, and adds the device seed only by its own click", async () => {
-    const provider = useProvider();
-    const saved = await saveVault(provider, { nsec: NSEC }, ["nostr-key"]);
-    await newDevice({ mnemonic: SEED_1 });
-    const keys = derivePasskeyVaultKeys(hexToBytes(saved.vaultKey), REALM);
-    const vaultStore = () =>
-      new PasskeyVaultStore({ ...bench.storeOptions, keys, vault: "written" }).read();
-
-    await restore();
-
-    // The restore claims only the vault content that it checked, and writes no seed to the vault.
-    expect(storedRecord()!.vault).toMatchObject({ nostrPublicKey: PUBLIC_KEY, walletId: null });
-    expect(saveState("nostr-key")).toBe("saved");
-    expect(saveState("seed")).toBe("grow");
-    expect(await vaultStore()).toMatchObject({
-      version: saved.version,
-      content: { recoveryEntropy: null },
-    });
-    const ceremonies = provider.fake.credentials.get.mock.calls.length;
-
-    await growPasskeyVault("seed");
-
-    expect(provider.fake.credentials.get.mock.calls.length).toBe(ceremonies);
-    const grown = await vaultStore();
-    expect(grown.status === "found" && bytesToHex(grown.content.recoveryEntropy!)).toBe(
-      SEED_1_ENTROPY,
-    );
-    expect(storedRecord()!.vault).toMatchObject({
-      key: saved.vaultKey,
-      version: saved.version + 1,
-      walletId: WALLET_1,
-    });
-    expect(saveState("seed")).toBe("saved");
-  });
-
-  it("takes the newer version of the vault of this device at a second restore", async () => {
-    const provider = useProvider();
-    const saved = await saveVault(provider, { nsec: NSEC }, ["nostr-key"]);
-    await newDevice();
-    await restore();
-    // Another device adds its seed to the vault.
-    const keys = derivePasskeyVaultKeys(hexToBytes(saved.vaultKey), REALM);
-    const current = await new PasskeyVaultStore({
-      ...bench.storeOptions,
-      keys,
-      vault: "written",
-    }).read();
-    if (current.status !== "found") throw new Error("the vault is absent");
-    bench.engine.rows.set(vaultLocatorOf(saved.vaultKey), {
-      version: saved.version + 1,
-      document: sealPasskeyVault({
-        keys,
-        content: { ...current.content, recoveryEntropy: hexToBytes(SEED_1_ENTROPY) },
-        writtenVersion: saved.version + 1,
-      }),
-    });
-
-    await restore();
-
-    expect(useWalletStore.getState().mnemonic).toBe(SEED_1);
-    expect(storedRecord()!.vault).toMatchObject({
-      key: saved.vaultKey,
-      version: saved.version + 1,
-      nostrPublicKey: PUBLIC_KEY,
-      walletId: WALLET_1,
-    });
-  });
-
-  it("keeps the own vault of this device at a restore from a passkey of another vault", async () => {
-    // The first vault holds the key and the seed.
-    const first = useProvider();
-    const other = await saveVault(first, { nsec: NSEC, mnemonic: SEED_1 }, ["nostr-key", "seed"]);
-    // This device saved its key in its own vault with a second provider.
-    await newDevice({ nsec: NSEC });
-    const second = useProvider(new FakePasskeyAuthenticator());
-    const own = await saveVault(second, { nsec: NSEC }, ["nostr-key"]);
-    const record = storedRecord();
-    // The first provider gives its passkey at the restore.
-    useProvider(first.fake);
-
-    await restore();
-
-    expect(own.vaultKey).not.toBe(other.vaultKey);
-    expect(useWalletStore.getState().mnemonic).toBe(SEED_1);
-    expect(storedRecord()).toEqual(record);
-    expect(saveState("nostr-key")).toBe("saved");
-    expect(saveState("seed")).toBe("grow");
   });
 });

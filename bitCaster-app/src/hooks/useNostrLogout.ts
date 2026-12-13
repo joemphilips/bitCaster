@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { useSettingsStore } from "@/stores/settings";
 import { useToastStore } from "@/stores/toast";
-import { disconnectNostrIdentity, nostrLogoutNeedsBackupConfirmation } from "@/lib/identityOps";
-import { hasLocalOrdersInProgress } from "@/lib/nostrLogoutGuard";
+import { disconnectNostrIdentity } from "@/lib/identityOps";
+import { hasLocalOrdersInProgress, nostrLogoutBlock } from "@/lib/nostrLogoutGuard";
 
 /** The Settings section that connects, backs up, and removes the Nostr identity. */
 export const NOSTR_SETTINGS_PATH = "/settings?category=nostr";
@@ -16,15 +16,14 @@ export function useOpenNostrSettings(): () => void {
   const navigate = useNavigate();
   return useCallback(() => {
     useSettingsStore.getState().openCategory("nostr");
-    navigate(NOSTR_SETTINGS_PATH);
+    navigate(NOSTR_SETTINGS_PATH, { state: { openKeyBackup: true } });
   }, [navigate]);
 }
 
 export interface NostrLogoutConfirmation {
-  /** Orders need this key to finish, so the dialog offers no logout. */
+  setup: boolean;
   ordersInProgress: boolean;
   onBackUp: () => void;
-  onLogout: () => void;
   onDismiss: () => void;
 }
 
@@ -32,14 +31,7 @@ function focusedElement(): HTMLElement | null {
   return document.activeElement instanceof HTMLElement ? document.activeElement : null;
 }
 
-/**
- * Log out of the Nostr identity, or replace it with another one. The wallet
- * does not change. Both remove the stored key, so both use one guard. A
- * local key without a backup asks for confirmation first, because removal
- * deletes it. While orders are in progress, that key cannot be removed: the
- * orders need it to finish. A backed-up key or an extension signer is
- * removed at once, and a later login resumes its orders.
- */
+/** Both logout and replacement must preserve an unfinished setup and an unbacked key. */
 export function useNostrLogout(): {
   /** Focus returns to `returnFocusTo`, or to the focused control, after a dialog. */
   requestLogout: (returnFocusTo?: HTMLElement | null) => void;
@@ -51,7 +43,7 @@ export function useNostrLogout(): {
   confirmation: NostrLogoutConfirmation | null;
 } {
   const openNostrSettings = useOpenNostrSettings();
-  const [dialog, setDialog] = useState<{ ordersInProgress: boolean } | null>(null);
+  const [dialog, setDialog] = useState<{ setup: boolean; ordersInProgress: boolean } | null>(null);
   // Only the latest local read can open or change the dialog.
   const readGeneration = useRef(0);
   // Runs the removal when the guard passes, or reports that it did not.
@@ -83,24 +75,15 @@ export function useNostrLogout(): {
     if (target?.isConnected) target.focus();
   }, [dialog]);
 
-  // Read the stored identity and the local orders at the time of each action.
-  const evaluate = useCallback(
-    async (confirmed: boolean) => {
-      const generation = ++readGeneration.current;
-      if (!nostrLogoutNeedsBackupConfirmation(useSettingsStore.getState())) {
-        finish(true);
-        return;
-      }
-      const ordersInProgress = await hasLocalOrdersInProgress();
-      if (generation !== readGeneration.current) return;
-      if (confirmed && !ordersInProgress) {
-        finish(true);
-        return;
-      }
-      setDialog({ ordersInProgress });
-    },
-    [finish],
-  );
+  const evaluate = useCallback(async () => {
+    const generation = ++readGeneration.current;
+    const block = nostrLogoutBlock(useSettingsStore.getState());
+    if (!block) return finish(true);
+    const ordersInProgress = block === "key" && (await hasLocalOrdersInProgress());
+    if (generation === readGeneration.current) {
+      setDialog({ setup: block === "passkey", ordersInProgress });
+    }
+  }, [finish]);
 
   const start = useCallback(
     (settle: (proceed: boolean) => void, returnFocusTo?: HTMLElement | null) => {
@@ -108,7 +91,7 @@ export function useNostrLogout(): {
       finish(false);
       settleRequest.current = settle;
       returnFocus.current = returnFocusTo ?? focusedElement();
-      void evaluate(false);
+      void evaluate();
     },
     [evaluate, finish],
   );
@@ -132,12 +115,11 @@ export function useNostrLogout(): {
 
   const confirmation: NostrLogoutConfirmation | null = dialog
     ? {
-        ordersInProgress: dialog.ordersInProgress,
+        ...dialog,
         onBackUp: () => {
           finish(false);
           openNostrSettings();
         },
-        onLogout: () => void evaluate(true),
         onDismiss: () => finish(false),
       }
     : null;

@@ -9,15 +9,15 @@ import {
 import {
   passkeyRecordViewSnapshot,
   subscribePasskeyRecord,
-  type PasskeyRecordView,
+  type PasskeyDeviceRecord,
 } from "@/lib/browserPasskeyRecord";
 import { browserPasskeyRuntime, type PasskeyRuntime } from "@/lib/browserPasskeyRuntime";
 import {
   passkeyCardState,
+  passkeyExtensionPublicKey,
   passkeyNostrPublicKey,
   passkeySaveState,
   passkeyWalletId,
-  PasskeyTargetChangedError,
   type PasskeyCardState,
   type PasskeyDeviceSecrets,
   type PasskeySaveState,
@@ -29,8 +29,6 @@ import { useWalletStore } from "@/stores/wallet";
 
 /** A failure that a view shows. It holds no key and no secret. */
 export interface PasskeyFailureView extends PasskeyFailure {
-  /** At "Confirm passkey", the pending passkey targets another vault than this device. */
-  readonly backupChanged?: boolean;
   /** The message of a secret writer lock refusal. Its kind is `internal`. */
   readonly lockMessage?: string | null;
 }
@@ -64,8 +62,13 @@ export function usePasskeyOffer(whileUnknown = false): boolean {
   return runtime !== null && offered;
 }
 
+export function usePendingPasskey() {
+  const snapshot = useSyncExternalStore(subscribePasskeyRecord, passkeyRecordViewSnapshot);
+  return (JSON.parse(snapshot) as PasskeyDeviceRecord).pending;
+}
+
 /** The secrets of this device and the stored record view, as text. */
-function usePasskeyRecordView(): {
+function usePasskeyDeviceRecord(): {
   readonly device: PasskeyDeviceSecrets;
   readonly snapshot: string;
 } {
@@ -83,55 +86,62 @@ function usePasskeyRecordView(): {
 /** The control of one secret, from the device record and the secrets of this device. */
 export function usePasskeySaveState(secret: PasskeySecret): {
   readonly state: PasskeySaveState;
-  /** Each passkey of the vault works only on its own device. */
+  /** Each known passkey works only on its own device. */
   readonly deviceBound: boolean;
 } {
-  const { device, snapshot } = usePasskeyRecordView();
+  const { device, snapshot } = usePasskeyDeviceRecord();
   return useMemo(() => {
-    const view = JSON.parse(snapshot) as PasskeyRecordView;
+    const view = JSON.parse(snapshot) as PasskeyDeviceRecord;
     const state = passkeySaveState(view, device, secret);
     return {
       state,
       deviceBound:
-        state === "saved" && view.vault!.passkeys.every(({ backupEligible }) => !backupEligible),
+        state === "saved" &&
+        passkeyCardState(view, device)!.passkeys.every(
+          (entry) => entry.nostrPublicKey !== device.nostrPublicKey || !entry.backupEligible,
+        ),
     };
   }, [device, secret, snapshot]);
 }
 
 /** The Settings "Passkeys" card of this device, or null when Settings shows no such card. */
 export function usePasskeyCard(): PasskeyCardState | null {
-  const { device, snapshot } = usePasskeyRecordView();
-  return useMemo(
-    () =>
-      browserPasskeyRuntime() === null
-        ? null
-        : passkeyCardState(JSON.parse(snapshot) as PasskeyRecordView, device),
-    [device, snapshot],
-  );
+  const { device, snapshot } = usePasskeyDeviceRecord();
+  const extensionKey = useSettingsStore(passkeyExtensionPublicKey);
+  const offered = usePasskeyOffer();
+  return useMemo(() => {
+    const view = JSON.parse(snapshot) as PasskeyDeviceRecord;
+    const card = passkeyCardState(view, device, extensionKey);
+    return offered || card?.pending || card?.passkeys.length ? card : null;
+  }, [device, snapshot, extensionKey, offered]);
 }
+
+export type PasskeyAction = ReturnType<typeof usePasskeyAction>;
 
 /** One passkey action at a time, with its last failure. */
 export function usePasskeyAction() {
-  const [busy, setBusy] = useState(false);
+  const [running, setRunning] = useState<PasskeyStep | null>(null);
+  const [succeeded, setSucceeded] = useState<PasskeyStep | null>(null);
   const [failure, setFailure] = useState<{ view: PasskeyFailureView; atMs: number } | null>(null);
   const run = useCallback((step: PasskeyStep, start: () => Promise<void>) => {
-    setBusy(true);
+    setRunning(step);
+    setSucceeded(null);
     setFailure(null);
     // The action starts its ceremony in this click task (ADR-058 decision 7).
     void start()
+      .then(() => setSucceeded(step))
       .catch((error: unknown) => {
         setFailure({
           view: {
             ...reportPasskeyFailure(step, error),
-            backupChanged: error instanceof PasskeyTargetChangedError,
             lockMessage: error instanceof SecretWriterLockError ? error.message : null,
           },
           atMs: Date.now(),
         });
       })
-      .finally(() => setBusy(false));
+      .finally(() => setRunning(null));
   }, []);
-  return { busy, failure, run };
+  return { busy: running !== null, running, succeeded, failure, run };
 }
 
 /** The translation key of each failure kind. A save with no secret shows no message. */
@@ -146,10 +156,10 @@ const FAILURE_MESSAGE_KEYS: Record<PasskeyFailureKind, string | null> = {
   "provider-error": "passkey.failure.providerError",
   changed: "passkey.failure.changed",
   "no-secret": null,
-  "other-secret": "passkey.failure.otherSecret",
-  full: "passkey.failure.full",
+  unverified: "passkey.unverified",
+  "snapshot-version": "passkey.failure.snapshotVersion",
+  "invalid-snapshot": "passkey.failure.invalidSnapshot",
   "no-backup": "passkey.failure.noBackup",
-  "vault-unavailable": "passkey.failure.vaultUnavailable",
   "device-secret": "passkey.failure.deviceSecret",
   conflict: "passkey.failure.conflict",
   limit: "passkey.failure.limit",
@@ -173,15 +183,8 @@ export function passkeyFailureText(
       ? i18n.t("passkey.failure.closedConfirmHint")
       : null;
   if (failure.lockMessage) return { message: failure.lockMessage, hint };
-  if (failure.kind === "changed" && failure.backupChanged) {
-    return { message: i18n.t("passkey.failure.changedBackup"), hint };
-  }
-  if (
-    failure.kind === "vault-unavailable" &&
-    (failure.step === "grow" || failure.step === "remove")
-  ) {
-    // The device dropped the vault, so its save control starts a new vault.
-    return { message: i18n.t("passkey.failure.vaultUnavailableGrow"), hint };
+  if (failure.kind === "device-secret" && failure.step === "test") {
+    return { message: i18n.t("passkey.testMismatch"), hint };
   }
   if (failure.kind === "other-credential" && failure.step === "remove") {
     return { message: i18n.t("passkey.failure.otherCredentialRemove"), hint };

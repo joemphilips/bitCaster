@@ -1,5 +1,5 @@
 import { storedTradeNotesEnabled, useSettingsStore } from "@/stores/settings";
-import { useWalletStore } from "@/stores/wallet";
+import { syncStoredSeed, useWalletStore } from "@/stores/wallet";
 import type { NostrSignerMode } from "@/types/settings";
 import { generateSecretKey, nip19 } from "nostr-tools";
 import {
@@ -20,6 +20,8 @@ import {
 } from "./nostrIdentityAttempt";
 import type { NostrIdentityState } from "@/stores/settings";
 import { nsecIdentity } from "./nsecIdentity";
+import i18n from "@/i18n";
+import { nostrLogoutBlock } from "./nostrLogoutGuard";
 import { dropPasskeyBackup } from "./browserPasskeyRecord";
 import {
   SecretWriterLockError,
@@ -95,14 +97,12 @@ export function rehydratePersistedNostrIdentity(): Promise<void> {
   return rehydratePromise;
 }
 
-/**
- * A browser-local key without a backup has no other copy. Removing the
- * identity deletes it, so the user must confirm first.
- */
-export function nostrLogoutNeedsBackupConfirmation(
-  identity: Pick<NostrIdentityState, "nostrSignerMode" | "signerBackupState">,
-): boolean {
-  return identity.nostrSignerMode === "nsec" && identity.signerBackupState === "needs_backup";
+export { nostrLogoutNeedsBackupConfirmation } from "./nostrLogoutGuard";
+
+function identityChangeRefusal(): string | null {
+  const block = nostrLogoutBlock(useSettingsStore.getState());
+  if (!block) return null;
+  return i18n.t(block === "passkey" ? "passkey.finish" : "auth.unbackedKeyLogoutTitle");
 }
 
 /**
@@ -110,14 +110,16 @@ export function nostrLogoutNeedsBackupConfirmation(
  * that this tab shows, this tab loads it and removes nothing.
  */
 export async function disconnectNostrIdentity(): Promise<IdentityActionResult> {
+  const refusal = identityChangeRefusal();
+  if (refusal) return { ok: false, error: refusal };
   const shown = nostrIdentitySecrets(useSettingsStore.getState());
   // Stop signing at once. This also cancels a pending connection attempt.
   disconnectNostrSigner();
   const attempt = captureNostrIdentityAttempt();
   try {
     return await writeIdentity(attempt, shown, async () => {
-      // ADR-058: a logout drops the passkey vault of this device.
-      dropPasskeyBackup();
+      // Disconnecting an extension leaves the wallet-only backups intact.
+      if (useSettingsStore.getState().nostrSignerMode === "nsec") dropPasskeyBackup();
       useSettingsStore.getState().commitNostrIdentity(
         {
           nostrSignerMode: "none",
@@ -166,13 +168,17 @@ async function adoptStoredIdentity(): Promise<IdentityActionResult> {
 let storedIdentityLoads = 0;
 
 /** Load the identity that storage holds into this tab, with its signer. */
-async function reloadStoredIdentity(): Promise<void> {
+export async function reloadStoredIdentity(): Promise<boolean> {
   if ((await loadStoredSecrets(useSettingsStore, nostrIdentitySecrets)) === "changed") {
     storedIdentityLoads += 1;
-    await adoptStoredIdentity();
+    // An extension can wait for the user. Never hold a passkey writer lock for it.
+    const adoption = adoptStoredIdentity();
+    if (useSettingsStore.getState().nostrSignerMode !== "nip07") await adoption;
+    return true;
   } else if (storedTradeNotesEnabled() !== useSettingsStore.getState().tradeNotesEnabled) {
     await useSettingsStore.persist.rehydrate();
   }
+  return false;
 }
 
 let identityGuarded = false;
@@ -209,6 +215,9 @@ async function writeIdentity(
     if ((await syncStoredSecrets(useSettingsStore, nostrIdentitySecrets, shown)) === "changed") {
       return "changed" as const;
     }
+    // Setup can have started in another tab while this writer waited.
+    const refusal = identityChangeRefusal();
+    if (refusal) throw new SecretWriterLockError(refusal);
     return write();
   });
   // An extension signer can ask the user, so it loads after the lock.
@@ -223,7 +232,7 @@ function requireIdentityGuard(): void {
 }
 
 /**
- * Store the Nostr key of a passkey vault on a device with no key (ADR-017
+ * Store the Nostr key of a passkey snapshot on a device with no key (ADR-017
  * "Restore with passkey"). The caller holds the secret writer lock, and it
  * checked the stored identity in the same task. A restored key needs a
  * written backup: it gets `needs_backup` and the provenance of a generated
@@ -303,6 +312,8 @@ async function connectIdentity(
   error: string,
   authorize?: (attempt: NostrIdentityAttempt) => Promise<void>,
 ): Promise<IdentityActionResult> {
+  const refusal = identityChangeRefusal();
+  if (refusal) return { ok: false, error: refusal };
   const loads = storedIdentityLoads;
   const result = await replaceIdentity(install, identity, error, authorize);
   // Another tab stored an identity, and this tab loaded it. Tell the user why the attempt ended.
@@ -352,9 +363,9 @@ async function installIdentity(
     await install(attempt, (nsecSecret, publicKey) => {
       attempt.requireCurrent();
       const previous = useSettingsStore.getState();
-      // ADR-058: a key change drops the passkey vault of this device. A first key adds a secret.
+      // ADR-058: forget metadata for the previous local key.
       if (
-        previous.nostrSignerMode !== "none" &&
+        previous.nostrSignerMode === "nsec" &&
         nostrIdentitySecrets(previous) !== nostrIdentitySecrets({ ...identity, nsecSecret })
       ) {
         dropPasskeyBackup();
@@ -405,28 +416,68 @@ export async function userConnectNsecIdentity(
 }
 
 export async function createGeneratedNostrIdentity(): Promise<IdentityActionResult> {
-  return connectIdentity(
-    (attempt, onCommit) =>
-      loginWithNsec(nip19.nsecEncode(generateSecretKey()), { attempt, onCommit }),
+  const { nostrSignerMode, signerSource } = useSettingsStore.getState();
+  if (nostrSignerMode === "nip07" || signerSource === "user-nsec") return { ok: false };
+  let createdWallet = false;
+  let failedAttempt: NostrIdentityAttempt | undefined;
+  const error = "Failed to create Nostr key";
+  const result = await connectIdentity(
+    async (attempt, onCommit) => {
+      await syncStoredSeed();
+      attempt.requireCurrent();
+      return loginWithNsec(nip19.nsecEncode(generateSecretKey()), {
+        attempt,
+        onCommit(nsec, publicKey) {
+          // Write both secrets synchronously so the key backup dialog opens first.
+          const wallet = useWalletStore.getState();
+          const previous = useSettingsStore.getState();
+          try {
+            if (!wallet.mnemonic) {
+              wallet.generateMnemonic({ setupComplete: true });
+              createdWallet = true;
+            }
+            onCommit(nsec, publicKey);
+          } catch (cause) {
+            // NDK installs before commit, and Zustand changes memory before storage.
+            disconnectNostrSigner();
+            failedAttempt = captureNostrIdentityAttempt();
+            useSettingsStore.setState({
+              ...previous,
+              signerPublicKey: null,
+              signerConnectionStatus: "disconnected",
+            });
+            throw cause;
+          }
+        },
+      });
+    },
     {
       nostrSignerMode: "nsec",
       signerSource: "implicit-generated",
       signerBackupState: "needs_backup",
     },
-    "Failed to create Nostr key",
+    error,
   );
+  if (createdWallet) void useWalletStore.getState().registerDefaultMint();
+  if (failedAttempt?.isCurrent()) {
+    await rehydrateNostrSigner(failedAttempt);
+    return { ok: false, error };
+  }
+  return result;
 }
 
 export async function createImplicitWalletAndNostrIdentity(): Promise<IdentityActionResult> {
+  const { nostrSignerMode, signerSource } = useSettingsStore.getState();
+  if (nostrSignerMode === "none") return createGeneratedNostrIdentity();
   const wallet = useWalletStore.getState();
+  // A local account created in the login dialog already started mint registration.
+  if (signerSource === "implicit-generated" && wallet.setupComplete && wallet.mnemonic) {
+    return { ok: true };
+  }
   const attempt = captureNostrIdentityAttempt();
   try {
     await wallet.ensureImplicitWallet();
     if (!attempt.isCurrent()) return { ok: false, superseded: true };
-    if (useSettingsStore.getState().nostrSignerMode === "none") {
-      const result = await createGeneratedNostrIdentity();
-      if (!result.ok) return result;
-    }
     return { ok: true };
   } catch (err) {
     return {
