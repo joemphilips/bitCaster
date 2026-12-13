@@ -43,8 +43,8 @@ const SEED =
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
 /** The ADR-058 failure table, written out so that the test does not reuse the locale files. */
-const MESSAGES: Record<Exclude<PasskeyFailureKind, "no-secret">, readonly [string, string]> = {
-  closed: ["The passkey prompt closed.", "パスキーの画面が閉じました。"],
+type VisibleFailure = Exclude<PasskeyFailureKind, "no-secret" | "closed">;
+const MESSAGES: Record<VisibleFailure, readonly [string, string]> = {
   "already-saved": [
     "This passkey provider already holds a bitCaster passkey for this account. Choose another provider.",
     "このパスキーのプロバイダーには、このアカウントのbitCasterパスキーがすでにあります。別のプロバイダーを選んでください。",
@@ -308,9 +308,10 @@ describe.each([
       vi.spyOn(console, "warn").mockImplementation(() => undefined);
       fake.rejectNext("get", new DOMException("Closed", "NotAllowedError"));
       fireEvent.click(await button(test));
-      expect(await screen.findByText("PK-test-closed-NotAllowedError")).toBeVisible();
+      await waitFor(() => expect(screen.getByRole("button", { name: test })).toBeEnabled());
+      expect(screen.queryByText(/PK-test-/)).toBeNull();
       expect(screen.queryByText(passed)).toBeNull();
-      expect(await screen.findByText(MESSAGES.closed[language === "en" ? 0 : 1])).toBeVisible();
+      expect(screen.queryByRole("status")).toBeNull();
       fireEvent.click(await button(remove));
       await waitFor(() => expect(engine.count("DELETE")).toBe(1));
     });
@@ -406,25 +407,24 @@ describe("PasskeySaveButton", () => {
     expect(await screen.findByText("This passkey works only on this device")).toBeVisible();
   });
 
-  it("shows a closed prompt as a notice with its code, and writes only the code to the console", async () => {
+  it("silently re-enables save after cancellation and logs only the code", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     await setDevice({ nsec: NSEC, mnemonic: SEED });
-    fake.rejectNext("create", new DOMException("The user closed it.", "NotAllowedError"));
+    fake.rejectNext("create", new DOMException("The user closed it.", "AbortError"));
     render(<SecretBackupDialogs />);
 
     fireEvent.click(await button("Also save with passkey"));
 
-    const notice = await screen.findByRole("status");
-    expect(notice).toHaveTextContent("The passkey prompt closed.");
-    expect(notice).toHaveTextContent("PK-create-closed-NotAllowedError");
+    await waitFor(() => expect(warn).toHaveBeenCalledOnce());
+    expect(await button("Also save with passkey")).toBeEnabled();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByText(/PK-create-/)).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(warn.mock.calls).toEqual([
-      ["passkey action failed", "PK-create-closed-NotAllowedError"],
-    ]);
+    expect(warn.mock.calls).toEqual([["passkey action failed", "PK-create-closed-AbortError"]]);
     expect(localStorage.getItem(PASSKEY_RECORD_STORAGE_KEY)).toBeNull();
   });
 
-  it("keeps Save backup after a closed confirmation and adds the provider hint", async () => {
+  it("returns to the pending backup after a closed confirmation", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     await setDevice({ nsec: NSEC, mnemonic: SEED });
     render(<SecretBackupDialogs />);
@@ -433,14 +433,10 @@ describe("PasskeySaveButton", () => {
 
     fireEvent.click(await button("Save backup"));
 
-    const notice = await screen.findByRole("status");
-    expect(notice).toHaveTextContent(
-      "The passkey prompt closed. Try again or cancel setup and use another provider.",
-    );
-    expect(notice).toHaveTextContent("PK-confirm-closed-NotAllowedError");
-    expect(screen.getByText("Your passkey was created.")).toBeVisible();
-    expect(screen.queryByText(/Your backup is not saved yet/)).toBeNull();
     expect(await button("Save backup")).toBeEnabled();
+    expect(screen.getByText(/Your backup is not saved yet/)).toBeVisible();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByText(/PK-confirm-|another provider/)).toBeNull();
   });
 
   it("shows an error style for a refused passkey", async () => {
@@ -483,7 +479,7 @@ describe("PasskeySaveButton", () => {
 });
 
 describe("passkey failure messages", () => {
-  it.each(Object.keys(MESSAGES) as Exclude<PasskeyFailureKind, "no-secret">[])(
+  it.each(Object.keys(MESSAGES) as VisibleFailure[])(
     "gives %s its message in English and Japanese",
     async (kind) => {
       const value =
@@ -502,9 +498,10 @@ describe("passkey failure messages", () => {
 
   it("covers every failure kind, and hides the button for no secret", () => {
     expect(Object.keys(MESSAGES).sort()).toEqual(
-      PASSKEY_FAILURE_KINDS.filter((kind) => kind !== "no-secret").sort(),
+      PASSKEY_FAILURE_KINDS.filter((kind) => kind !== "no-secret" && kind !== "closed").sort(),
     );
     expect(passkeyFailureText(failure("no-secret"), NOW_MS).message).toBeNull();
+    expect(passkeyFailureText(failure("closed"), NOW_MS).message).toBeNull();
   });
 
   it("asks for the passkey of the row at a removal with another passkey", async () => {
@@ -712,7 +709,7 @@ describe("Passkeys card", () => {
     expect(storedRecord()).toEqual({ v: 1, passkeys: [], pending: null });
   });
 
-  it("shows a closed prompt at Remove as a notice with its code, and keeps the passkey", async () => {
+  it("silently keeps the passkey when Remove is canceled", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     await setDevice({ nsec: NSEC, mnemonic: SEED });
     await startPasskeyEnrollment();
@@ -722,9 +719,9 @@ describe("Passkeys card", () => {
 
     fireEvent.click(await button("Remove"));
 
-    const notice = await screen.findByRole("status");
-    expect(notice).toHaveTextContent("The passkey prompt closed.");
-    expect(notice).toHaveTextContent("PK-remove-closed-NotAllowedError");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Remove" })).toBeEnabled());
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByText(/PK-remove-/)).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(within(await card()).getAllByRole("listitem")).toHaveLength(1);
   });

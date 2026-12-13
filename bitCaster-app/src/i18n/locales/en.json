@@ -1171,7 +1171,7 @@
     "saved": "Saved with passkey",
     "deviceBound": "This passkey works only on this device",
     "helpLabel": "About passkey backup",
-    "help": "A passkey encrypts a copy of your seed phrase and any local Nostr key. bitCaster cannot read it.",
+    "help": "You can save an encrypted copy of your seed phrase and Nostr key with a passkey. bitCaster cannot read it.",
     "test": "Test restore",
     "testPassed": "Restore test passed.",
     "testMismatch": "This backup does not match your current account.",
@@ -1187,8 +1187,6 @@
       "createdAt": "Created"
     },
     "failure": {
-      "closed": "The passkey prompt closed.",
-      "closedConfirmHint": "Try again or cancel setup and use another provider.",
       "alreadySaved": "This passkey provider already holds a bitCaster passkey for this account. Choose another provider.",
       "notSupported": "Passkeys are not available in this browser.",
       "noPrf": "This passkey provider cannot protect a backup. Use another provider.",

@@ -5,19 +5,36 @@ interface SeedWordGridProps {
   words: string[];
   onChange: (words: string[]) => void;
   disabled?: boolean;
-  error?: string | null;
+  invalidWords: boolean[];
+  valid: boolean;
 }
 
-/** Presentation only. The caller validates the complete phrase before import. */
-export function SeedWordGrid({ words, onChange, disabled, error }: SeedWordGridProps) {
+export function SeedWordGrid({
+  words,
+  onChange,
+  disabled,
+  invalidWords,
+  valid,
+}: SeedWordGridProps) {
   const { t } = useTranslation();
   const inputs = useRef<Array<HTMLInputElement | null>>([]);
   const [pasteError, setPasteError] = useState(false);
-  const message = pasteError ? t("wallet.seedphraseWordCountError") : error;
-  const enter = (index: number, value: string) => {
+  const [checked, setChecked] = useState<boolean[]>([]);
+  const wordErrors = invalidWords.map((bad, i) => bad && checked[i]);
+  const phraseError = !valid && words.some(Boolean) && !invalidWords.some(Boolean);
+  const checksumError = phraseError && words.every(Boolean);
+  const message =
+    pasteError || phraseError
+      ? t(checksumError ? "wallet.seedphraseChecksumError" : "wallet.seedphraseWordCountError")
+      : null;
+  const enter = (index: number, value: string, pasted = false) => {
+    if (pasted && /\s/.test(value.trim())) {
+      value = value.replace(/(^|\s)\(?\d+[.)、:：-]?/g, " ");
+    }
     const parts = value.trim().toLowerCase().split(/\s+/).filter(Boolean);
     setPasteError(false);
     if (parts.length === 12 || parts.length === 24) {
+      setChecked(parts.map(() => true));
       onChange(parts);
       return;
     }
@@ -29,6 +46,7 @@ export function SeedWordGrid({ words, onChange, disabled, error }: SeedWordGridP
     }
     const next = [...words];
     next.splice(index, Math.max(1, parts.length), ...(parts.length ? parts : [""]));
+    setChecked(next.map((_, i) => (i >= index && i < index + parts.length ? pasted : checked[i])));
     onChange(next);
   };
   return (
@@ -61,13 +79,20 @@ export function SeedWordGrid({ words, onChange, disabled, error }: SeedWordGridP
               }}
               id={index === 0 ? "wallet-seed-phrase" : `wallet-seed-word-${index + 1}`}
               aria-label={t("wallet.seedWordNumber", { number: index + 1 })}
-              aria-invalid={Boolean(message)}
-              aria-describedby={message ? "wallet-seed-phrase-error" : undefined}
+              aria-invalid={wordErrors[index] || checksumError}
+              aria-describedby={
+                wordErrors[index]
+                  ? `wallet-seed-error-${index + 1}`
+                  : message
+                    ? "wallet-seed-phrase-error"
+                    : undefined
+              }
               value={word}
+              onBlur={() => setChecked(words.map((_, i) => i === index || checked[i]))}
               onChange={(event) => enter(index, event.target.value)}
               onPaste={(event) => {
                 event.preventDefault();
-                enter(index, event.clipboardData.getData("text"));
+                enter(index, event.clipboardData.getData("text"), true);
               }}
               onKeyDown={(event) => {
                 const position = event.currentTarget.selectionStart;
@@ -82,8 +107,17 @@ export function SeedWordGrid({ words, onChange, disabled, error }: SeedWordGridP
               autoComplete="off"
               autoCapitalize="none"
               spellCheck={false}
-              className={`w-full min-w-0 rounded-lg border bg-white px-2 py-2 text-sm text-slate-900 dark:bg-slate-800 dark:text-white ${message ? "border-rose-500" : "border-slate-300 dark:border-slate-700"}`}
+              className={`w-full min-w-0 rounded-lg border bg-white px-2 py-2 text-sm text-slate-900 dark:bg-slate-800 dark:text-white ${wordErrors[index] || checksumError ? "border-rose-500" : "border-slate-300 dark:border-slate-700"}`}
             />
+            {wordErrors[index] && (
+              <span
+                id={`wallet-seed-error-${index + 1}`}
+                role="alert"
+                className="break-words text-rose-600 dark:text-rose-300"
+              >
+                {t("wallet.invalidSeedphraseWord", { word })}
+              </span>
+            )}
           </label>
         ))}
       </div>

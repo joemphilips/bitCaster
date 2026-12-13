@@ -196,7 +196,7 @@ describe("PasskeyRestore", () => {
     expect(useSettingsStore.getState().nsecSecret).toBeNull();
   });
 
-  it("shows a closed prompt as a notice and writes only the code to the console", async () => {
+  it("silently re-enables restore and logs only the code when closed", async () => {
     await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice();
     provider.fake.rejectNext("get", new DOMException("closed", "NotAllowedError"));
@@ -205,9 +205,10 @@ describe("PasskeyRestore", () => {
 
     fireEvent.click(await start());
 
-    const notice = await screen.findByRole("status");
-    expect(notice).toHaveTextContent("The passkey prompt closed.");
-    expect(notice).toHaveTextContent("PK-restore-closed-NotAllowedError");
+    await waitFor(() => expect(warn).toHaveBeenCalledOnce());
+    expect(await start()).toBeEnabled();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByText(/PK-restore-/)).toBeNull();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(warn.mock.calls).toEqual([
       ["passkey action failed", "PK-restore-closed-NotAllowedError"],
@@ -233,13 +234,6 @@ describe("PasskeyRestore", () => {
 
   const FAILURES: readonly (readonly [PasskeyFailureKind, () => Error, string, string, string])[] =
     [
-      [
-        "closed",
-        () => new PasskeyCeremonyError("closed", "NotAllowedError"),
-        "PK-restore-closed-NotAllowedError",
-        "The passkey prompt closed.",
-        "パスキーの画面が閉じました。",
-      ],
       [
         "no-prf",
         () => new PasskeyCeremonyError("no-prf"),
@@ -279,9 +273,8 @@ describe("PasskeyRestore", () => {
 
   it.each(FAILURES)(
     "shows the %s failure in English and Japanese",
-    async (kind, error, code, en, ja) => {
+    async (_kind, error, code, en, ja) => {
       vi.spyOn(console, "warn").mockImplementation(() => undefined);
-      const role = kind === "closed" ? "status" : "alert";
       for (const [language, label, message] of [
         ["en", "Restore with passkey", en],
         ["ja", "パスキーで復元", ja],
@@ -298,7 +291,7 @@ describe("PasskeyRestore", () => {
 
         fireEvent.click(await screen.findByRole("button", { name: label }));
 
-        const shown = await screen.findByRole(role);
+        const shown = await screen.findByRole("alert");
         expect(within(shown).getByText(message)).toBeInTheDocument();
         expect(within(shown).getByText(code)).toBeInTheDocument();
         unmount();

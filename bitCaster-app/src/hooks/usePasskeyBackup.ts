@@ -146,7 +146,7 @@ export function usePasskeyAction() {
 
 /** The translation key of each failure kind. A save with no secret shows no message. */
 const FAILURE_MESSAGE_KEYS: Record<PasskeyFailureKind, string | null> = {
-  closed: "passkey.failure.closed",
+  closed: null,
   "already-saved": "passkey.failure.alreadySaved",
   "not-supported": "passkey.failure.notSupported",
   "no-prf": "passkey.failure.noPrf",
@@ -177,17 +177,13 @@ const FAILURE_MESSAGE_KEYS: Record<PasskeyFailureKind, string | null> = {
 export function passkeyFailureText(
   failure: PasskeyFailureView,
   nowMs: number,
-): { readonly message: string | null; readonly hint: string | null } {
-  const hint =
-    failure.kind === "closed" && failure.step === "confirm"
-      ? i18n.t("passkey.failure.closedConfirmHint")
-      : null;
-  if (failure.lockMessage) return { message: failure.lockMessage, hint };
+): { readonly message: string | null } {
+  if (failure.lockMessage) return { message: failure.lockMessage };
   if (failure.kind === "device-secret" && failure.step === "test") {
-    return { message: i18n.t("passkey.testMismatch"), hint };
+    return { message: i18n.t("passkey.testMismatch") };
   }
   if (failure.kind === "other-credential" && failure.step === "remove") {
-    return { message: i18n.t("passkey.failure.otherCredentialRemove"), hint };
+    return { message: i18n.t("passkey.failure.otherCredentialRemove") };
   }
   if (failure.kind === "limit") {
     const message =
@@ -200,8 +196,8 @@ export function passkeyFailureText(
               hourCycle: "h23",
             }).format(new Date(nowMs + failure.retryAfterMs)),
           });
-    return { message, hint };
+    return { message };
   }
   const key = FAILURE_MESSAGE_KEYS[failure.kind];
-  return { message: key === null ? null : i18n.t(key), hint };
+  return { message: key === null ? null : i18n.t(key) };
 }

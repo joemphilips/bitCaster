@@ -412,7 +412,7 @@ describe("restore failures", () => {
     },
   );
 
-  it("treats a closed prompt as a notice and writes nothing", async () => {
+  it("hides a closed prompt and writes nothing", async () => {
     const provider = useProvider();
     await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice();
@@ -422,7 +422,7 @@ describe("restore failures", () => {
 
     const failure = passkeyFailure("restore", closed);
     expect(failure.code).toBe("PK-restore-closed-NotAllowedError");
-    expect(passkeyFailureStyle(failure.kind)).toBe("notice");
+    expect(passkeyFailureStyle(failure.kind)).toBe("hidden");
     expect(useSettingsStore.getState().nostrSignerMode).toBe("none");
   });
 

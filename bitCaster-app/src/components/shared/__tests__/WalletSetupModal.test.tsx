@@ -35,7 +35,15 @@ describe("WalletSetupModal", () => {
     ).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Replace Wallet" })).toBeDisabled();
 
-    fireEvent.change(screen.getByLabelText("Seed word 1"), { target: { value: validSeedPhrase } });
+    const numbered = validSeedPhrase
+      .split(" ")
+      .map((word, i) => `${i + 1}${i % 2 ? ")" : "."}  ${word}`)
+      .join(" \n\t");
+    fireEvent.paste(screen.getByLabelText("Seed word 9"), {
+      clipboardData: { getData: () => numbered },
+    });
+    expect(screen.getByLabelText("Seed word 1")).toHaveValue("abandon");
+    expect(screen.getByLabelText("Seed word 12")).toHaveValue("about");
     await userEvent.click(screen.getByRole("button", { name: "Replace Wallet" }));
 
     expect(onImportSeed).toHaveBeenCalledWith(validSeedPhrase.split(" "));
@@ -128,8 +136,7 @@ describe("WalletSetupModal", () => {
     fireEvent.change(textarea, { target: { value: "abandon ability able about" } });
 
     expect(screen.getByText(/enter all 12 or 24 seed words/i)).toBeInTheDocument();
-    expect(textarea).toHaveAttribute("aria-invalid", "true");
-    expect(textarea).toHaveClass("border-rose-500");
+    expect(textarea).toHaveAttribute("aria-invalid", "false");
     expect(restoreButton).toBeDisabled();
   });
 
@@ -163,24 +170,35 @@ describe("WalletSetupModal", () => {
     expect(restoreButton).toBeEnabled();
   });
 
-  it("disables seedphrase import and shows the invalid BIP-39 word", async () => {
+  it("checks individual words on blur and clears their errors independently", async () => {
     renderWalletSetupModal();
-
     await userEvent.click(screen.getByRole("button", { name: /import existing wallet/i }));
-    const textarea = screen.getByLabelText("Seed word 1");
+    const first = screen.getByLabelText("Seed word 1");
+    const last = screen.getByLabelText("Seed word 12");
+    fireEvent.change(first, { target: { value: "zzz" } });
+    expect(first).toHaveAttribute("aria-invalid", "false");
+    fireEvent.blur(first);
+    expect(first).toHaveAccessibleDescription("Invalid word: zzz");
+    fireEvent.paste(last, { clipboardData: { getData: () => "123" } });
+    expect(last).toHaveAccessibleDescription("Invalid word: 123");
+    const invalid = validSeedPhrase.replace("abandon", "zzz").replace("about", "xxx");
+    fireEvent.paste(last, { clipboardData: { getData: () => invalid } });
+    expect(screen.getAllByRole("alert")).toHaveLength(2);
+    expect(first).toHaveAccessibleDescription("Invalid word: zzz");
+    expect(last).toHaveAccessibleDescription("Invalid word: xxx");
+    expect(last).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByLabelText("Seed word 2")).toHaveAttribute("aria-invalid", "false");
+    fireEvent.change(first, { target: { value: "abandon" } });
+    expect(first).toHaveAttribute("aria-invalid", "false");
+    expect(screen.getByRole("alert")).toHaveTextContent("Invalid word: xxx");
     const restoreButton = screen.getByRole("button", { name: /restore wallet/i });
-
-    fireEvent.change(textarea, {
-      target: {
-        value:
-          "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon zzzzzzz",
-      },
-    });
-
-    expect(screen.getByText(/invalid word: zzzzzzz/i)).toBeInTheDocument();
-    expect(textarea).toHaveAttribute("aria-invalid", "true");
-    expect(textarea).toHaveClass("border-rose-500");
     expect(restoreButton).toBeDisabled();
+    // The checksum normalizes full-width letters, but the English wordlist rejects them.
+    fireEvent.paste(last, { clipboardData: { getData: () => "ａｂｏｕｔ" } });
+    expect(last).toHaveAttribute("aria-invalid", "true");
+    expect(restoreButton).toBeDisabled();
+    fireEvent.change(last, { target: { value: "about" } });
+    expect(restoreButton).toBeEnabled();
   });
 
   it("enables seedphrase import for valid BIP-39 words and submits normalized words", async () => {

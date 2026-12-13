@@ -32,11 +32,13 @@ export function NostrCreateAccount({
   const offered = usePasskeyOffer();
   const action = usePasskeyAction();
   const pending = usePendingPasskey();
+  const choosing =
+    !installed || (action.failure?.view.kind === "closed" && action.failure.view.step === "create");
   const { state, deviceBound } = usePasskeySaveState("nostr-key");
 
   useEffect(() => {
     if (action.busy) return;
-    if (!installed) {
+    if (choosing) {
       setClosable(true);
       return;
     }
@@ -48,20 +50,13 @@ export function NostrCreateAccount({
       message: deviceBound ? message + " · " + t("passkey.deviceBound") : message,
     });
     onLoggedIn();
-  }, [action.busy, action.succeeded, installed, state, deviceBound, onLoggedIn, setClosable, t]);
+  }, [action.busy, action.succeeded, choosing, state, deviceBound, onLoggedIn, setClosable, t]);
 
   if (installed && !action.busy && action.succeeded && !pending) return null;
-  if (installed && action.running !== "create") {
-    return (
-      <PasskeySetup
-        pending={pending}
-        action={action}
-        onManageKeys={() => {
-          // Reopen the written backups for this account without generating another key.
-          useSettingsStore.setState({ signerBackupDialogShownPubkey: null });
-        }}
-      />
-    );
+  // Creation can install the account before the prompt closes. Reuse it for either choice.
+  const manageKeys = () => useSettingsStore.setState({ signerBackupDialogShownPubkey: null });
+  if (!choosing && action.running !== "create") {
+    return <PasskeySetup pending={pending} action={action} onManageKeys={manageKeys} />;
   }
 
   return (
@@ -76,7 +71,9 @@ export function NostrCreateAccount({
             setFailed(false);
             setClosable(false);
             action.run("create", async () =>
-              startPasskeyEnrollment(preparePasskeyAccount(() => setInstalled(true))),
+              startPasskeyEnrollment(
+                installed ? undefined : preparePasskeyAccount(() => setInstalled(true)),
+              ),
             );
           }}
         >
@@ -93,6 +90,10 @@ export function NostrCreateAccount({
           type="button"
           disabled={busy || action.busy}
           onClick={async () => {
+            if (installed) {
+              manageKeys();
+              return onLoggedIn();
+            }
             const result = await login(createGeneratedNostrIdentity);
             setFailed(!!result && !result.ok);
           }}

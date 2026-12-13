@@ -401,11 +401,11 @@ describe("passkey failures", () => {
     expectNoSecret(failures, secrets);
   });
 
-  it("shows a closed prompt as a notice, never as an error, and hides a save without a secret", () => {
+  it("hides closed prompts and saves without a secret", () => {
     const styles = Object.fromEntries(
       PASSKEY_FAILURE_KINDS.map((kind) => [kind, passkeyFailureStyle(kind)]),
     );
-    expect(styles).toMatchObject({ closed: "notice", "no-secret": "hidden" });
+    expect(styles).toMatchObject({ closed: "hidden", "no-secret": "hidden" });
     const errors = PASSKEY_FAILURE_KINDS.filter(
       (kind) => kind !== "closed" && kind !== "no-secret",
     );

@@ -82,25 +82,18 @@ export function PasskeySaveButton({
   );
 }
 
-/**
- * The message and the code of the last failure of a passkey action (ADR-058
- * decision 8). A closed prompt is a notice, not an error.
- */
+/** The message and code of the last visible passkey failure. */
 export function PasskeyFailureNotice({
   failure,
 }: {
   failure: { readonly view: PasskeyFailureView; readonly atMs: number } | null;
 }) {
   if (failure === null) return null;
-  const style = passkeyFailureStyle(failure.view.kind);
-  const text = passkeyFailureText(failure.view, failure.atMs);
-  if (!text.message || style === "hidden") return null;
+  const { message } = passkeyFailureText(failure.view, failure.atMs);
+  if (!message) return null;
   return (
-    <div
-      role={style === "notice" ? "status" : "alert"}
-      className={`mt-2 text-sm ${style === "notice" ? "text-slate-600 dark:text-slate-300" : "text-red-600 dark:text-red-400"}`}
-    >
-      <p>{text.hint === null ? text.message : `${text.message} ${text.hint}`}</p>
+    <div role="alert" className="mt-2 text-sm text-red-600 dark:text-red-400">
+      <p>{message}</p>
       <p className="mt-0.5 font-mono text-xs opacity-75">{failure.view.code}</p>
     </div>
   );

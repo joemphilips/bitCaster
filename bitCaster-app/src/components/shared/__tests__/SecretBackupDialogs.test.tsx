@@ -144,7 +144,7 @@ describe("SecretBackupDialogs", () => {
 
       const nsec = useSettingsStore.getState().nsecSecret!;
       expect(dialog(KEY_DIALOG)?.textContent?.includes(nsec)).toBe(false);
-      expect(dialog(KEY_DIALOG)).toHaveTextContent("••••");
+      expect(screen.getByText("nsec1••••••••••••")).toBeVisible();
       fireEvent.click(screen.getByRole("button", { name: "Show" }));
       expect(dialog(KEY_DIALOG)?.textContent?.includes(nsec)).toBe(true);
       fireEvent.click(screen.getByRole("button", { name: "Hide" }));
@@ -181,6 +181,7 @@ describe("SecretBackupDialogs", () => {
     });
 
     const words = useWalletStore.getState().mnemonic.split(" ");
+    expect(screen.getByText("••••••••••••")).toBeVisible();
     expect(screen.queryByTestId("seed-word")).toBeNull();
     vi.useFakeTimers();
     fireEvent.click(screen.getByRole("button", { name: "Show" }));
