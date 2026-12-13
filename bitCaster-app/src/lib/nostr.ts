@@ -22,7 +22,7 @@ import NDK, {
 import type { NDKNWCWallet } from "@nostr-dev-kit/ndk-wallet";
 import { decodePrivateNostrSignerKey } from "@bitcaster/client-sdk";
 import { setPendingKormirNsec } from "./kormir";
-import { useSettingsStore } from "@/stores/settings";
+import { clearSignerSession, useSettingsStore } from "@/stores/settings";
 import { requirePersistedSignerPair } from "./persistedWalletSecrets";
 import { DEFAULT_NOSTR_RELAYS, effectiveRelayUrls } from "./relayDefaults";
 import { selectNostrRelayUrls } from "@bitcaster/client-sdk/nostrRelays";
@@ -123,11 +123,7 @@ export function disconnectIncompatibleSigner(paired: string) {
 
 function disconnectChangedSigner() {
   disconnectNostrSigner();
-  useSettingsStore.setState({
-    signerConnectionStatus: "disconnected",
-    signerPublicKey: null,
-    nostrProfile: null,
-  });
+  clearSignerSession();
 }
 
 export function hasInstalledNostrSigner(): boolean {

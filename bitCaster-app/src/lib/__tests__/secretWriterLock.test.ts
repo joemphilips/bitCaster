@@ -351,6 +351,28 @@ describe("two tabs that write secrets", () => {
     expect(first.settings.getState().nsecSecret).toBe(generated);
   });
 
+  it("disconnects a stale extension without overwriting another tab's generated key", async () => {
+    const stale = await openTab();
+    const nostr = await import("../nostr");
+    expect(await stale.identity.userConnectNostrSignerMode("nip07")).toEqual({ ok: true });
+    expect(nostr.hasInstalledNostrSigner()).toBe(true);
+
+    const other = await openTab();
+    expect(await other.identity.disconnectNostrIdentity()).toEqual({ ok: true });
+    expect(await other.identity.createGeneratedNostrIdentity()).toEqual({ ok: true });
+    const saved = localStorage.getItem("bitcaster-settings");
+    const paired = publicKeyOf(stored("bitcaster-settings").nsecSecret);
+
+    // The wallet rehydrates under the writer lock before the settings event arrives.
+    await stale.wallet.getState().ensureImplicitWallet();
+
+    expect(stale.wallet.getState().pairedPubkey).toBe(paired);
+    expect(nostr.hasInstalledNostrSigner()).toBe(false);
+    expect(stale.settings.getState().signerConnectionStatus).toBe("disconnected");
+    expect(stale.settings.getState().signerPublicKey).toBeNull();
+    expect(localStorage.getItem("bitcaster-settings") === saved).toBe(true);
+  });
+
   it("a stale tab that shows one key cannot delete another key by logging out", async () => {
     storeState("bitcaster-settings", {
       nostrSignerMode: "nsec",

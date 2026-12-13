@@ -1,4 +1,4 @@
-import { create } from "zustand";
+import { create, type StateCreator } from "zustand";
 import { persist } from "zustand/middleware";
 import type {
   SettingsCategory,
@@ -137,7 +137,22 @@ export function applyTheme(theme: ThemeOption) {
   }
 }
 
-export const useSettingsStore = create<SettingsStoreState>()(
+function createSettingsStore<P>(
+  initialize: StateCreator<SettingsStoreState, [], [["zustand/persist", P]]>,
+) {
+  // Wallet hydration can invalidate a signer while this tab holds the writer lock
+  // and still has stale settings. Use Zustand's setter before persist wraps it.
+  let clearSignerSession!: () => void;
+  const withSession: typeof initialize = (set, get, api) => {
+    clearSignerSession = () =>
+      set({ signerConnectionStatus: "disconnected", signerPublicKey: null, nostrProfile: null });
+    return initialize(set, get, api);
+  };
+  const useSettingsStore = create<SettingsStoreState>()(withSession);
+  return { useSettingsStore, clearSignerSession };
+}
+
+export const { useSettingsStore, clearSignerSession } = createSettingsStore(
   persist(
     (set) => ({
       activeCategory: "general" as SettingsCategory,
