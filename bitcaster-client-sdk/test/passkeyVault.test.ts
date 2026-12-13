@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createCipheriv } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { chacha20poly1305 } from '@noble/ciphers/chacha.js'
@@ -12,12 +13,17 @@ import {
   PASSKEY_WRAP_DOCUMENT_BYTES,
   PasskeyVaultFormatError,
   createPasskeyVaultKey,
+  derivePasskeyAccountHandle,
+  derivePasskeySnapshotKeys,
   derivePasskeyVaultKeys,
   derivePasskeyWrapKeys,
   openPasskeyVault,
+  openPasskeySnapshot,
   openPasskeyWrap,
   passkeyLocatorKeys,
   passkeyPrfInput,
+  passkeySnapshotPrfInput,
+  sealPasskeySnapshot,
   sealPasskeyVault,
   sealPasskeyWrap,
   type PasskeyVaultContent,
@@ -182,7 +188,7 @@ function refusedDocument(recipe: RefusedDocument): Uint8Array {
 
 function refusal(
   action: () => unknown,
-  document: 'wrap' | 'vault',
+  document: 'wrap' | 'vault' | 'snapshot',
   reason: PasskeyVaultFormatErrorReason,
   name: string = reason,
 ) {
@@ -495,4 +501,165 @@ test('the vault writer refuses content that the reader would refuse', () => {
   assert.throws(() => withPasskey({ day: -1 }), /day/)
   assert.throws(() => withPasskey({ day: 0.5 }), /day/)
   assert.throws(() => withPasskey({ backupEligible: 1 as unknown as boolean }), /backup eligible/)
+})
+
+const realm = 'bitcaster-local'
+const prf = hexToBytes('a1'.repeat(32))
+const snapshot = {
+  recoveryEntropy: hexToBytes('22'.repeat(16)),
+  nostrSecretKey: hexToBytes('11'.repeat(32)),
+  createdAtSeconds: 1_800_000_000,
+}
+const snapshotKey = '24be275f170fe22a7d22200ccd39be01cedbd1bc65b3000c85a4756b4040ab4e'
+const locator = '8dc9694a2b1ba62afdf39b65ae72a446872c46e2839fd16e5d8c69acba5eca12'
+const nonce = hexToBytes('33'.repeat(12))
+const versionFields = '6176016376657201'
+const nsecField = '646e7365635820' + '11'.repeat(32)
+const createdField = '67637265617465641a6b49d200'
+const entropyField = '67656e74726f707950' + '22'.repeat(16)
+const walletMap = 'a4' + versionFields + createdField + entropyField
+
+// Independent Node cipher and explicit CBOR bytes pin the whole envelope, including padding.
+function snapshotDocument(cbor: string) {
+  const header = Buffer.from('BCPKSNP\x01\x01')
+  const plaintext = Buffer.alloc(4096)
+  plaintext.write(cbor, 'hex')
+  const cipher = createCipheriv('chacha20-poly1305', hexToBytes(snapshotKey), nonce)
+  cipher.setAAD(Buffer.concat([header, Buffer.from('\x0fbitcaster-local'), hexToBytes(locator)]))
+  return concatBytes(header, nonce, cipher.update(plaintext), cipher.final(), cipher.getAuthTag())
+}
+
+test('v3 PRF, snapshot keys, stable handles and exact document bytes match independent vectors', () => {
+  assert.deepEqual(
+    passkeySnapshotPrfInput(realm),
+    new TextEncoder().encode('bitcaster/passkey/v3/prf/bitcaster-local'),
+  )
+  const keys = derivePasskeySnapshotKeys(prf, realm)
+  assert.equal(bytesToHex(keys.encryptionKey), snapshotKey)
+  assert.equal(
+    bytesToHex(keys.locatorSecretKey),
+    '98177986f1b8b91de6b693ffbb254e58fb8a7c40a22f2fbe1dec4a7da2cca073',
+  )
+  assert.equal(keys.locatorPublicKey, locator)
+  for (const [content, handle, map, digest] of [
+    [
+      snapshot,
+      '8dd6efcece518e5d0e3b348004ef1ae8896b402e92c47ce45958ef516d988852',
+      'a5' + versionFields + nsecField + createdField + entropyField,
+      'fcb2991318993de48c4df73af01eb31a5da3f6b532c29ffc994735a91bed097f',
+    ],
+    [
+      { ...snapshot, nostrSecretKey: null },
+      '517a3589405d31ae3f9b1da24798a67c39c4e658e8da721876d788d0f13e3f81',
+      walletMap,
+      '0f2b6046c23851d58ed03c7943c9715d44284deeef4bbc694e1501d9d770bd05',
+    ],
+  ] as const) {
+    assert.equal(bytesToHex(derivePasskeyAccountHandle(content, realm)), handle)
+    const document = sealPasskeySnapshot({
+      keys,
+      content,
+      writtenVersion: 1,
+      randomBytes: () => nonce,
+    })
+    assert.equal(document.length, 4133)
+    assert.equal(bytesToHex(sha256(document)), digest)
+    assert.deepEqual(document, snapshotDocument(map))
+    assert.deepEqual(openPasskeySnapshot({ keys, document, storeVersion: 1 }), content)
+  }
+})
+
+test('snapshot domains separate realms, credentials, account types and both secrets', () => {
+  const otherRealm = 'bitcaster-test'
+  const handle = derivePasskeyAccountHandle(snapshot, realm)
+  const later = { ...snapshot, createdAtSeconds: 1 }
+  assert.deepEqual(derivePasskeyAccountHandle(later, realm), handle)
+  assert.notDeepEqual(derivePasskeyAccountHandle(snapshot, otherRealm), handle)
+  for (const change of [
+    { nostrSecretKey: null },
+    { nostrSecretKey: prf },
+    { recoveryEntropy: prf.slice(0, 16) },
+  ]) {
+    assert.notDeepEqual(derivePasskeyAccountHandle({ ...snapshot, ...change }, realm), handle)
+  }
+  const keys = derivePasskeySnapshotKeys(prf, realm)
+  for (const other of [
+    derivePasskeySnapshotKeys(prf, otherRealm),
+    derivePasskeySnapshotKeys(snapshot.nostrSecretKey, realm),
+    derivePasskeyVaultKeys(prf, realm),
+  ]) {
+    assert.notDeepEqual(other.encryptionKey, keys.encryptionKey)
+    assert.notEqual(other.locatorPublicKey, keys.locatorPublicKey)
+  }
+  assert.notEqual(derivePasskeyWrapKeys(prf, realm).locatorPublicKey, keys.locatorPublicKey)
+  for (const invalid of [prf.slice(1), new Uint8Array(32), new Uint8Array(33)]) {
+    assert.throws(() => derivePasskeySnapshotKeys(invalid, realm))
+  }
+  for (const invalid of [
+    { ...snapshot, recoveryEntropy: prf.slice(1) },
+    { ...snapshot, nostrSecretKey: new Uint8Array(32) },
+  ]) {
+    assert.throws(() => derivePasskeyAccountHandle(invalid, realm))
+    assert.throws(() => sealPasskeySnapshot({ keys, content: invalid, writtenVersion: 1 }))
+  }
+})
+
+test('snapshot decoding checks the header, authentication, binding and store version with no v2 fallback', () => {
+  const keys = derivePasskeySnapshotKeys(prf, realm)
+  const document = snapshotDocument(walletMap)
+  const open = (data: Uint8Array) => openPasskeySnapshot({ keys, document: data, storeVersion: 1 })
+  for (const old of [VECTORS.wrapDocuments[0]!, VECTORS.vaultDocuments[0]!]) {
+    refusal(() => open(hexToBytes(old.document)), 'snapshot', 'magic')
+  }
+  for (const [index, reason] of [
+    [7, 'unsupported-version'],
+    [8, 'unsupported-cipher'],
+    [21, 'authentication'],
+    [4132, 'authentication'],
+  ] as const) {
+    const damaged = document.slice()
+    damaged[index] ^= 1
+    refusal(() => open(damaged), 'snapshot', reason)
+  }
+  refusal(() => open(document.slice(1)), 'snapshot', 'magic')
+  refusal(() => open(document.slice(0, -1)), 'snapshot', 'size')
+  refusal(() => open(document.slice().fill(0, 9, 21)), 'snapshot', 'nonce')
+  refusal(
+    () => openPasskeySnapshot({ keys, document, storeVersion: 2 }),
+    'snapshot',
+    'stored-version',
+  )
+  for (const binding of [{ realm: 'other' }, { locatorPublicKey: '00'.repeat(32) }]) {
+    refusal(
+      () => openPasskeySnapshot({ keys: { ...keys, ...binding }, document, storeVersion: 1 }),
+      'snapshot',
+      'authentication',
+    )
+  }
+})
+
+test('authenticated snapshot maps require canonical fields, valid secrets and zero padding', () => {
+  const keys = derivePasskeySnapshotKeys(prf, realm)
+  for (const [cbor, reason] of [
+    [walletMap + '01', 'padding'],
+    [walletMap.replace('617601', '61761801'), 'encoding'],
+    [walletMap.replace('617601', '617602'), 'content'],
+    [walletMap.replace('76657201', '76657200'), 'content'],
+    [walletMap.replace('656e74726f7079', '656e74726f7078'), 'content'],
+    [walletMap.replace('50' + '22'.repeat(16), '4f' + '22'.repeat(15)), 'content'],
+    ['a4' + versionFields + entropyField + createdField, 'encoding'],
+    ['a5' + versionFields + createdField + createdField + entropyField, 'encoding'],
+    ['a4' + versionFields + nsecField + createdField, 'content'],
+    ['a3' + versionFields + entropyField, 'content'],
+    [
+      'a5' + versionFields + '646e7365635820' + '00'.repeat(32) + createdField + entropyField,
+      'content',
+    ],
+  ] as const) {
+    refusal(
+      () => openPasskeySnapshot({ keys, document: snapshotDocument(cbor), storeVersion: 1 }),
+      'snapshot',
+      reason,
+    )
+  }
 })

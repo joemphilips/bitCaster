@@ -17,6 +17,7 @@ import {
 import {
   browserPasskeyEnvironment,
   createPasskeyCeremonies,
+  createPasskeySnapshotCeremonies,
   PASSKEY_FAILURE_KINDS,
   PasskeyActionError,
   PasskeyCeremonyError,
@@ -108,6 +109,131 @@ describe("browserPasskeyEnvironment", () => {
   it("has no environment for a build without a store realm", () => {
     expect(browserPasskeyEnvironment({ DEV: false })).toBeNull();
     expect(browserPasskeyEnvironment({ VITE_RECOVERY_INDEX_REALM: "bitcaster.market" })).toBeNull();
+  });
+});
+
+describe("snapshot ceremonies", () => {
+  const input = new TextEncoder().encode("bitcaster/passkey/v3/prf/bitcaster-local");
+  const registration = {
+    userName: "bitCaster",
+    excludeCredentialIds: [],
+    secrets: {
+      recoveryEntropy: new Uint8Array(16).fill(0x22),
+      nostrSecretKey: new Uint8Array(32).fill(0x11),
+    },
+  };
+
+  function snapshots(provider: Partial<FakePasskeyProvider> = {}) {
+    const fake = new FakePasskeyAuthenticator(provider);
+    const ceremonies = createPasskeySnapshotCeremonies(
+      ENVIRONMENT,
+      fake.credentials,
+      fake.publicKeyCredential,
+    );
+    return { fake, ceremonies };
+  }
+
+  it("uses the stable account handle and returns the creation PRF without another prompt", async () => {
+    const { fake, ceremonies } = snapshots({ prfAtCreate: true, backupEligible: false });
+    const excluded = Uint8Array.of(7);
+    const created = ceremonies.create({ ...registration, excludeCredentialIds: [excluded] });
+    expect(fake.credentials.create).toHaveBeenCalledOnce();
+    const options = fake.credentials.create.mock.calls[0]![0].publicKey!;
+    expect(options).toMatchObject({
+      rp: { id: "localhost" },
+      authenticatorSelection: { residentKey: "required", userVerification: "required" },
+      excludeCredentials: [{ type: "public-key", id: excluded }],
+      extensions: { prf: { eval: { first: input } } },
+    });
+    expect(bytesToHex(options.user.id as Uint8Array)).toBe(
+      "8dd6efcece518e5d0e3b348004ef1ae8896b402e92c47ce45958ef516d988852",
+    );
+    const { credentialId, prfOutput, backupEligible } = await created;
+    expect(backupEligible).toBe(false);
+    expect(prfOutput).toEqual(fake.prfOutput(bytesToHex(credentialId), input));
+    expect(fake.credentials.get).not.toHaveBeenCalled();
+    const restored = await ceremonies.get({ credentialId: null });
+    expect(restored).toEqual({ credentialId, prfOutput, backupEligible });
+    const restore = fake.credentials.get.mock.calls[0]![0].publicKey!;
+    expect(restore.allowCredentials).toBeUndefined();
+    expect(restore.extensions?.prf?.eval?.first).toEqual(input);
+    expect(fake.prfResults).toHaveLength(2);
+    expect(fake.prfResults.every(zeroed)).toBe(true);
+  });
+
+  it("leaves the second ceremony to a separate click and binds it to the new credential", async () => {
+    const { fake, ceremonies } = snapshots();
+    const { credentialId, prfOutput } = await ceremonies.create(registration);
+    expect(prfOutput).toBeNull();
+    expect(fake.credentials.get).not.toHaveBeenCalled();
+    const asserted = ceremonies.get({ credentialId });
+    expect(fake.credentials.get).toHaveBeenCalledOnce();
+    expect(fake.credentials.get.mock.calls[0]![0].publicKey).toMatchObject({
+      allowCredentials: [{ type: "public-key", id: credentialId }],
+      userVerification: "required",
+      extensions: { prf: { eval: { first: input } } },
+    });
+    expect((await asserted).prfOutput).toEqual(fake.prfOutput(bytesToHex(credentialId), input));
+    expect(fake.prfResults.every(zeroed)).toBe(true);
+  });
+
+  it("excludes known credentials and replaces the same handle on re-enrollment", async () => {
+    const { fake, ceremonies } = snapshots();
+    const { credentialId } = await ceremonies.create(registration);
+    await expect(
+      ceremonies.create({ ...registration, excludeCredentialIds: [credentialId] }),
+    ).rejects.toMatchObject({ kind: "already-saved" });
+    await ceremonies.create({ ...registration, userName: "new label" });
+    expect(fake.passkeys.size).toBe(1);
+    expect(fake.passkeys.has(bytesToHex(credentialId))).toBe(false);
+    const other = await ceremonies.create({
+      ...registration,
+      secrets: { ...registration.secrets, nostrSecretKey: null },
+    });
+    expect(fake.passkeys.size).toBe(2);
+    fake.picked = bytesToHex(other.credentialId);
+    fake.ignoresAllowList = true;
+    await expect(ceremonies.get({ credentialId })).rejects.toMatchObject({
+      kind: "other-credential",
+    });
+    expect(fake.prfResults.every(zeroed)).toBe(true);
+  });
+
+  it.each([
+    [{ userVerified: false }, "no-uv"],
+    [{ authenticatorDataBytes: 36 }, "provider-error"],
+    [{ zeroPrf: true }, "no-prf"],
+    [{ prfBytes: 31 }, "no-prf"],
+    [{ prfBytes: 33 }, "no-prf"],
+  ] as const)(
+    "rejects %o on both ceremonies and clears the original output",
+    async (fault, kind) => {
+      const { fake, ceremonies } = snapshots({ prfAtCreate: true, ...fault });
+      await expect(ceremonies.create(registration)).rejects.toMatchObject({ kind });
+      await expect(ceremonies.get({ credentialId: null })).rejects.toMatchObject({ kind });
+      expect(fake.prfResults).toHaveLength(2);
+      expect(fake.prfResults.every(zeroed)).toBe(true);
+    },
+  );
+
+  it("requires UV even without creation PRF and refuses a missing assertion PRF", async () => {
+    await expect(
+      snapshots({ userVerified: false }).ceremonies.create(registration),
+    ).rejects.toMatchObject({ kind: "no-uv" });
+    const { ceremonies } = snapshots({ prf: false });
+    const { credentialId } = await ceremonies.create(registration);
+    await expect(ceremonies.get({ credentialId })).rejects.toMatchObject({ kind: "no-prf" });
+  });
+
+  it("reports cancellation without starting another ceremony", async () => {
+    const { fake, ceremonies } = snapshots();
+    fake.rejectNext("create", new DOMException("cancel", "NotAllowedError"));
+    await expect(ceremonies.create(registration)).rejects.toMatchObject({ kind: "closed" });
+    expect(fake.credentials.get).not.toHaveBeenCalled();
+    const { credentialId } = await ceremonies.create(registration);
+    fake.rejectNext("get", new DOMException("cancel", "AbortError"));
+    await expect(ceremonies.get({ credentialId })).rejects.toMatchObject({ kind: "closed" });
+    expect(fake.credentials.get).toHaveBeenCalledOnce();
   });
 });
 

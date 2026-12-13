@@ -14,10 +14,8 @@ import {
 } from './recoveryIndexDocument.ts'
 
 /**
- * The passkey backup of ADR-058: the keys from a WebAuthn PRF output and from
- * a vault key, and the wrap and vault documents in the ADR-051 envelope. One
- * wrap document for each passkey holds the vault key. One vault document holds
- * the secrets and the passkey list. This module does no I/O.
+ * ADR-058 snapshots and the previous wrap/vault API share only the ADR-051
+ * envelope helpers. The snapshot reader accepts just the snapshot magic.
  */
 
 /** The salt of the wrap keys, and the prefix of the PRF input. */
@@ -44,7 +42,7 @@ const VAULT_FIELDS = ['v', 'ver', 'nsec', 'entropy', 'written', 'passkeys'] as c
 const CBOR_FALSE = 20
 const CBOR_TRUE = 21
 
-export type PasskeyDocument = 'wrap' | 'vault'
+export type PasskeyDocument = 'snapshot' | 'wrap' | 'vault'
 
 interface Envelope {
   readonly document: PasskeyDocument
@@ -79,16 +77,18 @@ export interface PasskeyWrapKeys {
   readonly locatorPublicKey: string
 }
 
-/** The keys of one vault key in one realm. */
-export interface PasskeyVaultKeys {
+/** One snapshot's keys. Clear both secret arrays after the action. */
+export interface PasskeySnapshotKeys {
   readonly realm: string
-  /** The ChaCha20-Poly1305 key of the vault document. */
+  /** The ChaCha20-Poly1305 document key. */
   readonly encryptionKey: Uint8Array
-  /** The BIP340 secret key that signs the store requests of the vault document. */
+  /** The BIP340 secret key that signs store requests. */
   readonly locatorSecretKey: Uint8Array
-  /** The BIP340 x-only public key, 64 lowercase hexadecimal characters. It names the vault document. */
+  /** The BIP340 x-only public key, 64 lowercase hexadecimal characters. */
   readonly locatorPublicKey: string
 }
+
+export type PasskeyVaultKeys = PasskeySnapshotKeys
 
 /** One passkey of a vault. It holds no secret key. */
 export interface PasskeyVaultEntry {
@@ -125,7 +125,7 @@ export type PasskeyVaultFormatErrorReason =
   | 'content'
   | 'stored-version'
 
-/** The reader refused a wrap or vault document. The message never holds a key or a secret. */
+/** The reader refused a document. The message never holds a key or a secret. */
 export class PasskeyVaultFormatError extends Error {
   readonly document: PasskeyDocument
   readonly reason: PasskeyVaultFormatErrorReason
@@ -135,6 +135,144 @@ export class PasskeyVaultFormatError extends Error {
     this.name = 'PasskeyVaultFormatError'
     this.document = document
     this.reason = reason
+  }
+}
+
+export const PASSKEY_SNAPSHOT_DOMAIN = 'bitcaster/passkey/v3'
+export const PASSKEY_SNAPSHOT_MAGIC = 'BCPKSNP'
+const SNAPSHOT: Envelope = {
+  document: 'snapshot',
+  header: envelopeHeader(PASSKEY_SNAPSHOT_MAGIC),
+  plaintextBytesMax: PLAINTEXT_BYTES_MIN,
+}
+const SNAPSHOT_FIELDS = ['v', 'ver', 'nsec', 'created', 'entropy'] as const
+
+export interface PasskeySnapshotSecrets {
+  readonly recoveryEntropy: Uint8Array
+  /** Null for a wallet-only backup, including NIP-07. */
+  readonly nostrSecretKey: Uint8Array | null
+}
+
+export interface PasskeySnapshotContent extends PasskeySnapshotSecrets {
+  /** Unix seconds at registration, unchanged on retry. */
+  readonly createdAtSeconds: number
+}
+
+export function passkeySnapshotPrfInput(realm: string): Uint8Array {
+  requireRealm(realm)
+  return utf8ToBytes(`${PASSKEY_SNAPSHOT_DOMAIN}/prf/${realm}`)
+}
+
+/** The caller owns the PRF output and clears it immediately after derivation. */
+export function derivePasskeySnapshotKeys(
+  prfOutput: Uint8Array,
+  realm: string,
+): PasskeySnapshotKeys {
+  requirePrfOutput(prfOutput)
+  const expand = expander(prfOutput, PASSKEY_SNAPSHOT_DOMAIN, realm)
+  const material = expand('snapshot-locator')
+  try {
+    return Object.freeze({
+      realm,
+      ...passkeyLocatorKeys(material),
+      encryptionKey: expand('snapshot-key'),
+    })
+  } finally {
+    material.fill(0)
+  }
+}
+
+function requireSnapshotSecrets({ recoveryEntropy, nostrSecretKey }: PasskeySnapshotSecrets): void {
+  if (
+    !isRecoveryEntropy(recoveryEntropy) ||
+    (nostrSecretKey !== null && !isNostrSecretKey(nostrSecretKey))
+  ) {
+    throw new PasskeyVaultFormatError('snapshot', 'content')
+  }
+}
+
+/** WebAuthn user.id. The type label fixes whether the final 32 bytes are a Nostr key. */
+export function derivePasskeyAccountHandle(
+  secrets: PasskeySnapshotSecrets,
+  realm: string,
+): Uint8Array {
+  requireSnapshotSecrets(secrets)
+  const { recoveryEntropy, nostrSecretKey } = secrets
+  const material = concatBytes(recoveryEntropy, nostrSecretKey ?? new Uint8Array())
+  try {
+    const expand = expander(material, `${PASSKEY_SNAPSHOT_DOMAIN}/account-handle`, realm)
+    return expand(nostrSecretKey === null ? 'wallet' : 'wallet+nsec')
+  } finally {
+    material.fill(0)
+  }
+}
+
+export function sealPasskeySnapshot(input: {
+  readonly keys: PasskeySnapshotKeys
+  readonly content: PasskeySnapshotContent
+  readonly writtenVersion: number
+  readonly randomBytes?: (length: number) => Uint8Array
+}): Uint8Array {
+  const { keys, content } = input
+  requireSnapshotSecrets(content)
+  const { nostrSecretKey, recoveryEntropy, createdAtSeconds } = content
+  if (!isUnsignedInteger(createdAtSeconds)) throw new PasskeyVaultFormatError('snapshot', 'content')
+  const map = concatBytes(
+    head(5, nostrSecretKey === null ? 4 : 5),
+    text('v'),
+    head(0, 1),
+    text('ver'),
+    head(0, requireVersion(SNAPSHOT, input.writtenVersion)),
+    ...(nostrSecretKey === null ? [] : [text('nsec'), head(2, 32), nostrSecretKey]),
+    text('created'),
+    head(0, createdAtSeconds),
+    text('entropy'),
+    head(2, recoveryEntropy.length),
+    recoveryEntropy,
+  )
+  try {
+    return sealDocument(SNAPSHOT, keys.encryptionKey, keys, map, input.randomBytes)
+  } finally {
+    map.fill(0)
+  }
+}
+
+export function openPasskeySnapshot(input: {
+  readonly keys: PasskeySnapshotKeys
+  readonly document: Uint8Array
+  readonly storeVersion: number
+}): PasskeySnapshotContent {
+  const { keys, document, storeVersion } = input
+  const plaintext = openDocument(SNAPSHOT, keys.encryptionKey, keys, document)
+  try {
+    const fail = (reason: PasskeyVaultFormatErrorReason) =>
+      new PasskeyVaultFormatError('snapshot', reason)
+    const reader = new StrictCborReader(plaintext, fail)
+    const fields: {
+      v?: number
+      ver?: number
+      nsec?: Uint8Array
+      created?: number
+      entropy?: Uint8Array
+    } = {}
+    readMap(SNAPSHOT, reader, SNAPSHOT_FIELDS, (field) => {
+      if (field === 'nsec' || field === 'entropy') fields[field] = reader.byteString()
+      else fields[field] = reader.expect(0)
+    })
+    requirePadding(SNAPSHOT, plaintext, reader.offset)
+    const { v, ver, nsec = null, created, entropy } = fields
+    if (v !== 1 || ver === undefined || ver < 1 || created === undefined || entropy === undefined) {
+      throw fail('content')
+    }
+    requireSnapshotSecrets({ recoveryEntropy: entropy, nostrSecretKey: nsec })
+    if (ver !== storeVersion) throw fail('stored-version')
+    return Object.freeze({
+      recoveryEntropy: entropy.slice(),
+      nostrSecretKey: nsec?.slice() ?? null,
+      createdAtSeconds: created,
+    })
+  } finally {
+    plaintext.fill(0)
   }
 }
 
@@ -150,9 +288,7 @@ export function passkeyPrfInput(realm: string): Uint8Array {
  * label `wrap-locator` gives the wrap locator scalar mod N.
  */
 export function derivePasskeyWrapKeys(prfOutput: Uint8Array, realm: string): PasskeyWrapKeys {
-  if (!(prfOutput instanceof Uint8Array) || prfOutput.length !== 32 || isZero(prfOutput)) {
-    throw new Error('passkey PRF output must be 32 bytes and not zero')
-  }
+  requirePrfOutput(prfOutput)
   const expand = expander(prfOutput, PASSKEY_PRF_DOMAIN, realm)
   return Object.freeze({
     realm,
@@ -480,8 +616,12 @@ function sealDocument(
   }
   const plaintext = new Uint8Array(paddedSize(map.length))
   plaintext.set(map)
-  const sealed = chacha20poly1305(key, nonce, associatedData).encrypt(plaintext)
-  return concatBytes(envelope.header, nonce, sealed)
+  try {
+    const sealed = chacha20poly1305(key, nonce, associatedData).encrypt(plaintext)
+    return concatBytes(envelope.header, nonce, sealed)
+  } finally {
+    plaintext.fill(0)
+  }
 }
 
 /** Check the envelope and decrypt it. The caller decodes the padded plaintext. */
@@ -586,6 +726,17 @@ function requireVersion(envelope: Envelope, value: number): number {
     throw new Error(`passkey ${envelope.document} version is invalid`)
   }
   return value
+}
+
+/** A missing registration output can be retried with get(). A malformed output must fail. */
+export function isValidPasskeyPrfOutput(value: Uint8Array): boolean {
+  return value instanceof Uint8Array && value.length === 32 && !isZero(value)
+}
+
+function requirePrfOutput(prfOutput: Uint8Array): void {
+  if (!isValidPasskeyPrfOutput(prfOutput)) {
+    throw new Error('passkey PRF output must be 32 bytes and not zero')
+  }
 }
 
 function requireVaultKey(value: Uint8Array): void {

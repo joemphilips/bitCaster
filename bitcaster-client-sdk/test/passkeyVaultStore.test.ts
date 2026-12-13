@@ -5,6 +5,8 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
 import {
   PASSKEY_WRAP_DOCUMENT_BYTES,
   PasskeyVaultFormatError,
+  derivePasskeySnapshotKeys,
+  sealPasskeySnapshot,
   derivePasskeyVaultKeys,
   derivePasskeyWrapKeys,
   sealPasskeyVault,
@@ -14,6 +16,7 @@ import {
 } from '../src/passkeyVault.ts'
 import {
   PASSKEY_STORE_RETRY_AFTER_MAX_MS,
+  PasskeySnapshotStore,
   PasskeyVaultStore,
   PasskeyWrapStore,
   type PasskeyStoreOptions,
@@ -93,6 +96,8 @@ function setup(fetchImpl?: (engine: RecoveryIndexFakeEngine) => typeof fetch) {
   }
   return {
     engine,
+    snapshot: (extra: Partial<PasskeyStoreOptions> = {}, keys = SNAPSHOT_KEYS) =>
+      new PasskeySnapshotStore({ ...options, ...extra, keys }),
     wrap: (extra: Partial<PasskeyStoreOptions> = {}) =>
       new PasskeyWrapStore({ ...options, ...extra, keys: WRAP_KEYS }),
     vault: (vault: PasskeyVaultState, extra: Partial<PasskeyStoreOptions> = {}) =>
@@ -505,4 +510,146 @@ test('the stores take only the keys of a store realm and a known vault state', (
   const keys = derivePasskeyWrapKeys(PRF_OUTPUT, 'bitcaster-test')
   assert.throws(() => new PasskeyWrapStore({ ...options, keys }), /realm/)
   assert.throws(() => vault('unknown' as PasskeyVaultState), /vault state/)
+})
+
+const SNAPSHOT_KEYS = derivePasskeySnapshotKeys(PRF_OUTPUT, REALM)
+const SNAPSHOT = { recoveryEntropy: ENTROPY, nostrSecretKey: NSEC, createdAtSeconds: NOW_SECONDS }
+const VERIFIED = { status: 'verified', version: 1 }
+
+test('one signed snapshot per locator, immutable even across retries and removal', async () => {
+  const { engine, snapshot } = setup()
+  const store = snapshot()
+  assert.deepEqual(await store.save(SNAPSHOT), VERIFIED)
+  assert.deepEqual(
+    engine.requests.map((r) => r.method),
+    ['GET', 'PUT', 'GET'],
+  )
+  assert.deepEqual(await store.read(), { status: 'found', version: 1, content: SNAPSHOT })
+  assert.deepEqual(await snapshot().save(SNAPSHOT), VERIFIED)
+  for (const changed of [
+    { nostrSecretKey: null },
+    { nostrSecretKey: OTHER_VAULT_KEY },
+    { recoveryEntropy: NSEC },
+    { createdAtSeconds: NOW_SECONDS + 1 },
+  ]) {
+    assert.deepEqual(await store.save({ ...SNAPSHOT, ...changed }), {
+      status: 'conflict',
+      currentVersion: 1,
+    })
+  }
+  assert.equal(engine.count('PUT'), 1)
+  assert.deepEqual(await store.remove(), { status: 'deleted', version: 2 })
+  const tombstone = { status: 'absent', version: 2 }
+  assert.deepEqual(await snapshot().save(SNAPSHOT), tombstone)
+  assert.deepEqual(await store.remove(), tombstone)
+  assert.equal(engine.count('PUT'), 1)
+  assert.equal(engine.count('DELETE'), 1)
+  for (const { headers, method } of engine.requests) {
+    assert.equal(headers['x-recovery-index-key'], SNAPSHOT_KEYS.locatorPublicKey)
+    if (method === 'PUT') assert.equal(headers['x-recovery-index-expected-version'], '0')
+  }
+})
+
+test('removing one passkey leaves a second snapshot of the same secrets intact', async () => {
+  const { engine, snapshot } = setup()
+  const second = snapshot({}, derivePasskeySnapshotKeys(OTHER_VAULT_KEY, REALM))
+  assert.deepEqual(await snapshot().save(SNAPSHOT), VERIFIED)
+  assert.deepEqual(await second.save(SNAPSHOT), VERIFIED)
+  assert.equal(engine.rows.size, 2)
+  assert.equal((await snapshot().remove()).status, 'deleted')
+  assert.deepEqual(await second.readBack(SNAPSHOT), VERIFIED)
+})
+
+test('snapshot CAS never rebases a write or delete onto a competing version', async () => {
+  const { engine, snapshot } = setup()
+  const store = snapshot()
+  engine.onRequest = ({ method }) => {
+    if (method === 'GET') return
+    const version = method === 'PUT' ? 1 : 2
+    engine.rows.set(SNAPSHOT_KEYS.locatorPublicKey, {
+      version,
+      document: sealPasskeySnapshot({
+        keys: SNAPSHOT_KEYS,
+        content: { ...SNAPSHOT, nostrSecretKey: null },
+        writtenVersion: version,
+      }),
+    })
+  }
+  assert.deepEqual(await store.save(SNAPSHOT), { status: 'conflict', currentVersion: 1 })
+  assert.deepEqual(await store.remove(), { status: 'conflict', currentVersion: 2 })
+  assert.equal(engine.count('PUT'), 1)
+  assert.equal(engine.count('DELETE'), 1)
+})
+
+test('a lost snapshot write reply triggers authenticated read-back before any retry', async () => {
+  const { engine, snapshot } = setup(losingWriteReplies(1))
+  assert.deepEqual(await snapshot().save(SNAPSHOT), VERIFIED)
+  assert.deepEqual(
+    engine.requests.map((r) => r.method),
+    ['GET', 'PUT', 'GET'],
+  )
+  assert.deepEqual(await snapshot().readBack(SNAPSHOT), VERIFIED)
+  assert.equal(engine.count('PUT'), 1)
+})
+
+test('a lost PUT with no stored document stays unverified until an explicit retry', async () => {
+  const { engine, snapshot } = setup()
+  answerWrites(engine, () => {
+    throw new TypeError('fetch failed')
+  })
+  assert.deepEqual(await snapshot().save(SNAPSHOT), { status: 'absent', version: 0 })
+  assert.equal(engine.count('PUT'), 1)
+  assert.deepEqual(await snapshot().save(SNAPSHOT), VERIFIED)
+  assert.deepEqual(
+    engine.requests.map(({ method }) => method),
+    ['GET', 'PUT', 'GET', 'GET', 'PUT', 'GET'],
+  )
+})
+
+test('an interrupted read-back can resume without rewriting the snapshot', async () => {
+  const { engine, snapshot } = setup(losingWriteReplies(1))
+  engine.onRequest = ({ method }) => {
+    if (method === 'GET' && engine.count('PUT') === 1)
+      engine.interruptions.push(() => {
+        throw new TypeError()
+      })
+  }
+  assert.ok(isEngineError(await rejection(snapshot().save(SNAPSHOT)), 'network'))
+  engine.onRequest = null
+  assert.deepEqual(await snapshot().save(SNAPSHOT), VERIFIED)
+  assert.equal(engine.count('PUT'), 1)
+})
+
+test('a wrong version or damaged snapshot is never verified, overwritten or deleted', async () => {
+  const { engine, snapshot } = setup()
+  const store = snapshot()
+  engine.onRequest = ({ method }) => {
+    if (method === 'GET' && engine.count('PUT') === 1)
+      engine.rows.get(SNAPSHOT_KEYS.locatorPublicKey)!.version = 2
+  }
+  assert.equal(formatReason(await rejection(store.save(SNAPSHOT))), 'stored-version')
+  const row = engine.rows.get(SNAPSHOT_KEYS.locatorPublicKey)!
+  row.document![21] ^= 1
+  assert.equal(formatReason(await rejection(store.save(SNAPSHOT))), 'authentication')
+  assert.equal(formatReason(await rejection(store.remove())), 'authentication')
+  assert.equal(engine.count('PUT'), 1)
+  assert.equal(engine.count('DELETE'), 0)
+})
+
+test('snapshot interval retry waits once and uses identical bytes', async () => {
+  const { engine, snapshot } = setup()
+  const waits: number[] = []
+  const store = snapshot({
+    sleep: async (ms) => {
+      waits.push(ms)
+    },
+  })
+  answerWrites(engine, writeIntervalRefusal(), writeIntervalRefusal())
+  assert.ok(isEngineError(await rejection(store.save(SNAPSHOT)), 'limited'))
+  assert.deepEqual(waits, [3000])
+  const puts = engine.requests.filter((r) => r.method === 'PUT')
+  assert.equal(puts.length, 2)
+  assert.deepEqual(puts[0]!.body, puts[1]!.body)
+  assert.deepEqual(await store.save(SNAPSHOT), VERIFIED)
+  assert.notDeepEqual(engine.rows.get(SNAPSHOT_KEYS.locatorPublicKey)!.document, puts[0]!.body)
 })
