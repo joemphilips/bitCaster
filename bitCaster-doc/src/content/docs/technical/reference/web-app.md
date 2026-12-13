@@ -58,17 +58,26 @@ button. That button opens the same dialog.
 If the dialog shows **Continue with Nostr**, select it to use a browser
 extension or a Nostr private key.
 
-**Create account** creates a Nostr private key. If this browser has no
-wallet, the app creates the wallet seed at the same time. An existing
-wallet keeps its seed.
+Select **Create account** and choose a backup method. The app creates a
+Nostr private key. It creates a seed only if this browser has no wallet.
+
+- **Create account with passkey** saves an encrypted copy of the key and
+  recovery phrase without showing them. If the save is incomplete, try
+  again or manage the same key and phrase yourself.
+- **Manage my keys myself** shows the key step first. The phrase step
+  follows even if you select **Later**. You can copy each secret while
+  it is hidden. Select **Show** to read it. This is the only method if
+  the browser reports no passkey or PRF support.
 
 To open an existing [passkey backup](/technical/reference/wallet-recovery/#restore-with-a-passkey),
 select **Restore with passkey**, then **Use passkey**. Your Nostr key remains
-your identity. A passkey cannot create an account. If the backup contains
+your identity. If the backup contains
 only the recovery phrase, you must log in to Nostr separately.
 
 You cannot log out while passkey setup is incomplete. Finish the backup
 or select **Cancel setup**. Then select **Log out** again.
+If you have no written key or verified passkey backup, select **Back up key**.
+**Log out without a backup (dangerous)** removes the local key.
 The wallet stays in this browser.
 
 With a browser extension, you can trade and chat, but you cannot create

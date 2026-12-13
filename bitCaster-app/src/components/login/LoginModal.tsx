@@ -45,7 +45,17 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
   const available = methods.filter((method) => method.isAvailable({ passkeys }));
   const only = available.length === 1 ? available[0] : null;
   const method = only ?? available.find(({ id }) => id === methodId) ?? null;
-  const title = t(method ? method.titleKey : "nav.login");
+  const creating = methodId === "create";
+  const title = t(creating ? "login.nostr.create" : method ? method.titleKey : "nav.login");
+  const heading = (
+    <h2
+      ref={headingRef}
+      tabIndex={-1}
+      className="mb-6 text-left text-2xl font-semibold text-slate-900 outline-none dark:text-white"
+    >
+      {title}
+    </h2>
+  );
 
   // A step change replaces the focused button. Move focus to the new heading.
   useEffect(() => {
@@ -93,7 +103,7 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
             {/* Mobile: a full-screen sheet. Wider screens: a centered card. */}
             <section className="min-h-full w-full bg-white p-6 dark:bg-slate-900 md:min-h-0 md:max-w-md md:rounded-2xl md:border md:border-slate-200 md:shadow-2xl md:dark:border-slate-700">
               <div className="mb-4 flex items-center justify-between">
-                {method && !only ? (
+                {creating || (method && !only) ? (
                   <button
                     type="button"
                     onClick={() => setMethodId(null)}
@@ -116,14 +126,16 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
                   <X className="h-5 w-5" />
                 </button>
               </div>
-              <h2
-                ref={headingRef}
-                tabIndex={-1}
-                className="mb-6 text-2xl font-semibold text-slate-900 outline-none dark:text-white"
-              >
-                {title}
-              </h2>
-              {method ? (
+              {!creating && heading}
+              {creating ? (
+                <NostrCreateAccount
+                  heading={heading}
+                  login={login}
+                  busy={busy}
+                  setClosable={setClosable}
+                  onLoggedIn={onLoggedIn}
+                />
+              ) : method ? (
                 <method.Step login={login} busy={busy} done={done} setClosable={setClosable} />
               ) : (
                 <div className="space-y-3">
@@ -141,8 +153,20 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
                   ))}
                 </div>
               )}
-              {(method === null || only !== null) && (
-                <NostrCreateAccount login={login} busy={busy} />
+              {!creating && (method === null || only !== null) && (
+                <p className="mt-6 flex items-center justify-center gap-1.5 border-t border-slate-200 pt-5 text-sm text-slate-600 dark:border-slate-700 dark:text-slate-400">
+                  {t("login.nostr.noAccount")}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className="font-semibold text-blue-600 hover:underline dark:text-blue-400"
+                    onClick={async () => {
+                      if (await confirmIdentityReplacement()) setMethodId("create");
+                    }}
+                  >
+                    {t("login.nostr.create")}
+                  </button>
+                </p>
               )}
             </section>
           </div>

@@ -1,3 +1,4 @@
+import { passkeyDeviceSecrets, passkeySaveState } from "./browserPasskeyVault";
 import { readPasskeyRecord } from "./browserPasskeyRecord";
 import type { NostrIdentityState } from "@/stores/settings";
 import { browserWalletScopeIdFromMnemonic } from "@/lib/browserWalletProfile";
@@ -6,16 +7,29 @@ import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { db, type BitcasterDB } from "@/stores/proof-db";
 import { useWalletStore } from "@/stores/wallet";
 
-/** A passkey snapshot never replaces the written backup of a local key. */
 export function nostrLogoutNeedsBackupConfirmation(
-  identity: Pick<NostrIdentityState, "nostrSignerMode" | "signerBackupState">,
+  identity: NostrIdentityState,
+  record = readPasskeyRecord(),
+  change: IdentityChange = "logout",
 ): boolean {
-  return identity.nostrSignerMode === "nsec" && identity.signerBackupState !== "confirmed";
+  if (identity.nostrSignerMode !== "nsec" || identity.signerBackupState === "confirmed")
+    return false;
+  if (change === "dangerous") return false;
+  // A passkey permits logout. Replacing a local key still requires a written backup.
+  if (change === "replace" || !record.passkeys.length) return true;
+  const device = passkeyDeviceSecrets({
+    ...identity,
+    mnemonic: useWalletStore.getState().mnemonic,
+  });
+  return passkeySaveState(record, device, "nostr-key") !== "saved";
 }
 
-export function nostrLogoutBlock(identity: NostrIdentityState) {
-  if (readPasskeyRecord().pending) return "passkey";
-  return nostrLogoutNeedsBackupConfirmation(identity) ? "key" : null;
+export type IdentityChange = "replace" | "logout" | "dangerous";
+
+export function nostrLogoutBlock(identity: NostrIdentityState, change: IdentityChange = "logout") {
+  const record = readPasskeyRecord();
+  if (record.pending) return "passkey";
+  return nostrLogoutNeedsBackupConfirmation(identity, record, change) ? "key" : null;
 }
 
 /**

@@ -1,8 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { nip19 } from "nostr-tools";
-import { getPublicKey } from "nostr-tools/pure";
-import { copySecretToClipboard } from "@/lib/secretClipboard";
 import type {
   SettingsProps,
   SettingsCategory,
@@ -14,9 +11,6 @@ import {
   Trash2,
   Plus,
   Eye,
-  Copy,
-  Check,
-  Shield,
   ExternalLink,
   ChevronDown,
   Settings2,
@@ -33,9 +27,8 @@ import { getNotificationPermission } from "@/lib/webNotifications";
 import { getRelayUrlValidationError } from "@/lib/walletOps";
 import { safeHostname } from "@/lib/url";
 import { AddMintForm } from "@/components/shared/AddMintForm";
-import { NativeDialog } from "@/components/shared/NativeDialog";
+import { SecretBackupDialog } from "@/components/shared/SecretBackupDialogs";
 import { MintRemovalPanel, useMintRemoval } from "@/components/shared/MintRemoval";
-import { SeedPhraseWords } from "@/components/shared/SeedPhraseWords";
 import { PasskeySaveButton, PasskeySetup } from "@/components/shared/PasskeySaveButton";
 import { usePasskeyAction, usePasskeyCard } from "@/hooks/usePasskeyBackup";
 import { NostrProfilePanel } from "./NostrProfilePanel";
@@ -167,14 +160,7 @@ export function Settings({
   // portfolio mint selector (P5.2) without duplicating spinner / error
   // state — `onAddMint` resolves only when the underlying wallet store
   // has finished mutating.
-  const [showSeedConfirm, setShowSeedConfirm] = useState(false);
-  const [showSeedPhrase, setShowSeedPhrase] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [showGeneratedNsecConfirm, setShowGeneratedNsecConfirm] = useState(false);
-  const [showGeneratedNsecSecret, setShowGeneratedNsecSecret] = useState(false);
-  const [generatedNsecBlurred, setGeneratedNsecBlurred] = useState(false);
-  const [generatedNsecCopied, setGeneratedNsecCopied] = useState(false);
-  const [generatedNpubCopied, setGeneratedNpubCopied] = useState(false);
+  const [backup, setBackup] = useState<"seed" | "nostr-key" | null>(null);
   const [showAddRelay, setShowAddRelay] = useState(false);
   const [newRelayUrl, setNewRelayUrl] = useState("");
   const [isConnectingNip07, setIsConnectingNip07] = useState(false);
@@ -183,38 +169,11 @@ export function Settings({
   const signerConnected = nostr.connectionStatus === "connected";
   const connectionPending = nostr.connectionStatus === "connecting" || isConnectingNip07;
 
-  const dismissSeedConfirm = useCallback(() => {
-    setShowSeedConfirm(false);
-    setShowSeedPhrase(false);
-    setCopied(false);
-  }, []);
-
-  const dismissGeneratedNsecConfirm = useCallback(() => {
-    setShowGeneratedNsecConfirm(false);
-    setShowGeneratedNsecSecret(false);
-    setGeneratedNsecBlurred(false);
-    setGeneratedNsecCopied(false);
-    setGeneratedNpubCopied(false);
-  }, []);
-
   useEffect(() => {
     if (keyBackupRequest && nostr.canRevealLocalNsec && nostr.signerBackupState !== "confirmed") {
-      setShowGeneratedNsecConfirm(true);
+      setBackup("nostr-key");
     }
   }, [keyBackupRequest, nostr.canRevealLocalNsec, nostr.signerBackupState]);
-
-  useEffect(() => {
-    if (!showGeneratedNsecSecret) return;
-    setGeneratedNsecBlurred(false);
-    const blurTimer = window.setTimeout(() => setGeneratedNsecBlurred(true), 15_000);
-    const hideTimer = window.setTimeout(() => {
-      dismissGeneratedNsecConfirm();
-    }, 60_000);
-    return () => {
-      window.clearTimeout(blurTimer);
-      window.clearTimeout(hideTimer);
-    };
-  }, [dismissGeneratedNsecConfirm, showGeneratedNsecSecret]);
 
   /**
    * Manual retry for the Nostr profile fetch. Even after the persist-
@@ -232,54 +191,12 @@ export function Settings({
     }
   };
 
-  const displaySeedPhrase = seedPhrase ?? "";
-  const hasWallet = Boolean(displaySeedPhrase.trim());
-
+  const hasWallet = Boolean(seedPhrase?.trim());
+  const backupSecret =
+    backup === "seed" ? seedPhrase : nostr.canRevealLocalNsec ? localNsecSecret : null;
   useEffect(() => {
-    if (hasWallet) return;
-    dismissSeedConfirm();
-  }, [dismissSeedConfirm, hasWallet]);
-
-  const handleCopySeed = async () => {
-    if (!(await copySecretToClipboard(displaySeedPhrase))) return;
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
-  /**
-   * Derive the public npub from the generated nsec. The npub is the BIP-340
-   * x-only public key — public-by-design and safe to display unblurred and
-   * copy to the clipboard without the auto-clear protection the secret nsec
-   * needs. Decode nsec → raw 32-byte secret → schnorr/x-only pubkey hex →
-   * npub bech32 (same pattern as MarketHeader / oracleAttestation). Returns
-   * null if the nsec is missing or malformed so the UI can degrade quietly
-   * rather than throw inside render.
-   */
-  const generatedNpub = useMemo(() => {
-    if (!localNsecSecret) return null;
-    try {
-      const decoded = nip19.decode(localNsecSecret);
-      if (decoded.type !== "nsec") return null;
-      const pubkeyHex = getPublicKey(decoded.data);
-      return nip19.npubEncode(pubkeyHex);
-    } catch {
-      return null;
-    }
-  }, [localNsecSecret]);
-
-  const handleCopyGeneratedNpub = () => {
-    if (!generatedNpub) return;
-    // npub is public — plain copy, no clipboard auto-clear needed.
-    void navigator.clipboard.writeText(generatedNpub);
-    setGeneratedNpubCopied(true);
-    window.setTimeout(() => setGeneratedNpubCopied(false), 2_000);
-  };
-
-  const handleCopyGeneratedNsec = async () => {
-    if (!localNsecSecret || !(await copySecretToClipboard(localNsecSecret))) return;
-    setGeneratedNsecCopied(true);
-    window.setTimeout(() => setGeneratedNsecCopied(false), 2_000);
-  };
+    if (!backupSecret) setBackup(null);
+  }, [backupSecret]);
 
   const [notificationPermission, setNotificationPermission] = useState(getNotificationPermission());
 
@@ -576,7 +493,7 @@ export function Settings({
               </div>
             )}
             <button
-              onClick={() => setShowSeedConfirm(true)}
+              onClick={() => setBackup("seed")}
               className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-900 dark:text-white text-sm font-medium transition-colors border border-slate-200 dark:border-slate-600"
             >
               <Eye className="w-4 h-4" />
@@ -735,7 +652,7 @@ export function Settings({
                     </p>
                     <div className="mt-3 flex flex-wrap items-start gap-3">
                       <button
-                        onClick={() => setShowGeneratedNsecConfirm(true)}
+                        onClick={() => setBackup("nostr-key")}
                         className="inline-flex items-center gap-2 rounded-lg bg-amber-600 px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-amber-700"
                       >
                         <Eye className="h-4 w-4" />
@@ -897,222 +814,18 @@ export function Settings({
         </CategoryCard>
       )}
 
-      {/* ── Seed Phrase Confirmation Modal ──────────────────────────────── */}
-      {showSeedConfirm && hasWallet && (
-        <NativeDialog
-          ariaLabel={t("settings.seedBackupDialogLabel")}
-          dismissOnBackdrop={false}
-          onDismiss={dismissSeedConfirm}
-        >
-          {(dismiss) => (
-            <div className="flex min-h-full items-center justify-center p-4">
-              <div className="max-h-full w-full max-w-md overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-800">
-                <div className="mb-4 flex items-center gap-3">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-full bg-amber-100 dark:bg-amber-900/30">
-                    <Shield className="h-5 w-5 text-amber-600 dark:text-amber-400" />
-                  </div>
-                  <h3 className="text-lg font-semibold text-slate-900 dark:text-white">
-                    {t("settings.securityWarning")}
-                  </h3>
-                </div>
-                <p className="mb-6 text-sm text-slate-600 dark:text-slate-400">
-                  {t("settings.securityWarningDesc")}
-                </p>
-
-                {!showSeedPhrase ? (
-                  <div className="flex gap-3">
-                    <button
-                      onClick={dismiss}
-                      className="flex-1 rounded-lg bg-slate-100 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-200 dark:bg-slate-700 dark:text-slate-300 dark:hover:bg-slate-600"
-                    >
-                      {t("common.cancel")}
-                    </button>
-                    <button
-                      onClick={() => {
-                        setShowSeedPhrase(true);
-                      }}
-                      className="flex-1 rounded-lg bg-blue-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-700"
-                    >
-                      {t("settings.iUnderstandShowPhrase")}
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    <SeedPhraseWords words={displaySeedPhrase.split(" ")} />
-                    <div className="flex gap-3">
-                      <button
-                        onClick={handleCopySeed}
-                        className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-slate-100 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-200 dark:bg-slate-700 dark:text-slate-300 dark:hover:bg-slate-600"
-                      >
-                        {copied ? (
-                          <>
-                            <Check className="h-4 w-4 text-green-500" />
-                            {t("common.copied")}
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-4 w-4" />
-                            {t("common.copy")}
-                          </>
-                        )}
-                      </button>
-                      <button
-                        onClick={() => {
-                          dismissSeedConfirm();
-                          onConfirmWalletBackup?.();
-                        }}
-                        className="flex-1 rounded-lg bg-blue-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-700"
-                      >
-                        {t("common.done")}
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-            </div>
-          )}
-        </NativeDialog>
-      )}
-
-      {/* ── Generated nsec Confirmation Modal ───────────────────────────── */}
-      {showGeneratedNsecConfirm && nostr.canRevealLocalNsec && (
-        <NativeDialog
-          ariaLabel={t("settings.nostrKeyBackupDialogLabel")}
-          dismissOnBackdrop={false}
-          onDismiss={dismissGeneratedNsecConfirm}
-        >
-          {(dismiss) => (
-            <div className="flex min-h-full items-center justify-center p-4">
-              <div className="max-h-full w-full max-w-md overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-800">
-                <div className="flex items-center gap-3 mb-4">
-                  <div className="w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-900/30 flex items-center justify-center">
-                    <Shield className="w-5 h-5 text-amber-600 dark:text-amber-400" />
-                  </div>
-                  <h3 className="text-lg font-semibold text-slate-900 dark:text-white">
-                    {t("settings.securityWarning")}
-                  </h3>
-                </div>
-                <p className="text-sm text-slate-600 dark:text-slate-400 mb-6">
-                  {t("settings.nsecRevealWarning")}
-                </p>
-
-                {!showGeneratedNsecSecret ? (
-                  <div className="flex gap-3">
-                    <button
-                      onClick={dismiss}
-                      className="flex-1 py-2.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-300 text-sm font-medium transition-colors"
-                    >
-                      {t("common.cancel")}
-                    </button>
-                    <button
-                      onClick={() => setShowGeneratedNsecSecret(true)}
-                      className="flex-1 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium transition-colors"
-                    >
-                      {t("settings.iUnderstandShowNsec")}
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    {/* ── Public key (npub) — safe to share, never blurred ──── */}
-                    {generatedNpub && (
-                      <div className="mb-4">
-                        <div className="mb-1.5 flex items-center gap-1.5">
-                          <span className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                            {t("settings.publicKeyNpubLabel")}
-                          </span>
-                          <span className="rounded-full bg-green-100 px-2 py-0.5 text-[10px] font-semibold text-green-700 dark:bg-green-900/30 dark:text-green-400">
-                            {t("settings.npubSafeToShare")}
-                          </span>
-                        </div>
-                        <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-600 dark:bg-slate-700/50">
-                          <div
-                            data-testid="generated-npub-value"
-                            className="break-all font-mono text-sm text-slate-900 dark:text-white"
-                          >
-                            {generatedNpub}
-                          </div>
-                        </div>
-                        <button
-                          onClick={handleCopyGeneratedNpub}
-                          aria-label={t("settings.copyNpub")}
-                          className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg bg-slate-100 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-200 dark:bg-slate-700 dark:text-slate-300 dark:hover:bg-slate-600"
-                        >
-                          {generatedNpubCopied ? (
-                            <>
-                              <Check className="h-4 w-4 text-green-500" />
-                              {t("common.copied")}
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-4 w-4" />
-                              {t("settings.copyNpub")}
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    )}
-
-                    {/* ── Secret key (nsec) — blurred / auto-hidden / clipboard-cleared ── */}
-                    <div className="mb-1.5 flex items-center gap-1.5">
-                      <span className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                        {t("settings.secretKeyNsecLabel")}
-                      </span>
-                      <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-semibold text-red-700 dark:bg-red-900/30 dark:text-red-400">
-                        {t("settings.nsecKeepPrivate")}
-                      </span>
-                    </div>
-                    <div className="mb-4 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-600 dark:bg-slate-700/50">
-                      <div
-                        data-testid="generated-nsec-value"
-                        className={`break-all font-mono text-sm text-slate-900 transition-[filter] dark:text-white ${
-                          generatedNsecBlurred ? "blur-sm select-none" : ""
-                        }`}
-                      >
-                        {localNsecSecret ?? ""}
-                      </div>
-                      {generatedNsecBlurred && (
-                        <button
-                          onClick={() => setGeneratedNsecBlurred(false)}
-                          className="mt-3 text-sm font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400"
-                        >
-                          {t("settings.showAgain")}
-                        </button>
-                      )}
-                    </div>
-                    <div className="flex gap-3">
-                      <button
-                        onClick={handleCopyGeneratedNsec}
-                        aria-label={t("settings.copyNsec")}
-                        className="flex items-center justify-center gap-2 flex-1 py-2.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-300 text-sm font-medium transition-colors"
-                      >
-                        {generatedNsecCopied ? (
-                          <>
-                            <Check className="w-4 h-4 text-green-500" />
-                            {t("common.copied")}
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-4 h-4" />
-                            {t("settings.copyNsec")}
-                          </>
-                        )}
-                      </button>
-                      <button
-                        onClick={() => {
-                          dismissGeneratedNsecConfirm();
-                          onConfirmSignerBackup?.();
-                        }}
-                        className="flex-1 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium transition-colors"
-                      >
-                        {t("common.done")}
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-            </div>
-          )}
-        </NativeDialog>
+      {backup && backupSecret && (
+        <SecretBackupDialog
+          settings
+          secret={backupSecret}
+          passkeySecret={backup}
+          onClose={(saved) => {
+            setBackup(null);
+            if (!saved) return;
+            if (backup === "seed") onConfirmWalletBackup?.();
+            else onConfirmSignerBackup?.();
+          }}
+        />
       )}
     </div>
   );

@@ -43,7 +43,7 @@ See [Market resolution](/user-guide/core-concepts/resolution/).
 
 Your tokens are just signed data stored in your browser. That lets you send and swap them freely, even outside bitCaster, and it keeps the risk of a data leak to a minimum. It also means nobody can reset a password for you.
 
-When you create an account in a browser without a wallet, the app creates your Nostr private key and wallet seed together. Write down the key and the 12-word recovery phrase. Keep both offline. Use the phrase to restore your funds and positions in a new browser or if the bitCaster address changes. The phrase cannot restore your Nostr key. If you use [passkey backup](/technical/reference/wallet-recovery/#passkey-backup), each passkey protects its own encrypted copy of both the key and the phrase.
+Your Nostr private key identifies you. The 12-word recovery phrase restores your funds and positions. It cannot restore your key. When you create an account, write down both or use an encrypted [passkey backup](/technical/reference/wallet-recovery/#passkey-backup). If you use a passkey, you can still write down both later in Settings.
 
 ## What you still have to trust
 
@@ -60,4 +60,4 @@ For now, bitCaster uses your [Nostr](https://en.wikipedia.org/wiki/Nostr) accoun
 
 ## Get started
 
-Open [bitcaster.market](https://bitcaster.market/markets) and create an account. Write down the key and recovery phrase before you try a small trade. If you would rather use the command line or an AI agent, see [Trade through an AI agent](/user-guide/getting-started/ai-trading/).
+Open [bitcaster.market](https://bitcaster.market/markets) and create an account. Back up your key and recovery phrase before you try a small trade. If you would rather use the command line or an AI agent, see [Trade through an AI agent](/user-guide/getting-started/ai-trading/).

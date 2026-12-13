@@ -1,7 +1,7 @@
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nip19 } from "nostr-tools";
-import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
+import { generateSecretKey } from "nostr-tools/pure";
 import { Settings } from "../Settings";
 import i18n from "@/i18n";
 import type { SettingsState } from "@/types/settings";
@@ -183,7 +183,7 @@ describe("Settings local nsec reveal", () => {
   });
 });
 
-describe("Settings generated nsec/npub reveal modal (P22 Link E)", () => {
+describe("Settings generated nsec reveal modal (P22 Link E)", () => {
   afterEach(() => vi.useRealTimers());
 
   it("keeps the settings backdrop inert and clears a revealed nsec on native cancel", () => {
@@ -206,7 +206,7 @@ describe("Settings generated nsec/npub reveal modal (P22 Link E)", () => {
     fireEvent.click(dialog);
     expect(dialog).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /i understand, show nsec/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
     expect(screen.getByTestId("generated-nsec-value")).toBeInTheDocument();
 
     fireEvent(dialog, new Event("cancel", { cancelable: true }));
@@ -218,7 +218,7 @@ describe("Settings generated nsec/npub reveal modal (P22 Link E)", () => {
     expect(onConfirmSignerBackup).not.toHaveBeenCalled();
   });
 
-  it("blurs a generated key after 15 seconds and hides it after 60 seconds", () => {
+  it("masks a generated key again after 15 seconds", () => {
     vi.useFakeTimers();
     render(
       <Settings
@@ -232,20 +232,15 @@ describe("Settings generated nsec/npub reveal modal (P22 Link E)", () => {
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: /view nsec/i }));
-    fireEvent.click(screen.getByRole("button", { name: /i understand, show nsec/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
     expect(screen.getByTestId("generated-nsec-value")).not.toHaveClass("blur-sm");
     act(() => vi.advanceTimersByTime(15_000));
-    expect(screen.getByTestId("generated-nsec-value")).toHaveClass("blur-sm");
-    act(() => vi.advanceTimersByTime(45_000));
+    expect(screen.getByRole("button", { name: "Show" })).toBeVisible();
     expect(screen.queryByTestId("generated-nsec-value")).not.toBeInTheDocument();
   });
 
-  it("reveals matching npub and nsec only after confirmation", () => {
-    // Derive a real keypair in-test so the npub assertion is meaningful:
-    // the modal must independently re-derive the same npub from the nsec.
-    const sk = generateSecretKey();
-    const nsec = nip19.nsecEncode(sk);
-    const expectedNpub = nip19.npubEncode(getPublicKey(sk));
+  it("reveals only the nsec with the eye button", () => {
+    const nsec = nip19.nsecEncode(generateSecretKey());
 
     render(
       <Settings
@@ -260,23 +255,15 @@ describe("Settings generated nsec/npub reveal modal (P22 Link E)", () => {
       />,
     );
 
-    // Open the reveal modal, then accept the security warning.
+    // Open the masked dialog, then reveal the key.
     fireEvent.click(screen.getByRole("button", { name: /view nsec/i }));
     expect(screen.queryByTestId("generated-nsec-value")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /i understand, show nsec/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
 
-    // The public npub is shown, unblurred, and equals the independently
-    // derived value.
-    const npubValue = screen.getByTestId("generated-npub-value");
-    expect(npubValue).toHaveTextContent(expectedNpub);
-    expect(npubValue.className).not.toContain("blur");
-
-    // The secret nsec is also shown (it carries the blur protection).
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(/npub|keep private/i);
     const nsecValue = screen.getByTestId("generated-nsec-value");
     expect(nsecValue).toHaveTextContent(nsec);
 
-    // Per-field copy affordances exist for both.
-    expect(screen.getByRole("button", { name: /copy npub/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /copy nsec/i })).toBeInTheDocument();
   });
 });
@@ -326,12 +313,12 @@ describe("Settings wallet seed backup visibility", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /view seed phrase/i }));
 
-    expect(screen.getByRole("heading", { name: /security warning/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Wallet seed phrase backup" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onConfirmWalletBackup).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: /view seed phrase/i }));
-    fireEvent.click(screen.getByRole("button", { name: /i understand, show phrase/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
 
     expect(onConfirmWalletBackup).not.toHaveBeenCalled();
     expect(screen.getAllByText("abandon", { selector: "span" })).toHaveLength(11);
@@ -347,11 +334,13 @@ describe("Settings wallet seed backup visibility", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: /view seed phrase/i }));
-    expect(screen.getByRole("heading", { name: /security warning/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Wallet seed phrase backup" })).toBeVisible();
 
     rerender(<Settings activeCategory="cashu" settings={settingsState()} seedPhrase="" />);
 
-    expect(screen.queryByRole("heading", { name: /security warning/i })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Wallet seed phrase backup" }),
+    ).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /view seed phrase/i })).not.toBeInTheDocument();
     expect(screen.queryAllByText("abandon", { selector: "span" })).toHaveLength(0);
   });

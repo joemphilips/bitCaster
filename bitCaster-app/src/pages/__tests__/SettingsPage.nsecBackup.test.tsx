@@ -107,11 +107,11 @@ async function finishRevealAndDismiss(expectedNsec: string) {
   expectNoSecretText();
 
   fireEvent.click(screen.getByRole("button", { name: /view nsec/i }));
-  expect(screen.getByRole("heading", { name: "Security Warning" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Nostr private-key backup" })).toBeVisible();
   expect(screen.queryByTestId("generated-nsec-value")).not.toBeInTheDocument();
   expectNoSecretText();
 
-  fireEvent.click(screen.getByRole("button", { name: /i understand, show nsec/i }));
+  fireEvent.click(screen.getByRole("button", { name: "Show" }));
   const revealedSecret = document.querySelector<HTMLElement>(
     "[data-testid='generated-nsec-value']",
   );
@@ -280,22 +280,14 @@ describe("SettingsPage local Nostr-key backup", () => {
   });
 
   it.each([
-    [
-      "en",
-      "Log out",
-      LOGOUT_DIALOG,
-      "Back up key",
-      "Nostr private-key backup",
-      "I Understand, Show nsec",
-      "Done",
-    ],
+    ["en", "Log out", LOGOUT_DIALOG, "Back up key", "Nostr private-key backup", "Show", "Done"],
     [
       "ja",
       "ログアウト",
       "Nostr鍵を書き留めてください",
       "鍵をバックアップ",
       "Nostr秘密鍵をバックアップ",
-      "理解した上でnsecを表示",
+      "表示",
       "完了",
     ],
   ])(

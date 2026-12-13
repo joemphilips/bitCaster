@@ -1,5 +1,5 @@
-import { useMemo, useState, type ReactNode } from "react";
-import { Check, Copy } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Check, Copy, Eye, EyeOff } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { resolveNsecIdentity } from "@/lib/identityOps";
 import { copySecretToClipboard } from "@/lib/secretClipboard";
@@ -24,43 +24,39 @@ interface SeedDue {
 /**
  * One backup dialog for each secret that this browser generated (ADR-017
  * amendment 2026-12-05). A generated secret starts with `needs_backup`; an
- * imported or restored secret starts confirmed and gets no dialog. After the
- * user closes the dialog of a secret, it does not show again for that secret.
- * When one action creates both secrets, the key dialog comes first. Each
+ * imported or restored secret gets no automatic dialog of its own.
+ * The key step always leads to the current wallet phrase. Each
  * dialog can also save its secret with a passkey (ADR-058).
  */
 export function SecretBackupDialogs() {
-  const { t } = useTranslation();
   const nostrKey = useNostrKeyDue();
-  const seed = useSeedDue();
+  const [followup, setFollowup] = useState<string | null>(null);
+  const seed = useSeedDue(followup);
   if (nostrKey !== null) {
     return (
       <SecretBackupDialog
         key={nostrKey.publicKey}
-        title={t("backupDialog.nostrKeyTitle")}
-        copyLabel={t("settings.copyNsec")}
         secret={nostrKey.nsec}
         passkeySecret="nostr-key"
-        onClose={(saved) => closeNostrKeyDialog(nostrKey, saved)}
-      >
-        <p className="mb-4 break-all rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-sm text-slate-900 dark:border-slate-600 dark:bg-slate-700/50 dark:text-white">
-          {nostrKey.nsec}
-        </p>
-      </SecretBackupDialog>
+        onClose={(saved) => {
+          closeNostrKeyDialog(nostrKey, saved);
+          // Include an existing wallet even if its phrase was backed up before.
+          setFollowup(storedSeedScopeId(useWalletStore.getState().mnemonic));
+        }}
+      />
     );
   }
   if (seed !== null) {
     return (
       <SecretBackupDialog
         key={seed.scopeId}
-        title={t("backupDialog.seedPhraseTitle")}
-        copyLabel={t("seed.copySeedPhrase")}
         secret={seed.mnemonic}
         passkeySecret="seed"
-        onClose={(saved) => closeSeedDialog(seed, saved)}
-      >
-        <SeedPhraseWords words={seed.mnemonic.split(" ")} />
-      </SecretBackupDialog>
+        onClose={(saved) => {
+          setFollowup(null);
+          closeSeedDialog(seed, saved);
+        }}
+      />
     );
   }
   return null;
@@ -79,14 +75,14 @@ function useNostrKeyDue(): NostrKeyDue | null {
   return nsec && publicKey && publicKey !== shownPubkey ? { nsec, publicKey } : null;
 }
 
-function useSeedDue(): SeedDue | null {
-  const mnemonic = useWalletStore((s) =>
-    s.walletBackupState === "needs_backup" ? s.mnemonic : "",
-  );
+function useSeedDue(followup: string | null): SeedDue | null {
+  const mnemonic = useWalletStore((s) => s.mnemonic);
+  const needsBackup = useWalletStore((s) => s.walletBackupState === "needs_backup");
   const shownScopeId = useWalletStore((s) => s.walletBackupDialogShownScopeId);
   // The scope derivation stretches the seed. Derive it once for each phrase.
   const scopeId = useMemo(() => storedSeedScopeId(mnemonic), [mnemonic]);
-  return scopeId !== null && scopeId !== shownScopeId ? { mnemonic, scopeId } : null;
+  if (!scopeId || (scopeId !== followup && (!needsBackup || scopeId === shownScopeId))) return null;
+  return { mnemonic, scopeId };
 }
 
 // "I saved it" confirms the backup as the Settings confirmation does.
@@ -104,23 +100,47 @@ function closeSeedDialog({ mnemonic, scopeId }: SeedDue, saved: boolean): void {
   wallet.recordWalletBackupDialogShown(scopeId);
 }
 
-function SecretBackupDialog({
-  title,
-  copyLabel,
+const FIELD_BUTTON =
+  "shrink-0 rounded-lg p-3 text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-600";
+
+export function SecretBackupDialog({
   secret,
   passkeySecret,
-  children,
+  settings = false,
   onClose,
 }: {
-  title: string;
-  copyLabel: string;
   secret: string;
   passkeySecret: PasskeySecret;
-  children: ReactNode;
+  settings?: boolean;
   onClose: (saved: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const key = passkeySecret === "nostr-key";
+  const title = settings
+    ? t(key ? "settings.nostrKeyBackupDialogLabel" : "settings.seedBackupDialogLabel")
+    : t(key ? "backupDialog.nostrKeyTitle" : "backupDialog.seedPhraseTitle");
+  const copyLabel = key ? t("settings.copyNsec") : t("seed.copySeedPhrase");
+  const [visible, setVisible] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [accessed, setAccessed] = useState(false);
+  // A change in another tab must never reveal a replacement secret.
+  const [previous, setPrevious] = useState(secret);
+  if (previous !== secret) {
+    setPrevious(secret);
+    setVisible(false);
+    setAccessed(false);
+    setCopied(false);
+  }
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  useEffect(() => {
+    if (!visible) return;
+    const timer = window.setTimeout(() => setVisible(false), 15000);
+    return () => window.clearTimeout(timer);
+  }, [visible]);
   const action = usePasskeyAction();
   // Creation persists a pending record even on the one-prompt path. Wait for it to settle.
   const pending = usePendingPasskey();
@@ -139,28 +159,52 @@ function SecretBackupDialog({
               <PasskeySetup pending={setup} action={action} />
             ) : (
               <>
-                <h2 className="mb-4 text-lg font-semibold text-slate-900 dark:text-white">
-                  {title}
-                </h2>
-                {children}
-                <button
-                  type="button"
-                  onClick={async () => setCopied(await copySecretToClipboard(secret))}
-                  className="mb-3 flex w-full items-center justify-center gap-2 rounded-lg bg-slate-100 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-200 dark:bg-slate-700 dark:text-slate-300 dark:hover:bg-slate-600"
-                >
-                  {copied ? (
-                    <Check className="h-4 w-4 text-green-500" />
-                  ) : (
-                    <Copy className="h-4 w-4" />
-                  )}
-                  {copied ? t("common.copied") : copyLabel}
-                </button>
-                <PasskeySaveButton
-                  action={action}
-                  secret={passkeySecret}
-                  variant="dialog"
-                  className="mb-3"
-                />
+                <h2 className="text-lg font-semibold text-slate-900 dark:text-white">{title}</h2>
+                <div className="my-3 flex flex-wrap items-center rounded-lg bg-slate-50 dark:bg-slate-700/50">
+                  <div className="min-w-0 flex-1 break-all py-2 pl-3 font-mono text-sm text-slate-900 dark:text-white">
+                    {!visible && "••••••••••••"}
+                    {visible && key && <span data-testid="generated-nsec-value">{secret}</span>}
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={visible ? t("backupDialog.hide") : t("backupDialog.show")}
+                    onClick={() => {
+                      setVisible(!visible);
+                      setAccessed(true);
+                    }}
+                    className={FIELD_BUTTON}
+                  >
+                    {visible ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={copied ? t("common.copied") : copyLabel}
+                    onClick={async () => {
+                      if (!(await copySecretToClipboard(secret))) return;
+                      setAccessed(true);
+                      setCopied(true);
+                    }}
+                    className={FIELD_BUTTON}
+                  >
+                    {copied ? (
+                      <span className="flex items-center gap-1 text-xs">
+                        <Check className="h-5 w-5 text-green-500" />
+                        {t("common.copied")}
+                      </span>
+                    ) : (
+                      <Copy className="h-5 w-5" />
+                    )}
+                  </button>
+                  {visible && !key && <SeedPhraseWords words={secret.split(" ")} />}
+                </div>
+                {!settings && (
+                  <PasskeySaveButton
+                    action={action}
+                    secret={passkeySecret}
+                    variant="dialog"
+                    className="mb-3"
+                  />
+                )}
                 <div className="flex gap-3">
                   <button
                     type="button"
@@ -168,15 +212,15 @@ function SecretBackupDialog({
                     onClick={() => onClose(false)}
                     className="flex-1 rounded-lg border border-slate-200 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-700"
                   >
-                    {t("backupDialog.later")}
+                    {settings ? t("common.cancel") : t("backupDialog.later")}
                   </button>
                   <button
                     type="button"
-                    disabled={action.busy}
+                    disabled={action.busy || (settings && !accessed)}
                     onClick={() => onClose(true)}
-                    className="flex-1 rounded-lg bg-blue-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-700"
+                    className="flex-1 rounded-lg bg-blue-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
                   >
-                    {t("backupDialog.saved")}
+                    {settings ? t("common.done") : t("backupDialog.saved")}
                   </button>
                 </div>
               </>

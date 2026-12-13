@@ -1,4 +1,5 @@
 import { storedTradeNotesEnabled, useSettingsStore } from "@/stores/settings";
+import * as bip39 from "./bip39";
 import { syncStoredSeed, useWalletStore } from "@/stores/wallet";
 import type { NostrSignerMode } from "@/types/settings";
 import { generateSecretKey, nip19 } from "nostr-tools";
@@ -21,7 +22,7 @@ import {
 import type { NostrIdentityState } from "@/stores/settings";
 import { nsecIdentity } from "./nsecIdentity";
 import i18n from "@/i18n";
-import { nostrLogoutBlock } from "./nostrLogoutGuard";
+import { nostrLogoutBlock, type IdentityChange } from "./nostrLogoutGuard";
 import { dropPasskeyBackup } from "./browserPasskeyRecord";
 import {
   SecretWriterLockError,
@@ -99,8 +100,8 @@ export function rehydratePersistedNostrIdentity(): Promise<void> {
 
 export { nostrLogoutNeedsBackupConfirmation } from "./nostrLogoutGuard";
 
-function identityChangeRefusal(): string | null {
-  const block = nostrLogoutBlock(useSettingsStore.getState());
+function identityChangeRefusal(change: IdentityChange = "replace"): string | null {
+  const block = nostrLogoutBlock(useSettingsStore.getState(), change);
   if (!block) return null;
   return i18n.t(block === "passkey" ? "passkey.finish" : "auth.unbackedKeyLogoutTitle");
 }
@@ -109,28 +110,35 @@ function identityChangeRefusal(): string | null {
  * Remove the Nostr identity. When storage holds another identity than the one
  * that this tab shows, this tab loads it and removes nothing.
  */
-export async function disconnectNostrIdentity(): Promise<IdentityActionResult> {
-  const refusal = identityChangeRefusal();
+export async function disconnectNostrIdentity(
+  change: "logout" | "dangerous" = "logout",
+): Promise<IdentityActionResult> {
+  const refusal = identityChangeRefusal(change);
   if (refusal) return { ok: false, error: refusal };
   const shown = nostrIdentitySecrets(useSettingsStore.getState());
   // Stop signing at once. This also cancels a pending connection attempt.
   disconnectNostrSigner();
   const attempt = captureNostrIdentityAttempt();
   try {
-    return await writeIdentity(attempt, shown, async () => {
-      // Disconnecting an extension leaves the wallet-only backups intact.
-      if (useSettingsStore.getState().nostrSignerMode === "nsec") dropPasskeyBackup();
-      useSettingsStore.getState().commitNostrIdentity(
-        {
-          nostrSignerMode: "none",
-          nsecSecret: null,
-          signerSource: "none",
-          signerBackupState: "none",
-        },
-        null,
-      );
-      return { ok: true };
-    });
+    return await writeIdentity(
+      attempt,
+      shown,
+      async () => {
+        // Disconnecting an extension leaves the wallet-only backups intact.
+        if (useSettingsStore.getState().nostrSignerMode === "nsec") dropPasskeyBackup();
+        useSettingsStore.getState().commitNostrIdentity(
+          {
+            nostrSignerMode: "none",
+            nsecSecret: null,
+            signerSource: "none",
+            signerBackupState: "none",
+          },
+          null,
+        );
+        return { ok: true };
+      },
+      change,
+    );
   } catch (cause) {
     if (!(cause instanceof SecretWriterLockError)) throw cause;
     // The identity stays, so this tab signs with it again.
@@ -208,6 +216,7 @@ async function writeIdentity(
   attempt: NostrIdentityAttempt,
   shown: string,
   write: () => Promise<IdentityActionResult>,
+  change: IdentityChange = "replace",
 ): Promise<IdentityActionResult> {
   requireIdentityGuard();
   const result = await withSecretWriterLock(async () => {
@@ -216,7 +225,7 @@ async function writeIdentity(
       return "changed" as const;
     }
     // Setup can have started in another tab while this writer waited.
-    const refusal = identityChangeRefusal();
+    const refusal = identityChangeRefusal(change);
     if (refusal) throw new SecretWriterLockError(refusal);
     return write();
   });
@@ -415,7 +424,28 @@ export async function userConnectNsecIdentity(
   );
 }
 
-export async function createGeneratedNostrIdentity(): Promise<IdentityActionResult> {
+/** Prepare the passkey handle synchronously. The writer still checks both stores under lock. */
+export function preparePasskeyAccount(onInstalled: () => void) {
+  const existing = useWalletStore.getState().mnemonic;
+  const nsecSecret = nip19.nsecEncode(generateSecretKey());
+  const mnemonic = existing || bip39.generate().join(" ");
+  return {
+    nostrSignerMode: "nsec",
+    nsecSecret,
+    mnemonic,
+    async install() {
+      const result = await createGeneratedNostrIdentity({ existing, mnemonic, nsecSecret });
+      if (result.ok) onInstalled();
+      return result;
+    },
+  };
+}
+
+export async function createGeneratedNostrIdentity(prepared?: {
+  existing: string;
+  mnemonic: string;
+  nsecSecret: string;
+}): Promise<IdentityActionResult> {
   const { nostrSignerMode, signerSource } = useSettingsStore.getState();
   if (nostrSignerMode === "nip07" || signerSource === "user-nsec") return { ok: false };
   let createdWallet = false;
@@ -425,7 +455,10 @@ export async function createGeneratedNostrIdentity(): Promise<IdentityActionResu
     async (attempt, onCommit) => {
       await syncStoredSeed();
       attempt.requireCurrent();
-      return loginWithNsec(nip19.nsecEncode(generateSecretKey()), {
+      if (prepared && useWalletStore.getState().mnemonic !== prepared.existing) {
+        throw new SecretWriterLockError(secretsChangedMessage());
+      }
+      return loginWithNsec(prepared?.nsecSecret ?? nip19.nsecEncode(generateSecretKey()), {
         attempt,
         onCommit(nsec, publicKey) {
           // Write both secrets synchronously so the key backup dialog opens first.
@@ -433,9 +466,10 @@ export async function createGeneratedNostrIdentity(): Promise<IdentityActionResu
           const previous = useSettingsStore.getState();
           try {
             if (!wallet.mnemonic) {
-              wallet.generateMnemonic({ setupComplete: true });
+              wallet.generateMnemonic({ setupComplete: true, passkeyMnemonic: prepared?.mnemonic });
               createdWallet = true;
             }
+            if (prepared) previous.recordSignerBackupDialogShown(publicKey);
             onCommit(nsec, publicKey);
           } catch (cause) {
             // NDK installs before commit, and Zustand changes memory before storage.

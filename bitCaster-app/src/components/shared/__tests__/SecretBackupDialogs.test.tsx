@@ -143,7 +143,12 @@ describe("SecretBackupDialogs", () => {
       });
 
       const nsec = useSettingsStore.getState().nsecSecret!;
+      expect(dialog(KEY_DIALOG)?.textContent?.includes(nsec)).toBe(false);
+      expect(dialog(KEY_DIALOG)).toHaveTextContent("••••");
+      fireEvent.click(screen.getByRole("button", { name: "Show" }));
       expect(dialog(KEY_DIALOG)?.textContent?.includes(nsec)).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+      expect(dialog(KEY_DIALOG)?.textContent?.includes(nsec)).toBe(false);
       answer(KEY_DIALOG, action);
 
       expect(dialog(KEY_DIALOG)).toBeNull();
@@ -176,7 +181,14 @@ describe("SecretBackupDialogs", () => {
     });
 
     const words = useWalletStore.getState().mnemonic.split(" ");
+    expect(screen.queryByTestId("seed-word")).toBeNull();
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+    act(() => vi.advanceTimersByTime(14_999));
     expect(screen.getAllByTestId("seed-word").map((word) => word.textContent)).toEqual(words);
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.queryAllByTestId("seed-word")).toHaveLength(0);
+    vi.useRealTimers();
     answer(SEED_DIALOG, "Later");
 
     expect(dialog(SEED_DIALOG)).toBeNull();
@@ -213,6 +225,24 @@ describe("SecretBackupDialogs", () => {
     answer(SEED_DIALOG, "Later");
 
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("offers a masked copy of the existing phrase after 後で", async () => {
+    await i18n.changeLanguage("ja");
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    useWalletStore.setState({ mnemonic: RESTORED_WORDS.join(" "), walletBackupState: "confirmed" });
+    await createGeneratedNostrIdentity();
+    render(<SecretBackupDialogs />);
+    fireEvent.click(screen.getByRole("button", { name: "後で" }));
+    fireEvent.click(screen.getByRole("button", { name: "シードフレーズをコピー" }));
+    expect(await screen.findByRole("button", { name: "コピー済み" })).toBeVisible();
+    expect(writeText).toHaveBeenCalledWith(RESTORED_WORDS.join(" "));
+    expect(screen.queryByTestId("seed-word")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "表示" }));
+    expect(screen.getAllByTestId("seed-word")).toHaveLength(12);
+    fireEvent.click(screen.getByRole("button", { name: "非表示" }));
+    expect(screen.queryByTestId("seed-word")).toBeNull();
   });
 
   it("shows a dialog again after a reload that came before any answer", async () => {
@@ -263,6 +293,9 @@ describe("SecretBackupDialogs", () => {
 
       expect(writeText).toHaveBeenCalledWith(useSettingsStore.getState().nsecSecret);
       expect(screen.getByRole("button", { name: label })).toBeDefined();
+      expect(screen.queryByTestId("generated-nsec-value")).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      expect(screen.getByRole("button", { name: "Copy nsec" })).toBeVisible();
     },
   );
 });
@@ -303,9 +336,11 @@ describe("state that a build before the backup dialog stored", () => {
 
     expect(localStorage.getItem("bitcaster-settings")).toBe(settings);
     expect(localStorage.getItem(WALLET_STORAGE_KEY)).toBe(wallet);
-    expect(dialog(KEY_DIALOG)?.textContent?.includes(SETTINGS.nsecSecret)).toBe(true);
+    expect(dialog(KEY_DIALOG)?.textContent?.includes(SETTINGS.nsecSecret)).toBe(false);
     expect(dialog(SEED_DIALOG)).toBeNull();
     answer(KEY_DIALOG, "Later");
+    expect(screen.queryByTestId("seed-word")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
     expect(screen.getAllByTestId("seed-word").map((word) => word.textContent)).toEqual(
       RESTORED_WORDS,
     );

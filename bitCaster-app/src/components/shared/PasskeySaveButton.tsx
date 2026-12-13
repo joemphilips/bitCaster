@@ -109,14 +109,16 @@ export function PasskeyFailureNotice({
 /** An unfinished snapshot replaces all written-backup and passkey controls. */
 export function PasskeySetup({
   pending,
+  onManageKeys,
   action: { busy, failure, run },
 }: {
-  pending: NonNullable<PasskeyDeviceRecord["pending"]>;
+  pending: PasskeyDeviceRecord["pending"];
+  onManageKeys?: () => void;
   action: PasskeyAction;
 }) {
   const { t } = useTranslation();
   const [warned, setWarned] = useState<string | null>(null);
-  if (pending.credentialId === null) {
+  if (pending?.credentialId === null) {
     return (
       <div className="space-y-3 text-sm">
         <p role="alert">{t("passkey.unreadable")}</p>
@@ -132,13 +134,21 @@ export function PasskeySetup({
       </div>
     );
   }
-  const warning = warned === pending.credentialId;
-  const cancel = () => {
-    if (pending.writeAttempted && !warning) {
+  const warning = warned === pending?.credentialId;
+  const hasNotice = failure && passkeyFailureStyle(failure.view.kind) !== "hidden";
+  let message;
+  if (!pending) message = hasNotice ? null : t("passkey.notSaved");
+  else if (pending.writeAttempted) message = t("passkey.unverified");
+  else message = t(hasNotice ? "passkey.created" : "passkey.pending");
+  const cancel = (manual: boolean) => {
+    if (pending?.writeAttempted && !warning) {
       setWarned(pending.credentialId);
       return;
     }
-    run("discard", () => discardPasskeyEnrollment(pending.credentialId));
+    run("discard", async () => {
+      if (pending) await discardPasskeyEnrollment(pending.credentialId);
+      if (manual) onManageKeys?.();
+    });
   };
 
   return (
@@ -146,9 +156,7 @@ export function PasskeySetup({
       <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
         {t("passkey.finish")}
       </h2>
-      {!busy && failure?.view.kind !== "unverified" && (
-        <p>{t(pending.writeAttempted ? "passkey.unverified" : "passkey.pending")}</p>
-      )}
+      {!busy && failure?.view.kind !== "unverified" && message && <p>{message}</p>}
       <PasskeyFailureNotice failure={failure} />
       {warning ? (
         <p className="text-amber-800 dark:text-amber-300">{t("passkey.discardWarning")}</p>
@@ -157,18 +165,37 @@ export function PasskeySetup({
           type="button"
           className={PRIMARY_BUTTON}
           disabled={busy}
-          onClick={() => run("confirm", confirmPasskeyEnrollment)}
+          onClick={() =>
+            pending
+              ? run("confirm", confirmPasskeyEnrollment)
+              : run("create", startPasskeyEnrollment)
+          }
         >
           {busy ? (
             <Loader2 aria-label={t("common.loading")} className="h-4 w-4 animate-spin" />
           ) : (
-            t(pending.writeAttempted ? "passkey.retry" : "passkey.confirm")
+            t(pending?.writeAttempted ? "passkey.retry" : "passkey.confirm")
           )}
         </button>
       )}
-      <button type="button" disabled={busy} onClick={cancel} className={SECONDARY_BUTTON}>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => cancel(false)}
+        className={SECONDARY_BUTTON}
+      >
         {t("passkey.discard")}
       </button>
+      {onManageKeys && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => cancel(true)}
+          className="w-full text-blue-600 hover:underline dark:text-blue-400"
+        >
+          {t("login.nostr.manageKeys")}
+        </button>
+      )}
       {warning && (
         <button
           type="button"
