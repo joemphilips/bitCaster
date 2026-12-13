@@ -1,5 +1,5 @@
 import { storedTradeNotesEnabled, useSettingsStore } from "@/stores/settings";
-import { useWalletStore } from "@/stores/wallet";
+import { syncStoredSeed, useWalletStore } from "@/stores/wallet";
 import type { NostrSignerMode } from "@/types/settings";
 import { generateSecretKey, nip19 } from "nostr-tools";
 import {
@@ -405,9 +405,32 @@ export async function userConnectNsecIdentity(
 }
 
 export async function createGeneratedNostrIdentity(): Promise<IdentityActionResult> {
-  return connectIdentity(
-    (attempt, onCommit) =>
-      loginWithNsec(nip19.nsecEncode(generateSecretKey()), { attempt, onCommit }),
+  const { nostrSignerMode, signerSource } = useSettingsStore.getState();
+  if (nostrSignerMode === "nip07" || signerSource === "user-nsec") return { ok: false };
+  let createdWallet = false;
+  let failedSeedAttempt: NostrIdentityAttempt | undefined;
+  const result = await connectIdentity(
+    async (attempt, onCommit) => {
+      await syncStoredSeed();
+      attempt.requireCurrent();
+      return loginWithNsec(nip19.nsecEncode(generateSecretKey()), {
+        attempt,
+        onCommit(nsec, publicKey) {
+          // Write both secrets synchronously so the key backup dialog opens first.
+          const wallet = useWalletStore.getState();
+          if (!wallet.mnemonic) {
+            try {
+              wallet.generateMnemonic({ setupComplete: true });
+              createdWallet = true;
+            } catch (error) {
+              failedSeedAttempt = attempt;
+              throw error;
+            }
+          }
+          onCommit(nsec, publicKey);
+        },
+      });
+    },
     {
       nostrSignerMode: "nsec",
       signerSource: "implicit-generated",
@@ -415,18 +438,28 @@ export async function createGeneratedNostrIdentity(): Promise<IdentityActionResu
     },
     "Failed to create Nostr key",
   );
+  if (failedSeedAttempt?.isCurrent()) {
+    // NDK installs the signer before onCommit. Never sign with an unsaved key.
+    disconnectNostrSigner();
+    useSettingsStore.getState().setSignerConnectionStatus("disconnected");
+    await rehydrateNostrSigner();
+  }
+  if (createdWallet) void useWalletStore.getState().registerDefaultMint();
+  return result;
 }
 
 export async function createImplicitWalletAndNostrIdentity(): Promise<IdentityActionResult> {
+  const { nostrSignerMode, signerSource } = useSettingsStore.getState();
+  if (nostrSignerMode === "none") return createGeneratedNostrIdentity();
   const wallet = useWalletStore.getState();
+  // A local account created in the login dialog already started mint registration.
+  if (signerSource === "implicit-generated" && wallet.setupComplete && wallet.mnemonic) {
+    return { ok: true };
+  }
   const attempt = captureNostrIdentityAttempt();
   try {
     await wallet.ensureImplicitWallet();
     if (!attempt.isCurrent()) return { ok: false, superseded: true };
-    if (useSettingsStore.getState().nostrSignerMode === "none") {
-      const result = await createGeneratedNostrIdentity();
-      if (!result.ok) return result;
-    }
     return { ok: true };
   } catch (err) {
     return {
