@@ -446,8 +446,11 @@ describe("LoginModal Nostr step", () => {
     );
     const chooser = await screen.findByRole("dialog", { name: "Create account" });
     expect(buttonNames(chooser)).toEqual(["Back", "Close", "Manage my keys myself", "?"]);
-    fireEvent.click(within(chooser).getByRole("button", { name: "About account backups" }));
+    const help = within(chooser).getByRole("button", { name: "About account backups" });
+    help.getBoundingClientRect = () => new DOMRect(706, 458, 44, 44);
+    fireEvent.click(help);
     expect(screen.getByRole("tooltip")).toHaveTextContent(i18n.t("login.nostr.backupHelp"));
+    expect(screen.getByRole("tooltip")).toHaveStyle({ top: "502px" });
     expect(identity().nostrSignerMode).toBe("none");
   });
 
@@ -495,6 +498,11 @@ describe("LoginModal Nostr step", () => {
     async (closed) => {
       const { fake, onLoggedIn } = await choosePasskey(closed, closed);
       const save = await screen.findByRole("button", { name: "Save backup" });
+      expect(screen.getByRole("heading")).toHaveTextContent("Finish your passkey backup");
+      if (closed) {
+        expect(screen.getByText("PK-create-closed-NotAllowedError")).toBeVisible();
+        expect(screen.queryByText(/Your backup is not saved yet/)).toBeNull();
+      }
       const key = useSettingsStore.getState().nsecSecret;
       fireEvent.click(save);
       expect(fake.credentials.create).toHaveBeenCalledTimes(closed ? 2 : 1);

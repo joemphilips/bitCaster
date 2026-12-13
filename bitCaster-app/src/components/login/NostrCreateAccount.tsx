@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Fingerprint, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { HelpTip } from "@/components/shared/HelpTip";
@@ -17,11 +17,15 @@ import { PRIMARY_BUTTON } from "./loginButtons";
 import type { LoginStepProps } from "./loginMethods";
 
 export function NostrCreateAccount({
+  heading,
   login,
   busy,
   setClosable,
   onLoggedIn,
-}: Pick<LoginStepProps, "login" | "busy" | "setClosable"> & { onLoggedIn: () => void }) {
+}: Pick<LoginStepProps, "login" | "busy" | "setClosable"> & {
+  heading: ReactNode;
+  onLoggedIn: () => void;
+}) {
   const { t } = useTranslation();
   const [installed, setInstalled] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -62,6 +66,7 @@ export function NostrCreateAccount({
 
   return (
     <div className="space-y-3 text-center text-sm">
+      {heading}
       {offered && (
         <button
           type="button"
@@ -95,7 +100,11 @@ export function NostrCreateAccount({
         >
           {t("login.nostr.manageKeys")}
         </button>
-        <HelpTip label={t("login.nostr.backupHelpLabel")} content={t("login.nostr.backupHelp")} />
+        <HelpTip
+          alwaysBelow
+          label={t("login.nostr.backupHelpLabel")}
+          content={t("login.nostr.backupHelp")}
+        />
       </div>
       <PasskeyFailureNotice failure={action.failure} />
       {failed && (

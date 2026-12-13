@@ -107,7 +107,7 @@ async function finishRevealAndDismiss(expectedNsec: string) {
   expectNoSecretText();
 
   fireEvent.click(screen.getByRole("button", { name: /view nsec/i }));
-  expect(screen.getByRole("heading", { name: "Save your Nostr key" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Nostr private-key backup" })).toBeVisible();
   expect(screen.queryByTestId("generated-nsec-value")).not.toBeInTheDocument();
   expectNoSecretText();
 

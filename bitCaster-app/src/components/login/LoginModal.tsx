@@ -47,6 +47,15 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
   const method = only ?? available.find(({ id }) => id === methodId) ?? null;
   const creating = methodId === "create";
   const title = t(creating ? "login.nostr.create" : method ? method.titleKey : "nav.login");
+  const heading = (
+    <h2
+      ref={headingRef}
+      tabIndex={-1}
+      className="mb-6 text-left text-2xl font-semibold text-slate-900 outline-none dark:text-white"
+    >
+      {title}
+    </h2>
+  );
 
   // A step change replaces the focused button. Move focus to the new heading.
   useEffect(() => {
@@ -117,15 +126,10 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
                   <X className="h-5 w-5" />
                 </button>
               </div>
-              <h2
-                ref={headingRef}
-                tabIndex={-1}
-                className="mb-6 text-2xl font-semibold text-slate-900 outline-none dark:text-white"
-              >
-                {title}
-              </h2>
+              {!creating && heading}
               {creating ? (
                 <NostrCreateAccount
+                  heading={heading}
                   login={login}
                   busy={busy}
                   setClosable={setClosable}

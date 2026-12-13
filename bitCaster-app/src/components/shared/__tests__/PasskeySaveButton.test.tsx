@@ -438,6 +438,8 @@ describe("PasskeySaveButton", () => {
       "The passkey prompt closed. Try again or cancel setup and use another provider.",
     );
     expect(notice).toHaveTextContent("PK-confirm-closed-NotAllowedError");
+    expect(screen.getByText("Your passkey was created.")).toBeVisible();
+    expect(screen.queryByText(/Your backup is not saved yet/)).toBeNull();
     expect(await button("Save backup")).toBeEnabled();
   });
 

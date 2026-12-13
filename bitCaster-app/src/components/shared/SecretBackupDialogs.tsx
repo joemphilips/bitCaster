@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import { nip19 } from "nostr-tools";
 import { Check, Copy, Eye, EyeOff } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { resolveNsecIdentity } from "@/lib/identityOps";
@@ -101,6 +100,9 @@ function closeSeedDialog({ mnemonic, scopeId }: SeedDue, saved: boolean): void {
   wallet.recordWalletBackupDialogShown(scopeId);
 }
 
+const FIELD_BUTTON =
+  "shrink-0 rounded-lg p-3 text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-600";
+
 export function SecretBackupDialog({
   secret,
   passkeySecret,
@@ -114,14 +116,12 @@ export function SecretBackupDialog({
 }) {
   const { t } = useTranslation();
   const key = passkeySecret === "nostr-key";
-  const title = key ? t("backupDialog.nostrKeyTitle") : t("backupDialog.seedPhraseTitle");
-  const label = key ? t("settings.nostrKeyBackupDialogLabel") : t("settings.seedBackupDialogLabel");
-  const npub = useMemo(() => {
-    const identity = settings && key && resolveNsecIdentity(secret);
-    return identity ? nip19.npubEncode(identity.publicKey) : null;
-  }, [settings, key, secret]);
+  const title = settings
+    ? t(key ? "settings.nostrKeyBackupDialogLabel" : "settings.seedBackupDialogLabel")
+    : t(key ? "backupDialog.nostrKeyTitle" : "backupDialog.seedPhraseTitle");
+  const copyLabel = key ? t("settings.copyNsec") : t("seed.copySeedPhrase");
   const [visible, setVisible] = useState(false);
-  const [copied, setCopied] = useState<"public" | "secret" | null>(null);
+  const [copied, setCopied] = useState(false);
   const [accessed, setAccessed] = useState(false);
   // A change in another tab must never reveal a replacement secret.
   const [previous, setPrevious] = useState(secret);
@@ -129,51 +129,25 @@ export function SecretBackupDialog({
     setPrevious(secret);
     setVisible(false);
     setAccessed(false);
-    setCopied(null);
+    setCopied(false);
   }
   useEffect(() => {
     if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(null), 2000);
+    const timer = window.setTimeout(() => setCopied(false), 2000);
     return () => window.clearTimeout(timer);
   }, [copied]);
   useEffect(() => {
-    if (!visible || !key) return;
+    if (!visible) return;
     const timer = window.setTimeout(() => setVisible(false), 15000);
     return () => window.clearTimeout(timer);
-  }, [visible, key]);
-  const copyButton = (value: string, label: string, kind: "public" | "secret") => (
-    <button
-      type="button"
-      onClick={async () => {
-        if (kind === "secret") {
-          if (!(await copySecretToClipboard(value))) return;
-          setAccessed(true);
-        } else {
-          try {
-            await navigator.clipboard.writeText(value);
-          } catch {
-            return;
-          }
-        }
-        setCopied(kind);
-      }}
-      className="mb-3 flex w-full items-center justify-center gap-2 rounded-lg bg-slate-100 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-200 dark:bg-slate-700 dark:text-slate-300 dark:hover:bg-slate-600"
-    >
-      {copied === kind ? (
-        <Check className="h-4 w-4 text-green-500" />
-      ) : (
-        <Copy className="h-4 w-4" />
-      )}
-      {copied === kind ? t("common.copied") : label}
-    </button>
-  );
+  }, [visible]);
   const action = usePasskeyAction();
   // Creation persists a pending record even on the one-prompt path. Wait for it to settle.
   const pending = usePendingPasskey();
   const setup = action.running !== "create" && pending;
   return (
     <NativeDialog
-      ariaLabel={setup ? t("passkey.finish") : settings ? label : title}
+      ariaLabel={setup ? t("passkey.finish") : title}
       canDismiss={!action.busy}
       dismissOnBackdrop={false}
       onDismiss={() => onClose(false)}
@@ -185,8 +159,12 @@ export function SecretBackupDialog({
               <PasskeySetup pending={setup} action={action} />
             ) : (
               <>
-                <div className="mb-3 flex items-center justify-between gap-2">
-                  <h2 className="text-lg font-semibold text-slate-900 dark:text-white">{title}</h2>
+                <h2 className="text-lg font-semibold text-slate-900 dark:text-white">{title}</h2>
+                <div className="my-3 flex flex-wrap items-center rounded-lg bg-slate-50 dark:bg-slate-700/50">
+                  <div className="min-w-0 flex-1 break-all py-2 pl-3 font-mono text-sm text-slate-900 dark:text-white">
+                    {!visible && "••••••••••••"}
+                    {visible && key && <span data-testid="generated-nsec-value">{secret}</span>}
+                  </div>
                   <button
                     type="button"
                     aria-label={visible ? t("backupDialog.hide") : t("backupDialog.show")}
@@ -194,44 +172,31 @@ export function SecretBackupDialog({
                       setVisible(!visible);
                       setAccessed(true);
                     }}
-                    className="rounded-lg p-3 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700"
+                    className={FIELD_BUTTON}
                   >
                     {visible ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
                   </button>
-                </div>
-                {npub && (
-                  <>
-                    <p className="text-xs text-slate-500">
-                      {t("settings.publicKeyNpubLabel")} · {t("settings.npubSafeToShare")}
-                    </p>
-                    <p
-                      data-testid="generated-npub-value"
-                      className="my-2 break-all font-mono text-sm"
-                    >
-                      {npub}
-                    </p>
-                    {copyButton(npub, t("settings.copyNpub"), "public")}
-                    <p className="text-xs text-slate-500">
-                      {t("settings.secretKeyNsecLabel")} · {t("settings.nsecKeepPrivate")}
-                    </p>
-                  </>
-                )}
-                {visible && !key ? (
-                  <SeedPhraseWords words={secret.split(" ")} />
-                ) : (
-                  <div className="my-3 break-all rounded-lg bg-slate-50 p-3 font-mono text-sm text-slate-900 dark:bg-slate-700/50 dark:text-white">
-                    {visible ? (
-                      <span data-testid="generated-nsec-value">{secret}</span>
+                  <button
+                    type="button"
+                    aria-label={copied ? t("common.copied") : copyLabel}
+                    onClick={async () => {
+                      if (!(await copySecretToClipboard(secret))) return;
+                      setAccessed(true);
+                      setCopied(true);
+                    }}
+                    className={FIELD_BUTTON}
+                  >
+                    {copied ? (
+                      <span className="flex items-center gap-1 text-xs">
+                        <Check className="h-5 w-5 text-green-500" />
+                        {t("common.copied")}
+                      </span>
                     ) : (
-                      "••••••••••••"
+                      <Copy className="h-5 w-5" />
                     )}
-                  </div>
-                )}
-                {copyButton(
-                  secret,
-                  key ? t("settings.copyNsec") : t("seed.copySeedPhrase"),
-                  "secret",
-                )}
+                  </button>
+                  {visible && !key && <SeedPhraseWords words={secret.split(" ")} />}
+                </div>
                 {!settings && (
                   <PasskeySaveButton
                     action={action}

@@ -182,8 +182,13 @@ describe("SecretBackupDialogs", () => {
 
     const words = useWalletStore.getState().mnemonic.split(" ");
     expect(screen.queryByTestId("seed-word")).toBeNull();
+    vi.useFakeTimers();
     fireEvent.click(screen.getByRole("button", { name: "Show" }));
+    act(() => vi.advanceTimersByTime(14_999));
     expect(screen.getAllByTestId("seed-word").map((word) => word.textContent)).toEqual(words);
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.queryAllByTestId("seed-word")).toHaveLength(0);
+    vi.useRealTimers();
     answer(SEED_DIALOG, "Later");
 
     expect(dialog(SEED_DIALOG)).toBeNull();

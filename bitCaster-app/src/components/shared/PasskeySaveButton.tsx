@@ -135,6 +135,11 @@ export function PasskeySetup({
     );
   }
   const warning = warned === pending?.credentialId;
+  const hasNotice = failure && passkeyFailureStyle(failure.view.kind) !== "hidden";
+  let message;
+  if (!pending) message = hasNotice ? null : t("passkey.notSaved");
+  else if (pending.writeAttempted) message = t("passkey.unverified");
+  else message = t(hasNotice ? "passkey.created" : "passkey.pending");
   const cancel = (manual: boolean) => {
     if (pending?.writeAttempted && !warning) {
       setWarned(pending.credentialId);
@@ -151,17 +156,7 @@ export function PasskeySetup({
       <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
         {t("passkey.finish")}
       </h2>
-      {!busy && failure?.view.kind !== "unverified" && (
-        <p>
-          {t(
-            !pending
-              ? "passkey.notSaved"
-              : pending.writeAttempted
-                ? "passkey.unverified"
-                : "passkey.pending",
-          )}
-        </p>
-      )}
+      {!busy && failure?.view.kind !== "unverified" && message && <p>{message}</p>}
       <PasskeyFailureNotice failure={failure} />
       {warning ? (
         <p className="text-amber-800 dark:text-amber-300">{t("passkey.discardWarning")}</p>
