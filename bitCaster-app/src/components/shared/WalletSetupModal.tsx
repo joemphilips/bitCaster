@@ -41,18 +41,9 @@ export function WalletSetupModal({
   const { t } = useTranslation();
   const [showImport, setShowImport] = useState(mode === "replace");
   const [words, setWords] = useState<string[]>(Array(12).fill(""));
-  const hasSeedPhraseInput = words.some(Boolean);
   const wordCountIsValid = (words.length === 12 || words.length === 24) && words.every(Boolean);
-  const invalidWord = wordCountIsValid ? words.find((word) => !validateWord(word)) : undefined;
-  const seedPhraseError =
-    hasSeedPhraseInput && !wordCountIsValid
-      ? t("wallet.seedphraseWordCountError")
-      : invalidWord
-        ? t("wallet.invalidSeedphraseWord", { word: invalidWord })
-        : wordCountIsValid && !validate(words)
-          ? t("wallet.seedphraseChecksumError")
-          : null;
-  const seedPhraseIsValid = hasSeedPhraseInput && !seedPhraseError;
+  const invalidWords = words.map((word) => !!word && !validateWord(word));
+  const seedPhraseIsValid = wordCountIsValid && !invalidWords.some(Boolean) && validate(words);
   const passkeys = usePasskeyOffer();
   const [restoring, setRestoring] = useState(false);
   const canDismiss = (mode !== "replace" || !isCreating) && !restoring;
@@ -149,7 +140,8 @@ export function WalletSetupModal({
                     words={words}
                     onChange={setWords}
                     disabled={isCreating}
-                    error={seedPhraseError}
+                    invalidWords={invalidWords}
+                    valid={seedPhraseIsValid}
                   />
                   <button
                     type="button"

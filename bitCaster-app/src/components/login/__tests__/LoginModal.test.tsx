@@ -497,12 +497,15 @@ describe("LoginModal Nostr step", () => {
     "retries the save in the click handler (closed create %s)",
     async (closed) => {
       const { fake, onLoggedIn } = await choosePasskey(closed, closed);
-      const save = await screen.findByRole("button", { name: "Save backup" });
-      expect(screen.getByRole("heading")).toHaveTextContent("Finish your passkey backup");
+      const save = await screen.findByRole("button", {
+        name: closed ? "Create account with passkey" : "Save backup",
+      });
+      await waitFor(() => expect(save).toBeEnabled());
       if (closed) {
-        expect(screen.getByText("PK-create-closed-NotAllowedError")).toBeVisible();
+        expect(screen.queryByText(/PK-|passkey prompt closed/)).toBeNull();
         expect(screen.queryByText(/Your backup is not saved yet/)).toBeNull();
-      }
+        await waitFor(() => expect(screen.getByRole("button", { name: "Close" })).toBeEnabled());
+      } else expect(screen.getByRole("heading")).toHaveTextContent("Finish your passkey backup");
       const key = useSettingsStore.getState().nsecSecret;
       fireEvent.click(save);
       expect(fake.credentials.create).toHaveBeenCalledTimes(closed ? 2 : 1);
@@ -517,14 +520,16 @@ describe("LoginModal Nostr step", () => {
     "keeps the same account for manual backup after an incomplete prompt (cancel %s)",
     async (cancel) => {
       const { onLoggedIn } = await choosePasskey(false, cancel);
-      expect(await screen.findByRole("button", { name: "Save backup" })).toBeEnabled();
-      expect(screen.getByRole("button", { name: "Cancel setup" })).toBeEnabled();
+      if (!cancel)
+        expect(await screen.findByRole("button", { name: "Cancel setup" })).toBeEnabled();
+      const manual = () => screen.getByRole("button", { name: "Manage my keys myself" });
+      await waitFor(() => expect(manual()).toBeEnabled());
       expect(screen.queryByRole("button", { name: "Show" })).toBeNull();
       const key = useSettingsStore.getState().nsecSecret;
       const phrase = useWalletStore.getState().mnemonic;
       expect(document.body.textContent?.includes(key!)).toBe(false);
       expect(screen.queryByTestId("seed-word")).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Manage my keys myself" }));
+      fireEvent.click(manual());
       await waitFor(() => expect(onLoggedIn).toHaveBeenCalledOnce());
       expect(readPasskeyRecord().pending).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Show" }));

@@ -162,7 +162,7 @@ export function SecretBackupDialog({
                 <h2 className="text-lg font-semibold text-slate-900 dark:text-white">{title}</h2>
                 <div className="my-3 flex flex-wrap items-center rounded-lg bg-slate-50 dark:bg-slate-700/50">
                   <div className="min-w-0 flex-1 break-all py-2 pl-3 font-mono text-sm text-slate-900 dark:text-white">
-                    {!visible && "••••••••••••"}
+                    {!visible && (key ? "nsec1••••••••••••" : "••••••••••••")}
                     {visible && key && <span data-testid="generated-nsec-value">{secret}</span>}
                   </div>
                   <button

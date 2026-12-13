@@ -98,7 +98,7 @@ function addPendingOrder(mnemonic: string) {
 }
 
 function expectNoSecretText() {
-  expect(Boolean(document.body.textContent?.includes("nsec1"))).toBe(false);
+  expect(/nsec1[a-z0-9]/i.test(document.body.textContent ?? "")).toBe(false);
 }
 
 async function finishRevealAndDismiss(expectedNsec: string) {

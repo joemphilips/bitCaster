@@ -155,11 +155,9 @@ export function reportPasskeyFailure(step: PasskeyStep, error: unknown): Passkey
   return result;
 }
 
-/** A closed prompt is a notice, not an error. A save with no secret shows no button. */
-export function passkeyFailureStyle(kind: PasskeyFailureKind): "notice" | "hidden" | "error" {
+export function passkeyFailureStyle(kind: PasskeyFailureKind): "hidden" | "error" {
   switch (kind) {
     case "closed":
-      return "notice";
     case "no-secret":
       return "hidden";
     case "already-saved":
