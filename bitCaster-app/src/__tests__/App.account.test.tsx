@@ -83,9 +83,9 @@ const LOGGED_OUT: NostrIdentityState = {
 const DIALOG = "Write down your Nostr key";
 const ORDERS_IN_PROGRESS = /orders are in progress/i;
 const UNBACKED_KEY_TEXT =
-  "Logging out or switching accounts removes your Nostr key from this browser. Your wallet stays in this browser when you log out.";
+  "Logging out removes your Nostr key from this browser. This browser keeps the seed phrase and its paired public key.";
 const ORDERS_IN_PROGRESS_TEXT =
-  "Orders are in progress. You need this key to finish them. Your wallet stays in this browser when you log out.";
+  "Orders are in progress. You need this key to finish them. This browser keeps the seed phrase and its paired public key.";
 
 type Layout = "desktop" | "mobile";
 
@@ -540,7 +540,7 @@ describe.each([
     "Finish your passkey backup",
     "Save backup",
     "Cancel setup",
-    "Your wallet stays in this browser when you log out.",
+    "This browser keeps the seed phrase and its paired public key.",
     "Back up key",
   ],
   [
@@ -549,7 +549,7 @@ describe.each([
     "パスキーバックアップを完了してください",
     "バックアップを保存",
     "設定を中止",
-    "ログアウトしてもウォレットはこのブラウザーに残ります。",
+    "シードフレーズとペアの公開鍵はこのブラウザーに残ります。",
     "鍵をバックアップ",
   ],
 ])("unfinished setup at logout in %s", (language, logout, title, save, cancel, wallet, backup) => {
@@ -576,6 +576,8 @@ describe.each([
         ? BACKED_UP_IDENTITIES[0][1]()
         : { ...unbackedLocalKey(), nsecSecret: NSEC };
       setIdentity(identity);
+      if (extension)
+        useSettingsStore.getState().confirmNostrIdentity(useWalletStore.getState().pairedPubkey!);
       await startPasskeyEnrollment();
       renderShell();
       requestLogout();
@@ -600,8 +602,7 @@ describe.each([
       if (path !== "cancel") {
         await loggedOut();
         expectIdentity(LOGGED_OUT);
-        if (extension)
-          expect(readPasskeyRecord().passkeys).toMatchObject([{ nostrPublicKey: null }]);
+        if (extension) expect(readPasskeyRecord().passkeys).toMatchObject([{ hasNsec: false }]);
       } else {
         const blocked = await screen.findByRole("dialog");
         expect(within(blocked).getByRole("button", { name: backup })).toBeVisible();
@@ -657,7 +658,7 @@ describe("ShellRoutes account item in Japanese", () => {
     const dialog = await screen.findByRole("dialog", { name: "Nostr鍵を書き留めてください" });
     expect(within(dialog).getByRole("button", { name: "鍵をバックアップ" })).toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: "ログアウト" })).toBeNull();
-    expect(dialog).toHaveTextContent("ログアウトしてもウォレットはこのブラウザーに残ります。");
+    expect(dialog).toHaveTextContent("シードフレーズとペアの公開鍵はこのブラウザーに残ります。");
   });
 
   it("states the orders in progress in Japanese", async () => {

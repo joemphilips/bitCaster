@@ -70,15 +70,15 @@ Nostr private key. It creates a seed only if this browser has no wallet.
   the browser reports no passkey or PRF support.
 
 To open an existing [passkey backup](/technical/reference/wallet-recovery/#restore-with-a-passkey),
-select **Restore with passkey**, then **Use passkey**. Your Nostr key remains
-your identity. If the backup contains
-only the recovery phrase, you must log in to Nostr separately.
+select **Restore with passkey**, then **Use passkey**. For an extension backup, connect the same public key.
 
 You cannot log out while passkey setup is incomplete. Finish the backup
 or select **Cancel setup**. Then select **Log out** again.
 If you have no written key or verified passkey backup, select **Back up key**.
 **Log out without a backup (dangerous)** removes the local key.
-The wallet stays in this browser.
+Logout keeps the seed phrase and its paired public key in this browser profile.
+Only that key can log in. If the extension selects another key, the app signs you out.
+Use a different browser profile for another account.
 
 With a browser extension, you can trade and chat, but you cannot create
 markets yet. Market creation needs a Nostr private key in this browser,

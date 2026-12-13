@@ -2,18 +2,22 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { useSearchParams, useNavigate, useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
 import { DeferredSettings } from "@/components/settings/DeferredSettings";
+import { NativeDialog } from "@/components/shared/NativeDialog";
+import { CliCommandText } from "@/components/shared/CliCommandText";
+import { SecretWriterLockError } from "@/lib/secretWriterLock";
 import { WalletSetupModal } from "@/components/shared/WalletSetupModal";
 import { NostrLogoutConfirmModal } from "@/components/shared/NostrLogoutConfirmModal";
 import { useNostrLogout } from "@/hooks/useNostrLogout";
-import { useWalletStore, DEFAULT_MINT_URL, type WalletReplacementWarning } from "@/stores/wallet";
+import { useWalletStore, DEFAULT_MINT_URL } from "@/stores/wallet";
 import { useSettingsStore } from "@/stores/settings";
 import { useLoginDialogStore } from "@/stores/loginDialog";
 import { useToastStore } from "@/stores/toast";
 import { detectMintCapabilities, getMintIconUrl } from "@/lib/mints";
 import { requestNotificationPermission } from "@/lib/webNotifications";
 import {
+  prepareAccountRemoval,
+  type RemovalWarning,
   refreshNostrProfile,
-  userConnectNostrSignerMode,
   resolveCreatorPubkey,
 } from "@/lib/identityOps";
 import type { NostrProfileEditorPatch } from "@bitcaster/client-sdk/nostrProfile";
@@ -25,13 +29,7 @@ import {
   userRemoveMint,
   userRemoveRelay,
 } from "@/lib/walletOps";
-import type {
-  SettingsState,
-  MintConfig,
-  NostrSignerMode,
-  SettingsCategory,
-  ThemeOption,
-} from "@/types/settings";
+import type { SettingsState, MintConfig, SettingsCategory, ThemeOption } from "@/types/settings";
 
 async function loadBrowserNostrProfileEdit(signal: AbortSignal) {
   const adapter = await import("@/lib/browserNostrProfile");
@@ -67,17 +65,10 @@ export function SettingsPage() {
   const openLogin = useLoginDialogStore((s) => s.openLogin);
   const [searchParams] = useSearchParams();
   const [walletDialog, setWalletDialog] = useState<{
-    mode: "setup" | "replace";
     generation: number;
   } | null>(null);
   const [isWalletActionPending, setIsWalletActionPending] = useState(false);
   const [walletDialogError, setWalletDialogError] = useState<string | null>(null);
-  const [walletDialogWarning, setWalletDialogWarning] = useState<WalletReplacementWarning | null>(
-    null,
-  );
-  // The user saw that the backup of the current wallet is incomplete.
-  const [partialBackupShown, setPartialBackupShown] = useState(false);
-  const [counterGapShown, setCounterGapShown] = useState(false);
   const walletDialogGeneration = useRef(0);
   const walletActionGeneration = useRef<number | null>(null);
   useEffect(
@@ -184,11 +175,29 @@ export function SettingsPage() {
   );
 
   // The app bar logout uses the same guard for a local key without a backup.
-  const {
-    requestLogout: handleDisconnectNostr,
-    confirmIdentityReplacement,
-    confirmation: logoutConfirmation,
-  } = useNostrLogout();
+  const { requestLogout: handleDisconnectNostr, confirmation: logoutConfirmation } =
+    useNostrLogout();
+
+  const [removal, setRemoval] = useState<{
+    run: ReturnType<typeof prepareAccountRemoval>;
+    warning: RemovalWarning;
+  } | null>(null);
+  async function remove(run: ReturnType<typeof prepareAccountRemoval>, accepted?: RemovalWarning) {
+    setIsWalletActionPending(true);
+    try {
+      const warning = await run(accepted);
+      if (warning) setRemoval({ run, warning });
+      else window.location.replace("/");
+    } catch (error) {
+      setRemoval(null);
+      useToastStore.getState().addToast({
+        type: "error",
+        message: error instanceof SecretWriterLockError ? error.message : t("auth.index"),
+      });
+    } finally {
+      setIsWalletActionPending(false);
+    }
+  }
 
   const handleRemoveMint = useCallback((url: string) => {
     userRemoveMint(url);
@@ -200,21 +209,14 @@ export function SettingsPage() {
     setWalletDialog(null);
     setIsWalletActionPending(false);
     setWalletDialogError(null);
-    setWalletDialogWarning(null);
-    setPartialBackupShown(false);
-    setCounterGapShown(false);
   }, []);
 
-  const openWalletDialog = useCallback((mode: "setup" | "replace") => {
-    const hasWallet = Boolean(useWalletStore.getState().mnemonic.trim());
-    if (hasWallet !== (mode === "replace")) return;
+  const openWalletDialog = useCallback(() => {
+    if (useWalletStore.getState().mnemonic) return;
     const generation = ++walletDialogGeneration.current;
     setWalletDialogError(null);
-    setWalletDialogWarning(null);
-    setPartialBackupShown(false);
-    setCounterGapShown(false);
     setIsWalletActionPending(false);
-    setWalletDialog({ mode, generation });
+    setWalletDialog({ generation });
   }, []);
 
   const handleWalletAction = useCallback(
@@ -225,51 +227,35 @@ export function SettingsPage() {
         walletActionGeneration.current !== null
       )
         return;
-      const { mode, generation } = walletDialog;
-      if (Boolean(useWalletStore.getState().mnemonic.trim()) !== (mode === "replace")) {
+      const { generation } = walletDialog;
+      if (Boolean(useWalletStore.getState().mnemonic.trim())) {
         closeWalletDialog(generation);
         return;
       }
-      if (mode === "replace" && !words) return;
       walletActionGeneration.current = generation;
       setIsWalletActionPending(true);
       setWalletDialogError(null);
-      setWalletDialogWarning(null);
       const isCurrent = () => walletDialogGeneration.current === generation;
       try {
         if (words) {
-          const result = await useWalletStore.getState().recoverFromMnemonic(words, {
-            acceptPartialBackup: partialBackupShown,
-            acceptCounterGap: counterGapShown,
-          });
+          const result = await useWalletStore.getState().recoverFromMnemonic(words);
           if (!isCurrent()) return;
           if (!result.valid) {
-            if (result.warning) {
-              setWalletDialogWarning(result.warning);
-              if (result.warning.code === "backup-partial") setPartialBackupShown(true);
-              if (result.warning.code === "counter-gap") setCounterGapShown(true);
-            } else {
-              setWalletDialogError(result.error ?? t("wallet.replaceBlockedSafetyChecks"));
-            }
+            setWalletDialogError(result.error ?? t("wallet.setupFailed"));
             return;
           }
         }
-        if (mode === "setup") {
-          await useWalletStore.getState().ensureImplicitWallet();
-          if (!isCurrent()) return;
-        }
+        await useWalletStore.getState().ensureImplicitWallet();
+        if (!isCurrent()) return;
         closeWalletDialog(generation);
       } catch {
-        if (isCurrent())
-          setWalletDialogError(
-            t(mode === "setup" ? "wallet.setupFailed" : "wallet.replaceBlockedSafetyChecks"),
-          );
+        if (isCurrent()) setWalletDialogError(t("wallet.setupFailed"));
       } finally {
         if (walletActionGeneration.current === generation) walletActionGeneration.current = null;
         if (isCurrent()) setIsWalletActionPending(false);
       }
     },
-    [walletDialog, closeWalletDialog, partialBackupShown, counterGapShown, t],
+    [walletDialog, closeWalletDialog, t],
   );
 
   const handleThemeChange = useCallback(
@@ -304,23 +290,6 @@ export function SettingsPage() {
     [settingsStore],
   );
 
-  const handleSignerModeChange = useCallback(
-    async (mode: NostrSignerMode): Promise<boolean> => {
-      // A new identity replaces the stored key, so it uses the logout guard.
-      if (!(await confirmIdentityReplacement())) return false;
-      const result = await userConnectNostrSignerMode(mode);
-      if (result.superseded) return false;
-      if (!result.ok) {
-        useToastStore.getState().addToast({
-          type: "error",
-          message: t("settings.nip07ConnectionFailed"),
-        });
-      }
-      return result.ok;
-    },
-    [confirmIdentityReplacement, t],
-  );
-
   return (
     <>
       <DeferredSettings
@@ -343,10 +312,8 @@ export function SettingsPage() {
         onAddMint={handleAddMint}
         onRemoveMint={handleRemoveMint}
         onMintClick={handleMintClick}
-        onSignerModeChange={handleSignerModeChange}
         onLogin={openLogin}
-        onCreateWallet={() => openWalletDialog("setup")}
-        onReplaceWallet={() => openWalletDialog("replace")}
+        onCreateWallet={openWalletDialog}
         onConfirmWalletBackup={walletStore.markWalletBackupConfirmed}
         onConfirmSignerBackup={() => settingsStore.setSignerBackupState("confirmed")}
         onDisconnectNostr={handleDisconnectNostr}
@@ -356,14 +323,50 @@ export function SettingsPage() {
         onAddRelay={userAddRelay}
         onRemoveRelay={userRemoveRelay}
       />
+      {(walletStore.mnemonic || settingsStore.nostrSignerMode !== "none") && (
+        <button
+          disabled={isWalletActionPending}
+          className="block mx-auto my-6 px-4 py-3 text-red-600 dark:text-red-400"
+          onClick={() => void remove(prepareAccountRemoval())}
+        >
+          {t("auth.remove")}
+        </button>
+      )}
+      {removal && (
+        <NativeDialog
+          ariaLabel={t("auth.remove")}
+          canDismiss={!isWalletActionPending}
+          onDismiss={() => setRemoval(null)}
+        >
+          {(dismiss) => (
+            <div className="mx-auto mt-20 max-w-md space-y-4 rounded-xl bg-white p-5 dark:bg-slate-900">
+              <h2 className="font-semibold">{t("auth.remove")}</h2>
+              <p>{t("auth.removeDesc")}</p>
+              {removal.warning.dangerous && <p role="alert">{t("auth.removeRisk")}</p>}
+              {removal.warning.commands.map((command) => (
+                <p role="alert" key={command}>
+                  <CliCommandText command={command} i18nKey="auth.partial" />
+                </p>
+              ))}
+              <button
+                disabled={isWalletActionPending}
+                className="w-full rounded-xl bg-red-600 p-3 text-white"
+                onClick={() => void remove(removal.run, removal.warning)}
+              >
+                {t(removal.warning.dangerous ? "auth.dangerousRemove" : "auth.remove")}
+              </button>
+              <button disabled={isWalletActionPending} className="w-full p-3" onClick={dismiss}>
+                {t("common.cancel")}
+              </button>
+            </div>
+          )}
+        </NativeDialog>
+      )}
       {walletDialog && (
         <WalletSetupModal
           key={walletDialog.generation}
-          mode={walletDialog.mode}
           isCreating={isWalletActionPending}
           error={walletDialogError}
-          warning={walletDialogWarning}
-          confirmWarning={partialBackupShown || counterGapShown}
           onClose={() => closeWalletDialog(walletDialog.generation)}
           onCreateNew={() => void handleWalletAction()}
           onImportSeed={(words) => handleWalletAction(words)}

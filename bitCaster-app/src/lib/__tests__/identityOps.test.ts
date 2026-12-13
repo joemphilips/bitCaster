@@ -87,7 +87,7 @@ describe("identity lifecycle with real NDK and settings", () => {
     const result = identity.userConnectNostrSignerMode("nip07");
     await asked;
     expect(store.getState().nostrSignerMode).toBe("none");
-    expect(store.getState().signerConnectionStatus).toBe("connecting");
+    expect(store.getState().signerConnectionStatus).toBe("disconnected");
     expect(nostr.getNdk().signer).toBeUndefined();
     pending.resolve(publicKey);
     expect(await result).toEqual({ ok: true });
@@ -109,7 +109,7 @@ describe("identity lifecycle with real NDK and settings", () => {
   });
 
   it.each(["{", "{}", '{"v":1,"passkeys":[],"pending":{}}'])(
-    "blocks logout and wallet replacement until explicit discard of damaged setup %s",
+    "blocks logout and account removal until explicit discard of damaged setup %s",
     async (record) => {
       await identity.createGeneratedNostrIdentity();
       store.getState().setSignerBackupState("confirmed");
@@ -117,8 +117,9 @@ describe("identity lifecycle with real NDK and settings", () => {
       localStorage.setItem(PASSKEY_RECORD_STORAGE_KEY, record);
       expect((await identity.disconnectNostrIdentity()).ok).toBe(false);
       expect((await identity.disconnectNostrIdentity("dangerous")).ok).toBe(false);
-      const replacement = await wallet.getState().recoverFromMnemonic(SEED_2.split(" "));
-      expect(replacement.error).toBe((await import("@/i18n")).default.t("passkey.finish"));
+      await expect(identity.prepareAccountRemoval()()).rejects.toThrow(
+        (await import("@/i18n")).default.t("passkey.finish"),
+      );
       expect(localStorage.getItem(PASSKEY_RECORD_STORAGE_KEY)).toBe(record);
       await (await import("../browserPasskeyVault")).discardPasskeyEnrollment(null);
       expect((await identity.disconnectNostrIdentity()).ok).toBe(true);
@@ -158,6 +159,7 @@ describe("identity lifecycle with real NDK and settings", () => {
           credentialId: "01",
           realm: "bitcaster-local",
           walletId: "22".repeat(32),
+          hasNsec: true,
           nostrPublicKey: publicKey,
           label: "bitCaster",
           createdAtSeconds: 1,
@@ -250,17 +252,6 @@ describe("identity lifecycle with real NDK and settings", () => {
     expect(store.getState().signerConnectionStatus).toBe("disconnected");
     expect(store.getState().signerSource).toBe("nip07");
     expect(nostr.getNdk().signer).toBeUndefined();
-  });
-
-  it("does not wait for optional old-signer teardown before installing an authorized replacement", async () => {
-    await identity.userConnectNsecIdentity(privateKey);
-    const teardown = deferred<void>();
-    const destroy = vi.fn(() => teardown.promise);
-    Object.assign(nostr.getNdk().signer!, { destroy });
-    expect(await identity.userConnectNostrSignerMode("nip07")).toEqual({ ok: true });
-    expect(destroy).toHaveBeenCalledOnce();
-    expect(nostr.getNdk().activeUser?.pubkey).toBe(publicKey);
-    teardown.resolve();
   });
 
   it.each([true, false])(
@@ -435,7 +426,7 @@ describe("identity lifecycle with real NDK and settings", () => {
     async (action) => {
       const words = (await import("../bip39")).generate();
       expect(await wallet.getState().recoverFromMnemonic(words)).toEqual({ valid: true });
-      const before = localStorage.getItem("bitcaster-wallet");
+
       const result =
         action === "generate"
           ? await identity.createGeneratedNostrIdentity()
@@ -443,9 +434,90 @@ describe("identity lifecycle with real NDK and settings", () => {
       expect(result.ok).toBe(true);
       expect(wallet.getState().mnemonic === words.join(" ")).toBe(true);
       expect(wallet.getState().walletBackupState).toBe("confirmed");
-      expect(localStorage.getItem("bitcaster-wallet") === before).toBe(true);
+      expect(storedState("bitcaster-wallet").pairedPubkey).toBe(store.getState().signerPublicKey);
     },
   );
+
+  it.each(["unused", "counter", "snapshot"])(
+    "limits seed entry on a generated wallet (%s)",
+    async (use) => {
+      await identity.createGeneratedNostrIdentity();
+      const { db } = await import("@/stores/proof-db");
+      const { activeBrowserWalletScopeId } = await import("../browserWalletProfile");
+      const { mnemonic, pairedPubkey, recoverFromMnemonic } = wallet.getState();
+      if (use === "counter")
+        await db.walletCounterCursors.put({
+          scopeId: activeBrowserWalletScopeId()!,
+          keysetId: "01".repeat(33),
+          next: 1,
+        });
+      if (use === "snapshot") {
+        const { withSecretWriterLock } = await import("../secretWriterLock");
+        await withSecretWriterLock(async () => wallet.setState({ snapshotAttempted: true }));
+      }
+      expect((await recoverFromMnemonic(SEED_2.split(" "))).valid).toBe(use === "unused");
+      expect(wallet.getState().mnemonic === (use === "unused" ? SEED_2 : mnemonic)).toBe(true);
+      expect(wallet.getState().pairedPubkey).toBe(pairedPubkey);
+    },
+  );
+
+  it("logout keeps the pair and another login cannot change it", async () => {
+    await identity.userConnectNsecIdentity(privateKey);
+    await wallet.getState().ensureImplicitWallet();
+    const key = store.getState().signerPublicKey;
+    await identity.disconnectNostrIdentity();
+    const before = storedState("bitcaster-wallet");
+    expect(before.pairedPubkey).toBe(key);
+    expect(before.mnemonic).toBeTruthy();
+    for (const login of [
+      () => identity.userConnectNsecIdentity("33".repeat(32)),
+      () => identity.userConnectNostrSignerMode("nip07"),
+      () => identity.createGeneratedNostrIdentity(),
+    ]) {
+      expect(await login()).toMatchObject({ ok: false, error: expect.stringContaining("npub1") });
+      expect(storedState("bitcaster-wallet")).toEqual(before);
+      expect(nostr.hasInstalledNostrSigner()).toBe(false);
+    }
+    expect((await identity.userConnectNsecIdentity(privateKey)).ok).toBe(true);
+  });
+
+  it("signs out when an extension changes keys before signing or on reload", async () => {
+    await identity.userConnectNostrSignerMode("nip07");
+    await wallet.getState().ensureImplicitWallet();
+    extension.mockResolvedValue("33".repeat(32));
+    await expect(nostr.getNdk().signer!.sign({} as never)).rejects.toThrow();
+    await identity.rehydratePersistedNostrIdentity();
+    expect(nostr.hasInstalledNostrSigner()).toBe(false);
+    expect(store.getState().signerConnectionStatus).toBe("disconnected");
+    expect(wallet.getState().pairedPubkey).toBe(publicKey);
+  });
+
+  it("checks work again after dangerous consent and clears only the local account", async () => {
+    const { registerBrowserRecoveryIndex } = await import("../browserRecoveryIndex");
+    const { activeBrowserWalletScopeId } = await import("../browserWalletProfile");
+    await identity.createGeneratedNostrIdentity();
+    const { db } = await import("@/stores/proof-db");
+    const stop = registerBrowserRecoveryIndex(activeBrowserWalletScopeId()!, {
+      checkRemovalIndex: async () => ({ kind: "acknowledged", listed: [] }),
+    } as never);
+    const remove = identity.prepareAccountRemoval();
+    const warning = await remove();
+    expect(warning?.dangerous).toBe(true);
+    localStorage.setItem(
+      "bitcaster-pending-trades",
+      JSON.stringify({ state: { byOrderId: { unfinished: {} } } }),
+    );
+    await expect(remove(warning!)).rejects.toThrow();
+    expect(wallet.getState().pairedPubkey).toBeTruthy();
+    localStorage.removeItem("bitcaster-pending-trades");
+    expect(await remove(warning!)).toBeNull();
+    expect(storedState("bitcaster-wallet")).toMatchObject({ mnemonic: "", pairedPubkey: null });
+    expect(storedState("bitcaster-settings").nsecSecret).toBeNull();
+    expect(await indexedDB.databases()).not.toContainEqual(
+      expect.objectContaining({ name: db.name }),
+    );
+    stop();
+  });
 
   it("imports a private key without creating a wallet", async () => {
     expect(await identity.userConnectNsecIdentity(privateKey)).toEqual({ ok: true });
@@ -482,7 +554,7 @@ describe("identity lifecycle with real NDK and settings", () => {
       expect(nostr.getNdk().activeUser?.pubkey ?? null).toBe(before.signerPublicKey);
       expect(store.getState().nsecSecret === before.nsecSecret).toBe(true);
       expect(storedState("bitcaster-settings").nsecSecret === before.nsecSecret).toBe(true);
-      expect(wallet.getState().mnemonic.length).toBeGreaterThan(0);
+      expect(!!wallet.getState().mnemonic).toBe(existing);
       expect(storedState("bitcaster-wallet").mnemonic === wallet.getState().mnemonic).toBe(true);
     },
   );

@@ -1,4 +1,4 @@
-import { generateSecretKey, getPublicKey } from 'nostr-tools/pure'
+import { getPublicKey } from 'nostr-tools/pure'
 import { decode, nsecEncode } from 'nostr-tools/nip19'
 import { decrypt } from 'nostr-tools/nip49'
 
@@ -44,10 +44,6 @@ export function decodePrivateNostrSignerKey(
     // Parser and decryption errors can contain the supplied private input.
     throw new Error('Private Nostr key is invalid or could not be decrypted.')
   }
-}
-
-export function generatePrivateNostrSignerKey(): PrivateNostrSignerKey {
-  return privateSignerKey(generateSecretKey())
 }
 
 function privateSignerKey(secret: Uint8Array): PrivateNostrSignerKey {

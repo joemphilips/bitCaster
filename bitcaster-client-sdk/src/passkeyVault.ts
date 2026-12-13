@@ -72,9 +72,10 @@ const SNAPSHOT: Envelope = {
   header: envelopeHeader(PASSKEY_SNAPSHOT_MAGIC),
   plaintextBytesMax: PLAINTEXT_BYTES_MIN,
 }
-const SNAPSHOT_FIELDS = ['v', 'ver', 'nsec', 'created', 'entropy'] as const
+const SNAPSHOT_FIELDS = ['v', 'ver', 'nsec', 'pubkey', 'created', 'entropy'] as const
 
 export interface PasskeySnapshotSecrets {
+  readonly nostrPublicKey: string
   readonly recoveryEntropy: Uint8Array
   /** Null for a wallet-only backup, including NIP-07. */
   readonly nostrSecretKey: Uint8Array | null
@@ -90,6 +91,7 @@ export function samePasskeySnapshotSecrets(
   b: PasskeySnapshotSecrets,
 ): boolean {
   return (
+    a.nostrPublicKey === b.nostrPublicKey &&
     equalBytes(a.recoveryEntropy, b.recoveryEntropy) &&
     (a.nostrSecretKey === null || b.nostrSecretKey === null
       ? a.nostrSecretKey === b.nostrSecretKey
@@ -121,10 +123,18 @@ export function derivePasskeySnapshotKeys(
   }
 }
 
-function requireSnapshotSecrets({ recoveryEntropy, nostrSecretKey }: PasskeySnapshotSecrets): void {
+function requireSnapshotSecrets({
+  recoveryEntropy,
+  nostrSecretKey,
+  nostrPublicKey,
+}: PasskeySnapshotSecrets): void {
   if (
     !isRecoveryEntropy(recoveryEntropy) ||
-    (nostrSecretKey !== null && !isNostrSecretKey(nostrSecretKey))
+    !/^[0-9a-f]{64}$/.test(nostrPublicKey) ||
+    !secp256k1.utils.isValidPublicKey(hexToBytes('02' + nostrPublicKey)) ||
+    (nostrSecretKey !== null &&
+      (!isNostrSecretKey(nostrSecretKey) ||
+        bytesToHex(schnorr.getPublicKey(nostrSecretKey)) !== nostrPublicKey))
   ) {
     throw new PasskeySnapshotFormatError('snapshot', 'content')
   }
@@ -137,7 +147,10 @@ export function derivePasskeyAccountHandle(
 ): Uint8Array {
   requireSnapshotSecrets(secrets)
   const { recoveryEntropy, nostrSecretKey } = secrets
-  const material = concatBytes(recoveryEntropy, nostrSecretKey ?? new Uint8Array())
+  const material = concatBytes(
+    recoveryEntropy,
+    nostrSecretKey ?? hexToBytes(secrets.nostrPublicKey),
+  )
   try {
     const expand = expander(material, `${PASSKEY_SNAPSHOT_DOMAIN}/account-handle`, realm)
     return expand(nostrSecretKey === null ? 'wallet' : 'wallet+nsec')
@@ -158,12 +171,15 @@ export function sealPasskeySnapshot(input: {
   if (!isUnsignedInteger(createdAtSeconds))
     throw new PasskeySnapshotFormatError('snapshot', 'content')
   const map = concatBytes(
-    head(5, nostrSecretKey === null ? 4 : 5),
+    head(5, nostrSecretKey === null ? 5 : 6),
     text('v'),
     head(0, 1),
     text('ver'),
     head(0, requireVersion(SNAPSHOT, input.writtenVersion)),
     ...(nostrSecretKey === null ? [] : [text('nsec'), head(2, 32), nostrSecretKey]),
+    text('pubkey'),
+    head(2, 32),
+    hexToBytes(content.nostrPublicKey),
     text('created'),
     head(0, createdAtSeconds),
     text('entropy'),
@@ -191,12 +207,14 @@ export function openPasskeySnapshot(input: {
     const fields: {
       v?: number
       ver?: number
+      pubkey?: Uint8Array
       nsec?: Uint8Array
       created?: number
       entropy?: Uint8Array
     } = {}
     readMap(SNAPSHOT, reader, SNAPSHOT_FIELDS, (field) => {
-      if (field === 'nsec' || field === 'entropy') fields[field] = reader.byteString()
+      if (field === 'pubkey' || field === 'nsec' || field === 'entropy')
+        fields[field] = reader.byteString()
       else fields[field] = reader.expect(0)
     })
     requirePadding(SNAPSHOT, plaintext, reader.offset)
@@ -204,9 +222,12 @@ export function openPasskeySnapshot(input: {
     if (v !== 1 || ver === undefined || ver < 1 || created === undefined || entropy === undefined) {
       throw fail('content')
     }
-    requireSnapshotSecrets({ recoveryEntropy: entropy, nostrSecretKey: nsec })
+    if (!fields.pubkey) throw fail('content')
+    const nostrPublicKey = bytesToHex(fields.pubkey)
+    requireSnapshotSecrets({ recoveryEntropy: entropy, nostrSecretKey: nsec, nostrPublicKey })
     if (ver !== storeVersion) throw fail('stored-version')
     return Object.freeze({
+      nostrPublicKey,
       recoveryEntropy: entropy.slice(),
       nostrSecretKey: nsec?.slice() ?? null,
       createdAtSeconds: created,

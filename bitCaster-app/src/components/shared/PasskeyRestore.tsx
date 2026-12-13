@@ -112,17 +112,15 @@ export function PasskeyRestore({
     );
   }
 
-  const npub = view.publicKey === null ? null : nip19.npubEncode(view.publicKey);
+  const npub = nip19.npubEncode(view.publicKey);
   return (
     <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-left text-sm dark:border-slate-700 dark:bg-slate-900/60">
-      {view.publicKey !== null && npub !== null && (
-        <div className="flex items-center gap-2">
-          <DefaultProfileIcon pubkey={view.publicKey} alt="" className="h-8 w-8 rounded-full" />
-          <span className="font-mono text-slate-900 dark:text-white" title={npub}>
-            {`${npub.slice(0, 12)}…${npub.slice(-4)}`}
-          </span>
-        </div>
-      )}
+      <div className="flex items-center gap-2">
+        <DefaultProfileIcon pubkey={view.publicKey} alt="" className="h-8 w-8 rounded-full" />
+        <span className="font-mono text-slate-900 dark:text-white" title={npub}>
+          {`${npub.slice(0, 12)}…${npub.slice(-4)}`}
+        </span>
+      </div>
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-slate-600 dark:text-slate-400">
         <dt>{t("passkey.restore.walletId")}</dt>
         <dd className="font-mono" title={view.walletId}>

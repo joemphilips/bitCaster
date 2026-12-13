@@ -305,7 +305,7 @@ test('a delete of the index makes the local keysets pending again after the next
   fake.rows.set(KEYS.locatorPublicKey, { version: 2, document: null })
 
   assert.deepEqual(await sync.upload(), { status: 'current', version: 1 })
-  const read = await sync.read('seed-handoff')
+  const read = await sync.read('account-removal')
   assert.ok(read.status === 'read')
   assert.deepEqual(read.document, { status: 'absent', version: 2 })
   clock.nowMs += RECOVERY_INDEX_MINIMUM_WRITE_INTERVAL_MS

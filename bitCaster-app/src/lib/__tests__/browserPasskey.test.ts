@@ -48,6 +48,7 @@ const registration = {
   userName: "bitCaster",
   excludeCredentialIds: [],
   secrets: {
+    nostrPublicKey: "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
     recoveryEntropy: new Uint8Array(16).fill(0x22),
     nostrSecretKey: new Uint8Array(32).fill(0x11),
   },

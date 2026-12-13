@@ -1,17 +1,21 @@
 import { storedTradeNotesEnabled, useSettingsStore } from "@/stores/settings";
 import * as bip39 from "./bip39";
-import { syncStoredSeed, useWalletStore } from "@/stores/wallet";
+import {
+  hasPendingOrders,
+  storedSeedScopeId,
+  syncStoredSeed,
+  useWalletStore,
+} from "@/stores/wallet";
 import type { NostrSignerMode } from "@/types/settings";
 import { generateSecretKey, nip19 } from "nostr-tools";
 import {
   authorizeExtension,
   disconnectNostrSigner,
-  hasInstalledNostrSigner,
   fetchAndStoreNostrProfile,
   loginWithExtension,
   loginWithNsec,
   loginWithNsecOrNcryptsec,
-  rehydrateNostrSigner,
+  rehydrateNostrSigner as rehydrateSigner,
 } from "@/lib/nostr";
 
 import {
@@ -23,7 +27,31 @@ import type { NostrIdentityState } from "@/stores/settings";
 import { nsecIdentity } from "./nsecIdentity";
 import i18n from "@/i18n";
 import { nostrLogoutBlock, type IdentityChange } from "./nostrLogoutGuard";
-import { dropPasskeyBackup } from "./browserPasskeyRecord";
+import {
+  activeBrowserRecoveryIndex,
+  browserRecoveryIndexListsEveryLocalKeyset,
+  hasPendingWalletWork,
+  removalCounterGap,
+} from "./browserRecoveryIndex";
+import {
+  RECOVERY_INDEX_CLI_ALL_CONDITIONS_COMMAND,
+  recoveryIndexCliGapCommand,
+} from "@bitcaster/client-sdk/recoveryIndexRestore";
+import { withWalletProfileLock } from "./walletProfileLock";
+import {
+  activeBrowserWalletScopeId,
+  browserWalletDatabaseName,
+  setActiveBrowserWalletProfile,
+} from "./browserWalletProfile";
+import { db } from "@/stores/proof-db";
+import { deleteSeedRestoreDatabase } from "@/stores/seed-restore-db";
+import {
+  passkeyDeviceSecrets,
+  passkeySaveState,
+  passkeyShownSecrets,
+  requireShown,
+} from "./browserPasskeyVault";
+import { dropPasskeyBackup, readPasskeyRecord } from "./browserPasskeyRecord";
 import {
   SecretWriterLockError,
   guardStoredSecrets,
@@ -87,6 +115,22 @@ function waitForSettingsHydration(): Promise<void> {
   });
 }
 
+function rehydrateNostrSigner(attempt = beginNostrIdentityAttempt()) {
+  return rehydrateSigner(attempt, async (publicKey) => {
+    const check = async () => {
+      await syncStoredSeed();
+      attempt.requireCurrent();
+      const wallet = useWalletStore.getState();
+      if (wallet.pairedPubkey && wallet.pairedPubkey !== publicKey)
+        throw new SecretWriterLockError(pairedMessage()!);
+      if (wallet.mnemonic && !wallet.pairedPubkey)
+        useWalletStore.setState({ pairedPubkey: publicKey });
+    };
+    if (holdsSecretWriterLock()) await check();
+    else await withSecretWriterLock(check);
+  });
+}
+
 export function rehydratePersistedNostrIdentity(): Promise<void> {
   // Capture before hydration: a later explicit user action takes precedence.
   if (!rehydratePromise) {
@@ -100,7 +144,20 @@ export function rehydratePersistedNostrIdentity(): Promise<void> {
 
 export { nostrLogoutNeedsBackupConfirmation } from "./nostrLogoutGuard";
 
-function identityChangeRefusal(change: IdentityChange = "replace"): string | null {
+function pairedMessage() {
+  const key = useWalletStore.getState().pairedPubkey;
+  if (!key) return null;
+  const npub = nip19.npubEncode(key);
+  return i18n.t("auth.paired", { npub: npub.slice(0, 12) + "…" + npub.slice(-4) });
+}
+
+function identityChangeRefusal(change?: IdentityChange): string | null {
+  if (!change) {
+    const identity = useSettingsStore.getState();
+    if (identity.nsecSecret || identity.signerConnectionStatus === "connected")
+      return pairedMessage() ?? secretsChangedMessage();
+    return null;
+  }
   const block = nostrLogoutBlock(useSettingsStore.getState(), change);
   if (!block) return null;
   return i18n.t(block === "passkey" ? "passkey.finish" : "auth.unbackedKeyLogoutTitle");
@@ -124,17 +181,7 @@ export async function disconnectNostrIdentity(
       attempt,
       shown,
       async () => {
-        // Disconnecting an extension leaves the wallet-only backups intact.
-        if (useSettingsStore.getState().nostrSignerMode === "nsec") dropPasskeyBackup();
-        useSettingsStore.getState().commitNostrIdentity(
-          {
-            nostrSignerMode: "none",
-            nsecSecret: null,
-            signerSource: "none",
-            signerBackupState: "none",
-          },
-          null,
-        );
+        clearIdentity();
         return { ok: true };
       },
       change,
@@ -145,6 +192,93 @@ export async function disconnectNostrIdentity(
     await rehydrateNostrSigner(attempt);
     return { ok: false, error: cause.message };
   }
+}
+
+function clearIdentity() {
+  useSettingsStore.getState().commitNostrIdentity(
+    {
+      nostrSignerMode: "none",
+      nsecSecret: null,
+      signerSource: "none",
+      signerBackupState: "none",
+    },
+    null,
+  );
+}
+
+export interface RemovalWarning {
+  dangerous: boolean;
+  commands: string[];
+}
+
+/** Bind consent to the account shown when Settings opened the dialog. */
+export function prepareAccountRemoval() {
+  const shown = passkeyShownSecrets();
+  const scope = storedSeedScopeId(shown.mnemonic);
+  const paired = useWalletStore.getState().pairedPubkey;
+  return async (accepted?: RemovalWarning) =>
+    withSecretWriterLock(async () => {
+      await requireShown(shown);
+      const record = readPasskeyRecord();
+      if (record.pending) throw new SecretWriterLockError(i18n.t("passkey.finish"));
+      if (paired !== useWalletStore.getState().pairedPubkey || (shown.mnemonic && !scope))
+        throw new SecretWriterLockError(secretsChangedMessage());
+      const device = { ...passkeyDeviceSecrets(shown), extensionKey: paired };
+      const dangerous =
+        !!nostrLogoutBlock(useSettingsStore.getState()) ||
+        (!!scope &&
+          useWalletStore.getState().walletBackupState !== "confirmed" &&
+          passkeySaveState(record, device, "seed") !== "saved");
+      const commands: string[] = [];
+      const unfinished = () => new SecretWriterLockError(i18n.t("auth.unfinished"));
+      const commit = async () => {
+        if (hasPendingOrders()) throw unfinished();
+        if (
+          !accepted ||
+          (dangerous && !accepted.dangerous) ||
+          commands.some((c) => !accepted.commands.includes(c))
+        )
+          return { dangerous, commands };
+        disconnectNostrSigner();
+        clearIdentity();
+        useSettingsStore.setState({
+          signerBackupDialogShownPubkey: null,
+          walletRestoreNoticeDismissed: false,
+        });
+        if (scope) {
+          setActiveBrowserWalletProfile("");
+          await deleteSeedRestoreDatabase(scope);
+          db.close();
+          await db.delete();
+        }
+        dropPasskeyBackup();
+        useWalletStore.setState({ ...useWalletStore.getInitialState(), removed: true });
+        for (const name of [
+          "bitcaster-activity-log",
+          "bitcaster-notifications",
+          "bitcaster-order-failures",
+          "bitcaster-pending-trades",
+        ])
+          localStorage.removeItem(name);
+        return null;
+      };
+      if (!scope) return commit();
+      const index = await activeBrowserRecoveryIndex(scope)?.checkRemovalIndex();
+      const unavailable = () => new SecretWriterLockError(i18n.t("auth.index"));
+      if (!index || index.kind === "unavailable") throw unavailable();
+      return withWalletProfileLock(scope, async () => {
+        if (activeBrowserWalletScopeId() !== scope || db.name !== browserWalletDatabaseName(scope))
+          throw unavailable();
+        if (await hasPendingWalletWork(db, scope)) throw unfinished();
+        if (index.kind === "growing-write-refused")
+          commands.push(RECOVERY_INDEX_CLI_ALL_CONDITIONS_COMMAND);
+        else if (!(await browserRecoveryIndexListsEveryLocalKeyset(db, scope, index.listed)))
+          throw unavailable();
+        const gap = await removalCounterGap(db, scope);
+        if (gap) commands.push(recoveryIndexCliGapCommand(gap.cliGapLimit));
+        return commit();
+      });
+    });
 }
 
 export async function refreshNostrProfile(): Promise<void> {
@@ -216,7 +350,7 @@ async function writeIdentity(
   attempt: NostrIdentityAttempt,
   shown: string,
   write: () => Promise<IdentityActionResult>,
-  change: IdentityChange = "replace",
+  change?: IdentityChange,
 ): Promise<IdentityActionResult> {
   requireIdentityGuard();
   const result = await withSecretWriterLock(async () => {
@@ -299,20 +433,18 @@ export async function currentExtensionPublicKey(): Promise<string | null> {
   }
 }
 
-/** A refused replacement keeps the previous key, its provenance, and its signer. */
+/** A refused login keeps the previous key, its provenance, and its signer. */
 function keepIdentity(
   attempt: NostrIdentityAttempt,
   refusal: IdentityActionResult,
 ): IdentityActionResult {
   if (!attempt.isCurrent()) return { ok: false, superseded: true };
-  useSettingsStore
-    .getState()
-    .setSignerConnectionStatus(hasInstalledNostrSigner() ? "connected" : "disconnected");
+
   return refusal;
 }
 
 /**
- * Replace the Nostr identity. `authorize` waits for the user before the lock,
+ * Connect a signed-out device. `authorize` waits for the user before the lock,
  * for example at an extension prompt.
  */
 async function connectIdentity(
@@ -324,14 +456,14 @@ async function connectIdentity(
   const refusal = identityChangeRefusal();
   if (refusal) return { ok: false, error: refusal };
   const loads = storedIdentityLoads;
-  const result = await replaceIdentity(install, identity, error, authorize);
+  const result = await tryLogin(install, identity, error, authorize);
   // Another tab stored an identity, and this tab loaded it. Tell the user why the attempt ended.
   return result.superseded && storedIdentityLoads !== loads
     ? { ok: false, error: secretsChangedMessage() }
     : result;
 }
 
-async function replaceIdentity(
+async function tryLogin(
   install: IdentityInstall,
   identity: Omit<NostrIdentityState, "nsecSecret">,
   error: string,
@@ -345,7 +477,6 @@ async function replaceIdentity(
       if ((await syncStoredSecrets(useSettingsStore, nostrIdentitySecrets)) === "changed") {
         return await adoptStoredIdentity();
       }
-      useSettingsStore.getState().setSignerConnectionStatus("connecting");
       try {
         await authorize(attempt);
       } catch {
@@ -367,24 +498,29 @@ async function installIdentity(
   identity: Omit<NostrIdentityState, "nsecSecret">,
   error: string,
 ): Promise<IdentityActionResult> {
-  useSettingsStore.getState().setSignerConnectionStatus("connecting");
   try {
+    await syncStoredSeed();
     await install(attempt, (nsecSecret, publicKey) => {
       attempt.requireCurrent();
       const previous = useSettingsStore.getState();
-      // ADR-058: forget metadata for the previous local key.
-      if (
-        previous.nostrSignerMode === "nsec" &&
-        nostrIdentitySecrets(previous) !== nostrIdentitySecrets({ ...identity, nsecSecret })
-      ) {
-        dropPasskeyBackup();
+      const wallet = useWalletStore.getState();
+      if (wallet.pairedPubkey && wallet.pairedPubkey !== publicKey)
+        throw new SecretWriterLockError(pairedMessage()!);
+      try {
+        previous.commitNostrIdentity({ ...identity, nsecSecret }, publicKey);
+        if (wallet.mnemonic && !wallet.pairedPubkey)
+          useWalletStore.setState({ pairedPubkey: publicKey });
+      } catch (cause) {
+        useSettingsStore.setState(previous);
+        useWalletStore.setState(wallet);
+        throw cause;
       }
-      previous.commitNostrIdentity({ ...identity, nsecSecret }, publicKey);
     });
     if (!attempt.isCurrent()) return { ok: false, superseded: true };
     void refreshNostrProfile();
     return { ok: true };
-  } catch {
+  } catch (cause) {
+    if (cause instanceof SecretWriterLockError) return { ok: false, error: cause.message };
     return keepIdentity(attempt, { ok: false, error });
   }
 }
@@ -398,7 +534,7 @@ export async function userConnectNostrSignerMode(
       return connectIdentity(
         (attempt, onCommit) => loginWithExtension({ attempt, onCommit, signer }),
         { nostrSignerMode: "nip07", signerSource: "nip07", signerBackupState: "confirmed" },
-        "Failed to connect with NIP-07 extension",
+        i18n.t("settings.nip07ConnectionFailed"),
         async (attempt) => {
           signer = await authorizeExtension(attempt);
         },
@@ -420,7 +556,9 @@ export async function userConnectNsecIdentity(
   return connectIdentity(
     (attempt, onCommit) => loginWithNsecOrNcryptsec(nsec, passphrase, { attempt, onCommit }),
     { nostrSignerMode: "nsec", signerSource: "user-nsec", signerBackupState: "confirmed" },
-    "Invalid private key or connection failed",
+    i18n.t(
+      passphrase ? "login.nostr.secretKeyOrPassphraseInvalid" : "login.nostr.secretKeyInvalid",
+    ),
   );
 }
 
@@ -446,40 +584,33 @@ export async function createGeneratedNostrIdentity(prepared?: {
   mnemonic: string;
   nsecSecret: string;
 }): Promise<IdentityActionResult> {
-  const { nostrSignerMode, signerSource } = useSettingsStore.getState();
-  if (nostrSignerMode === "nip07" || signerSource === "user-nsec") return { ok: false };
+  if (useSettingsStore.getState().nostrSignerMode !== "none")
+    return { ok: false, error: pairedMessage() ?? secretsChangedMessage() };
   let createdWallet = false;
-  let failedAttempt: NostrIdentityAttempt | undefined;
-  const error = "Failed to create Nostr key";
+
+  const error = i18n.t("wallet.setupFailed");
   const result = await connectIdentity(
     async (attempt, onCommit) => {
-      await syncStoredSeed();
       attempt.requireCurrent();
+      if (pairedMessage()) throw new SecretWriterLockError(pairedMessage()!);
+      if (readPasskeyRecord().pending) throw new SecretWriterLockError(i18n.t("passkey.finish"));
       if (prepared && useWalletStore.getState().mnemonic !== prepared.existing) {
         throw new SecretWriterLockError(secretsChangedMessage());
       }
       return loginWithNsec(prepared?.nsecSecret ?? nip19.nsecEncode(generateSecretKey()), {
         attempt,
         onCommit(nsec, publicKey) {
-          // Write both secrets synchronously so the key backup dialog opens first.
           const wallet = useWalletStore.getState();
           const previous = useSettingsStore.getState();
           try {
+            if (prepared) previous.recordSignerBackupDialogShown(publicKey);
+            onCommit(nsec, publicKey);
             if (!wallet.mnemonic) {
               wallet.generateMnemonic({ setupComplete: true, passkeyMnemonic: prepared?.mnemonic });
               createdWallet = true;
             }
-            if (prepared) previous.recordSignerBackupDialogShown(publicKey);
-            onCommit(nsec, publicKey);
           } catch (cause) {
-            // NDK installs before commit, and Zustand changes memory before storage.
-            disconnectNostrSigner();
-            failedAttempt = captureNostrIdentityAttempt();
-            useSettingsStore.setState({
-              ...previous,
-              signerPublicKey: null,
-              signerConnectionStatus: "disconnected",
-            });
+            useSettingsStore.setState(previous);
             throw cause;
           }
         },
@@ -493,10 +624,6 @@ export async function createGeneratedNostrIdentity(prepared?: {
     error,
   );
   if (createdWallet) void useWalletStore.getState().registerDefaultMint();
-  if (failedAttempt?.isCurrent()) {
-    await rehydrateNostrSigner(failedAttempt);
-    return { ok: false, error };
-  }
   return result;
 }
 

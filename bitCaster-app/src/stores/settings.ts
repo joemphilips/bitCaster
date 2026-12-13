@@ -108,11 +108,8 @@ interface SettingsStoreState {
   setSignerConnectionStatus: (status: "disconnected" | "connecting" | "connected") => void;
   commitNostrIdentity: (identity: NostrIdentityState, publicKey: string | null) => void;
   confirmNostrIdentity: (publicKey: string) => void;
-  setSignerMode: (mode: NostrSignerMode) => void;
-  setSignerSource: (source: NostrSignerSource) => void;
   setSignerBackupState: (state: SecretBackupState) => void;
   setProfile: (profile: NostrProfile | null, status: NostrProfileFetchStatus) => void;
-  setNsecSecret: (nsec: string | null) => void;
   setLikedMarketCloseNotifications: (enabled: boolean) => void;
   setProfileIndexerEnabled: (enabled: boolean) => void;
   setTradeNotesEnabled: (enabled: boolean) => void;
@@ -191,37 +188,12 @@ export const useSettingsStore = create<SettingsStoreState>()(
           nostrProfile: null,
           nostrProfileFetchStatus: "idle",
         }),
-      setSignerMode: (mode) =>
-        set((s) => ({
-          nostrSignerMode: mode,
-          signerSource:
-            mode === "none"
-              ? "none"
-              : mode === "nip07"
-                ? "nip07"
-                : s.signerSource === "implicit-generated"
-                  ? "implicit-generated"
-                  : "user-nsec",
-          signerBackupState:
-            mode === "none"
-              ? "none"
-              : mode === "nip07"
-                ? "confirmed"
-                : s.signerSource === "implicit-generated"
-                  ? s.signerBackupState
-                  : "confirmed",
-          // Any mode other than 'nsec' must not carry a stray secret in
-          // localStorage — switching to NIP-07 or disconnecting should wipe it.
-          nsecSecret: mode === "nsec" ? s.nsecSecret : null,
-        })),
-      setSignerSource: (source) => set({ signerSource: source }),
       setSignerBackupState: (state) => set({ signerBackupState: state }),
       setProfile: (profile, status) =>
         set({
           nostrProfile: profile ? { ...profile, nip05verified: false } : null,
           nostrProfileFetchStatus: status,
         }),
-      setNsecSecret: (nsec) => set({ nsecSecret: nsec }),
       setLikedMarketCloseNotifications: (enabled) =>
         set({ likedMarketCloseNotifications: enabled }),
       setProfileIndexerEnabled: (enabled) => set({ profileIndexerEnabled: enabled }),

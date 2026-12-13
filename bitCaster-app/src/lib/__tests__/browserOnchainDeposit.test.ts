@@ -30,7 +30,7 @@ import {
   getCanonicalSelectableProofs,
   getProofOperations,
 } from "@/stores/proof-db";
-import { seedHandoffWorkCheck } from "@/test/seedHandoff";
+import { removalWorkCheck } from "@/test/seedHandoff";
 import { createTestLockManager, installTestLockManager } from "@/test/webLocks";
 
 const MNEMONIC =
@@ -586,12 +586,12 @@ function restoreInput(outputs: Awaited<ReturnType<typeof preparedOutputs>>) {
   return { mintUrl: MINT_URL, unit: "msat", outputs };
 }
 
-/** The seed handoff wallet-work result at a browser time. */
+/** The account removal wallet-work result at a browser time. */
 async function handoffAt(database: BitcasterDB, nowMs: number): Promise<string> {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(nowMs);
   try {
-    return await seedHandoffWorkCheck(database, SCOPE);
+    return await removalWorkCheck(database, SCOPE);
   } finally {
     vi.useRealTimers();
   }

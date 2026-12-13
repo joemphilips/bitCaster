@@ -77,7 +77,6 @@ import {
   readState,
 } from '../src/state.ts'
 import { withDurableCustodyUnitOfWork } from '../src/durableCustodyUnitOfWork.ts'
-import { replaceDaemonSigner, DaemonSignerEditError } from '../src/secrets.ts'
 
 const MINT_URL = 'https://mint.example'
 const PRIVATE_KEY = Uint8Array.from([...new Uint8Array(31), 7])
@@ -95,83 +94,6 @@ const FEE_KEYSET_ID = deriveKeysetId(KEYS, {
 })
 const TEST_SEED_HEX = '11'.repeat(64)
 const TEST_SEED = Buffer.from(TEST_SEED_HEX, 'hex')
-
-for (const state of ['prepared', 'delivery-pending'] as const) {
-  test(`signer replacement refuses ${state} recipient delivery and preserves exact work`, async () => {
-    const fixture = await createFixture({ scoreFunds: true })
-    try {
-      const transferId = '77777777-7777-4777-8777-777777777777'
-      const metadata = createParticipationScoreDeliveryMetadata({
-        deliveryId: transferId,
-        accountSubject: 'subject-1',
-        mintUrl: MINT_URL,
-        requestedAmount: '8000',
-      })
-      const prepare = fixture.coordinator.executeParticipationScore({
-        transferId,
-        amountMsat: 8000,
-        purchasedTotalEpoch: 3,
-        accountSubject: 'subject-1',
-        mintUrl: MINT_URL,
-        maxWalletDebitMsat: 8000,
-        deliveryIntent: participationScoreDeliveryIntent({
-          accountSubject: metadata.accountSubject,
-          productBindingSha256: metadata.productBindingSha256,
-          tokenBytesLimit: deriveDurableRecipientTokenAllowance(metadata),
-        }),
-        wallet: fixture.scoreWallet(async () => {
-          if (state === 'prepared') throw new Error('response lost')
-          return { keep: fixture.scoreKeepProofs, send: fixture.scoreSendProofs }
-        }),
-      })
-      if (state === 'prepared') await assert.rejects(prepare, /response lost/)
-      else await prepare
-      const before = await fixture.coordinator.loadTransfer(transferId)
-      assert.equal(before?.deliveryState, state)
-      const proofsBefore = await readState()
-      await assert.rejects(
-        replaceDaemonSigner({ expectedRevision: 0, nostrSecretKeyHex: '44'.repeat(32) }),
-        (e) => e instanceof DaemonSignerEditError && e.reason === 'unfinished-account-work',
-      )
-      assert.ok(
-        isDeepStrictEqual(await fixture.coordinator.loadTransfer(transferId), before),
-        'signer refusal changed pending bearer authority',
-      )
-      assert.ok(
-        isDeepStrictEqual(await readState(), proofsBefore),
-        'signer refusal changed proofs or counters',
-      )
-    } finally {
-      await fixture.close()
-    }
-  })
-}
-
-test('pending bearer transfer does not block signer replacement or change its authority', async () => {
-  const fixture = await createFixture()
-  try {
-    const transferId = '88888888-8888-4888-8888-888888888888'
-    const before = await fixture.coordinator.execute({
-      transferId,
-      amountMsat: 5,
-      mintUrl: MINT_URL,
-      wallet: fixture.wallet(async () => ({ keep: fixture.keepProofs, send: fixture.sendProofs })),
-    })
-    assert.equal(before.deliveryState, 'delivery-pending')
-    const proofsBefore = await readState()
-    await replaceDaemonSigner({ expectedRevision: 0, nostrSecretKeyHex: '44'.repeat(32) })
-    assert.ok(
-      isDeepStrictEqual(await fixture.coordinator.loadTransfer(transferId), before),
-      'replacement changed bearer transfer',
-    )
-    assert.ok(
-      isDeepStrictEqual(await readState(), proofsBefore),
-      'replacement changed wallet authority',
-    )
-  } finally {
-    await fixture.close()
-  }
-})
 
 function testMintAuthority(privateKeyLastByte: number) {
   const privateKey = Uint8Array.from([...new Uint8Array(31), privateKeyLastByte])

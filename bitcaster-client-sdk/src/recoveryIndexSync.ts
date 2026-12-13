@@ -57,7 +57,7 @@ export type RecoveryIndexReadTrigger =
   | 'mint-refusal'
   | 'upload-conflict'
   | 'new-keyset'
-  | 'seed-handoff'
+  | 'account-removal'
   | 'restore-retry'
 
 /** The document as of the last read or write. */

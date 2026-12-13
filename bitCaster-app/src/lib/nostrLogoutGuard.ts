@@ -15,8 +15,7 @@ export function nostrLogoutNeedsBackupConfirmation(
   if (identity.nostrSignerMode !== "nsec" || identity.signerBackupState === "confirmed")
     return false;
   if (change === "dangerous") return false;
-  // A passkey permits logout. Replacing a local key still requires a written backup.
-  if (change === "replace" || !record.passkeys.length) return true;
+  if (!record.passkeys.length) return true;
   const device = passkeyDeviceSecrets({
     ...identity,
     mnemonic: useWalletStore.getState().mnemonic,
@@ -24,7 +23,7 @@ export function nostrLogoutNeedsBackupConfirmation(
   return passkeySaveState(record, device, "nostr-key") !== "saved";
 }
 
-export type IdentityChange = "replace" | "logout" | "dangerous";
+export type IdentityChange = "logout" | "dangerous";
 
 export function nostrLogoutBlock(identity: NostrIdentityState, change: IdentityChange = "logout") {
   const record = readPasskeyRecord();

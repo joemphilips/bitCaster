@@ -20,7 +20,7 @@ import {
   prepareProofOperation,
   type ProofOperationKind,
 } from "@/stores/proof-db";
-import { seedHandoffWorkCheck } from "@/test/seedHandoff";
+import { removalWorkCheck } from "@/test/seedHandoff";
 
 const MNEMONIC =
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -49,14 +49,14 @@ afterEach(async () => {
   await Dexie.delete(browserWalletDatabaseName(SCOPE));
 });
 
-describe("seed handoff and prepared operations", () => {
+describe("account removal and prepared operations", () => {
   it("refuses a prepared wallet mint without a quote owner, and every other prepared kind", async () => {
     await prepared("unowned-mint", "wallet-mint", {});
-    expect(await seedHandoffWorkCheck(database, SCOPE)).toBe("active-wallet-work");
+    expect(await removalWorkCheck(database, SCOPE)).toBe("active-wallet-work");
 
     await database.proofOperations.clear();
     await prepared("send", "wallet-send", {});
-    expect(await seedHandoffWorkCheck(database, SCOPE)).toBe("active-wallet-work");
+    expect(await removalWorkCheck(database, SCOPE)).toBe("active-wallet-work");
   });
 
   it("lets the owning quote decide for a prepared wallet mint, and refuses one whose owner is gone", async () => {
@@ -65,7 +65,7 @@ describe("seed handoff and prepared operations", () => {
       [DURABLE_ONCHAIN_MINT_QUOTE_OPERATION_METADATA_KEY]: quote.quoteRecordId,
     });
     // The owner record is absent.
-    expect(await seedHandoffWorkCheck(database, SCOPE)).toBe("active-wallet-work");
+    expect(await removalWorkCheck(database, SCOPE)).toBe("active-wallet-work");
 
     await database.onchainMintQuotes.add({
       scopeId: SCOPE,
@@ -73,16 +73,16 @@ describe("seed handoff and prepared operations", () => {
       quote,
     });
     vi.setSystemTime(AFTER_CONFIRMATION_GRACE_MS);
-    expect(await seedHandoffWorkCheck(database, SCOPE)).toBe("passed");
+    expect(await removalWorkCheck(database, SCOPE)).toBe("passed");
 
     await prepared("orphan-bolt11-part", "wallet-mint", {
       [DURABLE_BOLT11_MINT_QUOTE_OPERATION_METADATA_KEY]: "ab".repeat(32),
     });
-    expect(await seedHandoffWorkCheck(database, SCOPE)).toBe("active-wallet-work");
+    expect(await removalWorkCheck(database, SCOPE)).toBe("active-wallet-work");
   });
 });
 
-describe("seed handoff and on-chain deposit quotes", () => {
+describe("account removal and on-chain deposit quotes", () => {
   it.each([
     [
       "an open address that the mint knows",
@@ -127,7 +127,7 @@ describe("seed handoff and on-chain deposit quotes", () => {
       quote,
     });
     vi.setSystemTime(nowMs);
-    expect(await seedHandoffWorkCheck(database, SCOPE)).toBe(expected);
+    expect(await removalWorkCheck(database, SCOPE)).toBe(expected);
   });
 
   it("refuses a quote record that does not decode", async () => {
@@ -138,7 +138,7 @@ describe("seed handoff and on-chain deposit quotes", () => {
       quote: { ...quote, revision: -1 },
     });
     vi.setSystemTime(AFTER_CONFIRMATION_GRACE_MS);
-    expect(await seedHandoffWorkCheck(database, SCOPE)).toBe("active-wallet-work");
+    expect(await removalWorkCheck(database, SCOPE)).toBe("active-wallet-work");
   });
 });
 

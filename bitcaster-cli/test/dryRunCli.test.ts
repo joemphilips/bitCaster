@@ -84,7 +84,6 @@ interface Files {
   readonly scoreQuote: string
   readonly removalPreview: string
   readonly seed: string
-  readonly signerKey: string
   readonly exportTarget: string
 }
 
@@ -236,7 +235,6 @@ async function writeInputFiles(root: string): Promise<Files> {
       JSON.stringify({ ok: true, result: { version: 1, targets: [{}], batchDigest: RECORD_ID } }),
     ),
     seed: await write('wallet-seed.hex', `${SEED_HEX}\n`),
-    signerKey: await write('nostr-key.txt', `${SIGNER_KEY_HEX}\n`),
     exportTarget: join(root, 'exported-nsec.txt'),
   }
 }
@@ -507,21 +505,6 @@ const SUPPORTED: Record<string, { args: Args; method: string }> = {
   'signer connect': {
     args: () => ['signer', 'connect', '--expected-revision', '0'],
     method: 'signer.connect',
-  },
-  'signer import': {
-    args: (files) => [
-      'signer',
-      'import',
-      '--key-file',
-      files.signerKey,
-      '--expected-revision',
-      '0',
-    ],
-    method: 'signer.import',
-  },
-  'signer generate': {
-    args: () => ['signer', 'generate', '--expected-revision', '0'],
-    method: 'signer.generate',
   },
   'signer export': {
     args: (files) => ['signer', 'export', '--output-file', files.exportTarget],

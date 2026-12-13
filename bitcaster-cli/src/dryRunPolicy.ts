@@ -129,8 +129,6 @@ export const DRY_RUN_MODES: Readonly<Record<string, DryRunMode>> = {
   'signer show': 'read-only',
   'signer disconnect': 'supported',
   'signer connect': 'supported',
-  'signer import': 'supported',
-  'signer generate': 'supported',
   'signer export': 'supported',
   completion: 'read-only',
 }

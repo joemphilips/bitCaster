@@ -29,6 +29,7 @@ export function NostrLoginStep({ login, busy }: LoginStepProps) {
   const { t } = useTranslation();
   const ids = useId();
   const [pending, setPending] = useState<NostrAction | null>(null);
+  const [message, setMessage] = useState<string>();
   const [failed, setFailed] = useState<NostrAction | null>(null);
   const [secretKey, setSecretKey] = useState("");
   const [passphrase, setPassphrase] = useState("");
@@ -44,7 +45,10 @@ export function NostrLoginStep({ login, busy }: LoginStepProps) {
     setFailed(null);
     try {
       const result = await login(action);
-      if (result && !result.ok) setFailed(kind);
+      if (result && !result.ok) {
+        setMessage(result.error);
+        setFailed(kind);
+      }
     } finally {
       setPending(null);
     }
@@ -83,7 +87,7 @@ export function NostrLoginStep({ login, busy }: LoginStepProps) {
           </div>
           {failed === "extension" && (
             <p role="alert" className={ERROR}>
-              {t("settings.nip07ConnectionFailed")}
+              {message ?? t("settings.nip07ConnectionFailed")}
             </p>
           )}
         </>
@@ -182,11 +186,12 @@ export function NostrLoginStep({ login, busy }: LoginStepProps) {
         )}
         {secretKeyError && (
           <p id={`${ids}-key-error`} role="alert" className={ERROR}>
-            {t(
-              encrypted
-                ? "login.nostr.secretKeyOrPassphraseInvalid"
-                : "login.nostr.secretKeyInvalid",
-            )}
+            {message ??
+              t(
+                encrypted
+                  ? "login.nostr.secretKeyOrPassphraseInvalid"
+                  : "login.nostr.secretKeyInvalid",
+              )}
           </p>
         )}
         <button

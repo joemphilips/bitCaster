@@ -122,6 +122,7 @@ describe("snapshot setup", () => {
       expect(
         openPasskeySnapshot({ keys, document: row.document!, storeVersion: row.version }),
       ).toEqual({
+        nostrPublicKey: PUBLIC_KEY,
         nostrSecretKey: hexToBytes(NSEC_HEX),
         recoveryEntropy: hexToBytes(SEED_1_ENTROPY),
         createdAtSeconds: NOW_MS / 1000,
@@ -339,7 +340,7 @@ describe("snapshot setup", () => {
 
   it("stores no pending enrollment for a seed that another tab replaced after the click", async () => {
     const provider = bench.useProvider();
-    await setDevice({ mnemonic: SEED_1 });
+    await setDevice(account);
     // Another tab stores a new seed. This tab did not get the storage event yet.
     storeState("bitcaster-wallet", { mnemonic: SEED_2 });
 

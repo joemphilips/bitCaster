@@ -160,6 +160,22 @@ afterEach(() => {
 });
 
 describe("restore on a clean device", () => {
+  it("rolls back the key and passkey metadata if the seed write fails", async () => {
+    useProvider();
+    await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
+    await newDevice();
+    const write = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      if (key === "bitcaster-wallet" && JSON.parse(value).state.mnemonic)
+        throw new Error("storage full");
+      write.call(this, key, value);
+    });
+    await expect(restore()).rejects.toThrow("storage full");
+    expect(storedState("bitcaster-settings").nsecSecret).toBeNull();
+    expect(useWalletStore.getState().mnemonic).toBe("");
+    expect(storedRecord()).toBeNull();
+  });
+
   it("restores the key and the seed with needs_backup and no backup dialog", async () => {
     const provider = useProvider();
     const saved = await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
@@ -222,19 +238,28 @@ describe("restore on a clean device", () => {
     expect(saveState("seed")).toBe("saved");
   });
 
-  it("backs up only the wallet with NIP-07 and leaves the destination signer alone", async () => {
+  it("rejects mixed wallet-only restores and pins the key while signed out", async () => {
     useProvider();
     const extension = vi.fn(async () => PUBLIC_KEY);
     setExtension(extension);
     const saved = await saveSnapshot({ mode: "nip07", mnemonic: SEED_1 });
     await testPasskeyRestore();
-    await newDevice({ nsec: OTHER_NSEC });
+    for (const device of [
+      { nsec: OTHER_NSEC },
+      { mnemonic: SEED_1, pairedPubkey: OTHER_PUBLIC_KEY },
+    ]) {
+      await newDevice(device);
+      const before = secretsNow();
+      await expect(restore()).rejects.toMatchObject({ kind: "device-secret" });
+      expect(secretsNow()).toEqual(before);
+    }
+    await newDevice();
     const pending = await readPasskeyRestore();
-    expect(pending.view.publicKey).toBeNull();
+    expect(pending.view.publicKey).toBe(PUBLIC_KEY);
     await applyPasskeyRestore(pending);
     expect(extension).not.toHaveBeenCalled();
-    expect(useSettingsStore.getState().nsecSecret).toBe(OTHER_NSEC);
-    expect(useWalletStore.getState().mnemonic).toBe(SEED_1);
+    expect(useSettingsStore.getState().nsecSecret).toBeNull();
+    expect(useWalletStore.getState()).toMatchObject({ mnemonic: SEED_1, pairedPubkey: PUBLIC_KEY });
     expect(storedRecord()!.passkeys).toEqual([saved]);
   });
 });
@@ -458,7 +483,7 @@ describe("restore failures", () => {
 
   it("leaves the active seed cache intact and zeroes the preview seed on cancel", async () => {
     useProvider();
-    await saveSnapshot({ mnemonic: SEED_1 });
+    await saveSnapshot({ mode: "nip07", mnemonic: SEED_1 });
     await newDevice();
     browserWalletIdFromMnemonic(SEED_2);
     const derive = vi.mocked(mnemonicToSeedSync).mockClear();
@@ -550,12 +575,12 @@ describe("two tabs", () => {
 
   it("stores a restored key or seed only under the secret writer lock", async () => {
     expect(() => commitRestoredNostrKey(NSEC, PUBLIC_KEY)).toThrow("secret writer lock");
-    expect(() => enterPasskeySeed(SEED_1)).toThrow("secret writer lock");
+    expect(() => enterPasskeySeed(SEED_1, PUBLIC_KEY)).toThrow("secret writer lock");
     expect(useSettingsStore.getState().nostrSignerMode).toBe("none");
     expect(useWalletStore.getState().mnemonic).toBe("");
 
     await withSecretWriterLock(async () => {
-      enterPasskeySeed(SEED_1);
+      enterPasskeySeed(SEED_1, PUBLIC_KEY);
     });
     expect(useWalletStore.getState().mnemonic).toBe(SEED_1);
   });

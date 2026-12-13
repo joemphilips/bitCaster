@@ -201,19 +201,17 @@ seed recovery では `--recovery-phrase-file` または `--wallet-seed-hex-file`
 
 ```bash
 bitcaster-cli signer show
-bitcaster-cli signer import --key-file ./nostr-key.txt --expected-revision <revision>
+bitcaster-cli signer disconnect --expected-revision <revision>
+bitcaster-cli signer connect --expected-revision <revision>
 bitcaster-cli signer export --output-file ./new-nostr-backup.txt
 bitcaster-cli signer profile
 ```
 
-インポートは、所有者だけがアクセスできる通常ファイルの秘密鍵16進数、`nsec`、`ncryptsec` に対応します。
-`ncryptsec` の復号パスワードは、別の `--key-passphrase-file` で指定します。
 秘密鍵やパスワードをコマンド引数に書かないでください。
 エクスポートは、新しい所有者専用ファイルに秘密の `nsec` を保存します。上書きはしません。
 通常の出力には公開ステータスを表示し、秘密鍵は表示しません。
-インポート、生成、接続、切断の前にデーモンを停止してください。
-これらの変更には `signer show` のリビジョンが必要です。未完了の処理がある場合は拒否されることがあります。
-ウォレットシードは置き換えません。
+署名鍵を接続または切断する前にデーモンを停止し、`signer show` のリビジョンを指定します。
+プロファイルごとに署名鍵とウォレットシードを 1 組だけ保存します。別のアカウントには別の `--datadir` を使ってください。
 
 `signer show` はオフラインで使えます。編集用フラグを付けずに `signer profile` を実行すると、
 選択中の署名鍵と設定済みリレーで公開情報を再取得します。キャッシュしたプロフィールは返しません。
@@ -244,7 +242,6 @@ bitcaster-cli signer profile --about ""
 プロフィール編集の `--dry-run` は、通信、秘密情報のロック解除、公開を行わず、入力を検証します。
 
 `--dry-run` は、署名鍵の変更や秘密鍵の出力をせず、予定する操作を表示します。
-インポートの dry-run でも、秘密情報の入力ファイルは読み取り、検証します。
 
 ### ミントとリレーの設定を保存する
 

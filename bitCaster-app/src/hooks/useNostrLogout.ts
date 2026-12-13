@@ -42,11 +42,6 @@ function disconnect(change: "logout" | "dangerous") {
 export function useNostrLogout(): {
   /** Focus returns to `returnFocusTo`, or to the focused control, after a dialog. */
   requestLogout: (returnFocusTo?: HTMLElement | null) => void;
-  /**
-   * Resolve true when another identity can replace the stored one. The
-   * caller connects the new identity, which replaces the key only on success.
-   */
-  confirmIdentityReplacement: () => Promise<boolean>;
   confirmation: NostrLogoutConfirmation | null;
 } {
   const openNostrSettings = useOpenNostrSettings();
@@ -56,20 +51,15 @@ export function useNostrLogout(): {
   > | null>(null);
   // Only the latest local read can open or change the dialog.
   const readGeneration = useRef(0);
-  // Runs the removal when the guard passes, or reports that it did not.
-  const settleRequest = useRef<((proceed: boolean) => void) | null>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const dialogWasOpen = useRef(false);
 
-  const finish = useCallback((proceed: boolean) => {
+  const finish = useCallback(() => {
     readGeneration.current += 1;
     setDialog(null);
-    const settle = settleRequest.current;
-    settleRequest.current = null;
-    settle?.(proceed);
   }, []);
 
-  useEffect(() => () => finish(false), [finish]);
+  useEffect(() => () => finish(), [finish]);
 
   // The menu item that opened the dialog is gone. Run after the dialog closes,
   // so the browser does not move focus again.
@@ -85,21 +75,23 @@ export function useNostrLogout(): {
     if (target?.isConnected) target.focus();
   }, [dialog]);
 
-  const evaluate = useCallback(
-    async (change: "logout" | "replace") => {
+  const requestLogout = useCallback(
+    async (returnFocusTo?: HTMLElement | null) => {
+      finish();
+      returnFocus.current = returnFocusTo ?? focusedElement();
       const generation = ++readGeneration.current;
       const identity = useSettingsStore.getState();
-      const block = nostrLogoutBlock(identity, change);
-      if (!block) return finish(true);
+      const block = nostrLogoutBlock(identity);
+      if (!block) return disconnect("logout");
       const ordersInProgress = block === "key" && (await hasLocalOrdersInProgress());
       if (generation === readGeneration.current) {
         setDialog({
           setup: block === "passkey",
           ordersInProgress,
           onDangerousLogout:
-            change === "logout" && block === "key"
+            block === "key"
               ? () => {
-                  finish(false);
+                  finish();
                   // Consent applies only to the key that caused this warning.
                   if (useSettingsStore.getState().nsecSecret === identity.nsecSecret)
                     disconnect("dangerous");
@@ -111,48 +103,16 @@ export function useNostrLogout(): {
     [finish],
   );
 
-  const start = useCallback(
-    (
-      settle: (proceed: boolean) => void,
-      change: "replace" | "logout",
-      returnFocusTo?: HTMLElement | null,
-    ) => {
-      // A new request replaces an earlier one that did not finish.
-      finish(false);
-      settleRequest.current = settle;
-      returnFocus.current = returnFocusTo ?? focusedElement();
-      void evaluate(change);
-    },
-    [evaluate, finish],
-  );
-
-  const requestLogout = useCallback(
-    (returnFocusTo?: HTMLElement | null) =>
-      start(
-        (proceed) => {
-          if (proceed) disconnect("logout");
-        },
-        "logout",
-        returnFocusTo,
-      ),
-    [start],
-  );
-
-  const confirmIdentityReplacement = useCallback(
-    () => new Promise<boolean>((resolve) => start(resolve, "replace")),
-    [start],
-  );
-
   const confirmation: NostrLogoutConfirmation | null = dialog
     ? {
         ...dialog,
         onBackUp: () => {
-          finish(false);
+          finish();
           openNostrSettings();
         },
-        onDismiss: () => finish(false),
+        onDismiss: () => finish(),
       }
     : null;
 
-  return { requestLogout, confirmIdentityReplacement, confirmation };
+  return { requestLogout, confirmation };
 }

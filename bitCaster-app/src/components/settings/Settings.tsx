@@ -17,12 +17,9 @@ import {
   Landmark,
   Radio,
   Loader2,
-  Plug,
   AlertTriangle,
   Fingerprint,
 } from "lucide-react";
-import { useToastStore } from "@/stores/toast";
-import { isNip07Available } from "@/lib/nostr";
 import { getNotificationPermission } from "@/lib/webNotifications";
 import { getRelayUrlValidationError } from "@/lib/walletOps";
 import { safeHostname } from "@/lib/url";
@@ -134,9 +131,7 @@ export function Settings({
   onAddMint,
   onRemoveMint,
   onCreateWallet,
-  onReplaceWallet,
   onMintClick,
-  onSignerModeChange,
   onLogin,
   onConfirmSignerBackup,
   onConfirmWalletBackup,
@@ -163,11 +158,9 @@ export function Settings({
   const [backup, setBackup] = useState<"seed" | "nostr-key" | null>(null);
   const [showAddRelay, setShowAddRelay] = useState(false);
   const [newRelayUrl, setNewRelayUrl] = useState("");
-  const [isConnectingNip07, setIsConnectingNip07] = useState(false);
-  const [showNip07Warning, setShowNip07Warning] = useState(false);
   const [isRetryingProfile, setIsRetryingProfile] = useState(false);
   const signerConnected = nostr.connectionStatus === "connected";
-  const connectionPending = nostr.connectionStatus === "connecting" || isConnectingNip07;
+  const connectionPending = nostr.connectionStatus === "connecting";
 
   useEffect(() => {
     if (keyBackupRequest && nostr.canRevealLocalNsec && nostr.signerBackupState !== "confirmed") {
@@ -208,29 +201,6 @@ export function Settings({
   };
 
   const relayError = getRelayUrlValidationError(newRelayUrl);
-
-  const handleNip07Connect = async () => {
-    setShowNip07Warning(false);
-    if (!isNip07Available()) {
-      useToastStore.getState().addToast({
-        type: "error",
-        message: t("settings.nip07Missing"),
-      });
-      return;
-    }
-    setIsConnectingNip07(true);
-    try {
-      const success = await onSignerModeChange?.("nip07");
-      if (success) {
-        useToastStore.getState().addToast({
-          type: "success",
-          message: t("settings.nip07Connected"),
-        });
-      }
-    } finally {
-      setIsConnectingNip07(false);
-    }
-  };
 
   const handleAddRelay = () => {
     const trimmed = newRelayUrl.trim();
@@ -505,20 +475,6 @@ export function Settings({
               variant="settings"
               className="mt-3"
             />
-            {onReplaceWallet && (
-              <>
-                <button
-                  type="button"
-                  onClick={onReplaceWallet}
-                  className="mt-3 flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-700"
-                >
-                  {t("wallet.replaceWallet")}
-                </button>
-                <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-                  {t("wallet.replaceWalletHint")}
-                </p>
-              </>
-            )}
           </div>
         )}
       </CategoryCard>
@@ -549,31 +505,6 @@ export function Settings({
           </div>
         )}
 
-        {showNip07Warning && (
-          <div className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 p-3 dark:border-amber-700/50 dark:bg-amber-900/20">
-            <p id="nip07-capability-warning" className="text-sm text-amber-800 dark:text-amber-300">
-              {t("settings.nip07CapabilityWarning")}
-            </p>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={handleNip07Connect}
-                aria-describedby="nip07-capability-warning"
-                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-              >
-                {t("common.ok")}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowNip07Warning(false)}
-                className="rounded-lg px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-700"
-              >
-                {t("common.cancel")}
-              </button>
-            </div>
-          </div>
-        )}
-
         {connectionPending && (
           <div className="flex items-center justify-between gap-3 text-sm text-slate-600 dark:text-slate-300">
             <p role="status" className="flex items-center gap-2">
@@ -583,8 +514,6 @@ export function Settings({
             <button
               type="button"
               onClick={() => {
-                setIsConnectingNip07(false);
-                setShowNip07Warning(false);
                 onDisconnectNostr?.();
               }}
               className="rounded-lg px-3 py-2 font-medium hover:bg-slate-100 dark:hover:bg-slate-700"
@@ -607,20 +536,6 @@ export function Settings({
               save={onSaveNostrProfileEdit}
             />
             <div className="mt-3 flex items-center gap-3">
-              {nostr.signerMode === "nip07" && (
-                <button
-                  onClick={() => setShowNip07Warning(true)}
-                  disabled={connectionPending}
-                  className="flex items-center gap-2 px-3 py-2 rounded-lg text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20 text-sm font-medium transition-colors disabled:opacity-60"
-                >
-                  {isConnectingNip07 ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Plug className="w-4 h-4" />
-                  )}
-                  {t("settings.reauthenticate")}
-                </button>
-              )}
               <button
                 onClick={() => onDisconnectNostr?.()}
                 className="flex items-center gap-2 px-3 py-2 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 text-sm font-medium transition-colors"

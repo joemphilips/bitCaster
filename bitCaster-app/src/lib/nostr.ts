@@ -65,6 +65,7 @@ class BrowserIdentityNdk extends NDK {
 
 export interface NostrLoginOptions {
   attempt?: NostrIdentityAttempt;
+  checkPair?: (publicKey: string) => Promise<void>;
   /** Commit persisted identity synchronously with the live signer. */
   onCommit?: (nsec: string | null, publicKey: string) => void;
 }
@@ -79,6 +80,22 @@ async function authorizeAndInstall(
   const user = await awaitAbortable(signer.user(), attempt.signal);
   attempt.requireCurrent();
   if (!/^[0-9a-f]{64}$/.test(user.pubkey)) throw new Error("Invalid Nostr public key.");
+  if (options.checkPair) await options.checkPair(user.pubkey);
+  attempt.requireCurrent();
+  options.onCommit?.(nsec, user.pubkey);
+  attempt.requireCurrent();
+  if (nsec === null) {
+    const sign = signer.sign;
+    signer.sign = async (...args) => {
+      const extension = (window as { nostr?: { getPublicKey(): Promise<string> } }).nostr;
+      const key = await extension?.getPublicKey().catch(() => null);
+      if (_ndk?.signer !== signer || key !== user.pubkey) {
+        if (_ndk?.signer === signer) disconnectChangedExtension();
+        throw new Error("The extension account changed.");
+      }
+      return sign.apply(signer, args);
+    };
+  }
   const ndk = getNdk();
   const previous = ndk.signer;
   authorizedUsers.set(signer, user);
@@ -86,14 +103,21 @@ async function authorizeAndInstall(
   attempt.requireCurrent();
   ndk.activeUser = user;
   attempt.requireCurrent();
-  options.onCommit?.(nsec, user.pubkey);
-  attempt.requireCurrent();
   _installedNsec = nsec;
   setPendingKormirNsec(nsec);
   advanceNostrSignerRevision();
   void teardownSigner(previous);
   void ndk.connect().catch(() => {});
   return signer;
+}
+
+function disconnectChangedExtension() {
+  disconnectNostrSigner();
+  useSettingsStore.setState({
+    signerConnectionStatus: "disconnected",
+    signerPublicKey: null,
+    nostrProfile: null,
+  });
 }
 
 export function hasInstalledNostrSigner(): boolean {
@@ -346,6 +370,7 @@ let _installedNsec: string | null = null;
  */
 export async function rehydrateNostrSigner(
   attempt: NostrIdentityAttempt = beginNostrIdentityAttempt(),
+  checkPair?: NostrLoginOptions["checkPair"],
 ): Promise<void> {
   if (!attempt.isCurrent()) return;
   const settings = useSettingsStore.getState();
@@ -362,6 +387,7 @@ export async function rehydrateNostrSigner(
   try {
     const options = {
       attempt,
+      checkPair,
       onCommit: (_nsec: string | null, publicKey: string) => {
         useSettingsStore.getState().confirmNostrIdentity(publicKey);
       },
@@ -371,6 +397,7 @@ export async function rehydrateNostrSigner(
     if (attempt.isCurrent()) void fetchAndStoreNostrProfile();
   } catch {
     if (!attempt.isCurrent()) return;
+    if (nostrSignerMode === "nip07") return disconnectChangedExtension();
     // Keep persisted provenance for retry. Cached settings do not prove authorization.
     useSettingsStore.getState().setSignerConnectionStatus("disconnected");
   }
