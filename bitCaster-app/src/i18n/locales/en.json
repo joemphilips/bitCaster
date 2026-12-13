@@ -141,7 +141,8 @@
     "secretsChanged": "Your key or wallet changed. Try again.",
     "secretLockUnavailable": "This browser cannot safely lock your key and wallet. Use a browser that supports locking.",
     "secretLockBusy": "Another tab is changing your key or wallet. Try again.",
-    "secretStorageUnavailable": "This browser cannot store your key and wallet. Allow site storage, then reload."
+    "secretStorageUnavailable": "This browser cannot store your key and wallet. Allow site storage, then reload.",
+    "dangerousLogout": "Log out without a backup (dangerous)"
   },
   "login": {
     "methods": {
@@ -162,7 +163,11 @@
       "secretKeyOrPassphraseInvalid": "Invalid secret key or passphrase.",
       "noAccount": "No Nostr account?",
       "create": "Create account",
-      "createFailed": "Could not create the account. Try again."
+      "createFailed": "Could not create the account. Try again.",
+      "createPasskey": "Create account with passkey",
+      "manageKeys": "Manage my keys myself",
+      "backupHelpLabel": "About account backups",
+      "backupHelp": "bitCaster uses a private key for your Nostr account and a seed phrase for your Cashu funds. You usually back up both yourself, but an encrypted passkey backup is enough if that’s easier. You can make your own backup at any time."
     },
     "passkey": {
       "title": "Restore with passkey",
@@ -657,10 +662,7 @@
   "settings": {
     "localNostrKey": "Nostr key backup",
     "viewNsec": "View nsec",
-    "iUnderstandShowNsec": "I Understand, Show nsec",
-    "showAgain": "Show again",
     "externalSignerBackup": "Back up your Nostr key in your external signer.",
-    "nsecRevealWarning": "This nsec controls your Nostr identity. Never share it. Make sure no one can see your screen before you continue.",
     "title": "Settings",
     "general": "General Settings",
     "cashu": "Cashu Settings",
@@ -689,9 +691,6 @@
     "profileNotFound": "Profile not found on connected relays",
     "relays": "Relays",
     "addRelay": "Add Relay",
-    "securityWarning": "Security Warning",
-    "securityWarningDesc": "Your seed phrase is the master key to your wallet. Never share it with anyone. Make sure no one is looking at your screen before proceeding.",
-    "iUnderstandShowPhrase": "I Understand, Show Phrase",
     "themeLight": "Light",
     "themeDark": "Dark",
     "themeSystem": "System",
@@ -1160,7 +1159,9 @@
     "nostrKeyTitle": "Save your Nostr key",
     "seedPhraseTitle": "Save your seed phrase",
     "saved": "I saved it",
-    "later": "Later"
+    "later": "Later",
+    "show": "Show",
+    "hide": "Hide"
   },
   "passkey": {
     "title": "Passkeys",
@@ -1174,7 +1175,7 @@
     "saved": "Saved with passkey",
     "deviceBound": "This passkey works only on this device",
     "helpLabel": "About passkey backup",
-    "help": "A passkey backup encrypts your seed phrase and any Nostr key stored in this browser and saves a copy on bitCaster. bitCaster cannot read it. It does not protect them on this device. Each device that has this passkey can restore them, for example a device that iCloud Keychain or Google Password Manager syncs. A person who controls your passkey account or your unlocked device can also restore them and spend your funds. bitCaster can lose the copy. Keep your written seed phrase and key.",
+    "help": "A passkey encrypts a copy of your seed phrase and any local Nostr key. bitCaster cannot read it.",
     "test": "Test restore",
     "testPassed": "Restore test passed.",
     "testMismatch": "This backup does not match your current account.",
@@ -1213,7 +1214,8 @@
       "network": "No connection. Try again.",
       "engine": "The backup server failed. Try again later.",
       "internal": "Something went wrong."
-    }
+    },
+    "notSaved": "Your backup is not saved yet."
   },
   "loading": {
     "tagline": "Finance wants to be free | Fake must be expensive"

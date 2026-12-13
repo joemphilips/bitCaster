@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { MemoryRouter } from "react-router";
 import { nip19 } from "nostr-tools";
 import { encrypt as encryptNip49 } from "nostr-tools/nip49";
-import { generateSecretKey } from "nostr-tools/pure";
+import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decodePrivateNostrSignerKey } from "@bitcaster/client-sdk";
 import { SecretBackupDialogs } from "@/components/shared/SecretBackupDialogs";
@@ -14,6 +14,10 @@ import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { useSettingsStore, type NostrIdentityState } from "@/stores/settings";
 import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { installTestLockManager } from "@/test/webLocks";
+import { createPasskeyTestBench, setDevice } from "@/test/passkeyRestoreFixture";
+import { FakePasskeyAuthenticator } from "@/test/fakePasskeyAuthenticator";
+import { readPasskeyRecord } from "@/lib/browserPasskeyRecord";
+import { useToastStore } from "@/stores/toast";
 import { LoginModal } from "../LoginModal";
 import { LOGIN_METHODS, type LoginMethod, type LoginStepProps } from "../loginMethods";
 
@@ -34,7 +38,7 @@ const nostrNetwork = vi.hoisted(() => ({
   }),
   loginWithNsec: vi.fn(async (nsec: string, options?: import("@/lib/nostr").NostrLoginOptions) => {
     options?.attempt?.requireCurrent();
-    options?.onCommit?.(nsec, "22".repeat(32));
+    options?.onCommit?.(nsec, getPublicKey(nip19.decode(nsec).data as Uint8Array));
     return {};
   }),
 }));
@@ -432,8 +436,104 @@ describe("LoginModal Nostr step", () => {
     expect(useSettingsStore.getState().nsecSecret === nsec).toBe(true);
   });
 
+  it("offers only self-management when the browser reports no PRF", async () => {
+    setPasskeys(Promise.resolve(false));
+    renderModal();
+    fireEvent.click(
+      within(await screen.findByRole("dialog", { name: "Log in with Nostr" })).getByRole("button", {
+        name: "Create account",
+      }),
+    );
+    const chooser = await screen.findByRole("dialog", { name: "Create account" });
+    expect(buttonNames(chooser)).toEqual(["Back", "Close", "Manage my keys myself", "?"]);
+    fireEvent.click(within(chooser).getByRole("button", { name: "About account backups" }));
+    expect(screen.getByRole("tooltip")).toHaveTextContent(i18n.t("login.nostr.backupHelp"));
+    expect(identity().nostrSignerMode).toBe("none");
+  });
+
+  async function choosePasskey(prfAtCreate: boolean, cancel = false) {
+    await setDevice({});
+    const bench = createPasskeyTestBench((runtime) => {
+      passkeys.runtime = runtime;
+    });
+    const { fake } = bench.useProvider(new FakePasskeyAuthenticator({ prfAtCreate }));
+    if (cancel) fake.rejectNext("create", new DOMException("", "NotAllowedError"));
+    const { onLoggedIn } = renderModal();
+    render(<SecretBackupDialogs />);
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    const primary = await screen.findByRole("button", { name: "Create account with passkey" });
+    expect(primary).toHaveClass("bg-blue-600");
+    expect(screen.getByRole("button", { name: "Manage my keys myself" })).not.toHaveClass(
+      "bg-blue-600",
+    );
+    fireEvent.click(primary);
+    expect(fake.credentials.create).toHaveBeenCalledOnce();
+    return { fake, onLoggedIn, engine: bench.engine };
+  }
+
+  it("saves both secrets in the click flow without opening a written backup", async () => {
+    const opened = vi.spyOn(HTMLDialogElement.prototype, "showModal");
+    const { fake, onLoggedIn, engine } = await choosePasskey(true);
+    await waitFor(() => expect(onLoggedIn).toHaveBeenCalledOnce());
+    expect(opened).toHaveBeenCalledOnce();
+    opened.mockRestore();
+    expect(fake.credentials.get).not.toHaveBeenCalled();
+    expect(engine.count("PUT")).toBe(1);
+    expect(readPasskeyRecord().passkeys[0]?.nostrPublicKey).toBeTruthy();
+    expect(useToastStore.getState().toasts.some((t) => t.message === "Saved with passkey")).toBe(
+      true,
+    );
+    expect(useSettingsStore.getState().signerBackupState).toBe("needs_backup");
+    expect(useWalletStore.getState().walletBackupState).toBe("needs_backup");
+    cleanup();
+    render(<SecretBackupDialogs />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([true, false])(
+    "retries the save in the click handler (closed create %s)",
+    async (closed) => {
+      const { fake, onLoggedIn } = await choosePasskey(closed, closed);
+      const save = await screen.findByRole("button", { name: "Save backup" });
+      const key = useSettingsStore.getState().nsecSecret;
+      fireEvent.click(save);
+      expect(fake.credentials.create).toHaveBeenCalledTimes(closed ? 2 : 1);
+      expect(fake.credentials.get).toHaveBeenCalledTimes(closed ? 0 : 1);
+      await waitFor(() => expect(onLoggedIn).toHaveBeenCalledOnce());
+      expect(useSettingsStore.getState().nsecSecret === key).toBe(true);
+      expect(screen.queryByRole("button", { name: "Show" })).toBeNull();
+    },
+  );
+
+  it.each([true, false])(
+    "keeps the same account for manual backup after an incomplete prompt (cancel %s)",
+    async (cancel) => {
+      const { onLoggedIn } = await choosePasskey(false, cancel);
+      expect(await screen.findByRole("button", { name: "Save backup" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Cancel setup" })).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "Show" })).toBeNull();
+      const key = useSettingsStore.getState().nsecSecret;
+      const phrase = useWalletStore.getState().mnemonic;
+      expect(document.body.textContent?.includes(key!)).toBe(false);
+      expect(screen.queryByTestId("seed-word")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Manage my keys myself" }));
+      await waitFor(() => expect(onLoggedIn).toHaveBeenCalledOnce());
+      expect(readPasskeyRecord().pending).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Show" }));
+      expect(screen.getByTestId("generated-nsec-value").textContent === key).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Later" }));
+      fireEvent.click(screen.getByRole("button", { name: "Show" }));
+      expect(
+        screen
+          .getAllByTestId("seed-word")
+          .map((w) => w.textContent)
+          .join(" ") === phrase,
+      ).toBe(true);
+    },
+  );
+
   it("opens the new account's written backups in order, key before seed", async () => {
-    useWalletStore.setState({ mints: [{ url: DEFAULT_MINT_URL }] });
+    useWalletStore.setState({ mnemonic: "", mints: [{ url: DEFAULT_MINT_URL }] });
     const { onLoggedIn } = renderModal();
     const step = nostrStep();
     render(<SecretBackupDialogs />);
@@ -441,6 +541,7 @@ describe("LoginModal Nostr step", () => {
 
     fireEvent.click(within(step).getByRole("button", { name: "Create account" }));
 
+    fireEvent.click(await screen.findByRole("button", { name: "Manage my keys myself" }));
     await waitFor(() => expect(onLoggedIn).toHaveBeenCalledOnce());
     expect(identity()).toEqual({
       nostrSignerMode: "nsec",
@@ -529,7 +630,7 @@ describe("LoginModal Nostr step", () => {
       const blocked = await screen.findByRole("dialog", {
         name: "Write down your Nostr key",
       });
-      expect(within(blocked).queryByRole("button", { name: "Log out" })).toBeNull();
+      expect(within(blocked).queryByRole("button", { name: /Log out/ })).toBeNull();
       fireEvent.click(within(blocked).getByRole("button", { name: "Back up key" }));
       expect(onLoggedIn).not.toHaveBeenCalled();
       expect(login()).not.toHaveBeenCalled();

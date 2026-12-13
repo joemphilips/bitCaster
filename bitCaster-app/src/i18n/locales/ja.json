@@ -141,7 +141,8 @@
     "secretsChanged": "鍵またはウォレットが変更されました。もう一度お試しください。",
     "secretLockUnavailable": "このブラウザーでは鍵とウォレットを安全にロックできません。ロックに対応したブラウザーを使用してください。",
     "secretLockBusy": "別のタブで鍵またはウォレットを変更しています。もう一度お試しください。",
-    "secretStorageUnavailable": "このブラウザーは鍵とウォレットを保存できません。サイトのストレージを許可してから再読み込みしてください。"
+    "secretStorageUnavailable": "このブラウザーは鍵とウォレットを保存できません。サイトのストレージを許可してから再読み込みしてください。",
+    "dangerousLogout": "危険を理解したうえでログアウトする"
   },
   "login": {
     "methods": {
@@ -162,7 +163,11 @@
       "secretKeyOrPassphraseInvalid": "秘密鍵またはパスフレーズが正しくありません。",
       "noAccount": "Nostrアカウントをお持ちでない場合",
       "create": "アカウントを作成",
-      "createFailed": "アカウントを作成できませんでした。もう一度お試しください。"
+      "createFailed": "アカウントを作成できませんでした。もう一度お試しください。",
+      "createPasskey": "パスキーでアカウントを作成",
+      "manageKeys": "秘密鍵を自分で管理",
+      "backupHelpLabel": "アカウントのバックアップについて",
+      "backupHelp": "bitCaster では nostr のアカウント秘密鍵と、cashu 資産管理のシードフレーズを扱います。通常バックアップはご自身で取っていただきますが、面倒な場合はパスキーによる暗号化バックアップでも十分です。あとからいつでもご自身でバックアップを取ることもできます。"
     },
     "passkey": {
       "title": "パスキーで復元",
@@ -651,10 +656,7 @@
   "settings": {
     "localNostrKey": "Nostr鍵のバックアップ",
     "viewNsec": "nsecを表示",
-    "iUnderstandShowNsec": "理解した上でnsecを表示",
-    "showAgain": "もう一度表示",
     "externalSignerBackup": "Nostr鍵は外部署名アプリでバックアップしてください。",
-    "nsecRevealWarning": "このnsecでNostrの本人確認を行います。他人に共有しないでください。続行する前に、画面を他人に見られていないことを確認してください。",
     "title": "設定",
     "general": "一般設定",
     "cashu": "Cashu設定",
@@ -683,9 +685,6 @@
     "profileNotFound": "接続済みリレーでプロフィールが見つかりません",
     "relays": "リレー",
     "addRelay": "リレーを追加",
-    "securityWarning": "セキュリティ警告",
-    "securityWarningDesc": "シードフレーズはウォレットのマスターキーです。絶対に他人に教えないでください。続ける前に、誰も画面を見ていないことを確認してください。",
-    "iUnderstandShowPhrase": "理解しました。フレーズを表示する",
     "themeLight": "ライト",
     "themeDark": "ダーク",
     "themeSystem": "システム",
@@ -1151,7 +1150,9 @@
     "nostrKeyTitle": "Nostr鍵を保存",
     "seedPhraseTitle": "シードフレーズを保存",
     "saved": "保存しました",
-    "later": "後で"
+    "later": "後で",
+    "show": "表示",
+    "hide": "非表示"
   },
   "passkey": {
     "title": "パスキー",
@@ -1165,7 +1166,7 @@
     "saved": "パスキーに保存済み",
     "deviceBound": "このパスキーはこの端末でのみ使えます",
     "helpLabel": "パスキーバックアップについて",
-    "help": "パスキーバックアップは、シードフレーズと、このブラウザーに保存されているNostr鍵を暗号化してbitCasterに保存します。bitCasterはその中身を読めません。この端末上の鍵とシードフレーズは保護されません。このパスキーがある端末（iCloudキーチェーンやGoogleパスワードマネージャーで同期された端末など）は、これらを復元できます。パスキーのアカウントやロック解除された端末を管理できる人も、これらを復元して資金を使えます。bitCasterがコピーを失う可能性があります。書き留めたシードフレーズと鍵を保管してください。",
+    "help": "パスキーでシードフレーズとこのブラウザーのNostr秘密鍵を暗号化して保存します。bitCasterは中身を読めません。",
     "test": "復元をテスト",
     "testPassed": "復元テストに成功しました。",
     "testMismatch": "このバックアップは現在のアカウントと一致しません。",
@@ -1204,7 +1205,8 @@
       "network": "接続できません。もう一度お試しください。",
       "engine": "バックアップサーバーでエラーが発生しました。しばらくしてからもう一度お試しください。",
       "internal": "問題が発生しました。"
-    }
+    },
+    "notSaved": "バックアップはまだ保存されていません。"
   },
   "loading": {
     "tagline": "Finance wants to be free | Fake must be expensive"

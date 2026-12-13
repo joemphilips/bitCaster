@@ -295,7 +295,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
     },
   );
 
-  it("requires a written backup before deleting a local key", async () => {
+  it("offers backup and deletes the unbacked key only after the dangerous click", async () => {
     const identity = unbackedLocalKey();
     setIdentity(identity);
     renderShell();
@@ -325,6 +325,11 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
     const blocked = await screen.findByRole("dialog", { name: DIALOG });
     expect(within(blocked).queryByRole("button", { name: "Log out" })).toBeNull();
     expectIdentity(identity);
+    fireEvent.click(
+      within(blocked).getByRole("button", { name: "Log out without a backup (dangerous)" }),
+    );
+    await loggedOut();
+    expectIdentity(LOGGED_OUT);
     expect(useWalletStore.getState().mnemonic).toBe(WALLET_MNEMONIC);
   });
 
@@ -362,7 +367,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
     },
   );
 
-  it("still requires written backup after the order finishes", async () => {
+  it("still warns about the missing backup after the order finishes", async () => {
     const identity = unbackedLocalKey();
     setIdentity(identity);
     addPendingOrder();
@@ -576,6 +581,7 @@ describe.each([
       requestLogout();
       const dialog = await screen.findByRole("dialog", { name: title });
       expect(dialog).toHaveTextContent(wallet);
+      expect(within(dialog).queryByRole("button", { name: /dangerous|危険/ })).toBeNull();
       expect(within(dialog).queryByRole("button", { name: logout })).toBeNull();
       expect(within(dialog).queryByRole("button", { name: backup })).toBeNull();
       expectIdentity(identity);
@@ -591,10 +597,11 @@ describe.each([
       expect(readPasskeyRecord().pending).toBeNull();
       expect(fake.credentials.get).toHaveBeenCalledTimes(path === "cancel" ? 0 : 1);
       requestLogout();
-      if (extension) {
+      if (path !== "cancel") {
         await loggedOut();
         expectIdentity(LOGGED_OUT);
-        expect(readPasskeyRecord().passkeys).toMatchObject([{ nostrPublicKey: null }]);
+        if (extension)
+          expect(readPasskeyRecord().passkeys).toMatchObject([{ nostrPublicKey: null }]);
       } else {
         const blocked = await screen.findByRole("dialog");
         expect(within(blocked).getByRole("button", { name: backup })).toBeVisible();

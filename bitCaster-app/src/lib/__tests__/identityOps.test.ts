@@ -116,6 +116,7 @@ describe("identity lifecycle with real NDK and settings", () => {
       wallet.getState().markWalletBackupConfirmed();
       localStorage.setItem(PASSKEY_RECORD_STORAGE_KEY, record);
       expect((await identity.disconnectNostrIdentity()).ok).toBe(false);
+      expect((await identity.disconnectNostrIdentity("dangerous")).ok).toBe(false);
       const replacement = await wallet.getState().recoverFromMnemonic(SEED_2.split(" "));
       expect(replacement.error).toBe((await import("@/i18n")).default.t("passkey.finish"));
       expect(localStorage.getItem(PASSKEY_RECORD_STORAGE_KEY)).toBe(record);
@@ -147,7 +148,7 @@ describe("identity lifecycle with real NDK and settings", () => {
       const mnemonic = wallet.getState().mnemonic;
       const release = deferred<void>();
       const other = locks.manager.request(SECRET_WRITER_LOCK_NAME, () => release.promise);
-      const logout = identity.disconnectNostrIdentity();
+      const logout = identity.disconnectNostrIdentity(writeAttempted ? "dangerous" : "logout");
       expect(locks.manager.waiting(SECRET_WRITER_LOCK_NAME)).toBe(1);
       const record = JSON.stringify({
         v: 1,

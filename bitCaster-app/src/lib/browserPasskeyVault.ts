@@ -21,7 +21,7 @@ import {
 import { browserPasskeyRuntime, type PasskeyRuntime } from "./browserPasskeyRuntime";
 import { browserWalletIdFromMnemonic } from "./browserWalletProfile";
 import { resolveNsecIdentity } from "./nsecIdentity";
-import { reloadStoredIdentity } from "./identityOps";
+import { reloadStoredIdentity, type preparePasskeyAccount } from "./identityOps";
 import { withSecretWriterLock } from "./secretWriterLock";
 
 export type PasskeySecret = "nostr-key" | "seed";
@@ -173,9 +173,11 @@ export function zeroSecrets(secrets: PasskeySnapshotSecrets): void {
 }
 
 /** Start create() in the click task. A missing creation PRF leaves setup pending for another click. */
-export async function startPasskeyEnrollment(): Promise<void> {
+export async function startPasskeyEnrollment(
+  account?: ReturnType<typeof preparePasskeyAccount>,
+): Promise<void> {
   const runtime = requireRuntime();
-  const shown = passkeyShownSecrets();
+  const shown = account ?? passkeyShownSecrets();
   const device = passkeyDeviceSecrets(shown);
   if (!device.walletId) throw new PasskeyActionError("no-secret");
   const record = readPasskeyRecord();
@@ -184,13 +186,17 @@ export async function startPasskeyEnrollment(): Promise<void> {
   const label = passkeyUserName(device, now);
   const secrets = snapshotSecrets(shown);
   try {
-    const { credentialId, backupEligible, prfOutput } = await runtime.ceremonies.create({
+    const registration = runtime.ceremonies.create({
       userName: label,
       secrets,
       excludeCredentialIds: record.passkeys
         .filter((entry) => matches(entry, device))
         .map((entry) => hexToBytes(entry.credentialId)),
     });
+    // Start storage work only after create(). Keep the account even when the prompt closes.
+    const [created, installed] = await Promise.allSettled([registration, account?.install()]);
+    if (created.status === "rejected") throw created.reason;
+    const { credentialId, backupEligible, prfOutput } = created.value;
     const pending: PasskeyPendingRecord = {
       realm: runtime.realm,
       credentialId: bytesToHex(credentialId),
@@ -203,6 +209,8 @@ export async function startPasskeyEnrollment(): Promise<void> {
     };
     let recorded = false;
     try {
+      if (installed.status === "rejected") throw installed.reason;
+      if (installed.value && !installed.value.ok) throw new PasskeyActionError("changed");
       await withSecretWriterLock(async () => {
         await requireShown(shown);
         const current = readPasskeyRecord();

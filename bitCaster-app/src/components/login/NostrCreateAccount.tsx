@@ -1,44 +1,103 @@
-import { useState } from "react";
-import { Loader2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Fingerprint, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { createGeneratedNostrIdentity } from "@/lib/identityOps";
+import { HelpTip } from "@/components/shared/HelpTip";
+import { PasskeyFailureNotice, PasskeySetup } from "@/components/shared/PasskeySaveButton";
+import {
+  usePasskeyAction,
+  usePasskeyOffer,
+  usePasskeySaveState,
+  usePendingPasskey,
+} from "@/hooks/usePasskeyBackup";
+import { startPasskeyEnrollment } from "@/lib/browserPasskeyVault";
+import { createGeneratedNostrIdentity, preparePasskeyAccount } from "@/lib/identityOps";
+import { useSettingsStore } from "@/stores/settings";
+import { useToastStore } from "@/stores/toast";
+import { PRIMARY_BUTTON } from "./loginButtons";
 import type { LoginStepProps } from "./loginMethods";
 
-/**
- * "No Nostr account? Create account" below the login methods (ADR-017). It
- * creates a local key and any missing wallet. The key backup opens first.
- */
-export function NostrCreateAccount({ login, busy }: Pick<LoginStepProps, "login" | "busy">) {
+export function NostrCreateAccount({
+  login,
+  busy,
+  setClosable,
+  onLoggedIn,
+}: Pick<LoginStepProps, "login" | "busy" | "setClosable"> & { onLoggedIn: () => void }) {
   const { t } = useTranslation();
-  const [creating, setCreating] = useState(false);
+  const [installed, setInstalled] = useState(false);
   const [failed, setFailed] = useState(false);
+  const offered = usePasskeyOffer();
+  const action = usePasskeyAction();
+  const pending = usePendingPasskey();
+  const { state, deviceBound } = usePasskeySaveState("nostr-key");
 
-  const create = async () => {
-    if (busy) return;
-    setCreating(true);
-    setFailed(false);
-    try {
-      const result = await login(createGeneratedNostrIdentity);
-      if (result && !result.ok) setFailed(true);
-    } finally {
-      setCreating(false);
+  useEffect(() => {
+    if (action.busy) return;
+    if (!installed) {
+      setClosable(true);
+      return;
     }
-  };
+    if (action.succeeded === "discard") return onLoggedIn();
+    if (state !== "saved" || !action.succeeded) return;
+    const message = t("passkey.saved");
+    useToastStore.getState().addToast({
+      type: "success",
+      message: deviceBound ? message + " · " + t("passkey.deviceBound") : message,
+    });
+    onLoggedIn();
+  }, [action.busy, action.succeeded, installed, state, deviceBound, onLoggedIn, setClosable, t]);
+
+  if (installed && !action.busy && action.succeeded && !pending) return null;
+  if (installed && action.running !== "create") {
+    return (
+      <PasskeySetup
+        pending={pending}
+        action={action}
+        onManageKeys={() => {
+          // Reopen the written backups for this account without generating another key.
+          useSettingsStore.setState({ signerBackupDialogShownPubkey: null });
+        }}
+      />
+    );
+  }
 
   return (
-    <div className="mt-6 border-t border-slate-200 pt-5 text-center text-sm dark:border-slate-700">
-      <p className="flex items-center justify-center gap-1.5 text-slate-600 dark:text-slate-400">
-        {t("login.nostr.noAccount")}
+    <div className="space-y-3 text-center text-sm">
+      {offered && (
         <button
           type="button"
-          disabled={busy}
-          onClick={() => void create()}
-          className="inline-flex items-center gap-1.5 font-semibold text-blue-600 hover:underline disabled:cursor-not-allowed disabled:opacity-60 dark:text-blue-400"
+          disabled={busy || action.busy}
+          className={PRIMARY_BUTTON}
+          onClick={() => {
+            setFailed(false);
+            setClosable(false);
+            action.run("create", async () =>
+              startPasskeyEnrollment(preparePasskeyAccount(() => setInstalled(true))),
+            );
+          }}
         >
-          {creating && <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />}
-          {t("login.nostr.create")}
+          {action.busy ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <Fingerprint className="h-4 w-4" />
+          )}
+          {t("login.nostr.createPasskey")}
         </button>
-      </p>
+      )}
+      <div className="flex items-center justify-center gap-4">
+        <button
+          type="button"
+          disabled={busy || action.busy}
+          onClick={async () => {
+            const result = await login(createGeneratedNostrIdentity);
+            setFailed(!!result && !result.ok);
+          }}
+          className={offered ? "text-blue-600 hover:underline dark:text-blue-400" : PRIMARY_BUTTON}
+        >
+          {t("login.nostr.manageKeys")}
+        </button>
+        <HelpTip label={t("login.nostr.backupHelpLabel")} content={t("login.nostr.backupHelp")} />
+      </div>
+      <PasskeyFailureNotice failure={action.failure} />
       {failed && (
         <p role="alert" className="mt-2 text-red-600 dark:text-red-400">
           {t("login.nostr.createFailed")}

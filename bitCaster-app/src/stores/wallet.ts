@@ -94,7 +94,7 @@ interface WalletState {
   activeMintUrl: string;
   mintConnectionStatuses: Record<string, MintConnectionTestStatus>;
 
-  generateMnemonic: (options?: { setupComplete: boolean }) => void;
+  generateMnemonic: (options?: { setupComplete: boolean; passkeyMnemonic?: string }) => void;
   registerDefaultMint: () => Promise<void>;
   ensureImplicitWallet: () => Promise<void>;
   markWalletBackupConfirmed: () => void;
@@ -458,13 +458,15 @@ export const useWalletStore = create<WalletState>()(
         if (previousWallet.mnemonic) {
           throw new Error("Seed switching uses recoverFromMnemonic.");
         }
-        const words = bip39.generate();
-        const mnemonic = words.join(" ");
+        const mnemonic = options?.passkeyMnemonic ?? bip39.generate().join(" ");
 
         try {
           set({
             mnemonic,
             walletBackupState: "needs_backup",
+            walletBackupDialogShownScopeId: options?.passkeyMnemonic
+              ? storedSeedScopeId(mnemonic)
+              : null,
             setupComplete: options?.setupComplete ?? previousWallet.setupComplete,
           });
         } catch (error) {
@@ -475,6 +477,7 @@ export const useWalletStore = create<WalletState>()(
               mnemonic: previousWallet.mnemonic,
               setupComplete: previousWallet.setupComplete,
               walletBackupState: previousWallet.walletBackupState,
+              walletBackupDialogShownScopeId: previousWallet.walletBackupDialogShownScopeId,
             });
           } catch {
             // The rollback setter changes memory before its storage attempt.
