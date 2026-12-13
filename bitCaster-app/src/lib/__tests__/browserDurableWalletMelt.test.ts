@@ -63,7 +63,7 @@ import { browserWalletScope } from "../browserCtfRangeOrderSource";
 import { BrowserWalletCounterDexieStore } from "../../stores/browser-wallet-counter-db";
 import { browserWalletDatabaseName } from "../browserWalletProfile";
 import { useActivityLogStore } from "../../stores/activity-log";
-import { seedHandoffWorkCheck } from "../../test/seedHandoff";
+import { removalWorkCheck } from "../../test/seedHandoff";
 import { WalletUserError } from "../walletOperationError";
 const privateDraft = vi.hoisted(() => ({
   create: undefined as
@@ -1505,27 +1505,27 @@ describe("wallet melt recovery schedule", () => {
   });
 });
 
-describe("seed handoff and on-chain withdrawals", () => {
+describe("account removal and on-chain withdrawals", () => {
   it("keeps the old wallet while a stored on-chain melt waits, and releases it after PAID", async () => {
     const f = await onchainMeltFixture("handoff-paid");
     const scopeId = browserWalletScope(SEED).scopeId;
     await f.withdraw();
-    expect(await seedHandoffWorkCheck(f.database, scopeId)).toBe("active-wallet-work");
+    expect(await removalWorkCheck(f.database, scopeId)).toBe("active-wallet-work");
     await f.check();
-    expect(await seedHandoffWorkCheck(f.database, scopeId)).toBe("active-wallet-work");
+    expect(await removalWorkCheck(f.database, scopeId)).toBe("active-wallet-work");
     f.mint.state = "PAID";
     await f.check();
-    expect(await seedHandoffWorkCheck(f.database, scopeId)).toBe("passed");
+    expect(await removalWorkCheck(f.database, scopeId)).toBe("passed");
   });
 
   it("keeps the old wallet while a stored on-chain melt waits, and releases it after FAILED", async () => {
     const f = await onchainMeltFixture("handoff-failed");
     const scopeId = browserWalletScope(SEED).scopeId;
     await f.withdraw();
-    expect(await seedHandoffWorkCheck(f.database, scopeId)).toBe("active-wallet-work");
+    expect(await removalWorkCheck(f.database, scopeId)).toBe("active-wallet-work");
     f.mint.state = "UNPAID";
     await f.check();
-    expect(await seedHandoffWorkCheck(f.database, scopeId)).toBe("passed");
+    expect(await removalWorkCheck(f.database, scopeId)).toBe("passed");
   });
 });
 

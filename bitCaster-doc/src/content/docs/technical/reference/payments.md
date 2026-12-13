@@ -129,10 +129,10 @@ Your balance increases when the wallet receives the ecash.
 To recover a deposit, use the same mint, wallet seed and quote ID.
 See also [CLI deposit commands](/technical/#deposit-bitcoin-on-chain).
 
-During an active on-chain operation, the app prevents seed replacement and keeps the old wallet.
+You cannot remove the account during an on-chain operation.
 This also applies if the mint has issued only part or none of the paid amount (`amount_paid > amount_issued`).
 A quote can show no payment while you wait for confirmations.
-If the mint still knows the quote, the app also prevents replacement until 6 hours after expiry.
+If the mint still knows the quote, the app also prevents account removal until 6 hours after expiry.
 This restriction has no time limit for a quote without an expiry.
 
 ### Withdrawal in the app

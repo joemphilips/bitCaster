@@ -1,6 +1,13 @@
 /** The localStorage name of the persisted wallet store (stores/wallet.ts). */
 export const WALLET_STORAGE_KEY = "bitcaster-wallet";
 
+/** A storage event from another tab can arrive after a signing request. */
+export function requirePersistedSignerPair(publicKey: string): void {
+  const paired = JSON.parse(localStorage.getItem(WALLET_STORAGE_KEY) ?? "null")?.state
+    ?.pairedPubkey;
+  if (paired != null && paired !== publicKey) throw new Error("The paired account changed.");
+}
+
 /** The secret that lets a user open this browser's wallet in another browser or origin. */
 export interface PersistedWalletSecrets {
   /** The BIP-39 recovery phrase of the wallet, or null when the browser has no wallet. */

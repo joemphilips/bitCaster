@@ -204,19 +204,17 @@ Use public status to get its current revision:
 
 ```bash
 bitcaster-cli signer show
-bitcaster-cli signer import --key-file ./nostr-key.txt --expected-revision <revision>
+bitcaster-cli signer disconnect --expected-revision <revision>
+bitcaster-cli signer connect --expected-revision <revision>
 bitcaster-cli signer export --output-file ./new-nostr-backup.txt
 bitcaster-cli signer profile
 ```
 
-Import accepts private hex, `nsec`, or `ncryptsec` from an owner-only regular file.
-For `ncryptsec`, use a separate `--key-passphrase-file` for its decryption password.
 Do not put private keys or passwords in command arguments.
 Export writes private `nsec` to a new owner-only file. It never overwrites a file.
 Normal output contains public status, not the private key.
-Stop the daemon before import, generation, connect, or disconnect.
-These changes require the revision from `signer show` and can refuse unfinished work.
-They do not replace the wallet seed.
+Stop the daemon before you connect or disconnect the signer. Use the revision from `signer show`.
+Each profile keeps one signer and one wallet seed. Use a different `--datadir` for another account.
 
 `signer show` works offline. With no edit flags, `signer profile` refreshes public
 metadata from the selected signer's configured relays. It does not return a cached profile.
@@ -247,7 +245,6 @@ Profile-edit `--dry-run` validates the supplied fields without network access,
 secret unlock, or publication.
 
 `--dry-run` prints the intended signer action without changing the signer or exporting a key.
-Import dry-run still reads and validates the private input files.
 
 ### Save mint and relay settings
 

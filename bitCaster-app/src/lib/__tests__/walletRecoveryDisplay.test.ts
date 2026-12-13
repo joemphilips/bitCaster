@@ -96,7 +96,7 @@ describe("walletRecoveryDisplay", () => {
   it.each([
     ["recovery-failed", true, "retry", "scope"],
     ["read-failed", true, "reload", "scope"],
-    ["profile-unavailable", true, "reload-or-restore", null],
+    ["profile-unavailable", true, "reload", null],
     // A visitor without a wallet sees the wallet setup, not a recovery error.
     ["profile-unavailable", false, "none", null],
   ] as const)(

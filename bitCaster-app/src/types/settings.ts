@@ -132,11 +132,9 @@ export interface SettingsProps {
   onAddMint?: (url: string) => Promise<void>;
   onRemoveMint?: (url: string) => void;
   onCreateWallet?: () => void;
-  onReplaceWallet?: () => void;
   onMintClick?: (url: string) => void;
 
   // Nostr callbacks
-  onSignerModeChange?: (mode: NostrSignerMode) => Promise<boolean>;
   /** Opens the login dialog of the app. */
   onLogin?: () => void;
   onConfirmSignerBackup?: () => void;

@@ -1,4 +1,4 @@
-import { create } from "zustand";
+import { create, type StateCreator } from "zustand";
 import { persist } from "zustand/middleware";
 import type {
   SettingsCategory,
@@ -108,11 +108,8 @@ interface SettingsStoreState {
   setSignerConnectionStatus: (status: "disconnected" | "connecting" | "connected") => void;
   commitNostrIdentity: (identity: NostrIdentityState, publicKey: string | null) => void;
   confirmNostrIdentity: (publicKey: string) => void;
-  setSignerMode: (mode: NostrSignerMode) => void;
-  setSignerSource: (source: NostrSignerSource) => void;
   setSignerBackupState: (state: SecretBackupState) => void;
   setProfile: (profile: NostrProfile | null, status: NostrProfileFetchStatus) => void;
-  setNsecSecret: (nsec: string | null) => void;
   setLikedMarketCloseNotifications: (enabled: boolean) => void;
   setProfileIndexerEnabled: (enabled: boolean) => void;
   setTradeNotesEnabled: (enabled: boolean) => void;
@@ -140,7 +137,22 @@ export function applyTheme(theme: ThemeOption) {
   }
 }
 
-export const useSettingsStore = create<SettingsStoreState>()(
+function createSettingsStore<P>(
+  initialize: StateCreator<SettingsStoreState, [], [["zustand/persist", P]]>,
+) {
+  // Wallet hydration can invalidate a signer while this tab holds the writer lock
+  // and still has stale settings. Use Zustand's setter before persist wraps it.
+  let clearSignerSession!: () => void;
+  const withSession: typeof initialize = (set, get, api) => {
+    clearSignerSession = () =>
+      set({ signerConnectionStatus: "disconnected", signerPublicKey: null, nostrProfile: null });
+    return initialize(set, get, api);
+  };
+  const useSettingsStore = create<SettingsStoreState>()(withSession);
+  return { useSettingsStore, clearSignerSession };
+}
+
+export const { useSettingsStore, clearSignerSession } = createSettingsStore(
   persist(
     (set) => ({
       activeCategory: "general" as SettingsCategory,
@@ -191,37 +203,12 @@ export const useSettingsStore = create<SettingsStoreState>()(
           nostrProfile: null,
           nostrProfileFetchStatus: "idle",
         }),
-      setSignerMode: (mode) =>
-        set((s) => ({
-          nostrSignerMode: mode,
-          signerSource:
-            mode === "none"
-              ? "none"
-              : mode === "nip07"
-                ? "nip07"
-                : s.signerSource === "implicit-generated"
-                  ? "implicit-generated"
-                  : "user-nsec",
-          signerBackupState:
-            mode === "none"
-              ? "none"
-              : mode === "nip07"
-                ? "confirmed"
-                : s.signerSource === "implicit-generated"
-                  ? s.signerBackupState
-                  : "confirmed",
-          // Any mode other than 'nsec' must not carry a stray secret in
-          // localStorage — switching to NIP-07 or disconnecting should wipe it.
-          nsecSecret: mode === "nsec" ? s.nsecSecret : null,
-        })),
-      setSignerSource: (source) => set({ signerSource: source }),
       setSignerBackupState: (state) => set({ signerBackupState: state }),
       setProfile: (profile, status) =>
         set({
           nostrProfile: profile ? { ...profile, nip05verified: false } : null,
           nostrProfileFetchStatus: status,
         }),
-      setNsecSecret: (nsec) => set({ nsecSecret: nsec }),
       setLikedMarketCloseNotifications: (enabled) =>
         set({ likedMarketCloseNotifications: enabled }),
       setProfileIndexerEnabled: (enabled) => set({ profileIndexerEnabled: enabled }),

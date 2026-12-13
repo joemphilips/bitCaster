@@ -22,7 +22,8 @@ import NDK, {
 import type { NDKNWCWallet } from "@nostr-dev-kit/ndk-wallet";
 import { decodePrivateNostrSignerKey } from "@bitcaster/client-sdk";
 import { setPendingKormirNsec } from "./kormir";
-import { useSettingsStore } from "@/stores/settings";
+import { clearSignerSession, useSettingsStore } from "@/stores/settings";
+import { requirePersistedSignerPair } from "./persistedWalletSecrets";
 import { DEFAULT_NOSTR_RELAYS, effectiveRelayUrls } from "./relayDefaults";
 import { selectNostrRelayUrls } from "@bitcaster/client-sdk/nostrRelays";
 import { awaitAbortable } from "@bitcaster/client-sdk/engineClient";
@@ -65,6 +66,7 @@ class BrowserIdentityNdk extends NDK {
 
 export interface NostrLoginOptions {
   attempt?: NostrIdentityAttempt;
+  checkPair?: (publicKey: string) => Promise<void>;
   /** Commit persisted identity synchronously with the live signer. */
   onCommit?: (nsec: string | null, publicKey: string) => void;
 }
@@ -79,6 +81,26 @@ async function authorizeAndInstall(
   const user = await awaitAbortable(signer.user(), attempt.signal);
   attempt.requireCurrent();
   if (!/^[0-9a-f]{64}$/.test(user.pubkey)) throw new Error("Invalid Nostr public key.");
+  if (options.checkPair) await options.checkPair(user.pubkey);
+  attempt.requireCurrent();
+  options.onCommit?.(nsec, user.pubkey);
+  attempt.requireCurrent();
+  const sign = signer.sign;
+  signer.sign = async (...args) => {
+    try {
+      if (nsec === null) {
+        const extension = (window as { nostr?: { getPublicKey(): Promise<string> } }).nostr;
+        if ((await extension?.getPublicKey()) !== user.pubkey)
+          throw new Error("The extension account changed.");
+      }
+      if (_ndk?.signer !== signer) throw new Error("The signing account changed.");
+      requirePersistedSignerPair(user.pubkey);
+    } catch (error) {
+      if (_ndk?.signer === signer) disconnectChangedSigner();
+      throw error;
+    }
+    return sign.apply(signer, args);
+  };
   const ndk = getNdk();
   const previous = ndk.signer;
   authorizedUsers.set(signer, user);
@@ -86,14 +108,22 @@ async function authorizeAndInstall(
   attempt.requireCurrent();
   ndk.activeUser = user;
   attempt.requireCurrent();
-  options.onCommit?.(nsec, user.pubkey);
-  attempt.requireCurrent();
   _installedNsec = nsec;
   setPendingKormirNsec(nsec);
   advanceNostrSignerRevision();
   void teardownSigner(previous);
   void ndk.connect().catch(() => {});
   return signer;
+}
+
+export function disconnectIncompatibleSigner(paired: string) {
+  const signer = _ndk?.signer;
+  if (signer && authorizedUsers.get(signer)?.pubkey !== paired) disconnectChangedSigner();
+}
+
+function disconnectChangedSigner() {
+  disconnectNostrSigner();
+  clearSignerSession();
 }
 
 export function hasInstalledNostrSigner(): boolean {
@@ -173,6 +203,14 @@ export async function withTemporaryRelayNdk<T>(
   const relays = selectNostrRelayUrls(options.relays, selectedRelayUrls());
   if (relays.length === 0) return undefined;
   const signal = options.signal ?? new AbortController().signal;
+  // NIP-78 publishes with a separate local signer after the relay connection opens.
+  if (signer instanceof NDKPrivateKeySigner) {
+    const sign = signer.sign.bind(signer);
+    signer.sign = async (...args) => {
+      requirePersistedSignerPair(signer.pubkey);
+      return sign(...args);
+    };
+  }
   const ndk = createExplicitRelayNdk({ explicitRelayUrls: relays, signer });
   const dispose = () => {
     for (const subscription of ndk.subManager.subscriptions.values()) subscription.stop();
@@ -346,6 +384,7 @@ let _installedNsec: string | null = null;
  */
 export async function rehydrateNostrSigner(
   attempt: NostrIdentityAttempt = beginNostrIdentityAttempt(),
+  checkPair?: NostrLoginOptions["checkPair"],
 ): Promise<void> {
   if (!attempt.isCurrent()) return;
   const settings = useSettingsStore.getState();
@@ -362,6 +401,7 @@ export async function rehydrateNostrSigner(
   try {
     const options = {
       attempt,
+      checkPair,
       onCommit: (_nsec: string | null, publicKey: string) => {
         useSettingsStore.getState().confirmNostrIdentity(publicKey);
       },
@@ -371,6 +411,7 @@ export async function rehydrateNostrSigner(
     if (attempt.isCurrent()) void fetchAndStoreNostrProfile();
   } catch {
     if (!attempt.isCurrent()) return;
+    if (nostrSignerMode === "nip07") return disconnectChangedSigner();
     // Keep persisted provenance for retry. Cached settings do not prove authorization.
     useSettingsStore.getState().setSignerConnectionStatus("disconnected");
   }

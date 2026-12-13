@@ -20,9 +20,6 @@ import {
   withSecretWriterLock,
 } from "../secretWriterLock";
 
-const mocks = vi.hoisted(() => ({
-  handoff: vi.fn(),
-}));
 vi.mock("../kormir", () => ({ setPendingKormirNsec: vi.fn() }));
 vi.mock("@nostr-dev-kit/ndk-wallet", () => ({ NDKNWCWallet: class {} }));
 vi.mock("../browserNostrProfile", () => ({
@@ -30,10 +27,6 @@ vi.mock("../browserNostrProfile", () => ({
 }));
 vi.mock("../browserWalletStoragePersistence", () => ({
   requestBrowserWalletStoragePersistence: vi.fn(),
-}));
-vi.mock("../browserSeedHandoff", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../browserSeedHandoff")>()),
-  handoffBrowserSeed: mocks.handoff,
 }));
 
 function deferred<T>() {
@@ -53,14 +46,8 @@ const OLD_KEY = nip19.nsecEncode(new Uint8Array(32).fill(0x33));
 const SEED_1 =
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const SEED_2 = "legal winner thank year wave sausage worth useful legal winner thank yellow";
-const SEED_3 = "letter advice cage absurd amount doctor acoustic avoid letter advice cage above";
 const CHANGED = en.auth.secretsChanged;
 const BUSY = en.auth.secretLockBusy;
-
-/** A wallet that an earlier page load stored. Each tab opens it at hydration. */
-function storeWallet(mnemonic: string): void {
-  storeState("bitcaster-wallet", { mnemonic, walletBackupState: "confirmed" });
-}
 
 // The first load transforms the store and signer modules. Later tabs reuse the transform.
 beforeAll(async () => {
@@ -175,7 +162,6 @@ describe("two tabs that write secrets", () => {
 
   beforeEach(() => {
     localStorage.clear();
-    mocks.handoff.mockReset();
     locks = installTestLockManager();
     extension = vi.fn().mockResolvedValue(EXTENSION_PUBLIC_KEY);
     Object.defineProperty(window, "nostr", {
@@ -365,6 +351,28 @@ describe("two tabs that write secrets", () => {
     expect(first.settings.getState().nsecSecret).toBe(generated);
   });
 
+  it("disconnects a stale extension without overwriting another tab's generated key", async () => {
+    const stale = await openTab();
+    const nostr = await import("../nostr");
+    expect(await stale.identity.userConnectNostrSignerMode("nip07")).toEqual({ ok: true });
+    expect(nostr.hasInstalledNostrSigner()).toBe(true);
+
+    const other = await openTab();
+    expect(await other.identity.disconnectNostrIdentity()).toEqual({ ok: true });
+    expect(await other.identity.createGeneratedNostrIdentity()).toEqual({ ok: true });
+    const saved = localStorage.getItem("bitcaster-settings");
+    const paired = publicKeyOf(stored("bitcaster-settings").nsecSecret);
+
+    // The wallet rehydrates under the writer lock before the settings event arrives.
+    await stale.wallet.getState().ensureImplicitWallet();
+
+    expect(stale.wallet.getState().pairedPubkey).toBe(paired);
+    expect(nostr.hasInstalledNostrSigner()).toBe(false);
+    expect(stale.settings.getState().signerConnectionStatus).toBe("disconnected");
+    expect(stale.settings.getState().signerPublicKey).toBeNull();
+    expect(localStorage.getItem("bitcaster-settings") === saved).toBe(true);
+  });
+
   it("a stale tab that shows one key cannot delete another key by logging out", async () => {
     storeState("bitcaster-settings", {
       nostrSignerMode: "nsec",
@@ -374,6 +382,7 @@ describe("two tabs that write secrets", () => {
     });
     const first = await openTab();
     const stale = await openTab();
+    await first.identity.disconnectNostrIdentity();
     expect(await first.identity.userConnectNsecIdentity(IMPORTED_KEY)).toEqual({ ok: true });
     const imported = stored("bitcaster-settings").nsecSecret;
     expect(imported).not.toBe(OLD_KEY);
@@ -469,53 +478,6 @@ describe("two tabs that write secrets", () => {
     });
     expect(stale.wallet.getState().mnemonic).toBe(SEED_1);
     expect(stale.wallet.getState().walletBackupState).toBe("confirmed");
-  });
-
-  it("a seed handoff holds the lock until the new seed is stored", async () => {
-    storeWallet(SEED_1);
-    const first = await openTab();
-    const second = await openTab();
-    const handoffStarted = deferred<void>();
-    const finishHandoff = deferred<void>();
-    mocks.handoff.mockImplementationOnce(
-      async (input: Parameters<typeof import("../browserSeedHandoff").handoffBrowserSeed>[0]) => {
-        handoffStarted.resolve();
-        await finishHandoff.promise;
-        input.invalidateOldProfile();
-        await input.activateNewProfile();
-      },
-    );
-    const replacement = first.wallet.getState().recoverFromMnemonic(SEED_2.split(" "));
-    await handoffStarted.promise;
-    const otherReplacement = second.wallet.getState().recoverFromMnemonic(SEED_3.split(" "));
-
-    expect(locks.manager.waiting(SECRET_WRITER_LOCK_NAME)).toBe(1);
-    expect(stored("bitcaster-wallet").mnemonic).toBe(SEED_1);
-    finishHandoff.resolve();
-
-    expect(await replacement).toEqual({ valid: true });
-    expect(await otherReplacement).toEqual({ valid: false, error: CHANGED });
-    expect(mocks.handoff).toHaveBeenCalledOnce();
-    expect(stored("bitcaster-wallet").mnemonic).toBe(SEED_2);
-    expect(second.wallet.getState().mnemonic).toBe(SEED_2);
-  });
-
-  it("a seed handoff stops when the stored seed is not the seed that it replaces", async () => {
-    storeWallet(SEED_1);
-    const tab = await openTab();
-    const checks: boolean[] = [];
-    mocks.handoff.mockImplementationOnce(
-      async (input: Parameters<typeof import("../browserSeedHandoff").handoffBrowserSeed>[0]) => {
-        checks.push(input.isCurrentProfile());
-        // A write that does not take the lock, for example from a tab of an older build.
-        storeState("bitcaster-wallet", { mnemonic: SEED_3 });
-        checks.push(input.isCurrentProfile());
-        throw new Error("browser seed handoff profile is stale");
-      },
-    );
-
-    expect((await tab.wallet.getState().recoverFromMnemonic(SEED_2.split(" "))).valid).toBe(false);
-    expect(checks).toEqual([true, false]);
   });
 
   it("a writer in a browser without Web Locks writes no secret", async () => {

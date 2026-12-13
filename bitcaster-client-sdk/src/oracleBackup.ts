@@ -69,6 +69,7 @@ export interface OracleEnumAuthoritySummary {
 }
 
 export interface OracleBackupValidator {
+  requireSigningKey?(publicKey: string): void
   validateAuthority(
     privateDtoJson: string,
     expectedOraclePubkey: string,
@@ -316,6 +317,7 @@ export async function createOracleBackupEvent(input: {
     if (getPublicKey(input.privateKey) !== input.record.oraclePubkey || !timestamp(input.createdAt))
       throw new Error()
     const record = JSON.parse(plaintext) as OracleBackupRecord | OracleBackupRecordV2
+    input.validator.requireSigningKey?.(record.oraclePubkey)
     return finalizeEvent(
       {
         kind: ORACLE_BACKUP_KIND,

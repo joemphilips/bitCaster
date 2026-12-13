@@ -87,6 +87,7 @@ export function createPasskeyTestBench(setRuntime: (runtime: PasskeyRuntime) => 
 export interface TestDevice {
   readonly nsec?: string | null;
   readonly mnemonic?: string;
+  readonly pairedPubkey?: string;
   readonly mode?: "nsec" | "nip07" | "none";
 }
 
@@ -114,6 +115,13 @@ export async function setDevice(device: TestDevice): Promise<void> {
     JSON.stringify({
       state: {
         mnemonic,
+        pairedPubkey:
+          device.pairedPubkey ??
+          (mnemonic && mode !== "none"
+            ? nsec === OTHER_NSEC
+              ? OTHER_PUBLIC_KEY
+              : PUBLIC_KEY
+            : null),
         walletBackupState: mnemonic === "" ? "none" : "confirmed",
         walletBackupDialogShownScopeId: null,
         // The default mint is known, so a wallet setup asks no mint.
@@ -130,6 +138,7 @@ export async function setDevice(device: TestDevice): Promise<void> {
 
 export async function saveSnapshot(device: TestDevice) {
   await setDevice(device);
+  if (device.mode === "nip07") useSettingsStore.getState().confirmNostrIdentity(PUBLIC_KEY);
   await startPasskeyEnrollment();
   if (storedRecord()?.pending) await confirmPasskeyEnrollment();
   return storedRecord()!.passkeys.at(-1);

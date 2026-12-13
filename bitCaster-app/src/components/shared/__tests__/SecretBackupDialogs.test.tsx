@@ -101,6 +101,8 @@ function writeStores() {
 
 function resetStores() {
   useSettingsStore.setState({
+    signerConnectionStatus: "disconnected",
+    signerPublicKey: null,
     nostrSignerMode: "none",
     signerSource: "none",
     signerBackupState: "none",
@@ -110,6 +112,7 @@ function resetStores() {
   });
   useWalletStore.setState({
     mnemonic: "",
+    pairedPubkey: null,
     walletBackupState: "none",
     walletBackupDialogShownScopeId: null,
     // A registered default mint keeps wallet creation off the network.
@@ -174,7 +177,7 @@ describe("SecretBackupDialogs", () => {
     expect(nostrLogoutNeedsBackupConfirmation(useSettingsStore.getState())).toBe(false);
   });
 
-  it("shows a created seed phrase once, and Later keeps the seed handoff gate closed", async () => {
+  it("shows a created seed phrase once", async () => {
     render(<SecretBackupDialogs />);
     await act(async () => {
       await useWalletStore.getState().ensureImplicitWallet();
@@ -196,11 +199,6 @@ describe("SecretBackupDialogs", () => {
     expect(useWalletStore.getState().walletBackupState).toBe("needs_backup");
     await reload();
     expect(dialog(SEED_DIALOG)).toBeNull();
-
-    // The handoff refuses to replace a seed without a confirmed backup.
-    const result = await useWalletStore.getState().recoverFromMnemonic(RESTORED_WORDS);
-    expect(result).toEqual({ valid: false, error: i18n.t("wallet.replaceBlockedSeedBackup") });
-    expect(useWalletStore.getState().mnemonic.split(" ")).toEqual(words);
   });
 
   it("confirms the wallet backup when the user saved the created seed phrase", async () => {
@@ -373,13 +371,6 @@ describe("state that a build before the backup dialog stored", () => {
       useWalletStore.setState({ walletBackupState: "needs_backup" });
     });
     expect(screen.queryByRole("dialog")).toBeNull();
-
-    // Once the written backup is confirmed, a new key gets its own dialog.
-    await act(async () => {
-      useSettingsStore.getState().setSignerBackupState("confirmed");
-      expect((await createGeneratedNostrIdentity()).ok).toBe(true);
-    });
-    expect(dialog(KEY_DIALOG)).not.toBeNull();
   });
 
   it.each(["not a seed phrase", Array(12).fill("abandon").join(" "), 42])(

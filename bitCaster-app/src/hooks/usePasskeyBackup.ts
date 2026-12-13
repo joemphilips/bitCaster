@@ -78,7 +78,11 @@ function usePasskeyDeviceRecord(): {
   const mnemonic = useWalletStore((s) => s.mnemonic);
   // The wallet id stretches the seed. Derive it once for each seed.
   const walletId = useMemo(() => passkeyWalletId(mnemonic), [mnemonic]);
-  const device = useMemo(() => ({ nostrPublicKey, walletId }), [nostrPublicKey, walletId]);
+  const extensionKey = useSettingsStore(passkeyExtensionPublicKey);
+  const device = useMemo(
+    () => ({ nostrPublicKey, walletId, extensionKey }),
+    [nostrPublicKey, walletId, extensionKey],
+  );
   const snapshot = useSyncExternalStore(subscribePasskeyRecord, passkeyRecordViewSnapshot);
   return { device, snapshot };
 }
@@ -98,7 +102,10 @@ export function usePasskeySaveState(secret: PasskeySecret): {
       deviceBound:
         state === "saved" &&
         passkeyCardState(view, device)!.passkeys.every(
-          (entry) => entry.nostrPublicKey !== device.nostrPublicKey || !entry.backupEligible,
+          (entry) =>
+            entry.deletionPending ||
+            (secret === "nostr-key" && !entry.hasNsec) ||
+            !entry.backupEligible,
         ),
     };
   }, [device, secret, snapshot]);
@@ -107,13 +114,12 @@ export function usePasskeySaveState(secret: PasskeySecret): {
 /** The Settings "Passkeys" card of this device, or null when Settings shows no such card. */
 export function usePasskeyCard(): PasskeyCardState | null {
   const { device, snapshot } = usePasskeyDeviceRecord();
-  const extensionKey = useSettingsStore(passkeyExtensionPublicKey);
   const offered = usePasskeyOffer();
   return useMemo(() => {
     const view = JSON.parse(snapshot) as PasskeyDeviceRecord;
-    const card = passkeyCardState(view, device, extensionKey);
+    const card = passkeyCardState(view, device);
     return offered || card?.pending || card?.passkeys.length ? card : null;
-  }, [device, snapshot, extensionKey, offered]);
+  }, [device, snapshot, offered]);
 }
 
 export type PasskeyAction = ReturnType<typeof usePasskeyAction>;

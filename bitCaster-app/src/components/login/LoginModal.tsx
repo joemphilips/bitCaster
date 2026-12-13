@@ -2,8 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { NativeDialog } from "@/components/shared/NativeDialog";
-import { NostrLogoutConfirmModal } from "@/components/shared/NostrLogoutConfirmModal";
-import { useNostrLogout } from "@/hooks/useNostrLogout";
+import { useWalletStore } from "@/stores/wallet";
 import { usePasskeyOffer } from "@/hooks/usePasskeyBackup";
 import type { IdentityActionResult } from "@/lib/identityOps";
 import { hasInstalledNostrSigner } from "@/lib/nostr";
@@ -36,7 +35,7 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
   const [methodId, setMethodId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [closable, setClosable] = useState(true);
-  const { confirmIdentityReplacement, confirmation } = useNostrLogout();
+  const paired = useWalletStore((s) => s.pairedPubkey);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const shownMethodId = useRef(methodId);
   // Before the offer settles, a browser with WebAuthn shows the passkey method, so that the list does not change.
@@ -68,8 +67,6 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
     async (action: () => Promise<IdentityActionResult>) => {
       setBusy(true);
       try {
-        // A new identity replaces the stored key, so it uses the logout guard.
-        if (!(await confirmIdentityReplacement())) return null;
         const result = await action();
         if (result.superseded) return null;
         if (result.ok) onLoggedIn();
@@ -78,7 +75,7 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
         setBusy(false);
       }
     },
-    [confirmIdentityReplacement, onLoggedIn],
+    [onLoggedIn],
   );
 
   // A restore can leave the device without a signer. Then the dialog closes with no login.
@@ -153,16 +150,14 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
                   ))}
                 </div>
               )}
-              {!creating && (method === null || only !== null) && (
+              {!paired && !creating && (method === null || only !== null) && (
                 <p className="mt-6 flex items-center justify-center gap-1.5 border-t border-slate-200 pt-5 text-sm text-slate-600 dark:border-slate-700 dark:text-slate-400">
                   {t("login.nostr.noAccount")}
                   <button
                     type="button"
                     disabled={busy}
                     className="font-semibold text-blue-600 hover:underline dark:text-blue-400"
-                    onClick={async () => {
-                      if (await confirmIdentityReplacement()) setMethodId("create");
-                    }}
+                    onClick={() => setMethodId("create")}
                   >
                     {t("login.nostr.create")}
                   </button>
@@ -172,16 +167,6 @@ export function LoginModal({ onClose, onLoggedIn, methods = LOGIN_METHODS }: Log
           </div>
         )}
       </NativeDialog>
-      {confirmation && (
-        <NostrLogoutConfirmModal
-          {...confirmation}
-          onBackUp={() => {
-            // The backup opens Settings, so the login dialog closes too.
-            confirmation.onBackUp();
-            onClose();
-          }}
-        />
-      )}
     </>
   );
 }

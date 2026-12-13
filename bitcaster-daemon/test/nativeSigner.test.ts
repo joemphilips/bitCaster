@@ -14,7 +14,6 @@ import {
   readSelectedDaemonSigner,
   disconnectDaemonSigner,
   reconnectDaemonSigner,
-  replaceDaemonSigner,
   DaemonSignerEditError,
   readSecrets,
 } from '../src/secrets.ts'
@@ -53,7 +52,7 @@ const input: NativeMarketCreationInput = {
 }
 
 for (const passphrase of [undefined, 'fixture-passphrase']) {
-  test(`replacement keeps wallet and nonce authority with ${passphrase ? 'encrypted' : 'owner-only'} secrets`, async () => {
+  test(`reconnect keeps wallet and nonce authority with ${passphrase ? 'encrypted' : 'owner-only'} secrets`, async () => {
     await fixture(passphrase, async (f) => {
       await addAvailableProofs(
         'https://mint.example',
@@ -74,13 +73,12 @@ for (const passphrase of [undefined, 'fixture-passphrase']) {
       )
       const before = await custodyDigest(f)
       const old = await prepareNativeMarketOracle(f.oracle(KEY), input)
-      const replaced = await replaceDaemonSigner({ expectedRevision: 0, nostrSecretKeyHex: NEXT })
-      assert.equal(replaced.publicKeyHex, deriveNostrPublicKey(NEXT))
-      assert.equal(replaced.enabled, true)
+      await disconnectDaemonSigner(0)
+      await reconnectDaemonSigner(1)
       const restarted = await readBootstrappedProfileSecrets(f.directory, passphrase)
       assert.ok(restarted.walletSeedHex === SEED, 'wallet seed changed')
       assert.ok(restarted.nativeOracleNonceSeedHex === NONCE, 'nonce master changed')
-      assert.ok(restarted.nostrSecretKeyHex === NEXT, 'replacement did not survive restart')
+      assert.ok(restarted.nostrSecretKeyHex === KEY, 'reconnect changed signer')
       assert.equal(await custodyDigest(f), before)
       const original = await createNativeOracleCreationStore(f.directory, {
         passphrase,
@@ -98,12 +96,12 @@ for (const passphrase of [undefined, 'fixture-passphrase']) {
       )
       const resumed = await prepareNativeMarketOracle(f.oracle(original.secretKeyHex), input)
       assert.equal(resumed.record.creatorPublicKeyHex, deriveNostrPublicKey(KEY))
-      const fresh = await prepareNativeMarketOracle(f.oracle(NEXT), {
+      const fresh = await prepareNativeMarketOracle(f.oracle(KEY), {
         ...input,
         creationId: 'new',
         eventId: 'new-event',
       })
-      assert.equal(fresh.record.creatorPublicKeyHex, deriveNostrPublicKey(NEXT))
+      assert.equal(fresh.record.creatorPublicKeyHex, deriveNostrPublicKey(KEY))
       assert.equal(fresh.record.nonceIndex, 1)
       assert.equal(await custodyDigest(f), before)
       if (passphrase) {
@@ -117,22 +115,18 @@ for (const passphrase of [undefined, 'fixture-passphrase']) {
   })
 }
 
-test('disconnect retains identity and requires an explicit reconnect, including after replacement', async () => {
+test('disconnect retains identity and requires an explicit reconnect', async () => {
   await fixture(undefined, async (f) => {
     const before = await custodyDigest(f)
     assert.equal((await disconnectDaemonSigner(0)).enabled, false)
     assert.ok((await readSecrets())!.nostrSecretKeyHex === KEY, 'disconnect discarded signer')
     assert.equal((await readSelectedDaemonSigner()).publicKeyHex, deriveNostrPublicKey(KEY))
-    assert.equal(
-      (await replaceDaemonSigner({ expectedRevision: 1, nostrSecretKeyHex: NEXT })).enabled,
-      false,
-    )
-    assert.equal((await reconnectDaemonSigner(2)).enabled, true)
+    assert.equal((await reconnectDaemonSigner(1)).enabled, true)
     assert.equal(await custodyDigest(f), before)
   })
 })
 
-test('an interrupted reserved creation resumes its original key and nonce after replacement and restart', async () => {
+test('an interrupted reserved creation resumes its original key and nonce after restart', async () => {
   await fixture('fixture-passphrase', async (f) => {
     const failed = f.oracle(KEY)
     failed.helper.createEnum = async () => {
@@ -140,7 +134,6 @@ test('an interrupted reserved creation resumes its original key and nonce after 
     }
     await assert.rejects(prepareNativeMarketOracle(failed, input), /response lost/)
     assert.equal((await f.store.readCreation('old'))!.announcement, null)
-    await replaceDaemonSigner({ expectedRevision: 0, nostrSecretKeyHex: NEXT })
     const reopened = createNativeOracleCreationStore(f.directory, {
       passphrase: 'fixture-passphrase',
     })
@@ -153,7 +146,7 @@ test('an interrupted reserved creation resumes its original key and nonce after 
     assert.equal(resumed.record.creatorPublicKeyHex, deriveNostrPublicKey(KEY))
     assert.equal(
       (
-        await prepareNativeMarketOracle(f.oracle(NEXT), {
+        await prepareNativeMarketOracle(f.oracle(KEY), {
           ...input,
           creationId: 'new',
           eventId: 'new-event',
@@ -164,14 +157,8 @@ test('an interrupted reserved creation resumes its original key and nonce after 
   })
 })
 
-test('disconnected reservation and invalid replacement fail before consuming authority', async () => {
+test('disconnected reservation fails before consuming authority', async () => {
   await fixture(undefined, async (f) => {
-    const before = await identityDigest(f)
-    await assert.rejects(
-      replaceDaemonSigner({ expectedRevision: 0, nostrSecretKeyHex: '00'.repeat(32) }),
-      /secret body is invalid/,
-    )
-    assert.equal(await identityDigest(f), before)
     await disconnectDaemonSigner(0)
     await assert.rejects(
       f.store.reserveCreation({
@@ -196,45 +183,14 @@ test('disconnected reservation and invalid replacement fail before consuming aut
   })
 })
 
-for (const phase of ['before-protection', 'before-commit'] as const) {
-  test(`${phase} failure leaves selected signer, ciphertext and custody unchanged`, async () => {
-    await fixture('fixture-passphrase', async (f) => {
-      const before = await identityDigest(f)
-      await assert.rejects(
-        replaceDaemonSigner({
-          expectedRevision: 0,
-          nostrSecretKeyHex: NEXT,
-          injectFault: (current) => {
-            if (current === phase) throw new Error('fixture failure')
-          },
-        }),
-        /fixture failure/,
-      )
-      assert.equal(await identityDigest(f), before)
-      assert.ok(
-        (await readBootstrappedProfileSecrets(f.directory, 'fixture-passphrase'))
-          .nostrSecretKeyHex === KEY,
-        'failed edit changed private key',
-      )
-      assert.equal((await readSelectedDaemonSigner()).revision, 0)
-    })
-  })
-}
-
-test('stale edits, wrong unlock key and live-daemon edits leave bindings unchanged', async () => {
+test('stale edits, and live-daemon edits leave bindings unchanged', async () => {
   await fixture('fixture-passphrase', async (f) => {
     await disconnectDaemonSigner(0)
     const before = await identityDigest(f)
     await assert.rejects(
-      replaceDaemonSigner({ expectedRevision: 0, nostrSecretKeyHex: NEXT }),
+      reconnectDaemonSigner(0),
       (e) => e instanceof DaemonSignerEditError && e.reason === 'stale-edit',
     )
-    process.env.BITCASTER_DAEMON_PASSPHRASE = 'wrong'
-    await assert.rejects(
-      replaceDaemonSigner({ expectedRevision: 1, nostrSecretKeyHex: NEXT }),
-      /could not be unlocked/,
-    )
-    process.env.BITCASTER_DAEMON_PASSPHRASE = 'fixture-passphrase'
     const lock = await acquireDaemonRunLock()
     try {
       await assert.rejects(reconnectDaemonSigner(1), /already running/)
@@ -242,37 +198,6 @@ test('stale edits, wrong unlock key and live-daemon edits leave bindings unchang
       await lock.release()
     }
     assert.equal(await identityDigest(f), before)
-  })
-})
-
-test('unfinished range account work blocks replacement but not disconnect; terminal history permits replacement', async () => {
-  await fixture(undefined, async (f) => {
-    await f.session.transaction((db) =>
-      db
-        .prepare(
-          `INSERT INTO daemon_ctf_range_preparations
-      (scope_id,range_operation_id,source_operation_id,authorization_id,client_order_id,order_route_id,
-      normalized_mint,condition_id,unit,token_side,side,price_subunits,amount_subunits,minimum_fill_amount_subunits,
-      consolidate_proofs,divisibility,authorization_expires_at_unix_seconds,preparation_body,lifecycle_state,revision,created_at_ms,updated_at_ms)
-      VALUES (?,'range','source','authorization','client','condition-Yes','https://mint.example','condition','msat','Outcome','Buy',500,1000,1000,0,1000,2000000000,?,'prepared',0,0,0)`,
-        )
-        .run(f.scope, Buffer.from('{}')),
-    )
-    const before = await identityDigest(f)
-    await assert.rejects(
-      replaceDaemonSigner({ expectedRevision: 0, nostrSecretKeyHex: NEXT }),
-      (e) => e instanceof DaemonSignerEditError && e.reason === 'unfinished-account-work',
-    )
-    assert.equal(await identityDigest(f), before)
-    await disconnectDaemonSigner(0)
-    await f.session.transaction((db) =>
-      db
-        .prepare(
-          "UPDATE daemon_ctf_range_preparations SET lifecycle_state='terminal',revision=revision+1",
-        )
-        .run(),
-    )
-    await replaceDaemonSigner({ expectedRevision: 1, nostrSecretKeyHex: NEXT })
   })
 })
 

@@ -80,21 +80,6 @@
     "seedphraseWordCountError": "12語または24語のシードフレーズをすべて入力してください。",
     "invalidSeedphraseWord": "無効な単語: {{word}}",
     "seedphraseChecksumError": "このシードフレーズは無効です。単語と順序を確認してください。",
-    "replaceWallet": "ウォレットを切り替える",
-    "replaceWalletAnyway": "それでも切り替える",
-    "replaceWalletHint": "保存したシードフレーズがない場合、このウォレットには戻れません。",
-    "replaceWalletTitle": "ウォレットを切り替える",
-    "replaceWalletDesc": "このブラウザーで使うウォレットのシードフレーズを入力してください。",
-    "replaceWalletWarning": "ウォレットを切り替える前に、現在のシードフレーズをバックアップしてください。",
-    "replaceBlockedPendingOrders": "このウォレットに未完了の注文があります。切り替える前に完了または復旧してください。",
-    "replaceBlockedUnscopedOrders": "古い注文にウォレット識別子がありません。切り替える前に解決してください。",
-    "replaceBlockedBackup": "ウォレットのバックアップを確認できませんでした。後でもう一度試してください。現在のウォレットはそのままです。",
-    "replaceBackupPartial": "このウォレットのバックアップは不完全です。切り替えた後にこのウォレットを完全に復元するには、{{command}} を使ってください。",
-    "replaceCounterGap": "別のブラウザーで復元すると、このウォレットの一部の資金が見つからない場合があります。見つけるには {{command}} を使ってください。",
-    "replaceBlockedSeedBackup": "切り替える前に、シードバックアップで現在のシードフレーズをバックアップしてください。",
-    "replaceBlockedActiveWork": "未完了のウォレット操作、または有効な入金アドレスがあります。操作を完了または復旧するか、アドレスの期限が切れるまで待ってから切り替えてください。",
-    "replaceBlockedBrowserLock": "このブラウザーではウォレットを安全にロックできません。現在のウォレットを保持し、ロックに対応したブラウザーで再試行してください。",
-    "replaceBlockedSafetyChecks": "バックアップまたは復旧の安全確認に通らなかったため、ウォレットを切り替えませんでした。現在のウォレットは保持されています。",
     "recovery": {
       "checking": "ウォレットを確認しています…",
       "recovering": "ウォレットを復旧しています…",
@@ -123,7 +108,8 @@
     "tokenUnitUnsupported": "このトークンの単位には対応していません。",
     "tokenMintRefused": "このトークンのミントアドレスは使用できません。",
     "tokenKeysetUnverified": "このトークンのミント鍵を確認できませんでした。もう一度お試しください。",
-    "mintAdded": "新しいミントを追加しました: {{host}}"
+    "mintAdded": "新しいミントを追加しました: {{host}}",
+    "usedSeed": "シードフレーズを復元できるのは、新しい未使用のウォレットだけです。"
   },
   "walletBackup": {
     "blocked": {
@@ -134,15 +120,23 @@
   },
   "auth": {
     "unbackedKeyLogoutTitle": "Nostr鍵を書き留めてください",
-    "unbackedKeyLogoutDesc": "ログアウトやアカウントの切り替えで、このブラウザーからNostr鍵が削除されます。",
-    "walletStays": "ログアウトしてもウォレットはこのブラウザーに残ります。",
+    "unbackedKeyLogoutDesc": "ログアウトすると、このブラウザーからNostr秘密鍵が削除されます。",
+    "walletStays": "シードフレーズとペアの公開鍵はこのブラウザーに残ります。",
     "unbackedKeyOrdersInProgressDesc": "進行中の注文があります。注文の完了にはこの鍵が必要です。",
     "backUpKey": "鍵をバックアップ",
     "secretsChanged": "鍵またはウォレットが変更されました。もう一度お試しください。",
     "secretLockUnavailable": "このブラウザーでは鍵とウォレットを安全にロックできません。ロックに対応したブラウザーを使用してください。",
     "secretLockBusy": "別のタブで鍵またはウォレットを変更しています。もう一度お試しください。",
     "secretStorageUnavailable": "このブラウザーは鍵とウォレットを保存できません。サイトのストレージを許可してから再読み込みしてください。",
-    "dangerousLogout": "危険を理解したうえでログアウトする"
+    "dangerousLogout": "危険を理解したうえでログアウトする",
+    "paired": "このウォレットは {{npub}} とペアになっています。この鍵でログインしてください。",
+    "remove": "このブラウザーからアカウントを削除",
+    "removeDesc": "このブラウザーの秘密鍵、シードフレーズ、ウォレットデータを削除します。リモートのバックアップは残ります。",
+    "dangerousRemove": "危険を理解したうえでバックアップなしで削除する",
+    "removeRisk": "秘密鍵またはシードフレーズのバックアップがありません。アカウントや資金を失うおそれがあります。",
+    "unfinished": "注文と支払いを完了または復旧し、入金アドレスの期限が切れるまでお待ちください。",
+    "index": "ウォレットのバックアップを確認できません。後でもう一度お試しください。",
+    "partial": "ブラウザーでは資金をすべて復元できない場合があります。{{command}} を使ってください。"
   },
   "login": {
     "methods": {
@@ -754,9 +748,6 @@
       "cancelled": "プロフィールの編集をキャンセルしました。入力内容は保持されています。",
       "cache-unavailable": "このブラウザーでプロフィールの編集を安全に保持できません。入力内容は保持されています。保存領域を確認して再試行してください。"
     },
-    "nip07CapabilityWarning": "Nostr拡張機能で接続できます。ただし、現在のマーケット作成には、オラクル署名用のNostr秘密鍵をこの端末で使う必要があります。その他の機能には拡張機能を利用できます。拡張機能で接続しますか？",
-    "nip07Missing": "接続するには、AlbyなどのNostrブラウザー拡張機能をインストールしてください。",
-    "nip07Connected": "NIP-07拡張機能で接続しました",
     "nip07ConnectionFailed": "Nostr拡張機能に接続できませんでした。拡張機能の権限を確認して、もう一度お試しください。",
     "nostrConnecting": "Nostrに接続中…",
     "profileAbsent": "公開プロフィールが見つかりません。",
@@ -771,7 +762,6 @@
     "passphrase": "パスフレーズ",
     "showKey": "鍵を表示",
     "hideKey": "鍵を隠す",
-    "reauthenticate": "再認証",
     "localNsecBackupHint": "このNostr IDをこのブラウザー以外で復元する場合は、このnsecをバックアップしてください。",
     "removeRelay": "リレーを削除",
     "profileFetching": "プロフィールを取得中…",
@@ -1190,7 +1180,7 @@
       "noBackup": "このパスキーにはbitCasterのバックアップがありません。",
       "invalidSnapshot": "このバックアップは利用できません。書き留めたシードフレーズと鍵を使ってください。",
       "snapshotVersion": "バックアップのバージョンが保存先のバージョンと一致しません。",
-      "deviceSecret": "この端末には別の鍵またはシードフレーズがあります。先にログアウトするか、書き留めた鍵とシードフレーズから復元してください。",
+      "deviceSecret": "この端末には別の鍵またはシードフレーズがあります。新しいブラウザープロファイルを使ってください。",
       "conflict": "別の端末でバックアップが変更されました。もう一度お試しください。",
       "limit": "{{time}}以降にもう一度お試しください。",
       "limitLater": "しばらくしてからもう一度お試しください。",

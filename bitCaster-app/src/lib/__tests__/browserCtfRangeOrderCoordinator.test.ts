@@ -106,7 +106,7 @@ import {
   type BrowserCtfRangeEngine,
   type BrowserCtfRangeOrderCoordinatorDependencies,
 } from "../browserCtfRangeOrderCoordinator";
-import { BrowserSeedHandoffRefusal, handoffBrowserSeed } from "../browserSeedHandoff";
+import { hasPendingWalletWork } from "../browserRecoveryIndex";
 import {
   BROWSER_CTF_RANGE_RECOVERY_REFUSAL_LIMIT,
   BrowserCtfRangeRecoverySchedule,
@@ -3770,7 +3770,7 @@ describe("browser CTF range order coordinator", () => {
       expect(
         (await custody.readOperation(walletScope(), outerOperationId))?.operation.result.state,
       ).toBe("none");
-      expect(await seedHandoffRefusal(database)).toBe("active-wallet-work");
+      expect(await removalRefusal(database)).toBe("active-wallet-work");
 
       now += 60 * 60 * 1_000;
       const recovered = await coordinator.recoverPage({ seed: SEED, limit: 8 });
@@ -3795,7 +3795,7 @@ describe("browser CTF range order coordinator", () => {
         lastError: "range settlement spent the refund inputs",
       });
       expect((await database.proofOperations.get(refundId))?.resultProofs).toBeUndefined();
-      expect(await seedHandoffRefusal(database)).toBe("passed-wallet-work-checks");
+      expect(await removalRefusal(database)).toBe("passed-wallet-work-checks");
     },
   );
 
@@ -6467,40 +6467,11 @@ function refundableRecovery(preparation: PersistedCtfRangeOrderPreparation) {
   };
 }
 
-/**
- * Run the seed handoff checks up to the commit point. Return the refusal code,
- * or "passed-wallet-work-checks" when every check before the commit point passes.
- */
-async function seedHandoffRefusal(database: BitcasterDB): Promise<string> {
-  const passed = new Error("passed-wallet-work-checks");
-  try {
-    await handoffBrowserSeed({
-      database,
-      scopeId: walletScopeId(),
-      isCurrentProfile: () => true,
-      currentSeedBackupConfirmed: true,
-      acceptPartialBackup: true,
-      acceptCounterGap: true,
-      prepareRecoveryIndex: async () => ({ kind: "growing-write-refused" }),
-      assertNoPendingOrders: () => {
-        throw passed;
-      },
-      lockManager: {
-        request: async (_name: string, _options: unknown, callback: () => Promise<unknown>) =>
-          callback(),
-      } as never,
-      invalidateOldProfile: () => undefined,
-      activateNewProfile: async () => undefined,
-      restoreOldProfile: async () => undefined,
-    });
-  } catch (error) {
-    if (error === passed) return passed.message;
-    if (error instanceof BrowserSeedHandoffRefusal) return error.code;
-    throw error;
-  }
-  throw new Error("seed handoff passed its commit point");
+async function removalRefusal(database: BitcasterDB) {
+  return (await hasPendingWalletWork(database, walletScopeId()))
+    ? "active-wallet-work"
+    : "passed-wallet-work-checks";
 }
-
 function confirmedRangeRecovery(
   operation: DurableCtfRangeOperation,
   preparation: PersistedCtfRangeOrderPreparation,

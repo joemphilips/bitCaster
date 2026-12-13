@@ -48,26 +48,6 @@ describe("Settings Nostr connection", () => {
     expect(login).toHaveBeenCalledOnce();
   });
 
-  it("asks about oracle capability before an extension re-authenticates", () => {
-    const connect = vi.fn().mockResolvedValue(true);
-    render(
-      <Settings
-        activeCategory="nostr"
-        settings={settingsState({ signerMode: "nip07" })}
-        onSignerModeChange={connect}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Re-authenticate" }));
-    expect(
-      screen.getByText(/Market creation currently needs a local Nostr private key/),
-    ).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(connect).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Re-authenticate" }));
-    fireEvent.click(screen.getByRole("button", { name: "OK" }));
-    expect(connect).toHaveBeenCalledWith("nip07");
-  });
-
   it("does not present a cached extension identity as connected during rehydration", () => {
     const disconnect = vi.fn();
     render(
@@ -278,25 +258,6 @@ describe("Settings wallet seed backup visibility", () => {
     expect(screen.queryByText("Seed Backup")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /view seed phrase/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /replace wallet/i })).not.toBeInTheDocument();
-  });
-
-  it("offers wallet replacement next to the existing seed backup controls", () => {
-    const onReplaceWallet = vi.fn();
-    render(
-      <Settings
-        activeCategory="cashu"
-        settings={settingsState()}
-        seedPhrase={walletSeedPhrase}
-        onReplaceWallet={onReplaceWallet}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: /replace wallet/i }));
-
-    expect(onReplaceWallet).toHaveBeenCalledOnce();
-    expect(
-      screen.getByText(/return to this wallet only if you saved its seed phrase/i),
-    ).toBeInTheDocument();
   });
 
   it("confirms the wallet backup only with Done after the seed is shown", () => {

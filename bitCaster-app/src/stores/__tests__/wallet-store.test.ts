@@ -9,15 +9,8 @@ import {
   useWalletStore,
 } from "../wallet";
 import * as bip39 from "@/lib/bip39";
-import { BrowserSeedHandoffRefusal } from "@/lib/browserSeedHandoff";
-import {
-  registerBrowserRecoveryIndex,
-  type BrowserRecoveryIndex,
-  type BrowserRecoveryIndexHandoff,
-} from "@/lib/browserRecoveryIndex";
 import {
   activeBrowserWalletScopeId,
-  browserWalletIdFromMnemonic,
   browserWalletDatabaseName,
   browserWalletScopeIdFromMnemonic,
   setActiveBrowserWalletProfile,
@@ -49,15 +42,9 @@ const cashuMocks = vi.hoisted(() => ({
 }));
 
 const persistenceMocks = vi.hoisted(() => ({ request: vi.fn() }));
-const seedHandoffMocks = vi.hoisted(() => ({ handoff: vi.fn() }));
 
 vi.mock("@/lib/browserWalletStoragePersistence", () => ({
   requestBrowserWalletStoragePersistence: persistenceMocks.request,
-}));
-
-vi.mock("@/lib/browserSeedHandoff", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/browserSeedHandoff")>()),
-  handoffBrowserSeed: seedHandoffMocks.handoff,
 }));
 
 vi.mock("@cashu/cashu-ts", () => {
@@ -98,36 +85,6 @@ vi.mock("@cashu/cashu-ts", () => {
 const initialAddMint = useWalletStore.getState()._addMint;
 const initialAddMintWithoutActivating = useWalletStore.getState()._addMintWithoutActivating;
 const KEYSET_ID = `01${"11".repeat(32)}`;
-type WalletSeedHandoffInput = Parameters<
-  typeof import("@/lib/browserSeedHandoff").handoffBrowserSeed
->[0];
-
-/**
- * The real handoff with an index gate. The default gate is an index that the
- * engine acknowledged with no keyset, as for a wallet that never used one.
- */
-async function invokeRealSeedHandoff(
-  input: WalletSeedHandoffInput,
-  lockManager: Pick<LockManager, "request"> = immediateLockManager(),
-  recoveryIndex: BrowserRecoveryIndexHandoff = { kind: "acknowledged", listed: [] },
-) {
-  const handoffModule = await vi.importActual<typeof import("@/lib/browserSeedHandoff")>(
-    "@/lib/browserSeedHandoff",
-  );
-  return handoffModule.handoffBrowserSeed({
-    ...input,
-    prepareRecoveryIndex: async () => recoveryIndex,
-    lockManager,
-  });
-}
-
-function immediateLockManager(): Pick<LockManager, "request"> {
-  return {
-    request: async <T>(_name: string, _options: LockOptions, callback: LockGrantedCallback<T>) =>
-      callback(null),
-  } as Pick<LockManager, "request">;
-}
-
 let webLocks: ReturnType<typeof installTestLockManager>;
 
 // Reset store state before each test
@@ -138,7 +95,6 @@ beforeEach(() => {
   webLocks = installTestLockManager();
   useToastStore.setState({ toasts: [] });
   usePendingTradesStore.setState({ byOrderId: {} });
-  seedHandoffMocks.handoff.mockResolvedValue({ backupPartial: false });
   useWalletStore.setState({
     mnemonic: "",
     setupComplete: false,
@@ -287,364 +243,6 @@ describe("useWalletStore", () => {
       expect(result.error).toContain("12 or 24");
     });
 
-    it("hands off a different seed only after activating the new profile", async () => {
-      const oldMnemonic = bip39.generate().join(" ");
-      const newWords = bip39.generate();
-      const oldScopeId = browserWalletScopeIdFromMnemonic(oldMnemonic);
-      expect(oldScopeId).not.toBeNull();
-      useWalletStore.setState({ mnemonic: oldMnemonic, walletBackupState: "confirmed" });
-      setActiveBrowserWalletProfile(oldMnemonic);
-      activateBrowserWalletDatabase(oldScopeId!);
-      const oldDatabase = db;
-
-      let mnemonicDuringActivation = "";
-      let profileWasCurrentDuringHandoff = false;
-      let stateDuringPersistence: { mnemonic: string; walletBackupState: string } | undefined;
-      persistenceMocks.request.mockImplementationOnce(() => {
-        const state = useWalletStore.getState();
-        stateDuringPersistence = {
-          mnemonic: state.mnemonic,
-          walletBackupState: state.walletBackupState,
-        };
-      });
-      seedHandoffMocks.handoff.mockImplementationOnce(
-        async (input: {
-          assertNoPendingOrders: () => void;
-          invalidateOldProfile: () => void;
-          activateNewProfile: () => Promise<void>;
-          isCurrentProfile: () => boolean;
-        }) => {
-          profileWasCurrentDuringHandoff = input.isCurrentProfile();
-          input.assertNoPendingOrders();
-          input.invalidateOldProfile();
-          mnemonicDuringActivation = useWalletStore.getState().mnemonic;
-          await input.activateNewProfile();
-          return { backupPartial: false };
-        },
-      );
-
-      const result = await useWalletStore.getState().recoverFromMnemonic(newWords);
-
-      expect(result).toEqual({ valid: true });
-      expect(seedHandoffMocks.handoff).toHaveBeenCalledWith(
-        expect.objectContaining({
-          database: oldDatabase,
-          scopeId: oldScopeId,
-          isCurrentProfile: expect.any(Function),
-          assertNoPendingOrders: expect.any(Function),
-        }),
-      );
-      expect(profileWasCurrentDuringHandoff).toBe(true);
-      expect(mnemonicDuringActivation === oldMnemonic).toBe(true);
-      expect(useWalletStore.getState().mnemonic === newWords.join(" ")).toBe(true);
-      expect(useWalletStore.getState().walletBackupState).toBe("confirmed");
-      expect(activeBrowserWalletScopeId()).toBe(
-        browserWalletScopeIdFromMnemonic(newWords.join(" ")),
-      );
-      expect(stateDuringPersistence?.mnemonic === newWords.join(" ")).toBe(true);
-      expect(stateDuringPersistence?.walletBackupState).toBe("confirmed");
-      expect(persistenceMocks.request).toHaveBeenCalledOnce();
-    });
-
-    it("restores seed state and profile when the replacement seed write fails", async () => {
-      const oldMnemonic = bip39.generate().join(" ");
-      const newMnemonic = bip39.generate().join(" ");
-      const oldScopeId = browserWalletScopeIdFromMnemonic(oldMnemonic);
-      expect(oldScopeId).not.toBeNull();
-      useWalletStore.setState({
-        mnemonic: oldMnemonic,
-        walletBackupState: "confirmed",
-      });
-      setActiveBrowserWalletProfile(oldMnemonic);
-      activateBrowserWalletDatabase(oldScopeId!);
-      const oldDatabase = db;
-      const oldDatabaseName = oldDatabase.name;
-      await oldDatabase.proofs.put({
-        secret: "fake-old-cache-sentinel",
-        id: KEYSET_ID,
-        C: "fake-old-cache-commitment",
-        amount: 7,
-        mintUrl: "https://mint.example",
-        baseAsset: "sat",
-        unit: "msat",
-      });
-
-      const originalSetItem = Storage.prototype.setItem;
-      let rejectedNewSeedWrite = false;
-      vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
-        this: Storage,
-        key: string,
-        value: string,
-      ) {
-        if (key === "bitcaster-wallet" && value.includes(newMnemonic)) {
-          rejectedNewSeedWrite = true;
-          throw new Error("storage write failed");
-        }
-        return originalSetItem.call(this, key, value);
-      });
-      seedHandoffMocks.handoff.mockImplementationOnce((input: WalletSeedHandoffInput) =>
-        invokeRealSeedHandoff(input),
-      );
-      const result = await useWalletStore.getState().recoverFromMnemonic(newMnemonic.split(" "));
-      const restoredDatabase = db;
-      const persistedState = JSON.parse(
-        window.localStorage.getItem("bitcaster-wallet") ?? "{}",
-      ) as { state?: { mnemonic?: string; walletBackupState?: string } };
-
-      expect(result.valid).toBe(false);
-      expect(rejectedNewSeedWrite).toBe(true);
-      expect(useWalletStore.getState().mnemonic === oldMnemonic).toBe(true);
-      expect(useWalletStore.getState().walletBackupState).toBe("confirmed");
-      expect(activeBrowserWalletScopeId()).toBe(oldScopeId);
-      expect(persistedState.state?.mnemonic === oldMnemonic).toBe(true);
-      expect(persistedState.state?.walletBackupState).toBe("confirmed");
-      expect(restoredDatabase.name).toBe(oldDatabaseName);
-      expect(
-        (await restoredDatabase.proofs.get("fake-old-cache-sentinel"))?.secret ===
-          "fake-old-cache-sentinel",
-      ).toBe(true);
-      expect((await restoredDatabase.proofs.get("fake-old-cache-sentinel"))?.amount).toBe(7);
-      expect(persistenceMocks.request).not.toHaveBeenCalled();
-
-      restoredDatabase.close();
-      await restoredDatabase.delete();
-      setActiveBrowserWalletProfile("");
-    });
-
-    it("keeps the new wallet committed when deleting the old cache fails", async () => {
-      const oldMnemonic = bip39.generate().join(" ");
-      const newMnemonic = bip39.generate().join(" ");
-      const oldScopeId = browserWalletScopeIdFromMnemonic(oldMnemonic);
-      const newScopeId = browserWalletScopeIdFromMnemonic(newMnemonic);
-      expect(oldScopeId).not.toBeNull();
-      expect(newScopeId).not.toBeNull();
-      useWalletStore.setState({
-        mnemonic: oldMnemonic,
-        walletBackupState: "confirmed",
-      });
-      setActiveBrowserWalletProfile(oldMnemonic);
-      activateBrowserWalletDatabase(oldScopeId!);
-      const oldDatabase = db;
-      await oldDatabase.proofs.put({
-        secret: "fake-old-cache-sentinel",
-        id: KEYSET_ID,
-        C: "fake-old-cache-commitment",
-        amount: 7,
-        mintUrl: "https://mint.example",
-        baseAsset: "sat",
-        unit: "msat",
-      });
-      const failOldCacheDeletion = vi
-        .spyOn(oldDatabase, "delete")
-        .mockRejectedValueOnce(new Error("old cache cleanup unavailable"));
-      seedHandoffMocks.handoff.mockImplementationOnce((input: WalletSeedHandoffInput) =>
-        invokeRealSeedHandoff(input),
-      );
-
-      const result = await useWalletStore.getState().recoverFromMnemonic(newMnemonic.split(" "));
-      const persistedState = JSON.parse(
-        window.localStorage.getItem("bitcaster-wallet") ?? "{}",
-      ) as { state?: { mnemonic?: string; walletBackupState?: string } };
-
-      expect(result.valid).toBe(true);
-      expect(failOldCacheDeletion).toHaveBeenCalledOnce();
-      expect(useWalletStore.getState().mnemonic === newMnemonic).toBe(true);
-      expect(activeBrowserWalletScopeId()).toBe(newScopeId);
-      expect(persistedState.state?.mnemonic === newMnemonic).toBe(true);
-      expect(persistedState.state?.walletBackupState).toBe("confirmed");
-      expect(persistenceMocks.request).toHaveBeenCalledOnce();
-
-      const retainedOldDatabase = new BitcasterDB(oldDatabase.name);
-      expect((await retainedOldDatabase.proofs.get("fake-old-cache-sentinel"))?.amount).toBe(7);
-      retainedOldDatabase.close();
-      await retainedOldDatabase.delete();
-      const activeDatabase = db;
-      activeDatabase.close();
-      await activeDatabase.delete();
-      setActiveBrowserWalletProfile("");
-    });
-
-    it("keeps the old Zustand mnemonic when the seed handoff rejects", async () => {
-      const oldMnemonic = bip39.generate().join(" ");
-      const newWords = bip39.generate();
-      const oldScopeId = browserWalletScopeIdFromMnemonic(oldMnemonic);
-      expect(oldScopeId).not.toBeNull();
-      useWalletStore.setState({ mnemonic: oldMnemonic, walletBackupState: "confirmed" });
-      setActiveBrowserWalletProfile(oldMnemonic);
-      activateBrowserWalletDatabase(oldScopeId!);
-      seedHandoffMocks.handoff.mockRejectedValueOnce(new Error("backup is incomplete"));
-
-      const result = await useWalletStore.getState().recoverFromMnemonic(newWords);
-
-      expect(result).toEqual({
-        valid: false,
-        error: i18n.t("wallet.replaceBlockedSafetyChecks"),
-      });
-      expect(useWalletStore.getState().mnemonic === oldMnemonic).toBe(true);
-      expect(activeBrowserWalletScopeId()).toBe(oldScopeId);
-      expect(persistenceMocks.request).not.toHaveBeenCalled();
-    });
-
-    it.each([
-      ["confirmed", true],
-      ["needs_backup", false],
-    ] as const)(
-      "passes the %s seed state to the handoff",
-      async (walletBackupState, currentSeedBackupConfirmed) => {
-        const oldMnemonic = bip39.generate().join(" ");
-        useWalletStore.setState({ mnemonic: oldMnemonic, walletBackupState });
-        setActiveBrowserWalletProfile(oldMnemonic);
-        seedHandoffMocks.handoff.mockRejectedValueOnce(new Error("stop after capture"));
-
-        await useWalletStore.getState().recoverFromMnemonic(bip39.generate());
-
-        expect(seedHandoffMocks.handoff).toHaveBeenCalledWith(
-          expect.objectContaining({ currentSeedBackupConfirmed }),
-        );
-      },
-    );
-
-    it("asks the active recovery index for the handoff gate of the old wallet", async () => {
-      const oldMnemonic = bip39.generate().join(" ");
-      const oldScopeId = browserWalletScopeIdFromMnemonic(oldMnemonic)!;
-      useWalletStore.setState({ mnemonic: oldMnemonic, walletBackupState: "confirmed" });
-      setActiveBrowserWalletProfile(oldMnemonic);
-      const prepareSeedHandoff = vi.fn(
-        async (): Promise<BrowserRecoveryIndexHandoff> => ({ kind: "acknowledged", listed: [] }),
-      );
-      const unregister = registerBrowserRecoveryIndex(oldScopeId, {
-        prepareSeedHandoff,
-      } as unknown as BrowserRecoveryIndex);
-      seedHandoffMocks.handoff.mockImplementationOnce(async (input: WalletSeedHandoffInput) => {
-        expect(await input.prepareRecoveryIndex()).toEqual({ kind: "acknowledged", listed: [] });
-        throw new Error("stop after the gate");
-      });
-      try {
-        await useWalletStore.getState().recoverFromMnemonic(bip39.generate());
-      } finally {
-        unregister();
-        setActiveBrowserWalletProfile("");
-      }
-      expect(prepareSeedHandoff).toHaveBeenCalledOnce();
-    });
-
-    it.each([
-      {
-        label: "the engine is unreachable",
-        recoveryIndex: { kind: "unavailable" } as const,
-        localKeyset: false,
-      },
-      {
-        label: "a local keyset is not in the acknowledged index",
-        recoveryIndex: { kind: "acknowledged", listed: [] } as const,
-        localKeyset: true,
-      },
-    ])("keeps the old wallet when $label", async ({ recoveryIndex, localKeyset }) => {
-      const oldMnemonic = bip39.generate().join(" ");
-      const oldScopeId = browserWalletScopeIdFromMnemonic(oldMnemonic)!;
-      useWalletStore.setState({ mnemonic: oldMnemonic, walletBackupState: "confirmed" });
-      setActiveBrowserWalletProfile(oldMnemonic);
-      activateBrowserWalletDatabase(oldScopeId);
-      const oldDatabase = db;
-      if (localKeyset) {
-        await oldDatabase.walletCounterCursors.put({
-          scopeId: oldScopeId,
-          keysetId: KEYSET_ID,
-          next: 4,
-        });
-        await oldDatabase.walletCounterAssociations.put({
-          scopeId: oldScopeId,
-          normalizedMint: "https://mint.example",
-          unit: "msat",
-          keysetId: KEYSET_ID,
-          recoveryComplete: true,
-        });
-      }
-      seedHandoffMocks.handoff.mockImplementationOnce((input: WalletSeedHandoffInput) =>
-        invokeRealSeedHandoff(input, immediateLockManager(), recoveryIndex),
-      );
-
-      const result = await useWalletStore.getState().recoverFromMnemonic(bip39.generate());
-
-      expect(result).toEqual({ valid: false, error: i18n.t("wallet.replaceBlockedBackup") });
-      expect(useWalletStore.getState().mnemonic === oldMnemonic).toBe(true);
-      expect(activeBrowserWalletScopeId()).toBe(oldScopeId);
-      expect(await new BitcasterDB(oldDatabase.name).walletCounterCursors.count()).toBe(
-        localKeyset ? 1 : 0,
-      );
-      oldDatabase.close();
-      await oldDatabase.delete();
-      setActiveBrowserWalletProfile("");
-    });
-
-    it("warns before it replaces a wallet whose larger backup the engine refused", async () => {
-      const oldMnemonic = bip39.generate().join(" ");
-      const newMnemonic = bip39.generate().join(" ");
-      const oldScopeId = browserWalletScopeIdFromMnemonic(oldMnemonic)!;
-      useWalletStore.setState({ mnemonic: oldMnemonic, walletBackupState: "confirmed" });
-      setActiveBrowserWalletProfile(oldMnemonic);
-      activateBrowserWalletDatabase(oldScopeId);
-      seedHandoffMocks.handoff.mockImplementation((input: WalletSeedHandoffInput) =>
-        invokeRealSeedHandoff(input, immediateLockManager(), { kind: "growing-write-refused" }),
-      );
-
-      // The warning comes before the commit point, so the user can still cancel.
-      const warned = await useWalletStore.getState().recoverFromMnemonic(newMnemonic.split(" "));
-
-      // The dialog shows the warning and its CLI command as code.
-      expect(warned).toEqual({
-        valid: false,
-        warning: {
-          code: "backup-partial",
-          command: "bitcaster wallet recover-seed --all-conditions",
-        },
-      });
-      expect(useWalletStore.getState().mnemonic === oldMnemonic).toBe(true);
-      expect(activeBrowserWalletScopeId()).toBe(oldScopeId);
-
-      const replaced = await useWalletStore
-        .getState()
-        .recoverFromMnemonic(newMnemonic.split(" "), { acceptPartialBackup: true });
-
-      expect(replaced).toEqual({ valid: true });
-      expect(useWalletStore.getState().mnemonic === newMnemonic).toBe(true);
-      expect(useToastStore.getState().toasts).toEqual([]);
-      const activeDatabase = db;
-      activeDatabase.close();
-      await activeDatabase.delete();
-      setActiveBrowserWalletProfile("");
-    });
-
-    it("warns about a long run of unused counters, and continues after the user accepts it", async () => {
-      const oldMnemonic = bip39.generate().join(" ");
-      const newWords = bip39.generate();
-      useWalletStore.setState({ mnemonic: oldMnemonic, walletBackupState: "confirmed" });
-      setActiveBrowserWalletProfile(oldMnemonic);
-      seedHandoffMocks.handoff
-        .mockRejectedValueOnce(
-          new BrowserSeedHandoffRefusal("counter-gap", "opaque internal detail", 400),
-        )
-        .mockRejectedValueOnce(new Error("stop after capture"));
-
-      const warned = await useWalletStore.getState().recoverFromMnemonic(newWords);
-
-      // The warning names a CLI gap above the longest run.
-      expect(warned).toEqual({
-        valid: false,
-        warning: {
-          code: "counter-gap",
-          command: "bitcaster wallet recover-seed --gap-limit 400",
-        },
-      });
-      expect(useWalletStore.getState().mnemonic === oldMnemonic).toBe(true);
-
-      await useWalletStore.getState().recoverFromMnemonic(newWords, { acceptCounterGap: true });
-      expect(seedHandoffMocks.handoff).toHaveBeenLastCalledWith(
-        expect.objectContaining({ acceptCounterGap: true, acceptPartialBackup: false }),
-      );
-      setActiveBrowserWalletProfile("");
-    });
-
     it("records a seed entry, so that the seed restore runs for the entered wallet", async () => {
       useWalletStore.setState({ mnemonic: "" });
       const words = bip39.generate();
@@ -669,84 +267,7 @@ describe("useWalletStore", () => {
       setActiveBrowserWalletProfile("");
     });
 
-    it("maps the unconfirmed seed refusal to its localized message", async () => {
-      const oldMnemonic = bip39.generate().join(" ");
-      const oldScopeId = browserWalletScopeIdFromMnemonic(oldMnemonic);
-      useWalletStore.setState({ mnemonic: oldMnemonic, walletBackupState: "needs_backup" });
-      setActiveBrowserWalletProfile(oldMnemonic);
-      seedHandoffMocks.handoff.mockRejectedValueOnce(
-        new BrowserSeedHandoffRefusal("seed-backup-unconfirmed", "opaque internal seed detail"),
-      );
-
-      const result = await useWalletStore.getState().recoverFromMnemonic(bip39.generate());
-
-      expect(result).toEqual({
-        valid: false,
-        error: i18n.t("wallet.replaceBlockedSeedBackup"),
-      });
-      expect(i18n.t("wallet.replaceBlockedSeedBackup")).not.toBe("wallet.replaceBlockedSeedBackup");
-      expect(useWalletStore.getState().mnemonic === oldMnemonic).toBe(true);
-      expect(activeBrowserWalletScopeId()).toBe(oldScopeId);
-    });
-
-    it.each([
-      [
-        "wallet-scoped pending orders",
-        (walletId: string) => ({
-          "pending-order": {
-            orderId: "pending-order",
-            walletId,
-            marketId: "market",
-            submittedAt: 1,
-            baseAsset: "sat" as const,
-            divisibility: 1_000 as const,
-          },
-        }),
-        /unfinished orders/i,
-      ],
-      [
-        "legacy unscoped pending orders",
-        () => ({
-          "legacy-order": {
-            orderId: "legacy-order",
-            marketId: "market",
-            submittedAt: 1,
-            baseAsset: "sat" as const,
-            divisibility: 1_000 as const,
-          },
-        }),
-        /no wallet identity/i,
-      ],
-    ])(
-      "refuses replacement for %s without invalidating the old profile",
-      async (_name, makeOrders, errorPattern) => {
-        const oldMnemonic = bip39.generate().join(" ");
-        const newWords = bip39.generate();
-        const oldScopeId = browserWalletScopeIdFromMnemonic(oldMnemonic);
-        const oldWalletId = browserWalletIdFromMnemonic(oldMnemonic);
-        expect(oldScopeId).not.toBeNull();
-        expect(oldWalletId).not.toBeNull();
-        useWalletStore.setState({ mnemonic: oldMnemonic, walletBackupState: "confirmed" });
-        usePendingTradesStore.setState({ byOrderId: makeOrders(oldWalletId!) });
-        setActiveBrowserWalletProfile(oldMnemonic);
-        activateBrowserWalletDatabase(oldScopeId!);
-        seedHandoffMocks.handoff.mockImplementationOnce(
-          async (input: { assertNoPendingOrders: () => void }) => {
-            input.assertNoPendingOrders();
-          },
-        );
-
-        const result = await useWalletStore.getState().recoverFromMnemonic(newWords);
-
-        expect(result.valid).toBe(false);
-        expect(result.error).toMatch(errorPattern);
-        expect(useWalletStore.getState().mnemonic === oldMnemonic).toBe(true);
-        expect(activeBrowserWalletScopeId()).toBe(oldScopeId);
-        expect(persistenceMocks.request).not.toHaveBeenCalled();
-      },
-    );
-
-    it("reopens the current seed without handing off or changing the profile", async () => {
+    it("reopens the current seed without changing the profile", async () => {
       const words = bip39.generate();
       const mnemonic = words.join(" ");
       const scopeId = browserWalletScopeIdFromMnemonic(mnemonic);
@@ -756,7 +277,6 @@ describe("useWalletStore", () => {
       await expect(useWalletStore.getState().recoverFromMnemonic(words)).resolves.toEqual({
         valid: true,
       });
-      expect(seedHandoffMocks.handoff).not.toHaveBeenCalled();
       expect(activeBrowserWalletScopeId()).toBe(scopeId);
     });
   });

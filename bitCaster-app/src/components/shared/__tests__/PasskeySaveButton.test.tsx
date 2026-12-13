@@ -88,8 +88,8 @@ const MESSAGES: Record<VisibleFailure, readonly [string, string]> = {
     "このバックアップは利用できません。書き留めたシードフレーズと鍵を使ってください。",
   ],
   "device-secret": [
-    "This device has another key or seed phrase. Log out first, or restore from your written key and seed phrase.",
-    "この端末には別の鍵またはシードフレーズがあります。先にログアウトするか、書き留めた鍵とシードフレーズから復元してください。",
+    "This device has another key or seed phrase. Use a new browser profile.",
+    "この端末には別の鍵またはシードフレーズがあります。新しいブラウザープロファイルを使ってください。",
   ],
   conflict: [
     "Your backup changed on another device. Try again.",
@@ -135,7 +135,7 @@ async function setDevice(device: { readonly nsec?: string | null; readonly mnemo
     "bitcaster-settings",
     JSON.stringify({
       state: {
-        nostrSignerMode: nsec === null ? "none" : "nsec",
+        nostrSignerMode: nsec === null ? "nip07" : "nsec",
         signerSource: nsec === null ? "none" : "implicit-generated",
         signerBackupState: nsec === null ? "none" : "needs_backup",
         nsecSecret: nsec,
@@ -150,6 +150,7 @@ async function setDevice(device: { readonly nsec?: string | null; readonly mnemo
     JSON.stringify({
       state: {
         mnemonic,
+        pairedPubkey: mnemonic ? PUBLIC_KEY : null,
         walletBackupState: mnemonic === "" ? "none" : "needs_backup",
         mints: [{ url: DEFAULT_MINT_URL }],
         activeMintUrl: DEFAULT_MINT_URL,
@@ -160,6 +161,7 @@ async function setDevice(device: { readonly nsec?: string | null; readonly mnemo
   await act(async () => {
     await useSettingsStore.persist.rehydrate();
     await useWalletStore.persist.rehydrate();
+    if (!nsec) useSettingsStore.getState().confirmNostrIdentity(PUBLIC_KEY);
   });
 }
 
@@ -577,6 +579,7 @@ describe("Passkeys card", () => {
       label: LABEL,
       createdAtSeconds: NOW_MS / 1000,
       realm: "bitcaster-local",
+      hasNsec: true,
       nostrPublicKey: PUBLIC_KEY,
       walletId: browserWalletIdFromMnemonic(SEED)!,
       backupEligible,
@@ -644,7 +647,7 @@ describe("Passkeys card", () => {
       if (extension) useSettingsStore.getState().confirmNostrIdentity(PUBLIC_KEY);
       renderCard(<Settings activeCategory="cashu" settings={settingsState()} seedPhrase={SEED} />);
       const remove = await button("Remove");
-      expect(screen.queryByText("Saved with passkey")).toBeNull();
+      expect(screen.getByText("Saved with passkey")).toBeVisible();
       fireEvent.click(remove);
       await waitFor(() => expect(engine.count("DELETE")).toBe(1));
     },

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createCipheriv } from 'node:crypto'
 import test from 'node:test'
-import { secp256k1 } from '@noble/curves/secp256k1.js'
+import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js'
 import { numberToBytesBE } from '@noble/curves/utils.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils.js'
@@ -48,6 +48,7 @@ test('a locator scalar of zero is refused, and the scalar is the key material mo
 const realm = 'bitcaster-local'
 const prf = hexToBytes('a1'.repeat(32))
 const snapshot = {
+  nostrPublicKey: '4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa',
   recoveryEntropy: hexToBytes('22'.repeat(16)),
   nostrSecretKey: hexToBytes('11'.repeat(32)),
   createdAtSeconds: 1_800_000_000,
@@ -59,7 +60,8 @@ const versionFields = '6176016376657201'
 const nsecField = '646e7365635820' + '11'.repeat(32)
 const createdField = '67637265617465641a6b49d200'
 const entropyField = '67656e74726f707950' + '22'.repeat(16)
-const walletMap = 'a4' + versionFields + createdField + entropyField
+const publicField = '667075626b65795820' + snapshot.nostrPublicKey
+const walletMap = 'a5' + versionFields + publicField + createdField + entropyField
 
 // Independent Node cipher and explicit CBOR bytes pin the whole envelope, including padding.
 function snapshotDocument(cbor: string) {
@@ -87,14 +89,14 @@ test('v3 PRF, snapshot keys, stable handles and exact document bytes match indep
     [
       snapshot,
       '8dd6efcece518e5d0e3b348004ef1ae8896b402e92c47ce45958ef516d988852',
-      'a5' + versionFields + nsecField + createdField + entropyField,
-      'fcb2991318993de48c4df73af01eb31a5da3f6b532c29ffc994735a91bed097f',
+      'a6' + versionFields + nsecField + publicField + createdField + entropyField,
+      'e92cb3a59678f1eea1ad98cbadc81b53ca8ef87d687b080587edc62dfb0f8eb4',
     ],
     [
       { ...snapshot, nostrSecretKey: null },
-      '517a3589405d31ae3f9b1da24798a67c39c4e658e8da721876d788d0f13e3f81',
+      '1e7c64bc53649b9c75ba058063d425a3b603a06bbb134524684fb46cdb3b8ca1',
       walletMap,
-      '0f2b6046c23851d58ed03c7943c9715d44284deeef4bbc694e1501d9d770bd05',
+      '769ebe750c8ebca53eb0b149f53960243638957eeaf57a2b0923071277a8e228',
     ],
   ] as const) {
     assert.equal(bytesToHex(derivePasskeyAccountHandle(content, realm)), handle)
@@ -119,7 +121,7 @@ test('snapshot domains separate realms, credentials, account types and both secr
   assert.notDeepEqual(derivePasskeyAccountHandle(snapshot, otherRealm), handle)
   for (const change of [
     { nostrSecretKey: null },
-    { nostrSecretKey: prf },
+    { nostrSecretKey: prf, nostrPublicKey: bytesToHex(schnorr.getPublicKey(prf)) },
     { recoveryEntropy: prf.slice(0, 16) },
   ]) {
     assert.notDeepEqual(derivePasskeyAccountHandle({ ...snapshot, ...change }, realm), handle)
@@ -183,6 +185,16 @@ test('snapshot decoding checks the header, authentication, binding and store ver
 test('authenticated snapshot maps require canonical fields, valid secrets and zero padding', () => {
   const keys = derivePasskeySnapshotKeys(prf, realm)
   for (const [cbor, reason] of [
+    ['a4' + versionFields + createdField + entropyField, 'content'],
+    [
+      'a6' +
+        versionFields +
+        nsecField.replace('11'.repeat(32), '22'.repeat(32)) +
+        publicField +
+        createdField +
+        entropyField,
+      'content',
+    ],
     [walletMap + '01', 'padding'],
     [walletMap.replace('617601', '61761801'), 'encoding'],
     [walletMap.replace('617601', '617602'), 'content'],

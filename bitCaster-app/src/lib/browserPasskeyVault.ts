@@ -30,6 +30,7 @@ export type PasskeySecret = "nostr-key" | "seed";
 export interface PasskeyDeviceSecrets {
   readonly nostrPublicKey: string | null;
   readonly walletId: string | null;
+  readonly extensionKey?: string | null;
 }
 
 /** The secrets that the user saw at the click. */
@@ -37,6 +38,7 @@ export interface PasskeyShownSecrets {
   readonly nostrSignerMode: string;
   readonly nsecSecret: string | null;
   readonly mnemonic: string;
+  readonly extensionKey?: string | null;
 }
 
 export type PasskeySaveState = "hidden" | "save" | "pending" | "unverified" | "saved";
@@ -51,6 +53,7 @@ export function passkeyShownSecrets(): PasskeyShownSecrets {
     nostrSignerMode: settings.nostrSignerMode,
     nsecSecret: settings.nsecSecret,
     mnemonic: useWalletStore.getState().mnemonic,
+    extensionKey: passkeyExtensionPublicKey(settings),
   };
 }
 
@@ -58,6 +61,7 @@ export function passkeyDeviceSecrets(shown: PasskeyShownSecrets): PasskeyDeviceS
   return {
     nostrPublicKey: passkeyNostrPublicKey(shown.nostrSignerMode, shown.nsecSecret),
     walletId: passkeyWalletId(shown.mnemonic),
+    extensionKey: shown.extensionKey,
   };
 }
 
@@ -78,31 +82,26 @@ export function passkeyExtensionPublicKey(s: ReturnType<typeof useSettingsStore.
     : null;
 }
 
-function sameAccount(
-  entry: PasskeyRecordEntry,
-  device: PasskeyDeviceSecrets,
-  extensionKey: string | null = null,
-): boolean {
+function sameAccount(entry: PasskeyRecordEntry, device: PasskeyDeviceSecrets): boolean {
   return (
     entry.realm === browserPasskeyRuntime()?.realm &&
     entry.walletId === device.walletId &&
-    (entry.nostrPublicKey === null ||
-      entry.nostrPublicKey === (device.nostrPublicKey ?? extensionKey))
+    entry.nostrPublicKey === (device.nostrPublicKey ?? device.extensionKey)
   );
 }
 
 function matches(entry: PasskeyRecordEntry, device: PasskeyDeviceSecrets): boolean {
-  return sameAccount(entry, device) && entry.nostrPublicKey === device.nostrPublicKey;
+  return sameAccount(entry, device) && entry.hasNsec === !!device.nostrPublicKey;
 }
 
 export function passkeyCardState(
   record: PasskeyDeviceRecord,
   device: PasskeyDeviceSecrets,
-  extensionKey: string | null = null,
 ): PasskeyCardState | null {
-  const passkeys = record.passkeys.filter((entry) => sameAccount(entry, device, extensionKey));
+  const passkeys = record.passkeys.filter((entry) => sameAccount(entry, device));
   const { pending } = record;
-  if (!device.walletId && !pending) return null;
+  if ((!device.walletId || !(device.nostrPublicKey ?? device.extensionKey)) && !pending)
+    return null;
   return { passkeys, pending, add: !pending && passkeys.length > 0 };
 }
 
@@ -111,12 +110,22 @@ export function passkeySaveState(
   device: PasskeyDeviceSecrets,
   secret: PasskeySecret,
 ): PasskeySaveState {
-  if (!device.walletId || (secret === "nostr-key" && !device.nostrPublicKey)) return "hidden";
+  if (
+    !device.walletId ||
+    !(device.nostrPublicKey ?? device.extensionKey) ||
+    (secret === "nostr-key" && !device.nostrPublicKey)
+  )
+    return "hidden";
   if (record.pending) {
     if (record.pending.credentialId === null || !matches(record.pending, device)) return "hidden";
     return record.pending.writeAttempted ? "unverified" : "pending";
   }
-  return record.passkeys.some((entry) => matches(entry, device)) ? "saved" : "save";
+  return record.passkeys.some(
+    (entry) =>
+      !entry.deletionPending && sameAccount(entry, device) && (secret === "seed" || entry.hasNsec),
+  )
+    ? "saved"
+    : "save";
 }
 
 /**
@@ -126,8 +135,9 @@ export function passkeySaveState(
  */
 export function passkeyUserName(device: PasskeyDeviceSecrets, nowMs: number): string {
   const parts = ["bitCaster"];
-  if (device.nostrPublicKey !== null) {
-    const npub = nip19.npubEncode(device.nostrPublicKey);
+  const key = device.nostrPublicKey ?? device.extensionKey;
+  if (key) {
+    const npub = nip19.npubEncode(key);
     parts.push(`${npub.slice(0, 12)}…${npub.slice(-4)}`);
   }
   if (device.walletId !== null) parts.push(device.walletId.slice(0, 8));
@@ -158,10 +168,12 @@ export async function withPasskeySnapshot<T>(
 export function snapshotSecrets(shown: PasskeyShownSecrets): PasskeySnapshotSecrets {
   const words = seedWords(shown.mnemonic);
   const identity = shown.nostrSignerMode === "nsec" ? resolveNsecIdentity(shown.nsecSecret) : null;
-  if (!words || (shown.nostrSignerMode === "nsec" && !identity)) {
+  const nostrPublicKey = identity?.publicKey ?? shown.extensionKey;
+  if (!nostrPublicKey || !words || (shown.nostrSignerMode === "nsec" && !identity)) {
     throw new PasskeyActionError("no-secret");
   }
   return {
+    nostrPublicKey,
     recoveryEntropy: mnemonicToEntropy(words.join(" "), wordlist),
     nostrSecretKey: identity ? hexToBytes(identity.privateKeyHex) : null,
   };
@@ -204,7 +216,8 @@ export async function startPasskeyEnrollment(
       backupEligible,
       createdAtSeconds: Math.floor(now / 1000),
       walletId: device.walletId,
-      nostrPublicKey: device.nostrPublicKey,
+      nostrPublicKey: secrets.nostrPublicKey,
+      hasNsec: !!secrets.nostrSecretKey,
       writeAttempted: false,
     };
     let recorded = false;
@@ -215,6 +228,7 @@ export async function startPasskeyEnrollment(
         await requireShown(shown);
         const current = readPasskeyRecord();
         if (
+          useWalletStore.getState().pairedPubkey !== pending.nostrPublicKey ||
           current.pending ||
           JSON.stringify(current.passkeys) !== JSON.stringify(record.passkeys)
         ) {
@@ -269,13 +283,17 @@ async function saveSnapshot(
   secrets: PasskeySnapshotSecrets,
 ) {
   const record = readPasskeyRecord();
-  if (JSON.stringify(record.pending) !== JSON.stringify(pending)) {
+  if (
+    useWalletStore.getState().pairedPubkey !== pending.nostrPublicKey ||
+    JSON.stringify(record.pending) !== JSON.stringify(pending)
+  ) {
     throw new PasskeyActionError("changed");
   }
   const { writeAttempted, ...entry } = pending;
   const result = await withPasskeySnapshot(runtime, prfOutput, (store) =>
     store.save({ ...secrets, createdAtSeconds: entry.createdAtSeconds }, () => {
       if (!writeAttempted) {
+        useWalletStore.setState({ snapshotAttempted: true });
         writePasskeyRecord({ ...record, pending: { ...pending, writeAttempted: true } });
       }
     }),
@@ -308,14 +326,20 @@ export async function removePasskey(credentialId: string): Promise<void> {
       await requireShown(shown);
       const record = readPasskeyRecord();
       const entry = record.passkeys.find((entry) => entry.credentialId === credentialId);
-      const extensionKey = passkeyExtensionPublicKey(useSettingsStore.getState());
+
       if (
         record.pending?.credentialId === null ||
         !entry ||
-        !sameAccount(entry, passkeyDeviceSecrets(shown), extensionKey)
+        !sameAccount(entry, passkeyDeviceSecrets(shown))
       ) {
         throw new PasskeyActionError("changed");
       }
+      writePasskeyRecord({
+        ...record,
+        passkeys: record.passkeys.map((item) =>
+          item === entry ? { ...item, deletionPending: true } : item,
+        ),
+      });
       if ((await store.remove()).status === "conflict") throw new PasskeyActionError("conflict");
       writePasskeyRecord({ ...record, passkeys: record.passkeys.filter((item) => item !== entry) });
     }),
@@ -334,6 +358,7 @@ export async function requireShown(shown: PasskeyShownSecrets): Promise<void> {
     identityChanged ||
     current.nostrSignerMode !== shown.nostrSignerMode ||
     current.nsecSecret !== shown.nsecSecret ||
+    current.extensionKey !== (shown.extensionKey ?? null) ||
     current.mnemonic !== shown.mnemonic
   ) {
     throw new PasskeyActionError("changed");

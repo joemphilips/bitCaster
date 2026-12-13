@@ -1,3 +1,4 @@
+import { schnorr } from '@noble/curves/secp256k1.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { inspect } from 'node:util'
@@ -78,7 +79,12 @@ function formatReason(error: unknown): string | null {
 }
 
 const SNAPSHOT_KEYS = derivePasskeySnapshotKeys(PRF_OUTPUT, REALM)
-const SNAPSHOT = { recoveryEntropy: ENTROPY, nostrSecretKey: NSEC, createdAtSeconds: NOW_SECONDS }
+const SNAPSHOT = {
+  nostrPublicKey: bytesToHex(schnorr.getPublicKey(NSEC)),
+  recoveryEntropy: ENTROPY,
+  nostrSecretKey: NSEC,
+  createdAtSeconds: NOW_SECONDS,
+}
 const SECRETS = [
   NSEC,
   ENTROPY,
@@ -100,7 +106,10 @@ test('one signed snapshot per locator, immutable even across retries and removal
   assert.deepEqual(await snapshot().save(SNAPSHOT), VERIFIED)
   for (const changed of [
     { nostrSecretKey: null },
-    { nostrSecretKey: OTHER_SECRET },
+    {
+      nostrSecretKey: OTHER_SECRET,
+      nostrPublicKey: bytesToHex(schnorr.getPublicKey(OTHER_SECRET)),
+    },
     { recoveryEntropy: NSEC },
     { createdAtSeconds: NOW_SECONDS + 1 },
   ]) {

@@ -37,6 +37,9 @@ import {
 import {
   confirmPasskeyEnrollment,
   discardPasskeyEnrollment,
+  passkeyDeviceSecrets,
+  passkeySaveState,
+  passkeyShownSecrets,
   removePasskey,
   startPasskeyEnrollment,
 } from "../browserPasskeyVault";
@@ -122,6 +125,7 @@ describe("snapshot setup", () => {
       expect(
         openPasskeySnapshot({ keys, document: row.document!, storeVersion: row.version }),
       ).toEqual({
+        nostrPublicKey: PUBLIC_KEY,
         nostrSecretKey: hexToBytes(NSEC_HEX),
         recoveryEntropy: hexToBytes(SEED_1_ENTROPY),
         createdAtSeconds: NOW_MS / 1000,
@@ -294,6 +298,30 @@ describe("snapshot setup", () => {
     expect(bench.engine.count("DELETE")).toBe(1);
   });
 
+  it("does not count either secret as backed up after a lost DELETE response", async () => {
+    let pending = false;
+    bench.storeOptions = {
+      ...bench.storeOptions,
+      fetchImpl: async (input, init) => {
+        if (init?.method === "DELETE") pending = storedRecord()?.passkeys[0].deletionPending;
+        const response = await bench.engine.fetch(input, init);
+        if (init?.method === "DELETE") throw new TypeError("lost response");
+        return response;
+      },
+    };
+    bench.useProvider(new FakePasskeyAuthenticator({ prfAtCreate: true }));
+    await startPasskeyEnrollment();
+    const { credentialId } = readPasskeyRecord().passkeys[0]!;
+    await expect(removePasskey(credentialId)).rejects.toThrow();
+    expect(pending).toBe(true);
+    const device = passkeyDeviceSecrets(passkeyShownSecrets());
+    for (const secret of ["nostr-key", "seed"] as const)
+      expect(passkeySaveState(readPasskeyRecord(), device, secret)).toBe("save");
+    await removePasskey(credentialId);
+    expect(readPasskeyRecord().passkeys).toEqual([]);
+    expect(bench.engine.count("DELETE")).toBe(1);
+  });
+
   it("removes just the selected snapshot and keeps the other credential", async () => {
     const { fake } = bench.useProvider(new FakePasskeyAuthenticator({ prfAtCreate: true }));
     await startPasskeyEnrollment();
@@ -339,7 +367,7 @@ describe("snapshot setup", () => {
 
   it("stores no pending enrollment for a seed that another tab replaced after the click", async () => {
     const provider = bench.useProvider();
-    await setDevice({ mnemonic: SEED_1 });
+    await setDevice(account);
     // Another tab stores a new seed. This tab did not get the storage event yet.
     storeState("bitcaster-wallet", { mnemonic: SEED_2 });
 

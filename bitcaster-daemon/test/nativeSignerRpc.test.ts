@@ -6,18 +6,18 @@ import { tmpdir } from 'node:os'
 import { finalizeEvent, verifyEvent } from 'nostr-tools/pure'
 import { deriveDlcConditionId } from '@bitcaster-market/client-sdk'
 import { bootstrapFreshDaemonProfile } from '../src/profileBootstrap.ts'
-import { replaceDaemonSigner, disconnectDaemonSigner } from '../src/secrets.ts'
+import { disconnectDaemonSigner } from '../src/secrets.ts'
 import { deriveNostrPublicKey } from '../src/profileSecretProtection.ts'
 import { claimCustodyScopeLease } from '../src/profileFencing.ts'
 import type { NativeOracleHelper } from '../src/nativeOracleHelper.ts'
 
-test('actual creation RPC resumes with original authenticated account after replacement and gives new creations the selected account', async () => {
+test('actual creation RPC resumes with original authenticated account while disconnected and keeps that account on reconnect', async () => {
   const root = await mkdtemp(join(tmpdir(), 'bitcaster-signer-rpc-')),
     directory = join(root, 'profile')
   const priorHome = process.env.BITCASTER_DAEMON_HOME
   process.env.BITCASTER_DAEMON_HOME = directory
-  const keys = ['22'.repeat(32), '44'.repeat(32)],
-    pubkeys = keys.map(deriveNostrPublicKey)
+  const key = '22'.repeat(32),
+    pubkey = deriveNostrPublicKey(key)
   const calls: string[] = [],
     signed: string[] = [],
     publications: string[] = []
@@ -38,7 +38,7 @@ test('actual creation RPC resumes with original authenticated account after repl
       engineBaseUrl: 'https://engine.example',
       mintUrl: 'https://mint.example',
       walletSeedHex: '11'.repeat(64),
-      nostrSecretKeyHex: keys[0],
+      nostrSecretKeyHex: key,
       nativeOracleNonceSeedHex: '33'.repeat(32),
     })
     const fence = await claimCustodyScopeLease(directory, {
@@ -153,9 +153,8 @@ test('actual creation RPC resumes with original authenticated account after repl
     const interrupted = await create('old')
     assert.equal(interrupted.ok, false)
     assert.equal(calls.length, 0)
-    await replaceDaemonSigner({ expectedRevision: 0, nostrSecretKeyHex: keys[1] })
     // This exact recovery may use retained original authority even while general auth is disconnected.
-    await disconnectDaemonSigner(1)
+    await disconnectDaemonSigner(0)
     const resumed = await dispatchNativeMarketCreation(
       { method: 'market.creation-resume', params: { creationId: 'old' } },
       deps,
@@ -170,12 +169,12 @@ test('actual creation RPC resumes with original authenticated account after repl
         publicationCount: publications.length,
       }),
     )
-    assert.deepEqual(calls, [pubkeys[0], pubkeys[0]])
+    assert.deepEqual(calls, [pubkey, pubkey])
     const { reconnectDaemonSigner } = await import('../src/secrets.ts')
-    await reconnectDaemonSigner(2)
+    await reconnectDaemonSigner(1)
     assert.equal((await create('new')).ok, true)
-    assert.deepEqual(calls, [pubkeys[0], pubkeys[0], pubkeys[1], pubkeys[1]])
-    assert.deepEqual(signed, pubkeys)
+    assert.deepEqual(calls, [pubkey, pubkey, pubkey, pubkey])
+    assert.deepEqual(signed, [pubkey, pubkey])
     assert.equal(publications.length, 2)
   } finally {
     mock.restoreAll()

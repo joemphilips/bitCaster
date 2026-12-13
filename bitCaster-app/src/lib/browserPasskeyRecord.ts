@@ -15,7 +15,9 @@ export interface PasskeyRecordEntry {
   readonly createdAtSeconds: number;
   readonly backupEligible: boolean;
   readonly walletId: string;
-  readonly nostrPublicKey: string | null;
+  readonly nostrPublicKey: string;
+  readonly hasNsec: boolean;
+  readonly deletionPending?: true;
 }
 
 export interface PasskeyPendingRecord extends PasskeyRecordEntry {
@@ -25,7 +27,7 @@ export interface PasskeyPendingRecord extends PasskeyRecordEntry {
 
 export interface PasskeyDeviceRecord {
   readonly passkeys: readonly PasskeyRecordEntry[];
-  /** A null credential ID blocks replacement until explicit discard of unreadable metadata. */
+  /** A null credential ID blocks removal until explicit discard of unreadable metadata. */
   readonly pending: PasskeyPendingRecord | typeof UNREADABLE | null;
 }
 
@@ -65,7 +67,7 @@ export function writePasskeyRecord(record: PasskeyDeviceRecord): void {
   notify();
 }
 
-/** Forget verified metadata on account replacement. Only explicit discard abandons setup. */
+/** Forget verified metadata on account removal. Only explicit discard abandons setup. */
 export function dropPasskeyBackup(): void {
   requireLock();
   const { pending } = readPasskeyRecord();
@@ -124,7 +126,9 @@ function isEntry(value: unknown): value is PasskeyRecordEntry {
     value.createdAtSeconds >= 0 &&
     value.createdAtSeconds <= 8_640_000_000_000 &&
     typeof value.backupEligible === "boolean" &&
-    isOptionalKey(value.nostrPublicKey) &&
+    isKey(value.nostrPublicKey) &&
+    typeof value.hasNsec === "boolean" &&
+    (value.deletionPending === undefined || value.deletionPending === true) &&
     isKey(value.walletId)
   );
 }
@@ -135,10 +139,6 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 function isKey(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
-}
-
-function isOptionalKey(value: unknown): value is string | null {
-  return value === null || isKey(value);
 }
 
 function isCredentialId(value: unknown): value is string {

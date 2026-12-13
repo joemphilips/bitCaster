@@ -150,15 +150,15 @@ describe("PasskeyRestore", () => {
     });
   });
 
-  it("shows no key and no warning for a wallet-only snapshot", async () => {
-    await saveSnapshot({ mnemonic: SEED_1 });
+  it("shows the paired key and no warning for a wallet-only snapshot", async () => {
+    await saveSnapshot({ mode: "nip07", mnemonic: SEED_1 });
     await newDevice();
     renderRestore();
 
     fireEvent.click(await start());
 
     await screen.findByRole("button", { name: "Restore" });
-    expect(screen.queryByText(/^npub1/)).not.toBeInTheDocument();
+    expect(screen.getByText(/^npub1/)).toBeVisible();
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
     expect(screen.getByText("Wallet ID")).toBeInTheDocument();
   });
@@ -259,8 +259,8 @@ describe("PasskeyRestore", () => {
         "device-secret",
         () => new PasskeyActionError("device-secret"),
         "PK-restore-device-secret",
-        "This device has another key or seed phrase. Log out first, or restore from your written key and seed phrase.",
-        "この端末には別の鍵またはシードフレーズがあります。先にログアウトするか、書き留めた鍵とシードフレーズから復元してください。",
+        "This device has another key or seed phrase. Use a new browser profile.",
+        "この端末には別の鍵またはシードフレーズがあります。新しいブラウザープロファイルを使ってください。",
       ],
       [
         "changed",
@@ -338,7 +338,7 @@ describe("Restore with passkey in the login dialog", () => {
   });
 
   it("closes with no login after it restores only a seed", async () => {
-    await saveSnapshot({ mnemonic: SEED_1 });
+    await saveSnapshot({ mode: "nip07", mnemonic: SEED_1 });
     await newDevice();
     const { onClose, onLoggedIn } = renderLogin();
 
@@ -352,8 +352,9 @@ describe("Restore with passkey in the login dialog", () => {
   });
 
   it("closes without login after a seed restore with a disconnected NIP-07 mode", async () => {
-    await saveSnapshot({ mnemonic: SEED_1 });
+    await saveSnapshot({ mode: "nip07", mnemonic: SEED_1 });
     await newDevice({ mode: "nip07" });
+    setExtension(async () => PUBLIC_KEY);
     const { onClose, onLoggedIn } = renderLogin();
     await restoreInDialog();
     await waitFor(() => expect(useWalletStore.getState().mnemonic).toBe(SEED_1));
@@ -418,23 +419,16 @@ describe("Restore with passkey in the login dialog", () => {
 });
 
 describe("Restore with passkey in the wallet chooser", () => {
-  function renderChooser(mode: "setup" | "replace") {
+  function renderChooser() {
     const onClose = vi.fn();
-    render(
-      <WalletSetupModal
-        mode={mode}
-        onClose={onClose}
-        onCreateNew={vi.fn()}
-        onImportSeed={vi.fn()}
-      />,
-    );
+    render(<WalletSetupModal onClose={onClose} onCreateNew={vi.fn()} onImportSeed={vi.fn()} />);
     return { onClose };
   }
 
   it("restores the seed of a snapshot in setup mode and closes", async () => {
-    await saveSnapshot({ mnemonic: SEED_1 });
+    await saveSnapshot({ mode: "nip07", mnemonic: SEED_1 });
     await newDevice();
-    const { onClose } = renderChooser("setup");
+    const { onClose } = renderChooser();
 
     fireEvent.click(await start());
     fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
@@ -446,13 +440,9 @@ describe("Restore with passkey in the wallet chooser", () => {
     });
   });
 
-  it("offers no passkey restore in replace mode or without passkeys", async () => {
-    renderChooser("replace");
-    expect(screen.queryByRole("button", { name: "Restore with passkey" })).not.toBeInTheDocument();
-    cleanup();
-
+  it("offers no passkey restore without passkeys", async () => {
     harness.runtime = { ...(harness.runtime as PasskeyRuntime), offer: Promise.resolve(false) };
-    renderChooser("setup");
+    renderChooser();
     await screen.findByRole("button", { name: "Create New Wallet" });
     await act(async () => (harness.runtime as PasskeyRuntime).offer);
     expect(screen.queryByRole("button", { name: "Restore with passkey" })).not.toBeInTheDocument();

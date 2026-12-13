@@ -150,6 +150,7 @@ beforeEach(async () => {
   locks = installTestLockManager();
   passkeys.runtime = null;
   setIdentity(LOGGED_OUT);
+  useWalletStore.setState(useWalletStore.getInitialState());
   setExtension(false);
   nostrNetwork.loginWithExtension.mockClear();
   nostrNetwork.loginWithNsec.mockClear();
@@ -312,8 +313,6 @@ describe("LoginModal method list", () => {
 describe("LoginModal Nostr step", () => {
   it("logs in with a browser extension when one is installed", async () => {
     setExtension(true);
-    // A stale local secret goes away with the extension login.
-    setIdentity({ ...LOGGED_OUT, nsecSecret: nip19.nsecEncode(generateSecretKey()) });
     const { onLoggedIn } = renderModal();
     const step = nostrStep();
 
@@ -572,154 +571,9 @@ describe("LoginModal Nostr step", () => {
     opened.mockRestore();
   });
 
-  describe.each(["extension", "secret key"] as const)("%s login over a stored key", (method) => {
-    // A stored key that did not reconnect after a reload offers log in.
-    function setStoredKey(backup: "needs_backup" | "confirmed"): string {
-      const secret = nip19.nsecEncode(generateSecretKey());
-      setIdentity(
-        {
-          nostrSignerMode: "nsec",
-          signerSource: "implicit-generated",
-          signerBackupState: backup,
-          nsecSecret: secret,
-        },
-        "disconnected",
-      );
-      return secret;
-    }
-
-    const replacementKey = nip19.nsecEncode(generateSecretKey());
-
-    function startLogin() {
-      const step = nostrStep();
-      if (method === "extension") {
-        fireEvent.click(
-          within(step).getByRole("button", { name: "Log in with browser extension" }),
-        );
-        return;
-      }
-      fireEvent.change(within(step).getByLabelText("Secret key"), {
-        target: { value: replacementKey },
-      });
-      fireEvent.click(within(step).getByRole("button", { name: "Log in with secret key" }));
-    }
-
-    function login() {
-      return method === "extension" ? nostrNetwork.loginWithExtension : nostrNetwork.loginWithNsec;
-    }
-
-    async function expectReplaced(onLoggedIn: () => void) {
-      await waitFor(() => expect(onLoggedIn).toHaveBeenCalledOnce());
-      expect(login()).toHaveBeenCalledOnce();
-      expect(useSettingsStore.getState().signerSource).toBe(
-        method === "extension" ? "nip07" : "user-nsec",
-      );
-      expect(
-        useSettingsStore.getState().nsecSecret === (method === "extension" ? null : replacementKey),
-      ).toBe(true);
-    }
-
-    beforeEach(() => setExtension(true));
-
-    it("refuses to replace a local key that has no written backup", async () => {
-      const secret = setStoredKey("needs_backup");
-      const { onLoggedIn } = renderModal();
-
-      startLogin();
-      const dialog = await screen.findByRole("dialog", {
-        name: "Write down your Nostr key",
-        description: /removes your Nostr key/i,
-      });
-      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-      await waitFor(() =>
-        expect(
-          screen.queryByRole("dialog", { name: "Write down your Nostr key" }),
-        ).not.toBeInTheDocument(),
-      );
-      expect(login()).not.toHaveBeenCalled();
-      expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
-
-      startLogin();
-      const blocked = await screen.findByRole("dialog", {
-        name: "Write down your Nostr key",
-      });
-      expect(within(blocked).queryByRole("button", { name: /Log out/ })).toBeNull();
-      fireEvent.click(within(blocked).getByRole("button", { name: "Back up key" }));
-      expect(onLoggedIn).not.toHaveBeenCalled();
-      expect(login()).not.toHaveBeenCalled();
-      expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
-    });
-
-    it("keeps a local key without a backup while an order is in progress", async () => {
-      const secret = setStoredKey("needs_backup");
-      usePendingTradesStore.setState({
-        byOrderId: {
-          "order-1": {
-            orderId: "order-1",
-            walletId: "a".repeat(64),
-            marketId: "condition-a-YES",
-            submittedAt: 1,
-            baseAsset: "sat",
-            divisibility: 1_000,
-          },
-        },
-      });
-      renderModal();
-
-      startLogin();
-      const dialog = await screen.findByRole("dialog", {
-        name: "Write down your Nostr key",
-        description: /orders are in progress/i,
-      });
-      expect(within(dialog).queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();
-      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-      await waitFor(() =>
-        expect(
-          screen.queryByRole("dialog", { name: "Write down your Nostr key" }),
-        ).not.toBeInTheDocument(),
-      );
-      expect(login()).not.toHaveBeenCalled();
-      expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
-    });
-
-    it("replaces a backed-up local key at once", async () => {
-      setStoredKey("confirmed");
-      const { onLoggedIn } = renderModal();
-
-      startLogin();
-
-      await expectReplaced(onLoggedIn);
-      expect(
-        screen.queryByRole("dialog", { name: "Write down your Nostr key" }),
-      ).not.toBeInTheDocument();
-    });
-  });
-
-  it("keeps an unbacked stored key when the user requests account creation", async () => {
-    const stored: NostrIdentityState = {
-      nostrSignerMode: "nsec",
-      signerSource: "implicit-generated",
-      signerBackupState: "needs_backup",
-      nsecSecret: nip19.nsecEncode(generateSecretKey()),
-    };
-    // A stored key that did not reconnect after a reload offers log in.
-    setIdentity(stored, "disconnected");
-    const { onLoggedIn } = renderModal();
-    const step = nostrStep();
-
-    fireEvent.click(within(step).getByRole("button", { name: "Create account" }));
-    const confirmation = await screen.findByRole("dialog", {
-      name: "Write down your Nostr key",
-    });
-    fireEvent.click(within(confirmation).getByRole("button", { name: "Close" }));
-
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("dialog", { name: "Write down your Nostr key" }),
-      ).not.toBeInTheDocument(),
-    );
-    expect(onLoggedIn).not.toHaveBeenCalled();
-    expect(useSettingsStore.getState().nsecSecret === stored.nsecSecret).toBe(true);
-    expect(within(step).getByRole("button", { name: "Create account" })).toBeEnabled();
+  it("does not offer creation for a paired seed", async () => {
+    await setDevice({ mnemonic: "device seed", pairedPubkey: "11".repeat(32) });
+    renderModal();
+    expect(screen.queryByRole("button", { name: "Create account" })).toBeNull();
   });
 });
