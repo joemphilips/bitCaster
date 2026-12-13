@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { useSearchParams, useNavigate } from "react-router";
+import { useSearchParams, useNavigate, useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
 import { DeferredSettings } from "@/components/settings/DeferredSettings";
 import { WalletSetupModal } from "@/components/shared/WalletSetupModal";
@@ -59,6 +59,7 @@ export function SettingsPage() {
     getNostrSignerRevision,
   );
   const navigate = useNavigate();
+  const location = useLocation();
   // Subscribe to the setter via a selector so we get the stable reference
   // zustand guarantees for actions — avoids re-running the deep-link effect
   // on every unrelated settings-store update.
@@ -323,6 +324,7 @@ export function SettingsPage() {
   return (
     <>
       <DeferredSettings
+        keyBackupRequest={location.state?.openKeyBackup ? location.key : undefined}
         activeCategory={settingsStore.activeCategory}
         settings={settingsState}
         seedPhrase={walletStore.mnemonic}

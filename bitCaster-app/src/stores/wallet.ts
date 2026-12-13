@@ -37,7 +37,7 @@ import {
 } from "@bitcaster/client-sdk/recoveryIndexRestore";
 import { BrowserSeedHandoffRefusal, handoffBrowserSeed } from "@/lib/browserSeedHandoff";
 import { prepareBrowserRecoveryIndexHandoff } from "@/lib/browserRecoveryIndex";
-import { dropPasskeyBackup } from "@/lib/browserPasskeyRecord";
+import { dropPasskeyBackup, readPasskeyRecord } from "@/lib/browserPasskeyRecord";
 import {
   activateBrowserWalletDatabase,
   db,
@@ -539,6 +539,9 @@ export const useWalletStore = create<WalletState>()(
             return { valid: true };
           }
           if (currentMnemonic) {
+            if (readPasskeyRecord().pending) {
+              return { valid: false, error: i18n.t("passkey.finish") };
+            }
             const previousWalletBackupState = get().walletBackupState;
             const oldScopeId = browserWalletScopeIdFromMnemonic(currentMnemonic);
             if (oldScopeId === null) {
@@ -570,7 +573,7 @@ export const useWalletStore = create<WalletState>()(
                 },
                 invalidateOldProfile: () => setActiveBrowserWalletProfile(""),
                 activateNewProfile: async () => {
-                  // ADR-058: a seed handoff drops the passkey vault of this device first.
+                  // ADR-058: forget backup metadata for the old seed.
                   dropPasskeyBackup();
                   recordBrowserSeedEntry(mnemonic);
                   activateWalletProfile(mnemonic);

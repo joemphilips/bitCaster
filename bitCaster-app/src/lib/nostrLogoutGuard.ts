@@ -1,8 +1,22 @@
+import { readPasskeyRecord } from "./browserPasskeyRecord";
+import type { NostrIdentityState } from "@/stores/settings";
 import { browserWalletScopeIdFromMnemonic } from "@/lib/browserWalletProfile";
 import { hasActiveCtfRangePreparation } from "@/stores/ctf-range-order-db";
 import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { db, type BitcasterDB } from "@/stores/proof-db";
 import { useWalletStore } from "@/stores/wallet";
+
+/** A passkey snapshot never replaces the written backup of a local key. */
+export function nostrLogoutNeedsBackupConfirmation(
+  identity: Pick<NostrIdentityState, "nostrSignerMode" | "signerBackupState">,
+): boolean {
+  return identity.nostrSignerMode === "nsec" && identity.signerBackupState !== "confirmed";
+}
+
+export function nostrLogoutBlock(identity: NostrIdentityState) {
+  if (readPasskeyRecord().pending) return "passkey";
+  return nostrLogoutNeedsBackupConfirmation(identity) ? "key" : null;
+}
 
 /**
  * Order status reads and settlement need the Nostr signer. Read only local

@@ -2,6 +2,8 @@ import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installTestLockManager } from "@/test/webLocks";
 import { storedState, storeState } from "@/test/secretWriterTabs";
+import { PASSKEY_RECORD_STORAGE_KEY } from "../browserPasskeyRecord";
+import { SEED_2 } from "@/test/passkeyRestoreFixture";
 import { SECRET_WRITER_LOCK_NAME } from "../secretWriterLock";
 
 const mocks = vi.hoisted(() => ({
@@ -105,6 +107,61 @@ describe("identity lifecycle with real NDK and settings", () => {
     expect(nostr.getNdk().signer).toBeUndefined();
     expect(store.getState().nostrSignerMode).toBe("none");
   });
+
+  it.each([true, false])(
+    "rechecks setup after waiting for the writer lock (write attempted %s)",
+    async (writeAttempted) => {
+      await identity.createGeneratedNostrIdentity();
+      store.getState().setSignerBackupState("confirmed");
+      const key = store.getState().nsecSecret;
+      const mnemonic = wallet.getState().mnemonic;
+      const release = deferred<void>();
+      const other = locks.manager.request(SECRET_WRITER_LOCK_NAME, () => release.promise);
+      const logout = identity.disconnectNostrIdentity();
+      expect(locks.manager.waiting(SECRET_WRITER_LOCK_NAME)).toBe(1);
+      const record = JSON.stringify({
+        v: 1,
+        passkeys: [],
+        pending: {
+          writeAttempted,
+          credentialId: "01",
+          realm: "bitcaster-local",
+          walletId: "22".repeat(32),
+          nostrPublicKey: publicKey,
+          label: "bitCaster",
+          createdAtSeconds: 1,
+          backupEligible: true,
+        },
+      });
+      localStorage.setItem(PASSKEY_RECORD_STORAGE_KEY, record);
+      release.resolve();
+      await other;
+      expect((await logout).ok).toBe(false);
+      expect((await identity.userConnectNsecIdentity(privateKey)).ok).toBe(false);
+      expect((await identity.userConnectNostrSignerMode("nip07")).ok).toBe(false);
+      expect(extension).not.toHaveBeenCalled();
+      expect((await wallet.getState().recoverFromMnemonic(SEED_2.split(" "))).valid).toBe(false);
+      expect(store.getState().nsecSecret === key).toBe(true);
+      expect(wallet.getState().mnemonic === mnemonic).toBe(true);
+      expect(localStorage.getItem(PASSKEY_RECORD_STORAGE_KEY)).toBe(record);
+    },
+  );
+
+  it.each(["needs_backup", "none"] as const)(
+    "refuses deletion and replacement with backup state %s",
+    async (state) => {
+      await identity.createGeneratedNostrIdentity();
+      store.getState().setSignerBackupState(state);
+      const key = store.getState().nsecSecret;
+      const signer = nostr.getNdk().signer;
+      expect((await identity.disconnectNostrIdentity()).ok).toBe(false);
+      expect((await identity.userConnectNsecIdentity(privateKey)).ok).toBe(false);
+      expect((await identity.createGeneratedNostrIdentity()).ok).toBe(false);
+      expect((await identity.userConnectNostrSignerMode("nip07")).ok).toBe(false);
+      expect(store.getState().nsecSecret === key).toBe(true);
+      expect(nostr.getNdk().signer).toBe(signer);
+    },
+  );
 
   it("preserves local generated-key provenance after rejected replacement", async () => {
     await identity.createGeneratedNostrIdentity();

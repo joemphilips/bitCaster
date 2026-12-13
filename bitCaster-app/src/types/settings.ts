@@ -112,6 +112,8 @@ export interface SettingsProps {
 
   walletBackupState?: SecretBackupState;
   localNsecSecret?: string | null;
+  /** Navigation that requested the written key backup warning. */
+  keyBackupRequest?: string;
 
   /** Called when user toggles a category group */
   onCategoryToggle?: (category: SettingsCategory) => void;

@@ -7,7 +7,8 @@ import { useSettingsStore } from "@/stores/settings";
 import { storedSeedScopeId, useWalletStore } from "@/stores/wallet";
 import type { PasskeySecret } from "@/lib/browserPasskeyVault";
 import { NativeDialog } from "./NativeDialog";
-import { PasskeySaveButton } from "./PasskeySaveButton";
+import { usePasskeyAction, usePendingPasskey } from "@/hooks/usePasskeyBackup";
+import { PasskeySaveButton, PasskeySetup } from "./PasskeySaveButton";
 import { SeedPhraseWords } from "./SeedPhraseWords";
 
 interface NostrKeyDue {
@@ -120,38 +121,66 @@ function SecretBackupDialog({
 }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
+  const action = usePasskeyAction();
+  // Creation persists a pending record even on the one-prompt path. Wait for it to settle.
+  const pending = usePendingPasskey();
+  const setup = action.running !== "create" && pending;
   return (
-    <NativeDialog ariaLabel={title} dismissOnBackdrop={false} onDismiss={() => onClose(false)}>
+    <NativeDialog
+      ariaLabel={setup ? t("passkey.finish") : title}
+      canDismiss={!action.busy}
+      dismissOnBackdrop={false}
+      onDismiss={() => onClose(false)}
+    >
       {() => (
         <div className="flex min-h-full items-center justify-center p-4">
           <div className="max-h-full w-full max-w-md overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-800">
-            <h2 className="mb-4 text-lg font-semibold text-slate-900 dark:text-white">{title}</h2>
-            {children}
-            <button
-              type="button"
-              onClick={async () => setCopied(await copySecretToClipboard(secret))}
-              className="mb-3 flex w-full items-center justify-center gap-2 rounded-lg bg-slate-100 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-200 dark:bg-slate-700 dark:text-slate-300 dark:hover:bg-slate-600"
-            >
-              {copied ? <Check className="h-4 w-4 text-green-500" /> : <Copy className="h-4 w-4" />}
-              {copied ? t("common.copied") : copyLabel}
-            </button>
-            <PasskeySaveButton secret={passkeySecret} variant="dialog" className="mb-3" />
-            <div className="flex gap-3">
-              <button
-                type="button"
-                onClick={() => onClose(false)}
-                className="flex-1 rounded-lg border border-slate-200 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-700"
-              >
-                {t("backupDialog.later")}
-              </button>
-              <button
-                type="button"
-                onClick={() => onClose(true)}
-                className="flex-1 rounded-lg bg-blue-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-700"
-              >
-                {t("backupDialog.saved")}
-              </button>
-            </div>
+            {setup ? (
+              <PasskeySetup pending={setup} action={action} />
+            ) : (
+              <>
+                <h2 className="mb-4 text-lg font-semibold text-slate-900 dark:text-white">
+                  {title}
+                </h2>
+                {children}
+                <button
+                  type="button"
+                  onClick={async () => setCopied(await copySecretToClipboard(secret))}
+                  className="mb-3 flex w-full items-center justify-center gap-2 rounded-lg bg-slate-100 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-200 dark:bg-slate-700 dark:text-slate-300 dark:hover:bg-slate-600"
+                >
+                  {copied ? (
+                    <Check className="h-4 w-4 text-green-500" />
+                  ) : (
+                    <Copy className="h-4 w-4" />
+                  )}
+                  {copied ? t("common.copied") : copyLabel}
+                </button>
+                <PasskeySaveButton
+                  action={action}
+                  secret={passkeySecret}
+                  variant="dialog"
+                  className="mb-3"
+                />
+                <div className="flex gap-3">
+                  <button
+                    type="button"
+                    disabled={action.busy}
+                    onClick={() => onClose(false)}
+                    className="flex-1 rounded-lg border border-slate-200 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-700"
+                  >
+                    {t("backupDialog.later")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={action.busy}
+                    onClick={() => onClose(true)}
+                    className="flex-1 rounded-lg bg-blue-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-700"
+                  >
+                    {t("backupDialog.saved")}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

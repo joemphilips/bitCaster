@@ -20,6 +20,8 @@ import {
 } from "./nostrIdentityAttempt";
 import type { NostrIdentityState } from "@/stores/settings";
 import { nsecIdentity } from "./nsecIdentity";
+import i18n from "@/i18n";
+import { nostrLogoutBlock } from "./nostrLogoutGuard";
 import { dropPasskeyBackup } from "./browserPasskeyRecord";
 import {
   SecretWriterLockError,
@@ -95,14 +97,12 @@ export function rehydratePersistedNostrIdentity(): Promise<void> {
   return rehydratePromise;
 }
 
-/**
- * A browser-local key without a backup has no other copy. Removing the
- * identity deletes it, so the user must confirm first.
- */
-export function nostrLogoutNeedsBackupConfirmation(
-  identity: Pick<NostrIdentityState, "nostrSignerMode" | "signerBackupState">,
-): boolean {
-  return identity.nostrSignerMode === "nsec" && identity.signerBackupState === "needs_backup";
+export { nostrLogoutNeedsBackupConfirmation } from "./nostrLogoutGuard";
+
+function identityChangeRefusal(): string | null {
+  const block = nostrLogoutBlock(useSettingsStore.getState());
+  if (!block) return null;
+  return i18n.t(block === "passkey" ? "passkey.finish" : "auth.unbackedKeyLogoutTitle");
 }
 
 /**
@@ -110,14 +110,16 @@ export function nostrLogoutNeedsBackupConfirmation(
  * that this tab shows, this tab loads it and removes nothing.
  */
 export async function disconnectNostrIdentity(): Promise<IdentityActionResult> {
+  const refusal = identityChangeRefusal();
+  if (refusal) return { ok: false, error: refusal };
   const shown = nostrIdentitySecrets(useSettingsStore.getState());
   // Stop signing at once. This also cancels a pending connection attempt.
   disconnectNostrSigner();
   const attempt = captureNostrIdentityAttempt();
   try {
     return await writeIdentity(attempt, shown, async () => {
-      // ADR-058: a logout drops the passkey vault of this device.
-      dropPasskeyBackup();
+      // Disconnecting an extension leaves the wallet-only backups intact.
+      if (useSettingsStore.getState().nostrSignerMode === "nsec") dropPasskeyBackup();
       useSettingsStore.getState().commitNostrIdentity(
         {
           nostrSignerMode: "none",
@@ -209,6 +211,9 @@ async function writeIdentity(
     if ((await syncStoredSecrets(useSettingsStore, nostrIdentitySecrets, shown)) === "changed") {
       return "changed" as const;
     }
+    // Setup can have started in another tab while this writer waited.
+    const refusal = identityChangeRefusal();
+    if (refusal) throw new SecretWriterLockError(refusal);
     return write();
   });
   // An extension signer can ask the user, so it loads after the lock.
@@ -223,7 +228,7 @@ function requireIdentityGuard(): void {
 }
 
 /**
- * Store the Nostr key of a passkey vault on a device with no key (ADR-017
+ * Store the Nostr key of a passkey snapshot on a device with no key (ADR-017
  * "Restore with passkey"). The caller holds the secret writer lock, and it
  * checked the stored identity in the same task. A restored key needs a
  * written backup: it gets `needs_backup` and the provenance of a generated
@@ -303,6 +308,8 @@ async function connectIdentity(
   error: string,
   authorize?: (attempt: NostrIdentityAttempt) => Promise<void>,
 ): Promise<IdentityActionResult> {
+  const refusal = identityChangeRefusal();
+  if (refusal) return { ok: false, error: refusal };
   const loads = storedIdentityLoads;
   const result = await replaceIdentity(install, identity, error, authorize);
   // Another tab stored an identity, and this tab loaded it. Tell the user why the attempt ended.
@@ -352,9 +359,9 @@ async function installIdentity(
     await install(attempt, (nsecSecret, publicKey) => {
       attempt.requireCurrent();
       const previous = useSettingsStore.getState();
-      // ADR-058: a key change drops the passkey vault of this device. A first key adds a secret.
+      // ADR-058: forget metadata for the previous local key.
       if (
-        previous.nostrSignerMode !== "none" &&
+        previous.nostrSignerMode === "nsec" &&
         nostrIdentitySecrets(previous) !== nostrIdentitySecrets({ ...identity, nsecSecret })
       ) {
         dropPasskeyBackup();

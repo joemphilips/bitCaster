@@ -27,7 +27,6 @@ import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { FakePasskeyAuthenticator } from "@/test/fakePasskeyAuthenticator";
 import { installTestLockManager } from "@/test/webLocks";
 import type { SettingsState } from "@/types/settings";
-import { PasskeySaveButton } from "../PasskeySaveButton";
 import { SecretBackupDialogs } from "../SecretBackupDialogs";
 
 const harness = vi.hoisted(() => ({ runtime: null as unknown }));
@@ -74,10 +73,7 @@ const MESSAGES: Record<Exclude<PasskeyFailureKind, "no-secret">, readonly [strin
     "Your key or wallet changed. Try again.",
     "鍵またはウォレットが変更されました。もう一度お試しください。",
   ],
-  unverified: [
-    "Backup unverified. Save again to check it.",
-    "バックアップは未確認です。もう一度保存して確認してください。",
-  ],
+  unverified: ["We could not verify your backup.", "バックアップを検証できませんでした。"],
   "snapshot-version": [
     "The backup version does not match the stored version.",
     "バックアップのバージョンが保存先のバージョンと一致しません。",
@@ -228,10 +224,145 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe.each([
+  [
+    "en",
+    "Also save with passkey",
+    "Finish your passkey backup",
+    "Your passkey was created. Your backup is not saved yet.",
+    "Save backup",
+    "Cancel setup",
+    "Saved with passkey",
+    "I saved it",
+    "Check again",
+    "Test restore",
+    "Restore test passed.",
+    "Remove",
+  ],
+  [
+    "ja",
+    "パスキーにも保存",
+    "パスキーバックアップを完了してください",
+    "パスキーを作成しました。バックアップはまだ保存されていません。",
+    "バックアップを保存",
+    "設定を中止",
+    "パスキーに保存済み",
+    "保存しました",
+    "バックアップを再検証",
+    "復元をテスト",
+    "復元テストに成功しました。",
+    "削除",
+  ],
+])(
+  "passkey setup in %s",
+  (language, save, title, pending, finish, cancel, saved, written, retry, test, passed, remove) => {
+    beforeEach(async () => {
+      await i18n.changeLanguage(language);
+      await setDevice({ nsec: NSEC, mnemonic: SEED });
+    });
+
+    it.each(["key", "seed"])("replaces the %s dialog until setup finishes", async (secret) => {
+      if (secret === "seed") await setDevice({ mnemonic: SEED });
+      render(<SecretBackupDialogs />);
+      fireEvent.click(await button(save));
+      const dialog = await screen.findByRole("dialog", { name: title });
+      expect(within(dialog).getByText(pending)).toBeVisible();
+      expect(within(dialog).getAllByRole("button")).toHaveLength(2);
+      expect(screen.queryByText(written)).toBeNull();
+      expect(screen.queryByText("確認")).toBeNull();
+      expect(dialog.textContent?.includes(NSEC)).toBe(false);
+      expect(screen.queryByTestId("seed-word")).toBeNull();
+      cleanup();
+      render(<SecretBackupDialogs />);
+      fireEvent.click(await button(cancel));
+      expect(await button(written)).toBeVisible();
+      expect(fake.publicKeyCredential.signalUnknownCredential).toHaveBeenCalledOnce();
+      fireEvent.click(await button(save));
+      fireEvent.click(await button(finish));
+      expect(fake.credentials.get).toHaveBeenCalledOnce();
+      expect(await screen.findByText(saved)).toBeVisible();
+      expect(useWalletStore.getState().walletBackupState).toBe("needs_backup");
+      if (secret === "key")
+        expect(useSettingsStore.getState().signerBackupState).toBe("needs_backup");
+    });
+
+    it("skips the second prompt, tests restore without writing, and removes the backup", async () => {
+      useProvider(new FakePasskeyAuthenticator({ prfAtCreate: true }));
+      const screens: boolean[] = [];
+      engine.onRequest = () => screens.push(screen.queryByText(title) !== null);
+      render(<SecretBackupDialogs />);
+      fireEvent.click(await button(save));
+      expect(await screen.findByText(saved)).toBeVisible();
+      expect(screens).toEqual([false, false, false]);
+      engine.onRequest = null;
+      expect(fake.credentials.get).not.toHaveBeenCalled();
+      cleanup();
+      render(<Settings activeCategory="passkeys" settings={settingsState()} />);
+      const before = localStorage.getItem(PASSKEY_RECORD_STORAGE_KEY);
+      fireEvent.click(await button(test));
+      expect(fake.credentials.get).toHaveBeenCalledOnce();
+      expect(await screen.findByText(passed)).toBeVisible();
+      expect(localStorage.getItem(PASSKEY_RECORD_STORAGE_KEY)).toBe(before);
+      expect(engine.count("PUT")).toBe(1);
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      fake.rejectNext("get", new DOMException("Closed", "NotAllowedError"));
+      fireEvent.click(await button(test));
+      expect(await screen.findByText("PK-test-closed-NotAllowedError")).toBeVisible();
+      expect(screen.queryByText(passed)).toBeNull();
+      expect(await screen.findByText(MESSAGES.closed[language === "en" ? 0 : 1])).toBeVisible();
+      fireEvent.click(await button(remove));
+      await waitFor(() => expect(engine.count("DELETE")).toBe(1));
+    });
+
+    it("reports a different account without suggesting logout", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      useProvider(new FakePasskeyAuthenticator({ prfAtCreate: true }));
+      await startPasskeyEnrollment();
+      // The provider selects a second, wallet-only backup when testing the local key.
+      await setDevice({ mnemonic: SEED });
+      await startPasskeyEnrollment();
+      await setDevice({ nsec: NSEC, mnemonic: SEED });
+      render(<Settings activeCategory="passkeys" settings={settingsState()} />);
+      fireEvent.click(await button(test));
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(
+        language === "en"
+          ? "This backup does not match your current account."
+          : "このバックアップは現在のアカウントと一致しません。",
+      );
+      expect(alert).toHaveTextContent("PK-test-device-secret");
+      expect(useSettingsStore.getState().nsecSecret === NSEC).toBe(true);
+      expect(engine.count("PUT")).toBe(2);
+    });
+
+    it("checks an unverified save after reload", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      useProvider(new FakePasskeyAuthenticator({ prfAtCreate: true }));
+      engine.onRequest = ({ method }) => {
+        if (method === "PUT")
+          engine.interruptions.push(() => {
+            throw new TypeError();
+          });
+      };
+      render(<SecretBackupDialogs />);
+      fireEvent.click(await button(save));
+      expect(await screen.findByText(MESSAGES.unverified[language === "en" ? 0 : 1])).toBeVisible();
+      expect(await screen.findByText("PK-create-unverified")).toBeVisible();
+      expect(screen.queryByText(written)).toBeNull();
+      cleanup();
+      engine.onRequest = null;
+      render(<SecretBackupDialogs />);
+      fireEvent.click(await button(retry));
+      expect(await screen.findByText(saved)).toBeVisible();
+      expect(fake.credentials.create).toHaveBeenCalledOnce();
+    });
+  },
+);
+
 describe("PasskeySaveButton", () => {
   it("calls create() and the bound get() in the click task, and survives a reload in between", async () => {
     await setDevice({ nsec: NSEC, mnemonic: SEED });
-    render(<PasskeySaveButton secret="nostr-key" variant="dialog" />);
+    render(<SecretBackupDialogs />);
 
     fireEvent.click(await button("Also save with passkey"));
     expect(fake.credentials.create).toHaveBeenCalledOnce();
@@ -239,7 +370,7 @@ describe("PasskeySaveButton", () => {
     await button("Save backup");
     // A reload keeps the pending enrollment.
     cleanup();
-    render(<PasskeySaveButton secret="nostr-key" variant="dialog" />);
+    render(<SecretBackupDialogs />);
     fireEvent.click(await button("Save backup"));
     expect(fake.credentials.get).toHaveBeenCalledOnce();
 
@@ -253,8 +384,8 @@ describe("PasskeySaveButton", () => {
     await setDevice({ nsec: NSEC, mnemonic: SEED });
     render(
       <>
-        <PasskeySaveButton secret="seed" variant="settings" />
-        <PasskeySaveButton secret="nostr-key" variant="settings" />
+        <Settings activeCategory="cashu" settings={settingsState()} seedPhrase={SEED} />
+        <Settings activeCategory="nostr" settings={settingsState()} localNsecSecret={NSEC} />
       </>,
     );
     fireEvent.click((await screen.findAllByRole("button", { name: "Back up with passkey" }))[0]!);
@@ -266,7 +397,7 @@ describe("PasskeySaveButton", () => {
   it("shows that a device-bound passkey works only on this device", async () => {
     useProvider(new FakePasskeyAuthenticator({ backupEligible: false }));
     await setDevice({ mnemonic: SEED });
-    render(<PasskeySaveButton secret="seed" variant="settings" />);
+    render(<Settings activeCategory="cashu" settings={settingsState()} seedPhrase={SEED} />);
 
     fireEvent.click(await button("Back up with passkey"));
     fireEvent.click(await button("Save backup"));
@@ -278,7 +409,7 @@ describe("PasskeySaveButton", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     await setDevice({ nsec: NSEC, mnemonic: SEED });
     fake.rejectNext("create", new DOMException("The user closed it.", "NotAllowedError"));
-    render(<PasskeySaveButton secret="nostr-key" variant="dialog" />);
+    render(<SecretBackupDialogs />);
 
     fireEvent.click(await button("Also save with passkey"));
 
@@ -295,7 +426,7 @@ describe("PasskeySaveButton", () => {
   it("keeps Save backup after a closed confirmation and adds the provider hint", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     await setDevice({ nsec: NSEC, mnemonic: SEED });
-    render(<PasskeySaveButton secret="nostr-key" variant="dialog" />);
+    render(<SecretBackupDialogs />);
     fireEvent.click(await button("Also save with passkey"));
     fake.rejectNext("get", new DOMException("The user closed it.", "NotAllowedError"));
 
@@ -303,7 +434,7 @@ describe("PasskeySaveButton", () => {
 
     const notice = await screen.findByRole("status");
     expect(notice).toHaveTextContent(
-      "The passkey prompt closed. If this happens again, this provider cannot keep a passkey backup. Discard it and use another provider.",
+      "The passkey prompt closed. Try again or cancel setup and use another provider.",
     );
     expect(notice).toHaveTextContent("PK-confirm-closed-NotAllowedError");
     expect(await button("Save backup")).toBeEnabled();
@@ -313,7 +444,7 @@ describe("PasskeySaveButton", () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     await setDevice({ nsec: NSEC, mnemonic: SEED });
     fake.rejectNext("create", new DOMException("Excluded.", "InvalidStateError"));
-    render(<PasskeySaveButton secret="nostr-key" variant="dialog" />);
+    render(<SecretBackupDialogs />);
 
     fireEvent.click(await button("Also save with passkey"));
 
@@ -327,7 +458,7 @@ describe("PasskeySaveButton", () => {
     locks.restore();
     Reflect.deleteProperty(navigator, "locks");
     await setDevice({ nsec: NSEC, mnemonic: SEED });
-    render(<PasskeySaveButton secret="nostr-key" variant="dialog" />);
+    render(<SecretBackupDialogs />);
 
     fireEvent.click(await button("Also save with passkey"));
 
@@ -340,14 +471,11 @@ describe("PasskeySaveButton", () => {
 
   it("shows nothing when the browser offers no passkey or the device has no such secret", async () => {
     await setDevice({ mnemonic: SEED });
-    render(<PasskeySaveButton secret="nostr-key" variant="dialog" />);
+    render(<Settings activeCategory="nostr" settings={settingsState()} />);
     harness.runtime = null;
-    render(<PasskeySaveButton secret="seed" variant="dialog" />);
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(screen.queryByRole("button")).toBeNull();
+    render(<Settings activeCategory="cashu" settings={settingsState()} seedPhrase={SEED} />);
+    await act(async () => {});
+    expect(screen.queryByRole("button", { name: "Back up with passkey" })).toBeNull();
   });
 });
 
@@ -515,7 +643,7 @@ describe("Passkeys card", () => {
     for (const row of rows)
       expect(within(row).getByRole("button", { name: "Remove" })).toBeVisible();
     const actions = within(await card());
-    expect(actions.getByRole("button", { name: "Add passkey" })).toBeVisible();
+    expect(actions.getByRole("button", { name: "Back up with passkey" })).toBeVisible();
     expect(actions.getByRole("button", { name: "About passkey backup" })).toBeVisible();
   });
 
@@ -527,30 +655,32 @@ describe("Passkeys card", () => {
 
     renderCard();
 
-    fireEvent.click(await button("Add passkey"));
+    fireEvent.click(await button("Back up with passkey"));
     expect(second.credentials.create).toHaveBeenCalledOnce();
 
-    const actions = within(await card());
-    const confirm = await actions.findByRole("button", { name: "Save backup" });
-    expect(actions.getByRole("button", { name: "Discard" })).toBeVisible();
-    expect(actions.queryByRole("button", { name: "Add passkey" })).toBeNull();
+    const confirm = await button("Save backup");
+    expect(await button("Cancel setup")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Back up with passkey" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
 
     fireEvent.click(confirm);
     expect(second.credentials.get).toHaveBeenCalledOnce();
 
-    await waitFor(() => expect(actions.getAllByRole("button", { name: "Remove" })).toHaveLength(2));
-    expect(actions.queryByRole("button", { name: "Save backup" })).toBeNull();
+    expect(await screen.findAllByRole("button", { name: "Remove" })).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Save backup" })).toBeNull();
   });
 
   it("removes a passkey with the bound get() in the click task", async () => {
     await setDevice({ nsec: NSEC, mnemonic: SEED });
     await startPasskeyEnrollment();
     await confirmPasskeyEnrollment();
-    renderCard(<PasskeySaveButton secret="nostr-key" variant="settings" />);
+    renderCard(
+      <Settings activeCategory="nostr" settings={settingsState()} localNsecSecret={NSEC} />,
+    );
 
     fireEvent.click(await button("Remove"));
     expect(fake.credentials.get).toHaveBeenCalledTimes(2);
-
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove" })).toBeNull());
     expect(await button("Back up with passkey")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Passkeys" })).toBeNull();
     expect(storedRecord()).toEqual({ v: 1, passkeys: [], pending: null });
@@ -575,17 +705,16 @@ describe("Passkeys card", () => {
 
   it("discards a pending enrollment at once when no snapshot write started, also after a reload", async () => {
     await setDevice({ nsec: NSEC, mnemonic: SEED });
-    renderCard(<PasskeySaveButton secret="nostr-key" variant="settings" />);
+    const settings = (
+      <Settings activeCategory="nostr" settings={settingsState()} localNsecSecret={NSEC} />
+    );
+    render(settings);
     fireEvent.click(await button("Back up with passkey"));
-    const actions = within(await card());
-    expect(await actions.findByRole("button", { name: "Save backup" })).toBeVisible();
+    expect(await button("Save backup")).toBeVisible();
     const [credentialId] = [...fake.passkeys.keys()];
-    // A reload keeps the pending enrollment.
     cleanup();
-    renderCard(<PasskeySaveButton secret="nostr-key" variant="settings" />);
-
-    fireEvent.click(await button("Discard"));
-
+    render(settings);
+    fireEvent.click(await button("Cancel setup"));
     expect(await button("Back up with passkey")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Passkeys" })).toBeNull();
     expect(storedRecord()).toEqual({ v: 1, passkeys: [], pending: null });
@@ -608,20 +737,20 @@ describe("Passkeys card", () => {
     renderCard();
 
     expect(await screen.findByText(MESSAGES.unverified[0])).toBeVisible();
-    fireEvent.click(await button("Discard"));
+    fireEvent.click(await button("Cancel setup"));
 
     const warning = await screen.findByText(
-      "A backup may already exist. Discarding setup will not delete it.",
+      "A backup may already exist. Canceling setup will not delete it.",
     );
     expect(warning).toBeVisible();
     expect(storedRecord()).toMatchObject({ pending: pendingOf(true) });
-    fireEvent.click(await button("Cancel"));
+    fireEvent.click(await button("Back"));
     expect(screen.queryByText(warning.textContent!)).toBeNull();
     expect(fake.publicKeyCredential.signalUnknownCredential).not.toHaveBeenCalled();
 
-    fireEvent.click(await button("Discard"));
+    fireEvent.click(await button("Cancel setup"));
     const panel = (await screen.findByText(warning.textContent!)).parentElement!;
-    fireEvent.click(within(panel).getByRole("button", { name: "Discard" }));
+    fireEvent.click(within(panel).getByRole("button", { name: "Cancel setup" }));
 
     await waitFor(() => expect(storedRecord()).toEqual({ v: 1, passkeys, pending: null }));
     expect(fake.publicKeyCredential.signalUnknownCredential).not.toHaveBeenCalled();
@@ -634,14 +763,14 @@ describe("Passkeys card", () => {
     storeRecord({ passkeys: [entry("01")], pending: pendingOf(true) });
     renderCard();
 
-    const actions = within(await button("パスキー").then((header) => header.parentElement!));
-    expect(actions.getByRole("button", { name: "削除" })).toBeVisible();
-    expect(actions.getByRole("button", { name: "バックアップを保存" })).toBeVisible();
-    fireEvent.click(actions.getByRole("button", { name: "破棄" }));
+    expect(await button("バックアップを再検証")).toBeVisible();
+    fireEvent.click(await button("設定を中止"));
     expect(
-      await actions.findByText(
-        "バックアップはすでに保存されている可能性があります。設定を破棄してもバックアップは削除されません。",
+      await screen.findByText(
+        "バックアップはすでに保存されている可能性があります。設定を中止してもバックアップは削除されません。",
       ),
     ).toBeVisible();
+    fireEvent.click(await button("設定を中止"));
+    expect(await button("削除")).toBeVisible();
   });
 });

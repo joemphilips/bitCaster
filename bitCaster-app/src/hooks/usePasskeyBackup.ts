@@ -61,6 +61,11 @@ export function usePasskeyOffer(whileUnknown = false): boolean {
   return runtime !== null && offered;
 }
 
+export function usePendingPasskey() {
+  const snapshot = useSyncExternalStore(subscribePasskeyRecord, passkeyRecordViewSnapshot);
+  return (JSON.parse(snapshot) as PasskeyDeviceRecord).pending;
+}
+
 /** The secrets of this device and the stored record view, as text. */
 function usePasskeyDeviceRecord(): {
   readonly device: PasskeyDeviceSecrets;
@@ -100,23 +105,25 @@ export function usePasskeySaveState(secret: PasskeySecret): {
 export function usePasskeyCard(): PasskeyCardState | null {
   const { device, snapshot } = usePasskeyDeviceRecord();
   return useMemo(
-    () =>
-      browserPasskeyRuntime() === null
-        ? null
-        : passkeyCardState(JSON.parse(snapshot) as PasskeyDeviceRecord, device),
+    () => passkeyCardState(JSON.parse(snapshot) as PasskeyDeviceRecord, device),
     [device, snapshot],
   );
 }
 
+export type PasskeyAction = ReturnType<typeof usePasskeyAction>;
+
 /** One passkey action at a time, with its last failure. */
 export function usePasskeyAction() {
-  const [busy, setBusy] = useState(false);
+  const [running, setRunning] = useState<PasskeyStep | null>(null);
+  const [succeeded, setSucceeded] = useState<PasskeyStep | null>(null);
   const [failure, setFailure] = useState<{ view: PasskeyFailureView; atMs: number } | null>(null);
   const run = useCallback((step: PasskeyStep, start: () => Promise<void>) => {
-    setBusy(true);
+    setRunning(step);
+    setSucceeded(null);
     setFailure(null);
     // The action starts its ceremony in this click task (ADR-058 decision 7).
     void start()
+      .then(() => setSucceeded(step))
       .catch((error: unknown) => {
         setFailure({
           view: {
@@ -126,9 +133,9 @@ export function usePasskeyAction() {
           atMs: Date.now(),
         });
       })
-      .finally(() => setBusy(false));
+      .finally(() => setRunning(null));
   }, []);
-  return { busy, failure, run };
+  return { busy: running !== null, running, succeeded, failure, run };
 }
 
 /** The translation key of each failure kind. A save with no secret shows no message. */
@@ -170,6 +177,9 @@ export function passkeyFailureText(
       ? i18n.t("passkey.failure.closedConfirmHint")
       : null;
   if (failure.lockMessage) return { message: failure.lockMessage, hint };
+  if (failure.kind === "device-secret" && failure.step === "test") {
+    return { message: i18n.t("passkey.testMismatch"), hint };
+  }
   if (failure.kind === "other-credential" && failure.step === "remove") {
     return { message: i18n.t("passkey.failure.otherCredentialRemove"), hint };
   }
