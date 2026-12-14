@@ -626,6 +626,96 @@ test('every declared command has one dry-run case of its mode', () => {
   assert.deepEqual(Object.keys(REFUSED).sort(), declaredWithMode('refused'))
 })
 
+test('wallet send 25 50 fails before any daemon request or state change', async () => {
+  const f = await fixture()
+  try {
+    const before = await f.snapshot()
+    const result = await f.run(['wallet', 'send', '25', '50'])
+    assert.deepEqual(await f.requests(), [])
+    assert.deepEqual(await f.snapshot(), before)
+    assert.equal(result.code, 2)
+    assert.match(result.stdout, /too many arguments for 'send'/)
+  } finally {
+    await f.close()
+  }
+})
+
+test('every funds command refuses excess positional arguments', async () => {
+  const funds = [
+    'market fund begin',
+    'market fund resume',
+    'market create',
+    'market creation-resume',
+    'wallet request create',
+    'wallet request status',
+    'wallet request recover',
+    'wallet request list',
+    'wallet request watch',
+    'wallet onchain withdraw',
+    'wallet onchain deposit',
+    'wallet onchain recover',
+    'wallet invoice create',
+    'wallet invoice hide',
+    'wallet invoice replace',
+    'wallet pay quote',
+    'wallet pay execute',
+    'wallet receive',
+    'wallet recover-seed',
+    'wallet send',
+    'wallet reclaim',
+    'wallet split',
+    'wallet consolidate',
+    'wallet retire-condition',
+    'wallet claim',
+    'wallet remove-preview',
+    'wallet remove',
+    'wallet recover',
+    'score quote',
+    'score buy',
+    'order submit',
+    'order cancel',
+    'order retry',
+  ]
+  // Require an explicit classification for each new command that can change state.
+  const other = [
+    'market watch',
+    'market chat send',
+    'market chat hide',
+    'market chat pin',
+    'market chat unpin',
+    'market chat mute',
+    'market chat unmute',
+    'market oracle-backup-restore',
+    'market oracle-backup-retry',
+    'market announcement-republish',
+    'market close',
+    'market liked',
+    'market like',
+    'market unlike',
+    'mint add',
+    'mint select',
+    'mint remove',
+    'relay add',
+    'relay remove',
+    'wallet activity',
+    'wallet activity-sync',
+    'wallet watch',
+    'wallet backup delete',
+    'daemon config',
+    'config set',
+    'signer profile',
+    'signer disconnect',
+    'signer connect',
+    'signer export',
+  ]
+  assert.deepEqual([...funds, ...other].sort(), declaredWithMode('supported'))
+  await forEachCase(funds, async (path, f) => {
+    const result = await f.run(['--dry-run', ...SUPPORTED[path]!.args(f.files), '50'])
+    assert.equal(result.code, 2)
+    assert.match(result.stdout, /too many arguments/)
+  })
+})
+
 test('every supported command previews with no network, daemon, relay, or saved-state change', async () => {
   await forEachCase(Object.keys(SUPPORTED), async (path, f) => {
     const { args, method } = SUPPORTED[path]!
@@ -754,11 +844,15 @@ test('an unread --dry-run token stops with exit code 2 before any action', async
     ]) {
       const result = await f.run(args)
       assert.equal(result.code, 2, `${args.join(' ')}: ${result.stdout}${result.stderr}`)
-      assert.equal(
-        result.stderr,
-        'bitcaster-cli did not read --dry-run as an option. Put --dry-run before any "--" and give it no value. Nothing was changed.\n',
-      )
+      assert.match(result.stdout, /too many arguments/)
     }
+    // Commands that accept extra arguments still need the preAction guard.
+    const unread = await f.run(['wallet', 'balance', '--', '--dry-run'])
+    assert.equal(unread.code, 2)
+    assert.equal(
+      unread.stderr,
+      'bitcaster-cli did not read --dry-run as an option. Put --dry-run before any "--" and give it no value. Nothing was changed.\n',
+    )
     // The option parser rejects a value before any action.
     for (const args of [
       ['--dry-run=false', 'order', 'cancel', MARKET, 'order-1'],

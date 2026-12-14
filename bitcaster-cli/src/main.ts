@@ -667,6 +667,7 @@ function registerMarketCommand(program: Command): Command {
   const fund = market.command('fund').description('Make one explicit market funding payment.')
   fund
     .command('begin <conditionId>')
+    .allowExcessArguments(false)
     .description('Begin a new funding payment with an explicit wallet-debit limit.')
     .requiredOption(
       '--amount-msat <msat>',
@@ -697,6 +698,7 @@ function registerMarketCommand(program: Command): Command {
 
   fund
     .command('resume <conditionId> <transferId>')
+    .allowExcessArguments(false)
     .description('Resume the exact persisted funding transfer without creating a new payment.')
     .action(async (conditionId: string, transferId: string) => {
       if (globalDryRun) {
@@ -708,6 +710,7 @@ function registerMarketCommand(program: Command): Command {
 
   market
     .command('create')
+    .allowExcessArguments(false)
     .description('Create a market through the daemon using daemon-held Nostr auth.')
     .option('--condition-id <id>', 'Register an existing mint condition on the engine')
     .option('--creation-id <id>', 'Stable caller-retained ID for a complete native creation')
@@ -814,6 +817,7 @@ function registerMarketCommand(program: Command): Command {
 
   market
     .command('creation-resume <creationId>')
+    .allowExcessArguments(false)
     .description('Resume the exact native market creation saved in this daemon profile.')
     .option(
       '--max-wallet-debit-msat <msat>',
@@ -2064,6 +2068,7 @@ function registerWalletCommand(program: Command): void {
 
   wallet
     .command('send <amountSats>')
+    .allowExcessArguments(false)
     .description('Prepare an ecash send operation for the requested amount.')
     .option('--mint <url>', 'Mint URL')
     .option('--operation-id <id>', 'Operation id')
@@ -2086,6 +2091,7 @@ function registerWalletCommand(program: Command): void {
 
   wallet
     .command('reclaim <transferId>')
+    .allowExcessArguments(false)
     .description('Reclaim one exact outgoing bearer transfer after a fresh proof-state check.')
     .addHelpText('after', '\nExample:\n  bitcaster-cli wallet reclaim <transfer-id>')
     .action(async (transferId: string) => {
@@ -2102,6 +2108,7 @@ function registerWalletCommand(program: Command): void {
 
   wallet
     .command('retire-condition <conditionId>')
+    .allowExcessArguments(false)
     .description('Redeem winning condition proofs and retain losing proofs for audit.')
     .option(
       '--acknowledge',
@@ -2125,6 +2132,7 @@ function registerWalletCommand(program: Command): void {
 
   wallet
     .command('claim <conditionId> <outcomeCollection>')
+    .allowExcessArguments(false)
     .description(
       'Claim one exact outcome collection. Return operation IDs and oracle verification status.',
     )
@@ -2218,6 +2226,7 @@ function registerWalletCommand(program: Command): void {
 
   wallet
     .command('recover')
+    .allowExcessArguments(false)
     .description('Resume or recover incomplete wallet operations.')
     .addHelpText('after', '\nExample:\n  bitcaster-cli wallet recover')
     .action(async () => {
@@ -2508,6 +2517,7 @@ function registerScoreCommand(program: Command): void {
 
   score
     .command('quote <scorePoints>')
+    .allowExcessArguments(false)
     .description('Preview the exact wallet debit for one Score purchase.')
     .addHelpText(
       'after',
@@ -2536,6 +2546,7 @@ function registerScoreCommand(program: Command): void {
 
   score
     .command('buy')
+    .allowExcessArguments(false)
     .description('Pay for the exact Score purchase in a saved quote file.')
     .requiredOption(
       '--fee-consent-file <path>',
@@ -2578,6 +2589,7 @@ function registerScoreCommand(program: Command): void {
 function registerWalletSplitCommand(wallet: Command, name: string, hidden = false): void {
   wallet
     .command(`${name} <conditionId> <amountSats>`, { hidden })
+    .allowExcessArguments(false)
     .description('Split regular ecash into a complete conditional outcome set.')
     .option('--mint <url>', 'Mint URL')
     .option('--operation-id <id>', 'Operation id')
@@ -2612,6 +2624,7 @@ function registerWalletSplitCommand(wallet: Command, name: string, hidden = fals
 function registerConsolidateCommand(parent: Command, name: string, hidden = false): void {
   parent
     .command(`${name} [marketId]`, { hidden })
+    .allowExcessArguments(false)
     .description('Consolidate pending CTF market positions through bitcaster-daemon.')
     .option('--all', 'Sweep every market id found in wallet balance')
     .addOption(
@@ -2821,6 +2834,7 @@ function registerOrderCommand(program: Command): void {
 
   order
     .command('submit')
+    .allowExcessArguments(false)
     .description('Submit a buy or sell order to the matching engine.')
     .option('--market <id>', 'Market id')
     .option('--outcome <id>', 'Outcome id')
@@ -2980,6 +2994,7 @@ function registerOrderCommand(program: Command): void {
 
   order
     .command('cancel <marketId> <orderId>')
+    .allowExcessArguments(false)
     .description('Cancel an open order.')
     .addHelpText('after', '\nExample:\n  bitcaster-cli order cancel <market-id> <order-id>')
     .action(async (marketId: string, orderId: string) => {
@@ -3006,6 +3021,7 @@ function registerOrderCommand(program: Command): void {
 
   order
     .command('retry <operationId>')
+    .allowExcessArguments(false)
     .description(
       'Send one more recovery check for an order operation whose automatic retries stopped.',
     )
