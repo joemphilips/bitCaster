@@ -22,6 +22,7 @@ import {
   type SerializedBlindedSignature,
 } from "@cashu/cashu-ts";
 import {
+  decodeDurableWalletMeltFailureAnswer,
   DurableWalletMeltForeignQuoteError,
   DurableWalletMeltUnsettledError,
   runDurableWalletMeltOperation,
@@ -843,10 +844,17 @@ async function runMeltProtocolWithSnapshot(
     );
     input.input.context.requireCapturedProfile();
   };
+  // The caller holds the wallet profile lock, so no other runner changes the
+  // melt facts now.
+  const database = input.input.context.database ?? db;
+  const fact = { scopeId: scope.scopeId, operationId: snapshot.record.operation.operationId };
+  const answer = await database.walletMeltFailureAnswers.get([fact.scopeId, fact.operationId]);
   const run: DurableWalletMeltExecutionInput = {
     mode,
     operation,
     resultState: snapshot.record.operation.result.state,
+    failureAnswer:
+      answer === undefined ? null : decodeDurableWalletMeltFailureAnswer(answer.unpaidReason),
     ...(input.input.onPending === undefined
       ? {}
       : { statusWatch: { onPending: input.input.onPending } }),
@@ -904,10 +912,14 @@ async function runMeltProtocolWithSnapshot(
           owner,
           now,
           record: snapshot.record,
-          database: input.input.context.database ?? db,
+          database,
           mintUrl: operation.mintUrl,
           spentInputs,
         }),
+      recordFailureAnswer: async (unpaidReason) => {
+        input.input.context.requireCapturedProfile();
+        await database.walletMeltFailureAnswers.put({ ...fact, unpaidReason });
+      },
     },
   };
   switch (operation.preview.method) {
@@ -925,11 +937,8 @@ async function runMeltProtocolWithSnapshot(
       return { state: "paid", change: result.proofs };
     }
     case "onchain": {
-      // The caller holds the wallet profile lock, so no other runner changes the fact now.
-      const database = input.input.context.database ?? db;
-      const seen = { scopeId: scope.scopeId, operationId: snapshot.record.operation.operationId };
       const pendingSeen =
-        (await database.walletMeltPendingSeen.get([seen.scopeId, seen.operationId])) !== undefined;
+        (await database.walletMeltPendingSeen.get([fact.scopeId, fact.operationId])) !== undefined;
       const result = await runDurableWalletOnchainMeltOperation({
         ...run,
         pendingSeen,
@@ -937,7 +946,7 @@ async function runMeltProtocolWithSnapshot(
           ...run.store,
           recordPendingSeen: async () => {
             input.input.context.requireCapturedProfile();
-            await database.walletMeltPendingSeen.put(seen);
+            await database.walletMeltPendingSeen.put(fact);
           },
         },
       });

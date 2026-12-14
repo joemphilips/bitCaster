@@ -705,7 +705,10 @@ export function prepareDurableCtfRangeRecoveredResult(input: {
   const custody = rangeProofOperationInput(operation)
   assertDurableCtfRangeCustodyAuthority(input.record, operation)
   try {
-    const observation = normalizeRecoveryObservation(input.observation)
+    const observation = withoutForeignRestoredPairs(
+      manifestMaterial(operation),
+      normalizeRecoveryObservation(input.observation),
+    )
     const decision = classifyDurableCtfRangeRecovery({
       record: input.record,
       operation,
@@ -825,13 +828,16 @@ export function classifyDurableCtfRangeRecovery(input: {
 }): DurableCtfRangeRecoveryDecision {
   const operation = decodeDurableCtfRangeOperation(input.operation)
   assertDurableCtfRangeCustodyAuthority(input.record, operation)
+  const material = manifestMaterial(operation)
   let observation: DurableCtfRangeRecoveryObservation
   try {
-    observation = normalizeRecoveryObservation(input.observation)
+    observation = withoutForeignRestoredPairs(
+      material,
+      normalizeRecoveryObservation(input.observation),
+    )
   } catch {
     return { kind: 'reconciling' }
   }
-  const material = manifestMaterial(operation)
   const query = buildCtfRangeRecoveryQuery(material)
   const expectedInputYs = operation.inputs.map(deriveInputY)
   let classification: ReturnType<typeof classifyCtfSettlementRecovery>
@@ -2504,6 +2510,35 @@ function normalizeRestoredOutput(value: SerializedBlindedMessage): SerializedBli
   requireUnsigned(amount.toString(), 'restored output amount', false)
   requireLowerHex(value.B_, 66, 'restored blinded message')
   return { id, amount, B_: value.B_ as string }
+}
+
+/**
+ * Set aside each restored pair whose keyset or amount differs from the
+ * manifest entry of its blinded message. The swap of this operation requests
+ * each entry with its manifest keyset and amount, and a mint signs a blinded
+ * message once. Such a pair is then the signature of another operation (output
+ * reuse), and the committed selection cannot hold it. A foreign pair with the
+ * manifest keyset and amount cannot be told apart, and it stays.
+ */
+function withoutForeignRestoredPairs<T extends DurableCtfRangeAllManifestRecovery>(
+  material: ReturnType<typeof manifestMaterial>,
+  recovery: T,
+): T {
+  const planned = new Map(
+    material.map(({ outputData }) => [outputData.blindedMessage.B_, outputData]),
+  )
+  const kept = recovery.restoredOutputs.flatMap((output, index) => {
+    const entry = planned.get(output.B_)?.blindedMessage
+    return entry !== undefined && (output.id !== entry.id || !output.amount.equals(entry.amount))
+      ? []
+      : [index]
+  })
+  if (kept.length === recovery.restoredOutputs.length) return recovery
+  return {
+    ...recovery,
+    restoredOutputs: kept.map((index) => recovery.restoredOutputs[index]!),
+    signatures: kept.map((index) => recovery.signatures[index]!),
+  }
 }
 
 function assertExactAllManifestQuery(

@@ -689,20 +689,22 @@ export class CtfRangeMintRecoveryAdapter {
     const restored = new Set<string>()
     const restoredOutputs: SerializedBlindedMessage[] = []
     const signatures: SerializedBlindedSignature[] = []
-    let foreign = false
+    let mismatched = false
     response.outputs.forEach((output, index) => {
       const signature = response.signatures[index]!
-      if (classifyRestoredPair(output, signature, expected, restored) === 'foreign') {
-        foreign = true
-        return
-      }
+      const pair = classifyRestoredPair(output, signature, expected, restored)
+      if (pair === 'mismatched') mismatched = true
+      if (pair !== 'exact') return
       restoredOutputs.push(output)
       signatures.push(signature)
     })
-    // A foreign signature is never a proof of this operation. Without it the
-    // restore is incomplete, so it cannot confirm, and the exact input states
-    // decide the result (ADR-037 reused-output exclusion, decision 13).
-    return { queriedOutputs, restoredOutputs, signatures, queryCompleted: !foreign }
+    // A reused pair is the output of another operation: this swap requested
+    // the blinded message with its manifest keyset and amount, and a mint signs
+    // it once. It is never a proof of this operation, and the query stays
+    // complete without it. A signature that differs from its own output is not
+    // explained, so the restore is incomplete and cannot confirm, and the exact
+    // input states decide the result (ADR-037 reused-output exclusion, decision 13).
+    return { queriedOutputs, restoredOutputs, signatures, queryCompleted: !mismatched }
   }
 
   async #loadBoundKeysets(record: DurableCustodyRecord): Promise<DurableCtfRangeKeysetResolver> {
@@ -905,7 +907,7 @@ function classifyRestoredPair(
   signature: SerializedBlindedSignature,
   expected: ReadonlyMap<string, SerializedBlindedMessage>,
   restored: Set<string>,
-): 'exact' | 'foreign' {
+): 'exact' | 'reused' | 'mismatched' {
   if (typeof output?.B_ !== 'string' || output.B_.length > 192 || restored.has(output.B_)) {
     throw new Error('range restore output is invalid')
   }
@@ -923,12 +925,12 @@ function classifyRestoredPair(
   }
   requireSupportedCashuKeysetId(signature.id)
   restored.add(output.B_)
-  return output.id === queried.id &&
-    boundedAmountEquals(output.amount, queried.amount) &&
-    signature.id === queried.id &&
-    boundedAmountEquals(signature.amount, queried.amount)
+  if (signature.id !== output.id || !boundedAmountEquals(signature.amount, output.amount)) {
+    return 'mismatched'
+  }
+  return output.id === queried.id && boundedAmountEquals(output.amount, queried.amount)
     ? 'exact'
-    : 'foreign'
+    : 'reused'
 }
 
 function assertProofState(
