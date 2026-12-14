@@ -49,6 +49,7 @@ import { refreshMintInfoWithoutActivating, userAddAndSelectMint } from "@/lib/wa
 import { rehydratePersistedNostrIdentity } from "@/lib/identityOps";
 import { useAssetMonitoringReporter } from "@/hooks/useAssetMonitoringReporter";
 import { useAccountBookmarkBackfill } from "@/hooks/useAccountBookmarkBackfill";
+import { usePushRegistrationSync } from "@/hooks/usePushRegistrationSync";
 import { useBrowserOracleRecovery } from "@/hooks/useBrowserOracleRecovery";
 import { useBrowserCtfRangeOrderRecovery } from "@/hooks/useBrowserCtfRangeOrderRecovery";
 import { useBrowserRecoveryIndex } from "@/hooks/useBrowserRecoveryIndex";
@@ -214,6 +215,7 @@ function AppRoutes() {
   });
   useAssetMonitoringReporter(nostrSignerReady && nostrSignerMode !== "none");
   useAccountBookmarkBackfill();
+  usePushRegistrationSync();
   // The backup is always on. It needs no account (ADR-034 recovery index amendment).
   useBrowserRecoveryIndex(walletMnemonic);
 
