@@ -25,6 +25,19 @@ export const PUSH_REGISTRATION_REFUSAL_CODES: ReadonlySet<string> = new Set([
 const HEX_64 = /^[0-9a-f]{64}$/
 // The engine accepts a condition ID of 1 to 128 hexadecimal characters in either case.
 const CONDITION_ID = /^[0-9A-Fa-f]{1,128}$/
+// A Record keeps the list complete: a new contract name fails the typecheck here.
+const SETTING_NAMES: Record<AccountSettingName, true> = {
+  autoBookmark: true,
+  showMarketTitles: true,
+  resolutionNotices: true,
+  creationNotices: true,
+}
+/** The account setting names (ADR-059 decision 8). */
+export const ACCOUNT_SETTING_NAMES = Object.keys(SETTING_NAMES) as readonly AccountSettingName[]
+export function isAccountSettingName(value: string): value is AccountSettingName {
+  return Object.hasOwn(SETTING_NAMES, value)
+}
+
 /** A condition ID that the account resources accept. */
 export function isAccountConditionId(value: string): boolean {
   return CONDITION_ID.test(value)

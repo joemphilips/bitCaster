@@ -181,7 +181,6 @@ function settingsState(nostr: Partial<SettingsState["nostr"]> = {}): SettingsSta
       language: "en",
       theme: "dark",
       appVersion: "test",
-      likedMarketCloseNotifications: false,
     },
     cashu: { mints: [] },
     nostr: {

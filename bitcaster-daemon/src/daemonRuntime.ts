@@ -336,6 +336,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
   marketWatch = createMarketWatch({ hub: marketHub, engine: engineClient })
   const likedMarketWatch = createLikedMarketWatch({
     marketWatch,
+    readBookmarks: (signal) => engineClient.listAccountBookmarks(signal),
     assertCanWatch: () => {
       if (!signerEnabled) throw new Error('Application signer is disconnected.')
     },

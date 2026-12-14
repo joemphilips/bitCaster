@@ -6,8 +6,6 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { test } from 'node:test'
 import { bootstrapFreshDaemonProfile } from '../../bitcaster-daemon/src/profileBootstrap.ts'
-import { createDaemonStateSqliteSession } from '../../bitcaster-daemon/src/stateSqlite.ts'
-import { readLocalNativeBookmarks } from '../../bitcaster-daemon/src/nativeBookmarks.ts'
 
 const execute = promisify(execFile)
 const CONDITION = 'ab'.repeat(32)
@@ -19,7 +17,7 @@ test('actual liked watch help/dry-run explain capture, refusal and restart seman
     assert.match(help, /--liked/)
     assert.match(help, /200/)
     assert.match(help, /Restart the watch after bookmark edits/)
-    assert.match(help, /never truncated/)
+    assert.match(help, /newest 200/)
     assert.deepEqual(
       JSON.parse((await f.run(['market', 'watch', '--liked', '--dry-run'])).stdout),
       {
@@ -37,7 +35,6 @@ test('actual liked watch help/dry-run explain capture, refusal and restart seman
       },
     )
     assert.deepEqual(await f.log(), [])
-    assert.deepEqual(await readLocalNativeBookmarks({ directory: f.directory }), [CONDITION])
   } finally {
     await f.close()
   }
@@ -64,7 +61,7 @@ test('actual liked watch refuses explicit-ID conflicts and missing selection bef
 })
 
 test('actual liked watch emits snapshots and one observed closure through real bearer-authenticated NDJSON', async () => {
-  const f = await fixture([CONDITION, CONDITION])
+  const f = await fixture([CONDITION])
   try {
     const events = lines((await f.run(['market', 'watch', '--liked'], 'frames')).stdout)
     assert.deepEqual(
@@ -94,7 +91,6 @@ test('actual liked watch emits snapshots and one observed closure through real b
     const log = await f.log()
     assert.equal(log.filter((entry) => entry.action === 'rpc').length, 1)
     assert.equal(log.filter((entry) => entry.action === 'released').length, 1)
-    assert.deepEqual(await readLocalNativeBookmarks({ directory: f.directory }), [CONDITION])
   } finally {
     await f.close()
   }
@@ -127,24 +123,23 @@ test('actual first closed snapshot is silent and an empty liked set completes wi
   }
 })
 
-test('actual excessive or invalid saved likes are explicitly refused; the complete saved set remains unchanged', async () => {
+test('actual liked watch above 200 bookmarks follows the newest 200 and names the count once', async () => {
   const many = Array.from({ length: 201 }, (_, index) => index.toString(16).padStart(64, '0'))
-  for (const ids of [many, ['invalid']]) {
-    const f = await fixture(ids)
-    try {
-      await assert.rejects(f.run(['market', 'watch', '--liked']), (error: unknown) => {
-        assert.equal((error as { code: number }).code, 1)
-        assert.match(
-          (error as { stderr: string }).stderr,
-          ids.length > 200 ? /at most 200.*unchanged/ : /invalid daemon watch command/,
-        )
-        return true
-      })
-      assert.deepEqual(await readLocalNativeBookmarks({ directory: f.directory }), ids)
-      assert.deepEqual(await f.log(), [])
-    } finally {
-      await f.close()
-    }
+  const f = await fixture(many)
+  try {
+    const events = lines((await f.run(['market', 'watch', '--liked'], 'selection')).stdout)
+    assert.deepEqual(events[0]!.data, {
+      conditionIds: many.slice(0, 200),
+      state: 'selected',
+      selection: 'captured-at-start',
+      restartAfterBookmarkEdit: true,
+      bookmarkCount: 201,
+      warning: 'The account has 201 bookmarks. This watch follows the newest 200.',
+    })
+    assert.equal(events.filter((event) => JSON.stringify(event).includes('warning')).length, 1)
+    assert.equal(events.at(-1)!.type, 'complete')
+  } finally {
+    await f.close()
   }
 })
 
@@ -178,7 +173,7 @@ test('built actual liked watch retains package wiring and authenticated closure 
 interface Frame {
   type: string
   event?: string
-  data?: { state?: string; market?: { state: string } }
+  data?: Record<string, unknown> & { state?: string; market?: { state: string } }
 }
 function lines(stdout: string): Frame[] {
   return stdout
@@ -199,14 +194,6 @@ async function fixture(ids: string[]) {
     walletSeedHex: '11'.repeat(64),
     nostrSecretKeyHex: '22'.repeat(32),
   })
-  await createDaemonStateSqliteSession(directory).transaction((db) =>
-    db
-      .prepare(
-        `INSERT INTO daemon_bookmark_preferences
-    (singleton,markets_json,sync_context,pending_local_edit,revision,last_event_time) VALUES(1,?,NULL,1,1,0)`,
-      )
-      .run(JSON.stringify(ids)),
-  )
   return {
     directory,
     run: (args: string[], mode = 'none', built = false) =>
@@ -227,6 +214,7 @@ async function fixture(ids: string[]) {
             NODE_NO_WARNINGS: '1',
             BITCASTER_TEST_LIKED_WATCH_MODE: mode,
             BITCASTER_TEST_LIKED_WATCH_LOG: logPath,
+            BITCASTER_TEST_LIKED_WATCH_BOOKMARKS: JSON.stringify(ids),
           },
           timeout: 10_000,
           maxBuffer: 128 * 1_024,

@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { ACCOUNT_BOOKMARKS_MAX, ACCOUNT_NOTICES_MAX } from '../src/accountData.ts'
+import {
+  ACCOUNT_BOOKMARKS_MAX,
+  ACCOUNT_NOTICES_MAX,
+  ACCOUNT_SETTING_NAMES,
+  isAccountSettingName,
+} from '../src/accountData.ts'
 import { BitcasterEngineClient, EngineClientError } from '../src/engineClient.ts'
 
 const ENGINE = 'https://engine.example'
@@ -281,4 +286,16 @@ test('a condition ID has the form that the engine accepts: 1 to 128 hexadecimal 
     [upper],
   )
   await assert.rejects(client.listAccountBookmarks(), /response is invalid/)
+})
+
+test('the account setting names are the four documented names', () => {
+  assert.deepEqual(ACCOUNT_SETTING_NAMES, [
+    'autoBookmark',
+    'showMarketTitles',
+    'resolutionNotices',
+    'creationNotices',
+  ])
+  assert.equal(isAccountSettingName('creationNotices'), true)
+  assert.equal(isAccountSettingName('bookmarks'), false)
+  assert.equal(isAccountSettingName('toString'), false)
 })

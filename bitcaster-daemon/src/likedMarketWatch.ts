@@ -1,11 +1,9 @@
-import { normalizeBookmarkMarkets } from '@bitcaster-market/client-sdk/bookmarks'
 import { awaitAbortable } from '@bitcaster-market/client-sdk/engineClient'
 import {
   didMarketTransitionToClosed,
   parseObservedMarketState,
   type ObservedMarketState,
 } from '@bitcaster-market/client-sdk/likedMarketClose'
-import { readLocalNativeBookmarks } from './nativeBookmarks.ts'
 import type { createMarketWatch } from './marketWatch.ts'
 import {
   DAEMON_MARKET_WATCH_CONDITIONS_MAX,
@@ -16,22 +14,20 @@ import {
 /** Adds liked selection and closure observations to the existing authenticated market stream. */
 export function createLikedMarketWatch(input: {
   readonly marketWatch: Pick<ReturnType<typeof createMarketWatch>, 'watch'>
-  readonly readBookmarks?: () => Promise<string[]>
+  /** The engine bookmarks of the account, newest first (ADR-059 decision 1). */
+  readonly readBookmarks: (signal: AbortSignal) => Promise<string[]>
   readonly assertCanWatch?: () => void
 }) {
   return {
     async *watch(signal: AbortSignal): AsyncGenerator<DaemonWatchEvent, void> {
       signal.throwIfAborted()
-      const ids = normalizeBookmarkMarkets(
-        await awaitAbortable((input.readBookmarks ?? readLocalNativeBookmarks)(), signal),
-      )
-      if (ids.length > DAEMON_MARKET_WATCH_CONDITIONS_MAX)
-        throw new Error(
-          'Liked market watch supports at most 200 saved condition IDs. The saved set is unchanged.',
-        )
+      // The bookmark list is account data, so its read needs the signer.
+      input.assertCanWatch?.()
+      const bookmarks = await awaitAbortable(input.readBookmarks(signal), signal)
+      // Automatic bookmarks can pass the watch bound. The watch follows the newest ones and says so.
+      const ids = bookmarks.slice(0, DAEMON_MARKET_WATCH_CONDITIONS_MAX)
       if (ids.length > 0)
         validateDaemonWatchCommand({ method: 'market.watch', params: { conditionIds: ids } })
-      if (ids.length > 0) input.assertCanWatch?.()
       signal.throwIfAborted()
       yield {
         type: 'event',
@@ -41,6 +37,10 @@ export function createLikedMarketWatch(input: {
           state: ids.length === 0 ? 'empty' : 'selected',
           selection: 'captured-at-start',
           restartAfterBookmarkEdit: true,
+          ...(bookmarks.length > ids.length && {
+            bookmarkCount: bookmarks.length,
+            warning: `The account has ${bookmarks.length} bookmarks. This watch follows the newest ${ids.length}.`,
+          }),
         },
       }
       if (ids.length === 0) return

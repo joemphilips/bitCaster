@@ -13,7 +13,6 @@ import { useSettingsStore } from "@/stores/settings";
 import { useLoginDialogStore } from "@/stores/loginDialog";
 import { useToastStore } from "@/stores/toast";
 import { detectMintCapabilities, getMintIconUrl } from "@/lib/mints";
-import { requestNotificationPermission } from "@/lib/webNotifications";
 import {
   cancelNostrLogin,
   prepareAccountRemoval,
@@ -142,7 +141,6 @@ export function SettingsPage() {
       language: settingsStore.language,
       theme: settingsStore.theme,
       appVersion: APP_VERSION,
-      likedMarketCloseNotifications: settingsStore.likedMarketCloseNotifications,
     },
     cashu: {
       mints: mintConfigs,
@@ -276,31 +274,6 @@ export function SettingsPage() {
     [settingsStore],
   );
 
-  // P22 Link G3 — enabling the opt-in requests browser notification permission.
-  // A denial keeps the opt-in OFF so the UI never claims an unusable state.
-  const handleLikedMarketCloseNotificationsChange = useCallback(
-    async (enabled: boolean): Promise<boolean> => {
-      if (!enabled) {
-        settingsStore.setLikedMarketCloseNotifications(false);
-        return false;
-      }
-      const permission = await requestNotificationPermission();
-      if (permission !== "granted") {
-        settingsStore.setLikedMarketCloseNotifications(false);
-        if (permission === "denied") {
-          useToastStore.getState().addToast({
-            type: "error",
-            message: "Notifications are blocked in your browser settings.",
-          });
-        }
-        return false;
-      }
-      settingsStore.setLikedMarketCloseNotifications(true);
-      return true;
-    },
-    [settingsStore],
-  );
-
   return (
     <>
       <DeferredSettings
@@ -317,7 +290,6 @@ export function SettingsPage() {
         }
         onCategoryToggle={settingsStore.setActiveCategory}
         onThemeChange={handleThemeChange}
-        onLikedMarketCloseNotificationsChange={handleLikedMarketCloseNotificationsChange}
         onTradeNotesChange={settingsStore.setTradeNotesEnabled}
         onProfileIndexerChange={settingsStore.setProfileIndexerEnabled}
         onAddMint={handleAddMint}

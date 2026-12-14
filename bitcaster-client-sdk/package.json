@@ -120,10 +120,6 @@
       "types": "./dist/marketCatalogueBatches.d.ts",
       "import": "./dist/marketCatalogueBatches.js"
     },
-    "./bookmarks": {
-      "types": "./dist/bookmarks.d.ts",
-      "import": "./dist/bookmarks.js"
-    },
     "./nip17PaymentRequest": {
       "types": "./dist/nip17PaymentRequest.d.ts",
       "import": "./dist/nip17PaymentRequest.js"

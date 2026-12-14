@@ -1,10 +1,7 @@
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MarketCatalogueEntry } from "@/lib/markets";
-import { useLikedMarketStateStore } from "@/lib/likedMarketClose";
 import { useBookmarkStore } from "@/stores/bookmarks";
-import { useNotificationsStore } from "@/stores/notifications";
-import { useLikedMarketCloseReconcile } from "../useLikedMarketCloseReconcile";
 import { useLikedMarkets, useLikedMarketsCache } from "../useLikedMarkets";
 
 // Engine catalogue bounds from the public contract: at most 100 IDs per
@@ -22,7 +19,7 @@ function conditionId(index: number): string {
 
 const bookmarkIds = Array.from({ length: BOOKMARK_COUNT }, (_, index) => conditionId(index));
 
-function catalogueEntry(id: string, state: "open" | "closed"): MarketCatalogueEntry {
+function catalogueEntry(id: string): MarketCatalogueEntry {
   return {
     conditionId: id,
     outcomes: ["YES", "NO"],
@@ -30,7 +27,7 @@ function catalogueEntry(id: string, state: "open" | "closed"): MarketCatalogueEn
     thumbnailUrl: null,
     creatorPubkey: null,
     deadline: "2030-12-31T23:59:59Z",
-    state,
+    state: "open",
     createdAt: "2026-01-01T00:00:00Z",
     volume24hSubunits: 0,
     volume30dSubunits: 0,
@@ -82,9 +79,7 @@ function stubEngineCatalogue(catalogue: ReadonlyMap<string, MarketCatalogueEntry
 beforeEach(() => {
   localStorage.clear();
   useBookmarkStore.setState({ markets: [...bookmarkIds] });
-  useLikedMarketStateStore.setState({ states: {} });
   useLikedMarketsCache.setState({ markets: null });
-  useNotificationsStore.setState({ items: [] });
 });
 
 afterEach(() => {
@@ -93,7 +88,7 @@ afterEach(() => {
 
 describe("liked markets beyond one engine catalogue page", () => {
   it("loads every one of 120 bookmarks in bookmark order", async () => {
-    stubEngineCatalogue(new Map(bookmarkIds.map((id) => [id, catalogueEntry(id, "open")])));
+    stubEngineCatalogue(new Map(bookmarkIds.map((id) => [id, catalogueEntry(id)])));
 
     const { result } = renderHook(() => useLikedMarkets());
     await waitFor(() => expect(result.current.loading).toBe(false));
@@ -101,33 +96,5 @@ describe("liked markets beyond one engine catalogue page", () => {
     expect(result.current.error).toBe(false);
     expect(result.current.markets.length).toBe(BOOKMARK_COUNT);
     expect(result.current.markets.map((market) => market.id)).toEqual(bookmarkIds);
-  });
-
-  it("lets the close reconcile see every one of 120 bookmarks", async () => {
-    // The user saw every bookmark open earlier. Every tenth bookmark has
-    // closed since, spread over the whole list.
-    useLikedMarketStateStore.setState({
-      states: Object.fromEntries(bookmarkIds.map((id) => [id, "open" as const])),
-    });
-    const closedIds = bookmarkIds.filter((_, index) => index % 10 === 9);
-    const closed = new Set(closedIds);
-    stubEngineCatalogue(
-      new Map(
-        bookmarkIds.map((id) => [id, catalogueEntry(id, closed.has(id) ? "closed" : "open")]),
-      ),
-    );
-
-    renderHook(() => useLikedMarketCloseReconcile());
-    // The reconcile adds its notices in one pass; the first notice marks
-    // that the pass has run.
-    await waitFor(() => expect(useNotificationsStore.getState().items.length).toBeGreaterThan(0));
-
-    const notices = useNotificationsStore.getState().items;
-    expect(notices.length).toBe(closedIds.length);
-    expect(notices.every((notice) => notice.kind === "market_closed")).toBe(true);
-    expect(notices.map((notice) => notice.conditionId).sort()).toEqual([...closedIds].sort());
-    const seen = useLikedMarketStateStore.getState().states;
-    expect(Object.keys(seen).length).toBe(BOOKMARK_COUNT);
-    expect(bookmarkIds.every((id) => seen[id] === (closed.has(id) ? "closed" : "open"))).toBe(true);
   });
 });

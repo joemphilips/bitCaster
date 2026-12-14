@@ -7,7 +7,7 @@ import { readSecrets, readSelectedDaemonSigner } from './secrets.ts'
 const require = createRequire(import.meta.url)
 
 /**
- * NIP-98 authorization with the selected signer, for the signed chat requests
+ * NIP-98 authorization with the selected signer, for the signed engine requests
  * of the CLI. A disconnected signer signs nothing.
  */
 export async function selectedSignerAuthorization(): Promise<
@@ -15,7 +15,7 @@ export async function selectedSignerAuthorization(): Promise<
 > {
   if (!(await readSelectedDaemonSigner()).enabled)
     throw new Error(
-      'Signer is disconnected. Connect the saved signer before a signed chat request.',
+      'Signer is disconnected. Connect the saved signer before a signed engine request.',
     )
   const secrets = await readSecrets()
   if (secrets === null) throw new Error('Application signer is not initialized.')

@@ -2,8 +2,11 @@ import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nip19 } from "nostr-tools";
 import { generateSecretKey } from "nostr-tools/pure";
+import { NDKPrivateKeySigner } from "@nostr-dev-kit/ndk";
 import { Settings } from "../Settings";
 import i18n from "@/i18n";
+import { getNdk } from "@/lib/nostr";
+import { useToastStore } from "@/stores/toast";
 import type { SettingsState } from "@/types/settings";
 
 function settingsState(overrides: Partial<SettingsState["nostr"]> = {}): SettingsState {
@@ -13,7 +16,6 @@ function settingsState(overrides: Partial<SettingsState["nostr"]> = {}): Setting
       language: "en",
       theme: "dark",
       appVersion: "test",
-      likedMarketCloseNotifications: false,
     },
     cashu: {
       mints: [],
@@ -307,56 +309,76 @@ describe("Settings wallet seed backup visibility", () => {
   });
 });
 
-describe("Settings liked-market close notifications opt-in (P22 Link G)", () => {
-  // jsdom has no Notification API by default; stub one so the toggle is not
-  // disabled as "unsupported".
+describe("Settings automatic bookmark (ADR-059 decision 8)", () => {
+  const changes: Array<{ method: string; path: string; body: unknown; signed: boolean }> = [];
   beforeEach(() => {
-    const ctor = vi.fn() as unknown as typeof Notification;
-    (ctor as unknown as { permission: NotificationPermission }).permission = "default";
-    vi.stubGlobal("Notification", ctor);
+    changes.length = 0;
+    useToastStore.setState({ toasts: [] });
+    getNdk().signer = new NDKPrivateKeySigner("11".repeat(32));
+    // The engine account settings resource of the REST contract.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+        const { pathname } = new URL(String(input));
+        if (pathname === "/api/v1/account/settings" && (init.method ?? "GET") === "GET")
+          return Response.json({
+            autoBookmark: false,
+            showMarketTitles: true,
+            resolutionNotices: true,
+            creationNotices: true,
+          });
+        changes.push({
+          method: init.method ?? "GET",
+          path: pathname,
+          body: JSON.parse(String(init.body)),
+          signed: new Headers(init.headers).get("authorization")?.startsWith("Nostr ") ?? false,
+        });
+        return new Response(null, { status: 204 });
+      }),
+    );
   });
   afterEach(() => {
+    getNdk().signer = undefined;
     vi.unstubAllGlobals();
   });
 
-  function generalSettings(likedMarketCloseNotifications: boolean): SettingsState {
-    const base = settingsState();
-    return {
-      ...base,
-      general: { ...base.general, likedMarketCloseNotifications },
-    };
-  }
-
-  it("reflects the opt-in OFF state on the toggle switch", () => {
-    render(<Settings activeCategory="general" settings={generalSettings(false)} />);
-    const toggle = screen.getByRole("switch", {
-      name: /notify when a liked market closes/i,
-    });
+  it("shows the account value after login and changes it on the engine", async () => {
+    render(<Settings activeCategory="general" settings={settingsState({ signerMode: "nsec" })} />);
+    const toggle = await screen.findByRole("switch", { name: "Bookmark markets I trade in" });
+    await waitFor(() => expect(toggle).toBeEnabled());
     expect(toggle).toHaveAttribute("aria-checked", "false");
+
+    fireEvent.click(toggle);
+
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "true"));
+    expect(changes).toEqual([
+      {
+        method: "PUT",
+        path: "/api/v1/account/settings/autoBookmark",
+        body: { enabled: true },
+        signed: true,
+      },
+    ]);
   });
 
-  it("reflects the opt-in ON state on the toggle switch", () => {
-    render(<Settings activeCategory="general" settings={generalSettings(true)} />);
-    const toggle = screen.getByRole("switch", {
-      name: /notify when a liked market closes/i,
-    });
-    expect(toggle).toHaveAttribute("aria-checked", "true");
-  });
-
-  it("invokes the change handler when toggled — the handler gates the SW permission request", async () => {
-    const calls: boolean[] = [];
-    render(
-      <Settings
-        activeCategory="general"
-        settings={generalSettings(false)}
-        onLikedMarketCloseNotificationsChange={(enabled) => {
-          calls.push(enabled);
-          return true;
-        }}
-      />,
+  it("shows no switch and names the failure when the engine read fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 503 })),
     );
-    fireEvent.click(screen.getByRole("switch", { name: /notify when a liked market closes/i }));
-    await waitFor(() => expect(calls).toEqual([true]));
+    render(<Settings activeCategory="general" settings={settingsState({ signerMode: "nsec" })} />);
+
+    await waitFor(() =>
+      expect(useToastStore.getState().toasts.map(({ message }) => message)).toEqual([
+        "Could not load the setting.",
+      ]),
+    );
+    expect(screen.queryByRole("switch", { name: "Bookmark markets I trade in" })).toBeNull();
+  });
+
+  it("has no switch without login", () => {
+    render(<Settings activeCategory="general" settings={settingsState()} />);
+    expect(screen.queryByRole("switch", { name: "Bookmark markets I trade in" })).toBeNull();
   });
 });
 

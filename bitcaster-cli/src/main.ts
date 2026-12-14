@@ -114,7 +114,7 @@ import {
   trustWrittenEngineUrl,
 } from './engineUrlTrust.ts'
 import { registerSignerCommands } from './signerCommands.ts'
-import { registerLikedMarketCommands } from './likedMarketCommands.ts'
+import { registerAccountCommands, registerLikedMarketCommands } from './accountCommands.ts'
 import { registerMarketChatCommands } from './marketChatCommands.ts'
 import {
   CONDITIONAL_KEYSET_FINAL_EXPIRY_WARNING_CODE,
@@ -367,10 +367,16 @@ function registerCommands(program: Command): void {
     })
 
   const market = registerMarketCommand(program)
-  registerLikedMarketCommands(market, {
+  const account = {
     isDryRun: () => globalDryRun,
-    engineUrl: () => globalEngineUrl,
-  })
+    publicEngineClient: () => directEngineClient(),
+    signedEngineClient,
+    printEngineResult: printPublicEngineResult,
+    throwUsage,
+    throwValidation,
+  }
+  registerLikedMarketCommands(market, account)
+  registerAccountCommands(program, account)
   registerMarketChatCommands(market, {
     isDryRun: () => globalDryRun,
     engineUrl: () => {
@@ -456,11 +462,13 @@ function registerMarketCommand(program: Command): Command {
 
   market
     .command('watch [conditionIds...]')
-    .description('Watch up to 200 explicit condition IDs or saved likes as bounded JSON lines.')
-    .option('--liked', 'Capture saved likes at watch start; restart after bookmark edits')
+    .description(
+      `Watch up to ${DAEMON_MARKET_WATCH_CONDITIONS_MAX} explicit condition IDs or the engine bookmarks as bounded JSON lines.`,
+    )
+    .option('--liked', 'Read the engine bookmarks at watch start; restart after bookmark edits')
     .addHelpText(
       'after',
-      '\nExamples:\n  bitcaster-cli market watch <condition-id> <condition-id>\n  bitcaster-cli market watch --liked\n\nSaved likes are captured at watch start. Restart the watch after bookmark edits. More than 200 likes are refused, never truncated.',
+      `\nExamples:\n  bitcaster-cli market watch <condition-id> <condition-id>\n  bitcaster-cli market watch --liked\n\nThe bookmarks are read at watch start. Restart the watch after bookmark edits. Above ${DAEMON_MARKET_WATCH_CONDITIONS_MAX} bookmarks, the watch follows the newest ${DAEMON_MARKET_WATCH_CONDITIONS_MAX} and its first line names the count.`,
     )
     .action(async (conditionIds: string[], options: { liked?: boolean }) => {
       if (options.liked && conditionIds.length > 0)
@@ -474,17 +482,6 @@ function registerMarketCommand(program: Command): Command {
       if (globalDryRun) {
         printDryRun(command.method, command.params)
         return
-      }
-      if (options.liked) {
-        const { readLocalNativeBookmarks } =
-          await import('@bitcaster-market/daemon/nativeBookmarks')
-        const saved = await readLocalNativeBookmarks()
-        if (saved.length > DAEMON_MARKET_WATCH_CONDITIONS_MAX)
-          throw new Error(
-            'Liked market watch supports at most 200 saved condition IDs. The saved set is unchanged.',
-          )
-        if (saved.length > 0)
-          validateDaemonWatchCommand({ method: 'market.watch', params: { conditionIds: saved } })
       }
       const controller = new AbortController()
       const cancel = () => controller.abort()
@@ -3743,6 +3740,17 @@ async function fetchMarketShowFromEngine(conditionId: string): Promise<unknown> 
 
 async function fetchOrderBookFromEngine(marketId: string): Promise<unknown> {
   return directEngineClient().getOrderBook(marketId)
+}
+
+/** An engine client that signs with the selected signer, after the engine URL checks. */
+async function signedEngineClient(purpose: string): Promise<BitcasterEngineClient> {
+  if (globalEngineUrl === undefined)
+    throwUsage(
+      `${purpose} requires an engine URL. Run bitcaster-cli config set --engine-url <url>.`,
+    )
+  await ensureTrustedAuthedEngineUrl(purpose)
+  const { selectedSignerAuthorization } = await import('@bitcaster-market/daemon/nativeMarketChat')
+  return directEngineClient(await selectedSignerAuthorization())
 }
 
 function directEngineClient(

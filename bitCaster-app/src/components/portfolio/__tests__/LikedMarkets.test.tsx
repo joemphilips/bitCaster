@@ -142,7 +142,7 @@ describe("LikedMarkets (P5.1)", () => {
 
     const scroller = await screen.findByTestId("liked-markets-scroller");
     expect(scroller).toHaveAttribute("role", "list");
-    expect(scroller).toHaveAccessibleName("Liked Markets");
+    expect(scroller).toHaveAccessibleName("Bookmarks");
     expect(screen.getAllByRole("listitem")).toHaveLength(2);
     expect(scroller.className).toContain("scrollbar-hide");
     expect(scroller.style.scrollbarWidth).toBe("none");

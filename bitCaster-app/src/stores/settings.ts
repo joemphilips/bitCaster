@@ -62,15 +62,6 @@ interface SettingsStoreState {
   nsecSecret: string | null;
 
   /**
-   * Opt-in for client-side Web Notifications when a bookmarked ("liked")
-   * market closes (P22 Link G). Purely local — there is no server-stored push
-   * subscription (that would leak the private bookmark set and require the
-   * engine to hold authoritative per-user state — P08). When enabled, the app
-   * fires an in-browser `Notification` on a detected open→closed transition.
-   */
-  likedMarketCloseNotifications: boolean;
-
-  /**
    * Profile pages read follower counts and the first activity date from an
    * optional indexer (ADR-028 amendment 2026-11-02). The indexer sees which
    * profiles the user opens. The default is on; the user can turn it off.
@@ -110,7 +101,6 @@ interface SettingsStoreState {
   confirmNostrIdentity: (publicKey: string) => void;
   setSignerBackupState: (state: SecretBackupState) => void;
   setProfile: (profile: NostrProfile | null, status: NostrProfileFetchStatus) => void;
-  setLikedMarketCloseNotifications: (enabled: boolean) => void;
   setProfileIndexerEnabled: (enabled: boolean) => void;
   setTradeNotesEnabled: (enabled: boolean) => void;
   dismissWalletRestoreNotice: () => void;
@@ -166,7 +156,6 @@ export const { useSettingsStore, clearSignerSession } = createSettingsStore(
       nostrProfileFetchStatus: "idle",
       relays: DEFAULT_RELAYS,
       nsecSecret: null,
-      likedMarketCloseNotifications: false,
       profileIndexerEnabled: true,
       tradeNotesEnabled: true,
       walletRestoreNoticeDismissed: false,
@@ -209,8 +198,6 @@ export const { useSettingsStore, clearSignerSession } = createSettingsStore(
           nostrProfile: profile ? { ...profile, nip05verified: false } : null,
           nostrProfileFetchStatus: status,
         }),
-      setLikedMarketCloseNotifications: (enabled) =>
-        set({ likedMarketCloseNotifications: enabled }),
       setProfileIndexerEnabled: (enabled) => set({ profileIndexerEnabled: enabled }),
       setTradeNotesEnabled: (tradeNotesEnabled) => {
         tradeNotesWrite = tradeNotesEnabled;
@@ -263,7 +250,6 @@ export const { useSettingsStore, clearSignerSession } = createSettingsStore(
         // Persist the decrypted nsec so the NDK signer can be rehydrated on
         // reload. Same localStorage surface as the BIP-39 mnemonic.
         nsecSecret: state.nsecSecret,
-        likedMarketCloseNotifications: state.likedMarketCloseNotifications,
         profileIndexerEnabled: state.profileIndexerEnabled,
         tradeNotesEnabled: tradeNotesWrite ?? storedTradeNotesEnabled(),
         walletRestoreNoticeDismissed: state.walletRestoreNoticeDismissed,

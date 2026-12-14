@@ -286,7 +286,7 @@ export function MarketCard({
 
   const handleBookmark = (e: React.MouseEvent) => {
     e.stopPropagation();
-    toggleBookmark(market.id);
+    void toggleBookmark(market.id);
   };
 
   const renderAwaitingResolutionView = () => (
@@ -476,7 +476,7 @@ export function MarketCard({
             className={`flex items-center cursor-pointer transition-colors ${
               isBookmarked ? "text-rose-500" : "hover:text-rose-500"
             }`}
-            title={isBookmarked ? "Remove bookmark" : "Bookmark"}
+            title={isBookmarked ? t("market.removeBookmark") : t("market.bookmark")}
             aria-pressed={isBookmarked}
           >
             <Heart className="w-3.5 h-3.5" fill={isBookmarked ? "currentColor" : "none"} />

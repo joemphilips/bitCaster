@@ -102,7 +102,6 @@ export * from './paymentRequest.ts'
 export * from './nip17PaymentRequest.ts'
 export * from './nostrSignerKey.ts'
 export * from './nostrProfile.ts'
-export * from './bookmarks.ts'
 export * from './likedMarketClose.ts'
 export * from './nostrMediaUpload.ts'
 
