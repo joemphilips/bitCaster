@@ -13,6 +13,7 @@ import {
   deriveKeysetId,
   getEncodedTokenV4,
   hashToCurve,
+  MintOperationError,
   pointFromHex,
   type Proof,
 } from "@cashu/cashu-ts";
@@ -61,6 +62,13 @@ import {
 } from "../../stores/browser-proof-backup-authority";
 import { claimBrowserParticipationScoreDeliveryPointer } from "../browserParticipationScoreDeliveryPointer";
 import { bindBrowserOutgoingCounterPreparation } from "../browserOutgoingCounterPreparation";
+
+const counterScan = vi.hoisted(() => ({ advance: vi.fn(async () => {}), readIndex: vi.fn() }));
+vi.mock("../cashu", () => ({ advanceWalletKeysetCounterPastMint: counterScan.advance }));
+vi.mock("../browserRecoveryIndex", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../browserRecoveryIndex")>()),
+  readBrowserRecoveryIndexAfterMintRefusal: counterScan.readIndex,
+}));
 
 const MINT = "https://mint.example";
 const SCOPE = "wallet-scope";
@@ -1198,6 +1206,84 @@ describe("browser durable outgoing Cashu store", () => {
     expect(restarted.completeSwap).toHaveBeenCalledOnce();
   });
 
+  it("releases the inputs of a send that the mint refused and marks it refused (ADR-036)", async () => {
+    counterScan.advance.mockClear();
+    const fixture = await executionFixture(undefined, false, 0, "msat");
+    const refusal = refusedSendWallet(fixture, "UNSPENT");
+
+    const refused = await executeBrowserDurableOutgoingCashuTransfer({
+      ...fixture.input,
+      wallet: refusal.wallet,
+    });
+
+    expect(refused.deliveryState).toBe("refused");
+    expect(refusal.restore).toHaveBeenCalledOnce();
+    const input = await fixture.database.custodyProofs.get([
+      fixture.scope.scopeId,
+      fixture.inputProofId,
+    ]);
+    expect(input?.selectability).toBe("selectable");
+    expect(input?.reservationOperationId).toBeNull();
+    expect((await fixture.database.custodyOperations.toArray())[0]?.record.operation.state).toBe(
+      "aborted",
+    );
+    const row = await fixture.database.outgoingCashuTransfers.get([
+      fixture.scope.scopeId,
+      "execute",
+    ]);
+    expect(row?.transfer.deliveryState).toBe("refused");
+    expect(row?.localAuthorityState).toBe("terminal");
+    // ADR-033: read the index, then scan the counters of the refused output keyset.
+    expect(counterScan.readIndex).toHaveBeenCalledWith(fixture.scope.scopeId, 11003);
+    expect(counterScan.advance).toHaveBeenCalledExactlyOnceWith({
+      scopeId: fixture.scope.scopeId,
+      mintUrl: MINT,
+      unit: "msat",
+      keyset: expect.objectContaining({
+        id: MARKET_KEYSET_ID,
+        canonicalMintUrl: MINT,
+        active: true,
+      }),
+    });
+    expect(await fixture.database.outgoingCashuTransferAdmissions.count()).toBe(0);
+    // A refused send is terminal. Recovery sends nothing to the mint again.
+    const recovered = await recoverBrowserDurableOutgoingCashuTransfer({
+      transferId: "execute",
+      wallet: refusal.wallet,
+      restoreExactOutputs: fixture.restoreExactOutputs,
+      context: fixture.context,
+    });
+    expect(recovered?.deliveryState).toBe("refused");
+    expect(refusal.wallet.completeSwap).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["a PENDING input", "PENDING", new MintOperationError(11003, "outputs already signed")],
+    ["an unknown input state", "UNKNOWN", new MintOperationError(11008, "outputs already signed")],
+    ["a transport error", "UNSPENT", new TypeError("fetch failed")],
+    ["another refusal code", "UNSPENT", new MintOperationError(12002, "keyset inactive")],
+  ])("keeps the inputs of a refused send locked after %s", async (_name, state, error) => {
+    counterScan.advance.mockClear();
+    const fixture = await executionFixture(undefined, false, 0, "msat");
+    const refusal = refusedSendWallet(fixture, state, error);
+
+    await expect(
+      executeBrowserDurableOutgoingCashuTransfer({ ...fixture.input, wallet: refusal.wallet }),
+    ).rejects.toBe(error);
+
+    expect(
+      (await fixture.database.custodyProofs.get([fixture.scope.scopeId, fixture.inputProofId]))
+        ?.selectability,
+    ).toBe("locked");
+    expect(
+      (await fixture.database.outgoingCashuTransfers.get([fixture.scope.scopeId, "execute"]))
+        ?.transfer.deliveryState,
+    ).toBe("prepared");
+    // ADR-033: a refusal 11003 or 11008 scans the counters, also when the lock stays.
+    const outputReuse = error instanceof MintOperationError && [11003, 11008].includes(error.code);
+    expect(counterScan.advance).toHaveBeenCalledTimes(outputReuse ? 1 : 0);
+  });
+
   it("fences a transfer to its originating browser profile scope", async () => {
     const fixture = await executionFixture();
     await executeBrowserDurableOutgoingCashuTransfer(fixture.input);
@@ -1627,20 +1713,22 @@ async function executionFixture(
   injectFault?: "before-commit" | "after-commit",
   includeKeep = false,
   keepCount = includeKeep ? 1 : 0,
+  unit: "sat" | "msat" = "sat",
 ) {
   const database = createDatabase();
   const seed = new Uint8Array(64).fill(3);
   const scope = browserWalletScope(seed);
-  const operation = executionOperation(keepCount, seed);
+  const operation = executionOperation(keepCount, seed, unit);
   bindTestOutgoingOperation(operation, 1);
   const inputProof = operation.preview.inputs[0]!;
-  const inputProofId = await addInputProof(database, scope.scopeId, inputProof);
+  const inputProofId = await addInputProof(database, scope.scopeId, inputProof, unit);
   const preview = hydrateDurableWalletSendPreview(operation);
-  const sendProof = proofForOutput(preview.sendOutputs![0]!);
+  const keysetId = operation.preview.keysetId;
+  const sendProof = proofForOutput(preview.sendOutputs![0]!, keysetId);
   const keepOutputs = preview.keepOutputs ?? [];
   if (keepOutputs.length !== keepCount) throw new Error("keep fixture outputs are invalid");
-  const keepProofs = keepOutputs.map((output) => proofForOutput(output));
-  const wallet = walletFor(sendProof, keepProofs);
+  const keepProofs = keepOutputs.map((output) => proofForOutput(output, keysetId));
+  const wallet = walletFor(sendProof, keepProofs, 0, keysetId, KEYS, unit);
   const prepareWalletSendOperation = vi.fn(async () => operation);
   const preflightFundedAsset = vi.fn(async () => undefined);
   const restoreExactOutputs = vi.fn();
@@ -1660,6 +1748,7 @@ async function executionFixture(
     database,
     scope,
     operation,
+    keysetId,
     inputProofId,
     sendProof,
     keepProofs,
@@ -1672,7 +1761,7 @@ async function executionFixture(
       transfer: {
         transferId: "execute",
         mintUrl: MINT,
-        unit: "sat",
+        unit,
         requestedAmount: "1",
         deliveryIntent: {
           policy: "bearer-spend-classification" as const,
@@ -1983,19 +2072,20 @@ async function feeAwarePassthroughFixture() {
   };
 }
 
-function executionOperation(keepCount: number, seed: Uint8Array) {
-  const sendOutput = OutputData.createSingleDeterministicData(1, seed, 1, KEYSET_ID);
+function executionOperation(keepCount: number, seed: Uint8Array, unit: "sat" | "msat" = "sat") {
+  const keysetId = unit === "msat" ? MARKET_KEYSET_ID : KEYSET_ID;
+  const sendOutput = OutputData.createSingleDeterministicData(1, seed, 1, keysetId);
   return serializeDurableWalletSendOperation({
     operationId: "wallet-send:execute",
     mintUrl: MINT,
-    unit: "sat",
+    unit,
     preview: {
       amount: Amount.from(keepCount + 1),
       fees: Amount.zero(),
-      keysetId: KEYSET_ID,
+      keysetId: keysetId,
       inputs: [
         {
-          id: KEYSET_ID,
+          id: keysetId,
           amount: Amount.from(keepCount + 1),
           secret: "input-execute",
           C: "02" + "1".repeat(64),
@@ -2003,7 +2093,7 @@ function executionOperation(keepCount: number, seed: Uint8Array) {
       ],
       sendOutputs: [sendOutput],
       keepOutputs: Array.from({ length: keepCount }, (_, index) =>
-        OutputData.createSingleDeterministicData(1, seed, index + 2, KEYSET_ID),
+        OutputData.createSingleDeterministicData(1, seed, index + 2, keysetId),
       ),
       unselectedProofs: [],
     },
@@ -2076,6 +2166,7 @@ function walletFor(
   fee = 0,
   keysetId = KEYSET_ID,
   keys = KEYS,
+  unit = "sat",
 ) {
   return {
     completeSwap: vi.fn(async () => ({
@@ -2085,12 +2176,35 @@ function walletFor(
     checkProofsStates: vi.fn(),
     getKeyset: vi.fn(() => ({
       id: keysetId,
-      unit: "sat",
+      unit,
       keys,
       fee,
       verify: () => true,
     })),
   };
+}
+
+/** A wallet whose mint refuses the exact swap, signed the planned output, and reads `state`. */
+function refusedSendWallet(
+  fixture: Awaited<ReturnType<typeof executionFixture>>,
+  state: string,
+  error: unknown = new MintOperationError(11003, "outputs already signed"),
+) {
+  const [output] = hydrateDurableWalletSendPreview(fixture.operation).sendOutputs!;
+  const restore = vi.fn(async () => ({
+    outputs: [{ ...output!.blindedMessage, amount: Number(output!.blindedMessage.amount) }],
+    signatures: [signatureForOutput(output!, fixture.keysetId)],
+  }));
+  const wallet = { ...fixture.wallet, mint: { restore } };
+  wallet.completeSwap.mockRejectedValueOnce(error);
+  wallet.checkProofsStates.mockResolvedValue([
+    {
+      Y: hashToCurve(new TextEncoder().encode("input-execute")).toHex(true),
+      state,
+      witness: null,
+    },
+  ]);
+  return { wallet, restore };
 }
 
 function signatureForOutput(output: OutputData, keysetId = KEYSET_ID) {

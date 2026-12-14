@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { isDeepStrictEqual } from 'node:util'
 import {
+  DURABLE_CUSTODY_RECORD_BYTES_MAX,
   DURABLE_CUSTODY_RECOVERY_PAGE_LIMIT_MAX,
   DURABLE_CUSTODY_TRANSACTION_OPERATION_LIMIT_MAX,
   applyDurableCustodyTransaction,
@@ -44,6 +45,7 @@ function scope() {
 function intent(
   semanticKind: 'wallet-send' | 'ctf-range-refund' = 'wallet-send',
   stage: 'send' | 'ctf-range-refund' = 'send',
+  extraInputs = 0,
 ): DurableCustodyRecord {
   const walletScope = scope()
   const facts = createDurableProofOperationFacts({
@@ -80,6 +82,10 @@ function intent(
     keysetId: 'keyset-1',
     secret: 'proof-secret',
   })
+  const inputIds = [
+    proofId,
+    ...Array.from({ length: extraInputs }, (_, index) => inputProofId(index + 1)),
+  ]
   const requestFingerprint = deriveDurableCustodyArtifactFingerprint({
     operation: 'wallet-operation-1',
   })
@@ -103,10 +109,10 @@ function intent(
     reservation: {
       reservationId: 'reservation-1',
       parentReservationId: null,
-      inputs: [{ proofId, keysetId: 'keyset-1', curve: 'secp256k1' }],
+      inputs: inputIds.map((id) => ({ proofId: id, keysetId: 'keyset-1', curve: 'secp256k1' })),
     },
     proofLineage: {
-      predecessorProofIds: [proofId],
+      predecessorProofIds: inputIds,
       successorProofIds: [successorProofId],
       successorAdmissionMode: 'exact',
     },
@@ -114,7 +120,7 @@ function intent(
       requestId: 'request-1',
       requestFingerprint,
       payloadHandle: `request:${requestFingerprint}`,
-      inputProofIds: [proofId],
+      inputProofIds: inputIds,
       outputPlanFingerprint: outputFingerprint,
       method: 'POST',
       path: '/v1/swap',
@@ -1104,3 +1110,91 @@ test('recovery page helper enforces the 256-record bound', async () => {
     /page limit/,
   )
 })
+
+test('ADR-033: an older record above 64 KiB takes new states until its operation is terminal', () => {
+  const oversized = olderOversizedIntent()
+  assert.ok(recordBytes(oversized) > DURABLE_CUSTODY_RECORD_BYTES_MAX)
+  assert.equal(decodeDurableCustodyRecord(oversized).operation.reservation.inputs.length, 256)
+  const scopeState = claimDurableCustodyScope(
+    {
+      schemaVersion: 1,
+      scope: oversized.scope,
+      fencingEpoch: 0,
+      owner: null,
+      effectiveClock: { highWaterMarkMs: 0 },
+    },
+    { incarnationId: 'process-1', observedAtMs: 1, leaseExpiresAtMs: 100 },
+  )
+  const authorization = { incarnationId: 'process-1', fencingEpoch: 1, observedAtMs: 2 }
+  const attempted = reduceDurableCustodyState(
+    { scopeState, operation: oversized },
+    { kind: 'mark-transport-attempted', authorization, expectedRevision: 0 },
+  )
+  const released = reduceDurableCustodyState(attempted, {
+    kind: 'release-unspent-reservation',
+    authorization,
+    expectedRevision: 1,
+  })
+  assert.equal(released.operation.operation.state, 'aborted')
+  assert.ok(recordBytes(released.operation) > DURABLE_CUSTODY_RECORD_BYTES_MAX)
+  assert.equal(classifyDurableCustodyActiveWork(released.operation), 'none')
+})
+
+test('ADR-033: a new record above 64 KiB is refused', () => {
+  assert.throws(() => intent('wallet-send', 'send', 255), /custody record byte limit exceeded/)
+  const oversized = olderOversizedIntent()
+  let saved = 0
+  const transaction = {
+    getScopeState: () => ({
+      schemaVersion: 1,
+      scope: oversized.scope,
+      fencingEpoch: 1,
+      owner: { incarnationId: 'process-1', leaseExpiresAtMs: 100 },
+      effectiveClock: { highWaterMarkMs: 0 },
+    }),
+    getOperation: () => null,
+    putOperation: () => {
+      saved += 1
+    },
+  } as unknown as DurableCustodyTransaction
+  const selection = {
+    scope: oversized.scope,
+    owner: { incarnationId: 'process-1', fencingEpoch: 1, observedAtMs: 1 },
+    operationRows: [{ operationId: oversized.operation.operationId, expectedRevision: null }],
+  }
+  assert.throws(
+    () =>
+      applyDurableCustodyTransaction(transaction, selection, (selected) =>
+        selected.putOperation({ record: oversized, expectedRevision: null }),
+      ),
+    /custody record byte limit exceeded/,
+  )
+  assert.equal(saved, 0)
+})
+
+function recordBytes(record: DurableCustodyRecord): number {
+  return encodeBoundedDurableArtifact(record, 4 * DURABLE_CUSTODY_RECORD_BYTES_MAX).byteLength
+}
+
+/** An older client wrote this record before the 64 KiB limit applied to it. */
+function olderOversizedIntent(): DurableCustodyRecord {
+  const record = structuredClone(intent())
+  const { operation } = record
+  for (let index = 1; index < 256; index += 1) {
+    const proofId = inputProofId(index)
+    operation.reservation.inputs.push({ proofId, keysetId: 'keyset-1', curve: 'secp256k1' })
+    operation.proofStorage.lineage.predecessorProofIds.push(proofId)
+    operation.exactRequest.inputProofIds.push(proofId)
+  }
+  return record
+}
+
+function inputProofId(index: number): string {
+  return deriveDurableCustodyProofId({
+    scopeId: scope().scopeId,
+    normalizedMint: MINT,
+    unit: UNIT,
+    keysetId: 'keyset-1',
+    secret: `proof-secret-${index}`,
+  })
+}

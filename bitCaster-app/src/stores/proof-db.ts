@@ -469,6 +469,7 @@ function browserOutgoingMintRecoveryState(
     case "bearer-partial":
     case "reclaim-prepared":
     case "reclaimed":
+    case "refused":
       return "complete";
     default:
       return assertNever(transfer.deliveryState);
@@ -487,6 +488,7 @@ function browserOutgoingLocalAuthorityState(
     case "recipient-acknowledged":
     case "bearer-spent":
     case "reclaimed":
+    case "refused":
       return "terminal";
     default:
       return assertNever(transfer.deliveryState);

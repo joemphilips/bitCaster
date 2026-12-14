@@ -542,6 +542,10 @@ export async function sendWalletToken(
               createWallet(mintUrl, secrets, deps, 'sat', 'msat', undefined, source),
           })
         : await coordinator.recover({ transfer: existing, amountMsat, mintUrl, wallet })
+    if (transfer.deliveryState === 'refused') {
+      // ADR-036: the inputs are free again. Another client of this seed signed these outputs.
+      throw new Error('the mint refused this send; the funds are back in the wallet')
+    }
     if (transfer.token === null) throw new Error('durable outgoing Cashu token admission is absent')
     return {
       operationId: transfer.walletSendOperation.operationId,

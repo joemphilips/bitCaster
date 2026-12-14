@@ -63,7 +63,7 @@ export async function executeBrowserBearerWithdrawal(input: {
   context.requireCapturedProfile();
   const transferId = `${BEARER_WITHDRAWAL_TRANSFER_PREFIX}${crypto.randomUUID()}`;
   const keepLocators: Array<DurableWalletProofDerivationLocator | null> = [];
-  return executeBrowserDurableOutgoingCashuTransfer({
+  const transfer = await executeBrowserDurableOutgoingCashuTransfer({
     reuseTransferId: true,
     transfer: {
       transferId,
@@ -119,6 +119,10 @@ export async function executeBrowserBearerWithdrawal(input: {
       }),
     context,
   });
+  // ADR-036: the mint refused outputs that it already signed, and the inputs are free again.
+  if (transfer.deliveryState === "refused")
+    throw new WalletUserError("wallet.usedInAnotherBrowser");
+  return transfer;
 }
 
 async function preflightBearerAsset(input: {
@@ -181,7 +185,7 @@ export async function resumeBrowserBearerWithdrawal(
   try {
     const wallet = await getWalletForUnit(mintUrl, "msat");
     context.requireCapturedProfile();
-    return await recoverBrowserDurableOutgoingCashuTransfer({
+    const recovered = await recoverBrowserDurableOutgoingCashuTransfer({
       transferId: transfer.transferId,
       wallet,
       restoreExactOutputs: (restore) =>
@@ -192,6 +196,8 @@ export async function resumeBrowserBearerWithdrawal(
         }),
       context,
     });
+    // A refused send has no token, and its inputs are free again.
+    return recovered?.deliveryState === "refused" ? null : recovered;
   } catch (error) {
     if (isMintUnavailableError(error)) throw error;
     console.warn("An interrupted bearer withdrawal did not finish", error);

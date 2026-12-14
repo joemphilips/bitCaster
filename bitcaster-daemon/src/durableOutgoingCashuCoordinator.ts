@@ -10,7 +10,7 @@ import {
 } from './speculativeWalletReceivePreparation.ts'
 import { commitDaemonCounterTranscript, DaemonCounterSnapshotConflictError } from './state.ts'
 import { randomUUID } from 'node:crypto'
-import { getEncodedTokenV4, type Proof, type SwapPreview } from '@cashu/cashu-ts'
+import { getEncodedTokenV4, Mint, type Proof, type SwapPreview } from '@cashu/cashu-ts'
 import { prepareOutgoingCashuSwap } from '@bitcaster-market/client-sdk/deterministicOutgoingCashuPreparation'
 import {
   applyDurableCustodyTransaction,
@@ -99,6 +99,7 @@ import {
   prepareProofOperationWithExactReservationFromDatabase,
   readDaemonProofOperationFromDatabase,
   readSpendableWalletProofsFenced,
+  releasePreparedProofReservationFromDatabase,
   CustodyRepairRequiredError,
   type SpendableWalletProofs,
   type StoredOutputData,
@@ -137,6 +138,8 @@ class ReclaimBindingAbsentError extends Error {}
 const TOKEN_BYTES_LIMIT = 61_440
 const TOKEN_PROOF_LIMIT = 512
 const RECOVERY_TRANSFER_PAGE_LIMIT = 8
+/** The last queued run of each prepared send in this process, for all coordinator instances. */
+const sendRuns = new Map<string, Promise<void>>()
 
 /** Fenced SQLite coordinator for an exact durable ordinary Cashu send. */
 export class DaemonDurableOutgoingCashuCoordinator {
@@ -1836,6 +1839,34 @@ export class DaemonDurableOutgoingCashuCoordinator {
     wallet: CashuWalletLike,
     mode: 'execute' | 'recover',
   ): Promise<DurableOutgoingCashuTransfer> {
+    // Commands and wake paths can run one send at the same time. Run them one after another,
+    // and continue from the stored transfer, which an earlier run can have settled (ADR-036).
+    const key = `${this.#getFence().scopeId}\u0000${transfer.walletSendOperation.operationId}`
+    const run = (sendRuns.get(key) ?? Promise.resolve()).then(async () => {
+      const stored = await this.loadTransfer(transfer.transferId)
+      if (stored === null) throw new Error('durable outgoing Cashu transfer is missing')
+      const same =
+        deriveDurableCustodyArtifactFingerprint(stored) ===
+        deriveDurableCustodyArtifactFingerprint(transfer)
+      return this.#runExact(stored, wallet, same ? mode : 'recover')
+    })
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    sendRuns.set(key, tail)
+    try {
+      return await run
+    } finally {
+      if (sendRuns.get(key) === tail) sendRuns.delete(key)
+    }
+  }
+
+  async #runExact(
+    transfer: DurableOutgoingCashuTransfer,
+    wallet: CashuWalletLike,
+    mode: 'execute' | 'recover',
+  ): Promise<DurableOutgoingCashuTransfer> {
     if (!wallet.completeSwap || !wallet.checkProofsStates) {
       throw new Error('cashu wallet does not support durable send recovery')
     }
@@ -1875,6 +1906,73 @@ export class DaemonDurableOutgoingCashuCoordinator {
           throw new Error('durable outgoing Cashu post-mint boundary was bypassed')
         },
       },
+      refusal: {
+        mint: this.#deps.createCashuMint?.(transfer.mintUrl) ?? new Mint(transfer.mintUrl),
+        releaseRefused: async (refusal) => this.#releaseRefused(refusal),
+      },
+    })
+  }
+
+  /** ADR-036: release the exact input reservation and store the refused transfer in one commit. */
+  async #releaseRefused(input: {
+    readonly prepared: DurableOutgoingCashuTransfer
+    readonly refused: DurableOutgoingCashuTransfer
+  }): Promise<DurableOutgoingCashuTransfer> {
+    const fence = this.#getFence()
+    const observedAtMs = this.#now()
+    return withDurableCustodyUnitOfWork(this.#storage, fence, observedAtMs, (database) => {
+      const outgoing = new DurableOutgoingCashuSqliteStore(database)
+      const stored = outgoing.get(fence.scopeId, input.prepared.transferId)
+      if (stored === null || stored.custodyOperationId.length === 0) {
+        throw new Error('durable outgoing Cashu transfer is missing')
+      }
+      assertExactTransfer(stored.transfer, input.prepared)
+      const record = new DurableCustodySqliteStore(database).getOperation(stored.custodyOperationId)
+      if (record === null) throw new Error('durable outgoing custody operation is missing')
+      const authorization = owner(fence, observedAtMs)
+      const transaction = new DurableCustodyTransactionSqlite(
+        database,
+        fence.scopeId,
+        observedAtMs,
+        [record],
+      )
+      applyDurableCustodyTransaction(
+        transaction,
+        selection(record, authorization, record.revision),
+        (selected) =>
+          selected.transitionOperation({
+            operationId: record.operation.operationId,
+            expectedRevision: record.revision,
+            transition: {
+              kind: 'release-unspent-reservation',
+              authorization,
+              expectedRevision: record.revision,
+            },
+          }),
+      )
+      transaction.rebuildActiveWorkIndex({
+        scopeId: fence.scopeId,
+        operationRows: [
+          { operationId: record.operation.operationId, expectedRevision: record.revision + 1 },
+        ],
+      })
+      const { operationId } = input.prepared.walletSendOperation
+      releasePreparedProofReservationFromDatabase(
+        database,
+        {
+          operationId,
+          reservationId: `wallet-send:${operationId}`,
+          reason: 'the mint refused the send (ADR-036)',
+        },
+        observedAtMs,
+      )
+      outgoing.put({
+        scopeId: fence.scopeId,
+        custodyOperationId: stored.custodyOperationId,
+        transfer: input.refused,
+        nowMs: observedAtMs,
+      })
+      return input.refused
     })
   }
 

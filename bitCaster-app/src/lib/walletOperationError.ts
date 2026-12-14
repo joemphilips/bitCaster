@@ -14,6 +14,7 @@ export type WalletUserMessageKey =
   | "wallet.withdrawalRecoveryUnavailable"
   | "wallet.previousTokenPending"
   | "wallet.previousSendUnfinished"
+  | "wallet.usedInAnotherBrowser"
   | "deposit.tooManyProofsAmount"
   | "deposit.onchainWithdrawal.feeChanged"
   | "mintLimits.withdrawal.refused";
