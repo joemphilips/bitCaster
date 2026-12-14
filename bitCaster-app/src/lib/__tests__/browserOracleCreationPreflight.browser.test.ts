@@ -174,7 +174,7 @@ it("refuses an oversized portable envelope before fresh creation can deliver a f
 it("rechecks an already retained unpaid preparation before resume can bypass the portable limit", async () => {
   const f = await fixture();
   f.retain();
-  await expect(completeBrowserMarketCreation(f.session, f.preparation)).rejects.toThrow(
+  await expect(completeBrowserMarketCreation(f.session, f.preparation, () => {})).rejects.toThrow(
     "Private oracle backup: oversized.",
   );
   assertNoExternalEffects(f);

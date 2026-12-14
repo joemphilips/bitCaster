@@ -13,10 +13,12 @@ import { hydrateDurableWalletProof } from "@bitcaster/client-sdk/durableWalletOp
 import type { DurableWalletProofDerivationLocator } from "@bitcaster/client-sdk/durableWalletProofDerivationLocator";
 import type { DurableOutgoingCashuTransfer } from "@bitcaster/client-sdk/durableOutgoingCashuTransfer";
 import {
+  CTF_COLLATERAL_UNIT,
   defaultCollateralUnit,
   formatMarketSubunits,
   parseCashuProofUnit,
   type CashuProofUnit,
+  type CtfCollateralUnit,
 } from "@bitcaster/client-sdk/marketUnits";
 import {
   classifyBrowserDurableOutgoingBearerTransfer,
@@ -119,7 +121,7 @@ export async function prepareConditionRegistrationFee(input: {
     );
   }
 
-  const feeUnit = requireCashuProofUnit(registrationFeeUnit(input.request));
+  const feeUnit = registrationFeeProofUnit(input.request);
   const operationRef = await deriveConditionRegistrationFeeOperationRef(
     input.request,
     input.requiredFeeSubunits,
@@ -229,7 +231,7 @@ export async function deliverPreparedConditionRegistrationFee(
           input.requiredFeeSubunits,
         ),
         mintUrl: input.mintUrl,
-        unit: requireCashuProofUnit(registrationFeeUnit(input.request)),
+        unit: registrationFeeProofUnit(input.request),
         amount: input.requiredFeeSubunits,
       });
       prepared.context.requireCapturedProfile();
@@ -242,7 +244,7 @@ export async function deliverPreparedConditionRegistrationFee(
           input.requiredFeeSubunits,
         ),
         mintUrl: input.mintUrl,
-        unit: requireCashuProofUnit(registrationFeeUnit(input.request)),
+        unit: registrationFeeProofUnit(input.request),
         amount: input.requiredFeeSubunits,
       });
       prepared.context.requireCapturedProfile();
@@ -272,7 +274,7 @@ export async function confirmConditionRegistrationFee(input: {
   const { transfer } = await currentRegistrationFeeTransfer(expected, context);
   context.requireCapturedProfile();
   if (transfer === null) return;
-  const unit = requireCashuProofUnit(registrationFeeUnit(input.request));
+  const unit = registrationFeeProofUnit(input.request);
   assertTerminalRegistrationFeeTransfer({
     transfer,
     transferId: expected,
@@ -455,6 +457,14 @@ function normalizeProofStates(states: readonly ProofState[]) {
 function requireCashuProofUnit(value: string | null | undefined): CashuProofUnit {
   const unit = parseCashuProofUnit(value);
   if (!unit) throw new Error(`Unsupported Cashu proof unit '${value ?? ""}'`);
+  return unit;
+}
+
+/** The bearer reclaim accepts only msat. A fee token in another unit could not be reclaimed. */
+function registrationFeeProofUnit(request: ConditionRegistrationRequest): CtfCollateralUnit {
+  const unit = registrationFeeUnit(request);
+  if (unit !== CTF_COLLATERAL_UNIT)
+    throw new Error(`Condition registration fee unit '${unit}' is not msat.`);
   return unit;
 }
 
