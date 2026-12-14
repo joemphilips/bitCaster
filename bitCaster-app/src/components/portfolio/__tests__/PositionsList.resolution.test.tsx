@@ -60,10 +60,12 @@ describe("PositionsList resolution state", () => {
         </I18nextProvider>,
       );
 
-      const row = screen.getByRole("button", { name: /Will the oracle answer\?/ });
+      const title = screen.getByRole("button", { name: /Will the oracle answer\?/ });
+      const row = title.closest<HTMLElement>("[aria-busy]")!;
       expect(within(row).getByText(label)).toBeInTheDocument();
       expect(row.textContent).not.toMatch(resolvedPattern);
-      expect(within(row).queryByRole("button")).toBeNull();
+      // The title is the only control: no Cash out and no Remove.
+      expect(within(row).getAllByRole("button")).toEqual([title]);
     },
   );
 });

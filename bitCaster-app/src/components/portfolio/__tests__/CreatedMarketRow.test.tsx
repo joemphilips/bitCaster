@@ -101,7 +101,11 @@ describe("CreatedMarketRow", () => {
       />,
     );
     expect(screen.queryByRole("combobox")).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: /close market/i }));
+    const close = screen.getByRole("button", { name: /close market/i });
+    // The entry has the outline style of the creator actions; only the dialog confirms in colour.
+    expect(close).toHaveClass("border", "border-slate-300");
+    expect(close.className).not.toMatch(/emerald/);
+    await userEvent.click(close);
     expect(publish).toHaveBeenCalledWith("m1");
     expect(screen.getByText("Awaiting resolution")).toBeVisible();
     expect(screen.queryByText(/resolved/i)).toBeNull();

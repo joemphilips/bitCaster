@@ -270,7 +270,6 @@ describe("useCreatorDashboardState", () => {
     expect(b.engineDataStatus).toBe("unavailable");
     expect(result.current.stats.activeMarketsCount).toBe(1);
     expect(result.current.stats.totalVolumeSubunits).toBe(50_000);
-    expect(result.current.stats.totalFeesEarnedSats).toBe(0);
   });
 
   it.each([

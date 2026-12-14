@@ -126,9 +126,6 @@ function emptyStats(): DashboardStats {
     resolvedMarketsCount: 0,
     refundedMarketsCount: 0,
     totalVolumeSubunits: 0,
-    totalFeesEarnedSats: 0,
-    totalFeesClaimedSats: 0,
-    totalFeesUnclaimedSats: 0,
   };
 }
 
@@ -338,7 +335,6 @@ export function useCreatorDashboardState(): UseCreatorDashboardStateResult {
           assertNever(market.status);
       }
       base.totalVolumeSubunits += market.volume;
-      base.totalFeesEarnedSats += market.creatorFeesEarned;
     }
     return base;
   }, [paidMarkets]);

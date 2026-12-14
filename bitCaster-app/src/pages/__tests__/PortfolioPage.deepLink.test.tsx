@@ -150,7 +150,7 @@ afterEach(() => {
 });
 
 function wonRow(): HTMLElement {
-  return screen.getByText("Won market").closest<HTMLElement>("[role='button']")!;
+  return screen.getByText("Won market").closest<HTMLElement>("[aria-busy]")!;
 }
 
 describe("Portfolio position deep link", () => {

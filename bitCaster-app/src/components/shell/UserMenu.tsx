@@ -18,6 +18,9 @@ import { LANGUAGES } from "@/i18n";
 import { EnvironmentLink } from "./EnvironmentLink";
 import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
 
+/** Both account menus link here. */
+export const DOCS_URL = "https://bitcasterdoc.com/";
+
 interface UserMenuProps {
   user: { name: string; avatarUrl?: string; pubkey?: string | null; balance?: number | null };
   /** A Nostr signer is connected. */
@@ -179,7 +182,7 @@ export function UserMenu({
             </div>
             <div className="border-t border-slate-200 dark:border-slate-700" />
             <a
-              href="https://bitcasterdoc.com/"
+              href={DOCS_URL}
               target="_blank"
               rel="noopener noreferrer"
               onClick={() => setIsOpen(false)}

@@ -94,6 +94,18 @@ function topUpBuffer(baseAsset: "sat", deficit: number, proofUnit: CashuProofUni
   return bufferSubunits(baseAsset, deficit);
 }
 
+/** Round up to a whole sat, so the amount field never starts with a fraction of a sat. */
+function wholeSatSubunits(amountSubunits: number, proofUnit: CashuProofUnit): number {
+  switch (proofUnit) {
+    case "sat":
+      return Math.ceil(amountSubunits);
+    case "msat":
+      return Math.ceil(amountSubunits / 1_000) * 1_000;
+    default:
+      return assertNeverProofUnit(proofUnit);
+  }
+}
+
 function formatTopUpAmount(amount: number, baseAsset: "sat", proofUnit: CashuProofUnit): string {
   if (baseAsset === "sat" && proofUnit === "sat") {
     return `${amount.toLocaleString()} sats`;
@@ -168,7 +180,12 @@ export function TopUpOverlay({
   const baseAsset = normalizeMarketBaseAsset(baseAssetInput);
   const proofUnit = proofUnitInput ?? defaultCollateralUnit(baseAsset);
   const prefill =
-    deficit > 0 ? Math.max(deficit + topUpBuffer(baseAsset, deficit, proofUnit), 1) : 0;
+    deficit > 0
+      ? wholeSatSubunits(
+          Math.max(deficit + topUpBuffer(baseAsset, deficit, proofUnit), 1),
+          proofUnit,
+        )
+      : 0;
   const inputStep = displayInputStep(baseAsset);
   const showFeeSummary = feeSubunits !== undefined && balanceSubunits !== undefined;
 

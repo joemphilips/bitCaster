@@ -69,7 +69,8 @@ interface OrderFailureNoticeState {
    * dismissal. A specific reason replaces the generic one.
    */
   record: (notice: NewOrderFailureNotice, nowMs?: number) => void;
-  dismiss: (scopeId: string, operationId: string) => void;
+  /** One write for each call, also when the user dismisses many notices at once. */
+  dismiss: (scopeId: string, operationIds: readonly string[]) => void;
   /** Settle the pending funds of these notices. A final state never changes. */
   settleFunds: (updates: Readonly<Record<string, FinalOrderFailureFunds>>) => void;
   /** Keep the count within the limit; see ORDER_FAILURE_NOTICES_MAX. */
@@ -137,12 +138,15 @@ export const useOrderFailureNotices = create<OrderFailureNoticeState>()(
         if (reason === current.reason && marketTitle === current.marketTitle) return;
         set({ notices: { ...notices, [key]: { ...current, reason, marketTitle } } });
       },
-      dismiss: (scopeId, operationId) => {
+      dismiss: (scopeId, operationIds) => {
         const { notices } = get();
-        const key = orderFailureNoticeKey(scopeId, operationId);
-        const notice = notices[key];
-        if (notice === undefined || notice.dismissed) return;
-        set({ notices: { ...notices, [key]: { ...notice, dismissed: true } } });
+        const keys = operationIds
+          .map((operationId) => orderFailureNoticeKey(scopeId, operationId))
+          .filter((key) => notices[key] !== undefined && !notices[key].dismissed);
+        if (keys.length === 0) return;
+        const next = { ...notices };
+        for (const key of keys) next[key] = { ...next[key]!, dismissed: true };
+        set({ notices: next });
       },
       settleFunds: (updates) => {
         const { notices } = get();
@@ -323,9 +327,12 @@ export function recordOrderFailureNotice(
   return boundOrderFailureNotices(notice.scopeId);
 }
 
-/** Dismiss a failure of the current wallet, then keep the notices within the limit. */
-export function dismissOrderFailureNotice(scopeId: string, operationId: string): Promise<void> {
-  useOrderFailureNotices.getState().dismiss(scopeId, operationId);
+/** Dismiss failures of the current wallet, then keep the notices within the limit. */
+export function dismissOrderFailureNotices(
+  scopeId: string,
+  operationIds: readonly string[],
+): Promise<void> {
+  useOrderFailureNotices.getState().dismiss(scopeId, operationIds);
   return boundOrderFailureNotices(scopeId);
 }
 

@@ -332,6 +332,15 @@ describe("TopUpOverlay", () => {
     expect(await screen.findByTestId("bolt11-display")).toHaveTextContent("lnbc1example");
   });
 
+  it("rounds a fractional msat prefill up to a whole sat", () => {
+    // 50,003.001 sats plus the 20% buffer is 60,003.602 sats.
+    render(
+      <TopUpOverlay deficit={50_003_001} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />,
+    );
+
+    expect(screen.getByTestId("top-up-amount-input")).toHaveValue(60_004);
+  });
+
   it("shows Score amounts in sats and mints the exact msat quote", async () => {
     const user = userEvent.setup();
 

@@ -152,6 +152,23 @@ describe("NotificationBell result icons", () => {
   });
 });
 
+describe("NotificationBell panel", () => {
+  it.each(["desktop", "mobile"] as const)(
+    "closes the %s panel with Escape and returns focus to the bell",
+    (variant) => {
+      render(<NotificationBell variant={variant} />);
+      const bell = screen.getByRole("button", { name: i18n.t("nav.notifications") });
+      fireEvent.click(bell);
+      expect(screen.getByText(en.notification.empty)).toBeInTheDocument();
+
+      fireEvent.keyDown(document, { key: "Escape" });
+
+      expect(screen.queryByText(en.notification.empty)).not.toBeInTheDocument();
+      expect(bell).toHaveFocus();
+    },
+  );
+});
+
 describe("NotificationBell language", () => {
   it("names the panel controls and the entry age in Japanese", async () => {
     await i18n.changeLanguage("ja");
@@ -216,7 +233,7 @@ describe("NotificationBell order failures", () => {
         useOrderFailureNotices
           .getState()
           .settleFunds({ [orderFailureNoticeKey("scope-1", "operation-1")]: funds });
-      useOrderFailureNotices.getState().dismiss("scope-1", "operation-1");
+      useOrderFailureNotices.getState().dismiss("scope-1", ["operation-1"]);
 
       openBell();
 
