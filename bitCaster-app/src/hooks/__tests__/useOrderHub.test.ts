@@ -1,14 +1,20 @@
 import { renderHook, waitFor } from "@testing-library/react";
+import { LogLevel, type ILogger } from "@microsoft/signalr";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { connections, connectedState, disconnectedState, mockGenerateNip98Header } = vi.hoisted(
-  () => ({
-    connections: [] as FakeConnection[],
-    connectedState: "Connected",
-    disconnectedState: "Disconnected",
-    mockGenerateNip98Header: vi.fn(),
-  }),
-);
+const {
+  connections,
+  configuredLoggers,
+  connectedState,
+  disconnectedState,
+  mockGenerateNip98Header,
+} = vi.hoisted(() => ({
+  connections: [] as FakeConnection[],
+  configuredLoggers: [] as unknown[],
+  connectedState: "Connected",
+  disconnectedState: "Disconnected",
+  mockGenerateNip98Header: vi.fn(),
+}));
 
 type FakeConnection = {
   state: string;
@@ -21,11 +27,17 @@ type FakeConnection = {
   onreconnected: ReturnType<typeof vi.fn>;
 };
 
-vi.mock("@microsoft/signalr", () => ({
+vi.mock("@microsoft/signalr", async () => ({
+  LogLevel: (await vi.importActual<typeof import("@microsoft/signalr")>("@microsoft/signalr"))
+    .LogLevel,
   HubConnectionState: { Connected: connectedState, Disconnected: disconnectedState },
   HttpTransportType: { WebSockets: 1 },
   HubConnectionBuilder: class {
     withUrl() {
+      return this;
+    }
+    configureLogging(logger: unknown) {
+      configuredLoggers.push(logger);
       return this;
     }
     withAutomaticReconnect() {
@@ -62,6 +74,7 @@ function makeConnection(): FakeConnection {
 beforeEach(() => {
   vi.clearAllMocks();
   connections.length = 0;
+  configuredLoggers.length = 0;
   mockGenerateNip98Header.mockResolvedValue("Nostr signed-token");
 });
 
@@ -106,6 +119,25 @@ describe("useOrderHub", () => {
 
     await waitFor(() => expect(connection.start).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(onReconnected).toHaveBeenCalledOnce());
+  });
+
+  it("logs the WebSocket URL without the access token", async () => {
+    const connection = makeConnection();
+    connections.push(connection);
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    renderHook(() => useOrderHub(true, {}));
+    await waitFor(() => expect(connection.start).toHaveBeenCalledOnce());
+
+    // The SignalR WebSocket transport writes this Information message with the token in the URL.
+    (configuredLoggers[0] as ILogger).log(
+      LogLevel.Information,
+      "WebSocket connected to wss://engine.example/hubs/order?id=connection-1&access_token=signed-token.",
+    );
+
+    const output = info.mock.calls.flat().join("\n");
+    info.mockRestore();
+    expect(output).toContain("/hubs/order?id=connection-1&access_token=");
+    expect(output).not.toContain("signed-token");
   });
 
   it("registers only retained order hub callbacks", async () => {
