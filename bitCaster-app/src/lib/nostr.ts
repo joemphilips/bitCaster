@@ -87,12 +87,16 @@ async function authorizeAndInstall(
   attempt.requireCurrent();
   const sign = signer.sign;
   signer.sign = async (...args) => {
+    // A failed key lookup blocks this signature without proving an account change.
+    let signingKey = user.pubkey;
+    if (nsec === null) {
+      const extension = (window as { nostr?: { getPublicKey(): Promise<string> } }).nostr;
+      if (!extension) throw new Error("Failed to sign event");
+      signingKey = await awaitAbortable(extension.getPublicKey(), AbortSignal.timeout(30_000));
+      if (!signingKey) throw new Error("Failed to sign event");
+    }
     try {
-      if (nsec === null) {
-        const extension = (window as { nostr?: { getPublicKey(): Promise<string> } }).nostr;
-        if ((await extension?.getPublicKey()) !== user.pubkey)
-          throw new Error("The extension account changed.");
-      }
+      if (signingKey !== user.pubkey) throw new Error("The extension account changed.");
       if (_ndk?.signer !== signer) throw new Error("The signing account changed.");
       requirePersistedSignerPair(user.pubkey);
     } catch (error) {

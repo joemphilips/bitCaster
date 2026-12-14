@@ -38,6 +38,7 @@ describe("identity lifecycle with real NDK and settings", () => {
   let store: typeof import("@/stores/settings").useSettingsStore;
   let wallet: typeof import("@/stores/wallet").useWalletStore;
   let extension: ReturnType<typeof vi.fn>;
+  let signEvent: ReturnType<typeof vi.fn>;
   let locks: ReturnType<typeof installTestLockManager>;
 
   beforeEach(async () => {
@@ -47,9 +48,10 @@ describe("identity lifecycle with real NDK and settings", () => {
     mocks.addMint.mockReset().mockResolvedValue(undefined);
     mocks.invalidateOracle.mockClear();
     extension = vi.fn().mockResolvedValue(publicKey);
+    signEvent = vi.fn().mockResolvedValue({ sig: "signature" });
     Object.defineProperty(window, "nostr", {
       configurable: true,
-      value: { getPublicKey: extension },
+      value: { getPublicKey: extension, signEvent },
     });
     const { default: NDK } = await import("@nostr-dev-kit/ndk");
     vi.spyOn(NDK.prototype, "connect").mockResolvedValue(undefined);
@@ -506,11 +508,52 @@ describe("identity lifecycle with real NDK and settings", () => {
     },
   );
 
+  const event = { kind: 1, pubkey: publicKey, content: "", tags: [], created_at: 1 };
+
+  it("refuses a signature without disconnecting when the extension key check rejects", async () => {
+    await identity.userConnectNostrSignerMode("nip07");
+    await wallet.getState().ensureImplicitWallet();
+    const signer = nostr.getNdk().signer!;
+    const error = new Error("Signer unavailable");
+    extension.mockRejectedValueOnce(error);
+    await expect(signer.sign(event)).rejects.toBe(error);
+    expect(signEvent).not.toHaveBeenCalled();
+    expect(nostr.getNdk().signer).toBe(signer);
+    expect(store.getState().signerConnectionStatus).toBe("connected");
+  });
+
+  it("ignores a late extension key after the signing check times out", async () => {
+    await identity.userConnectNostrSignerMode("nip07");
+    await wallet.getState().ensureImplicitWallet();
+    const timeout = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(timeout.signal);
+    const pending = deferred<string>();
+    extension.mockReturnValueOnce(pending.promise);
+    const signing = nostr.getNdk().signer!.sign(event);
+    timeout.abort();
+    pending.resolve("33".repeat(32));
+    await expect(signing).rejects.toThrow("request aborted");
+    expect(signEvent).not.toHaveBeenCalled();
+    expect(store.getState().signerConnectionStatus).toBe("connected");
+  });
+
+  it("signs when the extension key matches the paired account", async () => {
+    await identity.userConnectNostrSignerMode("nip07");
+    await wallet.getState().ensureImplicitWallet();
+    await expect(nostr.getNdk().signer!.sign(event)).resolves.toBe("signature");
+    expect(signEvent).toHaveBeenCalledExactlyOnceWith(event);
+  });
+
   it("signs out when an extension changes keys before signing or on reload", async () => {
     await identity.userConnectNostrSignerMode("nip07");
     await wallet.getState().ensureImplicitWallet();
     extension.mockResolvedValue("33".repeat(32));
-    await expect(nostr.getNdk().signer!.sign({} as never)).rejects.toThrow();
+    await expect(nostr.getNdk().signer!.sign(event)).rejects.toThrow(
+      "The extension account changed.",
+    );
+    expect(signEvent).not.toHaveBeenCalled();
+    expect(nostr.hasInstalledNostrSigner()).toBe(false);
+    expect(store.getState().signerConnectionStatus).toBe("disconnected");
     await identity.rehydratePersistedNostrIdentity();
     expect(nostr.hasInstalledNostrSigner()).toBe(false);
     expect(store.getState().signerConnectionStatus).toBe("disconnected");
