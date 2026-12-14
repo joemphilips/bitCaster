@@ -11,12 +11,14 @@ import i18n from "@/i18n";
 import type { PasskeyRuntime } from "@/lib/browserPasskeyRuntime";
 import { guardStoredNostrIdentity } from "@/lib/identityOps";
 import { usePendingTradesStore } from "@/stores/pendingTrades";
-import { useSettingsStore, type NostrIdentityState } from "@/stores/settings";
+import { clearSignerSession, useSettingsStore, type NostrIdentityState } from "@/stores/settings";
 import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { installTestLockManager } from "@/test/webLocks";
-import { createPasskeyTestBench, setDevice } from "@/test/passkeyRestoreFixture";
+import { createPasskeyTestBench, PUBLIC_KEY, SEED_1, setDevice } from "@/test/passkeyRestoreFixture";
 import { FakePasskeyAuthenticator } from "@/test/fakePasskeyAuthenticator";
 import { readPasskeyRecord } from "@/lib/browserPasskeyRecord";
+import { startPasskeyEnrollment } from "@/lib/browserPasskeyVault";
+import { getNostrSignerRevision } from "@/lib/nostrSignerRevision";
 import { useToastStore } from "@/stores/toast";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { LoginModal } from "../LoginModal";
@@ -34,7 +36,7 @@ const nostrNetwork = vi.hoisted(() => ({
   fetchAndStoreNostrProfile: vi.fn(async () => {}),
   loginWithExtension: vi.fn(async (options?: import("@/lib/nostr").NostrLoginOptions) => {
     options?.attempt?.requireCurrent();
-    options?.onCommit?.(null, "11".repeat(32));
+    options?.onCommit?.(null, PUBLIC_KEY);
     return {};
   }),
   loginWithNsec: vi.fn(async (nsec: string, options?: import("@/lib/nostr").NostrLoginOptions) => {
@@ -137,7 +139,7 @@ function buttonNames(container: HTMLElement) {
 
 function setExtension(present: boolean) {
   if (present) {
-    (window as { nostr?: unknown }).nostr = { getPublicKey: async () => "11".repeat(32) };
+    (window as { nostr?: unknown }).nostr = { getPublicKey: async () => PUBLIC_KEY };
   } else {
     delete (window as { nostr?: unknown }).nostr;
   }
@@ -312,12 +314,14 @@ describe("LoginModal method list", () => {
 });
 
 describe("LoginModal Nostr step", () => {
-  it("keeps extension authorization cancellable in Settings after the dialog closes", async () => {
+  async function cancelExtensionInSettings(expectedAction: "Log in" | "Cancel setup") {
     let reply!: (key: string) => void;
     const pending = new Promise<string>((resolve) => (reply = resolve));
     const getPublicKey = vi.fn(() => pending);
     Object.assign(window, { nostr: { getPublicKey } });
     const { onClose, onLoggedIn } = renderModal();
+    const choose = screen.queryByRole("button", { name: "Continue with Nostr" });
+    if (choose) fireEvent.click(choose);
     fireEvent.click(screen.getByRole("button", { name: "Log in with browser extension" }));
     await waitFor(() => expect(getPublicKey).toHaveBeenCalledOnce());
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
@@ -330,12 +334,40 @@ describe("LoginModal Nostr step", () => {
     );
     expect(await screen.findByText(/Connecting to Nostr/)).toBeVisible();
     expect(useSettingsStore.getState().signerConnectionStatus).toBe("disconnected");
+    const revision = getNostrSignerRevision();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await act(async () => reply("11".repeat(32)));
-    expect(await screen.findByRole("button", { name: "Log in" })).toBeVisible();
+    expect(screen.queryByText(/Connecting to Nostr/)).toBeNull();
+    expect(screen.getByRole("button", { name: expectedAction })).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => reply(PUBLIC_KEY));
+    expect(getNostrSignerRevision()).toBe(revision);
     expect(nostrNetwork.loginWithExtension).not.toHaveBeenCalled();
     expect(onLoggedIn).not.toHaveBeenCalled();
+    expect(useSettingsStore.getState().signerConnectionStatus).toBe("disconnected");
+  }
+
+  it("keeps extension authorization cancellable in Settings after the dialog closes", async () => {
+    await setDevice({ mnemonic: SEED_1 });
+    await cancelExtensionInSettings("Log in");
     expect(identity().nostrSignerMode).toBe("none");
+    expect(useWalletStore.getState().pairedPubkey).toBeNull();
+  });
+
+  it("cancels an extension retry without interrupting pending passkey enrollment", async () => {
+    await setDevice({ mode: "nip07", mnemonic: SEED_1 });
+    createPasskeyTestBench((runtime) => {
+      passkeys.runtime = runtime;
+    }).useProvider();
+    useSettingsStore.getState().confirmNostrIdentity(PUBLIC_KEY);
+    await startPasskeyEnrollment();
+    const pending = readPasskeyRecord().pending;
+    expect(pending).not.toBeNull();
+    clearSignerSession();
+
+    await cancelExtensionInSettings("Cancel setup");
+    expect(identity().nostrSignerMode).toBe("nip07");
+    expect(useWalletStore.getState().pairedPubkey).toBe(PUBLIC_KEY);
+    expect(readPasskeyRecord().pending).toEqual(pending);
   });
 
   it("logs in with a browser extension when one is installed", async () => {
