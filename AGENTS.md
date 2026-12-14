@@ -106,7 +106,7 @@ Run service commands only against authorized local fixtures.
 - Add regression coverage at the layer that owns the changed behavior. Use a
   failing-first test when practical. Use full-stack coverage when integration
   behavior requires it.
-- **Never embed test/seed data in frontend source.** The frontend must fetch from `GET /v1/conditions` and show an honest empty/error state when the mint has no data. Seed data lives in `tools/seed-conditions/seed.sh` and is injected via docker-compose.
+- **Never embed test/seed data in frontend source.** The frontend fetches the market list from the engine catalogue (`GET /api/v1/markets/query`) and shows an honest empty or error state when no market exists. Seed data lives in `tools/seed-conditions/seed.sh` and is injected via docker-compose.
 - **Browser checks and local service ownership** — see `.claude/rules/e2e-tests.md`.
 - **kormir-wasm rebuild** — see `.claude/rules/frontend.md`.
 
