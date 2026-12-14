@@ -308,6 +308,8 @@ export async function prepareBrowserMarketCreation(
 export async function completeBrowserMarketCreation(
   session: ReturnType<typeof browserMarketCreationSession>,
   preparation: MarketCreationPreparation,
+  /** Writes the draft pointer of this creation again. It throws when the write fails. */
+  retainPointer: () => void,
 ) {
   session.requireBinding();
   const retained = await session.store.read(preparation.creationId);
@@ -316,6 +318,8 @@ export async function completeBrowserMarketCreation(
     session.requireBinding();
   }
   let fee: PreparedConditionRegistrationFee | null = null;
+  const discarded = async (record: MarketCreationRecord) =>
+    (await session.store.read(record.creationId)) === null;
   const feeInput = (record: MarketCreationRecord) => ({
     mintUrl: record.mintUrl,
     requiredFeeSubunits: record.registration.feeAmount,
@@ -327,6 +331,12 @@ export async function completeBrowserMarketCreation(
       store: session.store,
       async prepareFee(record) {
         session.requireBinding();
+        // A discard in another tab before the fee preparation wins.
+        if (await discarded(record)) throw new Error("The saved creation was discarded.");
+        // Another tab releases the pointer when its Discard sees no record or
+        // deletes an unpaid one. The coordinator has reserved the record at this
+        // step. Write the pointer again before the fee transfer makes it paid.
+        retainPointer();
         fee = await prepareConditionRegistrationFee(feeInput(record));
         session.requireBinding();
         switch (fee.kind) {
@@ -370,10 +380,14 @@ export async function completeBrowserMarketCreation(
         session.requireBinding();
         if (fee === null) throw new Error("Registration fee preparation is missing.");
         // Another tab can discard an unpaid creation until the fee transfer row
-        // exists. That row exists now, so a later discard refuses. Check that no
-        // discard committed first; otherwise the prepared token stays unsent.
-        if ((await session.store.read(record.creationId)) === null)
-          throw new Error("The saved creation was discarded.");
+        // exists. That row exists now, so a later discard refuses. An earlier
+        // discard loses to the started payment (ADR-034): reserve the record and
+        // its pointer again. Without a fee nothing is paid, and the discard wins.
+        if (await discarded(record)) {
+          if (fee.kind === "fee-free") throw new Error("The saved creation was discarded.");
+          await session.store.reserve(record);
+          retainPointer();
+        }
         const result = await deliverPreparedConditionRegistrationFee(fee, feeInput(record));
         session.requireBinding();
         return result;

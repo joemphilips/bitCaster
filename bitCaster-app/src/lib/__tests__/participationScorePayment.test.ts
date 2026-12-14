@@ -360,6 +360,87 @@ describe("ensureParticipationScoreForNextMatch", () => {
     });
   });
 
+  describe("a balance race after the payable read", () => {
+    // The read allows the 20 Score buffer. Another action then spends funds, so
+    // only 5 sats remain: the buffered send fails, but the 2 sat shortfall fits.
+    const raced = () => new BrowserParticipationScoreInsufficientBalanceError(5_000);
+
+    it("retries once with the exact shortfall and a new delivery id", async () => {
+      mocks.executeBrowserParticipationScoreDelivery.mockRejectedValueOnce(raced());
+
+      const result = await ensureParticipationScoreForNextMatch({
+        mintUrl: "https://mint.example",
+        requiredScore: 2,
+      });
+
+      const sends = mocks.executeBrowserParticipationScoreDelivery.mock.calls.map(([send]) => send);
+      expect(sends.map((send) => send.requestedAmount)).toEqual(["20000", "2000"]);
+      expect(sends[1].deliveryId).not.toBe(sends[0].deliveryId);
+      expect(result).toMatchObject({
+        kind: "paid",
+        paymentId: sends[1].deliveryId,
+        payment: { amountSats: 2 },
+      });
+      // The pointer moves to the new delivery before the retry sends.
+      expect(mocks.claimBrowserParticipationScoreDeliveryPointer).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          deliveryId: sends[1].deliveryId,
+          replaceUnsent: { deliveryId: sends[0].deliveryId, purchaseEpoch: 0, revision: 0 },
+        }),
+      );
+      expect(
+        mocks.claimBrowserParticipationScoreDeliveryPointer.mock.invocationCallOrder[1],
+      ).toBeLessThan(mocks.executeBrowserParticipationScoreDelivery.mock.invocationCallOrder[1]!);
+    });
+
+    it("reports the exact shortfall when the retry fails, and does not retry again", async () => {
+      mocks.executeBrowserParticipationScoreDelivery
+        .mockRejectedValueOnce(raced())
+        .mockRejectedValue(new BrowserParticipationScoreInsufficientBalanceError(1_500));
+
+      await expect(
+        ensureParticipationScoreForNextMatch({ mintUrl: "https://mint.example", requiredScore: 2 }),
+      ).resolves.toMatchObject({
+        kind: "needs-regular-top-up",
+        requiredSats: 2,
+        balanceSats: 1.5,
+        deficitSats: 0.5,
+      });
+      expect(mocks.executeBrowserParticipationScoreDelivery).toHaveBeenCalledTimes(2);
+    });
+
+    it("pays nothing new when a transfer for the original delivery exists first", async () => {
+      mocks.executeBrowserParticipationScoreDelivery.mockRejectedValueOnce(raced());
+      // The store finds a transfer under the original id, so it keeps that pointer.
+      mocks.claimBrowserParticipationScoreDeliveryPointer.mockImplementation(
+        async ({ deliveryId, purchaseEpoch, replaceUnsent }) =>
+          replaceUnsent ?? { deliveryId, purchaseEpoch, revision: 0 },
+      );
+
+      await expect(
+        ensureParticipationScoreForNextMatch({ mintUrl: "https://mint.example", requiredScore: 2 }),
+      ).rejects.toThrow(/pending authoritative credit/);
+      expect(mocks.executeBrowserParticipationScoreDelivery).toHaveBeenCalledOnce();
+      expect(mocks.clearBrowserParticipationScoreDeliveryPointer).not.toHaveBeenCalled();
+    });
+
+    it("pays nothing new when another caller holds a newer pointer", async () => {
+      mocks.executeBrowserParticipationScoreDelivery.mockRejectedValueOnce(raced());
+      // The store keeps the pointer of another caller, with another delivery id.
+      mocks.claimBrowserParticipationScoreDeliveryPointer.mockImplementation(
+        async ({ deliveryId, purchaseEpoch, replaceUnsent }) =>
+          replaceUnsent
+            ? { deliveryId: "5ab0f6ef-00f6-4ca3-bd69-1140528a0e83", purchaseEpoch, revision: 0 }
+            : { deliveryId, purchaseEpoch, revision: 0 },
+      );
+
+      await expect(
+        ensureParticipationScoreForNextMatch({ mintUrl: "https://mint.example", requiredScore: 2 }),
+      ).rejects.toThrow(/pending authoritative credit/);
+      expect(mocks.executeBrowserParticipationScoreDelivery).toHaveBeenCalledOnce();
+    });
+  });
+
   it("returns unavailable recovery without attempting another payment", async () => {
     mocks.getParticipationScore.mockResolvedValue({ ...baseScore, balance: -1 });
     mocks.executeBrowserParticipationScoreDelivery.mockRejectedValue(

@@ -10,6 +10,7 @@ import {
   claimBrowserParticipationScoreDeliveryPointer,
   clearBrowserParticipationScoreDeliveryPointer,
   readBrowserParticipationScoreDeliveryPointer,
+  type BrowserParticipationScoreDeliveryPointer,
 } from "@/lib/browserParticipationScoreDeliveryPointer";
 import { captureBrowserMintPersistenceContext } from "@/lib/cashu";
 import { resolveCreatorPubkey } from "@/lib/identityOps";
@@ -150,21 +151,41 @@ export async function ensureParticipationScoreForNextMatch(input: {
   const requiredSats = Math.min(plan.deficitScore, plan.topUpScore);
   input.signal?.throwIfAborted();
   input.onPaymentStart?.();
-  const candidatePaymentId = input.paymentId ?? crypto.randomUUID();
-  const claimed = await claimBrowserParticipationScoreDeliveryPointer({
-    deliveryId: candidatePaymentId,
-    purchaseEpoch: score.purchasedTotal,
-    accountSubject,
-    mintUrl: input.mintUrl,
-    context,
-  });
-  try {
-    const delivery = await executeBrowserParticipationScoreDelivery({
-      deliveryId: claimed.deliveryId,
+  const claim = (deliveryId: string, replaceUnsent?: BrowserParticipationScoreDeliveryPointer) =>
+    claimBrowserParticipationScoreDeliveryPointer({
+      deliveryId,
+      purchaseEpoch: score.purchasedTotal,
       accountSubject,
       mintUrl: input.mintUrl,
-      requestedAmount: (BigInt(plan.topUpScore) * 1_000n).toString(),
+      context,
+      replaceUnsent,
     });
+  const deliver = (deliveryId: string, purchaseScore: number) =>
+    executeBrowserParticipationScoreDelivery({
+      deliveryId,
+      accountSubject,
+      mintUrl: input.mintUrl,
+      requestedAmount: (BigInt(purchaseScore) * 1_000n).toString(),
+    });
+  const claimed = await claim(input.paymentId ?? crypto.randomUUID());
+  try {
+    let delivery: Awaited<ReturnType<typeof deliver>>;
+    try {
+      delivery = await deliver(claimed.deliveryId, plan.topUpScore);
+    } catch (error) {
+      const buffered = plan.topUpScore > requiredSats;
+      if (!buffered || !(error instanceof BrowserParticipationScoreInsufficientBalanceError))
+        throw error;
+      // Another action spent funds after the payable read, so the buffer does not
+      // fit. Retry once with the exact shortfall. A delivery binds its amount, so
+      // the retry gets a new ID. The pointer moves only while no transfer exists
+      // for the original ID; otherwise another caller pays with it.
+      const retryId = crypto.randomUUID();
+      const retry = await claim(retryId, claimed);
+      if (retry.deliveryId !== retryId)
+        throw new Error("Participation Score delivery is pending authoritative credit.");
+      delivery = await deliver(retry.deliveryId, requiredSats);
+    }
     if (delivery.progress !== "credited") {
       throw new Error("Participation Score delivery is pending authoritative credit.");
     }

@@ -197,6 +197,15 @@ function wizardMarketInput(draft: WizardDraft): MarketCreationInput {
   };
 }
 
+/** Write the pointer to storage. Keep the current pointer object when it names this creation. */
+function retainCreationPointer(pointer: BrowserMarketCreationPointer) {
+  useMarketDraftStore.getState().setDraft((previous) => ({
+    ...previous,
+    creation: previous.creation?.creationId === pointer.creationId ? previous.creation : pointer,
+    lastModified: new Date().toISOString(),
+  }));
+}
+
 function releaseCreationPointer(creationId: string) {
   useMarketDraftStore.getState().setDraft((previous) => {
     if (previous.creation?.creationId !== creationId) return previous;
@@ -891,11 +900,7 @@ export function useMarketCreationState() {
             binding: session.binding,
           };
           // The pointer write must succeed before preparation can lead to payment.
-          setDraft((previous) => ({
-            ...previous,
-            creation: pointer,
-            lastModified: new Date().toISOString(),
-          }));
+          retainCreationPointer(pointer);
           record = await prepareBrowserMarketCreation(session, {
             creationId: pointer.creationId,
             market,
@@ -910,7 +915,10 @@ export function useMarketCreationState() {
           });
         }
         setRetainedRecord(record);
-        const result = await completeBrowserMarketCreation(session, record);
+        const savedPointer = { creationId: record.creationId, binding: session.binding };
+        const result = await completeBrowserMarketCreation(session, record, () =>
+          retainCreationPointer(savedPointer),
+        );
         switch (result.status) {
           case "payment-pending":
             if (!rememberCreationFailure(record, "payment-pending"))
@@ -1022,16 +1030,7 @@ export function useMarketCreationState() {
         setIsSubmitting(false);
       }
     },
-    [
-      thumbnailPending,
-      thumbnailError,
-      isSubmitting,
-      nostrSignerMode,
-      relays,
-      setDraft,
-      completeCreation,
-      t,
-    ],
+    [thumbnailPending, thumbnailError, isSubmitting, nostrSignerMode, relays, completeCreation, t],
   );
 
   const onCreateMarket = useCallback(async () => {

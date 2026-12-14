@@ -225,6 +225,20 @@ describe("registerConditionWithFee", () => {
     expect(mocks.registerCondition).not.toHaveBeenCalled();
   });
 
+  it("refuses a fee in a unit other than msat before it reads or sends funds", async () => {
+    // The bearer reclaim of a fee token accepts only msat.
+    await expect(
+      prepareConditionRegistrationFee({
+        mintUrl: "https://mint.example.test",
+        requiredFeeSubunits: 3,
+        request: { ...request, collateral: "sat" },
+      }),
+    ).rejects.toThrow("Condition registration fee unit 'sat' is not msat.");
+    expect(mocks.readOutgoing).not.toHaveBeenCalled();
+    expect(mocks.getWalletForUnit).not.toHaveBeenCalled();
+    expect(mocks.executeOutgoing).not.toHaveBeenCalled();
+  });
+
   it("charges one-vs-rest registration fees for every generated collection", () => {
     expect(
       registrationFeeForPolicy(

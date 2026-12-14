@@ -6,6 +6,7 @@ import {
   clearBrowserParticipationScoreDeliveryPointer,
   readBrowserParticipationScoreDeliveryPointer,
 } from "../browserParticipationScoreDeliveryPointer";
+import { browserWalletScope } from "../browserCtfRangeOrderSource";
 import { BitcasterDB } from "../../stores/proof-db";
 
 const databases: BitcasterDB[] = [];
@@ -70,6 +71,52 @@ describe("Participation Score delivery pointer", () => {
     await expect(
       readBrowserParticipationScoreDeliveryPointer({ ...input, context: fenced }),
     ).rejects.toThrow(/profile changed/);
+  });
+
+  it("replaces an unsent pointer, but keeps a pointer whose delivery has a transfer", async () => {
+    const database = createDatabase();
+    const context = contextFor(database);
+    const first = await claimBrowserParticipationScoreDeliveryPointer({
+      ...input,
+      deliveryId: "3ab0f6ef-00f6-4ca3-bd69-1140528a0e83",
+      context,
+    });
+    const retry = {
+      ...input,
+      deliveryId: "4ab0f6ef-00f6-4ca3-bd69-1140528a0e83",
+      replaceUnsent: first,
+      context,
+    };
+    // Another caller persisted its transfer under the first delivery id.
+    const scopeId = browserWalletScope(seed).scopeId;
+    await database.outgoingCashuTransfers.put({ scopeId, transferId: first.deliveryId } as never);
+    await expect(claimBrowserParticipationScoreDeliveryPointer(retry)).resolves.toEqual(first);
+    await database.outgoingCashuTransfers.clear();
+    await expect(claimBrowserParticipationScoreDeliveryPointer(retry)).resolves.toMatchObject({
+      deliveryId: retry.deliveryId,
+    });
+    expect(await database.participationScoreDeliveryPointers.count()).toBe(1);
+  });
+
+  it("does not replace a pointer that another caller already cleared", async () => {
+    const database = createDatabase();
+    const context = contextFor(database);
+    const first = await claimBrowserParticipationScoreDeliveryPointer({
+      ...input,
+      deliveryId: "3ab0f6ef-00f6-4ca3-bd69-1140528a0e83",
+      context,
+    });
+    // Another caller completed the first delivery and cleared its pointer.
+    await database.participationScoreDeliveryPointers.clear();
+    await expect(
+      claimBrowserParticipationScoreDeliveryPointer({
+        ...input,
+        deliveryId: "4ab0f6ef-00f6-4ca3-bd69-1140528a0e83",
+        replaceUnsent: first,
+        context,
+      }),
+    ).resolves.toEqual(first);
+    expect(await database.participationScoreDeliveryPointers.count()).toBe(0);
   });
 
   it("rolls back a pointer claim when the wallet profile changes during the transaction", async () => {
