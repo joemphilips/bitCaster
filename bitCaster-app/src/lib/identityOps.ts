@@ -13,6 +13,7 @@ import {
   disconnectIncompatibleSigner,
   disconnectNostrSigner,
   fetchAndStoreNostrProfile,
+  getNdk,
   loginWithExtension,
   loginWithNsec,
   loginWithNsecOrNcryptsec,
@@ -65,6 +66,9 @@ import {
   syncStoredSecrets,
   withSecretWriterLock,
 } from "./secretWriterLock";
+import { createAuthenticatedBrowserEngineClient } from "./markets";
+import { hasPushRegistrationWork, revokePushRegistration } from "./pushRegistration";
+import { announceAccountRemoval, onAccountRemoval } from "./accountRemovalBroadcast";
 
 export { resolveNsecIdentity } from "./nsecIdentity";
 
@@ -182,6 +186,11 @@ export async function disconnectNostrIdentity(
   const refusal = identityChangeRefusal(change);
   if (refusal) return { ok: false, error: refusal };
   const shown = nostrIdentitySecrets(useSettingsStore.getState());
+  if (hasPushRegistrationWork()) {
+    // Cancel a pending connection attempt at once. Only the installed signer can sign the end.
+    beginNostrIdentityAttempt();
+    await revokeBrowserPushRegistration();
+  }
   // Stop signing at once. This also cancels a pending connection attempt.
   disconnectNostrSigner();
   const attempt = captureNostrIdentityAttempt();
@@ -201,6 +210,17 @@ export async function disconnectNostrIdentity(
     await rehydrateNostrSigner(attempt);
     return { ok: false, error: cause.message };
   }
+}
+
+/**
+ * At logout and account removal, after the guards pass, end the push registration of this browser
+ * with the signer, which is still active (ADR-059 decision 4).
+ */
+function revokeBrowserPushRegistration(): Promise<void> {
+  const signer = getNdk().signer;
+  return revokePushRegistration(
+    signer ? { signer, engine: createAuthenticatedBrowserEngineClient(signer) } : null,
+  );
 }
 
 function clearIdentity() {
@@ -257,6 +277,9 @@ export function prepareAccountRemoval() {
           commands.some((c) => !accepted.commands.includes(c))
         )
           return { dangerous, commands };
+        await revokeBrowserPushRegistration();
+        // Another tab can start an order during the wait.
+        if (hasPendingOrders()) throw unfinished();
         disconnectNostrSigner();
         clearIdentity();
         useSettingsStore.setState({
@@ -274,6 +297,7 @@ export function prepareAccountRemoval() {
         clearWalletNotifications();
         localStorage.removeItem("bitcaster-order-failures");
         localStorage.removeItem("bitcaster-pending-trades");
+        announceAccountRemoval();
         return null;
       };
       if (!scope) return commit();
@@ -355,6 +379,7 @@ export function guardStoredNostrIdentity(): void {
   useWalletStore.persist?.onFinishHydration((wallet) => {
     if (wallet.removed) clearWalletNotifications();
   });
+  onAccountRemoval(clearWalletNotifications);
   guardStoredSecrets(useSettingsStore, {
     secretsOf: nostrIdentitySecrets,
     fields: ["nostrSignerMode", "nsecSecret", "signerSource", "signerBackupState"],
