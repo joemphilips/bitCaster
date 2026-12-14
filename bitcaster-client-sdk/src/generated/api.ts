@@ -650,6 +650,46 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/api/v1/account/bookmarks/{conditionId}/automatic': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    /**
+     * Bookmark the market of an accepted order
+     * @description The client sends this after each order that the server accepts. The request has an empty body. The server adds the bookmark only while the account setting `autoBookmark` is on. A removed bookmark thus comes back at the next accepted order in its market. A market that is a bookmark changes nothing. A failed request does not change the order.
+     */
+    put: operations['addAutomaticAccountBookmark']
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/account/bookmark-backfill': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Bookmark the held markets once
+     * @description The client sends the markets of its wallet positions, newest position first. The server adds a bookmark for each registered market that is not a bookmark and that the account did not remove, in that order, until the list holds 1,000 bookmarks. It records in the same change that the backfill ran. When the backfill ran before, or while the account setting `autoBookmark` is off, it changes nothing.
+     */
+    post: operations['backfillAccountBookmarks']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/v1/account/follows': {
     parameters: {
       query?: never
@@ -2331,6 +2371,10 @@ export interface components {
      */
     MarketCommentsSort: 'recent' | 'top'
     AccountBookmarksResponse: {
+      conditionIds: string[]
+    }
+    AccountBookmarkBackfillRequest: {
+      /** @description The markets of the wallet positions, newest position first. */
       conditionIds: string[]
     }
     AccountFollowsResponse: {
@@ -4602,6 +4646,72 @@ export interface operations {
       }
       400: components['responses']['AccountInvalidRequest']
       401: components['responses']['AccountUnauthenticated']
+      429: components['responses']['AccountRateLimited']
+    }
+  }
+  addAutomaticAccountBookmark: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        /** @description The condition identifier (hex string derived from the oracle announcement). */
+        conditionId: components['parameters']['ConditionId']
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The market is a bookmark of the account, or the setting is off. */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      400: components['responses']['AccountInvalidRequest']
+      401: components['responses']['AccountUnauthenticated']
+      /** @description account-market-not-found. No market is registered for the condition. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
+      409: components['responses']['AccountListFull']
+      429: components['responses']['AccountRateLimited']
+    }
+  }
+  backfillAccountBookmarks: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['AccountBookmarkBackfillRequest']
+      }
+    }
+    responses: {
+      /** @description The backfill ran now or before, or the setting is off. */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      400: components['responses']['AccountInvalidRequest']
+      401: components['responses']['AccountUnauthenticated']
+      /** @description The body exceeds 139,264 bytes. */
+      413: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
       429: components['responses']['AccountRateLimited']
     }
   }

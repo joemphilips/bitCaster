@@ -90,6 +90,7 @@ import {
   decodePushRegistration,
   decodePushRegistrations,
   decodeVapidPublicKey,
+  isAccountConditionId,
   PUSH_REGISTRATION_REFUSAL_CODES,
   type AccountNotice,
   type AccountSettingName,
@@ -498,6 +499,7 @@ export class BitcasterEngineClient {
   private readonly authorization?: (request: EngineAuthorizationRequest) => string | Promise<string>
   private readonly settlementResultRequestTimeoutMs: number
   private readonly durableRecipientDeliveryRequestTimeoutMs: number
+  private readonly automaticBookmarks = new Set<Promise<void>>()
 
   constructor(options: EngineClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '')
@@ -683,10 +685,24 @@ export class BitcasterEngineClient {
     )
   }
 
+  /**
+   * After the engine accepts the order, the client sends the automatic bookmark add of its market in the background
+   * (ADR-059 decision 1). The add never changes the order result and never rejects.
+   */
   async submitOrder(
     marketId: string,
     request: SubmitOrderRequest,
     options: SubmitOrderOptions = {},
+  ): Promise<SubmitOrderResponse> {
+    const response = await this.sendOrder(marketId, request, options)
+    this.startAutomaticBookmark(marketId)
+    return response
+  }
+
+  private async sendOrder(
+    marketId: string,
+    request: SubmitOrderRequest,
+    options: SubmitOrderOptions,
   ): Promise<SubmitOrderResponse> {
     // Capture the complete signed protocol body once. Only HTTP authentication changes.
     const bodyText = JSON.stringify(request)
@@ -722,6 +738,28 @@ export class BitcasterEngineClient {
     } finally {
       lifetime.dispose()
     }
+  }
+
+  /**
+   * The engine applies the add only while the account setting `autoBookmark` is on. An unsigned client has no account,
+   * so it sends nothing. Each accepted order sends the add, so a removed bookmark comes back at the next accepted order
+   * in its market.
+   */
+  private startAutomaticBookmark(marketId: string): void {
+    // A market ID is `{conditionId}-{outcome}`, and a condition ID is hexadecimal.
+    const conditionId = marketId.slice(0, Math.max(marketId.indexOf('-'), 0))
+    if (this.authorization === undefined || !isAccountConditionId(conditionId)) return
+    const add = this.addAutomaticAccountBookmark(conditionId).catch(() => undefined)
+    this.automaticBookmarks.add(add)
+    void add.finally(() => this.automaticBookmarks.delete(add))
+  }
+
+  /**
+   * Resolves when each automatic bookmark add that started before the call has ended. A process can await it before
+   * it exits. It never rejects.
+   */
+  async automaticBookmarksSettled(): Promise<void> {
+    await Promise.all(this.automaticBookmarks)
   }
 
   /**
@@ -1067,6 +1105,29 @@ export class BitcasterEngineClient {
       bookmarked ? 'PUT' : 'DELETE',
       signal,
     )
+  }
+
+  /**
+   * The automatic add after an accepted order (ADR-059 decision 1). The engine applies it only while the account
+   * setting `autoBookmark` is on. A market that is a bookmark changes nothing.
+   */
+  async addAutomaticAccountBookmark(conditionId: string, signal?: AbortSignal): Promise<void> {
+    await this.accountChange(
+      `/api/v1/account/bookmarks/${encodePathSegment(conditionId)}/automatic`,
+      'PUT',
+      signal,
+    )
+  }
+
+  /**
+   * The one-time backfill of the held markets, newest position first. The engine adds them up to the bookmark cap
+   * and records a marker; with the marker present or the setting `autoBookmark` off, it adds nothing.
+   */
+  async backfillAccountBookmarks(
+    conditionIds: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.accountChange('/api/v1/account/bookmark-backfill', 'POST', signal, { conditionIds })
   }
 
   /** The account subjects that the signer follows, newest first. */
