@@ -170,7 +170,6 @@ export async function removePortfolioPosition(
         conditionId: input.conditionId,
         outcomeCollection: input.outcomeCollection,
         targets: claimTargets,
-        stopOnCommittedPayout: true,
         onCommittedLeg: input.onCommittedLeg,
       });
       committedPayoutAmount = claim.committedPayoutAmount;
@@ -567,8 +566,16 @@ function claimOutcome(
   attemptRef: string,
 ): BrowserPortfolioRemoveResult | null {
   switch (claim.kind) {
+    // A payout shows that the position won. The claim continues through each
+    // page, so the whole payout is in the wallet, and nothing is removed.
     case "completed":
-      return null;
+      if (claim.committedLegs === 0) return null;
+      return {
+        kind: "stopped",
+        reason: "winning-payout",
+        committedPayoutAmount: claim.committedPayoutAmount,
+        ...oracleEvidenceResult(claim.oracleEvidence),
+      };
     case "stopped":
       return {
         kind: "stopped",

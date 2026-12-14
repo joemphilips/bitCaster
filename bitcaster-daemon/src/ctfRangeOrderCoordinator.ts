@@ -179,13 +179,16 @@ import {
   createSpeculativeCounterTranscript,
   type SpeculativeCounterTranscript,
 } from '@bitcaster-market/client-sdk/speculativeCounterTranscript'
-import type {
-  CreateSettlementCapabilityRequest,
-  OrderStatusResponse,
-  SettlementCapabilityResultResponse,
-  SettlementCapabilityResponse,
+import {
+  publicOrderBlocksRefund,
+  publicOrderCanStillSettle,
+  type CreateSettlementCapabilityRequest,
+  type OrderStatusResponse,
+  type SettlementCapabilityResultResponse,
+  type SettlementCapabilityResponse,
 } from '@bitcaster-market/client-sdk/engineClient'
 import { DaemonCtfRangeCoordinator } from './ctfRangeCoordinator.ts'
+import { CTF_RANGE_RECOVERY_RETRY_BASE_MS } from './ctfRangeRecoveryLoop.ts'
 import {
   loadDaemonDurableCtfRangeAuthority,
   type DaemonDurableCtfRangeAuthority,
@@ -1732,11 +1735,16 @@ export class DaemonCtfRangeOrderCoordinator {
         })('success')
         return
       }
-      case 'waiting':
+      case 'waiting': {
+        const expiryRetryAtMs = loaded.operation.expiry * 1_000 + 1_000
         throw new RangeRecoveryDeferredError(
           'submitted range authorization remains unspent before expiry',
-          loaded.operation.expiry * 1_000 + 1_000,
+          preparation.lifecycleState === 'order-submitted' &&
+            (await this.#submittedOrderCanStillSettle(input, capability, client))
+            ? Math.min(this.#nowMs() + CTF_RANGE_RECOVERY_RETRY_BASE_MS, expiryRetryAtMs)
+            : expiryRetryAtMs,
         )
+      }
       case 'refundable': {
         const refundableStatus = await this.#loadOrderStatus(input, capability, client)
         this.#requireFokNotActiveBeforeRefund(refundableStatus)
@@ -2484,12 +2492,30 @@ export class DaemonCtfRangeOrderCoordinator {
   }
 
   #requireFokNotActiveBeforeRefund(status: OrderStatusResponse | null): void {
-    switch (status?.status) {
-      case 'resting':
-      case 'matched':
-      case 'partially_filled':
-        throw new Error('public FOK order is unexpectedly active during refund recovery')
+    if (status !== null && publicOrderBlocksRefund(status))
+      throw new Error('public FOK order is unexpectedly active during refund recovery')
+  }
+
+  /**
+   * Whether the engine can still settle a found order. An order notice wakes recovery, so a lost
+   * notice would delay the result until expiry. The answer only sets the pass cadence: an
+   * unavailable or foreign status read keeps the interval, and the refund guard decides at expiry.
+   */
+  async #submittedOrderCanStillSettle(
+    input: PersistedPreparationInput,
+    capability: RangePreparationCapability,
+    client: EngineClientLike,
+  ): Promise<boolean> {
+    let status: OrderStatusResponse | null
+    try {
+      status = await client.getOrderStatus(input.request.marketId, capability.orderId)
+    } catch {
+      return true
     }
+    if (status === null) return false
+    if (status.orderId !== capability.orderId || status.marketId !== input.request.marketId)
+      return true
+    return publicOrderCanStillSettle(status)
   }
 
   async #acknowledgeResult(

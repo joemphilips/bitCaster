@@ -95,6 +95,7 @@
       "gapLimit": "Missing funds? Use {{command}}."
     },
     "operationFailed": "The wallet operation could not start. Try again.",
+    "operationTooLarge": "This operation needs too many of your proofs. Nothing was sent.",
     "unavailable": "The active wallet is unavailable.",
     "clipboardDenied": "The browser blocked clipboard access. Paste into the field instead.",
     "withdrawalBalanceInsufficient": "The balance on this mint is too low for this amount.",

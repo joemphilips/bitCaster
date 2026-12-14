@@ -89,7 +89,10 @@ import {
 } from '../src/ctfRangeOrderRelease.ts'
 import { DaemonCtfRangeCoordinator } from '../src/ctfRangeCoordinator.ts'
 import { SeedRecoverySqliteStore } from '../src/seedRecoverySqlite.ts'
-import { createCtfRangeRecoveryLoop } from '../src/ctfRangeRecoveryLoop.ts'
+import {
+  CTF_RANGE_RECOVERY_RETRY_BASE_MS,
+  createCtfRangeRecoveryLoop,
+} from '../src/ctfRangeRecoveryLoop.ts'
 import { bootstrapFreshDaemonProfile } from '../src/profileBootstrap.ts'
 import { claimCustodyScopeLease, type CustodyScopeFence } from '../src/profileFencing.ts'
 import {
@@ -2500,6 +2503,89 @@ for (const generation of ['one-step', 'release 4'] as const) {
   })
 }
 
+// An order notice wakes recovery. When the notice is lost, an order that the
+// engine can still settle is read again on the normal interval, not at
+// authorization expiry plus 1 s. A status read only sets the cadence.
+for (const status of ['matched', 'filled', 'unavailable', 'failed'] as const)
+  test(`daemon reads a found ${status} order again on the recovery interval while it can settle`, async () => {
+    const sourceProof = signedProof(OutputData.createRandomData(Amount.from(8_192), mintKeys())[0]!)
+    await withDaemonProfile(
+      {
+        prefix: 'bitcaster-range-lost-notice-',
+        incarnationId: 'range-lost-notice-test',
+        proofs: [sourceProof],
+        asset: regularAsset(),
+      },
+      async ({ directory, fence }) => {
+        let nowMs = 10_000
+        let selectedOutputs = new Set<string>()
+        let result: SettlementCapabilityResultResponse | null = null
+        const client: EngineClientLike = {
+          ...fakeEngineClient(),
+          getSettlementCapabilityResultByOperation: async () => result,
+          acknowledgeSettlementCapabilityResult: async () => ({
+            ...result!,
+            acknowledgedAt: new Date(nowMs).toISOString(),
+            version: 2,
+          }),
+          getOrderStatus: async () => {
+            if (status === 'unavailable') throw new Error('engine order status is unavailable')
+            return { ...restingOrderStatus(), status }
+          },
+        }
+        const ids = ['range-operation-lost-notice', 'range-authorization-lost-notice']
+        const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
+          createMint: () => fakeMint(64, 1_000, () => selectedOutputs),
+          createWallet: () => new FakeWallet([sourceProof]),
+          now: () => nowMs,
+          randomId: () => ids.shift()!,
+        })
+        const request = orderRequest()
+        const prepared = await coordinator.prepare(request, client)
+        await acceptPrepared(prepared)
+        const database = await openDaemonStateSqlite(directory)
+        const custody = database
+          .prepare(
+            "SELECT operation_id FROM custody_operations WHERE semantic_kind = 'conditional-keyset-swap'",
+          )
+          .get() as { operation_id: string }
+        database.close()
+        const loaded = await new DaemonCtfRangeCoordinator(directory, fence).load(
+          custody.operation_id,
+        )
+        assert.ok(loaded)
+        const expiryRetryAtMs = loaded.operation.expiry * 1_000 + 1_000
+
+        // The engine has no result yet, and the mint reads each input UNSPENT.
+        const waiting = await coordinator.recover(WALLET_SEED_HEX, client)
+        assert.deepEqual(waiting.recovered, [])
+        assert.equal(waiting.pending.length, 1)
+        assert.match(waiting.pending[0]!.error, /remains unspent before expiry/)
+        if (status === 'failed') {
+          // The order ended without a fill. Only the refund at expiry can progress.
+          assert.equal(waiting.pending[0]!.retryAtMs, expiryRetryAtMs)
+          return
+        }
+        assert.equal(waiting.pending[0]!.retryAtMs, 10_000 + CTF_RANGE_RECOVERY_RETRY_BASE_MS)
+        assert.ok(waiting.pending[0]!.retryAtMs! < expiryRetryAtMs)
+
+        // The engine settles the order, and its notice is lost. The next pass applies the result.
+        const selection = validTerminalSelection(loaded.operation)
+        selectedOutputs = new Set(
+          loaded.operation.manifest.entries
+            .filter((_, index) => selection.selectedIndices.includes(index))
+            .map(({ B_ }) => B_),
+        )
+        result = engineResult(prepared, loaded.operation, selection.selection)
+        nowMs = waiting.pending[0]!.retryAtMs!
+        assert.deepEqual(await coordinator.recover(WALLET_SEED_HEX, client), {
+          recovered: [(await counterRangeId(directory, 'client-order-1')) + ':source'],
+          pending: [],
+        })
+      },
+    )
+  })
+
 test('daemon refunds a definitively rejected order without requiring engine order state', async () => {
   const sourceProof = signedProof(OutputData.createRandomData(Amount.from(8_192), mintKeys())[0]!)
   await withDaemonProfile(
@@ -2602,6 +2688,17 @@ test('daemon leaves an unexpectedly active FOK pending without cancellation or r
       const activeStatuses = [
         restingOrderStatus(),
         { ...restingOrderStatus()!, status: 'matched' as const },
+        // An ended order with a live settlement group can still settle.
+        {
+          ...cancelledOrderStatus()!,
+          activeSettlementGroup: {
+            groupId: SETTLEMENT_GROUP_ID,
+            status: 'SubmissionPending' as const,
+            revision: 1,
+            coalescingDeadline: new Date(0).toISOString(),
+            frozenAt: null,
+          },
+        },
         { ...restingOrderStatus()!, status: 'partially_filled' as const },
       ]
       let activeStatusIndex = 0

@@ -63,6 +63,18 @@ describe("walletOperationErrorMessage", () => {
     const error = new WalletOperationTooLargeError("Use a smaller amount.");
     expect(walletOperationErrorMessage(error, en)).toBe("Use a smaller amount.");
   });
+
+  // The save-time check refuses with the SDK text, for example for a long mint
+  // origin that the earlier size check allowed.
+  it("translates the save-time too-many-proofs refusal", () => {
+    const error = new WalletOperationTooLargeError();
+    expect(walletOperationErrorMessage(error, en)).toBe(
+      "This operation needs too many of your proofs. Nothing was sent.",
+    );
+    expect(walletOperationErrorMessage(error, ja)).toBe(
+      "この操作には多すぎるプルーフが必要です。何も送信していません。",
+    );
+  });
 });
 
 describe("readClipboardText", () => {

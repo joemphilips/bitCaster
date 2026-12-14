@@ -2157,18 +2157,55 @@ function decodeMatchPath(value: unknown, error: string): MatchPath {
   return value as MatchPath
 }
 
+/**
+ * The class of a public order status for the client wallet checks.
+ * `active`: the engine can still match or settle the order, so a refund waits.
+ * `settling`: the order filled, and its settlement result can still arrive.
+ * `ended-without-fill`: no settlement result can arrive.
+ */
+export type PublicOrderStatusClass = 'active' | 'settling' | 'ended-without-fill'
+
+// The only list of order statuses. A new generated value is a compile error here.
+const ORDER_STATUS_CLASSES: Readonly<Record<OrderLifecycleStatus, PublicOrderStatusClass>> = {
+  resting: 'active',
+  matched: 'active',
+  partially_filled: 'active',
+  filled: 'settling',
+  cancelled: 'ended-without-fill',
+  expired: 'ended-without-fill',
+  evicted_capacity: 'ended-without-fill',
+  rejected_capacity: 'ended-without-fill',
+  failed: 'ended-without-fill',
+}
+
+/** Refuses a value outside the contract, so no check gives it a meaning. */
+export function classifyPublicOrderStatus(status: OrderLifecycleStatus): PublicOrderStatusClass {
+  requireOrderStatus(status)
+  return ORDER_STATUS_CLASSES[status]
+}
+
+/** An active order can still match, and an ended order with a live group can still settle. */
+export function publicOrderBlocksRefund(
+  order: Pick<OrderStatusResponse, 'status' | 'activeSettlementGroup'>,
+): boolean {
+  const statusClass = classifyPublicOrderStatus(order.status)
+  return (
+    statusClass === 'active' || (statusClass !== 'settling' && order.activeSettlementGroup !== null)
+  )
+}
+
+/** Whether the engine can still give a settlement result for the order. */
+export function publicOrderCanStillSettle(
+  order: Pick<OrderStatusResponse, 'status' | 'activeSettlementGroup'>,
+): boolean {
+  return (
+    order.activeSettlementGroup !== null ||
+    classifyPublicOrderStatus(order.status) !== 'ended-without-fill'
+  )
+}
+
 function requireOrderStatus(value: unknown): asserts value is OrderLifecycleStatus {
-  if (
-    value !== 'resting' &&
-    value !== 'matched' &&
-    value !== 'partially_filled' &&
-    value !== 'filled' &&
-    value !== 'cancelled' &&
-    value !== 'expired' &&
-    value !== 'evicted_capacity' &&
-    value !== 'rejected_capacity' &&
-    value !== 'failed'
-  ) {
+  if (typeof value !== 'string' || !Object.hasOwn(ORDER_STATUS_CLASSES, value)) {
     throw new Error('order response status is invalid')
   }
 }
