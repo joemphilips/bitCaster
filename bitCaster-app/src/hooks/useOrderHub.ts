@@ -12,6 +12,7 @@ import {
   type SettlementGroupStateChangedDelta,
 } from "@bitcaster/client-sdk/engineClient";
 import { decodeOrderResyncRequired } from "@bitcaster/client-sdk/displayResync";
+import { hubLogger } from "@/lib/hubLogger";
 import { resolveHubServerUrl } from "@/lib/hubUrl";
 import { orderHubUrl } from "@/lib/nip98";
 import { generateNip98Header } from "@/lib/markets";
@@ -90,6 +91,7 @@ export function useOrderHub(
         accessTokenFactory: () => generateOrderHubAccessToken(hubUrl),
       })
       .withAutomaticReconnect([0, 2_000, 5_000, 10_000, 30_000])
+      .configureLogging(hubLogger)
       .build();
 
     connection.on("SettlementGroupStateChanged", (delta: unknown) => {
