@@ -14,7 +14,12 @@ import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { clearSignerSession, useSettingsStore, type NostrIdentityState } from "@/stores/settings";
 import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { installTestLockManager } from "@/test/webLocks";
-import { createPasskeyTestBench, PUBLIC_KEY, SEED_1, setDevice } from "@/test/passkeyRestoreFixture";
+import {
+  createPasskeyTestBench,
+  PUBLIC_KEY,
+  SEED_1,
+  setDevice,
+} from "@/test/passkeyRestoreFixture";
 import { FakePasskeyAuthenticator } from "@/test/fakePasskeyAuthenticator";
 import { readPasskeyRecord } from "@/lib/browserPasskeyRecord";
 import { startPasskeyEnrollment } from "@/lib/browserPasskeyVault";
