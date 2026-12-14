@@ -48,7 +48,7 @@ describe("identity lifecycle with real NDK and settings", () => {
     mocks.addMint.mockReset().mockResolvedValue(undefined);
     mocks.invalidateOracle.mockClear();
     extension = vi.fn().mockResolvedValue(publicKey);
-    signEvent = vi.fn().mockResolvedValue({ sig: "signature" });
+    signEvent = vi.fn().mockResolvedValue({ pubkey: publicKey, sig: "signature" });
     Object.defineProperty(window, "nostr", {
       configurable: true,
       value: { getPublicKey: extension, signEvent },
@@ -510,50 +510,48 @@ describe("identity lifecycle with real NDK and settings", () => {
 
   const event = { kind: 1, pubkey: publicKey, content: "", tags: [], created_at: 1 };
 
-  it("refuses a signature without disconnecting when the extension key check rejects", async () => {
+  it("keeps the session when the extension rejects signing", async () => {
     await identity.userConnectNostrSignerMode("nip07");
     await wallet.getState().ensureImplicitWallet();
     const signer = nostr.getNdk().signer!;
     const error = new Error("Signer unavailable");
-    extension.mockRejectedValueOnce(error);
+    signEvent.mockRejectedValueOnce(error);
     await expect(signer.sign(event)).rejects.toBe(error);
-    expect(signEvent).not.toHaveBeenCalled();
     expect(nostr.getNdk().signer).toBe(signer);
     expect(store.getState().signerConnectionStatus).toBe("connected");
   });
 
-  it("ignores a late extension key after the signing check times out", async () => {
+  it("discards the signature if the persisted pair changes while signing", async () => {
     await identity.userConnectNostrSignerMode("nip07");
     await wallet.getState().ensureImplicitWallet();
-    const timeout = new AbortController();
-    vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(timeout.signal);
-    const pending = deferred<string>();
-    extension.mockReturnValueOnce(pending.promise);
+    const pending = deferred<{ pubkey: string; sig: string }>();
+    signEvent.mockReturnValueOnce(pending.promise);
     const signing = nostr.getNdk().signer!.sign(event);
-    timeout.abort();
-    pending.resolve("33".repeat(32));
-    await expect(signing).rejects.toThrow("request aborted");
-    expect(signEvent).not.toHaveBeenCalled();
-    expect(store.getState().signerConnectionStatus).toBe("connected");
+    storeState("bitcaster-wallet", { mnemonic: SEED_2, pairedPubkey: "33".repeat(32) });
+    pending.resolve({ pubkey: publicKey, sig: "signature" });
+    await expect(signing).rejects.toThrow("The paired account changed.");
+    expect(nostr.hasInstalledNostrSigner()).toBe(false);
   });
 
-  it("signs when the extension key matches the paired account", async () => {
+  it("accepts a matching signature without asking for the public key again", async () => {
     await identity.userConnectNostrSignerMode("nip07");
     await wallet.getState().ensureImplicitWallet();
+    extension.mockClear();
     await expect(nostr.getNdk().signer!.sign(event)).resolves.toBe("signature");
     expect(signEvent).toHaveBeenCalledExactlyOnceWith(event);
+    expect(extension).not.toHaveBeenCalled();
   });
 
-  it("signs out when an extension changes keys before signing or on reload", async () => {
+  it("discards a signature from a different account and stays disconnected on reload", async () => {
     await identity.userConnectNostrSignerMode("nip07");
     await wallet.getState().ensureImplicitWallet();
-    extension.mockResolvedValue("33".repeat(32));
+    signEvent.mockResolvedValueOnce({ pubkey: "33".repeat(32), sig: "wrong signature" });
     await expect(nostr.getNdk().signer!.sign(event)).rejects.toThrow(
       "The extension account changed.",
     );
-    expect(signEvent).not.toHaveBeenCalled();
     expect(nostr.hasInstalledNostrSigner()).toBe(false);
     expect(store.getState().signerConnectionStatus).toBe("disconnected");
+    extension.mockResolvedValue("33".repeat(32));
     await identity.rehydratePersistedNostrIdentity();
     expect(nostr.hasInstalledNostrSigner()).toBe(false);
     expect(store.getState().signerConnectionStatus).toBe("disconnected");
