@@ -63,6 +63,7 @@ export function SettingsPage() {
   // on every unrelated settings-store update.
   const openCategory = useSettingsStore((s) => s.openCategory);
   const openLogin = useLoginDialogStore((s) => s.openLogin);
+  const extensionPending = useLoginDialogStore((s) => s.pendingExtension !== null);
   const [searchParams] = useSearchParams();
   const [walletDialog, setWalletDialog] = useState<{
     generation: number;
@@ -141,7 +142,10 @@ export function SettingsPage() {
     },
     nostr: {
       signerMode: settingsStore.nostrSignerMode,
-      connectionStatus: settingsStore.signerConnectionStatus,
+      connectionStatus:
+        extensionPending && settingsStore.signerConnectionStatus === "disconnected"
+          ? "connecting"
+          : settingsStore.signerConnectionStatus,
       signerSource: settingsStore.signerSource,
       signerBackupState: settingsStore.signerBackupState,
       canRevealLocalNsec:

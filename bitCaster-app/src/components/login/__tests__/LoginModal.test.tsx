@@ -18,6 +18,7 @@ import { createPasskeyTestBench, setDevice } from "@/test/passkeyRestoreFixture"
 import { FakePasskeyAuthenticator } from "@/test/fakePasskeyAuthenticator";
 import { readPasskeyRecord } from "@/lib/browserPasskeyRecord";
 import { useToastStore } from "@/stores/toast";
+import { SettingsPage } from "@/pages/SettingsPage";
 import { LoginModal } from "../LoginModal";
 import { LOGIN_METHODS, type LoginMethod, type LoginStepProps } from "../loginMethods";
 
@@ -311,6 +312,32 @@ describe("LoginModal method list", () => {
 });
 
 describe("LoginModal Nostr step", () => {
+  it("keeps extension authorization cancellable in Settings after the dialog closes", async () => {
+    let reply!: (key: string) => void;
+    const pending = new Promise<string>((resolve) => (reply = resolve));
+    const getPublicKey = vi.fn(() => pending);
+    Object.assign(window, { nostr: { getPublicKey } });
+    const { onClose, onLoggedIn } = renderModal();
+    fireEvent.click(screen.getByRole("button", { name: "Log in with browser extension" }));
+    await waitFor(() => expect(getPublicKey).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(onClose).toHaveBeenCalledOnce();
+    cleanup();
+    render(
+      <MemoryRouter initialEntries={["/settings?category=nostr"]}>
+        <SettingsPage />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(/Connecting to Nostr/)).toBeVisible();
+    expect(useSettingsStore.getState().signerConnectionStatus).toBe("disconnected");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(async () => reply("11".repeat(32)));
+    expect(await screen.findByRole("button", { name: "Log in" })).toBeVisible();
+    expect(nostrNetwork.loginWithExtension).not.toHaveBeenCalled();
+    expect(onLoggedIn).not.toHaveBeenCalled();
+    expect(identity().nostrSignerMode).toBe("none");
+  });
+
   it("logs in with a browser extension when one is installed", async () => {
     setExtension(true);
     const { onLoggedIn } = renderModal();
