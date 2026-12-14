@@ -18,6 +18,7 @@ import {
   type MeltQuoteResponse,
   type OutputDataLike,
   type Proof,
+  type ProofState,
   type SerializedBlindedSignature,
 } from "@cashu/cashu-ts";
 import {
@@ -140,6 +141,7 @@ export interface BrowserDurableWalletMeltWallet {
     outputData: OutputDataLike[],
     changeSigs: SerializedBlindedSignature[],
   ): Proof[];
+  checkProofsStates(proofs: Array<Pick<Proof, "id" | "secret">>): Promise<readonly ProofState[]>;
   getKeyset(keysetId?: string): {
     id: string;
     unit: string;
@@ -862,6 +864,10 @@ async function runMeltProtocolWithSnapshot(
       ensureOperableKeysets: input.input.wallet.ensureOperableKeysets?.bind(input.input.wallet),
       createMeltChangeProofs: (outputData, signatures) =>
         input.input.wallet.createMeltChangeProofs(outputData, signatures),
+      checkProofsStates: async (proofs) => {
+        await requireOwnedOperation();
+        return input.input.wallet.checkProofsStates(proofs);
+      },
     },
     store: {
       readAppliedResult: async () =>
@@ -891,8 +897,17 @@ async function runMeltProtocolWithSnapshot(
           operation,
           change,
         }).then(({ change: proofs }) => proofs),
-      releaseUnpaidReservation: () =>
-        releaseUnpaidMelt({ scope, adapter, owner, now, record: snapshot.record }),
+      releaseUnpaidReservation: (spentInputs) =>
+        releaseUnpaidMelt({
+          scope,
+          adapter,
+          owner,
+          now,
+          record: snapshot.record,
+          database: input.input.context.database ?? db,
+          mintUrl: operation.mintUrl,
+          spentInputs,
+        }),
     },
   };
   switch (operation.preview.method) {
@@ -1301,35 +1316,73 @@ async function meltPredecessorRowsForRevision(
   );
 }
 
+/** Release the reservation, and retire the inputs that NUT-07 read SPENT, in one commit. */
 async function releaseUnpaidMelt(input: {
   scope: ReturnType<typeof browserWalletScope>;
   adapter: BrowserDurableCustodyAdapter;
   owner: DurableCustodyOwnerAuthorization;
   now: () => number;
   record: DurableCustodyRecord;
+  database: BitcasterDB;
+  mintUrl: string;
+  spentInputs: readonly Proof[];
 }): Promise<void> {
   const authorization = ownerAt(input.owner, input.now());
-  await input.adapter.transact(
-    {
-      scope: input.scope,
-      owner: authorization,
-      operationRows: [
+  const { operationId } = input.record.operation;
+  const { database } = input;
+  await database.transaction(
+    "rw",
+    [
+      database.custodyScopes,
+      database.custodyOperations,
+      database.custodyArtifacts,
+      database.custodyProofs,
+      database.custodyReservations,
+      database.custodyActiveWork,
+      database.custodyProofBackupAuthorities,
+      database.custodyConditionalKeysets,
+      database.proofs,
+    ],
+    async (tx) => {
+      await input.adapter.transactInCurrentTransaction(
+        tx,
         {
-          operationId: input.record.operation.operationId,
-          expectedRevision: input.record.revision,
+          scope: input.scope,
+          owner: authorization,
+          operationRows: [{ operationId, expectedRevision: input.record.revision }],
         },
-      ],
+        (transaction) =>
+          transaction.transitionOperation({
+            operationId,
+            expectedRevision: input.record.revision,
+            transition: {
+              kind: "release-unspent-reservation",
+              authorization,
+              expectedRevision: input.record.revision,
+            },
+          }),
+        {
+          legacyProofCache: {
+            spentSecrets: input.spentInputs.map(({ secret }) => secret),
+            freshProofs: [],
+          },
+        },
+      );
+      await input.adapter.retireReleasedMintSpentInputsInCurrentTransaction(tx, {
+        scopeId: input.scope.scopeId,
+        operationId,
+        proofIds: input.spentInputs.map((proof) =>
+          deriveDurableCustodyProofId({
+            scopeId: input.scope.scopeId,
+            normalizedMint: input.mintUrl,
+            unit: "msat",
+            keysetId: proof.id,
+            secret: proof.secret,
+          }),
+        ),
+        observedAtMs: authorization.observedAtMs,
+      });
     },
-    (transaction) =>
-      transaction.transitionOperation({
-        operationId: input.record.operation.operationId,
-        expectedRevision: input.record.revision,
-        transition: {
-          kind: "release-unspent-reservation",
-          authorization,
-          expectedRevision: input.record.revision,
-        },
-      }),
   );
 }
 

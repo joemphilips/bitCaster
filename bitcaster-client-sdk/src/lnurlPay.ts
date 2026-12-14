@@ -186,6 +186,46 @@ export function bolt11InvoiceNetwork(invoice: string): Bolt11Network | null {
   return BOLT11_CURRENCY[currency] ?? null
 }
 
+const BOLT11_HASH_WORDS = 52
+const BOLT11_FIELD = { paymentHash: 1, paymentSecret: 16, description: 13, descriptionHash: 23 }
+
+/**
+ * True when an invoice that `bolt11InvoiceNetwork` decodes is also well
+ * formed: no amount or a whole msat amount, one payment hash `p`, one payment
+ * secret `s`, and one description `d` or description hash `h`. BOLT11 readers
+ * skip a `p`, `s` or `h` field of another length. A mint refuses to quote an
+ * invoice without these fields.
+ */
+export function isWellFormedBolt11Invoice(invoice: string): boolean {
+  let words: number[]
+  try {
+    bolt11InvoiceAmountMsat(invoice)
+    words = bech32.decode(invoice as `${string}1${string}`, MAX_BOLT11_LENGTH).words
+  } catch {
+    return false
+  }
+  const end = words.length - BOLT11_SIGNATURE_WORDS
+  let paymentHashes = 0
+  let paymentSecrets = 0
+  let descriptions = 0
+  for (let at = BOLT11_TIMESTAMP_WORDS; at < end; ) {
+    if (at + 3 > end) return false
+    const type = words[at]!
+    const length = words[at + 1]! * 32 + words[at + 2]!
+    at += 3 + length
+    if (at > end) return false
+    if (type === BOLT11_FIELD.paymentHash && length === BOLT11_HASH_WORDS) paymentHashes += 1
+    if (type === BOLT11_FIELD.paymentSecret && length === BOLT11_HASH_WORDS) paymentSecrets += 1
+    if (
+      type === BOLT11_FIELD.description ||
+      (type === BOLT11_FIELD.descriptionHash && length === BOLT11_HASH_WORDS)
+    ) {
+      descriptions += 1
+    }
+  }
+  return paymentHashes === 1 && paymentSecrets === 1 && descriptions === 1
+}
+
 function decodeLnurl(text: string): string {
   try {
     const decoded = bech32.decode(text as `${string}1${string}`, MAX_LNURL_TEXT_LENGTH)

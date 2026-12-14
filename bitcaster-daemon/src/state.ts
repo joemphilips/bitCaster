@@ -1549,7 +1549,10 @@ export function reserveExactAvailableWalletProofsFromDatabase(
   }
 }
 
-/** Release the full exact mirror reservation after an explicit unpaid response. */
+/**
+ * Release the full exact mirror reservation after an explicit unpaid response.
+ * Delete the rows of `spentSecrets`: these inputs read SPENT in NUT-07.
+ */
 export function releaseExactReservedWalletProofsFromDatabase(
   database: DatabaseSync,
   input: {
@@ -1557,19 +1560,27 @@ export function releaseExactReservedWalletProofsFromDatabase(
     readonly mintUrl: string
     readonly proofs: readonly CashuProofRecord[]
     readonly asset: StoredProofAsset
+    readonly spentSecrets: readonly string[]
     readonly nowMs: number
   },
 ): void {
   const rows = requireExactReservedWalletProofRows(database, input)
+  const spent = new Set(input.spentSecrets)
   const release = database.prepare(
     `UPDATE target_wallet_proofs
      SET state = 'available', reserved_by = NULL,
          updated_at_ms = MAX(created_at_ms, ?)
      WHERE scope_id = ? AND proof_id = ? AND state = 'reserved' AND reserved_by = ?`,
   )
+  const remove = database.prepare(
+    `DELETE FROM target_wallet_proofs
+     WHERE scope_id = ? AND proof_id = ? AND state = 'reserved' AND reserved_by = ?`,
+  )
   const scopeId = readScopeId(database)
-  for (const { proofId } of rows) {
-    const updated = release.run(input.nowMs, scopeId, proofId, input.reservationId)
+  for (const { proofId, record } of rows) {
+    const updated = spent.has(record.proof.secret)
+      ? remove.run(scopeId, proofId, input.reservationId)
+      : release.run(input.nowMs, scopeId, proofId, input.reservationId)
     if (updated.changes !== 1) {
       throw new Error('native wallet melt mirror reservation changed before release')
     }

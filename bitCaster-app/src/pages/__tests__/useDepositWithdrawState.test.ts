@@ -792,6 +792,30 @@ describe("useDepositWithdrawState", () => {
         "This is not a valid Lightning invoice.",
         "on leave",
       ],
+      [
+        "an invoice without a payment secret",
+        INVOICE_10_SAT_WITHOUT_SECRET,
+        "This is not a valid Lightning invoice.",
+        "on leave",
+      ],
+      [
+        "an amount that is not a whole msat",
+        INVOICE_FRACTIONAL_MSAT,
+        "This is not a valid Lightning invoice.",
+        "on leave",
+      ],
+      [
+        "an invoice in mixed case",
+        `LNBC100N${INVOICE_10_SAT.slice("lnbc100n".length)}`,
+        "This is not a valid Lightning invoice.",
+        "on leave",
+      ],
+      [
+        "a BIP21 URI with a required parameter",
+        `bitcoin:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq?req-pop=x&lightning=${INVOICE_10_SAT}`,
+        "Enter a Lightning invoice, Lightning address, or LNURL.",
+        "on leave",
+      ],
     ])("explains typed text that cannot be paid: %s", async (_label, text, message, shown) => {
       const cashu = await import("@/lib/cashu");
       vi.mocked(cashu.createMeltQuote).mockClear();
@@ -1421,13 +1445,20 @@ const ADDRESS_INVOICE_2000_SAT =
 const SIGNET_ADDRESS_INVOICE_2000_SAT =
   "lntbs20u1qqqqqqphp562gxtw9zjapczwx2kq0aykj7qdgqn3zwrpvkytv7y4ma9uughh7s88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888slkjsh";
 
-// Invoices with a valid checksum, a timestamp, no tagged fields, and filler signature words.
+// Invoices with a valid checksum, a timestamp, zero `p`, `s` and `d` fields, and filler
+// signature words.
 const INVOICE_10_SAT =
-  "lnbc100n1qqqqqqp8888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888830yhrt";
+  "lnbc100n1qqqqqqppp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdqpq888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888885px2tc";
 const INVOICE_200000_SAT =
-  "lnbc2m1qqqqqqp88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888d284t4";
+  "lnbc2m1qqqqqqppp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdqpq88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888vyze2w";
 const SIGNET_INVOICE_10_SAT =
-  "lntbs100n1qqqqqqp88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888vy29dn";
+  "lntbs100n1qqqqqqppp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdqpq88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888dqnrah";
+// The 10 sat invoice without its `s` field, as BOLT11 invoices were before the payment secret.
+const INVOICE_10_SAT_WITHOUT_SECRET =
+  "lnbc100n1qqqqqqppp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdqpq88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888m7sw69";
+// 2.5 msat: one pico-bitcoin is 0.1 msat, so 25p is not a whole msat.
+const INVOICE_FRACTIONAL_MSAT =
+  "lnbc25p1qqqqqqppp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdqpq8888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888872ynag";
 
 describe("useDepositWithdrawState Lightning address", () => {
   const fetchMock = vi.fn<typeof fetch>();
