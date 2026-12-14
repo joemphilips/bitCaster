@@ -9,6 +9,7 @@ import { FundsList } from "./FundsList";
 import { ActivityFeed } from "./ActivityFeed";
 import { MyMarkets } from "./MyMarkets";
 import { LikedMarkets } from "./LikedMarkets";
+import { FollowedUsers } from "./FollowedUsers";
 import { useWalletProfileExpected, useWalletRecoveryStatus } from "@/hooks/useWalletRecoveryStatus";
 import { WalletRecoveryStatusRow } from "@/components/shared/WalletRecoveryStatusRow";
 import { SeedRestoreResult } from "@/components/shared/SeedRestoreResult";
@@ -337,6 +338,7 @@ export function Portfolio(props: PortfolioProps) {
 
       {/* Liked / Bookmarked Markets (P5.1) */}
       <LikedMarkets onViewMarket={props.onViewMarket} />
+      <FollowedUsers />
 
       {/* My Markets (Collapsible) */}
       <MyMarkets

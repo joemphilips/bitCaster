@@ -13,6 +13,8 @@ const TREE_PRELOAD = join(import.meta.dirname, 'dryRunTreePreload.mjs')
 // These commands change no funds, orders, markets, keys, or settings, so they
 // run normally with --dry-run. Every other command must preview or refuse.
 const READ_ONLY_COMMANDS = [
+  'account follows',
+  'account notices',
   'account settings',
   'completion',
   'config get',

@@ -586,7 +586,8 @@
     "claimFeedbackCountdown": "受け取り完了の表示は自動で閉じます",
     "fundSats": "Sats",
     "creatorFeePercent": "手数料 {{percent}}%",
-    "likedMarketsLoadFailed": "ブックマークしたマーケットを読み込めませんでした。"
+    "likedMarketsLoadFailed": "ブックマークしたマーケットを読み込めませんでした。",
+    "followedUsers": "フォロー中"
   },
   "activityType": {
     "deposit": "入金",
@@ -621,8 +622,13 @@
     "npubCopied": "Nostr IDをコピーしました。",
     "npubCopyFailed": "Nostr IDをコピーできませんでした。",
     "contactOnNostr": "Nostrで連絡",
+    "followButton": "フォロー",
+    "followingButton": "フォロー中",
+    "followFailed": "フォローを変更できませんでした。",
+    "followListFull": "フォローは500人までです。先に1人のフォローを解除してください。",
     "following": "フォロー {{formattedCount}}",
     "followers_other": "フォロワー {{formattedCount}}（Primal経由）",
+    "bitcasterFollowers_other": "bitCasterのフォロワー {{formattedCount}}",
     "firstSeen": "Primalの初回確認: {{date}}",
     "notFound": "選択したリレーにプロフィールがありません。",
     "relaysUnavailable": "選択したリレーからプロフィールを読み込めませんでした。",
@@ -1300,6 +1306,11 @@
     "failed": "「{{market}}」の取引が失敗しました",
     "marketClosed": "マーケットがクローズしました: {{market}}",
     "marketClosedTitle": "フォロー中のマーケットがクローズしました",
+    "marketResolved": "結果判定済み: {{market}}",
+    "marketResolvedTitle": "ブックマークしたマーケットの結果が判定されました",
+    "marketCreated": "フォロー中のユーザーが「{{market}}」を作成しました",
+    "marketCreatedBy": "{{name}} が「{{market}}」を作成しました",
+    "marketCreatedTitle": "フォロー中のユーザーがマーケットを作成しました",
     "positionWon": "「{{market}}」の予想が当たりました！換金してください。",
     "positionLost": "「{{market}}」の予想は外れました 😢"
   },

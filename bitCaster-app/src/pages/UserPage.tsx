@@ -1,8 +1,8 @@
-import { Component, useMemo, useState, type ReactNode } from "react";
+import { Component, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useParams } from "react-router";
 import { nip19 } from "nostr-tools";
-import { BadgeCheck, Globe, MessageCircle } from "lucide-react";
+import { BadgeCheck, Globe, MessageCircle, UserCheck, UserPlus } from "lucide-react";
 import {
   parseNostrPublicKey,
   type NostrFollowCount,
@@ -14,6 +14,7 @@ import { CopyNpubButton } from "@/components/shared/CopyNpubButton";
 import { usePublicCommentProfiles } from "@/lib/usePublicCommentProfiles";
 import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
 import { useAbortableLoad, type Loadable } from "@/hooks/useAbortableLoad";
+import { useConnectedSignerPubkey } from "@/hooks/useConnectedSignerPubkey";
 import { assertNever } from "@/lib/enumDiscipline";
 import { getMarketThumbnail, getMarkets } from "@/lib/markets";
 import { MARKET_RESOLUTION_LABEL_KEYS, marketResolutionState } from "@/lib/marketResolution";
@@ -23,6 +24,7 @@ import {
   loadProfilePage,
   profilePageRelayUrls,
 } from "@/lib/nostrProfilePage";
+import { readFollowerCount, useFollowStore } from "@/stores/follows";
 import { useSettingsStore } from "@/stores/settings";
 import type { Market } from "@/types/market";
 
@@ -99,9 +101,28 @@ function NostrProfileView({ pubkey }: { pubkey: string }) {
     });
     return page.markets;
   });
+  // A finished follow change reads the count again. A failed read keeps the last count.
+  const [followChanges, setFollowChanges] = useState(0);
+  const [followers, setFollowers] = useState<number | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    readFollowerCount(pubkey, controller.signal).then(
+      (count) => {
+        if (!controller.signal.aborted) setFollowers(count);
+      },
+      () => {},
+    );
+    return () => controller.abort();
+  }, [pubkey, followChanges]);
   return (
     <>
-      <ProfileHeader pubkey={pubkey} page={page} indexer={indexer} />
+      <ProfileHeader
+        pubkey={pubkey}
+        page={page}
+        indexer={indexer}
+        followers={followers}
+        onFollowChanged={() => setFollowChanges((count) => count + 1)}
+      />
       <CreatedMarkets markets={markets} />
       <RecentNotes page={page} />
     </>
@@ -112,10 +133,14 @@ function ProfileHeader({
   pubkey,
   page,
   indexer,
+  followers,
+  onFollowChanged,
 }: {
   pubkey: string;
   page: Loadable<NostrProfilePageSnapshot>;
   indexer: Loadable<NostrProfileIndexerStats | null>;
+  followers: number | null;
+  onFollowChanged: () => void;
 }) {
   const { t } = useTranslation();
   const npub = nip19.npubEncode(pubkey);
@@ -152,7 +177,11 @@ function ProfileHeader({
               className="h-full w-full"
             />
           </div>
-          <ContactOnNostr npub={npub} />
+          {/* Below sm the actions always stack, so a longer label cannot move a control under the finger. */}
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <FollowButton pubkey={pubkey} onChanged={onFollowChanged} />
+            <ContactOnNostr npub={npub} />
+          </div>
         </div>
         {/* Without a name the heading is the short Nostr ID, so its copy control sits beside it. */}
         <div className="mt-3 flex items-center gap-1">
@@ -180,6 +209,7 @@ function ProfileHeader({
           follows={page.status === "ready" ? page.value.follows : null}
           loading={page.status === "loading" || indexer.status === "loading"}
           indexer={indexer}
+          followers={followers}
         />
         <ProfileReadState page={page} />
         {page.status === "loading" && (
@@ -270,13 +300,53 @@ function ProfileReadState({ page }: { page: Loadable<NostrProfilePageSnapshot> }
   ) : null;
 }
 
+const PROFILE_ACTION_CLASSES =
+  "inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500";
+
+/**
+ * Follows the account of the page in bitCaster (ADR-059 decision 2), never the own account. Without a login, it
+ * opens the login dialog.
+ */
+function FollowButton({ pubkey, onChanged }: { pubkey: string; onChanged: () => void }) {
+  const { t } = useTranslation();
+  const viewer = useConnectedSignerPubkey();
+  const following = useFollowStore((s) => s.subject === viewer && s.pubkeys.includes(pubkey));
+  const loading = useFollowStore(
+    (s) => viewer !== null && (s.subject !== viewer || s.read === "loading"),
+  );
+  useEffect(() => {
+    void useFollowStore.getState().load(viewer);
+  }, [viewer]);
+  if (viewer === pubkey) return null;
+  const Icon = following ? UserCheck : UserPlus;
+  return (
+    <button
+      type="button"
+      aria-pressed={following}
+      disabled={loading}
+      onClick={() => {
+        const change = useFollowStore.getState().toggle(pubkey);
+        if (viewer !== null) void change.then(onChanged);
+      }}
+      className={`${PROFILE_ACTION_CLASSES} disabled:opacity-50 ${
+        following
+          ? "border-slate-300 text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-800"
+          : "border-blue-600 bg-blue-600 text-white hover:bg-blue-700"
+      }`}
+    >
+      <Icon aria-hidden="true" className="h-4 w-4" />
+      {t(following ? "userProfile.followingButton" : "userProfile.followButton")}
+    </button>
+  );
+}
+
 /** A NIP-21 link: a Nostr app opens the profile. Without one, the user copies the npub. */
 function ContactOnNostr({ npub }: { npub: string }) {
   const { t } = useTranslation();
   return (
     <a
       href={`nostr:${npub}`}
-      className="inline-flex shrink-0 items-center gap-2 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-800"
+      className={`${PROFILE_ACTION_CLASSES} border-slate-300 text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-800`}
     >
       <MessageCircle aria-hidden="true" className="h-4 w-4" />
       {t("userProfile.contactOnNostr")}
@@ -303,10 +373,13 @@ function ProfileStats({
   follows,
   loading,
   indexer,
+  followers,
 }: {
   follows: NostrFollowCount | null;
   loading: boolean;
   indexer: Loadable<NostrProfileIndexerStats | null>;
+  /** The bitCaster followers, or null before the first read. */
+  followers: number | null;
 }) {
   const { t, i18n } = useTranslation();
   const counted = (count: number) => ({
@@ -318,6 +391,7 @@ function ProfileStats({
   if (follows?.status === "counted") items.push(t("userProfile.following", counted(follows.count)));
   if (stats?.followersCount != null)
     items.push(t("userProfile.followers", counted(stats.followersCount)));
+  if (followers !== null) items.push(t("userProfile.bitcasterFollowers", counted(followers)));
   const firstSeen = stats?.firstActivityAt != null ? dateFromSeconds(stats.firstActivityAt) : null;
   if (firstSeen)
     items.push(

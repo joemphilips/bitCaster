@@ -200,6 +200,8 @@ export async function disconnectNostrIdentity(
       shown,
       async () => {
         clearIdentity();
+        // A shared browser shows no notice of the previous account (ADR-059 decision 4).
+        useNotificationsStore.getState().clearAccountNotices();
         return { ok: true };
       },
       change,
@@ -243,6 +245,7 @@ export interface RemovalWarning {
 function clearWalletNotifications() {
   useHeldPositionCloseMarkerStore.setState({ markers: {} });
   useActivityLogStore.getState().clear();
+  useNotificationsStore.getState().clearAccountNotices();
   useNotificationsStore.getState().clear();
   useHeldPositionCloseMarkerStore.persist.clearStorage();
   useActivityLogStore.persist.clearStorage();
