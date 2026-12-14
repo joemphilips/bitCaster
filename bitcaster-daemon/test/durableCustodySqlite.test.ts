@@ -726,6 +726,104 @@ test('operation and artifacts round-trip exactly with deferred FK ordering', asy
   }
 })
 
+test('ADR-033: a stuck send record above 64 KiB from an older daemon reaches a terminal state', async () => {
+  const fixture = await profile()
+  try {
+    const fence = await claimCustodyScopeLease(fixture.directory, {
+      scopeId: fixture.walletScopeId,
+      incarnationId: 'incarnation-oversized',
+      observedAtMs: 2,
+    })
+    const owner = (observedAtMs: number) => ({
+      incarnationId: fence.incarnationId,
+      fencingEpoch: fence.fencingEpoch,
+      observedAtMs,
+    })
+    const stuck = olderOversizedIntent(fixture.walletScopeId, 'stuck')
+    const { operationId } = stuck.record.operation
+    const artifacts = {
+      requestBody: stuck.artifacts[0][1],
+      output: stuck.artifacts[1][1],
+      privateMaterial: stuck.artifacts[2][1],
+    }
+    // An older daemon wrote the record with the same SQLite writer and no size limit.
+    await withDaemonStateSqliteTransaction(fixture.directory, (database) => {
+      const store = new DurableCustodySqliteStore(database)
+      for (const { proofId } of stuck.record.operation.reservation.inputs) {
+        store.putProofCas(
+          { ...proofRow(fixture.walletScopeId), proofId, proofFingerprint: proofId },
+          null,
+        )
+      }
+      bindDurableCustodyProofOperation(
+        new DurableCustodyTransactionSqlite(database, fixture.walletScopeId, 3),
+        stuck.record,
+        artifacts,
+      )
+    })
+    for (const [observedAtMs, kind] of [
+      [4, 'mark-transport-attempted'],
+      [5, 'release-unspent-reservation'],
+    ] as const) {
+      await withDaemonStateSqliteTransaction(fixture.directory, (database) => {
+        const current = new DurableCustodySqliteStore(database).getOperation(operationId)!
+        applyDurableCustodyTransaction(
+          new DurableCustodyTransactionSqlite(database, fixture.walletScopeId, observedAtMs),
+          {
+            scope: current.scope,
+            owner: owner(observedAtMs),
+            operationRows: [{ operationId, expectedRevision: current.revision }],
+          },
+          (selected) =>
+            selected.transitionOperation({
+              operationId,
+              expectedRevision: current.revision,
+              transition: {
+                kind,
+                authorization: owner(observedAtMs),
+                expectedRevision: current.revision,
+              },
+            }),
+        )
+      })
+    }
+    const database = await openDaemonStateSqlite(fixture.directory)
+    try {
+      const store = new DurableCustodySqliteStore(database)
+      assert.equal(store.getOperation(operationId)?.operation.state, 'aborted')
+      assert.equal(
+        store.getProof(
+          fixture.walletScopeId,
+          stuck.record.operation.reservation.inputs[255]!.proofId,
+        )?.selectability,
+        'selectable',
+      )
+    } finally {
+      database.close()
+    }
+    // A new record above 64 KiB is refused before any write.
+    const fresh = olderOversizedIntent(fixture.walletScopeId, 'new')
+    await assert.rejects(
+      withDaemonStateSqliteTransaction(fixture.directory, (database) =>
+        applyDurableCustodyTransaction(
+          new DurableCustodyTransactionSqlite(database, fixture.walletScopeId, 6),
+          {
+            scope: fresh.record.scope,
+            owner: owner(6),
+            operationRows: [
+              { operationId: fresh.record.operation.operationId, expectedRevision: null },
+            ],
+          },
+          (selected) => bindDurableCustodyProofOperation(selected, fresh.record, artifacts),
+        ),
+      ),
+      /custody record byte limit exceeded/,
+    )
+  } finally {
+    await rm(fixture.directory, { recursive: true, force: true })
+  }
+})
+
 test('exact reservation locks a retained wallet-receive proof', async () => {
   const fixture = await profile()
   try {
@@ -1772,6 +1870,25 @@ function exactIntent(
       [record.operation.privateMaterial.exactPrivateMaterial, privateMaterial],
     ] as const,
   }
+}
+
+/** A send record with 256 inputs, above 64 KiB, as an older daemon wrote it. */
+function olderOversizedIntent(scopeId: string, suffix: string) {
+  const intent = exactIntent(scopeId, suffix)
+  const { operation } = intent.record
+  for (let index = 1; index < 256; index += 1) {
+    const proofId = deriveDurableCustodyProofId({
+      scopeId,
+      normalizedMint: 'https://mint.example',
+      unit: 'sat',
+      keysetId: KEYSET_ID,
+      secret: `predecessor-secret-${suffix}-${index}`,
+    })
+    operation.reservation.inputs.push({ proofId, keysetId: KEYSET_ID, curve: 'secp256k1' })
+    operation.proofStorage.lineage.predecessorProofIds.push(proofId)
+    operation.exactRequest.inputProofIds.push(proofId)
+  }
+  return intent
 }
 
 function proofRow(

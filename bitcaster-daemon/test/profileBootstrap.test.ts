@@ -773,7 +773,7 @@ test('a missing Activity display table is refused without schema repair', async 
 test('production schema manifest is pinned and excludes source-only recovery authority', () => {
   assert.equal(finalProfileSchemaManifestDigest(), FINAL_PROFILE_SCHEMA_MANIFEST_DIGEST)
   const manifest = getFinalProfileSchemaManifest()
-  assert.equal(FINAL_PROFILE_SCHEMA_VERSION, 19)
+  assert.equal(FINAL_PROFILE_SCHEMA_VERSION, 20)
   assert.equal(Object.isFrozen(manifest), true)
   assert.equal(Object.isFrozen(manifest.objects), true)
   const names = new Set(manifest.objects.map((object) => object.name))
@@ -1791,10 +1791,13 @@ test('exact v15 recovery jobs remain byte-identical and cannot enter the current
       DROP TABLE seed_recovery_keysets;
       DROP TABLE seed_recovery_jobs;
       DROP TABLE profile_schema_marker;
-      DROP TABLE daemon_ctf_range_preparations;`)
-    // Version 15 had the version 16 order journal; no upgrade starts from it.
+      DROP TABLE daemon_ctf_range_preparations;
+      DROP TABLE daemon_outgoing_cashu_transfers;`)
+    // Version 15 had the version 16 order journal and outgoing transfers; no upgrade starts from it.
     for (const statement of release5aProfileSchemaSql()) {
       if (
+        statement.startsWith('CREATE TABLE daemon_outgoing_cashu_transfers (') ||
+        / ON daemon_outgoing_cashu_transfers /.test(statement) ||
         statement.startsWith('CREATE TABLE daemon_ctf_range_preparations (') ||
         statement.startsWith('CREATE INDEX daemon_ctf_range_active_recovery_idx') ||
         statement.startsWith('CREATE UNIQUE INDEX daemon_ctf_range_active_client_order_idx')

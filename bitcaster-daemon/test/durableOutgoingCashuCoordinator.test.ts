@@ -27,6 +27,7 @@ import {
   createDLEQProof,
   deriveKeysetId,
   hashToCurve,
+  MintOperationError,
   pointFromHex,
   getDecodedToken,
   type OperationCounters,
@@ -77,6 +78,8 @@ import {
   readState,
 } from '../src/state.ts'
 import { withDurableCustodyUnitOfWork } from '../src/durableCustodyUnitOfWork.ts'
+import { upgradeDaemonProfileSchema } from '../src/profileSchemaUpgrade.ts'
+import { predecessorProfile } from './support/predecessorProfile.ts'
 
 const MINT_URL = 'https://mint.example'
 const PRIVATE_KEY = Uint8Array.from([...new Uint8Array(31), 7])
@@ -1341,6 +1344,140 @@ test('post-mint failure remains recoverable from its exact persisted operation w
     assert.equal(selected, 1)
     assert.ok(recovered.token)
     assert.equal(await fixture.count('target_wallet_proofs'), 2)
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('ADR-036: a refused send with a signed planned output and UNSPENT inputs releases them', async () => {
+  const restored: string[][] = []
+  const fixture = await createFixture({
+    restore: async (payload) => {
+      restored.push(payload.outputs.map(({ B_ }) => B_))
+      return signedRestore(payload)
+    },
+  })
+  try {
+    const refused = await fixture.coordinator.execute({
+      transferId: 'outgoing-refused',
+      amountMsat: 5,
+      mintUrl: MINT_URL,
+      wallet: fixture.wallet(async () => {
+        throw new MintOperationError(11003, 'outputs already signed')
+      }),
+    })
+    assert.equal(refused.deliveryState, 'refused')
+    assert.equal(restored.length, 1)
+    assert.equal((await fixture.transfer('outgoing-refused'))?.deliveryState, 'refused')
+    assert.equal(await fixture.custodySelectability(fixture.inputProof), 'selectable')
+    const target = walletProofSnapshot(await readState(), fixture.inputProof)
+    assert.deepEqual([target?.state, target?.reservedBy], ['available', null])
+    await assertWithdrawalActivity(fixture, 'Failed', 0)
+    // A refused send is terminal. Recovery sends nothing to the mint again.
+    const recovered = await fixture.coordinator.recover({
+      transfer: refused,
+      amountMsat: 5,
+      mintUrl: MINT_URL,
+      wallet: fixture.wallet(async () => {
+        throw new Error('a refused send must not reach the mint again')
+      }),
+    })
+    assert.equal(recovered.deliveryState, 'refused')
+    assert.equal(restored.length, 1)
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('ADR-036: a refused send keeps its inputs locked for PENDING, unknown and transport errors', async () => {
+  for (const [state, error] of [
+    [CheckStateEnum.PENDING, new MintOperationError(11003, 'outputs already signed')],
+    ['UNKNOWN' as CheckStateEnum, new MintOperationError(11008, 'outputs already signed')],
+    [CheckStateEnum.UNSPENT, new TypeError('fetch failed')],
+  ] as const) {
+    const fixture = await createFixture({ restore: signedRestore })
+    try {
+      await assert.rejects(
+        () =>
+          fixture.coordinator.execute({
+            transferId: 'outgoing-kept',
+            amountMsat: 5,
+            mintUrl: MINT_URL,
+            wallet: fixture.wallet(async () => {
+              throw error
+            }, state),
+          }),
+        (thrown) => thrown === error,
+      )
+      assert.equal((await fixture.transfer('outgoing-kept'))?.deliveryState, 'prepared')
+      assert.equal(await fixture.custodySelectability(fixture.inputProof), 'locked')
+    } finally {
+      await fixture.close()
+    }
+  }
+})
+
+test('ADR-036: two recoveries of one refused send settle it once and never resend the swap', async () => {
+  const fixture = await createFixture({ restore: signedRestore })
+  try {
+    const transport = new TypeError('fetch failed')
+    const send = { transferId: 'outgoing-concurrent', amountMsat: 5, mintUrl: MINT_URL }
+    const failing = fixture.wallet(async () => {
+      throw transport
+    })
+    await assert.rejects(() => fixture.coordinator.execute({ ...send, wallet: failing }))
+    const prepared = (await fixture.transfer(send.transferId))!
+    let swaps = 0
+    const refusing = () =>
+      fixture.wallet(async () => {
+        swaps += 1
+        throw new MintOperationError(11003, 'outputs already signed')
+      })
+    // Two wake paths can recover the same send at the same time.
+    const runs = await Promise.all(
+      [1, 2].map(() =>
+        fixture.coordinator.recover({ ...send, transfer: prepared, wallet: refusing() }),
+      ),
+    )
+    assert.deepEqual(
+      runs.map(({ deliveryState }) => deliveryState),
+      ['refused', 'refused'],
+    )
+    assert.equal(swaps, 1)
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('ADR-049: a prepared send of a version 19 profile decodes after the upgrade, and a refusal releases it', async () => {
+  const fixture = await createFixture({ restore: signedRestore })
+  try {
+    await assert.rejects(
+      () =>
+        fixture.coordinator.execute({
+          transferId: 'release9-send',
+          amountMsat: 5,
+          mintUrl: MINT_URL,
+          wallet: fixture.wallet(async () => {
+            throw new TypeError('fetch failed')
+          }),
+        }),
+      /fetch failed/,
+    )
+    predecessorProfile(fixture.directory, 19)
+    assert.equal(await upgradeDaemonProfileSchema(fixture.directory), 'upgraded')
+    const prepared = await fixture.transfer('release9-send')
+    assert.equal(prepared?.deliveryState, 'prepared')
+    const refused = await fixture.coordinator.recover({
+      transfer: prepared!,
+      amountMsat: 5,
+      mintUrl: MINT_URL,
+      wallet: fixture.wallet(async () => {
+        throw new MintOperationError(11008, 'outputs already signed')
+      }),
+    })
+    assert.equal(refused.deliveryState, 'refused')
+    assert.equal(await fixture.custodySelectability(fixture.inputProof), 'selectable')
   } finally {
     await fixture.close()
   }
@@ -3230,6 +3367,10 @@ async function createFixture(
     readonly scoreFunds?: boolean
     /** The Score funds are only in the wallet table, as a released daemon left some proofs. */
     readonly scoreFundsOutsideCustody?: boolean
+    /** The NUT-09 restore of an ADR-036 refusal. */
+    readonly restore?: (payload: {
+      outputs: { B_: string; id: string }[]
+    }) => Promise<{ outputs: unknown[]; signatures: unknown[] }>
   } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'bitcaster-daemon-outgoing-'))
@@ -3360,6 +3501,9 @@ async function createFixture(
     })
   }
   const coordinatorCore = new DaemonDurableOutgoingCashuCoordinator(directory, () => fence, {
+    ...(options.restore === undefined
+      ? {}
+      : { createCashuMint: () => ({ restore: options.restore }) as never }),
     restoreOutputGroups:
       options.restoreOutputGroups ??
       (async (_mintUrl, outputs) => {
@@ -3917,6 +4061,18 @@ function canonicalProofMaterial(proof: {
     p2pkE: proof.p2pkE ?? proof.p2pk_e ?? null,
     witness: proof.witness ?? null,
   }
+}
+
+/** A NUT-09 restore that shows a signature on the first planned output. */
+async function signedRestore({
+  outputs,
+}: {
+  outputs: { B_: string; id: string; amount: unknown }[]
+}) {
+  const [output] = outputs
+  // The secp256k1 generator: a valid compressed point.
+  const C_ = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'
+  return { outputs: [output!], signatures: [{ id: output!.id, amount: output!.amount, C_ }] }
 }
 
 function walletProofSnapshot(state: Awaited<ReturnType<typeof readState>>, proof: Proof) {

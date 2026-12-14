@@ -13,6 +13,7 @@ import {
   DURABLE_OUTGOING_CASHU_RECOVERY_BYTES_MAX,
   DURABLE_OUTGOING_CASHU_RECOVERY_PAGE_LIMIT_MAX,
   type DurableOutgoingCashuCoordinatorInput,
+  type DurableOutgoingCashuRefusalAdapter,
   type DurableOutgoingCashuDuePage,
   type DurableOutgoingCashuRecoveryCursor,
   type DurableOutgoingCashuTransfer,
@@ -50,6 +51,8 @@ import {
 } from "@bitcaster/client-sdk/durableWalletProofDerivationLocator";
 import { browserCustodyOperationId, browserWalletScope } from "./browserCtfRangeOrderSource";
 import { browserOutgoingCounterPreparationFor } from "./browserOutgoingCounterPreparation";
+import { readBrowserRecoveryIndexAfterMintRefusal } from "./browserRecoveryIndex";
+import { normalizeUrl } from "./url";
 import { BrowserWalletCounterSnapshotConflictError } from "../stores/browser-wallet-counter-db";
 import { withWalletProfileLock } from "./walletProfileLock";
 import {
@@ -91,6 +94,8 @@ export interface BrowserDurableOutgoingCashuWallet {
     conditional?: unknown;
     verify(): boolean;
   };
+  /** The NUT-09 client. Without it, a refused send keeps its inputs locked. */
+  readonly mint?: DurableOutgoingCashuRefusalAdapter["mint"];
 }
 
 export interface BrowserDurableOutgoingCashuContext {
@@ -805,7 +810,88 @@ async function runBrowserOutgoingCoordinator(input: {
         throw new Error("browser outgoing coordinator post-mint boundary was bypassed");
       },
     },
+    ...(input.wallet.mint === undefined
+      ? {}
+      : {
+          refusal: {
+            mint: input.wallet.mint,
+            releaseRefused: async (refusal) => releaseBrowserRefusedTransfer(input, refusal),
+            afterOutputReuse: async (reuse) => scanBrowserCountersAfterOutputReuse(input, reuse),
+          },
+        }),
   });
+}
+
+/**
+ * ADR-033: read the index, show that another browser used the wallet, and run the counter-only
+ * scan of each refused output keyset, so that the next send does not reuse those counters.
+ */
+async function scanBrowserCountersAfterOutputReuse(
+  runtime: Parameters<typeof runBrowserOutgoingCoordinator>[0],
+  reuse: { readonly code: number; readonly keysetIds: readonly string[] },
+): Promise<void> {
+  const { scopeId } = browserWalletScope(runtime.context.seed);
+  readBrowserRecoveryIndexAfterMintRefusal(scopeId, reuse.code);
+  // The browser keeps NUT-13 counters for msat keysets only.
+  if (runtime.transfer.unit !== "msat") return;
+  // cashu.ts imports this module. Load it after module initialization.
+  const { advanceWalletKeysetCounterPastMint } = await import("./cashu");
+  for (const keysetId of reuse.keysetIds) {
+    const keyset = runtime.wallet.getKeyset(keysetId);
+    await advanceWalletKeysetCounterPastMint({
+      scopeId,
+      mintUrl: runtime.transfer.mintUrl,
+      unit: "msat",
+      keyset: {
+        canonicalMintUrl: normalizeUrl(runtime.transfer.mintUrl),
+        id: keyset.id,
+        unit: "msat",
+        keys: keyset.keys,
+        inputFeePpk: keyset.fee,
+        finalExpiry: keyset.expiry ?? null,
+        active: true,
+      },
+    });
+  }
+}
+
+/** ADR-036: release the exact input reservation and store the refused transfer in one commit. */
+async function releaseBrowserRefusedTransfer(
+  runtime: Parameters<typeof runBrowserOutgoingCoordinator>[0],
+  refusal: Parameters<DurableOutgoingCashuRefusalAdapter["releaseRefused"]>[0],
+): Promise<DurableOutgoingCashuTransfer> {
+  const scope = browserWalletScope(runtime.context.seed);
+  const operationId = browserCustodyOperationId(
+    scope,
+    refusal.prepared.walletSendOperation.operationId,
+  );
+  const snapshot = await runtime.adapter.readOperationSnapshot(scope, operationId);
+  if (!snapshot) throw new Error("browser outgoing custody operation is missing");
+  const owner = ownerAtLeaseValidTime(
+    runtime.owner,
+    (runtime.context.now ?? Date.now)(),
+    "refusal release",
+  );
+  const { revision } = snapshot.record;
+  // The row write refuses a stored transfer that is newer than the prepared one.
+  await runtime.adapter.transactAtomic(
+    selection(scope, owner, snapshot.record),
+    (transaction) =>
+      transaction.transitionOperation({
+        operationId,
+        expectedRevision: revision,
+        transition: {
+          kind: "release-unspent-reservation",
+          authorization: owner,
+          expectedRevision: revision,
+        },
+      }),
+    {
+      outgoingTransfer: browserOutgoingCashuTransferRow(scope.scopeId, refusal.refused),
+      outgoingAdmission: null,
+    },
+  );
+  return refusal.refused;
 }
 
 async function persistBrowserOutgoingMintResult(
@@ -1342,6 +1428,7 @@ function mintRecoveryState(transfer: DurableOutgoingCashuTransfer): "pending" | 
     case "bearer-partial":
     case "reclaim-prepared":
     case "reclaimed":
+    case "refused":
       return "complete";
   }
 }
@@ -1356,6 +1443,7 @@ function localAuthorityState(transfer: DurableOutgoingCashuTransfer): "nontermin
     case "recipient-acknowledged":
     case "bearer-spent":
     case "reclaimed":
+    case "refused":
       return "terminal";
   }
 }

@@ -15,11 +15,12 @@ import {
 export const FINAL_PROFILE_APPLICATION_ID = 0x4243444d
 // The unit reset intentionally refuses every pre-release profile authority.
 // Version 17 (release 5b) adds the one-step order journal states. A version 16
-// profile upgrades forward only (profileSchemaUpgrade.ts).
-export const FINAL_PROFILE_SCHEMA_VERSION = 19
+// profile upgrades forward only (profileSchemaUpgrade.ts). Version 20
+// (release 10) adds the outgoing transfer state `refused` (ADR-036).
+export const FINAL_PROFILE_SCHEMA_VERSION = 20
 export const FINAL_PROFILE_SCHEMA_NAME = 'bitcaster-daemon-profile'
 export const FINAL_PROFILE_SCHEMA_MANIFEST_DIGEST =
-  '890c5925f3e01e5dcf66d27e81ccf29f3ebc47e9f4ec2cf397dd8c31e93dd094'
+  '6bfcb3e1f3896f00f6cccbfcf2deddd96fef2dc9e01388048673fe80bcbd0180'
 
 const artifactBytesMax = 16 * 1_024 * 1_024
 const recordBytesMax = 64 * 1_024
@@ -1217,7 +1218,7 @@ export const FINAL_PROFILE_SCHEMA_SQL = [
     ),
     delivery_state TEXT NOT NULL CHECK (delivery_state IN (
       'prepared', 'delivery-pending', 'recipient-acknowledged', 'bearer-spent',
-      'bearer-partial', 'reclaim-prepared', 'reclaimed'
+      'bearer-partial', 'reclaim-prepared', 'reclaimed', 'refused'
     )),
     delivery_policy TEXT NOT NULL CHECK (delivery_policy IN (
       'durable-recipient-ack', 'bearer-spend-classification'
@@ -1258,7 +1259,7 @@ export const FINAL_PROFILE_SCHEMA_SQL = [
     CHECK (
       (delivery_state IN ('prepared', 'delivery-pending', 'bearer-partial', 'reclaim-prepared')
         AND due_at_ms >= 0)
-      OR delivery_state IN ('recipient-acknowledged', 'bearer-spent', 'reclaimed')
+      OR delivery_state IN ('recipient-acknowledged', 'bearer-spent', 'reclaimed', 'refused')
     ),
     CHECK (
       (delivery_policy = 'durable-recipient-ack'
@@ -1269,7 +1270,7 @@ export const FINAL_PROFILE_SCHEMA_SQL = [
         AND recipient_binding IS NULL
         AND delivery_state IN (
           'prepared', 'delivery-pending', 'bearer-spent', 'bearer-partial',
-          'reclaim-prepared', 'reclaimed'
+          'reclaim-prepared', 'reclaimed', 'refused'
         )
       )
     ),
