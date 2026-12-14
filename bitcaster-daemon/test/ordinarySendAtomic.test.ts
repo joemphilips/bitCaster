@@ -485,7 +485,7 @@ for (const kind of ['score', 'funding'] as const)
   })
 
 test(
-  'overlapping public sends select one saved allocation and replay the winner exact outputs',
+  'overlapping public sends select one saved allocation and return the winner result',
   { timeout: 15000 },
   async () => {
     const f = await funded()
@@ -513,16 +513,17 @@ test(
       )
       const committed = await rows(f.directory)
       f.control.state = CheckStateEnum.UNSPENT
-      const second = await f.send()
-      const secondRows = await rows(f.directory)
-      assert.equal(secondRows.operations, committed.operations)
-      assert.deepEqual(secondRows.counters, committed.counters)
-      assert.equal(secondRows.transfers, 1)
+      // The second run of the same send waits for the first run, so it starts after the release.
+      const second = f.send()
       release.resolve()
-      assert.deepEqual(await first, second)
-      assert.equal(f.swapRequests.length, priorRequests + 2)
-      assert.equal(f.swapRequests[priorRequests], f.swapRequests[priorRequests + 1])
-      assert.deepEqual(await rows(f.directory), secondRows)
+      const [winner, replay] = await Promise.all([first, second])
+      assert.deepEqual(winner, replay)
+      const after = await rows(f.directory)
+      assert.equal(after.operations, committed.operations)
+      assert.deepEqual(after.counters, committed.counters)
+      assert.equal(after.transfers, 1)
+      // The second run finds the settled transfer and makes no mint request of its own.
+      assert.equal(f.swapRequests.length, priorRequests + 1)
     } finally {
       release.resolve()
       await first?.catch(() => {})
@@ -599,14 +600,15 @@ test(
       )
       assert.notEqual(firstKeyset, secondKeyset)
       const committed = await rows(f.directory)
+      // The losing run waits for the winner run of the same send, so the mint answers first.
       releaseDraft.resolve()
-      const recovered = await loser
       releaseMint.resolve()
-      assert.deepEqual(await winner, recovered)
+      const [recovered, won] = await Promise.all([loser, winner])
+      assert.deepEqual(won, recovered)
       assert.deepEqual((await rows(f.directory)).counters, committed.counters)
       assert.equal((await rows(f.directory)).transfers, 1)
-      assert.equal(f.swapRequests.length, prior + 2)
-      assert.equal(f.swapRequests[prior], f.swapRequests[prior + 1])
+      // Only the winner bytes reach the mint. The losing run takes the settled winner result.
+      assert.equal(f.swapRequests.length, prior + 1)
     } finally {
       releaseDraft.resolve()
       releaseMint.resolve()
