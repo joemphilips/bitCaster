@@ -2326,46 +2326,73 @@ describe("browser CTF range order coordinator", () => {
     },
   );
 
-  // The order cannot settle any more: it ended without a fill, or the engine
-  // does not know it. Its inputs stay UNSPENT until expiry, so the pass waits
-  // for expiry.
-  it.each(["cancelled", "expired", "failed", "unknown"] as const)(
-    "waits for expiry for a found %s order without a fill",
+  // Each active or filled order can still give a settlement result, also
+  // without a settlement group in its status.
+  it.each(["resting", "partially_filled", "filled"] as const)(
+    "keeps the normal pass for a found %s order",
     async (status) => {
       const database = createDatabase();
-      const preparation = persistedPreparation(`range-found-order-${status}`);
-      let sent: CreateSettlementCapabilityRequest | undefined;
-      const engine = engineMock({
-        onSubmit: async (request) => {
-          sent = request.settlementCapabilityAdmission;
-        },
-        submitFailure: true,
-        lookup: () => orderLookup(sent!),
-        orderStatus: status === "unknown" ? null : { ...discoveredOrderStatus(), status },
+      const fixture = foundSettlingOrder(database, `range-found-order-${status}`, () => 20_000, {
+        orderStatus: { ...discoveredOrderStatus(), status },
       });
-      const coordinator = createCoordinator(database, sourceWallet(), engine, {
-        now: () => 20_000,
-        createMintRecovery: refundableRecovery(preparation),
-      });
-      await expect(
-        coordinator.prepareAndSubmit({
-          seed: SEED,
-          preparation,
-          candidates: [sourceProof(preparation.offerKeyset.id)],
-        }),
-      ).rejects.toMatchObject({ code: "order-submission-uncertain" });
+      await fixture.submitWithLostResponse();
 
-      expect(await coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
+      expect(await fixture.coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
         pending: [
           {
-            operationId: preparation.operationId,
-            code: "awaiting-authorization-expiry",
-            retryAtMs: preparation.expiry * 1_000 + BROWSER_RANGE_REFUND_CLOCK_MARGIN_MS,
+            operationId: fixture.preparation.operationId,
+            code: "awaiting-settlement-result",
+            retryAtMs: null,
           },
         ],
       });
     },
   );
+
+  // The order cannot settle any more: it ended without a fill, or the engine
+  // does not know it. Its inputs stay UNSPENT until expiry, so the pass waits
+  // for expiry.
+  it.each([
+    "cancelled",
+    "expired",
+    "evicted_capacity",
+    "rejected_capacity",
+    "failed",
+    "unknown",
+  ] as const)("waits for expiry for a found %s order without a fill", async (status) => {
+    const database = createDatabase();
+    const preparation = persistedPreparation(`range-found-order-${status}`);
+    let sent: CreateSettlementCapabilityRequest | undefined;
+    const engine = engineMock({
+      onSubmit: async (request) => {
+        sent = request.settlementCapabilityAdmission;
+      },
+      submitFailure: true,
+      lookup: () => orderLookup(sent!),
+      orderStatus: status === "unknown" ? null : { ...discoveredOrderStatus(), status },
+    });
+    const coordinator = createCoordinator(database, sourceWallet(), engine, {
+      now: () => 20_000,
+      createMintRecovery: refundableRecovery(preparation),
+    });
+    await expect(
+      coordinator.prepareAndSubmit({
+        seed: SEED,
+        preparation,
+        candidates: [sourceProof(preparation.offerKeyset.id)],
+      }),
+    ).rejects.toMatchObject({ code: "order-submission-uncertain" });
+
+    expect(await coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
+      pending: [
+        {
+          operationId: preparation.operationId,
+          code: "awaiting-authorization-expiry",
+          retryAtMs: preparation.expiry * 1_000 + BROWSER_RANGE_REFUND_CLOCK_MARGIN_MS,
+        },
+      ],
+    });
+  });
 
   // The engine no longer serves the stage route or the reference form of the
   // order request (ADR-037, amendment of 2026-11-20). A stored release 4 record
@@ -3514,7 +3541,7 @@ describe("browser CTF range order coordinator", () => {
     ).toBe("terminal");
   });
 
-  it.each(["resting", "matched", "partially_filled"] as const)(
+  it.each(["resting", "matched", "partially_filled", "cancelled"] as const)(
     "keeps a submitted %s FOK out of new and resumed refund recovery",
     async (status) => {
       const preparation = persistedPreparation(`range-active-new-refund-${status}`);
@@ -6867,9 +6894,22 @@ function discoveredOrderStatus(): OrderStatusResponse {
 }
 
 function activeFokOrderStatus(
-  status: "resting" | "matched" | "partially_filled",
+  status: "resting" | "matched" | "partially_filled" | "cancelled",
 ): OrderStatusResponse {
   switch (status) {
+    // An ended order with a live settlement group can still settle.
+    case "cancelled":
+      return {
+        ...discoveredOrderStatus(),
+        status,
+        activeSettlementGroup: {
+          groupId: "55555555-5555-4555-8555-555555555555",
+          status: "SubmissionPending",
+          revision: 1,
+          coalescingDeadline: "2026-07-31T09:00:01.000Z",
+          frozenAt: null,
+        },
+      };
     case "resting":
     case "matched":
       return { ...discoveredOrderStatus(), status };

@@ -186,7 +186,11 @@ import {
   type SubmitOrderOptions,
   type OrderQuotesRefreshingProgress,
 } from "@bitcaster/client-sdk/engineClient";
-import { decodeSubmitOrderResponse } from "@bitcaster/client-sdk/engineClient";
+import {
+  decodeSubmitOrderResponse,
+  publicOrderBlocksRefund,
+  publicOrderCanStillSettle,
+} from "@bitcaster/client-sdk/engineClient";
 import type { WalletId } from "@bitcaster/client-sdk/durableCustody";
 import {
   sameCtfRangeOrderPreparationIdentity,
@@ -3270,22 +3274,7 @@ export class BrowserCtfRangeOrderCoordinator {
     if (status.orderId !== capability.orderId || status.marketId !== journalRecord.orderRouteId) {
       return true;
     }
-    if (status.activeSettlementGroup !== null) return true;
-    switch (status.status) {
-      case "resting":
-      case "matched":
-      case "partially_filled":
-      case "filled":
-        return true;
-      case "cancelled":
-      case "expired":
-      case "evicted_capacity":
-      case "rejected_capacity":
-      case "failed":
-        return false;
-      default:
-        return assertNever(status.status);
-    }
+    return publicOrderCanStillSettle(status);
   }
 
   async #discoverBoundOrder(
@@ -3731,12 +3720,7 @@ export class BrowserCtfRangeOrderCoordinator {
     ) {
       throw rangeError("recovery-pending");
     }
-    switch (status.status) {
-      case "resting":
-      case "matched":
-      case "partially_filled":
-        throw rangeError("recovery-pending");
-    }
+    if (publicOrderBlocksRefund(status)) throw rangeError("recovery-pending");
   }
 
   async #commitOuterRefund(

@@ -195,6 +195,102 @@ test('wallet.consolidateMarket T3 spends only the market positions, never regula
   })
 })
 
+/** 90 proofs of A and 90 of B|C: one convert of all 180 cannot hold its result. */
+function largeHolding() {
+  return Array.from({ length: 90 }, (_, index) => [
+    proofRecord(1, 'A', `t3-page-a-${index}`),
+    proofRecord(1, 'B|C', `t3-page-bc-${index}`),
+  ]).flat()
+}
+
+/** A T3 consolidation whose mint counts the inputs of each convert. */
+function countedConsolidation(
+  failAtCall: number | null = null,
+  deps: Partial<ReturnType<typeof depsForMarket>> = {},
+) {
+  const inputCounts: number[] = []
+  const convert = depsForMarket().ctfConvert
+  const ctfConvert = async (...args: Parameters<typeof convert>) => {
+    const request = args[1] as { inputs: Record<string, unknown[]> }
+    inputCounts.push(Object.values(request.inputs).flat().length)
+    if (inputCounts.length === failAtCall) throw new TypeError('fetch failed')
+    return convert(...args)
+  }
+  const marketId = `${registrations.cond3.condition_id}-A`
+  const command = { method: 'wallet.consolidateMarket', params: { marketId, type: 't3' } } as const
+  return { inputCounts, run: () => dispatch(command, { ...depsForMarket(), ...deps, ctfConvert }) }
+}
+
+test('wallet.consolidateMarket consolidates a large holding in pages', async () => {
+  await withDaemonHome(async () => {
+    await seedWallet(largeHolding())
+    const mint = countedConsolidation()
+
+    const response = await mint.run()
+
+    assert.equal(response.ok, true, JSON.stringify(response))
+    const result = response.result as {
+      status: string
+      convertFeeMsat: number
+      collateralReturnedMsat: number
+      spentInputs: unknown[]
+    }
+    // Pages of 32 A and 32 B|C pay 1 msat each and return 31 msat. The last 26 of each return 25.
+    assert.deepEqual(mint.inputCounts, [64, 64, 52])
+    assert.equal(result.status, 'consolidated')
+    assert.equal(result.convertFeeMsat, 3)
+    assert.equal(result.collateralReturnedMsat, 87)
+    assert.equal(result.spentInputs.length, 180)
+    assertWalletProofs(await readState(), {
+      sats: 87,
+      outcomes: { A: 0, 'B|C': 0 },
+      spent: ['secret-t3-page-a-0', 'secret-t3-page-bc-89'],
+    })
+    assertNoProofInternals(response)
+  })
+})
+
+test('an uncertain consolidation page stops the run and keeps its inputs locked', async () => {
+  await withDaemonHome(async () => {
+    await seedWallet(largeHolding())
+    const mint = countedConsolidation(2)
+
+    await assert.rejects(mint.run())
+
+    // The first page completed. The second page holds its 64 inputs for recovery.
+    assert.deepEqual(mint.inputCounts, [64, 64])
+    const facts = await consolidationReservationFacts()
+    assert.equal(facts.reservedWalletRows, 64)
+    assert.equal(facts.lockedCustodyRows, 64)
+    const sats = (await readState())!.wallet.proofs
+      .filter((record) => record.asset.kind === 'sats')
+      .reduce((sum, record) => sum + amountToNumber(record.proof.amount), 0)
+    assert.equal(sats, 31)
+  })
+})
+
+test('a consolidation above the input limit without a page plan is refused before any effect', async () => {
+  await withDaemonHome(async () => {
+    // At 1 msat for each input, a page of 63 small A proofs and one B|C proof pays more than its
+    // A payoff. The whole plan of 129 inputs has a gain, but one operation cannot spend them.
+    await seedWallet([
+      ...Array.from({ length: 127 }, (_, index) => proofRecord(1, 'A', `t3-small-a-${index}`)),
+      proofRecord(1_000, 'A', 't3-large-a'),
+      proofRecord(2_000, 'B|C', 't3-large-bc'),
+    ])
+    const mint = countedConsolidation(null, {
+      resolveInputFeePpkByKeyset: async (_mintUrl: string, keysetIds: string[]) =>
+        Object.fromEntries(keysetIds.map((id) => [id, 1_000])),
+    })
+
+    const response = await mint.run()
+
+    assert.equal(response.code, 'wallet-operation-too-large', JSON.stringify(response))
+    assert.deepEqual(mint.inputCounts, [])
+    assert.equal((await consolidationReservationFacts()).lockedCustodyRows, 0)
+  })
+})
+
 test('wallet.consolidateMarket refuses when only positions outside custody complete a plan', async () => {
   await withDaemonHome(async () => {
     // A released split wrote B and C only to the wallet table.

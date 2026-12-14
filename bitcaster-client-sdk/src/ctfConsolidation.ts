@@ -20,6 +20,9 @@ import {
 
 export const COLLATERAL_COLLECTION = '*'
 
+/** One consolidation convert spends at most this many proofs, so its custody record holds it. */
+export const CTF_CONSOLIDATION_PAGE_INPUT_LIMIT = 64
+
 export type CtfConsolidationStrategy = 't1' | 't2' | 't3'
 
 /** A convert plan: a consolidation strategy, or a complete-set split. */
@@ -250,6 +253,38 @@ function countSplitOutputs(
     if (keys === undefined) throw new Error('complete-set split output keyset keys are missing')
     return count + splitAmount(output.amountSubunits, keys).length
   }, 0)
+}
+
+/**
+ * The position proofs of one page of a large consolidation. Each position gives its smallest proof
+ * in turn, so the page holds each position and spends small proofs first. A plan of the page
+ * leaves out regular collateral, as the plan of the whole holding does.
+ */
+export function selectCtfConsolidationPage(
+  proofsByCollection: Readonly<Record<string, readonly Proof[]>>,
+  limit = CTF_CONSOLIDATION_PAGE_INPUT_LIMIT,
+): Record<string, Proof[]> {
+  const queues = Object.entries(proofsByCollection)
+    .filter(([collection]) => collection !== COLLATERAL_COLLECTION)
+    .sort(([left], [right]) => compareCollections(left, right))
+    .map(([collection, proofs]) => ({
+      collection,
+      proofs: [...proofs].sort(
+        (left, right) =>
+          amountToNumber(left.amount) - amountToNumber(right.amount) ||
+          compareCollections(left.secret, right.secret),
+      ),
+    }))
+  const page: Record<string, Proof[]> = {}
+  for (let index = 0, taken = 0; taken < limit; index += 1) {
+    const round = queues.filter(({ proofs }) => index < proofs.length)
+    if (round.length === 0) break
+    for (const { collection, proofs } of round.slice(0, limit - taken)) {
+      ;(page[collection] ??= []).push(proofs[index]!)
+      taken += 1
+    }
+  }
+  return page
 }
 
 function compareCollections(left: string, right: string): number {

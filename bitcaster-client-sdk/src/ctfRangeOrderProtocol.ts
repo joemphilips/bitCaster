@@ -39,6 +39,7 @@ import type {
 } from './durableCtfRangeOperation.ts'
 import type { ActiveCtfRangeMintKeyset } from './ctfRangeOrderPreparation.ts'
 import {
+  assertCtfRangeOrderRecordFits,
   planCtfRangeOrderAuthorization,
   type CtfRangeOrderAuthorizationPlan,
 } from './ctfRangeOrderAuthorization.ts'
@@ -253,7 +254,7 @@ export function buildPersistedCtfRangeOrderPreparation(input: {
     input.authorizationLifetimeSeconds,
   )
   const operationId = requireText(input.randomId(), 'range preparation operation id')
-  return decodePersistedCtfRangeOrderPreparationV2({
+  const preparation = decodePersistedCtfRangeOrderPreparationV2({
     version: 2,
     operationId,
     sourceOperationId: `${operationId}:source`,
@@ -274,6 +275,13 @@ export function buildPersistedCtfRangeOrderPreparation(input: {
     maxInputs: input.mintFacts.maxInputs,
     request,
   })
+  // A new order only. A saved order keeps its recovery.
+  assertCtfRangeOrderRecordFits({
+    operationId,
+    offerKeysetId: preparation.offerKeyset.id,
+    plan: planPersistedCtfRangeOrderAuthorization(preparation),
+  })
+  return preparation
 }
 
 export function encodePersistedCtfRangeOrderPreparation(

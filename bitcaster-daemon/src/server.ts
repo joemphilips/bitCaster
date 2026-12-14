@@ -121,7 +121,9 @@ import type {
   PreviewFokOrderCapacityResponse,
 } from '@bitcaster-market/client-sdk/fokOrderPreview'
 import {
+  CTF_CONSOLIDATION_PAGE_INPUT_LIMIT,
   planCtfConsolidationAmounts,
+  selectCtfConsolidationPage,
   type CtfConsolidationStrategy,
 } from '@bitcaster-market/client-sdk/ctfConsolidation'
 import {
@@ -239,7 +241,10 @@ import {
   CtfRangeSellPreparationPendingError,
   type DaemonCtfRangeRecoveryStatus,
 } from './ctfRangeOrderRelease.ts'
-import { WalletOperationTooLargeError } from '@bitcaster-market/client-sdk/walletOperationSize'
+import {
+  NEW_WALLET_OPERATION_INPUT_LIMIT,
+  WalletOperationTooLargeError,
+} from '@bitcaster-market/client-sdk/walletOperationSize'
 import { COMBINE_PROOFS, USE_SMALLER_AMOUNT } from './walletOperationAdvice.ts'
 import { CtfRangeOrderOutputCheckError } from '@bitcaster-market/client-sdk/ctfRangeOrderOutputCheck'
 import {
@@ -247,6 +252,7 @@ import {
   DAEMON_WATCH_REQUEST_BYTES_MAX,
   isDaemonWatchCommand,
   validateDaemonWatchCommand,
+  type WalletConsolidationResult,
 } from './protocol.ts'
 
 export interface DaemonServerOptions {
@@ -3669,12 +3675,16 @@ async function ensureDaemonParticipationScoreForNextMatch(input: {
   }
 }
 
+/** A large consolidation runs one page at a time, up to this many pages for each request. */
+const CTF_CONSOLIDATION_PAGES_MAX = 16
+
 async function consolidateMarket(input: {
   marketId: string
   type: CtfConsolidationStrategy
   mintUrl: string
   secrets: Awaited<ReturnType<typeof readSecrets>>
   deps: DispatchDependencies
+  pagesLeft?: number
 }): Promise<DaemonResponse> {
   if (!input.secrets) {
     return { ok: false, error: 'daemon secrets are not initialized' }
@@ -3773,27 +3783,60 @@ async function consolidateMarket(input: {
     }
   }
 
+  // One convert holds one page of inputs. T2 and T3 spend each position, so a larger holding
+  // consolidates one page at a time. T1 needs its whole matching set. Without a page plan, the
+  // whole plan runs only within the input limit of a new operation (ADR-033).
+  const paged =
+    input.type !== 't1' &&
+    Object.values(plan.inputs).flat().length > CTF_CONSOLIDATION_PAGE_INPUT_LIMIT
+      ? planFrom(selectCtfConsolidationPage(proofsByCollection))
+      : plan
+  const page = paged.kind === 'plan' ? paged : plan
+  if (Object.values(page.inputs).flat().length > NEW_WALLET_OPERATION_INPUT_LIMIT)
+    throw new WalletOperationTooLargeError()
+  let result: WalletConsolidationResult
   try {
-    return {
-      ok: true,
-      result: await executeCtfConsolidationPlan(
-        {
-          marketId: input.marketId,
-          conditionId,
-          type: input.type,
-          mintUrl: input.mintUrl,
-          plan,
-          outputKeysets,
-          secrets: input.secrets,
-        },
-        input.deps,
-      ),
-    }
+    result = await executeCtfConsolidationPlan(
+      {
+        marketId: input.marketId,
+        conditionId,
+        type: input.type,
+        mintUrl: input.mintUrl,
+        plan: page,
+        outputKeysets,
+        secrets: input.secrets,
+      },
+      input.deps,
+    )
   } catch (error) {
     // The condition got its result after the pending check. The inputs are released.
     if (error instanceof CtfConversionRefusedError)
       return { ok: false, code: error.code, error: `market ${conditionId} is not pending` }
     throw error
+  }
+  const pagesLeft = (input.pagesLeft ?? CTF_CONSOLIDATION_PAGES_MAX) - 1
+  if (page === plan || pagesLeft === 0) return { ok: true, result }
+  // Each page is a complete convert, so the request can stop between pages. The next page plans
+  // from the wallet again, which now holds the outputs of this page. An error stops the request.
+  let rest: DaemonResponse
+  try {
+    rest = await consolidateMarket({ ...input, pagesLeft })
+  } catch (error) {
+    // This refusal comes before any effect. The completed pages remain the result.
+    if (error instanceof WalletOperationTooLargeError) return { ok: true, result }
+    throw error
+  }
+  const next = rest.result as WalletConsolidationResult | undefined
+  if (!rest.ok || next?.status !== 'consolidated') return { ok: true, result }
+  return {
+    ok: true,
+    result: {
+      ...result,
+      convertFeeMsat: result.convertFeeMsat + next.convertFeeMsat,
+      collateralReturnedMsat: result.collateralReturnedMsat + next.collateralReturnedMsat,
+      spentInputs: [...result.spentInputs, ...next.spentInputs],
+      outputs: [...result.outputs, ...next.outputs],
+    },
   }
 }
 

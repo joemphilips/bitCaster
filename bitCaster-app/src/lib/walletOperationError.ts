@@ -41,8 +41,13 @@ export function walletOperationErrorMessage(
   translate: (key: string) => string,
 ): string {
   if (error instanceof WalletUserError) return translate(error.messageKey);
-  // This refusal is already translated where it is raised.
-  if (error instanceof WalletOperationTooLargeError) return error.message;
+  // An operation with its own advice translates this refusal where it is raised.
+  // The save-time check before the first effect keeps the SDK text.
+  if (error instanceof WalletOperationTooLargeError) {
+    return error.message === new WalletOperationTooLargeError().message
+      ? translate("wallet.operationTooLarge")
+      : error.message;
+  }
   if (error instanceof TokenImportValidationError) {
     return translate(tokenImportMessageKey(error.code));
   }
