@@ -1,18 +1,5 @@
 import i18n from "@/i18n";
 
-/** Format sats with ₿ prefix. Abbreviates large values. */
-export function formatBtc(sats: number): string {
-  const abs = Math.abs(sats);
-  if (abs >= 1_000_000) return `₿${(sats / 1_000_000).toFixed(1)}M`;
-  if (abs >= 1_000) return `₿${(sats / 1_000).toFixed(1)}K`;
-  return `₿${sats.toLocaleString()}`;
-}
-
-export function formatBalance(sats?: number): string {
-  if (sats === undefined || sats === 0) return "₿0";
-  return formatBtc(sats);
-}
-
 /**
  * A clock time in the given language: the time alone on the same day, else the
  * date and the time.

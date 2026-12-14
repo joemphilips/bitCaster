@@ -181,6 +181,11 @@ describe("DurableWalletErrors", () => {
       const [titled, untitled, fundsAlert] = screen.getAllByRole("alert");
       expect(titled).toHaveTextContent("Order on “Will Alice win the cup?”");
       expect(titled).not.toHaveTextContent(/Operation/);
+      // The failure list and the progress list name the order in the same style and place.
+      const line = within(titled).getByText("Order on “Will Alice win the cup?”");
+      expect(line).toHaveClass("text-xs", "font-medium", "break-words");
+      expect(line).not.toHaveClass("opacity-75");
+      expect(line.previousElementSibling).toHaveTextContent(en.walletRecovery.orderFailure);
       // Without a stored title, the alert names the outcome.
       expect(untitled).toHaveTextContent("Order on “Beta”");
       expect(untitled).not.toHaveTextContent(/Operation/);

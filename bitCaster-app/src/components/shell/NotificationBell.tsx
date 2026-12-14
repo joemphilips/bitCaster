@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Bell, Check, X, TrendingUp, AlertCircle, Flag, Trophy, CircleX } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
@@ -44,6 +44,7 @@ const NO_FAILURES: Readonly<Record<string, OrderFailureNotice>> = {};
 export function NotificationBell({ onNavigate, variant = "desktop" }: NotificationBellProps) {
   const { t, i18n } = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const unreadCount = useNotificationsStore(selectUnreadCount);
   const items = useNotificationsStore((s) => (isOpen ? s.items : EMPTY_ITEMS));
   const notices = useOrderFailureNotices((s) => (isOpen ? s.notices : NO_FAILURES));
@@ -76,6 +77,17 @@ export function NotificationBell({ onNavigate, variant = "desktop" }: Notificati
     if (isOpen && unreadCount > 0) markAllRead();
   }, [isOpen, unreadCount, markAllRead]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setIsOpen(false);
+      triggerRef.current?.focus();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [isOpen]);
+
   const handleNotificationClick = (n: Notification) => {
     setIsOpen(false);
     const href = notificationHref(n);
@@ -105,6 +117,7 @@ export function NotificationBell({ onNavigate, variant = "desktop" }: Notificati
   const trigger =
     variant === "mobile" ? (
       <button
+        ref={triggerRef}
         onClick={() => setIsOpen(true)}
         className="flex flex-col items-center justify-center gap-1 text-slate-500 dark:text-slate-400 transition-colors relative w-full h-full"
       >
@@ -116,6 +129,7 @@ export function NotificationBell({ onNavigate, variant = "desktop" }: Notificati
       </button>
     ) : (
       <button
+        ref={triggerRef}
         onClick={() => setIsOpen(!isOpen)}
         className="relative p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
         aria-label={t("nav.notifications")}

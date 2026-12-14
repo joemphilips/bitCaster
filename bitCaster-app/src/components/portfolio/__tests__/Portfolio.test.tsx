@@ -208,6 +208,33 @@ function renderPortfolio(overrides: Partial<PortfolioProps> = {}) {
 }
 
 describe("PositionRow", () => {
+  const INTERACTIVE =
+    "button, a[href], input, select, textarea, [role='button'], [tabindex]:not([tabindex='-1'])";
+
+  it.each([
+    { name: "won", position: mockPositions[1], actions: { onClaim: vi.fn() } },
+    { name: "lost", position: mockPositions[2], actions: { onDiscard: vi.fn() } },
+    { name: "active", position: mockPositions[0], actions: { onSell: vi.fn() } },
+  ])("opens a $name position from its title, with no control inside another", async (row) => {
+    const onView = vi.fn();
+    const user = userEvent.setup();
+    const { container } = render(
+      <PositionRow position={row.position} anchorId="anchor" onView={onView} {...row.actions} />,
+    );
+
+    for (const control of container.querySelectorAll(INTERACTIVE))
+      expect(control.parentElement!.closest(INTERACTIVE)).toBeNull();
+    const title = screen.getByRole("button", { name: row.position.marketTitle });
+    // The focus ring follows the title, and the pointer shows that the row opens.
+    expect(title).toHaveClass("w-fit", "max-w-full", "cursor-pointer");
+    expect(container.querySelector("#anchor")).toHaveClass("cursor-pointer");
+    await user.click(title);
+    expect(onView).toHaveBeenCalledExactlyOnceWith(row.position.id);
+    title.focus();
+    await user.keyboard("{Enter}");
+    expect(onView).toHaveBeenCalledTimes(2);
+  });
+
   it("shows the retained unverified amount without wallet action buttons", () => {
     render(
       <PositionRow
@@ -910,7 +937,7 @@ describe("Portfolio", () => {
       for (const label of [/Won/, /Lost/]) {
         const badge = screen.getByText(label);
         expect(badge).toHaveClass("bg-slate-100", "text-slate-700");
-        const row = badge.closest('[role="button"]');
+        const row = badge.closest("[aria-busy]");
         expect(row).not.toBeNull();
         expect(row?.className).not.toMatch(/bg-(emerald|rose|amber)-/);
       }

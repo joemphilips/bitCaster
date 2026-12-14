@@ -316,7 +316,7 @@ describe("read-only settlement progress", () => {
 
   it("does not read a reason again after a reload when the order already has a specific reason", async () => {
     useOrderFailureNotices.getState().record(expectedNotice);
-    useOrderFailureNotices.getState().dismiss("scope-1", "operation-1");
+    useOrderFailureNotices.getState().dismiss("scope-1", ["operation-1"]);
     mocks.read.mockResolvedValue(progressRead(groupWith("DefinitivelyRejected", 4)));
     const view = renderHook(() => useSettlementProgress(entries, true, scope));
     await waitFor(() =>
@@ -331,7 +331,7 @@ describe("read-only settlement progress", () => {
 
   it("reads the reason of a generic notice again and keeps its dismissal", async () => {
     useOrderFailureNotices.getState().record({ ...expectedNotice, reason: "Unspecified" });
-    useOrderFailureNotices.getState().dismiss("scope-1", "operation-1");
+    useOrderFailureNotices.getState().dismiss("scope-1", ["operation-1"]);
     mocks.read.mockResolvedValue(progressRead(groupWith("DefinitivelyRejected", 4)));
     renderHook(() => useSettlementProgress(entries, true, scope));
     await waitFor(() => expect(recordedNotice()?.reason).toBe("OwnOutputReused"));
