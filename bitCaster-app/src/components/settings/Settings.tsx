@@ -136,6 +136,7 @@ export function Settings({
   onConfirmSignerBackup,
   onConfirmWalletBackup,
   onDisconnectNostr,
+  onCancelExtension,
   onTradeNotesChange,
   onProfileIndexerChange,
   onRetryNostrProfile,
@@ -210,9 +211,26 @@ export function Settings({
     setShowAddRelay(false);
   };
 
+  const connecting = connectionPending && (
+    <div className="flex items-center justify-between gap-3 text-sm text-slate-600 dark:text-slate-300">
+      <p role="status" className="flex items-center gap-2">
+        <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+        {t("settings.nostrConnecting")}
+      </p>
+      <button
+        type="button"
+        onClick={() => (onCancelExtension ?? onDisconnectNostr)?.()}
+        className="rounded-lg px-3 py-2 font-medium hover:bg-slate-100 dark:hover:bg-slate-700"
+      >
+        {t("common.cancel")}
+      </button>
+    </div>
+  );
+
   if (passkeyCard?.pending && passkeyAction.running !== "create") {
     return (
       <div className="mx-auto max-w-md p-6">
+        {onCancelExtension && connecting}
         <PasskeySetup pending={passkeyCard.pending} action={passkeyAction} />
       </div>
     );
@@ -505,23 +523,7 @@ export function Settings({
           </div>
         )}
 
-        {connectionPending && (
-          <div className="flex items-center justify-between gap-3 text-sm text-slate-600 dark:text-slate-300">
-            <p role="status" className="flex items-center gap-2">
-              <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
-              {t("settings.nostrConnecting")}
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                onDisconnectNostr?.();
-              }}
-              className="rounded-lg px-3 py-2 font-medium hover:bg-slate-100 dark:hover:bg-slate-700"
-            >
-              {t("common.cancel")}
-            </button>
-          </div>
-        )}
+        {connecting}
 
         {/* Profile Preview */}
         {signerConnected && (

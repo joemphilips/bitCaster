@@ -140,6 +140,7 @@ export interface SettingsProps {
   onConfirmSignerBackup?: () => void;
   onConfirmWalletBackup?: () => void;
   onDisconnectNostr?: () => void;
+  onCancelExtension?: () => void;
   onTradeNotesChange?: (enabled: boolean) => void;
   onProfileIndexerChange?: (enabled: boolean) => void;
   onRetryNostrProfile?: () => Promise<void>;

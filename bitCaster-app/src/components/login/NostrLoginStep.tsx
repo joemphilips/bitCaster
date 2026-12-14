@@ -7,6 +7,7 @@ import {
   type IdentityActionResult,
 } from "@/lib/identityOps";
 import { isNip07Available } from "@/lib/nostr";
+import { useLoginDialogStore } from "@/stores/loginDialog";
 import { HelpTip } from "@/components/shared/HelpTip";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "./loginButtons";
 import type { LoginStepProps } from "./loginMethods";
@@ -43,13 +44,17 @@ export function NostrLoginStep({ login, busy }: LoginStepProps) {
     if (busy) return;
     setPending(kind);
     setFailed(null);
+    const request = login(action);
+    if (kind === "extension") useLoginDialogStore.setState({ pendingExtension: request });
     try {
-      const result = await login(action);
+      const result = await request;
       if (result && !result.ok) {
         setMessage(result.error);
         setFailed(kind);
       }
     } finally {
+      if (useLoginDialogStore.getState().pendingExtension === request)
+        useLoginDialogStore.setState({ pendingExtension: null });
       setPending(null);
     }
   };

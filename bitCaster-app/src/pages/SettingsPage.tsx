@@ -15,6 +15,7 @@ import { useToastStore } from "@/stores/toast";
 import { detectMintCapabilities, getMintIconUrl } from "@/lib/mints";
 import { requestNotificationPermission } from "@/lib/webNotifications";
 import {
+  cancelNostrLogin,
   prepareAccountRemoval,
   type RemovalWarning,
   refreshNostrProfile,
@@ -63,6 +64,13 @@ export function SettingsPage() {
   // on every unrelated settings-store update.
   const openCategory = useSettingsStore((s) => s.openCategory);
   const openLogin = useLoginDialogStore((s) => s.openLogin);
+  const pendingExtension = useLoginDialogStore((s) => s.pendingExtension);
+  function cancelExtension() {
+    if (!pendingExtension || useLoginDialogStore.getState().pendingExtension !== pendingExtension)
+      return;
+    cancelNostrLogin();
+    useLoginDialogStore.setState({ pendingExtension: null });
+  }
   const [searchParams] = useSearchParams();
   const [walletDialog, setWalletDialog] = useState<{
     generation: number;
@@ -141,7 +149,10 @@ export function SettingsPage() {
     },
     nostr: {
       signerMode: settingsStore.nostrSignerMode,
-      connectionStatus: settingsStore.signerConnectionStatus,
+      connectionStatus:
+        pendingExtension && settingsStore.signerConnectionStatus === "disconnected"
+          ? "connecting"
+          : settingsStore.signerConnectionStatus,
       signerSource: settingsStore.signerSource,
       signerBackupState: settingsStore.signerBackupState,
       canRevealLocalNsec:
@@ -317,6 +328,7 @@ export function SettingsPage() {
         onConfirmWalletBackup={walletStore.markWalletBackupConfirmed}
         onConfirmSignerBackup={() => settingsStore.setSignerBackupState("confirmed")}
         onDisconnectNostr={handleDisconnectNostr}
+        onCancelExtension={pendingExtension ? cancelExtension : undefined}
         onRetryNostrProfile={refreshNostrProfile}
         onLoadNostrProfileEdit={loadBrowserNostrProfileEdit}
         onSaveNostrProfileEdit={saveBrowserNostrProfileEdit}

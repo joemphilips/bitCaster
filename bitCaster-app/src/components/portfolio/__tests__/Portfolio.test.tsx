@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi } from "vitest";
@@ -6,7 +7,7 @@ import { Portfolio } from "../Portfolio";
 import { I18nextProvider } from "react-i18next";
 import i18n from "@/i18n";
 import { PositionRow } from "../PositionRow";
-import { useWalletStore } from "@/stores/wallet";
+import * as wallet from "@/stores/wallet";
 import type {
   PortfolioProps,
   UserProfile,
@@ -1116,8 +1117,9 @@ describe("Portfolio", () => {
     });
   });
 
-  it("shows the restore notice above the holdings of a new empty wallet", () => {
-    useWalletStore.setState({ walletBackupState: "needs_backup" });
+  it("shows the restore notice above the holdings of a new empty wallet", async () => {
+    const unusedSeed = vi.spyOn(wallet, "unusedGeneratedSeed").mockResolvedValue(true);
+    wallet.useWalletStore.setState({ walletBackupState: "needs_backup" });
     try {
       render(
         <MemoryRouter>
@@ -1137,14 +1139,15 @@ describe("Portfolio", () => {
           />
         </MemoryRouter>,
       );
-      const notice = screen.getByRole("note");
+      const notice = await screen.findByRole("note");
       expect(notice).toHaveTextContent("Restore your wallet with its seed phrase.");
       expect(
         notice.compareDocumentPosition(screen.getAllByRole("tablist")[0]) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
     } finally {
-      useWalletStore.setState({ walletBackupState: "none" });
+      unusedSeed.mockRestore();
+      wallet.useWalletStore.setState({ walletBackupState: "none" });
       localStorage.removeItem("bitcaster-wallet");
     }
   });

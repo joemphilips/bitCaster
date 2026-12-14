@@ -167,6 +167,11 @@ function identityChangeRefusal(change?: IdentityChange): string | null {
   return i18n.t(block === "passkey" ? "passkey.finish" : "auth.unbackedKeyLogoutTitle");
 }
 
+/** Invalidate pending authorization or installation without disconnecting a signer. */
+export function cancelNostrLogin(): void {
+  beginNostrIdentityAttempt();
+}
+
 /**
  * Remove the Nostr identity. When storage holds another identity than the one
  * that this tab shows, this tab loads it and removes nothing.
