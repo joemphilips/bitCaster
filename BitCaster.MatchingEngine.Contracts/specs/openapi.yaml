@@ -1564,6 +1564,342 @@ paths:
         '401':
           description: Missing or invalid NIP-98 authentication
 
+  /api/v1/account/bookmarks:
+    get:
+      operationId: listAccountBookmarks
+      summary: List the bookmarked markets of the account, newest first (at most 1,000)
+      security:
+        - nip98: []
+      responses:
+        '200':
+          description: The bookmarks of the account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountBookmarksResponse'
+        '401':
+          $ref: '#/components/responses/AccountUnauthenticated'
+        '429':
+          $ref: '#/components/responses/AccountRateLimited'
+
+  /api/v1/account/bookmarks/{conditionId}:
+    put:
+      operationId: addAccountBookmark
+      summary: Bookmark one registered market
+      security:
+        - nip98: []
+      description: The request has an empty body. A market that is a bookmark changes nothing.
+      parameters:
+        - $ref: '#/components/parameters/ConditionId'
+      responses:
+        '204':
+          description: The market is a bookmark of the account.
+        '400':
+          $ref: '#/components/responses/AccountInvalidRequest'
+        '401':
+          $ref: '#/components/responses/AccountUnauthenticated'
+        '404':
+          description: account-market-not-found. No market is registered for the condition.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          $ref: '#/components/responses/AccountListFull'
+        '429':
+          $ref: '#/components/responses/AccountRateLimited'
+    delete:
+      operationId: removeAccountBookmark
+      summary: Remove one bookmark
+      security:
+        - nip98: []
+      parameters:
+        - $ref: '#/components/parameters/ConditionId'
+      responses:
+        '204':
+          description: The market is not a bookmark of the account.
+        '400':
+          $ref: '#/components/responses/AccountInvalidRequest'
+        '401':
+          $ref: '#/components/responses/AccountUnauthenticated'
+        '429':
+          $ref: '#/components/responses/AccountRateLimited'
+
+  /api/v1/account/follows:
+    get:
+      operationId: listAccountFollows
+      summary: List the followed account subjects, newest first (at most 500)
+      security:
+        - nip98: []
+      description: These follows are separate from the Nostr contact list (kind 3).
+      responses:
+        '200':
+          description: The follows of the account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountFollowsResponse'
+        '401':
+          $ref: '#/components/responses/AccountUnauthenticated'
+        '429':
+          $ref: '#/components/responses/AccountRateLimited'
+
+  /api/v1/account/follows/{pubkey}:
+    put:
+      operationId: followAccount
+      summary: Follow one account subject
+      security:
+        - nip98: []
+      description: >
+        The request has an empty body. An account cannot follow its own
+        subject. A followed subject changes nothing.
+      parameters:
+        - $ref: '#/components/parameters/AccountPubkey'
+      responses:
+        '204':
+          description: The account follows the subject.
+        '400':
+          $ref: '#/components/responses/AccountInvalidRequest'
+        '401':
+          $ref: '#/components/responses/AccountUnauthenticated'
+        '409':
+          $ref: '#/components/responses/AccountListFull'
+        '429':
+          $ref: '#/components/responses/AccountRateLimited'
+    delete:
+      operationId: unfollowAccount
+      summary: Stop following one account subject
+      security:
+        - nip98: []
+      parameters:
+        - $ref: '#/components/parameters/AccountPubkey'
+      responses:
+        '204':
+          description: The account does not follow the subject.
+        '400':
+          $ref: '#/components/responses/AccountInvalidRequest'
+        '401':
+          $ref: '#/components/responses/AccountUnauthenticated'
+        '429':
+          $ref: '#/components/responses/AccountRateLimited'
+
+  /api/v1/account/settings:
+    get:
+      operationId: getAccountSettings
+      summary: Read the account settings
+      security:
+        - nip98: []
+      responses:
+        '200':
+          description: The account settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountSettings'
+        '401':
+          $ref: '#/components/responses/AccountUnauthenticated'
+        '429':
+          $ref: '#/components/responses/AccountRateLimited'
+
+  /api/v1/account/settings/{setting}:
+    put:
+      operationId: changeAccountSetting
+      summary: Turn one account setting on or off
+      security:
+        - nip98: []
+      description: >
+        The change applies only when its NIP-98 `created_at` is newer than
+        that of the last applied change of the same setting.
+      parameters:
+        - name: setting
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/AccountSettingName'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangeAccountSettingRequest'
+      responses:
+        '204':
+          description: The setting has the requested value.
+        '400':
+          $ref: '#/components/responses/AccountInvalidRequest'
+        '401':
+          $ref: '#/components/responses/AccountUnauthenticated'
+        '409':
+          $ref: '#/components/responses/AccountStaleChange'
+        '413':
+          description: The body exceeds 4,096 bytes.
+        '429':
+          $ref: '#/components/responses/AccountRateLimited'
+
+  /api/v1/account/push-registrations:
+    post:
+      operationId: registerPush
+      summary: Register the push subscription of this browser
+      security:
+        - nip98: []
+      description: >
+        The endpoint must be the canonical https URL (port 443, no user
+        information) of a supported push service. A registration ends the
+        earlier registration of its endpoint, also of another account (a
+        shared browser), and the registration that `replacesRegistrationId`
+        names. An account has at most 10 active registrations; an eleventh
+        ends the oldest. An active registration of this account with the
+        same endpoint and keys changes nothing and is returned. The change
+        applies only when its NIP-98 `created_at` is newer than that of the
+        last applied change of the endpoint and of each registration of this
+        account that it ends.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PushRegistrationRequest'
+      responses:
+        '200':
+          description: The active registration of the endpoint
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PushRegistration'
+        '400':
+          $ref: '#/components/responses/AccountInvalidRequest'
+        '401':
+          $ref: '#/components/responses/AccountUnauthenticated'
+        '409':
+          $ref: '#/components/responses/AccountStaleChange'
+        '413':
+          description: The body exceeds 4,096 bytes.
+        '429':
+          $ref: '#/components/responses/AccountRateLimited'
+    get:
+      operationId: listPushRegistrations
+      summary: List the active push registrations of the account, oldest first
+      security:
+        - nip98: []
+      responses:
+        '200':
+          description: The active registrations of the account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PushRegistrationsResponse'
+        '401':
+          $ref: '#/components/responses/AccountUnauthenticated'
+        '429':
+          $ref: '#/components/responses/AccountRateLimited'
+    delete:
+      operationId: endAllPushRegistrations
+      summary: End the push registrations of the account on all browsers
+      security:
+        - nip98: []
+      description: >
+        Ends each active registration that is older than the NIP-98
+        `created_at` of this request. A later registration stays active.
+      responses:
+        '204':
+          description: The older registrations ended.
+        '401':
+          $ref: '#/components/responses/AccountUnauthenticated'
+        '429':
+          $ref: '#/components/responses/AccountRateLimited'
+
+  /api/v1/account/push-registrations/{registrationId}:
+    delete:
+      operationId: endPushRegistration
+      summary: End one push registration of the account
+      security:
+        - nip98: []
+      description: An ID that names no active registration of the account changes nothing.
+      parameters:
+        - name: registrationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: The registration is not active.
+        '400':
+          $ref: '#/components/responses/AccountInvalidRequest'
+        '401':
+          $ref: '#/components/responses/AccountUnauthenticated'
+        '409':
+          $ref: '#/components/responses/AccountStaleChange'
+        '429':
+          $ref: '#/components/responses/AccountRateLimited'
+
+  /api/v1/account/notices:
+    get:
+      operationId: getAccountNotices
+      summary: Read the recent notices of the account
+      security:
+        - nip98: []
+      description: >
+        Returns the notices of the last 30 days for the current bookmarks,
+        follows and notice settings of the account, newest first, at most
+        100, with no paging. Older or excess notices are lost. Read again
+        when the app starts and when it becomes visible.
+      responses:
+        '200':
+          description: The recent notices of the account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountNoticesResponse'
+        '401':
+          $ref: '#/components/responses/AccountUnauthenticated'
+        '429':
+          $ref: '#/components/responses/AccountRateLimited'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+
+  /api/v1/accounts/{pubkey}/follower-count:
+    get:
+      operationId: getAccountFollowerCount
+      summary: Read the public bitCaster follower count of an account subject
+      security: []
+      description: This count is separate from the Nostr follower count.
+      parameters:
+        - $ref: '#/components/parameters/AccountPubkey'
+      responses:
+        '200':
+          description: The follower count of the subject
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountFollowerCountResponse'
+        '400':
+          $ref: '#/components/responses/AccountInvalidRequest'
+        '429':
+          $ref: '#/components/responses/AccountRateLimited'
+
+  /api/v1/web-push/vapid-public-key:
+    get:
+      operationId: getVapidPublicKey
+      summary: Read the VAPID public key (RFC 8292) of the server
+      security: []
+      description: >
+        Use the key as the `applicationServerKey` of a push subscription. When
+        it differs from the key of the browser subscription, subscribe again
+        and register the new subscription.
+      responses:
+        '200':
+          description: The VAPID public key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VapidPublicKeyResponse'
+        '429':
+          $ref: '#/components/responses/AccountRateLimited'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+
   /api/v1/cashu-deliveries/{deliveryId}:
     post:
       operationId: submitDurableCashuDelivery
@@ -2597,6 +2933,15 @@ components:
       description: >
         The condition identifier (hex string derived from the oracle announcement).
 
+    AccountPubkey:
+      name: pubkey
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[0-9a-f]{64}$'
+      description: An account subject that is a Nostr public key.
+
     MarketChatMessageId:
       name: messageId
       in: path
@@ -2626,6 +2971,52 @@ components:
       description: Lowercase canonical UUID delivery identifier. It must equal the required body deliveryId.
 
   responses:
+    AccountUnauthenticated:
+      description: Missing or invalid NIP-98 authentication. Account changes use the signed `created_at`.
+    AccountRateLimited:
+      description: >
+        A rate limit refused the request. Each attempt counts, also a refused
+        attempt. Send again after `Retry-After`.
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    AccountInvalidRequest:
+      description: account-invalid-request. A path value or the body is not valid. Nothing changes.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    AccountListFull:
+      description: account-list-full. The list holds 1,000 bookmarks or 500 follows. Nothing changes.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    AccountStaleChange:
+      description: >
+        account-stale-change. The NIP-98 `created_at` is not newer than that
+        of the last applied change of the same target, so a replay or a late
+        retry changes nothing. `created_at` has a resolution of one second.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    AccountUnavailable:
+      description: >
+        account-notices-unavailable or web-push-unavailable. The server
+        cannot serve the resource now, or it has no VAPID key and sends no
+        push.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
     NostrProfileRateLimited:
       description: >
         The caller address sent more requests of this operation than its
@@ -5554,6 +5945,171 @@ components:
       type: string
       enum: [recent, top]
       default: recent
+
+    AccountBookmarksResponse:
+      type: object
+      additionalProperties: false
+      required: [conditionIds]
+      properties:
+        conditionIds:
+          type: array
+          maxItems: 1000
+          items:
+            type: string
+
+    AccountFollowsResponse:
+      type: object
+      additionalProperties: false
+      required: [pubkeys]
+      properties:
+        pubkeys:
+          type: array
+          maxItems: 500
+          items:
+            type: string
+            pattern: '^[0-9a-f]{64}$'
+
+    AccountFollowerCountResponse:
+      type: object
+      additionalProperties: false
+      required: [pubkey, followerCount]
+      properties:
+        pubkey:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        followerCount:
+          type: integer
+          format: int32
+          minimum: 0
+
+    AccountSettingName:
+      type: string
+      enum: [autoBookmark, showMarketTitles, resolutionNotices, creationNotices]
+      description: >
+        `autoBookmark`: "Bookmark markets I trade in". `showMarketTitles`:
+        "Show market titles in notifications". `resolutionNotices`: the
+        verified resolution of a bookmarked market. `creationNotices`: a new
+        market of a followed creator.
+
+    AccountSettings:
+      type: object
+      additionalProperties: false
+      description: Each setting is on until the account turns it off. It applies to every browser of the account.
+      required: [autoBookmark, showMarketTitles, resolutionNotices, creationNotices]
+      properties:
+        autoBookmark:
+          type: boolean
+        showMarketTitles:
+          type: boolean
+        resolutionNotices:
+          type: boolean
+        creationNotices:
+          type: boolean
+
+    ChangeAccountSettingRequest:
+      type: object
+      additionalProperties: false
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+
+    PushRegistrationRequest:
+      type: object
+      additionalProperties: false
+      description: The values of the browser `PushSubscription`. They are sensitive account data.
+      required: [endpoint, p256dh, auth]
+      properties:
+        endpoint:
+          type: string
+          maxLength: 2048
+        p256dh:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{87}$'
+          description: Unpadded base64url of the uncompressed P-256 public key.
+        auth:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{22}$'
+          description: Unpadded base64url of the 16-byte authentication secret.
+        replacesRegistrationId:
+          type: string
+          format: uuid
+          description: An earlier registration of this account that this registration replaces.
+
+    PushRegistration:
+      type: object
+      additionalProperties: false
+      required: [registrationId, pushServiceHost, registeredAt]
+      properties:
+        registrationId:
+          type: string
+          format: uuid
+        pushServiceHost:
+          type: string
+        registeredAt:
+          type: string
+          format: date-time
+          description: The NIP-98 `created_at` of the request that recorded the registration.
+
+    PushRegistrationsResponse:
+      type: object
+      additionalProperties: false
+      required: [registrations]
+      properties:
+        registrations:
+          type: array
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/PushRegistration'
+
+    AccountNoticeKind:
+      type: string
+      enum: [resolved, created]
+      description: >
+        `resolved`: the verified resolution of a bookmarked market.
+        `created`: a new market of a followed creator.
+
+    AccountNotice:
+      type: object
+      additionalProperties: false
+      required: [noticeId, kind, conditionId, occurredAt]
+      properties:
+        noticeId:
+          type: string
+          description: '`{conditionId}-resolved` or `{conditionId}-created`. A push of the same notice has the same identity.'
+        kind:
+          $ref: '#/components/schemas/AccountNoticeKind'
+        conditionId:
+          type: string
+        creatorPubkey:
+          type: string
+          nullable: true
+          pattern: '^[0-9a-f]{64}$'
+          description: The creator of a `created` notice. Null for a `resolved` notice.
+        occurredAt:
+          type: string
+          format: date-time
+
+    AccountNoticesResponse:
+      type: object
+      additionalProperties: false
+      required: [notices]
+      properties:
+        notices:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/AccountNotice'
+
+    VapidPublicKeyResponse:
+      type: object
+      additionalProperties: false
+      required: [publicKey]
+      properties:
+        publicKey:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{87}$'
+          description: Unpadded base64url of the uncompressed P-256 public key.
 
     AccountSubject:
       type: string

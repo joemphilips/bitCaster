@@ -612,6 +612,227 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/api/v1/account/bookmarks': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /** List the bookmarked markets of the account, newest first (at most 1,000) */
+    get: operations['listAccountBookmarks']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/account/bookmarks/{conditionId}': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    /**
+     * Bookmark one registered market
+     * @description The request has an empty body. A market that is a bookmark changes nothing.
+     */
+    put: operations['addAccountBookmark']
+    post?: never
+    /** Remove one bookmark */
+    delete: operations['removeAccountBookmark']
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/account/follows': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * List the followed account subjects, newest first (at most 500)
+     * @description These follows are separate from the Nostr contact list (kind 3).
+     */
+    get: operations['listAccountFollows']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/account/follows/{pubkey}': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    /**
+     * Follow one account subject
+     * @description The request has an empty body. An account cannot follow its own subject. A followed subject changes nothing.
+     */
+    put: operations['followAccount']
+    post?: never
+    /** Stop following one account subject */
+    delete: operations['unfollowAccount']
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/account/settings': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /** Read the account settings */
+    get: operations['getAccountSettings']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/account/settings/{setting}': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    /**
+     * Turn one account setting on or off
+     * @description The change applies only when its NIP-98 `created_at` is newer than that of the last applied change of the same setting.
+     */
+    put: operations['changeAccountSetting']
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/account/push-registrations': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /** List the active push registrations of the account, oldest first */
+    get: operations['listPushRegistrations']
+    put?: never
+    /**
+     * Register the push subscription of this browser
+     * @description The endpoint must be the canonical https URL (port 443, no user information) of a supported push service. A registration ends the earlier registration of its endpoint, also of another account (a shared browser), and the registration that `replacesRegistrationId` names. An account has at most 10 active registrations; an eleventh ends the oldest. An active registration of this account with the same endpoint and keys changes nothing and is returned. The change applies only when its NIP-98 `created_at` is newer than that of the last applied change of the endpoint and of each registration of this account that it ends.
+     */
+    post: operations['registerPush']
+    /**
+     * End the push registrations of the account on all browsers
+     * @description Ends each active registration that is older than the NIP-98 `created_at` of this request. A later registration stays active.
+     */
+    delete: operations['endAllPushRegistrations']
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/account/push-registrations/{registrationId}': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    post?: never
+    /**
+     * End one push registration of the account
+     * @description An ID that names no active registration of the account changes nothing.
+     */
+    delete: operations['endPushRegistration']
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/account/notices': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read the recent notices of the account
+     * @description Returns the notices of the last 30 days for the current bookmarks, follows and notice settings of the account, newest first, at most 100, with no paging. Older or excess notices are lost. Read again when the app starts and when it becomes visible.
+     */
+    get: operations['getAccountNotices']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/accounts/{pubkey}/follower-count': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read the public bitCaster follower count of an account subject
+     * @description This count is separate from the Nostr follower count.
+     */
+    get: operations['getAccountFollowerCount']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/web-push/vapid-public-key': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read the VAPID public key (RFC 8292) of the server
+     * @description Use the key as the `applicationServerKey` of a push subscription. When it differs from the key of the browser subscription, subscribe again and register the new subscription.
+     */
+    get: operations['getVapidPublicKey']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/v1/cashu-deliveries/{deliveryId}': {
     parameters: {
       query?: never
@@ -2109,6 +2330,84 @@ export interface components {
      * @enum {string}
      */
     MarketCommentsSort: 'recent' | 'top'
+    AccountBookmarksResponse: {
+      conditionIds: string[]
+    }
+    AccountFollowsResponse: {
+      pubkeys: string[]
+    }
+    AccountFollowerCountResponse: {
+      pubkey: string
+      /** Format: int32 */
+      followerCount: number
+    }
+    /**
+     * @description `autoBookmark`: "Bookmark markets I trade in". `showMarketTitles`: "Show market titles in notifications". `resolutionNotices`: the verified resolution of a bookmarked market. `creationNotices`: a new market of a followed creator.
+     * @enum {string}
+     */
+    AccountSettingName:
+      | 'autoBookmark'
+      | 'showMarketTitles'
+      | 'resolutionNotices'
+      | 'creationNotices'
+    /** @description Each setting is on until the account turns it off. It applies to every browser of the account. */
+    AccountSettings: {
+      autoBookmark: boolean
+      showMarketTitles: boolean
+      resolutionNotices: boolean
+      creationNotices: boolean
+    }
+    ChangeAccountSettingRequest: {
+      enabled: boolean
+    }
+    /** @description The values of the browser `PushSubscription`. They are sensitive account data. */
+    PushRegistrationRequest: {
+      endpoint: string
+      /** @description Unpadded base64url of the uncompressed P-256 public key. */
+      p256dh: string
+      /** @description Unpadded base64url of the 16-byte authentication secret. */
+      auth: string
+      /**
+       * Format: uuid
+       * @description An earlier registration of this account that this registration replaces.
+       */
+      replacesRegistrationId?: string
+    }
+    PushRegistration: {
+      /** Format: uuid */
+      registrationId: string
+      pushServiceHost: string
+      /**
+       * Format: date-time
+       * @description The NIP-98 `created_at` of the request that recorded the registration.
+       */
+      registeredAt: string
+    }
+    PushRegistrationsResponse: {
+      registrations: components['schemas']['PushRegistration'][]
+    }
+    /**
+     * @description `resolved`: the verified resolution of a bookmarked market. `created`: a new market of a followed creator.
+     * @enum {string}
+     */
+    AccountNoticeKind: 'resolved' | 'created'
+    AccountNotice: {
+      /** @description `{conditionId}-resolved` or `{conditionId}-created`. A push of the same notice has the same identity. */
+      noticeId: string
+      kind: components['schemas']['AccountNoticeKind']
+      conditionId: string
+      /** @description The creator of a `created` notice. Null for a `resolved` notice. */
+      creatorPubkey?: string | null
+      /** Format: date-time */
+      occurredAt: string
+    }
+    AccountNoticesResponse: {
+      notices: components['schemas']['AccountNotice'][]
+    }
+    VapidPublicKeyResponse: {
+      /** @description Unpadded base64url of the uncompressed P-256 public key. */
+      publicKey: string
+    }
     /** @description An account subject. With NIP-98 authentication, it is the signer public key as 64 lowercase hexadecimal characters. */
     AccountSubject: string
     /** @description Plain text of 1 to 280 Unicode code points. It has at least one character that is not white space and no control character, such as a line break. The server stores it as sent. Show it as plain text, with no markup and no link preview. */
@@ -2437,6 +2736,59 @@ export interface components {
     }
   }
   responses: {
+    /** @description Missing or invalid NIP-98 authentication. Account changes use the signed `created_at`. */
+    AccountUnauthenticated: {
+      headers: {
+        [name: string]: unknown
+      }
+      content?: never
+    }
+    /** @description A rate limit refused the request. Each attempt counts, also a refused attempt. Send again after `Retry-After`. */
+    AccountRateLimited: {
+      headers: {
+        'Retry-After'?: number
+        [name: string]: unknown
+      }
+      content: {
+        'application/problem+json': components['schemas']['ProblemDetails']
+      }
+    }
+    /** @description account-invalid-request. A path value or the body is not valid. Nothing changes. */
+    AccountInvalidRequest: {
+      headers: {
+        [name: string]: unknown
+      }
+      content: {
+        'application/problem+json': components['schemas']['ProblemDetails']
+      }
+    }
+    /** @description account-list-full. The list holds 1,000 bookmarks or 500 follows. Nothing changes. */
+    AccountListFull: {
+      headers: {
+        [name: string]: unknown
+      }
+      content: {
+        'application/problem+json': components['schemas']['ProblemDetails']
+      }
+    }
+    /** @description account-stale-change. The NIP-98 `created_at` is not newer than that of the last applied change of the same target, so a replay or a late retry changes nothing. `created_at` has a resolution of one second. */
+    AccountStaleChange: {
+      headers: {
+        [name: string]: unknown
+      }
+      content: {
+        'application/problem+json': components['schemas']['ProblemDetails']
+      }
+    }
+    /** @description account-notices-unavailable or web-push-unavailable. The server cannot serve the resource now, or it has no VAPID key and sends no push. */
+    AccountUnavailable: {
+      headers: {
+        [name: string]: unknown
+      }
+      content: {
+        'application/problem+json': components['schemas']['ProblemDetails']
+      }
+    }
     /** @description The caller address sent more requests of this operation than its limit. Send again after `Retry-After`. */
     NostrProfileRateLimited: {
       headers: {
@@ -2572,6 +2924,8 @@ export interface components {
     MarketId: string
     /** @description The condition identifier (hex string derived from the oracle announcement). */
     ConditionId: string
+    /** @description An account subject that is a Nostr public key. */
+    AccountPubkey: string
     /** @description The `messageId` of a regular chat message. */
     MarketChatMessageId: string
     /** @description Canonical local durable wallet identifier. */
@@ -4169,6 +4523,385 @@ export interface operations {
         }
         content?: never
       }
+    }
+  }
+  listAccountBookmarks: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The bookmarks of the account */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['AccountBookmarksResponse']
+        }
+      }
+      401: components['responses']['AccountUnauthenticated']
+      429: components['responses']['AccountRateLimited']
+    }
+  }
+  addAccountBookmark: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        /** @description The condition identifier (hex string derived from the oracle announcement). */
+        conditionId: components['parameters']['ConditionId']
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The market is a bookmark of the account. */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      400: components['responses']['AccountInvalidRequest']
+      401: components['responses']['AccountUnauthenticated']
+      /** @description account-market-not-found. No market is registered for the condition. */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
+      409: components['responses']['AccountListFull']
+      429: components['responses']['AccountRateLimited']
+    }
+  }
+  removeAccountBookmark: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        /** @description The condition identifier (hex string derived from the oracle announcement). */
+        conditionId: components['parameters']['ConditionId']
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The market is not a bookmark of the account. */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      400: components['responses']['AccountInvalidRequest']
+      401: components['responses']['AccountUnauthenticated']
+      429: components['responses']['AccountRateLimited']
+    }
+  }
+  listAccountFollows: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The follows of the account */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['AccountFollowsResponse']
+        }
+      }
+      401: components['responses']['AccountUnauthenticated']
+      429: components['responses']['AccountRateLimited']
+    }
+  }
+  followAccount: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        /** @description An account subject that is a Nostr public key. */
+        pubkey: components['parameters']['AccountPubkey']
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The account follows the subject. */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      400: components['responses']['AccountInvalidRequest']
+      401: components['responses']['AccountUnauthenticated']
+      409: components['responses']['AccountListFull']
+      429: components['responses']['AccountRateLimited']
+    }
+  }
+  unfollowAccount: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        /** @description An account subject that is a Nostr public key. */
+        pubkey: components['parameters']['AccountPubkey']
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The account does not follow the subject. */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      400: components['responses']['AccountInvalidRequest']
+      401: components['responses']['AccountUnauthenticated']
+      429: components['responses']['AccountRateLimited']
+    }
+  }
+  getAccountSettings: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The account settings */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['AccountSettings']
+        }
+      }
+      401: components['responses']['AccountUnauthenticated']
+      429: components['responses']['AccountRateLimited']
+    }
+  }
+  changeAccountSetting: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        setting: components['schemas']['AccountSettingName']
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ChangeAccountSettingRequest']
+      }
+    }
+    responses: {
+      /** @description The setting has the requested value. */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      400: components['responses']['AccountInvalidRequest']
+      401: components['responses']['AccountUnauthenticated']
+      409: components['responses']['AccountStaleChange']
+      /** @description The body exceeds 4,096 bytes. */
+      413: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      429: components['responses']['AccountRateLimited']
+    }
+  }
+  listPushRegistrations: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The active registrations of the account */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PushRegistrationsResponse']
+        }
+      }
+      401: components['responses']['AccountUnauthenticated']
+      429: components['responses']['AccountRateLimited']
+    }
+  }
+  registerPush: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PushRegistrationRequest']
+      }
+    }
+    responses: {
+      /** @description The active registration of the endpoint */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PushRegistration']
+        }
+      }
+      400: components['responses']['AccountInvalidRequest']
+      401: components['responses']['AccountUnauthenticated']
+      409: components['responses']['AccountStaleChange']
+      /** @description The body exceeds 4,096 bytes. */
+      413: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      429: components['responses']['AccountRateLimited']
+    }
+  }
+  endAllPushRegistrations: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The older registrations ended. */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      401: components['responses']['AccountUnauthenticated']
+      429: components['responses']['AccountRateLimited']
+    }
+  }
+  endPushRegistration: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        registrationId: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The registration is not active. */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      400: components['responses']['AccountInvalidRequest']
+      401: components['responses']['AccountUnauthenticated']
+      409: components['responses']['AccountStaleChange']
+      429: components['responses']['AccountRateLimited']
+    }
+  }
+  getAccountNotices: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The recent notices of the account */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['AccountNoticesResponse']
+        }
+      }
+      401: components['responses']['AccountUnauthenticated']
+      429: components['responses']['AccountRateLimited']
+      503: components['responses']['AccountUnavailable']
+    }
+  }
+  getAccountFollowerCount: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        /** @description An account subject that is a Nostr public key. */
+        pubkey: components['parameters']['AccountPubkey']
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The follower count of the subject */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['AccountFollowerCountResponse']
+        }
+      }
+      400: components['responses']['AccountInvalidRequest']
+      429: components['responses']['AccountRateLimited']
+    }
+  }
+  getVapidPublicKey: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The VAPID public key */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['VapidPublicKeyResponse']
+        }
+      }
+      429: components['responses']['AccountRateLimited']
+      503: components['responses']['AccountUnavailable']
     }
   }
   getDurableCashuDeliveryStatus: {

@@ -79,6 +79,24 @@ import {
   type MarketChatMessage,
   type MarketChatRoomResponse,
 } from './marketChat.ts'
+import {
+  ACCOUNT_DATA_ERROR_RESPONSE_BYTES_MAX,
+  ACCOUNT_DATA_RESPONSE_BYTES_MAX,
+  decodeAccountBookmarks,
+  decodeAccountFollowerCount,
+  decodeAccountFollows,
+  decodeAccountNotices,
+  decodeAccountSettings,
+  decodePushRegistration,
+  decodePushRegistrations,
+  decodeVapidPublicKey,
+  PUSH_REGISTRATION_REFUSAL_CODES,
+  type AccountNotice,
+  type AccountSettingName,
+  type AccountSettings,
+  type PushRegistration,
+  type PushRegistrationRequest,
+} from './accountData.ts'
 
 export type EngineFetch = typeof fetch
 export const SETTLEMENT_CAPABILITY_RESULT_RESPONSE_BYTES_MAX = 384 * 1_024
@@ -1031,6 +1049,165 @@ export class BitcasterEngineClient {
       `/api/v1/markets/${encodePathSegment(conditionId)}/comments/${encodePathSegment(commentId)}/hide`,
       { method: 'POST', signal },
     )
+  }
+
+  /** The bookmarked condition IDs of the signer, newest first. */
+  async listAccountBookmarks(signal?: AbortSignal): Promise<string[]> {
+    return decodeAccountBookmarks(await this.accountRead('/api/v1/account/bookmarks', signal))
+  }
+
+  /** Add (`true`) or remove (`false`) one bookmark. A change to the current value changes nothing. */
+  async changeAccountBookmark(
+    conditionId: string,
+    bookmarked: boolean,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.accountChange(
+      `/api/v1/account/bookmarks/${encodePathSegment(conditionId)}`,
+      bookmarked ? 'PUT' : 'DELETE',
+      signal,
+    )
+  }
+
+  /** The account subjects that the signer follows, newest first. */
+  async listAccountFollows(signal?: AbortSignal): Promise<string[]> {
+    return decodeAccountFollows(await this.accountRead('/api/v1/account/follows', signal))
+  }
+
+  /** Follow (`true`) or unfollow (`false`) one account subject. */
+  async changeAccountFollow(
+    pubkey: string,
+    following: boolean,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.accountChange(
+      `/api/v1/account/follows/${encodePathSegment(pubkey)}`,
+      following ? 'PUT' : 'DELETE',
+      signal,
+    )
+  }
+
+  async getAccountSettings(signal?: AbortSignal): Promise<AccountSettings> {
+    return decodeAccountSettings(await this.accountRead('/api/v1/account/settings', signal))
+  }
+
+  /** The server refuses a change that is not newer than the last change of the setting (`account-stale-change`). */
+  async changeAccountSetting(
+    setting: AccountSettingName,
+    enabled: boolean,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.accountChange(`/api/v1/account/settings/${setting}`, 'PUT', signal, { enabled })
+  }
+
+  /**
+   * Record the push subscription of this browser. A repeated identical request returns the same registration.
+   * The request values are sensitive account data. Do not log them.
+   */
+  async registerPush(
+    request: PushRegistrationRequest,
+    signal?: AbortSignal,
+  ): Promise<PushRegistration> {
+    const response = await this.pushChange(
+      '/api/v1/account/push-registrations',
+      'POST',
+      signal,
+      request,
+    )
+    return decodePushRegistration(
+      await readAllocationBoundedJsonResponse(response, ACCOUNT_DATA_RESPONSE_BYTES_MAX),
+    )
+  }
+
+  /** The active push registrations of the account, oldest first. */
+  async listPushRegistrations(signal?: AbortSignal): Promise<PushRegistration[]> {
+    return decodePushRegistrations(
+      await this.accountRead('/api/v1/account/push-registrations', signal),
+    )
+  }
+
+  async endPushRegistration(registrationId: string, signal?: AbortSignal): Promise<void> {
+    await this.pushChange(
+      `/api/v1/account/push-registrations/${encodePathSegment(registrationId)}`,
+      'DELETE',
+      signal,
+    )
+  }
+
+  async endAllPushRegistrations(signal?: AbortSignal): Promise<void> {
+    await this.pushChange('/api/v1/account/push-registrations', 'DELETE', signal)
+  }
+
+  /** The notices of the last 30 days for the current bookmarks, follows and settings, newest first. */
+  async getAccountNotices(signal?: AbortSignal): Promise<AccountNotice[]> {
+    return decodeAccountNotices(await this.accountRead('/api/v1/account/notices', signal))
+  }
+
+  /** Public. The number of bitCaster accounts that follow the subject. */
+  async getAccountFollowerCount(pubkey: string, signal?: AbortSignal): Promise<number> {
+    return decodeAccountFollowerCount(
+      await this.accountRead(
+        `/api/v1/accounts/${encodePathSegment(pubkey)}/follower-count`,
+        signal,
+      ),
+      pubkey,
+    )
+  }
+
+  /** Public. Null when the server has no VAPID key and sends no push. */
+  async getVapidPublicKey(signal?: AbortSignal): Promise<string | null> {
+    try {
+      return decodeVapidPublicKey(
+        await this.accountRead('/api/v1/web-push/vapid-public-key', signal),
+      )
+    } catch (error) {
+      if (error instanceof EngineClientError && error.code === 'web-push-unavailable') return null
+      throw error
+    }
+  }
+
+  private async accountRead(path: string, signal?: AbortSignal): Promise<unknown> {
+    const response = await this.request(
+      path,
+      { signal },
+      undefined,
+      false,
+      ACCOUNT_DATA_ERROR_RESPONSE_BYTES_MAX,
+    )
+    return readAllocationBoundedJsonResponse(response, ACCOUNT_DATA_RESPONSE_BYTES_MAX)
+  }
+
+  private async accountChange(
+    path: string,
+    method: 'PUT' | 'POST' | 'DELETE',
+    signal?: AbortSignal,
+    body?: unknown,
+  ): Promise<Response> {
+    const bodyText = body === undefined ? undefined : JSON.stringify(body)
+    const init: RequestInit =
+      bodyText === undefined
+        ? { method, signal }
+        : { method, signal, body: bodyText, headers: { 'content-type': 'application/json' } }
+    return this.request(path, init, bodyText, false, ACCOUNT_DATA_ERROR_RESPONSE_BYTES_MAX)
+  }
+
+  /**
+   * A refusal can echo the subscription, so the error keeps only the status, a known code and the retry time. It
+   * keeps no response text.
+   */
+  private async pushChange(
+    path: string,
+    method: 'POST' | 'DELETE',
+    signal?: AbortSignal,
+    body?: PushRegistrationRequest,
+  ): Promise<Response> {
+    try {
+      return await this.accountChange(path, method, signal, body)
+    } catch (error) {
+      if (!(error instanceof EngineClientError)) throw error
+      const code = PUSH_REGISTRATION_REFUSAL_CODES.has(error.code ?? '') ? error.code : undefined
+      throw new EngineClientError(error.status, '', code, undefined, error.retryAfterSeconds)
+    }
   }
 
   async getParticipationScore(): Promise<ParticipationScoreResponse> {

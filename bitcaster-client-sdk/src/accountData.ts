@@ -1,0 +1,134 @@
+import type { components } from './generated/api.ts'
+
+export type AccountSettingName = components['schemas']['AccountSettingName']
+export type AccountSettings = components['schemas']['AccountSettings']
+export type PushRegistrationRequest = components['schemas']['PushRegistrationRequest']
+export type PushRegistration = components['schemas']['PushRegistration']
+export type AccountNoticeKind = components['schemas']['AccountNoticeKind']
+/** A decoded notice always has `creatorPubkey`: null for a `resolved` notice. */
+export type AccountNotice = Required<components['schemas']['AccountNotice']>
+
+/** The account limits of ADR-059. The server refuses a change past a limit with `account-list-full`. */
+export const ACCOUNT_BOOKMARKS_MAX = 1_000
+export const ACCOUNT_FOLLOWS_MAX = 500
+export const ACCOUNT_PUSH_REGISTRATIONS_MAX = 10
+/** The catch-up read returns the notices of the last 30 days, newest first, at most this many. */
+export const ACCOUNT_NOTICES_MAX = 100
+export const ACCOUNT_DATA_RESPONSE_BYTES_MAX = 128 * 1_024
+export const ACCOUNT_DATA_ERROR_RESPONSE_BYTES_MAX = 8 * 1_024
+/** The refusal codes that a push registration error keeps. */
+export const PUSH_REGISTRATION_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  'account-invalid-request',
+  'account-stale-change',
+])
+
+const HEX_64 = /^[0-9a-f]{64}$/
+// The engine accepts a condition ID of 1 to 128 hexadecimal characters in either case.
+const CONDITION_ID = /^[0-9A-Fa-f]{1,128}$/
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const VAPID_PUBLIC_KEY = /^[A-Za-z0-9_-]{87}$/
+
+function record(value: unknown, name: string): Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value))
+    throw new Error(`${name} response is invalid`)
+  return value as Record<string, unknown>
+}
+
+function list(value: unknown, maximum: number, name: string): unknown[] {
+  if (!Array.isArray(value) || value.length > maximum)
+    throw new Error(`${name} response is invalid`)
+  return value
+}
+
+function text(value: unknown, pattern: RegExp | null, name: string): string {
+  if (typeof value !== 'string' || (pattern !== null && !pattern.test(value)))
+    throw new Error(`${name} response is invalid`)
+  return value
+}
+
+function time(value: unknown, name: string): string {
+  if (typeof value !== 'string' || Number.isNaN(Date.parse(value)))
+    throw new Error(`${name} response is invalid`)
+  return value
+}
+
+/** Bookmarked condition IDs, newest first. */
+export function decodeAccountBookmarks(value: unknown): string[] {
+  return list(record(value, 'bookmarks').conditionIds, ACCOUNT_BOOKMARKS_MAX, 'bookmarks').map(
+    (id) => text(id, CONDITION_ID, 'bookmarks'),
+  )
+}
+
+/** Followed account subjects, newest first. */
+export function decodeAccountFollows(value: unknown): string[] {
+  return list(record(value, 'follows').pubkeys, ACCOUNT_FOLLOWS_MAX, 'follows').map((pubkey) =>
+    text(pubkey, HEX_64, 'follows'),
+  )
+}
+
+export function decodeAccountSettings(value: unknown): AccountSettings {
+  const body = record(value, 'settings')
+  const flag = (name: AccountSettingName): boolean => {
+    if (typeof body[name] !== 'boolean') throw new Error('settings response is invalid')
+    return body[name]
+  }
+  return {
+    autoBookmark: flag('autoBookmark'),
+    showMarketTitles: flag('showMarketTitles'),
+    resolutionNotices: flag('resolutionNotices'),
+    creationNotices: flag('creationNotices'),
+  }
+}
+
+export function decodePushRegistration(value: unknown): PushRegistration {
+  const body = record(value, 'push registration')
+  return {
+    registrationId: text(body.registrationId, UUID, 'push registration'),
+    pushServiceHost: text(body.pushServiceHost, null, 'push registration'),
+    registeredAt: time(body.registeredAt, 'push registration'),
+  }
+}
+
+/** The active registrations of the account, oldest first. */
+export function decodePushRegistrations(value: unknown): PushRegistration[] {
+  return list(
+    record(value, 'push registrations').registrations,
+    ACCOUNT_PUSH_REGISTRATIONS_MAX,
+    'push registrations',
+  ).map(decodePushRegistration)
+}
+
+/** The catch-up notices, newest first. */
+export function decodeAccountNotices(value: unknown): AccountNotice[] {
+  return list(record(value, 'notices').notices, ACCOUNT_NOTICES_MAX, 'notices').map((item) => {
+    const notice = record(item, 'notices')
+    const kind = notice.kind
+    const conditionId = text(notice.conditionId, CONDITION_ID, 'notices')
+    const noticeId = `${conditionId}-${String(kind)}`
+    if (
+      (kind !== 'created' && kind !== 'resolved') ||
+      notice.noticeId !== noticeId ||
+      (kind === 'resolved' && notice.creatorPubkey != null)
+    )
+      throw new Error('notices response is invalid')
+    return {
+      noticeId,
+      kind,
+      conditionId,
+      creatorPubkey: kind === 'created' ? text(notice.creatorPubkey, HEX_64, 'notices') : null,
+      occurredAt: time(notice.occurredAt, 'notices'),
+    }
+  })
+}
+
+export function decodeAccountFollowerCount(value: unknown, pubkey: string): number {
+  const body = record(value, 'follower count')
+  const count = body.followerCount
+  if (body.pubkey !== pubkey || !Number.isSafeInteger(count) || (count as number) < 0)
+    throw new Error('follower count response is invalid')
+  return count as number
+}
+
+export function decodeVapidPublicKey(value: unknown): string {
+  return text(record(value, 'VAPID public key').publicKey, VAPID_PUBLIC_KEY, 'VAPID public key')
+}
