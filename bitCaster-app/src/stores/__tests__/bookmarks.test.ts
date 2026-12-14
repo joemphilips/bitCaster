@@ -1,127 +1,185 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { bookmarkSetsEqual, useBookmarkStore } from "../bookmarks";
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NDKPrivateKeySigner } from "@nostr-dev-kit/ndk";
+import { getNdk } from "@/lib/nostr";
+import { useBookmarkStore } from "../bookmarks";
+import { useLoginDialogStore } from "../loginDialog";
+import { useSettingsStore } from "../settings";
+import { useBookmarkSync } from "../useBookmarkSync";
+import { useToastStore } from "../toast";
 
-describe("useBookmarkStore.toggle", () => {
-  beforeEach(() => {
-    useBookmarkStore.setState({ markets: [] });
-  });
+// ADR-059 decision 1: the bookmarks of an account are an engine resource. The engine fake below answers like the
+// REST contract; the real SDK client signs each request with the installed signer.
 
-  it("returns a NEW array reference on each toggle (immutable update)", () => {
-    const before = useBookmarkStore.getState().markets;
-    useBookmarkStore.getState().toggle("m1");
-    const after = useBookmarkStore.getState().markets;
-    expect(after).not.toBe(before);
-    expect(after).toEqual(["m1"]);
-  });
+const SUBJECT = "a".repeat(64);
+const A = "b".repeat(64);
+const B = "c".repeat(64);
 
-  it("a second toggle removes the id (and again returns a new reference)", () => {
-    useBookmarkStore.getState().toggle("m1");
-    const beforeSecond = useBookmarkStore.getState().markets;
-    useBookmarkStore.getState().toggle("m1");
-    const afterSecond = useBookmarkStore.getState().markets;
-    expect(afterSecond).not.toBe(beforeSecond);
-    expect(afterSecond).toEqual([]);
-  });
+interface EngineRequest {
+  method: string;
+  path: string;
+  signed: boolean;
+}
 
-  it("includes() flips on each toggle — the boolean selector's source-of-truth", () => {
-    expect(useBookmarkStore.getState().markets.includes("m1")).toBe(false);
-    useBookmarkStore.getState().toggle("m1");
-    expect(useBookmarkStore.getState().markets.includes("m1")).toBe(true);
-    useBookmarkStore.getState().toggle("m1");
-    expect(useBookmarkStore.getState().markets.includes("m1")).toBe(false);
-  });
+function engine(
+  initial: string[],
+  options: { full?: boolean; holdRead?: Promise<void>; failPuts?: number } = {},
+) {
+  const bookmarks = [...initial];
+  let failPuts = options.failPuts ?? 0;
+  const requests: EngineRequest[] = [];
+  const problem = (status: number, code: string) =>
+    new Response(JSON.stringify({ type: `/errors/${code}`, status, code }), {
+      status,
+      headers: { "content-type": "application/problem+json" },
+    });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input));
+      const method = init.method ?? "GET";
+      const signed = new Headers(init.headers).get("authorization")?.startsWith("Nostr ") ?? false;
+      requests.push({ method, path: url.pathname, signed });
+      if (url.pathname === "/api/v1/account/bookmarks" && method === "GET") {
+        const snapshot = [...bookmarks];
+        await options.holdRead;
+        return Response.json({ conditionIds: snapshot });
+      }
+      const id = url.pathname.match(/^\/api\/v1\/account\/bookmarks\/([0-9a-f]+)$/)?.[1];
+      if (id === undefined) return problem(404, "not-found");
+      const index = bookmarks.indexOf(id);
+      if (method === "PUT" && failPuts > 0) {
+        failPuts -= 1;
+        return problem(503, "unavailable");
+      }
+      if (method === "PUT" && index < 0) {
+        if (options.full) return problem(409, "account-list-full");
+        bookmarks.unshift(id);
+      }
+      if (method === "DELETE" && index >= 0) bookmarks.splice(index, 1);
+      return new Response(null, { status: 204 });
+    }),
+  );
+  return { bookmarks, requests };
+}
 
-  it("unlike removes every duplicate without changing the other bookmark order", () => {
-    useBookmarkStore.setState({ markets: ["m1", "m2", "m1", "m3"] });
-    useBookmarkStore.getState().toggle("m1");
-    expect(useBookmarkStore.getState().markets).toEqual(["m2", "m3"]);
-  });
+beforeEach(async () => {
+  getNdk().signer = new NDKPrivateKeySigner("11".repeat(32));
+  await useBookmarkStore.getState().load(null);
+  useLoginDialogStore.setState({ isOpen: false });
+  useToastStore.setState({ toasts: [] });
 });
 
-describe("useBookmarkStore.replace", () => {
-  beforeEach(() => {
-    useBookmarkStore.setState({ markets: [] });
-  });
-
-  it("dedupes the input set", () => {
-    useBookmarkStore.getState().replace(["m1", "m1", "m2"]);
-    expect(useBookmarkStore.getState().markets).toEqual(["m1", "m2"]);
-  });
-
-  it("does not bump the reference when the set is unchanged (Object.is friendly)", () => {
-    useBookmarkStore.setState({ markets: ["m1", "m2"] });
-    const before = useBookmarkStore.getState().markets;
-    useBookmarkStore.getState().replace(["m2", "m1"]); // same set, different order
-    expect(useBookmarkStore.getState().markets).toBe(before);
-  });
-
-  it("repeated unlike replacement is idempotent", () => {
-    useBookmarkStore.getState().replace(["m1"]);
-    useBookmarkStore.getState().replace([]);
-    const empty = useBookmarkStore.getState().markets;
-    useBookmarkStore.getState().replace([]);
-    expect(useBookmarkStore.getState().markets).toBe(empty);
-  });
+afterEach(() => {
+  getNdk().signer = undefined;
+  vi.unstubAllGlobals();
 });
 
-describe("bookmarkSetsEqual", () => {
-  it("compares order-insensitively", () => {
-    expect(bookmarkSetsEqual(["a", "b"], ["b", "a"])).toBe(true);
-    expect(bookmarkSetsEqual(["a", "b"], ["a"])).toBe(false);
-    expect(bookmarkSetsEqual([], [])).toBe(true);
+describe("useBookmarkStore", () => {
+  it("reads the engine list of the account, newest first, and clears it at logout", async () => {
+    const fake = engine([B, A]);
+
+    await useBookmarkStore.getState().load(SUBJECT);
+    expect(useBookmarkStore.getState().markets).toEqual([B, A]);
+    expect(fake.requests).toEqual([
+      { method: "GET", path: "/api/v1/account/bookmarks", signed: true },
+    ]);
+
+    await useBookmarkStore.getState().load(null);
+    expect(useBookmarkStore.getState().markets).toEqual([]);
+    expect(fake.requests).toHaveLength(1);
   });
 
-  it("compares actual sets even when either input has duplicates", () => {
-    expect(bookmarkSetsEqual(["a", "a"], ["a"])).toBe(true);
-    expect(bookmarkSetsEqual(["a"], ["a", "a"])).toBe(true);
-    expect(bookmarkSetsEqual(["a", "b"], ["a", "a"])).toBe(false);
-    expect(bookmarkSetsEqual(["a", "a"], ["a", "b"])).toBe(false);
-  });
-});
+  it("sends a signed add and a signed remove for each click", async () => {
+    const fake = engine([B]);
+    await useBookmarkStore.getState().load(SUBJECT);
 
-/**
- * P7 §`/markets/{id}` "Bookmark icon doesn't fill on click" was the persist-
- * middleware hydration race documented in `bookmarks.ts`. The fix is the
- * `merge` override on the persist config: a pre-hydration click survives the
- * rehydrate as the union of memory + disk rather than being clobbered by
- * disk's older state.
- *
- * The persist plumbing is exercised by directly invoking the merge function
- * via the store's `persist` API surface, so the regression guard does not
- * depend on jsdom's localStorage timing.
- */
-describe("persist hydration race (P7 regression guard)", () => {
-  let originalLocalStorage: Storage;
+    const add = useBookmarkStore.getState().toggle(A);
+    expect(useBookmarkStore.getState().markets).toEqual([A, B]);
+    await add;
+    expect(fake.bookmarks).toEqual([A, B]);
 
-  beforeEach(() => {
-    originalLocalStorage = globalThis.localStorage;
-    // Vitest jsdom localStorage is fine; nothing to override.
-    useBookmarkStore.setState({ markets: [] });
+    await useBookmarkStore.getState().toggle(A);
+    expect(useBookmarkStore.getState().markets).toEqual([B]);
+    expect(fake.bookmarks).toEqual([B]);
+    expect(fake.requests.slice(1)).toEqual([
+      { method: "PUT", path: `/api/v1/account/bookmarks/${A}`, signed: true },
+      { method: "DELETE", path: `/api/v1/account/bookmarks/${A}`, signed: true },
+    ]);
   });
 
-  afterEach(() => {
-    globalThis.localStorage = originalLocalStorage;
-  });
+  it("takes back a refused add and names a full list", async () => {
+    engine([B], { full: true });
+    await useBookmarkStore.getState().load(SUBJECT);
 
-  it("preserves a pre-hydration click when persisted state lands afterward", () => {
-    // Simulate the timing the bug exposed:
-    //   1. user lands on the page; in-memory state is `[]` (zustand default).
-    //   2. user clicks the bookmark button BEFORE persist hydrates.
-    useBookmarkStore.getState().toggle("m-clicked-pre-hydration");
-    expect(useBookmarkStore.getState().markets).toEqual(["m-clicked-pre-hydration"]);
+    await useBookmarkStore.getState().toggle(A);
 
-    //   3. persist middleware rehydrates with disk state that does NOT
-    //      include the just-clicked id — the default `merge` replaces
-    //      `markets` with `['m-existing']`, silently dropping the click.
-    //      Our overridden `merge` unions instead.
-    const current = useBookmarkStore.getState();
-    const merge = useBookmarkStore.persist.getOptions().merge!;
-    const hydrated = merge(
-      { markets: ["m-existing", "m-existing", "m-clicked-pre-hydration"] },
-      current,
+    expect(useBookmarkStore.getState().markets).toEqual([B]);
+    expect(useToastStore.getState().toasts.map(({ type, message }) => ({ type, message }))).toEqual(
+      [{ type: "error", message: "You have 1,000 bookmarks. Remove one first." }],
     );
-    expect(hydrated.markets).toEqual(["m-clicked-pre-hydration", "m-existing"]);
-    expect(hydrated.toggle).toBe(current.toggle);
-    expect(hydrated.replace).toBe(current.replace);
+  });
+
+  it("keeps a later click when an earlier change fails, then reads the engine list again", async () => {
+    const fake = engine([B], { failPuts: 1 });
+    await useBookmarkStore.getState().load(SUBJECT);
+
+    await Promise.all([A, A, A].map((id) => useBookmarkStore.getState().toggle(id)));
+
+    expect(useBookmarkStore.getState().markets).toEqual([A, B]);
+    expect(fake.bookmarks).toEqual([A, B]);
+    expect(fake.requests.map(({ method }) => method)).toEqual([
+      "GET",
+      "PUT",
+      "DELETE",
+      "PUT",
+      "GET",
+    ]);
+    expect(useToastStore.getState().toasts.map(({ message }) => message)).toEqual([
+      "Could not save the bookmark.",
+    ]);
+  });
+
+  it("never lets an earlier read replace a later click", async () => {
+    let releaseRead!: () => void;
+    const fake = engine([B], { holdRead: new Promise((resolve) => (releaseRead = resolve)) });
+    const read = useBookmarkStore.getState().load(SUBJECT);
+
+    const add = useBookmarkStore.getState().toggle(A);
+    releaseRead();
+    await Promise.all([read, add]);
+
+    expect(useBookmarkStore.getState().markets).toEqual([A, B]);
+    expect(fake.bookmarks).toEqual([A, B]);
+    expect(fake.requests.map(({ method }) => method)).toEqual(["GET", "PUT"]);
+  });
+
+  it("opens the login dialog and sends nothing without login", async () => {
+    const fake = engine([]);
+
+    await useBookmarkStore.getState().toggle(A);
+
+    expect(useLoginDialogStore.getState().isOpen).toBe(true);
+    expect(useBookmarkStore.getState().markets).toEqual([]);
+    expect(fake.requests).toEqual([]);
+  });
+});
+
+describe("useBookmarkSync", () => {
+  it("reads the list at login and when the tab becomes visible, and clears it at logout", () => {
+    const load = vi.fn(async (_subject: string | null) => {});
+    const original = useBookmarkStore.getState().load;
+    useBookmarkStore.setState({ load });
+    useSettingsStore.setState({ signerConnectionStatus: "connected", signerPublicKey: SUBJECT });
+    try {
+      renderHook(() => useBookmarkSync());
+      act(() => document.dispatchEvent(new Event("visibilitychange")));
+      act(() => useSettingsStore.setState({ signerConnectionStatus: "disconnected" }));
+      act(() => document.dispatchEvent(new Event("visibilitychange")));
+
+      expect(load.mock.calls).toEqual([[SUBJECT], [SUBJECT], [null]]);
+    } finally {
+      useBookmarkStore.setState({ load: original });
+    }
   });
 });

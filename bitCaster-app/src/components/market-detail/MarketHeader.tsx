@@ -342,7 +342,7 @@ export function MarketHeader({ market, onShare }: MarketHeaderProps) {
             </span>
           </MetricExplanation>
           <button
-            onClick={() => toggleBookmark(market.id)}
+            onClick={() => void toggleBookmark(market.id)}
             className={`flex items-center cursor-pointer transition-colors ${isBookmarked ? "text-rose-500" : market.imageUrl ? "text-slate-300 hover:text-rose-500" : "text-slate-600 dark:text-slate-400 hover:text-rose-500"}`}
             title={isBookmarked ? t("market.removeBookmark") : t("market.bookmark")}
             aria-pressed={isBookmarked}

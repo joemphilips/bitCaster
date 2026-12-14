@@ -1843,7 +1843,7 @@ export function MarketDetailPage() {
     preparingCreation,
   ]);
 
-  // Secondary live close-detection: subscribe to MarketStatusChanged pushes
+  // Live lifecycle state: subscribe to MarketStatusChanged pushes
   // while this detail page is mounted and joined to at least one per-outcome
   // market hub group. This is best-effort detail-page UX only: apply the pushed
   // state immediately, then reconcile via the catalogue as the correctness
@@ -1863,7 +1863,7 @@ export function MarketDetailPage() {
     },
     [isCurrentRoute, loadMarket, market?.id],
   );
-  useMarketStatusLive(market?.id ?? null, handleLiveStatus, market?.title);
+  useMarketStatusLive(market?.id ?? null, handleLiveStatus);
 
   const handleFundingCredited = useCallback(() => {
     const conditionId = market?.id;

@@ -23,7 +23,6 @@ import { useBookmarkSync } from "@/stores/useBookmarkSync";
 import { useCreatorSync } from "@/stores/useCreatorSync";
 import { useActivityLogSync } from "@/stores/useActivityLogSync";
 import { useOrderSettlementLifecycle } from "@/hooks/useOrderSettlementLifecycle";
-import { useLikedMarketCloseReconcile } from "@/hooks/useLikedMarketCloseReconcile";
 import { useHeldPositionCloseNotifications } from "@/hooks/useHeldPositionCloseNotifications";
 import { useOnchainDepositStartCheck } from "@/hooks/useOnchainDepositStartCheck";
 import { useSettingsStore } from "@/stores/settings";
@@ -201,7 +200,6 @@ function AppRoutes() {
   useBookmarkSync();
   useCreatorSync();
   useActivityLogSync();
-  useLikedMarketCloseReconcile();
   useHeldPositionCloseNotifications();
   const nostrSignerMode = useSettingsStore((s) => s.nostrSignerMode);
   const walletMnemonic = useWalletStore((s) => s.mnemonic);

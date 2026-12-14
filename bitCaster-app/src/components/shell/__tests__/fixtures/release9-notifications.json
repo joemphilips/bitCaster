@@ -1,0 +1,21 @@
+{
+  "state": {
+    "items": [
+      {
+        "id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc-market_closed",
+        "kind": "market_closed",
+        "orderId": "",
+        "marketId": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "filledAmountSubunits": 0,
+        "remainingAmountSubunits": 0,
+        "unit": "sat",
+        "occurredAt": 1765497600000,
+        "read": false,
+        "conditionId": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "marketTitle": "Will it snow in Tokyo on Christmas?",
+        "closedAt": 1765497600000
+      }
+    ]
+  },
+  "version": 0
+}

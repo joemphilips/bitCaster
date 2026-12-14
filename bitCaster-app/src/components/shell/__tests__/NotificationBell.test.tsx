@@ -9,6 +9,7 @@ import { formatClockTime } from "@/lib/format";
 import i18n from "@/i18n";
 import en from "@/i18n/locales/en.json";
 import ja from "@/i18n/locales/ja.json";
+import release9Notifications from "./fixtures/release9-notifications.json";
 
 // The journal read is browser storage I/O; the panel tests read a real journal.
 const mocks = vi.hoisted(() => ({
@@ -85,6 +86,18 @@ describe("NotificationBell market_closed", () => {
     fireEvent.click(screen.getByText(`Market closed: ${TITLE}`));
 
     expect(navigated).toBe(`/markets/${COND}`);
+  });
+
+  it("reads a stored release 9 notice from browser storage and opens its market", async () => {
+    // ADR-059 decision 5: the app adds no new market_closed notice, but it keeps showing the stored ones.
+    localStorage.setItem("bitcaster-notifications", JSON.stringify(release9Notifications));
+    await useNotificationsStore.persist.rehydrate();
+    let navigated: string | null = null;
+
+    openBell((href) => (navigated = href));
+    fireEvent.click(screen.getByText("Market closed: Will it snow in Tokyo on Christmas?"));
+
+    expect(navigated).toBe(`/markets/${"c".repeat(64)}`);
   });
 
   it("opens an old bare-ID entry on the market page without showing the raw ID", () => {

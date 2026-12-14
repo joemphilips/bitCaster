@@ -11,10 +11,6 @@
     "bitcaster-daemon": "dist/main.js"
   },
   "exports": {
-    "./nativeBookmarks": {
-      "types": "./dist/nativeBookmarks.d.ts",
-      "import": "./dist/nativeBookmarks.js"
-    },
     "./nativeSignerProfile": {
       "types": "./dist/nativeSignerProfile.d.ts",
       "import": "./dist/nativeSignerProfile.js"
