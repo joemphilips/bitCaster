@@ -876,6 +876,13 @@ async function createFixture(
     createMeltChangeProofs(outputs, signatures) {
       return [(outputs[0] as OutputData).toProof(signatures[0]!, { id: keysetId, keys: KEYS })]
     },
+    async checkProofsStates(proofs) {
+      return proofs.map(({ secret }) => ({
+        Y: hashToCurve(new TextEncoder().encode(secret)).toHex(true),
+        state: 'UNSPENT' as const,
+        witness: null,
+      }))
+    },
     getKeyset(id) {
       return {
         id: id ?? keysetId,
@@ -1022,6 +1029,7 @@ async function createFixture(
         actual.createMeltQuoteOnchain = wallet.createMeltQuoteOnchain
         actual.createMeltQuoteBolt11 = wallet.createMeltQuoteBolt11
         actual.checkMeltQuote = wallet.checkMeltQuote
+        actual.checkProofsStates = wallet.checkProofsStates
         const prepare = actual.prepareMelt.bind(actual)
         actual.prepareMelt = async (...args) => {
           lastPreview = await prepare(...args)

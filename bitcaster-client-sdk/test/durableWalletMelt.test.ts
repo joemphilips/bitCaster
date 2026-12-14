@@ -4,8 +4,10 @@ import {
   Amount,
   MintOperationError,
   OutputData,
+  hashToCurve,
   type MeltPreview,
   type Proof,
+  type ProofState,
 } from '@cashu/cashu-ts'
 import {
   DurableWalletMeltForeignQuoteError,
@@ -267,7 +269,7 @@ test('releases only after an explicit unpaid payment response', async () => {
   )
 
   assert.deepEqual(result, { state: 'unpaid', unpaidReason: 'payment-failed', proofs: [] })
-  assert.deepEqual(calls, ['complete', 'release-unpaid'])
+  assert.deepEqual(calls, ['complete', 'states', 'release-unpaid'])
 })
 
 test('recovery releases only after the saved-preview retry explicitly returns unpaid', async () => {
@@ -286,7 +288,7 @@ test('recovery releases only after the saved-preview retry explicitly returns un
   )
 
   assert.deepEqual(result, { state: 'unpaid', unpaidReason: 'payment-failed', proofs: [] })
-  assert.deepEqual(calls, ['check:quote-1', 'complete', 'release-unpaid'])
+  assert.deepEqual(calls, ['check:quote-1', 'complete', 'states', 'release-unpaid'])
 })
 
 test('an unpaid status does not release when the saved-preview retry is uncertain', async () => {
@@ -370,7 +372,7 @@ test('a limit refusal releases the reservation when the quote still reads unpaid
   )
 
   assert.deepEqual(result, { state: 'unpaid', unpaidReason: 'mint-limit', proofs: [] })
-  assert.deepEqual(calls, ['complete', 'check:quote-1', 'release-unpaid'])
+  assert.deepEqual(calls, ['complete', 'check:quote-1', 'states', 'release-unpaid'])
 })
 
 test('recovery releases after a limit refusal of the saved-preview retry', async () => {
@@ -389,7 +391,13 @@ test('recovery releases after a limit refusal of the saved-preview retry', async
   )
 
   assert.deepEqual(result, { state: 'unpaid', unpaidReason: 'mint-limit', proofs: [] })
-  assert.deepEqual(calls, ['check:quote-1', 'complete', 'check:quote-1', 'release-unpaid'])
+  assert.deepEqual(calls, [
+    'check:quote-1',
+    'complete',
+    'check:quote-1',
+    'states',
+    'release-unpaid',
+  ])
 })
 
 test('a limit refusal keeps the reservation while the quote is not unpaid', async () => {
@@ -519,7 +527,7 @@ test('a payment failure answer with an unpaid status releases the reservation on
   )
 
   assert.deepEqual(result, { state: 'unpaid', unpaidReason: 'payment-failed', proofs: [] })
-  assert.deepEqual(calls, ['complete', 'check:quote-1', 'release-unpaid'])
+  assert.deepEqual(calls, ['complete', 'check:quote-1', 'states', 'release-unpaid'])
 })
 
 test('recovery sends an interrupted payment once and releases after its failure answer', async () => {
@@ -538,7 +546,13 @@ test('recovery sends an interrupted payment once and releases after its failure 
   )
 
   assert.deepEqual(result, { state: 'unpaid', unpaidReason: 'payment-failed', proofs: [] })
-  assert.deepEqual(calls, ['check:quote-1', 'complete', 'check:quote-1', 'release-unpaid'])
+  assert.deepEqual(calls, [
+    'check:quote-1',
+    'complete',
+    'check:quote-1',
+    'states',
+    'release-unpaid',
+  ])
 })
 
 test('a payment failure answer keeps the reservation while the quote is not unpaid', async () => {
@@ -595,8 +609,8 @@ const DEFINITE_REFUSAL_CODES = [
 test('a definite mint refusal with an unpaid status releases the reservation', async () => {
   for (const code of DEFINITE_REFUSAL_CODES) {
     for (const [mode, expected] of [
-      ['execute', ['complete', 'check:quote-1', 'release-unpaid']],
-      ['recover', ['check:quote-1', 'complete', 'check:quote-1', 'release-unpaid']],
+      ['execute', ['complete', 'check:quote-1', 'states', 'release-unpaid']],
+      ['recover', ['check:quote-1', 'complete', 'check:quote-1', 'states', 'release-unpaid']],
     ] as const) {
       const calls: string[] = []
       const result = await runDurableWalletMeltOperation(
@@ -620,6 +634,157 @@ test('a definite mint refusal with an unpaid status releases the reservation', a
     }
   }
 })
+
+const ALREADY_SPENT = new MintOperationError(11001, 'Token already spent')
+
+test('an unpaid release retires the inputs that NUT-07 reads spent', async () => {
+  for (const [refusal, unpaidReason] of [
+    [ALREADY_SPENT, 'mint-refused'],
+    [LIMIT_REFUSAL, 'mint-limit'],
+  ] as const) {
+    for (const [state, release] of [
+      ['SPENT', 'release-unpaid:melt-input'],
+      ['UNSPENT', 'release-unpaid'],
+    ] as const) {
+      for (const [mode, expected] of [
+        ['execute', ['complete', 'check:quote-1', 'states', release]],
+        ['recover', ['check:quote-1', 'complete', 'check:quote-1', 'states', release]],
+      ] as const) {
+        const calls: string[] = []
+        const result = await runDurableWalletMeltOperation(
+          meltInput(meltOperation(), {
+            mode,
+            calls,
+            async completeMelt() {
+              throw refusal
+            },
+            async checkMeltQuote(_method, quote) {
+              return { quote, state: 'UNPAID' }
+            },
+            async checkProofsStates(proofs) {
+              return proofStates(proofs, state)
+            },
+          }),
+        )
+        const label = `${refusal.code} ${state} ${mode}`
+        assert.deepEqual(result, { state: 'unpaid', unpaidReason, proofs: [] }, label)
+        assert.deepEqual(calls, expected, label)
+      }
+    }
+  }
+})
+
+test('an unpaid release keeps the reservation without an exact NUT-07 reading', async () => {
+  const readings: ReadonlyArray<
+    readonly [string, DurableWalletMeltExecutionInput['transport']['checkProofsStates']]
+  > = [
+    ['pending', async (proofs) => proofStates(proofs, 'PENDING')],
+    ['another proof', async () => proofStates([CHANGE], 'SPENT')],
+    [
+      'no reading',
+      async () => {
+        throw new Error('mint unreachable')
+      },
+    ],
+  ]
+  for (const [name, checkProofsStates] of readings) {
+    const calls: string[] = []
+    await assert.rejects(
+      runDurableWalletMeltOperation(
+        meltInput(meltOperation(), {
+          calls,
+          async completeMelt() {
+            throw ALREADY_SPENT
+          },
+          async checkMeltQuote(_method, quote) {
+            return { quote, state: 'UNPAID' }
+          },
+          checkProofsStates,
+        }),
+      ),
+      unsettledBy(ALREADY_SPENT),
+      name,
+    )
+    assert.deepEqual(calls, ['complete', 'check:quote-1', 'states'], name)
+
+    const answered: string[] = []
+    await assert.rejects(
+      runDurableWalletMeltOperation(
+        meltInput(meltOperation(), {
+          calls: answered,
+          async completeMelt() {
+            return { quote: { quote: 'quote-1', state: 'UNPAID' }, change: [] }
+          },
+          checkProofsStates,
+        }),
+      ),
+      DurableWalletMeltUnsettledError,
+      `unpaid answer, ${name}`,
+    )
+    assert.deepEqual(answered, ['complete', 'states'], `unpaid answer, ${name}`)
+  }
+})
+
+test('a later refusal for another reason still retires an input that NUT-07 reads spent', async () => {
+  // The first refusal says an input is spent, but its reading fails.
+  const execute: string[] = []
+  await assert.rejects(
+    runDurableWalletMeltOperation(
+      meltInput(meltOperation(), {
+        calls: execute,
+        async completeMelt() {
+          throw ALREADY_SPENT
+        },
+        async checkMeltQuote(_method, quote) {
+          return { quote, state: 'UNPAID' }
+        },
+        async checkProofsStates() {
+          throw new Error('mint unreachable')
+        },
+      }),
+    ),
+    unsettledBy(ALREADY_SPENT),
+  )
+  assert.deepEqual(execute, ['complete', 'check:quote-1', 'states'])
+
+  // Recovery sends the saved request again, and the mint refuses it for its limit.
+  const recover: string[] = []
+  const result = await runDurableWalletMeltOperation(
+    meltInput(meltOperation(), {
+      mode: 'recover',
+      calls: recover,
+      async completeMelt() {
+        throw LIMIT_REFUSAL
+      },
+      async checkMeltQuote(_method, quote) {
+        return { quote, state: 'UNPAID' }
+      },
+      async checkProofsStates(proofs) {
+        return proofStates(proofs, 'SPENT')
+      },
+    }),
+  )
+  assert.deepEqual(result, { state: 'unpaid', unpaidReason: 'mint-limit', proofs: [] })
+  assert.deepEqual(recover, [
+    'check:quote-1',
+    'complete',
+    'check:quote-1',
+    'states',
+    'release-unpaid:melt-input',
+  ])
+})
+
+/** A NUT-07 reading that gives `state` for each proof. */
+function proofStates(
+  proofs: ReadonlyArray<Pick<Proof, 'secret'>>,
+  state: ProofState['state'],
+): ProofState[] {
+  return proofs.map(({ secret }) => ({
+    Y: hashToCurve(new TextEncoder().encode(secret)).toHex(true),
+    state,
+    witness: null,
+  }))
+}
 
 test('a definite mint refusal keeps the reservation while the quote is not unpaid', async () => {
   for (const code of DEFINITE_REFUSAL_CODES) {
@@ -744,7 +909,13 @@ test('reads the quote status while the payment request stays open', async () => 
   answer({ quote: { quote: 'quote-1', state: 'UNPAID' }, change: [] })
 
   assert.deepEqual(await running, { state: 'unpaid', unpaidReason: 'payment-failed', proofs: [] })
-  assert.deepEqual(calls, ['complete', 'check:quote-1', 'check:quote-1', 'release-unpaid'])
+  assert.deepEqual(calls, [
+    'complete',
+    'check:quote-1',
+    'check:quote-1',
+    'states',
+    'release-unpaid',
+  ])
   assert.equal((await waits.next()).signal.aborted, true)
 })
 
@@ -916,10 +1087,17 @@ test('on-chain recovery releases once without a request when the quote reads unp
   const expected = { state: 'unpaid', unpaidReason: 'payment-failed', proofs: [] }
 
   assert.deepEqual(await runDurableWalletOnchainMeltOperation(input), expected)
-  assert.deepEqual(calls, ['check:quote-1', 'release-unpaid'])
+  assert.deepEqual(calls, ['check:quote-1', 'states', 'release-unpaid'])
   // A second recovery sends nothing. It repeats only the idempotent release.
   assert.deepEqual(await runDurableWalletOnchainMeltOperation(input), expected)
-  assert.deepEqual(calls, ['check:quote-1', 'release-unpaid', 'check:quote-1', 'release-unpaid'])
+  assert.deepEqual(calls, [
+    'check:quote-1',
+    'states',
+    'release-unpaid',
+    'check:quote-1',
+    'states',
+    'release-unpaid',
+  ])
 })
 
 test('an on-chain execute after PENDING runs the recovery and sends no request', async () => {
@@ -938,7 +1116,7 @@ test('an on-chain execute after PENDING runs the recovery and sends no request',
     unpaidReason: 'payment-failed',
     proofs: [],
   })
-  assert.deepEqual(calls, ['check:quote-1', 'release-unpaid'])
+  assert.deepEqual(calls, ['check:quote-1', 'states', 'release-unpaid'])
 })
 
 test('on-chain recovery of a paid melt restores change from the saved blank outputs', async () => {
@@ -1107,6 +1285,7 @@ function meltInput(
     completeMelt?: DurableWalletMeltExecutionInput['transport']['completeMelt']
     checkMeltQuote?: DurableWalletMeltExecutionInput['transport']['checkMeltQuote']
     createMeltChangeProofs?: DurableWalletMeltExecutionInput['transport']['createMeltChangeProofs']
+    checkProofsStates?: DurableWalletMeltExecutionInput['transport']['checkProofsStates']
     readAppliedResult?: DurableWalletMeltExecutionInput['store']['readAppliedResult']
     applyStagedResult?: DurableWalletMeltExecutionInput['store']['applyStagedResult']
     stageAndApplyPaidChange?: DurableWalletMeltExecutionInput['store']['stageAndApplyPaidChange']
@@ -1137,6 +1316,11 @@ function meltInput(
         options.calls.push('restore-change')
         return [CHANGE]
       },
+      async checkProofsStates(proofs) {
+        options.calls.push('states')
+        if (options.checkProofsStates !== undefined) return options.checkProofsStates(proofs)
+        return proofStates(proofs, 'UNSPENT')
+      },
     },
     store: {
       async readAppliedResult() {
@@ -1156,10 +1340,11 @@ function meltInput(
         }
         return [...change]
       },
-      async releaseUnpaidReservation() {
-        options.calls.push('release-unpaid')
+      async releaseUnpaidReservation(spentInputs) {
+        const spent = spentInputs.map(({ secret }) => `:${secret}`).join('')
+        options.calls.push(`release-unpaid${spent}`)
         if (options.releaseUnpaidReservation !== undefined) {
-          return options.releaseUnpaidReservation()
+          return options.releaseUnpaidReservation(spentInputs)
         }
       },
     },

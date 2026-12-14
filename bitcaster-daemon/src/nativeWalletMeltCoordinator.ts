@@ -8,6 +8,7 @@ import type {
   MeltQuoteOnchainResponse,
   OutputDataLike,
   Proof,
+  ProofState,
   SerializedBlindedSignature,
 } from '@cashu/cashu-ts'
 import {
@@ -140,6 +141,7 @@ export interface NativeWalletMeltWallet {
     outputData: OutputDataLike[],
     changeSigs: SerializedBlindedSignature[],
   ): readonly Proof[]
+  checkProofsStates(proofs: Array<Pick<Proof, 'id' | 'secret'>>): Promise<readonly ProofState[]>
   getKeyset(keysetId?: string): {
     readonly id: string
     readonly unit?: string
@@ -418,6 +420,7 @@ export class NativeWalletMeltCoordinator {
         ensureOperableKeysets: wallet.ensureOperableKeysets?.bind(wallet),
         createMeltChangeProofs: (outputs, signatures) =>
           wallet.createMeltChangeProofs(outputs, signatures),
+        checkProofsStates: (proofs) => wallet.checkProofsStates(proofs),
       },
       store: {
         readAppliedResult: async () => readVerifiedResult(record, exactAuthority, exactResult),
@@ -432,7 +435,8 @@ export class NativeWalletMeltCoordinator {
           await this.#stageResult(record, prepared, outpoint)
           return this.#applyStaged(operation.operationId)
         },
-        releaseUnpaidReservation: async () => this.#releaseUnpaid(record, operation),
+        releaseUnpaidReservation: async (spentInputs) =>
+          this.#releaseUnpaid(record, operation, spentInputs),
       },
     }
     if (operation.preview.method === 'bolt11') return runDurableWalletMeltOperation(run)
@@ -635,9 +639,11 @@ export class NativeWalletMeltCoordinator {
     return readVerifiedResult(applied.record, applied.exactAuthority, applied.exactResult)
   }
 
+  /** Release the reservation, and retire the inputs that NUT-07 read SPENT, in one commit. */
   async #releaseUnpaid(
     record: DurableCustodyRecord,
     operation: DurableWalletMeltOperation,
+    spentInputs: readonly Proof[],
   ): Promise<void> {
     const observedAtMs = this.#now()
     const fence = this.#getFence()
@@ -655,6 +661,7 @@ export class NativeWalletMeltCoordinator {
         mintUrl: current.operation.custodyContext.normalizedMint,
         proofs: operation.preview.inputs.map(hydrateDurableWalletProof),
         asset: { kind: 'sats', baseAsset: 'sat', unit: 'msat' },
+        spentSecrets: spentInputs.map(({ secret }) => secret),
         nowMs: observedAtMs,
       })
       const authorization = owner(fence, observedAtMs)
@@ -683,6 +690,20 @@ export class NativeWalletMeltCoordinator {
         operationRows: [
           { operationId: current.operation.operationId, expectedRevision: current.revision + 1 },
         ],
+      })
+      new DurableCustodySqliteStore(database).retireReleasedMintSpentInputs({
+        scopeId: fence.scopeId,
+        operationId: current.operation.operationId,
+        proofIds: spentInputs.map((proof) =>
+          deriveDurableCustodyProofId({
+            scopeId: fence.scopeId,
+            normalizedMint: operation.mintUrl,
+            unit: 'msat',
+            keysetId: proof.id,
+            secret: proof.secret,
+          }),
+        ),
+        nowMs: observedAtMs,
       })
     })
   }

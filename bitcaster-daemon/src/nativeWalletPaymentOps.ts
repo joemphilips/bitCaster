@@ -819,6 +819,7 @@ function terminalOnlyWallet(): NativeWalletMeltWallet {
     createMeltChangeProofs() {
       throw new Error('native wallet payment terminal result requested change proofs')
     },
+    checkProofsStates: noTransport,
     getKeyset() {
       throw new Error('native wallet payment terminal result requested a keyset')
     },

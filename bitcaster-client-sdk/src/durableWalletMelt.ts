@@ -6,6 +6,7 @@ import {
   type MeltQuoteResponse,
   type OutputDataLike,
   type Proof,
+  type ProofState,
   type SerializedBlindedSignature,
 } from '@cashu/cashu-ts'
 import { deserializeDurableCustodyOutput } from './durableCustodyProofOperation.ts'
@@ -14,6 +15,7 @@ import {
   hydrateDurableWalletProof,
   type DurableWalletMeltOperation,
 } from './durableWalletOperation.ts'
+import { classifyExactInputStates } from './exactInputStates.ts'
 import { isMintAmountOutsideLimitError } from './mintPaymentLimits.ts'
 
 export type DurableWalletMeltResultState = 'none' | 'verified-staged' | 'applied'
@@ -28,8 +30,12 @@ export interface DurableWalletMeltOperationStore {
     change: readonly Proof[],
     outpoint?: string | null,
   ): Promise<readonly Proof[]>
-  /** Release the exact reservation after an explicit unpaid response or a limit refusal. */
-  releaseUnpaidReservation(): Promise<void>
+  /**
+   * Release the exact reservation after an explicit unpaid response or a
+   * limit refusal. In the same commit, retire `spentInputs`: these inputs
+   * read SPENT in NUT-07, so selection must not offer them again.
+   */
+  releaseUnpaidReservation(spentInputs: readonly Proof[]): Promise<void>
 }
 
 /** The saved melt request options. Pass them to cashu-ts `completeMelt` unchanged. */
@@ -60,6 +66,8 @@ export interface DurableWalletMeltTransport {
     outputData: OutputDataLike[],
     changeSigs: SerializedBlindedSignature[],
   ): readonly Proof[]
+  /** NUT-07 states of the inputs. */
+  checkProofsStates(proofs: Array<Pick<Proof, 'id' | 'secret'>>): Promise<readonly ProofState[]>
 }
 
 /**
@@ -276,7 +284,7 @@ async function submitMelt(
     case 'PAID':
       return applyPaidChange(input, response.change ?? [], response.quote.outpoint)
     case 'UNPAID':
-      return releaseUnpaid(input, 'payment-failed')
+      return releaseUnpaid(input, preview, 'payment-failed')
     default:
       return pendingOrUnsettled(response.quote)
   }
@@ -367,7 +375,7 @@ async function recoverMelt(
     return recoverPaidChange(input, preview, status.change ?? [], status.outpoint)
   }
   if (status.state !== 'UNPAID') return pendingOrUnsettled(status)
-  if (pendingSeen) return releaseUnpaid(input, 'payment-failed')
+  if (pendingSeen) return releaseUnpaid(input, preview, 'payment-failed')
 
   let response: Awaited<ReturnType<DurableWalletMeltTransport['completeMelt']>>
   try {
@@ -381,7 +389,7 @@ async function recoverMelt(
   if (response.quote.state === 'PAID') {
     return applyPaidChange(input, response.change ?? [], response.quote.outpoint)
   }
-  if (response.quote.state === 'UNPAID') return releaseUnpaid(input, 'payment-failed')
+  if (response.quote.state === 'UNPAID') return releaseUnpaid(input, preview, 'payment-failed')
   return pendingOrUnsettled(response.quote)
 }
 
@@ -436,7 +444,7 @@ async function settleFailedSubmission(
     return recoverPaidChange(input, preview, status.change ?? [], status.outpoint)
   }
   const reason = status.state === 'UNPAID' ? finalUnpaidReason(failure) : null
-  if (reason !== null) return releaseUnpaid(input, reason)
+  if (reason !== null) return releaseUnpaid(input, preview, reason, failure)
   return pendingOrUnsettled(status, failure)
 }
 
@@ -541,12 +549,44 @@ async function paidOrUnsettled(admit: () => Promise<readonly Proof[]>): Promise<
   }
 }
 
+/**
+ * Release the reservation of an unpaid melt. First read the input states
+ * (NUT-07): an input can be spent elsewhere, also when the mint refused this
+ * request for another reason. The release retires the SPENT inputs. A
+ * reading without one exact SPENT or UNSPENT state for each input keeps the
+ * reservation, and the error names `failure` when there was one.
+ */
 async function releaseUnpaid(
   input: DurableWalletMeltExecutionInput,
+  preview: MeltPreview<Pick<MeltQuoteResponse, 'quote'>>,
   unpaidReason: DurableWalletMeltUnpaidReason,
+  failure?: unknown,
 ): Promise<DurableWalletMeltExecutionResult> {
+  let states: ReturnType<typeof classifyExactInputStates>
   try {
-    await input.store.releaseUnpaidReservation()
+    states = classifyExactInputStates(
+      preview.inputs,
+      await input.transport.checkProofsStates(preview.inputs),
+    )
+  } catch (error) {
+    throw unsettled(failure ?? error)
+  }
+  let spentInputs: readonly Proof[]
+  switch (states.kind) {
+    case 'spent':
+      spentInputs = preview.inputs
+      break
+    case 'unspent':
+      spentInputs = []
+      break
+    case 'mixed':
+      spentInputs = preview.inputs.filter((_, index) => states.states[index] === 'SPENT')
+      break
+    default:
+      throw unsettled(failure)
+  }
+  try {
+    await input.store.releaseUnpaidReservation(spentInputs)
   } catch (error) {
     // The reservation stays. Recovery reads the quote again and can send the
     // saved request again, so this payment is not over.

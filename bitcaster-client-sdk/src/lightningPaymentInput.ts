@@ -1,5 +1,6 @@
 import {
   bolt11InvoiceNetwork,
+  isWellFormedBolt11Invoice,
   BOLT11_CURRENCY,
   BECH32_ALPHABET as alphabet,
   MAX_BOLT11_LENGTH,
@@ -16,6 +17,8 @@ import {
  */
 export type LightningPaymentInput =
   | { readonly kind: 'bolt11'; readonly invoice: string }
+  /** BOLT11 text in mixed case, which bech32 forbids. */
+  | { readonly kind: 'invalid-invoice' }
   | { readonly kind: 'lnurl-pay'; readonly target: LnurlPayTarget }
   | { readonly kind: 'invalid-address' }
   | { readonly kind: 'on-chain' }
@@ -43,27 +46,39 @@ const LIGHTNING_PREFIX = /^lightning:(?:\/\/)?/i
 const LIGHTNING_ADDRESS_PREFIX =
   /^[a-z0-9._+-]{1,64}(?:@(?:[a-z0-9][a-z0-9-]{0,62}\.)*(?:[a-z0-9][a-z0-9-]{0,62})?)?$/
 const BIP21_PREFIX = /^bitcoin:/i
+const INVALID_INVOICE = { kind: 'invalid-invoice' } as const
 
 /**
- * Read a BOLT11 invoice in either case, with an optional `lightning:` prefix;
- * the `lightning` parameter of a BIP21 URI; a Lightning address; or an LNURL.
- * The returned invoice is lower case. The mint validates the invoice itself.
+ * Read a BOLT11 invoice in one letter case, with an optional `lightning:`
+ * prefix; the `lightning` parameter of a BIP21 URI; a Lightning address; or
+ * an LNURL. The returned invoice is lower case. A BIP21 URI with a `req-`
+ * parameter is unrecognized: BIP21 makes such a URI invalid for a client that
+ * does not support the parameter, and this client supports none.
  */
 export function normalizeLightningPaymentInput(input: string): LightningPaymentInput {
   const text = input.trim()
   if (!BIP21_PREFIX.test(text)) return readLightningTarget(text)
   const query = text.indexOf('?')
   if (query < 0) return { kind: 'on-chain' }
-  for (const [key, value] of new URLSearchParams(text.slice(query + 1))) {
-    if (key.toLowerCase() === 'lightning') return readLightningTarget(value.trim())
+  const parameters = [...new URLSearchParams(text.slice(query + 1))]
+  if (parameters.some(([key]) => key.toLowerCase().startsWith('req-'))) {
+    return { kind: 'unrecognized' }
   }
-  return { kind: 'on-chain' }
+  const lightning = parameters.find(([key]) => key.toLowerCase() === 'lightning')
+  return lightning === undefined ? { kind: 'on-chain' } : readLightningTarget(lightning[1].trim())
 }
 
 function readLightningTarget(text: string): LightningPaymentInput {
-  const lower = text.replace(LIGHTNING_PREFIX, '').toLowerCase()
-  if (BOLT11.test(lower)) return { kind: 'bolt11', invoice: lower }
+  const target = text.replace(LIGHTNING_PREFIX, '')
+  const lower = target.toLowerCase()
+  // Bech32 text is all lower case or all upper case (BIP173).
+  const oneCase = target === lower || target === target.toUpperCase()
+  if (BOLT11.test(lower)) return oneCase ? { kind: 'bolt11', invoice: lower } : INVALID_INVOICE
   if (SEGWIT_ADDRESS.test(lower)) return { kind: 'on-chain' }
+  // A Lightning address is not bech32, so its letter case is free.
+  if (!oneCase && lower.startsWith('lnurl1') && !lower.includes('@')) {
+    return { kind: 'invalid-address' }
+  }
   try {
     const target = parseLnurlPayTarget(lower)
     return target === null ? { kind: 'unrecognized' } : { kind: 'lnurl-pay', target }
@@ -75,9 +90,10 @@ function readLightningTarget(text: string): LightningPaymentInput {
 
 /**
  * Check a withdrawal destination before the wallet asks the mint or a
- * service: a BOLT11 invoice that decodes and is for `network`, a Lightning
- * address, or an LNURL. No network request is made. The mint still validates
- * the invoice, and the service still answers for the address.
+ * service: a well-formed BOLT11 invoice for `network`, a Lightning address,
+ * or an LNURL. No network request is made. The node signature is not checked:
+ * the mint still validates the invoice, and the service still answers for the
+ * address.
  */
 export function checkLightningDestination(
   input: string,
@@ -87,12 +103,15 @@ export function checkLightningDestination(
   switch (destination.kind) {
     case 'bolt11': {
       const invoiceNetwork = bolt11InvoiceNetwork(destination.invoice)
-      if (invoiceNetwork === null) return { ok: false, problem: 'invalid-invoice' }
+      if (invoiceNetwork === null || !isWellFormedBolt11Invoice(destination.invoice)) {
+        return { ok: false, problem: 'invalid-invoice' }
+      }
       if (invoiceNetwork !== network) return { ok: false, problem: 'wrong-network' }
       return { ok: true, destination }
     }
     case 'lnurl-pay':
       return { ok: true, destination }
+    case 'invalid-invoice':
     case 'invalid-address':
     case 'on-chain':
     case 'unrecognized':

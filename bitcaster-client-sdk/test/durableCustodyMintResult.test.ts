@@ -32,6 +32,7 @@ import {
   readDurableCustodyVerifiedLosingMintRejection,
   reconcileDurableCustodyAuthenticatedTerminalMintRejection,
   stageDurableCustodyPreparedMintResult,
+  DurableCustodyMeltUnderpaymentError,
 } from '../src/durableCustodyMintResult.ts'
 import { serializeDurableCustodyOutput } from '../src/durableCustodyProofOperation.ts'
 import {
@@ -618,6 +619,115 @@ test('accepts a wallet-melt with no planned or returned change', () => {
   assert.deepEqual(result.selectedSuccessorProofIds, [])
 })
 
+test('a new approved melt with no planned change still checks its debit', () => {
+  // Four 1 msat inputs against a 2 msat approved debit leave 2 msat that no blank output can return.
+  const prepared = preparedMelt('melt:no-blanks', 0, {
+    inputCount: 4,
+    approval: { quoteAmountMsat: 1, feeReserveMsat: 1 },
+  })
+  assert.equal(prepared.facts.verification.hasOutputs, false)
+  assert.throws(
+    () =>
+      prepareDurableCustodyVerifiedMintResult({
+        record: prepared.record,
+        exactAuthority: prepared.exactAuthority,
+        result: { change: [] },
+      }),
+    DurableCustodyMeltUnderpaymentError,
+  )
+})
+
+test('melt change below the approved debit is an underpayment, also when it is not empty', () => {
+  // Four 1 msat inputs pay 1 msat with a 1 msat fee reserve, so at least 2 msat return.
+  const prepared = preparedMelt('melt:debit', 2, {
+    inputCount: 4,
+    approval: { quoteAmountMsat: 1, feeReserveMsat: 1 },
+  })
+  const verify = (change: Proof[]) =>
+    prepareDurableCustodyVerifiedMintResult({
+      record: prepared.record,
+      exactAuthority: prepared.exactAuthority,
+      result: { change },
+    })
+  const exact = verify([proofForMeltChange('melt:debit', 0), proofForMeltChange('melt:debit', 1)])
+  assert.equal(exact.proofs.length, 2)
+
+  for (const change of [[], [proofForMeltChange('melt:debit', 0)]]) {
+    assert.throws(
+      () => verify(change),
+      (error: unknown) => {
+        assert.ok(error instanceof DurableCustodyMeltUnderpaymentError, String(error))
+        assert.deepEqual(
+          {
+            inputAmount: error.inputAmount,
+            approvedDebit: error.approvedDebit,
+            returnedChange: error.returnedChange,
+          },
+          { inputAmount: 4, approvedDebit: 2, returnedChange: change.length },
+        )
+        return true
+      },
+    )
+  }
+})
+
+test('a melt result staged under the earlier change rule still reads back', () => {
+  const approval = { quoteAmountMsat: 1, feeReserveMsat: 1 }
+  const melt = preparedMelt('melt:staged', 2, { inputCount: 4, approval })
+  const short = [proofForMeltChange('melt:staged', 0)]
+  const adapter = new FaultInjectingDurableCustodyAdapter({ ...scopeState(), scope: MELT_SCOPE })
+  adapter.run((transaction) =>
+    bindDurableCustodyProofOperation(transaction, melt.record, melt.artifacts),
+  )
+  const record = adapter.readOperation()!
+  assert.throws(
+    () =>
+      prepareDurableCustodyVerifiedMintResult({
+        record,
+        exactAuthority: melt.exactAuthority,
+        result: { change: short },
+      }),
+    DurableCustodyMeltUnderpaymentError,
+  )
+  // Earlier versions refused only empty change, so they staged this short
+  // change. The same melt without an approval still has that rule.
+  const legacy = preparedMelt('melt:staged', 2, { inputCount: 4 })
+  const earlier = prepareDurableCustodyVerifiedMintResult({
+    record: legacy.record,
+    exactAuthority: legacy.exactAuthority,
+    result: { change: short },
+  })
+  adapter.run((transaction) =>
+    stageDurableCustodyPreparedMintResult({
+      transaction,
+      record,
+      prepared: earlier,
+      authorization: OWNER,
+    }),
+  )
+  const restored = readDurableCustodyVerifiedMintResult({
+    record: adapter.readOperation()!,
+    exactAuthority: melt.exactAuthority,
+    exactResult: earlier.exactResult,
+  })
+  assert.deepEqual(
+    restored.proofs.map(({ proof }) => proof.secret),
+    short.map(({ secret }) => secret),
+  )
+})
+
+test('a melt saved without an approved debit keeps its earlier change rule', () => {
+  const prepared = preparedMelt('melt:legacy', 2, { inputCount: 4 })
+  const verify = (change: Proof[]) =>
+    prepareDurableCustodyVerifiedMintResult({
+      record: prepared.record,
+      exactAuthority: prepared.exactAuthority,
+      result: { change },
+    })
+  assert.equal(verify([proofForMeltChange('melt:legacy', 0)]).proofs.length, 1)
+  assert.throws(() => verify([]), /custody melt fee reserve is missing/)
+})
+
 test('rejects a full-length V3 proof before durable custody result admission', () => {
   const prepared = preparedSend('send:bls')
   const proof = { ...proofForOutput(prepared.output), id: `02${'ab'.repeat(32)}` }
@@ -726,8 +836,22 @@ function preparedMint(operationId: string) {
   return { ...authority, operation, record, artifacts, output }
 }
 
-function preparedMelt(operationId: string, outputCount: number) {
-  const input = OutputData.createSingleData(1, MSAT_KEYSET_ID, `melt-input:${operationId}`, 7n)
+function preparedMelt(
+  operationId: string,
+  outputCount: number,
+  options: {
+    readonly inputCount?: number
+    readonly approval?: { readonly quoteAmountMsat: number; readonly feeReserveMsat: number }
+  } = {},
+) {
+  const inputs = Array.from({ length: options.inputCount ?? 1 }, (_, index) =>
+    OutputData.createSingleData(
+      1,
+      MSAT_KEYSET_ID,
+      index === 0 ? `melt-input:${operationId}` : `melt-input:${operationId}:${index}`,
+      7n + BigInt(index),
+    ),
+  )
   const outputs = Array.from({ length: outputCount }, (_, index) =>
     OutputData.createSingleData(
       0,
@@ -740,7 +864,7 @@ function preparedMelt(operationId: string, outputCount: number) {
     operationId,
     kind: 'wallet-melt' as const,
     mintUrl: MINT_URL,
-    inputs: [proofForOutput(input, MSAT_KEYSET_ID)],
+    inputs: inputs.map((input) => proofForOutput(input, MSAT_KEYSET_ID)),
     outputs: { change: outputs.map(serializeDurableCustodyOutput) },
     metadata: addDurableWalletProofTransitionMetadata(
       { unit: 'msat' },
@@ -765,6 +889,7 @@ function preparedMelt(operationId: string, outputCount: number) {
         identity: { kind: 'regular' },
       },
     ],
+    ...(options.approval === undefined ? {} : { applicationAuthority: options.approval }),
   })
   const artifacts = {
     requestBody: authority.exactRequest,
