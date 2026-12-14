@@ -590,7 +590,8 @@
     "claimFeedbackCountdown": "Claim confirmation closes automatically",
     "fundSats": "Sats",
     "creatorFeePercent": "{{percent}}% fee",
-    "likedMarketsLoadFailed": "Could not load bookmarks."
+    "likedMarketsLoadFailed": "Could not load bookmarks.",
+    "followedUsers": "Following"
   },
   "activityType": {
     "deposit": "Deposit",
@@ -625,9 +626,15 @@
     "npubCopied": "Nostr ID copied.",
     "npubCopyFailed": "Could not copy the Nostr ID.",
     "contactOnNostr": "Contact on Nostr",
+    "followButton": "Follow",
+    "followingButton": "Following",
+    "followFailed": "Could not change the follow.",
+    "followListFull": "You follow 500 users. Unfollow one first.",
     "following": "{{formattedCount}} following",
     "followers_one": "{{formattedCount}} follower via Primal",
     "followers_other": "{{formattedCount}} followers via Primal",
+    "bitcasterFollowers_one": "{{formattedCount}} follower on bitCaster",
+    "bitcasterFollowers_other": "{{formattedCount}} followers on bitCaster",
     "firstSeen": "First seen by Primal in {{date}}",
     "notFound": "No profile found on the selected relays.",
     "relaysUnavailable": "Could not read this profile from the selected relays.",
@@ -1309,6 +1316,11 @@
     "failed": "Trade failed on “{{market}}”",
     "marketClosed": "Market closed: {{market}}",
     "marketClosedTitle": "A market you follow has closed",
+    "marketResolved": "Resolved: {{market}}",
+    "marketResolvedTitle": "A bookmarked market resolved",
+    "marketCreated": "A user you follow created “{{market}}”",
+    "marketCreatedBy": "{{name}} created “{{market}}”",
+    "marketCreatedTitle": "A user you follow created a market",
     "positionWon": "You won your bet on “{{market}}”. Please cash it.",
     "positionLost": "You lost your bet on “{{market}}” 😢"
   },

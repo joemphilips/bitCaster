@@ -1,5 +1,5 @@
-// The engine account resources of ADR-059 for a CLI child process. The state file keeps the bookmarks and the
-// settings across processes. The log records each request and whether it is signed.
+// The engine account resources of ADR-059 for a CLI child process. The state file keeps the bookmarks, the
+// follows, the notices and the settings across processes. The log records each request and whether it is signed.
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 
 const statePath = process.env.BITCASTER_TEST_ACCOUNT_STATE
@@ -37,12 +37,14 @@ globalThis.fetch = async (input, init = {}) => {
   if (url.pathname === '/api/v1/account/bookmarks')
     return Response.json({ conditionIds: state.bookmarks })
   if (url.pathname === '/api/v1/account/settings') return Response.json(state.settings)
+  if (url.pathname === '/api/v1/account/follows') return Response.json({ pubkeys: state.follows })
+  if (url.pathname === '/api/v1/account/notices') return Response.json({ notices: state.notices })
   const [, resource, name] =
-    url.pathname.match(/^\/api\/v1\/account\/(bookmarks|settings)\/(\w+)$/) ?? []
-  if (resource === 'bookmarks') {
+    url.pathname.match(/^\/api\/v1\/account\/(bookmarks|follows|settings)\/(\w+)$/) ?? []
+  if (resource === 'bookmarks' || resource === 'follows') {
     if (method === 'PUT' && state.full) return problem(409, 'account-list-full')
-    state.bookmarks = state.bookmarks.filter((id) => id !== name)
-    if (method === 'PUT') state.bookmarks.unshift(name)
+    state[resource] = state[resource].filter((id) => id !== name)
+    if (method === 'PUT') state[resource].unshift(name)
   } else if (resource === 'settings' && method === 'PUT') state.settings[name] = entry.body.enabled
   else return problem(404, 'not-found')
   writeFileSync(statePath, JSON.stringify(state))

@@ -6,6 +6,7 @@ import {
   isAccountSettingName,
 } from '@bitcaster-market/client-sdk/accountData'
 import { marketCatalogueIdBatches } from '@bitcaster-market/client-sdk/marketCatalogueBatches'
+import { parseNostrPublicKey } from '@bitcaster-market/client-sdk/nostrProfilePage'
 import { printDryRun } from './dryRunPolicy.ts'
 
 interface AccountCommandContext {
@@ -56,11 +57,13 @@ export function registerLikedMarketCommands(market: Command, context: AccountCom
   }
 }
 
-/** The account settings of the selected signer (ADR-059 decision 8). */
+/** The account settings (ADR-059 decision 8), follows (decision 2) and notices (decision 7) of the selected signer. */
 export function registerAccountCommands(program: Command, context: AccountCommandContext): void {
-  const settings = program
+  const account = program
     .command('account')
     .description('Read and change the engine account data of the signer.')
+  registerFollowCommands(account, context)
+  const settings = account
     .command('settings')
     .description(`Print the account settings: ${ACCOUNT_SETTING_NAMES.join(', ')}.`)
     // A mistyped `set` fails instead of printing the settings.
@@ -83,6 +86,51 @@ export function registerAccountCommands(program: Command, context: AccountComman
       await context.printEngineResult(
         () => client.changeAccountSetting(name, enabled),
         () => ({ ok: true, result: { name, enabled } }),
+      )
+    })
+}
+
+function registerFollowCommands(account: Command, context: AccountCommandContext): void {
+  account
+    .command('follows')
+    .description('List the account subjects that the signer follows, newest first.')
+    .allowExcessArguments(false)
+    .action(async () => {
+      const client = await context.signedEngineClient('account follows')
+      await context.printEngineResult(
+        () => client.listAccountFollows(),
+        (pubkeys) => ({ pubkeys }),
+      )
+    })
+  for (const action of ['follow', 'unfollow'] as const) {
+    const following = action === 'follow'
+    account
+      .command(`${action} <pubkey>`)
+      .description(`${following ? 'Follow' : 'Unfollow'} one account, by npub or hex public key.`)
+      .allowExcessArguments(false)
+      .action(async (value: string) => {
+        const pubkey = parseNostrPublicKey(value)
+        if (pubkey === null)
+          context.throwValidation('Public key must be an npub or 64 hexadecimal characters.')
+        if (context.isDryRun()) return printDryRun(`account.${action}`, { pubkey })
+        const client = await context.signedEngineClient(`account ${action}`)
+        await context.printEngineResult(
+          () => client.changeAccountFollow(pubkey, following),
+          () => ({ ok: true, result: { pubkey, following } }),
+        )
+      })
+  }
+  account
+    .command('notices')
+    .description(
+      'Print the notices of the last 30 days for the bookmarks, follows and settings, newest first.',
+    )
+    .allowExcessArguments(false)
+    .action(async () => {
+      const client = await context.signedEngineClient('account notices')
+      await context.printEngineResult(
+        () => client.getAccountNotices(),
+        (notices) => ({ notices }),
       )
     })
 }

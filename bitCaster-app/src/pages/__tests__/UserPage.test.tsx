@@ -5,10 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nip19 } from "nostr-tools";
 import { finalizeEvent, getPublicKey, type Event } from "nostr-tools/pure";
 import type { Filter } from "nostr-tools/filter";
+import { NDKPrivateKeySigner } from "@nostr-dev-kit/ndk";
 import type { NostrProfileIndexerStats } from "@bitcaster/client-sdk/primalProfileIndexer";
 import { UserPage } from "../UserPage";
 import i18n from "@/i18n";
 import { ToastContainer } from "@/components/ui/Toast";
+import { getNdk } from "@/lib/nostr";
+import { useFollowStore } from "@/stores/follows";
+import { useLoginDialogStore } from "@/stores/loginDialog";
 import { useSettingsStore } from "@/stores/settings";
 import { useToastStore } from "@/stores/toast";
 import type { Market } from "@/types/market";
@@ -41,9 +45,14 @@ vi.mock("@bitcaster/client-sdk/nip05Verification", async (importOriginal) => ({
   verifyNip05Address,
 }));
 const fetchPublicNostrProfile = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/nostr", () => ({ fetchPublicNostrProfile }));
+// The follow store signs with the real signer and the real engine client.
+vi.mock("@/lib/nostr", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/nostr")>()),
+  fetchPublicNostrProfile,
+}));
 const getMarkets = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/markets", () => ({
+vi.mock("@/lib/markets", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/markets")>()),
   getMarkets,
   getMarketThumbnail: (market: { imageUrl?: string }) => market.imageUrl || null,
 }));
@@ -87,6 +96,57 @@ function serve(url: string, events: Event[]) {
 
 const shortNpub = `${npub.slice(0, 12)}...${npub.slice(-8)}`;
 
+/**
+ * The engine account resources of ADR-059 decision 2, as the REST contract answers them. Without a count, the
+ * public follower count read fails.
+ */
+function engine(options: { count?: number; full?: boolean } = {}) {
+  const follows: string[] = [];
+  let count = options.count;
+  const requests: Array<{ method: string; path: string; signed: boolean }> = [];
+  const problem = (status: number, code: string) =>
+    new Response(JSON.stringify({ type: `/errors/${code}`, status, code }), {
+      status,
+      headers: { "content-type": "application/problem+json" },
+    });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const { pathname } = new URL(String(input));
+      const method = init.method ?? "GET";
+      const signed = new Headers(init.headers).get("authorization")?.startsWith("Nostr ") ?? false;
+      requests.push({ method, path: pathname, signed });
+      if (pathname === `/api/v1/accounts/${pubkey}/follower-count`)
+        return count === undefined
+          ? problem(503, "unavailable")
+          : Response.json({ pubkey, followerCount: count });
+      if (pathname === "/api/v1/account/follows") return Response.json({ pubkeys: [...follows] });
+      if (pathname !== `/api/v1/account/follows/${pubkey}` || count === undefined)
+        return problem(404, "not-found");
+      const index = follows.indexOf(pubkey);
+      if (method === "PUT" && index < 0) {
+        if (options.full) return problem(409, "account-list-full");
+        follows.unshift(pubkey);
+        count += 1;
+      }
+      if (method === "DELETE" && index >= 0) {
+        follows.splice(index, 1);
+        count -= 1;
+      }
+      return new Response(null, { status: 204 });
+    }),
+  );
+  return { follows, requests };
+}
+
+const VIEWER_KEY = "11".repeat(32);
+const viewer = getPublicKey(new Uint8Array(32).fill(0x11));
+
+function logIn(signerKey: string, subject: string) {
+  getNdk().signer = new NDKPrivateKeySigner(signerKey);
+  useSettingsStore.setState({ signerConnectionStatus: "connected", signerPublicKey: subject });
+}
+
 function renderPage(route = `/user/${npub}`) {
   return render(
     <MemoryRouter initialEntries={[route]}>
@@ -99,14 +159,19 @@ function renderPage(route = `/user/${npub}`) {
   );
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   fetchPublicNostrProfile.mockResolvedValue(null);
   relayBehavior.clear();
+  engine();
+  await useFollowStore.getState().load(null);
+  useLoginDialogStore.setState({ isOpen: false });
   useToastStore.setState({ toasts: [] });
   useSettingsStore.setState({
     relays: relays.map((url) => ({ url, connectionStatus: "disconnected" as const })),
     profileIndexerEnabled: true,
     language: "en",
+    signerConnectionStatus: "disconnected",
+    signerPublicKey: null,
   });
   readPrimalProfileStats.mockResolvedValue(stats);
   verifyNip05Address.mockResolvedValue(false);
@@ -118,6 +183,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  getNdk().signer = undefined;
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
@@ -571,5 +638,81 @@ describe("UserPage", () => {
     expect(await screen.findByText("This Nostr ID is invalid.")).toBeInTheDocument();
     expect(readPrimalProfileStats).not.toHaveBeenCalled();
     expect(getMarkets).not.toHaveBeenCalled();
+  });
+});
+
+// ADR-059 decision 2: a follow is engine account data of the logged-in account.
+describe("UserPage follow", () => {
+  it("follows and unfollows with signed engine changes and shows the bitCaster follower count", async () => {
+    const user = userEvent.setup();
+    const fake = engine({ count: 2 });
+    logIn(VIEWER_KEY, viewer);
+    renderPage();
+
+    expect(await screen.findByText("2 followers on bitCaster")).toBeInTheDocument();
+    const follow = await screen.findByRole("button", { name: "Follow" });
+    await waitFor(() => expect(follow).toBeEnabled());
+    await user.click(follow);
+    expect(screen.getByRole("button", { name: "Following" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(await screen.findByText("3 followers on bitCaster")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Following" }));
+    expect(await screen.findByText("2 followers on bitCaster")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Follow" })).toHaveAttribute("aria-pressed", "false");
+    expect(fake.follows).toEqual([]);
+    expect(fake.requests.filter(({ path }) => path.startsWith("/api/v1/account/"))).toEqual([
+      { method: "GET", path: "/api/v1/account/follows", signed: true },
+      { method: "PUT", path: `/api/v1/account/follows/${pubkey}`, signed: true },
+      { method: "DELETE", path: `/api/v1/account/follows/${pubkey}`, signed: true },
+    ]);
+  });
+
+  it("shows no follow button on the own page", async () => {
+    engine({ count: 4 });
+    logIn("09".repeat(32), pubkey);
+    renderPage();
+
+    expect(await screen.findByText("4 followers on bitCaster")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Follow/ })).not.toBeInTheDocument();
+  });
+
+  it("opens the login dialog without a login and sends no change", async () => {
+    const user = userEvent.setup();
+    const fake = engine({ count: 1 });
+    renderPage();
+
+    await user.click(await screen.findByRole("button", { name: "Follow" }));
+
+    expect(useLoginDialogStore.getState().isOpen).toBe(true);
+    expect(screen.getByRole("button", { name: "Follow" })).toHaveAttribute("aria-pressed", "false");
+    expect(await screen.findByText("1 follower on bitCaster")).toBeInTheDocument();
+    expect(fake.requests.map(({ path }) => path)).toEqual([
+      `/api/v1/accounts/${pubkey}/follower-count`,
+    ]);
+  });
+
+  it("takes back a refused follow of a full list and names the limit", async () => {
+    const user = userEvent.setup();
+    engine({ count: 1, full: true });
+    logIn(VIEWER_KEY, viewer);
+    renderPage();
+
+    const follow = await screen.findByRole("button", { name: "Follow" });
+    await waitFor(() => expect(follow).toBeEnabled());
+    await user.click(follow);
+
+    expect(
+      await screen.findByText("You follow 500 users. Unfollow one first."),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Follow" })).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      ),
+    );
+    expect(screen.getByText("1 follower on bitCaster")).toBeInTheDocument();
   });
 });

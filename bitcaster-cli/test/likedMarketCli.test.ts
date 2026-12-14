@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { test } from 'node:test'
+import { npubEncode } from 'nostr-tools/nip19'
 import { bootstrapFreshDaemonProfile } from '../../bitcaster-daemon/src/profileBootstrap.ts'
 import { updateNativeConfig } from '../../bitcaster-daemon/src/nativeConfig.ts'
 
@@ -21,6 +22,16 @@ const SETTINGS = {
   creationNotices: true,
 }
 const BOOKMARKS = '/api/v1/account/bookmarks'
+const FOLLOWS = '/api/v1/account/follows'
+const CREATOR = '03'.repeat(32)
+const OTHER = '04'.repeat(32)
+const NOTICE = {
+  noticeId: `${A}-created`,
+  kind: 'created',
+  conditionId: A,
+  creatorPubkey: CREATOR,
+  occurredAt: '2026-12-14T10:00:00Z',
+}
 
 test('like and unlike send signed engine changes; liked reads the engine list with metadata', () =>
   withFixture({ bookmarks: [B] }, async (f) => {
@@ -112,6 +123,54 @@ test('account settings prints the four settings; set changes one with a signed r
     assert.equal((await f.requests()).length, 2)
   }))
 
+test('account follow takes an npub or a hex key; follows and notices read the engine with the signer', () =>
+  withFixture({ follows: [OTHER], notices: [NOTICE] }, async (f) => {
+    assert.deepEqual(JSON.parse((await f.run(['account', 'follow', npubEncode(CREATOR)])).stdout), {
+      ok: true,
+      result: { pubkey: CREATOR, following: true },
+    })
+    assert.deepEqual(JSON.parse((await f.run(['account', 'follows'])).stdout), {
+      pubkeys: [CREATOR, OTHER],
+    })
+    assert.deepEqual(JSON.parse((await f.run(['account', 'unfollow', CREATOR])).stdout), {
+      ok: true,
+      result: { pubkey: CREATOR, following: false },
+    })
+    assert.deepEqual((await f.state()).follows, [OTHER])
+    assert.deepEqual(JSON.parse((await f.run(['account', 'notices'])).stdout), {
+      notices: [NOTICE],
+    })
+    assert.deepEqual(await f.requests(), [
+      { method: 'PUT', path: `${FOLLOWS}/${CREATOR}`, signed: true },
+      { method: 'GET', path: FOLLOWS, signed: true },
+      { method: 'DELETE', path: `${FOLLOWS}/${CREATOR}`, signed: true },
+      { method: 'GET', path: '/api/v1/account/notices', signed: true },
+    ])
+  }))
+
+test('account follow commands refuse an invalid key and extra arguments; a full list fails plainly', () =>
+  withFixture({ full: true }, async (f) => {
+    const full = await f.run(['account', 'follow', CREATOR])
+    assert.equal(full.code, 1)
+    assert.match(JSON.parse(full.stdout).error, /HTTP 409/)
+    for (const key of ['not-a-key', 'ab'.repeat(31), npubEncode(CREATOR).slice(0, -1)]) {
+      const invalid = await f.run(['account', 'unfollow', key])
+      assert.equal(invalid.code, 3, key)
+      assert.match(invalid.stderr, /npub or 64 hexadecimal/)
+    }
+    for (const args of [
+      ['follow', CREATOR, 'extra'],
+      ['unfollow', CREATOR, 'extra'],
+      ['follows', 'extra'],
+      ['notices', 'extra'],
+    ]) {
+      const refused = await f.run(['account', ...args])
+      assert.equal(refused.code, 2, args.join(' '))
+      assert.match(refused.stdout + refused.stderr, /too many arguments/)
+    }
+    assert.equal((await f.requests()).length, 1)
+  }))
+
 interface Logged {
   method: string
   path: string
@@ -138,7 +197,7 @@ async function fixture(initial: Record<string, unknown>) {
   const logPath = join(root, 'requests.jsonl')
   const statePath = join(root, 'state.json')
   await writeFile(logPath, '')
-  await writeFile(statePath, JSON.stringify({ settings: SETTINGS, ...initial }))
+  await writeFile(statePath, JSON.stringify({ settings: SETTINGS, follows: [], ...initial }))
   await bootstrapFreshDaemonProfile({
     directory,
     engineBaseUrl: ENGINE,

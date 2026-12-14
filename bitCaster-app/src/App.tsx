@@ -20,6 +20,7 @@ import { MintDetailPage } from "@/pages/MintDetailPage";
 import { UserPage } from "@/pages/UserPage";
 import { useEffect, useRef, useState } from "react";
 import { useBookmarkSync } from "@/stores/useBookmarkSync";
+import { useAccountNoticeSync } from "@/hooks/useAccountNoticeSync";
 import { useCreatorSync } from "@/stores/useCreatorSync";
 import { useActivityLogSync } from "@/stores/useActivityLogSync";
 import { useOrderSettlementLifecycle } from "@/hooks/useOrderSettlementLifecycle";
@@ -199,6 +200,7 @@ function titleForPath(pathname: string): string {
 function AppRoutes() {
   const location = useLocation();
   useBookmarkSync();
+  useAccountNoticeSync();
   useCreatorSync();
   useActivityLogSync();
   useHeldPositionCloseNotifications();

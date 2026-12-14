@@ -160,6 +160,39 @@ it("logout ends the registration with the account signer and unsubscribes the br
   expect(storedState("bitcaster-settings").nsecSecret).toBeNull();
 });
 
+/** A bell notice of the account (ADR-059 decision 4): a followed creator's market or a bookmark notice. */
+function accountNotice(kind: "market_created" | "market_resolved" | "market_closed"): Notification {
+  return { ...notice(`condition-${kind}`), kind, orderId: "", marketId: "condition" };
+}
+
+it("logout clears the account bell notices and keeps the wallet order notices", async () => {
+  const tab = await openTab("login");
+  tab.notices.getState().add(notice("order"));
+  tab.notices.getState().add(accountNotice("market_closed"));
+  tab.notices
+    .getState()
+    .addAccountNotices(ACCOUNT, [
+      accountNotice("market_created"),
+      accountNotice("market_resolved"),
+    ]);
+
+  expect(await tab.identity.disconnectNostrIdentity()).toEqual({ ok: true });
+
+  expect(tab.notices.getState().items).toEqual([notice("order")]);
+  expect(tab.notices.getState().accountNotices).toBeNull();
+  const stored = JSON.parse(localStorage.getItem("bitcaster-notifications") ?? "{}");
+  expect(stored.state).toEqual({ items: [notice("order")], accountNotices: null });
+});
+
+it("account removal clears the record of the account notices", async () => {
+  const tab = await openTab("login");
+  tab.notices.getState().addAccountNotices(ACCOUNT, [accountNotice("market_created")]);
+
+  await removeAccount(tab);
+
+  expect(tab.notices.getState()).toMatchObject({ items: [], accountNotices: null });
+});
+
 it("logout finishes and unsubscribes when the engine cannot be reached", async () => {
   const tab = await openTab("login");
   await tab.push.enablePushNotifications(tab.account());
