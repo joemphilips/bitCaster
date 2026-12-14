@@ -1625,6 +1625,69 @@ paths:
         '429':
           $ref: '#/components/responses/AccountRateLimited'
 
+  /api/v1/account/bookmarks/{conditionId}/automatic:
+    put:
+      operationId: addAutomaticAccountBookmark
+      summary: Bookmark the market of an accepted order
+      security:
+        - nip98: []
+      description: >
+        The client sends this after each order that the server accepts. The
+        request has an empty body. The server adds the bookmark only while the
+        account setting `autoBookmark` is on. A removed bookmark thus comes
+        back at the next accepted order in its market. A market that is a
+        bookmark changes nothing. A failed request does not change the order.
+      parameters:
+        - $ref: '#/components/parameters/ConditionId'
+      responses:
+        '204':
+          description: The market is a bookmark of the account, or the setting is off.
+        '400':
+          $ref: '#/components/responses/AccountInvalidRequest'
+        '401':
+          $ref: '#/components/responses/AccountUnauthenticated'
+        '404':
+          description: account-market-not-found. No market is registered for the condition.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          $ref: '#/components/responses/AccountListFull'
+        '429':
+          $ref: '#/components/responses/AccountRateLimited'
+
+  /api/v1/account/bookmark-backfill:
+    post:
+      operationId: backfillAccountBookmarks
+      summary: Bookmark the held markets once
+      security:
+        - nip98: []
+      description: >
+        The client sends the markets of its wallet positions, newest position
+        first. The server adds a bookmark for each registered market that is
+        not a bookmark and that the account did not remove, in that order,
+        until the list holds 1,000 bookmarks. It records in the same change
+        that the backfill ran. When the backfill ran before, or while the
+        account setting `autoBookmark` is off, it changes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountBookmarkBackfillRequest'
+      responses:
+        '204':
+          description: The backfill ran now or before, or the setting is off.
+        '400':
+          $ref: '#/components/responses/AccountInvalidRequest'
+        '401':
+          $ref: '#/components/responses/AccountUnauthenticated'
+        '413':
+          description: The body exceeds 139,264 bytes.
+        '429':
+          $ref: '#/components/responses/AccountRateLimited'
+
   /api/v1/account/follows:
     get:
       operationId: listAccountFollows
@@ -5956,6 +6019,22 @@ components:
           maxItems: 1000
           items:
             type: string
+
+    AccountBookmarkBackfillRequest:
+      type: object
+      additionalProperties: false
+      required: [conditionIds]
+      properties:
+        conditionIds:
+          type: array
+          description: The markets of the wallet positions, newest position first.
+          minItems: 1
+          maxItems: 1000
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: '^[0-9A-Fa-f]+$'
 
     AccountFollowsResponse:
       type: object

@@ -25,6 +25,11 @@ export const PUSH_REGISTRATION_REFUSAL_CODES: ReadonlySet<string> = new Set([
 const HEX_64 = /^[0-9a-f]{64}$/
 // The engine accepts a condition ID of 1 to 128 hexadecimal characters in either case.
 const CONDITION_ID = /^[0-9A-Fa-f]{1,128}$/
+/** A condition ID that the account resources accept. */
+export function isAccountConditionId(value: string): boolean {
+  return CONDITION_ID.test(value)
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const VAPID_PUBLIC_KEY = /^[A-Za-z0-9_-]{87}$/
 
@@ -131,4 +136,65 @@ export function decodeAccountFollowerCount(value: unknown, pubkey: string): numb
 
 export function decodeVapidPublicKey(value: unknown): string {
   return text(record(value, 'VAPID public key').publicKey, VAPID_PUBLIC_KEY, 'VAPID public key')
+}
+
+/** One proof of the wallet. A conditional proof is a position in its market. */
+export interface AccountBookmarkBackfillPosition {
+  /** The market of a conditional proof; null for a regular proof. */
+  readonly conditionId: string | null
+  readonly receivedAtMs: number
+}
+
+/**
+ * The markets of the one-time backfill (ADR-059 decision 1): each held market once, newest position first, at most
+ * `ACCOUNT_BOOKMARKS_MAX`. The newest proof of a market dates the position. The list leaves out an ID that the
+ * engine refuses.
+ */
+export function accountBookmarkBackfillConditionIds(
+  positions: Iterable<AccountBookmarkBackfillPosition>,
+): string[] {
+  const newest = new Map<string, number>()
+  for (const { conditionId, receivedAtMs } of positions) {
+    if (conditionId === null || !isAccountConditionId(conditionId)) continue
+    newest.set(conditionId, Math.max(receivedAtMs, newest.get(conditionId) ?? -Infinity))
+  }
+  return [...newest]
+    .sort(([leftId, left], [rightId, right]) => right - left || (leftId < rightId ? -1 : 1))
+    .slice(0, ACCOUNT_BOOKMARKS_MAX)
+    .map(([conditionId]) => conditionId)
+}
+
+/** The local record that the backfill of an account finished in this browser. */
+export interface AccountBookmarkBackfillStorage {
+  getItem(key: string): string | null
+  setItem(key: string, value: string): void
+}
+
+export const ACCOUNT_BOOKMARK_BACKFILL_STORAGE_PREFIX = 'bitcaster:account-bookmark-backfill:'
+
+export type AccountBookmarkBackfillResult = 'done-before' | 'no-position' | 'sent' | 'failed'
+
+/**
+ * Runs the one-time backfill of an account when its wallet is ready. An empty wallet sends nothing. A sent backfill
+ * is recorded, so this browser sends it once for each account; the engine marker makes it apply at most once for
+ * each account. A failure is recorded nowhere, so the next start tries again. It never rejects.
+ */
+export async function runAccountBookmarkBackfillOnce(input: {
+  readonly subject: string
+  readonly storage: AccountBookmarkBackfillStorage
+  readonly readPositions: () => Promise<Iterable<AccountBookmarkBackfillPosition>>
+  readonly backfill: (conditionIds: readonly string[], signal?: AbortSignal) => Promise<void>
+  readonly signal?: AbortSignal
+}): Promise<AccountBookmarkBackfillResult> {
+  const key = ACCOUNT_BOOKMARK_BACKFILL_STORAGE_PREFIX + input.subject
+  try {
+    if (input.storage.getItem(key) !== null) return 'done-before'
+    const conditionIds = accountBookmarkBackfillConditionIds(await input.readPositions())
+    if (conditionIds.length === 0) return 'no-position'
+    await input.backfill(conditionIds, input.signal)
+    input.storage.setItem(key, 'done')
+    return 'sent'
+  } catch {
+    return 'failed'
+  }
 }

@@ -3709,6 +3709,23 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class AccountBookmarkBackfillRequest
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public AccountBookmarkBackfillRequest(System.Collections.Generic.List<string> @conditionIds)
+        {
+            this.ConditionIds = @conditionIds;
+        }
+
+        /// <summary>
+        /// The markets of the wallet positions, newest position first.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("conditionIds")]
+        public System.Collections.Generic.List<string> ConditionIds { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
     public partial class AccountFollowsResponse
     {
         [System.Text.Json.Serialization.JsonConstructor]
