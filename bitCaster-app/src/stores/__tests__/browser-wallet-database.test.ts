@@ -36,6 +36,7 @@ const currentTableNames = [
   "onchainMintQuotes",
   "nut20QuoteKeyCounters",
   "walletMeltPendingSeen",
+  "walletMeltFailureAnswers",
   "outgoingCashuTransferAdmissions",
   "outgoingCashuTransfers",
   "marketFundingHeads",
@@ -53,13 +54,15 @@ describe("browser wallet databases", () => {
     activateBrowserWalletDatabase(scopes[1]!);
     await db.open();
 
-    expect(db.verno).toBe(24);
+    expect(db.verno).toBe(25);
     expect(db.tables.map(({ name }) => name).sort()).toEqual(currentTableNames);
     expect(db.onchainMintQuotes.schema.primKey.keyPath).toEqual(["scopeId", "quoteRecordId"]);
     // The scope rows are few. The SDK selects the rows of one mint, so no second index is stored.
     expect(db.onchainMintQuotes.schema.indexes).toEqual([]);
     expect(db.nut20QuoteKeyCounters.schema.primKey.keyPath).toBe("scopeId");
     expect(db.walletMeltPendingSeen.schema.primKey.keyPath).toEqual(["scopeId", "operationId"]);
+    expect(db.walletMeltFailureAnswers.schema.primKey.keyPath).toEqual(["scopeId", "operationId"]);
+    expect(db.walletMeltFailureAnswers.schema.indexes).toEqual([]);
     expect(db.custodyProofs.schema.primKey.keyPath).toEqual(["scopeId", "proofId"]);
     expect(db.custodyProofs.schema.idxByName["[scopeId+selectability+proofId]"]).toBeDefined();
     expect(
@@ -182,7 +185,7 @@ describe("browser wallet databases", () => {
     const upgraded = new BitcasterDB(name);
     try {
       await upgraded.open();
-      expect(upgraded.verno).toBe(24);
+      expect(upgraded.verno).toBe(25);
       expect(upgraded.tables.map(({ name: table }) => table)).not.toEqual(
         expect.arrayContaining([expect.stringMatching(/^encryptedWalletBackup/)]),
       );
@@ -235,7 +238,7 @@ describe("browser wallet databases", () => {
     const upgraded = new BitcasterDB(name);
     try {
       await upgraded.open();
-      expect(upgraded.verno).toBe(24);
+      expect(upgraded.verno).toBe(25);
       expect(await upgraded.proofOperations.toArray()).toEqual([operation]);
       expect(await upgraded.walletCounterCursors.toArray()).toEqual([cursor]);
       expect(await upgraded.mintQuotes.toArray()).toEqual([lightningQuote]);
@@ -260,6 +263,49 @@ describe("browser wallet databases", () => {
         next: 1,
       });
       await expect(upgraded.onchainMintQuotes.add(row)).rejects.toThrow();
+    } finally {
+      upgraded.close();
+      await Dexie.delete(name);
+    }
+  });
+
+  it("adds the melt failure answer table to a version 24 database and keeps every row", async () => {
+    const name = `bitcaster-wallet-v24-upgrade-${crypto.randomUUID()}`;
+    const legacy = new Dexie(name);
+    // The release 9 stores of the tables that hold the rows below.
+    legacy.version(24).stores({
+      custodyOperations: "&[scopeId+operationId], [scopeId+operationState]",
+      walletMeltPendingSeen: "&[scopeId+operationId]",
+    });
+    await legacy.open();
+    // A release 9 melt that waits for its result: the custody row (shape row)
+    // and the PENDING fact of an on-chain melt.
+    const operation = {
+      scopeId: scopes[0]!,
+      operationId: "custody:wallet-melt:release9",
+      operationState: "transport-attempted",
+      record: { operation: { retainedOperationKey: "wallet-melt:release9" } },
+    };
+    const pendingSeen = { scopeId: scopes[0]!, operationId: operation.operationId };
+    await Promise.all([
+      legacy.table("custodyOperations").put(operation),
+      legacy.table("walletMeltPendingSeen").put(pendingSeen),
+    ]);
+    legacy.close();
+
+    const upgraded = new BitcasterDB(name);
+    try {
+      await upgraded.open();
+      expect(upgraded.verno).toBe(25);
+      expect(await upgraded.custodyOperations.toArray()).toEqual([operation]);
+      expect(await upgraded.walletMeltPendingSeen.toArray()).toEqual([pendingSeen]);
+      // A release 9 melt has no saved answer: recovery reads it as none.
+      expect(await upgraded.walletMeltFailureAnswers.count()).toBe(0);
+      const answer = { ...pendingSeen, unpaidReason: "mint-limit" as const };
+      await upgraded.walletMeltFailureAnswers.put(answer);
+      expect(
+        await upgraded.walletMeltFailureAnswers.get([scopes[0]!, operation.operationId]),
+      ).toEqual(answer);
     } finally {
       upgraded.close();
       await Dexie.delete(name);

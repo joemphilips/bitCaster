@@ -1782,6 +1782,7 @@ test('exact v15 recovery jobs remain byte-identical and cannot enter the current
     database.exec(`PRAGMA foreign_keys=OFF;
       DROP TRIGGER profile_schema_marker_no_update;
       DROP TRIGGER profile_schema_marker_no_delete;
+      ALTER TABLE custody_operations DROP COLUMN melt_failure_answer;
       ALTER TABLE custody_operations DROP COLUMN melt_outpoint;
       ALTER TABLE custody_operations DROP COLUMN melt_pending_seen;
       DROP TABLE daemon_onchain_mint_quotes;

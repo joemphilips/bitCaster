@@ -15,6 +15,7 @@ import {
   FINAL_PROFILE_APPLICATION_ID,
   FINAL_PROFILE_SCHEMA_MARKERS,
   FINAL_PROFILE_SCHEMA_SQL,
+  MELT_FAILURE_ANSWER_SCHEMA,
   MELT_SCHEMA,
   ONCHAIN_SCHEMA,
   FINAL_PROFILE_SCHEMA_VERSION,
@@ -40,7 +41,8 @@ export const RELEASE_5A_PROFILE_SCHEMA_MANIFEST_DIGEST =
 
 const RANGE_PREPARATIONS_TABLE = 'daemon_ctf_range_preparations'
 const OUTGOING_TRANSFERS_TABLE = 'daemon_outgoing_cashu_transfers'
-// Version 20 adds this state to three CHECKs of the outgoing transfer table.
+// Version 20 adds this state to three CHECKs of the outgoing transfer table,
+// and the melt failure answer column (MELT_FAILURE_ANSWER_SCHEMA).
 const REFUSED_STATE = ", 'refused'"
 const MARKER_TRIGGERS = [
   'profile_schema_marker_no_update',
@@ -101,6 +103,7 @@ export function release5aProfileSchemaSql(version = 16): readonly string[] {
   const finalOutgoingTable = finalStatement(`CREATE TABLE ${OUTGOING_TRANSFERS_TABLE} (`)
   const previous = FINAL_PROFILE_SCHEMA_SQL.filter(
     (sql) =>
+      !MELT_FAILURE_ANSWER_SCHEMA.includes(sql) &&
       (version >= 19 || !MELT_SCHEMA.includes(sql)) &&
       (version >= 18 || !ONCHAIN_SCHEMA.includes(sql)),
   )
@@ -231,6 +234,7 @@ export function upgradeOpenProfileDatabase(database: DatabaseSync): 'current' | 
       rebuildTable(database, OUTGOING_TRANSFERS_TABLE)
       if (version < 18) for (const sql of ONCHAIN_SCHEMA) database.exec(sql)
       if (version < 19) for (const sql of MELT_SCHEMA) database.exec(sql)
+      for (const sql of MELT_FAILURE_ANSWER_SCHEMA) database.exec(sql)
       database.exec(`PRAGMA user_version = ${FINAL_PROFILE_SCHEMA_VERSION}`)
       validateOpenProfileDatabase(database, getFinalProfileSchemaManifest())
       database.exec('COMMIT')

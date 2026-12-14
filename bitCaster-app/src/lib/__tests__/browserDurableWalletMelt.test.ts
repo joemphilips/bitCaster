@@ -488,6 +488,54 @@ describe("browser durable wallet melt", () => {
     expect(wallet.checkMeltQuote).toHaveBeenCalledOnce();
   });
 
+  it("releases once after a stop that follows the failure answer, and sends no second request", async () => {
+    const database = createDatabase();
+    const input = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "stopped-input", 7n));
+    await seedInput(database, input);
+    const quote = meltQuote("quote-stopped");
+    const preview = meltPreview(quote, input);
+    const wallet = meltWallet(preview, { state: "UNPAID", change: [] });
+    vi.mocked(wallet.completeMelt).mockRejectedValue(
+      new MintOperationError(20004, "Lightning payment failed"),
+    );
+    // The app stops after the failure answer: the NUT-07 reading before the
+    // release never returns.
+    vi.mocked(wallet.checkProofsStates).mockRejectedValueOnce(new Error("the app stopped"));
+
+    await expect(
+      meltBrowserDurableWallet({
+        quote,
+        mintUrl: MINT,
+        proofs: [input],
+        wallet,
+        context: meltContext(database),
+      }),
+    ).rejects.toBeInstanceOf(DurableWalletMeltUnsettledError);
+    expect((await database.custodyProofs.toArray())[0]?.selectability).toBe("locked");
+
+    // A reload resumes the stored melt.
+    for (let pass = 0; pass < 2; pass += 1) {
+      await expect(
+        recoverBrowserDurableWalletMeltsInPass({
+          walletForMint: async () => wallet,
+          context: meltContext(database),
+        }),
+      ).resolves.toEqual({ pending: 0, waitingOnchain: 0, hasMore: false, nextCursor: null });
+    }
+    expect(wallet.completeMelt).toHaveBeenCalledOnce();
+    expect(wallet.checkMeltQuote).toHaveBeenCalledTimes(2);
+    expect((await database.custodyProofs.toArray())[0]?.selectability).toBe("selectable");
+    const [operation] = await database.custodyOperations.toArray();
+    expect(operation?.record.operation.state).toBe("aborted");
+    expect(await database.walletMeltFailureAnswers.toArray()).toEqual([
+      {
+        scopeId: browserWalletScope(SEED).scopeId,
+        operationId: operation?.record.operation.operationId,
+        unpaidReason: "payment-failed",
+      },
+    ]);
+  });
+
   it("reads an unsettled melt as in progress until recovery settles it", async () => {
     const database = createDatabase();
     const scopeId = browserWalletScope(SEED).scopeId;

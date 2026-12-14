@@ -54,7 +54,9 @@ import { bootstrapFreshDaemonProfile } from '../src/profileBootstrap.ts'
 import { claimCustodyScopeLease } from '../src/profileFencing.ts'
 import { admitExactAvailableWalletProofsFromDatabase } from '../src/state.ts'
 import { withDaemonStateSqliteTransaction } from '../src/stateSqlite.ts'
+import { upgradeDaemonProfileSchema } from '../src/profileSchemaUpgrade.ts'
 import { readAvailableWalletProofs } from './support/availableWalletProofs.ts'
+import { predecessorProfile } from './support/predecessorProfile.ts'
 
 const MINT_URL = 'https://mint.example'
 const PRIVATE_KEYS = Object.fromEntries(
@@ -896,6 +898,137 @@ test('reload rejects malformed persisted approval authority before transport', a
   }
 })
 
+test('a stop after the failure answer releases once after a restart and sends no second request', async () => {
+  const fixture = await createFixture()
+  try {
+    await fixture.prepare()
+    let sends = 0
+    await assert.rejects(
+      fixture.coordinator.execute({
+        operationId: fixture.operation.operationId,
+        wallet: fixture.wallet({
+          async completeMelt() {
+            sends += 1
+            throw new MintOperationError(20004, 'Lightning payment failed')
+          },
+          async checkMeltQuote(_method, quote) {
+            return fixture.quote(quote, 'UNPAID')
+          },
+          // The daemon stops after the failure answer: the NUT-07 reading
+          // before the release never returns.
+          async checkProofsStates() {
+            throw new Error('the daemon stopped')
+          },
+        }),
+      }),
+      /Lightning payment failed/,
+    )
+    assert.equal((await fixture.readRows()).predecessorState, 'locked')
+    assert.equal(await fixture.failureAnswer(), 'payment-failed')
+
+    // A restart reads the saved answer from the profile.
+    const restarted = new NativeWalletMeltCoordinator(fixture.directory, () => fixture.fence)
+    const wallet = fixture.wallet({
+      async completeMelt() {
+        sends += 1
+        throw new Error('the saved request must not go out again')
+      },
+      async checkMeltQuote(_method, quote) {
+        return fixture.quote(quote, 'UNPAID')
+      },
+    })
+    const operationId = fixture.operation.operationId
+    assert.deepEqual(await restarted.recover({ operationId, wallet }), {
+      state: 'unpaid',
+      unpaidReason: 'payment-failed',
+      proofs: [],
+      operationId,
+    })
+    assert.deepEqual(await restarted.recover({ operationId, wallet }), {
+      operationId,
+      state: 'unpaid',
+      unpaidReason: null,
+      proofs: [],
+    })
+    assert.equal(sends, 1)
+    const rows = await fixture.readRows()
+    assert.equal(rows.predecessorState, 'selectable')
+    assert.equal(rows.reservationCount, 0)
+    assert.equal(rows.operationState, 'aborted')
+    assert.deepEqual(await fixture.availableProofSecrets(), ['melt-input'])
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('ADR-049: a melt of a version 19 profile decodes after the upgrade and recovers as before', async () => {
+  const fixture = await createFixture()
+  try {
+    await fixture.prepare()
+    let sends = 0
+    await assert.rejects(
+      fixture.coordinator.execute({
+        operationId: fixture.operation.operationId,
+        wallet: fixture.wallet({
+          async completeMelt() {
+            sends += 1
+            throw new Error('lost melt response')
+          },
+          async checkMeltQuote(_method, quote) {
+            return fixture.quote(quote, 'PENDING')
+          },
+        }),
+      }),
+      /lost melt response/,
+    )
+    predecessorProfile(fixture.directory, 19)
+    assert.equal(await upgradeDaemonProfileSchema(fixture.directory), 'upgraded')
+    // A release 9 profile holds no answer, so recovery sends the saved request
+    // again, as release 9 did.
+    assert.equal(await fixture.failureAnswer(), null)
+    const released = await fixture.coordinator.recover({
+      operationId: fixture.operation.operationId,
+      wallet: fixture.wallet({
+        async completeMelt(preview) {
+          sends += 1
+          return { quote: { quote: preview.quote.quote, state: 'UNPAID' }, change: [] }
+        },
+      }),
+    })
+    assert.deepEqual(released, {
+      state: 'unpaid',
+      unpaidReason: 'payment-failed',
+      proofs: [],
+      operationId: fixture.operation.operationId,
+    })
+    assert.equal(sends, 2)
+    assert.equal(await fixture.failureAnswer(), 'payment-failed')
+    assert.equal((await fixture.readRows()).operationState, 'aborted')
+    assert.deepEqual(await fixture.availableProofSecrets(), ['melt-input'])
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('the profile refuses a melt failure answer outside the known reasons', async () => {
+  const fixture = await createFixture()
+  try {
+    await fixture.prepare()
+    await withDaemonStateSqliteTransaction(fixture.directory, (database) => {
+      // The CHECK constraint refuses an unknown answer.
+      assert.throws(
+        () =>
+          database
+            .prepare('UPDATE custody_operations SET melt_failure_answer = ? WHERE operation_id = ?')
+            .run('paid', fixture.custodyOperationId),
+        /CHECK constraint failed/,
+      )
+    })
+  } finally {
+    await fixture.close()
+  }
+})
+
 async function createFixture(selectability: 'selectable' | 'retained' = 'selectable') {
   const directory = await mkdtemp(join(tmpdir(), 'bitcaster-daemon-melt-'))
   const previousHome = process.env.BITCASTER_DAEMON_HOME
@@ -1064,6 +1197,16 @@ async function createFixture(selectability: 'selectable' | 'retained' = 'selecta
         approvedMaxDebitMsat: 1_200,
       }),
     custodyOperationId: custodyId(scopeId, operation.operationId),
+    failureAnswer: async () =>
+      withDaemonStateSqliteTransaction(
+        directory,
+        (database) =>
+          (
+            database
+              .prepare('SELECT melt_failure_answer FROM custody_operations WHERE operation_id = ?')
+              .get(custodyId(scopeId, operation.operationId)) as { melt_failure_answer: unknown }
+          ).melt_failure_answer,
+      ),
     availableProofSecrets: async () =>
       (
         await readAvailableWalletProofs(MINT_URL, { kind: 'sats', baseAsset: 'sat', unit: 'msat' })

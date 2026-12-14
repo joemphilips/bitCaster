@@ -43,6 +43,7 @@ import {
   type DurableWalletMeltOperation,
 } from '@bitcaster-market/client-sdk/durableWalletOperation'
 import {
+  decodeDurableWalletMeltFailureAnswer,
   runDurableWalletMeltOperation,
   runDurableWalletOnchainMeltOperation,
   type DurableWalletMeltExecutionInput,
@@ -399,13 +400,14 @@ export class NativeWalletMeltCoordinator {
     return statusProjection(loaded)
   }
 
-  async #run(mode: 'execute' | 'recover', loaded: LoadedMelt, wallet: NativeWalletMeltWallet) {
+  async #run(mode: 'execute' | 'recover', loaded: SavedMelt, wallet: NativeWalletMeltWallet) {
     const { operation, record, exactAuthority, exactResult } = loaded
     let outpoint = loaded.outpoint
     const run: DurableWalletMeltExecutionInput = {
       mode,
       operation,
       resultState: record.operation.result.state,
+      failureAnswer: loaded.failureAnswer,
       transport: {
         completeMelt: async (preview, options) => {
           if (preview.method === 'onchain') {
@@ -437,6 +439,12 @@ export class NativeWalletMeltCoordinator {
         },
         releaseUnpaidReservation: async (spentInputs) =>
           this.#releaseUnpaid(record, operation, spentInputs),
+        recordFailureAnswer: (reason) =>
+          withDurableCustodyUnitOfWork(this.#storage, this.#getFence(), this.#now(), (db) => {
+            db.prepare(
+              'UPDATE custody_operations SET melt_failure_answer=? WHERE operation_id=? AND scope_id=?',
+            ).run(reason, record.operation.operationId, record.scope.scopeId)
+          }),
       },
     }
     if (operation.preview.method === 'bolt11') return runDurableWalletMeltOperation(run)
@@ -708,7 +716,7 @@ export class NativeWalletMeltCoordinator {
     })
   }
 
-  async #loadByKey(operationId: string): Promise<LoadedMelt | null> {
+  async #loadByKey(operationId: string): Promise<SavedMelt | null> {
     const fence = this.#getFence()
     const custodyOperationId = custodyId(fence.scopeId, operationId)
     return withDurableCustodyFencedRead(this.#storage, fence, this.#now(), (database) => {
@@ -716,25 +724,33 @@ export class NativeWalletMeltCoordinator {
       const record = store.getOperation(custodyOperationId)
       if (record === null) return null
       const loaded = loadMeltRecord(record, store)
-      if (loaded.operation.preview.method === 'bolt11') return loaded
       const row = database
         .prepare(
-          'SELECT melt_pending_seen, melt_outpoint FROM custody_operations WHERE operation_id=?',
+          `SELECT melt_pending_seen, melt_outpoint, melt_failure_answer
+          FROM custody_operations WHERE operation_id=?`,
         )
         .get(custodyOperationId)!
+      const failureAnswer = decodeDurableWalletMeltFailureAnswer(row.melt_failure_answer)
+      if (loaded.operation.preview.method === 'bolt11') return { ...loaded, failureAnswer }
       return {
         ...loaded,
+        failureAnswer,
         pendingSeen: row.melt_pending_seen === 1,
         outpoint: row.melt_outpoint as string | null,
       }
     })
   }
 
-  async #requireOperation(operationId: string): Promise<LoadedMelt> {
+  async #requireOperation(operationId: string): Promise<SavedMelt> {
     const loaded = await this.#loadByKey(operationId)
     if (loaded === null) throw new Error('native wallet melt operation is missing')
     return loaded
   }
+}
+
+/** A loaded melt with the facts that its runs saved on the operation row. */
+interface SavedMelt extends LoadedMelt {
+  readonly failureAnswer: DurableWalletMeltUnpaidReason | null
 }
 
 interface LoadedMelt {
