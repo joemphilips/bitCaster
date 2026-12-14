@@ -1,0 +1,269 @@
+// @vitest-environment node
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { describe, expect, it } from "vitest";
+
+// The build imports this classic script into the Workbox service worker (vite.config.ts).
+const WORKER_SCRIPT = readFileSync("public/push-sw.js", "utf8");
+const ORIGIN = "https://app.example";
+const CONDITION_ID = "0a".repeat(32);
+const MARKET_URL = `${ORIGIN}/markets/${CONDITION_ID}`;
+const HOME_URL = `${ORIGIN}/`;
+// The members of the worker scope that the handlers can use. No storage, no network.
+const ALLOWED_SCOPE_MEMBERS = [
+  "addEventListener",
+  "clients",
+  "location",
+  "navigator",
+  "registration",
+];
+
+type Shown = { title: string; options: { tag?: string; data?: unknown } };
+type Listener = (event: object) => void;
+
+class FakeWindow {
+  readonly calls: string[] = [];
+  constructor(
+    public url: string,
+    private readonly navigateFails = false,
+  ) {}
+  async focus() {
+    this.calls.push("focus");
+    return this;
+  }
+  async navigate(url: string) {
+    this.calls.push(`navigate ${url}`);
+    if (this.navigateFails) throw new TypeError("not controlled");
+    this.url = url;
+    return this;
+  }
+}
+
+// Runs the script in its own context with a fake worker scope. The context has no
+// indexedDB, caches, fetch or localStorage, and the scope records each member read.
+function startWorker({
+  languages = ["en-US"],
+  windows = [] as FakeWindow[],
+  showRefused = false,
+} = {}) {
+  const listeners = new Map<string, Listener>();
+  const shown: Shown[] = [];
+  const opened: string[] = [];
+  const scopeReads = new Set<string>();
+  const scope = {
+    addEventListener: (type: string, listener: Listener) => listeners.set(type, listener),
+    location: new URL(`${ORIGIN}/sw.js`),
+    navigator: { language: languages[0], languages },
+    registration: {
+      showNotification: async (title: string, options: Shown["options"]) => {
+        shown.push({ title, options });
+        if (showRefused) throw new TypeError("No notification permission.");
+      },
+    },
+    clients: {
+      matchAll: async () => windows,
+      openWindow: async (url: string) => {
+        opened.push(url);
+        return null;
+      },
+    },
+  };
+  const self = new Proxy(scope, {
+    get(target, key) {
+      scopeReads.add(String(key));
+      return Reflect.get(target, key);
+    },
+  });
+  runInNewContext(WORKER_SCRIPT, { self, URL });
+
+  // Dispatches like the browser: a listener must not throw, and the work that it passes
+  // to waitUntil must settle without a rejection.
+  async function dispatch(type: string, event: object) {
+    const listener = listeners.get(type);
+    if (!listener) throw new Error(`no ${type} listener`);
+    const work: Promise<unknown>[] = [];
+    listener({ ...event, waitUntil: (promise: Promise<unknown>) => work.push(promise) });
+    await Promise.all(work);
+  }
+  const push = (text?: string) =>
+    dispatch("push", { data: text === undefined ? null : { text: () => text } });
+  const click = (data: unknown) => {
+    const notification = { data, closed: false, close: () => (notification.closed = true) };
+    return dispatch("notificationclick", { notification }).then(() => notification);
+  };
+  return { shown, opened, scopeReads, push, click };
+}
+
+const payload = (fields: Record<string, unknown>) => JSON.stringify(fields);
+const resolved = {
+  noticeId: `${CONDITION_ID}-resolved`,
+  kind: "resolved",
+  conditionId: CONDITION_ID,
+};
+const created = { noticeId: `${CONDITION_ID}-created`, kind: "created", conditionId: CONDITION_ID };
+
+describe("push", () => {
+  it("shows a resolution with its title and outcome, tagged with the notice ID", async () => {
+    const worker = startWorker();
+    await worker.push(payload({ ...resolved, title: "Rain in Tokyo?", outcome: "Yes" }));
+    expect(worker.shown).toHaveLength(1);
+    expect(worker.shown[0].title).toBe("Resolved: Rain in Tokyo? - Yes");
+    expect(worker.shown[0].options.tag).toBe(`${CONDITION_ID}-resolved`);
+  });
+
+  it("shows a creation with the creator name and the title", async () => {
+    const worker = startWorker();
+    await worker.push(payload({ ...created, title: "Rain in Tokyo?", creatorName: "alice" }));
+    expect(worker.shown[0].title).toBe("alice created Rain in Tokyo?");
+    expect(worker.shown[0].options.tag).toBe(`${CONDITION_ID}-created`);
+  });
+
+  it("shows the fixed text of each kind without titles", async () => {
+    const worker = startWorker();
+    await worker.push(payload(resolved));
+    await worker.push(payload(created));
+    // A title without its outcome or creator name is not a complete titled notice.
+    await worker.push(payload({ ...resolved, title: "Rain in Tokyo?" }));
+    await worker.push(payload({ ...created, creatorName: "alice", title: 7 }));
+    await worker.push(payload({ ...resolved, title: " \n ", outcome: "Yes" }));
+    expect(worker.shown.map((notice) => notice.title)).toEqual([
+      "A bookmarked market resolved",
+      "A user you follow created a market",
+      "A bookmarked market resolved",
+      "A user you follow created a market",
+      "A bookmarked market resolved",
+    ]);
+  });
+
+  it("uses one tag for a repeated notice, so the repeat replaces it", async () => {
+    const worker = startWorker();
+    await worker.push(payload(resolved));
+    await worker.push(payload({ ...resolved, title: "Rain in Tokyo?", outcome: "Yes" }));
+    expect(worker.shown.map((notice) => notice.options.tag)).toEqual([
+      `${CONDITION_ID}-resolved`,
+      `${CONDITION_ID}-resolved`,
+    ]);
+  });
+
+  it("cuts untrusted text to 100 characters on one line", async () => {
+    const worker = startWorker();
+    await worker.push(payload({ ...resolved, title: `a\nb${"x".repeat(150)}`, outcome: "Yes" }));
+    expect(worker.shown[0].title).toBe(`Resolved: a b${"x".repeat(97)} - Yes`);
+  });
+
+  it("shows Japanese text when the browser prefers Japanese", async () => {
+    const worker = startWorker({ languages: ["fr-FR", "ja-JP", "en-US"] });
+    await worker.push(payload({ ...resolved, title: "東京は雨?", outcome: "はい" }));
+    await worker.push(payload({ ...created, title: "東京は雨?", creatorName: "alice" }));
+    await worker.push(payload(resolved));
+    await worker.push(payload(created));
+    await worker.push("not json");
+    expect(worker.shown.map((notice) => notice.title)).toEqual([
+      "結果判定済み: 東京は雨? - はい",
+      "alice が「東京は雨?」を作成しました",
+      "ブックマークしたマーケットの結果が判定されました",
+      "フォロー中のユーザーがマーケットを作成しました",
+      "bitCaster に新しいお知らせがあります",
+    ]);
+  });
+
+  it("shows English text for a browser language that the app does not have", async () => {
+    const worker = startWorker({ languages: ["fr-FR", "de"] });
+    await worker.push(payload(resolved));
+    expect(worker.shown[0].title).toBe("A bookmarked market resolved");
+  });
+
+  it.each([
+    ["no payload", undefined],
+    ["text that is not JSON", "{not json"],
+    ["JSON null", "null"],
+    ["a JSON array", "[]"],
+    ["a JSON number", "42"],
+    ["an empty object", "{}"],
+    ["an unknown kind", payload({ ...resolved, kind: "won", noticeId: `${CONDITION_ID}-won` })],
+    [
+      "an upper-case condition ID",
+      payload({ ...resolved, conditionId: CONDITION_ID.toUpperCase() }),
+    ],
+    ["a short condition ID", payload({ ...resolved, conditionId: "0a" })],
+    ["a path as condition ID", payload({ ...resolved, conditionId: "../settings" })],
+    ["a numeric condition ID", payload({ ...resolved, conditionId: 1 })],
+    ["no notice ID", payload({ kind: "resolved", conditionId: CONDITION_ID })],
+    ["a notice ID of another kind", payload({ ...resolved, noticeId: `${CONDITION_ID}-created` })],
+  ])("shows a generic notice for %s, and its click opens the home page", async (_name, text) => {
+    const worker = startWorker();
+    await worker.push(text);
+    expect(worker.shown).toHaveLength(1);
+    expect(worker.shown[0].title).toBe("bitCaster has a new notice");
+    expect(worker.shown[0].options.tag).toBe("bitcaster-notice");
+
+    await worker.click(worker.shown[0].options.data);
+    expect(worker.opened).toEqual([HOME_URL]);
+  });
+
+  it("settles when the browser refuses to show the notice", async () => {
+    // A revoked permission makes showNotification reject.
+    const worker = startWorker({ showRefused: true });
+    await expect(worker.push(payload(resolved))).resolves.toBeUndefined();
+    expect(worker.shown).toHaveLength(1);
+  });
+});
+
+describe("notificationclick", () => {
+  async function clickOn(text: string, windows: FakeWindow[] = []) {
+    const worker = startWorker({ windows });
+    await worker.push(text);
+    const notification = await worker.click(worker.shown[0].options.data);
+    expect(notification.closed).toBe(true);
+    return worker;
+  }
+
+  it("opens the market page of the notice when no app window is open", async () => {
+    const worker = await clickOn(payload(resolved));
+    expect(worker.opened).toEqual([MARKET_URL]);
+  });
+
+  it("focuses an open app window, then shows the market page in it", async () => {
+    const open = new FakeWindow(`${ORIGIN}/portfolio`);
+    const worker = await clickOn(payload(created), [open]);
+    expect(open.calls).toEqual(["focus", `navigate ${MARKET_URL}`]);
+    expect(worker.opened).toEqual([]);
+  });
+
+  it("only focuses a window that already shows the market page", async () => {
+    const other = new FakeWindow(`${ORIGIN}/portfolio`);
+    const market = new FakeWindow(`${MARKET_URL}?tab=trade`);
+    const worker = await clickOn(payload(resolved), [other, market]);
+    expect(market.calls).toEqual(["focus"]);
+    expect(other.calls).toEqual([]);
+    expect(worker.opened).toEqual([]);
+  });
+
+  it("opens a new window when the open window cannot navigate", async () => {
+    const open = new FakeWindow(`${ORIGIN}/portfolio`, true);
+    const worker = await clickOn(payload(resolved), [open]);
+    expect(worker.opened).toEqual([MARKET_URL]);
+  });
+
+  it.each([
+    ["no data", null],
+    ["an absolute URL", { conditionId: "https://attacker.example/" }],
+    ["a route in place of a condition ID", { conditionId: "/settings" }],
+    ["a route field", { route: "/settings", url: "https://attacker.example/" }],
+  ])("opens the home page for a notice with %s", async (_name, data) => {
+    const worker = startWorker();
+    const notification = await worker.click(data);
+    expect(notification.closed).toBe(true);
+    expect(worker.opened).toEqual([HOME_URL]);
+  });
+});
+
+it("reads no member of the worker scope beyond notices, windows and its language", async () => {
+  const worker = startWorker({ windows: [new FakeWindow(`${ORIGIN}/`)] });
+  await worker.push(payload({ ...resolved, title: "Rain in Tokyo?", outcome: "Yes" }));
+  await worker.push("{not json");
+  await worker.click(worker.shown[0].options.data);
+  await worker.click(null);
+  expect(worker.scopeReads).toContain("registration");
+  expect([...worker.scopeReads].filter((key) => !ALLOWED_SCOPE_MEMBERS.includes(key))).toEqual([]);
+});

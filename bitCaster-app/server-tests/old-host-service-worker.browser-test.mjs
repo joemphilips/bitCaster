@@ -1,6 +1,7 @@
-// A tab of the cached app on an old host ends on the target origin, and the old host keeps
-// no service worker. Needs the app build: `npm run test:old-host:browser` makes it and runs
-// this test.
+// The service worker of the app build in the package layout. A tab of the cached app on an old
+// host ends on the target origin, and the old host keeps no service worker. The app worker
+// shows a pushed notice. Needs the app build: `npm run test:old-host:browser` makes it and runs
+// these tests.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -131,6 +132,68 @@ test(
     // A new visit to the old host ends on the target origin.
     await probe.goto(`${oldOrigin}/portfolio`)
     assert.equal(probe.url(), `${targetOrigin}/portfolio`)
+    await context.close()
+  },
+)
+
+test(
+  'the app service worker shows a pushed notice beside its precache',
+  { timeout: 4 * deadline },
+  async () => {
+    await stopServer()
+    server = await startServer({})
+    const context = await browser.newContext({ locale: 'en-US' })
+    const page = await context.newPage()
+    await page.goto(`${targetOrigin}/`)
+    await page.waitForFunction(() => navigator.serviceWorker.controller !== null, null, {
+      timeout: deadline,
+    })
+    assert.ok(
+      await page.evaluate(async () =>
+        (await caches.keys()).some((name) => name.startsWith('workbox-precache')),
+      ),
+    )
+
+    // Headless Chromium keeps no notice that a test can read back, so the test records the
+    // notice that the worker passes to showNotification.
+    const worker = context
+      .serviceWorkers()
+      .find((candidate) => candidate.url() === `${targetOrigin}/sw.js`)
+    assert.ok(worker)
+    await worker.evaluate((timeout) => {
+      const { registration } = self
+      const show = registration.showNotification.bind(registration)
+      self.shownNotice = new Promise((resolve) => {
+        registration.showNotification = (title, options) => {
+          resolve({ title, tag: options.tag, data: options.data })
+          return show(title, options)
+        }
+        setTimeout(() => resolve(null), timeout)
+      })
+    }, deadline)
+
+    // The browser delivers the decrypted payload of the push service as the push event data.
+    const cdp = await context.newCDPSession(page)
+    const registrationId = new Promise((resolve) =>
+      cdp.on('ServiceWorker.workerRegistrationUpdated', ({ registrations }) => {
+        const active = registrations.find(
+          (registration) => registration.scopeURL === `${targetOrigin}/` && !registration.isDeleted,
+        )
+        if (active) resolve(active.registrationId)
+      }),
+    )
+    await cdp.send('ServiceWorker.enable')
+    const conditionId = 'ab'.repeat(32)
+    await cdp.send('ServiceWorker.deliverPushMessage', {
+      origin: targetOrigin,
+      registrationId: await registrationId,
+      data: JSON.stringify({ noticeId: `${conditionId}-resolved`, kind: 'resolved', conditionId }),
+    })
+    assert.deepEqual(await worker.evaluate(() => self.shownNotice), {
+      title: 'A bookmarked market resolved',
+      tag: `${conditionId}-resolved`,
+      data: { conditionId },
+    })
     await context.close()
   },
 )
