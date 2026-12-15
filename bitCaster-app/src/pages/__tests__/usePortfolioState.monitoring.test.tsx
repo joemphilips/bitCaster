@@ -6,7 +6,7 @@ import type {
   AssetMonitoringPortfolioResponse,
 } from "@bitcaster/client-sdk/assetMonitoring";
 import { computeAssetMonitoringOutcomeUniverseDigest } from "@bitcaster/client-sdk/assetMonitoring";
-import { EngineClientError } from "@bitcaster/client-sdk/engineClient";
+import { EngineClientError, PortfolioReadBudget } from "@bitcaster/client-sdk/engineClient";
 import {
   portfolioInvalidatedEvent,
   publishPortfolioInvalidation,
@@ -177,6 +177,7 @@ import {
   enrichPositionWithCatalogue,
   mapMonitoringPortfolio,
   mergeMonitoringPositions,
+  portfolioReadBudget,
   usePortfolioState,
 } from "../usePortfolioState";
 import type { MarketCatalogueEntry } from "@/lib/markets";
@@ -640,6 +641,7 @@ describe("usePortfolioState monitoring facade", () => {
   });
 
   afterEach(() => {
+    Object.assign(portfolioReadBudget, new PortfolioReadBudget());
     mocks.connectionStatus = "connected";
     mocks.profile = null;
     vi.useRealTimers();
@@ -709,7 +711,7 @@ describe("usePortfolioState monitoring facade", () => {
     }
   });
 
-  it("retains the last complete display through a building response and a failed refresh", async () => {
+  it("shows the latest building response and waits for a notice after it", async () => {
     vi.useFakeTimers();
     const pending = deferred<AssetMonitoringPortfolioResponse>();
     mocks.getPortfolio
@@ -718,15 +720,15 @@ describe("usePortfolioState monitoring facade", () => {
       .mockRejectedValueOnce(new Error("unavailable"));
     const { result } = renderHook(() => usePortfolioState());
     await act(async () => {});
-    const previousChart = result.current.plChartData;
+
     act(() => publishPortfolioInvalidation({ walletId: activeWalletId }));
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
     expect(result.current.stats.totalValueMsat).toBe(15_000);
     expect(result.current.stats.totalValueKnown).toBe(true);
     await act(async () => pending.resolve(buildingUnvaluedPortfolioResponse()));
-    expect(result.current.stats.totalValueKnown).toBe(true);
-    expect(result.current.stats.totalValueMsat).toBe(15_000);
-    expect(result.current.plChartData).toEqual(previousChart);
+    expect(result.current.stats.totalValueKnown).toBe(false);
+    expect(result.current.plChartData.ALL).toEqual([]);
+    expect(result.current.stats.totalValueLoading).toBe(false);
     expect(result.current.monitoring).toMatchObject({ stale: true, building: true });
     expect(
       result.current.positions.filter((position) => position.id.startsWith("monitoring:")),
@@ -735,9 +737,10 @@ describe("usePortfolioState monitoring facade", () => {
       true,
     );
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(mocks.getPortfolio).toHaveBeenCalledTimes(2);
+    await act(async () => mocks.portfolioObservers[0].onRefresh());
     expect(result.current.monitoring.error).toBe("unavailable");
-    expect(result.current.stats.totalValueMsat).toBe(15_000);
-    expect(result.current.stats.totalValueKnown).toBe(true);
+    expect(result.current.stats.totalValueKnown).toBe(false);
   });
 
   it("does not retain an unavailable initial estimate", async () => {
@@ -750,7 +753,7 @@ describe("usePortfolioState monitoring facade", () => {
     expect(result.current.plChartData.ALL).toHaveLength(0);
   });
 
-  it("retains display estimates during claim recovery without retaining custody actions", async () => {
+  it("shows the latest estimate during claim recovery without retaining custody actions", async () => {
     mocks.getPortfolio.mockResolvedValue(completePortfolioResponse());
     const { result, rerender } = renderHook(() => usePortfolioState());
     await waitFor(() => expect(result.current.stats.totalValueKnown).toBe(true));
@@ -762,8 +765,10 @@ describe("usePortfolioState monitoring facade", () => {
     mocks.localFundsState = "undefined";
     rerender();
     expect(result.current.stats.totalValueMsat).toBe(15_000);
-    expect(result.current.stats.totalValueLoading).toBe(true);
-    expect(result.current.monitoring.stale).toBe(true);
+    expect(result.current.stats.totalValueLoading).toBe(false);
+    expect(result.current.stats.positionsValueLoading).toBe(false);
+    expect(result.current.monitoring.retainingDisplay).toBe(false);
+    expect(result.current.monitoring.stale).toBe(false);
     mocks.positionSnapshot = {
       positions: [],
       marketCatalogue: new Map(),
@@ -801,6 +806,7 @@ describe("usePortfolioState monitoring facade", () => {
         expect(result.current.funds).toHaveLength(0);
         expect(result.current.stats.totalValueKnown).toBe(false);
       }
+      await act(async () => vi.advanceTimersByTimeAsync(5_000));
       await act(async () => old.resolve(completePortfolioResponse("ALL", 99_000)));
       expect(result.current.stats.totalValueMsat).not.toBe(99_000);
       expect(mocks.getPortfolio).toHaveBeenCalledTimes(3);
@@ -1189,10 +1195,11 @@ describe("usePortfolioState monitoring facade", () => {
       expect(observer?.conditionSets).toHaveLength(1);
 
       act(() => observer?.onRefresh());
+      expect(mocks.getPortfolio).toHaveBeenCalledTimes(2);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(14_999);
       });
-      expect(mocks.getPortfolio).toHaveBeenCalledTimes(1);
+      expect(mocks.getPortfolio).toHaveBeenCalledTimes(2);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1);
       });
@@ -1574,30 +1581,62 @@ describe("usePortfolioState monitoring facade", () => {
     expect(result.current.funds).toEqual([localFund]);
   });
 
-  it("reads a building projection again after 1 s and then once per read interval", async () => {
+  it("shares the send budget across six opens in one minute, including aborted reads", async () => {
+    vi.useFakeTimers();
+    const sent: number[] = [];
+    mocks.getPortfolio.mockImplementation(async (_query, signal: AbortSignal) => {
+      sent.push(performance.now());
+      if (maximumReadsInAnyMinute(sent) > engineReadsPerMinute) throw rateLimitedPortfolioRead(60);
+      if (sent.length <= 2)
+        await new Promise((resolve) => signal.addEventListener("abort", resolve));
+      return completePortfolioResponse();
+    });
+    for (let i = 0; i < 5; i++) {
+      const view = renderHook(() => usePortfolioState());
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      view.unmount();
+    }
+    const view = renderHook(() => usePortfolioState());
+    await act(async () => {});
+    expect(sent).toEqual([0, 1_000, 2_000, 3_000, 4_000, 5_000]);
+    act(() => mocks.portfolioObservers.at(-1)!.onRefresh());
+    act(() => view.result.current.setSelectedTimeRange("1W"));
+    expect(mocks.getAssetMonitoringHistory).toHaveBeenCalledTimes(1);
+    await advanceInSteps(55_000, 1_000);
+    expect(sent).toEqual([0, 1_000, 2_000, 3_000, 4_000, 5_000, 20_000]);
+    expect(view.result.current.stats.totalValueMsat).toBe(15_000);
+  });
+
+  it("refreshes a closed position's building history on empty subscription and resync", async () => {
     vi.useFakeTimers();
     try {
       const startedAt = Date.now();
       const readAtMs: number[] = [];
+      const value = completePortfolioResponse("ALL", 7_000);
+      value.assets.assets.splice(1);
       mocks.getPortfolio.mockImplementation(async () => {
         readAtMs.push(Date.now() - startedAt);
-        return buildingUnvaluedPortfolioResponse();
+        return { ...value, history: { ...value.history, building: true, stale: true } };
       });
       const { result } = renderHook(() => usePortfolioState());
       await advanceInSteps(90_000);
 
-      // The 2, 4 and 8 s retries wait for a permit every 15 s. Four extra
-      // reads, then the bounded cycle ends.
-      expect(readAtMs).toEqual([0, 1_000, 15_000, 30_000, 45_000]);
+      expect(mocks.portfolioObservers[0].conditionSets).toEqual([[]]);
+      expect(readAtMs).toHaveLength(2);
+      expect(result.current.stats.totalValueLoading).toBe(true);
       expect(result.current.monitoring.building).toBe(true);
-      expect(result.current.stats.totalValueKnown).toBe(false);
+      expect(result.current.stats.totalValueKnown).toBe(true);
+      mocks.getPortfolio.mockResolvedValue(value);
+      act(() => mocks.portfolioObservers[0].onResync!("c".repeat(32)));
+      await advanceInSteps(1_000);
+      expect(result.current.stats.totalValueLoading).toBe(false);
     } finally {
       vi.clearAllTimers();
       vi.useRealTimers();
     }
   });
 
-  it("keeps a valuation notice read after a wallet invalidation reads at once", async () => {
+  it("reads on a valuation notice and budgets the following wallet change", async () => {
     vi.useFakeTimers();
     try {
       const startedAt = Date.now();
@@ -1612,16 +1651,14 @@ describe("usePortfolioState monitoring facade", () => {
       // The subscription to the first-page conditions ends with a notice.
       act(() => mocks.portfolioObservers[0]?.onRefresh());
       await advanceInSteps(1_000);
-      // The report of this page load is accepted, and its read starts at once.
+      expect(readAtMs).toEqual([0, 0]);
       act(() => publishPortfolioInvalidation({ walletId: activeWalletId }));
       await advanceInSteps(7_000);
-      // The engine valuation view applies the closure some seconds late.
+      // The wallet change waits for the third permit.
       projectedTotalMsat = 224_890;
       await advanceInSteps(30_000);
 
-      // The notice read comes 15 s after the notice. No notice joined its
-      // timer, so no second notice read follows.
-      expect(readAtMs).toEqual([0, 1_000, 15_000]);
+      expect(readAtMs).toEqual([0, 0, 15_000]);
       expect(result.current.stats.totalValueMsat).toBe(224_890);
     } finally {
       vi.clearAllTimers();
@@ -1629,7 +1666,7 @@ describe("usePortfolioState monitoring facade", () => {
     }
   });
 
-  it("keeps a live price notice read after a settlement invalidation reads at once", async () => {
+  it("reads immediately on both a price notice and settlement when permits are available", async () => {
     vi.useFakeTimers();
     try {
       const startedAt = Date.now();
@@ -1646,13 +1683,13 @@ describe("usePortfolioState monitoring facade", () => {
       // A resolution notice arrives, then the settlement of the same market.
       act(() => mocks.portfolioObservers[0]?.onRefresh());
       await advanceInSteps(500);
+      projectedTotalMsat = 254_892;
       act(() => publishPortfolioInvalidation({ walletId: activeWalletId }));
       await advanceInSteps(6_000);
-      projectedTotalMsat = 254_892;
+      expect(result.current.stats.totalValueMsat).toBe(254_892);
       await advanceInSteps(20_000);
 
-      // The settlement read is at once. The notice read comes 15 s after the notice.
-      expect(readAtMs).toEqual([0, 30_500, 45_000]);
+      expect(readAtMs).toEqual([0, 30_000, 30_500]);
       expect(result.current.stats.totalValueMsat).toBe(254_892);
     } finally {
       vi.clearAllTimers();
@@ -1660,7 +1697,7 @@ describe("usePortfolioState monitoring facade", () => {
     }
   });
 
-  it("reads once more 15 s after its read when a notice joins the pending timer", async () => {
+  it("reads each price notice as soon as a permit is available", async () => {
     vi.useFakeTimers();
     try {
       const startedAt = Date.now();
@@ -1675,16 +1712,14 @@ describe("usePortfolioState monitoring facade", () => {
       const observer = mocks.portfolioObservers[0];
       expect(observer?.conditionSets).toHaveLength(1);
 
-      // Notice A starts the timer. Resolution notice B joins it 9 s later.
+      // Notice A uses the second permit.
       act(() => observer?.onRefresh());
       await advanceInSteps(9_000);
       act(() => observer?.onRefresh());
-      // The valuation view applies B 12 s after B, after the first notice read.
-      await advanceInSteps(12_000);
       projectedTotalMsat = 19_000;
       await advanceInSteps(69_000);
 
-      expect(readAtMs).toEqual([0, 15_000, 30_000]);
+      expect(readAtMs).toEqual([0, 0, 15_000]);
       expect(result.current.stats.totalValueMsat).toBe(19_000);
       expect(observer?.conditionSets).toHaveLength(1);
     } finally {
@@ -1715,8 +1750,8 @@ describe("usePortfolioState monitoring facade", () => {
         await vi.advanceTimersByTimeAsync(15_000);
       });
       expect(mocks.getPortfolio).toHaveBeenCalledTimes(2);
-      expect(result.current.stats.totalValueLoading).toBe(true);
-      expect(result.current.stats.positionsValueLoading).toBe(true);
+      expect(result.current.stats.totalValueLoading).toBe(false);
+      expect(result.current.stats.positionsValueLoading).toBe(false);
       expect(result.current.stats.totalValueKnown).toBe(true);
       expect(result.current.stats.totalValueMsat).toBe(previousTotal);
 
@@ -1740,7 +1775,7 @@ describe("usePortfolioState monitoring facade", () => {
     }
   });
 
-  it("refreshes a building unvalued portfolio and publishes the resolved total", async () => {
+  it("a price notice refreshes a building unvalued portfolio and publishes the resolved total", async () => {
     vi.useFakeTimers();
     try {
       mocks.getPortfolio
@@ -1751,7 +1786,7 @@ describe("usePortfolioState monitoring facade", () => {
       await act(async () => {});
       expect(mocks.getPortfolio).toHaveBeenCalledTimes(1);
       expect(result.current.stats.totalValueKnown).toBe(false);
-
+      act(() => mocks.portfolioObservers[0].onRefresh());
       await act(async () => {
         await vi.advanceTimersByTimeAsync(10_000);
       });
@@ -1767,7 +1802,7 @@ describe("usePortfolioState monitoring facade", () => {
   });
 
   it.each(["summary", "assets", "history"] as const)(
-    "refreshes when only %s reports building",
+    "does not poll when only %s reports building",
     async (section) => {
       vi.useFakeTimers();
       try {
@@ -1783,7 +1818,7 @@ describe("usePortfolioState monitoring facade", () => {
           await vi.advanceTimersByTimeAsync(10_000);
         });
 
-        expect(mocks.getPortfolio).toHaveBeenCalledTimes(2);
+        expect(mocks.getPortfolio).toHaveBeenCalledTimes(1);
       } finally {
         vi.clearAllTimers();
         vi.useRealTimers();
@@ -1824,7 +1859,7 @@ describe("usePortfolioState monitoring facade", () => {
     },
   );
 
-  it("stops building refreshes after a failed read", async () => {
+  it("does not poll after a failed price refresh", async () => {
     vi.useFakeTimers();
     try {
       mocks.getPortfolio
@@ -1833,6 +1868,7 @@ describe("usePortfolioState monitoring facade", () => {
       const { result } = renderHook(() => usePortfolioState());
 
       await act(async () => {});
+      act(() => mocks.portfolioObservers[0].onRefresh());
       await act(async () => {
         await vi.advanceTimersByTimeAsync(10_000);
       });
@@ -1850,7 +1886,7 @@ describe("usePortfolioState monitoring facade", () => {
     }
   });
 
-  it("reads the selected timeframe in a building refresh after a timeframe change", async () => {
+  it("reads the selected timeframe on a price notice after a timeframe change", async () => {
     vi.useFakeTimers();
     try {
       mocks.getPortfolio
@@ -1861,11 +1897,10 @@ describe("usePortfolioState monitoring facade", () => {
       await act(async () => {});
       act(() => result.current.setSelectedTimeRange("1D"));
       await act(async () => {});
+      act(() => mocks.portfolioObservers[0].onRefresh());
       await act(async () => {
         await vi.advanceTimersByTimeAsync(20_000);
       });
-
-      // A timeframe change does not cancel the building refresh of the scope.
       expect(mocks.getPortfolio).toHaveBeenCalledTimes(2);
       expect(mocks.getPortfolio).toHaveBeenLastCalledWith(
         {
@@ -1881,7 +1916,7 @@ describe("usePortfolioState monitoring facade", () => {
     }
   });
 
-  it("cancels a building refresh when the hook unmounts", async () => {
+  it("does not read after a building response and unmount", async () => {
     vi.useFakeTimers();
     try {
       mocks.getPortfolio.mockResolvedValue(buildingUnvaluedPortfolioResponse());
@@ -2124,7 +2159,7 @@ describe("usePortfolioState monitoring facade", () => {
     }
   });
 
-  it("coalesces wallet invalidations into one immediate read and starts a new bounded cycle", async () => {
+  it("coalesces wallet invalidations into one immediate read without polling", async () => {
     vi.useFakeTimers();
     try {
       const startedAt = Date.now();
@@ -2147,9 +2182,7 @@ describe("usePortfolioState monitoring facade", () => {
 
       await advanceInSteps(90_000);
 
-      // The building retry of the first read joined the immediate read. The
-      // new cycle has four extra reads, one per read interval.
-      expect(readAtMs).toEqual([0, 500, 15_000, 30_000, 45_000, 60_000]);
+      expect(readAtMs).toEqual([0, 500]);
     } finally {
       vi.clearAllTimers();
       vi.useRealTimers();
@@ -2847,6 +2880,7 @@ describe("usePortfolioState monitoring facade", () => {
         .mockResolvedValueOnce(completePortfolioResponse("ALL", 17_000));
       mocks.getAssetMonitoringHistory
         .mockResolvedValueOnce(history("1D", 16_000))
+        .mockRejectedValueOnce(rateLimitedPortfolioRead(1))
         .mockResolvedValueOnce(history("1D", 18_000));
       const { result } = renderHook(() => usePortfolioState());
       await act(async () => {});
@@ -2864,22 +2898,28 @@ describe("usePortfolioState monitoring facade", () => {
       act(() => result.current.setSelectedTimeRange("1D"));
       await act(async () => {});
       expect(mocks.getAssetMonitoringHistory).toHaveBeenCalledTimes(2);
+      await advanceInSteps(10_000);
+      expect(mocks.getAssetMonitoringHistory).toHaveBeenCalledTimes(2);
+      await advanceInSteps(15_000);
+      expect(mocks.getAssetMonitoringHistory).toHaveBeenCalledTimes(3);
       expect(result.current.plChartData["1D"]).toEqual([
         { timestamp: "2026-08-09T00:00:00.000Z", cumulativePL: 18_000 },
       ]);
     });
 
     it("keeps a refreshed range when an older history read ends later", async () => {
+      vi.useFakeTimers();
       const day = deferred<ReturnType<typeof history>>();
       mocks.getPortfolio
         .mockResolvedValueOnce(completePortfolioResponse("ALL", 15_000))
         .mockResolvedValueOnce(completePortfolioResponse("1D", 18_000));
       mocks.getAssetMonitoringHistory.mockReturnValueOnce(day.promise);
       const { result } = renderHook(() => usePortfolioState());
-      await waitFor(() => expect(result.current.stats.totalValueKnown).toBe(true));
+      await act(async () => {});
       act(() => result.current.setSelectedTimeRange("1D"));
       act(() => publishPortfolioInvalidation({ walletId: activeWalletId }));
-      await waitFor(() => expect(result.current.stats.totalValueMsat).toBe(18_000));
+      await advanceInSteps(15_000);
+      expect(result.current.stats.totalValueMsat).toBe(18_000);
 
       await act(async () => day.resolve(history("1D", 16_000)));
 
@@ -2923,7 +2963,7 @@ describe("usePortfolioState monitoring facade", () => {
       expect(result.current.plChartLoading).toBe(false);
     });
 
-    it("keeps the retained display while the shown data is building", async () => {
+    it("shows the latest response while the shown data is building", async () => {
       mocks.getPortfolio
         .mockResolvedValueOnce(completePortfolioResponse("ALL", 15_000))
         .mockResolvedValueOnce(buildingUnvaluedPortfolioResponse())
@@ -2936,13 +2976,13 @@ describe("usePortfolioState monitoring facade", () => {
 
       act(() => result.current.setSelectedTimeRange("1M"));
 
-      expect(result.current.monitoring.retainingDisplay).toBe(true);
+      expect(result.current.stats.totalValueKnown).toBe(false);
       expect(result.current.monitoring.stale).toBe(true);
       expect(result.current.plChartLoading).toBe(false);
       unmount();
     });
 
-    it("keeps the retained display while a claim is in progress", async () => {
+    it("keeps the latest display while a claim is in progress", async () => {
       mocks.getPortfolio.mockResolvedValueOnce(completePortfolioResponse("ALL", 15_000));
       mocks.getAssetMonitoringHistory.mockReturnValue(new Promise(() => {}));
       const { result } = renderHook(() => usePortfolioState());
@@ -2955,9 +2995,8 @@ describe("usePortfolioState monitoring facade", () => {
 
       act(() => result.current.setSelectedTimeRange("1D"));
 
-      expect(result.current.monitoring.retainingDisplay).toBe(true);
-      expect(result.current.monitoring.stale).toBe(true);
-      expect(result.current.stats.totalValueLoading).toBe(true);
+      expect(result.current.monitoring.stale).toBe(false);
+      expect(result.current.stats.totalValueLoading).toBe(false);
       expect(result.current.plChartData["1D"]).toEqual([]);
     });
   });

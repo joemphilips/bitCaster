@@ -5,7 +5,7 @@ import {
   decodeAssetMonitoringPortfolioResponse,
   type AssetMonitoringAssetResponse,
 } from '@bitcaster-market/client-sdk'
-import { BitcasterEngineClient } from '../../bitcaster-client-sdk/src/engineClient.ts'
+import { BitcasterEngineClient } from '@bitcaster-market/client-sdk/engineClient'
 import {
   createWalletWatch,
   type WalletWatchDependencies,
@@ -95,6 +95,12 @@ class FakeHub {
     await this.releasing
   }
 }
+
+// Space independent snapshots apart unless the test controls the budget clock.
+test.beforeEach((t) => {
+  let now = 0
+  t.mock.method(performance, 'now', () => (now += 15_000))
+})
 
 function fixture() {
   const hub = new FakeHub()
@@ -205,6 +211,48 @@ test('privacy-disabled local watch performs no valuation hub, authorization, or 
   assert.equal(f.state.portfolioReads, 0)
   assert.equal(f.state.unsubscribed, 1)
   assert.equal(f.listeners.size, 0)
+})
+
+test('watch shares permits across readers and honors Retry-After before retrying', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  t.mock.method(performance, 'now', () => Date.now())
+  t.mock.method(Math, 'random', () => 0)
+  const f = fixture()
+  const other = f.watch.watch(f.controller.signal)
+  const sent: number[] = []
+  const client = new BitcasterEngineClient({
+    baseUrl: 'https://engine.example',
+    fetchImpl: async () => {
+      sent.push(Date.now())
+      return sent.length === 1
+        ? Response.json(
+            { limitCode: 'asset-monitoring-history-concurrency' },
+            { status: 429, headers: { 'Retry-After': '3' } },
+          )
+        : Response.json(f.state.portfolio)
+    },
+  })
+  f.input.readPortfolio = (signal) => client.getPortfolio({ walletId: 'ab'.repeat(32) }, signal)
+  const first = f.reader.next()
+  await tick()
+  const second = other.next()
+  await tick()
+  t.mock.timers.tick(2_999)
+  await tick()
+  assert.deepEqual(sent, [0])
+  t.mock.timers.tick(1)
+  assert.equal((await first).value!.sourceRevision, 'price-1')
+  t.mock.timers.tick(11_999)
+  await tick()
+  assert.deepEqual(sent, [0, 3_000])
+  f.state.local.totalAvailableSats = 12
+  t.mock.timers.tick(1)
+  const frame = (await second).value!
+  assert.equal(frame.sourceRevision, 'price-1')
+  assert.deepEqual((frame.data as WalletWatchSnapshot).localHoldings, f.state.local)
+  assert.deepEqual(sent, [0, 3_000, 15_000])
+  await f.reader.return()
+  await other.return()
 })
 
 test('accepted reports refresh display estimates without conditional price events and coalesce', async () => {

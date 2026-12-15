@@ -544,8 +544,6 @@
     "noActivity": "No activity yet",
     "noFunds": "No funds",
     "monitoringLabel": "Portfolio monitoring",
-    "monitoringStale": "Portfolio data may be out of date.",
-    "monitoringRetained": "Showing the last successful portfolio estimate. It is not a spendable balance.",
     "monitoringRetainedUnavailable": "Portfolio monitoring is unavailable.",
     "monitoringIncomplete": "Some portfolio records are missing.",
     "monitoringUnvalued_one": "One position has no price estimate yet.",
