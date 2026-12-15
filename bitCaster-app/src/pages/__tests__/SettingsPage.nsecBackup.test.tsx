@@ -572,6 +572,27 @@ describe("SettingsPage explicit wallet setup", () => {
     expect(recover).not.toHaveBeenCalled();
     expect(useWalletStore.getState().mnemonic === "").toBe(true);
   });
+  it("starts only one wallet creation for repeated clicks", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const ensure = vi.fn(() => pending);
+    useWalletStore.setState({ ensureImplicitWallet: ensure });
+    await renderSettingsPage("cashu");
+    fireEvent.click(setupButton("Create Wallet"));
+    const create = setupButton("Create New Wallet");
+    try {
+      fireEvent.click(create);
+      fireEvent.click(create);
+      expect(create).toBeDisabled();
+    } finally {
+      await act(async () => finish());
+    }
+    await waitForSetup(expectSetupClosed);
+    expect(ensure).toHaveBeenCalledOnce();
+  });
+
   it("keeps an already saved seed when pending creation is dismissed", async () => {
     let resolve!: () => void;
     const words = bip39.generate();
