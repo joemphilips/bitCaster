@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
+import { APP_LANGUAGE_CACHE, APP_LANGUAGE_KEY } from "@/lib/serviceWorkerLanguage";
 
 // The build imports this classic script into the Workbox service worker (vite.config.ts).
 const WORKER_SCRIPT = readFileSync("public/push-sw.js", "utf8");
@@ -9,16 +10,18 @@ const ORIGIN = "https://app.example";
 const CONDITION_ID = "0a".repeat(32);
 const MARKET_URL = `${ORIGIN}/markets/${CONDITION_ID}`;
 const HOME_URL = `${ORIGIN}/`;
-// The members of the worker scope that the handlers can use. No storage, no network.
+// The members of the worker scope that the handlers can use. No network. The only storage that
+// the worker reads is the app language entry in Cache Storage.
 const ALLOWED_SCOPE_MEMBERS = [
   "addEventListener",
+  "caches",
   "clients",
   "location",
   "navigator",
   "registration",
 ];
 
-type Shown = { title: string; options: { tag?: string; data?: unknown } };
+type Shown = { title: string; options: { tag?: string; data?: unknown; lang?: string } };
 type Listener = (event: object) => void;
 
 class FakeWindow {
@@ -40,9 +43,11 @@ class FakeWindow {
 }
 
 // Runs the script in its own context with a fake worker scope. The context has no
-// indexedDB, caches, fetch or localStorage, and the scope records each member read.
+// indexedDB, fetch or localStorage, and the scope records each member read. Cache Storage holds
+// only the app language that the app wrote, if any.
 function startWorker({
   languages = ["en-US"],
+  appLanguage = undefined as string | undefined,
   windows = [] as FakeWindow[],
   showRefused = false,
 } = {}) {
@@ -54,6 +59,14 @@ function startWorker({
     addEventListener: (type: string, listener: Listener) => listeners.set(type, listener),
     location: new URL(`${ORIGIN}/sw.js`),
     navigator: { language: languages[0], languages },
+    caches: {
+      match: async (key: string, options?: { cacheName?: string }) =>
+        appLanguage !== undefined &&
+        key === APP_LANGUAGE_KEY &&
+        options?.cacheName === APP_LANGUAGE_CACHE
+          ? new Response(appLanguage)
+          : undefined,
+    },
     registration: {
       showNotification: async (title: string, options: Shown["options"]) => {
         shown.push({ title, options });
@@ -167,6 +180,24 @@ describe("push", () => {
     ]);
   });
 
+  it("shows the language that the user chose in the app before the browser language", async () => {
+    const japanese = startWorker({ languages: ["en-US"], appLanguage: "ja" });
+    await japanese.push(payload(resolved));
+    expect(japanese.shown[0].title).toBe("ブックマークしたマーケットの結果が判定されました");
+    expect(japanese.shown[0].options.lang).toBe("ja");
+
+    const english = startWorker({ languages: ["ja-JP"], appLanguage: "en" });
+    await english.push(payload(created));
+    expect(english.shown[0].title).toBe("A user you follow created a market");
+    expect(english.shown[0].options.lang).toBe("en");
+  });
+
+  it("uses the browser languages for an app language that it does not have", async () => {
+    const worker = startWorker({ languages: ["ja-JP"], appLanguage: "fr" });
+    await worker.push(payload(resolved));
+    expect(worker.shown[0].title).toBe("ブックマークしたマーケットの結果が判定されました");
+  });
+
   it("shows English text for a browser language that the app does not have", async () => {
     const worker = startWorker({ languages: ["fr-FR", "de"] });
     await worker.push(payload(resolved));
@@ -259,7 +290,7 @@ describe("notificationclick", () => {
 });
 
 it("reads no member of the worker scope beyond notices, windows and its language", async () => {
-  const worker = startWorker({ windows: [new FakeWindow(`${ORIGIN}/`)] });
+  const worker = startWorker({ windows: [new FakeWindow(`${ORIGIN}/`)], appLanguage: "ja" });
   await worker.push(payload({ ...resolved, title: "Rain in Tokyo?", outcome: "Yes" }));
   await worker.push("{not json");
   await worker.click(worker.shown[0].options.data);

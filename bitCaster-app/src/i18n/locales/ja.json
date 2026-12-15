@@ -190,6 +190,13 @@
     "recommendPwa": "最適な体験のために、続ける前にbitCasterをPWAとしてインストールしてください。",
     "skipHint": "このステップをスキップして、後でブラウザーのメニューからインストールすることもできます。"
   },
+  "push": {
+    "askBookmark": "ブックマークしたマーケットの結果が判定されたら通知を受け取りますか？",
+    "askFollow": "フォロー中のユーザーがマーケットを作成したら通知を受け取りますか？",
+    "notNow": "今はしない",
+    "install": "アプリをインストール",
+    "installIos": "共有をタップし、「ホーム画面に追加」を選んでください。"
+  },
   "seed": {
     "yourSeedPhrase": "シードフレーズ",
     "seedPhraseDesc": "これら12ワードを順番に書き留め、安全な場所に保管してください",
@@ -703,6 +710,13 @@
     "enableNotifications": "通知を有効にする",
     "notificationsBlocked": "ブラウザーの設定で通知がブロックされています。",
     "notificationsUnsupported": "お使いのブラウザーは通知に対応していません。",
+    "notificationsThisBrowser": "このブラウザーで通知を受け取る",
+    "showMarketTitles": "通知にマーケットのタイトルを表示する",
+    "resolutionNotices": "ブックマークしたマーケットの結果が判定されたとき",
+    "creationNotices": "フォロー中のユーザーがマーケットを作成したとき",
+    "notificationsOffAllBrowsers": "すべてのブラウザーで通知をオフにする",
+    "notificationsOffAllBrowsersDone": "すべてのブラウザーで通知をオフにしました。",
+    "notificationsFailed": "通知をオンにできませんでした。",
     "tradeNotes": "スーパーチャットをNostrにも投稿",
     "profileIndexer": "プロフィールインデクサー",
     "profileIndexerDesc": "プロフィールページに、Primalのインデクサーから取得したフォロワー数と最初の活動日を表示し、自分のプロフィールはインデックスリレーからも取得します。",

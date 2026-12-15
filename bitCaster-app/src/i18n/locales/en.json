@@ -190,6 +190,13 @@
     "recommendPwa": "For the best experience, install bitCaster as a PWA before continuing.",
     "skipHint": "You can also skip this step and install later from your browser's menu."
   },
+  "push": {
+    "askBookmark": "Get a notification when a bookmarked market resolves?",
+    "askFollow": "Get a notification when a user you follow creates a market?",
+    "notNow": "Not now",
+    "install": "Install app",
+    "installIos": "Tap Share, then Add to Home Screen."
+  },
   "seed": {
     "yourSeedPhrase": "Your Seed Phrase",
     "seedPhraseDesc": "Write down these 12 words in order and store them safely",
@@ -710,6 +717,13 @@
     "enableNotifications": "Enable notifications",
     "notificationsBlocked": "Notifications are blocked in your browser settings.",
     "notificationsUnsupported": "Your browser does not support notifications.",
+    "notificationsThisBrowser": "Notifications in this browser",
+    "showMarketTitles": "Show market titles in notifications",
+    "resolutionNotices": "A bookmarked market resolves",
+    "creationNotices": "A user I follow creates a market",
+    "notificationsOffAllBrowsers": "Turn off notifications on all browsers",
+    "notificationsOffAllBrowsersDone": "Notifications are off on all browsers.",
+    "notificationsFailed": "Could not turn on notifications.",
     "tradeNotes": "Post super chats to Nostr",
     "profileIndexer": "Profile indexer",
     "profileIndexerDesc": "Profile pages show follower counts and the first activity date from the Primal indexer, and your profile also comes from an index relay.",
