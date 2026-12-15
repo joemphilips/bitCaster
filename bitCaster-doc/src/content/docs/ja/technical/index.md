@@ -299,6 +299,12 @@ bitcaster-cli wallet assets --cursor <nextCursor> --page-size 100
 ```
 
 `wallet positions` は、ウォレットのコンディショナルトークンの保有記録を読みます。
+資産監視は既定で無効です。資産監視が無効な場合や `--offline` を指定した場合、daemon はエンジンに問い合わせません。
+この場合、各行は `market: null` になります。取得に失敗した場合も `market: null` になります。
+資産監視が有効な場合、問い合わせで保有するポジションの条件 ID をエンジンに送信します。
+`market.closed` は取引が終了したかどうかを示します。`market.result` はポジションの状態を示します。
+`market.claimableAmountMsat` は受取可能額を msat 単位の整数で示します。
+
 `wallet portfolio` は、`localHoldings` と、それとは別の `monitoring` を返します。
 監視状態は `available`、`disabled`、`unavailable` のいずれかです。
 監視が無効または利用不可でも、ローカル残高がゼロになったわけではありません。

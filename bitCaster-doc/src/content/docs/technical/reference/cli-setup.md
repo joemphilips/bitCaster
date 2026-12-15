@@ -114,6 +114,12 @@ bitcaster-cli order wait <condition-id>-Yes <order-id>
 bitcaster-cli wallet positions
 ```
 
+`wallet positions` sends held condition IDs to the engine only when asset monitoring is on.
+With the default `assetMonitoringEnabled=false` or `--offline`, it skips the query and returns `market: null`.
+An unavailable market also gives `market: null`. Otherwise, check `market.closed` and `market.result`.
+The result is `active`, `pending` (closed without a result), `winner` or `loser`.
+`market.claimableAmountMsat` is the winning amount in whole msat. It is zero for other results.
+
 A market id has the form `<condition-id>-<outcome>`. In an ordinary market, `--amount-msat 1000` is
 one share. `--price` sets a limit. Omit it to use the Auto limit of the server. Save the
 `fee-preview` output unchanged, and use the same order values in `order submit`. Public orders are
@@ -218,6 +224,28 @@ The mint can record the result after this check. Then the mint refuses the conve
 the consolidation stops with the code `market-not-pending`. The daemon then reads the state of each
 input at the mint. When each input is unspent, the daemon releases the funds, and you can use them
 again. Otherwise the funds stay reserved.
+
+Use `bitcaster-cli wallet consolidate <market-id> --strategy <strategy>` for a pending market.
+Use `--all` in place of the market ID to check each market ID in the wallet balance.
+With `--dry-run --all`, the CLI shows one plan per condition.
+
+- `merge` combines equal amounts of all single outcomes except one into one collection.
+  Regular funds pay the input fee.
+- `sweep` uses two or more collections that each exclude one outcome.
+  It returns the common value as regular funds after the fee. It keeps the remaining value in positions.
+- `reclaim` is the default. It uses all positions in the market to recover the common value after the fee.
+  It spends no regular funds.
+
+The CLI prints one JSON response per market ID. Check `ok`. A refusal includes `code` and `error`.
+If no inputs match, `result.status` is `skipped`. Check `result.reason`.
+
+Use `bitcaster-cli --dry-run wallet consolidate <market-id>` with a running daemon.
+The daemon reads the mint. It reserves no funds and sends no conversion request.
+For a plan, `result.inputAmountsMsat` and `result.outputAmountsMsat` give amounts by collection.
+`*` means regular funds. `result.convertFeeMsat` gives the fee.
+`result.collateralReturnedMsat` gives the regular funds you get back.
+If `result.firstPageOnly` is `true`, the amounts cover only the first conversion.
+If a later conversion fails, `ok` stays `true`. Check `result` for completed conversions and `error` for the failure.
 
 `wallet consolidate-proofs` no longer exists. The option `--consolidate-proofs` of
 `order fee-preview` and `order submit` is a different feature.

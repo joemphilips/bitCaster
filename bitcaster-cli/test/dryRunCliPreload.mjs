@@ -1,4 +1,4 @@
-// Record every network request from a CLI child process. A dry run must make none.
+// Record every network request from a CLI child process.
 // Answer daemon RPCs so that a command that ignores --dry-run completes its real action.
 import { appendFileSync } from 'node:fs'
 
@@ -6,6 +6,10 @@ const log = (entry) =>
   appendFileSync(process.env.BITCASTER_TEST_FETCH_LOG, `${JSON.stringify(entry)}\n`)
 
 const daemonResults = {
+  'wallet.balance': {
+    outcomePositions: ['Yes', 'No'].map((outcomeSetId) => ({ conditionId: 'cond', outcomeSetId })),
+  },
+  'wallet.consolidatePreview': { status: 'planned', convertFeeMsat: 1, collateralReturnedMsat: 12 },
   'market.funding.quote': {
     grossFundingMsat: 8_000,
     sendPreparationFeeMsat: 2,
@@ -29,6 +33,12 @@ globalThis.fetch = async (input, init) => {
   }
   const command = JSON.parse(String(init?.body ?? 'null'))
   log({ url: url.href, method: command.method })
+  if (command.method === 'wallet.positions') {
+    const market = command.params?.offline
+      ? null
+      : { closed: true, result: 'winner', claimableAmountMsat: 2 }
+    return Response.json({ ok: true, result: { positions: [{ market }] } })
+  }
   const result = Object.hasOwn(daemonResults, command.method)
     ? daemonResults[command.method]
     : { method: command.method }

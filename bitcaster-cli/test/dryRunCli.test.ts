@@ -733,8 +733,46 @@ test('every funds command refuses excess positional arguments', async () => {
   })
 })
 
-test('every supported command previews with no network, daemon, relay, or saved-state change', async () => {
-  await forEachCase(Object.keys(SUPPORTED), async (path, f) => {
+test('wallet positions shows the result and supports local holdings only', async () => {
+  const f = await fixture()
+  try {
+    const read = async (...args: string[]) =>
+      JSON.parse((await f.run(['wallet', 'positions', ...args])).stdout).result.positions[0].market
+    assert.deepEqual(await read(), { closed: true, result: 'winner', claimableAmountMsat: 2 })
+    assert.equal(await read('--offline'), null)
+  } finally {
+    await f.close()
+  }
+})
+
+test('wallet consolidate dry run reads only plans and shows amounts for one market or all', async () => {
+  const f = await fixture()
+  try {
+    const before = await f.snapshot()
+    for (const target of [MARKET, '--all']) {
+      const run = await f.run(['wallet', 'consolidate', target, '--strategy', 'merge', '--dry-run'])
+      assert.equal(run.code, 0, run.stderr)
+      assert.deepEqual(JSON.parse(run.stdout), {
+        dryRun: true,
+        method: 'wallet.consolidateMarket',
+        params: { marketId: target === MARKET ? MARKET : 'cond-Yes', type: 't1' },
+        ok: true,
+        result: { status: 'planned', convertFeeMsat: 1, collateralReturnedMsat: 12 },
+      })
+    }
+    assert.deepEqual(
+      (await f.requests()).map((r) => r.method),
+      ['wallet.consolidatePreview', 'wallet.balance', 'wallet.consolidatePreview'],
+    )
+    assert.deepEqual(await f.snapshot(), before)
+  } finally {
+    await f.close()
+  }
+})
+
+test('other supported commands preview with no network, daemon, relay, or saved-state change', async () => {
+  const other = Object.keys(SUPPORTED).filter((path) => path !== 'wallet consolidate')
+  await forEachCase(other, async (path, f) => {
     const { args, method } = SUPPORTED[path]!
     const before = await f.snapshot()
     const result = await f.run(['--dry-run', ...args(f.files)])

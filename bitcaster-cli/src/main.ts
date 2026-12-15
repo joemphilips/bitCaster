@@ -1573,10 +1573,13 @@ function registerWalletCommand(program: Command): void {
 
   wallet
     .command('positions')
-    .description('Show local conditional-token holdings grouped by exact outcome set.')
+    .description('Show holdings by outcome set and look up closed, winning and losing positions.')
+    .option('--offline', 'Skip the catalogue lookup. Show local holdings with market set to null.')
     .allowExcessArguments(false)
-    .action(async () => {
-      await printDaemonResult(callDaemon({ method: 'wallet.positions' }))
+    .action(async ({ offline }: { offline?: boolean }) => {
+      await printDaemonResult(
+        callDaemon({ method: 'wallet.positions', params: offline ? { offline } : undefined }),
+      )
     })
 
   wallet
@@ -2622,7 +2625,9 @@ function registerConsolidateCommand(parent: Command, name: string, hidden = fals
   parent
     .command(`${name} [marketId]`, { hidden })
     .allowExcessArguments(false)
-    .description('Consolidate pending CTF market positions through bitcaster-daemon.')
+    .description(
+      'Consolidate pending CTF market positions. With --dry-run, the running daemon reads the mint and returns the next conversion amounts in result.',
+    )
     .option('--all', 'Sweep every market id found in wallet balance')
     .addOption(
       new Option(
@@ -2662,40 +2667,25 @@ async function handleConsolidate(parsed: ConsolidateArgs): Promise<void> {
       'Usage: bitcaster-cli wallet consolidate <market-id> [--strategy merge|sweep|reclaim]',
     )
   }
-  if (globalDryRun) {
-    printDryRun(
-      'wallet.consolidateMarket',
-      parsed.all
-        ? { all: true, type: parsed.type }
-        : { marketId: parsed.marketId, type: parsed.type },
-    )
-    return
-  }
+  let marketIds = [parsed.marketId]
   if (parsed.all) {
     const balance = await callDaemon<WalletBalanceResult>({ method: 'wallet.balance' })
     if (!balance.ok) {
       await printDaemonResult(Promise.resolve(balance))
       return
     }
-    const marketIds = uniqueMarketIdsFromWalletBalance(balance.result)
-    for (const marketId of marketIds) {
-      await printConsolidationResponse(
-        await callDaemon<WalletConsolidationResult>({
-          method: 'wallet.consolidateMarket',
-          params: { marketId, type: parsed.type },
-        }),
-        { sweep: true, marketId },
-      )
-    }
-    return
+    marketIds = uniqueMarketIdsFromWalletBalance(balance.result)
   }
-  await printConsolidationResponse(
-    await callDaemon<WalletConsolidationResult>({
-      method: 'wallet.consolidateMarket',
-      params: { marketId: parsed.marketId, type: parsed.type },
-    }),
-    { sweep: false, marketId: parsed.marketId },
-  )
+  for (const marketId of marketIds) {
+    const params = { marketId, type: parsed.type }
+    const response = await callDaemon<WalletConsolidationResult | { status: 'planned' }>({
+      method: globalDryRun ? 'wallet.consolidatePreview' : 'wallet.consolidateMarket',
+      params,
+    })
+    if (globalDryRun) printDryRun('wallet.consolidateMarket', params, { ...response })
+    else process.stdout.write(`${JSON.stringify(response, null, 2)}\n`)
+    writeConsolidationWarnings(response, { sweep: parsed.all, marketId })
+  }
 }
 
 function registerOrderCommand(program: Command): void {
@@ -3632,12 +3622,12 @@ function parseConsolidationStrategy(value: string): 't1' | 't2' | 't3' {
   throwUsage(`Invalid consolidation strategy: ${value}`)
 }
 
-async function printConsolidationResponse(
-  response: DaemonResponse<WalletConsolidationResult>,
+function writeConsolidationWarnings(
+  response: DaemonResponse<WalletConsolidationResult | { status: 'planned' }>,
   options: { sweep: boolean; marketId: string },
-): Promise<void> {
+): void {
+  writeDaemonWarnings(response)
   if (response.ok) {
-    process.stdout.write(`${JSON.stringify(response, null, 2)}\n`)
     if (response.result?.status === 'skipped') {
       process.stderr.write(
         `Warning: skipped ${options.marketId}: ${response.result.reason ?? 'no matching consolidation'}\n`,
@@ -3663,8 +3653,11 @@ async function printConsolidationResponse(
 
 function uniqueMarketIdsFromWalletBalance(balance: WalletBalanceResult | undefined): string[] {
   const marketIds = new Set<string>()
+  const conditions = new Set<string>()
   for (const position of balance?.outcomePositions ?? []) {
     if (!position.conditionId || !position.outcomeSetId) continue
+    if (globalDryRun && conditions.has(position.conditionId)) continue
+    conditions.add(position.conditionId)
     marketIds.add(`${position.conditionId}-${position.outcomeSetId}`)
   }
   return [...marketIds].sort()

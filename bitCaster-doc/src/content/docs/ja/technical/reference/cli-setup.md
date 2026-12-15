@@ -116,6 +116,12 @@ bitcaster-cli order wait <condition-id>-Yes <order-id>
 bitcaster-cli wallet positions
 ```
 
+`wallet positions` は資産監視が有効な場合にのみ、保有するポジションの条件 ID をエンジンに送信します。
+既定の `assetMonitoringEnabled=false` の場合や `--offline` を指定した場合は、問い合わせずに `market: null` を返します。
+マーケットを取得できない場合も `market: null` になります。それ以外の場合は `market.closed` と `market.result` を確認してください。
+結果は `active`、`pending`（取引終了後の結果判定待ち）、`winner`、`loser` のいずれかです。
+`market.claimableAmountMsat` は当たりの受取可能額を msat 単位の整数で示します。それ以外の結果では 0 です。
+
 マーケット ID の形式は `<condition-id>-<outcome>` です。
 通常のマーケットでは、`--amount-msat 1000` がシェア 1 枚です。
 `--price` は上限価格を指定します。省略すると、サーバーの Auto 上限を使います。
@@ -222,6 +228,28 @@ daemon は、使える各 proof のカストディ記録を保持します。
 その後、daemon はミントで各入力の状態を読みます。
 すべての入力が未使用であれば、daemon は資金を解放し、その資金をもう一度使えます。
 それ以外の場合、資金は予約されたままです。
+
+結果が未確定のマーケットには `bitcaster-cli wallet consolidate <market-id> --strategy <strategy>` を使います。
+マーケット ID の代わりに `--all` を指定すると、ウォレット残高にある各マーケット ID を確認します。
+`--dry-run --all` では、CLI は条件ごとに 1 件の計画を表示します。
+
+- `merge` は、1 つを除くすべてのアウトカムの単独ポジションを、同額ずつ 1 つの集合にまとめます。
+  入力手数料は通常の資金で支払います。
+- `sweep` は、それぞれ 1 つのアウトカムを除く集合を 2 つ以上使います。
+  すべての結果に共通する金額から手数料を引き、通常の資金として返します。残りはポジションとして保持します。
+- `reclaim` は既定の方法です。マーケットのすべてのポジションを使い、共通する金額から手数料を引いた分を回収します。
+  通常の資金は使いません。
+
+CLI はマーケット ID ごとに JSON 応答を 1 件出力します。`ok` を確認してください。拒否時の応答には `code` と `error` があります。
+条件に合う入力がない場合、`result.status` は `skipped` です。`result.reason` を確認してください。
+
+daemon が稼働中に `bitcaster-cli --dry-run wallet consolidate <market-id>` を使います。
+daemon はミントの情報を読みます。資金を予約せず、変換要求も送りません。
+変換計画の `result.inputAmountsMsat` と `result.outputAmountsMsat` は、集合ごとの金額を示します。
+`*` は通常の資金です。`result.convertFeeMsat` は手数料を示します。
+`result.collateralReturnedMsat` は戻ってくる通常の資金の額を示します。
+`result.firstPageOnly` が `true` の場合、金額は最初の変換の分だけです。
+後続の変換に失敗しても `ok` は `true` のままです。完了した変換は `result` で、失敗の内容は `error` で確認してください。
 
 `wallet consolidate-proofs` はなくなりました。
 `order fee-preview` と `order submit` の `--consolidate-proofs` オプションは別の機能です。

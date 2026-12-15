@@ -91,7 +91,7 @@ test('a held conditional keyset with a final expiry within 7 days gives one warn
       { method: 'health' },
       { method: 'daemon.status' },
       { method: 'wallet.balance' },
-      { method: 'wallet.positions' },
+      { method: 'wallet.positions', params: { offline: true } },
       { method: 'wallet.portfolio', params: {} },
       // A refused order still carries the warning.
       { method: 'order.submit', params: { timeInForce: 'FOK' } },

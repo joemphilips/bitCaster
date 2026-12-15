@@ -56,6 +56,33 @@ const MINT_PRIVATE_KEY = Uint8Array.from([...new Uint8Array(31), 1])
 const MINT_PUBLIC_KEY = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'
 let activeFence: CustodyScopeFence | null = null
 
+test('wallet.consolidatePreview shows sweep amounts without converting or reserving proofs', async () => {
+  await withDaemonHome(async () => {
+    await seedWallet([proofRecord(2, 'B|C', 'not-a'), proofRecord(2, 'A|C', 'not-b')])
+    const before = await consolidationMoneyRows()
+    const marketId = `${registrations.cond2.condition_id}-A`
+    const response = await dispatch(
+      { method: 'wallet.consolidatePreview', params: { marketId, type: 't2' } },
+      { ...depsForMarket(), ctfConvert: async () => assert.fail('unexpected convert') },
+    )
+    assert.deepEqual(response, {
+      ok: true,
+      result: {
+        marketId,
+        conditionId: registrations.cond2.condition_id,
+        type: 't2',
+        status: 'planned',
+        convertFeeMsat: 1,
+        collateralReturnedMsat: 1,
+        firstPageOnly: false,
+        inputAmountsMsat: { 'B|C': 2, 'A|C': 2 },
+        outputAmountsMsat: { C: 2, '*': 1 },
+      },
+    })
+    assert.equal(JSON.stringify(await consolidationMoneyRows()) === JSON.stringify(before), true)
+  })
+})
+
 test('wallet.consolidateMarket executes T2 Not-A + Not-B into residual C and base collateral', async () => {
   await withDaemonHome(async () => {
     await seedWallet([proofRecord(2, 'B|C', 'not-a'), proofRecord(2, 'A|C', 'not-b')])
@@ -252,10 +279,15 @@ test('wallet.consolidateMarket consolidates a large holding in pages', async () 
 
 test('an uncertain consolidation page stops the run and keeps its inputs locked', async () => {
   await withDaemonHome(async () => {
-    await seedWallet(largeHolding())
+    await seedWallet(largeHolding().slice(0, 128))
     const mint = countedConsolidation(2)
 
-    await assert.rejects(mint.run())
+    const response = await mint.run()
+    assert.equal(response.ok, true)
+    assert.equal(response.error, 'CTF consolidation mint result is uncertain')
+    const result = response.result as { collateralReturnedMsat: number; convertFeeMsat: number }
+    assert.equal(result.collateralReturnedMsat, 31)
+    assert.equal(result.convertFeeMsat, 1)
 
     // The first page completed. The second page holds its 64 inputs for recovery.
     assert.deepEqual(mint.inputCounts, [64, 64])

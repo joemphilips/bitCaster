@@ -302,6 +302,12 @@ bitcaster-cli wallet assets --cursor <nextCursor> --page-size 100
 ```
 
 `wallet positions` reads the wallet's conditional-token holdings.
+Asset monitoring is off by default. When it is off or you use `--offline`, the daemon skips the engine query.
+Each row then has `market: null`. A failed lookup also gives `market: null`.
+With monitoring on, the query sends held condition IDs to the engine.
+`market.closed` shows whether trading has stopped. `market.result` gives the position status.
+`market.claimableAmountMsat` gives the claimable amount in whole msat.
+
 `wallet portfolio` returns `localHoldings` and a separate `monitoring` result.
 Monitoring can be `available`, `disabled`, or `unavailable`.
 Disabled or unavailable monitoring does not mean that your local balance is zero.
