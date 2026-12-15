@@ -61,7 +61,7 @@ export async function startOrderHubWhenReady(
   state: Pick<typeof import('./state.ts'), 'ensureState' | 'listLocalOrders'>,
 ) {
   try {
-    const snapshot = await state.ensureState()
+    const snapshot = await state.ensureState('recovery')
     for (const order of await state.listLocalOrders()) {
       await orderHub.trackOrder(order.marketId, order.orderId)
     }
@@ -728,7 +728,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
     // The watch is only an optional hint, so a slow engine does not delay the scan.
     const refreshManagedConditionMarkets = () => {
       if (!automaticRetirement || !orderHubStarted) return
-      void ensureState()
+      void ensureState('recovery')
         .then((state) => trackManagedConditionMarkets(marketHub, state))
         .catch((error: unknown) => {
           process.stderr.write(`Condition market watch failed: ${boundedErrorText(error)}\n`)

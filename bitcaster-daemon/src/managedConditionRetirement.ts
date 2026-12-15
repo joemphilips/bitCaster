@@ -1,6 +1,6 @@
 import { createSpeculativeRedeemPreparation } from './speculativeRedeemPreparation.ts'
 import { creditedProofAmountMsat, writeNativeCompletedActivity } from './nativeCompletedActivity.ts'
-import { boundedErrorText } from './mintErrorText.ts'
+import { boundedErrorText, boundedMintAnswer } from './mintErrorText.ts'
 import { isDeepStrictEqual } from 'node:util'
 import type { DatabaseSync } from 'node:sqlite'
 import { profileDir } from './profile.ts'
@@ -10,6 +10,7 @@ import {
   type ConditionOracleResolutionContext,
 } from '@bitcaster-market/client-sdk/conditionOracleEvidence'
 import {
+  MintConditionAttestationRefusedError,
   verifiedConditionEvidence,
   type ConditionOracleWitness,
   type ConditionResolution,
@@ -159,24 +160,19 @@ export async function retireResolvedDaemonConditions(input: {
     const due = (maturityEpoch: number) =>
       input.closedConditionIds?.has(conditionId) === true || maturityEpoch * 1000 <= nowMs
     try {
-      const read = await readResolutionWithin(
-        input.resolution,
+      const read = await sharedRetirement({
+        ...input,
         conditionId,
-        input.resolutionReadTimeoutMs ?? CONDITION_RESOLUTION_READ_TIMEOUT_MS,
+        acknowledge: true,
+        intentKind: 'daemon-standing-policy',
         due,
-      )
-      const state = read.state
+      })
+      if (!('unresolved' in read)) {
+        results.push({ conditionId, error: null })
+        continue
+      }
+      const state = read.unresolved
       switch (state.status) {
-        case 'resolved':
-          await retireDaemonConditionInventory({
-            ...input,
-            conditionId,
-            acknowledge: true,
-            intentKind: 'daemon-standing-policy',
-            resolution: { ...input.resolution, read: async () => read },
-          })
-          results.push({ conditionId, error: null })
-          break
         case 'pending':
           if (due(read.maturityEpoch)) awaitingAttestation.push(conditionId)
           else nextMaturityMs = Math.min(nextMaturityMs ?? Infinity, read.maturityEpoch * 1000)
@@ -193,7 +189,8 @@ export async function retireResolvedDaemonConditions(input: {
           assertNever(state)
       }
     } catch (error) {
-      const failure = { conditionId, error: boundedErrorText(error) }
+      const cause = error instanceof ConditionRetirementResultUnavailableError ? error.cause : error
+      const failure = { conditionId, error: boundedErrorText(cause) }
       if (await retirementStarted(input.fence, input.profile, conditionId)) results.push(failure)
       else discoveryFailures.push(failure)
     }
@@ -248,7 +245,7 @@ async function readResolutionWithin(
  */
 async function heldConditionIds(mintUrl: string): Promise<string[]> {
   const conditionIds = new Set<string>()
-  for (const record of (await ensureState()).wallet.proofs) {
+  for (const record of (await ensureState('recovery')).wallet.proofs) {
     if (
       record.asset.kind === 'Outcome' &&
       record.state === 'available' &&
@@ -293,7 +290,9 @@ export async function resumeDaemonConditionRetirements(input: {
   return results
 }
 
-export async function retireDaemonConditionInventory(input: {
+interface RetirementInput {
+  readonly due?: (maturityEpoch: number) => boolean
+  readonly resolutionReadTimeoutMs?: number
   readonly conditionId: string
   readonly acknowledge: boolean
   readonly intentKind: 'daemon-standing-policy' | 'explicit-user-command'
@@ -302,8 +301,35 @@ export async function retireDaemonConditionInventory(input: {
   readonly fence: CustodyScopeFence
   readonly resolution: DaemonConditionResolution
   readonly walletDependencies?: WalletOpsDependencies
-}): Promise<WalletRetireConditionResult> {
+}
+
+export async function retireDaemonConditionInventory(
+  input: RetirementInput,
+): Promise<WalletRetireConditionResult> {
+  let answer = await sharedRetirement(input)
+  if ('unresolved' in answer && answer.automatic && input.intentKind === 'explicit-user-command')
+    answer = await sharedRetirement(input)
+  if ('unresolved' in answer)
+    throw new ConditionRetirementResultUnavailableError(unavailableResultReason(answer.unresolved))
+  return answer
+}
+
+const retirements = new Map<string, ReturnType<typeof runRetirement>>()
+
+function sharedRetirement(input: RetirementInput) {
   const conditionId = canonicalConditionId(input.conditionId)
+  if (!input.acknowledge) return runRetirement(input, conditionId)
+  const { scopeId, incarnationId, fencingEpoch } = input.fence
+  const mint = canonicalProofOperationMintIdentity(input.profile.mintUrl)
+  const key = JSON.stringify([scopeId, incarnationId, fencingEpoch, mint, conditionId])
+  const running = retirements.get(key)
+  if (running) return running
+  const work = runRetirement(input, conditionId).finally(() => retirements.delete(key))
+  retirements.set(key, work)
+  return work
+}
+
+async function runRetirement(input: RetirementInput, conditionId: string) {
   const binding = inventoryBinding(input.fence, input.profile, conditionId)
   const current = await loadManagedConditionInventory(binding)
   let verified: ReturnType<typeof verifyResolution> | null = null
@@ -314,16 +340,32 @@ export async function retireDaemonConditionInventory(input: {
       read = await readResolutionWithin(
         input.resolution,
         conditionId,
-        CONDITION_RESOLUTION_READ_TIMEOUT_MS,
-        () => true,
+        input.resolutionReadTimeoutMs ?? CONDITION_RESOLUTION_READ_TIMEOUT_MS,
+        input.due ?? (() => true),
       )
-    } catch {
+    } catch (cause) {
+      let reason = boundedMintAnswer(cause)?.error ?? 'read-failed'
+      if (cause instanceof MintConditionAttestationRefusedError) reason = `mint-code-${cause.code}`
+      if (cause instanceof Error) {
+        if (
+          cause.message === 'condition resolution read timed out' ||
+          cause.name === 'TimeoutError'
+        )
+          reason = 'timeout'
+        if (cause.message === 'oracle attestations on the relays conflict')
+          reason = 'oracle-conflict'
+      }
       throw new ConditionRetirementResultUnavailableError(
-        'the condition result could not be read from the mint; try again later',
+        `Condition result unavailable. (${reason})`,
+        { cause },
       )
     }
     if (read.state.status !== 'resolved')
-      throw new ConditionRetirementResultUnavailableError(unavailableResultReason(read.state))
+      return {
+        unresolved: read.state,
+        maturityEpoch: read.maturityEpoch,
+        automatic: input.intentKind === 'daemon-standing-policy',
+      }
     verified = verifyResolution(binding, read.registeredAuthority, read.state)
     currentResolution = async () => read
   } else {
@@ -421,7 +463,7 @@ async function resumePreparedRetirementOperations(input: {
   /** The current mint record. A page is prepared only when the mint can redeem it. */
   readonly currentResolution: () => Promise<ConditionResolution>
 }): Promise<void> {
-  const operations = Object.values((await ensureState()).proofOperations)
+  const operations = Object.values((await ensureState('recovery')).proofOperations)
     .filter((operation) => operation.kind === 'ctf-redeem' && operation.state === 'prepared')
     .sort((left, right) => left.operationId.localeCompare(right.operationId))
   for (const operation of operations) {
@@ -755,7 +797,7 @@ async function nextRetirementPage(
   conditionId: string,
   mintUrl: string,
 ): Promise<RetirementPage | null> {
-  const candidates = (await ensureState()).wallet.proofs
+  const candidates = (await ensureState('recovery')).wallet.proofs
     .filter(
       (record) =>
         record.state === 'available' &&
@@ -788,7 +830,7 @@ async function buildRetirementPreview(
   resolvedOutcome: string,
   dependencies: WalletOpsDependencies | undefined,
 ): Promise<RetirementPreview> {
-  const records = (await ensureState()).wallet.proofs.filter(
+  const records = (await ensureState('recovery')).wallet.proofs.filter(
     (record) =>
       record.state === 'available' &&
       record.mintUrl === mintUrl &&

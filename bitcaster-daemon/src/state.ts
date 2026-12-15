@@ -332,16 +332,23 @@ async function withStateUpdateLock<T>(run: () => Promise<T>): Promise<T> {
   return next
 }
 
-export async function ensureState(): Promise<DaemonState> {
-  const state = await readState()
+type StateViews = {
+  all: DaemonState
+  recovery: Pick<DaemonState, 'wallet' | 'proofOperations'>
+  conversions: Pick<DaemonState, 'proofOperations'>
+}
+type StateView = keyof StateViews
+
+export async function ensureState<V extends StateView = 'all'>(view?: V): Promise<StateViews[V]> {
+  const state = await readState(view)
   if (state) return state
   return withStateUpdateLock(async () => {
-    const latest = await readState()
+    const latest = await readState(view)
     if (latest) return latest
     // Only the metadata row is new. A row that a writer saved before it stays.
     return withDaemonStateSqliteTransaction(profileDir(), (database) => {
       insertTargetStateMetadata(database, readScopeId(database))
-      return readDaemonStateFromDatabase(database)!
+      return readDaemonStateFromDatabase(database, view)!
     })
   })
 }
@@ -355,11 +362,13 @@ function insertTargetStateMetadata(database: DatabaseSync, scopeId: string): voi
     .run(scopeId)
 }
 
-export async function readState(): Promise<DaemonState | null> {
+export async function readState<V extends StateView = 'all'>(
+  view?: V,
+): Promise<StateViews[V] | null> {
   return withProfileStorageAccess(async () => {
     const database = await openDaemonStateSqlite(profileDir())
     try {
-      return readDaemonStateFromDatabase(database)
+      return readDaemonStateFromDatabase(database, view)
     } finally {
       database.close()
     }
@@ -3185,7 +3194,10 @@ function omitClientOrderId(candidate: Record<string, unknown>): Record<string, u
   return status
 }
 
-export function readDaemonStateFromDatabase(database: DatabaseSync): DaemonState | null {
+export function readDaemonStateFromDatabase<V extends StateView = 'all'>(
+  database: DatabaseSync,
+  view?: V,
+): StateViews[V] | null {
   const scopeId = readScopeId(database)
   const metadata = database
     .prepare('SELECT schema_version FROM target_state_metadata WHERE scope_id = ?')
@@ -3193,18 +3205,30 @@ export function readDaemonStateFromDatabase(database: DatabaseSync): DaemonState
   if (metadata === undefined) return null
 
   const state = emptyDaemonState()
+  // A completed conversion can still need recovery until custody applies its result.
+  const filters: Record<StateView, string> = {
+    all: '',
+    recovery: "AND state = 'prepared'",
+    conversions: `AND kind = 'ctf-consolidation'
+      AND (state = 'prepared' OR (state = 'completed' AND NOT EXISTS (
+        SELECT 1 FROM custody_operations c WHERE c.scope_id = target.scope_id
+          AND c.retained_operation_key = target.operation_id AND c.semantic_kind = 'ctf-merge'
+          AND c.wallet_stage = 'ctf-merge' AND c.result_state = 'applied'
+          AND c.reservation_id = target.reservation_id AND c.normalized_mint = target.normalized_mint
+      )))`,
+  }
+  const sql = `SELECT * FROM target_proof_operations target WHERE scope_id = ? ${filters[view ?? 'all']}`
+  for (const raw of database.prepare(sql).iterate(scopeId)) {
+    const operation = decodeProofOperationRow(database, scopeId, raw)
+    state.proofOperations[operation.operationId] = operation
+  }
+  if (view === 'conversions') return state
   for (const raw of database
     .prepare('SELECT * FROM target_wallet_proofs WHERE scope_id = ? ORDER BY proof_id')
     .all(scopeId) as Array<Record<string, unknown>>) {
     state.wallet.proofs.push(decodeWalletProofRow(raw))
   }
-  for (const raw of database
-    .prepare('SELECT * FROM target_proof_operations WHERE scope_id = ?')
-    .all(scopeId) as Array<Record<string, unknown>>) {
-    const operation = decodeProofOperationRow(database, scopeId, raw)
-    const operationId = operation.operationId
-    state.proofOperations[operationId] = operation
-  }
+  if (view === 'recovery') return state
   for (const raw of database
     .prepare('SELECT * FROM daemon_orders WHERE scope_id = ?')
     .all(scopeId) as Array<Record<string, unknown>>) {

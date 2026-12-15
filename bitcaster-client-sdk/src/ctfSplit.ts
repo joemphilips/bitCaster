@@ -266,11 +266,7 @@ export interface CompleteSetMergeInputSelection {
   outputAmountSubunits: number
 }
 
-export function computeGrossCtfInputAmountSubunits(params: {
-  faceAmountSubunits: number
-  keyset: CtfGrossInputPlanningKeyset
-}): number {
-  const { faceAmountSubunits, keyset } = params
+function validateCtfMintInput(faceAmountSubunits: number, keyset: CtfGrossInputPlanningKeyset) {
   if (!Number.isSafeInteger(faceAmountSubunits) || faceAmountSubunits <= 0) {
     throw new Error('faceAmountSubunits must be a positive safe integer')
   }
@@ -280,32 +276,31 @@ export function computeGrossCtfInputAmountSubunits(params: {
   if (!Number.isSafeInteger(keyset.input_fee_ppk) || keyset.input_fee_ppk < 0) {
     throw new Error(`Cashu keyset ${keyset.id} has invalid input_fee_ppk`)
   }
+}
 
-  let grossAmountSubunits = faceAmountSubunits
-  for (let attempt = 0; attempt < 32; attempt += 1) {
-    const feeSubunits = ctfInputFeeForGrossAmount(keyset, grossAmountSubunits)
-    const nextGrossAmountSubunits = faceAmountSubunits + feeSubunits
-    if (nextGrossAmountSubunits === grossAmountSubunits) return grossAmountSubunits
-    grossAmountSubunits = nextGrossAmountSubunits
-  }
-
-  // The fee depends only on the proof count, so an exact gross amount is the face
-  // amount plus the fee of its own proof count. A CTF input holds at most
-  // DURABLE_CUSTODY_INPUT_PROOF_LIMIT_MAX proofs. Test each count once, because a
-  // scan over every subunit blocks the caller for a time that grows with the amount.
-  // The candidates grow with the count, so the first match is the smallest gross amount.
-  for (let proofCount = 1; proofCount <= DURABLE_CUSTODY_INPUT_PROOF_LIMIT_MAX; proofCount += 1) {
-    grossAmountSubunits =
-      faceAmountSubunits + Math.ceil((proofCount * keyset.input_fee_ppk) / 1_000)
-    const feeSubunits = ctfInputFeeForGrossAmount(keyset, grossAmountSubunits)
-    if (grossAmountSubunits - feeSubunits === faceAmountSubunits) {
-      return grossAmountSubunits
+/** A mint can split a power of two into two halves when the default split misses a fee step. */
+export function planCtfMintInput({
+  faceAmountSubunits,
+  keyset,
+}: {
+  faceAmountSubunits: number
+  keyset: CtfGrossInputPlanningKeyset
+}) {
+  validateCtfMintInput(faceAmountSubunits, keyset)
+  for (let count = 1; count <= DURABLE_CUSTODY_INPUT_PROOF_LIMIT_MAX; count++) {
+    const grossAmountSubunits =
+      faceAmountSubunits + Math.ceil((count * keyset.input_fee_ppk) / 1000)
+    if (!Number.isSafeInteger(grossAmountSubunits)) break
+    const denominations = splitAmount(grossAmountSubunits, keyset.keys).map(amountToNumber)
+    while (denominations.length < count) {
+      const index = denominations.findIndex((amount) => Object.hasOwn(keyset.keys, amount / 2))
+      if (index < 0) break
+      const half = denominations[index]! / 2
+      denominations.splice(index, 1, half, half)
     }
+    if (denominations.length === count) return { grossAmountSubunits, denominations }
   }
-
-  throw new Error(
-    `Could not find gross CTF input amount that nets ${faceAmountSubunits} subunits after input fees`,
-  )
+  throw new Error('No exact CTF input split.')
 }
 
 export async function splitRootCompleteSet(
@@ -1507,14 +1502,6 @@ export async function resolveInputFeePpkByProofKeyset(
     result[keysetId] = keyset.input_fee_ppk ?? 0
   }
   return result
-}
-
-function ctfInputFeeForGrossAmount(
-  keyset: CtfGrossInputPlanningKeyset,
-  grossAmountSubunits: number,
-): number {
-  const outputProofCount = splitAmount(Amount.from(grossAmountSubunits), keyset.keys).length
-  return Math.ceil((outputProofCount * keyset.input_fee_ppk) / 1_000)
 }
 
 function validateOutputs(

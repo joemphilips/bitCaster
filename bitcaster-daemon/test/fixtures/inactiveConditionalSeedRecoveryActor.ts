@@ -22,7 +22,7 @@ import {
 } from '@cashu/cashu-ts'
 import {
   CashuMintCtfSplitTransport,
-  computeGrossCtfInputAmountSubunits,
+  planCtfMintInput,
   resolveInputFeePpkByProofKeyset,
   splitCompleteSet,
 } from '../../../bitcaster-client-sdk/src/ctfSplit.ts'
@@ -204,7 +204,7 @@ async function issue(metadata: Metadata): Promise<void> {
   await writeFile(join(inputDirectory, 'public.json'), JSON.stringify(metadata))
   const regular = wallet.keyChain.getKeyset().toMintKeys()!
   assert.equal(regular.input_fee_ppk, 1, 'authentic regular keyset must carry the fixture fee')
-  const grossCollateralMsat = computeGrossCtfInputAmountSubunits({
+  const { grossAmountSubunits: grossCollateralMsat, denominations } = planCtfMintInput({
     faceAmountSubunits: amountMsat,
     keyset: { ...regular, input_fee_ppk: regular.input_fee_ppk! },
   })
@@ -213,7 +213,12 @@ async function issue(metadata: Metadata): Promise<void> {
   stage = 'mint-payment'
   await waitForMintQuote(wallet, quote.quote)
   stage = 'mint-collateral'
-  const collateral = await wallet.mintProofs(grossCollateralMsat, quote.quote)
+  const collateral = await wallet.mintProofs(
+    grossCollateralMsat,
+    quote.quote,
+    { keysetId: regular.id },
+    { type: 'random', denominations },
+  )
   const collateralFee = computeInputFeeSubunitsForProofs(
     collateral,
     await resolveInputFeePpkByProofKeyset(mint, collateral),

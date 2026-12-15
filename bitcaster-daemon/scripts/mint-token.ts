@@ -13,7 +13,7 @@ import {
 } from '@cashu/cashu-ts'
 import {
   CashuMintCtfSplitTransport,
-  computeGrossCtfInputAmountSubunits,
+  planCtfMintInput,
   splitRootCompleteSet,
   type CtfConditionInfo,
   type CtfRootPartitionSelection,
@@ -126,7 +126,7 @@ async function mintRegularProofsForCtfSplit(
   const keyset = await getActiveCollateralKeyset(mint, unit)
   const wallet = new CashuWallet(mint, { unit })
   await wallet.loadMint()
-  const grossAmountSubunits = computeGrossCtfInputAmountSubunits({
+  const { grossAmountSubunits, denominations } = planCtfMintInput({
     faceAmountSubunits,
     keyset: {
       id: keyset.id,
@@ -136,7 +136,12 @@ async function mintRegularProofsForCtfSplit(
   })
   const quote = await wallet.createMintQuote(grossAmountSubunits)
   await waitForPaidQuote(wallet, quote)
-  return wallet.mintProofs(grossAmountSubunits, quote.quote)
+  return wallet.mintProofs(
+    grossAmountSubunits,
+    quote.quote,
+    { keysetId: keyset.id },
+    { type: 'random', denominations },
+  )
 }
 
 type CollateralTokenUnit = 'sat' | 'msat'

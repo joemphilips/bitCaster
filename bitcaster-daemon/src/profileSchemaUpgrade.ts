@@ -235,6 +235,12 @@ export function upgradeOpenProfileDatabase(database: DatabaseSync): 'current' | 
       if (version < 18) for (const sql of ONCHAIN_SCHEMA) database.exec(sql)
       if (version < 19) for (const sql of MELT_SCHEMA) database.exec(sql)
       for (const sql of MELT_FAILURE_ANSWER_SCHEMA) database.exec(sql)
+      // Versions 16 to 19 stored the NUT-02 seconds for proof imports only.
+      database.exec(`UPDATE custody_operations SET keyset_expiry_ms = keyset_expiry_ms * 1000
+        WHERE semantic_kind = 'generic-receive' AND wallet_stage = 'receive'
+          AND request_path = '/internal/custody/completed-proof-import'
+          AND retained_operation_key GLOB 'completed-proof-import:*'
+          AND keyset_expiry_ms IS NOT NULL`)
       database.exec(`PRAGMA user_version = ${FINAL_PROFILE_SCHEMA_VERSION}`)
       validateOpenProfileDatabase(database, getFinalProfileSchemaManifest())
       database.exec('COMMIT')

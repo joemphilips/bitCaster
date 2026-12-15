@@ -360,8 +360,8 @@ shows at most 32 warnings, the earliest first.
 The CLI uses only the wallet data for these warnings. It sends no mint or
 engine request. An order on a condition records the `final_expiry` of each
 keyset of that condition. An operation that uses only one keyset, for example
-a token receive or an order refund, also records it. A keyset that the wallet
-got only from a complete-set split gets no warning. Sell or claim the position
+a token receive or an order refund, also records it. The CLI also warns you
+about keysets from a complete-set split. Sell or claim the position
 before `finalExpiryAt`.
 
 ### Read Wallet Activity

@@ -41,6 +41,7 @@ import {
   SPLIT_COLLATERAL_SQL,
 } from '../src/state.ts'
 import { withDaemonStateSqliteTransaction } from '../src/stateSqlite.ts'
+import { readDaemonConditionalKeysetExpiryWarnings } from '../src/conditionalKeysetExpiryWarnings.ts'
 import { readDaemonWalletBalance } from '../src/walletBalance.ts'
 import {
   deserializeOutputGroups,
@@ -67,7 +68,7 @@ const PROFILE = {
 }
 type Dependencies = Parameters<typeof splitWalletCompleteSet>[0]['deps']
 
-function conditionalKeysets(conditionId: string, outcomes: readonly string[]) {
+function conditionalKeysets(conditionId: string, outcomes: readonly string[], expiry?: number) {
   return Object.fromEntries(
     outcomes.map((outcome) => [
       outcome,
@@ -75,6 +76,7 @@ function conditionalKeysets(conditionId: string, outcomes: readonly string[]) {
         keys: KEYS,
         unit: 'msat',
         input_fee_ppk: 1,
+        final_expiry: expiry,
         conditionId,
         outcomeCollectionId: deriveRootCtfOutcomeCollectionId({
           conditionId,
@@ -106,14 +108,16 @@ function signOutput(output: OutputData, keys: MintKeys): Proof {
  * arrives as one n msat proof after the 1 msat receive fee. The mint answers
  * one CTF convert, and a test can lose the answer after the effect.
  */
-async function fixture(options: { tokens?: number[][]; outcomes?: string[] } = {}) {
+async function fixture(
+  options: { tokens?: number[][]; outcomes?: string[]; expiry?: number } = {},
+) {
   const outcomes = options.outcomes ?? ['A', 'B']
   const eventId = `split-${outcomes.join('-')}`
   // The oracle can attest the first outcome after the split.
   const oracle = attestableCtfConditionFixture({ outcomes, eventId, winner: outcomes[0]! })
   const registration = oracle.registration
   const conditionId = registration.condition_id
-  const partition = conditionalKeysets(conditionId, outcomes)
+  const partition = conditionalKeysets(conditionId, outcomes, options.expiry)
   const f = await serviceFixture({ defaultWallet: true, largeDenominations: true, inputFeePpk: 1 })
   try {
     const mint = f.deps.createCashuMint!(MINT)
@@ -122,9 +126,16 @@ async function fixture(options: { tokens?: number[][]; outcomes?: string[] } = {
     )!
     const keysById = new Map<string, MintKeys>([
       [regular.id, regular as MintKeys],
-      ...Object.values(partition).map(
-        (id) => [id, { id, unit: 'msat', input_fee_ppk: 1, keys: KEYS } as MintKeys] as const,
-      ),
+      ...Object.values(partition).map((id) => {
+        const keys = {
+          id,
+          unit: 'msat',
+          input_fee_ppk: 1,
+          keys: KEYS,
+          final_expiry: options.expiry,
+        }
+        return [id, keys as MintKeys] as const
+      }),
     ])
     for (const [index, amounts] of (options.tokens ?? [[128, 1]]).entries()) {
       const prepared = await prepareRegularWalletReceive({
@@ -187,7 +198,7 @@ async function fixture(options: { tokens?: number[][]; outcomes?: string[] } = {
             unit: 'msat',
             keys: KEYS,
             inputFeePpk: 1,
-            finalExpiry: null,
+            finalExpiry: keysById.get(id)?.final_expiry ?? null,
             identity:
               outcome === undefined
                 ? { kind: 'regular' as const }
@@ -686,6 +697,22 @@ test('recovery does not admit again a split output that a later send spent', asy
   }
 })
 
+test('a split alone supplies the local expiry of each held outcome keyset', async () => {
+  const expiry = Math.floor(Date.now() / 1000) + 86400
+  const f = await fixture({ expiry })
+  try {
+    await f.split()
+    const warnings = await readDaemonConditionalKeysetExpiryWarnings(f.directory, Date.now())
+    assert.deepEqual(
+      warnings.map((w) => w.keysetId).sort(),
+      Object.values(conditionalKeysets(f.conditionId, ['A', 'B'], expiry)).sort(),
+    )
+    for (const w of warnings) assert.equal(Date.parse(w.finalExpiryAt), expiry * 1000)
+  } finally {
+    await f.close()
+  }
+})
+
 test('recovery skips a completed split without a read of its custody artifacts', async () => {
   const f = await fixture()
   try {
@@ -709,7 +736,7 @@ test('recovery skips a completed split without a read of its custody artifacts',
   }
 })
 
-test('one fenced read checks every finished split of a recovery pass', async () => {
+test('a recovery pass skips applied splits before loading operations or their artifacts', async () => {
   const f = await fixture({
     tokens: [
       [128, 1],
@@ -720,8 +747,10 @@ test('one fenced read checks every finished split of a recovery pass', async () 
   try {
     for (const id of ['first', 'second', 'third']) await f.split(100, id)
     const prepare = DatabaseSync.prototype.prepare
+    let historyReads = 0
     let fenceReads = 0
     DatabaseSync.prototype.prepare = function (this: DatabaseSync, sql: string) {
+      if (sql.includes('SELECT encoding, body FROM custody_artifacts')) historyReads++
       if (sql.includes('FROM custody_scope_state WHERE scope_id = ?')) fenceReads += 1
       return prepare.call(this, sql)
     } as typeof prepare
@@ -730,8 +759,8 @@ test('one fenced read checks every finished split of a recovery pass', async () 
     } finally {
       DatabaseSync.prototype.prepare = prepare
     }
-    // The cost of a pass does not grow with the count of finished splits.
-    assert.equal(fenceReads, 1)
+    assert.equal(fenceReads, 0)
+    assert.equal(historyReads, 0)
   } finally {
     await f.close()
   }
