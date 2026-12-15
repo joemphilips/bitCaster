@@ -399,6 +399,15 @@ describe("on-chain withdrawal view", () => {
     expect(h.onPaid).toHaveBeenCalledWith(AMOUNT_MSAT);
   });
 
+  it("shows tab contention without retrying the payment", async () => {
+    const h = harness();
+    await h.confirm();
+    await h.rejectWithdraw(new Error("custody scope is already owned"));
+    expect(screen.getByRole("status")).toHaveTextContent("Another tab");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(h.calls.withdraw).toHaveLength(1);
+  });
+
   it("keeps the confirmation and states the error when the withdrawal does not start", async () => {
     const h = harness();
     await h.confirm();

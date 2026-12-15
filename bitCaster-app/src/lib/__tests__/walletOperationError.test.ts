@@ -13,6 +13,12 @@ const en = i18n.getFixedT("en");
 const ja = i18n.getFixedT("ja");
 
 describe("walletOperationErrorMessage", () => {
+  it("translates the custody owner refusal without reporting an operation failure", () => {
+    const refusal = new Error("custody scope is already owned");
+    expect(walletOperationErrorMessage(refusal, en)).toContain("Another tab");
+    expect(walletOperationErrorMessage(refusal, ja)).toContain("別のタブ");
+  });
+
   it("never shows the raw text of an internal error", () => {
     const internal = new Error("Withdrawal balance is insufficient in the active V2 msat keyset");
     vi.spyOn(console, "warn").mockImplementation(() => undefined);

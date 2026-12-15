@@ -95,6 +95,7 @@
       "gapLimit": "Missing funds? Use {{command}}."
     },
     "operationFailed": "The wallet operation could not start. Try again.",
+    "tabContention": "Another tab is using the wallet or just closed. Wait a moment and try again.",
     "operationTooLarge": "This operation needs too many of your proofs. Nothing was sent.",
     "unavailable": "The active wallet is unavailable.",
     "clipboardDenied": "The browser blocked clipboard access. Paste into the field instead.",
