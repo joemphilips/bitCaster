@@ -7,7 +7,12 @@ import {
   type AssetMonitoringPortfolioResponse,
 } from "@bitcaster/client-sdk/assetMonitoring";
 import { createBrowserCustodyProofRow } from "@/stores/durable-custody-db";
-import { db } from "@/stores/proof-db";
+import {
+  db,
+  DURABLE_ONCHAIN_MINT_QUOTE_OPERATION_METADATA_KEY,
+  markProofOperationCompleted,
+  prepareProofOperation,
+} from "@/stores/proof-db";
 import { usePortfolioState } from "../usePortfolioState";
 
 const mocks = vi.hoisted(() => ({
@@ -196,6 +201,47 @@ afterEach(async () => {
   vi.restoreAllMocks();
   db.close();
   await db.delete();
+});
+
+it("adds each on-chain credit once to open Activity and rebuilds it on remount", async () => {
+  mocks.getPortfolio.mockResolvedValue(readyPortfolio(0, []));
+  const credit = async (operationId: string) => {
+    await prepareProofOperation(
+      {
+        operationId,
+        kind: "wallet-mint",
+        mintUrl,
+        inputs: [],
+        outputs: {},
+        metadata: {
+          unit: "msat",
+          [DURABLE_ONCHAIN_MINT_QUOTE_OPERATION_METADATA_KEY]: "b".repeat(64),
+        },
+      },
+      db,
+    );
+    await markProofOperationCompleted(
+      operationId,
+      {
+        receive: [{ id: "keyset", amount: Amount.from(3000), secret: operationId, C: "point" }],
+      },
+      db,
+    );
+  };
+  await credit("first");
+  const view = renderHook(() => usePortfolioState());
+  await waitFor(() =>
+    expect(view.result.current.activity).toMatchObject([
+      { type: "deposit", onchain: true, walletId, amountSubunits: 3000 },
+    ]),
+  );
+  await act(() => credit("second"));
+  await waitFor(() => expect(view.result.current.activity).toHaveLength(2));
+  const rows = view.result.current.activity;
+  view.unmount();
+  const reopened = renderHook(() => usePortfolioState());
+  await waitFor(() => expect(reopened.result.current.activity).toEqual(rows));
+  expect(mocks.activity.items).toEqual([]);
 });
 
 describe("Portfolio lifecycle catalogue refresh", () => {

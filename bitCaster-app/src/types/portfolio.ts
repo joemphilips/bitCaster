@@ -179,6 +179,7 @@ import type { ActivityItem as RecordedActivityItem } from "@bitcaster/client-sdk
 
 /** Catalogue display metadata. Never persist this projection as activity facts. */
 export interface ActivityDisplayItem extends RecordedActivityItem {
+  onchain?: boolean;
   activityMarket?: { title: string | null; outcomes: readonly string[] };
 }
 

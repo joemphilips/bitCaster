@@ -178,12 +178,14 @@ export function ActivityFeed({ activity }: ActivityFeedProps) {
               maximumFractionDigits: shareFractionDigits(item.tradeDetails.divisibility),
             }).format(item.tradeDetails.faceAmountSubunits / item.tradeDetails.divisibility)
           : null;
-        const date = new Date(item.date).toLocaleDateString(i18n.language, {
-          month: "short",
-          day: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-        });
+        const date =
+          item.date &&
+          new Date(item.date).toLocaleDateString(i18n.language, {
+            month: "short",
+            day: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          });
 
         return (
           <article
@@ -200,7 +202,13 @@ export function ActivityFeed({ activity }: ActivityFeedProps) {
             {/* Description */}
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium text-slate-900 dark:text-white">
-                {t(item.claimRecovery ? "activityClaimRecovery.label" : config.labelKey)}
+                {t(
+                  item.onchain
+                    ? `activityType.onchain_${item.type}`
+                    : item.claimRecovery
+                      ? "activityClaimRecovery.label"
+                      : config.labelKey,
+                )}
               </p>
               {item.claimRecovery && (
                 <p className="text-xs text-slate-500 dark:text-slate-400 break-words">
@@ -252,7 +260,7 @@ export function ActivityFeed({ activity }: ActivityFeedProps) {
                 </p>
               )}
               <div className="flex flex-wrap items-center gap-1 mt-0.5 sm:justify-end">
-                <span className="text-xs text-slate-400 dark:text-slate-500">{date}</span>
+                {date && <span className="text-xs text-slate-400 dark:text-slate-500">{date}</span>}
                 <span
                   className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${STATUS_BADGES[item.status]}`}
                 >

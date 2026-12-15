@@ -598,6 +598,8 @@
     "followedUsers": "フォロー中"
   },
   "activityType": {
+    "onchain_deposit": "オンチェーン入金",
+    "onchain_withdrawal": "オンチェーン出金",
     "deposit": "入金",
     "withdrawal": "出金",
     "buy": "買い",
