@@ -89,6 +89,17 @@ test('keeps only bitCaster markets from a catalogue page and reads every state',
   assert.deepEqual(requests[0]!.init?.headers, { Accept: 'application/json' })
 })
 
+test('identifies a failed engine catalogue read without echoing the response', async () => {
+  await assert.rejects(
+    readSeedRestoreCataloguePage({
+      engineBaseUrl: 'https://engine.example',
+      fetchImpl: async () => new Response('unavailable', { status: 503 }),
+      cursor: null,
+    }),
+    { name: 'EngineReadHttpError', message: 'market catalogue read failed with HTTP 503' },
+  )
+})
+
 test('rejects a catalogue entry that is not a bitCaster market', () => {
   assert.equal(seedRestoreMarketFromCatalogueEntry(null), null)
   assert.equal(seedRestoreMarketFromCatalogueEntry({ conditionId: CONDITION }), null)

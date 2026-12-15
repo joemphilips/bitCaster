@@ -11,6 +11,7 @@ import {
   decodeSettlementGroupStateChangedDelta,
   decodeSubmitOrderResponse,
   EngineClientError,
+  EngineReadHttpError,
   DURABLE_RECIPIENT_DELIVERY_RESPONSE_BYTES_MAX,
   classifyOrderSubmissionFailure,
   SETTLEMENT_CAPABILITY_RESULT_ERROR_RESPONSE_BYTES_MAX,
@@ -171,10 +172,14 @@ test('BitcasterEngineClient.getMarketRegistration maps only 404 to absence', asy
     baseUrl: 'https://engine.example',
     fetchImpl: async () => new Response('unavailable', { status: 503 }),
   })
-  await assert.rejects(
-    unavailable.getMarketRegistration('condition-1'),
-    (error: unknown) => error instanceof EngineClientError && error.status === 503,
-  )
+  await assert.rejects(unavailable.getMarketRegistration('condition-1'), (error: unknown) => {
+    assert.ok(error instanceof EngineClientError)
+    assert.ok(error instanceof EngineReadHttpError)
+    assert.equal(error.name, 'EngineReadHttpError')
+    assert.equal(error.status, 503)
+    assert.equal(error.message, 'Engine request failed: 503 unavailable')
+    return true
+  })
 })
 
 test('BitcasterEngineClient.getCreatorMarkets reads the public creator rollup anonymously', async () => {
@@ -879,10 +884,11 @@ test('BitcasterEngineClient discards coded delivery problems without retrying', 
       await assert.rejects(
         () => client.getDurableRecipientDeliveryStatus(submission.deliveryId),
         (error: unknown) => {
-          assert.equal(
-            String(error),
-            `Error: durable recipient delivery request failed: HTTP ${status}`,
-          )
+          assert.ok(error instanceof EngineClientError)
+          assert.equal(error.name, 'EngineReadHttpError')
+          assert.equal(error.status, status)
+          assert.equal(error.detail, '')
+          assert.equal(error.message, `durable recipient delivery request failed: HTTP ${status}`)
           return true
         },
       )
@@ -1795,10 +1801,10 @@ test('BitcasterEngineClient bounds and cancels oversized settlement-result error
     },
   })
 
-  await assert.rejects(
-    () => client.getSettlementCapabilityResultByOperation('operation-1'),
-    /Engine request failed: 503/,
-  )
+  await assert.rejects(() => client.getSettlementCapabilityResultByOperation('operation-1'), {
+    name: 'EngineReadHttpError',
+    message: 'Engine request failed: 503',
+  })
   assert.equal(cancelled, true)
   assert.equal(textCalls, 0)
 })
@@ -2083,6 +2089,7 @@ test('submitOrder preserves error classification through coded Problem Details',
         }),
       (error: unknown) => {
         assert.ok(error instanceof EngineClientError)
+        assert.equal(error.name, 'EngineClientError')
         assert.equal(error.status, status)
         assert.equal(error.code, code)
         assert.equal(error.problemDetail, detail)
