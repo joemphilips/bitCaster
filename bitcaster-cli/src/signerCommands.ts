@@ -9,6 +9,7 @@ interface SignerCommandContext {
 }
 
 interface ProfileOptions {
+  readonly oracle?: string
   readonly name?: string
   readonly displayName?: string
   readonly about?: string
@@ -24,6 +25,10 @@ export function registerSignerCommands(program: Command, context: SignerCommandC
     .description(
       'Read public profile metadata from selected relays. No stored cache for reads. Edit supplied fields and retain acknowledged edits.',
     )
+    .option(
+      '--oracle <key>',
+      'Read the oracle profile by hex or npub / オラクルの公開鍵（16進数またはnpub）でプロフィールを表示',
+    )
     .option('--name <text>', 'Set the canonical name; an empty string clears it')
     .option('--display-name <text>', 'Set display_name; an empty string clears it')
     .option('--about <text>', 'Set the description; an empty string clears it')
@@ -38,6 +43,21 @@ export function registerSignerCommands(program: Command, context: SignerCommandC
           picture: options.picture,
         }).filter(([, value]) => value !== undefined),
       )
+      if (options.oracle !== undefined) {
+        if (Object.keys(patch).length)
+          throw new Error('--oracle is read-only. / --oracle では編集できません。')
+        const { parseNostrPublicKey } =
+          await import('@bitcaster-market/client-sdk/nostrProfilePage')
+        const oraclePubkey = parseNostrPublicKey(options.oracle)
+        if (!oraclePubkey)
+          throw new Error(
+            'Use a public key in hex or npub form. / 公開鍵を16進数またはnpubで指定してください。',
+          )
+        if (context.isDryRun()) return printDryRun('signer.profile', { oraclePubkey })
+        const { readNativeOracleProfile } =
+          await import('@bitcaster-market/daemon/nativeSignerProfile')
+        return print(await readNativeOracleProfile(oraclePubkey))
+      }
       if (Object.keys(patch).length === 0) {
         if (context.isDryRun()) return printDryRun('signer.profile')
         const { readNativeSignerProfile } =

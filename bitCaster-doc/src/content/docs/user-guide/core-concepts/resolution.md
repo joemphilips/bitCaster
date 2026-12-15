@@ -9,15 +9,21 @@ When an event is over, the market's **oracle** signs the result. The mint checks
 
 ## Who decides
 
-The oracle does, and nobody else. Every market names its oracle before you trade, and the oracle can never be changed afterwards. Today the person who creates a market is also its oracle.
+The oracle decides the result. Each market has a fixed oracle before trading starts. The market creator and the oracle can use different keys.
 
 bitCaster reuses the oracle model of [Discreet Log Contracts (DLC)](https://www.dci.mit.edu/projects/discreet-log-contracts). The oracle announces an event in advance and signs exactly one result later. If it ever signs two different results for the same event, the mathematics exposes its private key.
 
-A valid signature tells you who reported the result. It does not tell you that the result is true. bitCaster gives oracles no trust score, so the judgment is yours.
+Without the oracle's public key, you cannot check the outcome signature.
+A valid signature shows which outcome the oracle key signed.
+It does not prove who controls the key or whether the outcome is correct.
+bitCaster gives oracles no trust score. You decide which oracles to trust.
 
 ### Check the oracle profile
 
-Select the oracle in the market header to open its profile page. You will see its Nostr profile, the markets it has created, and its recent notes. A long history and real followers are good signs, although they prove nothing by themselves.
+The market header shows **Identity unknown** when the oracle has no Nostr profile.
+Select the oracle in the header to open its profile page.
+The page shows two lists. One lists markets that use this key as the oracle. The other lists markets that this key registered.
+You can also check the Nostr profile and recent notes when available.
 
 Opening a profile asks your Nostr relays about that key. An optional profile indexer run by Primal adds the follower count. To stop that extra request, turn off **Profile indexer** in the Nostr settings.
 
@@ -27,7 +33,7 @@ Deciding what counts as the "correct answer" is known as the [oracle problem](ht
 
 We think that hides the problem instead of solving it. Responsibility is spread across a governance process. Anyone who gathers enough voting power can steer a result. And beneath the vote sits one more layer, the stakers of the chain itself, whom most traders never think about.
 
-bitCaster takes the opposite stance and makes it obvious who is responsible. The oracle is one named key. What it loses by lying depends on who it is: its reputation, its key, perhaps a contract. But you always know who signed, and what they said.
+In bitCaster, one oracle key signs the result for each market.
 
 ## From close to payout
 

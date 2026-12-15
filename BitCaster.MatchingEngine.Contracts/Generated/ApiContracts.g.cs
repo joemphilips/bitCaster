@@ -4569,7 +4569,7 @@ namespace BitCaster.MatchingEngine.Contracts
         public string? CreatorPubkey { get; }
 
         /// <summary>
-        /// X-only public key (64-char lowercase hex) that signed the oracle announcement selected at registration. Only this key can attest the outcome. It can differ from creatorPubkey. Null when the market has no recorded announcement signer.
+        /// X-only public key (64-char lowercase hex) that signed the oracle announcement selected at registration. It can differ from creatorPubkey. A valid attestation for this announcement shows which outcome the key signed. It does not prove the outcome is correct. Null when the signer is unknown. In that case the catalogue does not identify the attestation key.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("oraclePubkey")]

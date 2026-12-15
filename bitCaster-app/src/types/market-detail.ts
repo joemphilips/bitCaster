@@ -183,9 +183,8 @@ interface BaseMarketDetail {
   mint?: MarketMintInfo;
   creator: MarketCreator;
   /**
-   * The key that signed the registered oracle announcement. Only this key can
-   * attest the outcome, and it can differ from the creator. Absent when the
-   * engine has no recorded signer.
+   * The announcement signer can differ from the creator. Without this key,
+   * the catalogue does not identify the signer of an outcome.
    */
   oraclePubkey?: string;
   outcomes?: Outcome[];

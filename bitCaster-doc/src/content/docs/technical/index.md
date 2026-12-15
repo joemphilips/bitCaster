@@ -208,6 +208,7 @@ bitcaster-cli signer disconnect --expected-revision <revision>
 bitcaster-cli signer connect --expected-revision <revision>
 bitcaster-cli signer export --output-file ./new-nostr-backup.txt
 bitcaster-cli signer profile
+bitcaster-cli signer profile --oracle <hex-or-npub>
 ```
 
 Do not put private keys or passwords in command arguments.
@@ -216,11 +217,15 @@ Normal output contains public status, not the private key.
 Stop the daemon before you connect or disconnect the signer. Use the revision from `signer show`.
 Each profile keeps one signer and one wallet seed. Use a different `--datadir` for another account.
 
-`signer show` works offline. With no edit flags, `signer profile` refreshes public
-metadata from the selected signer's configured relays. It does not return a cached profile.
+`signer show` works offline. Configure a relay before you read a profile.
+Use `signer profile` without flags to read the connected signer's public profile.
+The CLI reads the profile from the selected relays on each request.
 There is no separate `signer refresh` command.
-Connect a disconnected signer and configure a relay before reading a profile.
 No profile found is a valid result. A profile name is not proof of identity.
+
+Use `signer profile --oracle <hex-or-npub>` to read an oracle's public profile from the selected relays.
+Specify the oracle public key as 64 hexadecimal characters or an `npub`.
+This option is read-only. The CLI rejects edit flags with `--oracle`.
 
 Use optional profile flags to edit public kind-0 metadata:
 

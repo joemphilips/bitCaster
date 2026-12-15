@@ -646,6 +646,16 @@ describe("getMarkets (engine catalogue proxy wiring)", () => {
     expect(lastCallUrl()).toContain("state=All");
   });
 
+  it("requests only the oracle's markets and rejects unrelated results from older servers", async () => {
+    const oraclePubkey = "cd".repeat(32);
+    const result = await getMarkets({ oraclePubkey, state: "All" });
+    expect(lastCallUrl()).toContain(`oracle_pubkey=${oraclePubkey}`);
+    expect(lastCallUrl()).not.toContain("creator_pubkey");
+    expect(result.markets).toHaveLength(0);
+    fetchMock.mockResolvedValueOnce(makeResponse({ ...yesNoEntry, oraclePubkey }));
+    expect((await getMarkets({ oraclePubkey })).markets).toHaveLength(1);
+  });
+
   it("forwards normalized search text as ?search=", async () => {
     await getMarkets({ search: "  bitcoin oracle  " });
     expect(lastCallUrl()).toContain("search=bitcoin+oracle");

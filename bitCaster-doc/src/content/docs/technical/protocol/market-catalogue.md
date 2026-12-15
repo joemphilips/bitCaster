@@ -19,7 +19,15 @@ The catalogue exposes lifetime/display metrics for market cards and discovery pa
 
 The response also includes `volume24hSubunits` and `volume30dSubunits` for rolling-volume views and sorting. Use `volumeLifetimeSubunits`, `ammBotBudgetSubunits`, and `traderCount` to show Volume, Total funding, and Traders. `liquiditySubunits` summarizes resting orders. Do not label it as Total funding.
 
-Each entry also has a nullable `creatorPubkey` and a nullable `oraclePubkey`. `creatorPubkey` is the Nostr key that registered the market. `oraclePubkey` is the x-only public key that signed the oracle announcement that the market uses. Only that key can attest the outcome. The two keys can be different. The market page shows `oraclePubkey` as the oracle, and the oracle link opens the profile page of that key.
+Each entry includes `creatorPubkey` and `oraclePubkey`. Either field can be null.
+`creatorPubkey` is the Nostr public key of the market creator.
+`oraclePubkey` is the x-only public key that verifies the signature on the oracle announcement.
+The two keys can differ. The oracle link opens the profile for `oraclePubkey`.
+
+Use the optional `oracle_pubkey` query parameter to select markets with a matching `oraclePubkey`.
+Use `creator_pubkey` to select markets with a matching `creatorPubkey`.
+Specify each key as 64 lowercase hexadecimal characters.
+If you supply both parameters, the catalogue returns only markets that match both filters.
 
 ## Registration lookup for creation recovery
 

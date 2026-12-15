@@ -19,7 +19,15 @@ sidebar:
 
 レスポンスには、ローリング出来高やソート用の `volume24hSubunits` と `volume30dSubunits` も含まれます。Volume、資金提供総額、Traders の表示には、`volumeLifetimeSubunits`、`ammBotBudgetSubunits`、`traderCount` を使ってください。`liquiditySubunits` は残存注文のサマリです。資金提供総額として表示しないでください。
 
-各項目には、null の場合がある `creatorPubkey` と `oraclePubkey` も含まれます。`creatorPubkey` はマーケットを登録したNostr鍵です。`oraclePubkey` は、そのマーケットが使うオラクルのアナウンスメントに署名したx-only公開鍵です。結果をアテストできるのはこの鍵だけです。2つの鍵は異なる場合があります。マーケットページはオラクルとして `oraclePubkey` を表示し、オラクルのリンクはその鍵のプロフィールページを開きます。
+各項目には `creatorPubkey` と `oraclePubkey` が含まれます。どちらも null の場合があります。
+`creatorPubkey` はマーケット作成者の Nostr 公開鍵です。
+`oraclePubkey` はオラクルのアナウンスメントの署名を検証するための x-only 公開鍵です。
+この 2 つの鍵は異なる場合があります。オラクルのリンクを開くと、`oraclePubkey` のプロフィールが表示されます。
+
+任意のクエリパラメーター `oracle_pubkey` で、`oraclePubkey` が一致するマーケットを選択します。
+`creator_pubkey` で、`creatorPubkey` が一致するマーケットを選択します。
+各公開鍵は 64 桁の 16 進数で指定してください。英字には小文字を使ってください。
+両方を指定すると、カタログは両方の条件に一致するマーケットだけを返します。
 
 ## 作成結果を確認する登録情報の読み取り
 

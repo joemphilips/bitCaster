@@ -53,6 +53,13 @@ export async function readNativeSignerProfile(
   return { signer, ...result }
 }
 
+export async function readNativeOracleProfile(
+  oraclePubkey: string,
+): Promise<NostrProfileReadResult> {
+  const config = readNativeConfig()
+  return readNostrProfile(oraclePubkey, config.config.daemon.nostrRelays, nativeProfileQuery({}))
+}
+
 function nativeProfileQuery(
   options: Pick<NativeNostrRelayOptions, 'websocketImplementation' | 'signal' | 'connectTimeoutMs'>,
   beforeSend?: () => Promise<void>,
