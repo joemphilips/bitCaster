@@ -1,4 +1,4 @@
-import { Mint as CashuMint, splitAmount, type Proof } from "@cashu/cashu-ts";
+import { Mint as CashuMint, type Proof } from "@cashu/cashu-ts";
 import type { SubmitOrderComment, SubmitOrderResponse } from "@bitcaster/client-sdk/engineClient";
 import {
   loadCtfRangeMintMetadata,
@@ -190,10 +190,11 @@ export async function previewBrowserCtfRangeOrderFees(input: {
       const plan = await loadBrowserRangeConsolidationPlan(
         preparation,
         scopeId,
+        maxOutputs,
         selection.offeredCandidates,
       );
       if (plan.kind !== "ready") throw rangeSourcePlanError(plan.kind);
-      return browserBoundedFeeFacts(preparation, plan, maxOutputs);
+      return browserBoundedFeeFacts(preparation, plan);
     }
     default:
       return assertNever(selection);
@@ -480,7 +481,8 @@ async function recoverRangeSourcePlan(
 ): Promise<ReadyRangeSourcePlan> {
   const recovery = await classifyBrowserFundedPlan({
     asset: rangeSourceAsset(input.preparation),
-    loadPlan: () => loadBrowserRangeConsolidationPlan(input.preparation, input.scopeId),
+    loadPlan: () =>
+      loadBrowserRangeConsolidationPlan(input.preparation, input.scopeId, input.maxOutputs),
     isCurrentProfile: () => activeBrowserWalletScopeId() === input.scopeId,
   });
   switch (recovery.kind) {
@@ -513,13 +515,19 @@ function readyRangeSourcePlan(
   throw rangeSourcePlanError(plan.kind);
 }
 
-function rangeSourcePlanError(kind: "insufficient" | "not-reducible" | "round-limit") {
+type RangeSourcePlanRefusal = Exclude<
+  Awaited<ReturnType<typeof loadBrowserRangeConsolidationPlan>>["kind"],
+  "ready"
+>;
+
+function rangeSourcePlanError(kind: RangeSourcePlanRefusal) {
   switch (kind) {
     case "insufficient":
       // Consolidation and funded recovery read only the offered asset.
       return insufficientSourceError("offered");
     case "not-reducible":
     case "round-limit":
+    case "output-limit":
       return new BrowserCtfRangeOrderError(
         "source-preparation-failed",
         consolidationPlanMessage(kind),
@@ -566,7 +574,7 @@ async function executeConsolidationRounds(
     });
     committedFeeSubunits = (BigInt(committedFeeSubunits) + BigInt(plannedRound.fee)).toString();
     current = readyRangeSourcePlan(
-      await loadBrowserRangeConsolidationPlan(input.preparation, input.scopeId),
+      await loadBrowserRangeConsolidationPlan(input.preparation, input.scopeId, input.maxOutputs),
     );
     round += 1;
   }
@@ -595,7 +603,6 @@ async function executeConsolidationRounds(
 function assertApprovedConsolidationFee(
   input: {
     readonly preparation: PersistedCtfRangeOrderPreparation;
-    readonly maxOutputs: number;
     readonly consentedFeeFacts: CtfRangeOrderFeeFacts;
   },
   committedFeeSubunits: string,
@@ -604,7 +611,7 @@ function assertApprovedConsolidationFee(
   assertApprovedFeeFacts(
     input,
     committedFeeSubunits,
-    browserBoundedFeeFacts(input.preparation, plan, input.maxOutputs),
+    browserBoundedFeeFacts(input.preparation, plan),
   );
 }
 
@@ -657,35 +664,17 @@ function browserFeeFacts(
   });
 }
 
+/** Both fees come from the one SDK plan, which already holds the mint limits. */
 function browserBoundedFeeFacts(
   preparation: PersistedCtfRangeOrderPreparation,
   plan: ReadyRangeSourcePlan,
-  maxOutputs: number,
 ): CtfRangeOrderFeeFacts {
-  if (plan.consolidationRounds.some((round) => round.outputs.length > maxOutputs)) {
-    throw new BrowserCtfRangeOrderError(
-      "source-preparation-failed",
-      "The selected consolidation exceeds the mint output limit.",
-    );
-  }
   const authorization = planPersistedCtfRangeOrderAuthorization(preparation);
-  const selectedTotal = plan.selectedInputs.reduce((total, amount) => total + BigInt(amount), 0n);
-  const sourceFee = BigInt(requireFeeAmount(plan.sourceFee, "source preparation fee"));
-  const changeAmount = selectedTotal - BigInt(authorization.inputAmount) - sourceFee;
-  if (changeAmount < 0n) throw new Error("bounded source selection is underfunded");
-  const changeOutputCount =
-    changeAmount === 0n ? 0 : splitAmount(changeAmount, { ...preparation.offerKeyset.keys }).length;
-  if (authorization.authorizationAmounts.length + changeOutputCount > maxOutputs) {
-    throw new BrowserCtfRangeOrderError(
-      "source-preparation-failed",
-      "The selected source exceeds the mint output limit.",
-    );
-  }
   const sourceMode: CtfRangeSourceMode =
     preparation.side === "Buy" ? "wallet-send" : "conditional-keyset-swap";
   return {
     settlementInputFeeSubunits: authorization.participantFeeAllocationUpperBound,
-    sourcePreparationFeeSubunits: sourceFee.toString(),
+    sourcePreparationFeeSubunits: requireFeeAmount(plan.sourceFee, "source preparation fee"),
     consolidationFeeSubunits: requireFeeAmount(plan.consolidationFee, "consolidation fee"),
     settlementAsset: { kind: "regular", unit: "msat" },
     sourcePreparationAsset: browserPreparationAsset(preparation),
@@ -904,6 +893,7 @@ function loadCachedAdmissionPolicy(
 async function loadBrowserRangeConsolidationPlan(
   preparation: PersistedCtfRangeOrderPreparation,
   scopeId: string,
+  maxOutputs: number,
   candidates?: readonly Proof[],
 ) {
   const proofs =
@@ -919,6 +909,7 @@ async function loadBrowserRangeConsolidationPlan(
     preparation,
     inventory,
     maxRounds: BROWSER_CONSOLIDATION_ROUNDS_MAX,
+    maxOutputs,
   });
 }
 
@@ -1065,7 +1056,7 @@ function assertNever(value: never): never {
   throw new Error(`Unsupported browser range source variant: ${String(value)}`);
 }
 
-function consolidationPlanMessage(kind: "insufficient" | "not-reducible" | "round-limit"): string {
+function consolidationPlanMessage(kind: RangeSourcePlanRefusal): string {
   switch (kind) {
     case "insufficient":
       return "The wallet does not have enough exact funds for this order.";
@@ -1073,6 +1064,8 @@ function consolidationPlanMessage(kind: "insufficient" | "not-reducible" | "roun
       return "The wallet proofs cannot be reduced under the mint input limit.";
     case "round-limit":
       return "The wallet proof consolidation exceeded its safe round limit.";
+    case "output-limit":
+      return "The selected source exceeds the mint output limit.";
   }
 }
 

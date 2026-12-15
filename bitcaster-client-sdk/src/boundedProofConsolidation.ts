@@ -91,6 +91,26 @@ export function planBoundedProofConsolidation(input: {
   }
 }
 
+/** The largest amounts, at most `limit`, that the inventory holds after the rounds. */
+export function largestProofAmountsAfterRounds(input: {
+  readonly inventory: readonly ProofAmountCount[]
+  readonly rounds: readonly ProofConsolidationRound[]
+  readonly limit: number
+}): string[] {
+  const inventory = inventoryCounts(input.inventory)
+  for (const round of input.rounds) {
+    removeAmounts(
+      inventory,
+      round.inputs.map((amount) => positiveBigInt(amount, 'round input')),
+    )
+    addAmounts(
+      inventory,
+      round.outputs.map((amount) => positiveBigInt(amount, 'round output')),
+    )
+  }
+  return takeLargest(inventory, input.limit).map(String)
+}
+
 function findSufficientPrefix(
   selected: readonly bigint[],
   target: bigint,

@@ -661,6 +661,53 @@ describe("submitBrowserCtfRangeOrder", () => {
     });
   });
 
+  it("does not start a consolidation whose final source exceeds the authenticated output bound", async () => {
+    const actualSourceOperation = await vi.importActual<
+      typeof import("@bitcaster/client-sdk/ctfRangeSourceOperation")
+    >("@bitcaster/client-sdk/ctfRangeSourceOperation");
+    const conditionId = "condition-final-output-bound";
+    // 112 share proofs of 9 msat need 112 inputs. One round of 64 makes 575 msat in 7
+    // outputs. The source then spends 53 inputs and keeps 3 msat in 2 outputs: 8 outputs with
+    // the 6 of the authorization. The mint signs 7.
+    const maxOutputs = ONE_SHARE_SELL_AUTHORIZATION_OUTPUTS + 1;
+    const held = Array.from({ length: 112 }, (_, index) => ({
+      id: "conditional-keyset",
+      amount: 9,
+      secret: `held-fragment-${String(index).padStart(3, "0")}`,
+      C: `held-C-${index}`,
+    }));
+    const cash = { id: "regular-keyset", amount: 2, secret: "fee-cash", C: "cash-C" };
+    mocks.loadMintMetadata.mockResolvedValue({ maxOutputs, observation: {} });
+    mocks.planConsolidation.mockImplementation(
+      actualSourceOperation.planCtfRangeSourceConsolidation,
+    );
+    mocks.getBoundedCanonicalRangeProofsForKeyset.mockImplementation((_mintUrl, { keysetId }) =>
+      keysetId === "conditional-keyset" ? held : [cash],
+    );
+
+    await expect(
+      previewBrowserCtfRangeOrderFees({
+        market: market(conditionId),
+        ticket: sellTicket(conditionId),
+        mintUrl: "https://mint.example",
+      }),
+    ).rejects.toMatchObject({ code: "source-preparation-failed" });
+    await expect(
+      submitSellOrder(
+        "client-final-output-bound",
+        feeFacts("Sell", {
+          source: "1",
+          consolidation: "1",
+          sourceMode: "conditional-keyset-swap",
+        }),
+        conditionId,
+      ),
+    ).rejects.toMatchObject({ code: "source-preparation-failed" });
+
+    expect(mocks.planConsolidation).toHaveBeenCalledWith(expect.objectContaining({ maxOutputs }));
+    expect(mocks.consolidateRound).not.toHaveBeenCalled();
+  });
+
   it("refuses source output plans that exceed the current authenticated bound", async () => {
     mocks.loadMintMetadata.mockResolvedValue({
       maxOutputs: ONE_SHARE_SELL_AUTHORIZATION_OUTPUTS - 1,

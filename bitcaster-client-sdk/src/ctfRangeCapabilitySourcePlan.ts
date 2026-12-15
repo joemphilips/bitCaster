@@ -429,8 +429,16 @@ function boundedLimit(value: number, label: string): number {
   return value
 }
 
+/** The source needs more outputs than the mint signs in one request. */
+export class CtfRangeSourceOutputLimitError extends Error {
+  constructor() {
+    super('CTF range source exceeds the mint output limit')
+    this.name = 'CtfRangeSourceOutputLimitError'
+  }
+}
+
 function assertOutputCount(count: number, maxOutputs: number): void {
-  if (count > maxOutputs) throw new Error('CTF range source exceeds the mint output limit')
+  if (count > maxOutputs) throw new CtfRangeSourceOutputLimitError()
 }
 
 function assertKeyset(keyset: CtfRangeCapabilitySourceKeyset, label: string): void {
