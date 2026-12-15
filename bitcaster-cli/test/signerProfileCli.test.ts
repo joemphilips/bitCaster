@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { test } from 'node:test'
+import { npubEncode } from 'nostr-tools/nip19'
 import { finalizeEvent } from 'nostr-tools/pure'
 import { bootstrapFreshDaemonProfile } from '../../bitcaster-daemon/src/profileBootstrap.ts'
 import { updateNativeConfig } from '../../bitcaster-daemon/src/nativeConfig.ts'
@@ -131,6 +132,33 @@ function redacted(value: string) {
   for (const privateValue of [secret, seed, nonce, 'test-only-password'])
     assert.equal(value.includes(privateValue), false, 'Profile command exposed private authority')
 }
+
+test('signer profile reads another oracle by hex or npub and refuses edits', async () => {
+  const oracle = finalizeEvent(
+    { kind: 0, created_at: 20, tags: [], content: '{"name":"Oracle"}' },
+    new Uint8Array(32).fill(4),
+  )
+  const f = await fixture(selectedRelays, oracle)
+  try {
+    const args = ['signer', 'profile', '--oracle']
+    for (const key of [oracle.pubkey, npubEncode(oracle.pubkey)]) {
+      const result = JSON.parse((await f.run([...args, key])).stdout)
+      assert.equal(result.profile.pubkey, oracle.pubkey)
+      assert.equal(result.profile.displayName, 'Oracle')
+      assert.equal(result.signer, undefined)
+    }
+    const missing = JSON.parse((await f.run([...args, oracle.pubkey], 'missing')).stdout)
+    assert.equal(missing.status, 'not-found')
+    assert.equal(missing.profile, null)
+    await assert.rejects(f.run([...args, 'invalid'], 'forbidden'), /hex or npub/)
+    await assert.rejects(
+      f.run([...args, oracle.pubkey, '--name', 'Edit'], 'forbidden'),
+      /read-only/,
+    )
+  } finally {
+    await f.close()
+  }
+})
 
 test('actual signer profile entry reads and refreshes only public selected identity metadata without a passphrase', async () => {
   const f = await fixture()

@@ -307,11 +307,12 @@ test('BitcasterEngineClient.queryMarkets uses OpenAPI query parameter names', as
     sort: 'Trending',
     tag: ['sports', 'politics'],
     creatorPubkey: 'npub1creator',
+    oraclePubkey: 'a'.repeat(64),
     cursor: 'next-page',
   })
 
   assert.deepEqual(requests, [
-    'https://engine.example/api/v1/markets/query?state=All&sort=Trending&tag=sports&tag=politics&creator_pubkey=npub1creator&search=weather&page_size=5&cursor=next-page',
+    'https://engine.example/api/v1/markets/query?state=All&sort=Trending&tag=sports&tag=politics&creator_pubkey=npub1creator&oracle_pubkey=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&search=weather&page_size=5&cursor=next-page',
   ])
 })
 

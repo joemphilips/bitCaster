@@ -438,6 +438,7 @@ export interface QueryMarketsParams {
   /** @deprecated Use creatorPubkey; OpenAPI wire name is creator_pubkey. */
   creator?: string
   creatorPubkey?: string
+  oraclePubkey?: NonNullable<operations['queryMarkets']['parameters']['query']>['oracle_pubkey']
   ids?: string[]
   search?: string
   /** @deprecated Use pageSize; OpenAPI wire name is page_size. */
@@ -2431,13 +2432,14 @@ export async function listMyOrders(
   return (await response.json()) as ListMyOrdersResponse
 }
 
-function buildMarketsQueryString(params: QueryMarketsParams): string {
+export function buildMarketsQueryString(params: QueryMarketsParams): string {
   const query = new URLSearchParams()
   if (params.state) query.set('state', params.state)
   if (params.sort) query.set('sort', params.sort)
   for (const tag of params.tag ?? []) query.append('tag', tag)
   const creatorPubkey = params.creatorPubkey ?? params.creator
   if (creatorPubkey) query.set('creator_pubkey', creatorPubkey)
+  if (params.oraclePubkey !== undefined) query.set('oracle_pubkey', params.oraclePubkey)
   if (params.ids?.length) query.set('ids', params.ids.join(','))
   if (params.search) query.set('search', params.search)
   const pageSize = params.pageSize ?? params.limit

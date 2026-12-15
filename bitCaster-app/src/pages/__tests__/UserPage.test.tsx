@@ -250,6 +250,21 @@ describe("UserPage", () => {
     expect(await screen.findByRole("status")).toHaveTextContent("Nostr ID copied.");
   });
 
+  it("lists markets signed by this oracle separately from markets it created", async () => {
+    getMarkets.mockImplementation(async (params) => ({
+      markets: params.oraclePubkey === pubkey && !params.creatorPubkey ? [market] : [],
+    }));
+    renderPage();
+    const oracles = screen.getByRole("region", { name: "Markets as oracle" });
+    expect(
+      await within(oracles).findByRole("link", { name: /Will the oracle publish/ }),
+    ).toHaveAttribute("href", `/markets/${market.id}`);
+    expect(getMarkets).toHaveBeenCalledWith(
+      expect.objectContaining({ oraclePubkey: pubkey, state: "All" }),
+    );
+    expect(await screen.findByText("This user has not created a market.")).toBeInTheDocument();
+  });
+
   it("labels a created market as resolved only when its outcome is known", async () => {
     getMarkets.mockResolvedValue({
       markets: [

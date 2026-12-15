@@ -233,6 +233,18 @@ describe("MarketHeader", () => {
     expect(screen.getByText("59m remaining")).toBeInTheDocument();
   });
 
+  it("keeps the npub when the profile service has no name or picture", async () => {
+    vi.mocked(fetchPublicNostrProfile).mockResolvedValueOnce({
+      pubkey: oraclePubkey,
+      displayName: "",
+      avatar: "",
+    });
+    renderHeader(makeMarket());
+    expect(screen.queryByText("Identity unknown")).toBeNull();
+    expect(await screen.findByText("Identity unknown")).toBeInTheDocument();
+    expect(screen.getByRole("link")).toHaveTextContent(shortOracleNpub);
+  });
+
   it("renders unavailable Nostr profile state and copies the full npub", async () => {
     const user = userEvent.setup();
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -243,7 +255,8 @@ describe("MarketHeader", () => {
     });
     renderHeader(makeMarket());
 
-    expect(await screen.findByText(shortOracleNpub)).toBeInTheDocument();
+    expect(await screen.findByText("Identity unknown")).toBeInTheDocument();
+    expect(screen.getByText(shortOracleNpub)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Copy oracle Nostr ID" }));
 
     expect(writeText).toHaveBeenCalledWith(oracleNpub);
@@ -319,6 +332,9 @@ describe("MarketHeader", () => {
     renderHeader(makeMarket({ oraclePubkey: undefined }));
 
     expect(screen.getByText("Oracle Nostr ID unavailable")).toBeInTheDocument();
+    expect(
+      screen.getByText("Without the oracle key, you cannot verify the outcome signature here."),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Copy oracle Nostr ID" })).not.toBeInTheDocument();
   });
 
@@ -352,8 +368,8 @@ describe("MarketHeader", () => {
       name: new RegExp(escapeRegExp(shortOracleNpub)),
     });
     expect(link).toHaveAttribute("href", `/user/${oracleNpub}`);
-    expect(fetchPublicNostrProfile).toHaveBeenCalledWith(oraclePubkey);
-    expect(fetchPublicNostrProfile).not.toHaveBeenCalledWith(creatorPubkey);
+    expect(fetchPublicNostrProfile).toHaveBeenCalledWith(oraclePubkey, expect.any(AbortSignal));
+    expect(fetchPublicNostrProfile).not.toHaveBeenCalledWith(creatorPubkey, expect.anything());
     const creatorNpub = nip19.npubEncode(creatorPubkey);
     expect(screen.queryByText(new RegExp(escapeRegExp(creatorNpub.slice(0, 12))))).toBeNull();
   });
@@ -367,7 +383,7 @@ describe("MarketHeader", () => {
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
     expect(screen.getByText("Oracle Nostr ID unavailable")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Copy oracle Nostr ID" })).not.toBeInTheDocument();
-    expect(fetchPublicNostrProfile).not.toHaveBeenCalledWith(creatorPubkey);
+    expect(fetchPublicNostrProfile).not.toHaveBeenCalledWith(creatorPubkey, expect.anything());
   });
 
   it("loads only an https oracle picture on a public host or a data image and sends no referrer", async () => {
@@ -438,6 +454,7 @@ describe("MarketHeader", () => {
     expect(
       await screen.findByText("Evilgnp.exe line", { selector: "p:not(.font-mono)" }),
     ).toBeInTheDocument();
+    expect(screen.queryByText("Identity unknown")).toBeNull();
     hostile.unmount();
 
     vi.mocked(fetchPublicNostrProfile).mockResolvedValueOnce({

@@ -28,7 +28,7 @@ import { readFollowerCount, useFollowStore } from "@/stores/follows";
 import { useSettingsStore } from "@/stores/settings";
 import type { Market } from "@/types/market";
 
-const CREATED_MARKETS_PAGE_SIZE = 20;
+const PROFILE_MARKETS_PAGE_SIZE = 20;
 
 function formatShortNpub(npub: string): string {
   return npub.length <= 24 ? npub : `${npub.slice(0, 12)}...${npub.slice(-8)}`;
@@ -92,15 +92,6 @@ function NostrProfileView({ pubkey }: { pubkey: string }) {
   const indexer = useAbortableLoad(`${pubkey} ${indexerEnabled}`, (signal) =>
     loadProfileIndexerStats(pubkey, indexerEnabled, signal),
   );
-  const markets = useAbortableLoad(pubkey, async () => {
-    const page = await getMarkets({
-      creatorPubkey: pubkey,
-      state: "All",
-      sort: "new",
-      pageSize: CREATED_MARKETS_PAGE_SIZE,
-    });
-    return page.markets;
-  });
   // A finished follow change reads the count again. A failed read keeps the last count.
   const [followChanges, setFollowChanges] = useState(0);
   const [followers, setFollowers] = useState<number | null>(null);
@@ -123,7 +114,8 @@ function NostrProfileView({ pubkey }: { pubkey: string }) {
         followers={followers}
         onFollowChanged={() => setFollowChanges((count) => count + 1)}
       />
-      <CreatedMarkets markets={markets} />
+      <ProfileMarkets pubkey={pubkey} role="oracle" />
+      <ProfileMarkets pubkey={pubkey} role="creator" />
       <RecentNotes page={page} />
     </>
   );
@@ -501,22 +493,43 @@ function marketStateLabel(market: Market, t: (key: string) => string): string {
   }
 }
 
-function CreatedMarkets({ markets }: { markets: Loadable<Market[]> }) {
+function ProfileMarkets({ pubkey, role }: { pubkey: string; role: "oracle" | "creator" }) {
   const { t } = useTranslation();
+  const oracle = role === "oracle";
+  const markets = useAbortableLoad(`${role} ${pubkey}`, async () => {
+    const page = await getMarkets({
+      ...(oracle ? { oraclePubkey: pubkey } : { creatorPubkey: pubkey }),
+      state: "All",
+      sort: "new",
+      pageSize: PROFILE_MARKETS_PAGE_SIZE,
+    });
+    return page.markets;
+  });
   return (
-    <ProfileSection id="profile-markets-heading" title={t("userProfile.createdMarkets")}>
+    <ProfileSection
+      id={`profile-${role}-markets-heading`}
+      title={t(oracle ? "userProfile.oracleMarkets" : "userProfile.createdMarkets")}
+    >
       {markets.status === "loading" && <SectionMessage>{t("common.loading")}</SectionMessage>}
       {markets.status === "unavailable" && (
-        <SectionMessage>{t("userProfile.createdMarketsUnavailable")}</SectionMessage>
+        <SectionMessage>
+          {t(
+            oracle
+              ? "userProfile.oracleMarketsUnavailable"
+              : "userProfile.createdMarketsUnavailable",
+          )}
+        </SectionMessage>
       )}
       {markets.status === "ready" && markets.value.length === 0 && (
-        <SectionMessage>{t("userProfile.noCreatedMarkets")}</SectionMessage>
+        <SectionMessage>
+          {t(oracle ? "userProfile.noOracleMarkets" : "userProfile.noCreatedMarkets")}
+        </SectionMessage>
       )}
       {markets.status === "ready" && markets.value.length > 0 && (
         <ul className="mt-3 space-y-2">
           {markets.value.map((market) => (
             <li key={market.id}>
-              <CreatedMarketLink market={market} />
+              <ProfileMarketLink market={market} />
             </li>
           ))}
         </ul>
@@ -525,7 +538,7 @@ function CreatedMarkets({ markets }: { markets: Loadable<Market[]> }) {
   );
 }
 
-function CreatedMarketLink({ market }: { market: Market }) {
+function ProfileMarketLink({ market }: { market: Market }) {
   const { t } = useTranslation();
   const thumbnail = getMarketThumbnail(market);
   return (

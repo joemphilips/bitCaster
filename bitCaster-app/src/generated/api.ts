@@ -2596,7 +2596,7 @@ export interface components {
             thumbnailUrl?: string | null;
             /** @description Creator's Nostr pubkey (64-char lowercase hex), captured at registration time via NIP-98. Null on legacy markets that predate creator tracking. */
             creatorPubkey?: string | null;
-            /** @description X-only public key (64-char lowercase hex) that signed the oracle announcement selected at registration. Only this key can attest the outcome. It can differ from creatorPubkey. Null when the market has no recorded announcement signer. */
+            /** @description X-only public key (64-char lowercase hex) that signed the oracle announcement selected at registration. It can differ from creatorPubkey. A valid attestation for this announcement shows which outcome the key signed. It does not prove the outcome is correct. Null when the signer is unknown. In that case the catalogue does not identify the attestation key. */
             oraclePubkey?: string | null;
             /**
              * Format: date-time
@@ -5163,9 +5163,11 @@ export interface operations {
                 state?: "Open" | "Closed" | "All";
                 /** @description Restrict the result to markets whose creator pubkey matches. 64-character lowercase hex Nostr pubkey. Different from `/api/v1/creators/{pubkey}/markets` — that endpoint returns the creator-dashboard volume rollup; this filter returns the full catalogue response. */
                 creator_pubkey?: string;
+                /** @description Return only markets whose recorded announcement signer matches this key. If you also supply `creator_pubkey`, both filters apply. */
+                oracle_pubkey?: string;
                 /** @description Comma-separated list of conditionIds to bulk-fetch (e.g. `?ids=abc,def,123`). Returns only the named markets that match the other filters. Capped at 100 ids per request — exceeding the cap is a 400. */
                 ids?: string;
-                /** @description Full-text market search query. When present, results are ordered by relevance. The active `tag`, `state`, `creator_pubkey`, and `ids` filters also constrain the search. Capped at 200 normalized characters. */
+                /** @description Full-text market search query. When present, results are ordered by relevance. The active `tag`, `state`, `creator_pubkey`, `oracle_pubkey`, and `ids` filters also constrain the search. Capped at 200 normalized characters. */
                 search?: string;
                 /** @description Sort dimension. `Trending` orders by 24h trading volume descending; `Popular` orders by 30d trading volume descending; `New` orders by RegisterMarket timestamp descending. Ties on the sort dimension break by `conditionId` ascending so paginated streams remain deterministic. */
                 sort?: "Trending" | "Popular" | "New";
@@ -5189,7 +5191,7 @@ export interface operations {
                     "application/json": components["schemas"]["MarketCatalogueResponse"];
                 };
             };
-            /** @description Invalid query parameters — typo'd `state`/`sort` value, malformed `creator_pubkey`, `ids` over the 100-cap, `page_size` outside `[1, 50]`, or a tampered/malformed `cursor`. */
+            /** @description Invalid query parameters — typo'd `state`/`sort` value, malformed `creator_pubkey` or `oracle_pubkey`, `ids` over the 100-cap, `page_size` outside `[1, 50]`, or a tampered/malformed `cursor`. */
             400: {
                 headers: {
                     [name: string]: unknown;

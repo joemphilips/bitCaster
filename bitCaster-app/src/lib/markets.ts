@@ -21,9 +21,10 @@ import { getEventHash } from "nostr-tools/pure";
 import i18next from "i18next";
 import { storedTradeNotesEnabled, useSettingsStore } from "@/stores/settings";
 import type { TradeTicket } from "@bitcaster/client-sdk/tradeTicket";
-import type {
-  MarketSnapshotReadOptions,
-  SubmitOrderComment,
+import {
+  buildMarketsQueryString,
+  type MarketSnapshotReadOptions,
+  type SubmitOrderComment,
 } from "@bitcaster/client-sdk/engineClient";
 import {
   marketUnitLabel,
@@ -174,6 +175,8 @@ export interface GetMarketsParams {
   search?: string;
   /** Lowercase hex public key of the market creator. */
   creatorPubkey?: string;
+  /** Lowercase hex public key of the announcement signer. */
+  oraclePubkey?: string;
 }
 
 export interface GetMarketsResult {
@@ -362,21 +365,6 @@ export function deriveCategoricalOdds(
   );
 }
 
-function buildMarketsQueryString(params: GetMarketsParams): string {
-  const search = new URLSearchParams();
-  if (params.sort) search.set("sort", SORT_TO_QUERY[params.sort]);
-  if (params.state) search.set("state", params.state);
-  if (params.cursor) search.set("cursor", params.cursor);
-  if (params.pageSize) search.set("page_size", String(params.pageSize));
-  if (params.search?.trim()) search.set("search", params.search.trim());
-  if (params.creatorPubkey) search.set("creator_pubkey", params.creatorPubkey);
-  for (const t of params.tags ?? []) search.append("tag", t);
-  // ?ids= is comma-separated per the OpenAPI spec, not repeated.
-  if (params.ids && params.ids.length > 0) search.set("ids", params.ids.join(","));
-  const qs = search.toString();
-  return qs ? `?${qs}` : "";
-}
-
 /**
  * Convert one catalogue entry into the frontend `Market` shape used by the
  * markets-list view. The response already carries the public market data the
@@ -467,7 +455,13 @@ export function mapCatalogueEntryToMarket(entry: MarketCatalogueEntry): Market {
  * fail closed or perform a later mint-authority check before funds move.
  */
 export async function getMarkets(params: GetMarketsParams = {}): Promise<GetMarketsResult> {
-  const url = `/api/v1/markets/query${buildMarketsQueryString(params)}`;
+  const query = buildMarketsQueryString({
+    ...params,
+    sort: params.sort && SORT_TO_QUERY[params.sort],
+    tag: params.tags,
+    search: params.search?.trim(),
+  });
+  const url = `/api/v1/markets/query${query}`;
   const response = await fetch(url, {
     headers: { Accept: "application/json" },
   });
@@ -475,7 +469,13 @@ export async function getMarkets(params: GetMarketsParams = {}): Promise<GetMark
     throw new Error(`Failed to query markets: ${response.status}`);
   }
   const body: MarketCatalogueResponse = await response.json();
-  const markets = (body.markets ?? []).map(mapCatalogueEntryToMarket);
+  // Older servers ignore unknown query parameters. Never attribute their entire page to an oracle.
+  const entries = body.markets ?? [];
+  const markets = (
+    params.oraclePubkey
+      ? entries.filter((entry) => entry.oraclePubkey === params.oraclePubkey)
+      : entries
+  ).map(mapCatalogueEntryToMarket);
   return {
     markets,
     nextCursor: body.nextCursor ?? null,

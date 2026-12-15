@@ -205,6 +205,7 @@ bitcaster-cli signer disconnect --expected-revision <revision>
 bitcaster-cli signer connect --expected-revision <revision>
 bitcaster-cli signer export --output-file ./new-nostr-backup.txt
 bitcaster-cli signer profile
+bitcaster-cli signer profile --oracle <hex-or-npub>
 ```
 
 秘密鍵やパスワードをコマンド引数に書かないでください。
@@ -213,11 +214,15 @@ bitcaster-cli signer profile
 署名鍵を接続または切断する前にデーモンを停止し、`signer show` のリビジョンを指定します。
 プロファイルごとに署名鍵とウォレットシードを 1 組だけ保存します。別のアカウントには別の `--datadir` を使ってください。
 
-`signer show` はオフラインで使えます。編集用フラグを付けずに `signer profile` を実行すると、
-選択中の署名鍵と設定済みリレーで公開情報を再取得します。キャッシュしたプロフィールは返しません。
+`signer show` はオフラインで使えます。プロフィールを読む前にリレーを設定してください。
+フラグなしで `signer profile` を実行すると、接続中の署名鍵の公開プロフィールを取得できます。
+CLI は毎回、選択したリレーからプロフィールを取得します。
 別の `signer refresh` コマンドはありません。
-プロフィールを読む前に、切断中の署名鍵を接続し、リレーを設定してください。
 プロフィールが見つからない場合も、有効な結果です。表示名は本人確認の証明ではありません。
+
+`signer profile --oracle <hex-or-npub>` で、選択したリレーからオラクルの公開プロフィールを取得します。
+オラクルの公開鍵は 64 文字の 16 進数または `npub` で指定してください。
+このオプションは読み取り専用です。CLI は `--oracle` と編集用フラグの併用を拒否します。
 
 任意のプロフィール用フラグで、公開する kind-0 メタデータを編集できます。
 
