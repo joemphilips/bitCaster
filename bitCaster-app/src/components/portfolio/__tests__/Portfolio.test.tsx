@@ -64,8 +64,8 @@ const mockPLData: PLChartData = {
 };
 
 const mockStats: PortfolioStats = {
-  positionsValueSats: 445750,
-  totalValueSats: 618750,
+  positionsValueMsat: 445750,
+  totalValueMsat: 618750,
   predictionsCount: 8,
 };
 
@@ -80,7 +80,7 @@ const mockPositions: Position[] = [
     mintUrl: "https://mint.bitcaster.io",
     side: "yes",
     shares: 150,
-    currentValueSats: 101250,
+    currentValueMsat: 101250,
     status: "active",
     isWinner: false,
     isLoser: false,
@@ -97,7 +97,7 @@ const mockPositions: Position[] = [
     mintUrl: "https://mint.bitcaster.io",
     side: "yes",
     shares: 100,
-    currentValueSats: 100000,
+    currentValueMsat: 100000,
     status: "closed",
     isWinner: true,
     isLoser: false,
@@ -115,7 +115,7 @@ const mockPositions: Position[] = [
     mintUrl: "https://mint.bitcaster.io",
     side: "yes",
     shares: 250,
-    currentValueSats: 0,
+    currentValueMsat: 0,
     status: "closed",
     isWinner: false,
     isLoser: true,
@@ -749,7 +749,7 @@ describe("Portfolio", () => {
             outcomeId: "A",
             outcomeLabel: "A",
             shares: 10,
-            currentValueSats: 10,
+            currentValueMsat: 10,
             status: "active",
             isWinner: false,
             isLoser: false,
@@ -768,7 +768,7 @@ describe("Portfolio", () => {
             outcomeId: "B|C",
             outcomeLabel: "Not A",
             shares: 25,
-            currentValueSats: 25,
+            currentValueMsat: 25,
             status: "active",
             isWinner: false,
             isLoser: false,
@@ -801,7 +801,7 @@ describe("Portfolio", () => {
             outcomeId: "B|C",
             outcomeLabel: "Not A",
             shares: 10,
-            currentValueSats: 10,
+            currentValueMsat: 10,
             status: "closed",
             isWinner: false,
             isLoser: false,
@@ -831,7 +831,7 @@ describe("Portfolio", () => {
             side: "Outcome",
             outcomeId: "B|C",
             shares: 10,
-            currentValueSats: 10,
+            currentValueMsat: 10,
             status: "active",
             isWinner: false,
             isLoser: false,
@@ -848,7 +848,7 @@ describe("Portfolio", () => {
             mintUrl: "https://mint.bitcaster.io",
             side: "Outcome",
             shares: 1,
-            currentValueSats: 1,
+            currentValueMsat: 1,
             status: "active",
             isWinner: false,
             isLoser: false,
@@ -1156,7 +1156,7 @@ describe("Portfolio", () => {
             selectedTimeRange="ALL"
             profile={mockProfile}
             plChartData={mockPLData}
-            stats={{ positionsValueSats: 0, totalValueSats: 0, predictionsCount: 0 }}
+            stats={{ positionsValueMsat: 0, totalValueMsat: 0, predictionsCount: 0 }}
             positions={[]}
             funds={[]}
             holdings={{ funds: currentRead<Fund>([]), positions: currentRead<Position>([]) }}

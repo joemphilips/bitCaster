@@ -37,7 +37,7 @@ it.each([
       mintUrl: "https://mint.example",
       side: "no",
       shares: 10,
-      currentValueSats: 0,
+      currentValueMsat: 0,
       status: "closed",
       isWinner: false,
       isLoser: true,

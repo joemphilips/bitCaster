@@ -122,9 +122,9 @@ const market: YesNoMarketDetail = {
 const emptyHoldings: SellHoldingsState = { status: "ready", byOutcomeSetId: new Map() };
 
 const stats = {
-  totalValueSats: 0,
+  totalValueMsat: 0,
   totalValueKnown: true,
-  positionsValueSats: 0,
+  positionsValueMsat: 0,
   positionsValueKnown: true,
   predictionsCount: 0,
 } as PortfolioStats;
@@ -145,7 +145,7 @@ const activePosition: Position = {
   baseAsset: "sat",
   divisibility: 1_000,
   shares: 2,
-  currentValueSats: 0,
+  currentValueMsat: 0,
   status: "active",
   isWinner: false,
   isLoser: false,
@@ -365,7 +365,7 @@ describe("empty states during the wallet recovery", () => {
   });
 
   it("does not show a partial total while the recovery runs", () => {
-    render(<StatsRow stats={{ ...stats, totalValueSats: 12_000 }} positionsRestoring />);
+    render(<StatsRow stats={{ ...stats, totalValueMsat: 12_000 }} positionsRestoring />);
 
     // The msat balance is back, but the total also needs the positions.
     expect(screen.getByText("Total Value").parentElement).toHaveTextContent("—");
@@ -386,7 +386,7 @@ describe("empty states during the wallet recovery", () => {
 
       render(
         <Portfolio
-          {...portfolioProps({ stats: { ...stats, totalValueSats: 12_000 }, holdings })}
+          {...portfolioProps({ stats: { ...stats, totalValueMsat: 12_000 }, holdings })}
         />,
       );
 
@@ -469,9 +469,9 @@ describe("empty states during the wallet recovery", () => {
         <Portfolio
           {...portfolioProps({
             stats: {
-              totalValueSats: 14_345,
+              totalValueMsat: 14_345,
               totalValueKnown: true,
-              positionsValueSats: 2_000,
+              positionsValueMsat: 2_000,
               positionsValueKnown: true,
               predictionsCount: 1,
             },
@@ -497,7 +497,7 @@ describe("empty states during the wallet recovery", () => {
       render(
         <Portfolio
           {...portfolioProps({
-            stats: { ...stats, totalValueSats: 12_345 },
+            stats: { ...stats, totalValueMsat: 12_345 },
             funds: [fund],
             holdings: { funds: okRead([fund]), positions: okRead([]) },
           })}

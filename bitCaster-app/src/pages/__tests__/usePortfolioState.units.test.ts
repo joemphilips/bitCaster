@@ -13,7 +13,7 @@ const basePosition: Position = {
   divisibility: 1_000,
   side: "yes",
   shares: 1,
-  currentValueSats: 0,
+  currentValueMsat: 0,
   status: "active",
   isWinner: false,
   isLoser: false,
@@ -25,8 +25,8 @@ const basePosition: Position = {
 describe("computeStats", () => {
   it("sums sat product positions and funds", () => {
     const positions: Position[] = [
-      { ...basePosition, id: "sat-position", baseAsset: "sat", currentValueSats: 1000 },
-      { ...basePosition, id: "second-position", currentValueSats: 23 },
+      { ...basePosition, id: "sat-position", baseAsset: "sat", currentValueMsat: 1000 },
+      { ...basePosition, id: "second-position", currentValueMsat: 23 },
     ];
     const funds: Fund[] = [
       { id: "sat-fund", unit: "sats", amount: 500, mintUrl: "https://mint.example" },
@@ -37,7 +37,7 @@ describe("computeStats", () => {
 
     expect(stats.positionsValueByUnit).toEqual([{ unit: "sat", amount: 1023 }]);
     expect(stats.totalValueByUnit).toEqual([{ unit: "sat", amount: 1600 }]);
-    expect(stats.totalValueSats).toBe(1600);
+    expect(stats.totalValueMsat).toBe(1600);
   });
 
   it("sums local portfolio value in sat-market subunits", () => {
@@ -46,7 +46,7 @@ describe("computeStats", () => {
       [{ id: "sat-fund", unit: "sats", amount: 10_000, mintUrl: "https://mint.example" }],
     );
 
-    expect(stats.totalValueSats).toBe(10_000);
+    expect(stats.totalValueMsat).toBe(10_000);
   });
 
   it("excludes unvalued active positions from totals", () => {
@@ -55,20 +55,20 @@ describe("computeStats", () => {
         {
           ...basePosition,
           id: "unvalued",
-          currentValueSats: 9_000,
+          currentValueMsat: 9_000,
           valueKnown: false,
         },
         {
           ...basePosition,
           id: "valued",
-          currentValueSats: 2_000,
+          currentValueMsat: 2_000,
         },
       ],
       [{ id: "sat-fund", unit: "sats", amount: 500, mintUrl: "https://mint.example" }],
     );
 
-    expect(stats.positionsValueSats).toBe(2_000);
-    expect(stats.totalValueSats).toBe(2_500);
+    expect(stats.positionsValueMsat).toBe(2_000);
+    expect(stats.totalValueMsat).toBe(2_500);
     expect(stats.positionsValueByUnit).toEqual([{ unit: "sat", amount: 2_000 }]);
     expect(stats.totalValueByUnit).toEqual([{ unit: "sat", amount: 2_500 }]);
     expect(stats.positionsValueKnown).toBe(false);
@@ -82,17 +82,17 @@ describe("computeStats", () => {
           ...basePosition,
           id: "closed-pending",
           status: "closed",
-          currentValueSats: 10_000,
+          currentValueMsat: 10_000,
           valueKnown: false,
           isPending: true,
         },
-        { ...basePosition, id: "valued-active", currentValueSats: 2_000 },
+        { ...basePosition, id: "valued-active", currentValueMsat: 2_000 },
       ],
       [],
     );
 
-    expect(stats.positionsValueSats).toBe(2_000);
-    expect(stats.totalValueSats).toBe(2_000);
+    expect(stats.positionsValueMsat).toBe(2_000);
+    expect(stats.totalValueMsat).toBe(2_000);
     expect(stats.positionsValueKnown).toBe(false);
     expect(stats.totalValueKnown).toBe(false);
   });

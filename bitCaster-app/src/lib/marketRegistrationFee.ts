@@ -1,5 +1,5 @@
 import type { ProofState } from "@cashu/cashu-ts";
-import { amountToNumber } from "@bitcaster/client-sdk/proofSelection";
+import { sumProofs } from "@bitcaster/client-sdk/proofSelection";
 import {
   registrationFeeForPolicy,
   requiredMarketCreationOutcomeCollections,
@@ -441,10 +441,6 @@ function insufficientRegistrationFeeError(requiredAmount: number, unit: CashuPro
   return new Error(
     `Not enough regular ${unit} proofs are available for the ${requiredAmount} ${unit} condition registration fee.`,
   );
-}
-
-function sumProofs(proofs: readonly StoredProof[]): number {
-  return proofs.reduce((total, proof) => total + amountToNumber(proof.amount), 0);
 }
 
 function normalizeProofStates(states: readonly ProofState[]) {

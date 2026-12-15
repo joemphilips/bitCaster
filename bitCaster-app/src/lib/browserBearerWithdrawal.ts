@@ -1,5 +1,5 @@
 import { getEncodedTokenV4, type Proof, type ProofState } from "@cashu/cashu-ts";
-import { amountToNumber } from "@bitcaster/client-sdk/proofSelection";
+import { sumProofs } from "@bitcaster/client-sdk/proofSelection";
 import {
   createEncryptedWalletBackupV2AssetIdentity,
   type EncryptedWalletBackupV2AssetIdentity,
@@ -163,10 +163,6 @@ async function preflightBearerAsset(input: {
 
 async function readBearerCandidates(mintUrl: string, scopeId: string): Promise<StoredProof[]> {
   return getBoundedCanonicalRegularProofs(mintUrl, { scopeId, unit: "msat" });
-}
-
-function sumProofs(proofs: readonly StoredProof[]): number {
-  return proofs.reduce((sum, proof) => sum + amountToNumber(proof.amount), 0);
 }
 
 /**

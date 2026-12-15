@@ -12,7 +12,7 @@ const MINT_A = {
   id: "http://localhost:8085",
   name: "Mint A",
   url: "http://localhost:8085",
-  balanceSats: 1000,
+  balanceMsat: 1000,
 };
 
 describe("MintSelector — P5.2 add-mint integration", () => {

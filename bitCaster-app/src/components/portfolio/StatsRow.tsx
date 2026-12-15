@@ -45,12 +45,12 @@ function StatCard({
 
 function formatTotals(
   totals: AmountByUnit[] | undefined,
-  fallbackSats: number,
+  fallbackMsat: number,
   known: boolean | undefined,
 ): ReactNode {
   if (known === false) return "—";
   const values = totals?.filter((entry) => entry.amount !== 0) ?? [];
-  if (values.length === 0) return <InlineAmount amountSubunits={fallbackSats} baseAsset="sat" />;
+  if (values.length === 0) return <InlineAmount amountSubunits={fallbackMsat} baseAsset="sat" />;
   return (
     <>
       {values.map((entry, index) => (
@@ -63,8 +63,8 @@ function formatTotals(
   );
 }
 
-function totalsAreZero(totals: AmountByUnit[] | undefined, fallbackSats: number): boolean {
-  return fallbackSats === 0 && !(totals ?? []).some((entry) => entry.amount !== 0);
+function totalsAreZero(totals: AmountByUnit[] | undefined, fallbackMsat: number): boolean {
+  return fallbackMsat === 0 && !(totals ?? []).some((entry) => entry.amount !== 0);
 }
 
 /**
@@ -78,7 +78,7 @@ export function shownTotalValueKnown(
   zeroUnknown: boolean,
 ): boolean | undefined {
   if (positionsRestoring) return false;
-  if (zeroUnknown && totalsAreZero(stats.totalValueByUnit, stats.totalValueSats)) return false;
+  if (zeroUnknown && totalsAreZero(stats.totalValueByUnit, stats.totalValueMsat)) return false;
   return stats.totalValueKnown;
 }
 
@@ -91,7 +91,7 @@ export function StatsRow({
   // Show a zero that is not final as unknown. A value above zero is already
   // restored, so it stays.
   const positionsValueKnown =
-    zeroUnknown && totalsAreZero(stats.positionsValueByUnit, stats.positionsValueSats)
+    zeroUnknown && totalsAreZero(stats.positionsValueByUnit, stats.positionsValueMsat)
       ? false
       : stats.positionsValueKnown;
   return (
@@ -101,7 +101,7 @@ export function StatsRow({
         loading={stats.totalValueLoading}
         value={formatTotals(
           stats.totalValueByUnit,
-          stats.totalValueSats,
+          stats.totalValueMsat,
           shownTotalValueKnown(stats, positionsRestoring, zeroUnknown),
         )}
       />
@@ -110,7 +110,7 @@ export function StatsRow({
         loading={stats.positionsValueLoading}
         value={formatTotals(
           stats.positionsValueByUnit,
-          stats.positionsValueSats,
+          stats.positionsValueMsat,
           positionsValueKnown,
         )}
       />

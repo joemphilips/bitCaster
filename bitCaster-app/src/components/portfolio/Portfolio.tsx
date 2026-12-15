@@ -231,7 +231,7 @@ export function Portfolio(props: PortfolioProps) {
           <PLChart
             chartData={props.plChartData}
             selectedTimeRange={props.selectedTimeRange}
-            totalValueSats={props.stats.totalValueSats}
+            totalValueMsat={props.stats.totalValueMsat}
             totalValueKnown={shownTotalValueKnown(props.stats, positionsRestoring, zeroUnknown)}
             totalValueLoading={props.stats.totalValueLoading}
             loading={props.plChartLoading}

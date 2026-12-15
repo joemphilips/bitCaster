@@ -15,7 +15,7 @@ const MINT = {
   id: "https://mint.example",
   name: "Mint A",
   url: "https://mint.example",
-  balanceSats: 0,
+  balanceMsat: 0,
 };
 
 function viewProps(

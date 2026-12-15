@@ -244,7 +244,7 @@ export function useDepositWithdrawState(
     id: m.url,
     name: ((m.info as Record<string, unknown>)?.name as string) ?? safeHostname(m.url),
     url: m.url,
-    balanceSats: balancesByMint[m.url] ?? 0,
+    balanceMsat: balancesByMint[m.url] ?? 0,
   }));
 
   const [currentView, setCurrentView] = useState<ExtendedView>("chooser");

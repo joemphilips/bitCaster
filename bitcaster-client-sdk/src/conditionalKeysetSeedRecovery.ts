@@ -126,7 +126,7 @@ export function bindExactSeedRecoveryResponse<T extends ExactSeedRecoveryCandida
   }
 }
 
-/** Bind retained random outputs without assigning seed counters or scan authority. */
+/** Bind retained outputs independently of the seed scan, which can also find claim payouts. */
 export function bindRetainedOutputRecoveryResponse(input: {
   readonly outputs: readonly OutputData[]
   readonly response: unknown

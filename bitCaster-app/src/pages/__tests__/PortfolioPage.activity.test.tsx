@@ -18,7 +18,7 @@ vi.mock("../usePortfolioState", () => ({
         avatarUrl: null,
       },
       plChartData: { "1D": [], "1W": [], "1M": [], ALL: [] },
-      stats: { positionsValueSats: 0, totalValueSats: 0, predictionsCount: 0 },
+      stats: { positionsValueMsat: 0, totalValueMsat: 0, predictionsCount: 0 },
       positions: [],
       funds: [],
       holdings: { funds: { kind: "unhydrated" }, positions: { kind: "unhydrated" } },
