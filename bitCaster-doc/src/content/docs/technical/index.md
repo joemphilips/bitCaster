@@ -1011,6 +1011,11 @@ monitoring reader is unavailable. Cursors belong to the selected account,
 wallet, and interval. Starting a new interval for one wallet does not invalidate
 another wallet's cursors.
 
+For Portfolio and history reads, a `429` response includes a `Retry-After` header
+and a `limitCode` field. Wait the number of seconds in `Retry-After` before you retry.
+`asset-monitoring-history-rate-window` means you reached the request limit.
+`asset-monitoring-history-concurrency` means too many reads are active.
+
 After a confirmed settlement, an owner-filtered
 `SettlementGroupStateChanged` update can refresh the active portfolio. This
 best-effort display update does not prove custody or authorize spending.

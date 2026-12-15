@@ -985,6 +985,11 @@ Portfolio の評価額を通常の API から再取得します。source positio
 カーソルは、選択したアカウント、ウォレット、監視区間に属します。
 一方のウォレットで新しい区間を始めても、他方のカーソルは無効になりません。
 
+Portfolio と履歴の読み取りでは、`429` の応答に `Retry-After` ヘッダーと `limitCode` フィールドが含まれます。
+`Retry-After` が示す秒数だけ待ってから再試行してください。
+`asset-monitoring-history-rate-window` は、リクエスト数が上限に達したことを示します。
+`asset-monitoring-history-concurrency` は、同時に実行中の読み取りが多すぎることを示します。
+
 決済が確定した後、owner-filtered の `SettlementGroupStateChanged` update はアクティブな portfolio を更新できます。このベストエフォートの表示 update は、カストディの証明や支出の承認には使用しません。
 
 価格と取引終了の更新を受け取るには、market hub の `SetPortfolioValuationSubscriptions` に購読するコンディションIDを渡します。その接続の購読対象を置き換えます。重複を含めて最大200件を受け付けます。APIが返す正確なコンディションIDを使ってください。空の配列で購読を解除できます。再接続後は購読対象を再送してください。

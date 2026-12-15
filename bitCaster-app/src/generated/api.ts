@@ -2729,6 +2729,16 @@ export interface components {
         };
     };
     responses: {
+        /** @description Portfolio and history reads share these limits. A limitCode of asset-monitoring-history-rate-window means the caller reached the request limit. A limitCode of asset-monitoring-history-concurrency means too many reads are active. Retry after the number of seconds in Retry-After. */
+        AssetMonitoringHistoryRateLimited: {
+            headers: {
+                "Retry-After"?: number;
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetails"];
+            };
+        };
         /** @description Missing or invalid NIP-98 authentication. Account changes use the signed `created_at`. */
         AccountUnauthenticated: {
             headers: {
@@ -5453,6 +5463,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["AssetMonitoringHistoryRateLimited"];
             /** @description The active event-store provider has no bounded monitoring reader. */
             503: {
                 headers: {
@@ -5506,13 +5517,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Authenticated history-read rate limit exceeded. */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
+            429: components["responses"]["AssetMonitoringHistoryRateLimited"];
             /** @description The active event-store provider has no bounded monitoring reader. */
             503: {
                 headers: {
