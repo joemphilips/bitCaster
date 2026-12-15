@@ -63,21 +63,22 @@ export async function runOrderQuoteRefreshRetry<T>(
   submit: (signal: AbortSignal) => Promise<T>,
   isRefreshing: (error: unknown) => boolean,
   options: SubmitOrderOptions & { quoteRefreshRetry: OrderQuoteRefreshRetryOptions },
+  commentDeadlineMs = Infinity,
 ): Promise<T> {
-  const expiryMs = options.quoteRefreshRetry.authorizationExpiresAtUnixSeconds * 1_000
+  const authorizationMs = options.quoteRefreshRetry.authorizationExpiresAtUnixSeconds * 1_000
   const timeoutMs = requireOrderRequestTimeoutMs(
     options.requestTimeoutMs ?? ORDER_REQUEST_TIMEOUT_MS,
   )
-  if (!Number.isSafeInteger(expiryMs) || expiryMs <= 0)
+  if (!Number.isSafeInteger(authorizationMs) || authorizationMs <= 0)
     throw new Error('Order authorization expiry is invalid')
+  const expiryMs = Math.min(authorizationMs, commentDeadlineMs)
   const startedAt = performance.now()
   // Every stop below an attempt in flight follows only refusals that commit nothing.
   let lastRefusal: string | null = null
   const stopped = (reason: 'cancelled' | 'expired' | 'budget') =>
     new OrderQuoteRefreshWaitStopped(reason, true, lastRefusal)
   const remaining = () => Math.min(60_000 - (performance.now() - startedAt), expiryMs - Date.now())
-  // Stop unless more than reservedMs is left before both the wait deadline
-  // and the authorization expiry.
+  // Leave room for the delay before the wait, authorization and comment limits.
   const stop = (reservedMs: number) => {
     if (options.signal?.aborted) throw stopped('cancelled')
     if (remaining() <= reservedMs)

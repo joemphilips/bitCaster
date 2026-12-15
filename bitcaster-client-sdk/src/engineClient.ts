@@ -706,6 +706,8 @@ export class BitcasterEngineClient {
   ): Promise<SubmitOrderResponse> {
     // Capture the complete signed protocol body once. Only HTTP authentication changes.
     const bodyText = JSON.stringify(request)
+    // A plain comment lasts 60 seconds from signing. Reserve five seconds for delivery.
+    const commentDeadlineMs = request.comment ? (request.comment.createdAt + 55) * 1_000 : undefined
     const submit = async (signal?: AbortSignal) => {
       const response = await this.request(
         `/api/v1/${encodePathSegment(marketId)}/orders`,
@@ -718,16 +720,19 @@ export class BitcasterEngineClient {
         bodyText,
         false,
         16 * 1024,
+        commentDeadlineMs,
       )
       return decodeSubmitOrderResponse(
         await readAllocationBoundedJsonResponse(response, SUBMIT_ORDER_RESPONSE_BYTES_MAX),
       )
     }
     if (options.quoteRefreshRetry !== undefined)
-      return runOrderQuoteRefreshRetry(submit, isOrderAdmissionResendableError, {
-        ...options,
-        quoteRefreshRetry: options.quoteRefreshRetry,
-      })
+      return runOrderQuoteRefreshRetry(
+        submit,
+        isOrderAdmissionResendableError,
+        { ...options, quoteRefreshRetry: options.quoteRefreshRetry },
+        commentDeadlineMs,
+      )
     if (options.requestTimeoutMs === undefined) return submit(options.signal)
     const lifetime = createBoundedRequestLifetime(
       options.signal,
@@ -1412,11 +1417,15 @@ export class BitcasterEngineClient {
     bodyText?: string,
     allowNotFound = false,
     errorResponseBytesMax?: number,
+    sendBeforeMs?: number,
   ): Promise<Response> {
     init.signal?.throwIfAborted()
     const url = `${this.baseUrl}${path}`
     const headers = await this.authorizedHeaders(url, init, bodyText)
     init.signal?.throwIfAborted()
+    // Signing can finish after the deadline, before the timeout callback runs.
+    if (sendBeforeMs !== undefined && Date.now() >= sendBeforeMs)
+      throw new Error('Order request timed out')
     const response = await this.fetchImpl(url, { ...init, headers })
     if (init.signal?.aborted) {
       await response.body?.cancel().catch(() => {})
