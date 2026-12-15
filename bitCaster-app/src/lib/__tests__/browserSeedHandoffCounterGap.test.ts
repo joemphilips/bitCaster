@@ -7,17 +7,7 @@ import {
 } from "@bitcaster/client-sdk/durableCustody";
 import { BitcasterDB } from "@/stores/proof-db";
 import { browserWalletDatabaseName } from "../browserWalletProfile";
-import {
-  BrowserSeedHandoffRefusal,
-  browserSeedHandoffCounterGap,
-  handoffBrowserSeed,
-} from "../browserSeedHandoff";
-
-// Before a seed handoff, the origin browser checks its own counters and
-// proofs (ADR-034 recovery index amendment, "Seed handoff"). A GUI restore of
-// the old seed stops after 300 unused counters, so a later output is lost to
-// it. The browser warns, names the CLI gap, and still permits the handoff.
-
+import { removalCounterGap } from "../browserRecoveryIndex";
 const SEED = new Uint8Array(64).fill(7);
 const SCOPE_ID = deriveDurableCustodyScopeId({
   scopeKind: "wallet",
@@ -56,38 +46,14 @@ async function signed(database: BitcasterDB, keysetId: string, counters: readonl
   }
 }
 
-function handoff(database: BitcasterDB, acceptCounterGap: boolean, events: string[]) {
-  return handoffBrowserSeed({
-    database,
-    scopeId: SCOPE_ID,
-    isCurrentProfile: () => true,
-    currentSeedBackupConfirmed: true,
-    acceptPartialBackup: false,
-    acceptCounterGap,
-    prepareRecoveryIndex: async () => ({ kind: "acknowledged", listed: [] }),
-    assertNoPendingOrders: () => undefined,
-    lockManager: {
-      request: async (_name: string, _options: unknown, callback: () => Promise<unknown>) =>
-        callback(),
-    } as never,
-    invalidateOldProfile: () => events.push("invalidate"),
-    activateNewProfile: async () => {
-      events.push("activate");
-    },
-    restoreOldProfile: async () => {
-      events.push("restore");
-    },
-  });
-}
-
-describe("seed handoff counter gap", () => {
+describe("account removal counter gap", () => {
   it("names the CLI gap above the longest run of unused counters before a later output", async () => {
     const database = openDatabase();
     // Runs: 1 (counter 0 to 2), 399 (2 to 402) in one keyset, 299 in the other.
     await signed(database, KEYSET, [0, 2, 402]);
     await signed(database, OTHER_KEYSET, [299]);
 
-    expect(await browserSeedHandoffCounterGap(database, SCOPE_ID)).toEqual({
+    expect(await removalCounterGap(database, SCOPE_ID)).toEqual({
       longestRun: 399,
       cliGapLimit: 400,
     });
@@ -112,7 +78,7 @@ describe("seed handoff counter gap", () => {
     } as never);
 
     // The change can be anywhere below the cursor, so the run can reach counter 328.
-    expect(await browserSeedHandoffCounterGap(database, SCOPE_ID)).toEqual({
+    expect(await removalCounterGap(database, SCOPE_ID)).toEqual({
       longestRun: 323,
       cliGapLimit: 324,
     });
@@ -128,21 +94,6 @@ describe("seed handoff counter gap", () => {
       derivationLocator: { schemaVersion: 1, kind: "nut13", keysetId: OTHER_KEYSET, counter: 900 },
     } as never);
 
-    expect(await browserSeedHandoffCounterGap(database, SCOPE_ID)).toBeNull();
-  });
-
-  it("warns before the commit point, and hands off after the user accepts it", async () => {
-    const database = openDatabase();
-    await signed(database, KEYSET, [0, 400]);
-    const events: string[] = [];
-
-    const refusal = await handoff(database, false, events).catch((error: unknown) => error);
-
-    expect(refusal).toBeInstanceOf(BrowserSeedHandoffRefusal);
-    expect(refusal).toMatchObject({ code: "counter-gap", cliGapLimit: 400 });
-    expect(events).toEqual([]);
-
-    await handoff(openDatabase(), true, events);
-    expect(events).toEqual(["invalidate", "activate"]);
+    expect(await removalCounterGap(database, SCOPE_ID)).toBeNull();
   });
 });

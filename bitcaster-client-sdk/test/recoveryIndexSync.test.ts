@@ -230,11 +230,22 @@ test('engine failures back off, the first engine success resets the backoff, and
   assert.deepEqual(limited, {
     status: 'retry',
     reason: 'limited',
+    operation: 'growing-write',
     retryAtMs: clock.nowMs + 120_000,
     limitCode: 'recovery-index-ip-writes',
   })
   clock.nowMs = limited.status === 'retry' ? limited.retryAtMs : 0
   assert.deepEqual(await sync.upload(), { status: 'written', version: 1 })
+
+  const other = client(fake, [entry('b')])
+  const refuse = () => problem(429, 'recovery-index-limited', { limitCode: 'ip-requests' })
+  fake.interruptions.push(refuse)
+  const read = await other.sync.upload()
+  assert.ok(read.status === 'retry' && read.operation === 'read')
+  await other.sync.read('account-removal')
+  fake.interruptions.push(refuse)
+  const write = await other.sync.upload()
+  assert.ok(write.status === 'retry' && write.operation === 'write')
 })
 
 test('the retry schedule doubles from 5 seconds to a 1-hour cap with up to 20 percent jitter', () => {
@@ -305,7 +316,7 @@ test('a delete of the index makes the local keysets pending again after the next
   fake.rows.set(KEYS.locatorPublicKey, { version: 2, document: null })
 
   assert.deepEqual(await sync.upload(), { status: 'current', version: 1 })
-  const read = await sync.read('seed-handoff')
+  const read = await sync.read('account-removal')
   assert.ok(read.status === 'read')
   assert.deepEqual(read.document, { status: 'absent', version: 2 })
   clock.nowMs += RECOVERY_INDEX_MINIMUM_WRITE_INTERVAL_MS

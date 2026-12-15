@@ -2,10 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { nsecEncode, npubEncode } from 'nostr-tools/nip19'
 import { encrypt } from 'nostr-tools/nip49'
-import {
-  decodePrivateNostrSignerKey,
-  generatePrivateNostrSignerKey,
-} from '../src/nostrSignerKey.ts'
+import { decodePrivateNostrSignerKey } from '../src/nostrSignerKey.ts'
 
 const secret = new Uint8Array(32)
 secret[31] = 1
@@ -42,9 +39,4 @@ test('public keys, invalid scalars, oversize keys and incorrect encrypted passwo
       message: 'Private Nostr key is invalid or could not be decrypted.',
     })
   }
-})
-
-test('generated private signer roundtrips through the same public import boundary', () => {
-  const generated = generatePrivateNostrSignerKey()
-  assert.deepEqual(decodePrivateNostrSignerKey(generated.nsec), generated)
 })

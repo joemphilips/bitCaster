@@ -30,7 +30,9 @@ import { deriveRootCtfOutcomeCollectionId } from '@bitcaster-market/client-sdk/d
 import {
   EngineClientError,
   OrderQuoteRefreshWaitStopped,
+  type SubmitOrderRequest,
 } from '@bitcaster-market/client-sdk/engineClient'
+import { verifyEvent } from 'nostr-tools/pure'
 import { CtfRangeOrderOutputCheckError } from '@bitcaster-market/client-sdk/ctfRangeOrderOutputCheck'
 import type {
   AssetMonitoringAssetsResponse,
@@ -3629,6 +3631,119 @@ test('daemon dispatch persists wallet and order state', async (t) => {
       assert.deepEqual((submittedComment as { tags: string[][] }).tags, [
         ['r', 'https://other.example/markets/cond'],
       ])
+    })
+
+    await t.test('protected submit signs a super chat note and its deletion request', async () => {
+      await writeState(backedDaemonState())
+      const marketUrl = 'https://other.example/markets/cond'
+      const requests: SubmitOrderRequest[] = []
+      let readPolicy = async () => ({ enabled: true, relays: ['ws://relay.test'] })
+      let prepareCalls = 0
+      const engine: EngineClientLike = {
+        ...testOrderEngine(),
+        async getMarket(conditionId) {
+          return {
+            conditionId,
+            baseAsset: 'sat',
+            divisibility: 1_000,
+            outcomes: ['YES', 'NO'],
+            title: 'Will it rain?',
+          }
+        },
+        getTradeNotePolicy() {
+          return readPolicy()
+        },
+        async submitOrder(_marketId, request) {
+          requests.push(request)
+          return {
+            orderId: 'note-order',
+            status: 'resting',
+            remainingAmountSubunits: 10_000,
+            fills: [],
+            baseAsset: 'sat',
+            divisibility: 1_000,
+            activeSettlementGroup: null,
+          }
+        },
+      }
+      const deps = {
+        createEngineClient: () => engine,
+        prepareSettlementCapability: async (
+          input: PrepareSettlementCapabilityInput,
+          client: EngineClientLike,
+          beforeCreateCapability?: (score: number) => Promise<void>,
+        ) => {
+          prepareCalls += 1
+          return prepareSettlementCapability('note-order')(input, client, beforeCreateCapability)
+        },
+      }
+      // The accepted Buy bound is 4,200 msat, so the note states 4 sats.
+      const approved = withFeeConsent({
+        marketId: 'cond-YES',
+        outcomeId: 'YES',
+        side: 'Buy' as const,
+        price: 420,
+        amountSubunits: 10_000,
+        timeInForce: 'FOK' as const,
+      })
+      const submit = (extra: Record<string, unknown>) =>
+        dispatch({ method: 'order.submit', params: { ...approved, ...extra } } as never, deps)
+
+      for (const invalid of [
+        { nostrNote: { language: 'en' } },
+        { comment: { content: 'hello', marketUrl }, nostrNote: { language: 'fr' } },
+        { comment: { content: 'hello', marketUrl }, nostrNote: { language: 'en', extra: 1 } },
+      ])
+        assert.equal((await submit(invalid)).error, 'Order note is invalid')
+      assert.equal(prepareCalls, 0)
+
+      const signed = await submit({
+        comment: { content: 'hello', marketUrl },
+        nostrNote: { language: 'en' },
+      })
+      assert.equal(signed.ok, true, signed.error)
+      const request = requests.shift() as Extract<SubmitOrderRequest, { nostrNote: unknown }>
+      const { nostrNote: note, nostrNoteDeletion: deletion } = request
+      assert.equal(request.comment, null)
+      assert.deepEqual((signed.result as { nostrNote: unknown }).nostrNote, { noteId: note.id })
+      assert.equal(note.pubkey, secrets.nostrPublicKeyHex)
+      assert.equal(
+        note.content,
+        `I bet 4 sats on YES: Will it rain?\n\nhello\n\n${marketUrl}\n#bitCaster`,
+      )
+      assert.deepEqual(note.tags, [
+        ['r', marketUrl],
+        ['t', 'bitcaster'],
+      ])
+      assert.equal(deletion.pubkey, secrets.nostrPublicKeyHex)
+      assert.equal(deletion.createdAt, note.createdAt)
+      assert.deepEqual(deletion.tags, [
+        ['e', note.id],
+        ['k', '1'],
+      ])
+      for (const { createdAt, ...event } of [note, deletion])
+        assert.equal(verifyEvent({ ...event, created_at: createdAt }), true)
+
+      // A disabled policy, and an older engine with no policy path, give a plain comment.
+      for (const [policy, reason] of [
+        [async () => ({ enabled: false, relays: [] }), 'policy-disabled'],
+        [() => Promise.reject(new EngineClientError(404, 'Not Found')), 'policy-unavailable'],
+      ] as const) {
+        readPolicy = policy
+        const plain = await submit({
+          comment: { content: 'hello', marketUrl },
+          nostrNote: { language: 'ja' },
+        })
+        assert.equal(plain.ok, true, plain.error)
+        const plainRequest = requests.shift()!
+        assert.equal('nostrNote' in plainRequest, false)
+        assert.equal(plainRequest.comment?.content, 'hello')
+        assert.deepEqual((plain.result as { nostrNote: unknown }).nostrNote, {
+          noteId: null,
+          reason,
+        })
+      }
+      assert.equal(prepareCalls, 3)
     })
 
     await t.test(

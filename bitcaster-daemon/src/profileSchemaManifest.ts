@@ -16,10 +16,10 @@ export const FINAL_PROFILE_APPLICATION_ID = 0x4243444d
 // The unit reset intentionally refuses every pre-release profile authority.
 // Version 17 (release 5b) adds the one-step order journal states. A version 16
 // profile upgrades forward only (profileSchemaUpgrade.ts).
-export const FINAL_PROFILE_SCHEMA_VERSION = 17
+export const FINAL_PROFILE_SCHEMA_VERSION = 19
 export const FINAL_PROFILE_SCHEMA_NAME = 'bitcaster-daemon-profile'
 export const FINAL_PROFILE_SCHEMA_MANIFEST_DIGEST =
-  '233feceb8902a49f393e9e80a51dd6656a06a2f5d3199a0d6b997e1e33184dbb'
+  '890c5925f3e01e5dcf66d27e81ccf29f3ebc47e9f4ec2cf397dd8c31e93dd094'
 
 const artifactBytesMax = 16 * 1_024 * 1_024
 const recordBytesMax = 64 * 1_024
@@ -38,7 +38,26 @@ export function profileSchemaMarkerTableSql(schemaVersion: number): string {
   ) STRICT`
 }
 
+export const ONCHAIN_SCHEMA = [
+  `CREATE TABLE daemon_onchain_mint_quotes (
+    scope_id TEXT NOT NULL REFERENCES custody_scopes(scope_id),
+    id TEXT NOT NULL,
+    body TEXT NOT NULL CHECK (json_valid(body) AND json_extract(body,'$.quoteRecordId') IS id),
+    PRIMARY KEY (scope_id, id)
+  ) STRICT`,
+  `CREATE TABLE daemon_nut20_counters (
+    scope_id TEXT PRIMARY KEY REFERENCES custody_scopes(scope_id),
+    next INTEGER NOT NULL CHECK (next BETWEEN 1 AND 2147483648)
+  ) STRICT`,
+]
+
+export const MELT_SCHEMA = [
+  'ALTER TABLE custody_operations ADD COLUMN melt_pending_seen INTEGER NOT NULL DEFAULT 0 CHECK (melt_pending_seen IN (0, 1))',
+  'ALTER TABLE custody_operations ADD COLUMN melt_outpoint TEXT',
+]
+
 export const FINAL_PROFILE_SCHEMA_SQL = [
+  ...ONCHAIN_SCHEMA,
   ...NATIVE_BOOKMARK_SCHEMA_SQL,
   ...NATIVE_ORACLE_SCHEMA_SQL,
   profileSchemaMarkerTableSql(FINAL_PROFILE_SCHEMA_VERSION),
@@ -794,6 +813,7 @@ export const FINAL_PROFILE_SCHEMA_SQL = [
       OR not_before_ms <= not_after_ms
     )
   ) STRICT`,
+  ...MELT_SCHEMA,
   `CREATE TABLE custody_operation_inputs (
     scope_id TEXT NOT NULL,
     operation_id TEXT NOT NULL,

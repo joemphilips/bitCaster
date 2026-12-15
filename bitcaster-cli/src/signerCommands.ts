@@ -4,6 +4,7 @@ import { Command } from 'commander'
 import { printDryRun } from './dryRunPolicy.ts'
 
 interface SignerCommandContext {
+  readonly engineUrl: () => string | undefined
   readonly isDryRun: () => boolean
 }
 
@@ -17,7 +18,7 @@ interface ProfileOptions {
 export function registerSignerCommands(program: Command, context: SignerCommandContext): void {
   const signer = program
     .command('signer')
-    .description('Manage the login signer without replacing the wallet.')
+    .description('Manage the signer. Use another --datadir for another account.')
   signer
     .command('profile')
     .description(
@@ -49,7 +50,7 @@ export function registerSignerCommands(program: Command, context: SignerCommandC
       if (context.isDryRun()) return printDryRun('signer.profile.edit', validated)
       const { editNativeSignerProfile } =
         await import('@bitcaster-market/daemon/nativeSignerProfile')
-      const result = await editNativeSignerProfile(validated)
+      const result = await editNativeSignerProfile(validated, { engineUrl: context.engineUrl() })
       print(result)
       switch (result.status) {
         case 'saved':
@@ -89,57 +90,6 @@ export function registerSignerCommands(program: Command, context: SignerCommandC
       })
   }
   signer
-    .command('import')
-    .description(
-      'Import nsec, ncryptsec, or private hex from an owner-only file. Stop the daemon first.',
-    )
-    .requiredOption('--key-file <path>', 'Private key input file')
-    .option(
-      '--key-passphrase-file <path>',
-      'Separate owner-only ncryptsec decryption passphrase file',
-    )
-    .requiredOption('--expected-revision <revision>', 'Revision returned by signer show')
-    .action(
-      async (options: {
-        keyFile: string
-        keyPassphraseFile?: string
-        expectedRevision: string
-      }) => {
-        const expectedRevision = parseRevision(options.expectedRevision)
-        const keyText = await readPrivateText(options.keyFile, 512)
-        const passphrase =
-          options.keyPassphraseFile === undefined
-            ? undefined
-            : (await readPrivateText(options.keyPassphraseFile, 4096)).replace(/\r?\n$/, '')
-        const { decodePrivateNostrSignerKey } =
-          await import('@bitcaster-market/client-sdk/nostrSignerKey')
-        const key = decodePrivateNostrSignerKey(keyText, passphrase)
-        if (context.isDryRun())
-          return printDryRun('signer.import', { expectedRevision, publicKeyHex: key.publicKeyHex })
-        const { replaceDaemonSigner } = await import('@bitcaster-market/daemon/secrets')
-        print(await replaceDaemonSigner({ expectedRevision, nostrSecretKeyHex: key.secretKeyHex }))
-      },
-    )
-  signer
-    .command('generate')
-    .description(
-      'Replace the signer with a new key. Back it up with signer export. Stop the daemon first.',
-    )
-    .requiredOption('--expected-revision <revision>', 'Revision returned by signer show')
-    .action(async (options: { expectedRevision: string }) => {
-      const expectedRevision = parseRevision(options.expectedRevision)
-      if (context.isDryRun()) return printDryRun('signer.generate', { expectedRevision })
-      const { replaceDaemonSigner } = await import('@bitcaster-market/daemon/secrets')
-      const { generatePrivateNostrSignerKey } =
-        await import('@bitcaster-market/client-sdk/nostrSignerKey')
-      print(
-        await replaceDaemonSigner({
-          expectedRevision,
-          nostrSecretKeyHex: generatePrivateNostrSignerKey().secretKeyHex,
-        }),
-      )
-    })
-  signer
     .command('export')
     .description('Write the private nsec to a new owner-only file. Never print it.')
     .requiredOption(
@@ -164,30 +114,6 @@ function parseRevision(value: string): number {
   if (!/^(0|[1-9][0-9]*)$/.test(value) || !Number.isSafeInteger(Number(value)))
     throw new Error('Signer revision must be a non-negative safe integer.')
   return Number(value)
-}
-
-async function readPrivateText(path: string, maxBytes: number): Promise<string> {
-  assertPrivateFilesSupported()
-  let file: Awaited<ReturnType<typeof open>> | undefined
-  try {
-    file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    const metadata = await file.stat()
-    if (!metadata.isFile() || (metadata.mode & 0o077) !== 0 || metadata.uid !== process.getuid!())
-      throw new Error('unsafe private input')
-    const buffer = Buffer.alloc(maxBytes + 1)
-    let size = 0
-    while (size < buffer.length) {
-      const { bytesRead } = await file.read(buffer, size, buffer.length - size, size)
-      if (bytesRead === 0) break
-      size += bytesRead
-    }
-    if (size === 0 || size > maxBytes) throw new Error('invalid private input size')
-    return buffer.subarray(0, size).toString('utf8')
-  } catch {
-    throw new Error('Private input must be a readable, bounded, owner-only regular file.')
-  } finally {
-    await file?.close()
-  }
 }
 
 async function writePrivateKey(path: string, nsec: string): Promise<void> {

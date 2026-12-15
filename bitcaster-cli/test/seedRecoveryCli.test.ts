@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
+import { seedRecoveryMnemonicBytes } from '@bitcaster-market/client-sdk/seedRecoveryMnemonic'
 import { bootstrapFreshDaemonProfile } from '../../bitcaster-daemon/src/profileBootstrap.ts'
 import test from 'node:test'
 
@@ -300,18 +301,39 @@ test('real CLI forwards condition and gap to the daemon capability-gated transpo
   try {
     const seedPath = join(root, 'seed.hex')
     await writeFile(seedPath, '07'.repeat(64), { mode: 0o600 })
-    for (const supported of [false, true]) {
-      const home = join(root, String(supported))
+    const phrasePath = join(root, 'phrase.txt')
+    const phrase =
+      'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
+    await writeFile(phrasePath, phrase, { mode: 0o600 })
+    for (const scenario of ['unsupported', 'supported', 'disconnected']) {
+      const supported = scenario !== 'unsupported'
+      const fromPhrase = scenario === 'disconnected'
+      const home = join(root, scenario)
       await bootstrapFreshDaemonProfile({
         directory: home,
         engineBaseUrl: 'https://engine.example',
         mintUrl: 'https://mint.example',
-        walletSeedHex: '07'.repeat(64),
+        walletSeedHex: fromPhrase
+          ? Buffer.from(seedRecoveryMnemonicBytes(phrase)).toString('hex')
+          : '07'.repeat(64),
         nostrSecretKeyHex: 'aa'.repeat(32),
         initializedAtMs: 1,
       })
-      const log = join(root, `requests-${supported}.jsonl`)
-      const loader = join(root, `fetch-${supported}.mjs`)
+      if (scenario === 'disconnected') {
+        const signer = await runCli(home, ['signer', 'show'], {}, root)
+        assert.equal(signer.code, 0, signer.stderr)
+        const revision = String(JSON.parse(signer.stdout).revision)
+        const disconnected = await runCli(
+          home,
+          ['signer', 'disconnect', '--expected-revision', revision],
+          {},
+          root,
+        )
+        assert.equal(disconnected.code, 0)
+        assert.equal(JSON.parse(disconnected.stdout).enabled, false)
+      }
+      const log = join(root, `requests-${scenario}.jsonl`)
+      const loader = join(root, `fetch-${scenario}.mjs`)
       await writeFile(
         loader,
         `
@@ -332,8 +354,9 @@ test('real CLI forwards condition and gap to the daemon capability-gated transpo
         [
           'wallet',
           'recover-seed',
-          '--wallet-seed-hex-file',
-          seedPath,
+          ...(fromPhrase
+            ? ['--recovery-phrase-file', phrasePath]
+            : ['--wallet-seed-hex-file', seedPath]),
           '--recovery-id',
           'scope-forwarding',
           '--mint',

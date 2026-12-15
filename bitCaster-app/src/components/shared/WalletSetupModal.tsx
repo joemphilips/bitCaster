@@ -3,59 +3,39 @@ import { useTranslation } from "react-i18next";
 import { Loader2, X } from "lucide-react";
 import { SeedWordGrid } from "./SeedWordGrid";
 import { NativeDialog } from "./NativeDialog";
-import { CliCommandText } from "./CliCommandText";
-import type { WalletReplacementWarning } from "@/stores/wallet";
+import { PasskeyRestore } from "./PasskeyRestore";
+import { usePasskeyOffer } from "@/hooks/usePasskeyBackup";
 
 import { validate, validateWord } from "@/lib/bip39";
 
-const WARNING_I18N_KEYS: Record<WalletReplacementWarning["code"], string> = {
-  "backup-partial": "wallet.replaceBackupPartial",
-  "counter-gap": "wallet.replaceCounterGap",
-};
-
 interface WalletSetupModalProps {
-  mode?: "setup" | "replace";
   isCreating?: boolean;
   error?: string | null;
-  /** A replacement warning that the user can accept. */
-  warning?: WalletReplacementWarning | null;
-  /** The dialog shows a restore warning about the current wallet. The next replace accepts it. */
-  confirmWarning?: boolean;
   onClose: () => void;
-  onCreateNew: () => void;
+  onCreateNew?: () => void;
   onImportSeed: (words: string[]) => void | Promise<void>;
 }
 
 export function WalletSetupModal({
-  mode = "setup",
   isCreating = false,
   error,
-  warning,
-  confirmWarning = false,
   onClose,
   onCreateNew,
   onImportSeed,
 }: WalletSetupModalProps) {
   const { t } = useTranslation();
-  const [showImport, setShowImport] = useState(mode === "replace");
+  const [showImport, setShowImport] = useState(!onCreateNew);
   const [words, setWords] = useState<string[]>(Array(12).fill(""));
-  const hasSeedPhraseInput = words.some(Boolean);
   const wordCountIsValid = (words.length === 12 || words.length === 24) && words.every(Boolean);
-  const invalidWord = wordCountIsValid ? words.find((word) => !validateWord(word)) : undefined;
-  const seedPhraseError =
-    hasSeedPhraseInput && !wordCountIsValid
-      ? t("wallet.seedphraseWordCountError")
-      : invalidWord
-        ? t("wallet.invalidSeedphraseWord", { word: invalidWord })
-        : wordCountIsValid && !validate(words)
-          ? t("wallet.seedphraseChecksumError")
-          : null;
-  const seedPhraseIsValid = hasSeedPhraseInput && !seedPhraseError;
-  const canDismiss = mode !== "replace" || !isCreating;
+  const invalidWords = words.map((word) => !!word && !validateWord(word));
+  const seedPhraseIsValid = wordCountIsValid && !invalidWords.some(Boolean) && validate(words);
+  const passkeys = usePasskeyOffer();
+  const [restoring, setRestoring] = useState(false);
+  const canDismiss = (!!onCreateNew || !isCreating) && !restoring;
 
   return (
     <NativeDialog
-      ariaLabel={t(mode === "replace" ? "wallet.replaceWalletTitle" : "wallet.setupTitle")}
+      ariaLabel={t(onCreateNew ? "wallet.setupTitle" : "wallet.restoreWallet")}
       canDismiss={canDismiss}
       onDismiss={onClose}
     >
@@ -71,10 +51,10 @@ export function WalletSetupModal({
             <div className="mb-4 flex items-start justify-between gap-4">
               <div>
                 <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
-                  {t(mode === "replace" ? "wallet.replaceWalletTitle" : "wallet.setupTitle")}
+                  {t(onCreateNew ? "wallet.setupTitle" : "wallet.restoreWallet")}
                 </h2>
                 <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                  {t(mode === "replace" ? "wallet.replaceWalletDesc" : "wallet.setupDesc")}
+                  {t(onCreateNew ? "wallet.setupDesc" : "wallet.restoreNotice")}
                 </p>
               </div>
               <button
@@ -93,27 +73,12 @@ export function WalletSetupModal({
               </div>
             )}
 
-            {mode === "replace" && (
-              <div className="mb-3 space-y-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
-                {/* The alert tells a screen reader why the action became Replace Anyway. */}
-                {warning && (
-                  <p role="alert" className="select-text">
-                    <CliCommandText
-                      i18nKey={WARNING_I18N_KEYS[warning.code]}
-                      command={warning.command}
-                    />
-                  </p>
-                )}
-                <p>{t("wallet.replaceWalletWarning")}</p>
-              </div>
-            )}
-
             <div className="space-y-3">
-              {mode === "setup" && (
+              {onCreateNew && (
                 <>
                   <button
                     onClick={onCreateNew}
-                    disabled={isCreating}
+                    disabled={isCreating || restoring}
                     className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     {isCreating && !showImport && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -126,6 +91,16 @@ export function WalletSetupModal({
                   >
                     {t("wallet.importExistingWallet")}
                   </button>
+                  {/* A passkey restores a seed only on a device with no seed. */}
+                  {passkeys && (
+                    <PasskeyRestore
+                      label={t("passkey.restore.start")}
+                      emphasis="secondary"
+                      disabled={isCreating}
+                      onRestored={onClose}
+                      onRestoringChange={setRestoring}
+                    />
+                  )}
                 </>
               )}
 
@@ -135,7 +110,8 @@ export function WalletSetupModal({
                     words={words}
                     onChange={setWords}
                     disabled={isCreating}
-                    error={seedPhraseError}
+                    invalidWords={invalidWords}
+                    valid={seedPhraseIsValid}
                   />
                   <button
                     type="button"
@@ -144,13 +120,7 @@ export function WalletSetupModal({
                     className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     {isCreating && showImport && <Loader2 className="h-4 w-4 animate-spin" />}
-                    {t(
-                      mode !== "replace"
-                        ? "wallet.restoreWallet"
-                        : confirmWarning
-                          ? "wallet.replaceWalletAnyway"
-                          : "wallet.replaceWallet",
-                    )}
+                    {t("wallet.restoreWallet")}
                   </button>
                 </div>
               )}

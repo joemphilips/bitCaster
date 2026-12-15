@@ -168,8 +168,8 @@ refund amount. Read that policy before committing funds.
 
 Redemption exchanges winning conditional tokens for regular ecash from the
 same mint. This is not a Bitcoin withdrawal. The wallet shows the payout in
-sats. To withdraw bitcoin, use the mint's supported BOLT11
-Lightning withdrawal flow.
+sats. In the app, use [Lightning or an on-chain withdrawal](/technical/reference/payments/)
+if the mint supports that method.
 
 Keep your wallet records until the redemption result is known. If a request
 loses its connection, check the existing operation rather than assuming that

@@ -1,5 +1,12 @@
 import {
+  checkOnchainWithdrawal,
+  checkOnchainMeltQuote,
+} from '@bitcaster-market/client-sdk/onchainWithdrawalInput'
+import type { Bolt11Network } from '@bitcaster-market/client-sdk/lnurlPay'
+import {
   Amount,
+  normalizeMintUrl,
+  type MeltQuoteOnchainResponse,
   type CounterSource,
   type OperationCounters,
   type MeltPreview,
@@ -23,6 +30,7 @@ import {
   type WalletPaymentQuote,
 } from '@bitcaster-market/client-sdk/walletPaymentQuote'
 import { bolt11InvoiceAmountMsat } from '@bitcaster-market/client-sdk/mintPaymentLimits'
+import type { DaemonCommand } from './protocol.ts'
 import type { DaemonProfile } from './profile.ts'
 import {
   assertNativeMintPaymentAmount,
@@ -51,6 +59,8 @@ import { DurableCustodySqliteStore } from './durableCustodySqliteStore.ts'
 import { withDurableCustodyFencedRead } from './durableCustodyUnitOfWork.ts'
 import {
   NativeWalletMeltCoordinator,
+  checkedMeltReserve,
+  type NativeMeltQuote,
   type NativeWalletMeltApprovalContext,
   type NativeWalletMeltResult,
   type NativeWalletMeltStatusProjection,
@@ -61,22 +71,29 @@ const WALLET_MELT_OPERATION_PREFIX = 'wallet-melt:'
 
 export interface NativeWalletPaymentWallet extends NativeWalletMeltWallet {
   loadMint(): Promise<unknown>
+  createMeltQuoteOnchain(address: string, amount: number): Promise<MeltQuoteOnchainResponse>
   createMeltQuoteBolt11(invoice: string): Promise<MeltQuoteResponse>
   prepareMelt(
-    method: 'bolt11',
-    quote: MeltQuoteResponse,
+    method: 'bolt11' | 'onchain',
+    quote: NativeMeltQuote,
     proofs: readonly Proof[],
     config?: {
       readonly keysetId: string
       readonly onCountersReserved: (range: OperationCounters) => void
     },
-  ): Promise<MeltPreview<MeltQuoteResponse>>
+  ): Promise<MeltPreview<NativeMeltQuote>>
   selectProofsToSend(
     proofs: Proof[],
     amountToSend: number,
     includeFees?: boolean,
     exactMatch?: boolean,
   ): { readonly keep: Proof[]; readonly send: Proof[] }
+}
+
+class InsufficientPaymentFunds extends Error {}
+
+export class WithdrawalError extends Error {
+  feeOptions?: readonly ReturnType<typeof checkOnchainMeltQuote>[]
 }
 
 export type NativeWalletPaymentQuoteView = WalletPaymentQuote
@@ -89,6 +106,7 @@ export type NativeWalletPaymentResult =
   | {
       readonly operationId: string
       readonly state: 'paid' | 'pending'
+      readonly outpoint?: string | null
       readonly changeCount: number
     }
   | {
@@ -101,7 +119,7 @@ export type NativeWalletPaymentResult =
 
 export interface NativeWalletPaymentRecoveryItem {
   readonly operationId: string
-  readonly outcome: 'recovered' | 'pending' | 'error'
+  readonly outcome: 'recovered' | 'confirming' | 'pending' | 'error'
   readonly error?: string
 }
 
@@ -112,6 +130,7 @@ export interface NativeWalletPaymentRecoveryPage {
 }
 
 export interface NativeWalletPaymentOpsOptions {
+  readonly network?: Bolt11Network
   readonly profile: DaemonProfile
   readonly secrets: WalletOpsSecrets
   readonly getFence: () => CustodyScopeFence
@@ -133,6 +152,7 @@ export interface NativeWalletPaymentOpsOptions {
 
 /** Native wallet payment quotes and saved melt operations for the configured mint. */
 export class NativeWalletPaymentOps {
+  readonly #network: Bolt11Network
   readonly #profile: DaemonProfile
   readonly #secrets: WalletOpsSecrets
   readonly #getFence: () => CustodyScopeFence
@@ -146,6 +166,7 @@ export class NativeWalletPaymentOps {
   readonly #coordinator: NativeWalletMeltCoordinator
 
   constructor(options: NativeWalletPaymentOpsOptions) {
+    this.#network = options.network ?? 'bitcoin'
     this.#profile = options.profile
     this.#secrets = options.secrets
     this.#getFence = options.getFence
@@ -163,6 +184,7 @@ export class NativeWalletPaymentOps {
       this.#directory,
       options.getFence,
       this.#now,
+      this.#destination.bind(this),
     )
   }
 
@@ -181,16 +203,87 @@ export class NativeWalletPaymentOps {
     const quote = await explainNativeMintAmountRefusal(limitCheck, () =>
       wallet.createMeltQuoteBolt11(input.invoice),
     )
-    assertFreshQuote(quote, input.invoice, this.#now())
+    return this.#view(mintUrl, wallet, quote, input.invoice, {
+      feeReserveMsat: amountToNumber(quote.fee_reserve),
+    })
+  }
+
+  #destination(address: string, amountMsat: number) {
+    const checked = checkOnchainWithdrawal(address, { network: this.#network, amountMsat })
+    if (checked.ok) return checked.address
+    if (checked.problem === 'wrong-network')
+      throw new WithdrawalError(`Address is not for ${this.#network}. Check --bitcoin-network.`)
+    throw new WithdrawalError(`Invalid withdrawal (${checked.problem}).`)
+  }
+
+  async quoteOnchain(input: Extract<DaemonCommand, { method: 'wallet.onchain.quote' }>['params']) {
+    const amountMsat = input.amountSat * 1000
+    const address = this.#destination(input.address, amountMsat)
+    const mintUrl = normalizeMintUrl(requireConfiguredMint(this.#profile))
+    const check = {
+      readMintInfo: this.#readMintInfo,
+      mintUrl,
+      direction: 'withdrawal',
+      method: 'onchain',
+      amountMsat,
+    } as const
+    await assertNativeMintPaymentAmount(check)
+    const wallet = await this.#loadedWallet(mintUrl)
+    const quote =
+      input.quoteId === undefined
+        ? await explainNativeMintAmountRefusal(check, () =>
+            wallet.createMeltQuoteOnchain(address, amountMsat),
+          )
+        : await wallet.checkMeltQuote('onchain', input.quoteId)
+    if (!('fee_options' in quote) || (input.quoteId !== undefined && quote.quote !== input.quoteId))
+      throw new WithdrawalError('Invalid withdrawal quote.')
+    if (!quote.fee_options?.length) throw new WithdrawalError('Mint supplied no fee options.')
+    const feeOptions = quote.fee_options.map(
+      ({ fee_index: feeIndex, estimated_blocks: estimatedBlocks }) => {
+        if (!Number.isInteger(feeIndex) || feeIndex < 0 || feeIndex > 0xffff_ffff)
+          throw new WithdrawalError('Invalid fee index.')
+        if (!Number.isSafeInteger(estimatedBlocks) || estimatedBlocks < 0)
+          throw new WithdrawalError('Invalid confirmation estimate.')
+        return {
+          ...checkOnchainMeltQuote(quote, { address, amountMsat, feeIndex }),
+          estimatedBlocks,
+        }
+      },
+    )
+    if (input.feeIndex === undefined) {
+      assertFreshQuote(quote, address, this.#now())
+      return { quoteId: quote.quote, feeOptions }
+    }
+    const option = feeOptions.find((o) => o.feeIndex === input.feeIndex)
+    if (!option) throw new WithdrawalError('Fee index is unavailable.')
+    try {
+      const consent = await this.#view(mintUrl, wallet, quote, address, option)
+      return { consent, feeOptions }
+    } catch (error) {
+      if (!(error instanceof InsufficientPaymentFunds)) throw error
+      const refusal = new WithdrawalError('Insufficient funds for the selected fee.')
+      refusal.feeOptions = feeOptions
+      throw refusal
+    }
+  }
+
+  async #view(
+    mintUrl: string,
+    wallet: NativeWalletPaymentWallet,
+    quote: NativeMeltQuote,
+    invoice: string,
+    { feeReserveMsat, feeIndex }: { feeReserveMsat: number; feeIndex?: number },
+  ): Promise<WalletPaymentQuote> {
+    assertFreshQuote(quote, invoice, this.#now())
     const selected = await selectCanonicalInputs({
       mintUrl,
       quote,
+      feeReserveMsat,
       wallet,
       getFence: this.#getFence,
       now: this.#now,
     })
     const amountMsat = amountToNumber(quote.amount)
-    const feeReserveMsat = amountToNumber(quote.fee_reserve)
     const totalWalletDebitMsat = checkedAdd(
       checkedAdd(amountMsat, feeReserveMsat),
       selected.inputFeeMsat,
@@ -201,8 +294,9 @@ export class NativeWalletPaymentOps {
       walletId: deriveDurableCustodyWalletId(Buffer.from(this.#secrets.walletSeedHex, 'hex')),
       mintUrl,
       unit: 'msat',
-      method: 'bolt11',
-      invoice: input.invoice,
+      method: feeIndex === undefined ? 'bolt11' : 'onchain',
+      ...(feeIndex !== undefined && { feeIndex }),
+      invoice,
       quoteId: quote.quote,
       amountMsat,
       feeReserveMsat,
@@ -216,6 +310,11 @@ export class NativeWalletPaymentOps {
   /** Prepare and execute one explicitly approved payment, or retry its saved exact operation. */
   async pay(input: NativeWalletPaymentApproval): Promise<NativeWalletPaymentResult> {
     const approval = requirePaymentApproval(input, this.#profile, this.#secrets)
+    if (
+      approval.method === 'onchain' &&
+      this.#destination(approval.invoice, approval.amountMsat) !== approval.invoice
+    )
+      throw new WithdrawalError('Invalid withdrawal address.')
     const capturedFence = this.#getFence()
     const requireCurrent = () => assertOperationFence(capturedFence, this.#getFence())
     if (capturedFence.scopeId !== `custody:wallet:${approval.walletId}`)
@@ -264,9 +363,17 @@ export class NativeWalletPaymentOps {
           : await this.#loadedWallet(saved.mintUrl)
         try {
           // Paid and unpaid are both final: an unpaid payment released its inputs.
-          await this.#coordinator.recover({ operationId: saved.operationId, wallet })
-          outcomes.push({ operationId: saved.operationId, outcome: 'recovered' })
-        } catch {
+          const result = await this.#coordinator.recover({ operationId: saved.operationId, wallet })
+          outcomes.push({
+            operationId: saved.operationId,
+            outcome: result.state === 'pending' ? 'confirming' : 'recovered',
+          })
+        } catch (error) {
+          if (error instanceof Error && error.cause instanceof WithdrawalError) {
+            const { operationId } = saved
+            outcomes.push({ operationId, outcome: 'error', error: error.cause.message })
+            continue
+          }
           const current = await this.#coordinator.readStatus(saved.operationId)
           outcomes.push({
             operationId: saved.operationId,
@@ -305,11 +412,18 @@ export class NativeWalletPaymentOps {
     const requireOperationFence = () => assertOperationFence(capturedFence, this.#getFence())
     requireOperationFence()
     const wallet = await this.#loadedWallet(approval.mintUrl)
-    const quote = await wallet.checkMeltQuote('bolt11', approval.quoteId)
+    if (approval.method === 'onchain')
+      await assertNativeMintPaymentAmount({
+        ...approval,
+        direction: 'withdrawal',
+        readMintInfo: this.#readMintInfo,
+      })
+    const quote = await wallet.checkMeltQuote(approval.method, approval.quoteId)
     assertApprovalQuote(approval, quote, this.#now())
     const selected = await selectCanonicalInputs({
       mintUrl: approval.mintUrl,
       quote,
+      feeReserveMsat: approval.feeReserveMsat,
       wallet,
       getFence: requireOperationFence,
       now: this.#now,
@@ -334,7 +448,7 @@ export class NativeWalletPaymentOps {
       BigInt(amountToNumber(quote.amount))
     if (overage === 0n) {
       let callbacks = 0
-      const preview = await wallet.prepareMelt('bolt11', quote, selected.inputs, {
+      const preview = await wallet.prepareMelt(approval.method, quote, selected.inputs, {
         keysetId: wallet.getKeyset().id,
         onCountersReserved: () => {
           callbacks += 1
@@ -342,7 +456,9 @@ export class NativeWalletPaymentOps {
       })
       if (callbacks !== 0 || preview.outputData.length !== 0)
         throw new Error('native wallet payment no-change plan conflicts')
+      if (preview.quote.quote !== approval.quoteId) throw new Error('Payment preview changed quote')
       const operation = serializeDurableWalletMeltOperation({
+        feeIndex: approval.feeIndex,
         operationId: approval.operationId,
         mintUrl: approval.mintUrl,
         unit: 'msat',
@@ -386,6 +502,7 @@ export class NativeWalletPaymentOps {
         }),
       )
       const draftWallet = await this.#loadedWallet(approval.mintUrl, transcript.counterSource)
+      await draftWallet.ensureOperableKeysets?.(selected.inputs.map(({ id }) => id))
       const keyset = draftWallet.getKeyset(pinned.id)
       if (
         keyset.id !== pinned.id ||
@@ -400,7 +517,7 @@ export class NativeWalletPaymentOps {
         throw new Error('native wallet payment pinned keyset changed')
       let callbacks = 0
       let reserved: OperationCounters | undefined
-      const preview = await draftWallet.prepareMelt('bolt11', quote, selected.inputs, {
+      const preview = await draftWallet.prepareMelt(approval.method, quote, selected.inputs, {
         keysetId: pinned.id,
         onCountersReserved: (range) => {
           callbacks += 1
@@ -431,7 +548,9 @@ export class NativeWalletPaymentOps {
         )
       )
         throw new Error('native wallet payment change counter transcript conflicts')
+      if (preview.quote.quote !== approval.quoteId) throw new Error('Payment preview changed quote')
       const operation = serializeDurableWalletMeltOperation({
+        feeIndex: approval.feeIndex,
         operationId: approval.operationId,
         mintUrl: approval.mintUrl,
         unit: 'msat',
@@ -513,13 +632,14 @@ function assertOperationFence(
 
 async function selectCanonicalInputs(input: {
   readonly mintUrl: string
-  readonly quote: MeltQuoteResponse
+  readonly quote: NativeMeltQuote
+  readonly feeReserveMsat: number
   readonly wallet: NativeWalletPaymentWallet
   readonly getFence: () => CustodyScopeFence
   readonly now: () => number
 }): Promise<{ readonly inputs: Proof[]; readonly inputFeeMsat: number }> {
   const amountMsat = amountToNumber(input.quote.amount)
-  const feeReserveMsat = amountToNumber(input.quote.fee_reserve)
+  const feeReserveMsat = input.feeReserveMsat
   const target = checkedAdd(amountMsat, feeReserveMsat)
   const available = await readSpendableWalletProofsFenced({
     mintUrl: input.mintUrl,
@@ -532,13 +652,15 @@ async function selectCanonicalInputs(input: {
     // Proofs outside custody count in the balance, but a payment cannot spend them.
     if (sumProofs(candidates) + available.custodyRepairAmount >= target)
       throw new CustodyRepairRequiredError()
-    throw new Error('native wallet payment has insufficient msat proofs')
+    throw new InsufficientPaymentFunds('native wallet payment has insufficient msat proofs')
   }
   // The mint returns an unused reserve in at most one blank output for each bit of the overage.
   const overage = BigInt(sumProofs(selected)) - BigInt(amountMsat)
   assertNewWalletOperationFits(selected, overage.toString(2).length)
   const fees: Record<string, number> = {}
-  for (const keysetId of new Set(selected.map(({ id }) => id))) {
+  const ids = [...new Set(selected.map(({ id }) => id))]
+  await input.wallet.ensureOperableKeysets?.(ids)
+  for (const keysetId of ids) {
     const keyset = input.wallet.getKeyset(keysetId)
     if (
       !keyset ||
@@ -559,7 +681,7 @@ async function selectCanonicalInputs(input: {
   }
 }
 
-function assertFreshQuote(quote: MeltQuoteResponse, invoice: string, nowMs: number): void {
+function assertFreshQuote(quote: NativeMeltQuote, invoice: string, nowMs: number): void {
   assertQuoteShape(quote, invoice)
   if (quote.state !== 'UNPAID' || quote.expiry <= Math.floor(nowMs / 1_000)) {
     throw new Error('native wallet payment quote is not currently payable')
@@ -568,14 +690,14 @@ function assertFreshQuote(quote: MeltQuoteResponse, invoice: string, nowMs: numb
 
 function assertApprovalQuote(
   approval: NativeWalletPaymentApproval,
-  quote: MeltQuoteResponse,
+  quote: NativeMeltQuote,
   nowMs: number,
 ): void {
   assertQuoteShape(quote, approval.invoice)
   if (
     quote.quote !== approval.quoteId ||
     amountToNumber(quote.amount) !== approval.amountMsat ||
-    amountToNumber(quote.fee_reserve) !== approval.feeReserveMsat ||
+    checkedMeltReserve(quote, approval) !== approval.feeReserveMsat ||
     quote.expiry !== approval.expiryUnixSeconds ||
     quote.expiry <= Math.floor(nowMs / 1_000) ||
     quote.state !== 'UNPAID'
@@ -584,7 +706,7 @@ function assertApprovalQuote(
   }
 }
 
-function assertQuoteShape(quote: MeltQuoteResponse, invoice: string): void {
+function assertQuoteShape(quote: NativeMeltQuote, invoice: string): void {
   if (
     typeof quote.quote !== 'string' ||
     quote.quote.length === 0 ||
@@ -597,8 +719,7 @@ function assertQuoteShape(quote: MeltQuoteResponse, invoice: string): void {
     throw new Error('native wallet payment quote authority is foreign or malformed')
   }
   const amountMsat = amountToNumber(quote.amount)
-  const feeReserveMsat = amountToNumber(quote.fee_reserve)
-  if (amountMsat <= 0 || feeReserveMsat < 0) {
+  if (amountMsat <= 0 || ('fee_reserve' in quote && amountToNumber(quote.fee_reserve) < 0)) {
     throw new Error('native wallet payment quote amounts are invalid')
   }
 }
@@ -623,7 +744,7 @@ function requirePaymentApproval(
   const walletId = deriveDurableCustodyWalletId(Buffer.from(secrets.walletSeedHex, 'hex'))
   if (
     quote.walletId !== walletId ||
-    quote.mintUrl !== mintUrl ||
+    quote.mintUrl !== (quote.method === 'onchain' ? normalizeMintUrl(mintUrl) : mintUrl) ||
     quote.operationId !== meltOperationIdFromView(quote)
   ) {
     throw new Error('native wallet payment approval is foreign')
@@ -645,6 +766,7 @@ function assertSavedApproval(
     saved.mintUrl !== approval.mintUrl ||
     saved.unit !== approval.unit ||
     saved.method !== approval.method ||
+    saved.feeIndex !== approval.feeIndex ||
     saved.quoteId !== approval.quoteId ||
     saved.invoice !== approval.invoice ||
     saved.expiryUnixSeconds !== approval.expiryUnixSeconds ||
@@ -668,8 +790,14 @@ function isLocallyComplete(status: NativeWalletMeltStatusProjection): boolean {
 function publicResult(result: NativeWalletMeltResult): NativeWalletPaymentResult {
   const { operationId } = result
   switch (result.state) {
+    case 'pending':
     case 'paid':
-      return { operationId, state: 'paid', changeCount: result.proofs.length }
+      return {
+        operationId,
+        state: result.state,
+        changeCount: result.proofs.length,
+        ...(result.outpoint && { outpoint: result.outpoint }),
+      }
     case 'unpaid':
       return { operationId, state: 'unpaid', unpaidReason: result.unpaidReason, changeCount: 0 }
     default:
@@ -697,7 +825,7 @@ function terminalOnlyWallet(): NativeWalletMeltWallet {
   }
 }
 
-function meltOperationId(mintUrl: string, quote: MeltQuoteResponse): string {
+function meltOperationId(mintUrl: string, quote: NativeMeltQuote): string {
   return `${WALLET_MELT_OPERATION_PREFIX}${deriveDurableCustodyArtifactFingerprint({
     mintUrl,
     unit: 'msat',
@@ -742,7 +870,9 @@ function positiveSafeInteger(value: unknown, label: string): number {
 function assertInputCoverage(proofs: readonly Proof[], debitMsat: number): void {
   const amount = proofs.reduce((total, proof) => checkedAdd(total, amountToNumber(proof.amount)), 0)
   if (amount < debitMsat) {
-    throw new Error('native wallet payment selected inputs do not cover the approved debit')
+    throw new InsufficientPaymentFunds(
+      'native wallet payment selected inputs do not cover the approved debit',
+    )
   }
 }
 

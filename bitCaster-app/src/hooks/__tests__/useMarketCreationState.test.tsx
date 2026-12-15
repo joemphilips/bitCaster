@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { installCreatorDocumentLocks } from "@/test/creatorDocumentLocks";
 import "fake-indexeddb/auto";
 import {
@@ -260,9 +261,10 @@ vi.mock("@/lib/browserOracleBackup", () => ({
 }));
 vi.mock("@nostr-dev-kit/ndk", async () => ({
   ...(await vi.importActual("@nostr-dev-kit/ndk")),
-  NDKEvent: class {
+  NDKEvent: class extends EventEmitter {
     readonly id: string;
     constructor(_ndk: unknown, event: { id: string }) {
+      super();
       this.id = event.id;
       runtime.published.push(JSON.stringify(event));
     }
@@ -270,6 +272,7 @@ vi.mock("@nostr-dev-kit/ndk", async () => ({
       // The installed NDK rejects when no relay acknowledges the event.
       if (!runtime.relayAccepts)
         throw new Error("Not enough relays received the event (0 published, 1 required)");
+      this.emit("relay:published", "relay");
       return new Set(["relay"]);
     }
   },

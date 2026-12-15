@@ -7,6 +7,7 @@ import {
   type MintPaymentAmountRejection,
   type MintPaymentDirection,
   type MintPaymentLimits,
+  type MintPaymentMethod,
 } from '@bitcaster-market/client-sdk/mintPaymentLimits'
 import type { NativeWalletPaymentResult } from './nativeWalletPaymentOps.ts'
 import type { DaemonResponse } from './protocol.ts'
@@ -27,11 +28,12 @@ export class NativeMintPaymentAmountError extends Error {
     amountMsat: number | null,
     rejection: MintPaymentAmountRejection,
     previousInvoiceHidden = false,
+    method: MintPaymentMethod = 'bolt11',
   ) {
     super(
       previousInvoiceHidden
         ? `${describeMintPaymentAmountRejection(direction, rejection)} The previous invoice is hidden. Inspect saved invoices before retrying.`
-        : describeMintPaymentAmountRejection(direction, rejection),
+        : describeMintPaymentAmountRejection(direction, rejection, method),
     )
     this.name = 'NativeMintPaymentAmountError'
     this.direction = direction
@@ -43,6 +45,7 @@ export class NativeMintPaymentAmountError extends Error {
 
 export interface NativeMintPaymentLimitCheck {
   /** Omit the reader to let the mint enforce its limits alone. */
+  readonly method?: MintPaymentMethod
   readonly readMintInfo: ReadMintInfo | undefined
   readonly mintUrl: string
   readonly direction: MintPaymentDirection
@@ -60,7 +63,13 @@ export async function assertNativeMintPaymentAmount(
   if (limits === null) return
   const result = checkMintPaymentAmount(limits, check.amountMsat)
   if (result.kind !== 'within-limits') {
-    throw new NativeMintPaymentAmountError(check.direction, check.amountMsat, result)
+    throw new NativeMintPaymentAmountError(
+      check.direction,
+      check.amountMsat,
+      result,
+      false,
+      check.method,
+    )
   }
 }
 
@@ -81,6 +90,8 @@ export async function explainNativeMintAmountRefusal<T>(
       check.direction,
       check.amountMsat,
       classifyMintAmountRefusal(limits, check.amountMsat),
+      false,
+      check.method,
     )
   }
 }
@@ -122,7 +133,7 @@ async function readNativeMintPaymentLimits(
   try {
     return parseMintPaymentLimits(await check.readMintInfo(check.mintUrl), {
       direction: check.direction,
-      method: 'bolt11',
+      method: check.method ?? 'bolt11',
       unit: 'msat',
     })
   } catch {

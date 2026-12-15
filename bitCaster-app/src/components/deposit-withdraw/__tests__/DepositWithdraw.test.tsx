@@ -42,6 +42,12 @@ describe("DepositWithdraw", () => {
       expect(screen.getByText("Withdrawal")).toBeInTheDocument();
     });
 
+    it.each(["deposit", "withdraw"] as const)("names both supported methods for %s", (mode) => {
+      const key = mode === "deposit" ? "onchainDeposit" : "onchainWithdrawal";
+      renderDepositWithdraw({ mode, [key]: {} });
+      expect(screen.getByRole("button", { name: "Lightning / On-chain" })).toBeVisible();
+    });
+
     it("shows Ecash and Lightning options", () => {
       renderDepositWithdraw({ currentView: "chooser" });
       expect(screen.getByText("Ecash")).toBeInTheDocument();

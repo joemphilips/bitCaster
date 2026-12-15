@@ -5,7 +5,7 @@ import type { NostrProfileEditorPatch } from "@bitcaster/client-sdk/nostrProfile
 // Settings Category
 // =============================================================================
 
-export type SettingsCategory = "general" | "cashu" | "nostr" | null;
+export type SettingsCategory = "general" | "cashu" | "nostr" | "passkeys" | null;
 
 // =============================================================================
 // General Settings Types
@@ -82,6 +82,7 @@ export interface NostrSettings {
   relays: RelayConfig[];
   /** Read profile statistics from the optional indexer. */
   profileIndexerEnabled: boolean;
+  tradeNotesEnabled: boolean;
   profileEditorKey?: string;
 }
 
@@ -111,6 +112,8 @@ export interface SettingsProps {
 
   walletBackupState?: SecretBackupState;
   localNsecSecret?: string | null;
+  /** Navigation that requested the written key backup warning. */
+  keyBackupRequest?: string;
 
   /** Called when user toggles a category group */
   onCategoryToggle?: (category: SettingsCategory) => void;
@@ -129,16 +132,16 @@ export interface SettingsProps {
   onAddMint?: (url: string) => Promise<void>;
   onRemoveMint?: (url: string) => void;
   onCreateWallet?: () => void;
-  onReplaceWallet?: () => void;
   onMintClick?: (url: string) => void;
 
   // Nostr callbacks
-  onSignerModeChange?: (mode: NostrSignerMode) => Promise<boolean>;
   /** Opens the login dialog of the app. */
   onLogin?: () => void;
   onConfirmSignerBackup?: () => void;
   onConfirmWalletBackup?: () => void;
   onDisconnectNostr?: () => void;
+  onCancelExtension?: () => void;
+  onTradeNotesChange?: (enabled: boolean) => void;
   onProfileIndexerChange?: (enabled: boolean) => void;
   onRetryNostrProfile?: () => Promise<void>;
   onLoadNostrProfileEdit?: (signal: AbortSignal) => Promise<BrowserProfileEditView>;

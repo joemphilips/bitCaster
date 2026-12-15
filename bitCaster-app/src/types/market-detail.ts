@@ -167,6 +167,8 @@ interface BaseMarketDetail {
   baseAsset: "sat";
   divisibility: ProductMarketDivisibility;
   baseUnit: string; // e.g. "sats", "USD"
+  /** Unmodified catalogue title, before the display fallback. */
+  registeredTitle?: string | null;
   /** Exact primitive outcome IDs from the REST registration snapshot. */
   registeredPrimitiveOutcomeIds?: string[];
   /** Exact bounded REST/live confirmed-trade records used for price authority. */

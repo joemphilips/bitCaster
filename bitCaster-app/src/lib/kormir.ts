@@ -16,6 +16,7 @@ import { OracleBackupDeliveryError } from "@bitcaster/client-sdk/oracleBackupDel
 import { hexToBytes } from "nostr-tools/utils";
 import { useSettingsStore } from "@/stores/settings";
 import { getNostrSignerRevision } from "./nostrSignerRevision";
+import { requirePersistedSignerPair } from "./persistedWalletSecrets";
 import { withCreatorDocumentLock } from "./browserCreatorDocumentLock";
 
 export type Kormir = KormirType;
@@ -24,6 +25,7 @@ export type PreparedOracleArtifact = { artifactHex: string; eventJson: string };
 
 /** Validate private authority without constructing an oracle or changing IndexedDB. */
 export const browserOracleBackupValidator: OracleBackupValidator = {
+  requireSigningKey: requirePersistedSignerPair,
   async validateAuthority(privateDtoJson, expectedOraclePubkey) {
     try {
       const module = await loadKormirModule();
@@ -254,6 +256,7 @@ export async function prepareEnumAnnouncement(
     }
   }
   // Core still validates outcome/maturity equality and returns the retained event.
+  requirePersistedSignerPair(normalizeKormirPublicKey(core.get_public_key()));
   const prepared = await core.prepare_enum_event(
     eventId,
     outcomes,
@@ -281,6 +284,7 @@ export async function prepareEnumAttestation(
   announcementHex?: string,
 ): Promise<PreparedOracleArtifact> {
   if (announcementHex) await core.import_enum_event(announcementHex);
+  requirePersistedSignerPair(normalizeKormirPublicKey(core.get_public_key()));
   const prepared = await core.prepare_enum_attestation(eventId, outcome, announcementEventJson);
   try {
     return { artifactHex: prepared.artifact_hex, eventJson: prepared.nostr_event_json };

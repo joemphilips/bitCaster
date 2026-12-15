@@ -198,6 +198,7 @@ function terminalJournalResolves(code: BrowserCtfRangeOrderErrorCode): boolean {
     case "settlement-capability-admission-unavailable":
     case "order-invalid-request":
     case "order-invalid-comment":
+    case "order-invalid-note":
     case "order-market-not-found":
     case "order-capability-not-found":
     case "order-capability-route-mismatch":
@@ -253,6 +254,7 @@ export function isOrderRequestRefusalCode(code: BrowserCtfRangeOrderErrorCode): 
     case "settlement-capability-admission-unavailable":
     case "order-invalid-request":
     case "order-invalid-comment":
+    case "order-invalid-note":
     case "order-market-not-found":
     case "order-capability-not-found":
     case "order-capability-route-mismatch":

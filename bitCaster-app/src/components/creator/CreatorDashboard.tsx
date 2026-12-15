@@ -228,10 +228,22 @@ export function CreatorDashboard() {
     publication.current = operation;
     const captured = generation.current;
     const revision = getNostrSignerRevision();
-    const isCurrent = () =>
-      captured === generation.current && revision === getNostrSignerRevision();
+    const signer = useSettingsStore.getState();
+    const sameSigner = () => {
+      const current = useSettingsStore.getState();
+      return (
+        revision === getNostrSignerRevision() &&
+        current.nostrSignerMode === signer.nostrSignerMode &&
+        current.nsecSecret === signer.nsecSecret &&
+        current.nostrProfile?.pubkey === signer.nostrProfile?.pubkey
+      );
+    };
+    const isCurrent = () => captured === generation.current && sameSigner();
+    // The dialog binds the close. The relay copies continue after it until the signer changes.
+    let closing = true;
     const requireCurrent = () => {
-      if (!isCurrent()) throw new Error("The oracle publication action has expired.");
+      if (closing ? !isCurrent() : !sameSigner())
+        throw new Error("The oracle publication action has expired.");
     };
     setResolvingMarketId(marketId);
     try {
@@ -246,6 +258,7 @@ export function CreatorDashboard() {
         undefined,
         { requireCurrent },
       );
+      closing = false;
       if (!isCurrent()) return;
       setResolutionDialog(null);
       refresh();

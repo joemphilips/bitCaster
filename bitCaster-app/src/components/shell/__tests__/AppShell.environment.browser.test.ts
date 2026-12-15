@@ -77,10 +77,13 @@ for (const layout of ["desktop", "mobile"] as const) {
       expect(brand.textContent?.trim()).toBe("bitCaster");
       expect(host.textContent).not.toMatch(/beta|β/i);
       assertInsideViewport(brand);
-      // Check the real font fits the reduced SVG viewBox, rather than trusting its declared width.
-      const glyphs = brand.querySelector("text")!.getBBox();
-      expect(glyphs.x).toBeGreaterThanOrEqual(brand.viewBox.baseVal.x - 1);
-      expect(glyphs.x + glyphs.width).toBeLessThanOrEqual(brand.viewBox.baseVal.width + 1);
+      // Check the drawn mark and wordmark fit the SVG viewBox, so the logo is not clipped.
+      const drawing = brand.getBBox();
+      const box = brand.viewBox.baseVal;
+      expect(drawing.x).toBeGreaterThanOrEqual(box.x - 1);
+      expect(drawing.y).toBeGreaterThanOrEqual(box.y - 1);
+      expect(drawing.x + drawing.width).toBeLessThanOrEqual(box.x + box.width + 1);
+      expect(drawing.y + drawing.height).toBeLessThanOrEqual(box.y + box.height + 1);
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(innerWidth + 1);
       const captureDirectory = import.meta.env.VITE_UI_REVIEW_DIR;
       if (captureDirectory)

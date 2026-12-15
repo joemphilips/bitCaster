@@ -168,7 +168,7 @@ bitcaster-cli market close --condition-id <condition-id> --retry --republish
 
 償還とは、的中したコンディショナルトークンを同じミントの通常の ecash に交換することです。
 Bitcoin の出金とは別です。ウォレットは払戻し額を sats で表示します。
-Bitcoin を出金するには、ミントが対応する BOLT11 Lightning 出金フローを使ってください。
+アプリで bitcoin を出金するには、ミントが対応する方法で[Lightning またはオンチェーンでの出金](/ja/technical/reference/payments/)を行ってください。
 
 償還結果が判明するまで、ウォレットの記録を保持してください。
 リクエスト中に接続が切れた場合、トークンが未使用だと判断せず、既存の操作を確認してください。

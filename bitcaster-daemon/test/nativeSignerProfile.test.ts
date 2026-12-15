@@ -7,11 +7,7 @@ import { finalizeEvent } from 'nostr-tools/pure'
 import { readNativeSignerProfile } from '../src/nativeSignerProfile.ts'
 import { bootstrapFreshDaemonProfile } from '../src/profileBootstrap.ts'
 import { updateNativeConfig } from '../src/nativeConfig.ts'
-import {
-  readSelectedDaemonSigner,
-  disconnectDaemonSigner,
-  replaceDaemonSigner,
-} from '../src/secrets.ts'
+import { readSelectedDaemonSigner, disconnectDaemonSigner } from '../src/secrets.ts'
 
 const secret = '01'.repeat(32)
 const profileEvent = finalizeEvent(
@@ -202,7 +198,7 @@ test('relay selection changed during a read refuses stale display metadata', asy
   }
 })
 
-test('signer replacement during a read refuses outgoing identity metadata', async () => {
+test('signer disconnect during a read refuses outgoing identity metadata', async () => {
   const close = await fixture()
   const priorPassword = process.env.BITCASTER_DAEMON_PASSPHRASE
   process.env.BITCASTER_DAEMON_PASSPHRASE = 'test-only-profile-password'
@@ -210,7 +206,7 @@ test('signer replacement during a read refuses outgoing identity metadata', asyn
   const io = transport('found', async () => {
     if (changed) return
     changed = true
-    await replaceDaemonSigner({ expectedRevision: 0, nostrSecretKeyHex: '04'.repeat(32) })
+    await disconnectDaemonSigner(0)
   })
   try {
     await assert.rejects(readNativeSignerProfile(io), /Signer or relay settings changed/)

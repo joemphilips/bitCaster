@@ -135,7 +135,7 @@ export interface paths {
     put?: never
     /**
      * Hide one comment of a market (operator only)
-     * @description An operator subject hides one comment. The comment then leaves every comments read, Top comments included, and the server sends `MarketCommentsChanged`. A hide is final. The request has an empty body.
+     * @description An operator subject hides one comment. The comment then leaves every comments read, Top comments included, and the server sends `MarketCommentsChanged`. A hide is final. When the comment came from a super chat note (NostrTradeNote), the server stops the publication of the note. After the first confirmed fill of the order, it sends the deletion request of the note (NostrNoteDeletion) to the note relays, unless it skipped the note before the hide, for example for a muted author, and so never sent it. The request has an empty body.
      */
     post: operations['hideMarketComment']
     delete?: never
@@ -239,9 +239,73 @@ export interface paths {
     put?: never
     /**
      * Mute or unmute one account subject in all chat rooms (operator only)
-     * @description An operator subject mutes or unmutes one account subject in every chat room. A muted subject gets 403 market-chat-muted for each chat send. A mute refuses no order and no order comment. A mute stays after a server restart.
+     * @description An operator subject mutes or unmutes one account subject in every chat room. A muted subject gets 403 market-chat-muted for each chat send. A mute refuses no order and no order comment. The server does not publish a super chat note of a muted subject. A mute stays after a server restart.
      */
     post: operations['changeMarketChatMute']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/trade-notes/policy': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read the publication policy of super chat notes
+     * @description Returns whether the server publishes super chat notes (NostrTradeNote) and the relays that it publishes them to. The relay set is public. Read this policy before you sign a note.
+     */
+    get: operations['getTradeNotePolicy']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/nostr-profiles': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read the shown names and pictures of Nostr profiles
+     * @description Returns the shown name and the picture of the Nostr profile (kind 0) of each requested key, in request order. The server reads public Nostr relays and uses the newest kind-0 event of the key with a valid id and signature (NIP-01 order: the newer `created_at`, then the lower id). The data is public and untrusted. It is not proof of identity, and it authorizes nothing. A profile change can take up to 30 minutes to show. A push (POST) after a save shows it sooner. A key that the server has not read can make the request wait up to about 4 seconds. For each caller address, the server starts reads for at most 60 such keys in a minute. A key above that limit gets null fields. A key without a profile, or a key that the server cannot read now, also gets null fields. Read such a key again later.
+     */
+    get: operations['getNostrProfiles']
+    put?: never
+    /**
+     * Push a signed profile event after a save
+     * @description Sends one signed Nostr kind-0 event in NIP-01 form, after the client publishes it to its relays. The server does not publish the event. It checks the id (NIP-01), the signature (BIP-340), kind 0, a content of at most 65,536 UTF-8 bytes, and a `created_at` of at most 3,600 seconds after the server time. The server keeps the event only when it is newer than the event that it has for the key, by NIP-01 order. It then reads the relays for the key. Until the relays have the event, a later answer can show the older relay profile again. The answer is 204 for each valid event, also for an older event. The body limit is 131,072 bytes.
+     */
+    post: operations['pushNostrProfile']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/nostr-profiles/{pubkey}/picture': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read the profile picture of a Nostr key
+     * @description Returns the profile picture of the key as a WebP image of at most 256 x 256 pixels. Use the `picture` URL of getNostrProfiles; do not make the URL. Show the answer only as an image. The server converts the picture source of the profile. The server rejects SVG images. Each answer has `X-Content-Type-Options: nosniff`, a `Content-Security-Policy` with `default-src 'none'` and `sandbox`, and `Cross-Origin-Resource-Policy: same-site`.
+     */
+    get: operations['getNostrProfilePicture']
+    put?: never
+    post?: never
     delete?: never
     options?: never
     head?: never
@@ -837,18 +901,18 @@ export interface paths {
       cookie?: never
     }
     /**
-     * Read the encrypted recovery index of one request key
-     * @description The engine stores one client-encrypted recovery index document for each seed-derived request key. The route path is fixed. The request key goes in a header. The route takes no account, Nostr key, or wallet id, and it has no fee. A BIP340 signature by the request key authenticates each request (see `RecoveryIndexSignature`). A read signs version 0 and the SHA-256 digest of an empty body. The client can send `If-None-Match` with the version that it holds. The engine then returns 304 when that version is current. The client must refuse a document whose embedded version differs from the returned version. A refusal of a recovery index request never refuses a trade.
+     * Read the encrypted document of one request key
+     * @description The engine stores one client-encrypted document for each request key. The request key is a client-derived key that names one document. The routes store one recovery index per seed and one complete encrypted snapshot per passkey. Each passkey has its own encryption key and request key. Both document types use the same routes, request signature, compare-and-swap rules, tombstones, and limits. The route path is fixed. The request key goes in a header. The route takes no account, Nostr key, or wallet id, and it has no fee. A BIP340 signature by the request key authenticates each request (see `RecoveryIndexSignature`). A read signs version 0 and the SHA-256 digest of an empty body. The client can send `If-None-Match` with the version that it holds. The engine then returns 304 when that version is current. The client must refuse a document whose embedded version differs from the returned version. This rule applies to both types. A refusal of a recovery index request never refuses a trade.
      */
     get: operations['getRecoveryIndex']
     /**
-     * Write the encrypted recovery index with compare-and-swap
-     * @description Stores the document when the expected version equals the current version of the document or of its tombstone, and increments the version. Expected version 0 creates version 1 when the key has no document and no tombstone. When the current version is the expected version plus 1 and the stored document is byte-identical, the write is an exact retry and succeeds with the current version. Every other write gets 409 with the current version. The engine refuses a body whose `Content-Length` is not 2^k + 37 bytes, with k from 12 to 16, before it reads the body. One client address can send one write at a time. The engine reads the body at a minimum rate (16 KiB per second after 2 seconds by default) and within a deadline (10 seconds by default). A body that is slower gets 408 or a closed connection. A minimum interval separates two accepted writes of one key. A refusal of a recovery index request never refuses a trade.
+     * Write the encrypted document of one request key with compare-and-swap
+     * @description Stores the document when the expected version equals the current version of the document or of its tombstone, and increments the version. Expected version 0 creates version 1 when the key has no document and no tombstone. When the current version is the expected version plus 1 and the stored document is byte-identical, the write is an exact retry and succeeds with the current version. Every other write gets 409 with the current version. The engine refuses a body whose `Content-Length` is not 2^k + 37 bytes, with k from 12 to 16, before it reads the body. One client address can send one write at a time. The engine reads the body at a minimum rate (16 KiB per second after 2 seconds by default) and within a deadline (10 seconds by default). A body that is slower gets 408 or a closed connection. A minimum interval separates two accepted writes of one key. The client sends the version that it read as the expected version, and it embeds the version that the write creates, the expected version plus 1, in the encrypted document. A client can recreate a recovery index on a tombstone. For a passkey snapshot, the client must use expected version 0. It must never overwrite a snapshot or recreate it on a tombstone. A refusal of a recovery index request never refuses a trade.
      */
     put: operations['putRecoveryIndex']
     post?: never
     /**
-     * Delete the encrypted recovery index with compare-and-swap
+     * Delete the encrypted document of one request key with compare-and-swap
      * @description Replaces the document with a tombstone when the expected version is the current version. The tombstone keeps the key and gets the next version. The engine never removes a tombstone. A key with no document gets 404, which the client treats as a completed delete. The request has no body, and the signature covers the SHA-256 digest of an empty body.
      */
     delete: operations['deleteRecoveryIndex']
@@ -1564,10 +1628,14 @@ export interface components {
     }
     /** @description Order submission. The server verifies and stores the capability, and one durable commit binds the capability and accepts the order, or nothing is written. The authenticated owner and route market must exactly match the order intent. The server no longer accepts the reference form settlementCapability: a body with only that form gets 410 order-reference-form-removed, and a body with both forms gets 400 order-invalid-request. */
     SubmitOrderRequest: {
-      /** @description The capability artifact and order intent. Its marketId must equal the route marketId. The client operation identity is the pair (stageIdempotencyKey, clientOrderId). An exact retry sends the same value again; comment and walletId are not part of that identity. The artifact is a sensitive bearer capability: it holds conditioned proof secrets and public blinded outputs, but never refund private keys, output secrets, or blinding factors. A stageIdempotencyKey that the removed stage route used conflicts here. */
+      /** @description The capability artifact and order intent. Its marketId must equal the route marketId. The client operation identity is the pair (stageIdempotencyKey, clientOrderId). An exact retry sends the same value again; comment, nostrNote, nostrNoteDeletion, and walletId are not part of that identity. The artifact is a sensitive bearer capability: it holds conditioned proof secrets and public blinded outputs, but never refund private keys, output secrets, or blinding factors. A stageIdempotencyKey that the removed stage route used conflicts here. */
       settlementCapabilityAdmission: components['schemas']['CreateSettlementCapabilityRequest']
-      /** @description Optional signed Nostr kind-1 event to index as a verified trade comment once this order produces a fill. The event pubkey must match the NIP-98 submitter and include an `r` tag for the market detail URL. */
+      /** @description Optional signed Nostr kind-1 event to index as a verified trade comment once this order produces a fill. The event pubkey must match the NIP-98 submitter and include an `r` tag for the market detail URL. Null when nostrNote is present. */
       comment: components['schemas']['NostrKind1Event'] | null
+      /** @description Optional signed super chat note. The note is also the verified trade comment of the order, so comment must be null. Send it only when GET /api/v1/trade-notes/policy returns enabled true, and send nostrNoteDeletion with it. An exact retry of an accepted order returns the prior result and keeps the note of the first acceptance. */
+      nostrNote?: components['schemas']['NostrTradeNote'] | null
+      /** @description The signed deletion request of nostrNote. Present exactly when nostrNote is present. */
+      nostrNoteDeletion?: components['schemas']['NostrNoteDeletion'] | null
       /** @description Display-only wallet attribution. It does not authorize custody or settlement. */
       walletId?: string
     }
@@ -1582,6 +1650,89 @@ export interface components {
       /** @enum {integer} */
       kind: 1
       tags: string[][]
+      content: string
+      sig: string
+    }
+    /**
+     * @description Signed Nostr kind-1 note (NIP-01) that is the super chat of its order. After the first confirmed fill of the order, the server publishes the note to the relays of GET /api/v1/trade-notes/policy, and the comments read returns the comment part of the note. The server never publishes the note of an order with no confirmed fill, and no read returns the note. Publication is best effort: the server can skip a note, for example after an operator hide, and it does not tell the author.
+     *     The content is `{headline}\n\n{comment}\n\n{url}\n#bitCaster`, where `\n` is a line feed. The client selects the language of the headline, and the server accepts both forms:
+     *
+     *       - `en`, Buy: `I bet {amount} sats on {label}: {title}`
+     *       - `en`, Sell: `I sold {label} for {amount} sats: {title}`
+     *       - `ja`, Buy: `「{title}」の{label}に{amount} sats賭けました`
+     *       - `ja`, Sell: `「{title}」の{label}を{amount} satsで売りました`
+     *
+     *     `{amount}` is the bound in whole sats, rounded down (`floor(bound / 1000)`), with `,` between groups of three digits from the right in both languages (for example `1,234,567`). The bound, in msat, is orderIntent.maxQuotePaymentSubunits of a Buy or orderIntent.minQuotePaymentSubunits of a Sell. A Buy bound must not be more than the quote payment of the order at its limit price: `(amountSubunits / divisibility) × price`, where divisibility is the market divisibility. amountSubunits is a whole multiple of divisibility, so the value is exact, with no rounding. The server does not publish a note whose bound is more than the confirmed trade value of the order by more than its claim tolerance. Thus set the bound to the accepted preview payment.
+     *     `{label}` is `YES` or `NO` on a market with exactly the two outcomes `yes` and `no` (case and order ignored); outcomeId and tokenSide select it. On another market, `{label}` is the outcome name for tokenSide `Outcome`, or `Not {name}` (`en`) or `{name}以外` (`ja`) for `Complement`.
+     *     `{title}` is the registered market title: MarketCatalogueEntry.title from GET /api/v1/markets/query with the `ids` filter. A title of more than 100 UTF-16 code units keeps its first 100 units, or 99 units when unit 100 is a high surrogate, and then gets `…` (U+2026).
+     *     `{comment}` is the super chat text, with 1 to 280 UTF-16 code units. The server does not trim it.
+     *     `{url}` is the canonical market URL, the same URL as the `r` tag of a comment.
+     *     The tags are exactly `[["r", {url}], ["t", "bitcaster"]]`, in this order.
+     *     Send comment and no note when the amount is below 1, when the title is null or empty or the client cannot read it, or when the comment, the full title, or the label contains `://`, `nostr:`, or `www.` after ASCII-only lowercasing.
+     *     The server renders the expected headline and suffix from the order intent, the market registration, and the canonical URL. The content must match them exactly. The pubkey must equal the NIP-98 submitter. The id must recompute (NIP-01), and sig must verify (BIP-340). createdAt must be from 600 seconds before to 60 seconds after the server time. The serialized note must not be more than 8,192 bytes; a note that obeys these rules is smaller. The shared test vectors are in specs/trade-note-vectors.json.
+     */
+    NostrTradeNote: {
+      id: string
+      pubkey: string
+      /**
+       * Format: int64
+       * @description NIP-01 created_at Unix timestamp.
+       */
+      createdAt: number
+      /** @enum {integer} */
+      kind: 1
+      tags: string[][]
+      content: string
+      sig: string
+    }
+    /** @description Signed NIP-09 deletion request (kind 5) for the note of nostrNote. The server sends it to the relays of GET /api/v1/trade-notes/policy only after an operator hide of the super chat and the first confirmed fill of the order. It does not send it when it skipped the note before the hide, for example for a muted author, and so never sent the note. No read returns it. A deletion request asks a relay to delete the note; a relay or a reader can keep a copy. The pubkey must equal the note pubkey. The tags are exactly `[["e", {note id}], ["k", "1"]]`, in this order. The content is empty. createdAt must not be before the note createdAt and must not be more than 60 seconds after the server time. The id must recompute (NIP-01), and sig must verify (BIP-340). The serialized request must not be more than 1,024 bytes. */
+    NostrNoteDeletion: {
+      id: string
+      pubkey: string
+      /**
+       * Format: int64
+       * @description NIP-01 created_at Unix timestamp.
+       */
+      createdAt: number
+      /** @enum {integer} */
+      kind: 5
+      tags: string[][]
+      content: string
+      sig: string
+    }
+    /** @description The publication policy of super chat notes (NostrTradeNote). */
+    TradeNotePolicyResponse: {
+      /** @description True when the server publishes notes. When it is false, send comment and no note. */
+      enabled: boolean
+      /** @description The relay URLs (`wss://` or `ws://`) that receive the notes and the deletion requests. Empty when enabled is false. */
+      relays: string[]
+    }
+    NostrProfilesResponse: {
+      /** @description One entry for each requested key, in request order. */
+      profiles: components['schemas']['NostrProfile'][]
+    }
+    /** @description The shown name and the picture of one Nostr profile. Both fields are null when the server has no profile for the key. */
+    NostrProfile: {
+      /** @description The requested key. */
+      pubkey: string
+      /** @description The first of `display_name`, `displayName`, and `name` in the profile content that is a string with a character other than white space, with white space removed at the two ends (as JavaScript `String.prototype.trim`). A longer value keeps its first 100 Unicode code points. Null when no field qualifies. The text is untrusted: it can hold control, bidirectional, or invisible characters. Clean it before display. */
+      name: string | null
+      /** @description The URL of getNostrProfilePicture for the key, with a picture version `v`. Show it only as an image, and show a default icon when it fails to load. Null when the profile has no accepted picture source. The source is the first of `picture` and `image` that is a string with a character other than white space. An accepted source is an `https` URL of at most 2,048 characters on port 443, with a DNS host name and no user information, or a base64 `data:` URI of a PNG, JPEG, GIF, or WebP image of at most 65,536 characters. */
+      picture: string | null
+    }
+    /** @description A signed Nostr kind-0 event in NIP-01 form, as the client publishes it. The server ignores other members. */
+    NostrProfileEvent: {
+      id: string
+      pubkey: string
+      /**
+       * Format: int64
+       * @description NIP-01 created_at Unix timestamp.
+       */
+      created_at: number
+      /** @enum {integer} */
+      kind: 0
+      tags: string[][]
+      /** @description The profile metadata JSON, with at most 65,536 UTF-8 bytes. */
       content: string
       sig: string
     }
@@ -2286,6 +2437,17 @@ export interface components {
     }
   }
   responses: {
+    /** @description The caller address sent more requests of this operation than its limit. Send again after `Retry-After`. */
+    NostrProfileRateLimited: {
+      headers: {
+        /** @description Seconds before a retry can pass the limit. */
+        'Retry-After'?: number
+        [name: string]: unknown
+      }
+      content: {
+        'application/problem+json': components['schemas']['ProblemDetails']
+      }
+    }
     /** @description A header is missing or malformed, a body has a length that is not permitted or is shorter than its `Content-Length`, or a read or delete has a body. Application code: recovery-index-invalid-request. */
     RecoveryIndexInvalidRequest: {
       headers: {
@@ -2324,7 +2486,7 @@ export interface components {
         'application/problem+json': components['schemas']['RecoveryIndexProblemDetails']
       }
     }
-    /** @description A recovery index limit refused the request. Retry after the `Retry-After` seconds. `limitCode` names the limit: recovery-index-ip-requests, recovery-index-ip-writes, recovery-index-ip-write-concurrency, recovery-index-ip-new-keys, recovery-index-global-new-keys, recovery-index-write-bytes, recovery-index-read-bytes, recovery-index-write-concurrency, recovery-index-write-interval, or recovery-index-storage-budget. The storage budget refuses only writes that create or grow a document. Reads, deletes, and writes that do not grow a document continue. A write can also get 429 from the shared request body bound, with `limitCode` request-body-concurrency and no `code`. Treat every other `limitCode` as a temporary refusal and retry after `Retry-After`. */
+    /** @description A recovery index limit refused the request. Retry after the `Retry-After` seconds. `limitCode` names the limit: recovery-index-ip-requests, recovery-index-ip-writes, recovery-index-ip-write-concurrency, recovery-index-ip-new-keys, recovery-index-global-new-keys, recovery-index-write-bytes, recovery-index-read-bytes, recovery-index-write-concurrency, recovery-index-write-interval, or recovery-index-storage-budget. The document classes share each limit. Each creation of a document of any class, also on a tombstone, counts for the new-key limits. The storage budget refuses only writes that create or grow a document. Reads, deletes, and writes that do not grow a document continue. A write can also get 429 from the shared request body bound, with `limitCode` request-body-concurrency and no `code`. Treat every other `limitCode` as a temporary refusal and retry after `Retry-After`. */
     RecoveryIndexLimited: {
       headers: {
         /** @description Seconds before a retry can succeed. */
@@ -2398,7 +2560,7 @@ export interface components {
     }
   }
   parameters: {
-    /** @description The BIP340 x-only public key of the seed-derived request key, as 64 lowercase hexadecimal characters. It names the document. */
+    /** @description The BIP340 x-only public key of the request key, as 64 lowercase hexadecimal characters. It names the document. For a recovery index, the client derives the request key from the seed. For a snapshot, the client derives the request key from the passkey. */
     RecoveryIndexKey: string
     /** @description The issue time of the request in Unix seconds. The engine accepts an issue time within 60 seconds of its clock. A refusal returns the engine time in `serverTime`, so the client can correct its clock offset once. */
     RecoveryIndexIssuedAt: string
@@ -3003,6 +3165,169 @@ export interface operations {
       409: components['responses']['MarketChatStaleMutation']
     }
   }
+  getTradeNotePolicy: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The note publication policy */
+      200: {
+        headers: {
+          'Cache-Control'?: 'max-age=300'
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['TradeNotePolicyResponse']
+        }
+      }
+    }
+  }
+  getNostrProfiles: {
+    parameters: {
+      query: {
+        /** @description 1 to 50 public keys, each with 64 lowercase hexadecimal characters, separated by commas. Send the parameter one time. A key can repeat; each position gets an entry. */
+        pubkeys: string
+      }
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description One entry for each requested key, in request order. */
+      200: {
+        headers: {
+          'Cache-Control'?: 'public, max-age=60'
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['NostrProfilesResponse']
+        }
+      }
+      /** @description invalid-nostr-pubkeys. The pubkeys parameter is missing, repeated, or not 1 to 50 lowercase hexadecimal keys. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
+      429: components['responses']['NostrProfileRateLimited']
+    }
+  }
+  pushNostrProfile: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['NostrProfileEvent']
+      }
+    }
+    responses: {
+      /** @description The event is valid. The server keeps it when it is newer. */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description invalid-nostr-profile-event. The body is not a valid signed kind-0 event by these rules. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
+      /** @description The body exceeds 131,072 bytes; the server refuses it with no body. */
+      413: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      429: components['responses']['NostrProfileRateLimited']
+    }
+  }
+  getNostrProfilePicture: {
+    parameters: {
+      query?: {
+        /** @description An opaque picture version from the `picture` URL. It changes when the picture source of the profile changes. */
+        v?: string
+      }
+      header?: never
+      path: {
+        /** @description The public key, as 64 lowercase hexadecimal characters. */
+        pubkey: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The picture. */
+      200: {
+        headers: {
+          /** @description `public, max-age=86400` when `v` names the current picture, else `public, max-age=300`. */
+          'Cache-Control'?: string
+          /** @description An entity tag of the image. Send it in `If-None-Match`. */
+          ETag?: string
+          [name: string]: unknown
+        }
+        content: {
+          'image/webp': string
+        }
+      }
+      /** @description The image of `If-None-Match` is current. The body is empty. */
+      304: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description invalid-nostr-pubkeys. The key is not 64 lowercase hexadecimal characters. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
+      /** @description nostr-profile-picture-unavailable. The key has no profile picture, or the server cannot get or convert it. Show a default icon. */
+      404: {
+        headers: {
+          'Cache-Control'?: 'public, max-age=600'
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
+      429: components['responses']['NostrProfileRateLimited']
+      /** @description nostr-profile-picture-busy. The server has not yet read the profile or cannot convert the picture now. Show a default icon. Try again after `Retry-After`. */
+      503: {
+        headers: {
+          /** @description Seconds before a retry. */
+          'Retry-After': number
+          'Cache-Control': 'no-store'
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
+    }
+  }
   getConditionAttestation: {
     parameters: {
       query?: never
@@ -3276,7 +3601,7 @@ export interface operations {
           'application/json': components['schemas']['SubmitOrderResponse']
         }
       }
-      /** @description Application validation failed with order-invalid-request or order-invalid-comment. A body with both settlementCapability and settlementCapabilityAdmission, or with neither, gets order-invalid-request. settlement-capability-policy-rejected means the capability does not meet the admission policy, including an authorization that expires less than 15 seconds after the request; settlement-capability-invalid-artifact means the artifact is invalid or unsupported; settlement-capability-invalid-request means an invalid capability request field. Framework input validation can return a different body shape. */
+      /** @description Application validation failed with order-invalid-request, order-invalid-comment, or order-invalid-note. A body with both settlementCapability and settlementCapabilityAdmission, or with neither, gets order-invalid-request. A body with only one of nostrNote and nostrNoteDeletion, or with nostrNote and a comment, gets order-invalid-request. order-invalid-note means that nostrNote or nostrNoteDeletion fails a check of NostrTradeNote or NostrNoteDeletion; nothing is written and nothing is charged. settlement-capability-policy-rejected means the capability does not meet the admission policy, including an authorization that expires less than 15 seconds after the request; settlement-capability-invalid-artifact means the artifact is invalid or unsupported; settlement-capability-invalid-request means an invalid capability request field. Framework input validation can return a different body shape. */
       400: {
         headers: {
           [name: string]: unknown
@@ -4644,7 +4969,7 @@ export interface operations {
     parameters: {
       query?: never
       header: {
-        /** @description The BIP340 x-only public key of the seed-derived request key, as 64 lowercase hexadecimal characters. It names the document. */
+        /** @description The BIP340 x-only public key of the request key, as 64 lowercase hexadecimal characters. It names the document. For a recovery index, the client derives the request key from the seed. For a snapshot, the client derives the request key from the passkey. */
         'X-Recovery-Index-Key': components['parameters']['RecoveryIndexKey']
         /** @description The issue time of the request in Unix seconds. The engine accepts an issue time within 60 seconds of its clock. A refusal returns the engine time in `serverTime`, so the client can correct its clock offset once. */
         'X-Recovery-Index-Issued-At': components['parameters']['RecoveryIndexIssuedAt']
@@ -4690,7 +5015,7 @@ export interface operations {
     parameters: {
       query?: never
       header: {
-        /** @description The BIP340 x-only public key of the seed-derived request key, as 64 lowercase hexadecimal characters. It names the document. */
+        /** @description The BIP340 x-only public key of the request key, as 64 lowercase hexadecimal characters. It names the document. For a recovery index, the client derives the request key from the seed. For a snapshot, the client derives the request key from the passkey. */
         'X-Recovery-Index-Key': components['parameters']['RecoveryIndexKey']
         /** @description The issue time of the request in Unix seconds. The engine accepts an issue time within 60 seconds of its clock. A refusal returns the engine time in `serverTime`, so the client can correct its clock offset once. */
         'X-Recovery-Index-Issued-At': components['parameters']['RecoveryIndexIssuedAt']
@@ -4756,7 +5081,7 @@ export interface operations {
     parameters: {
       query?: never
       header: {
-        /** @description The BIP340 x-only public key of the seed-derived request key, as 64 lowercase hexadecimal characters. It names the document. */
+        /** @description The BIP340 x-only public key of the request key, as 64 lowercase hexadecimal characters. It names the document. For a recovery index, the client derives the request key from the seed. For a snapshot, the client derives the request key from the passkey. */
         'X-Recovery-Index-Key': components['parameters']['RecoveryIndexKey']
         /** @description The issue time of the request in Unix seconds. The engine accepts an issue time within 60 seconds of its clock. A refusal returns the engine time in `serverTime`, so the client can correct its clock offset once. */
         'X-Recovery-Index-Issued-At': components['parameters']['RecoveryIndexIssuedAt']

@@ -9,6 +9,7 @@ import type { WalletPaymentQuote } from '@bitcaster-market/client-sdk/walletPaym
 export type { WalletPaymentQuote } from '@bitcaster-market/client-sdk/walletPaymentQuote'
 import type { MarketFundingDeliveryAttempt } from '@bitcaster-market/client-sdk/marketFundingDelivery'
 import type { CtfRangeOrderFeeFacts } from '@bitcaster-market/client-sdk/ctfRangeOrderFeeComposition'
+import type { TradeNoteLanguage } from '@bitcaster-market/client-sdk/tradeNote'
 import { DURABLE_CUSTODY_RECOVERY_PAGE_BYTES_MAX } from '@bitcaster-market/client-sdk/durableCustody'
 
 export const DAEMON_WATCH_MEDIA_TYPE = 'application/x-ndjson'
@@ -272,6 +273,10 @@ export type DaemonCommand =
       method: 'wallet.assets'
       params?: Pick<AssetMonitoringAssetsQuery, 'cursor' | 'pageSize'>
     }
+  | {
+      method: 'wallet.onchain.quote'
+      params: { address: string; amountSat: number; feeIndex?: number; quoteId?: string }
+    }
   | { method: 'wallet.pay.quote'; params: { invoice: string } }
   | { method: 'wallet.pay.execute'; params: { consent: WalletPaymentQuote } }
   | { method: 'wallet.pay.status'; params: { operationId: string } }
@@ -284,6 +289,9 @@ export type DaemonCommand =
       method: 'wallet.send'
       params: { amountMsat: number; mintUrl?: string; operationId?: string }
     }
+  | { method: 'wallet.onchain.deposit'; params: { amountSat: number } }
+  | { method: 'wallet.onchain.show'; params: { quoteRecordId: string } }
+  | { method: 'wallet.onchain.recover'; params: { quoteId: string; counterStart?: number } }
   | { method: 'wallet.invoice.create'; params: { amountMsat: number } }
   | { method: 'wallet.invoice.show'; params: { quoteRecordId: string } }
   | { method: 'wallet.invoice.hide'; params: { quoteRecordId: string } }
@@ -382,6 +390,12 @@ export interface OrderFeeConsent {
 export interface SubmitOrderParams extends OrderDraftParams {
   feeConsent: OrderFeeConsent
   comment?: { content: string; marketUrl: string }
+  /**
+   * Post the comment as a super chat note on Nostr, only with `comment`. The
+   * daemon sends a plain comment when the server policy is off or the note is
+   * not possible, and the result states why.
+   */
+  nostrNote?: { language: TradeNoteLanguage }
 }
 
 export interface QueryMarketsParams {

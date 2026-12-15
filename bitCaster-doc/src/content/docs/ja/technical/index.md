@@ -107,6 +107,7 @@ CLI の各設定には、`config.json` の `daemon` オブジェクトのキー�
 | -------------------------------------- | ---------------------------------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------- | ----------------------- |
 | `engineUrl`                            | `BITCASTER_ENGINE_URL`                               | `--engine-url`                               | https またはループバックの http の URL                                            | `http://localhost:5000` |
 | `mintUrl`                              | `BITCASTER_MINT_URL`                                 | `--mint-url`                                 | https またはループバックの http の URL                                            | `http://localhost:8085` |
+| `bitcoinNetwork`                       | `BITCASTER_BITCOIN_NETWORK`                          | `--bitcoin-network`                          | `bitcoin`、`testnet`、`signet`、または `regtest`                                  | `bitcoin`               |
 | `assetMonitoringEnabled`               | `BITCASTER_ASSET_MONITORING_ENABLED`                 | `--asset-monitoring-enabled`                 | `true` または `false`                                                             | `false`                 |
 | `autoRetireResolvedConditionInventory` | `BITCASTER_AUTO_RETIRE_RESOLVED_CONDITION_INVENTORY` | `--auto-retire-resolved-condition-inventory` | `true` または `false`                                                             | `true`                  |
 | `recoveryIndexRealm`                   | `BITCASTER_RECOVERY_INDEX_REALM`                     | `--recovery-index-realm`                     | `bitcaster-production`、`bitcaster-staging`、`bitcaster-local`、または `disabled` | `bitcaster-production`  |
@@ -200,19 +201,17 @@ seed recovery では `--recovery-phrase-file` または `--wallet-seed-hex-file`
 
 ```bash
 bitcaster-cli signer show
-bitcaster-cli signer import --key-file ./nostr-key.txt --expected-revision <revision>
+bitcaster-cli signer disconnect --expected-revision <revision>
+bitcaster-cli signer connect --expected-revision <revision>
 bitcaster-cli signer export --output-file ./new-nostr-backup.txt
 bitcaster-cli signer profile
 ```
 
-インポートは、所有者だけがアクセスできる通常ファイルの秘密鍵16進数、`nsec`、`ncryptsec` に対応します。
-`ncryptsec` の復号パスワードは、別の `--key-passphrase-file` で指定します。
 秘密鍵やパスワードをコマンド引数に書かないでください。
 エクスポートは、新しい所有者専用ファイルに秘密の `nsec` を保存します。上書きはしません。
 通常の出力には公開ステータスを表示し、秘密鍵は表示しません。
-インポート、生成、接続、切断の前にデーモンを停止してください。
-これらの変更には `signer show` のリビジョンが必要です。未完了の処理がある場合は拒否されることがあります。
-ウォレットシードは置き換えません。
+署名鍵を接続または切断する前にデーモンを停止し、`signer show` のリビジョンを指定します。
+プロファイルごとに署名鍵とウォレットシードを 1 組だけ保存します。別のアカウントには別の `--datadir` を使ってください。
 
 `signer show` はオフラインで使えます。編集用フラグを付けずに `signer profile` を実行すると、
 選択中の署名鍵と設定済みリレーで公開情報を再取得します。キャッシュしたプロフィールは返しません。
@@ -243,7 +242,6 @@ bitcaster-cli signer profile --about ""
 プロフィール編集の `--dry-run` は、通信、秘密情報のロック解除、公開を行わず、入力を検証します。
 
 `--dry-run` は、署名鍵の変更や秘密鍵の出力をせず、予定する操作を表示します。
-インポートの dry-run でも、秘密情報の入力ファイルは読み取り、検証します。
 
 ### ミントとリレーの設定を保存する
 
@@ -514,6 +512,60 @@ Ctrl+C で監視を終了します。注文やウォレット操作は取り消�
 出力にプルーフの秘密情報は含まれませんが、非公開のウォレット情報が含まれる場合があります。
 保存した出力は、他のウォレット記録と同じように保護してください。
 
+### オンチェーンで bitcoin を入金する
+
+`--bitcoin-network` にミントのネットワークを指定してください。デーモンは別のネットワークのアドレスを拒否します。
+すべてのコマンドで同じ設定を使ってください。
+
+```bash
+bitcaster wallet onchain deposit --amount <sat>
+bitcaster wallet onchain show <quoteRecordId>
+```
+
+`deposit` は、sats 単位で指定した整数の金額がミントの制限内か確認します。
+`address` を返します。bitcoin は送金しません。
+`quoteRecordId` と `quoteId` を保存してください。`expiryUnixSeconds` に期限があれば、その期限までにアドレスに bitcoin を送金してください。
+承認と残高への反映については[オンチェーンでの入出金](/ja/technical/reference/payments/#オンチェーンでの入出金)を参照してください。
+
+見積もりの状態を確認するため、デーモンを起動したままにしてください。
+`show` は `quoteRecordId` でローカルの記録を読みます。ミントには問い合わせません。
+`amountPaid` と `amountIssued` の単位は msat です。`status` が `issued` なら、
+ミントは記録済みの支払いの全額に対して ecash を発行済みです。
+`pending` は入金が未完了であることを示します。未払いの見積もりは `unpaid` または `expired` になります。
+ミントが見積もりを認識しない場合は `unknown` になります。
+
+ミントに問い合わせて未発行分の ecash を要求するには、ミントの `quoteId` を使ってください。
+
+```bash
+bitcaster wallet onchain recover --quote <quoteId> [--counter-start <n>]
+```
+
+ローカルの記録がない場合、デーモンは同じウォレットのシードから導出した NUT-20 の見積もり用の鍵を最大 1,000 個調べます。
+`--counter-start` は最初のカウンターを指定します（既定値は `0`）。
+0 から 999 までに一致する鍵がなければ、`--counter-start 1000` を試してください。
+
+### オンチェーンで bitcoin を出金する
+
+```bash
+bitcaster wallet onchain withdraw --address <address or BIP21> --amount <sat> [--fee <index>]
+bitcaster wallet pay status <operationId>
+```
+
+Bitcoin アドレスまたは BIP21 の `bitcoin:` URI を使ってください。デーモンは `--bitcoin-network` の設定に合わないアドレスを拒否します。
+金額は sats 単位で正の整数を指定してください。URI に金額があれば、その金額と一致する必要があります。
+
+ミントが提示する手数料の選択肢が 1 つだけなら、CLI が自動で選びます。
+選択肢が複数ある場合は `--fee` が必須です。
+省略すると、CLI は `result.feeOptions` を標準出力（`stdout`）に表示し、支払い前に終了します。
+一覧から `feeIndex` の値を 1 つ選び、`--fee` に指定して `withdraw` を再実行してください。
+支払いの前に、CLI は `feeOptions`、`feeIndex`、`feeReserveMsat`、`totalWalletDebitMsat`、`operationId` を標準エラー出力（`stderr`）に書き出します。
+
+`operationId` を保存してください。`wallet pay status` でローカルの記録を確認できます。
+`state` が `pending` の間、ウォレットは ecash を確保したままにします。同じ出金を再実行しないでください。
+デーモンは再起動後も、同じ出金の見積もりを自動で確認します。
+ブロードキャスト後は、状態の確認時に `outpoint` が返ることがあります。これはトランザクション ID と出力番号（`txid:vout`）を示します。
+支払いが確定するのは `paid` の場合だけです。`state` が `unpaid` になると、ウォレットは ecash の確保を解除します。
+
 ### 支払いリクエストで受け取る
 
 `wallet request create` は、設定済みミント向けに、金額を固定しない msat のリクエストを保存します。
@@ -773,6 +825,20 @@ bitcaster-cli wallet remove --preview-file "$preview_file" --acknowledge-loss
 オラクルの結果説明は、有料の取引コメントとは別です。
 確定した約定の座標を提供しません。
 [結果の報告と報酬受取](/ja/technical/reference/resolution/)を参照してください。
+
+### Nostr の公開プロフィール
+
+認証は不要です。プロフィール情報は信頼できないデータとして扱います。
+429 または 503 の場合は `Retry-After` が示す時間を待ってから再試行します。
+
+- `GET /api/v1/nostr-profiles?pubkeys=…`（`getNostrProfiles`）には、鍵を 1～50 個、カンマで区切って指定します。
+  各鍵は小文字の 16 進数 64 桁です。`profiles` 配列はリクエスト順に `pubkey`、`name`、`picture` を返します。
+  名前は表示前に無害化します。値が null の場合は短縮した npub と既定のアイコンを使います。
+- `GET /api/v1/nostr-profiles/{pubkey}/picture?v=…`（`getNostrProfilePicture`）は最大 256 × 256 px の WebP を返します。
+  返された `picture` の URL を変更せずに画像として使います。失敗時はアイコンを表示したままにします。
+- `POST /api/v1/nostr-profiles`（`pushNostrProfile`）で、最大 30 分の反映待ち時間を短縮できます。
+  リレーの受け入れ後、署名済みの kind-0 イベントを NIP-01 の JSON 形式（最大 128 KiB）で送信します。
+  古いため更新できないイベントでも、有効なら 204 が返ります。
 
 ### マーケットの購読
 

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { NDKEvent } from "@nostr-dev-kit/ndk";
 import { finalizeEvent } from "nostr-tools/pure";
 import { FakeRelayWebSocket } from "@/test/fakeRelayWebSocket";
 import { publishRetainedOracleEvent } from "../oracleRelayTransport";
@@ -45,6 +46,47 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it("accepts an acknowledgement three seconds after publication", async () => {
+  const pending = publishRetainedOracleEvent([stalled], JSON.stringify(announcement));
+  const accepted = pending.catch(() => "refused");
+  const socket = sockets(stalled)[0]!;
+  socket.open();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(publishedTo(stalled)).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(3_000);
+  socket.message(JSON.stringify(["OK", announcement.id, true, ""]));
+  expect(await accepted).toBe(announcement.id);
+});
+
+it("keeps an acknowledgement when another connected relay stays silent", async () => {
+  const pending = publishRetainedOracleEvent([reachable, stalled], JSON.stringify(announcement));
+  const accepted = pending.catch(() => "refused");
+  sockets(reachable)[0]!.open();
+  sockets(stalled)[0]!.open();
+  await vi.advanceTimersByTimeAsync(RELAY_OPERATION_LIMIT_MS);
+  expect(publishedTo(stalled)).toHaveLength(1);
+  expect(await accepted).toBe(announcement.id);
+});
+
+it("refuses a connected relay without an acknowledgement at the total deadline", async () => {
+  const publish = vi.spyOn(NDKEvent.prototype, "publish");
+  const pending = publishRetainedOracleEvent([stalled], JSON.stringify(announcement));
+  const settled = vi.fn();
+  const result = pending.then(
+    () => settled("accepted"),
+    () => settled("refused"),
+  );
+  await vi.advanceTimersByTimeAsync(1_000);
+  sockets(stalled)[0]!.open();
+  await vi.advanceTimersByTimeAsync(RELAY_OPERATION_LIMIT_MS - 1_001);
+  expect(publishedTo(stalled)).toHaveLength(1);
+  expect(settled).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  await result;
+  expect(settled).toHaveBeenCalledWith("refused");
+  expect(publish).toHaveBeenCalledWith(undefined, 7_000);
 });
 
 it("publishes to the reachable relay while other relays never finish connecting", async () => {

@@ -34,7 +34,7 @@ import {
   durableCustodyProofOperationStage,
   type DurableCustodyProofOperationInput,
 } from './durableCustodyProofOperation.ts'
-import { amountToNumber } from './proofSelection.ts'
+import { amountToNumber, computeInputFeeSubunitsForProofs, sumProofs } from './proofSelection.ts'
 import {
   assertDurableWalletProofResultMatchesPlan,
   requireDurableWalletProofTransition,
@@ -449,6 +449,20 @@ function verifyAndMapMintProofs(
         )
       : null
   if (walletMeltTransition !== null) {
+    if (record.operation.verification.hasOutputs && Object.values(result).every((p) => !p.length)) {
+      const { inputs } = authority.operation
+      const approval = authority.applicationAuthority
+      if (!isRecord(approval)) throw new Error('custody melt fee reserve is missing')
+      const amount = safeInteger(approval.quoteAmountMsat, 'melt amount')
+      const reserve = safeInteger(approval.feeReserveMsat, 'melt fee reserve')
+      const fees = Object.fromEntries(
+        authority.keysets.map(({ id, inputFeePpk }) => [id, inputFeePpk]),
+      )
+      const inputFee = computeInputFeeSubunitsForProofs(inputs, fees)
+      if (sumProofs(inputs) - amount - inputFee > reserve) {
+        throw new Error('custody melt is missing required change')
+      }
+    }
     assertDurableWalletProofResultMatchesPlan(
       walletMeltTransition,
       authority.operation.outputs,

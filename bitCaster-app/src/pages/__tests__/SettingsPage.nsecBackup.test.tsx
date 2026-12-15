@@ -2,25 +2,24 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { MemoryRouter } from "react-router";
 import { nip19 } from "nostr-tools";
 import { generateSecretKey } from "nostr-tools/pure";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "fake-indexeddb/auto";
-import { createGeneratedNostrIdentity } from "@/lib/identityOps";
+import { createGeneratedNostrIdentity, guardStoredNostrIdentity } from "@/lib/identityOps";
+import i18n from "@/i18n";
 import * as bip39 from "@/lib/bip39";
 import {
-  registerBrowserRecoveryIndex,
-  type BrowserRecoveryIndex,
-} from "@/lib/browserRecoveryIndex";
-import {
-  activeBrowserWalletScopeId,
   browserWalletIdFromMnemonic,
-  browserWalletScopeIdFromMnemonic,
   setActiveBrowserWalletProfile,
 } from "@/lib/browserWalletProfile";
 import { SettingsPage } from "@/pages/SettingsPage";
-import { activateBrowserWalletDatabase, db } from "@/stores/proof-db";
 import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { useSettingsStore } from "@/stores/settings";
-import { useWalletStore } from "@/stores/wallet";
+import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
+import { storeState, until } from "@/test/secretWriterTabs";
+import { installTestLockManager } from "@/test/webLocks";
+
+// The app entry installs the identity guard at start.
+guardStoredNostrIdentity();
 
 const nostrNetwork = vi.hoisted(() => ({
   fetchAndStoreNostrProfile: vi.fn(async () => {}),
@@ -31,7 +30,6 @@ const nostrNetwork = vi.hoisted(() => ({
   }),
   rehydrateNostrSigner: vi.fn(async () => {}),
 }));
-const originalNavigatorLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
 const initialEnsureImplicitWallet = useWalletStore.getState().ensureImplicitWallet;
 const initialAddMint = useWalletStore.getState()._addMint;
 const initialRecoverFromMnemonic = useWalletStore.getState().recoverFromMnemonic;
@@ -60,9 +58,8 @@ function makeNsec(): string {
   return nip19.nsecEncode(generateSecretKey());
 }
 
-const LOGOUT_DIALOG = "Your Nostr key is not backed up";
+const LOGOUT_DIALOG = "Write down your Nostr key";
 const ORDERS_IN_PROGRESS = /orders are in progress/i;
-const ALL_CONDITIONS_COMMAND = "bitcaster wallet recover-seed --all-conditions";
 
 function setUnbackedLocalKey(): string {
   const secret = makeNsec();
@@ -93,7 +90,7 @@ function addPendingOrder(mnemonic: string) {
 }
 
 function expectNoSecretText() {
-  expect(Boolean(document.body.textContent?.includes("nsec1"))).toBe(false);
+  expect(/nsec1[a-z0-9]/i.test(document.body.textContent ?? "")).toBe(false);
 }
 
 async function finishRevealAndDismiss(expectedNsec: string) {
@@ -102,11 +99,11 @@ async function finishRevealAndDismiss(expectedNsec: string) {
   expectNoSecretText();
 
   fireEvent.click(screen.getByRole("button", { name: /view nsec/i }));
-  expect(screen.getByRole("heading", { name: "Security Warning" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Nostr private-key backup" })).toBeVisible();
   expect(screen.queryByTestId("generated-nsec-value")).not.toBeInTheDocument();
   expectNoSecretText();
 
-  fireEvent.click(screen.getByRole("button", { name: /i understand, show nsec/i }));
+  fireEvent.click(screen.getByRole("button", { name: "Show" }));
   const revealedSecret = document.querySelector<HTMLElement>(
     "[data-testid='generated-nsec-value']",
   );
@@ -133,12 +130,6 @@ async function rehydrateSettingsStore() {
   });
 }
 
-async function rehydrateWalletStore() {
-  await act(async () => {
-    await useWalletStore.persist.rehydrate();
-  });
-}
-
 async function clearMemoryAndRestorePersistedNsec(expectedNsec: string) {
   const persistedSettings = window.localStorage.getItem("bitcaster-settings");
   expect(persistedSettings !== null).toBe(true);
@@ -161,8 +152,10 @@ async function clearMemoryAndRestorePersistedNsec(expectedNsec: string) {
 }
 
 describe("SettingsPage local Nostr-key backup", () => {
+  let locks: ReturnType<typeof installTestLockManager>;
   beforeEach(() => {
     window.localStorage.clear();
+    locks = installTestLockManager();
     setActiveBrowserWalletProfile("");
     useSettingsStore.setState({
       activeCategory: "general",
@@ -187,6 +180,17 @@ describe("SettingsPage local Nostr-key backup", () => {
     nostrNetwork.rehydrateNostrSigner.mockClear();
   });
 
+  it("sets readable light and dark text on the account removal panel", async () => {
+    storeState("bitcaster-settings", {
+      nostrSignerMode: "nsec",
+      nsecSecret: setUnbackedLocalKey(),
+    });
+    await renderSettingsPage();
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("auth.remove") }));
+    const risk = await screen.findByText(i18n.t("auth.removeRisk"));
+    expect(risk.parentElement).toHaveClass("text-slate-900", "dark:text-white");
+  });
+
   afterEach(() => {
     act(() => {
       useSettingsStore.setState({
@@ -205,16 +209,13 @@ describe("SettingsPage local Nostr-key backup", () => {
       });
       usePendingTradesStore.setState({ byOrderId: {} });
     });
-    if (originalNavigatorLocks === undefined) {
-      delete (navigator as unknown as { locks?: LockManager }).locks;
-    } else {
-      Object.defineProperty(navigator, "locks", originalNavigatorLocks);
-    }
+    locks.restore();
     setActiveBrowserWalletProfile("");
     window.localStorage.clear();
   });
 
   it("shows the backup controls only for a locally generated key", async () => {
+    useWalletStore.setState({ mints: [{ url: DEFAULT_MINT_URL }] });
     await act(async () => {
       const result = await createGeneratedNostrIdentity();
       expect(result.ok).toBe(true);
@@ -275,42 +276,53 @@ describe("SettingsPage local Nostr-key backup", () => {
     expectNoSecretText();
   });
 
-  it("asks before the Settings logout deletes a local key that has no backup", async () => {
-    const mnemonic = bip39.generate().join(" ");
-    useWalletStore.setState({ mnemonic, walletBackupState: "confirmed" });
-    const secret = setUnbackedLocalKey();
-    await renderSettingsPage();
-
-    fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
-    const dialog = await screen.findByRole("dialog", { name: LOGOUT_DIALOG });
-    expect(within(dialog).queryByText(ORDERS_IN_PROGRESS)).not.toBeInTheDocument();
-    expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
-
-    // Back up keeps the key and leaves its backup control in view.
-    fireEvent.click(within(dialog).getByRole("button", { name: "Back up key" }));
-    expect(screen.queryByRole("dialog", { name: LOGOUT_DIALOG })).not.toBeInTheDocument();
-    expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
-    expect(useSettingsStore.getState().signerBackupState).toBe("needs_backup");
-    expect(screen.getByRole("button", { name: /view nsec/i })).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Log out" }));
-    fireEvent.click(
-      within(await screen.findByRole("dialog", { name: LOGOUT_DIALOG })).getByRole("button", {
-        name: "Log out",
-      }),
-    );
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: LOGOUT_DIALOG })).not.toBeInTheDocument(),
-    );
-    expect(useSettingsStore.getState()).toMatchObject({
-      nostrSignerMode: "none",
-      signerSource: "none",
-      signerBackupState: "none",
-    });
-    expect(useSettingsStore.getState().nsecSecret === null).toBe(true);
-    expect(useWalletStore.getState().mnemonic === mnemonic).toBe(true);
-    expect(screen.queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();
-  });
+  it.each([
+    ["en", "Log out", LOGOUT_DIALOG, "Back up key", "Nostr private-key backup", "Show", "Done"],
+    [
+      "ja",
+      "ログアウト",
+      "Nostr鍵を書き留めてください",
+      "鍵をバックアップ",
+      "Nostr秘密鍵をバックアップ",
+      "表示",
+      "完了",
+    ],
+  ])(
+    "opens written key backup before allowing logout in %s",
+    async (language, logout, title, backup, warning, reveal, done) => {
+      await i18n.changeLanguage(language);
+      const mnemonic = bip39.generate().join(" ");
+      useWalletStore.setState({ mnemonic, walletBackupState: "confirmed" });
+      const secret = setUnbackedLocalKey();
+      render(
+        <MemoryRouter initialEntries={["/settings?category=nostr"]}>
+          <SettingsPage />
+        </MemoryRouter>,
+      );
+      fireEvent.click(await screen.findByRole("button", { name: logout }));
+      const dialog = await screen.findByRole("dialog", { name: title });
+      expect(within(dialog).queryByRole("button", { name: logout })).toBeNull();
+      fireEvent.click(within(dialog).getByRole("button", { name: backup }));
+      const written = await screen.findByRole("dialog", { name: warning });
+      expectNoSecretText();
+      expect(useSettingsStore.getState().signerBackupState).toBe("needs_backup");
+      fireEvent.click(within(written).getByRole("button", { name: reveal }));
+      expect(screen.getByTestId("generated-nsec-value").textContent === secret).toBe(true);
+      fireEvent.click(within(written).getByRole("button", { name: done }));
+      expect(useSettingsStore.getState().signerBackupState).toBe("confirmed");
+      fireEvent.click(screen.getByRole("button", { name: logout }));
+      await act(() => until(useSettingsStore, (state) => state.nostrSignerMode === "none"));
+      expect(useSettingsStore.getState()).toMatchObject({
+        nostrSignerMode: "none",
+        signerSource: "none",
+        signerBackupState: "none",
+      });
+      expect(useSettingsStore.getState().nsecSecret === null).toBe(true);
+      expect(useWalletStore.getState().mnemonic === mnemonic).toBe(true);
+      expect(screen.queryByRole("button", { name: logout })).not.toBeInTheDocument();
+      await i18n.changeLanguage("en");
+    },
+  );
 
   it("keeps a local key without a backup while an order is in progress", async () => {
     const mnemonic = bip39.generate().join(" ");
@@ -329,28 +341,6 @@ describe("SettingsPage local Nostr-key backup", () => {
     expect(screen.queryByRole("dialog", { name: LOGOUT_DIALOG })).not.toBeInTheDocument();
     expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
     expect(screen.getByRole("button", { name: /view nsec/i })).toBeInTheDocument();
-  });
-
-  it("checks orders again when the user confirms the Settings logout", async () => {
-    const mnemonic = bip39.generate().join(" ");
-    useWalletStore.setState({ mnemonic, walletBackupState: "confirmed" });
-    const secret = setUnbackedLocalKey();
-    await renderSettingsPage();
-
-    fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
-    const dialog = await screen.findByRole("dialog", { name: LOGOUT_DIALOG });
-    // An order starts while the dialog is open.
-    addPendingOrder(mnemonic);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Log out" }));
-
-    expect(await screen.findByText(ORDERS_IN_PROGRESS)).toBeInTheDocument();
-    expect(
-      within(screen.getByRole("dialog", { name: LOGOUT_DIALOG })).queryByRole("button", {
-        name: "Log out",
-      }),
-    ).not.toBeInTheDocument();
-    expect(useSettingsStore.getState().nostrSignerMode).toBe("nsec");
-    expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
   });
 
   it.each([
@@ -385,6 +375,7 @@ describe("SettingsPage local Nostr-key backup", () => {
       fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
 
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      await act(() => until(useSettingsStore, (state) => state.nostrSignerMode === "none"));
       expect(useSettingsStore.getState()).toMatchObject({
         nostrSignerMode: "none",
         signerSource: "none",
@@ -397,223 +388,11 @@ describe("SettingsPage local Nostr-key backup", () => {
   });
 });
 
-describe("SettingsPage wallet replacement", () => {
-  it("replaces the wallet through the seed handoff and leaves the Nostr signer unchanged", async () => {
-    const oldMnemonic = bip39.generate().join(" ");
-    const oldScopeId = browserWalletScopeIdFromMnemonic(oldMnemonic);
-    expect(oldScopeId).not.toBeNull();
-    useWalletStore.setState({ mnemonic: oldMnemonic, walletBackupState: "confirmed" });
-    setActiveBrowserWalletProfile(oldMnemonic);
-    activateBrowserWalletDatabase(oldScopeId!);
-    const oldDatabaseName = db.name;
-
-    const nostrBefore = {
-      nostrSignerMode: "nsec" as const,
-      signerConnectionStatus: "connected" as const,
-      signerSource: "user-nsec" as const,
-      signerBackupState: "confirmed" as const,
-      nsecSecret: makeNsec(),
-    };
-    useSettingsStore.setState(nostrBefore);
-
-    Object.defineProperty(navigator, "locks", {
-      configurable: true,
-      value: {
-        async request<T>(_name: string, _options: LockOptions, callback: LockGrantedCallback<T>) {
-          return callback(null);
-        },
-      },
-    });
-
-    // The engine acknowledged the index of this wallet, which used no keyset.
-    const unregisterIndex = registerBrowserRecoveryIndex(oldScopeId!, {
-      prepareSeedHandoff: async () => ({ kind: "acknowledged", listed: [] }),
-    } as unknown as BrowserRecoveryIndex);
-    onTestFinished(unregisterIndex);
-
-    await renderSettingsPage("cashu");
-    fireEvent.click(await screen.findByRole("button", { name: /replace wallet/i }));
-    const newWords = bip39.generate();
-    fireEvent.change(screen.getByLabelText("Seed word 1"), {
-      target: { value: newWords.join(" ") },
-    });
-    fireEvent.click(
-      within(screen.getByRole("dialog", { name: "Replace This Wallet" })).getByRole("button", {
-        name: "Replace Wallet",
-      }),
-    );
-
-    const expectedMnemonic = newWords.join(" ");
-    await waitFor(
-      () => expect(useWalletStore.getState().mnemonic === expectedMnemonic).toBe(true),
-      {
-        onTimeout: () => {
-          const safeError = screen
-            .getByRole("dialog", { name: "Replace This Wallet" })
-            .querySelector(".border-rose-200")?.textContent;
-          return new Error(safeError ?? "Wallet replacement did not complete");
-        },
-      },
-    );
-    const newScopeId = browserWalletScopeIdFromMnemonic(expectedMnemonic);
-    expect(db.name).not.toBe(oldDatabaseName);
-    expect(activeBrowserWalletScopeId()).toBe(newScopeId);
-    expect(useSettingsStore.getState()).toMatchObject(nostrBefore);
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Replace This Wallet" })).not.toBeInTheDocument(),
-    );
-
-    const persistedWallet = window.localStorage.getItem("bitcaster-wallet");
-    expect(persistedWallet).not.toBeNull();
-    useWalletStore.setState({
-      mnemonic: "",
-      walletBackupState: "none",
-    });
-    window.localStorage.setItem("bitcaster-wallet", persistedWallet ?? "");
-    await rehydrateWalletStore();
-    expect(useWalletStore.getState().mnemonic === expectedMnemonic).toBe(true);
-    expect(activeBrowserWalletScopeId()).toBe(newScopeId);
-  });
-
-  it("does not start replacement when the user cancels", async () => {
-    const mnemonic = bip39.generate().join(" ");
-    useWalletStore.setState({ mnemonic, walletBackupState: "confirmed" });
-    setActiveBrowserWalletProfile(mnemonic);
-    const recover = vi.fn(initialRecoverFromMnemonic);
-    useWalletStore.setState({ recoverFromMnemonic: recover });
-
-    await renderSettingsPage("cashu");
-    fireEvent.click(await screen.findByRole("button", { name: /replace wallet/i }));
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
-
-    expect(recover).not.toHaveBeenCalled();
-    expect(useWalletStore.getState().mnemonic === mnemonic).toBe(true);
-    expect(screen.queryByRole("dialog", { name: "Replace This Wallet" })).not.toBeInTheDocument();
-  });
-
-  it("shows a partial backup in the dialog and replaces only when the user replaces anyway", async () => {
-    const mnemonic = bip39.generate().join(" ");
-    useWalletStore.setState({ mnemonic, walletBackupState: "confirmed" });
-    setActiveBrowserWalletProfile(mnemonic);
-    const recover = vi
-      .fn<ReturnType<typeof useWalletStore.getState>["recoverFromMnemonic"]>()
-      .mockResolvedValueOnce({
-        valid: false,
-        warning: { code: "backup-partial", command: ALL_CONDITIONS_COMMAND },
-      })
-      .mockResolvedValueOnce({ valid: true });
-    useWalletStore.setState({ recoverFromMnemonic: recover });
-    const replacement = bip39.generate();
-
-    await renderSettingsPage("cashu");
-    fireEvent.click(await screen.findByRole("button", { name: /replace wallet/i }));
-    fireEvent.change(screen.getByLabelText("Seed word 1"), {
-      target: { value: replacement.join(" ") },
-    });
-    const dialog = screen.getByRole("dialog", { name: "Replace This Wallet" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Replace Wallet" }));
-
-    // The warning comes before the commit point. Close still cancels.
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      "The backup of this wallet is incomplete. To restore this wallet fully after the replacement, use bitcaster wallet recover-seed --all-conditions.",
-    );
-    expect(recover).toHaveBeenLastCalledWith(replacement, {
-      acceptPartialBackup: false,
-      acceptCounterGap: false,
-    });
-    expect(within(dialog).getByRole("button", { name: "Close" })).toBeEnabled();
-
-    fireEvent.click(within(dialog).getByRole("button", { name: "Replace Anyway" }));
-
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Replace This Wallet" })).not.toBeInTheDocument(),
-    );
-    expect(recover).toHaveBeenLastCalledWith(replacement, {
-      acceptPartialBackup: true,
-      acceptCounterGap: false,
-    });
-  });
-
-  it("shows the counter gap warning after the partial backup, and replaces after both are accepted", async () => {
-    const mnemonic = bip39.generate().join(" ");
-    useWalletStore.setState({ mnemonic, walletBackupState: "confirmed" });
-    setActiveBrowserWalletProfile(mnemonic);
-    const recover = vi
-      .fn<ReturnType<typeof useWalletStore.getState>["recoverFromMnemonic"]>()
-      .mockResolvedValueOnce({
-        valid: false,
-        warning: { code: "backup-partial", command: ALL_CONDITIONS_COMMAND },
-      })
-      .mockResolvedValueOnce({
-        valid: false,
-        warning: { code: "counter-gap", command: "bitcaster wallet recover-seed --gap-limit 400" },
-      })
-      .mockResolvedValueOnce({ valid: true });
-    useWalletStore.setState({ recoverFromMnemonic: recover });
-    const replacement = bip39.generate();
-
-    await renderSettingsPage("cashu");
-    fireEvent.click(await screen.findByRole("button", { name: /replace wallet/i }));
-    fireEvent.change(screen.getByLabelText("Seed word 1"), {
-      target: { value: replacement.join(" ") },
-    });
-    const dialog = screen.getByRole("dialog", { name: "Replace This Wallet" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Replace Wallet" }));
-    fireEvent.click(await within(dialog).findByRole("button", { name: "Replace Anyway" }));
-
-    await waitFor(() =>
-      expect(within(dialog).getByRole("alert")).toHaveTextContent(
-        "A restore in another browser can miss some funds of this wallet. To find them, use bitcaster wallet recover-seed --gap-limit 400.",
-      ),
-    );
-    // One warning at a time: the accepted partial backup warning is gone.
-    expect(within(dialog).getAllByRole("alert")).toHaveLength(1);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Replace Anyway" }));
-
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Replace This Wallet" })).not.toBeInTheDocument(),
-    );
-    expect(recover).toHaveBeenLastCalledWith(replacement, {
-      acceptPartialBackup: true,
-      acceptCounterGap: true,
-    });
-  });
-
-  it("keeps the replacement modal open while the handoff is pending", async () => {
-    const mnemonic = bip39.generate().join(" ");
-    useWalletStore.setState({ mnemonic, walletBackupState: "confirmed" });
-    setActiveBrowserWalletProfile(mnemonic);
-    let finishReplacement!: (result: { valid: boolean }) => void;
-    const recover = vi.fn(
-      (_words: string[]) =>
-        new Promise<{ valid: boolean }>((resolve) => {
-          finishReplacement = resolve;
-        }),
-    );
-    useWalletStore.setState({ recoverFromMnemonic: recover });
-
-    await renderSettingsPage("cashu");
-    fireEvent.click(await screen.findByRole("button", { name: /replace wallet/i }));
-    fireEvent.change(screen.getByLabelText("Seed word 1"), {
-      target: { value: bip39.generate().join(" ") },
-    });
-    const dialog = screen.getByRole("dialog", { name: "Replace This Wallet" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Replace Wallet" }));
-    await waitFor(() => expect(recover).toHaveBeenCalledOnce());
-
-    expect(within(dialog).getByRole("button", { name: "Close" })).toBeDisabled();
-    fireEvent(dialog, new Event("cancel", { cancelable: true }));
-    fireEvent.click(screen.getByTestId("wallet-setup-dialog-backdrop"));
-    expect(screen.getByRole("dialog", { name: "Replace This Wallet" })).toBeInTheDocument();
-
-    await act(async () => finishReplacement({ valid: true }));
-    expect(screen.queryByRole("dialog", { name: "Replace This Wallet" })).not.toBeInTheDocument();
-  });
-});
-
 describe("SettingsPage explicit wallet setup", () => {
+  let locks: ReturnType<typeof installTestLockManager>;
   beforeEach(() => {
     localStorage.clear();
+    locks = installTestLockManager();
     setActiveBrowserWalletProfile("");
     useSettingsStore.setState({
       activeCategory: "cashu",
@@ -638,6 +417,7 @@ describe("SettingsPage explicit wallet setup", () => {
   });
   afterEach(() => {
     vi.restoreAllMocks();
+    locks.restore();
     useWalletStore.setState({
       mnemonic: "",
       walletBackupState: "none",
@@ -705,13 +485,14 @@ describe("SettingsPage explicit wallet setup", () => {
   it("imports a valid wallet and preserves the existing signer", async () => {
     const words = bip39.generate();
     const secret = makeNsec();
-    useSettingsStore.setState({
+    storeState("bitcaster-settings", {
       nostrSignerMode: "nsec",
-      signerConnectionStatus: "connected",
       signerSource: "user-nsec",
       signerBackupState: "confirmed",
       nsecSecret: secret,
     });
+    await useSettingsStore.persist.rehydrate();
+    useSettingsStore.getState().setSignerConnectionStatus("connected");
     await renderSettingsPage("cashu");
     openImport(words);
     fireEvent.click(setupButton("Restore Wallet"));

@@ -1,52 +1,77 @@
-import {
-  readNostrProfile,
-  type NostrProfileQuery,
-  type NostrPublicProfile,
-} from './nostrProfile.ts'
-import { selectPublicNostrProfileRelays } from './nostrProfilePage.ts'
+import type { Event } from 'nostr-tools/pure'
+import type { components } from './generated/api.ts'
+import { MAX_NOSTR_PROFILE_NAME_CHARACTERS, sanitizeNostrDisplayText } from './nostrProfilePage.ts'
 
-type AbortableProfileQuery = (
-  ...args: [...Parameters<NostrProfileQuery>, AbortSignal]
-) => Promise<void>
+const path = '/api/v1/nostr-profiles'
+type Profile = components['schemas']['NostrProfile']
 
-/** Optional display enrichment. The transport must settle and close sockets on abort. */
-export function createPublicNostrProfileCache(query: AbortableProfileQuery, now = Date.now) {
+/** A relay acknowledgement determines save success, even if this optional update fails. */
+export async function pushNostrProfile(event: Event, baseUrl = '') {
+  try {
+    await fetch(baseUrl + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(event),
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    })
+  } catch {
+    // The service can still read the published event from relays.
+  }
+}
+
+export function createPublicNostrProfileCache() {
   type Entry = {
-    promise: Promise<NostrPublicProfile | null>
-    resolve: (profile: NostrPublicProfile | null) => void
-    expires: number
-    pending: boolean
+    promise: Promise<Profile | null>
+    resolve: (profile: Profile | null) => void
     consumers: number
-    controller: AbortController
-    start: () => void
   }
   const entries = new Map<string, Entry>()
-  const queue = new Set<Entry>()
-  let running = 0
-  const pump = () => {
-    while (running < 4 && queue.size) {
-      const entry = queue.values().next().value!
-      queue.delete(entry)
-      running++
-      entry.start()
+  const queue = new Map<string, Entry>()
+
+  async function request(batch: [string, Entry][]) {
+    const keys = batch.map(([key]) => key)
+    let profiles: Profile[] = []
+    try {
+      const response = await fetch(`${path}?pubkeys=${keys.join(',')}`, {
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
+      })
+      if (response.status === 200) {
+        const body: components['schemas']['NostrProfilesResponse'] = await response.json()
+        if (Array.isArray(body.profiles)) profiles = body.profiles
+      }
+    } catch {
+      // Missing profiles and failed reads both leave the key and icon visible.
     }
+    batch.forEach(([key, entry], index) => {
+      const profile = profiles[index]
+      if (profile?.pubkey === key) {
+        profile.name = sanitizeNostrDisplayText(profile.name, MAX_NOSTR_PROFILE_NAME_CHARACTERS, {
+          singleLine: true,
+        })
+        entry.resolve(profile)
+      } else entry.resolve(null)
+    })
+    setTimeout(() => keys.forEach((key) => entries.delete(key)), 60_000)
   }
+
+  function flush() {
+    const batch = [...queue]
+    queue.clear()
+    for (let i = 0; i < batch.length; i += 50) void request(batch.slice(i, i + 50))
+  }
+
   const lease = (key: string, entry: Entry, signal?: AbortSignal) => {
     entry.consumers++
-    return new Promise<NostrPublicProfile | null>((resolve) => {
+    return new Promise<Profile | null>((resolve) => {
       let complete = false
-      const finish = (profile: NostrPublicProfile | null) => {
+      const finish = (profile: Profile | null) => {
         if (complete) return
         complete = true
         signal?.removeEventListener('abort', abort)
         entry.consumers--
-        if (entry.pending && entry.consumers === 0) {
-          if (entries.get(key) === entry) entries.delete(key)
-          queue.delete(entry)
-          entry.pending = false
-          entry.controller.abort()
-          entry.resolve(null)
-        }
+        if (!entry.consumers && queue.delete(key)) entries.delete(key)
         resolve(profile)
       }
       const abort = () => finish(null)
@@ -55,60 +80,24 @@ export function createPublicNostrProfileCache(query: AbortableProfileQuery, now 
       void entry.promise.then(finish)
     })
   }
+  let timer: ReturnType<typeof setTimeout>
   return {
-    read(
-      publicKey: string,
-      relayUrls: readonly string[],
-      signal?: AbortSignal,
-    ): Promise<NostrPublicProfile | null> {
+    read(publicKey: string, signal?: AbortSignal): Promise<Profile | null> {
       if (signal?.aborted || !/^[0-9a-f]{64}$/.test(publicKey)) return Promise.resolve(null)
-      // Four authors, each with at most three relay sockets, can be active.
-      const relays = selectPublicNostrProfileRelays(relayUrls)
-      const key = JSON.stringify([publicKey, relays])
-      const cached = entries.get(key)
-      if (cached && (cached.pending || cached.expires > now())) return lease(key, cached, signal)
-      if (cached) entries.delete(key)
-      if (entries.size >= 128) {
-        const oldest = [...entries].find(([, entry]) => !entry.pending)
-        if (!oldest) return Promise.resolve(null)
-        entries.delete(oldest[0])
-      }
-      let resolve!: (profile: NostrPublicProfile | null) => void
-      const promise = new Promise<NostrPublicProfile | null>((done) => {
+      const cached = entries.get(publicKey)
+      if (cached) return lease(publicKey, cached, signal)
+      let resolve!: (profile: Profile | null) => void
+      const promise = new Promise<Profile | null>((done) => {
         resolve = done
       })
-      const entry: Entry = {
-        promise,
-        resolve,
-        expires: 0,
-        pending: true,
-        consumers: 0,
-        controller: new AbortController(),
-        start: () => {
-          void readNostrProfile(publicKey, relays, (url, filter, receive) =>
-            query(url, filter, receive, entry.controller.signal),
-          )
-            .then(
-              (result) => result.profile,
-              () => null,
-            )
-            .then((profile) => {
-              if (entry.controller.signal.aborted) return
-              entry.pending = false
-              entry.expires = now() + (profile ? 60_000 : 10_000)
-              entry.resolve(profile)
-            })
-            .finally(() => {
-              running--
-              pump()
-            })
-        },
+      const entry = { promise, resolve, consumers: 0 }
+      entries.set(publicKey, entry)
+      if (!queue.size) {
+        clearTimeout(timer)
+        timer = setTimeout(flush, 25)
       }
-      entries.set(key, entry)
-      queue.add(entry)
-      const consumer = lease(key, entry, signal)
-      pump()
-      return consumer
+      queue.set(publicKey, entry)
+      return lease(publicKey, entry, signal)
     },
   }
 }

@@ -2,10 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { retryBrowserSeedPositionRestore } from "@/lib/browserSeedPositionRestore";
 import { publishBrowserCtfRangeRecoveryWake } from "@/lib/browserCtfRangeOrderRecoveryWake";
-import {
-  SEED_RESTORE_SETTINGS_HREF,
-  type WalletRecoveryDisplay,
-} from "@/lib/walletRecoveryDisplay";
+import { type WalletRecoveryDisplay } from "@/lib/walletRecoveryDisplay";
 import { formatClockTime } from "@/lib/format";
 
 /** Every visible state has one height, so the card below does not move. */
@@ -101,7 +98,7 @@ export function WalletRecoveryStatusRow({
   const message =
     display.action === "retry"
       ? t("wallet.recovery.failed")
-      : display.action === "reload-or-restore"
+      : display.reason === "profile-unavailable"
         ? t("wallet.recovery.profileUnavailable")
         : t("wallet.recovery.readFailed");
   return (
@@ -125,11 +122,6 @@ export function WalletRecoveryStatusRow({
             <button type="button" onClick={() => window.location.reload()} className={actionClass}>
               {t("wallet.recovery.reload")}
             </button>
-          )}
-          {display.action === "reload-or-restore" && (
-            <a href={SEED_RESTORE_SETTINGS_HREF} className={actionClass}>
-              {t("wallet.replaceWallet")}
-            </a>
           )}
         </span>
       </div>

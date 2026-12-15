@@ -69,6 +69,17 @@ describe("saved relay selection", () => {
   });
 });
 
+it("posts super chats by default and restores the opt-out on reload", async () => {
+  expect(useSettingsStore.getState().tradeNotesEnabled).toBe(true);
+  useSettingsStore.getState().setTradeNotesEnabled(false);
+  const saved = localStorage.getItem("bitcaster-settings")!;
+  useSettingsStore.getState().setTradeNotesEnabled(true);
+  localStorage.setItem("bitcaster-settings", saved);
+  await useSettingsStore.persist.rehydrate();
+  expect(useSettingsStore.getState().tradeNotesEnabled).toBe(false);
+  useSettingsStore.getState().setTradeNotesEnabled(true);
+});
+
 describe("profile indexer setting", () => {
   afterEach(() => useSettingsStore.getState().setProfileIndexerEnabled(true));
 

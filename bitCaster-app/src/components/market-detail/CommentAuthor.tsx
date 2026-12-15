@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
-import { safeNostrProfilePictureUrl } from "@bitcaster/client-sdk/nostrProfilePage";
 import { usePublicCommentProfiles } from "@/lib/usePublicCommentProfiles";
 import { CopyNpubButton } from "@/components/shared/CopyNpubButton";
 import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
@@ -10,7 +9,6 @@ import { commentAuthorNpub } from "./commentAuthor";
 interface CommentAuthorProps {
   userId: string;
   fallbackName: string;
-  fallbackAvatarUrl?: string;
   /** A smaller avatar and no copy control, for a live chat line. */
   compact?: boolean;
   /** Shown after the name, for example a badge or an amount. */
@@ -27,7 +25,6 @@ interface CommentAuthorProps {
 export function CommentAuthor({
   userId,
   fallbackName,
-  fallbackAvatarUrl,
   compact = false,
   badge,
   children,
@@ -44,30 +41,22 @@ export function CommentAuthor({
   }, []);
   const profile = usePublicCommentProfiles(visible ? [userId] : []).get(userId);
   const name = profile?.displayName.trim() || fallbackName;
-  const rawAvatar = profile?.avatar || fallbackAvatarUrl;
-  // A data image can be 64 KiB, so check it only when the raw value changes.
-  const safeAvatar = useMemo(() => safeNostrProfilePictureUrl(rawAvatar) ?? undefined, [rawAvatar]);
-  const [failedAvatar, setFailedAvatar] = useState<string>();
   const npub = useMemo(() => commentAuthorNpub(userId), [userId]);
   const size = compact ? "w-6 h-6" : "w-8 h-8";
-  const avatar =
-    safeAvatar && failedAvatar !== safeAvatar ? (
-      <img
-        src={safeAvatar}
-        referrerPolicy="no-referrer"
-        onError={() => setFailedAvatar(safeAvatar)}
-        alt={name}
-        className={`${size} shrink-0 rounded-full`}
-      />
-    ) : npub ? (
-      <DefaultProfileIcon pubkey={userId} alt={name} className={`${size} shrink-0 rounded-full`} />
-    ) : (
-      <div
-        className={`${size} shrink-0 rounded-full bg-gradient-to-br from-blue-500 to-blue-600 flex items-center justify-center text-white text-xs font-bold`}
-      >
-        {name.charAt(0).toUpperCase()}
-      </div>
-    );
+  const avatar = npub ? (
+    <DefaultProfileIcon
+      pubkey={userId}
+      picture={profile?.avatar}
+      alt={name}
+      className={`${size} shrink-0 rounded-full`}
+    />
+  ) : (
+    <div
+      className={`${size} shrink-0 rounded-full bg-gradient-to-br from-blue-500 to-blue-600 flex items-center justify-center text-white text-xs font-bold`}
+    >
+      {name.charAt(0).toUpperCase()}
+    </div>
+  );
   const nameLabel = (
     <span
       className={`block truncate font-medium text-slate-900 dark:text-white ${compact ? "text-xs" : "text-sm"}`}

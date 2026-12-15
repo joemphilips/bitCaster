@@ -1,7 +1,8 @@
 import type { ComponentType } from "react";
-import { KeyRound } from "lucide-react";
+import { Fingerprint, KeyRound } from "lucide-react";
 import type { IdentityActionResult } from "@/lib/identityOps";
 import { NostrLoginStep } from "./NostrLoginStep";
+import { PasskeyLoginStep } from "./PasskeyLoginStep";
 
 export interface LoginStepProps {
   /**
@@ -10,6 +11,17 @@ export interface LoginStepProps {
    * stopped this one, so the step shows no error.
    */
   login: (action: () => Promise<IdentityActionResult>) => Promise<IdentityActionResult | null>;
+  /** An identity action of the dialog runs, so the step starts no other action. */
+  busy: boolean;
+  /** Close the dialog after an action that replaced no stored key. */
+  done: () => void;
+  /** False keeps the dialog open, for example while a restore writes. */
+  setClosable: (closable: boolean) => void;
+}
+
+/** What this browser offers to the login methods. */
+export interface LoginBrowser {
+  readonly passkeys: boolean;
 }
 
 /** One entry in the login dialog. A new method is one entry plus its step. */
@@ -23,7 +35,7 @@ export interface LoginMethod {
   /** The look of the method button. Only the main login method is primary. */
   emphasis: "primary" | "secondary";
   /** False hides the method button. */
-  isAvailable: () => boolean;
+  isAvailable: (browser: LoginBrowser) => boolean;
   Step: ComponentType<LoginStepProps>;
 }
 
@@ -38,4 +50,19 @@ export const NOSTR_LOGIN_METHOD: LoginMethod = {
   Step: NostrLoginStep,
 };
 
-export const LOGIN_METHODS: readonly LoginMethod[] = [NOSTR_LOGIN_METHOD];
+/**
+ * A passkey restores the key and the seed of a vault (ADR-017, ADR-058). It
+ * creates and replaces no secret, so it needs no logout guard. It is not an
+ * engine login.
+ */
+export const PASSKEY_LOGIN_METHOD: LoginMethod = {
+  id: "passkey",
+  labelKey: "login.methods.passkey",
+  titleKey: "login.passkey.title",
+  icon: Fingerprint,
+  emphasis: "secondary",
+  isAvailable: ({ passkeys }) => passkeys,
+  Step: PasskeyLoginStep,
+};
+
+export const LOGIN_METHODS: readonly LoginMethod[] = [NOSTR_LOGIN_METHOD, PASSKEY_LOGIN_METHOD];

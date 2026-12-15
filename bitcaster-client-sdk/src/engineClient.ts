@@ -70,6 +70,7 @@ import {
   type PreviewFokOrderRequest,
   type PreviewFokOrderResponse,
 } from './fokOrderPreview.ts'
+import type { NostrNoteDeletion, NostrTradeNote, TradeNotePolicyResponse } from './tradeNote.ts'
 import {
   decodeMarketChatMessage,
   decodeMarketChatRoomResponse,
@@ -87,6 +88,8 @@ export const CONDITION_ATTESTATION_RESPONSE_BYTES_MAX = 64 * 1_024
 export const DURABLE_RECIPIENT_DELIVERY_RESPONSE_BYTES_MAX = 64 * 1_024
 export const ORDER_SETTLEMENT_FAILURE_RESPONSE_BYTES_MAX = 4 * 1_024
 export const PARTICIPATION_SCORE_HISTORY_RESPONSE_BYTES_MAX = 16 * 1_024
+export const TRADE_NOTE_POLICY_RESPONSE_BYTES_MAX = 8 * 1_024
+const TRADE_NOTE_POLICY_RELAYS_MAX = 8
 /** A room read holds at most 264 messages of about 1.6 KiB each. */
 export const MARKET_CHAT_ROOM_RESPONSE_BYTES_MAX = 1024 * 1024
 const MARKET_CHAT_RESPONSE_BYTES_MAX = 16 * 1_024
@@ -218,11 +221,15 @@ export interface AcknowledgeSettlementCapabilityResultRequest {
  * or writes nothing. The engine no longer accepts the reference form of the
  * old two-step route (amendment of 2026-11-20).
  */
-export interface SubmitOrderRequest {
+export type SubmitOrderRequest = {
   settlementCapabilityAdmission: CreateSettlementCapabilityRequest
-  comment: NostrKind1Event | null
   walletId?: WalletId
-}
+} & SubmitOrderComment
+
+/** A plain comment, or a super chat note that is also the comment of its order. */
+export type SubmitOrderComment =
+  | { comment: NostrKind1Event | null; nostrNote?: never; nostrNoteDeletion?: never }
+  | { comment: null; nostrNote: NostrTradeNote; nostrNoteDeletion: NostrNoteDeletion }
 
 /** One accepted order of the authenticated owner, found by condition and client order id. */
 export interface OrderLookupResponse {
@@ -590,6 +597,20 @@ export class BitcasterEngineClient {
   async getSettlementCapabilityAdmissionPolicy(): Promise<SettlementCapabilityAdmissionPolicyResponse> {
     const response = await this.request('/api/v1/settlement-capabilities/policy')
     return decodeSettlementCapabilityAdmissionPolicy(await response.json())
+  }
+
+  /** Anonymous read: whether the server publishes super chat notes, and to which relays. */
+  async getTradeNotePolicy(signal?: AbortSignal): Promise<TradeNotePolicyResponse> {
+    const response = await this.request(
+      '/api/v1/trade-notes/policy',
+      { signal },
+      undefined,
+      false,
+      TRADE_NOTE_POLICY_RESPONSE_BYTES_MAX,
+    )
+    return decodeTradeNotePolicyResponse(
+      await readAllocationBoundedJsonResponse(response, TRADE_NOTE_POLICY_RESPONSE_BYTES_MAX),
+    )
   }
 
   async getSettlementCapability(
@@ -2057,6 +2078,24 @@ function waitForOrderBookRetry(signal?: AbortSignal): Promise<void> {
     }, 2_000)
     signal?.addEventListener('abort', onAbort, { once: true })
   })
+}
+
+function decodeTradeNotePolicyResponse(value: unknown): TradeNotePolicyResponse {
+  const record = value as Record<string, unknown>
+  const relays = record?.relays
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    Object.keys(record).sort().join() !== 'enabled,relays' ||
+    typeof record.enabled !== 'boolean' ||
+    !Array.isArray(relays) ||
+    relays.length > TRADE_NOTE_POLICY_RELAYS_MAX ||
+    relays.some((relay) => typeof relay !== 'string' || !/^wss?:\/\//.test(relay)) ||
+    (!record.enabled && relays.length > 0)
+  ) {
+    throw new Error('trade note policy is malformed')
+  }
+  return { enabled: record.enabled, relays: [...(relays as string[])] }
 }
 
 function decodeSettlementCapabilityAdmissionPolicy(

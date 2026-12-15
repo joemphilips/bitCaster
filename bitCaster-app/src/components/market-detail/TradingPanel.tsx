@@ -1,6 +1,7 @@
 import type { MarketTradeRecoveryDisplay } from "@/hooks/useMarketTradeRecovery";
 import React, { useState, useRef, useEffect, useId } from "react";
-import { X, ChevronUp, ChevronDown, Loader2 } from "lucide-react";
+import { useSettingsStore } from "@/stores/settings";
+import { Globe, GlobeOff, X, ChevronUp, ChevronDown, Loader2 } from "lucide-react";
 import type {
   MarketDetail,
   TradeSelection,
@@ -1015,6 +1016,9 @@ export function TradingPanel({
   const tradeComment = controlledTradeComment ?? localTradeComment;
   const commentFieldId = useId();
   const commentErrorId = useId();
+  const noteStatusId = useId();
+  const tradeNotesEnabled = useSettingsStore((s) => s.tradeNotesEnabled);
+  const noteStatus = t(tradeNotesEnabled ? "trade.publicNotesOn" : "trade.publicNotesOff");
   // The order carries the trimmed comment, so the limit applies to the trimmed text.
   const submittedCommentLength = tradeComment.trim().length;
   const commentTooLong = submittedCommentLength > TRADE_COMMENT_MAX_LENGTH;
@@ -1550,12 +1554,16 @@ export function TradingPanel({
 
           {/* Optional Comment with Trade */}
           <div className="mb-4">
-            <label
-              htmlFor={commentFieldId}
-              className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5 block"
-            >
-              {t("trade.comment")}
-            </label>
+            <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+              <label htmlFor={commentFieldId}>{t("trade.comment")}</label>
+              <span id={noteStatusId} role="img" aria-label={noteStatus} title={noteStatus}>
+                {tradeNotesEnabled ? (
+                  <Globe size={14} className="text-blue-600 dark:text-blue-400" />
+                ) : (
+                  <GlobeOff size={14} />
+                )}
+              </span>
+            </div>
             <textarea
               id={commentFieldId}
               value={tradeComment}
@@ -1568,7 +1576,7 @@ export function TradingPanel({
               placeholder={t("trade.commentPlaceholder")}
               rows={2}
               aria-invalid={commentTooLong ? "true" : "false"}
-              aria-describedby={commentTooLong ? commentErrorId : undefined}
+              aria-describedby={commentTooLong ? commentErrorId : noteStatusId}
               className={`w-full bg-slate-50 dark:bg-slate-900 border rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none ${
                 commentTooLong ? "border-red-400" : "border-slate-200 dark:border-slate-700"
               }`}

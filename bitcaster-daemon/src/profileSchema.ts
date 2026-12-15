@@ -1013,10 +1013,8 @@ function assertAdmissibleInventory(inventory: DaemonProfileInventory): void {
   ) {
     throw new ProfileSchemaRefusalError('sqlite-sidecar-invalid')
   }
-  // The schema is frozen and checkpointed before funded work. A crash WAL may
-  // therefore contain later data commits, but never a schema transition.
-  // Immutable inspection intentionally validates the frozen main database;
-  // the later fenced read/write open owns WAL recovery.
+  // Immutable inspection validates the main database. Only upgrade admission
+  // can recover a schema transition committed to the WAL before a crash.
   // Presence alone does not prove whether a lock/socket is live or stale.
   // Classification is non-mutating; lifecycle checks and cleanup belong to
   // the later runtime admission flow.

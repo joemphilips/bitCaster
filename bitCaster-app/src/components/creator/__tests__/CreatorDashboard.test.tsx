@@ -892,6 +892,31 @@ describe("oracle owner confirmation", () => {
       expect(nextStage.mock.calls.length === 0).toBe(true);
     },
   );
+  it.each(["created", "imported"] as const)(
+    "keeps %s relay copies current after the close until the signer changes",
+    async (kind) => {
+      await setup(kind);
+      let guard!: () => void;
+      mockPublishOracleOutcome.mockImplementationOnce(
+        async (_id, _outcome, _text, _relays, _store, _read, { requireCurrent }) => {
+          guard = requireCurrent;
+          return { failures: [], record: {}, completed: new Promise(() => {}) };
+        },
+      );
+      const user = userEvent.setup();
+      const view = renderDashboard();
+      await chooseOutcome(user);
+      await user.click(within(screen.getByRole("dialog")).getByTestId("creator-oracle-confirm"));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      // The relay copies continue after the dialog closes and after the page changes.
+      view.unmount();
+      expect(guard).not.toThrow();
+      act(() => {
+        useSettingsStore.setState({ nostrSignerMode: "nip07" });
+      });
+      expect(guard).toThrow();
+    },
+  );
 
   async function setupImportedDialog(saved = false) {
     await setup();

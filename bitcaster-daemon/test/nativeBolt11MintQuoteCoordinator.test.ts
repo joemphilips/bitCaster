@@ -1,3 +1,6 @@
+import { createNativeLightningOps } from '../src/nativeLightningOps.ts'
+import { dispatch } from '../src/server.ts'
+import { createFakeOnchainMint } from '../../bitcaster-client-sdk/test/support/fakeOnchainMint.ts'
 import { readActivityRows } from './nativeActivityTestHelpers.ts'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -8,6 +11,7 @@ import { bytesToHex } from '@noble/curves/utils.js'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import {
   Mint as CashuMint,
+  Wallet,
   MintOperationError,
   OutputData,
   createBlindSignature,
@@ -22,6 +26,7 @@ import {
   createDurableBolt11MintQuote,
   deriveDurableCustodyScopeId,
   deriveDurableCustodyWalletId,
+  deriveNut20QuoteKey,
 } from '@bitcaster-market/client-sdk'
 import { prepareDurableCustodyMintOperationAuthority } from '@bitcaster-market/client-sdk/durableCustodyMintResult'
 import {
@@ -945,4 +950,198 @@ test('oversize optional invoice metadata cannot prevent an exact mint credit', a
   } finally {
     await fixture.close()
   }
+})
+
+test('onchain RPC recovers paid and partly issued deposits after expiry and a failed restore', async (t) => {
+  const f = await createFixture()
+  t.after(f.close)
+  const address = '1BoatSLRHtKNngkdXEeobR76b53LETtpyT'
+  const mint = createFakeOnchainMint({ address, minMsat: 1, maxMsat: 5000, nowUnixSeconds: -86399 })
+  let now = 10
+  let fail = false
+  let refuse = false
+  const seed = Buffer.from(WALLET_SEED_HEX, 'hex')
+  const nativeLightningOps = createNativeLightningOps({
+    directory: f.directory,
+    mintUrl: 'https://Mint.Example:443',
+    walletSeedHex: WALLET_SEED_HEX,
+    getCustodyFence: () => f.fence,
+    now: () => now,
+    walletFor: async (_, __, source) => {
+      const w = mint.wallet(seed, source)
+      if (refuse) w.completeMint = () => Promise.reject(new MintOperationError(11006, 'limit'))
+      if (fail) w.mint.restore = () => Promise.reject(Error('offline'))
+      return w
+    },
+  })
+  const rpc = async (method: string, params: object) => {
+    const request = { method: 'wallet.onchain.' + method, params }
+    const reply = await dispatch(request as never, { nativeLightningOps })
+    assert.ok(reply.ok, reply.error)
+    return reply.result as Record<string, string>
+  }
+  await assert.rejects(nativeLightningOps.onchain!.deposit(6), /1 to 5 sats/)
+  const deposit = await rpc('deposit', { amountSat: 3 })
+  assert.equal(deposit.address, address)
+  const { quoteId, quoteRecordId } = deposit
+  assert.ok(await nativeLightningOps.onchain!.show(quoteRecordId))
+  const db = await openDaemonStateSqlite(f.directory)
+  db.prepare("UPDATE daemon_onchain_mint_quotes SET body=json_set(body,'$.mintUrl',?)").run(
+    'https://MINT.example',
+  )
+  db.close()
+  now = 2000
+  assert.equal((await rpc('show', { quoteRecordId })).status, 'expired')
+  mint.pay(quoteId, 3000n)
+  mint.mintByOtherHolder(quoteId, 1000n)
+  fail = true
+  await assert.rejects(rpc('recover', { quoteId }), /restore.*Retry/)
+  assert.equal((await f.counts()).operations, 0)
+  fail = false
+  await nativeLightningOps.recoverPage()
+  assert.equal((await rpc('show', { quoteRecordId })).amountIssued, '3000')
+  mint.pay(quoteId, 3000n)
+  mint.control.loseNextMintResponse = true
+  await nativeLightningOps.recoverPage()
+  fail = true
+  assert.equal((await rpc('recover', { quoteId })).kind, 'pending')
+  fail = false
+  await nativeLightningOps.recoverPage()
+  assert.equal((await rpc('show', { quoteRecordId })).status, 'issued')
+  assert.equal((await readActivityRows(f.directory)).length, 2)
+  const lost = mint.wallet(seed)
+  await lost.loadMint()
+  const { quote } = await lost.createMintQuoteOnchain(deriveNut20QuoteKey(seed, 1000).pubkey)
+  mint.pay(quote, 3000n)
+  await assert.rejects(rpc('recover', { quoteId: quote }), /0.*999.*--counter-start 1000/)
+  const recover = () => rpc('recover', { quoteId: quote, counterStart: 1000 })
+  refuse = true
+  assert.equal((await recover()).kind, 'refused')
+  refuse = false
+  await nativeLightningOps.recoverPage()
+  assert.equal((await recover()).kind, 'refused')
+  now += 300_000
+  assert.equal((await recover()).mintedMsat, '3000')
+})
+
+async function deposits(t: test.TestContext, address = '1BoatSLRHtKNngkdXEeobR76b53LETtpyT') {
+  const f = await createFixture()
+  t.after(f.close)
+  const mint = createFakeOnchainMint({ address, minMsat: 1, maxMsat: 5000, nowUnixSeconds: 1 })
+  const seed = Buffer.from(WALLET_SEED_HEX, 'hex')
+  const nativeLightningOps = createNativeLightningOps({
+    directory: f.directory,
+    mintUrl: MINT_URL,
+    walletSeedHex: WALLET_SEED_HEX,
+    getCustodyFence: () => f.fence,
+    now: () => 10,
+    walletFor: async (_, __, source) => mint.wallet(seed, source),
+  })
+  const chain = nativeLightningOps.onchain!
+  await chain.check()
+  return { mint, seed, nativeLightningOps, chain, f }
+}
+
+test('onchain preserves a saved dotted mint identity across show, reuse and recovery', async (t) => {
+  const { mint, seed, f } = await deposits(t)
+  const chain = createNativeLightningOps({
+    directory: f.directory,
+    mintUrl: 'https://Mint.Example.:443/',
+    walletSeedHex: WALLET_SEED_HEX,
+    getCustodyFence: () => f.fence,
+    now: () => 10,
+    walletFor: async (_, unit, counterSource) =>
+      new Wallet(new CashuMint(MINT_URL + '.', { customRequest: mint.customRequest }), {
+        unit,
+        bip39seed: seed,
+        counterSource,
+      }),
+  }).onchain!
+  const { quoteRecordId, quoteId } = await chain.deposit(3)
+  assert.ok(await chain.show(quoteRecordId))
+  assert.equal((await chain.deposit(3)).quoteRecordId, quoteRecordId)
+  mint.pay(quoteId, 3000n)
+  await chain.check()
+  assert.equal((await chain.show(quoteRecordId))?.status, 'issued')
+})
+
+test('onchain checks a plan spanning signed counters beyond the gap at 1–300', async (t) => {
+  const { mint, seed, chain } = await deposits(t)
+  mint.setLimits(1, 1_280_000_000)
+  const wallet = mint.wallet(seed)
+  await wallet.loadMint()
+  const key = deriveNut20QuoteKey(seed, 0)
+  const { quote } = await wallet.createMintQuoteOnchain(key.pubkey)
+  mint.pay(quote, 1_280_000_032n)
+  for (const [counter, amount] of [
+    [0, 1],
+    [301, 31],
+  ]) {
+    const paid = await wallet.checkMintQuoteOnchain(quote)
+    const preview = await wallet.prepareMint(
+      'onchain',
+      amount,
+      paid,
+      { privkey: key.privateKey },
+      { type: 'deterministic', counter },
+    )
+    assert.equal(preview.outputData.length, counter ? 5 : 1)
+    await wallet.completeMint(preview)
+  }
+  const result = await chain.recover(quote)
+  assert.deepEqual(mint.calls.refusals, [])
+  assert.equal('mintedMsat' in result && result.mintedMsat, '1280000000')
+})
+
+test('onchain refuses an inconclusive exact output check before binding', async (t) => {
+  const { mint, chain, f } = await deposits(t)
+  const { quoteId } = await chain.deposit(3)
+  mint.pay(quoteId, 3000n)
+  const wallet = mint.wallet
+  mint.wallet = (...args) => {
+    const w = wallet(...args)
+    const restore = w.mint.restore.bind(w.mint)
+    w.mint.restore = (payload, request) =>
+      payload.outputs.length < 100 ? Promise.reject(Error('offline')) : restore(payload, request)
+    return w
+  }
+  await assert.rejects(chain.recover(quoteId), /restore.*Retry/)
+  assert.equal((await f.counts()).operations, 0)
+  assert.equal(mint.calls.mintRequests, 0)
+})
+
+test('onchain fresh profile skips outputs already signed for the seed', async (t) => {
+  const { mint, seed, chain } = await deposits(t)
+  const wallet = mint.wallet(seed)
+  await wallet.loadMint()
+  const key = deriveNut20QuoteKey(seed, 0)
+  const q = await wallet.createMintQuoteOnchain(key.pubkey)
+  mint.pay(q.quote, 5000n)
+  const paid = await wallet.checkMintQuoteOnchain(q.quote)
+  const preview = await wallet.prepareMint('onchain', 3000, paid, { privkey: key.privateKey })
+  await wallet.completeMint(preview)
+  const result = await chain.recover(q.quote)
+  assert.deepEqual(mint.calls.refusals, [])
+  assert.equal('mintedMsat' in result && result.mintedMsat, '2000')
+})
+
+for (const reused of [false, true]) {
+  test(`onchain rejects legacy keyset before address disclosure (reuse=${reused})`, async (t) => {
+    const { chain, mint } = await deposits(t)
+    if (reused) await chain.deposit(3)
+    mint.legacyKeyset()
+    await assert.rejects(chain.deposit(3), /keyset/)
+  })
+}
+
+test('onchain wrong network reports the default and option before saving', async (t) => {
+  const { nativeLightningOps } = await deposits(
+    t,
+    'tb1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3q0sl5k7',
+  )
+  const result = await dispatch(
+    { method: 'wallet.onchain.deposit', params: { amountSat: 3 } },
+    { nativeLightningOps },
+  )
+  assert.match(result.error ?? '', /bitcoin.*--bitcoin-network/)
 })
