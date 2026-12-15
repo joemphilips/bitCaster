@@ -78,8 +78,8 @@ vi.mock("../usePortfolioState", () => ({
     profile: { userId: "", displayName: "Anon", avatarUrl: null, registeredDate: "" },
     plChartData: { "1D": [], "1W": [], "1M": [], ALL: [] },
     stats: {
-      positionsValueSats: 0,
-      totalValueSats: 0,
+      positionsValueMsat: 0,
+      totalValueMsat: 0,
       predictionsCount: 0,
     },
     positions: [],

@@ -222,7 +222,7 @@ export function computeStats(positions: Position[], funds: Fund[]): PortfolioSta
   const positionsValueByUnit = groupAmountsByUnit(
     valuedActivePositions,
     (p) => p.baseAsset,
-    (p) => p.currentValueSats,
+    (p) => p.currentValueMsat,
   );
   const fundValueByUnit = groupAmountsByUnit(
     funds,
@@ -234,13 +234,13 @@ export function computeStats(positions: Position[], funds: Fund[]): PortfolioSta
     (entry) => entry.unit,
     (entry) => entry.amount,
   );
-  const positionsValueSats =
+  const positionsValueMsat =
     positionsValueByUnit.find((entry) => entry.unit === "sat")?.amount ?? 0;
-  const totalValueSats = totalValueByUnit.find((entry) => entry.unit === "sat")?.amount ?? 0;
+  const totalValueMsat = totalValueByUnit.find((entry) => entry.unit === "sat")?.amount ?? 0;
   const positionsValueKnown = positions.every((position) => position.valueKnown !== false);
   return {
-    positionsValueSats,
-    totalValueSats,
+    positionsValueMsat,
+    totalValueMsat,
     positionsValueKnown,
     totalValueKnown: positionsValueKnown,
     positionsValueByUnit,
@@ -413,7 +413,7 @@ function monitoringPosition(asset: AssetMonitoringAssetResponse): Position | nul
     monitoringAssetIdentity: identity,
     baseAsset: "sat",
     divisibility: divisibility ?? undefined,
-    currentValueSats: value,
+    currentValueMsat: value,
     valueKnown: asset.valuationStatus === "valued" && asset.estimatedValueMsat != null,
     status: "active",
     isWinner: false,
@@ -503,7 +503,7 @@ export function mergeMonitoringPositions(
     unmatchedLocal.delete(local);
     return {
       ...local,
-      currentValueSats: monitoringPosition.currentValueSats,
+      currentValueMsat: monitoringPosition.currentValueMsat,
       valueKnown: monitoringPosition.valueKnown,
     };
   });
@@ -541,9 +541,9 @@ export function mapMonitoringPortfolio(response: AssetMonitoringPortfolioRespons
     !response.assets.incomplete &&
     !response.assets.building &&
     positions.every((position) => position.valueKnown !== false);
-  const positionsValueSats = positions
+  const positionsValueMsat = positions
     .filter((position) => position.valueKnown !== false)
-    .reduce((total, position) => total + position.currentValueSats, 0);
+    .reduce((total, position) => total + position.currentValueMsat, 0);
   const totalValueKnown =
     response.summary.estimatedTotalValueMsat !== null &&
     response.summary.unvaluedAssetCount === 0 &&
@@ -551,12 +551,12 @@ export function mapMonitoringPortfolio(response: AssetMonitoringPortfolioRespons
     !response.summary.building;
   return {
     stats: {
-      positionsValueSats,
-      totalValueSats: response.summary.estimatedTotalValueMsat ?? 0,
+      positionsValueMsat,
+      totalValueMsat: response.summary.estimatedTotalValueMsat ?? 0,
       positionsValueKnown,
       totalValueKnown,
       positionsValueByUnit: positionsValueKnown
-        ? [{ unit: "sat", amount: positionsValueSats }]
+        ? [{ unit: "sat", amount: positionsValueMsat }]
         : undefined,
       totalValueByUnit: totalValueKnown
         ? [{ unit: "sat", amount: response.summary.estimatedTotalValueMsat! }]
@@ -1428,7 +1428,7 @@ export function usePortfolioState(): PortfolioState & {
           const isLoser = classification.result === "loser";
           const isPending = classification.result === "pending";
           const status = isClosed ? "closed" : "active";
-          const currentValueSats = isClosed && isWinner ? classification.claimableAmount : 0;
+          const currentValueMsat = isClosed && isWinner ? classification.claimableAmount : 0;
           const position: Position = {
             id: JSON.stringify([
               entry.mintUrl,
@@ -1453,7 +1453,7 @@ export function usePortfolioState(): PortfolioState & {
             baseAsset: entry.baseAsset,
             divisibility: divisibility ?? undefined,
             shares: divisibility === null ? undefined : entry.amount / divisibility,
-            currentValueSats,
+            currentValueMsat,
             // Local proof rows have no current market valuation until an
             // authoritative attestation or the exact display-only asset monitor
             // supplies one. Face amount is not a current value and must not enter

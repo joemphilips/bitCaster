@@ -13,7 +13,7 @@ import {
   type ParticipationScoreDeliveryInput,
 } from "@bitcaster/client-sdk/participationScoreDelivery";
 import type { DurableWalletProofDerivationLocator } from "@bitcaster/client-sdk/durableWalletProofDerivationLocator";
-import { amountToNumber } from "@bitcaster/client-sdk/proofSelection";
+import { amountToNumber, sumProofs } from "@bitcaster/client-sdk/proofSelection";
 import {
   createEncryptedWalletBackupV2AssetIdentity,
   type EncryptedWalletBackupV2AssetIdentity,
@@ -393,8 +393,4 @@ function participationScoreMetadata(
     throw new Error("Participation Score product binding conflicts with the stored transfer");
   }
   return durableMetadata;
-}
-
-function sumProofs(proofs: readonly StoredProof[]): number {
-  return proofs.reduce((sum, proof) => sum + amountToNumber(proof.amount), 0);
 }

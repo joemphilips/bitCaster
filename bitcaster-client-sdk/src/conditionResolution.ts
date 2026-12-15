@@ -23,8 +23,8 @@ export const ORACLE_ATTESTATION_RELAY_EVENTS_MAX = 16
 /**
  * The most pages that one relay read asks for. The oracle key of a creator
  * attests each of its markets, so newer attestations can fill the first page.
- * Each later page repeats the oldest event of the page before it, so the read
- * reaches the 121 newest events of the relay.
+ * With distinct timestamps, eight full pages cover 121 events. When more than
+ * 16 events share a second, `until` cannot reach the rest of that second.
  */
 export const ORACLE_ATTESTATION_RELAY_PAGES_MAX = 8
 /** The most relays that one resolution reads. */

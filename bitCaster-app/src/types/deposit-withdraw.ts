@@ -35,7 +35,7 @@ export interface MintInfo {
   id: string;
   name: string;
   url: string;
-  balanceSats: number;
+  balanceMsat: number;
 }
 
 // =============================================================================

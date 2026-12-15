@@ -239,7 +239,7 @@ export function PositionRow({
             </div>
           ) : (
             <div className="text-sm font-mono font-medium text-slate-900 dark:text-white">
-              <InlineAmount amountSubunits={position.currentValueSats} baseAsset={baseAsset} />
+              <InlineAmount amountSubunits={position.currentValueMsat} baseAsset={baseAsset} />
             </div>
           )}
         </div>

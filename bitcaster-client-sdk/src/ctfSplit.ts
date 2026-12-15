@@ -1476,7 +1476,7 @@ async function validateInputBalance(
   }
 
   const inputFeeSubunits = computeInputFeeSubunitsForProofs(inputs, inputFeePpkByKeyset)
-  const inputAmountSubunits = inputs.reduce((acc, proof) => acc + amountToNumber(proof.amount), 0)
+  const inputAmountSubunits = sumProofs(inputs)
   const netInputSubunits = inputAmountSubunits - inputFeeSubunits
 
   if (netInputSubunits !== amountSubunits) {

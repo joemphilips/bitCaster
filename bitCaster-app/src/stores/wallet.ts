@@ -50,7 +50,7 @@ import {
   recordGeneratedBrowserSeed,
 } from "./seed-restore-db";
 import type { MintConnectionTestStatus } from "@/types/wallet";
-import { amountToNumber } from "@bitcaster/client-sdk/proofSelection";
+import { amountToNumber, sumProofs } from "@bitcaster/client-sdk/proofSelection";
 import { selectWalletProofs } from "@bitcaster/client-sdk/walletProofSelection";
 import { readPublicMintMetadata } from "@bitcaster/client-sdk";
 import {
@@ -823,14 +823,14 @@ export async function getExactUnitBalance(
   const normalizedMint = mintUrl ? normalizeUrl(mintUrl) : undefined;
   const exactUnit = parseCashuProofUnit(unit);
   if (!exactUnit) throw new Error(`Unsupported Cashu proof unit '${unit}'`);
-  return proofs
-    .filter(
+  return sumProofs(
+    proofs.filter(
       (proof) =>
         (!normalizedMint || proof.mintUrl === normalizedMint) &&
         !isCtfProof(proof) &&
         proof.unit === exactUnit,
-    )
-    .reduce((sum, proof) => sum + amountToNumber(proof.amount), 0);
+    ),
+  );
 }
 
 /**

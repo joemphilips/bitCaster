@@ -50,7 +50,7 @@ export function MintSelector({ mints, selectedMintId, onMintChange }: MintSelect
         <div className="flex-1 text-left">
           <div className="text-sm font-semibold text-white">{selected.name}</div>
           <div className="text-xs text-slate-400 font-mono">
-            {t("deposit.mintAvailable", { amount: formatAmount(selected.balanceSats, "sat") })}
+            {t("deposit.mintAvailable", { amount: formatAmount(selected.balanceMsat, "sat") })}
           </div>
         </div>
 
@@ -105,7 +105,7 @@ export function MintSelector({ mints, selectedMintId, onMintChange }: MintSelect
                         <div className="text-sm font-semibold text-white">{mint.name}</div>
                         <div className="text-xs text-slate-400 font-mono">
                           {t("deposit.mintAvailable", {
-                            amount: formatAmount(mint.balanceSats, "sat"),
+                            amount: formatAmount(mint.balanceMsat, "sat"),
                           })}
                         </div>
                       </div>

@@ -23,7 +23,7 @@ const MINT = {
   id: "https://mint.example",
   name: "Mint A",
   url: "https://mint.example",
-  balanceSats: 0,
+  balanceMsat: 0,
 };
 const START_MS = 1_800_000_000_000;
 const HOUR_MS = 60 * 60 * 1_000;

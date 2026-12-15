@@ -28,7 +28,7 @@ const pastDeadline: Position = {
   outcomeId: "Yes",
   outcomeLabel: "Yes",
   shares: 5,
-  currentValueSats: 0,
+  currentValueMsat: 0,
   valueKnown: false,
   status: "closed",
   isWinner: false,

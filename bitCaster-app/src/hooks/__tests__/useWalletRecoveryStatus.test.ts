@@ -553,9 +553,9 @@ describe("useWalletRecoveryStatus", () => {
         profile: { displayName: "Anonymous", avatarUrl: null, bio: "" },
         plChartData: { "1D": [], "1W": [], "1M": [], ALL: [] },
         stats: {
-          totalValueSats: 0,
+          totalValueMsat: 0,
           totalValueKnown: true,
-          positionsValueSats: 0,
+          positionsValueMsat: 0,
           positionsValueKnown: true,
           predictionsCount: 0,
         } as PortfolioStats,

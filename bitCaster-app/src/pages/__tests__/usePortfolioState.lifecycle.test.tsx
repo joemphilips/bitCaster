@@ -223,7 +223,7 @@ describe("Portfolio lifecycle catalogue refresh", () => {
         expect(result.current.positions[0]).toMatchObject({
           status: "active",
           isPending: false,
-          currentValueSats: 4_000,
+          currentValueMsat: 4_000,
         });
         expect(result.current.monitoring.building).toBe(false);
         expect(mocks.replaceConditionIds).toHaveBeenCalledWith(ids);
@@ -243,7 +243,7 @@ describe("Portfolio lifecycle catalogue refresh", () => {
       await notifyLifecycle();
       await waitFor(() => {
         expect(mocks.getPortfolio).toHaveBeenCalledTimes(2);
-        expect(result.current.positions[0]?.currentValueSats).toBe(3_000);
+        expect(result.current.positions[0]?.currentValueMsat).toBe(3_000);
         expect(result.current.monitoring.retainingDisplay).toBe(false);
       });
       expect(await db.custodyProofs.toArray()).toEqual(originalCustody);
@@ -279,7 +279,7 @@ describe("Portfolio lifecycle catalogue refresh", () => {
       .mockReturnValueOnce(oldResponse)
       .mockResolvedValueOnce(readyPortfolio(2_000));
     const { result, rerender } = renderHook(() => usePortfolioState());
-    await waitFor(() => expect(result.current.positions[0]?.currentValueSats).toBe(4_000));
+    await waitFor(() => expect(result.current.positions[0]?.currentValueMsat).toBe(4_000));
     monotonicNow.mockReturnValue(15_000);
     await notifyLifecycle();
     expect(mocks.getPortfolio).toHaveBeenCalledTimes(2);
@@ -291,7 +291,7 @@ describe("Portfolio lifecycle catalogue refresh", () => {
     });
     await waitFor(() => {
       expect(mocks.getPortfolio).toHaveBeenCalledTimes(3);
-      expect(result.current.positions[0]?.currentValueSats).toBe(2_000);
+      expect(result.current.positions[0]?.currentValueMsat).toBe(2_000);
       expect(result.current.positions[0]?.marketLoading).toBe(false);
     });
     const beforeStale = markets.fetch.mock.calls.length;
@@ -300,7 +300,7 @@ describe("Portfolio lifecycle catalogue refresh", () => {
       finishOld(readyPortfolio(9_000));
       await oldResponse;
     });
-    expect(result.current.positions[0]?.currentValueSats).toBe(2_000);
+    expect(result.current.positions[0]?.currentValueMsat).toBe(2_000);
     expect(markets.fetch).toHaveBeenCalledTimes(beforeStale);
   });
 
@@ -335,6 +335,6 @@ describe("Portfolio lifecycle catalogue refresh", () => {
       result.current.setPositionsTab("closed");
     });
     expect(markets.fetch).toHaveBeenCalledTimes(2);
-    expect(result.current.positions[0]?.currentValueSats).toBe(4_000);
+    expect(result.current.positions[0]?.currentValueMsat).toBe(4_000);
   });
 });

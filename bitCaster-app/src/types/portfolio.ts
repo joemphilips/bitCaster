@@ -41,8 +41,8 @@ export interface UserProfile {
 // =============================================================================
 
 export interface PortfolioStats {
-  positionsValueSats: number;
-  totalValueSats: number;
+  positionsValueMsat: number;
+  totalValueMsat: number;
   positionsValueKnown?: boolean;
   totalValueKnown?: boolean;
   positionsValueLoading?: boolean;
@@ -115,7 +115,7 @@ export interface Position {
   divisibility?: import("./market").ProductMarketDivisibility;
   /** Exact share count when the client knows the market divisibility. */
   shares?: number;
-  currentValueSats: number;
+  currentValueMsat: number;
   /** False when the display-only monitor cannot value this asset. */
   valueKnown?: boolean;
   status: PositionStatus;

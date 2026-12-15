@@ -1,3 +1,5 @@
+import { sumProofs } from './proofSelection.ts'
+
 export const RATIO_TARGET = 0.4
 export const RATIO_MIN = 0.05
 export const RATIO_MAX = 0.6
@@ -99,10 +101,6 @@ function sumProofsByAtom(
   return Object.fromEntries(
     Object.entries(proofsByAtom).map(([atom, proofs]) => [atom, sumProofs(proofs)]),
   )
-}
-
-function sumProofs(proofs: { amount: number }[]): number {
-  return proofs.reduce((sum, proof) => sum + finiteOrZero(proof.amount), 0)
 }
 
 function finiteOrZero(value: number | undefined): number {

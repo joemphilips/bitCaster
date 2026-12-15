@@ -110,8 +110,8 @@ vi.mock("../usePortfolioState", () => ({
     profile: { userId: "", displayName: "Anon", avatarUrl: null, registeredDate: "" },
     plChartData: { "1D": [], "1W": [], "1M": [], ALL: [] },
     stats: {
-      positionsValueSats: 0,
-      totalValueSats: 0,
+      positionsValueMsat: 0,
+      totalValueMsat: 0,
       predictionsCount: 0,
     },
     positions: mockPositions,
@@ -140,7 +140,7 @@ function closedPosition(overrides: Partial<Position>): Position {
     outcomeId: "A|B",
     outcomeLabel: "A|B",
     shares: 100,
-    currentValueSats: 0,
+    currentValueMsat: 0,
     status: "closed",
     isWinner: false,
     isLoser: true,
@@ -492,7 +492,7 @@ describe("PortfolioPage position action dialogs", () => {
         marketId: "cond1-A",
         outcomeId: "A",
         outcomeLabel: "A",
-        currentValueSats: 0,
+        currentValueMsat: 0,
         valueKnown: false,
       }),
     ];
@@ -824,7 +824,7 @@ describe("PortfolioPage position action dialogs", () => {
         isPending: kind === "pending",
         finalOutcome: kind === "pending" ? null : "A",
         valueKnown: kind !== "pending",
-        currentValueSats: kind === "winner" ? 100_000 : 100,
+        currentValueMsat: kind === "winner" ? 100_000 : 100,
       }),
     ];
     render(<PortfolioPage />);

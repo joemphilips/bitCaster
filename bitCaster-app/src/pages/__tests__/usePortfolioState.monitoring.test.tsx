@@ -59,7 +59,7 @@ const localPosition: Position = {
   baseAsset: "sat",
   divisibility: 1_000,
   shares: 1,
-  currentValueSats: 4_000,
+  currentValueMsat: 4_000,
   status: "active",
   isWinner: false,
   isLoser: false,
@@ -628,7 +628,7 @@ describe("usePortfolioState monitoring facade", () => {
       await advanceInSteps(15_000);
       expect(mocks.getPortfolio).toHaveBeenCalledTimes(3);
       expect(mocks.getPortfolio.mock.calls.at(-1)?.[0].walletId).toBe(activeWalletId);
-      expect(view.result.current.stats.totalValueSats).toBe(12_000);
+      expect(view.result.current.stats.totalValueMsat).toBe(12_000);
       view.unmount();
     } finally {
       vi.clearAllTimers();
@@ -650,7 +650,7 @@ describe("usePortfolioState monitoring facade", () => {
       await advanceInSteps(16_000);
 
       expect(mocks.getPortfolio).toHaveBeenCalledTimes(3);
-      expect(view.result.current.stats.totalValueSats).toBe(12_000);
+      expect(view.result.current.stats.totalValueMsat).toBe(12_000);
       view.unmount();
     } finally {
       vi.clearAllTimers();
@@ -670,11 +670,11 @@ describe("usePortfolioState monitoring facade", () => {
     const previousChart = result.current.plChartData;
     act(() => publishPortfolioInvalidation({ walletId: activeWalletId }));
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
-    expect(result.current.stats.totalValueSats).toBe(15_000);
+    expect(result.current.stats.totalValueMsat).toBe(15_000);
     expect(result.current.stats.totalValueKnown).toBe(true);
     await act(async () => pending.resolve(buildingUnvaluedPortfolioResponse()));
     expect(result.current.stats.totalValueKnown).toBe(true);
-    expect(result.current.stats.totalValueSats).toBe(15_000);
+    expect(result.current.stats.totalValueMsat).toBe(15_000);
     expect(result.current.plChartData).toEqual(previousChart);
     expect(result.current.monitoring).toMatchObject({ stale: true, building: true });
     expect(
@@ -685,7 +685,7 @@ describe("usePortfolioState monitoring facade", () => {
     );
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
     expect(result.current.monitoring.error).toBe("unavailable");
-    expect(result.current.stats.totalValueSats).toBe(15_000);
+    expect(result.current.stats.totalValueMsat).toBe(15_000);
     expect(result.current.stats.totalValueKnown).toBe(true);
   });
 
@@ -710,7 +710,7 @@ describe("usePortfolioState monitoring facade", () => {
     };
     mocks.localFundsState = "undefined";
     rerender();
-    expect(result.current.stats.totalValueSats).toBe(15_000);
+    expect(result.current.stats.totalValueMsat).toBe(15_000);
     expect(result.current.stats.totalValueLoading).toBe(true);
     expect(result.current.monitoring.stale).toBe(true);
     mocks.positionSnapshot = {
@@ -743,7 +743,7 @@ describe("usePortfolioState monitoring facade", () => {
         mocks.activeScopeId = "custody:wallet:" + "c".repeat(64);
       } else mocks.signerRevision += 1;
       rerender();
-      expect(result.current.stats.totalValueSats).not.toBe(15_000);
+      expect(result.current.stats.totalValueMsat).not.toBe(15_000);
       expect(result.current.plChartData.ALL).toHaveLength(0);
       if (scope === "wallet") {
         expect(result.current.positions).toHaveLength(0);
@@ -751,10 +751,10 @@ describe("usePortfolioState monitoring facade", () => {
         expect(result.current.stats.totalValueKnown).toBe(false);
       }
       await act(async () => old.resolve(completePortfolioResponse("ALL", 99_000)));
-      expect(result.current.stats.totalValueSats).not.toBe(99_000);
+      expect(result.current.stats.totalValueMsat).not.toBe(99_000);
       expect(mocks.getPortfolio).toHaveBeenCalledTimes(3);
       await act(async () => next.resolve(completePortfolioResponse("ALL", 23_000)));
-      expect(result.current.stats.totalValueSats).toBe(23_000);
+      expect(result.current.stats.totalValueMsat).toBe(23_000);
     },
   );
 
@@ -817,7 +817,7 @@ describe("usePortfolioState monitoring facade", () => {
       const remote = {
         ...localPosition,
         monitoringAssetIdentity: monitoringIdentity,
-        currentValueSats: 700,
+        currentValueMsat: 700,
       };
       expect(fetch).toHaveBeenCalled();
       expect(positions[0]?.monitoringAssetIdentity).toBe(monitoringIdentity);
@@ -827,7 +827,7 @@ describe("usePortfolioState monitoring facade", () => {
         status: "closed",
         canClaimPayout: outcome === "winner",
         canDiscard: outcome === "loser",
-        currentValueSats: 700,
+        currentValueMsat: 700,
       });
       expect(
         mergeMonitoringPositions(
@@ -899,7 +899,7 @@ describe("usePortfolioState monitoring facade", () => {
         isWinner: false,
         isLoser: false,
         valueKnown: false,
-        currentValueSats: 0,
+        currentValueMsat: 0,
       });
     },
   );
@@ -914,7 +914,7 @@ describe("usePortfolioState monitoring facade", () => {
     response.assets.assets = [conditionalMonitoringAsset(conditionId)];
     mocks.getPortfolio.mockResolvedValue(response);
     const { result, rerender } = renderHook(() => usePortfolioState());
-    await waitFor(() => expect(result.current.positions[0]?.currentValueSats).toBe(700));
+    await waitFor(() => expect(result.current.positions[0]?.currentValueMsat).toBe(700));
     mocks.positionSnapshot = (await mocks.localQueries.at(-2)!()) as PortfolioPositionSnapshot;
     rerender();
 
@@ -928,7 +928,7 @@ describe("usePortfolioState monitoring facade", () => {
         isWinner: false,
         isLoser: false,
         valueKnown: true,
-        currentValueSats: 700,
+        currentValueMsat: 700,
       });
     });
     expect(result.current.monitoring.error).toBeNull();
@@ -946,7 +946,7 @@ describe("usePortfolioState monitoring facade", () => {
     expect(positions[0]).toMatchObject({
       retainedUnverifiedAmountSubunits: 1000,
       canClaimPayout: true,
-      currentValueSats: 1000,
+      currentValueMsat: 1000,
     });
   });
 
@@ -1078,7 +1078,7 @@ describe("usePortfolioState monitoring facade", () => {
     expect(monitored[0]?.monitoringAssetIdentity).toBe(laterWinner.monitoringAssetIdentity);
     expect(merged.find((position) => position.id === laterWinner.id)).toMatchObject({
       canClaimPayout: true,
-      currentValueSats: 700,
+      currentValueMsat: 700,
     });
   });
 
@@ -1125,7 +1125,7 @@ describe("usePortfolioState monitoring facade", () => {
       await act(async () => {});
       expect(result.current.monitoring.incomplete).toBe(true);
       expect(result.current.monitoring.hasMoreAssets).toBe(true);
-      expect(result.current.stats.totalValueSats).toBe(400_000);
+      expect(result.current.stats.totalValueMsat).toBe(400_000);
       expect(observer?.conditionSets).toEqual([[...firstConditionIds].sort()]);
       expect(observer?.conditionSets[0]).toHaveLength(200);
 
@@ -1270,12 +1270,12 @@ describe("usePortfolioState monitoring facade", () => {
     const matchingMonitor = {
       ...monitorOnly,
       monitoringAssetIdentity: primitive.monitoringAssetIdentity,
-      currentValueSats: 700,
+      currentValueMsat: 700,
     };
     const merged = mergeMonitoringPositions([matchingMonitor], [primitive]);
     expect(merged[0]).toMatchObject({
       outcomeColor: "#123ABC",
-      currentValueSats: 700,
+      currentValueMsat: 700,
       canClaimPayout: false,
       canDiscard: false,
     });
@@ -1517,7 +1517,7 @@ describe("usePortfolioState monitoring facade", () => {
     mocks.getPortfolio.mockResolvedValue(completePortfolioResponse());
     const { result } = renderHook(() => usePortfolioState());
 
-    await waitFor(() => expect(result.current.stats.totalValueSats).toBe(15_000));
+    await waitFor(() => expect(result.current.stats.totalValueMsat).toBe(15_000));
 
     // The projection reports 7 000 msat of collateral. The local wallet has 2 000.
     expect(result.current.funds).toEqual([localFund]);
@@ -1571,7 +1571,7 @@ describe("usePortfolioState monitoring facade", () => {
       // The notice read comes 15 s after the notice. No notice joined its
       // timer, so no second notice read follows.
       expect(readAtMs).toEqual([0, 1_000, 15_000]);
-      expect(result.current.stats.totalValueSats).toBe(224_890);
+      expect(result.current.stats.totalValueMsat).toBe(224_890);
     } finally {
       vi.clearAllTimers();
       vi.useRealTimers();
@@ -1602,7 +1602,7 @@ describe("usePortfolioState monitoring facade", () => {
 
       // The settlement read is at once. The notice read comes 15 s after the notice.
       expect(readAtMs).toEqual([0, 30_500, 45_000]);
-      expect(result.current.stats.totalValueSats).toBe(254_892);
+      expect(result.current.stats.totalValueMsat).toBe(254_892);
     } finally {
       vi.clearAllTimers();
       vi.useRealTimers();
@@ -1634,7 +1634,7 @@ describe("usePortfolioState monitoring facade", () => {
       await advanceInSteps(69_000);
 
       expect(readAtMs).toEqual([0, 15_000, 30_000]);
-      expect(result.current.stats.totalValueSats).toBe(19_000);
+      expect(result.current.stats.totalValueMsat).toBe(19_000);
       expect(observer?.conditionSets).toHaveLength(1);
     } finally {
       vi.clearAllTimers();
@@ -1656,7 +1656,7 @@ describe("usePortfolioState monitoring facade", () => {
       expect(result.current.stats.totalValueLoading).toBe(true);
       expect(result.current.stats.positionsValueLoading).toBe(true);
       await act(async () => {});
-      const previousTotal = result.current.stats.totalValueSats;
+      const previousTotal = result.current.stats.totalValueMsat;
       expect(result.current.stats.totalValueLoading).toBe(false);
       const observer = mocks.portfolioObservers[0];
       act(() => observer?.onRefresh());
@@ -1667,7 +1667,7 @@ describe("usePortfolioState monitoring facade", () => {
       expect(result.current.stats.totalValueLoading).toBe(true);
       expect(result.current.stats.positionsValueLoading).toBe(true);
       expect(result.current.stats.totalValueKnown).toBe(true);
-      expect(result.current.stats.totalValueSats).toBe(previousTotal);
+      expect(result.current.stats.totalValueMsat).toBe(previousTotal);
 
       act(() => observer?.onRefresh());
       await act(async () => {
@@ -1679,7 +1679,7 @@ describe("usePortfolioState monitoring facade", () => {
       expect(mocks.getPortfolio).toHaveBeenCalledTimes(3);
       await act(async () => trailing.resolve(completePortfolioResponse("ALL", 23_000)));
 
-      expect(result.current.stats.totalValueSats).toBe(23_000);
+      expect(result.current.stats.totalValueMsat).toBe(23_000);
       expect(result.current.stats.totalValueLoading).toBe(false);
       expect(result.current.stats.positionsValueLoading).toBe(false);
       expect(mocks.getPortfolio).toHaveBeenCalledTimes(3);
@@ -1707,7 +1707,7 @@ describe("usePortfolioState monitoring facade", () => {
 
       expect(mocks.getPortfolio).toHaveBeenCalledTimes(2);
       expect(result.current.stats.totalValueKnown).toBe(true);
-      expect(result.current.stats.totalValueSats).toBe(19_000);
+      expect(result.current.stats.totalValueMsat).toBe(19_000);
       expect(result.current.monitoring.building).toBe(false);
     } finally {
       vi.clearAllTimers();
@@ -1860,7 +1860,7 @@ describe("usePortfolioState monitoring facade", () => {
         `reads at ${readAtMs.join(", ")} ms`,
       ).toBeLessThanOrEqual(engineReadsPerMinute / 2);
       // The coalesced reads still show the value after the last wallet change.
-      expect(result.current.stats.totalValueSats).toBe(21_000);
+      expect(result.current.stats.totalValueMsat).toBe(21_000);
       expect(result.current.monitoring).toMatchObject({ building: false, error: null });
     } finally {
       vi.clearAllTimers();
@@ -1896,7 +1896,7 @@ describe("usePortfolioState monitoring facade", () => {
 
       expect(mocks.getPortfolio).toHaveBeenCalledTimes(2);
       expect(result.current.stats).toMatchObject({
-        totalValueSats: 19_000,
+        totalValueMsat: 19_000,
         totalValueKnown: true,
         totalValueLoading: false,
       });
@@ -1994,7 +1994,7 @@ describe("usePortfolioState monitoring facade", () => {
       }
 
       expect(readAtMs).toEqual([0, 5_000, 15_000]);
-      expect(result.current.stats.totalValueSats).toBe(19_000);
+      expect(result.current.stats.totalValueMsat).toBe(19_000);
       expect(result.current.monitoring.error).toBeNull();
     } finally {
       random.mockRestore();
@@ -2115,14 +2115,14 @@ describe("usePortfolioState monitoring facade", () => {
     await waitFor(() => expect(mocks.getPortfolio).toHaveBeenCalledTimes(2));
     expect(mocks.getPortfolio.mock.calls[0]?.[1]?.aborted).toBe(true);
     expect(mocks.getPortfolio.mock.calls[1]?.[1]?.aborted).toBe(false);
-    await waitFor(() => expect(result.current.stats.totalValueSats).toBe(12_000));
+    await waitFor(() => expect(result.current.stats.totalValueMsat).toBe(12_000));
     await act(async () =>
       firstRead.resolve({
         ...portfolioResponse(),
         summary: { ...portfolioResponse().summary, estimatedTotalValueMsat: 1 },
       }),
     );
-    expect(result.current.stats.totalValueSats).toBe(12_000);
+    expect(result.current.stats.totalValueMsat).toBe(12_000);
     expect(mocks.getPortfolio).toHaveBeenCalledTimes(2);
   });
 
@@ -2173,14 +2173,14 @@ describe("usePortfolioState monitoring facade", () => {
           summary: { ...portfolioResponse().summary, estimatedTotalValueMsat: 13_000 },
         }),
       );
-      expect(result.current.stats.totalValueSats).toBe(13_000);
+      expect(result.current.stats.totalValueMsat).toBe(13_000);
       expect(mocks.getPortfolio.mock.calls[0]?.[1]?.aborted).toBe(false);
       // One trailing read follows the read that was in flight.
       expect(mocks.getPortfolio).toHaveBeenCalledTimes(2);
       expect(mocks.getPortfolio.mock.calls[1]?.[1]?.aborted).toBe(false);
       await act(async () => refresh.resolve(portfolioResponse()));
 
-      expect(result.current.stats.totalValueSats).toBe(12_000);
+      expect(result.current.stats.totalValueMsat).toBe(12_000);
       expect(mocks.getPortfolio).toHaveBeenCalledTimes(2);
     } finally {
       vi.clearAllTimers();
@@ -2232,7 +2232,7 @@ describe("usePortfolioState monitoring facade", () => {
       const { result } = renderHook(() => usePortfolioState());
 
       await act(async () => {});
-      expect(result.current.stats.totalValueSats).toBe(12_000);
+      expect(result.current.stats.totalValueMsat).toBe(12_000);
       act(() => {
         publishPortfolioInvalidation({ walletId: activeWalletId });
       });
@@ -2254,8 +2254,8 @@ describe("usePortfolioState monitoring facade", () => {
   it("uses server summary, history, and first asset page as display-only rows", () => {
     const mapped = mapMonitoringPortfolio(portfolioResponse());
 
-    expect(mapped.stats.totalValueSats).toBe(12_000);
-    expect(mapped.stats.positionsValueSats).toBe(5_000);
+    expect(mapped.stats.totalValueMsat).toBe(12_000);
+    expect(mapped.stats.positionsValueMsat).toBe(5_000);
     expect(mapped.funds).toHaveLength(1);
     expect(mapped.positions[0]).toMatchObject({
       marketTitle: "Condition bbbbbbbbbbbb",
@@ -2298,8 +2298,8 @@ describe("usePortfolioState monitoring facade", () => {
 
     const mapped = mapMonitoringPortfolio(response);
 
-    expect(mapped.stats.totalValueSats).toBe(12_000);
-    expect(mapped.stats.positionsValueSats).toBe(9_000);
+    expect(mapped.stats.totalValueMsat).toBe(12_000);
+    expect(mapped.stats.positionsValueMsat).toBe(9_000);
     expect(mapped.funds[0]?.amount).toBe(1_000);
     expect(mapped.monitoring).toMatchObject({
       hasPendingOutgoing: true,
@@ -2315,7 +2315,7 @@ describe("usePortfolioState monitoring facade", () => {
       status: "closed",
       isWinner: true,
       canClaimPayout: true,
-      currentValueSats: 1,
+      currentValueMsat: 1,
     };
     const response = portfolioResponse();
     const loadedAsset = response.assets.assets[1]!;
@@ -2332,7 +2332,7 @@ describe("usePortfolioState monitoring facade", () => {
       status: "closed",
       isWinner: true,
       canClaimPayout: true,
-      currentValueSats: 5_000,
+      currentValueMsat: 5_000,
       valueKnown: true,
     });
   });
@@ -2375,7 +2375,7 @@ describe("usePortfolioState monitoring facade", () => {
       expect(mapped.positions[0].valueKnown).toBe(currentValue !== null);
       expect(mapped.stats.totalValueKnown).toBe(currentValue !== null);
       expect(mapped.stats.positionsValueKnown).toBe(currentValue !== null);
-      if (currentValue !== null) expect(mapped.stats.totalValueSats).toBe(720);
+      if (currentValue !== null) expect(mapped.stats.totalValueMsat).toBe(720);
       expect(mapped.monitoring).toMatchObject({ stale: false, incomplete: false, building: false });
     },
   );
@@ -2497,7 +2497,7 @@ describe("usePortfolioState monitoring facade", () => {
     await waitFor(() => expect(mocks.getPortfolio).toHaveBeenCalledTimes(1));
     await act(async () => {});
 
-    expect(result.current.stats.totalValueSats).toBe(15_000);
+    expect(result.current.stats.totalValueMsat).toBe(15_000);
     expect(result.current.plChartData.ALL).toEqual([]);
   });
 
@@ -2554,7 +2554,7 @@ describe("usePortfolioState monitoring facade", () => {
     expect(result.current.positions).toEqual([localPosition]);
     expect(result.current.funds).toEqual([localFund]);
     expect(result.current.activity).toHaveLength(2);
-    expect(result.current.stats.totalValueSats).toBe(6_000);
+    expect(result.current.stats.totalValueMsat).toBe(6_000);
     expect(result.current.plChartData).toEqual({ "1D": [], "1W": [], "1M": [], ALL: [] });
   });
 
@@ -2648,7 +2648,7 @@ describe("usePortfolioState monitoring facade", () => {
       walletId: activeWalletId,
       timeframe: "1D",
     });
-    expect(result.current.stats.totalValueSats).toBe(15_000);
+    expect(result.current.stats.totalValueMsat).toBe(15_000);
   });
 
   it("requests one exact page per click and appends its rows in page order", async () => {
@@ -2750,7 +2750,7 @@ describe("usePortfolioState monitoring facade", () => {
       expect(result.current.selectedTimeRange).toBe("1D");
       expect(result.current.monitoring).toMatchObject({ retainingDisplay: false, stale: false });
       expect(result.current.stats).toMatchObject({
-        totalValueSats: 15_000,
+        totalValueMsat: 15_000,
         totalValueLoading: false,
         positionsValueLoading: false,
       });
@@ -2764,7 +2764,7 @@ describe("usePortfolioState monitoring facade", () => {
       expect(result.current.plChartData["1D"]).toEqual([
         { timestamp: "2026-08-09T00:00:00.000Z", cumulativePL: 16_000 },
       ]);
-      expect(result.current.stats.totalValueSats).toBe(15_000);
+      expect(result.current.stats.totalValueMsat).toBe(15_000);
       expect(mocks.getPortfolio).toHaveBeenCalledTimes(1);
     });
 
@@ -2828,7 +2828,7 @@ describe("usePortfolioState monitoring facade", () => {
       await waitFor(() => expect(result.current.stats.totalValueKnown).toBe(true));
       act(() => result.current.setSelectedTimeRange("1D"));
       act(() => publishPortfolioInvalidation({ walletId: activeWalletId }));
-      await waitFor(() => expect(result.current.stats.totalValueSats).toBe(18_000));
+      await waitFor(() => expect(result.current.stats.totalValueMsat).toBe(18_000));
 
       await act(async () => day.resolve(history("1D", 16_000)));
 
@@ -2847,7 +2847,7 @@ describe("usePortfolioState monitoring facade", () => {
 
       await waitFor(() => expect(result.current.monitoring.error).toBe("unavailable"));
       expect(result.current.plChartLoading).toBe(false);
-      expect(result.current.stats.totalValueSats).toBe(15_000);
+      expect(result.current.stats.totalValueMsat).toBe(15_000);
     });
 
     it("keeps the retained display while the monitor is unavailable", async () => {
@@ -2867,7 +2867,7 @@ describe("usePortfolioState monitoring facade", () => {
         stale: true,
         error: "unavailable",
       });
-      expect(result.current.stats.totalValueSats).toBe(15_000);
+      expect(result.current.stats.totalValueMsat).toBe(15_000);
       expect(result.current.plChartData["1D"]).toEqual([]);
       expect(result.current.plChartLoading).toBe(false);
     });

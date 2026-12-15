@@ -5,7 +5,7 @@ import {
   type Proof,
   type SerializedBlindedMessage,
 } from '@cashu/cashu-ts'
-import { amountToNumber, computeInputFeeSubunitsForProofs } from './proofSelection.ts'
+import { amountToNumber, computeInputFeeSubunitsForProofs, sumProofs } from './proofSelection.ts'
 import {
   DURABLE_CUSTODY_BLINDED_OUTPUT_LIMIT_MAX,
   DURABLE_CUSTODY_INPUT_PROOF_LIMIT_MAX,
@@ -792,10 +792,6 @@ function validateOutputMessages(
 
 function flattenProofs(proofsByCollection: Record<string, readonly Proof[]>): Proof[] {
   return Object.values(proofsByCollection).flatMap((proofs) => [...proofs])
-}
-
-function sumProofs(proofs: readonly Proof[]): number {
-  return proofs.reduce((sum, proof) => sum + amountToNumber(proof.amount), 0)
 }
 
 function sumOutputAmount(outputs: readonly OutputAmount[], collection: string): number {
