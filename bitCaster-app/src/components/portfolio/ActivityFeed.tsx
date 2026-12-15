@@ -7,6 +7,7 @@ import {
 import { Link } from "react-router";
 import { activityConditionId } from "@/hooks/useActivityCatalogue";
 import { InlineAmount } from "@/components/shared/InlineAmount";
+import { ParticipationScoreHelp } from "@/components/shared/ParticipationScoreHelp";
 import { ArrowDownLeft, ArrowUpRight, ShoppingCart, Tag, Trophy, Coins } from "lucide-react";
 import { assertNever } from "@/lib/enumDiscipline";
 
@@ -18,6 +19,11 @@ const TYPE_META: Record<
     icon: ArrowDownLeft,
     labelKey: "activityType.deposit",
     colorClass: "text-emerald-500 bg-emerald-100 dark:bg-emerald-900/30",
+  },
+  score_purchase: {
+    icon: Coins,
+    labelKey: "activityType.score_purchase",
+    colorClass: "text-rose-500 bg-rose-100 dark:bg-rose-900/30",
   },
   withdrawal: {
     icon: ArrowUpRight,
@@ -209,6 +215,7 @@ export function ActivityFeed({ activity }: ActivityFeedProps) {
                       ? "activityClaimRecovery.label"
                       : config.labelKey,
                 )}
+                {item.type === "score_purchase" && <ParticipationScoreHelp />}
               </p>
               {item.claimRecovery && (
                 <p className="text-xs text-slate-500 dark:text-slate-400 break-words">
@@ -403,6 +410,7 @@ function activityAmountPrefix(type: ActivityType): "+" | "-" {
     case "payout_claimed":
     case "creator_fee_claimed":
       return "+";
+    case "score_purchase":
     case "withdrawal":
     case "Buy":
       return "-";

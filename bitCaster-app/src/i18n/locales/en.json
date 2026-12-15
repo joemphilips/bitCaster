@@ -611,6 +611,7 @@
     "buy": "Buy",
     "sell": "Sell",
     "payout_claimed": "Payout Claimed",
+    "score_purchase": "Participation Score purchase",
     "creator_fee_claimed": "Creator Fee"
   },
   "activityClaimRecovery": {

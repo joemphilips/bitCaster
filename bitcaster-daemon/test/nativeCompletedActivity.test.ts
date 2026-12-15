@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
+import { FINAL_PROFILE_SCHEMA_SQL } from '../src/profileSchemaManifest.ts'
 import test from 'node:test'
 import { NATIVE_ACTIVITY_SCHEMA_SQL, NativeActivitySqlite } from '../src/nativeActivitySqlite.ts'
 import {
@@ -8,6 +9,9 @@ import {
   writeNativeRecoveredClaimActivity,
 } from '../src/nativeCompletedActivity.ts'
 
+const transferTable = FINAL_PROFILE_SCHEMA_SQL.find((sql) =>
+  sql.startsWith('CREATE TABLE daemon_outgoing_cashu_transfers '),
+)!
 const WALLET_A = '11'.repeat(32)
 const WALLET_B = '22'.repeat(32)
 
@@ -31,6 +35,7 @@ test('completed source retries preserve date and sequence while bounded optional
       'PRAGMA foreign_keys = ON; CREATE TABLE custody_scopes(scope_id TEXT PRIMARY KEY) STRICT',
     )
     for (const sql of NATIVE_ACTIVITY_SCHEMA_SQL) database.exec(sql)
+    database.exec(transferTable)
     for (const wallet of [WALLET_A, WALLET_B]) {
       database
         .prepare('INSERT INTO custody_scopes(scope_id) VALUES (?)')
@@ -84,6 +89,7 @@ test('recovered Claim admission sets keep separate immutable credits for one ret
       'PRAGMA foreign_keys = ON; CREATE TABLE custody_scopes(scope_id TEXT PRIMARY KEY) STRICT',
     )
     for (const sql of NATIVE_ACTIVITY_SCHEMA_SQL) database.exec(sql)
+    database.exec(transferTable)
     const scopeId = `custody:wallet:${WALLET_A}`
     database.prepare('INSERT INTO custody_scopes(scope_id) VALUES (?)').run(scopeId)
     const store = new NativeActivitySqlite(database)

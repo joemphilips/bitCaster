@@ -50,6 +50,7 @@ export interface PortfolioStats {
   positionsValueByUnit?: Array<{ unit: "sat"; amount: number }>;
   totalValueByUnit?: Array<{ unit: "sat"; amount: number }>;
   predictionsCount: number;
+  score?: number;
 }
 
 export interface PortfolioMonitoringState {

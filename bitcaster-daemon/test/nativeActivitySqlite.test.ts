@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
+import { FINAL_PROFILE_SCHEMA_SQL } from '../src/profileSchemaManifest.ts'
 import type { ActivityItem } from '@bitcaster-market/client-sdk/activityLog'
 import { NATIVE_ACTIVITY_SCHEMA_SQL, NativeActivitySqlite } from '../src/nativeActivitySqlite.ts'
 
@@ -20,6 +21,11 @@ function createStore(instanceId = INSTANCE_A) {
     .prepare('INSERT INTO custody_scopes (scope_id) VALUES (?)')
     .run(`custody:wallet:${WALLET_B}`)
   for (const statement of NATIVE_ACTIVITY_SCHEMA_SQL) database.exec(statement)
+  database.exec(
+    FINAL_PROFILE_SCHEMA_SQL.find((sql) =>
+      sql.startsWith('CREATE TABLE daemon_outgoing_cashu_transfers '),
+    )!,
+  )
   const activity = new NativeActivitySqlite(database)
   activity.initialize(instanceId)
   return { database, activity }
