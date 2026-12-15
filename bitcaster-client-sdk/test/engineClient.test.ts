@@ -1060,7 +1060,7 @@ test('BitcasterEngineClient.submitOrder sends display-only wallet attribution wi
   const comment = {
     id: '1'.repeat(64),
     pubkey: '2'.repeat(64),
-    createdAt: 1_718_000_000,
+    createdAt: Math.floor(Date.now() / 1000),
     kind: 1 as const,
     tags: [['r', 'https://bitcaster.example/markets/condition-1-YES']],
     content: 'trade comment',
