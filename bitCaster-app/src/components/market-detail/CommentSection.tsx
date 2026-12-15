@@ -13,6 +13,7 @@ import {
 import { CommentAuthor } from "./CommentAuthor";
 import type { SuperChatOutcomes } from "./commentTradePresentation";
 import {
+  SUPER_CHAT_ROW,
   SuperChatAmount,
   SuperChatDirectionBadge,
   superChatLook,
@@ -63,7 +64,7 @@ function CommentRow({
     <div
       data-testid="top-comment"
       data-super-chat-tier={look.tier ?? undefined}
-      className="rounded-lg border-l-4 px-3 py-3"
+      className={`${SUPER_CHAT_ROW} px-3 py-3`}
       style={superChatStyle(look)}
     >
       <CommentAuthor

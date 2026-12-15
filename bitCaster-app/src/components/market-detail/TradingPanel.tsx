@@ -1017,6 +1017,7 @@ export function TradingPanel({
   const commentFieldId = useId();
   const commentErrorId = useId();
   const noteStatusId = useId();
+  const [showNoteStatus, setShowNoteStatus] = useState(false);
   const tradeNotesEnabled = useSettingsStore((s) => s.tradeNotesEnabled);
   const noteStatus = t(tradeNotesEnabled ? "trade.publicNotesOn" : "trade.publicNotesOff");
   // The order carries the trimmed comment, so the limit applies to the trimmed text.
@@ -1556,13 +1557,26 @@ export function TradingPanel({
           <div className="mb-4">
             <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
               <label htmlFor={commentFieldId}>{t("trade.comment")}</label>
-              <span id={noteStatusId} role="img" aria-label={noteStatus} title={noteStatus}>
+              <button
+                type="button"
+                id={noteStatusId}
+                aria-label={noteStatus}
+                title={noteStatus}
+                aria-expanded={showNoteStatus}
+                onClick={() => setShowNoteStatus((shown) => !shown)}
+                onBlur={() => setShowNoteStatus(false)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") setShowNoteStatus(false);
+                }}
+                className="-my-1.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
+              >
                 {tradeNotesEnabled ? (
                   <Globe size={14} className="text-blue-600 dark:text-blue-400" />
                 ) : (
                   <GlobeOff size={14} />
                 )}
-              </span>
+              </button>
+              {showNoteStatus && <span>{noteStatus}</span>}
             </div>
             <textarea
               id={commentFieldId}

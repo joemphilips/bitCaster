@@ -140,10 +140,10 @@ describe("CommentSection", () => {
 
     const [soldNo, boughtYes] = screen.getAllByTestId("top-comment");
     // The left bar takes the outcome color, and the tint grows with the amount tier.
-    expect(soldNo).toHaveStyle({ borderLeftColor: "#EF4444", backgroundColor: "#EF44446B" });
+    expect(soldNo).toHaveStyle({ borderLeftColor: "#EF4444", "--chat-tint": "#EF44446B" });
     expect(soldNo).toHaveAttribute("data-super-chat-tier", "4");
     expect(within(soldNo).getByTestId("super-chat-direction")).toHaveTextContent(/^Sold NO$/);
-    expect(boughtYes).toHaveStyle({ borderLeftColor: "#10B981", backgroundColor: "#10B98129" });
+    expect(boughtYes).toHaveStyle({ borderLeftColor: "#10B981", "--chat-tint": "#10B98129" });
     expect(within(boughtYes).getByTestId("super-chat-direction")).toHaveTextContent(/^Bought YES$/);
     cleanup();
 

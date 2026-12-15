@@ -400,7 +400,8 @@ describe("TradingPanel", () => {
     expect(screen.queryByTestId("fok-preview-subsidy")).not.toBeInTheDocument();
   });
 
-  it("shows the public Nostr setting at the comment field", () => {
+  it("shows the public Nostr setting when the globe is tapped without changing it", async () => {
+    const user = userEvent.setup();
     render(
       <TradingPanel
         market={makeMarket()}
@@ -412,10 +413,21 @@ describe("TradingPanel", () => {
     );
     const comment = screen.getByRole("textbox", { name: "Leave a comment!" });
     expect(comment).toHaveAccessibleDescription("Public Nostr notes on");
-    expect(screen.getByRole("img", { name: "Public Nostr notes on" })).toBeVisible();
+    const globe = screen.getByRole("button", { name: "Public Nostr notes on" });
+    expect(screen.queryByText("Public Nostr notes on")).not.toBeInTheDocument();
+    await user.pointer({ keys: "[TouchA]", target: globe });
+    expect(screen.getByText("Public Nostr notes on")).toBeVisible();
+    await user.pointer({ keys: "[TouchA]", target: globe });
+    expect(screen.queryByText("Public Nostr notes on")).not.toBeInTheDocument();
     act(() => useSettingsStore.getState().setTradeNotesEnabled(false));
     expect(comment).toHaveAccessibleDescription("Public Nostr notes off");
-    expect(screen.getByRole("img", { name: "Public Nostr notes off" })).toBeVisible();
+    await user.pointer({
+      keys: "[TouchA]",
+      target: screen.getByRole("button", { name: "Public Nostr notes off" }),
+    });
+    expect(screen.getByText("Public Nostr notes off")).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByText("Public Nostr notes off")).not.toBeInTheDocument();
     act(() => useSettingsStore.getState().setTradeNotesEnabled(true));
   });
 
