@@ -34,7 +34,12 @@ import { DaemonDurableWalletReceiveCoordinator } from '../src/durableWalletRecei
 import { claimDaemonPosition } from '../src/nativePositionClaim.ts'
 import { readSecrets } from '../src/secrets.ts'
 import { dispatch } from '../src/server.ts'
-import { addAvailableProofs, getProofOperation } from '../src/state.ts'
+import {
+  addAvailableProofs,
+  getProofOperation,
+  readSplitCollateralFenced,
+  SPLIT_COLLATERAL_SQL,
+} from '../src/state.ts'
 import { withDaemonStateSqliteTransaction } from '../src/stateSqlite.ts'
 import { readDaemonWalletBalance } from '../src/walletBalance.ts'
 import {
@@ -396,6 +401,21 @@ function outputTotal(request: Record<string, unknown>, collection: string): numb
   const outputs = (request.outputs as Record<string, Array<{ amount: unknown }>>)[collection] ?? []
   return outputs.reduce((total, { amount }) => total + amountToNumber(amount), 0)
 }
+
+test('split collateral uses the amount index across keysets without sorting the wallet', async () => {
+  const f = await fixture({ tokens: [] })
+  try {
+    const plan = await withDaemonStateSqliteTransaction(f.directory, (db) =>
+      db.prepare(`EXPLAIN QUERY PLAN ${SPLIT_COLLATERAL_SQL}`).all(f.fence.scopeId, MINT),
+    )
+    assert.ok(
+      plan.some(({ detail }) => String(detail).includes('target_wallet_proofs_receive_amount_idx')),
+    )
+    assert.ok(plan.every(({ detail }) => !String(detail).includes('TEMP B-TREE')))
+  } finally {
+    await f.close()
+  }
+})
 
 test('a split is one custody convert: its outputs and change enter custody and its input is spent', async () => {
   const f = await fixture()
@@ -904,6 +924,12 @@ test('a split that needs more than 256 inputs refuses with its own code before a
   })
   try {
     const before = await custodyFacts(f.directory)
+    const candidates = await readSplitCollateralFenced({
+      mintUrl: MINT,
+      mutation: { fence: f.fence, observedAtMs: Date.now() },
+    })
+    // One extra proof lets the planner distinguish an input limit from short funds.
+    assert.equal(candidates.proofs.length, 257)
     // 256 inputs pay 4194304 msat less the 1 msat fee, so this amount needs a 257th input.
     const refused = await f.dispatchSplit(256 * 16_384, 'too-many-inputs')
     assert.equal(refused.ok, false)

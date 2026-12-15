@@ -8,6 +8,7 @@ import {
 } from '@bitcaster-market/client-sdk/ctfRangeOrderProtocol'
 import type { CtfRangeOrderCounterStarts } from '@bitcaster-market/client-sdk/ctfRangeOrderOutputCheck'
 import {
+  DURABLE_CUSTODY_INPUT_PROOF_LIMIT_MAX,
   deriveDurableCustodyArtifactFingerprint,
   deriveDurableCustodyWalletId,
   deriveDurableCustodyScopeId,
@@ -1322,6 +1323,47 @@ export class CustodyRepairRequiredError extends Error {
 export interface SpendableWalletProofs {
   readonly proofs: StoredProofRecord[]
   readonly custodyRepairAmount: number
+}
+
+// The amount index covers all regular keysets, including rotated ones.
+export const SPLIT_COLLATERAL_SQL = `
+  SELECT * FROM target_wallet_proofs
+  WHERE scope_id = ? AND normalized_mint = ? AND unit = 'msat' AND asset_kind = 'sats'
+    AND base_asset = 'sat' AND state = 'available' AND condition_id IS NULL AND outcome_set_id IS NULL
+  ORDER BY amount DESC, proof_id DESC`
+
+export async function readSplitCollateralFenced(input: {
+  readonly mintUrl: string
+  readonly mutation: FencedStateMutation
+}): Promise<SpendableWalletProofs> {
+  return withDurableCustodyFencedRead(
+    createDaemonStateSqliteSession(profileDir()),
+    input.mutation.fence,
+    input.mutation.observedAtMs,
+    (database) => {
+      const scopeId = readScopeId(database)
+      const asset: StoredProofAsset = { kind: 'sats', baseAsset: 'sat', unit: 'msat' }
+      const canonical = prepareCanonicalProofQuery(database)
+      const proofs: StoredProofRecord[] = []
+      let custodyRepairAmount = 0
+      const rows = database.prepare(SPLIT_COLLATERAL_SQL).iterate(scopeId, input.mintUrl)
+      for (const raw of rows) {
+        const record = decodeWalletProofRow(raw)
+        if (
+          !isCanonicalAvailableWalletProof(canonical, scopeId, record, input.mintUrl, asset, {
+            requireVerifiedDleq: false,
+          })
+        ) {
+          custodyRepairAmount += amountToNumber(record.proof.amount)
+          continue
+        }
+        proofs.push(record)
+        // One extra candidate distinguishes the input limit from short funds.
+        if (proofs.length > DURABLE_CUSTODY_INPUT_PROOF_LIMIT_MAX) break
+      }
+      return { proofs, custodyRepairAmount }
+    },
+  )
 }
 
 export async function readSpendableWalletProofsFenced(input: {

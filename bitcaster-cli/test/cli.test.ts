@@ -732,42 +732,33 @@ test('bitcaster-cli consolidate --all sweeps wallet markets and warns on non-pen
   await ensureRpcToken()
   const received: unknown[] = []
   const server = createServer(async (req, res) => {
-    const command = JSON.parse(await readBody(req)) as {
-      method: string
-      params?: { marketId?: string }
-    }
-    received.push(command)
-    if (command.method === 'wallet.balance') {
-      writeJson(res, 200, {
-        ok: true,
-        result: {
-          outcomePositions: [
-            { conditionId: 'cond1', outcomeSetId: 'A' },
-            { conditionId: 'cond2', outcomeSetId: 'B' },
-            { conditionId: 'closed', outcomeSetId: 'C' },
-          ],
-        },
-      })
-      return
-    }
-    if (command.params?.marketId === 'closed-C') {
-      writeJson(res, 200, {
-        ok: false,
-        code: 'market-not-pending',
-        error: 'market closed is not pending',
-      })
-      return
-    }
+    received.push(JSON.parse(await readBody(req)))
     writeJson(res, 200, {
       ok: true,
-      result: {
-        marketId: command.params?.marketId,
-        status: 'consolidated',
-        convertFeeMsat: 1,
-        collateralReturnedMsat: 2,
-        spentInputs: [],
-        outputs: [],
-      },
+      result: [
+        {
+          marketId: 'closed-C',
+          response: {
+            ok: false,
+            code: 'market-not-pending',
+            error: 'market closed is not pending',
+          },
+        },
+        ...['cond1-A', 'cond2-B'].map((marketId) => ({
+          marketId,
+          response: {
+            ok: true,
+            result: {
+              marketId,
+              status: 'consolidated',
+              convertFeeMsat: 1,
+              collateralReturnedMsat: 2,
+              spentInputs: [],
+              outputs: [],
+            },
+          },
+        })),
+      ],
     })
   })
   server.listen(0, '127.0.0.1')
@@ -789,12 +780,7 @@ test('bitcaster-cli consolidate --all sweeps wallet markets and warns on non-pen
     assert.match(result.stdout, /market-not-pending/)
     assert.match(result.stderr, /Warning: skipped closed-C: market closed is not pending/)
     assert.doesNotMatch(`${result.stdout}\n${result.stderr}`, /secret|witness|mnemonic|nwc/i)
-    assert.deepEqual(received, [
-      { method: 'wallet.balance' },
-      { method: 'wallet.consolidateMarket', params: { marketId: 'closed-C', type: 't3' } },
-      { method: 'wallet.consolidateMarket', params: { marketId: 'cond1-A', type: 't3' } },
-      { method: 'wallet.consolidateMarket', params: { marketId: 'cond2-B', type: 't3' } },
-    ])
+    assert.deepEqual(received, [{ method: 'wallet.consolidateAll', params: { type: 't3' } }])
   } finally {
     server.close()
     if (previousHome === undefined) delete process.env.BITCASTER_DAEMON_HOME

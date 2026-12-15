@@ -762,7 +762,7 @@ test('wallet consolidate dry run reads only plans and shows amounts for one mark
     }
     assert.deepEqual(
       (await f.requests()).map((r) => r.method),
-      ['wallet.consolidatePreview', 'wallet.balance', 'wallet.consolidatePreview'],
+      ['wallet.consolidatePreview', 'wallet.consolidateAllPreview'],
     )
     assert.deepEqual(await f.snapshot(), before)
   } finally {

@@ -29,10 +29,7 @@ import { ASSET_MONITORING_ASSETS_MAX } from '@bitcaster-market/client-sdk/assetM
 import { decodeCtfRangeOrderFeeFacts } from '@bitcaster-market/client-sdk/ctfRangeOrderFeeComposition'
 import { isKind89NostrEvent } from '@bitcaster-market/client-sdk/marketLifecycle'
 import { checkMarketThumbnailFile } from '@bitcaster-market/client-sdk/marketThumbnailFile'
-import {
-  isLoopbackHttpUrl,
-  validateMarketCreateEngineUrl,
-} from '@bitcaster-market/client-sdk/engineUrlSecurity'
+import { validateMarketCreateEngineUrl } from '@bitcaster-market/client-sdk/engineUrlSecurity'
 import { parseSatsToMsat } from '@bitcaster-market/client-sdk/marketUnits'
 import {
   normalizeMarketCreationInput,
@@ -42,7 +39,6 @@ import {
   assertOracleExplanationText,
   ORACLE_EXPLANATION_UTF8_BYTES_MAX,
 } from '@bitcaster-market/client-sdk/oracleResolutionExplanation'
-import { readPublicMintMetadata } from '@bitcaster-market/client-sdk/mintMetadata'
 import type {
   MarketCreationInput,
   SupportedMarketCreationOutcomeType,
@@ -73,7 +69,6 @@ import {
   NATIVE_SETTING_KEYS,
   isNativeSettingKey,
   nativeSettingEnvironmentVariable,
-  nativeSettingOptionFlag,
   nativeSettingOptionHelp,
   parseNativeSettingEnvironment,
   parseNativeSettingOptions,
@@ -86,11 +81,8 @@ import {
   configureDaemonLaunchSettings,
   daemonLogPath,
   DaemonNotReachableError,
-  daemonSocketPath,
   isNetworkFailure,
   preventDaemonAutoStart,
-  restartDaemon,
-  stopDaemon,
   watchDaemonToOutput,
 } from './rpc.ts'
 import {
@@ -102,7 +94,6 @@ import {
   unreadDryRunRefusal,
 } from './dryRunPolicy.ts'
 import {
-  configFilePath,
   readConfig,
   resolveCliSettings,
   validateConfigSettingsWrite,
@@ -125,7 +116,12 @@ import {
   validateWalletActivitySyncParams,
   DAEMON_ACTIVITY_SYNC_ROWS_MAX,
 } from '@bitcaster-market/daemon/protocol'
-import { applySavedSettings, registerSettingsCommands } from './settingsCommands.ts'
+import {
+  applySavedSettings,
+  registerSettingsCommands,
+  registerDaemonCommand,
+  registerConfigCommand,
+} from './settingsCommands.ts'
 import { readCliVersion } from './version.ts'
 import type {
   DaemonCommand,
@@ -141,6 +137,7 @@ import type {
   QueryMarketsParams,
   ScorePurchaseConsent,
   SubmitOrderParams,
+  WalletBulkConsolidationResult,
   WalletConsolidationResult,
   WalletRemovePreview,
 } from '@bitcaster-market/daemon/protocol'
@@ -390,14 +387,23 @@ function registerCommands(program: Command): void {
     ensureSignedEngineUrl: () => ensureTrustedAuthedEngineUrl('market chat'),
     throwValidation,
   })
-  registerSettingsCommands(program, registerMintCommand(program), {
+  registerSettingsCommands(program, {
+    mintUrl: () => globalMintUrl,
+    throwUsage,
+    throwValidation,
     isDryRun: () => globalDryRun,
   })
   registerWalletCommand(program)
   registerScoreCommand(program)
   registerOrderCommand(program)
-  registerDaemonCommand(program)
-  registerConfigCommand(program)
+  registerDaemonCommand(program, {
+    printDaemonResult,
+    printDaemonLogs,
+    runDaemonCommand,
+    setCliConfig,
+    parseNonNegativeIntegerOption,
+  })
+  registerConfigCommand(program, { printConfigValue, setCliConfig })
   registerSignerCommands(program, {
     isDryRun: () => globalDryRun,
     engineUrl: () => globalEngineUrl,
@@ -410,42 +416,6 @@ function registerCommands(program: Command): void {
     .action(() => {
       process.stdout.write('Shell completion not yet implemented\n')
     })
-}
-
-function registerMintCommand(program: Command): Command {
-  const mint = program.command('mint').description('Inspect mint metadata and manage saved mints.')
-  mint
-    .command('info [url]')
-    .description('Read public mint capabilities, keysets, fees, and keys.')
-    .addHelpText(
-      'after',
-      '\nPass a mint URL to read it without config. Otherwise, the configured mint URL is used.\nExample:\n  bitcaster-cli mint info https://mint.example',
-    )
-    .action(async (url?: string) => {
-      const configuredMintUrl = url ?? globalMintUrl
-      if (configuredMintUrl === undefined) {
-        throwUsage(
-          'mint info requires a mint URL. Pass one or run bitcaster-cli config set --mint-url <url>.',
-        )
-      }
-      const mintUrl = validatePublicMintUrl(configuredMintUrl)
-      const metadata = await readPublicMintMetadata(mintUrl)
-      process.stdout.write(`${JSON.stringify(metadata, null, 2)}\n`)
-    })
-  return mint
-}
-
-function validatePublicMintUrl(value: string): string {
-  let url: URL
-  try {
-    url = new URL(value)
-  } catch {
-    throwValidation(`Invalid mint URL: ${value}`)
-  }
-  if (url.protocol !== 'https:' && !isLoopbackHttpUrl(value)) {
-    throwValidation('Public mint reads require an https or loopback http URL.')
-  }
-  return value.replace(/\/+$/, '')
 }
 
 function registerMarketCommand(program: Command): Command {
@@ -2668,25 +2638,26 @@ async function handleConsolidate(parsed: ConsolidateArgs): Promise<void> {
       'Usage: bitcaster-cli wallet consolidate <market-id> [--strategy merge|sweep|reclaim]',
     )
   }
-  let marketIds = [parsed.marketId]
-  if (parsed.all) {
-    const balance = await callDaemon<WalletBalanceResult>({ method: 'wallet.balance' })
-    if (!balance.ok) {
-      await printDaemonResult(Promise.resolve(balance))
-      return
-    }
-    marketIds = uniqueMarketIdsFromWalletBalance(balance.result)
-  }
-  for (const marketId of marketIds) {
+  const print = (marketId: string, response: DaemonResponse<ConsolidationResult>) => {
     const params = { marketId, type: parsed.type }
-    const response = await callDaemon<WalletConsolidationResult | { status: 'planned' }>({
-      method: globalDryRun ? 'wallet.consolidatePreview' : 'wallet.consolidateMarket',
-      params,
-    })
     if (globalDryRun) printDryRun('wallet.consolidateMarket', params, { ...response })
     else process.stdout.write(`${JSON.stringify(response, null, 2)}\n`)
     writeConsolidationWarnings(response, { sweep: parsed.all, marketId })
   }
+  if (parsed.all) {
+    const bulk = await callDaemon<WalletBulkConsolidationResult>({
+      method: globalDryRun ? 'wallet.consolidateAllPreview' : 'wallet.consolidateAll',
+      params: { type: parsed.type },
+    })
+    if (!bulk.ok || !bulk.result) return printDaemonResult(Promise.resolve(bulk))
+    for (const { marketId, response } of bulk.result) print(marketId, response)
+    return
+  }
+  const response = await callDaemon<ConsolidationResult>({
+    method: globalDryRun ? 'wallet.consolidatePreview' : 'wallet.consolidateMarket',
+    params: { marketId: parsed.marketId, type: parsed.type },
+  })
+  print(parsed.marketId, response)
 }
 
 function registerOrderCommand(program: Command): void {
@@ -3386,143 +3357,6 @@ function requiredParsedOption<T>(value: T | undefined, name: string): T {
   throwUsage(`Missing ${name}`)
 }
 
-function registerDaemonCommand(program: Command): void {
-  const daemon = program
-    .command('daemon')
-    .description('Initialize, configure, and inspect the local daemon.')
-    .addHelpText('after', '\nExamples:\n  bitcaster-cli daemon init\n  bitcaster-cli daemon status')
-
-  daemon
-    .command('status')
-    .description('Show daemon health and runtime status.')
-    .addHelpText('after', '\nExample:\n  bitcaster-cli daemon status')
-    .action(async () => {
-      await printDaemonResult(callDaemon({ method: 'daemon.status' }))
-    })
-
-  daemon
-    .command('config')
-    .description('Write setting options to config.json, like config set.')
-    .addHelpText('after', configSetHelp())
-    .addHelpText(
-      'after',
-      '\nExample:\n  bitcaster-cli daemon config --engine-url <url> --mint-url <url>',
-    )
-    .action(async () => {
-      await setCliConfig('daemon config', {})
-    })
-
-  daemon
-    .command('stop')
-    .description('Stop the CLI-spawned daemon if it is running.')
-    .addHelpText('after', '\nExample:\n  bitcaster-cli daemon stop')
-    .action(async () => {
-      const result = await stopDaemon()
-      process.stdout.write(`${result.message}\n`)
-    })
-
-  daemon
-    .command('restart')
-    .description('Restart the CLI-spawned daemon and wait for health.')
-    .addHelpText('after', '\nExample:\n  bitcaster-cli daemon restart')
-    .action(async () => {
-      await restartDaemon()
-      process.stdout.write('daemon restarted\n')
-    })
-
-  daemon
-    .command('logs')
-    .description('Print recent daemon log lines.')
-    .option(
-      '--lines <n>',
-      'Number of log lines to print',
-      parseNonNegativeIntegerOption('lines'),
-      50,
-    )
-    .addHelpText('after', '\nExample:\n  bitcaster-cli daemon logs --lines 100')
-    .action(async (options: { lines: number }) => {
-      await printDaemonLogs(options.lines)
-    })
-
-  daemon
-    .command('init')
-    .description('Initialize daemon profile, wallet seed, Nostr key, and endpoints.')
-    .option('--wallet-seed-hex-file <path>', 'File containing wallet seed hex')
-    .option('--nostr-secret-key-hex-file <path>', 'File containing Nostr secret key hex')
-    .addHelpText('after', '\nExample:\n  bitcaster-cli daemon init')
-    .action(async (options: { walletSeedHexFile?: string; nostrSecretKeyHexFile?: string }) => {
-      // Report a socket path over the Unix limit here, not as the failed daemon command.
-      daemonSocketPath()
-      const passthrough = ['init']
-      pushOption(passthrough, '--wallet-seed-hex-file', options.walletSeedHexFile)
-      pushOption(passthrough, '--nostr-secret-key-hex-file', options.nostrSecretKeyHexFile)
-      await runDaemonCommand(passthrough)
-      process.stdout.write(`Config: ${configFilePath()}\n`)
-    })
-}
-
-function registerConfigCommand(program: Command): void {
-  const config = program
-    .command('config')
-    .description('Inspect and update CLI configuration.')
-    .addHelpText(
-      'after',
-      `
-Examples:
-  bitcaster-cli config set --engine-url <url>
-  bitcaster-cli config set --mint-url <url>
-  bitcaster-cli config set --asset-monitoring disabled`,
-    )
-
-  config
-    .command('get [key]')
-    .description(
-      'Print the effective value of one setting and its source (default, file, environment, or option), or of all settings.',
-    )
-    .addHelpText('after', '\nExample:\n  bitcaster-cli config get engineUrl')
-    .action((key?: string) => {
-      printConfigValue(key)
-    })
-
-  config
-    .command('set')
-    .description('Write setting options to config.json and restart a daemon that the CLI started.')
-    .option('--asset-monitoring <enabled|disabled>', 'Asset monitoring. Disabled is privacy mode.')
-    .addHelpText('after', configSetHelp())
-    .addHelpText('after', '\nExample:\n  bitcaster-cli config set --engine-url <url>')
-    .action(async (options: { assetMonitoring?: string }) => {
-      await setCliConfig('config set', options)
-    })
-
-  config
-    .command('path')
-    .description('Print the CLI config file path.')
-    .addHelpText('after', '\nExample:\n  bitcaster-cli config path')
-    .action(() => {
-      process.stdout.write(`${configFilePath()}\n`)
-    })
-
-  config
-    .command('list')
-    .description('List the effective value and the source of each setting as JSON.')
-    .addHelpText('after', '\nExample:\n  bitcaster-cli config list')
-    .action(() => {
-      printConfigValue(undefined)
-    })
-}
-
-function configSetHelp(): string {
-  const rows = NATIVE_SETTING_KEYS.map(
-    (key) =>
-      `  ${key.padEnd(38)} ${nativeSettingOptionFlag(key)}, ${nativeSettingEnvironmentVariable(key)}`,
-  )
-  return `
-Settings (each is also a global option and an environment variable):
-${rows.join('\n')}
-This command writes only config.json. An environment variable or an option
-of another command replaces the file value for that command.`
-}
-
 function printConfigValue(key: string | undefined): void {
   const settings = requireSettings()
   if (key === undefined) {
@@ -3597,17 +3431,12 @@ function parseAssetMonitoringOption(value: string | undefined): boolean | undefi
   throwUsage('asset monitoring must be enabled or disabled')
 }
 
+type ConsolidationResult = WalletConsolidationResult | { status: 'planned' }
+
 interface ConsolidateArgs {
   all: boolean
   marketId: string
   type: 't1' | 't2' | 't3'
-}
-
-interface WalletBalanceResult {
-  outcomePositions?: Array<{
-    conditionId?: string
-    outcomeSetId?: string
-  }>
 }
 
 function parseConsolidationStrategy(value: string): 't1' | 't2' | 't3' {
@@ -3624,7 +3453,7 @@ function parseConsolidationStrategy(value: string): 't1' | 't2' | 't3' {
 }
 
 function writeConsolidationWarnings(
-  response: DaemonResponse<WalletConsolidationResult | { status: 'planned' }>,
+  response: DaemonResponse<ConsolidationResult>,
   options: { sweep: boolean; marketId: string },
 ): void {
   writeDaemonWarnings(response)
@@ -3650,18 +3479,6 @@ function writeConsolidationWarnings(
   }
   process.stderr.write(`${response.error ?? 'consolidation failed'}\n`)
   process.exitCode = 1
-}
-
-function uniqueMarketIdsFromWalletBalance(balance: WalletBalanceResult | undefined): string[] {
-  const marketIds = new Set<string>()
-  const conditions = new Set<string>()
-  for (const position of balance?.outcomePositions ?? []) {
-    if (!position.conditionId || !position.outcomeSetId) continue
-    if (globalDryRun && conditions.has(position.conditionId)) continue
-    conditions.add(position.conditionId)
-    marketIds.add(`${position.conditionId}-${position.outcomeSetId}`)
-  }
-  return [...marketIds].sort()
 }
 
 async function printDirectEngineResultOrDaemon<T>(
@@ -4544,10 +4361,6 @@ function throwValidation(message: string): never {
 function throwUsage(message: string): never {
   process.stderr.write(`${message}\n`)
   process.exit(2)
-}
-
-function pushOption(args: string[], flag: string, value: string | undefined): void {
-  if (value !== undefined) args.push(flag, value)
 }
 
 async function runDaemonCommand(args: string[]): Promise<void> {

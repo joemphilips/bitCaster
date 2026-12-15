@@ -5,7 +5,7 @@ import {
 } from '@bitcaster-market/client-sdk/ctfSplit'
 import type { DaemonSecrets } from './secrets.ts'
 import {
-  readSpendableWalletProofsFenced,
+  readSplitCollateralFenced,
   CustodyRepairRequiredError,
   type SpendableWalletProofs,
   readProofOperationFenced,
@@ -145,9 +145,8 @@ async function splitCompleteSetByConvert(
     [...new Set([...Object.values(partitionKeysets), collateralKeysetId])],
     input.deps,
   )
-  const available = await readSpendableWalletProofsFenced({
+  const available = await readSplitCollateralFenced({
     mintUrl: input.mintUrl,
-    asset: { kind: 'sats', baseAsset: 'sat', unit: 'msat' },
     mutation: mutation(),
   })
   const proofs = available.proofs.map(({ proof }) => proof as Proof)
