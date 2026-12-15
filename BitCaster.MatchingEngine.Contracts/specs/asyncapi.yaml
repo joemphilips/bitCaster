@@ -49,6 +49,8 @@ channels:
       the same token coalescing and pending repair rules as market repair.
       Stop old repairs when the authenticated identity changes. These hints
       and refreshed display values do not authorize spending or recovery of funds.
+      After a market funding credit, the engine also sends this message to the
+      delivery owner so the client reads the pending delivery status.
 
   joinMarket:
     address: JoinMarket
@@ -209,6 +211,7 @@ operations:
     channel:
       $ref: '#/channels/orderResyncRequired'
     summary: Repair the current user's order display gap
+    description: After a market funding credit, the engine also sends this message to the delivery owner so the client reads the pending delivery status.
     messages:
       - $ref: '#/channels/orderResyncRequired/messages/orderResyncRequiredMessage'
 

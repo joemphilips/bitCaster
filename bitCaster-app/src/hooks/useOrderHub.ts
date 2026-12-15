@@ -20,6 +20,7 @@ import { generateNip98Header } from "@/lib/markets";
 export interface OrderHubCallbacks {
   onOrderLifecycleChanged?: (delta: OrderLifecycleChangedDelta) => void;
   onSettlementGroupStateChanged?: (delta: SettlementGroupStateChangedDelta) => void;
+  onConnected?: () => void;
   onReconnected?: () => void;
   onResyncRequired?: (token: string) => void;
   onError?: (error: Error) => void;
@@ -57,14 +58,14 @@ async function startWithInitialRetry(
   }
 }
 
-async function restartAfterClose(
+async function startAndNotify(
   connection: HubConnection,
   onError: (error: Error) => void,
-  onReconnected: () => void,
+  onConnected: () => void,
   isStopped: () => boolean,
 ): Promise<void> {
   await startWithInitialRetry(connection, onError, isStopped);
-  if (!isStopped() && connection.state === HubConnectionState.Connected) onReconnected();
+  if (!isStopped() && connection.state === HubConnectionState.Connected) onConnected();
 }
 
 export async function generateOrderHubAccessToken(hubUrl: string): Promise<string> {
@@ -118,12 +119,14 @@ export function useOrderHub(
         callbacksRef.current.onError?.(new Error("Display resync control is invalid."));
       }
     });
-    connection.onreconnected(() => callbacksRef.current.onReconnected?.());
+    connection.onreconnected(() => {
+      if (!stopped) callbacksRef.current.onReconnected?.();
+    });
     connection.onclose((error) => {
       if (error)
         callbacksRef.current.onError?.(error instanceof Error ? error : new Error(String(error)));
       if (stopped) return;
-      void restartAfterClose(
+      void startAndNotify(
         connection,
         (restartError) => callbacksRef.current.onError?.(restartError),
         () => callbacksRef.current.onReconnected?.(),
@@ -136,9 +139,10 @@ export function useOrderHub(
     });
 
     connectionRef.current = connection;
-    void startWithInitialRetry(
+    void startAndNotify(
       connection,
       (error) => callbacksRef.current.onError?.(error),
+      () => callbacksRef.current.onConnected?.(),
       () => stopped,
     );
 

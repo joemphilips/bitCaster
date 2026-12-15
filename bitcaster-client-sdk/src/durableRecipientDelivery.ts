@@ -82,6 +82,7 @@ export interface DurableRecipientDeliveryClient {
  * ambiguous POST failure always gets one status read before this returns or fails.
  */
 export async function reconcileDurableRecipientDelivery(input: {
+  readonly onSubmissionFailure?: () => void
   readonly client: DurableRecipientDeliveryClient
   readonly submission: DurableRecipientDeliverySubmission
 }): Promise<DurableRecipientDeliveryStatus | null> {
@@ -99,6 +100,7 @@ export async function reconcileDurableRecipientDelivery(input: {
     const posted = verify(await input.client.submitDurableRecipientDelivery(submission))
     if (posted.state !== 'pending') return posted
   } catch (error) {
+    input.onSubmissionFailure?.()
     const recovered = await input.client
       .getDurableRecipientDeliveryStatus(submission.deliveryId)
       .catch(() => null)
