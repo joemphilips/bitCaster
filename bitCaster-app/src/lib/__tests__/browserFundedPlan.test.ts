@@ -9,7 +9,9 @@ const asset = createEncryptedWalletBackupV2AssetIdentity({
   asset: { kind: "ordinary" },
 });
 
-type Plan = { readonly kind: "ready" | "insufficient" | "not-reducible" | "round-limit" };
+type Plan = {
+  readonly kind: "ready" | "insufficient" | "not-reducible" | "round-limit" | "output-limit";
+};
 
 function input(loadPlan: () => Promise<Plan>, isCurrentProfile = () => true) {
   return { asset, loadPlan, isCurrentProfile };
@@ -37,7 +39,7 @@ describe("classifyBrowserFundedPlan", () => {
     expect(console.warn).not.toHaveBeenCalled();
   });
 
-  it.each(["not-reducible", "round-limit"] as const)(
+  it.each(["not-reducible", "round-limit", "output-limit"] as const)(
     "classifies a %s plan as limited",
     async (kind) => {
       await expect(classifyBrowserFundedPlan(input(async () => ({ kind })))).resolves.toEqual({

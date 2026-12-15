@@ -17,10 +17,17 @@ import {
 } from './durableCustodyProofOperation.ts'
 import { planCtfRangeOrderAuthorization } from './ctfRangeOrderAuthorization.ts'
 import {
+  largestProofAmountsAfterRounds,
   planBoundedProofConsolidation,
   type BoundedProofConsolidationPlan,
   type ProofAmountCount,
+  type ProofConsolidationRound,
 } from './boundedProofConsolidation.ts'
+import {
+  CtfRangeSourceOutputLimitError,
+  planCtfRangeCapabilitySource,
+  type CtfRangeCapabilitySourcePlan,
+} from './ctfRangeCapabilitySourcePlan.ts'
 import type { PersistedCtfRangeOrderPreparation } from './ctfRangeOrderProtocol.ts'
 import {
   amountToNumber,
@@ -86,11 +93,25 @@ export interface CtfRangeSourceKeepDerivationLocator {
   readonly counter: number
 }
 
+export type CtfRangeSourceConsolidationPlan =
+  | BoundedProofConsolidationPlan
+  | {
+      readonly kind: 'output-limit'
+      readonly consolidationRounds: ProofConsolidationRound[]
+    }
+
+/**
+ * Plan the consolidation rounds and the final source of a range order as one plan, before the
+ * first round. The source planner of the source bind selects the final source from the proofs
+ * that the rounds leave. So the plan holds the fee that the bind charges, and a plan that cannot
+ * finish within the mint limits starts no round.
+ */
 export function planCtfRangeSourceConsolidation(input: {
   readonly preparation: PersistedCtfRangeOrderPreparation
   readonly inventory: readonly ProofAmountCount[]
   readonly maxRounds: number
-}): BoundedProofConsolidationPlan {
+  readonly maxOutputs: number
+}): CtfRangeSourceConsolidationPlan {
   const preparation = input.preparation
   const authorization = planCtfRangeOrderAuthorization({
     side: preparation.side,
@@ -102,7 +123,7 @@ export function planCtfRangeSourceConsolidation(input: {
     maxPoolEntries: preparation.maxPoolEntries,
     maxInputs: preparation.maxInputs,
   })
-  return planBoundedProofConsolidation({
+  const plan = planBoundedProofConsolidation({
     inventory: input.inventory,
     target: authorization.inputAmount,
     inputFeePpk: preparation.offerKeyset.inputFeePpk,
@@ -110,6 +131,62 @@ export function planCtfRangeSourceConsolidation(input: {
     maxRounds: input.maxRounds,
     keysetKeys: preparation.offerKeyset.keys,
   })
+  if (plan.kind !== 'ready') return plan
+  const consolidationRounds = plan.consolidationRounds
+  if (consolidationRounds.some((round) => round.outputs.length > input.maxOutputs))
+    return { kind: 'output-limit', consolidationRounds }
+  // The source takes the largest proofs first, so the largest proofs within the input limit hold
+  // its selection. These stand for the proofs that the rounds make. The planner reads only their
+  // keyset and amount.
+  const offeredCandidates = largestProofAmountsAfterRounds({
+    inventory: input.inventory,
+    rounds: consolidationRounds,
+    limit: preparation.maxInputs,
+  }).map(
+    (amount, index): Proof => ({
+      id: preparation.offerKeyset.id,
+      amount: Amount.from(amount),
+      secret: `planned-${index}`,
+      C: 'planned',
+    }),
+  )
+  let source: CtfRangeCapabilitySourcePlan
+  try {
+    source = planCtfRangeCapabilitySource({
+      side: preparation.side,
+      authorizationAmounts: authorization.authorizationAmounts,
+      offeredKeyset: preparation.offerKeyset,
+      collateralKeyset:
+        preparation.side === 'Sell' ? preparation.receiveKeyset : preparation.offerKeyset,
+      complementKeyset: preparation.complementKeyset,
+      offeredCandidates,
+      // The consented source pays its fee from the offered asset, so it uses no collateral.
+      collateralCandidates: [],
+      maxInputs: preparation.maxInputs,
+      maxOutputs: input.maxOutputs,
+    })
+  } catch (error) {
+    if (error instanceof CtfRangeSourceOutputLimitError)
+      return { kind: 'output-limit', consolidationRounds }
+    throw error
+  }
+  switch (source.kind) {
+    case 'same-keyset-swap':
+      return {
+        ...plan,
+        selectedInputs: source.inputs.map((proof) => String(amountToNumber(proof.amount))),
+        sourceFee: String(source.inputFee),
+      }
+    case 'consolidation-required':
+      return { kind: 'not-reducible', consolidationRounds }
+    case 'source-unavailable':
+      return { kind: 'insufficient', consolidationRounds }
+    case 'mixed-source-ctf-convert':
+    case 'collateral-ctf-convert':
+      throw new Error('range source without collateral candidates used collateral')
+    default:
+      return assertNever(source)
+  }
 }
 
 export async function prepareCtfRangeSourceOperation(input: {

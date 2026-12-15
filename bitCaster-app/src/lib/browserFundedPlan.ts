@@ -1,6 +1,8 @@
 import type { EncryptedWalletBackupV2AssetIdentity } from "@bitcaster/client-sdk";
 
-type FundedPlan = { readonly kind: "ready" | "insufficient" | "not-reducible" | "round-limit" };
+type FundedPlan = {
+  readonly kind: "ready" | "insufficient" | "not-reducible" | "round-limit" | "output-limit";
+};
 
 type BrowserFundedPlanDiagnostic = "local-plan" | "profile-or-lock";
 
@@ -8,7 +10,7 @@ type BrowserFundedPlanDiagnostic = "local-plan" | "profile-or-lock";
  * The class of the local proof plan of one funded action. The recovery index
  * holds no proofs (ADR-051), so local custody is the only source: an
  * insufficient plan is an ordinary insufficient balance, and a plan that the
- * input or round limits refuse stays `limited`.
+ * input, output or round limits refuse stays `limited`.
  */
 export type BrowserFundedPlanOutcome<TPlan extends FundedPlan> =
   | { readonly kind: "ready"; readonly plan: TPlan }
@@ -42,6 +44,7 @@ export async function classifyBrowserFundedPlan<TPlan extends FundedPlan>(
         return { kind: "unavailable" };
       case "not-reducible":
       case "round-limit":
+      case "output-limit":
         return { kind: "limited", plan };
       default:
         return assertNever(plan.kind);
