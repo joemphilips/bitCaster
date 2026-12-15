@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import {
   chmod,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   readdir,
   rm,
@@ -305,6 +307,79 @@ test('run lock is exclusive, stale-reclaimable, and identity-bound', async () =>
       await reclaimed.release()
       await assert.rejects(stat(reclaimed.path), { code: 'ENOENT' })
     })
+  })
+})
+
+for (const body of ['', '{"pid":1}' + 'tail'.repeat(30), JSON.stringify({ pid: process.pid })]) {
+  test(`reclaims an interrupted or reused-PID lock (${body.length} bytes)`, async () => {
+    await withFreshHome(async (home) => {
+      await runDaemonInit(home, { walletSeedHex, nostrSecretKeyHex })
+      await withDaemonHome(home, async () => {
+        await writeFile(runLockPath(), body, { mode: 0o600 })
+        const recovered = await acquireDaemonRunLock()
+        assert.equal(JSON.parse(await readFile(recovered.path, 'utf8')).pid, process.pid)
+        await recovered.release()
+      })
+    })
+  })
+}
+
+test('two processes reclaim one stale run lock in place with exactly one owner', async () => {
+  await withFreshHome(async (home) => {
+    await runDaemonInit(home, { walletSeedHex, nostrSecretKeyHex })
+    const path = join(home, 'daemon-run.lock')
+    await writeFile(path, JSON.stringify({ pid: 999_999_999 }), { mode: 0o600 })
+    const stale = await open(path)
+    const code = `
+      import { configureDataDir } from './src/dataDir.ts'
+      import { acquireDaemonRunLock } from './src/runLock.ts'
+      import { once } from 'node:events'
+      configureDataDir(process.argv[1])
+      process.send('ready')
+      await once(process, 'message')
+      try {
+        const lock = await acquireDaemonRunLock()
+        process.send('owner')
+        await once(process, 'message')
+        await lock.release()
+      } catch (error) {
+        process.send(error.message.includes('already running') ? 'busy' : error.message)
+      }
+    `
+    const children = [1, 2].map(() =>
+      spawn(
+        process.execPath,
+        ['--experimental-strip-types', '--input-type=module', '-e', code, home],
+        {
+          cwd: join(import.meta.dirname, '..'),
+          timeout: 20_000,
+          stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+        },
+      ),
+    )
+    const exits = children.map((child) => once(child, 'exit'))
+    const signal = AbortSignal.timeout(15_000)
+    const messages = () => Promise.all(children.map((child) => once(child, 'message', { signal })))
+    try {
+      await messages()
+      const results = messages()
+      for (const child of children) child.send('start')
+      const states = (await results).map(([state]) => state)
+      assert.deepEqual([...states].sort(), ['busy', 'owner'])
+      const owner = children[states.indexOf('owner')]!
+      assert.equal(JSON.parse(await readFile(path, 'utf8')).pid, owner.pid)
+      assert.equal((await stale.stat()).nlink, 1)
+      owner.send('release')
+      assert.deepEqual(await Promise.all(exits), [
+        [0, null],
+        [0, null],
+      ])
+      await assert.rejects(stat(path), { code: 'ENOENT' })
+    } finally {
+      for (const child of children) child.kill()
+      await Promise.allSettled(exits)
+      await stale.close()
+    }
   })
 })
 

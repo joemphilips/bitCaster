@@ -380,9 +380,13 @@ async function mintAfterRead(
         return { kind: 'unknown-at-mint', quote: unknown, mintedMsat: minted.toString() }
       }
       case 'found':
-        quote = await save(input.store, quote, observeDurableOnchainMintQuote(quote, read.response))
+        break
     }
+    const observed = observeDurableOnchainMintQuote(quote, read.response)
+    // Keep the issued amount at binding until the operation resolves. Otherwise a retry
+    // after a lost reply could mistake an already issued part for an unsigned one.
     if (quote.activeMintOperation === null) {
+      quote = await save(input.store, quote, observed)
       const mintable = durableOnchainMintQuoteMintableMsat(quote)
       // The bound stops a mint that keeps a quote mintable. The next check mints the rest.
       if (mintable === 0n || operations === ONCHAIN_MINT_SPLIT_PARTS_MAX) {
@@ -396,10 +400,16 @@ async function mintAfterRead(
         case 'parts':
           quote = await prepareOperation(input, quote, split.partsMsat[0]!)
       }
+    } else if (quote.mintState === 'unknown') {
+      quote = await save(input.store, quote, {
+        ...quote,
+        mintState: 'known',
+        revision: quote.revision + 1,
+      })
     }
     const active = quote.activeMintOperation
     if (active === null) throw new Error('on-chain deposit mint operation is not bound')
-    const finished = await finishOperation(input, quote, active)
+    const finished = await finishOperation(input, quote, active, observed)
     switch (finished.kind) {
       case 'pending':
         return { kind: 'pending', quote, mintedMsat: minted.toString() }
@@ -458,6 +468,7 @@ async function finishOperation(
   input: OnchainDepositContext,
   quote: DurableOnchainMintQuote,
   active: DurableOnchainMintQuoteOperation,
+  observed: DurableOnchainMintQuote,
 ): Promise<
   | {
       readonly kind: 'minted'
@@ -493,7 +504,11 @@ async function finishOperation(
   } catch (error) {
     if (!isMintRefusal(error)) throw error
     refusal = error
-    state = await restoreRefusedOperation(input, snapshot.operation)
+    state = await restoreRefusedOperation(
+      input,
+      snapshot.operation,
+      isMintOperationError(error) && error.code === 11003 ? { quote, observed, active } : undefined,
+    )
     // A generic error says nothing about an earlier request of this operation that the mint
     // can still complete. Keep the operation and send it again later.
     if (state === 'unsigned' && isGenericMintError(error)) state = 'nonterminal'
@@ -525,11 +540,16 @@ async function settle(
 
 /**
  * After the mint refused the operation, ask it which outputs it signed. All: store the exact
- * proofs (a replay of a signed request). None: the operation can be abandoned. Some: fail closed.
+ * proofs of a replay. After 11003, the quote distinguishes this issuance from a seed conflict.
  */
 async function restoreRefusedOperation(
   input: OnchainDepositContext,
   operation: DurableWalletMintOperation,
+  reuse?: {
+    quote: DurableOnchainMintQuote
+    observed: DurableOnchainMintQuote
+    active: DurableOnchainMintQuoteOperation
+  },
 ): Promise<'completed' | 'external-applied' | 'unsigned' | 'nonterminal'> {
   let proofs: readonly Proof[]
   try {
@@ -538,15 +558,32 @@ async function restoreRefusedOperation(
       unit: operation.unit,
       outputs: operation.preview.outputData.map((output) => structuredClone(output)),
     })
+    if (reuse) {
+      if (!Array.isArray(proofs)) return 'nonterminal'
+      const response = await input.wallet.checkMintQuoteOnchain(reuse.quote.quoteId)
+      const current = observeDurableOnchainMintQuote(reuse.observed, response)
+      const issued = BigInt(current.amountIssued) - BigInt(reuse.quote.amountIssued)
+      const amount = BigInt(reuse.active.amount)
+      // CDK commits signatures and quote issuance together. With no increase,
+      // any restored signatures belong to another operation with the same seed.
+      if (issued === 0n && durableOnchainMintQuoteMintableMsat(current) >= amount) return 'unsigned'
+      if (issued < amount || !proofs.length) return 'nonterminal'
+    }
   } catch {
-    // The mint gave no answer. Try again later.
+    // Missing or inconsistent evidence leaves the exact operation bound.
     return 'nonterminal'
   }
   if (proofs.length === 0) return 'unsigned'
-  if (proofs.length < operation.preview.outputData.length) {
-    throw new Error('on-chain deposit mint operation is partly signed')
+  let receive: Proof[]
+  try {
+    if (proofs.length < operation.preview.outputData.length) {
+      throw new Error('on-chain deposit mint operation is partly signed')
+    }
+    receive = verifyDurableWalletMintResult(operation, proofs)
+  } catch (error) {
+    if (reuse) return 'nonterminal'
+    throw error
   }
-  const receive = verifyDurableWalletMintResult(operation, proofs)
   const state = await input.store.persistCompletedResult({ operation, result: { receive } })
   switch (state) {
     case 'completed':
