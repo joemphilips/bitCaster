@@ -395,7 +395,7 @@
       "fillable": "This order can be filled.",
       "buyInsufficientLiquidity": "There aren't enough sell orders for this purchase. Try fewer shares or wait for more liquidity.",
       "sellInsufficientLiquidity": "There aren't enough buy orders for this sale. Try fewer shares or wait for more liquidity.",
-      "belowMinimum": "Too few shares. The market maker cannot fill an order this small, because its fee would not cover the mint fee. Try more shares.",
+      "belowMinimum": "This order may be below a maker’s minimum. Try more shares.",
       "buyPriceLimit": "This purchase would exceed your maximum price. Try fewer shares or review your price protection.",
       "sellPriceLimit": "This sale would go below your minimum price. Try fewer shares or review your price protection.",
       "request_too_large": "This order size exceeds the supported preview limit. Try fewer shares.",

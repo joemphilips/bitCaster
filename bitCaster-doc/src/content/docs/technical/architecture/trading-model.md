@@ -99,8 +99,10 @@ a selected price limit. Send `marketId`, `side`, and `tokenSide`. Omit `price` f
 Send an integer `price` for Custom. Explicit `null` is invalid.
 Auto uses `floor(D * 20 / 100)` ticks and clamps the limit to `1..D-1`.
 The result includes all eligible makers, not only the bot.
-This API remains available to clients. The browser form does not display a
-maximum-capacity number. It checks the entered quantity and explains refusals.
+The browser form does not display a maximum-capacity number.
+After `insufficient_liquidity`, the app and CLI can suggest more shares only
+if a larger whole-share order can fill. Both previews must
+use the same route, side, identity, limit, denominator and `previewRevision`.
 The capacity result excludes wallet balance and fees. It does not reserve
 liquidity.
 

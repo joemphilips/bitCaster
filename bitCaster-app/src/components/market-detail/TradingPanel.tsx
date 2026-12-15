@@ -16,6 +16,7 @@ import type {
   ParticipationScoreOrderCost,
 } from "@/types/market-detail";
 import type { UseFokOrderCapacityPreviewResult } from "@/hooks/useFokOrderCapacityPreview";
+import { discoveryLimitPrice, fokMinimumHintShares } from "@bitcaster/client-sdk/fokOrderPreview";
 import { useTranslation } from "react-i18next";
 import {
   conditionalShareWinningPayoutSubunits,
@@ -747,29 +748,28 @@ function FokOrderPreviewSection({
             capacityResponse.priceDenominator ?? response.priceDenominator ?? divisibility,
         }
       : null;
-  // The capacity read of the same snapshot can fill more than this request, so
-  // a maker minimum refuses this smaller order.
-  const belowMinimum =
-    response.reason === "insufficient_liquidity" &&
-    response.previewRevision !== null &&
-    capacityResponse?.status === "ready" &&
-    capacityResponse.previewRevision === response.previewRevision &&
-    capacityResponse.maxFaceAmountSubunits !== null &&
-    deliveredFaceAmountSubunits < capacityResponse.maxFaceAmountSubunits;
   if (!response.fullFillAvailable) {
+    const hintShares = fokMinimumHintShares(
+      {
+        faceAmountSubunits: deliveredFaceAmountSubunits,
+        price: discoveryLimitPrice(isSell ? "Sell" : "Buy", divisibility),
+      },
+      response,
+      response.priceDenominator === divisibility ? capacityResponse : null,
+    );
     return (
       <div
         data-testid="fok-preview-nonfillable"
         className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300"
       >
         <p>
-          {belowMinimum
+          {hintShares !== null
             ? t("trade.previewReason.belowMinimum")
             : t(previewReasonKey(response.reason, isSell), {
                 defaultValue: t("trade.previewNotFillable"),
               })}
         </p>
-        {!belowMinimum && <p className="mt-2 text-xs">{t("trade.previewSnapshot")}</p>}
+        <p className="mt-2 text-xs">{t("trade.previewSnapshot")}</p>
         {priceLimitFacts !== null && (
           <div data-testid="fok-preview-price-limit-details" className="mt-2 space-y-1">
             <p data-testid="fok-preview-current-executable-price">
@@ -790,23 +790,21 @@ function FokOrderPreviewSection({
           </div>
         )}
         {!suppressFundingHint &&
-          !belowMinimum &&
+          hintShares === null &&
           response.reason === "insufficient_liquidity" &&
           response.subsidyMayHelp === true && (
             <p data-testid="fok-preview-subsidy" className="mt-2">
               {t("trade.previewSubsidyMayHelp")}
             </p>
           )}
-        {!belowMinimum && (
-          <button
-            type="button"
-            data-testid="fok-preview-response-retry"
-            className="mt-3 underline"
-            onClick={preview.refresh}
-          >
-            {t("trade.refreshQuote")}
-          </button>
-        )}
+        <button
+          type="button"
+          data-testid="fok-preview-response-retry"
+          className="mt-3 underline"
+          onClick={preview.refresh}
+        >
+          {t("trade.refreshQuote")}
+        </button>
       </div>
     );
   }

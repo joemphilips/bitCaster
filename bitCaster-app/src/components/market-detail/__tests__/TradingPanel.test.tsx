@@ -1955,7 +1955,7 @@ describe("TradingPanel", () => {
     ["Buy", "older-revision", 1, false],
     ["Buy", "preview-revision", 50, false],
   ] as const)(
-    "explains a %s order below the maker minimum only from a matching larger capacity (%s, %i shares)",
+    "shows a %s minimum hint only from a matching larger capacity (%s, %i shares)",
     (tradeSide, capacityRevision, tradeAmount, belowMinimum) => {
       render(
         <TradingPanel
@@ -1965,6 +1965,7 @@ describe("TradingPanel", () => {
           tradePreview={nonfillablePreview("insufficient_liquidity", true)}
           tradeCapacityPreview={readyCapacityPreview({
             maxFaceAmountSubunits: 9_000,
+            effectiveLimitPrice: tradeSide === "Buy" ? 999 : 1,
             previewRevision: capacityRevision,
           })}
           tradeSide={tradeSide}
@@ -1972,18 +1973,18 @@ describe("TradingPanel", () => {
       );
 
       const refusal = screen.getByTestId("fok-preview-nonfillable");
+      expect(screen.getByTestId("trade-confirm")).toBeDisabled();
+      expect(screen.getByTestId("fok-preview-response-retry")).toBeInTheDocument();
       if (belowMinimum) {
         expect(refusal).toHaveTextContent(
-          "Too few shares. The market maker cannot fill an order this small, because its fee would not cover the mint fee. Try more shares.",
+          "This order may be below a maker’s minimum. Try more shares.",
         );
+        expect(refusal).not.toHaveTextContent(/\d/);
         expect(screen.queryByTestId("fok-preview-subsidy")).not.toBeInTheDocument();
-        // A refresh cannot make a too-small order fillable.
-        expect(refusal).not.toHaveTextContent("This is a snapshot.");
-        expect(screen.queryByTestId("fok-preview-response-retry")).not.toBeInTheDocument();
       } else {
+        expect(refusal).not.toHaveTextContent(/minimum|possible fill/i);
         expect(refusal).toHaveTextContent(/There aren't enough (sell|buy) orders/);
         expect(screen.getByTestId("fok-preview-subsidy")).toBeInTheDocument();
-        expect(screen.getByTestId("fok-preview-response-retry")).toBeInTheDocument();
       }
     },
   );

@@ -3003,6 +3003,21 @@ test('order preview preserves direct/complement requests and non-fillable result
     }
     const result = await runPublicOrderCli(previewCliArgs(request), [
       { path: '/api/v1/orders/preview', request, response: testCase.response },
+      ...(testCase.response.reason === 'insufficient_liquidity'
+        ? [
+            {
+              path: '/api/v1/orders/capacity-preview',
+              request: {
+                marketId: request.marketId,
+                side: request.side,
+                tokenSide: request.tokenSide,
+                price: request.price,
+              },
+              status: 503,
+              response: {},
+            },
+          ]
+        : []),
     ])
 
     assert.deepEqual(JSON.parse(result.stdout), {
@@ -3010,6 +3025,54 @@ test('order preview preserves direct/complement requests and non-fillable result
       preview: testCase.response,
     })
     assert.equal(result.stderr, '')
+  }
+})
+
+test('order preview gives a snapshot hint on stderr only for matching depth', async () => {
+  const route = { marketId: 'condition-1-YES', side: 'Sell', tokenSide: 'Complement' }
+  const request = { ...route, price: 400, faceAmountSubunits: 1_000 }
+  const preview = {
+    fullFillAvailable: false,
+    reason: 'insufficient_liquidity',
+    previewRevision: 'current',
+    quotePaymentSubunits: null,
+    averagePrice: null,
+    worstPrice: null,
+    currentLatestTradePrice: null,
+    projectedFinalPrice: null,
+    priceDenominator: 1_000,
+    subsidyMayHelp: false,
+  }
+  for (const auto of [true, false]) {
+    const input = auto ? { ...route, faceAmountSubunits: 1_000 } : request
+    for (const previewRevision of ['current', 'stale']) {
+      const depth = {
+        path: '/api/v1/orders/capacity-preview',
+        request: auto ? route : { ...route, price: 400 },
+        response: {
+          status: 'ready',
+          referencePrice: 600,
+          effectiveLimitPrice: 400,
+          maxFaceAmountSubunits: 4_000,
+          quotePaymentSubunits: 2_400,
+          worstPrice: 600,
+          priceDenominator: 1_000,
+          previewRevision,
+        },
+      }
+      const amount = { path: '/api/v1/orders/preview', request, response: preview }
+      const result = await runPublicOrderCli(
+        previewCliArgs(input),
+        auto ? [depth, amount] : [amount, depth],
+      )
+      const output = JSON.parse(result.stdout)
+      assert.deepEqual(output, { request, preview })
+      const expected = auto ? request : { ...route, faceAmountSubunits: 1_000, price: 400 }
+      assert.deepEqual(Object.keys(output.request), Object.keys(expected))
+      if (previewRevision === 'current') {
+        assert.equal(result.stderr, 'This order may be below a maker’s minimum. Try more shares.\n')
+      } else assert.equal(result.stderr, '')
+    }
   }
 })
 
