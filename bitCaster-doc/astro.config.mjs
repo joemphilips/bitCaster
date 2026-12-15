@@ -19,6 +19,7 @@ export default defineConfig({
   },
   integrations: [
     starlight({
+      disable404Route: true,
       title: {
         en: 'bitCaster Docs',
         ja: 'bitCaster ドキュメント',
