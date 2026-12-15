@@ -25,7 +25,7 @@ import {
   storedRecord,
   type PasskeyTestBench,
 } from "@/test/passkeyRestoreFixture";
-import { storedState, storeState } from "@/test/secretWriterTabs";
+import { openSecretWriterTab, storedState, storeState } from "@/test/secretWriterTabs";
 import { installTestLockManager } from "@/test/webLocks";
 import { useWalletStore } from "@/stores/wallet";
 import {
@@ -44,7 +44,11 @@ import {
   startPasskeyEnrollment,
 } from "../browserPasskeyVault";
 import { browserWalletIdFromMnemonic } from "../browserWalletProfile";
-import { holdsSecretWriterLock, withSecretWriterLock } from "../secretWriterLock";
+import {
+  holdsSecretWriterLock,
+  SECRET_WRITER_LOCK_NAME,
+  withSecretWriterLock,
+} from "../secretWriterLock";
 
 const harness = vi.hoisted(() => ({ runtime: null as unknown }));
 vi.mock("../browserPasskeyRuntime", () => ({ browserPasskeyRuntime: () => harness.runtime }));
@@ -66,6 +70,32 @@ afterEach(() => {
   locks.restore();
   vi.restoreAllMocks();
 });
+
+/** Keep the next create() prompt open until the user completes or closes it. */
+function holdNextPrompt(fake: FakePasskeyAuthenticator) {
+  const create = fake.credentials.create.getMockImplementation()!;
+  let complete!: () => void;
+  let close!: () => void;
+  const answer = new Promise<void>((resolve, reject) => {
+    complete = resolve;
+    close = () => reject(new DOMException("The prompt closed.", "NotAllowedError"));
+  });
+  fake.credentials.create.mockImplementationOnce(async (options) => {
+    await answer;
+    return create(options);
+  });
+  return { complete, close };
+}
+
+/** The passkey module of another tab, over the shared storage, lock manager and provider. */
+async function openOtherTab() {
+  await openSecretWriterTab();
+  return {
+    vault: await import("../browserPasskeyVault"),
+    record: await import("../browserPasskeyRecord"),
+    lock: await import("../secretWriterLock"),
+  };
+}
 
 describe("snapshot setup", () => {
   it.each([true, false])(
@@ -386,6 +416,136 @@ describe("snapshot setup", () => {
     expect(bench.engine.count("PUT")).toBe(0);
     // This tab loads the stored seed, so that the user sees it before a new try.
     expect(useWalletStore.getState().mnemonic).toBe(SEED_2);
+  });
+});
+
+describe("passkey creation in two tabs", () => {
+  it("refuses a second tab while a prompt is open, so that Saved names the stored passkey", async () => {
+    const { fake } = bench.useProvider(new FakePasskeyAuthenticator({ prfAtCreate: true }));
+    const other = await openOtherTab();
+    const prompt = holdNextPrompt(fake);
+
+    const first = startPasskeyEnrollment();
+    const [second] = await Promise.allSettled([other.vault.startPasskeyEnrollment()]);
+    prompt.complete();
+    const [completed] = await Promise.allSettled([first]);
+
+    // One account handle keeps one passkey at the provider. Only that passkey is saved.
+    const stored = [...fake.passkeys.keys()];
+    expect(readPasskeyRecord().passkeys.map((entry) => entry.credentialId)).toEqual(stored);
+    const { vault, record } = other;
+    const device = vault.passkeyDeviceSecrets(vault.passkeyShownSecrets());
+    expect(vault.passkeySaveState(record.readPasskeyRecord(), device, "seed")).toBe("saved");
+    expect(completed.status).toBe("fulfilled");
+    expect(second).toMatchObject({
+      status: "rejected",
+      reason: { name: "SecretWriterLockBusyError" },
+    });
+    expect(fake.credentials.create).toHaveBeenCalledOnce();
+  });
+
+  it.each(["leaves the page", "stops for 15 minutes"])(
+    "lets another tab create a passkey after the reserving tab %s",
+    async (end) => {
+      const { fake } = bench.useProvider();
+      const prompt = holdNextPrompt(fake);
+      const closed = startPasskeyEnrollment();
+      if (end === "leaves the page") {
+        window.dispatchEvent(new Event("pagehide"));
+        // The open prompt is also canceled.
+        expect(fake.credentials.create.mock.calls[0]![0].signal?.aborted).toBe(true);
+      } else {
+        bench.storeOptions = { ...bench.storeOptions, nowMs: () => NOW_MS + 15 * 60_000 };
+        bench.useProvider(fake);
+      }
+      const other = await openOtherTab();
+
+      await other.vault.startPasskeyEnrollment();
+
+      expect(fake.credentials.create).toHaveBeenCalledTimes(2);
+      expect(readPasskeyRecord().pending).toMatchObject({ writeAttempted: false });
+      prompt.close();
+      await expect(closed).rejects.toMatchObject({ kind: "closed" });
+    },
+  );
+
+  it("excludes a passkey that another tab saved just before this tab reserved", async () => {
+    const { fake } = bench.useProvider(new FakePasskeyAuthenticator({ prfAtCreate: true }));
+    const other = await openOtherTab();
+    await other.vault.startPasskeyEnrollment();
+    // This tab sees the save of the other tab only from its own reservation on.
+    const { getItem, setItem } = Storage.prototype;
+    let reserved = false;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      reserved ||= key.startsWith("bitcaster-passkey-enrollment");
+      setItem.call(this, key, value);
+    });
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, key) {
+      return key === PASSKEY_RECORD_STORAGE_KEY && !reserved ? null : getItem.call(this, key);
+    });
+
+    const [result] = await Promise.allSettled([startPasskeyEnrollment()]);
+
+    const stored = [...fake.passkeys.keys()];
+    expect(readPasskeyRecord().passkeys.map((entry) => entry.credentialId)).toEqual(stored);
+    expect(result).toMatchObject({ status: "rejected", reason: { kind: "already-saved" } });
+  });
+
+  it("keeps the reservation of another tab when an expired tab ends late", async () => {
+    const { fake } = bench.useProvider();
+    const late = holdNextPrompt(fake);
+    const first = startPasskeyEnrollment();
+    bench.storeOptions = { ...bench.storeOptions, nowMs: () => NOW_MS + 15 * 60_000 };
+    bench.useProvider(fake);
+    const other = await openOtherTab();
+    const successor = holdNextPrompt(fake);
+    // The other tab reserves while the late tab releases its expired reservation.
+    const { removeItem } = Storage.prototype;
+    let second: Promise<void> | null = null;
+    let armed = true;
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (this: Storage, key) {
+      if (armed && key.startsWith("bitcaster-passkey-enrollment")) {
+        armed = false;
+        second = other.vault.startPasskeyEnrollment();
+      }
+      removeItem.call(this, key);
+    });
+
+    late.close();
+    const [ended] = await Promise.allSettled([first]);
+    const [third] = await Promise.allSettled([startPasskeyEnrollment()]);
+    successor.close();
+    const [replaced] = await Promise.allSettled([second!]);
+
+    expect(third).toMatchObject({
+      status: "rejected",
+      reason: { name: "SecretWriterLockBusyError" },
+    });
+    expect(fake.credentials.create).toHaveBeenCalledTimes(2);
+    for (const result of [ended, replaced])
+      expect(result).toMatchObject({ status: "rejected", reason: { kind: "closed" } });
+  });
+
+  it("records nothing for a tab that left the page after its passkey was made", async () => {
+    const { fake } = bench.useProvider(new FakePasskeyAuthenticator({ prfAtCreate: true }));
+    const other = await openOtherTab();
+    // A writer of the other tab holds the lock, so this tab waits to record its passkey.
+    let unblock!: () => void;
+    const writer = other.lock.withSecretWriterLock(() => new Promise<void>((r) => (unblock = r)));
+    const waiting = locks.manager.nextRequest(SECRET_WRITER_LOCK_NAME);
+    const first = startPasskeyEnrollment();
+    await waiting;
+    window.dispatchEvent(new Event("pagehide"));
+    // The other tab replaces the passkey of the hidden tab at the provider.
+    const second = other.vault.startPasskeyEnrollment();
+    unblock();
+    await writer;
+    const [hidden, current] = await Promise.allSettled([first, second]);
+
+    const stored = [...fake.passkeys.keys()];
+    expect(readPasskeyRecord().passkeys.map((entry) => entry.credentialId)).toEqual(stored);
+    expect(hidden).toMatchObject({ status: "rejected", reason: { kind: "changed" } });
+    expect(current.status).toBe("fulfilled");
   });
 });
 

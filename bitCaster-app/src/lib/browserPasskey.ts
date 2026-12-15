@@ -246,6 +246,8 @@ export interface PasskeyCredentialInterface {
 interface PasskeyRegistration {
   readonly userName: string;
   readonly excludeCredentialIds: readonly Uint8Array[];
+  /** Cancels the prompt, for example when the page goes away. */
+  readonly signal?: AbortSignal;
 }
 
 interface PasskeyProvider {
@@ -301,7 +303,7 @@ export function createPasskeySnapshotCeremonies(
       }
       return capabilities?.["extension:prf"] !== false;
     },
-    async create({ userName, excludeCredentialIds, secrets }) {
+    async create({ userName, excludeCredentialIds, secrets, signal }) {
       if (browser === null) throw new PasskeyCeremonyError("not-supported");
       const userId = derivePasskeyAccountHandle(secrets, browser.environment.realm);
       const credential = await ceremony("create", () =>
@@ -325,6 +327,7 @@ export function createPasskeySnapshotCeremonies(
             attestation: "none",
             extensions: prfEvaluation(passkeySnapshotPrfInput(browser.environment.realm)),
           },
+          signal,
         }),
       );
       return verifiedResponse(credential, "create", null);
