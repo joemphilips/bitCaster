@@ -2451,6 +2451,8 @@ paths:
               schema: { $ref: '#/components/schemas/ProblemDetails' }
         '401':
           description: Missing or invalid authentication.
+        '429':
+          $ref: '#/components/responses/AssetMonitoringHistoryRateLimited'
         '503':
           description: The active event-store provider has no bounded monitoring reader.
           headers: { Cache-Control: { $ref: '#/components/headers/AssetMonitoringNoStore' } }
@@ -2497,7 +2499,7 @@ paths:
         '401':
           description: Missing or invalid authentication.
         '429':
-          description: Authenticated history-read rate limit exceeded.
+          $ref: '#/components/responses/AssetMonitoringHistoryRateLimited'
         '503':
           description: The active event-store provider has no bounded monitoring reader.
           headers: { Cache-Control: { $ref: '#/components/headers/AssetMonitoringNoStore' } }
@@ -3034,6 +3036,19 @@ components:
       description: Lowercase canonical UUID delivery identifier. It must equal the required body deliveryId.
 
   responses:
+    AssetMonitoringHistoryRateLimited:
+      description: >
+        Portfolio and history reads share these limits. A limitCode of
+        asset-monitoring-history-rate-window means the caller reached the
+        request limit. A limitCode of asset-monitoring-history-concurrency
+        means too many reads are active. Retry after the number of seconds
+        in Retry-After.
+      headers:
+        Retry-After:
+          schema: { type: integer, format: int32, minimum: 1 }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetails' }
     AccountUnauthenticated:
       description: Missing or invalid NIP-98 authentication. Account changes use the signed `created_at`.
     AccountRateLimited:
