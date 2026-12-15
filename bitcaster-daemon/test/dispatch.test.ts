@@ -4085,7 +4085,7 @@ test('wallet positions and portfolio keep custody and display values separate', 
         baseAsset: 'sat',
         unit: 'msat',
       }),
-      proofRecord('https://mint.example', 150_000, 'available', {
+      proofRecord('https://mint.example', 150_001, 'available', {
         kind: 'Outcome',
         conditionId,
         outcomeSetId: 'Bob|Carol',
@@ -4105,7 +4105,21 @@ test('wallet positions and portfolio keep custody and display values separate', 
     )
     await persistState(state)
 
-    const positions = await dispatch({ method: 'wallet.positions' })
+    const queries: URLSearchParams[] = []
+    const positions = await dispatch(
+      { method: 'wallet.positions' },
+      {
+        isAssetMonitoringEnabled: () => true,
+        fetchPositionMarkets: async (url) => {
+          queries.push(new URL(String(url)).searchParams)
+          return Response.json({ markets: [{ conditionId, state: 'closed', finalOutcome: 'Bob' }] })
+        },
+      },
+    )
+    assert.deepEqual(
+      queries.map((query) => Object.fromEntries(query)),
+      [{ state: 'All', ids: conditionId, page_size: '1' }],
+    )
     assert.deepEqual(positions, {
       ok: true,
       result: {
@@ -4114,6 +4128,7 @@ test('wallet positions and portfolio keep custody and display values separate', 
             mintUrl: 'https://mint.example',
             conditionId,
             outcomeSetId: 'Alice',
+            market: { closed: true, result: 'loser', claimableAmountMsat: 0 },
             availableSats: 100,
             reservedSats: 0,
             lockedSats: 0,
@@ -4122,12 +4137,31 @@ test('wallet positions and portfolio keep custody and display values separate', 
             mintUrl: 'https://mint.example',
             conditionId,
             outcomeSetId: 'Bob|Carol',
-            availableSats: 150,
+            market: { closed: true, result: 'winner', claimableAmountMsat: 175_001 },
+            availableSats: 150.001,
             reservedSats: 25,
             lockedSats: 0,
           },
         ],
       },
+    })
+
+    const fetchPositionMarkets: typeof fetch = async (url) => {
+      queries.push(new URL(String(url)).searchParams)
+      return Response.json({ markets: [] })
+    }
+    const disabled = await dispatch({ method: 'wallet.positions' }, { fetchPositionMarkets })
+    const local = await dispatch(
+      { method: 'wallet.positions', params: { offline: true } },
+      { isAssetMonitoringEnabled: () => true, fetchPositionMarkets },
+    )
+    assert.equal(queries.length, 1)
+    assert.deepEqual(disabled, local)
+    assert.deepEqual(local.result, {
+      positions: (await readDaemonWalletBalance(home)).outcomePositions.map((row) => ({
+        ...row,
+        market: null,
+      })),
     })
 
     await t.test('disabled monitoring makes no client or network request', async () => {
@@ -4307,6 +4341,48 @@ test('wallet positions and portfolio keep custody and display values separate', 
         },
       })
     })
+
+    await t.test(
+      'wallet positions keeps pending and unknown rows across catalogue batches',
+      async () => {
+        const holdings = emptyDaemonState()
+        for (let i = 1; i <= 51; i++) {
+          holdings.wallet.proofs.push(
+            proofRecord('https://mint.example', i, 'available', {
+              kind: 'Outcome',
+              conditionId: i.toString(16).padStart(64, '0'),
+              outcomeSetId: 'Alice',
+              baseAsset: 'sat',
+              unit: 'msat',
+            }),
+          )
+        }
+        await persistState(holdings)
+        const sizes: number[] = []
+        const response = await dispatch(
+          { method: 'wallet.positions' },
+          {
+            isAssetMonitoringEnabled: () => true,
+            fetchPositionMarkets: async (url) => {
+              const query = new URL(String(url)).searchParams
+              sizes.push(Number(query.get('page_size')))
+              if (sizes.length > 1) throw new Error('offline')
+              const ids = query.get('ids')!.split(',')
+              return Response.json({ markets: [{ conditionId: ids[0], state: 'closed' }] })
+            },
+          },
+        )
+        assert.deepEqual(sizes, [50, 1])
+        const { positions } = response.result as { positions: { market: unknown }[] }
+        assert.equal(positions.length, 51)
+        assert.deepEqual(positions[0]!.market, {
+          closed: true,
+          result: 'pending',
+          claimableAmountMsat: 0,
+        })
+        assert.ok(positions.slice(1).every((row) => row.market === null))
+      },
+    )
   } finally {
     if (previousHome === undefined) delete process.env.BITCASTER_DAEMON_HOME
     else process.env.BITCASTER_DAEMON_HOME = previousHome

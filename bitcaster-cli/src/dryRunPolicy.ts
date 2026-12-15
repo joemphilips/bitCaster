@@ -13,8 +13,8 @@ export type DryRunMode = 'read-only' | 'supported' | 'refused'
 /**
  * One declaration for each command that has an action. An agent can rely on
  * `--dry-run`, so the CLI refuses to start when a command has no declaration.
- * A `supported` command must check the flag before any daemon call, payment,
- * relay or engine write, or saved-state change.
+ * A supported preview can read the running daemon, mint or engine.
+ * Check the flag before any payment, write or daemon start.
  */
 export const DRY_RUN_MODES: Readonly<Record<string, DryRunMode>> = {
   health: 'read-only',

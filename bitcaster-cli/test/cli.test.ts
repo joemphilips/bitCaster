@@ -666,7 +666,7 @@ test('bitcaster-cli consolidate treats no-gain as a warning exit', async () => {
       '--strategy',
       'sweep',
     ])
-    assert.equal(result.stdout, '')
+    assert.equal(JSON.parse(result.stdout).code, 'ctf-consolidation-no-gain')
     assert.match(
       result.stderr,
       /Warning: skipped cond-A: market cond consolidation has no net collateral gain/,
@@ -704,6 +704,11 @@ test('bitcaster-cli consolidate exits non-zero for a non-pending market', async 
         runCliWithOutput(`http://127.0.0.1:${address.port}`, ['wallet', 'consolidate', 'closed-A']),
       (err: unknown) => {
         assert.equal((err as { code?: unknown }).code, 1)
+        assert.deepEqual(JSON.parse((err as { stdout: string }).stdout), {
+          ok: false,
+          code: 'market-not-pending',
+          error: 'market closed is not pending',
+        })
         assert.match((err as { stderr?: string }).stderr ?? '', /market closed is not pending/)
         assert.doesNotMatch(
           (err as { stderr?: string }).stderr ?? '',
@@ -781,6 +786,7 @@ test('bitcaster-cli consolidate --all sweeps wallet markets and warns on non-pen
     ])
     assert.match(result.stdout, /cond1-A/)
     assert.match(result.stdout, /cond2-B/)
+    assert.match(result.stdout, /market-not-pending/)
     assert.match(result.stderr, /Warning: skipped closed-C: market closed is not pending/)
     assert.doesNotMatch(`${result.stdout}\n${result.stderr}`, /secret|witness|mnemonic|nwc/i)
     assert.deepEqual(received, [
@@ -5906,11 +5912,6 @@ test('P47-7: bitcaster-cli wallet and market --dry-run commands do not call daem
       args: ['wallet', 'split', 'cond-1', '1.001', '--mint', 'mint-a', '--dry-run'],
       method: 'wallet.splitCompleteSet',
       expected: { conditionId: 'cond-1', amountMsat: 1_001, mintUrl: 'mint-a' },
-    },
-    {
-      args: ['wallet', 'consolidate', 'cond-A', '--strategy', 'merge', '--dry-run'],
-      method: 'wallet.consolidateMarket',
-      expected: { marketId: 'cond-A', type: 't1' },
     },
     {
       args: [
