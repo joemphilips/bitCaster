@@ -63,6 +63,7 @@ export class SignalROrderLifecycleConnection {
   private callbackChain: Promise<void> = Promise.resolve()
   private readonly joinedOrders = new Map<string, string>()
   private stopped = true
+  startFailed = false
 
   constructor(options: SignalROrderLifecycleConnectionOptions) {
     this.hubUrl = `${options.engineBaseUrl.replace(/\/+$/, '')}/hubs/order`
@@ -73,6 +74,17 @@ export class SignalROrderLifecycleConnection {
   async start(): Promise<void> {
     if (this.connection) return
     this.stopped = false
+    try {
+      await this.connect()
+      this.startFailed = false
+    } catch (error) {
+      this.startFailed = true
+      this.stopped = true
+      throw error
+    }
+  }
+
+  private async connect(): Promise<void> {
     const { HubConnectionBuilder } = require('@microsoft/signalr') as SignalRModule
     const connection = new HubConnectionBuilder()
       .withUrl(this.hubUrl, {
@@ -95,12 +107,7 @@ export class SignalROrderLifecycleConnection {
       if (error) this.callbacks.onError?.(error)
       if (!this.stopped) void this.restartAfterClose(connection)
     })
-    try {
-      await connection.start()
-    } catch (error) {
-      this.stopped = true
-      throw error
-    }
+    await connection.start()
     if (this.stopped) {
       await connection.stop()
       return

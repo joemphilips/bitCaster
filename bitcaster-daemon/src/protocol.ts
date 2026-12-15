@@ -301,6 +301,8 @@ export type DaemonCommand =
     }
   | { method: 'wallet.reclaim'; params: { transferId: string } }
   | { method: 'wallet.splitCompleteSet'; params: WalletSplitCompleteSetParams }
+  | { method: 'wallet.consolidateAll'; params: Pick<WalletConsolidateMarketParams, 'type'> }
+  | { method: 'wallet.consolidateAllPreview'; params: Pick<WalletConsolidateMarketParams, 'type'> }
   | { method: 'wallet.consolidateMarket'; params: WalletConsolidateMarketParams }
   | { method: 'wallet.consolidatePreview'; params: WalletConsolidateMarketParams }
   | { method: 'wallet.retireCondition'; params: WalletRetireConditionParams }
@@ -530,6 +532,11 @@ export interface WalletConsolidationResult {
   outputs: WalletConsolidationProofSummary[]
 }
 
+export type WalletBulkConsolidationResult = Array<{
+  marketId: string
+  response: DaemonResponse<WalletConsolidationResult | { status: 'planned' }>
+}>
+
 export interface DaemonResponse<T = unknown> {
   ok: boolean
   result?: T
@@ -568,7 +575,7 @@ export interface DaemonHealth {
   status: 'ok'
   service: 'bitcaster-daemon'
   sdk: '@bitcaster-market/client-sdk'
-  state: 'ready' | 'custody-recovery-pending' | 'missing-profile'
+  state: 'ready' | 'order-hub-start-failed' | 'custody-recovery-pending' | 'missing-profile'
 }
 
 /** Mutating submission stream. Never reconnect or replay this RPC automatically. */

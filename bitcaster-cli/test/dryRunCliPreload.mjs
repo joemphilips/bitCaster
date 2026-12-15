@@ -25,6 +25,13 @@ const daemonResults = {
   },
 }
 
+daemonResults['wallet.consolidateAllPreview'] = [
+  {
+    marketId: 'cond-Yes',
+    response: { ok: true, result: daemonResults['wallet.consolidatePreview'] },
+  },
+]
+
 globalThis.fetch = async (input, init) => {
   const url = new URL(String(input))
   if (url.pathname !== '/rpc') {

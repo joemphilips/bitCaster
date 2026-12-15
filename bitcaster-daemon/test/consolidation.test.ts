@@ -56,6 +56,69 @@ const MINT_PRIVATE_KEY = Uint8Array.from([...new Uint8Array(31), 1])
 const MINT_PUBLIC_KEY = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'
 let activeFence: CustodyScopeFence | null = null
 
+test('bulk consolidation previews once per condition and reports each market on execution', async () => {
+  await withDaemonHome(async () => {
+    await seedWallet([
+      proofRecord(2, 'B|C', 'not-a'),
+      proofRecord(2, 'A|C', 'not-b'),
+      proofRecord(1, 'A', 'a'),
+      proofRecord(1, 'B', 'b'),
+    ])
+    const deps = depsForMarket()
+    const before = await consolidationMoneyRows()
+    const params = { type: 't2' } as const
+    const preview = await dispatch({ method: 'wallet.consolidateAllPreview', params }, deps)
+    const markets = [registrations.cond1, registrations.cond2]
+      .map((r) => r.condition_id + '-A')
+      .sort()
+    assert.deepEqual(
+      preview.result.map((row) => row.marketId),
+      markets,
+    )
+    assert.deepEqual(preview.result.map((row) => row.response.result.status).sort(), [
+      'planned',
+      'skipped',
+    ])
+    assert.ok(JSON.stringify(await consolidationMoneyRows()) === JSON.stringify(before))
+    const all = { method: 'wallet.consolidateAll', params } as const
+    assert.equal(
+      (await dispatch(all, { ...deps, isCustodyReady: () => false })).code,
+      'custody-recovery-pending',
+    )
+    const result = await dispatch(all, deps)
+    assert.deepEqual(
+      result.result.map((row) => row.marketId),
+      [
+        ...markets,
+        registrations.cond1.condition_id + '-B',
+        registrations.cond2.condition_id + '-B',
+      ].sort(),
+    )
+    assert.deepEqual(result.result.map((row) => row.response.result.status).sort(), [
+      'consolidated',
+      'skipped',
+      'skipped',
+      'skipped',
+    ])
+    assertNoProofInternals(result)
+  })
+})
+
+test('bulk consolidation continues after a custody failure in the first condition', async () => {
+  await withDaemonHome(async () => {
+    await seedWallet(
+      [proofRecord(2, 'A|C', 'a'), proofRecord(2, 'A|C', 'not-b'), proofRecord(2, 'B|C', 'not-a')],
+      [proofRecord(2, 'B|C', 'b')],
+    )
+    const command = { method: 'wallet.consolidateAll', params: { type: 't2' } } as const
+    const { result } = await dispatch(command, depsForMarket())
+    assert.deepEqual(
+      result.map(({ response }) => (response.ok ? response.result.status : response.code)),
+      ['custody-repair-required', 'custody-repair-required', 'consolidated', 'skipped'],
+    )
+  })
+})
+
 test('wallet.consolidatePreview shows sweep amounts without converting or reserving proofs', async () => {
   await withDaemonHome(async () => {
     await seedWallet([proofRecord(2, 'B|C', 'not-a'), proofRecord(2, 'A|C', 'not-b')])

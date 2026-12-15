@@ -46,6 +46,22 @@ test('order lifecycle callbacks require an owned order identity', () => {
   assert.throws(() => parseOrderLifecycleChanged({ ...lifecycle, tradeId: 'obsolete' }))
 })
 
+test('a state read failure marks order hub startup as failed', async () => {
+  const connection = new SignalROrderLifecycleConnection({
+    engineBaseUrl: 'https://engine.example',
+    nostrSecretKeyHex: '1'.repeat(64),
+  })
+  const { startOrderHubWhenReady } = await import('../src/daemonRuntime.ts')
+  await assert.rejects(
+    startOrderHubWhenReady(connection, {
+      ensureState: () => Promise.reject(new Error('state unavailable')),
+      listLocalOrders: async () => [],
+    }),
+    /state unavailable/,
+  )
+  assert.equal(connection.startFailed, true)
+})
+
 test('order lifecycle connection rejoins tracked orders after reconnect', async () => {
   const signalR = require('@microsoft/signalr') as Record<string, unknown>
   const originalBuilder = Object.getOwnPropertyDescriptor(signalR, 'HubConnectionBuilder')
@@ -66,6 +82,7 @@ test('order lifecycle connection rejoins tracked orders after reconnect', async 
       }
 
       build(): FakeHubConnection {
+        if (hubUrls.length === 1) throw new Error('build failed')
         return fake
       }
     },
@@ -93,8 +110,18 @@ test('order lifecycle connection rejoins tracked orders after reconnect', async 
     })
     await connection.trackOrder('condition-YES', 'order-1')
     await connection.trackOrder('condition-NO', 'order-2')
+    await assert.rejects(connection.start(), /build failed/)
+    assert.equal(connection.startFailed, true)
+    const start = fake.start
+    fake.start = async () => {
+      throw new Error('start failed')
+    }
+    await assert.rejects(connection.start(), /start failed/)
+    assert.equal(connection.startFailed, true)
+    fake.start = start
     await connection.start()
-    assert.deepEqual(hubUrls, ['https://engine.example/hubs/order'])
+    assert.equal(connection.startFailed, false)
+    assert.deepEqual(hubUrls, Array(3).fill('https://engine.example/hubs/order'))
     assert.equal(
       hubUrls.some((url) => url.includes('/hubs/trade')),
       false,
