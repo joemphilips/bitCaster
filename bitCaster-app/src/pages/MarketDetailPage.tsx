@@ -85,9 +85,10 @@ import {
 } from "@/lib/marketHub";
 import { createDisplayResyncRepair } from "@bitcaster/client-sdk/displayResync";
 import { BitcasterEngineClient } from "@bitcaster/client-sdk/engineClient";
-import type {
-  PreviewFokOrderCapacityRequest,
-  PreviewFokOrderRequest,
+import {
+  discoveryLimitPrice,
+  type PreviewFokOrderCapacityRequest,
+  type PreviewFokOrderRequest,
 } from "@bitcaster/client-sdk/fokOrderPreview";
 import { debounce } from "@/lib/debounce";
 import { refreshOrderBook } from "@/lib/orderBookRefresh";
@@ -364,17 +365,6 @@ export function resolveTradeOrderBooks(
     selectedBook: bookFor(outcomeSets.selectedOutcomeSetId),
     complementBook: bookFor(outcomeSets.complementOutcomeSetId),
   };
-}
-
-function discoveryLimitPrice(side: TradeSide, divisibility: number): number {
-  switch (side) {
-    case "Buy":
-      return divisibility - 1;
-    case "Sell":
-      return 1;
-    default:
-      return assertNever(side);
-  }
 }
 
 function acceptedQuotePaymentFits(ticket: TradeTicket, payment: number | null): boolean {

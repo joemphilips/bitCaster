@@ -31,6 +31,7 @@ import { isKind89NostrEvent } from '@bitcaster-market/client-sdk/marketLifecycle
 import { checkMarketThumbnailFile } from '@bitcaster-market/client-sdk/marketThumbnailFile'
 import { validateMarketCreateEngineUrl } from '@bitcaster-market/client-sdk/engineUrlSecurity'
 import { parseSatsToMsat } from '@bitcaster-market/client-sdk/marketUnits'
+import { fokMinimumHintShares } from '@bitcaster-market/client-sdk/fokOrderPreview'
 import {
   normalizeMarketCreationInput,
   MAX_MARKET_CREATION_MATURITY_EPOCH,
@@ -2694,39 +2695,25 @@ function registerOrderCommand(program: Command): void {
     .action(async (options: OrderPreviewOptions, command: Command) => {
       const input = orderPreviewInput(options, command.args)
       const client = directEngineClient()
-      if (input.price !== undefined) {
-        const request: PreviewFokOrderRequest = { ...input, price: input.price }
-        await printPublicEngineResult(
-          () => client.previewFokOrder(request),
-          (preview) => ({
-            request,
-            preview,
-          }),
-        )
-        return
-      }
+      await printPublicEngineResult(async () => {
+        const { faceAmountSubunits, ...route } = input
+        let capacity =
+          input.price === undefined ? await client.previewFokOrderCapacity(route) : null
+        const price = input.price ?? capacity?.effectiveLimitPrice
+        if (price == null) return { request: input, capacity, preview: null }
 
-      await printPublicEngineResult(
-        () =>
-          client.previewFokOrderCapacity({
-            marketId: input.marketId,
-            side: input.side,
-            tokenSide: input.tokenSide,
-          }),
-        async (capacity) => {
-          if (capacity.status !== 'ready' || capacity.effectiveLimitPrice === null) {
-            return { request: input, capacity, preview: null }
+        const request =
+          input.price === undefined ? { ...route, price, faceAmountSubunits } : { ...input, price }
+        const preview = await client.previewFokOrder(request)
+        if (preview.reason === 'insufficient_liquidity' && preview.previewRevision !== null) {
+          // A failed optional depth read must preserve the original preview.
+          capacity ??= await client.previewFokOrderCapacity(route).catch(() => null)
+          if (fokMinimumHintShares(request, preview, capacity) !== null) {
+            process.stderr.write('This order may be below a maker’s minimum. Try more shares.\n')
           }
-          const request: PreviewFokOrderRequest = {
-            marketId: input.marketId,
-            side: input.side,
-            tokenSide: input.tokenSide,
-            price: capacity.effectiveLimitPrice,
-            faceAmountSubunits: input.faceAmountSubunits,
-          }
-          return { request, preview: await client.previewFokOrder(request) }
-        },
-      )
+        }
+        return { request, preview }
+      })
     })
 
   order

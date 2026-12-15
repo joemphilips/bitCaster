@@ -5,6 +5,7 @@ import {
   canonicalizePreviewFokOrderCapacityRequest,
   decodePreviewFokOrderCapacityResponse,
   decodePreviewFokOrderResponse,
+  fokMinimumHintShares,
   FOK_PREVIEW_RESPONSE_BYTES_MAX,
   type FokCapacityPreviewStatus,
   type PreviewFokOrderCapacityRequest,
@@ -81,6 +82,41 @@ function nonfillableResponse(reason: string) {
     subsidyMayHelp: reason === 'insufficient_liquidity',
   }
 }
+
+test('FOK minimum hint uses only the larger executable size in the same snapshot and limit', () => {
+  const preview = decodePreviewFokOrderResponse(
+    {
+      ...nonfillableResponse('insufficient_liquidity'),
+      previewRevision: 'revision-1',
+      priceDenominator: 1_000,
+      subsidyMayHelp: false,
+    },
+    request,
+  )
+  const capacity = decodePreviewFokOrderCapacityResponse(
+    readyCapacityResponse({
+      effectiveLimitPrice: 500,
+      previewRevision: 'revision-1',
+      maxFaceAmountSubunits: 7_000,
+      quotePaymentSubunits: 2_800,
+    }),
+    { ...capacityRequest, price: 500 },
+  )
+  assert.equal(fokMinimumHintShares(request, preview, capacity), 7)
+  for (const unsupported of [
+    null,
+    { ...capacity, previewRevision: 'older' },
+    { ...capacity, effectiveLimitPrice: 501 },
+    { ...capacity, priceDenominator: 100 },
+    { ...capacity, maxFaceAmountSubunits: 0 },
+    { ...capacity, maxFaceAmountSubunits: 1_000 },
+    { ...capacity, maxFaceAmountSubunits: 1_500 },
+  ]) {
+    assert.equal(fokMinimumHintShares(request, preview, unsupported), null)
+  }
+  assert.equal(fokMinimumHintShares(request, fillableResponse(), capacity), null)
+  assert.equal(fokMinimumHintShares(request, { ...preview, reason: 'price_limit' }, capacity), null)
+})
 
 test('previewFokOrder sends only the generated public request and signs that body', async () => {
   let capturedUrl = ''

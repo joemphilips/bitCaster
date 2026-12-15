@@ -10,6 +10,48 @@ export type FokCapacityPreviewStatus = components['schemas']['FokCapacityPreview
 
 export const FOK_PREVIEW_RESPONSE_BYTES_MAX = 16 * 1_024
 
+export function discoveryLimitPrice(
+  side: PreviewFokOrderRequest['side'],
+  divisibility: number,
+): number {
+  switch (side) {
+    case 'Buy':
+      return divisibility - 1
+    case 'Sell':
+      return 1
+    default:
+      return assertNever(side)
+  }
+}
+
+/**
+ * Use previews for the same market, side, token and identity. Capacity proves
+ * only its exact size. Smaller sizes can have gaps due to maker minimums.
+ */
+export function fokMinimumHintShares(
+  request: Pick<PreviewFokOrderRequest, 'faceAmountSubunits' | 'price'>,
+  preview: PreviewFokOrderResponse,
+  capacity: PreviewFokOrderCapacityResponse | null,
+): number | null {
+  const { priceDenominator, previewRevision } = preview
+  if (
+    preview.fullFillAvailable ||
+    preview.reason !== 'insufficient_liquidity' ||
+    previewRevision === null ||
+    priceDenominator === null ||
+    capacity?.status !== 'ready' ||
+    capacity.previewRevision !== previewRevision ||
+    capacity.priceDenominator !== priceDenominator ||
+    capacity.effectiveLimitPrice !== request.price
+  )
+    return null
+
+  const amount = capacity.maxFaceAmountSubunits
+  return amount !== null && amount > request.faceAmountSubunits && amount % priceDenominator === 0
+    ? amount / priceDenominator
+    : null
+}
+
 const FOK_PREVIEW_REASONS = [
   'fillable',
   'insufficient_liquidity',

@@ -607,6 +607,8 @@ The CLI captures that limit before it requests the exact order estimate.
 It does not widen the limit if the order book changes.
 
 Preview output contains `request` and `preview`.
+The CLI writes any [order size hint](/technical/reference/orders/#order-rules)
+to standard error. The JSON on standard output stays the same.
 The request uses the public field `faceAmountSubunits`, measured in msat.
 If Auto has no available limit, `preview` is `null`.
 The `capacity` field preserves the server's availability response.
