@@ -167,6 +167,36 @@ A Bitcoin chain reorganization can replace a block that contains your deposit or
 The payment can lose confirmations or disappear from the chain.
 More confirmations reduce this risk.
 
+## Pay a Cashu request
+
+The app accepts a scanned or pasted NUT-18 request (`creq`).
+Use a request for the selected mint and the `msat` unit.
+The wallet supports one Nostr transport with NIP-17 and relay addresses in the recipient's `nprofile`.
+It rejects other transports, other mints and requests that require locked proofs before it prepares funds.
+
+Check the amount, unit and mint before you pay.
+For a request without an amount, enter the amount in sats.
+For example, 1.001 sats is 1001 msat.
+For a fixed amount, omit `--amount-sats` in the CLI.
+Save only the encoded request in a private file (mode `600`).
+
+```bash
+bitcaster-cli --dry-run wallet request pay --request-file request.txt --amount-sats 1.001
+bitcaster-cli wallet request pay --request-file request.txt --amount-sats 1.001 --confirm
+bitcaster-cli wallet activity
+```
+
+The wallet sends the encrypted payment to the relays in the request.
+A relay acknowledgement does not confirm redemption.
+Activity records the withdrawal as pending until the mint confirms that the recipient spent the proofs.
+For `send` or `pending` errors, the CLI prints the `operationId` on stdout and exits with code 1.
+Check Activity before retrying. If the mint refused the payment and returned the funds, start a new run without `--operation-id`.
+If the outcome is uncertain, repeat the original command with `--operation-id <operationId>` to recover the same transfer.
+The ID must match the request and amount. Omitting it can pay twice.
+You can reclaim unspent funds with `wallet reclaim <operationId>`.
+A definitive mint refusal releases the inputs only after the wallet verifies the output conflict and checks that all inputs are unspent.
+Other uncertain inputs stay reserved for recovery.
+
 ## Receive a Cashu payment request in the CLI
 
 Start the configured daemon, then create a request:
@@ -178,7 +208,6 @@ bitcaster-cli wallet request create
 Share the returned `encoded` value with the sender.
 The request has no fixed amount. It accepts msat tokens from the configured mint.
 The receive address belongs to the wallet seed, not the Nostr login key.
-The CLI receives these requests; it does not pay a scanned request.
 
 Use the returned `requestId` to check progress:
 

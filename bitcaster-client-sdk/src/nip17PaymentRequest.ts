@@ -1,3 +1,5 @@
+import { wrapEvent } from 'nostr-tools/nip17'
+import { generateSecretKey } from 'nostr-tools/pure'
 import { nprofileEncode } from 'nostr-tools/nip19'
 import { v2 as nip44 } from 'nostr-tools/nip44'
 import { getEventHash, getPublicKey, verifyEvent, type Event } from 'nostr-tools/pure'
@@ -149,4 +151,58 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 function hex(value: unknown, length: number): value is string {
   return typeof value === 'string' && value.length === length && /^[0-9a-f]+$/.test(value)
+}
+
+/** A fresh sender identity keeps the wallet and login keys out of the message. */
+export async function publishNip17PaymentRequest(
+  destination: { readonly publicKey: string; readonly relays: readonly string[] },
+  content: string,
+): Promise<void> {
+  const wrap = wrapEvent(generateSecretKey(), destination, content)
+  if (wrap.content.length > NIP44_V2_PAYLOAD_CHARS_MAX) throw new Error('Payment message too large')
+  const frame = JSON.stringify(['EVENT', wrap])
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 10000)
+  try {
+    await Promise.any(
+      destination.relays.map(
+        (url) =>
+          new Promise<void>((resolve, reject) => {
+            const socket = new WebSocket(url)
+            const fail = () => reject(new Error('Payment relay unavailable'))
+            controller.signal.addEventListener(
+              'abort',
+              () => {
+                fail()
+                socket.close()
+              },
+              { once: true },
+            )
+            socket.onerror = socket.onclose = fail
+            socket.onopen = () => {
+              try {
+                socket.send(frame)
+              } catch {
+                fail()
+              }
+            }
+            socket.onmessage = ({ data }) => {
+              if (typeof data !== 'string' || data.length > 4096) return fail()
+              try {
+                const reply: unknown = JSON.parse(data)
+                if (Array.isArray(reply) && reply[0] === 'OK' && reply[1] === wrap.id) {
+                  if (reply[2] === true) resolve()
+                  else fail()
+                }
+              } catch {
+                fail()
+              }
+            }
+          }),
+      ),
+    )
+  } finally {
+    clearTimeout(timer)
+    controller.abort()
+  }
 }

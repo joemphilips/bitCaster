@@ -196,7 +196,7 @@ export async function resumeBrowserBearerWithdrawal(
     return recovered?.deliveryState === "refused" ? null : recovered;
   } catch (error) {
     if (isMintUnavailableError(error)) throw error;
-    console.warn("An interrupted bearer withdrawal did not finish", error);
+    console.warn("An interrupted bearer withdrawal did not finish");
     throw new WalletUserError("wallet.previousSendUnfinished");
   }
 }

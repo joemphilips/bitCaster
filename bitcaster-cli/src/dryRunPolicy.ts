@@ -67,6 +67,7 @@ export const DRY_RUN_MODES: Readonly<Record<string, DryRunMode>> = {
   'relay list': 'read-only',
   'relay add': 'supported',
   'relay remove': 'supported',
+  'wallet request pay': 'supported',
   'wallet request create': 'supported',
   'wallet request status': 'supported',
   'wallet request recover': 'supported',

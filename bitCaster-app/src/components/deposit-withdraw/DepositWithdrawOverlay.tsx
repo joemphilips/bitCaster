@@ -25,6 +25,7 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
   // A melt request in flight keeps the dialog open.
   const canDismiss =
     (state.currentView !== "melt-confirm" || !state.meltIsPaying) &&
+    !(state.requestPayment && state.isLoading) &&
     state.onchainWithdrawal?.paying !== true;
   const dialog = (children: (dismiss: () => void) => ReactNode) => (
     <NativeDialog
@@ -187,6 +188,7 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
         onNumpadPress={state.onNumpadPress}
         onMintChange={state.onMintChange}
         onCreateInvoice={state.onCreateInvoice}
+        requestPayment={state.requestPayment}
         onSendEcash={state.onSendEcash}
         onReclaimEcash={state.onReclaimEcash}
         hasPendingBearerReclaim={

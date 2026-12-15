@@ -1,3 +1,4 @@
+import { createAmountlessCashuPaymentRequest } from '@bitcaster-market/client-sdk/paymentRequest'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -79,6 +80,7 @@ interface Request {
 
 interface Files {
   readonly token: string
+  readonly request: string
   readonly invoice: string
   readonly payQuote: string
   readonly scoreQuote: string
@@ -189,6 +191,15 @@ async function writeInputFiles(root: string): Promise<Files> {
     return path
   }
   return {
+    request: await write(
+      'request.txt',
+      createAmountlessCashuPaymentRequest({
+        id: 'test',
+        mintUrl: MINT_URL,
+        nprofile:
+          'nprofile1qy28wumn8ghj7un9d3shjtnyv9kh2uewd9hsz9mhwden5te0wfjkccte9curxven9eehqctrv5hszrthwden5te0dehhxtnvdakqqgydaqy7curk439ykptkysv7udhdhu68sucm295akqefdehkf0d495cwunl5',
+      }).encoded,
+    ),
     token: await write('token.cashu', `${TOKEN_TEXT}\n`),
     invoice: await write('invoice.txt', 'lnbc10n1pexampleinvoice\n'),
     payQuote: await write(
@@ -365,6 +376,19 @@ const SUPPORTED: Record<string, { args: Args; method: string }> = {
   'relay remove': {
     args: () => ['relay', 'remove', 'wss://relay2.example'],
     method: 'relay.remove',
+  },
+  'wallet request pay': {
+    args: (files) => [
+      'wallet',
+      'request',
+      'pay',
+      '--request-file',
+      files.request,
+      '--amount-sats',
+      '1',
+      '--confirm',
+    ],
+    method: 'wallet.send',
   },
   'wallet request create': {
     args: () => ['wallet', 'request', 'create'],
@@ -662,6 +686,7 @@ test('every funds command refuses excess positional arguments', async () => {
     'market fund resume',
     'market create',
     'market creation-resume',
+    'wallet request pay',
     'wallet request create',
     'wallet request status',
     'wallet request recover',

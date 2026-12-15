@@ -127,8 +127,8 @@ async function handleIncomingDM(
     usePaymentRequestInbox
       .getState()
       .markReceived(payload.id, received.amountSubunits, received.baseAsset, scopeId);
-  } catch (e) {
-    console.warn("[nip17-listener] failed to redeem payment payload:", (e as Error).message);
+  } catch {
+    console.warn("[nip17-listener] failed to redeem payment payload");
   } finally {
     _processingEvents.delete(dedupKey);
   }

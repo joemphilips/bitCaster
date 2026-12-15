@@ -257,6 +257,18 @@ describe("nip17-listener", () => {
     expect(mocks.markReceivedSpy).not.toHaveBeenCalled();
   });
 
+  it("does not log private redemption errors", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      mocks.ingressReceiveCashuToken.mockRejectedValueOnce(new Error("private-marker"));
+      await __handleIncomingDMForTests(payload("req-1", "http://mint.example", "private-marker"));
+      expect(mocks.ingressReceiveCashuToken).toHaveBeenCalledOnce();
+      expect(JSON.stringify(warn.mock.calls).includes("private-marker")).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("dedups repeated DMs carrying the same payment payload", async () => {
     mocks.walletState.mints = [{ url: "http://mint.example" }];
 

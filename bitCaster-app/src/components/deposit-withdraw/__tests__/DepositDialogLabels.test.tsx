@@ -60,6 +60,23 @@ describe("deposit and withdrawal dialog labels", () => {
     expectEveryButtonNamed();
   });
 
+  it("shows the exact request amount, unit and mint before payment and locks a fixed amount", () => {
+    const pay = vi.fn();
+    render(
+      <DepositWithdraw
+        {...viewProps("send-ecash", "withdraw")}
+        requestPayment={{ amountMsat: 1001, mintUrl: MINT.url, fixed: true, published: false }}
+        onSendEcash={pay}
+      />,
+    );
+    expect(screen.getByText("1001 msat")).toBeVisible();
+    expect(screen.getByText(MINT.url)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "1" })).toBeNull();
+    expect(pay).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "支払う" }));
+    expect(pay).toHaveBeenCalledOnce();
+  });
+
   it("closes the method chooser from a named control and has no inactive expand control", () => {
     const onClose = vi.fn();
     render(<DepositWithdraw {...viewProps("chooser")} onClose={onClose} />);

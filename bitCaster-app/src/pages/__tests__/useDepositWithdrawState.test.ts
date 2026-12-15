@@ -12,7 +12,22 @@ import {
   browserWalletIdFromMnemonic,
   setActiveBrowserWalletProfile,
 } from "@/lib/browserWalletProfile";
-import { MintOperationError, NetworkError } from "@cashu/cashu-ts";
+import {
+  encodeNip17PaymentRequestNprofile,
+  decryptNip17PaymentRequestMessage,
+} from "@bitcaster/client-sdk/nip17PaymentRequest";
+import {
+  createAmountlessCashuPaymentRequest,
+  derivePaymentRequestReceiveKeyPair,
+} from "@bitcaster/client-sdk/paymentRequest";
+import { WalletUserError } from "@/lib/walletOperationError";
+import {
+  Amount,
+  getEncodedTokenV4,
+  PaymentRequest,
+  MintOperationError,
+  NetworkError,
+} from "@cashu/cashu-ts";
 import type { MintPaymentLimits } from "@bitcaster/client-sdk/mintPaymentLimits";
 import {
   DurableWalletMeltForeignQuoteError,
@@ -56,6 +71,7 @@ vi.mock("@/lib/browserDurableBolt11MintQuote", () => ({
 }));
 
 vi.mock("@/lib/walletOps", () => ({
+  isLocalDevelopmentOrigin: () => true,
   ingressReceiveCashuToken: vi.fn().mockResolvedValue({
     added: false,
     mintUrl: "http://localhost:8085",
@@ -1016,6 +1032,148 @@ describe("useDepositWithdrawState", () => {
     });
   });
 
+  describe("pay a Cashu request", () => {
+    const mintUrl = "http://localhost:8085";
+    const receiver = derivePaymentRequestReceiveKeyPair(new Uint8Array(64).fill(2));
+    const keysetId = "01" + "11".repeat(32);
+    const encoded = createAmountlessCashuPaymentRequest({
+      id: "private-request",
+      mintUrl,
+      nprofile: encodeNip17PaymentRequestNprofile(receiver.publicKey, ["wss://relay.example"]),
+    }).encoded;
+    afterEach(() => vi.unstubAllGlobals());
+    it("scans an amountless request, resets stale input, sends once and records pending Activity without displaying a token", async () => {
+      const token = getEncodedTokenV4({
+        mint: mintUrl,
+        unit: "msat",
+        proofs: [
+          {
+            id: keysetId,
+            C: "02" + "22".repeat(32),
+            amount: Amount.from(50000),
+            secret: "private-proof",
+          },
+        ],
+      });
+      executeBrowserBearerWithdrawal.mockResolvedValueOnce({
+        ...bearerTransfer(),
+        token: { encodedToken: token, proofs: [{ id: keysetId }] },
+      });
+      const publish = vi.fn();
+      vi.stubGlobal(
+        "WebSocket",
+        class {
+          onopen?: () => void;
+          onmessage?: (message: { data: string }) => void;
+          constructor() {
+            queueMicrotask(() => this.onopen?.());
+          }
+          send(frame: string) {
+            const dm = decryptNip17PaymentRequestMessage({
+              wrap: JSON.parse(frame)[1],
+              privateKey: receiver.privateKey,
+            });
+            publish(JSON.parse(dm!.content).proofs[0].id);
+            this.onmessage?.({ data: JSON.stringify(["OK", JSON.parse(frame)[1].id, true, ""]) });
+          }
+          close() {}
+        },
+      );
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => {
+        result.current.onSelectMethod("ecash");
+        result.current.onNumpadPress("9");
+      });
+      await act(async () => result.current.onScanResult(encoded));
+      expect(result.current.requestPayment?.amountMsat).toBe(0);
+      await act(async () => result.current.onSendEcash());
+      expect(executeBrowserBearerWithdrawal).not.toHaveBeenCalled();
+      act(() => {
+        result.current.onNumpadPress("5");
+        result.current.onNumpadPress("0");
+      });
+      expect(result.current.requestPayment?.amountMsat).toBe(50000);
+      await act(async () => {
+        await Promise.all([result.current.onSendEcash(), result.current.onSendEcash()]);
+      });
+      expect(executeBrowserBearerWithdrawal).toHaveBeenCalledExactlyOnceWith({
+        mintUrl,
+        amountMsat: 50000,
+      });
+      expect(publish).toHaveBeenCalledWith(keysetId);
+      expect(result.current.requestPayment?.published).toBe(true);
+      expect(result.current.ecashToken).toBeNull();
+      expect(useActivityLogStore.getState().items).toEqual([
+        expect.objectContaining({ type: "withdrawal", amountSubunits: 50000, status: "pending" }),
+      ]);
+    });
+    it("pastes a fixed request and surfaces the existing F3 refusal without publishing", async () => {
+      const request = PaymentRequest.fromEncodedRequest(encoded);
+      request.amount = Amount.from(1001);
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { readText: async () => request.toEncodedRequest() },
+      });
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => result.current.onSelectMethod("ecash"));
+      await act(async () => result.current.onPaste());
+      expect(result.current.requestPayment).toMatchObject({
+        amountMsat: 1001,
+        mintUrl,
+        fixed: true,
+      });
+      expect(executeBrowserBearerWithdrawal).not.toHaveBeenCalled();
+      executeBrowserBearerWithdrawal.mockRejectedValueOnce(
+        new WalletUserError("wallet.usedInAnotherBrowser"),
+      );
+      await act(async () => result.current.onSendEcash());
+      expect(executeBrowserBearerWithdrawal).toHaveBeenCalledExactlyOnceWith({
+        mintUrl,
+        amountMsat: 1001,
+      });
+      expect(result.current.error).toMatch(/another browser|usedInAnotherBrowser/i);
+      expect(result.current.ecashToken).toBeNull();
+    });
+    it("returns to the existing pending token instead of paying with it", async () => {
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => result.current.onSelectMethod("ecash"));
+      await act(async () => result.current.onScanResult(encoded));
+      act(() => result.current.onNumpadPress("1"));
+      resumeBrowserBearerWithdrawal.mockResolvedValueOnce(bearerTransfer());
+      executeBrowserBearerWithdrawal.mockRejectedValueOnce(
+        new WalletUserError("wallet.previousTokenPending"),
+      );
+      await act(async () => result.current.onSendEcash());
+      expect(result.current.requestPayment).toBeNull();
+      expect(result.current.amountSats).toBe(0);
+      expect(result.current.bearerWithdrawal?.deliveryState).toBe("delivery-pending");
+      expect(result.current.ecashToken).toBeNull();
+    });
+
+    it("blocks a second payment after an uncertain delivery", async () => {
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      await act(async () => result.current.onScanResult(encoded));
+      act(() => result.current.onNumpadPress("1"));
+      // The reduced fixture has an unreadable encoded token after admission.
+      await act(async () => result.current.onSendEcash());
+      expect(result.current.error).toMatch(/delivery unconfirmed/i);
+      expect(result.current.error).not.toMatch(/cashuA|private-request/);
+      await act(async () => result.current.onSendEcash());
+      expect(executeBrowserBearerWithdrawal).toHaveBeenCalledOnce();
+      expect(useActivityLogStore.getState().items[0]?.status).toBe("pending");
+    });
+
+    it("refuses a different mint before any withdrawal", async () => {
+      const request = PaymentRequest.fromEncodedRequest(encoded);
+      request.mints = ["https://foreign.example"];
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      await act(async () => result.current.onScanResult(request.toEncodedRequest()));
+      expect(result.current.error).toMatch(/mint/i);
+      expect(result.current.requestPayment).toBeNull();
+      expect(executeBrowserBearerWithdrawal).not.toHaveBeenCalled();
+    });
+  });
+
   describe("msat withdrawal with sats display", () => {
     it.each([
       ["50", 50_000],
@@ -1094,6 +1252,25 @@ describe("useDepositWithdrawState", () => {
 
       expect(executeBrowserBearerWithdrawal).toHaveBeenCalledOnce();
       expect(result.current.currentView).toBe("token-display");
+    });
+
+    it("keeps Activity persistence errors private", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const record = vi
+        .spyOn(useActivityLogStore.getState(), "recordWithdrawal")
+        .mockImplementationOnce(() => {
+          throw new Error("private-marker");
+        });
+      try {
+        const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+        act(() => result.current.onNumpadPress("5"));
+        await act(async () => result.current.onSendEcash());
+        expect(record).toHaveBeenCalledOnce();
+        expect(warn.mock.calls.some((call) => call.length > 1)).toBe(false);
+      } finally {
+        warn.mockRestore();
+        record.mockRestore();
+      }
     });
 
     it("records one Activity row for a sent token and updates it when spent", async () => {

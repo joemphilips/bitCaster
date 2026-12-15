@@ -115,6 +115,7 @@ test('actual default send commits counter inputs journal and transfer before min
       assert.equal(committed.counters[0], before.counters[0]! + 2)
     }
     const sent = await f.send()
+    assert.match(sent.keysetIds[0]!, /^01[0-9a-f]{64}$/)
     const committed = await rows(f.directory)
     const swaps = f.counts.swaps
     assert.deepEqual(await f.send(), sent)
