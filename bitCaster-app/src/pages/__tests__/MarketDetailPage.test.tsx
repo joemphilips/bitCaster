@@ -110,6 +110,7 @@ const mocks = vi.hoisted(() => ({
   },
   commentHandlers: [] as Array<(message: { conditionId: string; eventOrder: string }) => void>,
   rejoinHandlers: [] as Array<() => void>,
+  reconnectHandlers: new Set<() => void>(),
   confirmedTradeHandlers: [] as Array<
     (message: { conditionId: string; latestConfirmedTrade: LatestConfirmedTrade }) => void
   >,
@@ -316,6 +317,10 @@ vi.mock("@/lib/marketHub", async () => ({
     };
   }),
   onMarketResyncRequired: vi.fn(() => vi.fn()),
+  onMarketHubReconnected: (handler: () => void) => {
+    mocks.reconnectHandlers.add(handler);
+    return () => mocks.reconnectHandlers.delete(handler);
+  },
   onMarketRejoined: vi.fn((_marketId, handler) => {
     mocks.rejoinHandlers.push(handler);
     return () => {
@@ -1638,6 +1643,69 @@ describe("MarketDetailPage live market status", () => {
     expect(screen.queryByTestId("fok-preview-subsidy")).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId("trade-tab-liquidity"));
     expect(screen.getByTestId("trade-tab-liquidity")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it.each([false, true])(
+    "uses one snapshot per route and repairs only missing depth (missing=%s)",
+    async (missing) => {
+      vi.mocked(fetchMarketDetail).mockResolvedValue(yesNoMarket());
+      vi.mocked(fetchOrderBook).mockResolvedValue(emptyBook);
+      const sendBook = async (marketId: string) => {
+        mocks.orderBookHandlers.get(marketId)!({
+          marketId,
+          bids: [],
+          asks: [{ price: 400, amount: 100 }],
+          spread: null,
+        });
+      };
+      vi.mocked(joinMarket)
+        .mockImplementationOnce(sendBook)
+        .mockImplementationOnce(missing ? async () => {} : sendBook);
+      await act(async () => {
+        render(<MarketDetailPage />);
+      });
+      expect(screen.getAllByTestId("order-book-ask-row").length).toBeGreaterThan(0);
+      expect(fetchMarketDetail).toHaveBeenCalledOnce();
+      expect(vi.mocked(joinMarket).mock.calls.flat()).toEqual([
+        "condition-yesno-Yes",
+        "condition-yesno-No",
+      ]);
+      expect(vi.mocked(fetchOrderBook).mock.calls.map(([id]) => id)).toEqual(
+        missing ? ["condition-yesno-No"] : [],
+      );
+      vi.mocked(fetchOrderBook).mockClear();
+      vi.useFakeTimers();
+      try {
+        await act(async () => {
+          mocks.reconnectHandlers.forEach((handler) => handler());
+          if (!missing) await sendBook("condition-yesno-Yes");
+          await sendBook("condition-yesno-No");
+          mocks.rejoinHandlers.forEach((handler) => handler());
+          await vi.advanceTimersByTimeAsync(500);
+        });
+        expect(fetchMarketDetail).toHaveBeenCalledTimes(2);
+        expect(vi.mocked(fetchOrderBook).mock.calls.map(([id]) => id)).toEqual(
+          missing ? ["condition-yesno-Yes"] : [],
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("does not reread closed books when the joins also report the closed state", async () => {
+    vi.mocked(fetchMarketDetail).mockResolvedValue(yesNoMarket({ state: "closed" }));
+    vi.mocked(fetchOrderBook).mockResolvedValue(emptyBook);
+    const joinClosed = async (marketId: string) => {
+      mocks.orderBookHandlers.get(marketId)!({ marketId, bids: [], asks: [], spread: null });
+      mocks.liveStatusHandlers.at(-1)!({ conditionId: "condition-yesno", state: "closed" });
+    };
+    vi.mocked(joinMarket).mockImplementationOnce(joinClosed).mockImplementationOnce(joinClosed);
+    await act(async () => {
+      render(<MarketDetailPage />);
+    });
+    expect(joinMarket).toHaveBeenCalledTimes(2);
+    expect(fetchOrderBook).not.toHaveBeenCalled();
   });
 
   it("does not call a market empty when its route book requests fail", async () => {
@@ -4956,6 +5024,31 @@ describe("MarketDetailPage live market status", () => {
     );
     expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
   });
+
+  it.each(["yes", "no"])(
+    "reads only Bob's public book for categorical %s preflight",
+    async (side) => {
+      mocks.walletState.setupComplete = true;
+      mocks.walletState.activeMintUrl = "https://mint.example";
+      mocks.settingsState.nostrSignerMode = "nsec";
+      const market = categoricalMarket();
+      mocks.routeParams.id = market.id;
+      vi.mocked(fetchMarketDetail).mockResolvedValue(market);
+      vi.mocked(fetchOrderBook).mockResolvedValue(askBook(400));
+      mockAcceptedOrder();
+      render(<MarketDetailPage />);
+      fireEvent.click(await screen.findByTestId(`buy-${side}-Bob`));
+      fireEvent.change(screen.getByTestId("trade-amount-input"), { target: { value: "1" } });
+      await screen.findByTestId("fok-preview-ready");
+      await waitFor(() => expect(screen.getByTestId("trade-confirm")).toBeEnabled());
+      fireEvent.click(screen.getByTestId("trade-confirm"));
+      await waitFor(() => expect(submitBrowserCtfRangeOrder).toHaveBeenCalledOnce());
+      const reads = vi
+        .mocked(fetchOrderBook)
+        .mock.calls.filter(([, , options]) => options?.retryRefreshing === false);
+      expect(reads.map(([id]) => id)).toEqual(["condition-1-Bob"]);
+    },
+  );
 
   it("does not wait for a refreshing order book before submission", async () => {
     mocks.walletState.setupComplete = true;
