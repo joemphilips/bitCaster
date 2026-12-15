@@ -882,7 +882,7 @@ export interface paths {
         };
         /**
          * Read one authenticated durable Cashu delivery status
-         * @description Stable Problem Details codes apply to the documented application branches. Route constraints, framework binding, authentication, rate limits, and Score-specific failures can use other bodies. A request failure does not prove that no value was received. Preserve the original delivery identity.
+         * @description After a market funding credit, the engine requests a refresh for the delivery owner with ResyncRequired on the authenticated order hub. Read the pending delivery once on connection, reconnection or refresh. Only a matching credited status confirms completion. Stable Problem Details codes apply to the documented application branches. Route constraints, framework binding, authentication, rate limits, and Score-specific failures can use other bodies. A request failure does not prove that no value was received. Preserve the original delivery identity.
          */
         get: operations["getDurableCashuDeliveryStatus"];
         put?: never;

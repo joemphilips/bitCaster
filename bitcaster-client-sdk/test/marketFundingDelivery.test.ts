@@ -231,6 +231,32 @@ function fundingPorts(overrides: Partial<MarketFundingDeliveryPorts> = {}) {
   return { ports, calls }
 }
 
+test('a funding refresh only reads the stored delivery and verifies its credit', async () => {
+  let reads = 0
+  const { ports, calls } = fundingPorts({
+    readTransfer: async () => fundingTransfer(),
+    getDurableRecipientDeliveryStatus: async (id) => {
+      assert.equal(id, input.deliveryId)
+      reads++
+      if (reads === 1) return null
+      if (reads === 2) return fundingStatus('99999999-9999-4999-8999-999999999999')
+      return fundingStatus()
+    },
+  })
+  const refresh = () =>
+    executeMarketFundingDelivery({
+      funding,
+      attempt: { kind: 'refresh', transferId: input.deliveryId },
+      ports,
+    })
+  assert.equal((await refresh()).progress, 'pending')
+  await assert.rejects(refresh(), /conflicts/)
+  assert.equal(calls.acknowledged, 0)
+  assert.equal((await refresh()).progress, 'credited')
+  assert.equal(reads, 3)
+  assert.deepEqual(calls, { prepared: 0, acknowledged: 1, submitted: 0, creditedChecks: 0 })
+})
+
 test('funding runner prepares and acknowledges a fresh explicit payment', async () => {
   const { ports, calls } = fundingPorts()
   const result = await executeMarketFundingDelivery({

@@ -6,6 +6,7 @@ import {
   BrowserMarketFundingInsufficientBalanceError,
   executeBrowserMarketFundingDelivery,
   readBrowserMarketFundingHeadId,
+  type BrowserMarketFundingDeliveryAttempt,
   type BrowserMarketFundingDeliveryResult,
   type MarketFundingDeliveryProgress,
 } from "@/lib/browserMarketFundingDelivery";
@@ -16,6 +17,7 @@ import { useSettingsStore } from "@/stores/settings";
 import { useBalance, useWalletStore } from "@/stores/wallet";
 import type { MarketBaseAsset } from "@/types/market-creation";
 import { assertNever } from "@/lib/enumDiscipline";
+import { useOrderHub } from "@/hooks/useOrderHub";
 import { useErrorAfterBlur } from "@/hooks/useErrorAfterBlur";
 import {
   defaultCollateralUnit,
@@ -24,14 +26,6 @@ import {
   parseSatsToMsat,
   type MarketDivisibility,
 } from "@bitcaster/client-sdk/marketUnits";
-
-/**
- * The engine finishes an admitted funding payment after a wallet request
- * timeout, but this step has no event for one delivery. As a temporary release
- * tradeoff, resume the stored payment on this bounded schedule, then leave the
- * explicit retry action. A resume submits only the stored token.
- */
-const FUNDING_AUTO_RESUME_DELAYS_MS = [3_000, 6_000, 12_000, 24_000, 45_000, 60_000] as const;
 
 function awaitsFundingResult(progress: MarketFundingDeliveryProgress | null): boolean {
   switch (progress) {
@@ -109,7 +103,8 @@ export function DepositStep({
   const [headTransferId, setHeadTransferId] = useState<string | null>(null);
   const [headReady, setHeadReady] = useState(false);
   const [headReadRevision, setHeadReadRevision] = useState(0);
-  const [autoResumeCount, setAutoResumeCount] = useState(0);
+  const [refreshRequested, setRefreshRequested] = useState(false);
+  const lastResync = useRef<string | null>(null);
   const generation = useRef(0);
   const inFlight = useRef(false);
   // Keep callback identity changes out of receipt restoration after market refreshes.
@@ -160,6 +155,8 @@ export function DepositStep({
           : formatFundingInput(Number(result.transfer.requestedAmount)),
       );
       setDeliveryProgress(result.progress);
+      if (result.submissionFailed) setError(tRef.current("marketCreation.ecashSubmitError"));
+      else if (result.progress !== "pending") setError(null);
       setShowCreditedNotice(showSuccess && result.progress === "credited");
     },
     [],
@@ -173,7 +170,8 @@ export function DepositStep({
     setDeliveryProgress(null);
     setShowCreditedNotice(false);
     setError(null);
-    setAutoResumeCount(0);
+    setRefreshRequested(false);
+    lastResync.current = null;
     inFlight.current = false;
     if (!walletMnemonic.trim() || !accountSubject) {
       setHeadReady(true);
@@ -269,9 +267,10 @@ export function DepositStep({
     walletMnemonic,
   ]);
 
-  const submitMarketFunding = useCallback(async () => {
+  async function submitMarketFunding(statusOnly = false) {
     if (fundingBusy || inFlight.current) return;
     const resuming = headTransferId !== null && deliveryProgress !== "credited";
+    if (statusOnly && !resuming) return;
     // The field shows the amount rule. Confirm stays disabled while the amount breaks it.
     if (!resuming && (fundingAmountMsat === null || fundingAmountRuleError !== null)) return;
     if (!walletMnemonic.trim()) {
@@ -282,24 +281,26 @@ export function DepositStep({
       setError(t("marketCreation.ammFundingWalletRequired"));
       return;
     }
-    setError(null);
+    if (!statusOnly) setError(null);
     if (!headReady) return;
     const current = generation.current;
-    const attempt =
-      headTransferId !== null && deliveryProgress !== "credited"
-        ? { kind: "resume" as const, transferId: headTransferId }
-        : {
-            kind: "begin" as const,
-            expectedPreviousTransferId: headTransferId,
-            newAttemptId: crypto.randomUUID(),
-            requestedAmount: String(fundingAmountMsat),
-          };
+    const attempt: BrowserMarketFundingDeliveryAttempt = resuming
+      ? {
+          kind: statusOnly ? "refresh" : "resume",
+          transferId: headTransferId,
+        }
+      : {
+          kind: "begin",
+          expectedPreviousTransferId: headTransferId,
+          newAttemptId: crypto.randomUUID(),
+          requestedAmount: String(fundingAmountMsat),
+        };
     inFlight.current = true;
     setFundingBusy(true);
     setShowCreditedNotice(false);
     try {
       if (!accountSubject) throw new Error("The active wallet identity is unavailable.");
-      const result = await executeBrowserMarketFundingDelivery({
+      const request = {
         accountSubject,
         conditionId,
         mintUrl: activeMintUrl,
@@ -308,13 +309,17 @@ export function DepositStep({
         outcomeCount,
         attempt,
         availableAmount: balance,
+      };
+      const result = await executeBrowserMarketFundingDelivery(request).catch((err) => {
+        if (!statusOnly || current !== generation.current) throw err;
+        return executeBrowserMarketFundingDelivery(request);
       });
       if (current === generation.current) {
         applyFundingResult(result, true);
         if (result.progress === "credited") onCredited?.();
       }
     } catch (err) {
-      if (current !== generation.current) return;
+      if (current !== generation.current || statusOnly) return;
       if (err instanceof BrowserMarketFundingInsufficientBalanceError) {
         setTopUpStage("modal");
         return;
@@ -326,41 +331,34 @@ export function DepositStep({
         setFundingBusy(false);
       }
     }
-  }, [
-    activeMintUrl,
-    accountSubject,
-    applyFundingResult,
-    headReady,
-    headTransferId,
-    balance,
-    cashuUnit,
-    conditionId,
-    deliveryProgress,
-    divisibility,
-    outcomeCount,
-    fundingAmountMsat,
-    fundingAmountRuleError,
-    fundingBusy,
-    onCredited,
-    onRequireWallet,
-    t,
-    walletMnemonic,
-  ]);
+  }
 
   const submitMarketFundingRef = useRef(submitMarketFunding);
   submitMarketFundingRef.current = submitMarketFunding;
 
+  const watching = headReady && headTransferId !== null && awaitsFundingResult(deliveryProgress);
+  const refresh = () => setRefreshRequested(true);
+  useOrderHub(
+    watching,
+    {
+      // A credit can commit before the pending response or while the hub connects.
+      onConnected: refresh,
+      onReconnected: refresh,
+      onResyncRequired: (token) => {
+        if (lastResync.current === token) return;
+        lastResync.current = token;
+        refresh();
+      },
+    },
+    accountSubject,
+  );
+
+  // Keep one follow-up if a notice races a status read or an explicit retry.
   useEffect(() => {
-    if (!headReady || fundingBusy || headTransferId === null) return undefined;
-    if (!awaitsFundingResult(deliveryProgress)) return undefined;
-    const delay = FUNDING_AUTO_RESUME_DELAYS_MS[autoResumeCount];
-    if (delay === undefined) return undefined;
-    const timer = window.setTimeout(() => {
-      setAutoResumeCount((count) => count + 1);
-      void submitMarketFundingRef.current();
-    }, delay);
-    return () => window.clearTimeout(timer);
-  }, [autoResumeCount, deliveryProgress, fundingBusy, headReady, headTransferId]);
+    if (!refreshRequested || fundingBusy) return;
+    setRefreshRequested(false);
+    if (watching) void submitMarketFundingRef.current(true);
+  }, [refreshRequested, fundingBusy, watching]);
 
   const canSubmitFunding =
     headReady &&
@@ -496,19 +494,14 @@ export function DepositStep({
         <button
           data-testid="confirm-amm-funding"
           type="button"
-          onClick={() => {
-            // An explicit action starts a new bounded automatic resume schedule.
-            setAutoResumeCount(0);
-            void submitMarketFunding();
-          }}
+          onClick={() => void submitMarketFunding()}
           disabled={!canSubmitFunding}
           className="w-full rounded-lg bg-blue-600 px-4 py-3 font-medium text-white transition-colors hover:bg-blue-500 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400 sm:flex-1"
         >
           {fundingBusy ? (
             <span className="inline-flex items-center justify-center gap-2">
               <Loader2 className="h-4 w-4 animate-spin" />
-              {/* Until the head read completes, this step only reads the wallet. */}
-              {headReady ? t("marketCreation.payingFromWallet") : t("common.loading")}
+              {headReady && !watching ? t("marketCreation.payingFromWallet") : t("common.loading")}
             </span>
           ) : deliveryProgress === "pending" || deliveryProgress === "received" ? (
             t("marketCreation.retryWalletPayment")

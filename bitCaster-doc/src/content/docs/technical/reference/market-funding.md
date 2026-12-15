@@ -35,11 +35,14 @@ For an existing market, open its `LIQUIDITY` tab. Follow the payment steps
 with funds from the supported mint. Wait for the app to confirm completion.
 You can make more funding payments later. You do not need to be the creator.
 
-If a payment is still pending, the app resumes the same payment automatically
-for about two and a half minutes. After that, resume the payment in the app.
-After a reload, the app resumes the same payment. A received payment is not yet
-credited to the market. Wait for the app to show that market maker funding is
-complete before you make another explicit funding payment. Do not make a
+After a credit, the engine sends `ResyncRequired` to the delivery owner on
+the authenticated order hub. On this notice, connection or reconnection, the
+app reads the pending delivery once. Only a matching `credited` status confirms
+completion. A notice or a `received` status does not confirm credit.
+
+If the payment stays pending, retry the same payment. A retry or reload
+resumes the stored payment with the same token. Wait for the app to confirm
+completion before you make another funding payment. Do not make a
 second payment only because the first one is taking time. A second payment is
 a separate, non-refundable subsidy.
 

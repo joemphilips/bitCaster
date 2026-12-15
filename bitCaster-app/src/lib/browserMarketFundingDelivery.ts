@@ -8,6 +8,7 @@ import {
   type MarketFundingDeliveryInput,
   type MarketFundingDeliveryProgress,
   type MarketFundingDeliveryResult,
+  type MarketFundingRefreshAttempt,
 } from "@bitcaster/client-sdk/marketFundingDelivery";
 import { deriveDurableRecipientTokenAllowance } from "@bitcaster/client-sdk/durableRecipientDelivery";
 import {
@@ -41,7 +42,9 @@ import { getDurableCashuDeliveryStatus, submitDurableCashuDelivery } from "@/lib
 
 export type { MarketFundingDeliveryProgress };
 export type BrowserMarketFundingDeliveryResult = MarketFundingDeliveryResult;
-export type BrowserMarketFundingDeliveryAttempt = MarketFundingDeliveryAttempt;
+export type BrowserMarketFundingDeliveryAttempt =
+  | MarketFundingDeliveryAttempt
+  | MarketFundingRefreshAttempt;
 
 export type BrowserMarketFundingDeliveryInput = Omit<
   MarketFundingDeliveryInput,
@@ -102,7 +105,7 @@ export async function readBrowserMarketFundingHeadId(
   return head.transferId;
 }
 
-/** Prepare or resume one durable outgoing transfer, then submit its stored token. */
+/** Prepare or resume a payment, or check its status without submitting the token. */
 export async function executeBrowserMarketFundingDelivery(
   input: BrowserMarketFundingDeliveryInput,
 ): Promise<BrowserMarketFundingDeliveryResult> {

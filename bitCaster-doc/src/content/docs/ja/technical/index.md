@@ -924,6 +924,8 @@ SignalR の `MarketCommentsChanged { conditionId, eventOrder }` は、
 market hub の `{ token, conditionId }` は、購読中の該当 condition の再取得を要求します。
 `conditionId` が `null` の場合は、現在購読中のすべての condition が対象です。
 認証済み order hub の `{ token }` は、現在のユーザーの処理中の注文状態を再取得します。
+マーケットへの資金提供が反映されたときも、order hub は支払者に `ResyncRequired` を送信し、
+クライアントは保留中の支払いの状態を再取得します。
 token は小文字の16進数32文字です。イベント位置ではなく、不透明な再取得識別子として扱います。
 condition ID は小文字の16進数64文字です。不正な通知は拒否してください。
 

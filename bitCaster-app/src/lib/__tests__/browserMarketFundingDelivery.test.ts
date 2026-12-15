@@ -180,6 +180,34 @@ describe("browser market funding delivery", () => {
     expect(acknowledgeBrowserDurableOutgoingCashuRecipient).toHaveBeenCalledOnce();
   });
 
+  it("retains a failed POST when the follow-up read finds a pending delivery", async () => {
+    const result = await reconcileBrowserMarketFundingDelivery({
+      transfer: transfer(),
+      metadata: input,
+      readStatus: vi.fn().mockResolvedValue(status("pending")),
+      submit: vi.fn().mockRejectedValue(new Error("cashu-delivery-recipient-unavailable")),
+      context: context(),
+    });
+    expect(result).toMatchObject({ progress: "pending", submissionFailed: true });
+  });
+
+  it("refreshes pending funding once without submitting the token", async () => {
+    captureBrowserMintPersistenceContext.mockReturnValue({
+      ...context(),
+      activeMintUrl: input.mintUrl,
+    });
+    readBrowserDurableOutgoingCashuTransfer.mockResolvedValue(transfer());
+    getDurableCashuDeliveryStatus.mockResolvedValue(status("pending"));
+    const result = await executeBrowserMarketFundingDelivery({
+      ...common,
+      attempt: { kind: "refresh", transferId: input.deliveryId },
+    });
+    expect(result.progress).toBe("pending");
+    expect(getDurableCashuDeliveryStatus).toHaveBeenCalledExactlyOnceWith(input.deliveryId);
+    expect(submitDurableCashuDelivery).not.toHaveBeenCalled();
+    expect(acknowledgeBrowserDurableOutgoingCashuRecipient).not.toHaveBeenCalled();
+  });
+
   it("reads the exact captured funding head scope", async () => {
     captureBrowserMintPersistenceContext.mockReturnValue({
       activeMintUrl: input.mintUrl,

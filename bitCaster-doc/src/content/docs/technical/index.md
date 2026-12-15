@@ -924,6 +924,8 @@ Both hubs can send `ResyncRequired` when display updates need repair. On the
 market hub, `{ token, conditionId }` refreshes the subscribed condition.
 A `null` condition means all currently subscribed conditions. On the authenticated
 order hub, `{ token }` refreshes the current user's pending order status.
+After a market funding credit, the order hub also sends `ResyncRequired` to
+the delivery owner so the client reads the pending delivery status.
 The token is 32 lowercase hexadecimal characters. Treat it as an opaque refresh
 identifier, not an event position. A condition ID is 64 lowercase hexadecimal
 characters. Reject malformed controls.

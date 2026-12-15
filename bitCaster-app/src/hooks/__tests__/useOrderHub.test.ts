@@ -91,6 +91,7 @@ describe("useOrderHub", () => {
   });
 
   it("retries an initial connection failure", async () => {
+    const onConnected = vi.fn();
     const connection = makeConnection();
     connection.start
       .mockRejectedValueOnce(new Error("temporarily unavailable"))
@@ -99,9 +100,10 @@ describe("useOrderHub", () => {
       });
     connections.push(connection);
 
-    renderHook(() => useOrderHub(true, {}));
+    renderHook(() => useOrderHub(true, { onConnected }));
 
     await waitFor(() => expect(connection.start).toHaveBeenCalledTimes(2));
+    expect(onConnected).toHaveBeenCalledOnce();
     expect(connection.state).toBe(connectedState);
   });
 
