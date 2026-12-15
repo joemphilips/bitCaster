@@ -262,34 +262,53 @@ describe("Settings wallet seed backup visibility", () => {
     expect(screen.queryByRole("button", { name: /replace wallet/i })).not.toBeInTheDocument();
   });
 
-  it("confirms the wallet backup only with Done after the seed is shown", () => {
-    const onConfirmWalletBackup = vi.fn();
-    render(
-      <Settings
-        activeCategory="cashu"
-        settings={settingsState()}
-        seedPhrase={walletSeedPhrase}
-        walletBackupState="needs_backup"
-        onConfirmWalletBackup={onConfirmWalletBackup}
-      />,
-    );
+  it.each([
+    ["cashu", /view seed phrase/i, "Wallet seed phrase backup"],
+    ["nostr", /view nsec/i, "Nostr private-key backup"],
+  ] as const)(
+    "confirms the written backup in %s only with I wrote it down",
+    (category, view, title) => {
+      const onConfirmWalletBackup = vi.fn();
+      const onConfirmSignerBackup = vi.fn();
+      render(
+        <Settings
+          activeCategory={category}
+          settings={settingsState({
+            signerMode: "nsec",
+            signerSource: "implicit-generated",
+            signerBackupState: "needs_backup",
+            canRevealLocalNsec: true,
+          })}
+          seedPhrase={walletSeedPhrase}
+          walletBackupState="needs_backup"
+          localNsecSecret="nsec-test-placeholder"
+          onConfirmWalletBackup={onConfirmWalletBackup}
+          onConfirmSignerBackup={onConfirmSignerBackup}
+        />,
+      );
 
-    fireEvent.click(screen.getByRole("button", { name: /view seed phrase/i }));
+      fireEvent.click(screen.getByRole("button", { name: view }));
+      expect(screen.getByRole("heading", { name: title })).toBeVisible();
+      // The user cannot have written down a secret that was never shown or copied.
+      expect(screen.getByRole("button", { name: "I wrote it down" })).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "Show" }));
+      if (category === "cashu") {
+        expect(screen.getAllByText("abandon", { selector: "span" })).toHaveLength(11);
+        expect(screen.getByText("about", { selector: "span" })).toBeInTheDocument();
+      }
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(screen.queryByRole("heading", { name: title })).not.toBeInTheDocument();
+      expect(onConfirmWalletBackup).not.toHaveBeenCalled();
+      expect(onConfirmSignerBackup).not.toHaveBeenCalled();
 
-    expect(screen.getByRole("heading", { name: "Wallet seed phrase backup" })).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(onConfirmWalletBackup).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: /view seed phrase/i }));
-    fireEvent.click(screen.getByRole("button", { name: "Show" }));
-
-    expect(onConfirmWalletBackup).not.toHaveBeenCalled();
-    expect(screen.getAllByText("abandon", { selector: "span" })).toHaveLength(11);
-    expect(screen.getByText("about", { selector: "span" })).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    expect(onConfirmWalletBackup).toHaveBeenCalledOnce();
-  });
+      fireEvent.click(screen.getByRole("button", { name: view }));
+      fireEvent.click(screen.getByRole("button", { name: "Show" }));
+      fireEvent.click(screen.getByRole("button", { name: "I wrote it down" }));
+      expect(screen.queryByRole("heading", { name: title })).not.toBeInTheDocument();
+      expect(onConfirmWalletBackup).toHaveBeenCalledTimes(category === "cashu" ? 1 : 0);
+      expect(onConfirmSignerBackup).toHaveBeenCalledTimes(category === "nostr" ? 1 : 0);
+    },
+  );
 
   it("hides the open seed modal when the wallet disappears", () => {
     const { rerender } = render(

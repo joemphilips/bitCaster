@@ -110,11 +110,11 @@ async function finishRevealAndDismiss(expectedNsec: string) {
   expect(revealedSecret !== null).toBe(true);
   expect(revealedSecret?.textContent === expectedNsec).toBe(true);
 
-  const doneButton = [...document.querySelectorAll("button")].find(
-    (button) => button.textContent?.trim() === "Done",
+  const wroteButton = [...document.querySelectorAll("button")].find(
+    (button) => button.textContent?.trim() === "I wrote it down",
   );
-  expect(doneButton !== undefined).toBe(true);
-  if (doneButton) fireEvent.click(doneButton);
+  expect(wroteButton !== undefined).toBe(true);
+  if (wroteButton) fireEvent.click(wroteButton);
   expect(document.querySelector("[data-testid='generated-nsec-value']") === null).toBe(true);
   expectNoSecretText();
   const viewButton = [...document.querySelectorAll("button")].find((button) =>
@@ -277,7 +277,16 @@ describe("SettingsPage local Nostr-key backup", () => {
   });
 
   it.each([
-    ["en", "Log out", LOGOUT_DIALOG, "Back up key", "Nostr private-key backup", "Show", "Done"],
+    [
+      "en",
+      "Log out",
+      LOGOUT_DIALOG,
+      "Back up key",
+      "Nostr private-key backup",
+      "Show",
+      "Close",
+      "I wrote it down",
+    ],
     [
       "ja",
       "ログアウト",
@@ -285,11 +294,12 @@ describe("SettingsPage local Nostr-key backup", () => {
       "鍵をバックアップ",
       "Nostr秘密鍵をバックアップ",
       "表示",
-      "完了",
+      "閉じる",
+      "書き留めました",
     ],
   ])(
     "opens written key backup before allowing logout in %s",
-    async (language, logout, title, backup, warning, reveal, done) => {
+    async (language, logout, title, backup, warning, reveal, close, wrote) => {
       await i18n.changeLanguage(language);
       const mnemonic = bip39.generate().join(" ");
       useWalletStore.setState({ mnemonic, walletBackupState: "confirmed" });
@@ -299,16 +309,23 @@ describe("SettingsPage local Nostr-key backup", () => {
           <SettingsPage />
         </MemoryRouter>,
       );
-      fireEvent.click(await screen.findByRole("button", { name: logout }));
-      const dialog = await screen.findByRole("dialog", { name: title });
-      expect(within(dialog).queryByRole("button", { name: logout })).toBeNull();
-      fireEvent.click(within(dialog).getByRole("button", { name: backup }));
-      const written = await screen.findByRole("dialog", { name: warning });
-      expectNoSecretText();
+      const openWrittenBackup = async () => {
+        fireEvent.click(await screen.findByRole("button", { name: logout }));
+        const dialog = await screen.findByRole("dialog", { name: title });
+        expect(within(dialog).queryByRole("button", { name: logout })).toBeNull();
+        fireEvent.click(within(dialog).getByRole("button", { name: backup }));
+        const written = await screen.findByRole("dialog", { name: warning });
+        expectNoSecretText();
+        expect(useSettingsStore.getState().signerBackupState).toBe("needs_backup");
+        fireEvent.click(within(written).getByRole("button", { name: reveal }));
+        expect(screen.getByTestId("generated-nsec-value").textContent === secret).toBe(true);
+        return written;
+      };
+      // Close only closes the dialog. The logout guard stays.
+      fireEvent.click(within(await openWrittenBackup()).getByRole("button", { name: close }));
+      expect(screen.queryByRole("dialog", { name: warning })).toBeNull();
       expect(useSettingsStore.getState().signerBackupState).toBe("needs_backup");
-      fireEvent.click(within(written).getByRole("button", { name: reveal }));
-      expect(screen.getByTestId("generated-nsec-value").textContent === secret).toBe(true);
-      fireEvent.click(within(written).getByRole("button", { name: done }));
+      fireEvent.click(within(await openWrittenBackup()).getByRole("button", { name: wrote }));
       expect(useSettingsStore.getState().signerBackupState).toBe("confirmed");
       fireEvent.click(screen.getByRole("button", { name: logout }));
       await act(() => until(useSettingsStore, (state) => state.nostrSignerMode === "none"));

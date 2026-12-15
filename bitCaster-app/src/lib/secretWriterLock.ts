@@ -20,7 +20,7 @@ export class SecretWriterLockUnavailableError extends SecretWriterLockError {
   }
 }
 
-/** Another tab held the lock for longer than the wait. */
+/** Another tab held the lock for longer than the wait, or creates a passkey now. */
 export class SecretWriterLockBusyError extends SecretWriterLockError {
   constructor() {
     super(i18n.t("auth.secretLockBusy"));

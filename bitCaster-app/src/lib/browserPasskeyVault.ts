@@ -13,6 +13,7 @@ import * as bip39 from "./bip39";
 import { PasskeyActionError, PasskeyCeremonyError } from "./browserPasskey";
 import {
   readPasskeyRecord,
+  reservePasskeyEnrollment,
   writePasskeyRecord,
   type PasskeyDeviceRecord,
   type PasskeyPendingRecord,
@@ -22,7 +23,7 @@ import { browserPasskeyRuntime, type PasskeyRuntime } from "./browserPasskeyRunt
 import { browserWalletIdFromMnemonic } from "./browserWalletProfile";
 import { resolveNsecIdentity } from "./nsecIdentity";
 import { reloadStoredIdentity, type preparePasskeyAccount } from "./identityOps";
-import { withSecretWriterLock } from "./secretWriterLock";
+import { SecretWriterLockBusyError, withSecretWriterLock } from "./secretWriterLock";
 
 export type PasskeySecret = "nostr-key" | "seed";
 
@@ -192,18 +193,26 @@ export async function startPasskeyEnrollment(
   const shown = account ?? passkeyShownSecrets();
   const device = passkeyDeviceSecrets(shown);
   if (!device.walletId) throw new PasskeyActionError("no-secret");
-  const record = readPasskeyRecord();
-  if (record.pending) throw new PasskeyActionError("changed");
+  if (readPasskeyRecord().pending) throw new PasskeyActionError("changed");
   const now = runtime.store.nowMs?.() ?? Date.now();
   const label = passkeyUserName(device, now);
   const secrets = snapshotSecrets(shown);
+  let release: (() => void) | undefined;
   try {
+    // Another tab that creates a passkey now would replace this one at the provider.
+    const reservation = reservePasskeyEnrollment(now);
+    if (reservation === null) throw new SecretWriterLockBusyError();
+    release = reservation.release;
+    // Read again: a tab that released just before this reservation can have saved a passkey.
+    const record = readPasskeyRecord();
+    if (record.pending) throw new PasskeyActionError("changed");
     const registration = runtime.ceremonies.create({
       userName: label,
       secrets,
       excludeCredentialIds: record.passkeys
         .filter((entry) => matches(entry, device))
         .map((entry) => hexToBytes(entry.credentialId)),
+      signal: reservation.signal,
     });
     // Start storage work only after create(). Keep the account even when the prompt closes.
     const [created, installed] = await Promise.allSettled([registration, account?.install()]);
@@ -228,6 +237,8 @@ export async function startPasskeyEnrollment(
         await requireShown(shown);
         const current = readPasskeyRecord();
         if (
+          // After the page went away, another tab can have replaced this passkey.
+          reservation.signal.aborted ||
           useWalletStore.getState().pairedPubkey !== pending.nostrPublicKey ||
           current.pending ||
           JSON.stringify(current.passkeys) !== JSON.stringify(record.passkeys)
@@ -245,6 +256,7 @@ export async function startPasskeyEnrollment(
       prfOutput?.fill(0);
     }
   } finally {
+    release?.();
     zeroSecrets(secrets);
   }
 }
