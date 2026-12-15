@@ -44,9 +44,9 @@ export interface PasskeyRestoreView {
 }
 
 /**
- * The plan of the restore rule. The key is absent only with no active signer
- * and no stored key. An active NIP-07 signer stays, and the confirmation asks
- * it for its key.
+ * The plan of the restore rule. It restores the key only with no authorized
+ * signer and no stored key. A stored NIP-07 mode is no authorization. An
+ * authorized NIP-07 signer stays, and the confirmation asks it for its key.
  */
 interface RestorePlan {
   readonly restoresKey: boolean;
@@ -161,10 +161,10 @@ export async function readPasskeyRestore(): Promise<PendingPasskeyRestore> {
 }
 
 /**
- * Restore step 3, after the user confirms. A NIP-07 signer gives its key
- * before the lock. Under the lock, the stored secrets must still be the
- * secrets of the preview. Then the key, the seed, and the device record are
- * written with no await between them. The signer installs after the lock.
+ * Restore step 3, after the user confirms. An authorized NIP-07 signer gives
+ * its key before the lock. Under the lock, the stored secrets must still be
+ * the secrets of the preview. Then the seed, the device record, and the key
+ * are written with no await between them. The signer installs after the lock.
  */
 export async function applyPasskeyRestore(
   pending: PendingPasskeyRestore,
@@ -199,7 +199,7 @@ function previewWalletId(mnemonic: string): string {
 /**
  * ADR-017 restore rule: each snapshot secret is absent on this device or equal
  * to it, or the whole restore refuses with `device-secret`. `extensionKey` is
- * the key of an active NIP-07 signer, or null while it is not known.
+ * the key of an authorized NIP-07 signer, or null while it is not known.
  */
 function passkeyDeviceKey(shown: PasskeyShownSecrets) {
   return resolveNsecIdentity(shown.nsecSecret)?.publicKey ?? shown.extensionKey;
@@ -211,16 +211,17 @@ function restorePlan(
 ): RestorePlan {
   const paired = useWalletStore.getState().pairedPubkey;
   const active = useSettingsStore.getState().signerPublicKey;
-  const asksExtension = shown.nostrSignerMode === "nip07";
+  // Only an extension that gave its key at this page load is a signer.
+  const asksExtension = !!shown.extensionKey;
   if (
     (paired && paired !== snapshot.publicKey) ||
     (active && active !== snapshot.publicKey) ||
     (extensionKey && extensionKey !== snapshot.publicKey) ||
-    ((shown.nsecSecret !== null || shown.nostrSignerMode === "nsec") &&
+    (shown.nsecSecret !== null &&
       resolveNsecIdentity(shown.nsecSecret)?.publicKey !== snapshot.publicKey)
   )
     throw new PasskeyActionError("device-secret");
-  const restoresKey = shown.nostrSignerMode === "none" && !shown.nsecSecret;
+  const restoresKey = !asksExtension && !shown.nsecSecret;
   const words = shown.mnemonic.trim().split(/\s+/).filter(Boolean).join(" ");
   const restoresSeed = words === "";
   if (!restoresSeed && words !== snapshot.mnemonic) throw new PasskeyActionError("device-secret");
@@ -279,10 +280,11 @@ async function commitRestore(
   const settings = useSettingsStore.getState();
   const wallet = useWalletStore.getState();
   try {
-    if (plan.restoresKey && restore.secrets.nostrSecretKey) {
-      const nsec = nip19.nsecEncode(restore.secrets.nostrSecretKey);
-      key = { nsec, attempt: commitRestoredNostrKey(nsec, view.publicKey) };
-    }
+    // The seed goes first and the key last. A browser stop between two writes
+    // can leave a seed without its key, which another restore completes. A key
+    // without its seed would let a wallet action create a new seed for the key.
+    if (plan.restoresSeed) enterPasskeySeed(mnemonic, view.publicKey);
+    else useWalletStore.setState({ pairedPubkey: view.publicKey, snapshotAttempted: true });
     // Remember only the credential just opened. A restore never completes or drops setup.
     const { entry } = restore;
     if (record.pending?.credentialId !== entry.credentialId) {
@@ -294,8 +296,10 @@ async function commitRestore(
         ],
       });
     }
-    if (plan.restoresSeed) enterPasskeySeed(mnemonic, view.publicKey);
-    else useWalletStore.setState({ pairedPubkey: view.publicKey, snapshotAttempted: true });
+    if (plan.restoresKey && restore.secrets.nostrSecretKey) {
+      const nsec = nip19.nsecEncode(restore.secrets.nostrSecretKey);
+      key = { nsec, attempt: commitRestoredNostrKey(nsec, view.publicKey) };
+    }
   } catch (error) {
     try {
       useSettingsStore.setState(settings);

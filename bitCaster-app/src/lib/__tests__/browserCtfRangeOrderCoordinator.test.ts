@@ -106,7 +106,7 @@ import {
   type BrowserCtfRangeEngine,
   type BrowserCtfRangeOrderCoordinatorDependencies,
 } from "../browserCtfRangeOrderCoordinator";
-import { hasPendingWalletWork } from "../browserRecoveryIndex";
+import { hasFundsMovingOrder, hasPendingWalletWork } from "../browserRecoveryIndex";
 import {
   BROWSER_CTF_RANGE_RECOVERY_REFUSAL_LIMIT,
   BrowserCtfRangeRecoverySchedule,
@@ -4037,6 +4037,9 @@ describe("browser CTF range order coordinator", () => {
           database,
         ),
       ).rejects.toThrow("scope is inconsistent");
+      // The submitted order can still move funds, so account removal stays blocked.
+      expect(await removalRefusal(database)).toBe("active-wallet-work");
+      expect(await hasFundsMovingOrder(database, walletScope(), [trade])).toBe(true);
 
       expect(await coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
         recoveredOperationIds: [],
@@ -4062,6 +4065,16 @@ describe("browser CTF range order coordinator", () => {
         lifecycleState: "order-submitted",
         resultState: "applied",
       });
+      // Only the engine acknowledgement waits. ADR-034 permits account removal.
+      expect(await removalRefusal(database)).toBe("passed-wallet-work-checks");
+      expect(await hasFundsMovingOrder(database, walletScope(), [trade])).toBe(false);
+      // An order with no applied result still blocks.
+      expect(
+        await hasFundsMovingOrder(database, walletScope(), [
+          trade,
+          { ...trade, clientOrderId: "unrelated-client-order" },
+        ]),
+      ).toBe(true);
       const recovery = await coordinator.recoverPage({ seed: SEED, limit: 8 });
 
       expect(recovery.recoveredOperationIds).toEqual([preparation.operationId]);
@@ -4142,6 +4155,17 @@ describe("browser CTF range order coordinator", () => {
       (await readCtfRangePreparation(walletScopeId(), preparation.operationId, database))
         ?.lifecycleState,
     ).toBe("order-submitted");
+    // A partial result is no exact settlement, so account removal stays blocked (ADR-034).
+    expect(await removalRefusal(database)).toBe("active-wallet-work");
+    const trade = {
+      walletId: walletScope().walletId,
+      clientOrderId: preparation.request.clientOrderId,
+      marketId: preparation.request.marketId,
+      orderId: submitResponse().orderId,
+    };
+    const observed = await readBrowserTradeRecoveryObservation(walletScope(), trade, database);
+    expect(observed?.resultState).toBe("applied");
+    expect(await hasFundsMovingOrder(database, walletScope(), [trade])).toBe(true);
   });
 });
 

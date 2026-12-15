@@ -672,7 +672,7 @@ export class BrowserDurableCustodyAdapter implements DurableCustodyPageStore {
   }
 
   async readOperation(
-    scope: DurableCustodyScope,
+    scope: Pick<DurableCustodyScope, "scopeId">,
     operationId: string,
   ): Promise<DurableCustodyRecord | null> {
     const row = await this.#database.custodyOperations.get([scope.scopeId, operationId]);
@@ -713,7 +713,7 @@ export class BrowserDurableCustodyAdapter implements DurableCustodyPageStore {
   }
 
   async readOperationSnapshot(
-    scope: DurableCustodyScope,
+    scope: Pick<DurableCustodyScope, "scopeId">,
     operationId: string,
   ): Promise<{
     record: DurableCustodyRecord;

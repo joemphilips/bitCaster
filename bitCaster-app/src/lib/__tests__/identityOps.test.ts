@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installTestLockManager } from "@/test/webLocks";
-import { storedState, storeState } from "@/test/secretWriterTabs";
+import { storedState, storeState, until } from "@/test/secretWriterTabs";
 import { PASSKEY_RECORD_STORAGE_KEY } from "../browserPasskeyRecord";
 import { SEED_2 } from "@/test/passkeyRestoreFixture";
 import { SECRET_WRITER_LOCK_NAME } from "../secretWriterLock";
@@ -584,17 +584,37 @@ describe("identity lifecycle with real NDK and settings", () => {
     expect(await remove(warning!)).toBeNull();
     expect(localStorage.getItem("bitcaster-held-position-close-markers")).toBeNull();
     expect(markers.getState().markers).toEqual({});
-    // An idle tab still has its old markers when it loads the removal.
+    // An idle tab still has its old markers and orders when it loads the removal.
+    // Removal permits an order that waits only for the engine acknowledgement.
     markers.getState().record("previous", new Set(["condition"]), ["condition"], 1);
+    const { usePendingTradesStore: orders } = await import("@/stores/pendingTrades");
+    orders.setState({ byOrderId: { applied: { orderId: "applied" } as never } });
+    localStorage.removeItem("bitcaster-pending-trades");
     await wallet.persist.rehydrate();
     expect(markers.getState().markers).toEqual({});
     expect(localStorage.getItem("bitcaster-held-position-close-markers")).toBeNull();
+    expect(orders.getState().byOrderId).toEqual({});
+    expect(localStorage.getItem("bitcaster-pending-trades")).toBeNull();
     expect(storedState("bitcaster-wallet")).toMatchObject({ mnemonic: "", pairedPubkey: null });
     expect(storedState("bitcaster-settings").nsecSecret).toBeNull();
     expect(await indexedDB.databases()).not.toContainEqual(
       expect.objectContaining({ name: db.name }),
     );
     stop();
+  });
+
+  it("keeps the stored order of a newer account when a removal message arrives late", async () => {
+    const { usePendingTradesStore: orders } = await import("@/stores/pendingTrades");
+    // This tab slept with an order of the removed account. Another tab then stored a new order.
+    orders.setState({ byOrderId: { old: { orderId: "old" } as never } });
+    const newer = JSON.stringify({ state: { byOrderId: { new: { orderId: "new" } } }, version: 0 });
+    localStorage.setItem("bitcaster-pending-trades", newer);
+    const otherTab = new BroadcastChannel("bitcaster-account");
+    otherTab.postMessage("account-removed");
+    await until(orders, (state) => !("old" in state.byOrderId));
+    otherTab.close();
+    expect(localStorage.getItem("bitcaster-pending-trades")).toBe(newer);
+    expect(orders.getState().byOrderId).toEqual({ new: { orderId: "new" } });
   });
 
   it("imports a private key without creating a wallet", async () => {

@@ -86,6 +86,11 @@ export const usePendingTradesStore = create<PendingTradeState>()(
     }),
     {
       name: "bitcaster-pending-trades",
+      // A reload takes the stored orders, and empty storage holds no order.
+      merge: (persisted, current) => ({
+        ...current,
+        byOrderId: (persisted as Partial<PendingTradeState> | undefined)?.byOrderId ?? {},
+      }),
     },
   ),
 );

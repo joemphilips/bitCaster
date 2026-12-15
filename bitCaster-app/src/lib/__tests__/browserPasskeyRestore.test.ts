@@ -136,6 +136,11 @@ function secretsNow() {
   };
 }
 
+/** The extension gave the snapshot key at this page load. */
+function authorizeExtension() {
+  useSettingsStore.getState().confirmNostrIdentity(PUBLIC_KEY);
+}
+
 /** The control of one secret in the backup dialog and in Settings. */
 function saveState(secret: "nostr-key" | "seed") {
   const view = JSON.parse(passkeyRecordViewSnapshot()) as PasskeyDeviceRecord;
@@ -160,20 +165,43 @@ afterEach(() => {
 });
 
 describe("restore on a clean device", () => {
-  it("rolls back the key and passkey metadata if the seed write fails", async () => {
+  it("rolls back the seed and passkey metadata if the key write fails", async () => {
     useProvider();
     await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice();
     const write = Storage.prototype.setItem;
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
-      if (key === "bitcaster-wallet" && JSON.parse(value).state.mnemonic)
+      if (key === "bitcaster-settings" && JSON.parse(value).state.nsecSecret)
         throw new Error("storage full");
       write.call(this, key, value);
     });
     await expect(restore()).rejects.toThrow("storage full");
     expect(storedState("bitcaster-settings").nsecSecret).toBeNull();
+    expect(storedState("bitcaster-wallet").mnemonic).toBe("");
     expect(useWalletStore.getState().mnemonic).toBe("");
     expect(storedRecord()).toBeNull();
+  });
+
+  it("never stores the restored key without its seed after any storage write", async () => {
+    useProvider();
+    await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
+    await newDevice();
+    const pending = await readPasskeyRestore();
+    // A browser stop can end the page after any write. Record what each write leaves in storage.
+    const stops: { nsec: unknown; mnemonic: unknown }[] = [];
+    const write = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      write.call(this, key, value);
+      stops.push({
+        nsec: storedState("bitcaster-settings").nsecSecret,
+        mnemonic: storedState("bitcaster-wallet").mnemonic,
+      });
+    });
+
+    await applyPasskeyRestore(pending);
+
+    expect(stops.at(-1)).toEqual({ nsec: NSEC, mnemonic: SEED_1 });
+    expect(stops.filter((stop) => stop.nsec !== null && stop.mnemonic === "")).toEqual([]);
   });
 
   it("restores the key and the seed with needs_backup and no backup dialog", async () => {
@@ -352,10 +380,43 @@ describe("the restore rule on a device with secrets", () => {
     });
   });
 
+  it.each([
+    ["is missing", { mode: "nip07" }, null],
+    // The page load refuses an extension key that differs from the paired key.
+    ["selects another key", { mode: "nip07", mnemonic: SEED_1 }, async () => OTHER_PUBLIC_KEY],
+  ] as const)(
+    "restores the local key of a NIP-07 account whose extension %s",
+    async (_name, device, getPublicKey) => {
+      useProvider();
+      await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
+      // The stored mode is NIP-07, but no extension authorized a signer at this page load.
+      await newDevice(device);
+      const extension = getPublicKey && vi.fn(getPublicKey);
+      setExtension(extension);
+
+      await restore();
+
+      if (extension) expect(extension).not.toHaveBeenCalled();
+      expect(useSettingsStore.getState()).toMatchObject({
+        nostrSignerMode: "nsec",
+        nsecSecret: NSEC,
+        signerSource: "implicit-generated",
+        signerBackupState: "needs_backup",
+        signerPublicKey: PUBLIC_KEY,
+      });
+      expect(storedState("bitcaster-settings")).toMatchObject({ nsecSecret: NSEC });
+      expect(useWalletStore.getState()).toMatchObject({
+        mnemonic: SEED_1,
+        pairedPubkey: PUBLIC_KEY,
+      });
+    },
+  );
+
   it("keeps a NIP-07 signer with the snapshot key, asks it before the lock, and restores the seed", async () => {
     useProvider();
     await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
     await newDevice({ mode: "nip07" });
+    authorizeExtension();
     const lockHeld: boolean[] = [];
     setExtension(async () => {
       lockHeld.push(locks.manager.held(SECRET_WRITER_LOCK_NAME));
@@ -387,6 +448,7 @@ describe("the restore rule on a device with secrets", () => {
       useProvider();
       await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
       await newDevice({ mode: "nip07" });
+      authorizeExtension();
       setExtension(getPublicKey);
       const pending = await readPasskeyRestore();
       const before = secretsNow();

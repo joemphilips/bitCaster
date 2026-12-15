@@ -365,6 +365,8 @@ describe("Restore with passkey in the login dialog", () => {
   it.each(["timeout", "unmount"])("stops waiting for the extension on %s", async (stop) => {
     await saveSnapshot({ nsec: NSEC, mnemonic: SEED_2 });
     await newDevice({ mode: "nip07" });
+    // The extension gave the snapshot key at this page load.
+    useSettingsStore.getState().confirmNostrIdentity(PUBLIC_KEY);
     let answer!: (key: string) => void;
     setExtension(() => new Promise<string>((resolve) => (answer = resolve)));
     const take = vi.spyOn(PendingPasskeyRestore.prototype, "take");
