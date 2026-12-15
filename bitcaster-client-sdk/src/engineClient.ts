@@ -787,7 +787,7 @@ export class BitcasterEngineClient {
       ).catch(() => '')
       const problem = parseEngineProblem(detail)
       if (problem?.code === 'order-not-found') return null
-      throw new EngineClientError(404, detail, problem?.code, problem?.detail)
+      throw new EngineReadHttpError(404, detail, problem?.code, problem?.detail)
     }
     const value = await readAllocationBoundedJsonResponse(response, ORDER_LOOKUP_RESPONSE_BYTES_MAX)
     signal?.throwIfAborted()
@@ -1428,7 +1428,8 @@ export class BitcasterEngineClient {
           ? await response.text().catch(() => '')
           : await readAllocationBoundedTextResponse(response, errorResponseBytesMax).catch(() => '')
       const problem = parseEngineProblem(detail)
-      throw new EngineClientError(
+      const HttpError = engineHttpErrorClass(init)
+      throw new HttpError(
         response.status,
         detail,
         problem?.code,
@@ -1481,7 +1482,7 @@ export class BitcasterEngineClient {
         await response.body?.cancel().catch(() => {})
         return null
       }
-      if (!response.ok) throw await boundedSettlementResultError(response)
+      if (!response.ok) throw await boundedSettlementResultError(response, init)
       try {
         return await readSettlementCapabilityResultResponse(response)
       } catch (error) {
@@ -1537,7 +1538,11 @@ export class BitcasterEngineClient {
       }
       if (!response.ok && !(allowNotFound && response.status === 404)) {
         await response.body?.cancel().catch(() => undefined)
-        throw new Error(`durable recipient delivery request failed: HTTP ${response.status}`)
+        const message = `durable recipient delivery request failed: HTTP ${response.status}`
+        if ((init.method ?? 'GET') === 'GET') {
+          throw EngineReadHttpError.withoutDetail(response.status, message)
+        }
+        throw new Error(message)
       }
       if (allowNotFound && response.status === 404) {
         await response.body?.cancel().catch(() => undefined)
@@ -2308,7 +2313,10 @@ function requireIsoEngineTime(value: unknown, name: string): asserts value is st
   }
 }
 
-async function boundedSettlementResultError(response: Response): Promise<EngineClientError> {
+async function boundedSettlementResultError(
+  response: Response,
+  init: RequestInit,
+): Promise<EngineClientError> {
   let detail = ''
   try {
     detail = await readAllocationBoundedTextResponse(
@@ -2319,7 +2327,8 @@ async function boundedSettlementResultError(response: Response): Promise<EngineC
     detail = ''
   }
   const problem = parseEngineProblem(detail)
-  return new EngineClientError(response.status, detail, problem?.code, problem?.detail)
+  const HttpError = engineHttpErrorClass(init)
+  return new HttpError(response.status, detail, problem?.code, problem?.detail)
 }
 
 function createBoundedRequestLifetime(
@@ -2417,7 +2426,7 @@ export async function listMyOrders(
   if (!response.ok) {
     const detail = await response.text().catch(() => '')
     const problem = parseEngineProblem(detail)
-    throw new EngineClientError(response.status, detail, problem?.code, problem?.detail)
+    throw new EngineReadHttpError(response.status, detail, problem?.code, problem?.detail)
   }
   return (await response.json()) as ListMyOrdersResponse
 }
@@ -2460,6 +2469,20 @@ export class EngineClientError extends Error {
     this.problemDetail = problemDetail
     this.retryAfterSeconds = retryAfterSeconds
   }
+}
+
+export class EngineReadHttpError extends EngineClientError {
+  override name = 'EngineReadHttpError'
+
+  static withoutDetail(status: number, message: string): EngineReadHttpError {
+    const error = new EngineReadHttpError(status, '')
+    error.message = message
+    return error
+  }
+}
+
+function engineHttpErrorClass(init: RequestInit): typeof EngineClientError {
+  return (init.method ?? 'GET') === 'GET' ? EngineReadHttpError : EngineClientError
 }
 
 /**

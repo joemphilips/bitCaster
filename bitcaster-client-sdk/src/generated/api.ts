@@ -1729,7 +1729,7 @@ export interface components {
       | 'rejected_capacity'
       | 'failed'
     /**
-     * @description Public atomic settlement-group lifecycle. `Prepared` is the bounded coalescing state. `SubmissionPending` means the group is frozen and its exact request authority was durably committed before mint I/O. `RejectedBeforeSubmission` means this group stopped before committing a mint request for a reason other than authorization expiry. `ExpiredBeforeSubmission` means authorization expired before submission. Neither status confirms wallet recovery or authorizes a refund.
+     * @description Public atomic settlement-group lifecycle. `Prepared` means the group contains the fills from one admission and is ready to freeze. `SubmissionPending` means the group is frozen and its exact request authority was durably committed before mint I/O. `RejectedBeforeSubmission` means this group stopped before committing a mint request for a reason other than authorization expiry. `ExpiredBeforeSubmission` means authorization expired before submission. Neither status confirms wallet recovery or authorizes a refund.
      * @enum {string}
      */
     SettlementGroupStatus:

@@ -325,7 +325,9 @@ API の構造化エラー形式とは別です。
 
 エンジンは 1 件以上の fill をアトミック決済グループにまとめます。`groupId` は 1 件のアトミック決済グループを識別します。グループは fill の代替ではなく、fill もグループの代替ではありません。
 
-エンジンは、期限が来るまで互換性がある fill をグループに追加できます。conversion を送信する前にグループを確定します。
+`Prepared` 状態のグループには、1 回の注文受付で発生した fill が入ります。
+エンジンはすぐにグループを確定できます。
+エンジンは conversion を送信する前にグループを確定します。
 
 エンジンはグループに対して 1 件の複数当事者 conversion をミントに送信します。現在のプロダクトは complementary conversion、mint conversion、merge conversion をサポートします。merge conversion は、売り注文と補集合のアウトカムの売り注文を担保に変換します。ミントが conversion の結果を決定します。
 
