@@ -8,6 +8,7 @@ import { formatTimeAgo } from "@/lib/format";
 import { CATEGORICAL_OUTCOME_PALETTE } from "@/components/shared/OutcomeLabel";
 import type { Comment } from "@/types/market-detail";
 import { CommentSection } from "../CommentSection";
+import { MarketChatPanel } from "../MarketChatPanel";
 import type { SuperChatOutcomes } from "../commentTradePresentation";
 
 // The chat room read and the profile reads are external I/O.
@@ -100,12 +101,23 @@ function contrast(text: HTMLElement): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-async function renderTopComments(comments: Comment[], outcomes: SuperChatOutcomes, theme: string) {
+async function renderComments(comments: Comment[], outcomes: SuperChatOutcomes, theme: string) {
   await i18n.changeLanguage("en");
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
   root.render(
-    createElement(MemoryRouter, null, createElement(CommentSection, { comments, outcomes })),
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(CommentSection, { comments, outcomes }),
+      createElement(MarketChatPanel, {
+        conditionId: "c".repeat(64),
+        superChats: comments,
+        outcomes,
+        walletReady: true,
+        onWalletRequired: () => {},
+      }),
+    ),
   );
   await expect
     .poll(() => host!.querySelectorAll('[data-testid="top-comment"]').length)
@@ -113,7 +125,7 @@ async function renderTopComments(comments: Comment[], outcomes: SuperChatOutcome
   // The settings store applies its stored theme after it loads.
   document.documentElement.classList.toggle("dark", theme === "dark");
   await frame();
-  return [...host.querySelectorAll<HTMLElement>('[data-testid="top-comment"]')];
+  return host;
 }
 
 const timeOf = (row: HTMLElement) =>
@@ -124,39 +136,46 @@ const timeOf = (row: HTMLElement) =>
 const BINARY = { categorical: false, outcomes: [] } satisfies SuperChatOutcomes;
 const CATEGORICAL = {
   categorical: true,
-  outcomes: CATEGORICAL_OUTCOME_PALETTE.map((color, index) => ({
+  // A creator can also choose pure white, the lightest possible tint on a dark page.
+  outcomes: [...CATEGORICAL_OUTCOME_PALETTE, "#FFFFFF"].map((color, index) => ({
     id: `outcome-${index}`,
     label: `Outcome ${index}`,
     color,
   })),
 } satisfies SuperChatOutcomes;
 
-// WCAG AA for small text: 4.5:1, on the strongest tint of each outcome color. On dark pages,
-// the light palette colors leave less than 4.5:1 at tier 5 also for the white comment text.
-// That case depends on the tint strength, not on the time color, so it is not checked here.
+// Measure the rendered theme colors on the strongest tint of each outcome color.
 it.each([
   { theme: "light", market: "binary" },
   { theme: "light", market: "categorical" },
   { theme: "dark", market: "binary" },
-])(
-  "keeps the Top comment time readable on each tier fill: $theme $market",
-  async ({ theme, market }) => {
-    const [comments, outcomes] =
-      market === "binary"
-        ? [[comment("yes", "Yes", "Outcome"), comment("no", "No", "Outcome")], BINARY]
-        : [
-            [
-              ...CATEGORICAL.outcomes.map((outcome) => comment(outcome.id, outcome.id, "Outcome")),
-              // A complement has the neutral color.
-              comment("complement", "outcome-0", "Complement"),
-            ],
-            CATEGORICAL,
-          ];
-    const rows = await renderTopComments(comments, outcomes, theme);
-
+  { theme: "dark", market: "categorical" },
+])("keeps Chat and Top comments readable at tier 5: $theme $market", async ({ theme, market }) => {
+  const [comments, outcomes] =
+    market === "binary"
+      ? [[comment("yes", "Yes", "Outcome"), comment("no", "No", "Outcome")], BINARY]
+      : [
+          [
+            ...CATEGORICAL.outcomes.map((outcome) => comment(outcome.id, outcome.id, "Outcome")),
+            // A complement has the neutral color.
+            comment("complement", "outcome-0", "Complement"),
+          ],
+          CATEGORICAL,
+        ];
+  const panel = await renderComments(comments, outcomes, theme);
+  for (const testId of ["top-comment", "market-chat-super-chat"]) {
+    const rows = panel.querySelectorAll<HTMLElement>(`[data-testid="${testId}"]`);
+    expect(rows).toHaveLength(comments.length);
     for (const row of rows) {
       expect(row).toHaveAttribute("data-super-chat-tier", "5");
-      expect(contrast(timeOf(row)), row.textContent ?? "").toBeGreaterThanOrEqual(4.5);
+      const style = getComputedStyle(row);
+      const [r, g, b, alpha] = parseColor(style.backgroundColor);
+      expect([r, g, b]).toEqual(parseColor(style.borderLeftColor).slice(0, 3));
+      expect(alpha).toBeGreaterThan(0);
+      const text = row.querySelector<HTMLElement>("[data-user-content]")!;
+      expect.soft(contrast(text), `${testId} ${text.textContent}`).toBeGreaterThanOrEqual(4.5);
+      if (testId === "top-comment")
+        expect.soft(contrast(timeOf(row)), text.textContent ?? "").toBeGreaterThanOrEqual(4.5);
     }
-  },
-);
+  }
+});

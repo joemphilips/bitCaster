@@ -41,7 +41,8 @@ function subscribeSnapshot<T>(
   commentChanges = false,
   onStatus?: (status: "refreshing" | "ready" | "unavailable") => void,
 ): () => void {
-  const controller = new AbortController();
+  let disposed = false;
+  let commentRead: AbortController | undefined;
   let generation = 0;
   let eventOrder: string | undefined;
   const repair = createDisplayResyncRepair({
@@ -49,36 +50,42 @@ function subscribeSnapshot<T>(
     repair: async (signal) => {
       signal.throwIfAborted();
       const requestGeneration = generation;
+      if (commentChanges) commentRead = new AbortController();
       onStatus?.("refreshing");
       try {
-        const response = await read({ eventOrder, signal: controller.signal });
+        const response = await read({ eventOrder, signal: commentRead?.signal ?? signal });
         signal.throwIfAborted();
-        controller.signal.throwIfAborted();
         // A newer demand already owns the next coordinator pass. Never apply
         // an older response, even when the transport ignores cancellation.
         if (requestGeneration !== generation) return;
         apply(response);
         onStatus?.("ready");
       } catch (error) {
-        if (!controller.signal.aborted && requestGeneration === generation)
-          onStatus?.("unavailable");
+        // A superseded read must not put the next demand into failure backoff.
+        if (signal.aborted || commentRead?.signal.aborted) return;
+        if (requestGeneration === generation) onStatus?.("unavailable");
         throw error;
+      } finally {
+        commentRead = undefined;
       }
     },
   });
   const changed = (notifiedEventOrder?: string) => {
-    if (controller.signal.aborted) return;
+    if (disposed) return;
     // A page in several outcome groups gets one copy from each. Compare positions only for equality.
     if (notifiedEventOrder !== undefined && notifiedEventOrder === eventOrder) return;
     generation += 1;
-    if (notifiedEventOrder !== undefined) eventOrder = notifiedEventOrder;
+    if (notifiedEventOrder !== undefined) {
+      eventOrder = notifiedEventOrder;
+      commentRead?.abort();
+    }
     invalidate();
     repair.invalidate();
   };
   const resync = (token: string) => {
     // An ignored duplicate must not invalidate the active read: it owns no
     // follow-up demand. Scheduling starts in a microtask after this generation.
-    if (controller.signal.aborted || !repair.request(token)) return;
+    if (disposed || !repair.request(token)) return;
     generation += 1;
     invalidate();
   };
@@ -101,7 +108,8 @@ function subscribeSnapshot<T>(
   ];
   repair.invalidate();
   return () => {
-    controller.abort();
+    disposed = true;
+    commentRead?.abort();
     void repair.dispose();
     for (const cleanup of cleanups) cleanup();
   };

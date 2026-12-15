@@ -40,6 +40,7 @@ import { ChatLog } from "./ChatLog";
 import { CommentAuthor } from "./CommentAuthor";
 import type { SuperChatOutcomes } from "./commentTradePresentation";
 import {
+  SUPER_CHAT_ROW,
   SuperChatAmount,
   SuperChatDirectionBadge,
   superChatLook,
@@ -494,7 +495,7 @@ function SuperChatRow({
     <div
       data-testid="market-chat-super-chat"
       data-super-chat-tier={look.tier ?? undefined}
-      className="rounded-lg border-l-4 px-2 py-1.5"
+      className={`${SUPER_CHAT_ROW} px-2 py-1.5`}
       style={superChatStyle(look)}
     >
       <CommentAuthor
