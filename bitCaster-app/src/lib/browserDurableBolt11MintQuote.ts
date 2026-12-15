@@ -137,9 +137,6 @@ export async function createBrowserDurableBolt11MintQuote(
     context.scopeId,
     async () => {
       context.requireCapturedProfile();
-      const mintQuote = await wallet.createMintQuote(amount);
-      context.requireCapturedProfile();
-      const quote = quoteFromMintResponse(mintUrl, unit, amount, mintQuote);
       const pinned = pinMintKeyset(wallet, unit, "BOLT11 mint");
       const counters = new BrowserWalletCounterDexieStore({
         database: context.database,
@@ -149,10 +146,14 @@ export async function createBrowserDurableBolt11MintQuote(
           return true;
         },
       });
+      const readSnapshot = () => counters.readSnapshotInContext({ mintUrl, unit }, pinned.id);
+      let snapshot = await readSnapshot();
+      context.requireCapturedProfile();
+      const mintQuote = await wallet.createMintQuote(amount);
+      context.requireCapturedProfile();
+      const quote = quoteFromMintResponse(mintUrl, unit, amount, mintQuote);
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const transcript = createSpeculativeCounterTranscript([
-          await counters.readSnapshotInContext({ mintUrl, unit }, pinned.id),
-        ]);
+        const transcript = createSpeculativeCounterTranscript([snapshot]);
         const draftWallet = await createUncachedWalletForMnemonicUnit({
           mintUrl,
           unit,
@@ -198,6 +199,7 @@ export async function createBrowserDurableBolt11MintQuote(
           if (saved !== null) return { quote: saved, invoiceRequest: saved.invoiceRequest };
           if (!(error instanceof BrowserWalletCounterSnapshotConflictError) || attempt === 2)
             throw error;
+          snapshot = await readSnapshot();
         }
       }
       throw new Error("BOLT11 mint preparation exhausted");

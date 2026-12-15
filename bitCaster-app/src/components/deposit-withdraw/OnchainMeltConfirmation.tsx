@@ -106,7 +106,12 @@ export function OnchainMeltConfirmation({
 
         {stage === "pending" && <PendingWithdrawal outpoint={confirmation.outpoint} />}
 
-        {confirmation.message !== null && (
+        {confirmation.message && typeof confirmation.message === "object" && (
+          <p role="status" className="mt-6 text-center text-sm text-slate-200">
+            {t(confirmation.message.key)}
+          </p>
+        )}
+        {typeof confirmation.message === "string" && (
           <p role="alert" className="mt-6 text-center text-sm text-red-300">
             {confirmation.message}
           </p>

@@ -2,6 +2,7 @@ import { renderHook, act } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { useDepositWithdrawState } from "../useDepositWithdrawState";
 import { useWalletStore } from "@/stores/wallet";
+import { BrowserWalletCounterError } from "@/stores/browser-wallet-counter-db";
 import { installTestLockManager } from "@/test/webLocks";
 import { useActivityLogStore } from "@/stores/activity-log";
 import { usePaymentRequestInbox } from "@/stores/paymentRequestInbox";
@@ -430,6 +431,21 @@ describe("useDepositWithdrawState", () => {
   });
 
   describe("onCreateInvoice — durable BOLT11 authority", () => {
+    it("shows incomplete recovery without a failed invoice or automatic retry", async () => {
+      createBrowserDurableBolt11MintQuote.mockRejectedValueOnce(
+        new BrowserWalletCounterError("recovery_incomplete", "counter not ready"),
+      );
+      const { result } = renderHook(() => useDepositWithdrawState("deposit", vi.fn()));
+      act(() => result.current.onSelectMethod("lightning"));
+      act(() => result.current.onNumpadPress("1"));
+      await act(async () => result.current.onCreateInvoice());
+      expect(result.current.walletWait?.kind).toBe("recovery");
+      expect(result.current.error).toBeNull();
+      expect(result.current.invoiceStatus).toBe("pending");
+      expect(createBrowserDurableBolt11MintQuote).toHaveBeenCalledOnce();
+      expect(subscribeActiveBrowserDurableBolt11MintQuote).not.toHaveBeenCalled();
+    });
+
     it("sets an invoice only after the coordinator commits it and suppresses rapid double-fire", async () => {
       let resolveQuote: (value: ReturnType<typeof durableQuote>) => void;
       createBrowserDurableBolt11MintQuote.mockImplementationOnce(

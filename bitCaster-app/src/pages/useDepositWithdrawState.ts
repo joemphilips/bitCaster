@@ -2,7 +2,9 @@ import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import {
   readClipboardText,
-  walletOperationErrorMessage,
+  walletOperationIssue,
+  walletOperationWait,
+  type WalletOperationWait,
   WalletUserError,
 } from "@/lib/walletOperationError";
 import type {
@@ -129,6 +131,7 @@ export interface DepositWithdrawState {
   onUseOnchain: (() => void) | null;
   isLoading: boolean;
   error: string | null;
+  walletWait: WalletOperationWait | null;
 
   // Result state
   bolt11: string | null;
@@ -254,7 +257,8 @@ export function useDepositWithdrawState(
   // True after the user left the field, pasted, or scanned: the text is then complete.
   const [destinationEntered, setDestinationEntered] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [issue, setError] = useState<string | WalletOperationWait | null>(null);
+  const error = typeof issue === "string" ? issue : null;
   // A failed status check of the shown invoice. The next successful check clears it.
   const [invoiceCheckFailing, setInvoiceCheckFailing] = useState(false);
 
@@ -488,7 +492,7 @@ export function useDepositWithdrawState(
             return;
         }
       })().catch((reason: unknown) => {
-        if (isCurrent()) setError(walletOperationErrorMessage(reason, t));
+        if (isCurrent()) setError(walletOperationIssue(reason, t));
       });
     },
     [t],
@@ -696,8 +700,10 @@ export function useDepositWithdrawState(
           recordDepositRefusal(amountMsat);
           setCurrentView("deposit-lightning");
         } else {
-          setInvoiceStatus("error");
-          setError(walletOperationErrorMessage(e, t));
+          const issue = walletOperationIssue(e, t);
+          if (typeof issue === "string") setInvoiceStatus("error");
+          else setCurrentView("deposit-lightning");
+          setError(issue);
         }
       }
       inflightRef.current = false;
@@ -889,7 +895,7 @@ export function useDepositWithdrawState(
         setCurrentView("success");
         return true;
       } catch (e) {
-        if (isWalletScopeActive(walletId)) setError(walletOperationErrorMessage(e, t));
+        if (isWalletScopeActive(walletId)) setError(walletOperationIssue(e, t));
         return false;
       } finally {
         setIsLoading(false);
@@ -911,7 +917,7 @@ export function useDepositWithdrawState(
     try {
       text = await readClipboardText();
     } catch (e) {
-      setError(walletOperationErrorMessage(e, t));
+      setError(walletOperationIssue(e, t));
       return;
     }
     if (!text) return;
@@ -963,7 +969,7 @@ export function useDepositWithdrawState(
       if (e instanceof WalletUserError && e.messageKey === "wallet.previousTokenPending") {
         presentRetainedBearerToken(selectedMintId);
       }
-      setError(walletOperationErrorMessage(e, t));
+      setError(walletOperationIssue(e, t));
     } finally {
       sendInflightRef.current = false;
       setIsLoading(false);
@@ -1045,7 +1051,7 @@ export function useDepositWithdrawState(
         setBearerWithdrawal(persisted);
         if (persisted.deliveryState !== "delivery-pending") setEcashToken(null);
       }
-      setError(walletOperationErrorMessage(reason, t));
+      setError(walletOperationIssue(reason, t));
     } finally {
       setIsLoading(false);
     }
@@ -1101,7 +1107,7 @@ export function useDepositWithdrawState(
       // The payment was sent without a final mint answer. Recovery keeps the
       // funds reserved until the mint reports the quote paid or unpaid.
       if (e instanceof DurableWalletMeltUnsettledError) setMeltPending(true);
-      else setError(withdrawalErrorMessage(e, t));
+      else setError(walletOperationWait(e) ?? withdrawalErrorMessage(e, t));
     } finally {
       setMeltIsPaying(false);
     }
@@ -1173,7 +1179,7 @@ export function useDepositWithdrawState(
       // gets an entry keyed by this id.
       setPendingRequestId(paymentRequest.id);
     } catch (e) {
-      setError(walletOperationErrorMessage(e, t));
+      setError(walletOperationIssue(e, t));
     }
   }, [selectedMintId, t]);
 
@@ -1226,6 +1232,7 @@ export function useDepositWithdrawState(
     onchainWithdrawal,
     onUseOnchain,
     isLoading,
+    walletWait: typeof issue === "object" ? issue : null,
     error: error ?? (invoiceCheckFailing ? t("deposit.invoiceStatusRetrying") : null),
     bolt11,
     invoiceStatus,

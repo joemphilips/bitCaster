@@ -92,6 +92,17 @@ afterEach(async () => {
 });
 
 describe("on-chain deposit address", { timeout: FUNDS_TEST_TIMEOUT_MS }, () => {
+  it("does not reserve a quote key or request an address before counter recovery", async () => {
+    const h = await harness();
+    await h.database.walletCounterAssociations.clear();
+    const request = vi.spyOn(h.wallet, "createMintQuoteOnchain");
+    await expect(openBrowserOnchainDeposit(MINT_URL, h.runtime)).rejects.toMatchObject({
+      code: "recovery_incomplete",
+    });
+    expect(request).not.toHaveBeenCalled();
+    expect(await h.database.nut20QuoteKeyCounters.count()).toBe(0);
+  });
+
   it("locks both quote writes and refuses a late address after another tab removed the wallet", async () => {
     const h = await harness();
     const held: boolean[] = [];

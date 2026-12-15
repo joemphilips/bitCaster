@@ -388,6 +388,18 @@ describe("TopUpOverlay", () => {
     expect(screen.getByText("5 sats")).toBeInTheDocument();
   });
 
+  it("shows contention when a closed tab still holds the wallet lease", async () => {
+    const user = userEvent.setup();
+    ingressReceiveCashuToken.mockRejectedValueOnce(new Error("custody scope is already owned"));
+    render(<TopUpOverlay deficit={0} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />);
+    await user.click(screen.getByTestId("top-up-method-ecash"));
+    await user.type(screen.getByTestId("top-up-ecash-input"), "cashuB-token");
+    await user.click(screen.getByTestId("top-up-ecash-submit"));
+    expect(await screen.findByRole("status")).toHaveTextContent("Another tab");
+    expect(screen.queryByText(/operation could not start/i)).toBeNull();
+    expect(ingressReceiveCashuToken).toHaveBeenCalledOnce();
+  });
+
   it.each([0, 5_000])(
     "accepts valid ecash with a known minimum of %i subunits",
     async (deficit) => {

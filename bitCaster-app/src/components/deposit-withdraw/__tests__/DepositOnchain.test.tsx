@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
+import { BrowserWalletCounterError } from "@/stores/browser-wallet-counter-db";
 import type {
   BrowserOnchainDepositAddress,
   BrowserOnchainMintResult,
@@ -46,6 +47,18 @@ afterEach(async () => {
 });
 
 describe("on-chain deposit view", () => {
+  it("shows the wallet recovery status without requesting another address", async () => {
+    const h = harness();
+    await h.settle();
+    await h.selectOnchain();
+    await h.rejectOpen(new BrowserWalletCounterError("recovery_incomplete", "counter not ready"));
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Wallet recovery for this mint is not finished",
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(h.calls.open).toEqual([MINT.url]);
+  });
+
   it("is the Lightning view alone when the mint has no on-chain deposit", async () => {
     const h = harness({ settings: null });
     await h.settle();
@@ -263,6 +276,7 @@ function harness(input: { settings?: BrowserOnchainDepositSettings | null } = {}
     },
     resolveOpen: (address: BrowserOnchainDepositAddress) =>
       act(async () => take(waiting.open).resolve(address)),
+    rejectOpen: (error: unknown) => act(async () => take(waiting.open).reject(error)),
     resolveMint: (result: BrowserOnchainMintResult) =>
       act(async () => take(waiting.mint).resolve(result)),
     rejectMint: (error: unknown) => act(async () => take(waiting.mint).reject(error)),

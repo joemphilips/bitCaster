@@ -456,6 +456,10 @@ function browserOnchainDepositStore(
 
     reserveQuoteKeyCounter: () =>
       withQuoteWrite(async () => {
+        const pinned = pinMintKeyset(wallet, UNIT, KEYSET_LABEL);
+        const counters = new BrowserWalletCounterDexieStore({ database, scopeId });
+        await counters.readSnapshotInContext({ mintUrl, unit: UNIT }, pinned.id);
+        requireStoredProfile(runtime);
         return database.transaction("rw", database.nut20QuoteKeyCounters, async () => {
           context.requireCapturedProfile();
           const next = (await database.nut20QuoteKeyCounters.get(scopeId))?.next ?? 0;

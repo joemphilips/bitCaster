@@ -81,9 +81,15 @@ export function DepositOnchain({ onchain }: { onchain: OnchainDepositView }) {
 
       {stopped !== null && (
         <div className="my-12 flex flex-col items-center gap-3 text-center">
-          <p role="alert" className="text-sm text-red-300">
-            {stopped}
-          </p>
+          {status === "recovery" || status === "contention" ? (
+            <p role="status" className="text-sm text-slate-200">
+              {stopped}
+            </p>
+          ) : (
+            <p role="alert" className="text-sm text-red-300">
+              {stopped}
+            </p>
+          )}
           <button
             type="button"
             onClick={onchain.onNewAddress}
@@ -167,6 +173,9 @@ function stoppedMessage(onchain: OnchainDepositView, t: (key: string) => string)
       return t("deposit.onchainDeposit.expired");
     case "unknown-at-mint":
       return t("deposit.onchainDeposit.unknownAtMint");
+    case "recovery":
+    case "contention":
+      return onchain.message;
     case "error":
       return onchain.message ?? t("wallet.operationFailed");
     default:

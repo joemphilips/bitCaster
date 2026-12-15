@@ -278,8 +278,21 @@ describe("browser durable BOLT11 mint quote coordinator", () => {
     await expect(
       createBrowserDurableBolt11MintQuote({ amount: 100, mintUrl: MINT_URL, unit: UNIT }),
     ).rejects.toMatchObject({ code: "recovery_incomplete" });
+    expect(mocks.wallet.createMintQuote).not.toHaveBeenCalled();
     expect(await quoteFacts()).toEqual(before);
     expect(mocks.privateFactory).not.toHaveBeenCalled();
+  });
+
+  it("requests a quote only after recovery of the selected keyset completes", async () => {
+    const { walletCounterAssociations } = mocks.context().database as BitcasterDB;
+    const key: [string, string, typeof UNIT, string] = [SCOPE, MINT_URL, UNIT, KEYSET_ID];
+    await walletCounterAssociations.update(key, { recoveryComplete: false });
+    const create = () => createBrowserDurableBolt11MintQuote({ amount: 100, unit: UNIT });
+    await expect(create()).rejects.toMatchObject({ code: "recovery_incomplete" });
+    expect(mocks.wallet.createMintQuote).not.toHaveBeenCalled();
+    await walletCounterAssociations.update(key, { recoveryComplete: true });
+    await expect(create()).resolves.toMatchObject({ invoiceRequest: "lnbc1invoice" });
+    expect(mocks.wallet.createMintQuote).toHaveBeenCalledOnce();
   });
 
   it.each(["quote", "journal"])(

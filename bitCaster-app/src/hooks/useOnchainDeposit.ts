@@ -14,7 +14,11 @@ import {
   type BrowserOnchainDepositSettings,
 } from "@/lib/mintPaymentLimits";
 import { assertNever } from "@/lib/enumDiscipline";
-import { walletOperationErrorMessage } from "@/lib/walletOperationError";
+import {
+  walletOperationErrorMessage,
+  walletOperationIssue,
+  type WalletOperationWait,
+} from "@/lib/walletOperationError";
 import type { OnchainDepositMintOutcome } from "@bitcaster/client-sdk/onchainDeposit";
 
 /** A shown address reads its quote at this interval. */
@@ -57,7 +61,13 @@ const systemClock: OnchainDepositClock = {
  * - `unknown-at-mint`: the mint does not know the quote. The address is hidden.
  * - `error`: no address. `message` tells why.
  */
-export type OnchainDepositStatus = "opening" | "waiting" | "expired" | "unknown-at-mint" | "error";
+export type OnchainDepositStatus =
+  | "opening"
+  | "waiting"
+  | "expired"
+  | "unknown-at-mint"
+  | WalletOperationWait["kind"]
+  | "error";
 
 /** A short message under the address about the last quote read. */
 export type OnchainDepositNotice = "pending" | "blocked" | "refused" | "retrying";
@@ -183,12 +193,13 @@ export function useOnchainDeposit(input: {
         },
         (error: unknown) => {
           if (openGeneration.current !== generation) return;
+          const issue = walletOperationIssue(error, t);
           setSession({
             mintUrl: target,
-            status: "error",
+            status: typeof issue === "string" ? "error" : issue.kind,
             address: null,
             notice: null,
-            message: walletOperationErrorMessage(error, t),
+            message: typeof issue === "string" ? issue : t(issue.key),
             retryAtMs: null,
           });
         },
@@ -354,6 +365,8 @@ function readsQuoteIn(status: OnchainDepositStatus): boolean {
       return true;
     case "opening":
     case "unknown-at-mint":
+    case "recovery":
+    case "contention":
     case "error":
       return false;
     default:
