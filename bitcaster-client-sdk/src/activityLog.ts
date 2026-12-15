@@ -249,14 +249,16 @@ export function isCanonicalActivityWalletId(value: string): boolean {
   return CANONICAL_WALLET_ID.test(value)
 }
 
-/** Local rows replace remote rows only when both exact identities match. */
+/** Keep the latest date for each exact identity. Local rows win ties. */
 export function mergeActivityLogs(
   local: readonly ActivityItem[],
   remote: readonly ActivityItem[],
 ): ActivityItem[] {
   const byId = new Map<string, ActivityItem>()
   for (const item of [...remote, ...local]) {
-    byId.set(activityItemIdentityKey(item), item)
+    const key = activityItemIdentityKey(item)
+    const prior = byId.get(key)
+    if (!prior || prior.date <= item.date) byId.set(key, item)
   }
   return Array.from(byId.values()).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
 }

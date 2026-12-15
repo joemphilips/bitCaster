@@ -11,8 +11,9 @@ import {
   ACTIVITY_LOG_D_TAG,
   decodeActivityLogPayload,
   encodeActivityLogPayload,
+  mergeActivityLogs,
 } from "@bitcaster/client-sdk/activityLog";
-import { fetchPrivateNip78Content, publishPrivateNip78 } from "./nip78Private";
+import { fetchPrivateNip78Contents, publishPrivateNip78 } from "./nip78Private";
 import type { RelayOperationOptions } from "./nostr";
 
 export { ACTIVITY_LOG_D_TAG } from "@bitcaster/client-sdk/activityLog";
@@ -35,13 +36,16 @@ export async function fetchNip78ActivityLog(
   privateKeyHex: string,
   options?: RelayOperationOptions,
 ): Promise<ActivityItem[] | null> {
-  const content = await fetchPrivateNip78Content(
+  const contents = await fetchPrivateNip78Contents(
     pubkey,
     ACTIVITY_LOG_D_TAG,
     privateKeyHex,
     options,
   );
-  if (!content) return null;
-
-  return decodeActivityLogPayload(content);
+  let merged: ActivityItem[] | null = null;
+  for (const content of contents) {
+    const items = decodeActivityLogPayload(content);
+    if (items) merged = mergeActivityLogs(items, merged ?? []);
+  }
+  return merged;
 }

@@ -12,9 +12,13 @@
 
 import { NDKEvent, NDKPrivateKeySigner } from "@nostr-dev-kit/ndk";
 import { verifyEvent } from "nostr-tools/pure";
-import type { StoredCreatorMarket, StoredCreatorOracleMetadata } from "@/stores/creatorMarkets";
 import {
-  fetchTemporaryRelayRecord,
+  mergeCreatorMarket,
+  type StoredCreatorMarket,
+  type StoredCreatorOracleMetadata,
+} from "@/stores/creatorMarkets";
+import {
+  fetchTemporaryRelayRecords,
   withTemporaryRelayNdk,
   type RelayOperationOptions,
 } from "./nostr";
@@ -188,7 +192,7 @@ export async function publishNip78CreatorMarkets(
 }
 
 /**
- * Fetch the most recent creator-markets event for a pubkey.
+ * Merge the selected relays' creator markets by condition and creation time.
  *
  * Returns `null` if no event exists or the content cannot be parsed. Entries
  * that fail validation are dropped individually rather than failing the whole
@@ -200,13 +204,14 @@ export async function fetchNip78CreatorMarkets(
   pubkey: string,
   options: RelayOperationOptions = {},
 ): Promise<StoredCreatorMarket[] | null> {
-  return fetchTemporaryRelayRecord(options, async (ndk) => {
-    const event = await ndk.fetchEvent({
-      kinds: [CREATOR_MARKETS_KIND as number],
-      authors: [pubkey],
-      "#d": [CREATOR_MARKETS_D_TAG],
-    });
-    if (!event) return null;
+  const events = await fetchTemporaryRelayRecords(options, {
+    kinds: [CREATOR_MARKETS_KIND as number],
+    authors: [pubkey],
+    "#d": [CREATOR_MARKETS_D_TAG],
+  });
+  const markets = new Map<string, StoredCreatorMarket>();
+  let found = false;
+  for (const event of events) {
     if (
       event.kind !== CREATOR_MARKETS_KIND ||
       event.pubkey !== pubkey ||
@@ -214,22 +219,24 @@ export async function fetchNip78CreatorMarkets(
       event.tags.filter((tag) => tag[0] === "d").length !== 1 ||
       event.tags.find((tag) => tag[0] === "d")?.[1] !== CREATOR_MARKETS_D_TAG
     )
-      return null;
+      continue;
     try {
-      if (event.content.length > 2 * 1024 * 1024) return null;
+      if (event.content.length > 2 * 1024 * 1024) continue;
       const parsed = JSON.parse(event.content) as Partial<CreatorMarketsPayload>;
-      if (!Array.isArray(parsed.markets) || parsed.markets.length > 256) return null;
-      const markets: StoredCreatorMarket[] = [];
+      if (!Array.isArray(parsed.markets) || parsed.markets.length > 256) continue;
+      found = true;
       for (const input of parsed.markets.filter(isStoredCreatorMarket)) {
         try {
-          markets.push(await verifyPublicCreatorMarket(input));
+          const market = await verifyPublicCreatorMarket(input);
+          const prior = markets.get(market.conditionId);
+          markets.set(market.conditionId, prior ? mergeCreatorMarket(prior, market) : market);
         } catch {
           /* Invalid public evidence must not replace local recovery state. */
         }
       }
-      return markets;
     } catch {
-      return null;
+      // A malformed event must not discard another relay's history.
     }
-  });
+  }
+  return found ? [...markets.values()] : null;
 }
