@@ -29,7 +29,15 @@ import { ASSET_MONITORING_ASSETS_MAX } from '@bitcaster-market/client-sdk/assetM
 import { decodeCtfRangeOrderFeeFacts } from '@bitcaster-market/client-sdk/ctfRangeOrderFeeComposition'
 import { isKind89NostrEvent } from '@bitcaster-market/client-sdk/marketLifecycle'
 import { checkMarketThumbnailFile } from '@bitcaster-market/client-sdk/marketThumbnailFile'
-import { validateMarketCreateEngineUrl } from '@bitcaster-market/client-sdk/engineUrlSecurity'
+import {
+  isLoopbackHttpUrl,
+  validateMarketCreateEngineUrl,
+} from '@bitcaster-market/client-sdk/engineUrlSecurity'
+import {
+  CashuRequestError,
+  payCashuPaymentRequest,
+  reviewCashuPaymentRequest,
+} from '@bitcaster-market/client-sdk/paymentRequest'
 import { parseSatsToMsat } from '@bitcaster-market/client-sdk/marketUnits'
 import { fokMinimumHintShares } from '@bitcaster-market/client-sdk/fokOrderPreview'
 import {
@@ -2300,11 +2308,11 @@ function registerWalletActivityCommand(wallet: Command): void {
 function registerWalletRequestCommand(wallet: Command): void {
   const request = wallet
     .command('request')
-    .description('Receive Cashu through amountless msat requests bound to the configured mint.')
+    .description('Create or pay Cashu requests in msat at the configured mint.')
     .addHelpText(
       'after',
       '\nThe selected daemon profile owns the wallet, mint, and receive identity.\n' +
-        'This command receives payments. It does not pay a scanned request.\n' +
+        'Pay reads a private file with the encoded request. Use --dry-run to review it.\n' +
         'Create returns encoded for sharing. Status reports durable receipt progress.\n' +
         '\nExamples:\n  bitcaster-cli wallet request create\n' +
         '  bitcaster-cli wallet request status <request-id>\n' +
@@ -2312,10 +2320,103 @@ function registerWalletRequestCommand(wallet: Command): void {
         '  bitcaster-cli wallet request recover <request-id>\n' +
         '  bitcaster-cli wallet request watch <request-id>',
     )
+  request
+    .command('pay')
+    .description(
+      'Pay a Cashu request over Nostr (NIP-17). Check the amount, unit and mint before you confirm.',
+    )
+    .requiredOption('--request-file <path>', 'Private file containing the encoded Cashu request')
+    .option('--amount-sats <sats>', 'Amount in sats for an amountless request')
+    .option('--operation-id <id>', 'Reuse the original transfer when retrying the same request')
+    .option('--confirm', 'Send the payment after review')
+    .allowExcessArguments(false)
+    .action(payWalletRequest)
   registerWalletRequestCreate(request)
   registerWalletRequestStatusAndRecovery(request)
   registerWalletRequestList(request)
   registerWalletRequestWatch(request)
+}
+
+async function payWalletRequest(options: {
+  requestFile: string
+  operationId?: string
+  amountSats?: string
+  confirm?: boolean
+}): Promise<void> {
+  if (!globalMintUrl) throwValidation('Configure a mint before paying a request.')
+  const encoded = await readPrivateTokenFile(options.requestFile).catch(() =>
+    throwValidation('Use a readable private request file (mode 600).'),
+  )
+  let operationId = options.operationId
+  let mintRefused = false
+  try {
+    const input = {
+      encoded,
+      allowLoopbackRelay: isLoopbackHttpUrl(globalMintUrl),
+      mintUrl: globalMintUrl,
+      amountMsat:
+        options.amountSats === undefined ? undefined : parseSatsToMsat(options.amountSats),
+    }
+    const preview = reviewCashuPaymentRequest(input)
+    if (preview.amountMsat === null)
+      throwValidation('Enter --amount-sats for an amountless payment request.')
+    const suffix = sha256Hex(`${encoded}:${preview.amountMsat}`).slice(0, 16)
+    if (
+      operationId !== undefined &&
+      (!/^wallet-send-[0-9a-f-]{36}-[0-9a-f]{16}$/.test(operationId) ||
+        !operationId.endsWith(`-${suffix}`))
+    )
+      throwUsage('--operation-id must match this payment request and amount.')
+    operationId ??= `wallet-send-${randomUUID()}-${suffix}`
+    if (globalDryRun) {
+      printDryRun('wallet.send', preview)
+      return
+    }
+    process.stderr.write(`Pay ${preview.amountMsat} ${preview.unit} from ${preview.mintUrl}\n`)
+    if (!options.confirm) throwUsage('Check the payment and use --confirm to send it.')
+    await payCashuPaymentRequest(input, async ({ amountMsat, mintUrl }) => {
+      const response = await callDaemon<{
+        token: string
+        operationId: string
+        keysetIds: string[]
+      }>({
+        method: 'wallet.send',
+        params: { amountMsat, mintUrl, operationId },
+      })
+      mintRefused =
+        !response.ok &&
+        response.error === 'the mint refused this send; the funds are back in the wallet'
+      if (!response.ok || !response.result || response.result.operationId !== operationId)
+        throw new Error()
+      return response.result
+    })
+    process.stdout.write(
+      JSON.stringify({ ok: true, result: { ...preview, operationId, status: 'pending' } }) + '\n',
+    )
+  } catch (error) {
+    if (!(error instanceof CashuRequestError))
+      throwValidation('Enter a valid amount in sats with up to three decimal places.')
+    const messages: Record<CashuRequestError['code'], string> = {
+      invalid: 'Invalid or unsupported Cashu payment request.',
+      transport: 'Only Nostr requests with NIP-17 and valid relay hints are supported.',
+      mint: 'The request must specify only the configured mint.',
+      unit: 'The request must use msat.',
+      amount: 'Use a positive amount. Do not change the requested amount.',
+      send: mintRefused
+        ? 'The mint refused this payment. Start a new run without --operation-id.'
+        : 'Send unconfirmed. Check wallet activity before retrying with --operation-id.',
+      pending: `Relay delivery unconfirmed. Retry only with the same --operation-id or reclaim the transfer.`,
+    }
+    const { code } = error
+    if (code === 'send' || code === 'pending') {
+      const status = code === 'pending' ? 'pending' : 'unconfirmed'
+      process.stdout.write(JSON.stringify({ ok: false, code, operationId, status }) + '\n')
+      process.stderr.write(messages[code] + '\n')
+      process.exitCode = 1
+      return
+    }
+    throwValidation(messages[code])
+  }
 }
 
 function registerWalletRequestCreate(request: Command): void {

@@ -265,6 +265,7 @@ export interface WalletReceiveResult {
 }
 
 export interface WalletSendResult {
+  keysetIds: string[]
   operationId: string
   mintUrl: string
   amountMsat: number
@@ -552,6 +553,7 @@ export async function sendWalletToken(
       mintUrl: transfer.mintUrl,
       amountMsat,
       proofCount: transfer.token.proofs.length,
+      keysetIds: [...new Set(transfer.token.proofs.map((p) => p.id))],
       token: transfer.token.encodedToken,
     }
   })

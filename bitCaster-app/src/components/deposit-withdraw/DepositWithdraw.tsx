@@ -65,6 +65,10 @@ export function DepositWithdraw(props: DepositWithdrawProps) {
           onMintChange={props.onMintChange}
           onNumpadPress={props.onNumpadPress}
           isLoading={props.isLoading ?? false}
+          requestPayment={props.requestPayment}
+          onScan={props.onScan}
+          onPaste={props.onPaste}
+          onReceiveEcashText={props.onReceiveEcashText}
           onSendEcash={props.onSendEcash}
           onReclaimEcash={props.onReclaimEcash}
           hasPendingBearerReclaim={props.hasPendingBearerReclaim}

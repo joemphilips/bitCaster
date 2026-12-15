@@ -91,6 +91,13 @@ export interface DepositWithdrawProps {
   /** Called when user taps "CREATE INVOICE" (deposit lightning) */
   onCreateInvoice?: () => void;
 
+  requestPayment?: {
+    mintUrl: string;
+    amountMsat: number;
+    fixed: boolean;
+    published: boolean;
+    pending?: boolean;
+  } | null;
   /** Called when user taps "SEND" (send ecash) */
   onSendEcash?: () => void;
   /** Resume an explicit persisted bearer-token reclaim. */

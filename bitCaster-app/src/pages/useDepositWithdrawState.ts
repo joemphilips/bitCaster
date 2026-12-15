@@ -9,11 +9,17 @@ import {
 } from "@/lib/walletOperationError";
 import type {
   DepositWithdrawMode,
+  DepositWithdrawProps,
   DepositWithdrawView,
   MethodType,
   MintInfo,
 } from "@/types/deposit-withdraw";
 import type { BrowserMeltQuote } from "@/lib/cashu";
+import {
+  CashuRequestError,
+  reviewCashuPaymentRequest,
+  payCashuPaymentRequest,
+} from "@bitcaster/client-sdk/paymentRequest";
 import { useWalletStore } from "@/stores/wallet";
 import { useActivityLogStore } from "@/stores/activity-log";
 import { useLiveQuery } from "dexie-react-hooks";
@@ -34,6 +40,7 @@ import {
 import type { DurableBolt11MintQuote } from "@bitcaster/client-sdk/durableBolt11MintQuote";
 import {
   ingressReceiveCashuToken,
+  isLocalDevelopmentOrigin,
   userCreatePaymentRequest,
   type IngressReceiveCashuTokenResult,
 } from "@/lib/walletOps";
@@ -148,6 +155,7 @@ export interface DepositWithdrawState {
   meltPending: boolean;
 
   // Payment request state
+  requestPayment: DepositWithdrawProps["requestPayment"];
   paymentRequestEncoded: string | null;
   paymentRequestStatus: "waiting" | "received";
 
@@ -279,6 +287,13 @@ export function useDepositWithdrawState(
   const [lightningFailedMsat, setLightningFailedMsat] = useState<number | null>(null);
 
   // Payment request state
+  const [outgoingRequest, setOutgoingRequest] = useState<{
+    encoded: string;
+    walletId: string;
+    mintUrl: string;
+    amountMsat: number | null;
+    state: "review" | "published" | "pending";
+  } | null>(null);
   const [paymentRequestEncoded, setPaymentRequestEncoded] = useState<string | null>(null);
   const [paymentRequestStatus, setPaymentRequestStatus] = useState<"waiting" | "received">(
     "waiting",
@@ -902,11 +917,46 @@ export function useDepositWithdrawState(
     [t],
   );
 
+  const openCashuRequest = useCallback(
+    (text: string) => {
+      if (sendInflightRef.current) return false;
+      setError(null);
+      setAmountString("");
+      try {
+        const walletId = activeWalletId();
+        if (
+          !walletId ||
+          !isWalletScopeActive(walletId) ||
+          !storeMints.some((m) => m.url === selectedMintId)
+        ) {
+          setError(t("wallet.unavailable"));
+          return false;
+        }
+        const review = reviewCashuPaymentRequest({
+          encoded: text,
+          mintUrl: selectedMintId,
+          allowLoopbackRelay: isLocalDevelopmentOrigin(),
+        });
+        bearerPresentationGenerationRef.current++;
+        setOutgoingRequest({ ...review, encoded: text, walletId, state: "review" });
+        setCurrentView("send-ecash");
+        return true;
+      } catch (error) {
+        setError(
+          t(`deposit.cashuRequest.${error instanceof CashuRequestError ? error.code : "invalid"}`),
+        );
+        return false;
+      }
+    },
+    [storeMints, selectedMintId, t],
+  );
+
   const onReceiveEcashText = useCallback(
     (text: string) => {
-      if (text.trim() !== "") void receiveEcash(text, "paste");
+      if (/^creq/i.test(text.trim())) openCashuRequest(text);
+      else if (text.trim() !== "") void receiveEcash(text, "paste");
     },
-    [receiveEcash],
+    [receiveEcash, openCashuRequest],
   );
 
   const onPaste = useCallback(async () => {
@@ -919,7 +969,9 @@ export function useDepositWithdrawState(
       return;
     }
     if (!text) return;
-    if (currentView === "deposit-ecash") {
+    if (currentView === "send-ecash" || /^creq/i.test(text.trim())) {
+      openCashuRequest(text);
+    } else if (currentView === "deposit-ecash") {
       await receiveEcash(text, "paste");
     } else if (currentView === "pay-lightning") {
       setLightningInput(text);
@@ -934,10 +986,16 @@ export function useDepositWithdrawState(
       }
       await openLightningPayment(checked.destination, walletId);
     }
-  }, [currentView, openLightningPayment, receiveEcash, t]);
+  }, [currentView, openLightningPayment, receiveEcash, openCashuRequest, t]);
 
   const onSendEcash = useCallback(async () => {
-    if (amountSats <= 0 || sendInflightRef.current) return;
+    const paymentAmount = outgoingRequest?.amountMsat ?? amountMsat;
+    if (
+      paymentAmount <= 0 ||
+      sendInflightRef.current ||
+      (outgoingRequest && outgoingRequest.state !== "review")
+    )
+      return;
     const walletId = activeWalletId();
     if (walletId === null || !isWalletScopeActive(walletId)) {
       setError(t("wallet.unavailable"));
@@ -947,24 +1005,54 @@ export function useDepositWithdrawState(
     setIsLoading(true);
     setError(null);
     try {
-      const transfer = await executeBrowserBearerWithdrawal({
-        amountMsat: parseSatsToMsat(amountString),
-        mintUrl: selectedMintId,
-      });
-      if (transfer.token === null) throw new Error("Withdrawal token was not durably admitted");
-      recordBearerWithdrawalActivity(walletId, transfer);
+      const withdraw = async ({ amountMsat, mintUrl }: { amountMsat: number; mintUrl: string }) => {
+        const transfer = await executeBrowserBearerWithdrawal({ amountMsat, mintUrl });
+        if (transfer.token === null) throw new Error("Withdrawal token was not durably admitted");
+        recordBearerWithdrawalActivity(walletId, transfer);
+        return {
+          transfer,
+          encoded: transfer.token.encodedToken,
+          keysetIds: transfer.token.proofs.map((p) => p.id),
+        };
+      };
+      const payment = { mintUrl: selectedMintId, amountMsat: paymentAmount };
+      if (outgoingRequest) {
+        if (
+          outgoingRequest.walletId !== walletId ||
+          outgoingRequest.mintUrl !== selectedMintId ||
+          !useWalletStore.getState().mints.some((m) => m.url === selectedMintId)
+        ) {
+          setError(t("wallet.unavailable"));
+          return;
+        }
+        await deliverRequest({ ...payment, encoded: outgoingRequest.encoded }, withdraw);
+        if (isWalletScopeActive(walletId))
+          setOutgoingRequest({ ...outgoingRequest, state: "published" });
+        return;
+      }
+      const { transfer, encoded } = await withdraw(payment);
       if (!isWalletScopeActive(walletId)) return;
       // A resume started by a mint change during the send must not replace
       // the token that this send shows.
       bearerPresentationGenerationRef.current += 1;
       setBearerWithdrawal(transfer);
-      setEcashToken(transfer.token.encodedToken);
+      setEcashToken(encoded);
       setCurrentView("token-display");
     } catch (e) {
       if (!isWalletScopeActive(walletId)) return;
+      if (e instanceof CashuRequestError) {
+        if (outgoingRequest && (e.code === "pending" || e.code === "send"))
+          setOutgoingRequest({ ...outgoingRequest, state: "pending" });
+        setError(t(`deposit.cashuRequest.${e.code}`));
+        return;
+      }
       // An earlier token can come from another tab or an interrupted send.
       // Resume it so that Show token and Reclaim reach it.
       if (e instanceof WalletUserError && e.messageKey === "wallet.previousTokenPending") {
+        if (outgoingRequest) {
+          setOutgoingRequest(null);
+          setAmountString("");
+        }
         presentRetainedBearerToken(selectedMintId);
       }
       setError(walletOperationIssue(e, t));
@@ -972,7 +1060,7 @@ export function useDepositWithdrawState(
       sendInflightRef.current = false;
       setIsLoading(false);
     }
-  }, [amountSats, amountString, presentRetainedBearerToken, selectedMintId, t]);
+  }, [amountMsat, outgoingRequest, presentRetainedBearerToken, selectedMintId, t]);
 
   const onShowPendingToken = useCallback(() => {
     if (bearerWithdrawal === null || !isPresentableBearerToken(bearerWithdrawal)) return;
@@ -1126,8 +1214,7 @@ export function useDepositWithdrawState(
         return;
       }
       if (trimmed.toLowerCase().startsWith("creq")) {
-        setError(t("deposit.paymentRequestScanUnsupported"));
-        returnToScanSource();
+        if (!openCashuRequest(trimmed)) returnToScanSource();
         return;
       }
       const checked = checkLightningDestination(trimmed, configuredLightningNetwork());
@@ -1160,7 +1247,7 @@ export function useDepositWithdrawState(
         returnToScanSource();
       }
     },
-    [openLightningPayment, receiveEcash, t],
+    [openLightningPayment, receiveEcash, openCashuRequest, t],
   );
 
   const onRequest = useCallback(async () => {
@@ -1241,6 +1328,15 @@ export function useDepositWithdrawState(
     meltInvoice,
     meltIsPaying,
     meltPending,
+    requestPayment: outgoingRequest
+      ? {
+          mintUrl: outgoingRequest.mintUrl,
+          amountMsat: outgoingRequest.amountMsat ?? amountMsat,
+          fixed: outgoingRequest.amountMsat !== null,
+          published: outgoingRequest.state === "published",
+          pending: outgoingRequest.state === "pending",
+        }
+      : null,
     paymentRequestEncoded,
     paymentRequestStatus,
     successAmountMsat,
@@ -1268,6 +1364,33 @@ export function useDepositWithdrawState(
     onBack,
     onClose,
   };
+}
+
+/** Preserve the wallet's localized refusal and recovery messages. Suppress raw adapter errors. */
+async function deliverRequest(
+  input: { encoded: string; amountMsat: number; mintUrl: string },
+  withdraw: (payment: {
+    amountMsat: number;
+    mintUrl: string;
+  }) => Promise<{ encoded: string; keysetIds: string[] }>,
+) {
+  let walletError: unknown;
+  const request = { ...input, allowLoopbackRelay: isLocalDevelopmentOrigin() };
+  try {
+    await payCashuPaymentRequest(request, async (payment) => {
+      try {
+        const { encoded, keysetIds } = await withdraw(payment);
+        return { token: encoded, keysetIds };
+      } catch (error) {
+        walletError = error;
+        throw error;
+      }
+    });
+  } catch (error) {
+    if (walletError instanceof WalletUserError || walletOperationWait(walletError))
+      throw walletError;
+    throw error;
+  }
 }
 
 function parseDisplayAmountMsat(value: string): number {

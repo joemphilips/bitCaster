@@ -1,4 +1,5 @@
 import {
+  getDecodedToken,
   PaymentRequest,
   PaymentRequestTransportType,
   type PaymentRequestPayload,
@@ -6,7 +7,12 @@ import {
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import { CTF_COLLATERAL_UNIT, type CtfCollateralUnit } from './marketUnits.ts'
-import { amountToNumber } from './proofSelection.ts'
+import { decode } from 'nostr-tools/nip19'
+import { publishNip17PaymentRequest } from './nip17PaymentRequest.ts'
+import { normalizeNostrRelayUrls } from './nostrRelays.ts'
+import { assertCanonicalNut02V2KeysetId } from './durableSeedDerivedPolicy.ts'
+import { canonicalizeMintIdentityUrl } from './tokenImportValidation.ts'
+import { amountToNumber, sumProofs } from './proofSelection.ts'
 
 export interface PaymentRequestReceiveKeyPair {
   readonly privateKey: Uint8Array
@@ -147,4 +153,137 @@ function isProofMessage(value: unknown): boolean {
 function isAmountMessage(value: unknown): boolean {
   if (typeof value === 'string' && !/^[1-9][0-9]*$/.test(value)) return false
   return (typeof value === 'number' || typeof value === 'string') && amountToNumber(value) > 0
+}
+
+type RequestProblem = 'invalid' | 'transport' | 'mint' | 'unit' | 'amount' | 'send' | 'pending'
+
+export class CashuRequestError extends Error {
+  readonly code: RequestProblem
+  constructor(code: RequestProblem) {
+    super(`Cashu payment request: ${code}`)
+    this.code = code
+  }
+}
+
+interface CashuRequestInput {
+  readonly encoded: string
+  /** The wallet selection, never a URL obtained from the request. */
+  readonly mintUrl: string
+  readonly amountMsat?: number
+  readonly allowLoopbackRelay?: boolean
+}
+
+interface CashuPayment {
+  readonly mintUrl: string
+  readonly unit: CtfCollateralUnit
+  readonly amountMsat: number
+}
+
+function requestDestination(request: PaymentRequest, allowLoopbackRelay = false) {
+  try {
+    const transport = request.transport?.[0]
+    if (
+      request.transport?.length !== 1 ||
+      transport?.type !== PaymentRequestTransportType.NOSTR ||
+      !Array.isArray(transport.tags) ||
+      !transport.tags.some((tag) => Array.isArray(tag) && tag[0] === 'n' && tag.includes('17'))
+    )
+      throw new Error()
+    const target = decode(transport.target)
+    if (target.type !== 'nprofile') throw new Error()
+    const { pubkey, relays } = target.data
+    schnorr.utils.lift_x(BigInt('0x' + pubkey))
+    if (!relays?.length || relays.length > 16) throw new Error()
+    const urls = normalizeNostrRelayUrls(relays)
+    if (!allowLoopbackRelay && urls.some((url) => !url.startsWith('wss://'))) throw new Error()
+    return { publicKey: pubkey, relays: urls }
+  } catch {
+    throw new CashuRequestError('transport')
+  }
+}
+
+function parseCashuPaymentRequest(input: CashuRequestInput) {
+  let request: PaymentRequest
+  try {
+    if (input.encoded.length > 65536) throw new Error()
+    request = PaymentRequest.fromEncodedRequest(input.encoded.trim())
+    if (
+      request.nut10 !== undefined ||
+      (request.id !== undefined &&
+        (typeof request.id !== 'string' ||
+          !request.id ||
+          new TextEncoder().encode(request.id).length > 256))
+    )
+      throw new Error()
+  } catch {
+    throw new CashuRequestError('invalid')
+  }
+  const destination = requestDestination(request, input.allowLoopbackRelay)
+  try {
+    if (
+      !Array.isArray(request.mints) ||
+      request.mints.length !== 1 ||
+      canonicalizeMintIdentityUrl(request.mints[0]) !== canonicalizeMintIdentityUrl(input.mintUrl)
+    )
+      throw new Error()
+  } catch {
+    throw new CashuRequestError('mint')
+  }
+  if (request.unit !== CTF_COLLATERAL_UNIT) throw new CashuRequestError('unit')
+  let amountMsat: number | null
+  try {
+    amountMsat =
+      request.amount === undefined ? (input.amountMsat ?? null) : amountToNumber(request.amount)
+    if (
+      amountMsat !== null &&
+      (!Number.isSafeInteger(amountMsat) ||
+        amountMsat <= 0 ||
+        (input.amountMsat !== undefined && input.amountMsat !== amountMsat))
+    )
+      throw new Error()
+  } catch {
+    throw new CashuRequestError('amount')
+  }
+  return { id: request.id, destination, amountMsat }
+}
+
+/** Only the approval fields may go to a preview or dry run. */
+export function reviewCashuPaymentRequest(input: CashuRequestInput) {
+  const { amountMsat } = parseCashuPaymentRequest(input)
+  return { mintUrl: input.mintUrl, unit: CTF_COLLATERAL_UNIT, amountMsat }
+}
+
+/** Use the durably admitted token and its full keyset IDs. Relay OK is not redemption. */
+export async function payCashuPaymentRequest(
+  input: CashuRequestInput,
+  send: (payment: CashuPayment) => Promise<{ token: string; keysetIds: readonly string[] }>,
+): Promise<void> {
+  const { id, destination, amountMsat } = parseCashuPaymentRequest(input)
+  if (amountMsat === null) throw new CashuRequestError('amount')
+  const mintUrl = input.mintUrl
+  let result: Awaited<ReturnType<typeof send>>
+  try {
+    result = await send({ mintUrl, unit: CTF_COLLATERAL_UNIT, amountMsat })
+  } catch {
+    throw new CashuRequestError('send')
+  }
+  try {
+    // cashuB abbreviates v2 IDs. NUT-18 requires full IDs on every proof.
+    const token = getDecodedToken(result.token, result.keysetIds)
+    for (const proof of token.proofs) assertCanonicalNut02V2KeysetId(proof.id)
+    if (
+      canonicalizeMintIdentityUrl(token.mint) !== canonicalizeMintIdentityUrl(mintUrl) ||
+      token.unit !== CTF_COLLATERAL_UNIT ||
+      sumProofs(token.proofs) !== amountMsat
+    )
+      throw new Error()
+    const proofs = token.proofs.map((proof) => ({ ...proof, amount: amountToNumber(proof.amount) }))
+    await publishNip17PaymentRequest(
+      destination,
+      JSON.stringify({ id, mint: mintUrl, unit: token.unit, proofs }),
+    )
+  } catch {
+    // The wallet retains this exact token for classification or explicit reclaim.
+    throw new CashuRequestError('pending')
+  }
 }
