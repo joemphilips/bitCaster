@@ -618,6 +618,52 @@ function relayResolution(
   })
 }
 
+test('one relay pages until distinct verified oracle keys reach the threshold', async () => {
+  const eventId = 'two-oracles'
+  const oracles = [7, 8].map((key) =>
+    attestableCtfConditionFixture({
+      eventId,
+      outcomes: ['YES', 'NO'],
+      winner: 'YES',
+      privateKey: fixtureOracleKey(key),
+    }),
+  )
+  const id = deriveDlcConditionId({
+    eventId,
+    outcomeCount: 2,
+    oraclePublicKeys: oracles.map((o) => o.oraclePublicKey),
+  })
+  const events = [0, 0, 1].map((index, i) =>
+    signedCtfAttestationEventFixture({
+      eventId,
+      outcome: 'YES',
+      signature: oracles[index]!.signature,
+      attestationKey: oracles[index]!.privateKey,
+      createdAt: 40 - i * 9,
+    }),
+  )
+  events.push(...otherCtfAttestationEventsFixture(37, 0))
+  let pages = 0
+  const result = await relayResolution(
+    {
+      ...oracles[0]!.registration,
+      condition_id: id,
+      threshold: 2,
+      announcements: oracles.flatMap((o) => o.registration.announcements),
+    },
+    id,
+    {
+      urls: async () => [RELAY],
+      query: async (_, filter) => {
+        pages++
+        return nip01RelayAnswerFixture(events, filter)
+      },
+    },
+  )
+  assert.equal(result.state.status, 'resolved')
+  assert.equal(pages, 2)
+})
+
 test('the relay read pages back from the newest event, at most 8 pages of 16 events', async () => {
   const fixture = condition()
   const id = fixture.registration.condition_id

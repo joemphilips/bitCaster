@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   completedProofAuthorityDigest,
-  computeGrossCtfInputAmountSubunits,
+  planCtfMintInput,
   createCtfProofOperationCompletion,
   normalizeProof,
   normalizeProofArray,
@@ -35,16 +35,6 @@ const REGULAR_KEYSET_ID = '01' + '0a'.repeat(32)
 const YES_KEYSET_ID = '01' + '0b'.repeat(32)
 const NO_KEYSET_ID = '01' + '0c'.repeat(32)
 const OTHER_REGULAR_KEYSET_ID = '01' + '0d'.repeat(32)
-
-test('computeGrossCtfInputAmountSubunits plans in native proof subunits', () => {
-  const keyset = {
-    id: 'keyset-fee',
-    keys: { 1: 'pubkey-1', 2: 'pubkey-2', 4: 'pubkey-4', 8: 'pubkey-8' },
-    input_fee_ppk: 501,
-  }
-
-  assert.equal(computeGrossCtfInputAmountSubunits({ faceAmountSubunits: 10, keyset }), 12)
-})
 
 test('proof normalization helpers are exported for wallet-service sharing', () => {
   const proof = { id: 'k', amount: Amount.from(2), secret: 's', C: 'c' } as unknown as Proof
@@ -991,62 +981,20 @@ test('resolveInputFeePpkByProofKeyset throws when mint omits a proof keyset', as
   )
 })
 
-test('computeGrossCtfInputAmountSubunits funds the convert fee from the output proof count', () => {
-  const keyset = feePlanningKeyset(1, { 1: 'k1', 2: 'k2', 4: 'k4' })
-
-  assert.equal(
-    computeGrossCtfInputAmountSubunits({
-      faceAmountSubunits: 2,
-      keyset,
-    }),
-    3,
-  )
-})
-
-test('computeGrossCtfInputAmountSubunits handles F greater than 1 for many proofs', () => {
-  const keyset = feePlanningKeyset(1, { 1: 'k1' })
-
-  assert.equal(
-    computeGrossCtfInputAmountSubunits({
-      faceAmountSubunits: 1001,
-      keyset,
-    }),
-    1003,
-  )
-})
-
-test('computeGrossCtfInputAmountSubunits refuses a face amount that no gross amount nets in bounded work', () => {
-  // At 1000 ppk each proof costs 1 subunit, so a gross amount G nets G - popcount(G).
-  // No G nets 20000: 20007 (0b100111000100111) nets 19999 and 20008 (0b100111000101000) nets 20002.
-  let keysetReads = 0
-  const keys = new Proxy(
-    Object.fromEntries(Array.from({ length: 16 }, (_, bit) => [2 ** bit, `k${bit}`])),
-    {
-      ownKeys(target) {
-        keysetReads += 1
-        return Reflect.ownKeys(target)
-      },
-    },
-  )
-
-  assert.throws(
-    () =>
-      computeGrossCtfInputAmountSubunits({
-        faceAmountSubunits: 20_000,
-        keyset: feePlanningKeyset(1000, keys),
-      }),
-    /Could not find gross CTF input amount that nets 20000 subunits after input fees/,
-  )
-  // The planner reads the keyset once for each candidate proof count, not once for each subunit.
-  assert.ok(keysetReads < 1_000, 'gross planning must not scan the face amount')
-})
-
-test('computeGrossCtfInputAmountSubunits finds an exact gross amount that the fee iteration misses', () => {
-  // At 3000 ppk each proof costs 3 subunits. From 14 the iteration alternates between 23 and 26.
-  // 20 (0b10100) has two proofs, so it nets 20 - 6 = 14. No smaller gross amount nets 14.
-  const keyset = feePlanningKeyset(3000, { 1: 'k1', 2: 'k2', 4: 'k4', 8: 'k8', 16: 'k16' })
-
-  assert.equal(computeGrossCtfInputAmountSubunits({ faceAmountSubunits: 14, keyset }), 20)
+test('an explicit mint split nets the requested sats even at a fee step', () => {
+  const keys = Object.fromEntries(Array.from({ length: 16 }, (_, bit) => [2 ** bit, 'k']))
+  for (const ppk of [1, 1000]) {
+    const { grossAmountSubunits, denominations } = planCtfMintInput({
+      faceAmountSubunits: 20_000,
+      keyset: feePlanningKeyset(ppk, keys),
+    })
+    assert.ok(denominations.every((amount) => amount in keys))
+    assert.equal(
+      denominations.reduce((a, b) => a + b, 0),
+      grossAmountSubunits,
+    )
+    assert.equal(grossAmountSubunits - Math.ceil((denominations.length * ppk) / 1000), 20_000)
+  }
 })
 
 const CONDITION_ID = 'a'.repeat(64)

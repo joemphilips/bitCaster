@@ -235,6 +235,53 @@ test('automatic retirement reads only the conditions that the wallet still holds
   }
 })
 
+test('an explicit retirement joins an automatic retirement', async (t) => {
+  const { common, wallet, dispose } = await createRetirementFixture(1)
+  try {
+    const read = t.mock.method(common.resolution, 'read')
+    let explicit: ReturnType<typeof retireDaemonConditionInventory> | undefined
+    const scan = await retireResolvedDaemonConditions({
+      ...common,
+      resolution: {
+        ...common.resolution,
+        read: (...args) => {
+          explicit = retireDaemonConditionInventory({ ...common, acknowledge: true })
+          void explicit.catch(() => {})
+          return read(...args)
+        },
+      },
+    })
+    assert.equal((await explicit)?.state, 'retired')
+    assert.deepEqual(scan.results, [{ conditionId: common.conditionId, error: null }])
+    assert.equal(read.mock.callCount(), 1)
+    assert.equal(wallet.redeemCalls, 1)
+  } finally {
+    await dispose()
+  }
+})
+
+test('an explicit retirement retries with relays after joining a scan before maturity', async (t) => {
+  const { common, result, wallet, dispose } = await createRetirementFixture(1)
+  t.after(dispose)
+  const policies: boolean[] = []
+  let explicit: ReturnType<typeof retireDaemonConditionInventory> | undefined
+  const resolution: DaemonConditionResolution = {
+    ...common.resolution,
+    read: async (id, options) => {
+      const relays = options.readRelays(FAR_MATURITY_EPOCH)
+      policies.push(relays)
+      if (relays) return resolvedRead(result)
+      explicit = retireDaemonConditionInventory({ ...common, resolution, acknowledge: true })
+      return pendingResolution(result).read(id, options)
+    },
+  }
+  const scan = await retireResolvedDaemonConditions({ ...common, resolution })
+  assert.equal((await explicit)?.state, 'retired')
+  assert.equal(scan.nextMaturityMs, FAR_MATURITY_EPOCH * 1000)
+  assert.deepEqual(policies, [false, true])
+  assert.equal(wallet.redeemCalls, 1)
+})
+
 test('a resolution read that does not answer in time is a discovery failure', async () => {
   const { profile, fence, common, conditionId, dispose } = await createRetirementFixture(1)
   try {
@@ -344,6 +391,14 @@ test('a retirement failure reports a mint answer only as fixed text', async () =
       ],
       [new HttpResponseError(raw, 502), 'mint request failed (HTTP 502)'],
     ] as const) {
+      await assert.rejects(
+        retireDaemonConditionInventory({
+          ...common,
+          acknowledge: true,
+          resolution: { ...common.resolution, read: () => Promise.reject(failure) },
+        }),
+        (error: Error) => error.message.includes(expected) && !error.message.includes(raw),
+      )
       const results = await retireResolvedDaemonConditions({
         profile,
         secrets: common.secrets,
@@ -953,8 +1008,12 @@ test('retirement differing saved winner submits exact saved outputs and does not
             { normalizedMint: fixture.profile.mintUrl, unit: 'msat' },
           ).reserve(REGULAR_KEYSET_ID, 1)
           fixture.wallet.error = new Error('winner controlled transport refusal')
+          // A separate runtime has its own in-flight map but uses the same durable reservation.
+          const peer = await import(
+            new URL('../src/managedConditionRetirement.ts?peer', import.meta.url).href
+          )
           await assert.rejects(
-            retireDaemonConditionInventory({ ...fixture.common, acknowledge: true }),
+            peer.retireDaemonConditionInventory({ ...fixture.common, acknowledge: true }),
             /winner controlled/,
           )
           winning = fixture.wallet.requests[0]!.map(({ B_ }) => B_)

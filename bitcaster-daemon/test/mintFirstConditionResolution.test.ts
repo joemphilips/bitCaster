@@ -21,6 +21,7 @@ import {
   SuppliedAttestationInvalidError,
   closeConditionWithAttestation,
   createDaemonConditionResolution,
+  daemonOracleRelayUrls,
 } from '../src/nativeConditionResolution.ts'
 import type { OracleAttestationRelayFilter } from '@bitcaster-market/client-sdk/conditionResolution'
 import { dispatch } from '../src/server.ts'
@@ -132,7 +133,7 @@ async function createFixture(
     profile,
     secrets: { walletSeedHex: SEED },
     walletDependencies,
-    relayUrls: async () => Object.keys(answers),
+    relayUrls: daemonOracleRelayUrls(() => Object.keys(answers)),
     queryRelay: async (url, filter) => {
       relayReads.push(url)
       return answers[url]!(filter)
@@ -335,6 +336,23 @@ test('the scan pages back past newer attestations of the same oracle key', async
   }
 })
 
+test('a holder waits for a configured relay when the mint has no result', async () => {
+  const relays: Record<string, RelayAnswer> = {}
+  const fixture = await createFixture('pending', relays)
+  try {
+    assert.deepEqual((await fixture.discover(AFTER_MATURITY_MS)).awaitingAttestation, [
+      fixture.conditionId,
+    ])
+    assert.deepEqual(fixture.relayReads, [])
+    relays['wss://oracle.example'] = () => [validRelayAttestation(fixture.oracle.signature)]
+    assert.equal((await fixture.discover(AFTER_MATURITY_MS)).results[0]?.error, null)
+    assert.deepEqual(fixture.relayReads, ['wss://oracle.example'])
+    assert.equal(fixture.submissions.length, 1)
+  } finally {
+    await fixture.dispose()
+  }
+})
+
 test('a relay that ignores the limit does not crowd out the attestation on another relay', async () => {
   // The fixture oracle signs YES with the announced nonce.
   const attestation = validRelayAttestation(signFixtureOutcome('YES'))
@@ -411,7 +429,7 @@ test('an explicit condition retirement without a verified result refuses with a 
     assert.deepEqual(await retire(true), {
       ok: false,
       code: 'condition-retirement-result-unavailable',
-      error: 'the condition result could not be read from the mint; try again later',
+      error: 'Condition result unavailable. (read-failed)',
     })
     assert.equal(fixture.wallet.redeemCalls, 0)
     assert.equal(await inventoryRows(fixture.directory), 0)

@@ -9,35 +9,11 @@ import { createDaemonStateSqliteSession } from './stateSqlite.ts'
 export const CONDITIONAL_KEYSET_FINAL_EXPIRY_WARNING_WINDOW_MS = 7 * 24 * 60 * 60 * 1_000
 /** The earliest expiries come first. The bound keeps an order submission frame small. */
 export const CONDITIONAL_KEYSET_FINAL_EXPIRY_WARNINGS_MAX = 32
-/**
- * The proof import (durableWalletProofImportCoordinator.ts) stores the NUT-02
- * `final_expiry` in Unix seconds in `keyset_expiry_ms`. Its key and request
- * path identify its rows. A value below 10^12 is before 2001 as milliseconds,
- * so it cannot be the expiry of a keyset that a mint signs today. This reader
- * multiplies such a value by 1000. Other writers store milliseconds.
- */
-const PROOF_IMPORT_KEY_PATTERN = 'completed-proof-import:*'
-const PROOF_IMPORT_REQUEST_PATH = '/internal/custody/completed-proof-import'
-const SECONDS_EXPIRY_BOUND = 1_000_000_000_000
 
 /**
- * The profile has no table of keyset expiries. Two local sources give the
- * `final_expiry` of one held keyset:
- *
- * - An order on its condition. The private range operation of the order
- *   (`conditional-keyset-swap`) keeps `expiryAuthority.conditionalKeysets`:
- *   each conditional keyset of the condition with its own `final_expiry` in
- *   Unix seconds, as the mint listed it when the daemon prepared the order.
- *   This source covers a bought position, whose settlement also binds the
- *   regular input keyset.
- * - A custody operation that binds only that keyset, for example the import
- *   of a received token or an order refund. Its `keyset_expiry_ms` is the
- *   earliest final expiry of all its keysets, so an operation with more
- *   keysets does not give the expiry of one keyset.
- *
- * NUT-02 derives the keyset id from its `final_expiry`, so both sources give
- * one value. A held keyset with no source, for example one from a
- * complete-set split only, gets no warning.
+ * Orders and complete-set splits save each keyset's NUT-02 expiry in seconds.
+ * A single-keyset operation also gives that expiry in milliseconds. For several
+ * keysets the operation horizon gives only their earliest expiry.
  *
  * A keyset is held when the wallet has an unretired proof of it, or custody
  * has an unspent selectable or locked proof of it, for example the input of
@@ -64,17 +40,7 @@ const HELD_CONDITIONAL_KEYSET_EXPIRIES_SQL = `
       )
   ),
   single_keyset(keyset_id, expiry_ms) AS (
-    SELECT binding.keyset_id, MIN(
-      CASE
-        WHEN operation.semantic_kind = 'generic-receive'
-          AND operation.wallet_stage = 'receive'
-          AND operation.request_path = ?
-          AND operation.retained_operation_key GLOB ?
-          AND operation.keyset_expiry_ms < ?
-        THEN operation.keyset_expiry_ms * 1000
-        ELSE operation.keyset_expiry_ms
-      END
-    )
+    SELECT binding.keyset_id, MIN(operation.keyset_expiry_ms)
     FROM custody_verification_bindings AS binding
     JOIN scope ON binding.scope_id = scope.id
     JOIN custody_operations AS operation
@@ -90,13 +56,15 @@ const HELD_CONDITIONAL_KEYSET_EXPIRIES_SQL = `
     GROUP BY binding.keyset_id
   ),
   order_operation(keyset_id, operation_id) AS (
-    -- One order per held keyset is enough: every order on the condition lists the same expiry.
+    -- The keyset id binds the expiry. One artifact per held keyset is enough.
     SELECT binding.keyset_id, MIN(binding.operation_id)
     FROM custody_verification_bindings AS binding
     JOIN scope ON binding.scope_id = scope.id
     JOIN custody_operations AS operation
       ON operation.scope_id = binding.scope_id AND operation.operation_id = binding.operation_id
-    WHERE operation.semantic_kind = 'conditional-keyset-swap'
+    WHERE (operation.semantic_kind = 'conditional-keyset-swap'
+      OR (operation.semantic_kind = 'ctf-merge'
+        AND operation.retained_operation_key GLOB 'ctf-consolidation:split:*'))
       AND binding.keyset_id IN (SELECT keyset_id FROM held)
     GROUP BY binding.keyset_id
   ),
@@ -108,14 +76,16 @@ const HELD_CONDITIONAL_KEYSET_EXPIRIES_SQL = `
     CROSS JOIN custody_artifacts AS artifact
     CROSS JOIN json_each(
       CAST(artifact.body AS TEXT),
-      '$.expiryAuthority.conditionalKeysets'
+      CASE operation.semantic_kind WHEN 'ctf-merge' THEN '$.keysets'
+        ELSE '$.expiryAuthority.conditionalKeysets' END
     ) AS entry
     WHERE operation.scope_id = (SELECT id FROM scope)
       AND operation.operation_id = order_operation.operation_id
       AND artifact.scope_id = operation.scope_id
       AND artifact.artifact_id = operation.private_artifact_id
       AND artifact.encoding = 'canonical-json'
-      AND json_extract(entry.value, '$.keysetId') = order_operation.keyset_id
+      AND COALESCE(json_extract(entry.value, '$.keysetId'), json_extract(entry.value, '$.id'))
+        = order_operation.keyset_id
       AND json_type(entry.value, '$.finalExpiry') = 'integer'
   ),
   expiry(keyset_id, expiry_ms) AS (
@@ -143,9 +113,6 @@ export function readConditionalKeysetExpiryWarnings(
   const rows = database
     .prepare(HELD_CONDITIONAL_KEYSET_EXPIRIES_SQL)
     .all(
-      PROOF_IMPORT_REQUEST_PATH,
-      PROOF_IMPORT_KEY_PATTERN,
-      SECONDS_EXPIRY_BOUND,
       nowMs,
       CONDITIONAL_KEYSET_FINAL_EXPIRY_WARNING_WINDOW_MS,
       CONDITIONAL_KEYSET_FINAL_EXPIRY_WARNINGS_MAX,

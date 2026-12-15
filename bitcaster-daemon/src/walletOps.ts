@@ -2194,7 +2194,7 @@ async function listMintAndConditionalKeysets(mintUrl: string): Promise<
 export async function recoverPreparedWalletSends(
   deps: WalletOpsDependencies = {},
 ): Promise<WalletSendRecoveryResult> {
-  const state = await ensureState()
+  const state = await ensureState('conversions')
   const recoverable = Object.values(state.proofOperations).filter(
     (entry) =>
       entry.kind === 'ctf-consolidation' &&
