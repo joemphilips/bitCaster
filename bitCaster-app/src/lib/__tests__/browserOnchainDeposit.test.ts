@@ -23,9 +23,12 @@ import { toSeed } from "@/lib/bip39";
 import {
   browserWalletDatabaseName,
   browserWalletScopeIdFromMnemonic,
+  setActiveBrowserWalletProfile,
 } from "@/lib/browserWalletProfile";
 import {
+  activateBrowserWalletDatabase,
   BitcasterDB,
+  db,
   DURABLE_ONCHAIN_MINT_QUOTE_OPERATION_METADATA_KEY,
   getCanonicalSelectableProofs,
   getProofOperations,
@@ -36,10 +39,11 @@ import { createTestLockManager, installTestLockManager } from "@/test/webLocks";
 const MNEMONIC =
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
+const getWalletForUnit = vi.fn();
 vi.mock("@/stores/wallet", () => ({
   getWalletForMnemonicUnit: vi.fn(),
   createUncachedWalletForMnemonicUnit: vi.fn(),
-  useWalletStore: { getState: () => ({ mnemonic: MNEMONIC, activeMintUrl: "" }) },
+  useWalletStore: { getState: () => ({ mnemonic: MNEMONIC, activeMintUrl: "", getWalletForUnit }) },
 }));
 
 import {
@@ -47,6 +51,7 @@ import {
   checkBrowserOnchainDeposits,
   mintBrowserOnchainDeposit,
   openBrowserOnchainDeposit,
+  readOnchainDeposits,
   recoverBrowserOnchainDeposit,
   restoreSignedOnchainMintOutputs,
   type BrowserOnchainDepositRuntime,
@@ -197,6 +202,39 @@ describe("on-chain deposit mint", { timeout: FUNDS_TEST_TIMEOUT_MS }, () => {
     const again = await mintBrowserOnchainDeposit(address.quoteRecordId, h.runtime);
     expect(again).toMatchObject({ kind: "outcome", outcome: { mintedMsat: "0" } });
     expect(h.fake.calls.mintRequests).toBe(3);
+    const rows = await readOnchainDeposits(h.database, "a".repeat(64));
+    expect(new Set(rows.map((row) => row.id)).size).toBe(3);
+    expect(rows.map((row) => row.amountSubunits)).toEqual([4000, 4000, 4000]);
+  });
+
+  it("mints on the open address after rotation, including recovery of the new counter", async () => {
+    const h = await harness();
+    const address = await openBrowserOnchainDeposit(MINT_URL, h.runtime);
+    setActiveBrowserWalletProfile(MNEMONIC);
+    activateBrowserWalletDatabase(SCOPE);
+    getWalletForUnit.mockResolvedValue(h.wallet);
+    try {
+      await h.database.walletCounterAssociations.delete([
+        SCOPE,
+        MINT_URL,
+        "msat",
+        FAKE_ONCHAIN_SECOND_KEYSET_ID,
+      ]);
+      h.fake.deactivateKeyset();
+      h.fake.pay(address.quoteId, 3_000n);
+      await expect(
+        mintBrowserOnchainDeposit(address.quoteRecordId, h.runtime),
+      ).resolves.toMatchObject({
+        kind: "outcome",
+        outcome: { kind: "settled", mintedMsat: "3000" },
+      });
+      expect(h.wallet.getKeyset().id).toBe(FAKE_ONCHAIN_SECOND_KEYSET_ID);
+      expect(await custodyMsat(h.database)).toBe(3_000);
+      expect(h.fake.calls.mintRequests).toBe(1);
+    } finally {
+      db.close();
+      setActiveBrowserWalletProfile("");
+    }
   });
 
   it("keeps a refused part active when the restore answer is malformed", async () => {
@@ -266,9 +304,12 @@ describe("on-chain deposit mint", { timeout: FUNDS_TEST_TIMEOUT_MS }, () => {
       /response was lost/,
     );
     expect(await custodyMsat(h.database)).toBe(0);
+    expect(await readOnchainDeposits(h.database, "a".repeat(64))).toEqual([]);
     expect(await handoffAt(h.database, AFTER_CONFIRMATION_GRACE_MS)).toBe("active-wallet-work");
 
     // The mint refuses the replay of an issued quote. The restore port gives its signatures.
+    h.database.close();
+    await h.database.open();
     const finished = await mintBrowserOnchainDeposit(address.quoteRecordId, h.runtime);
     expect(finished).toMatchObject({
       kind: "outcome",
@@ -281,6 +322,9 @@ describe("on-chain deposit mint", { timeout: FUNDS_TEST_TIMEOUT_MS }, () => {
     expect(again).toMatchObject({ kind: "outcome", outcome: { mintedMsat: "0" } });
     expect(await custodyMsat(h.database)).toBe(3_000);
     expect(h.fake.calls.mintRequests).toBe(2);
+    expect(await readOnchainDeposits(h.database, "a".repeat(64))).toMatchObject([
+      { type: "deposit", onchain: true, status: "completed", amountSubunits: 3_000 },
+    ]);
   });
 
   it("settles a stored mint result whose quote record still binds the operation, with no second credit", async () => {

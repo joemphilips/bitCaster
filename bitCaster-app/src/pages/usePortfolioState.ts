@@ -13,6 +13,8 @@ import { readCanonicalPortfolioCustody } from "@/stores/portfolio-custody";
 import { useWalletStore } from "@/stores/wallet";
 import { useSettingsStore } from "@/stores/settings";
 import { useActivityLogStore } from "@/stores/activity-log";
+import { readOnchainDeposits } from "@/lib/browserOnchainDeposit";
+import { readOnchainWithdrawals } from "@/lib/browserDurableWalletMelt";
 import { safeHostname } from "@/lib/url";
 import { canonicalizeOutcomeSet } from "@bitcaster/client-sdk/outcomeSets";
 import { createAuthenticatedBrowserEngineClient, type MarketCatalogueEntry } from "@/lib/markets";
@@ -753,10 +755,28 @@ export function usePortfolioState(): PortfolioState & {
     walletState === "ready" && walletId !== null
       ? `${walletId}:${signerRevision}:${nostrProfile?.pubkey ?? ""}`
       : null;
-  const activity = useMemo(
-    () => activityItems.filter((item) => walletId !== null && item.walletId === walletId),
-    [activityItems, walletId],
+  // Derive local rows on every journal change, including recovery. Never sync them to relays.
+  const onchain = useLiveQuery(
+    async function readOnchainActivity() {
+      const scopeId = recoveryRead.tag?.activation.scopeId;
+      if (!walletId || !scopeId || activeBrowserWalletScopeId() !== scopeId) return [];
+      const [deposits, withdrawals] = await Promise.all([
+        readOnchainDeposits(db, walletId).catch(() => []),
+        readOnchainWithdrawals(db, scopeId).catch(() => []),
+      ]);
+      return [...deposits, ...withdrawals];
+    },
+    [walletId, recoveryRead.tag],
   );
+  const activity = useMemo(() => {
+    if (!walletId) return [];
+    const items = [...activityItems, ...(onchain ?? [])].filter(
+      (item) => item.walletId === walletId,
+    );
+    // Undated withdrawals stay visible at the top while pending.
+    const pending = (item: ActivityDisplayItem) => Number(!item.date && item.status === "pending");
+    return items.sort((a, b) => pending(b) - pending(a) || b.date.localeCompare(a.date));
+  }, [activityItems, onchain, walletId]);
   // The portfolio read is a signed engine read. Without a connected signer,
   // the page sends no read and shows only the wallet data in this browser.
   const signerConnected = connectionStatus === "connected";

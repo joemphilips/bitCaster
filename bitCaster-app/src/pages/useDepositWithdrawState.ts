@@ -365,7 +365,6 @@ export function useDepositWithdrawState(
   });
   const onAddressAmountStep = currentView === "pay-lightning-amount" && resolvedAddress !== null;
   const handleOnchainWithdrawn = useCallback((withdrawnMsat: number) => {
-    // The durable melt keeps the change. The wallet records no activity row for on-chain.
     setSuccessAmountMsat(withdrawnMsat);
     setSuccessBaseAsset("sat");
     setCurrentView("success");
@@ -423,7 +422,6 @@ export function useDepositWithdrawState(
   const recordDepositRefusal = depositLimit.recordMintRefusal;
   const depositAmountError = depositLimit.error;
   const handleOnchainMinted = useCallback((mintedMsat: number) => {
-    // The minted proofs are in custody. The wallet records no activity row for on-chain.
     setSuccessAmountMsat(mintedMsat);
     setSuccessBaseAsset("sat");
     setCurrentView("success");

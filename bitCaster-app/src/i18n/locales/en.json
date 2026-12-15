@@ -602,6 +602,8 @@
     "followedUsers": "Following"
   },
   "activityType": {
+    "onchain_deposit": "On-chain deposit",
+    "onchain_withdrawal": "On-chain withdrawal",
     "deposit": "Deposit",
     "withdrawal": "Withdrawal",
     "buy": "Buy",

@@ -30,6 +30,7 @@ import {
   meltBrowserDurableWallet,
   meltBrowserDurableWalletOnchain,
   hasBrowserWalletMeltInProgress,
+  readOnchainWithdrawals,
   recoverBrowserDurableWalletMeltsInPass,
   type BrowserDurableWalletMeltContext,
   type BrowserDurableWalletMeltWallet,
@@ -1466,6 +1467,24 @@ describe("browser melt real private counter preparation", () => {
 });
 
 describe("browser durable on-chain melt", () => {
+  it("shows one pending withdrawal until restart recovery completes the same row", async () => {
+    const f = await onchainMeltFixture("activity");
+    const { scopeId, walletId } = browserWalletScope(SEED);
+    await f.withdraw();
+    const pending = await readOnchainWithdrawals(f.database, scopeId);
+    expect(pending).toMatchObject([
+      { type: "withdrawal", onchain: true, walletId, amountSubunits: 1, status: "pending" },
+    ]);
+    f.database.close();
+    await f.database.open();
+    f.mint.state = "PAID";
+    await f.recover(meltContext(f.database));
+    await f.recover(meltContext(f.database));
+    expect(await readOnchainWithdrawals(f.database, scopeId)).toEqual([
+      { ...pending[0], status: "completed" },
+    ]);
+  });
+
   it("sends the saved fee_index through cashu-ts and reads the outpoint while the payment is pending", async () => {
     const f = await onchainMeltFixture("fee-index");
     await expect(f.withdraw()).resolves.toEqual({ state: "pending", outpoint: null });
@@ -1518,6 +1537,9 @@ describe("browser durable on-chain melt", () => {
     expect((await f.database.custodyOperations.toArray())[0]?.record.operation.state).toBe(
       "aborted",
     );
+    expect(
+      await readOnchainWithdrawals(f.database, browserWalletScope(SEED).scopeId),
+    ).toMatchObject([{ status: "Failed" }]);
   });
 
   it("runs one runner for each melt at a time, so a waiting check reads the PENDING fact", async () => {

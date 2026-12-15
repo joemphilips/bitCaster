@@ -22,6 +22,8 @@ import {
 import { COLLATERAL_UNIT_REGISTRY } from "@bitcaster/client-sdk/marketUnits";
 import type { MintPaymentLimits } from "@bitcaster/client-sdk/mintPaymentLimits";
 import { requireNut20QuoteKeyCounter } from "@bitcaster/client-sdk/nut20QuoteKey";
+import { sumProofs } from "@bitcaster/client-sdk/proofSelection";
+import type { ActivityDisplayItem } from "@/types/portfolio";
 import {
   checkOnchainDeposits,
   isMintRefusal,
@@ -39,6 +41,7 @@ import { createSpeculativeCounterTranscript } from "@bitcaster/client-sdk/specul
 import {
   browserDurableWalletMintStore,
   captureBrowserMintPersistenceContext,
+  recoverKeysetCountersForMint,
   type BrowserMintPersistenceContext,
 } from "@/lib/cashu";
 import {
@@ -59,6 +62,7 @@ import {
   DURABLE_ONCHAIN_MINT_QUOTE_OPERATION_METADATA_KEY,
   getProofOperation,
   prepareProofOperation,
+  type BitcasterDB,
   type BrowserOnchainMintQuoteRow,
   type StoredOutputData,
 } from "@/stores/proof-db";
@@ -139,6 +143,43 @@ function backoffKey(scopeId: string, quoteRecordId: string): string {
 }
 
 const tabBackoff = new BrowserOnchainRefusalBackoff();
+
+/** A quote can receive several payments. Only completed operations credited this wallet. */
+export async function readOnchainDeposits(
+  database: BitcasterDB,
+  walletId: string,
+): Promise<ActivityDisplayItem[]> {
+  const items: ActivityDisplayItem[] = [];
+  await database.proofOperations
+    .where("kind")
+    .equals("wallet-mint")
+    .each((row) => {
+      if (
+        row.state !== "completed" ||
+        row.metadata?.unit !== UNIT ||
+        typeof row.metadata[DURABLE_ONCHAIN_MINT_QUOTE_OPERATION_METADATA_KEY] !== "string" ||
+        !row.resultProofs?.receive?.length
+      )
+        return;
+      try {
+        items.push({
+          id: `onchain-deposit:${row.operationId}`,
+          walletId,
+          type: "deposit",
+          onchain: true,
+          amountSubunits: sumProofs(row.resultProofs.receive),
+          baseAsset: "sat",
+          date: new Date(row.updatedAt).toISOString(),
+          status: "completed",
+          txId: null,
+          lightningInvoice: null,
+        });
+      } catch {
+        // An unreadable operation must not hide other payments.
+      }
+    });
+  return items;
+}
 
 /** The runtime of the active wallet profile. */
 export function captureBrowserOnchainDepositRuntime(): BrowserOnchainDepositRuntime {
@@ -450,6 +491,7 @@ function browserOnchainDepositStore(
     unit: UNIT,
     wallet,
   });
+  let refreshed = false;
   return {
     loadOperation: operations.loadOperation,
     persistCompletedResult: operations.persistCompletedResult,
@@ -513,12 +555,20 @@ function browserOnchainDepositStore(
       context.requireCapturedProfile();
     },
 
-    prepareMintOperation: (input) => prepareMintOperation(runtime, mintUrl, wallet, input),
+    prepareMintOperation: async (input) => {
+      // Refresh the cached wallet once per paid check, even when the mint splits the credit.
+      if (!refreshed) {
+        await wallet.loadMint(true);
+        context.requireCapturedProfile();
+        refreshed = true;
+      }
+      return prepareMintOperation(runtime, mintUrl, wallet, input);
+    },
   };
 }
 
 /**
- * Prepare one mint part under the wallet profile lock: pin the active msat keyset, reserve
+ * Pin the active msat keyset. Under the wallet profile lock, reserve
  * deterministic outputs on a speculative counter transcript, and sign with the NUT-20 key.
  * One transaction then advances the counter, stores the wallet-mint operation, and binds it
  * to the quote record. The NUT-20 private key is never stored.
@@ -533,19 +583,24 @@ async function prepareMintOperation(
   const { database, scopeId } = context;
   const quote = decodeDurableOnchainMintQuote(input.quote);
   if (quote.mintUrl !== mintUrl) throw new Error("on-chain deposit quote is of another mint");
+  const pinned = pinMintKeyset(wallet, UNIT, KEYSET_LABEL);
+  const counters = new BrowserWalletCounterDexieStore({
+    database,
+    scopeId,
+    isCurrentProfile: () => {
+      context.requireCapturedProfile();
+      return true;
+    },
+  });
+  // Counter recovery takes the profile lock. The snapshot below still requires a complete scan.
+  if (!(await counters.isRecoveryComplete({ mintUrl, unit: UNIT }, pinned.id))) {
+    context.requireCapturedProfile();
+    await recoverKeysetCountersForMint(mintUrl, { unit: UNIT, keysetId: pinned.id });
+  }
   return withWalletProfileLock(
     scopeId,
     async () => {
       context.requireCapturedProfile();
-      const pinned = pinMintKeyset(wallet, UNIT, KEYSET_LABEL);
-      const counters = new BrowserWalletCounterDexieStore({
-        database,
-        scopeId,
-        isCurrentProfile: () => {
-          context.requireCapturedProfile();
-          return true;
-        },
-      });
       for (let attempt = 0; attempt < PREPARATION_ATTEMPTS; attempt += 1) {
         const transcript = createSpeculativeCounterTranscript([
           await counters.readSnapshotInContext({ mintUrl, unit: UNIT }, pinned.id),

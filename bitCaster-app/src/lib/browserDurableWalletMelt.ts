@@ -70,6 +70,7 @@ import {
 import { assertNewWalletOperationFits } from "@bitcaster/client-sdk/walletOperationSize";
 import { localizedWalletOperationRefusal } from "./walletOperationRefusal";
 import { recordLightningWithdrawalActivity } from "./withdrawalActivity";
+import type { ActivityDisplayItem, ActivityStatus } from "@/types/portfolio";
 import { WalletUserError } from "./walletOperationError";
 import { db, type BitcasterDB, type StoredProof } from "../stores/proof-db";
 
@@ -398,6 +399,58 @@ export async function hasBrowserWalletMeltInProgress(
     )
     .first();
   return inProgress !== undefined;
+}
+
+const withdrawalStatus = {
+  "dispatch-intent": "pending",
+  "transport-attempted": "pending",
+  reconciled: "completed",
+  aborted: "Failed",
+} as const satisfies Record<DurableCustodyRecord["operation"]["state"], ActivityStatus>;
+
+/** Read the saved quote amount, excluding reserved fees and change. */
+export async function readOnchainWithdrawals(
+  database: BitcasterDB,
+  scopeId: string,
+): Promise<ActivityDisplayItem[]> {
+  const rows = await database.custodyOperations
+    .where("[scopeId+operationId]")
+    .between([scopeId, Dexie.minKey], [scopeId, Dexie.maxKey])
+    .filter(({ record }) => record?.operation?.exactRequest?.path === "/v1/melt/onchain")
+    .toArray();
+  const authorities = await database.custodyArtifacts.bulkGet(
+    rows.map(({ operationId, record }) => [
+      scopeId,
+      operationId,
+      record.operation.privateMaterial.exactPrivateMaterial.artifactId,
+    ]),
+  );
+  const items: ActivityDisplayItem[] = [];
+  rows.forEach(({ record }, index) => {
+    const authority = authorities[index];
+    if (!authority || record.scope.scopeKind !== "wallet" || record.scope.scopeId !== scopeId)
+      return;
+    try {
+      const melt = meltOperationFromSnapshot(record, [authority]);
+      if (melt.preview.method !== "onchain") return;
+      items.push({
+        id: `onchain-withdrawal:${melt.operationId}`,
+        walletId: record.scope.walletId,
+        type: "withdrawal",
+        onchain: true,
+        amountSubunits: Number(melt.preview.quote.amount),
+        baseAsset: "sat",
+        // The melt journal has no timestamp.
+        date: "",
+        status: withdrawalStatus[record.operation.state],
+        txId: null,
+        lightningInvoice: null,
+      });
+    } catch {
+      // A damaged authority must not hide other payments.
+    }
+  });
+  return items;
 }
 
 /** The next recovery pass after a melt without a final result. */
