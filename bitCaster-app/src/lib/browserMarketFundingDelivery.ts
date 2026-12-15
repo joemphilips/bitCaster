@@ -38,7 +38,11 @@ import {
   readBrowserMarketFundingHead,
   type StoredProof,
 } from "@/stores/proof-db";
-import { getDurableCashuDeliveryStatus, submitDurableCashuDelivery } from "@/lib/markets";
+import {
+  fetchEngineCatalogueEntry,
+  getDurableCashuDeliveryStatus,
+  submitDurableCashuDelivery,
+} from "@/lib/markets";
 
 export type { MarketFundingDeliveryProgress };
 export type BrowserMarketFundingDeliveryResult = MarketFundingDeliveryResult;
@@ -118,6 +122,7 @@ export async function executeBrowserMarketFundingDelivery(
     funding: input,
     attempt: input.attempt,
     ports: {
+      readMarket: fetchEngineCatalogueEntry,
       readTransfer: (transferId) =>
         readBrowserDurableOutgoingCashuTransfer({ transferId, context }),
       findSuccessor: async ({ productBindingSha256, predecessorTransferId }) => {

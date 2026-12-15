@@ -29,6 +29,16 @@ reduce the amount available to the bot. A completed payment does not
 guarantee immediate liquidity or a fill for your next order. The bot also
 depends on the supported mint being available.
 
+For a new payment, the app and CLI compare the requested gross amount with
+`botFundingCapMsat` from `GET /api/v1/markets/query`. This decimal string
+gives the cap in msat. If the gross amount exceeds the cap, the wallet
+prepares no proofs. The check excludes sender fees and does not deduct
+receive fees. If the cap is unavailable, the payment can proceed.
+
+The check reserves no capacity. The server checks the net amount after
+receive fees together with existing commitments. If the server refuses a
+submitted payment, it stays pending. Resuming it skips the client cap check.
+
 ## Add funding
 
 For an existing market, open its `LIQUIDITY` tab. Follow the payment steps

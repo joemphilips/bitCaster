@@ -1084,6 +1084,7 @@
     "attractTraders": "Attract Traders",
     "ammFundingAmountLabel": "Funding amount (sats)",
     "ammFundingAmountError": "Enter a positive sats amount with up to three decimal places.",
+    "ammFundingCapError": "No payment was sent. Enter {{cap}} sats or less before receive fees.",
     "ammFundingAmountPositive": "Enter an amount greater than 0 sats.",
     "ammFundingWalletRequired": "Set up a wallet before funding the market maker.",
     "ammFundingDisclosure": "These funds become the market's initial liquidity and are not returned.",

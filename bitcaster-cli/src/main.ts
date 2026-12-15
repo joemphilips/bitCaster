@@ -31,6 +31,10 @@ import { isKind89NostrEvent } from '@bitcaster-market/client-sdk/marketLifecycle
 import { checkMarketThumbnailFile } from '@bitcaster-market/client-sdk/marketThumbnailFile'
 import { validateMarketCreateEngineUrl } from '@bitcaster-market/client-sdk/engineUrlSecurity'
 import { parseSatsToMsat } from '@bitcaster-market/client-sdk/marketUnits'
+import {
+  MarketFundingCapError,
+  requireMarketFundingWithinCap,
+} from '@bitcaster-market/client-sdk/marketFundingDelivery'
 import { fokMinimumHintShares } from '@bitcaster-market/client-sdk/fokOrderPreview'
 import {
   normalizeMarketCreationInput,
@@ -1145,6 +1149,19 @@ async function beginMarketFunding(
   conditionId: string,
   options: MarketFundingBeginOptions,
 ): Promise<void> {
+  try {
+    await requireMarketFundingWithinCap(conditionId, options.amountMsat, (id, signal) =>
+      directEngineClient().getMarket(id, signal),
+    )
+  } catch (error) {
+    if (!(error instanceof MarketFundingCapError)) throw error
+    printFundingFailure(error.message, 'market-funding-refused', {
+      conditionId,
+      requestedAmountMsat: options.amountMsat,
+      botFundingCapMsat: error.capMsat,
+    })
+    return
+  }
   const quoteResponse = await callDaemon<MarketFundingQuote>({
     method: 'market.funding.quote',
     params: { conditionId, requestedAmountMsat: options.amountMsat },

@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import i18n from "@/i18n";
 import type { OrderHubCallbacks } from "@/hooks/useOrderHub";
 import { DepositStep } from "../DepositStep";
+import { MarketFundingCapError } from "@bitcaster/client-sdk/marketFundingDelivery";
 
 let hub: OrderHubCallbacks | undefined;
 vi.mock("@/hooks/useOrderHub", () => ({
@@ -121,6 +122,27 @@ describe("DepositStep", () => {
 
     view.unmount();
     timeoutSpy.mockRestore();
+  });
+
+  it("shows the funding cap in sats and clears the refusal on correction", async () => {
+    executeBrowserMarketFundingDelivery.mockRejectedValueOnce(new MarketFundingCapError(99000));
+    renderStep({ presentation: "detail" });
+    const user = userEvent.setup();
+    await enterFundingAmount(user);
+    const button = screen.getByTestId("confirm-amm-funding");
+    await user.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/99 sats/);
+    expect(button).toBeDisabled();
+    await act(() => i18n.changeLanguage("ja"));
+    expect(screen.getByRole("alert")).toHaveTextContent(/上限/);
+    const field = screen.getByTestId("amm-funding-custom-budget");
+    await user.type(field, "0");
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(button).toBeDisabled();
+    await user.clear(field);
+    await user.type(field, "99");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(button).toBeEnabled();
   });
 
   it("reload resumes a received payment and offers only its resume", async () => {

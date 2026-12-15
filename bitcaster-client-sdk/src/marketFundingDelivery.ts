@@ -59,6 +59,50 @@ export function requireMarketFundingActivationAmount(input: {
   return netMsat
 }
 
+export class MarketFundingCapError extends Error {
+  readonly capMsat: number
+
+  constructor(capMsat: number) {
+    super(
+      `Requested gross amount exceeds the bot funding cap of ${capMsat} msat. No payment was started.`,
+    )
+    this.capMsat = capMsat
+  }
+}
+
+export function exceedsMarketFundingCap(grossMsat: number, capMsat: number | bigint): boolean {
+  if (!Number.isSafeInteger(grossMsat) || grossMsat < 1) {
+    throw new Error('market funding requested amount is invalid')
+  }
+  return BigInt(grossMsat) > BigInt(capMsat)
+}
+
+/** Check gross before proof preparation. Only the server knows the exact net and remaining capacity. */
+export async function requireMarketFundingWithinCap(
+  conditionId: string,
+  grossMsat: number,
+  readMarket: (conditionId: string, signal: AbortSignal) => Promise<unknown>,
+): Promise<void> {
+  let market: unknown
+  try {
+    market = await readMarket(conditionId, AbortSignal.timeout(5000))
+  } catch {
+    return // An unavailable catalogue leaves admission to the server.
+  }
+  if (
+    !market ||
+    typeof market !== 'object' ||
+    !('conditionId' in market) ||
+    market.conditionId !== conditionId ||
+    !('botFundingCapMsat' in market)
+  )
+    return
+  const cap = market.botFundingCapMsat
+  if (typeof cap !== 'string' || !/^[1-9][0-9]{0,18}$/.test(cap)) return
+  // A cap smaller than a safe integer gross amount is also safe to display as a number.
+  if (exceedsMarketFundingCap(grossMsat, BigInt(cap))) throw new MarketFundingCapError(Number(cap))
+}
+
 export interface MarketFundingDeliveryInput {
   readonly deliveryId: string
   readonly accountSubject: string
@@ -88,6 +132,7 @@ export interface MarketFundingDeliveryResult {
 }
 
 export interface MarketFundingDeliveryPorts extends DurableRecipientDeliveryClient {
+  readMarket?(conditionId: string, signal: AbortSignal): Promise<unknown>
   readTransfer(transferId: string): Promise<DurableOutgoingCashuTransfer | null>
   findSuccessor(input: {
     readonly productBindingSha256: string
@@ -150,6 +195,13 @@ export async function executeMarketFundingDelivery(input: {
     deliveryId: attempt.newAttemptId,
     requestedAmount: attempt.requestedAmount,
   })
+  if (ports.readMarket) {
+    await requireMarketFundingWithinCap(
+      funding.conditionId,
+      Number(metadata.requestedAmount),
+      ports.readMarket,
+    )
+  }
   const transfer = await ports.prepareTransfer({
     metadata,
     attempt,
