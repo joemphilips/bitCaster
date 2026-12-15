@@ -30,6 +30,7 @@ const findBrowserOutgoingCashuTransferByPredecessor = vi.fn();
 const decodeBrowserOutgoingCashuTransferRow = vi.fn();
 const getDurableCashuDeliveryStatus = vi.fn();
 const submitDurableCashuDelivery = vi.fn();
+const fetchEngineCatalogueEntry = vi.fn();
 const classifyBrowserFundedPlan = vi.fn();
 const readBrowserMarketFundingHead = vi.fn();
 const outgoingDraftWallet = vi.hoisted(() => ({ value: null as unknown }));
@@ -76,6 +77,7 @@ vi.mock("@/stores/wallet", () => ({
 }));
 
 vi.mock("@/lib/markets", () => ({
+  fetchEngineCatalogueEntry: (...args: unknown[]) => fetchEngineCatalogueEntry(...args),
   getDurableCashuDeliveryStatus: (...args: unknown[]) => getDurableCashuDeliveryStatus(...args),
   submitDurableCashuDelivery: (...args: unknown[]) => submitDurableCashuDelivery(...args),
 }));
@@ -124,6 +126,23 @@ function resume(transferId = input.deliveryId) {
 }
 
 describe("browser market funding delivery", () => {
+  it("refuses gross funding above the cap before opening the wallet or sending proofs", async () => {
+    captureBrowserMintPersistenceContext.mockReturnValue({
+      ...context(),
+      activeMintUrl: input.mintUrl,
+    });
+    fetchEngineCatalogueEntry.mockResolvedValueOnce({
+      conditionId: input.conditionId,
+      botFundingCapMsat: "9999",
+    });
+    await expect(
+      executeBrowserMarketFundingDelivery({ ...common, attempt: begin() }),
+    ).rejects.toThrow(/funding cap/);
+    expect(getWalletForUnit).not.toHaveBeenCalled();
+    expect(executeBrowserDurableOutgoingCashuTransfer).not.toHaveBeenCalled();
+    expect(submitDurableCashuDelivery).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     acknowledgeBrowserDurableOutgoingCashuRecipient.mockReset();
     acknowledgeBrowserDurableOutgoingCashuRecipient.mockImplementation(

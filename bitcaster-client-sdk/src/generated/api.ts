@@ -2691,6 +2691,8 @@ export interface components {
        * @description Total confirmed post-creation funding assigned to the LMSR bot, denominated in product collateral subunits (msat). It can increase after additional accepted funding payments. It is operator-owned and non-withdrawable. It is not a depositor position, live residual, or order-book depth.
        */
       ammBotBudgetSubunits: number
+      /** @description Configured bot funding cap in msat as a decimal integer. For a new payment, compare the requested gross amount before receive fees. The server checks the net amount with existing commitments. This value does not reserve or report remaining capacity. */
+      botFundingCapMsat?: string | null
       /** @description Exact durable event order that produced `ammBotBudgetSubunits`. Null before the first confirmed funding receipt. Clients use this value to reject an older catalogue total after a live funding notification. */
       fundingRevision: string | null
       /**

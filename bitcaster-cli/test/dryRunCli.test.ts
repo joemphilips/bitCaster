@@ -96,7 +96,7 @@ interface Fixture {
   close(): Promise<void>
 }
 
-async function fixture(): Promise<Fixture> {
+async function fixture(botFundingCapMsat?: string): Promise<Fixture> {
   const root = await mkdtemp(join(tmpdir(), 'bitcaster-cli-dry-run-'))
   const directory = join(root, 'datadir')
   const logPath = join(root, 'requests.log')
@@ -132,6 +132,7 @@ async function fixture(): Promise<Fixture> {
         ...process.env,
         NODE_NO_WARNINGS: '1',
         BITCASTER_TEST_FETCH_LOG: logPath,
+        BITCASTER_TEST_FUNDING_CAP: botFundingCapMsat,
       }
       delete env.BITCASTER_TEST_DAEMON_URL
       if (daemon === 'mock') env.BITCASTER_TEST_DAEMON_URL = 'http://daemon.test'
@@ -852,15 +853,34 @@ test('market fund begin --dry-run prints the funding request and makes no RPC or
   }
 })
 
-test('without --dry-run, market fund begin quotes, reads the head, and pays', async () => {
+test('market fund begin refuses above the published cap before any wallet RPC', async () => {
+  const f = await fixture('7999')
+  try {
+    const result = await f.run(fundBeginArgs)
+    assert.equal(result.code, 1)
+    const refusal = JSON.parse(result.stdout)
+    assert.equal(refusal.code, 'market-funding-refused')
+    assert.match(refusal.error, /funding cap.*7999 msat/)
+    assert.deepEqual(await f.requests(), [
+      {
+        url: `${ENGINE_URL}/api/v1/markets/query?state=All&ids=${CONDITION}&page_size=1`,
+        httpMethod: 'GET',
+      },
+    ])
+  } finally {
+    await f.close()
+  }
+})
+
+test('without --dry-run, market fund begin quotes, reads the head, and pays despite a failed cap read', async () => {
   const f = await fixture()
   try {
     const result = await f.run(fundBeginArgs)
     assert.equal(result.code, 0, result.stderr)
     assert.equal(JSON.parse(result.stdout).result.delivery.state, 'credited')
     assert.deepEqual(
-      (await f.requests()).map((request) => request.method),
-      ['market.funding.quote', 'market.funding.head', 'market.fund'],
+      (await f.requests()).map((request) => request.method ?? request.httpMethod),
+      ['GET', 'market.funding.quote', 'market.funding.head', 'market.fund'],
     )
   } finally {
     await f.close()

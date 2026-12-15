@@ -3,6 +3,10 @@ import { useNavigate } from "react-router";
 import { Check, Info, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
+  exceedsMarketFundingCap,
+  MarketFundingCapError,
+} from "@bitcaster/client-sdk/marketFundingDelivery";
+import {
   BrowserMarketFundingInsufficientBalanceError,
   executeBrowserMarketFundingDelivery,
   readBrowserMarketFundingHeadId,
@@ -91,6 +95,7 @@ export function DepositStep({
   tRef.current = t;
   const navigate = useNavigate();
   const [fundingAmountSats, setFundingAmountSats] = useState("");
+  const [refusedCapMsat, setRefusedCapMsat] = useState<number | null>(null);
   const [stage, setStage] = useState<"created" | "funding">(
     presentation === "detail" ? "funding" : "created",
   );
@@ -141,7 +146,17 @@ export function DepositStep({
             ? t("marketCreation.ammFundingDivisibilityError", { divisibility })
             : null;
   // "1." is a partial entry, so the format error waits until the user leaves the field.
-  const fundingAmountError = useErrorAfterBlur(fundingAmountRuleError);
+  const { visibleError, onBlur } = useErrorAfterBlur(fundingAmountRuleError);
+  const capError =
+    refusedCapMsat !== null &&
+    fundingAmountMsat !== null &&
+    fundingAmountMsat > 0 &&
+    exceedsMarketFundingCap(fundingAmountMsat, refusedCapMsat)
+      ? t("marketCreation.ammFundingCapError", { cap: formatFundingInput(refusedCapMsat) })
+      : null;
+  const fundingAmountError = capError ?? visibleError;
+  const validAmount =
+    fundingAmountMsat !== null && fundingAmountRuleError === null && capError === null;
   const fundingAmountErrorId = useId();
 
   const applyFundingResult = useCallback(
@@ -166,6 +181,7 @@ export function DepositStep({
     const current = ++generation.current;
     let cancelled = false;
     setHeadReady(false);
+    setRefusedCapMsat(null);
     setHeadTransferId(null);
     setDeliveryProgress(null);
     setShowCreditedNotice(false);
@@ -272,7 +288,7 @@ export function DepositStep({
     const resuming = headTransferId !== null && deliveryProgress !== "credited";
     if (statusOnly && !resuming) return;
     // The field shows the amount rule. Confirm stays disabled while the amount breaks it.
-    if (!resuming && (fundingAmountMsat === null || fundingAmountRuleError !== null)) return;
+    if (!resuming && !validAmount) return;
     if (!walletMnemonic.trim()) {
       if (onRequireWallet) {
         onRequireWallet();
@@ -320,6 +336,10 @@ export function DepositStep({
       }
     } catch (err) {
       if (current !== generation.current || statusOnly) return;
+      if (err instanceof MarketFundingCapError) {
+        setRefusedCapMsat(err.capMsat);
+        return;
+      }
       if (err instanceof BrowserMarketFundingInsufficientBalanceError) {
         setTopUpStage("modal");
         return;
@@ -363,8 +383,7 @@ export function DepositStep({
   const canSubmitFunding =
     headReady &&
     !fundingBusy &&
-    ((headTransferId !== null && deliveryProgress !== "credited") ||
-      (fundingAmountMsat !== null && fundingAmountRuleError === null));
+    ((headTransferId !== null && deliveryProgress !== "credited") || validAmount);
 
   if (stage === "created") {
     return (
@@ -434,27 +453,25 @@ export function DepositStep({
             data-testid="amm-funding-custom-budget"
             type="text"
             inputMode="decimal"
-            aria-invalid={fundingAmountError.visibleError !== null ? "true" : "false"}
-            aria-describedby={
-              fundingAmountError.visibleError !== null ? fundingAmountErrorId : undefined
-            }
+            aria-invalid={fundingAmountError !== null ? "true" : "false"}
+            aria-describedby={fundingAmountError !== null ? fundingAmountErrorId : undefined}
             value={fundingAmountSats}
             disabled={fundingBusy || (headTransferId !== null && deliveryProgress !== "credited")}
             onChange={(event) => setFundingAmountSats(event.target.value)}
-            onBlur={fundingAmountError.onBlur}
+            onBlur={onBlur}
             className={`w-full rounded-lg border bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-blue-400 ${
-              fundingAmountError.visibleError !== null ? "border-red-400" : "border-slate-700"
+              fundingAmountError !== null ? "border-red-400" : "border-slate-700"
             }`}
           />
         </label>
-        {fundingAmountError.visibleError !== null && (
+        {fundingAmountError !== null && (
           <p
             id={fundingAmountErrorId}
             role="alert"
             data-testid="amm-funding-amount-error"
             className="mt-2 text-sm text-red-300"
           >
-            {fundingAmountError.visibleError}
+            {fundingAmountError}
           </p>
         )}
       </div>

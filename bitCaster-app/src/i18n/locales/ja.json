@@ -1074,6 +1074,7 @@
     "attractTraders": "トレーダーを集める",
     "ammFundingAmountLabel": "資金提供額（sats）",
     "ammFundingAmountError": "正のsats金額を、小数点以下3桁以内で入力してください。",
+    "ammFundingCapError": "送金していません。受取手数料を引く前の上限は{{cap}} satsです。上限以下の金額を入力してください。",
     "ammFundingAmountPositive": "0 satsより大きい金額を入力してください。",
     "ammFundingWalletRequired": "マーケットメイカーに資金提供する前にウォレットを設定してください。",
     "ammFundingDisclosure": "この資金はマーケットの初期流動性となり、返還されません。",

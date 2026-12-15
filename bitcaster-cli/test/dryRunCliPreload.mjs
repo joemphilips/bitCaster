@@ -36,6 +36,13 @@ globalThis.fetch = async (input, init) => {
   const url = new URL(String(input))
   if (url.pathname !== '/rpc') {
     log({ url: url.href, httpMethod: init?.method ?? 'GET' })
+    const botFundingCapMsat = process.env.BITCASTER_TEST_FUNDING_CAP
+    if (url.pathname === '/api/v1/markets/query' && botFundingCapMsat) {
+      return Response.json({
+        markets: [{ conditionId: url.searchParams.get('ids'), botFundingCapMsat }],
+        nextCursor: null,
+      })
+    }
     throw new TypeError('fetch failed')
   }
   const command = JSON.parse(String(init?.body ?? 'null'))
