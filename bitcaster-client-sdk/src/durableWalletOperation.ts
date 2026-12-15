@@ -4,9 +4,8 @@ import {
   Amount,
   hashToCurve,
   type Wallet,
-  type RequestFn,
   type OutputDataLike,
-  type OutputData,
+  OutputData,
   type MintPreview,
   type MintQuoteBolt11Response,
   type MeltPreview,
@@ -653,22 +652,13 @@ export async function confirmedRestore(
   mint: Wallet['mint'],
   payload: Parameters<typeof mint.restore>[0],
 ) {
-  // cashu-ts accepts a per-call override but has no public getter for the configured transport.
-  const request: RequestFn = mint['_request']
-  let status: number | undefined
-  const result = await mint.restore(payload, (args) =>
-    request({
-      ...args,
-      onResponseMeta: (meta) => {
-        status = meta.status
-      },
-    }),
-  )
-  if (status !== 200) throw new Error('Unconfirmed restore response')
+  const call = mint.requestWithStatus
+  const result = await mint.restore(payload, call.request)
+  if (call.status !== 200) throw new Error('Unconfirmed restore response')
   return result
 }
 
-/* NUT-09 can return any subset. Only a valid empty reply permits abandonment. */
+/* NUT-09 can return any subset, including signatures for another denomination. */
 export async function restoreSignedOnchainMintOutputs(
   wallet: Wallet,
   input: Parameters<DurableWalletMintExecutionInput['restoreExactOutputs']>[0],
@@ -699,9 +689,25 @@ export async function restoreSignedMintOutputs(
   for (const [i, answer] of answers.entries()) {
     const output = requested.get(answer.B_)
     requested.delete(answer.B_)
-    if (!output || answer.id !== id || !answer.amount.equals(output.blindedMessage.amount))
+    const signature = signatures[i]!
+    if (
+      !output ||
+      answer.id !== id ||
+      (!answer.amount.equals(output.blindedMessage.amount) &&
+        !answer.amount.equals(signature.amount))
+    )
       throw new Error('Foreign restore output')
-    proofs.set(answer.B_, output.toProof(signatures[i]!, keyset))
+    // CDK echoes the requested amount. Verify the actual signature for conflict
+    // evidence. The exact plan check excludes a different denomination from credit.
+    const signed = signature.amount.equals(output.blindedMessage.amount)
+      ? output
+      : new OutputData(
+          { ...answer, amount: signature.amount },
+          output.blindingFactor,
+          output.secret,
+          output.ephemeralE,
+        )
+    proofs.set(answer.B_, signed.toProof(signature, keyset))
   }
   return outputs.flatMap((o) => proofs.get(o.blindedMessage.B_) ?? [])
 }

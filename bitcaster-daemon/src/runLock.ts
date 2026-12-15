@@ -1,7 +1,8 @@
+import { constants } from 'node:fs'
 import { lstat, open, readFile, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { assertUpgradeableProfile } from './profileSchemaUpgrade.ts'
-import { ensureProfileDir, profileDir } from './profile.ts'
+import { ensureProfileDir, openProfileDatabase, profileDir } from './profile.ts'
 
 export interface DaemonRunLock {
   path: string
@@ -12,6 +13,8 @@ export function runLockPath(): string {
   return join(profileDir(), 'daemon-run.lock')
 }
 
+const held = new Set<string>()
+
 export async function acquireDaemonRunLock(forUpgrade = false): Promise<DaemonRunLock> {
   try {
     await ensureProfileDir()
@@ -20,50 +23,62 @@ export async function acquireDaemonRunLock(forUpgrade = false): Promise<DaemonRu
     await assertUpgradeableProfile(profileDir(), error, forUpgrade)
   }
   const path = runLockPath()
+  const busy = new Error(`bitcaster-daemon is already running for profile ${profileDir()}`)
+
+  // SQLite takes the profile's OS writer lock. Recheck the owner under that lock
+  // and replace the stale PID in place. A crash releases the writer lock.
+  const database = openProfileDatabase()
   try {
-    return await createLock(path)
+    database.exec('BEGIN IMMEDIATE')
+    const stale = await readPlainLockIdentity(path)
+    if (stale && (held.has(`${stale.dev}:${stale.ino}`) || (await lockOwnerIsAlive(path))))
+      throw busy
+    const lock = await createLock(path, stale, forUpgrade ? () => database.close() : undefined)
+    // Closing the last connection would checkpoint a partial upgrade before validation.
+    if (forUpgrade) database.exec('ROLLBACK')
+    else database.close()
+    return lock
   } catch (err) {
-    if (!isFileExistsError(err)) throw err
+    database.close()
+    const code = err instanceof Error && 'errcode' in err ? Number(err.errcode) : 0
+    if (isFileExistsError(err) || (code & 0xff) === 5) throw busy
+    throw err
   }
-
-  const staleIdentity = await readPlainLockIdentity(path)
-  if (staleIdentity !== null && !(await lockOwnerIsAlive(path))) {
-    await unlinkIfIdentityMatches(path, staleIdentity)
-    try {
-      return await createLock(path)
-    } catch (err) {
-      if (!isFileExistsError(err)) throw err
-    }
-  }
-
-  throw new Error(`bitcaster-daemon is already running for profile ${profileDir()}`)
 }
 
-async function createLock(path: string): Promise<DaemonRunLock> {
-  const handle = await open(path, 'wx', 0o600)
-  const metadata = await handle.stat({ bigint: true })
-  const identity = { dev: metadata.dev, ino: metadata.ino }
+async function createLock(
+  path: string,
+  stale: { dev: bigint; ino: bigint } | null,
+  close?: () => void,
+): Promise<DaemonRunLock> {
+  const handle = await open(path, stale ? constants.O_RDWR | constants.O_NOFOLLOW : 'wx', 0o600)
+  let identity: { dev: bigint; ino: bigint }
   try {
-    await handle.writeFile(
-      JSON.stringify(
-        {
-          pid: process.pid,
-          startedAt: new Date().toISOString(),
-        },
-        null,
-        2,
-      ) + '\n',
+    const metadata = await handle.stat({ bigint: true })
+    identity = { dev: metadata.dev, ino: metadata.ino }
+    if (
+      stale &&
+      (metadata.nlink !== 1n || stale.dev !== identity.dev || stale.ino !== identity.ino)
     )
+      throw new Error(`bitcaster-daemon is already running for profile ${profileDir()}`)
+    const owner = { pid: process.pid, startedAt: new Date().toISOString() }
+    const body = JSON.stringify(owner, null, 2) + '\n'
+    if (stale) await handle.truncate()
+    await handle.writeFile(body)
   } finally {
     await handle.close()
   }
+  const key = `${identity.dev}:${identity.ino}`
+  held.add(key)
   let released = false
   return {
     path,
     async release() {
       if (released) return
       released = true
+      close?.()
       await unlinkIfIdentityMatches(path, identity)
+      held.delete(key)
     },
   }
 }
@@ -94,10 +109,10 @@ async function unlinkIfIdentityMatches(
 async function lockOwnerIsAlive(path: string): Promise<boolean> {
   try {
     const parsed = JSON.parse(await readFile(path, 'utf8')) as { pid?: unknown }
-    if (typeof parsed.pid !== 'number' || !Number.isInteger(parsed.pid)) {
+    if (typeof parsed?.pid !== 'number' || !Number.isInteger(parsed.pid)) {
       return false
     }
-    if (parsed.pid <= 0) return false
+    if (parsed.pid <= 0 || parsed.pid === process.pid) return false
     try {
       process.kill(parsed.pid, 0)
       return true
@@ -108,7 +123,7 @@ async function lockOwnerIsAlive(path: string): Promise<boolean> {
       return true
     }
   } catch (err) {
-    if (isNotFoundError(err)) return false
+    if (err instanceof SyntaxError || isNotFoundError(err)) return false
     return true
   }
 }
