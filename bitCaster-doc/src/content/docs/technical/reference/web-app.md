@@ -85,6 +85,67 @@ markets yet. Market creation needs a Nostr private key in this browser,
 because that key signs the market result. The **?** beside
 **Log in with browser extension** states this limit.
 
+## Bookmarks, follows and Web Push
+
+Log in to bookmark a market or follow a creator on their profile. Portfolio lists both.
+The app, CLI and daemon use the same account bookmarks. They do not import old local or
+Nostr lists. bitCaster does not publish bookmarks or follows to Nostr. Old public bookmarks
+can remain on relays. A bitCaster follow does not change your Nostr contacts.
+Profiles show the public bitCaster follower count separately.
+
+Web Push can deliver two kinds of notices even when the app is closed.
+The following settings apply to every browser of the account. All four are on by default.
+
+| Setting | Effect |
+| --- | --- |
+| **Bookmark markets I trade in** (`autoBookmark`) | The app and CLI request a bookmark when they receive order acceptance from the engine. No fill is necessary. |
+| `resolutionNotices` | Get a notice when a bookmarked market has a verified result (`resolved`). The end of trading alone sends no such notice. |
+| `creationNotices` | Get a notice when a user you follow creates a market (`created`). The engine checks `creatorPubkey`. Acting only as the oracle does not qualify. |
+| **Show market titles in notifications** (`showMarketTitles`) | Web Push can show the title with the outcome for a resolution or the creator's name for a new market. |
+
+If you remove a bookmark, the next accepted order in that market can add it again.
+A failed bookmark request has no effect on the order.
+At startup, if the wallet is ready and holds positions, the app sends their market IDs for a one-time
+[bookmark backfill](/technical/#account-api). This tells the engine which markets you hold
+even if you turn off automatic bookmarks. With the setting off, the engine adds none.
+
+### Permission and installation
+
+Enable Web Push separately in each browser while logged in. The app does not ask on your first visit.
+It offers Web Push once per account in that browser after you bookmark a market or follow a user.
+You can also enable it in Settings. The app requests browser permission only when you opt in.
+A previous browser permission for local alerts does not subscribe you.
+If the browser blocks notifications, change the permission in the browser settings.
+
+On iOS, Web Push requires the installed app. Use **Share** → **Add to Home Screen**.
+Open bitCaster from the Home Screen. On Android, use **Install app** when the browser
+offers installation. The standalone app hides install guidance.
+
+Delivery can be late or fail. The bell checks for recent notices even without Web Push.
+It can still show saved `market_closed` notices. The app no longer adds them.
+The link in a push notice points to `/markets/{conditionId}`. An invalid notice opens the home page.
+The service worker displays the notice without accessing your wallet.
+
+### Notification privacy
+
+Web Push shows only public facts in the app language. It never shows your position,
+amount or personal result. Turn off **Show market titles in notifications** to show
+only the type of notice. This also hides the outcome and creator name.
+The in-app bell can still show titles and creator names. It reads them separately.
+
+Only your account can read its lists and settings through the API.
+The matching engine keeps readable records of your bookmarks, follows, settings,
+backfill status and push registrations. These records cannot authorize spending.
+A registration includes the browser's `endpoint`, `p256dh` and `auth`.
+Keep these values private. Ending a registration
+stops delivery but does not erase its record. The push service sees the engine
+address, endpoint, time and message size. Web Push encrypts the message content.
+
+Settings can stop delivery to this browser or all browsers. Explicit logout or account
+removal asks the engine to end this browser's registration and unsubscribes the browser.
+Other browsers keep their registrations. A notice already in transit can still appear.
+Losing access to the signing extension does not end the registration.
+
 ## Trade comments
 
 You can add a comment to a FOK order. The app removes spaces at each end.
@@ -162,7 +223,6 @@ The app publishes to your saved relays. After a save, the app and CLI also
 send the signed profile to bitCaster. An empty relay list is an
 explicit opt-out from Nostr relay traffic: the app then reads no index relay and no
 relay list, and it uses no fallback relays.
-Liked markets and other preferences are not a backup of wallet funds.
 
 ## Switch between environments
 

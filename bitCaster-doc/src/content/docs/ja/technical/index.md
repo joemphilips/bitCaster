@@ -274,23 +274,26 @@ CLI が起動したデーモンが動作中なら、再起動して適用しま�
 代わりの公開リレーは選びません。ミントやエンジンとの通信を無効にする設定ではありません。
 公開プロフィールの再取得と、リレー経由の受け取りには、設定済みリレーが必要です。
 
-### お気に入りのマーケットを保存する
+### ブックマーク、フォロー、通知を管理する
 
 ```bash
 bitcaster-cli market liked
-bitcaster-cli market liked --local
 bitcaster-cli market like <condition-id>
 bitcaster-cli market unlike <condition-id>
+bitcaster-cli account follows
+bitcaster-cli account follow <pubkey>
+bitcaster-cli account unfollow <pubkey>
+bitcaster-cli account settings
+bitcaster-cli account settings set showMarketTitles off
+bitcaster-cli account notices
 ```
 
-アウトカムルート ID ではなく、コンディション ID を指定します。
+これらのコマンドは、選択した署名鍵に対応するマッチングエンジンのアカウントを使います。
+ブックマークにはコンディション ID を指定します。フォローには npub または 16 進数 64 桁の公開鍵を指定できます。
 `liked` は、マーケット情報を取得できなくても、保存済み ID の一覧を省略しません。
-`--local` は、リレーやエンジンへのリクエストを送らずに、保存済み ID を読みます。
-指定しない場合は、ブックマークの同期やマーケット情報の取得を行うことがあります。
-like と unlike は、リレーへの投稿に失敗してもローカルの変更を保持します。
-同じ操作を繰り返しても、お気に入りを逆の状態に切り替えません。
-`--dry-run` は予定する操作を表示します。編集やネットワークリクエストは行いません。
-お気に入りは、設定済み Nostr リレーで公開される場合があります。
+`account settings set <name> <state>` の状態には `on` または `off` を指定します。
+変更時に `--dry-run` を指定すると、予定する操作を表示します。編集やネットワークリクエストは行いません。
+設定名と通知の取得上限は[アカウント API](#アカウント-api)を参照してください。
 ブックマークや設定は、ウォレットのプルーフや未完了の支払いのバックアップではありません。
 
 ### 保有資産とポートフォリオの見積もりを読む
@@ -493,9 +496,10 @@ bitcaster-cli wallet watch
 `market watch` は、異なるコンディション ID を最大 200 件受け付けます。
 アウトカムルート ID は指定しません。
 `market.snapshot` イベントには、マーケットと各アウトカムの注文板が含まれます。
-`--liked` は、監視の開始時に、ローカルのお気に入り一覧を確定します。
+`--liked` は監視の開始時にエンジンからアカウントのブックマークを取得します。
 ブックマークを編集しても、監視対象は変わりません。変更を適用するには監視を再開してください。
-`--liked` と明示的な ID は併用できません。保存済み ID が 200 件を超える場合は、省略せずに拒否します。
+`--liked` と明示的な ID は併用できません。ブックマークが 200 件を超える場合は最新の 200 件を監視します。
+この場合、`market.liked.selection` に `bookmarkCount` と `warning` が含まれます。
 保存済み一覧が空なら、`market.liked.selection` の `state: "empty"` を返して終了します。
 open から closed への変化を観測すると、`market.closed` を返します。
 観測した変化であり、すべての終了履歴や償還の完了を証明するものではありません。
@@ -836,6 +840,72 @@ bitcaster-cli wallet remove --preview-file "$preview_file" --acknowledge-loss
 オラクルの結果説明は、有料の取引コメントとは別です。
 確定した約定の座標を提供しません。
 [結果の報告と報酬受取](/ja/technical/reference/resolution/)を参照してください。
+
+### アカウント API
+
+`/api/v1/account/` 以下のすべてのリクエストに [NIP-98](/ja/technical/protocol/authentication/) で署名します。
+`pubkey` には小文字の 16 進数 64 桁を使います。次の 2 つの読み取りには署名が不要です。
+
+| 公開リクエスト | レスポンス |
+| --- | --- |
+| `GET /api/v1/accounts/{pubkey}/follower-count` | `pubkey` と bitCaster のフォロワー数 `followerCount`。 |
+| `GET /api/v1/web-push/vapid-public-key` | `publicKey`。非圧縮の P-256 公開鍵をパディングなしの base64url で表します。 |
+
+#### ブックマーク、フォロー、設定
+
+ブックマークとフォローの変更は冪等です。これらの `PUT` と `DELETE` ではボディを空にします。
+
+| 署名付きリクエスト | 動作 |
+| --- | --- |
+| `GET /api/v1/account/bookmarks` | `conditionIds` を新しい順に最大 1,000 件返します。 |
+| `PUT /api/v1/account/bookmarks/{conditionId}` | 登録済みのマーケットを追加します。未登録の場合は `404` を返します。 |
+| `DELETE /api/v1/account/bookmarks/{conditionId}` | ブックマークを削除します。 |
+| `PUT /api/v1/account/bookmarks/{conditionId}/automatic` | 注文を受け付けるたびに送信します。`autoBookmark` がオンの場合だけマーケットを追加します。 |
+| `POST /api/v1/account/bookmark-backfill` | ポジションがあるマーケットの ID を、新しいポジションから順に 1 ～ 1,000 件、`conditionIds` で送信します。 |
+| `GET /api/v1/account/follows` | `pubkeys` を新しい順に最大 500 件返します。 |
+| `PUT /api/v1/account/follows/{pubkey}` | 別のアカウントをフォローします。自分はフォローできません。 |
+| `DELETE /api/v1/account/follows/{pubkey}` | そのアカウントのフォローを解除します。 |
+| `GET /api/v1/account/settings` | `autoBookmark`、`showMarketTitles`、`resolutionNotices`、`creationNotices` を返します。 |
+| `PUT /api/v1/account/settings/{setting}` | このうち 1 つの設定名を指定します。`{"enabled":true}` または `{"enabled":false}` を送信します。 |
+
+一括追加では、ブックマークの上限まで登録済みのマーケットを追加します。追加済みのものと削除したものは除きます。
+このアカウントで一括追加を実行済みの場合や、`autoBookmark` がオフの場合は何も変更しません。
+これらの変更に成功すると `204` を返します。上限に達したリストに新しいブックマークやフォローを追加すると `409`（`account-list-full`）を返します。
+
+#### プッシュ通知の登録と最近の通知
+
+購読の `applicationServerKey` に VAPID 公開鍵を使います。
+鍵が変わった場合は購読し直します。`replacesRegistrationId` に以前の ID を指定して新しい購読を登録します。
+
+| 署名付きリクエスト | 動作 |
+| --- | --- |
+| `POST /api/v1/account/push-registrations` | ブラウザーの購読情報から `endpoint`、`p256dh`、`auth` を送信します。`registrationId`（UUID）、`pushServiceHost`、`registeredAt` を返します。 |
+| `GET /api/v1/account/push-registrations` | 有効な登録の一覧 `registrations` を古い順に返します。各項目には上記 3 つのレスポンスフィールドが含まれます。 |
+| `DELETE /api/v1/account/push-registrations/{registrationId}` | ID が一致する有効な登録だけを終了します。無効な登録の ID では何も変更しません。 |
+| `DELETE /api/v1/account/push-registrations` | 署名した `created_at` より古い、このアカウントのすべての登録を終了します。 |
+| `GET /api/v1/account/notices` | 過去 30 日間の `notices` を新しい順に最大 100 件返します。ページ分割はありません。 |
+
+対応するプッシュサービスの正規の HTTPS URL を使います。ポートは 443 です。ユーザー情報は含めません。
+非圧縮の P-256 公開鍵（`p256dh`）と 16 バイトの秘密値（`auth`）はパディングなしの base64url で符号化します。
+同じアカウントで同じエンドポイントと鍵を送ると、有効な登録を返します。
+別のアカウントで同じエンドポイントを登録すると、以前の登録が終了します。
+有効な登録はアカウントごとに 10 件までです。次に登録すると、最も古い登録が終了します。
+プッシュサービスが `404` または `410` を返すと、そのエンドポイントの登録が終了します。
+
+アプリの起動時と再表示時に通知を取得します。エンジンは現在のブックマーク、フォロー、通知設定を使います。
+各通知には `noticeId`、`kind`、`conditionId`、`occurredAt` があります。
+`creatorPubkey` は `created` の場合は作成者の公開鍵、`resolved` の場合は null です。
+この読み取りと [Web Push](/ja/technical/reference/web-app/#ブックマークフォローweb-push) の重複は
+`noticeId`（`{conditionId}-resolved` または `{conditionId}-created`）で判別します。
+
+#### 競合とリクエストの制限
+
+設定や登録の変更には、同じ対象の前回の変更より新しい NIP-98 の `created_at` を使います。
+時刻の精度は 1 秒です。古い変更には `409`（`account-stale-change`）を返します。
+アカウントごとの既定の上限は、読み取りが毎分 60 回、ブックマーク、フォロー、設定の変更が合計で毎分 30 回、
+プッシュ通知の登録の変更が毎時 10 回です。送信元アドレスごとに、変更は毎分 120 回、公開情報の読み取りは毎分 60 回までです。
+拒否された試行も数えます。`429` の場合は `Retry-After` が示す時間を待ちます。
+通知と VAPID 公開鍵の取得先が利用できない場合は `503` を返すことがあります。
 
 ### Nostr の公開プロフィール
 

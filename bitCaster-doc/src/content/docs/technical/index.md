@@ -277,23 +277,26 @@ An explicit relay list of `[]` is an offline opt-out from Nostr relay traffic.
 It does not select fallback public relays. It does not disable mint or engine traffic.
 Public profile refresh and relay receipt delivery need configured relays.
 
-### Keep liked markets
+### Manage bookmarks, follows and notices
 
 ```bash
 bitcaster-cli market liked
-bitcaster-cli market liked --local
 bitcaster-cli market like <condition-id>
 bitcaster-cli market unlike <condition-id>
+bitcaster-cli account follows
+bitcaster-cli account follow <pubkey>
+bitcaster-cli account unfollow <pubkey>
+bitcaster-cli account settings
+bitcaster-cli account settings set showMarketTitles off
+bitcaster-cli account notices
 ```
 
-Use condition IDs, not outcome-route IDs.
+These commands use the selected signer's account on the matching engine.
+Use a condition ID for a bookmark. For a follow, the CLI accepts an npub or a 64-digit hex public key.
 `liked` keeps the complete saved ID list even when market metadata is unavailable.
-`--local` reads saved IDs without relay or engine requests.
-Without it, the command can sync bookmarks and fetch market metadata.
-Like and unlike keep the local edit if relay publication fails.
-Repeating the same edit does not toggle the bookmark back.
-`--dry-run` prints the intended action without editing or making network requests.
-Liked markets can be public on configured Nostr relays.
+Use `account settings set <name> <state>` with `on` or `off`.
+For changes, `--dry-run` prints the intended action without editing or making network requests.
+See the [account API](#account-api) for setting names and notice limits.
 Bookmarks and preferences are not a backup of wallet proofs or unfinished payments.
 
 ### Read holdings and portfolio estimates
@@ -491,9 +494,10 @@ bitcaster-cli wallet watch
 
 `market watch` accepts up to 200 distinct condition IDs, not outcome-route IDs.
 It returns `market.snapshot` events with the market and its outcome order books.
-`--liked` captures local saved likes when the watch starts.
+`--liked` reads the account bookmarks from the engine when the watch starts.
 It does not change the watched set after a bookmark edit. Restart the watch to apply edits.
-Do not combine `--liked` with explicit IDs. More than 200 saved likes are refused, not truncated.
+Do not combine `--liked` with explicit IDs. If the account has more than 200 bookmarks,
+the watch takes the newest 200. `market.liked.selection` includes `bookmarkCount` and a `warning` in this case.
 An empty saved set reports `market.liked.selection` with `state: "empty"` and ends.
 An observed open-to-closed transition reports `market.closed`.
 This is an observed transition, not a complete closure log or proof of redemption.
@@ -833,6 +837,72 @@ fields and for the chat operations.
 An oracle resolution explanation is separate from paid trade comments.
 It does not supply a confirmed fill coordinate. See
 [reporting results](/technical/reference/resolution/).
+
+### Account API
+
+Sign every request under `/api/v1/account/` with [NIP-98](/technical/protocol/authentication/).
+Use 64 lowercase hex digits for `pubkey`. These two reads need no signature.
+
+| Public request | Response |
+| --- | --- |
+| `GET /api/v1/accounts/{pubkey}/follower-count` | `pubkey` and the bitCaster `followerCount`. |
+| `GET /api/v1/web-push/vapid-public-key` | `publicKey`, the uncompressed P-256 key in unpadded base64url. |
+
+#### Bookmarks, follows and settings
+
+Bookmark and follow changes are idempotent. Send an empty body for their `PUT` and `DELETE` requests.
+
+| Signed request | Effect |
+| --- | --- |
+| `GET /api/v1/account/bookmarks` | Returns up to 1,000 `conditionIds`, newest first. |
+| `PUT /api/v1/account/bookmarks/{conditionId}` | Adds a registered market. An unknown market gives `404`. |
+| `DELETE /api/v1/account/bookmarks/{conditionId}` | Removes the bookmark. |
+| `PUT /api/v1/account/bookmarks/{conditionId}/automatic` | Send after each accepted order. Adds the market only if `autoBookmark` is on. |
+| `POST /api/v1/account/bookmark-backfill` | Send 1 to 1,000 held market IDs in `conditionIds`, newest position first. |
+| `GET /api/v1/account/follows` | Returns up to 500 `pubkeys`, newest first. |
+| `PUT /api/v1/account/follows/{pubkey}` | Follows another account. You cannot follow yourself. |
+| `DELETE /api/v1/account/follows/{pubkey}` | Stops following that account. |
+| `GET /api/v1/account/settings` | Returns `autoBookmark`, `showMarketTitles`, `resolutionNotices` and `creationNotices`. |
+| `PUT /api/v1/account/settings/{setting}` | Use one of those names. Send `{"enabled":true}` or `{"enabled":false}`. |
+
+The backfill adds registered markets up to the bookmark limit. It skips existing and removed bookmarks.
+It changes nothing if it already ran for this account or if `autoBookmark` is off.
+These changes return `204` on success. Adding a new bookmark or follow to a full list returns `409` (`account-list-full`).
+
+#### Push registrations and recent notices
+
+Use the VAPID public key as the subscription's `applicationServerKey`.
+If the key changes, subscribe again. Register the new subscription with the old ID in `replacesRegistrationId`.
+
+| Signed request | Effect |
+| --- | --- |
+| `POST /api/v1/account/push-registrations` | Send `endpoint`, `p256dh` and `auth` from the browser subscription. Returns `registrationId` (UUID), `pushServiceHost` and `registeredAt`. |
+| `GET /api/v1/account/push-registrations` | Returns active `registrations` with those three response fields, oldest first. |
+| `DELETE /api/v1/account/push-registrations/{registrationId}` | Ends only the matching active registration. An inactive ID changes nothing. |
+| `DELETE /api/v1/account/push-registrations` | Ends all registrations of this account older than the signed `created_at`. |
+| `GET /api/v1/account/notices` | Returns up to 100 `notices` from the last 30 days, newest first, without paging. |
+
+Use the canonical HTTPS URL of a supported push service on port 443 without user information.
+Encode the uncompressed P-256 key (`p256dh`) and the 16-byte secret (`auth`) in unpadded base64url.
+The same endpoint and keys for the same account return the active registration.
+Registering the endpoint for another account ends its previous registration.
+An account can have 10 active registrations. The next registration ends the oldest.
+A push service response of `404` or `410` ends the registration for that endpoint.
+
+Read notices at startup and when the app becomes visible. The engine uses the current bookmarks,
+follows and notice settings. Each notice has `noticeId`, `kind`, `conditionId` and `occurredAt`.
+`creatorPubkey` identifies the creator for `created` and is null for `resolved`.
+Use `noticeId` (`{conditionId}-resolved` or `{conditionId}-created`) to identify duplicates across
+this read and [Web Push](/technical/reference/web-app/#bookmarks-follows-and-web-push).
+
+#### Conflicts and request limits
+
+For a setting or registration change, use a NIP-98 `created_at` later than the last change to the same target.
+The timestamp has one-second precision. A stale change returns `409` (`account-stale-change`).
+The default limits per account are 60 reads per minute, 30 bookmark, follow and setting changes
+combined per minute and 10 registration changes per hour. Each caller address also has a limit of
+120 changes and 60 public reads per minute. Refused attempts count. On `429`, wait for `Retry-After`.
+The notices and VAPID key endpoints can return `503` when unavailable.
 
 ### Public Nostr profiles
 

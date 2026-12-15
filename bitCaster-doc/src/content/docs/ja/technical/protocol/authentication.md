@@ -15,7 +15,9 @@ sidebar:
 
 `POST`、`PUT`、`PATCH` リクエストでは、NIP-98 event に `payload` tag を含めます。値は正確なリクエスト本文の bytes に対する SHA-256 digest の小文字 16 進表記です。エンジンは受信した bytes から digest を計算し、不一致を拒否します。
 
-このバインドは、取得された authentication event が fresh period 中に別の本文を認可することを防ぎます。`GET`、`DELETE`、本文がないリクエストでは `payload` tag を省略します。
+このバインドは、取得された authentication event が fresh period 中に別の本文を認可することを防ぎます。
+`POST`、`PUT`、`PATCH` で空の本文を送る場合は、0 バイトのデータのハッシュを計算します。
+ブックマークとフォローの `PUT` も対象です。`GET` と `DELETE` では `payload` tag を省略します。
 
 multipart リクエストでは、送信する正確な bytes から digest を計算します。それらの bytes と一致する `Content-Type` boundary を保持します。サービスは digest を計算する前に、エンドポイントのサイズ上限を超える本文を拒否します。
 既定の上限は 1 MiB です。市場作成では multipart 本文全体で 6 MiB まで受け付けます。サムネイルは 5 MiB まで、metadata は UTF-16 コード単位で 65,536 までです。multipart boundary も本文全体のサイズに含みます。
