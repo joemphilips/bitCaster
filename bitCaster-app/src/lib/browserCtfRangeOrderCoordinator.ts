@@ -40,6 +40,7 @@ import {
   deriveDurableCustodyOperationId,
   deriveDurableCustodyProofId,
   type DurableCustodyOwnerAuthorization,
+  type DurableCustodyArtifactRow,
   type DurableCustodyRecord,
   type DurableCustodyScope,
 } from "@bitcaster/client-sdk/durableCustody";
@@ -195,11 +196,13 @@ import type { WalletId } from "@bitcaster/client-sdk/durableCustody";
 import {
   sameCtfRangeOrderPreparationIdentity,
   type CtfRangeOrderPreparationPageCursor,
+  type CtfRangeOrderPreparationRecord,
 } from "@bitcaster/client-sdk/ctfRangeOrderJournal";
 import { amountToNumber } from "@bitcaster/client-sdk/proofSelection";
 import { withWalletProfileLock } from "./walletProfileLock";
 import type { BrowserCtfRangeRecoverySchedule } from "./browserCtfRangeRecoverySchedule";
 import { BrowserDurableCustodyAdapter } from "../stores/durable-custody-db";
+import { browserRangeCustodyOperationId } from "./browserRangeCustodyIdentity";
 import { decodeBrowserProofBackupAuthorityTableRow } from "../stores/browser-proof-backup-authority";
 import {
   browserCustodyOperationId,
@@ -3982,15 +3985,8 @@ export class BrowserCtfRangeOrderCoordinator {
 
   async #readExactResultArtifact(scope: DurableCustodyScope, record: DurableCustodyRecord) {
     const snapshot = await this.#custody.readOperationSnapshot(scope, record.operation.operationId);
-    const reference = record.operation.result.exactResult;
-    if (snapshot === null || reference === null) {
-      throw new Error("browser range result artifact is missing");
-    }
-    const row = snapshot.artifacts.find(
-      ({ reference: candidate }) => candidate.artifactId === reference.artifactId,
-    );
-    if (row === undefined) throw new Error("browser range result artifact is missing");
-    return row.artifact;
+    if (snapshot === null) throw new Error("browser range result artifact is missing");
+    return exactResultArtifact(record, snapshot.artifacts);
   }
 
   async #terminalizeRecoveredJournal(
@@ -4015,9 +4011,7 @@ export class BrowserCtfRangeOrderCoordinator {
     operation: DurableCtfRangeOperation,
     result: DurableCtfRangeRecoveredResult,
   ): void {
-    const request = decodeCtfRangeOrderPreparationFromRecord(journalRecord).request;
-    requireFokRequest(request);
-    if (deriveDurableCtfRangeSettledFaceAmount(operation, result) !== request.amountSubunits) {
+    if (!settlesExactFokRequest(journalRecord, operation, result)) {
       throw rangeError("recovery-pending");
     }
   }
@@ -4269,6 +4263,54 @@ export class BrowserCtfRangeOrderCoordinator {
       this.#database.custodyActiveWork,
     ] as const;
   }
+}
+
+function settlesExactFokRequest(
+  journalRecord: CtfRangeOrderPreparationRecord,
+  operation: DurableCtfRangeOperation,
+  result: DurableCtfRangeRecoveredResult,
+): boolean {
+  const request = decodeCtfRangeOrderPreparationFromRecord(journalRecord).request;
+  requireFokRequest(request);
+  return deriveDurableCtfRangeSettledFaceAmount(operation, result) === request.amountSubunits;
+}
+
+function exactResultArtifact(
+  record: DurableCustodyRecord,
+  artifacts: readonly DurableCustodyArtifactRow[],
+) {
+  const reference = record.operation.result.exactResult;
+  const row =
+    reference &&
+    artifacts.find((candidate) => candidate.reference.artifactId === reference.artifactId);
+  if (!row) throw new Error("browser range result artifact is missing");
+  return row.artifact;
+}
+
+/**
+ * Whether the wallet applied a range result that settles the exact FOK amount
+ * of the journal. Then only the engine acknowledgement waits, and account
+ * removal can continue (ADR-034). A partial result stays unresolved.
+ */
+export async function isExactlySettledCtfRangeJournal(
+  journal: CtfRangeOrderPreparationRecord,
+  database: BitcasterDB = db,
+): Promise<boolean> {
+  const snapshot = await new BrowserDurableCustodyAdapter(database).readOperationSnapshot(
+    { scopeId: journal.scopeId },
+    browserRangeCustodyOperationId(journal.scopeId, journal.rangeOperationId),
+  );
+  if (snapshot?.record.operation.result.state !== "applied") return false;
+  const operation = browserRangeOperationFromSnapshot(snapshot.record, snapshot.artifacts);
+  const result = recoverDurableCtfRangeVerifiedResultArtifact({
+    record: snapshot.record,
+    operation,
+    exactResult: exactResultArtifact(snapshot.record, snapshot.artifacts),
+    resolveKeyset: createCtfRangeOrderPreparationKeysetResolver(
+      decodeCtfRangeOrderPreparationFromRecord(journal),
+    ),
+  });
+  return settlesExactFokRequest(journal, operation, result);
 }
 
 /** The reason that a settlement result records on the refund that it retires. */

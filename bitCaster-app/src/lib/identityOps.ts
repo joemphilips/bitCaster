@@ -1,11 +1,7 @@
 import { storedTradeNotesEnabled, useSettingsStore } from "@/stores/settings";
 import * as bip39 from "./bip39";
-import {
-  hasPendingOrders,
-  storedSeedScopeId,
-  syncStoredSeed,
-  useWalletStore,
-} from "@/stores/wallet";
+import { pendingOrders, storedSeedScopeId, syncStoredSeed, useWalletStore } from "@/stores/wallet";
+import { usePendingTradesStore } from "@/stores/pendingTrades";
 import type { NostrSignerMode } from "@/types/settings";
 import { generateSecretKey, nip19 } from "nostr-tools";
 import {
@@ -32,6 +28,7 @@ import { nostrLogoutBlock, type IdentityChange } from "./nostrLogoutGuard";
 import {
   activeBrowserRecoveryIndex,
   browserRecoveryIndexListsEveryLocalKeyset,
+  hasFundsMovingOrder,
   hasPendingWalletWork,
   removalCounterGap,
 } from "./browserRecoveryIndex";
@@ -43,6 +40,7 @@ import { withWalletProfileLock } from "./walletProfileLock";
 import {
   activeBrowserWalletScopeId,
   browserWalletDatabaseName,
+  browserWalletIdFromMnemonic,
   setActiveBrowserWalletProfile,
 } from "./browserWalletProfile";
 import { db } from "@/stores/proof-db";
@@ -241,6 +239,10 @@ export interface RemovalWarning {
 }
 
 function clearWalletNotifications() {
+  // Removal can leave orders that wait only for the engine acknowledgement.
+  // A late removal message can follow an order of a newer account, so load the
+  // stored orders and write none.
+  void usePendingTradesStore.persist.rehydrate();
   useHeldPositionCloseMarkerStore.setState({ markers: {} });
   useActivityLogStore.getState().clear();
   useNotificationsStore.getState().clear();
@@ -269,8 +271,21 @@ export function prepareAccountRemoval() {
           passkeySaveState(record, device, "seed") !== "saved");
       const commands: string[] = [];
       const unfinished = () => new SecretWriterLockError(i18n.t("auth.unfinished"));
+      const wallet =
+        scope === null
+          ? null
+          : {
+              scopeKind: "wallet" as const,
+              walletId: browserWalletIdFromMnemonic(shown.mnemonic)!,
+              scopeId: scope,
+            };
+      // An order whose range result this wallet applied waits only for the engine acknowledgement.
+      const ordersCanMoveFunds = async () => {
+        const orders = pendingOrders();
+        return orders.length > 0 && (!wallet || (await hasFundsMovingOrder(db, wallet, orders)));
+      };
       const commit = async () => {
-        if (hasPendingOrders()) throw unfinished();
+        if (await ordersCanMoveFunds()) throw unfinished();
         if (
           !accepted ||
           (dangerous && !accepted.dangerous) ||
@@ -279,7 +294,7 @@ export function prepareAccountRemoval() {
           return { dangerous, commands };
         await revokeBrowserPushRegistration();
         // Another tab can start an order during the wait.
-        if (hasPendingOrders()) throw unfinished();
+        if (await ordersCanMoveFunds()) throw unfinished();
         disconnectNostrSigner();
         clearIdentity();
         useSettingsStore.setState({
@@ -294,9 +309,9 @@ export function prepareAccountRemoval() {
         }
         dropPasskeyBackup();
         useWalletStore.setState({ ...useWalletStore.getInitialState(), removed: true });
+        usePendingTradesStore.persist.clearStorage();
         clearWalletNotifications();
         localStorage.removeItem("bitcaster-order-failures");
-        localStorage.removeItem("bitcaster-pending-trades");
         announceAccountRemoval();
         return null;
       };

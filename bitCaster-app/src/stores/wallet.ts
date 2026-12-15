@@ -62,7 +62,7 @@ import {
 } from "@bitcaster/client-sdk/marketUnits";
 import type { SecretBackupState } from "@/types/settings";
 import { useToastStore } from "./toast";
-import { usePendingTradesStore } from "./pendingTrades";
+import { usePendingTradesStore, type PendingTrade } from "./pendingTrades";
 
 const BROWSER_MINT_REQUEST_TIMEOUT_MS = 60_000;
 setGlobalRequestOptions({ requestTimeout: BROWSER_MINT_REQUEST_TIMEOUT_MS });
@@ -193,14 +193,20 @@ function requestWalletStoragePersistence(mnemonic: string): void {
   if (scopeId !== null) requestBrowserWalletStoragePersistence(scopeId);
 }
 
-export function hasPendingOrders() {
+/** The pending orders of this tab and of storage, where another tab can store an order. */
+export function pendingOrders(): PendingTrade[] {
   const stored = JSON.parse(
     localStorage.getItem(usePendingTradesStore.persist.getOptions().name!) ?? "null",
   );
-  return (
-    Object.keys(usePendingTradesStore.getState().byOrderId).length ||
-    Object.keys(stored?.state?.byOrderId ?? {}).length
-  );
+  const byOrderId: Record<string, PendingTrade> = {
+    ...stored?.state?.byOrderId,
+    ...usePendingTradesStore.getState().byOrderId,
+  };
+  return Object.values(byOrderId);
+}
+
+export function hasPendingOrders() {
+  return pendingOrders().length > 0;
 }
 
 function deviceKey() {

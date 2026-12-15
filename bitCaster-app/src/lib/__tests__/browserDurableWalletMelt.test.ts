@@ -1315,7 +1315,9 @@ describe("browser melt real private counter preparation", () => {
           takeover = true;
           const at = testClock + 20 * 60 * 1000;
           f.context.now = () => at + 1;
-          await this.claimScope(scope, {
+          // The melt passes its full wallet scope.
+          const wallet = scope as Parameters<BrowserDurableCustodyAdapter["claimScope"]>[0];
+          await this.claimScope(wallet, {
             incarnationId: "replacement-owner",
             observedAtMs: at,
             leaseExpiresAtMs: at + 600000,
