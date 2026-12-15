@@ -540,8 +540,6 @@
     "noActivity": "アクティビティはありません",
     "noFunds": "資産はありません",
     "monitoringLabel": "ポートフォリオ監視",
-    "monitoringStale": "ポートフォリオの情報が古い可能性があります。",
-    "monitoringRetained": "最後に取得できたポートフォリオの推定値を表示しています。利用可能な残高ではありません。",
     "monitoringRetainedUnavailable": "ポートフォリオ監視は利用できません。",
     "monitoringIncomplete": "ポートフォリオの一部の記録を取得できていません。",
     "monitoringUnvalued_other": "価格を推定できないポジションが{{count}}件あります。",

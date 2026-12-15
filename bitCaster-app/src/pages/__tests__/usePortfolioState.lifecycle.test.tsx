@@ -1,3 +1,4 @@
+import { PortfolioReadBudget } from "@bitcaster/client-sdk/engineClient";
 import "fake-indexeddb/auto";
 import { Amount } from "@cashu/cashu-ts";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -13,7 +14,7 @@ import {
   markProofOperationCompleted,
   prepareProofOperation,
 } from "@/stores/proof-db";
-import { usePortfolioState } from "../usePortfolioState";
+import { portfolioReadBudget, usePortfolioState } from "../usePortfolioState";
 
 const mocks = vi.hoisted(() => ({
   getPortfolio: vi.fn(),
@@ -126,6 +127,7 @@ function readyPortfolio(value: number, ids = [conditionId]): AssetMonitoringPort
 }
 
 beforeEach(async () => {
+  Object.assign(portfolioReadBudget, new PortfolioReadBudget());
   await db.open();
   mocks.getPortfolio.mockReset();
   mocks.replaceConditionIds.mockClear();

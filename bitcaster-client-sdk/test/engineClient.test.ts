@@ -5,6 +5,7 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import {
   BitcasterEngineClient,
+  PortfolioReadBudget,
   decodeMatchedDelta,
   decodeOrderLifecycleChangedDelta,
   decodeOrderStatusResponse,
@@ -2172,4 +2173,44 @@ test('coded order-not-found preserves null status and false cancellation results
   })
   assert.equal(await client.getOrderStatus('condition-Alpha', 'order'), null)
   assert.equal(await client.cancelOrder('condition-Alpha', 'order'), false)
+})
+
+test('three manual reads delay an automatic Portfolio read by at most one interval', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  t.mock.method(performance, 'now', () => Date.now())
+  const budget = new PortfolioReadBudget()
+  const { signal } = new AbortController()
+  const send = t.mock.fn(async () => Date.now())
+  for (let i = 0; i < 3; i++) await budget.read(send, signal, undefined, true)
+  const automatic = budget.read(send, signal)
+  t.mock.timers.tick(14_999)
+  await Promise.resolve()
+  assert.equal(send.mock.callCount(), 3)
+  t.mock.timers.tick(1)
+  await Promise.resolve()
+  assert.equal(send.mock.callCount(), 4)
+  assert.equal(await automatic, 15_000)
+})
+
+test('PortfolioReadBudget charges sends, cancels waits and caps Retry-After', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  t.mock.method(performance, 'now', () => Date.now())
+  const budget = new PortfolioReadBudget()
+  const abort = new AbortController()
+  const send = t.mock.fn(async () => Date.now())
+  await budget.read(send, abort.signal)
+  await budget.read(send, abort.signal)
+  const cancelled = budget.read(send, abort.signal)
+  abort.abort()
+  await assert.rejects(cancelled, { name: 'AbortError' })
+  send.mock.mockImplementationOnce(async () => {
+    throw new EngineClientError(429, '', undefined, undefined, 86400)
+  })
+  const read = budget.read(send, new AbortController().signal)
+  t.mock.timers.tick(15_000)
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  t.mock.timers.tick(59_999)
+  assert.equal(send.mock.callCount(), 3)
+  t.mock.timers.tick(1)
+  assert.equal(await read, 75_000)
 })

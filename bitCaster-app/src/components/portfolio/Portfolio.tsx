@@ -52,11 +52,9 @@ function MonitoringStatus({
   }
   if (!monitoring) return null;
   const error = monitoring.error ?? monitoring.assetPageError;
-  const needsAttention = error || monitoring.stale || monitoring.incomplete;
+  const needsAttention = error || monitoring.incomplete;
   const states = [
-    monitoring.retainingDisplay && t("portfolio.monitoringRetained"),
-    monitoring.stale && t("portfolio.monitoringStale"),
-    (refreshing || monitoring.building) && t("common.loading"),
+    refreshing && t("common.loading"),
     monitoring.incomplete && t("portfolio.monitoringIncomplete"),
     monitoring.unvaluedAssetCount > 0 &&
       t("portfolio.monitoringUnvalued", { count: monitoring.unvaluedAssetCount }),

@@ -531,15 +531,15 @@ describe("Portfolio", () => {
 
   describe("Monitoring status", () => {
     it.each([null, "unavailable"] as const)(
-      "labels retained estimates and progress without claiming current local balances: %s",
+      "omits stale and retained estimate notes: %s",
       (error) => {
         renderPortfolio({
-          stats: { ...mockStats, totalValueLoading: true },
+          stats: { ...mockStats, totalValueLoading: error === null },
           monitoring: {
-            retainingDisplay: true,
+            retainingDisplay: error !== null,
             stale: true,
             incomplete: false,
-            building: true,
+            building: error === null,
             unvaluedAssetCount: 0,
             hasPendingOutgoing: false,
             pendingOutgoingValueMsat: null,
@@ -550,12 +550,10 @@ describe("Portfolio", () => {
             liveUpdateCoverageLimited: false,
           },
         });
-        const notice = screen
-          .getAllByRole("status")
-          .find((element) => element.textContent?.includes("last successful"));
-        expect(notice).toHaveTextContent("Showing the last successful portfolio estimate.");
-        expect(notice).toHaveTextContent("It is not a spendable balance.");
-        expect(notice).toHaveTextContent("Loading…");
+        const notice = screen.getByRole("status", { name: "" });
+        expect(notice).not.toHaveTextContent(/last successful|out of date/);
+        if (error) expect(notice).not.toHaveTextContent("Loading…");
+        else expect(notice).toHaveTextContent("Loading…");
         expect(notice).not.toHaveTextContent("only the wallet data in this browser");
         if (error) expect(notice).toHaveTextContent("Portfolio monitoring is unavailable.");
       },
@@ -649,7 +647,7 @@ describe("Portfolio", () => {
     it.each([
       ["complete", false, false, false, null],
       ["building", true, false, false, null],
-      ["stale", false, true, false, "Portfolio data may be out of date."],
+      ["stale", false, true, false, null],
       ["incomplete", false, false, true, "Some portfolio records are missing."],
     ] as const)(
       "distinguishes %s data from missing price estimates",

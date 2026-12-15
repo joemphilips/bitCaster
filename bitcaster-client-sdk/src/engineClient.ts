@@ -947,7 +947,7 @@ export class BitcasterEngineClient {
       } finally {
         lifetime.dispose()
       }
-      await waitForOrderBookRetry(signal)
+      await waitForReadRetry(2_000, signal)
     }
   }
 
@@ -2359,7 +2359,48 @@ function createBoundedRequestLifetime(
   }
 }
 
-function waitForOrderBookRetry(signal?: AbortSignal): Promise<void> {
+// Two permits, then one every 15 s, leave room for another client of the same caller.
+const portfolioIntervalMs = 15_000
+
+/** Share one budget across Portfolio and history reads for a tab or wallet watch. */
+export class PortfolioReadBudget {
+  private nextReadAtMs = 0
+  private refusedUntilMs = 0
+
+  async read<T>(send: () => Promise<T>, signal: AbortSignal, onWait?: () => void, manual = false) {
+    let retries = 0
+    for (;;) {
+      signal.throwIfAborted()
+      const now = performance.now()
+      const permit = manual && !retries ? now : this.nextReadAtMs - portfolioIntervalMs
+      const delay = Math.max(permit, this.refusedUntilMs) - now
+      if (delay > 0) {
+        onWait?.()
+        await waitForReadRetry(Math.min(Math.ceil(delay), 60_000), signal)
+        continue // Another reader can spend the permit while this one waits.
+      }
+      this.nextReadAtMs = Math.min(
+        Math.max(now, this.nextReadAtMs) + portfolioIntervalMs,
+        now + 2 * portfolioIntervalMs,
+      )
+      try {
+        return await send()
+      } catch (error) {
+        if (!(error instanceof EngineClientError) || error.status !== 429) throw error
+        // Jitter the fallback by ±25%. Bound the server delay after jitter.
+        const seconds = error.retryAfterSeconds
+        const backoff =
+          seconds === undefined
+            ? 5_000 * 2 ** retries * (0.75 + Math.random() * 0.5)
+            : Math.min(60_000, seconds * 1_000 * (1 + Math.random() * 0.25))
+        this.refusedUntilMs = Math.max(this.refusedUntilMs, performance.now() + Math.round(backoff))
+        if (++retries > 4) throw error
+      }
+    }
+  }
+}
+
+function waitForReadRetry(delayMs: number, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted()
   return new Promise((resolve, reject) => {
     const onAbort = () => {
@@ -2369,7 +2410,7 @@ function waitForOrderBookRetry(signal?: AbortSignal): Promise<void> {
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort)
       resolve()
-    }, 2_000)
+    }, delayMs)
     signal?.addEventListener('abort', onAbort, { once: true })
   })
 }
