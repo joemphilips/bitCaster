@@ -1,7 +1,8 @@
 // The push handlers of the app service worker. The Workbox service worker that the build makes
 // imports this classic script beside its precache (vite.config.ts, workbox.importScripts).
 //
-// The worker has no wallet access: it reads no browser storage and makes no network request.
+// The worker has no wallet access: it makes no network request, and the only browser storage
+// that it reads is the app language entry that the app writes (src/lib/serviceWorkerLanguage.ts).
 // The push payload is untrusted. A payload that does not name a known notice shows a generic
 // notice. A click opens only a market route that this script builds from a valid condition
 // ID, else the home page.
@@ -12,8 +13,7 @@
   // The engine cuts titles and names to 100 characters. This script cuts them again.
   const TEXT_LENGTH_MAX = 100;
 
-  // The app languages (src/i18n). The worker cannot read the language that the user chose in
-  // the app, so it uses the browser languages, as the app does when the user chose none.
+  // The app languages (src/i18n).
   const TEXT = {
     en: {
       resolved: (title, outcome) => `Resolved: ${title} - ${outcome}`,
@@ -31,13 +31,29 @@
     },
   };
 
-  const language = () => {
+  // The language that the user chose in the app. The app writes it to this Cache Storage entry.
+  const APP_LANGUAGE_CACHE = "bitcaster-app-language";
+  const APP_LANGUAGE_KEY = "/app-language";
+
+  // Without an app language, the browser languages, as the app does when the user chose none.
+  const browserLanguage = () => {
     const { languages, language: first } = self.navigator;
     for (const tag of languages?.length ? languages : [first]) {
       const primary = String(tag).toLowerCase().split("-")[0];
       if (Object.hasOwn(TEXT, primary)) return primary;
     }
     return "en";
+  };
+
+  const language = async () => {
+    try {
+      const entry = await self.caches.match(APP_LANGUAGE_KEY, { cacheName: APP_LANGUAGE_CACHE });
+      const chosen = await entry?.text();
+      if (typeof chosen === "string" && Object.hasOwn(TEXT, chosen)) return chosen;
+    } catch {
+      // Use the browser languages.
+    }
+    return browserLanguage();
   };
 
   // One line of at most TEXT_LENGTH_MAX characters, or undefined.
@@ -85,7 +101,7 @@
   self.addEventListener("push", (event) => {
     event.waitUntil(
       (async () => {
-        const lang = language();
+        const lang = await language();
         const notice = noticeOf(readPayload(event.data), TEXT[lang]);
         await self.registration.showNotification(notice.title, {
           tag: notice.tag,

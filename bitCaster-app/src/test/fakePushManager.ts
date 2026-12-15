@@ -56,17 +56,31 @@ class FakePushManager {
   );
 }
 
-/** Install a service worker registration with push and a granted notice permission. */
-export function installFakePushManager() {
+/**
+ * Install a service worker registration with push and a notice permission. The browser ask
+ * (`Notification.requestPermission`) gives `answer`, as the user would.
+ */
+export function installFakePushManager({
+  permission = "granted" as NotificationPermission,
+  answer = "granted" as NotificationPermission,
+} = {}) {
   const manager = new FakePushManager();
   Object.defineProperty(navigator, "serviceWorker", {
     configurable: true,
     value: { getRegistration: async () => ({ pushManager: manager }) },
   });
-  const notification = { permission: "granted" as NotificationPermission };
+  const notification = {
+    permission,
+    requestPermission: vi.fn(async () => {
+      if (notification.permission === "default") notification.permission = answer;
+      return notification.permission;
+    }),
+  };
   Object.defineProperty(globalThis, "Notification", { configurable: true, value: notification });
+  Object.defineProperty(globalThis, "PushManager", { configurable: true, value: FakePushManager });
   return {
     manager,
+    notification,
     endpoint,
     p256dh: Buffer.from(P256DH).toString("base64url"),
     auth: Buffer.from(AUTH).toString("base64url"),
@@ -76,6 +90,7 @@ export function installFakePushManager() {
     restore() {
       Reflect.deleteProperty(navigator, "serviceWorker");
       Reflect.deleteProperty(globalThis, "Notification");
+      Reflect.deleteProperty(globalThis, "PushManager");
     },
   };
 }

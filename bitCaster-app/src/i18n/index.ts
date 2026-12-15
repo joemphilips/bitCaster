@@ -3,6 +3,7 @@ import { initReactI18next } from "react-i18next";
 import LanguageDetector from "i18next-browser-languagedetector";
 import en from "./locales/en.json";
 import ja from "./locales/ja.json";
+import { shareAppLanguage } from "../lib/serviceWorkerLanguage";
 
 export const LANGUAGES = [
   { code: "en", label: "English", flag: "\u{1F1FA}\u{1F1F8}" },
@@ -12,10 +13,13 @@ export const LANGUAGES = [
 export type LanguageCode = (typeof LANGUAGES)[number]["code"];
 
 // Assistive technology and the browser select pronunciation, fonts and line
-// breaking from the document language.
+// breaking from the document language. The push service worker shows notices
+// in the same language (ADR-059 decision 6).
 function markDocumentLanguage() {
+  const language = i18n.resolvedLanguage ?? i18n.language;
+  void shareAppLanguage(language);
   if (typeof document === "undefined") return;
-  document.documentElement.lang = i18n.resolvedLanguage ?? i18n.language;
+  document.documentElement.lang = language;
 }
 
 i18n.on("languageChanged", markDocumentLanguage);

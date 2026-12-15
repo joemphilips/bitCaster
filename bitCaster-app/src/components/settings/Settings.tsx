@@ -30,7 +30,7 @@ import { usePasskeyAction, usePasskeyCard } from "@/hooks/usePasskeyBackup";
 import { NostrProfilePanel } from "./NostrProfilePanel";
 import { PasskeySettings } from "./PasskeySettings";
 import { PrimaryGradientButton } from "@/components/shared/PrimaryGradientButton";
-import { AutoBookmarkSetting } from "./AutoBookmarkSetting";
+import { AccountSettings } from "./AccountSettings";
 
 //─── Segmented Control ──────────────────────────────────────────────────────
 
@@ -258,7 +258,7 @@ export function Settings({
           />
         </div>
 
-        {signerConnected && <AutoBookmarkSetting />}
+        {signerConnected && <AccountSettings />}
 
         {/* About */}
         <div>

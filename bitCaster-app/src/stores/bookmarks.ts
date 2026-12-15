@@ -5,6 +5,7 @@ import i18n from "@/i18n";
 import { createAuthenticatedBrowserEngineClient } from "@/lib/markets";
 import { getNdk } from "@/lib/nostr";
 import { useLoginDialogStore } from "./loginDialog";
+import { offerPushAsk } from "./pushAsk";
 import { useToastStore } from "./toast";
 
 interface BookmarkState {
@@ -80,6 +81,7 @@ export const useBookmarkStore = create<BookmarkState>()((set, get) => ({
     return enqueue(async () => {
       try {
         await engine(signer).changeAccountBookmark(conditionId, click.bookmarked);
+        if (click.bookmarked && get().subject === subject) offerPushAsk(subject, "bookmark");
       } catch (error) {
         if (get().subject !== subject) return;
         // A later click of the same market keeps its state. The read after the queue shows the engine result.

@@ -5,6 +5,7 @@ import i18n from "@/i18n";
 import { createAuthenticatedBrowserEngineClient } from "@/lib/markets";
 import { getNdk } from "@/lib/nostr";
 import { useLoginDialogStore } from "./loginDialog";
+import { offerPushAsk } from "./pushAsk";
 import { useToastStore } from "./toast";
 
 interface FollowState {
@@ -85,6 +86,7 @@ export const useFollowStore = create<FollowState>()((set, get) => ({
     return enqueue(async () => {
       try {
         await engine(signer).changeAccountFollow(pubkey, click.following);
+        if (click.following && get().subject === subject) offerPushAsk(subject, "follow");
       } catch (error) {
         if (get().subject !== subject) return;
         // A later click of the same subject keeps its state. The read after the queue shows the engine result.

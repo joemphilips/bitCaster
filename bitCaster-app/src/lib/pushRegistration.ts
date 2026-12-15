@@ -31,7 +31,8 @@ export type PushSyncResult =
   | "current"
   | "registered";
 
-const RECORD_KEY = "bitcaster:push-registration";
+/** The localStorage key of the record. Another tab sees each change of it as a `storage` event. */
+export const PUSH_RECORD_KEY = "bitcaster:push-registration";
 /** Logout and account removal wait at most this long for the engine (ADR-059 decision 4). */
 export const PUSH_REVOKE_TIMEOUT_MS = 5_000;
 
@@ -45,7 +46,7 @@ interface PushRecord {
 
 function readRecord(): PushRecord | null {
   try {
-    const record = JSON.parse(localStorage.getItem(RECORD_KEY) ?? "null") as PushRecord | null;
+    const record = JSON.parse(localStorage.getItem(PUSH_RECORD_KEY) ?? "null") as PushRecord | null;
     return typeof record?.subject === "string" ? record : null;
   } catch {
     return null;
@@ -53,6 +54,9 @@ function readRecord(): PushRecord | null {
 }
 
 const consents = (subject: string) => readRecord()?.subject === subject;
+
+/** Whether the account turned notices on in this browser. The permission can still be missing. */
+export const pushNotificationsOn = consents;
 
 /** The key of the signer, or null when an extension signer is not ready. */
 function subjectOf(account: PushAccount): string | null {
@@ -165,7 +169,7 @@ async function checkRegistration(account: PushAccount): Promise<PushSyncResult> 
     return "off";
   }
   localStorage.setItem(
-    RECORD_KEY,
+    PUSH_RECORD_KEY,
     JSON.stringify({ subject, registrationId, subscription: digest }),
   );
   return "registered";
@@ -177,7 +181,7 @@ export async function enablePushNotifications(account: PushAccount): Promise<Pus
   if (subject === null || !permitted()) return "off";
   if (!consents(subject)) {
     const record: PushRecord = { subject, registrationId: null, subscription: null };
-    localStorage.setItem(RECORD_KEY, JSON.stringify(record));
+    localStorage.setItem(PUSH_RECORD_KEY, JSON.stringify(record));
   }
   return syncPushRegistration(account);
 }
@@ -195,7 +199,7 @@ export async function revokePushRegistration(account: PushAccount | null): Promi
   await deadline.wait(Promise.allSettled(runningChecks));
   const record = readRecord();
   // Other tabs check the record before each step, so they stop with it.
-  localStorage.removeItem(RECORD_KEY);
+  localStorage.removeItem(PUSH_RECORD_KEY);
   if (record?.registrationId && account && record.subject === subjectOf(account))
     await deadline.wait(account.engine.endPushRegistration(record.registrationId, deadline.signal));
   deadline.end();

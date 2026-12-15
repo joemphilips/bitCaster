@@ -66,6 +66,7 @@ import { useNostrLogout } from "@/hooks/useNostrLogout";
 import { NostrLogoutConfirmModal } from "@/components/shared/NostrLogoutConfirmModal";
 import { SecretBackupDialogs } from "@/components/shared/SecretBackupDialogs";
 import { LoginModal } from "@/components/login/LoginModal";
+import { PushAskDialog } from "@/components/shell/PushAskDialog";
 import { useLoginDialogStore } from "@/stores/loginDialog";
 
 /**
@@ -181,6 +182,7 @@ export function ShellRoutes({
       </Routes>
       {logoutConfirmation && <NostrLogoutConfirmModal {...logoutConfirmation} />}
       {loginOpen && <LoginModal onClose={closeLogin} onLoggedIn={closeLogin} />}
+      <PushAskDialog />
     </AppShell>
   );
 }
