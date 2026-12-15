@@ -103,6 +103,7 @@ test('actual wallet activity help explains units, paging, local reads, and displ
     '--cursor',
     '--wallet-id',
     'amountSubunits (msats)',
+    'score_purchase',
     'retained local display rows',
     'spendable balance',
     'lifetime audit',

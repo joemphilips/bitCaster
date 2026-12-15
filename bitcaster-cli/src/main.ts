@@ -2297,6 +2297,7 @@ function registerWalletActivityCommand(wallet: Command): void {
         '  bitcaster-cli wallet activity --cursor <nextCursor>\n' +
         '\nOutput: { ok, result: { items, nextCursor, hasMore } }.\n' +
         'Each item has id, walletId, type, amountSubunits (msats), baseAsset, date, and status.\n' +
+        'score_purchase = Participation Score purchase / Participation Score の購入.\n' +
         'Optional identifiers can be unavailable. The read uses retained local display rows.\n' +
         'Activity is display data. It is not a spendable balance or a complete lifetime audit.',
     )

@@ -605,6 +605,7 @@
     "buy": "買い",
     "sell": "売り",
     "payout_claimed": "報酬受取",
+    "score_purchase": "Participation Score の購入",
     "creator_fee_claimed": "作成者手数料"
   },
   "activityClaimRecovery": {

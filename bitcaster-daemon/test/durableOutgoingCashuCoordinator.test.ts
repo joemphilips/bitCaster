@@ -417,6 +417,7 @@ test('recipient delivery reads credited status before POST and atomically persis
       metadata,
       token: transfer.token!.encodedToken,
     })
+    assert.equal((await fixture.activity()).length, 0)
     const restarted = fixture.coordinatorFor(fixture.fence, Date.now())
     const persisted = await restarted.loadTransfer(transfer.transferId)
     assert.ok(persisted?.token)
@@ -437,6 +438,23 @@ test('recipient delivery reads credited status before POST and atomically persis
     assert.equal(posts, 0)
     assert.equal(result.transfer.deliveryState, 'recipient-acknowledged')
     assert.equal(result.transfer.recipientReceipt?.receiveOperationId, 'receive-1')
+    const activity = await fixture.activity()
+    assert.equal(activity.length, 1)
+    assert.equal(activity[0]?.id, `score:${metadata.deliveryId}`)
+    assert.equal(activity[0]?.type, 'score_purchase')
+    assert.equal(activity[0]?.amountSubunits, 8000)
+    assert.deepEqual(await fixture.activity(), activity)
+    assert.equal(await fixture.activitySequence(), undefined)
+    const item = activity[0]!
+    await withDurableCustodyUnitOfWork(fixture.directory, fixture.fence, Date.now(), (db) => {
+      new NativeActivitySqlite(db).upsert({
+        walletId: item.walletId!,
+        item,
+        origin: 'relay',
+        sourceId: 'nip78:test',
+      })
+    })
+    assert.deepEqual(await fixture.activity(), activity)
     assert.equal(
       (await fixture.transfer(transfer.transferId))?.deliveryState,
       'recipient-acknowledged',

@@ -629,6 +629,7 @@ function buildingRetryDelayMs(buildingExtraReadsStarted: number): number {
 export function usePortfolioState(): PortfolioState & {
   setSelectedTimeRange: (range: PLTimeSelector) => void;
   setPositionsTab: (tab: "active" | "closed") => void;
+  recordCashOut: (positionId: string) => void;
   dismissMonitoringError: () => void;
   loadMoreAssets: () => void;
   dismissAssetPageError: () => void;
@@ -781,6 +782,23 @@ export function usePortfolioState(): PortfolioState & {
   // the page sends no read and shows only the wallet data in this browser.
   const signerConnected = connectionStatus === "connected";
   const monitoringKey = signerConnected ? displayScopeKey : null;
+  const [score, setScore] = useState<{ key: string; balance: number }>();
+  const latestPurchase = activity.find((item) => item.type === "score_purchase")?.id;
+  useEffect(() => {
+    setScore(undefined);
+    if (!monitoringKey) return;
+    let current = true;
+    async function readScore(key: string) {
+      const { balance } = await createAuthenticatedBrowserEngineClient().getParticipationScore();
+      if (current && Number.isSafeInteger(balance)) setScore({ key, balance });
+    }
+    void readScore(monitoringKey).catch(() => {
+      // An unavailable account balance stays unknown. Wallet values are independent.
+    });
+    return () => {
+      current = false;
+    };
+  }, [monitoringKey, latestPurchase]);
   // Without a signer, the catalogue read does not wait for the monitor. A
   // wallet scope that was read so keeps that catalogue after a login, so its
   // rows do not go back to loading. An extension login can wait for a long
@@ -1515,7 +1533,34 @@ export function usePortfolioState(): PortfolioState & {
     currentLocalPositions?.marketCatalogue ?? EMPTY_MARKET_CATALOGUE,
   );
   const positionsRead = localHoldingsRead(currentLocalPositions, currentLocalPositions?.positions);
-  const positions: Position[] = currentLocalPositions?.positions ?? [];
+  // A successful cash out retires this read and its stale monitoring row.
+  // A later local read can still show a residual holding of the same asset.
+  const [cashedOut, setCashedOut] = useState(new Map<string, Position>());
+  const latestPositions = useRef(currentLocalPositions);
+  latestPositions.current = currentLocalPositions;
+  useEffect(() => setCashedOut(new Map()), [walletScopeId]);
+  const recordCashOut = useCallback(
+    (positionId: string) => {
+      const row = currentLocalPositions?.positions?.find((p) => p.id === positionId);
+      if (!row) return;
+      const latest = latestPositions.current?.positions?.find((p) => p.id === positionId);
+      const spent =
+        latest &&
+        (latest.claimRecoveryPending ||
+          (latest.acquiredDate === row.acquiredDate && latest.shares === row.shares))
+          ? latest
+          : row;
+      setCashedOut((previous) => new Map(previous).set(positionId, spent));
+    },
+    [currentLocalPositions],
+  );
+  const positions = (currentLocalPositions?.positions ?? []).filter(
+    (p) => cashedOut.get(p.id) !== p,
+  );
+  const retiredAssets = new Set(
+    [...cashedOut.values()].map((p) => `monitoring:${p.monitoringAssetIdentity}`),
+  );
+
   const localPositionsUnavailable = positionsRead.kind !== "ok";
   const fundsFromDb = useLiveQuery(
     async (): Promise<PortfolioFundsSnapshot | undefined> => {
@@ -1584,6 +1629,7 @@ export function usePortfolioState(): PortfolioState & {
       : localStats;
   const stats = {
     ...currentStats,
+    score: score?.key === monitoringKey ? score.balance : undefined,
     totalValueLoading: valuesLoading || claimInProgress,
     positionsValueLoading: valuesLoading || claimInProgress,
   };
@@ -1599,7 +1645,7 @@ export function usePortfolioState(): PortfolioState & {
           marketLoading: !currentLocalPositions?.catalogueConditionIds.has(position.marketId),
         })),
         positions,
-      )
+      ).filter((p) => !retiredAssets.has(p.id))
     : positions;
   const rangeHistory =
     rangeHistories?.scopeKey === displayScopeKey
@@ -1653,7 +1699,8 @@ export function usePortfolioState(): PortfolioState & {
     plChartData,
     plChartLoading:
       chartShown && !retainingDisplay && rangeHistory === undefined && monitoringError === null,
-    stats,
+    stats: { ...stats, predictionsCount: visiblePositions.length },
+    recordCashOut,
     positions: visiblePositions,
     funds,
     activity: displayedActivity,

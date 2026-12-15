@@ -13,6 +13,9 @@ import {
   type ParticipationScoreDeliveryInput,
 } from "@bitcaster/client-sdk/participationScoreDelivery";
 import type { DurableWalletProofDerivationLocator } from "@bitcaster/client-sdk/durableWalletProofDerivationLocator";
+import { mergeActivityLogs, scorePurchaseActivity } from "@bitcaster/client-sdk/activityLog";
+import { deriveDurableCustodyWalletId } from "@bitcaster/client-sdk/durableCustody";
+import { useActivityLogStore } from "@/stores/activity-log";
 import { amountToNumber, sumProofs } from "@bitcaster/client-sdk/proofSelection";
 import {
   createEncryptedWalletBackupV2AssetIdentity,
@@ -369,6 +372,21 @@ async function persistRecipientStatus(
     },
     context: input.context,
   });
+  try {
+    if (status.state === "credited") {
+      const item = scorePurchaseActivity(
+        deriveDurableCustodyWalletId(input.context.seed),
+        status.delivery.deliveryId,
+        status.result.creditedAmount,
+        status.result.businessEventAt,
+      );
+      const log = useActivityLogStore.getState();
+      if (item) log.replace(mergeActivityLogs([item], log.items));
+    }
+  } catch {
+    // A display storage failure must not change a confirmed payment.
+    console.warn("[activity] Participation Score purchase could not be recorded");
+  }
   return { transfer, progress: status.state, delivery: status };
 }
 

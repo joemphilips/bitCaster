@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useActivityLogStore } from "@/stores/activity-log";
+import { deriveDurableCustodyWalletId } from "@bitcaster/client-sdk/durableCustody";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import {
@@ -95,6 +97,7 @@ const TOKEN_SHA256 = bytesToHex(sha256(new TextEncoder().encode(TOKEN)));
 
 describe("browser Participation Score delivery", () => {
   beforeEach(() => {
+    useActivityLogStore.getState().clear();
     acknowledgeBrowserDurableOutgoingCashuRecipient.mockReset();
     acknowledgeBrowserDurableOutgoingCashuRecipient.mockImplementation(
       async ({ transfer }) => transfer,
@@ -328,8 +331,30 @@ describe("browser Participation Score delivery", () => {
       .mockResolvedValueOnce(status("received"))
       .mockResolvedValueOnce(status("credited"));
 
+    const store = useActivityLogStore;
     const received = await executeBrowserParticipationScoreDelivery(input);
+    expect(store.getState().items).toEqual([]);
     const credited = await executeBrowserParticipationScoreDelivery(input);
+    const row = {
+      id: `score:${input.deliveryId}`,
+      walletId: deriveDurableCustodyWalletId(context().seed),
+      type: "score_purchase",
+      amountSubunits: 21000,
+      baseAsset: "sat",
+      date: "2026-08-11T00:01:00.000Z",
+      status: "completed",
+      txId: null,
+      lightningInvoice: null,
+    };
+    expect(store.getState().items).toEqual([row]);
+    const saved = localStorage.getItem("bitcaster-activity-log")!;
+    store.getState().clear();
+    localStorage.setItem("bitcaster-activity-log", saved);
+    await store.persist.rehydrate();
+    expect(store.getState().items).toEqual([row]);
+    getDurableCashuDeliveryStatus.mockResolvedValueOnce(status("credited"));
+    await executeBrowserParticipationScoreDelivery(input);
+    expect(store.getState().items).toEqual([row]);
 
     expect(received.progress).toBe("received");
     expect(credited.progress).toBe("credited");
