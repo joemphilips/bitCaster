@@ -1,6 +1,7 @@
 import {
   DAEMON_ORDER_SUBMISSION_MEDIA_TYPE,
   DAEMON_ORDER_SUBMISSION_FRAME_BYTES_MAX,
+  DAEMON_RUN_LOCK_BUSY_EXIT_CODE,
   decodeOrderSubmissionFrame,
   type OrderSubmissionFrame,
 } from '@bitcaster-market/daemon/protocol'
@@ -19,7 +20,7 @@ import { once } from 'node:events'
 import type { Writable } from 'node:stream'
 import { awaitAbortable } from '@bitcaster-market/client-sdk/engineClient'
 import { UpgradeRequired, readLiveRpcToken, rpcSocketPath } from '@bitcaster-market/daemon/rpcAuth'
-import { dataDir } from '@bitcaster-market/daemon/dataDir'
+import { dataDir, runLockPath } from '@bitcaster-market/daemon/dataDir'
 import {
   DAEMON_SETTINGS_MISMATCH_CODE,
   NATIVE_SETTING_DIGEST_HEADER,
@@ -39,7 +40,7 @@ import { promisify } from 'node:util'
 import { ensureDaemonEngineUrlTrusted } from './engineUrlTrust.ts'
 import { cliHomeDir } from './paths.ts'
 
-const DAEMON_STARTUP_TIMEOUT_MS = 10_000
+export const DAEMON_STARTUP_TIMEOUT_MS = 60_000
 const DAEMON_STARTUP_POLL_MS = 100
 const TEST_DAEMON_URL = Symbol.for('bitcaster.test.daemon-url')
 const execFileAsync = promisify(execFile)
@@ -122,8 +123,7 @@ export async function callDaemon<T = unknown>(
   }
   try {
     signal?.throwIfAborted()
-    await startDaemonProcess()
-    await waitForDaemon(signal)
+    await startDaemonProcess(signal)
     return await sendDaemonCommand(command, signal)
   } catch (err) {
     if (err instanceof CommanderError) throw err
@@ -154,8 +154,7 @@ export async function* watchDaemon(
     } catch (error) {
       if (signal.aborted) throw signal.reason ?? error
       if (!shouldAutoStartDaemon(error)) throwDaemonConnectionError(error, daemonAttemptAddress())
-      await startDaemonProcess()
-      await waitForDaemon(signal)
+      await startDaemonProcess(signal)
       stream = await openDaemonWatch(body, signal)
     }
     yield* readDaemonWatchFrames(stream.chunks)
@@ -589,13 +588,14 @@ function throwDaemonConnectionError(err: unknown, address: string): never {
   throw err
 }
 
-export async function startDaemonProcess(): Promise<void> {
+export async function startDaemonProcess(signal?: AbortSignal): Promise<void> {
   // The daemon also refuses an untrusted engine URL. This check can ask the user first.
   await ensureDaemonEngineUrlTrusted(daemonLaunchSettings)
   const dir = cliHomeDir()
   await mkdir(dir, { recursive: true, mode: 0o700 })
+  const logPath = daemonLogPath()
   const logFd = openSync(
-    daemonLogPath(),
+    logPath,
     constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0),
     0o600,
   )
@@ -606,17 +606,32 @@ export async function startDaemonProcess(): Promise<void> {
     stdio: ['ignore', logFd, logFd],
   })
   closeSync(logFd)
-  if (child.pid) {
-    const startedAt = await readProcessStartTime(child.pid)
+  const exit = new AbortController()
+  child.once('exit', (code, signal) => {
+    if (code === DAEMON_RUN_LOCK_BUSY_EXIT_CODE) return
+    const status = signal ? `signal ${signal}` : `code ${code}`
+    exit.abort(new Error(`bitcaster-daemon exited with ${status} during startup. See ${logPath}`))
+  })
+  child.once('error', (error) => exit.abort(error))
+  child.unref()
+  // Keep a detached child stoppable even if the CLI never observes readiness.
+  if (child.pid) await writePid(child.pid)
+  await waitForDaemon(signal, exit.signal)
+  // Either CLI can have written the losing PID last.
+  const owner = await readDaemonPidFile(runLockPath())
+  if (owner && (await readDaemonPidFile())?.pid !== owner.pid) await writePid(owner.pid)
+
+  async function writePid(pid: number): Promise<void> {
+    const startedAt = await readProcessStartTime(pid)
+    const identity = { pid, daemonMain, dataDir: dataDir() }
+    if (pid !== child.pid && !(await isBitcasterDaemonProcess(identity))) return
     const pidPath = daemonPidPath()
-    const tempPidPath = `${pidPath}.${process.pid}.${child.pid}.tmp`
+    const tempPidPath = `${pidPath}.${process.pid}.${pid}.tmp`
     await writeFile(
       tempPidPath,
       `${JSON.stringify({
-        pid: child.pid,
+        ...identity,
         ...(startedAt ? { startedAt } : {}),
-        daemonMain,
-        dataDir: dataDir(),
       })}\n`,
       { mode: 0o600, flag: 'wx' },
     )
@@ -627,7 +642,6 @@ export async function startDaemonProcess(): Promise<void> {
       throw error
     }
   }
-  child.unref()
 }
 
 export function daemonPidPath(): string {
@@ -644,9 +658,48 @@ export function daemonLogPath(): string {
  * daemon that still holds the socket. The deadline includes the token read:
  * a read that uses up the deadline ends the wait without a request.
  */
-export async function waitForDaemon(signal?: AbortSignal): Promise<void> {
+export async function waitForDaemon(caller?: AbortSignal, childExit?: AbortSignal): Promise<void> {
   const deadline = Date.now() + DAEMON_STARTUP_TIMEOUT_MS
-  signal?.throwIfAborted()
+  const timeout = new AbortController()
+  const signal = AbortSignal.any([caller, childExit, timeout.signal].filter((s) => s !== undefined))
+  let lastErr: unknown
+  const startupError = () =>
+    lastErr instanceof Error
+      ? lastErr
+      : new Error('timed out waiting for bitcaster-daemon to start')
+  // Interrupt an in-flight read or health request even if it never returns.
+  const timer = setTimeout(() => timeout.abort(startupError()), DAEMON_STARTUP_TIMEOUT_MS)
+  try {
+    signal.throwIfAborted()
+    const token = await awaitAbortable(readStartupToken(signal, deadline), signal)
+    while (Date.now() < deadline) {
+      signal.throwIfAborted()
+      try {
+        const response = await sendAuthenticatedDaemonCommand({ method: 'health' }, token, signal)
+        if (response.ok || response.code !== DAEMON_SETTINGS_MISMATCH_CODE) return
+        const names = (response.settings ?? []).filter(isNativeSettingKey).map(nativeSettingName)
+        lastErr = new Error(
+          `a bitcaster-daemon with other environment or option settings answers at ${daemonAttemptAddress()}${names.length === 0 ? '' : `: ${names.join(', ')}`}; stop it, then start it with the settings of this command`,
+        )
+      } catch (err) {
+        signal.throwIfAborted()
+        lastErr = err
+      }
+      await sleepWithSignal(
+        Math.min(DAEMON_STARTUP_POLL_MS, Math.max(0, deadline - Date.now())),
+        signal,
+      )
+    }
+    throw startupError()
+  } catch (error) {
+    signal.throwIfAborted()
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function readStartupToken(signal: AbortSignal, deadline: number): Promise<string | null> {
   let token: string | null | undefined
   while (token === undefined) {
     try {
@@ -659,29 +712,7 @@ export async function waitForDaemon(signal?: AbortSignal): Promise<void> {
       } while (socket && !existsSync(socket) && Date.now() < deadline)
     }
   }
-  signal?.throwIfAborted()
-  let lastErr: unknown
-  while (Date.now() < deadline) {
-    signal?.throwIfAborted()
-    try {
-      const response = await sendAuthenticatedDaemonCommand({ method: 'health' }, token, signal)
-      if (response.ok || response.code !== DAEMON_SETTINGS_MISMATCH_CODE) return
-      const names = (response.settings ?? []).filter(isNativeSettingKey).map(nativeSettingName)
-      lastErr = new Error(
-        `a bitcaster-daemon with other environment or option settings answers at ${daemonAttemptAddress()}${names.length === 0 ? '' : `: ${names.join(', ')}`}; stop it, then start it with the settings of this command`,
-      )
-    } catch (err) {
-      if (signal?.aborted) throw signal.reason ?? err
-      lastErr = err
-    }
-    await sleepWithSignal(
-      Math.min(DAEMON_STARTUP_POLL_MS, Math.max(0, deadline - Date.now())),
-      signal,
-    )
-  }
-  throw lastErr instanceof Error
-    ? lastErr
-    : new Error('timed out waiting for bitcaster-daemon to start')
+  return token
 }
 
 export async function isCliSpawnedDaemonRunning(): Promise<boolean> {
@@ -734,16 +765,15 @@ export async function restartDaemon(): Promise<void> {
   try {
     await stopDaemon()
     await startDaemonProcess()
-    await waitForDaemon()
   } catch (err) {
     throwDaemonConnectionError(err, address)
   }
 }
 
-async function readDaemonPidFile(): Promise<DaemonPidFile | null> {
+async function readDaemonPidFile(path = daemonPidPath()): Promise<DaemonPidFile | null> {
   let text: string
   try {
-    text = (await readFile(daemonPidPath(), 'utf8')).trim()
+    text = (await readFile(path, 'utf8')).trim()
   } catch (err) {
     if (typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'ENOENT') {
       return null

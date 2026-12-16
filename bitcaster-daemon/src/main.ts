@@ -24,6 +24,8 @@ import {
 import { configureDataDir } from './dataDir.ts'
 import { readNativeConfig } from './nativeConfig.ts'
 import { rpcSocketPath } from './rpcAuth.ts'
+import { DAEMON_RUN_LOCK_BUSY_EXIT_CODE } from './protocol.ts'
+import { DaemonRunLockBusyError } from './runLock.ts'
 
 const MAX_SECRET_HEX_FILE_BYTES = 256
 const SECRET_FILE_READ_CHUNK_BYTES = 128
@@ -117,7 +119,13 @@ switch (command) {
     const { parseNativeSettingLaunchArguments } = await import('./nativeConfigLayers.ts')
     const settingOverrides = parseNativeSettingLaunchArguments(args)
     const { runDaemonRuntime } = await import('./daemonRuntime.ts')
-    await runDaemonRuntime({ settingOverrides })
+    try {
+      await runDaemonRuntime({ settingOverrides })
+    } catch (error) {
+      if (!(error instanceof DaemonRunLockBusyError)) throw error
+      process.stderr.write(`${error.message}\n`)
+      process.exitCode = DAEMON_RUN_LOCK_BUSY_EXIT_CODE
+    }
     break
   }
   default:

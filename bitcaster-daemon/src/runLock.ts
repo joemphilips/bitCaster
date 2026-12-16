@@ -1,6 +1,6 @@
 import { constants } from 'node:fs'
 import { lstat, open, readFile, unlink } from 'node:fs/promises'
-import { join } from 'node:path'
+import { runLockPath } from './dataDir.ts'
 import { assertUpgradeableProfile } from './profileSchemaUpgrade.ts'
 import { ensureProfileDir, openProfileDatabase, profileDir } from './profile.ts'
 
@@ -9,11 +9,15 @@ export interface DaemonRunLock {
   release(): Promise<void>
 }
 
-export function runLockPath(): string {
-  return join(profileDir(), 'daemon-run.lock')
-}
+export { runLockPath }
 
 const held = new Set<string>()
+
+export class DaemonRunLockBusyError extends Error {
+  constructor() {
+    super(`bitcaster-daemon is already running for profile ${profileDir()}`)
+  }
+}
 
 export async function acquireDaemonRunLock(forUpgrade = false): Promise<DaemonRunLock> {
   try {
@@ -23,7 +27,6 @@ export async function acquireDaemonRunLock(forUpgrade = false): Promise<DaemonRu
     await assertUpgradeableProfile(profileDir(), error, forUpgrade)
   }
   const path = runLockPath()
-  const busy = new Error(`bitcaster-daemon is already running for profile ${profileDir()}`)
 
   // SQLite takes the profile's OS writer lock. Recheck the owner under that lock
   // and replace the stale PID in place. A crash releases the writer lock.
@@ -32,7 +35,7 @@ export async function acquireDaemonRunLock(forUpgrade = false): Promise<DaemonRu
     database.exec('BEGIN IMMEDIATE')
     const stale = await readPlainLockIdentity(path)
     if (stale && (held.has(`${stale.dev}:${stale.ino}`) || (await lockOwnerIsAlive(path))))
-      throw busy
+      throw new DaemonRunLockBusyError()
     const lock = await createLock(path, stale, forUpgrade ? () => database.close() : undefined)
     // Closing the last connection would checkpoint a partial upgrade before validation.
     if (forUpgrade) database.exec('ROLLBACK')
@@ -41,7 +44,7 @@ export async function acquireDaemonRunLock(forUpgrade = false): Promise<DaemonRu
   } catch (err) {
     database.close()
     const code = err instanceof Error && 'errcode' in err ? Number(err.errcode) : 0
-    if (isFileExistsError(err) || (code & 0xff) === 5) throw busy
+    if (isFileExistsError(err) || (code & 0xff) === 5) throw new DaemonRunLockBusyError()
     throw err
   }
 }
@@ -60,7 +63,7 @@ async function createLock(
       stale &&
       (metadata.nlink !== 1n || stale.dev !== identity.dev || stale.ino !== identity.ino)
     )
-      throw new Error(`bitcaster-daemon is already running for profile ${profileDir()}`)
+      throw new DaemonRunLockBusyError()
     const owner = { pid: process.pid, startedAt: new Date().toISOString() }
     const body = JSON.stringify(owner, null, 2) + '\n'
     if (stale) await handle.truncate()

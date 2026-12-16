@@ -12,6 +12,9 @@ import type { CtfRangeOrderFeeFacts } from '@bitcaster-market/client-sdk/ctfRang
 import type { TradeNoteLanguage } from '@bitcaster-market/client-sdk/tradeNote'
 import { DURABLE_CUSTODY_RECOVERY_PAGE_BYTES_MAX } from '@bitcaster-market/client-sdk/durableCustody'
 
+/** Another process holds the profile run lock. Wait for its health response. */
+export const DAEMON_RUN_LOCK_BUSY_EXIT_CODE = 75
+
 export const DAEMON_WATCH_MEDIA_TYPE = 'application/x-ndjson'
 export const DAEMON_WATCH_REQUEST_BYTES_MAX = 64 * 1024
 export const DAEMON_WATCH_FRAME_BYTES_MAX = DURABLE_CUSTODY_RECOVERY_PAGE_BYTES_MAX
