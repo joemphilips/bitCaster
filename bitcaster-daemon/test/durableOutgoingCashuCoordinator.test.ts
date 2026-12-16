@@ -2621,7 +2621,9 @@ test('one bounded automatic page batches bearer classification, reuses its mint 
 
     let wallets = 0
     let checks = 0
-    const result = await fixture.coordinator.recoverDue({
+    // Both pages run at the same instant, before the first eight transfers are due again.
+    const coordinator = fixture.coordinatorFor(fixture.fence, Date.now())
+    const result = await coordinator.recoverDue({
       walletFor: async (mintUrl) => {
         wallets += 1
         const authority = authoritiesByMint.get(mintUrl)!
@@ -2664,7 +2666,7 @@ test('one bounded automatic page batches bearer classification, reuses its mint 
     }
     assert.equal((await fixture.transfer(transfers[8]!.transferId))?.recovery.attemptCount, 0)
 
-    const second = await fixture.coordinator.recoverDue({
+    const second = await coordinator.recoverDue({
       walletFor: async (mintUrl) => {
         wallets += 1
         const authority = authoritiesByMint.get(mintUrl)!
