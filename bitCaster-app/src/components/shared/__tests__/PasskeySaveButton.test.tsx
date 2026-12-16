@@ -646,7 +646,7 @@ describe("Passkeys card", () => {
       if (extension) useSettingsStore.getState().confirmNostrIdentity(PUBLIC_KEY);
       renderCard(<Settings activeCategory="cashu" settings={settingsState()} seedPhrase={SEED} />);
       const remove = await button("Remove");
-      expect(screen.getByText("Saved with passkey")).toBeVisible();
+      expect(await screen.findByText("Saved with passkey")).toBeVisible();
       fireEvent.click(remove);
       await waitFor(() => expect(engine.count("DELETE")).toBe(1));
     },
