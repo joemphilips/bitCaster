@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { seedRecoveryMnemonicBytes } from '../src/seedRecoveryMnemonic.ts'
+import {
+  generateSeedRecoveryMnemonic,
+  seedRecoveryMnemonicBytes,
+} from '../src/seedRecoveryMnemonic.ts'
 
 const PHRASE =
   'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
@@ -18,7 +21,23 @@ test('recovery phrase accepts normalized whitespace and Unicode form', () => {
   )
 })
 
+test('recovery phrase accepts mixed case and compatible Unicode letters, as the app does', () => {
+  const mixed = PHRASE.replace(/^abandon/, 'ABANDON').replace(/about$/, 'About')
+  // NFKD maps fullwidth letters to ASCII letters.
+  const fullwidth = PHRASE.replace(/^abandon/, 'ａｂａｎｄｏｎ')
+  for (const phrase of [mixed, fullwidth]) {
+    assert.equal(Buffer.from(seedRecoveryMnemonicBytes(phrase)).toString('hex'), EXPECTED)
+  }
+})
+
 test('recovery phrase rejects an invalid word and invalid checksum', () => {
   assert.throws(() => seedRecoveryMnemonicBytes(PHRASE.replace('abandon', 'notaword')))
   assert.throws(() => seedRecoveryMnemonicBytes(PHRASE.replace(/about$/, 'abandon')))
+})
+
+test('a new recovery phrase has 12 English words with a valid checksum', () => {
+  const phrase = generateSeedRecoveryMnemonic()
+  assert.equal(phrase.split(' ').length, 12)
+  assert.equal(seedRecoveryMnemonicBytes(phrase).length, 64)
+  assert.notEqual(generateSeedRecoveryMnemonic(), phrase)
 })

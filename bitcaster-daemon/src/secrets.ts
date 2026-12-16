@@ -102,23 +102,18 @@ export function secretsPath(): string {
 }
 
 export function createDaemonSecrets(now = new Date().toISOString()): DaemonSecrets {
-  const nostr = createECDH('secp256k1')
-  nostr.generateKeys()
-  return createDaemonSecretsFromImport(
-    {
-      walletSeedHex: randomBytes(64).toString('hex'),
-      nostrSecretKeyHex: nostr.getPrivateKey('hex'),
-    },
-    now,
-  )
+  return createDaemonSecretsFromImport({ walletSeedHex: randomBytes(64).toString('hex') }, now)
 }
 
+/** Create a new Nostr key when the input has none, because a wallet seed holds no Nostr key. */
 export function createDaemonSecretsFromImport(
-  input: { walletSeedHex: string; nostrSecretKeyHex: string },
+  input: { walletSeedHex: string; nostrSecretKeyHex?: string },
   now = new Date().toISOString(),
 ): DaemonSecrets {
   const walletSeedHex = normalizeWalletSeedHex(input.walletSeedHex)
-  const nostrSecretKeyHex = normalizePrivateKeyHex(input.nostrSecretKeyHex)
+  const nostrSecretKeyHex = normalizePrivateKeyHex(
+    input.nostrSecretKeyHex ?? createNostrSecretKeyHex(),
+  )
   const nostr = createECDH('secp256k1')
   try {
     nostr.setPrivateKey(Buffer.from(nostrSecretKeyHex, 'hex'))
@@ -132,6 +127,12 @@ export function createDaemonSecretsFromImport(
     nativeOracleNonceSeedHex: randomBytes(32).toString('hex'),
     createdAt: normalizeIsoTime(now),
   }
+}
+
+function createNostrSecretKeyHex(): string {
+  const nostr = createECDH('secp256k1')
+  nostr.generateKeys()
+  return nostr.getPrivateKey('hex')
 }
 
 export async function ensureSecrets(): Promise<DaemonSecrets> {

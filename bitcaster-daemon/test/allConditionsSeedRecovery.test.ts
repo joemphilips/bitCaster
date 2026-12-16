@@ -306,7 +306,7 @@ test('reports a failed market recovery with its probe result and continues', asy
 })
 
 test('names the restore command after an imported seed without a secret', () => {
-  const hint = importedSeedRestoreHint('https://mint.example')
+  const hint = importedSeedRestoreHint('https://mint.example', '--wallet-seed-hex-file')
   assert.match(hint, /wallet recover-seed .*--all-conditions/)
   assert.match(hint, /--mint https:\/\/mint\.example/)
   assert.doesNotMatch(hint, /[0-9a-f]{64}/)

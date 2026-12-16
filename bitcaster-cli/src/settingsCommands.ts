@@ -1,4 +1,4 @@
-import { type Command } from 'commander'
+import { type Command, InvalidArgumentError, Option } from 'commander'
 import {
   isLoopbackHttpUrl,
   normalizeEndpointUrl,
@@ -293,18 +293,52 @@ export function registerDaemonCommand(
   daemon
     .command('init')
     .description('Initialize daemon profile, wallet seed, Nostr key, and endpoints.')
-    .option('--wallet-seed-hex-file <path>', 'File containing wallet seed hex')
-    .option('--nostr-secret-key-hex-file <path>', 'File containing Nostr secret key hex')
-    .addHelpText('after', '\nExample:\n  bitcaster-cli daemon init')
-    .action(async (options: { walletSeedHexFile?: string; nostrSecretKeyHexFile?: string }) => {
+    .option('--wallet-seed-hex-file <path>', 'File containing wallet seed hex', singleUse)
+    .addOption(
+      new Option(
+        '--recovery-phrase-file <path>',
+        'Owner-only file containing an English BIP-39 phrase to restore',
+      )
+        .argParser(singleUse)
+        .conflicts(['walletSeedHexFile', 'newRecoveryPhraseFile']),
+    )
+    .addOption(
+      new Option(
+        '--new-recovery-phrase-file <path>',
+        'New owner-only file for a new 12-word phrase; the phrase is not printed',
+      )
+        .argParser(singleUse)
+        .conflicts(['walletSeedHexFile']),
+    )
+    .option('--nostr-secret-key-hex-file <path>', 'File containing Nostr secret key hex', singleUse)
+    .addHelpText(
+      'after',
+      '\nExamples:\n  bitcaster-cli daemon init\n  bitcaster-cli daemon init --new-recovery-phrase-file ./phrase.txt\n  bitcaster-cli daemon init --recovery-phrase-file ./phrase.txt',
+    )
+    .action(async (options: DaemonInitOptions) => {
       // Report a socket path over the Unix limit here, not as the failed daemon command.
       daemonSocketPath()
       const passthrough = ['init']
       pushOption(passthrough, '--wallet-seed-hex-file', options.walletSeedHexFile)
+      pushOption(passthrough, '--recovery-phrase-file', options.recoveryPhraseFile)
+      pushOption(passthrough, '--new-recovery-phrase-file', options.newRecoveryPhraseFile)
       pushOption(passthrough, '--nostr-secret-key-hex-file', options.nostrSecretKeyHexFile)
       await runDaemonCommand(passthrough)
       process.stdout.write(`Config: ${configFilePath()}\n`)
     })
+}
+
+interface DaemonInitOptions {
+  walletSeedHexFile?: string
+  recoveryPhraseFile?: string
+  newRecoveryPhraseFile?: string
+  nostrSecretKeyHexFile?: string
+}
+
+/** Refuse a repeated file option, so that a second file never silently replaces the first. */
+function singleUse(value: string, previous: string | undefined): string {
+  if (previous !== undefined) throw new InvalidArgumentError('Give this option only once.')
+  return value
 }
 
 function pushOption(args: string[], flag: string, value: string | undefined): void {

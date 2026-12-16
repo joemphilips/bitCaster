@@ -84,14 +84,41 @@ and without a terminal the CLI cannot ask you. Then create the wallet profile:
 
 ```bash
 bitcaster-cli config set --engine-url https://api.bitcaster.market --trust-engine-url --mint-url https://mint.bitcaster.cash
-bitcaster-cli daemon init
+bitcaster-cli daemon init --new-recovery-phrase-file ./recovery-phrase.txt
+```
+
+`daemon init` saves the wallet seed and a Nostr key in `~/.bitcaster`. To keep the agent's wallet
+apart from other CLI wallets, add `--datadir <path>` to every command, or set
+`BITCASTER_DATADIR`. Choose how `daemon init` gets the wallet seed. You cannot change this choice
+later.
+
+- `--new-recovery-phrase-file <path>` creates a new seed with a 12-word recovery phrase.
+  `daemon init` writes the phrase to this new file, which only you can read. It does not print the
+  phrase. The path must not exist, and it must be outside the data directory. Otherwise,
+  `daemon init` stops and changes nothing. If `daemon init` cannot write and check the file, it
+  tries to remove the file and stops. Its message tells you if the file can still exist. If
+  `daemon init` fails after it writes the file, it keeps the file.
+- `--recovery-phrase-file <path>` restores a seed from its English BIP-39 phrase. Put the phrase in
+  a file that only you can read. `daemon init` then prints the `wallet recover-seed` command that
+  restores the funds that the mint issued to the seed. A paid on-chain deposit that waits for ecash
+  also needs its quote ID. See [Deposit bitcoin on-chain](/technical/#deposit-bitcoin-on-chain).
+- Without a seed option, `daemon init` creates a random seed. This seed has no recovery phrase, and
+  you cannot add a phrase later.
+
+The phrase does not contain the Nostr key, so `daemon init` creates a new Nostr key. To use a Nostr
+key that you have, also give `--nostr-secret-key-hex-file <path>`. Give each option only once. Give
+only one of `--wallet-seed-hex-file`, `--recovery-phrase-file`, and `--new-recovery-phrase-file`.
+
+Before you add funds, write the new phrase on paper. Compare the paper with the file, word by word.
+Then delete the file. Then add funds:
+
+```bash
 bitcaster-cli wallet invoice create --amount-msat 25000
 ```
 
-`daemon init` creates a new wallet seed and Nostr key in `~/.bitcaster`. To keep the agent's wallet
-apart from other CLI wallets, add `--datadir <path>` to every command, or set `BITCASTER_DATADIR`. Pay the Lightning invoice
-from another wallet. Then check it with `bitcaster-cli wallet invoice show <quote-record-id>` and
-`bitcaster-cli wallet balance`. Amounts use msat: 1,000 msat is 1 sat.
+Pay the Lightning invoice from another wallet. Then check it with
+`bitcaster-cli wallet invoice show <quote-record-id>` and `bitcaster-cli wallet balance`. Amounts use
+msat: 1,000 msat is 1 sat.
 
 ## Example session
 

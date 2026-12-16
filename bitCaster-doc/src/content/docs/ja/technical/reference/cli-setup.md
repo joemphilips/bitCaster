@@ -85,12 +85,39 @@ bitCaster のエンジン URL とミント URL を設定してください。
 
 ```bash
 bitcaster-cli config set --engine-url https://api.bitcaster.market --trust-engine-url --mint-url https://mint.bitcaster.cash
-bitcaster-cli daemon init
+bitcaster-cli daemon init --new-recovery-phrase-file ./recovery-phrase.txt
+```
+
+`daemon init` は、ウォレットシードと Nostr 鍵を `~/.bitcaster` に保存します。
+エージェントのウォレットを他の CLI ウォレットと分けるには、すべてのコマンドに `--datadir <path>` を付けるか、`BITCASTER_DATADIR` を設定してください。
+`daemon init` がウォレットシードを得る方法を選んでください。この選択は後から変更できません。
+
+- `--new-recovery-phrase-file <path>` は、12 語の復元フレーズを持つ新しいシードを作成します。
+  `daemon init` は、自分だけが読める新しいファイルにフレーズを書き込みます。フレーズは表示しません。
+  パスは存在しないものとし、データディレクトリの外にする必要があります。
+  そうでない場合、`daemon init` は何も変更せずに停止します。
+  `daemon init` がファイルを書き込んで確認できない場合、ファイルの削除を試みて停止します。
+  ファイルが残っている可能性があるかどうかは、メッセージに表示されます。
+  ファイルを書き込んだ後に `daemon init` が失敗した場合、ファイルは残ります。
+- `--recovery-phrase-file <path>` は、英語の BIP-39 フレーズからシードを復元します。
+  フレーズは、自分だけが読めるファイルに入れてください。
+  `daemon init` は、ミントがそのシードに発行した資金を復元する `wallet recover-seed` コマンドを表示します。
+  支払い済みで ecash の発行を待っているオンチェーン入金には、その quote ID も必要です。
+  [オンチェーンで bitcoin を入金する](/ja/technical/#オンチェーンで-bitcoin-を入金する)を参照してください。
+- シードのオプションを指定しない場合、`daemon init` はランダムなシードを作成します。
+  このシードには復元フレーズがなく、後からフレーズを追加することもできません。
+
+フレーズには Nostr 鍵が含まれないため、`daemon init` は新しい Nostr 鍵を作成します。手持ちの Nostr 鍵を使うには、`--nostr-secret-key-hex-file <path>` も指定してください。
+各オプションは 1 回だけ指定してください。
+`--wallet-seed-hex-file`、`--recovery-phrase-file`、`--new-recovery-phrase-file` は、どれか 1 つだけを指定してください。
+
+資金を入れる前に、新しいフレーズを紙に書き写してください。紙とファイルを 1 語ずつ比べてください。
+その後、ファイルを削除してから、資金を入れます。
+
+```bash
 bitcaster-cli wallet invoice create --amount-msat 25000
 ```
 
-`daemon init` は、新しいウォレットシードと Nostr 鍵を `~/.bitcaster` に作成します。
-エージェントのウォレットを他の CLI ウォレットと分けるには、すべてのコマンドに `--datadir <path>` を付けるか、`BITCASTER_DATADIR` を設定してください。
 Lightning インボイスは別のウォレットから支払います。
 その後、`bitcaster-cli wallet invoice show <quote-record-id>` と `bitcaster-cli wallet balance` で確認します。
 金額の単位は msat です。1,000 msat が 1 sat です。
