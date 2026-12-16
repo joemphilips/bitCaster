@@ -1,3 +1,4 @@
+import { CommanderError } from 'commander'
 import { stdin as input, stdout as output } from 'node:process'
 import { createInterface } from 'node:readline/promises'
 import { normalizeEndpointUrl } from '@bitcaster-market/client-sdk/engineUrlSecurity'
@@ -99,6 +100,5 @@ async function confirmEngineUrlTrust(engineUrl: string, purpose: string): Promis
 
 /** A refusal is a validation error, exit code 3. No caller can treat it as a transport fault. */
 function refuse(message: string): never {
-  process.stderr.write(`${message}\n`)
-  process.exit(3)
+  throw new CommanderError(3, 'cli.input', message)
 }

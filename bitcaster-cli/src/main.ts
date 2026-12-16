@@ -23,6 +23,7 @@ import { promisify } from 'node:util'
 import {
   BitcasterEngineClient,
   EngineClientError,
+  EngineResponseInvalidError,
   type EngineClientOptions,
 } from '@bitcaster-market/client-sdk/engineClient'
 import { ASSET_MONITORING_ASSETS_MAX } from '@bitcaster-market/client-sdk/assetMonitoring'
@@ -188,6 +189,9 @@ const MARKET_COMMENTS_SORTS: Record<NonNullable<MarketSnapshotReadOptions['sort'
 const THUMBNAIL_OPTION_HELP =
   'Image file: JPEG, PNG, or WebP, at most 5 MiB. A relative path starts at the current directory'
 
+class EngineFetchError extends Error {}
+class DaemonCommandFailure extends Error {}
+
 await main()
 
 async function main(): Promise<void> {
@@ -219,7 +223,7 @@ async function main(): Promise<void> {
     .allowExcessArguments()
     .configureOutput({
       writeOut: (str) => process.stdout.write(str),
-      writeErr: (str) => process.stdout.write(str),
+      writeErr: (str) => process.stderr.write(str),
       outputError: (str, write) => write(str),
     })
 
@@ -287,19 +291,52 @@ async function main(): Promise<void> {
   } catch (err) {
     if (err instanceof CommanderError) {
       process.exitCode = commanderExitCode(err)
+      if (!err.code.startsWith('commander.')) process.stderr.write(err.message + '\n')
+      if (process.exitCode) {
+        const code = process.exitCode === 3 ? 'cli-input' : 'cli-usage'
+        printFailure({ code, error: err.message.replace(/^error: /, '') }, process.exitCode)
+      }
       return
     }
     if (err instanceof DaemonNotReachableError) {
-      printDaemonNotReachable(err)
+      printFailure({ error: err.message, hint: err.hint })
       return
     }
+    if (isEngineHttpError(err))
+      return printFailure({ code: err.code, error: engineHttpErrorMessage(err) })
+    if (isTimeoutFailure(err))
+      return printFailure({
+        code: 'engine-deadline',
+        error: 'Engine request timed out or stopped.',
+      })
+    if (err instanceof EngineFetchError)
+      return printFailure({ code: 'engine-unreachable', error: 'Cannot reach the engine.' })
+    if (err instanceof EngineResponseInvalidError)
+      return printFailure({ code: 'engine-response-invalid', error: 'Invalid engine response.' })
+    if (err instanceof DaemonCommandFailure)
+      return printFailure(isPlainRecord(err.cause) ? err.cause : {})
     if (err instanceof Error) {
       process.stderr.write(`${err.message}\n`)
-      process.exitCode = 1
-      return
     }
-    throw err
+    printFailure({})
   }
+}
+
+function printFailure<T extends object>(
+  fields: T & { code?: string; error?: string },
+  exit = 1,
+): void {
+  const code = fields.code ?? 'cli-error'
+  let error = fields.error ?? 'Command failed.'
+  if (typeof error === 'string') {
+    error = error.replace(/(https?:\/\/[^\s?"']+)\?[^\s"']*/gi, '$1')
+    if (
+      /\b(?:cashu[AB]|creqA|nsec1|Bearer )\S+|\b(?:secret|token|proofs?)["']?\s*[:=]/i.test(error)
+    )
+      error = 'Command failed.'
+  }
+  process.stdout.write(JSON.stringify({ ...fields, ok: false, code, error }) + '\n')
+  process.exitCode = exit
 }
 
 /** Only `--datadir` or `BITCASTER_DATADIR` selects the data directory, because it holds the file. */
@@ -388,6 +425,7 @@ function registerCommands(program: Command): void {
   registerLikedMarketCommands(market, account)
   registerAccountCommands(program, account)
   registerMarketChatCommands(market, {
+    printFailure,
     isDryRun: () => globalDryRun,
     engineUrl: () => {
       if (globalEngineUrl === undefined)
@@ -418,6 +456,7 @@ function registerCommands(program: Command): void {
   })
   registerConfigCommand(program, { printConfigValue, setCliConfig })
   registerSignerCommands(program, {
+    printFailure,
     isDryRun: () => globalDryRun,
     engineUrl: () => globalEngineUrl,
   })
@@ -482,7 +521,7 @@ function registerMarketCommand(program: Command): Command {
             break
         }
       } catch (error) {
-        if (!controller.signal.aborted) throw error
+        if (error instanceof CommanderError || !controller.signal.aborted) throw error
       } finally {
         process.removeListener('SIGINT', cancel)
         process.removeListener('SIGTERM', cancel)
@@ -1129,8 +1168,11 @@ function marketFundingPublicView(market: unknown, conditionId: string): unknown 
     (market.ammBotBudgetSubunits as number) < 0 ||
     !(market.fundingRevision === null || typeof market.fundingRevision === 'string')
   ) {
-    process.exitCode = 1
-    return { ok: false, error: 'public market funding data is invalid' }
+    return {
+      ok: false,
+      code: 'engine-response-invalid',
+      error: 'public market funding data is invalid',
+    }
   }
   return {
     conditionId,
@@ -1225,7 +1267,8 @@ async function beginMarketFunding(
   let response: DaemonResponse<MarketFundingDeliveryResult>
   try {
     response = await callDaemon({ method: 'market.fund', params })
-  } catch {
+  } catch (error) {
+    if (error instanceof CommanderError) throw error
     printFundingUncertain(conditionId, attempt.newAttemptId, options, quote)
     return
   }
@@ -1282,7 +1325,8 @@ async function resumeMarketFunding(conditionId: string, transferId: string): Pro
         2,
       )}\n`,
     )
-  } catch {
+  } catch (error) {
+    if (error instanceof CommanderError) throw error
     printFundingUncertain(conditionId, transferId)
   }
 }
@@ -1302,7 +1346,7 @@ function printMarketFundingBeginRefusal(
     `${JSON.stringify(
       {
         ok: false,
-        ...(response.code === undefined ? {} : { code: response.code }),
+        code: response.code ?? 'cli-error',
         error: response.error ?? 'market funding was not confirmed',
         result: {
           conditionId,
@@ -1330,7 +1374,7 @@ function printMarketFundingResumeRefusal(
     `${JSON.stringify(
       {
         ok: false,
-        ...(response.code === undefined ? {} : { code: response.code }),
+        code: response.code ?? 'cli-error',
         error: response.error ?? 'market funding resume was not confirmed',
         result: {
           conditionId,
@@ -1384,10 +1428,7 @@ function printFundingFailure(
   code = 'market-funding-invalid-response',
   result?: unknown,
 ): void {
-  process.stdout.write(
-    `${JSON.stringify({ ok: false, code, error, ...(result === undefined ? {} : { result }) }, null, 2)}\n`,
-  )
-  process.exitCode = 1
+  printFailure({ code, error, result })
 }
 
 function marketFundingResumeCommand(conditionId: string, transferId: string): string {
@@ -1552,7 +1593,7 @@ function registerWalletCommand(program: Command): void {
             break
         }
       } catch (error) {
-        if (!controller.signal.aborted) throw error
+        if (error instanceof CommanderError || !controller.signal.aborted) throw error
       } finally {
         process.removeListener('SIGINT', cancel)
         process.removeListener('SIGTERM', cancel)
@@ -2366,6 +2407,8 @@ async function payWalletRequest(options: {
   )
   let operationId = options.operationId
   let mintRefused = false
+  // The SDK maps every send callback failure to CashuRequestError('send').
+  let startupRefusal: CommanderError | undefined
   try {
     const input = {
       encoded,
@@ -2399,6 +2442,9 @@ async function payWalletRequest(options: {
       }>({
         method: 'wallet.send',
         params: { amountMsat, mintUrl, operationId },
+      }).catch((error) => {
+        if (error instanceof CommanderError) startupRefusal = error
+        throw error
       })
       mintRefused =
         !response.ok &&
@@ -2411,6 +2457,8 @@ async function payWalletRequest(options: {
       JSON.stringify({ ok: true, result: { ...preview, operationId, status: 'pending' } }) + '\n',
     )
   } catch (error) {
+    if (error instanceof CommanderError) throw error
+    if (startupRefusal) throw startupRefusal
     if (!(error instanceof CashuRequestError))
       throwValidation('Enter a valid amount in sats with up to three decimal places.')
     const messages: Record<CashuRequestError['code'], string> = {
@@ -2427,9 +2475,8 @@ async function payWalletRequest(options: {
     const { code } = error
     if (code === 'send' || code === 'pending') {
       const status = code === 'pending' ? 'pending' : 'unconfirmed'
-      process.stdout.write(JSON.stringify({ ok: false, code, operationId, status }) + '\n')
       process.stderr.write(messages[code] + '\n')
-      process.exitCode = 1
+      printFailure({ code, operationId, status, error: messages[code] })
       return
     }
     throwValidation(messages[code])
@@ -2551,7 +2598,7 @@ function registerWalletRequestWatch(request: Command): void {
             break
         }
       } catch (error) {
-        if (!controller.signal.aborted) throw error
+        if (error instanceof CommanderError || !controller.signal.aborted) throw error
       } finally {
         process.removeListener('SIGINT', cancel)
         process.removeListener('SIGTERM', cancel)
@@ -2759,6 +2806,7 @@ async function handleConsolidate(parsed: ConsolidateArgs): Promise<void> {
   }
   const print = (marketId: string, response: DaemonResponse<ConsolidationResult>) => {
     const params = { marketId, type: parsed.type }
+    if (!response.ok) response = { code: 'cli-error', error: 'Consolidation failed.', ...response }
     if (globalDryRun) printDryRun('wallet.consolidateMarket', params, { ...response })
     else process.stdout.write(`${JSON.stringify(response, null, 2)}\n`)
     writeConsolidationWarnings(response, { sweep: parsed.all, marketId })
@@ -2987,11 +3035,11 @@ function registerOrderCommand(program: Command): void {
           ),
         )
       } catch (error) {
-        if (!controller.signal.aborted) throw error
+        if (error instanceof CommanderError || !controller.signal.aborted) throw error
         process.stderr.write(
           'Stopped waiting. The original order and reserved funds stay with recovery, which reads the order and never sends it again; it appears in `order list` once found.\n',
         )
-        process.exitCode = 130
+        printFailure({}, 130)
       } finally {
         process.removeListener('SIGINT', cancel)
         process.removeListener('SIGTERM', cancel)
@@ -3225,6 +3273,7 @@ async function waitForOrderStatus(
         { signal },
       )
     } catch (error) {
+      if (error instanceof CommanderError) throw error
       if (signal.aborted || performance.now() >= deadline) break
       throw error
     }
@@ -3270,7 +3319,10 @@ function printOrderWaitResult(
       {
         ok: !timedOut,
         ...(timedOut
-          ? { error: 'order wait timed out before terminal engine status was observed' }
+          ? {
+              code: 'cli-error',
+              error: 'order wait timed out before terminal engine status was observed',
+            }
           : {}),
         result: {
           marketId,
@@ -3598,13 +3650,10 @@ async function printDirectEngineResultOrDaemon<T>(
     const result = await engineCall()
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
   } catch (err) {
-    if (isEngineHttpError(err)) {
-      printEngineHttpFailure(err)
-      return
-    }
-    if (!isNetworkFailure(err) && !isTimeoutFailure(err)) throw err
+    const cause = err instanceof EngineFetchError ? err.cause : err
+    if (!isNetworkFailure(cause) && !isTimeoutFailure(cause)) throw err
     process.stderr.write(
-      `Warning: engine read failed at ${globalEngineUrl}: ${errorMessage(err)}; falling back to daemon\n`,
+      `Warning: engine read failed at ${globalEngineUrl}: ${errorMessage(cause)}; falling back to daemon\n`,
     )
     await printDaemonResult(daemonCall())
   }
@@ -3614,20 +3663,9 @@ async function printPublicEngineResult<T>(
   engineCall: () => Promise<T>,
   toOutput: (result: T) => unknown | Promise<unknown> = (result) => result,
 ): Promise<void> {
-  try {
-    const result = await engineCall()
-    process.stdout.write(`${JSON.stringify(await toOutput(result), null, 2)}\n`)
-  } catch (err) {
-    if (!isEngineHttpError(err)) throw err
-    printEngineHttpFailure(err)
-  }
-}
-
-function printEngineHttpFailure(error: EngineClientError): void {
-  process.stdout.write(
-    `${JSON.stringify({ ok: false, error: engineHttpErrorMessage(error) }, null, 2)}\n`,
-  )
-  process.exitCode = 1
+  const result = await toOutput(await engineCall())
+  if (isDaemonFailure(result)) return printFailure(result)
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
 }
 
 async function fetchMarketListFromEngine(params: {
@@ -3680,6 +3718,9 @@ function directEngineClient(
       fetch(input, {
         ...init,
         signal: init?.signal ?? AbortSignal.timeout(DIRECT_ENGINE_READ_TIMEOUT_MS),
+      }).catch((cause) => {
+        if (isTimeoutFailure(cause)) throw cause
+        throw new EngineFetchError('Engine request failed', { cause })
       }),
   })
 }
@@ -4046,11 +4087,9 @@ function errorMessage(value: unknown): string {
 
 async function printDaemonResult<T>(promise: Promise<T>): Promise<void> {
   const result = await promise
-  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
   writeDaemonWarnings(result)
-  if (isDaemonFailure(result)) {
-    process.exitCode = 1
-  }
+  if (isDaemonFailure(result)) return printFailure(result)
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
 }
 
 /** The JSON on stdout keeps each warning. A person reads one line for each on stderr. */
@@ -4076,11 +4115,6 @@ function daemonWarningText(warning: DaemonWarning): string {
 
 function assertNeverDaemonWarning(code: never): never {
   throw new Error(`Unknown daemon warning: ${String(code)}`)
-}
-
-function printDaemonNotReachable(error: DaemonNotReachableError): void {
-  process.stderr.write(`${JSON.stringify({ ok: false, error: error.message, hint: error.hint })}\n`)
-  process.exitCode = 1
 }
 
 async function printDaemonLogs(lines: number): Promise<void> {
@@ -4459,13 +4493,11 @@ function commanderExitCode(error: CommanderError): number {
 }
 
 function throwValidation(message: string): never {
-  process.stderr.write(`${message}\n`)
-  process.exit(3)
+  throw new CommanderError(3, 'cli.input', message)
 }
 
 function throwUsage(message: string): never {
-  process.stderr.write(`${message}\n`)
-  process.exit(2)
+  throw new CommanderError(2, 'cli.input', message)
 }
 
 async function runDaemonCommand(args: string[]): Promise<void> {
@@ -4480,7 +4512,16 @@ async function runDaemonCommand(args: string[]): Promise<void> {
   } catch (error) {
     // A failed command can still print its report, such as the failed markets of a recovery.
     const stdout = (error as { stdout?: unknown }).stdout
-    if (typeof stdout === 'string') process.stdout.write(stdout)
+    if (typeof stdout === 'string' && stdout.trim()) {
+      let report: unknown
+      try {
+        report = JSON.parse(stdout)
+      } catch {
+        // Plain text belongs on stderr.
+      }
+      if (!isPlainRecord(report)) process.stderr.write(stdout)
+      throw new DaemonCommandFailure('Daemon command failed', { cause: report })
+    }
     throw error
   }
   process.stdout.write(result.stdout)

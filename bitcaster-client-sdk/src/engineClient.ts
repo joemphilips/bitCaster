@@ -841,9 +841,8 @@ export class BitcasterEngineClient {
       false,
       FOK_PREVIEW_RESPONSE_BYTES_MAX,
     )
-    return decodePreviewFokOrderCapacityResponse(
-      await readAllocationBoundedJsonResponse(response, FOK_PREVIEW_RESPONSE_BYTES_MAX),
-      canonicalRequest,
+    return decodeEngineResponse(response, FOK_PREVIEW_RESPONSE_BYTES_MAX, (body) =>
+      decodePreviewFokOrderCapacityResponse(body, canonicalRequest),
     )
   }
 
@@ -1025,11 +1024,13 @@ export class BitcasterEngineClient {
       { method: 'POST', body: bodyText, headers: { 'content-type': 'application/json' }, signal },
       bodyText,
     )
-    const message = decodeMarketChatMessage(
-      await readAllocationBoundedJsonResponse(response, MARKET_CHAT_RESPONSE_BYTES_MAX),
+    const message = await decodeEngineResponse(
+      response,
+      MARKET_CHAT_RESPONSE_BYTES_MAX,
+      decodeMarketChatMessage,
     )
     if (message.clientMessageId !== draft.clientMessageId) {
-      throw new Error('market chat send returned another message')
+      throw new EngineResponseInvalidError('market chat send returned another message')
     }
     return message
   }
@@ -2497,6 +2498,24 @@ export function buildMarketsQueryString(params: QueryMarketsParams): string {
   if (params.cursor) query.set('cursor', params.cursor)
   const text = query.toString()
   return text ? `?${text}` : ''
+}
+
+export class EngineResponseInvalidError extends Error {
+  override name = 'EngineResponseInvalidError'
+}
+
+async function decodeEngineResponse<T>(
+  response: Response,
+  limit: number,
+  decode: (body: unknown) => T,
+): Promise<T> {
+  try {
+    return decode(await readAllocationBoundedJsonResponse(response, limit))
+  } catch (cause) {
+    if (!(cause instanceof Error) || cause.name === 'AbortError' || cause.name === 'TimeoutError')
+      throw cause
+    throw new EngineResponseInvalidError(cause.message, { cause })
+  }
 }
 
 export class EngineClientError extends Error {

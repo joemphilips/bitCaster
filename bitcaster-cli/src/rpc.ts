@@ -14,6 +14,7 @@ import {
   type DaemonWatchCommand,
   type DaemonWatchFrame,
 } from '@bitcaster-market/daemon/protocol'
+import { CommanderError } from 'commander'
 import { once } from 'node:events'
 import type { Writable } from 'node:stream'
 import { awaitAbortable } from '@bitcaster-market/client-sdk/engineClient'
@@ -125,6 +126,7 @@ export async function callDaemon<T = unknown>(
     await waitForDaemon(signal)
     return await sendDaemonCommand(command, signal)
   } catch (err) {
+    if (err instanceof CommanderError) throw err
     if (signal?.aborted) throw signal.reason ?? err
     throwDaemonConnectionError(err, address)
   }
@@ -185,7 +187,7 @@ export async function writeDaemonWatchFrames(
       if (next.done) return result
       const frame = next.value
       if (output.destroyed) throw new Error('daemon watch output is closed')
-      const line = JSON.stringify(frame) + '\n'
+      const line = JSON.stringify(frame.type === 'error' ? { ok: false, ...frame } : frame) + '\n'
       if (Buffer.byteLength(line) > DAEMON_WATCH_FRAME_BYTES_MAX)
         throw new Error('daemon watch frame exceeds byte limit')
       if (!output.write(line)) await once(output, 'drain', { signal })

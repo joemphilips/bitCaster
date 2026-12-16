@@ -60,7 +60,7 @@ function preload(command: unknown, result: unknown, mode: string): string {
     import assert from 'node:assert/strict'
     import { decryptNip17PaymentRequestMessage } from ${JSON.stringify(import.meta.resolve('@bitcaster-market/client-sdk/nip17PaymentRequest'))}
     import { readRpcToken } from ${JSON.stringify(import.meta.resolve('@bitcaster-market/daemon/rpcAuth'))}
-    globalThis[Symbol.for('bitcaster.test.daemon-url')] = 'http://daemon.test'
+    if (${JSON.stringify(mode)} !== 'trust') globalThis[Symbol.for('bitcaster.test.daemon-url')] = 'http://daemon.test'
     let calls = 0, cancelled = 0, signal, published = false
     globalThis.WebSocket = class {
       constructor(){queueMicrotask(()=>this.onopen())}
@@ -77,7 +77,7 @@ function preload(command: unknown, result: unknown, mode: string): string {
     const mode = ${JSON.stringify(mode)}
     process.once('beforeExit', () => {
       assert.equal(published, mode === 'pay' || mode === 'pending')
-      assert.equal(calls, mode === 'none' ? 0 : 1)
+      assert.equal(calls, mode === 'none' || mode === 'trust' ? 0 : 1)
       if (mode === 'cancel' || mode === 'terminate') {
         assert.equal(signal.aborted, true)
         assert.equal(cancelled, 1)
@@ -147,6 +147,33 @@ function assertPublic(text: string) {
     assert.equal(text.includes(secret), false, 'private material reached request output')
 }
 
+test('wallet request pay keeps input refusals before and inside the send callback', async (t) => {
+  const files = await mkdtemp(join(tmpdir(), 'cashu-input-'))
+  t.after(() => rm(files, { recursive: true, force: true }))
+  const path = join(files, 'amountless.txt')
+  await writeFile(path, CREATED.encoded, { mode: 0o600 })
+  const args = ['wallet', 'request', 'pay', '--request-file', path, '--confirm']
+  for (const [extra, message] of [
+    [[], /Enter --amount-sats for an amountless payment request/],
+    [
+      ['--amount-sats', '1', '--engine-url', 'https://untrusted.example'],
+      /Engine URL is not trusted/,
+    ],
+  ] as const) {
+    await assert.rejects(
+      run([...args, ...extra], undefined, undefined, 'trust'),
+      (err: unknown) => {
+        const failure = err as { code: number; stdout: string; stderr: string }
+        assert.equal(failure.code, 3, failure.stderr)
+        const error = failure.stderr.trim().split('\n').at(-1)!
+        assert.match(error, message)
+        assert.deepEqual(JSON.parse(failure.stdout), { ok: false, code: 'cli-input', error })
+        return true
+      },
+    )
+  }
+})
+
 test('wallet request pay refuses an operation ID for another request or amount before RPC', async (t) => {
   const files = await mkdtemp(join(tmpdir(), 'cashu-retry-'))
   t.after(() => rm(files, { recursive: true, force: true }))
@@ -166,7 +193,7 @@ test('wallet request pay refuses an operation ID for another request or amount b
     await writeFile(path, encoded, { mode: 0o600 })
     await assert.rejects(run([...args, '--operation-id', id, '--amount-sats', amount]), {
       code: 2,
-      stdout: '',
+      stdout: /"code":"cli-usage"/,
       stderr: /--operation-id/,
     })
   }
@@ -225,6 +252,7 @@ test('wallet request pay previews and sends through wallet.send without printing
             ok: false,
             code,
             operationId: retryId,
+            error: failure.stderr.trim().split('\n').at(-1),
             status: code === 'pending' ? 'pending' : 'unconfirmed',
           })
           return true
@@ -456,7 +484,7 @@ test('actual watch terminal failure exits 1 with one redacted error frame and no
           .trim()
           .split('\n')
           .map((line) => JSON.parse(line)),
-        [{ type: 'error', code: 'watch-failed', error: 'daemon watch failed' }],
+        [{ ok: false, type: 'error', code: 'watch-failed', error: 'daemon watch failed' }],
       )
       assert.equal(result.stderr, '')
       assertPublic(result.stdout)
@@ -489,7 +517,7 @@ test('actual watch retains the shared frame-size bound', async () => {
     (error: unknown) => {
       const result = error as { code: number; stdout: string; stderr: string }
       assert.equal(result.code, 1)
-      assert.equal(result.stdout, '')
+      assert.equal(JSON.parse(result.stdout).code, 'cli-error')
       assert.match(result.stderr, /byte limit/)
       return true
     },

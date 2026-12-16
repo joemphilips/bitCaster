@@ -416,6 +416,28 @@ test('real CLI forwards condition and gap to the daemon capability-gated transpo
   }
 })
 
+test('failed daemon init preserves one JSON object and sends other output to stderr', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'cli-daemon-report-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const report = { ok: true, code: 'init-refused', error: 'Init failed.', info: 7 }
+  for (const text of [JSON.stringify(report), 'unfinished {', '[]', '{}\n{}']) {
+    const mock = `if (process.argv[1].endsWith('main.js')) {
+      await new Promise(resolve => process.stdout.write(${JSON.stringify(text)}, resolve))
+      process.exit(1)
+    }`
+    const result = await runCli(home, ['daemon', 'init'], {
+      NODE_OPTIONS: '--import=data:text/javascript,' + encodeURIComponent(mock),
+    })
+    assert.equal(result.code, 1)
+    if (text === JSON.stringify(report))
+      assert.deepEqual(JSON.parse(result.stdout), { ...report, ok: false })
+    else {
+      assert.equal(JSON.parse(result.stdout).code, 'cli-error')
+      assert.ok(result.stderr.includes(text))
+    }
+  }
+})
+
 test('real CLI all-conditions recovery reports a failed market and exits nonzero', async () => {
   const root = await mkdtemp(join(tmpdir(), 'bitcaster-cli-all-conditions-'))
   const conditionId = 'cd'.repeat(32)
@@ -467,7 +489,9 @@ test('real CLI all-conditions recovery reports a failed market and exits nonzero
       root,
     )
     assert.notEqual(result.code, 0, result.stderr)
-    assert.match(result.stdout, /"failed":\s*1/, result.stderr)
+    const report = JSON.parse(result.stdout)
+    assert.deepEqual([report.ok, report.code, report.failed], [false, 'cli-error', 1])
+    assert.ok(report.error)
     assert.match(result.stdout, /"stage":\s*"listing"/)
     assert.doesNotMatch(result.stdout + result.stderr, /0707070707070707/)
   } finally {

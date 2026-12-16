@@ -146,9 +146,13 @@ refuses. Run that first creation yourself, or add `--trust-engine-url` after you
 ## Read the JSON output
 
 JSON is the default output, and `--json` selects it explicitly. Daemon results have the form
-`{ "ok": true, "result": ... }`. A failed result has `"ok": false` and an `error` text, and the exit
-code is 1. A usage error exits with code 2. A validation error exits with code 3. Warnings and
-progress messages go to standard error. `market watch`, `market chat follow`, and `wallet watch`
+`{ "ok": true, "result": ... }`. On failure, the CLI writes a JSON object to standard output.
+It contains `"ok": false`, `code`, and `error`.
+`engine-unreachable` means the request failed. `engine-deadline` means it timed out or stopped.
+`engine-response-invalid` means the CLI could not decode the response. Other failures without a
+specific code use `cli-error`. The usual exit code is 1. A usage error (`cli-usage`) exits with code 2.
+A validation error (`cli-input`) exits with code 3. Warnings and progress messages go to standard error.
+`market watch`, `market chat follow`, and `wallet watch`
 print one JSON object on each line. A few setup commands, such as `daemon init`, print plain text.
 
 A result can also contain a `warnings` array. The code `conditional-keyset-final-expiry-soon` means

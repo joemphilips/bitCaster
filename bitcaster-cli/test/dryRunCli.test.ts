@@ -674,7 +674,7 @@ test('wallet send 25 50 fails before any daemon request or state change', async 
     assert.deepEqual(await f.requests(), [])
     assert.deepEqual(await f.snapshot(), before)
     assert.equal(result.code, 2)
-    assert.match(result.stdout, /too many arguments for 'send'/)
+    assert.match(result.stderr, /too many arguments for 'send'/)
   } finally {
     await f.close()
   }
@@ -755,7 +755,7 @@ test('every funds command refuses excess positional arguments', async () => {
   await forEachCase(funds, async (path, f) => {
     const result = await f.run(['--dry-run', ...SUPPORTED[path]!.args(f.files), '50'])
     assert.equal(result.code, 2)
-    assert.match(result.stdout, /too many arguments/)
+    assert.match(result.stderr, /too many arguments/)
   })
 })
 
@@ -841,7 +841,11 @@ test('every refused command stops with exit code 2 before any action', async () 
     const before = await f.snapshot()
     const result = await f.run(['--dry-run', ...REFUSED[path]!(f.files)])
     assert.equal(result.code, 2, result.stdout + result.stderr)
-    assert.equal(result.stdout, '')
+    assert.deepEqual(JSON.parse(result.stdout), {
+      ok: false,
+      code: 'cli-usage',
+      error: result.stderr.trim(),
+    })
     assert.equal(
       result.stderr,
       `bitcaster-cli ${path} refuses --dry-run. It cannot show its effect without acting. Nothing was changed.\n`,
@@ -944,7 +948,7 @@ test('an unread --dry-run token stops with exit code 2 before any action', async
     ]) {
       const result = await f.run(args)
       assert.equal(result.code, 2, `${args.join(' ')}: ${result.stdout}${result.stderr}`)
-      assert.match(result.stdout, /too many arguments/)
+      assert.match(result.stderr, /too many arguments/)
     }
     // Commands that accept extra arguments still need the preAction guard.
     const unread = await f.run(['wallet', 'balance', '--', '--dry-run'])
@@ -960,7 +964,7 @@ test('an unread --dry-run token stops with exit code 2 before any action', async
     ]) {
       const result = await f.run(args)
       assert.equal(result.code, 2, `${args.join(' ')}: ${result.stdout}${result.stderr}`)
-      assert.match(result.stdout, /unknown option '--dry-run=false'/)
+      assert.match(result.stderr, /unknown option '--dry-run=false'/)
     }
     assert.deepEqual(await f.requests(), [])
     assert.deepEqual(await f.snapshot(), before)
@@ -975,7 +979,7 @@ test('a read-only command with --dry-run does not start the daemon', async () =>
     const before = await f.snapshot()
     const result = await f.run(['--dry-run', 'health'], { daemon: 'none' })
     assert.equal(result.code, 1, result.stdout)
-    const failure = JSON.parse(result.stderr) as { ok: boolean; error: string; hint: string }
+    const failure = JSON.parse(result.stdout) as { ok: boolean; error: string; hint: string }
     assert.equal(failure.ok, false)
     assert.match(failure.error, /^daemon not reachable at /)
     assert.match(failure.hint, /--dry-run does not start bitcaster-daemon/)

@@ -27,7 +27,10 @@ globalThis.fetch = async (input, init = {}) => {
   const reply = process.env.BITCASTER_TEST_CHAT_REPLY
   if (url.origin !== 'https://engine.example' || reply === undefined)
     throw new TypeError('fetch failed')
-  const { status, body, headers = {} } = JSON.parse(reply)
+  const { status, body, headers = {}, failure } = JSON.parse(reply)
+  if (failure === 'reject') throw new Error('https://engine.example/?token=private-fixture')
+  if (failure === 'deadline') throw new DOMException('private-fixture', 'TimeoutError')
+  if (failure === 'json') return new Response('{"private-fixture":')
   return new Response(body === undefined ? null : JSON.stringify(body), {
     status,
     headers: {

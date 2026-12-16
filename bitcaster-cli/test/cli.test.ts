@@ -88,7 +88,10 @@ test('bitcaster-cli bin entrypoint is directly executable', async () => {
         env: process.env,
       }),
     (error: unknown) => {
-      assert.match((error as { stdout?: string }).stdout ?? '', /unknown command 'trade'/)
+      const output = JSON.parse((error as { stdout: string }).stdout)
+      assert.equal(output.code, 'cli-usage')
+      assert.match(output.error, /^unknown command 'trade'/)
+      assert.match((error as { stderr?: string }).stderr ?? '', /unknown command 'trade'/)
       return true
     },
   )
@@ -629,6 +632,7 @@ test('bitcaster-cli exits non-zero when daemon returns ok false', async () => {
         const stdout = (err as { stdout?: string }).stdout ?? ''
         assert.deepEqual(JSON.parse(stdout), {
           ok: false,
+          code: 'cli-error',
           error: 'daemon rejected command',
         })
         return true
@@ -1750,7 +1754,11 @@ test('P47-2: bitcaster-cli shows friendly error when daemon is unreachable', asy
         }),
       (err: unknown) => {
         const stderr = (err as { stderr?: string }).stderr ?? ''
-        const parsed = JSON.parse(stderr) as { ok?: boolean; error?: string; hint?: string }
+        const parsed = JSON.parse((err as { stdout: string }).stdout) as {
+          ok?: boolean
+          error?: string
+          hint?: string
+        }
         assert.equal(parsed.ok, false)
         assert.match(parsed.error ?? '', /daemon not reachable|daemon is not running/i)
         assert.equal(parsed.hint, "Run 'bitcaster daemon init' and verify the selected --datadir.")
@@ -2308,6 +2316,7 @@ test('P47-3 regression: engine HTTP 500 is surfaced without daemon fallback', as
         assert.equal((err as { code?: unknown }).code, 1)
         assert.deepEqual(JSON.parse((err as { stdout?: string }).stdout ?? ''), {
           ok: false,
+          code: 'cli-error',
           error: 'engine returned HTTP 500: {"error":"engine exploded"}',
         })
         assert.deepEqual(daemonCalls, [])
@@ -2445,6 +2454,9 @@ test('P47-3 regression: market list direct engine times out after 5s and falls b
       ok: true,
       result: { markets: [{ conditionId: 'from-daemon' }], nextCursor: null },
     })
+    assert.ok(
+      result.stderr.includes(`engine read failed at http://127.0.0.1:${engineAddress.port}`),
+    )
     assert.match(result.stderr, /falling back to daemon/)
     assert.deepEqual(engineRequests, [
       { method: 'GET', url: '/api/v1/markets/query?sort=Trending' },
@@ -3397,6 +3409,7 @@ test('order preview keeps public engine errors in the JSON error envelope', asyn
       assert.equal(output.code, 1)
       assert.deepEqual(JSON.parse(output.stdout ?? ''), {
         ok: false,
+        code: 'engine-maintenance',
         error: `engine returned HTTP 503: ${JSON.stringify(response)}`,
       })
       assert.equal(output.stderr, '')
@@ -4196,6 +4209,7 @@ test('order wait bounds a slow status RPC and reports timeout, not success', asy
       assert.ok(result.stdout, result.stderr ?? 'timed-out CLI returned no JSON output')
       assert.deepEqual(JSON.parse(result.stdout), {
         ok: false,
+        code: 'cli-error',
         error: 'order wait timed out before terminal engine status was observed',
         result: {
           marketId,
@@ -4227,7 +4241,7 @@ test('order wait surfaces daemon command errors without polling again', async ()
     (error: unknown) => {
       const result = error as { code?: number; stdout?: string; stderr?: string }
       assert.equal(result.code, 1)
-      assert.deepEqual(JSON.parse(result.stdout ?? ''), response)
+      assert.deepEqual(JSON.parse(result.stdout ?? ''), { ...response, code: 'cli-error' })
       assert.equal(result.stderr, '')
       return true
     },

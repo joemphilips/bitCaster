@@ -126,7 +126,7 @@ test('actual market watch exits unsuccessfully after one redacted terminal error
         .split('\n')
         .map((line) => JSON.parse(line))
       assert.deepEqual(lines, [
-        { type: 'error', code: 'watch-failed', error: 'daemon watch failed' },
+        { ok: false, type: 'error', code: 'watch-failed', error: 'daemon watch failed' },
       ])
       assert.equal(result.stderr, '')
       assert.equal(result.stdout.includes('fixture-private-details'), false)
@@ -177,7 +177,7 @@ test('actual market watch enforces the existing frame limit before stdout writes
     (error: unknown) => {
       const result = error as { code: number; stdout: string; stderr: string }
       assert.equal(result.code, 1)
-      assert.equal(result.stdout, '')
+      assert.equal(JSON.parse(result.stdout).code, 'cli-error')
       assert.match(result.stderr, /byte limit/)
       return true
     },

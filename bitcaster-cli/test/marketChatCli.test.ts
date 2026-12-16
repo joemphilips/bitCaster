@@ -31,6 +31,7 @@ const message = {
 }
 
 interface Reply {
+  failure?: 'reject' | 'deadline' | 'json'
   status: number
   body?: { code?: string } & Record<string, unknown>
   headers?: Record<string, string>
@@ -49,6 +50,35 @@ const problem = (status: number, code: string, extra = {}): Reply => ({
   status,
   body: { type: `/errors/${code}`, title: 'Refused', status, code, ...extra },
 })
+
+for (const args of [SEND, ['order', 'capacity', '--market', 'cond-YES', '--side', 'Buy']]) {
+  test(`${args.slice(0, 2).join(' ')} reports engine failures without private data`, () =>
+    withFixture(async (f) => {
+      for (const [failure, code] of [
+        ['reject', 'engine-unreachable'],
+        ['deadline', 'engine-deadline'],
+        ['json', 'engine-response-invalid'],
+        [undefined, 'engine-response-invalid'],
+      ] as const) {
+        const result = await f.run(args, { status: 200, failure, body: {} })
+        assert.equal(result.code, 1)
+        const output = JSON.parse(result.stdout)
+        assert.deepEqual(output, { ok: false, code, error: output.error })
+        assert.match(output.error, /^.{1,100}$/)
+        assert.doesNotMatch(result.stdout + result.stderr, /private-fixture/)
+      }
+    }))
+}
+
+test('invalid public funding data keeps its diagnostic', () =>
+  withFixture(async (f) => {
+    const result = await f.run(['market', 'funding', CONDITION], {
+      status: 200,
+      body: { markets: [{}] },
+    })
+    assert.equal(result.code, 1)
+    assert.equal(JSON.parse(result.stdout).error, 'public market funding data is invalid')
+  }))
 
 test('chat read prints the room without authentication', () =>
   withFixture(async (f) => {
@@ -186,6 +216,17 @@ test('operator refusals print the reason and exit 1', () =>
     const hide = ['hide', CONDITION, MESSAGE_ID]
     const pin = ['pin', CONDITION, MESSAGE_ID]
     const cases: [string[], Reply, RegExp][] = [
+      [
+        hide,
+        { status: 500, body: { code: 'failed' } },
+        /engine returned HTTP 500: {"code":"failed"}/,
+      ],
+      [
+        hide,
+        { status: 500, body: { detail: 'https://engine.example/?key=private' } },
+        /engine\.example\/"}/,
+      ],
+      [hide, { status: 500, body: { token: 'private' } }, /^Command failed\.$/],
       [hide, problem(403, 'market-chat-operator-required'), /not an operator subject/],
       [pin, problem(404, 'market-chat-message-not-found'), /The room has no such message/],
       [
@@ -207,7 +248,7 @@ test('operator refusals print the reason and exit 1', () =>
       const output = JSON.parse(result.stdout)
       assert.deepEqual(
         [output.ok, output.status, output.code],
-        [false, reply.status, reply.body?.code],
+        [false, reply.status, reply.body?.code ?? 'cli-error'],
       )
       assert.match(output.error, error)
     }

@@ -153,8 +153,10 @@ bitcaster-cli market create --creation-id <id> \
 
 出力は初期設定で JSON です。`--json` で明示的に指定することもできます。
 daemon の結果は `{ "ok": true, "result": ... }` の形式です。
-失敗した結果は `"ok": false` と `error` のテキストを持ち、終了コードは 1 です。
-使い方の誤りは終了コード 2、検証エラーは終了コード 3 で終了します。警告と進捗メッセージは標準エラー出力に出ます。
+失敗すると、CLI は `"ok": false`、`code`、`error` を含む JSON を標準出力に書き込みます。通常の終了コードは 1 です。
+`engine-unreachable` はリクエストの失敗、`engine-deadline` はタイムアウトまたは中断を示します。
+`engine-response-invalid` は応答を解読できなかったことを示します。固有のコードがない場合は `cli-error` を使います。
+使い方の誤り（`cli-usage`）では終了コード 2、入力の検証エラー（`cli-input`）では終了コード 3 で終了します。警告と進捗メッセージは標準エラー出力に出ます。
 `market watch`、`market chat follow`、`wallet watch` は、1 行に 1 つの JSON オブジェクトを出力します。
 `daemon init` など一部の準備用コマンドは、プレーンテキストを出力します。
 
