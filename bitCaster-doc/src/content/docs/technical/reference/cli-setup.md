@@ -182,6 +182,12 @@ A validation error (`cli-input`) exits with code 3. Warnings and progress messag
 `market watch`, `market chat follow`, and `wallet watch`
 print one JSON object on each line. A few setup commands, such as `daemon init`, print plain text.
 
+`order-submission-unconfirmed` means the request may have reached the engine, so do not resend the order.
+During recovery, the daemon only reads the order, and `order list` shows it when the daemon finds it.
+
+`order-preparation-incomplete` means the daemon did not send the order.
+During recovery, the daemon returns the reserved funds.
+
 A result can also contain a `warnings` array. The code `conditional-keyset-final-expiry-soon` means
 that a position in the wallet reaches the final expiry of its mint keyset in less than 7 days, or is
 past it. After that time, the mint does not have to honor the position. Tell the agent to sell or

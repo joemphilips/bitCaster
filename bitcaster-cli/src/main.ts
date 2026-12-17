@@ -125,6 +125,7 @@ import {
   CONDITIONAL_KEYSET_FINAL_EXPIRY_WARNING_CODE,
   DAEMON_ACTIVITY_PAGE_SIZE_MAX,
   DAEMON_MARKET_WATCH_CONDITIONS_MAX,
+  ORDER_SUBMISSION_UNCERTAIN_CODE,
   validateDaemonWatchCommand,
   validateWalletActivityParams,
   validateWalletActivitySyncParams,
@@ -3036,10 +3037,14 @@ function registerOrderCommand(program: Command): void {
         )
       } catch (error) {
         if (error instanceof CommanderError || !controller.signal.aborted) throw error
-        process.stderr.write(
-          'Stopped waiting. The original order and reserved funds stay with recovery, which reads the order and never sends it again; it appears in `order list` once found.\n',
+        printFailure(
+          {
+            code: ORDER_SUBMISSION_UNCERTAIN_CODE,
+            error:
+              'Stopped waiting. The original order and reserved funds stay with recovery, which reads the order and never sends it again; it appears in `order list` once found.',
+          },
+          130,
         )
-        printFailure({}, 130)
       } finally {
         process.removeListener('SIGINT', cancel)
         process.removeListener('SIGTERM', cancel)

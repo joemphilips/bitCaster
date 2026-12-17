@@ -1766,6 +1766,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
 
         const pendingDelivery = await dispatch(command, dispatchDeps)
         assert.equal(pendingDelivery.ok, false)
+        assert.equal(pendingDelivery.code, 'order-preparation-incomplete')
         assert.match(pendingDelivery.error ?? '', /preparation did not finish; no order was sent/)
         assert.ok(pendingDelivery.clientOrderId)
         assert.equal(deliveryStatusReads, 10)
@@ -1776,6 +1777,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
         creditAvailable = true
         const pendingCredit = await dispatch(command, dispatchDeps)
         assert.equal(pendingCredit.ok, false)
+        assert.equal(pendingCredit.code, 'order-preparation-incomplete')
         assert.match(pendingCredit.error ?? '', /preparation did not finish; no order was sent/)
         assert.ok(pendingCredit.clientOrderId)
         const response = await dispatch(command, dispatchDeps)
@@ -2810,7 +2812,10 @@ test('daemon dispatch persists wallet and order state', async (t) => {
         )
 
         assert.equal(response.ok, false)
-        assert.equal(response.code, failure.rejected ? 'order-book-conflict' : undefined)
+        assert.equal(
+          response.code,
+          failure.rejected ? 'order-book-conflict' : 'order-submission-unconfirmed',
+        )
         assert.match(
           response.error ?? '',
           failure.rejected ? /submission was rejected/ : /submission is uncertain/,
@@ -3833,6 +3838,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
           },
         )
         assert.equal(response.ok, false)
+        assert.equal(response.code, 'order-submission-unconfirmed')
         assert.match(response.error ?? '', /submission is uncertain/)
         assert.ok(response.clientOrderId)
         assert.equal(response.operationId, `range:${response.clientOrderId}`)

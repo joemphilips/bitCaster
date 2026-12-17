@@ -2,6 +2,8 @@ import {
   DAEMON_ORDER_SUBMISSION_MEDIA_TYPE,
   DAEMON_ORDER_SUBMISSION_FRAME_BYTES_MAX,
   DAEMON_RUN_LOCK_BUSY_EXIT_CODE,
+  ORDER_SUBMISSION_UNCERTAIN_CODE,
+  ORDER_SUBMISSION_UNCERTAIN_MESSAGE,
   decodeOrderSubmissionFrame,
   type OrderSubmissionFrame,
 } from '@bitcaster-market/daemon/protocol'
@@ -430,9 +432,11 @@ export async function submitOrderWithProgress(
     } catch {
       if (signal.aborted) throw signal.reason
       // The daemon may have sent the order; its recovery reads it and never sends it again.
-      throw new Error(
-        'Order submission is uncertain; recovery reads the order and never sends it again. It appears in `order list` once found',
-      )
+      return {
+        ok: false,
+        code: ORDER_SUBMISSION_UNCERTAIN_CODE,
+        error: ORDER_SUBMISSION_UNCERTAIN_MESSAGE,
+      }
     }
   } finally {
     controller.abort()

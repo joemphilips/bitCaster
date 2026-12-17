@@ -187,6 +187,12 @@ daemon の結果は `{ "ok": true, "result": ... }` の形式です。
 `market watch`、`market chat follow`、`wallet watch` は、1 行に 1 つの JSON オブジェクトを出力します。
 `daemon init` など一部の準備用コマンドは、プレーンテキストを出力します。
 
+`order-submission-unconfirmed` の場合、注文リクエストがエンジンに届いた可能性があるため、注文を再送しないでください。
+回復時に daemon は注文の照会だけを行い、注文が見つかると `order list` に表示します。
+
+`order-preparation-incomplete` は、daemon が注文を送信しなかったことを示します。
+回復時に daemon は予約した資金を返します。
+
 結果は `warnings` 配列を含むこともあります。
 コード `conditional-keyset-final-expiry-soon` は、保有するポジションのミントのキーセットが
 7 日未満で最終期限になること、または最終期限を過ぎたことを示します。

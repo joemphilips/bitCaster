@@ -581,6 +581,15 @@ export interface DaemonHealth {
   state: 'ready' | 'order-hub-start-failed' | 'custody-recovery-pending' | 'missing-profile'
 }
 
+/** Recovery only reads the order. It never sends the order again. */
+export const ORDER_SUBMISSION_UNCERTAIN_MESSAGE =
+  'Order submission is uncertain; recovery reads the order and never sends it again. It appears in `order list` once found'
+export const ORDER_SUBMISSION_UNCERTAIN_CODE = 'order-submission-unconfirmed'
+/** Preparation stops before the order request, so no order exists. */
+export const ORDER_PREPARATION_UNCERTAIN_MESSAGE =
+  'Order preparation did not finish; no order was sent. Recovery returns the reserved funds'
+export const ORDER_PREPARATION_UNCERTAIN_CODE = 'order-preparation-incomplete'
+
 /** Mutating submission stream. Never reconnect or replay this RPC automatically. */
 export const DAEMON_ORDER_SUBMISSION_MEDIA_TYPE =
   'application/vnd.bitcaster.order-submission+ndjson'
