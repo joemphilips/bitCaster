@@ -61,33 +61,28 @@ export function useLikedMarkets(): UseLikedMarketsResult {
   const uniqueIds = useMemo(() => Array.from(new Set(bookmarks)), [bookmarks]);
 
   useEffect(() => {
-    let cancelled = false;
-
     if (uniqueIds.length === 0) {
       setAllMarkets([]);
       setError(false);
       setLoading(false);
-      return () => {
-        cancelled = true;
-      };
+      return;
     }
 
+    const controller = new AbortController();
     setLoading(true);
     setError(false);
-    fetchBookmarkedMarkets(uniqueIds)
+    fetchBookmarkedMarkets(uniqueIds, controller.signal)
       .then((markets) => {
-        if (!cancelled) setAllMarkets(markets);
+        if (!controller.signal.aborted) setAllMarkets(markets);
       })
       .catch(() => {
         // The previous list stays visible next to the error.
-        if (!cancelled) setError(true);
+        if (!controller.signal.aborted) setError(true);
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [uniqueIds, refetchNonce, setAllMarkets]);
 
   const markets = useMemo(() => {
@@ -113,10 +108,10 @@ export function useLikedMarkets(): UseLikedMarketsResult {
  * first page of each query, so each batch sets `page_size` to its length. A
  * failed batch fails the whole load.
  */
-async function fetchBookmarkedMarkets(ids: string[]): Promise<Market[]> {
+async function fetchBookmarkedMarkets(ids: string[], signal: AbortSignal): Promise<Market[]> {
   const collected: Market[] = [];
   for (const batch of marketCatalogueIdBatches(ids)) {
-    const result = await getMarkets({ ids: batch, state: "All", pageSize: batch.length });
+    const result = await getMarkets({ signal, ids: batch, state: "All", pageSize: batch.length });
     collected.push(...result.markets);
   }
   return collected;

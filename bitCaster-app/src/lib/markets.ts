@@ -159,6 +159,7 @@ const SORT_TO_QUERY: Record<MarketSort, "Trending" | "Popular" | "New"> = {
 };
 
 export interface GetMarketsParams {
+  signal?: AbortSignal;
   /** Sort dimension. Defaults to engine default (`Trending`) when omitted. */
   sort?: MarketSort;
   /** Repeatable category-tag filter. OR semantics across the supplied tags. */
@@ -448,6 +449,67 @@ export function mapCatalogueEntryToMarket(entry: MarketCatalogueEntry): Market {
   };
 }
 
+const CATALOGUE_RETRY_LIMIT_MS = 30_000;
+
+function catalogueRetryDelay(header: string | null, fallback: number): number {
+  if (!header) return fallback;
+  if (/^\d+$/.test(header)) return Number(header) * 1_000;
+  const delay = Date.parse(header) - Date.now();
+  return delay > 0 ? delay : fallback;
+}
+
+function waitForCatalogueRetry(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const timer = setTimeout(
+      () => {
+        signal.removeEventListener("abort", abort);
+        resolve();
+      },
+      Math.min(ms, CATALOGUE_RETRY_LIMIT_MS),
+    );
+    function abort() {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }
+    signal.addEventListener("abort", abort, { once: true });
+  });
+}
+
+async function readCatalogue(url: string, caller?: AbortSignal): Promise<MarketCatalogueResponse> {
+  const deadline = new AbortController();
+  const signal = caller ? AbortSignal.any([caller, deadline.signal]) : deadline.signal;
+  const started = Date.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let backoff = 1_000;
+  try {
+    while (true) {
+      signal.throwIfAborted();
+      const response = await fetch(url, { headers: { Accept: "application/json" }, signal });
+      if (response.ok) return await response.json();
+      const error = new Error(`Failed to query markets: ${response.status}`);
+      if (response.status !== 503) throw error;
+      // Count the initial request against the retry budget, including time spent in flight.
+      const remaining = CATALOGUE_RETRY_LIMIT_MS - (Date.now() - started);
+      if (remaining <= 0) throw error;
+      timer ??= setTimeout(() => deadline.abort(error), remaining);
+
+      const problem = await response.json().catch(() => null);
+      if (
+        problem?.type !== "/errors/market-latest-trades-unavailable" &&
+        problem?.type !== "/errors/market-catalogue-unavailable"
+      )
+        throw error;
+
+      const delay = catalogueRetryDelay(response.headers.get("Retry-After"), backoff);
+      await waitForCatalogueRetry(delay, signal);
+      backoff = Math.min(7_000, backoff * 2);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Fetch a page of markets from the matching-engine catalogue API
  * (`GET /api/v1/markets/query`). The frontend trust contract (ADR-009) is:
@@ -462,13 +524,7 @@ export async function getMarkets(params: GetMarketsParams = {}): Promise<GetMark
     search: params.search?.trim(),
   });
   const url = `/api/v1/markets/query${query}`;
-  const response = await fetch(url, {
-    headers: { Accept: "application/json" },
-  });
-  if (!response.ok) {
-    throw new Error(`Failed to query markets: ${response.status}`);
-  }
-  const body: MarketCatalogueResponse = await response.json();
+  const body = await readCatalogue(url, params.signal);
   // Older servers ignore unknown query parameters. Never attribute their entire page to an oracle.
   const entries = body.markets ?? [];
   const markets = (

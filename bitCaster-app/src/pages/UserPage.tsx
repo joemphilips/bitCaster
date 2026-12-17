@@ -496,8 +496,9 @@ function marketStateLabel(market: Market, t: (key: string) => string): string {
 function ProfileMarkets({ pubkey, role }: { pubkey: string; role: "oracle" | "creator" }) {
   const { t } = useTranslation();
   const oracle = role === "oracle";
-  const markets = useAbortableLoad(`${role} ${pubkey}`, async () => {
+  const markets = useAbortableLoad(`${role} ${pubkey}`, async (signal) => {
     const page = await getMarkets({
+      signal,
       ...(oracle ? { oraclePubkey: pubkey } : { creatorPubkey: pubkey }),
       state: "All",
       sort: "new",
