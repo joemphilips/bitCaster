@@ -46,6 +46,8 @@ import type {
   PortfolioHoldingsReads,
 } from "@/types/portfolio";
 import { amountToNumber } from "@bitcaster/client-sdk/proofSelection";
+import type { ActivityStatus } from "@bitcaster/client-sdk/activityLog";
+import { assertNever } from "@/lib/enumDiscipline";
 import { deriveDurableCustodyScopeId } from "@bitcaster/client-sdk/durableCustody";
 import {
   classifyHeldPosition,
@@ -75,6 +77,18 @@ import type {
   WalletRecoveryHoldingsRead,
   WalletRecoveryTag,
 } from "@bitcaster/client-sdk/walletRecoveryStatus";
+
+function isPendingActivity(status: ActivityStatus): boolean {
+  switch (status) {
+    case "pending":
+      return true;
+    case "completed":
+    case "Failed":
+      return false;
+    default:
+      return assertNever(status);
+  }
+}
 
 // All mounts in this tab share the same Portfolio and range history permits.
 export const portfolioReadBudget = new PortfolioReadBudget();
@@ -664,7 +678,8 @@ export function usePortfolioState(): PortfolioState & {
       (item) => item.walletId === walletId,
     );
     // Undated withdrawals stay visible at the top while pending.
-    const pending = (item: ActivityDisplayItem) => Number(!item.date && item.status === "pending");
+    const pending = (item: ActivityDisplayItem) =>
+      Number(!item.date && isPendingActivity(item.status));
     return items.sort((a, b) => pending(b) - pending(a) || b.date.localeCompare(a.date));
   }, [activityItems, onchain, walletId]);
   // The portfolio read is a signed engine read. Without a connected signer,

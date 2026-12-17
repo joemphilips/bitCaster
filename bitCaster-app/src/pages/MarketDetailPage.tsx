@@ -1863,7 +1863,8 @@ export function MarketDetailPage() {
         expectedRouteId: routeId,
       });
       // A closed market join also repeats the status after sending empty depth.
-      const alreadyClosed = market?.state === "closed" && status.state === "closed";
+      const alreadyClosed =
+        isEngineMarketClosed(market?.state) && isEngineMarketClosed(status.state);
       loadMarket({ showLoading: false, refreshBooks: alreadyClosed ? undefined : "all" });
     },
     [isCurrentRoute, loadMarket, market?.id, market?.state],
