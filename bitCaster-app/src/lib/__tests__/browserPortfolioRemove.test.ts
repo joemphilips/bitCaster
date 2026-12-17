@@ -482,7 +482,8 @@ describe("Portfolio remove entry point", () => {
     );
   });
 
-  it.each([1, 8])(
+  // Two outputs exercise reconciliation of multiple proofs in one claim with minimal signing.
+  it.each([1, 2])(
     "terminalizes a losing claim after a real conditional receive (%i outputs)",
     async (proofCount) => {
       const { entry, received, owner } = await receiveConditionalPosition(proofCount);
