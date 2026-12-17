@@ -505,6 +505,7 @@ function ProfileMarkets({ pubkey, role }: { pubkey: string; role: "oracle" | "cr
     });
     return page.markets;
   });
+  if (oracle && (markets.status !== "ready" || markets.value.length === 0)) return null;
   return (
     <ProfileSection
       id={`profile-${role}-markets-heading`}
@@ -512,18 +513,10 @@ function ProfileMarkets({ pubkey, role }: { pubkey: string; role: "oracle" | "cr
     >
       {markets.status === "loading" && <SectionMessage>{t("common.loading")}</SectionMessage>}
       {markets.status === "unavailable" && (
-        <SectionMessage>
-          {t(
-            oracle
-              ? "userProfile.oracleMarketsUnavailable"
-              : "userProfile.createdMarketsUnavailable",
-          )}
-        </SectionMessage>
+        <SectionMessage>{t("userProfile.createdMarketsUnavailable")}</SectionMessage>
       )}
       {markets.status === "ready" && markets.value.length === 0 && (
-        <SectionMessage>
-          {t(oracle ? "userProfile.noOracleMarkets" : "userProfile.noCreatedMarkets")}
-        </SectionMessage>
+        <SectionMessage>{t("userProfile.noCreatedMarkets")}</SectionMessage>
       )}
       {markets.status === "ready" && markets.value.length > 0 && (
         <ul className="mt-3 space-y-2">
@@ -551,7 +544,7 @@ function ProfileMarketLink({ market }: { market: Market }) {
       ) : (
         <div className="h-10 w-10 shrink-0 rounded-md bg-slate-200 dark:bg-slate-800" />
       )}
-      <span className="min-w-0 flex-1 truncate text-sm font-medium text-slate-900 dark:text-white">
+      <span className="line-clamp-2 min-w-0 flex-1 break-words text-sm font-medium text-slate-900 dark:text-white">
         {market.title}
       </span>
       <span className="shrink-0 text-xs text-slate-500 dark:text-slate-400">

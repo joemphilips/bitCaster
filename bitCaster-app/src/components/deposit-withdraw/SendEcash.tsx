@@ -98,7 +98,9 @@ export function SendEcash({
                   amountSats={requestPayment.amountMsat / 1000}
                   amountLabel={formatAmount(requestPayment.amountMsat, "sat")}
                 />
-                <span className="font-mono text-slate-300">{requestPayment.amountMsat} msat</span>
+                <span className="font-mono text-slate-300">
+                  {requestPayment.amountMsat.toLocaleString()} msat
+                </span>
                 {requestPayment.published && (
                   <p role="status" className="text-center text-amber-300">
                     {t("deposit.cashuRequest.published")}

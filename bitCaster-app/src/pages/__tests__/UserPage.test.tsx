@@ -255,7 +255,7 @@ describe("UserPage", () => {
       markets: params.oraclePubkey === pubkey && !params.creatorPubkey ? [market] : [],
     }));
     renderPage();
-    const oracles = screen.getByRole("region", { name: "Markets as oracle" });
+    const oracles = await screen.findByRole("region", { name: "Markets as oracle" });
     expect(
       await within(oracles).findByRole("link", { name: /Will the oracle publish/ }),
     ).toHaveAttribute("href", `/markets/${market.id}`);
@@ -263,6 +263,13 @@ describe("UserPage", () => {
       expect.objectContaining({ oraclePubkey: pubkey, state: "All" }),
     );
     expect(await screen.findByText("This user has not created a market.")).toBeInTheDocument();
+  });
+
+  it("hides the oracle section when the user has no oracle markets", async () => {
+    getMarkets.mockResolvedValue({ markets: [] });
+    renderPage();
+    await screen.findByText("This user has not created a market.");
+    expect(screen.queryByRole("region", { name: "Markets as oracle" })).toBeNull();
   });
 
   it("labels a created market as resolved only when its outcome is known", async () => {

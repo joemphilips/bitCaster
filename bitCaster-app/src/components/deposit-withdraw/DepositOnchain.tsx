@@ -96,7 +96,11 @@ export function DepositOnchain({ onchain }: { onchain: OnchainDepositView }) {
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#f7931a] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#e8850f]"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            {t("deposit.onchainDeposit.newAddress")}
+            {t(
+              status === "contention"
+                ? "deposit.onchainDeposit.tryAgain"
+                : "deposit.onchainDeposit.newAddress",
+            )}
           </button>
         </div>
       )}

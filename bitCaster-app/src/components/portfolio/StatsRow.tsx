@@ -21,14 +21,16 @@ function StatCard({
   label,
   value,
   loading,
+  className = "",
 }: {
   label: string;
   value: ReactNode;
   loading?: boolean;
+  className?: string;
 }) {
   const { t } = useTranslation();
   return (
-    <div className="flex-1 text-center py-3">
+    <div className={`flex-1 text-center py-3 border-slate-200 dark:border-slate-700 ${className}`}>
       <div className="flex items-center justify-center gap-2 text-lg font-bold font-mono text-slate-900 dark:text-white">
         {value}
         {loading && (
@@ -96,7 +98,7 @@ export function StatsRow({
       ? false
       : stats.positionsValueKnown;
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-slate-200 dark:divide-slate-700 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
+    <div className="grid grid-cols-2 sm:grid-cols-4 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
       <StatCard
         label={t("portfolio.totalValue")}
         loading={stats.totalValueLoading}
@@ -107,6 +109,7 @@ export function StatsRow({
         )}
       />
       <StatCard
+        className="border-l"
         label={t("portfolio.positionsValue")}
         loading={stats.positionsValueLoading}
         value={formatTotals(
@@ -116,16 +119,18 @@ export function StatsRow({
         )}
       />
       <StatCard
+        className="border-t sm:border-t-0 sm:border-l"
         label={t("portfolio.predictions")}
         value={
           zeroUnknown && stats.predictionsCount === 0 ? "—" : stats.predictionsCount.toString()
         }
       />
       <StatCard
+        className="border-l border-t sm:border-t-0"
         label={t("participationScore.name")}
         value={
           <>
-            {stats.score ?? "—"}
+            {stats.score?.toLocaleString() ?? "—"}
             <ParticipationScoreHelp />
           </>
         }

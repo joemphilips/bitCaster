@@ -760,7 +760,7 @@ function FokOrderPreviewSection({
     return (
       <div
         data-testid="fok-preview-nonfillable"
-        className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300"
+        className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300"
       >
         <p>
           {hintShares !== null

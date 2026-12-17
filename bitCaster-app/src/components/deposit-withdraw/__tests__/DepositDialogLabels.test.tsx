@@ -69,7 +69,7 @@ describe("deposit and withdrawal dialog labels", () => {
         onSendEcash={pay}
       />,
     );
-    expect(screen.getByText("1001 msat")).toBeVisible();
+    expect(screen.getByText("1,001 msat")).toBeVisible();
     expect(screen.getByText(MINT.url)).toBeVisible();
     expect(screen.queryByRole("button", { name: "1" })).toBeNull();
     expect(pay).not.toHaveBeenCalled();

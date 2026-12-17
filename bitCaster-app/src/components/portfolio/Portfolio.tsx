@@ -236,6 +236,11 @@ export function Portfolio(props: PortfolioProps) {
             onTimeRangeChange={props.onTimeRangeChange}
           />
         </div>
+        {props.monitoring?.stale && (
+          <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+            {t("portfolio.monitoringStale")}
+          </p>
+        )}
       </div>
 
       {/* Stats Row */}

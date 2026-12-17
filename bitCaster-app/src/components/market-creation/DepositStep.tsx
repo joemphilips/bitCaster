@@ -498,7 +498,13 @@ export function DepositStep({
       {deliveryProgress &&
         !(deliveryProgress === "credited" && fundingBusy) &&
         (deliveryProgress !== "credited" || presentation === "creation" || showCreditedNotice) && (
-          <p className="mb-4 rounded-lg border border-emerald-400/30 bg-emerald-500/10 p-3 text-sm text-emerald-100">
+          <p
+            className={`mb-4 rounded-lg border p-3 text-sm ${
+              error && deliveryProgress === "pending"
+                ? "border-slate-700 bg-slate-800 text-slate-300"
+                : "border-emerald-400/30 bg-emerald-500/10 text-emerald-100"
+            }`}
+          >
             {deliveryProgress === "credited"
               ? t("marketCreation.ammFundingComplete")
               : deliveryProgress === "received"

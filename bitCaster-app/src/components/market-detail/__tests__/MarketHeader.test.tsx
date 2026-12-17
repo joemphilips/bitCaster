@@ -333,7 +333,9 @@ describe("MarketHeader", () => {
 
     expect(screen.getByText("Oracle Nostr ID unavailable")).toBeInTheDocument();
     expect(
-      screen.getByText("Without the oracle key, you cannot verify the outcome signature here."),
+      screen.getByText(
+        "Without the oracle Nostr ID, you cannot verify the outcome signature here.",
+      ),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Copy oracle Nostr ID" })).not.toBeInTheDocument();
   });

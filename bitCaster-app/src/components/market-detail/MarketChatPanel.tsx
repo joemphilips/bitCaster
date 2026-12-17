@@ -502,6 +502,7 @@ function SuperChatRow({
         compact
         userId={comment.authorPubkey}
         fallbackName={commentAuthorFallbackName(comment.authorPubkey)}
+        wrapBadge
         badge={
           <>
             <SuperChatAmount look={look} />

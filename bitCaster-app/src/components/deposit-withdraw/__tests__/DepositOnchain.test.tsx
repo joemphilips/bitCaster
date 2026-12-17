@@ -47,6 +47,15 @@ afterEach(async () => {
 });
 
 describe("on-chain deposit view", () => {
+  it("offers to try again when another tab owns the wallet", async () => {
+    const h = harness();
+    await h.settle();
+    await h.selectOnchain();
+    await h.rejectOpen(new Error("custody scope is already owned"));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(h.calls.open).toEqual([MINT.url, MINT.url]);
+  });
+
   it("shows the wallet recovery status without requesting another address", async () => {
     const h = harness();
     await h.settle();

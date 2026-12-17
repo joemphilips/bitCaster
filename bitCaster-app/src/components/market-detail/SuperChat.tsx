@@ -90,7 +90,7 @@ const DIRECTION_BADGE: Record<SuperChatDirection, { icon: typeof TrendingUp; cla
   };
 
 /**
- * "Bought" or "Sold" and the traded token, at the right end of the author line.
+ * "Bought" or "Sold" and the traded token, right-aligned below the author if needed.
  * A comment with no known order side shows no badge.
  */
 export function SuperChatDirectionBadge({ look }: { look: SuperChatLook }) {
@@ -112,8 +112,7 @@ export function SuperChatDirectionBadge({ look }: { look: SuperChatLook }) {
     <span
       data-testid="super-chat-direction"
       data-direction={look.direction}
-      // The author name truncates first. A long outcome name truncates at 60% of the line.
-      className={`ml-auto inline-flex max-w-[60%] shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-semibold leading-5 ${className}`}
+      className={`ml-auto inline-flex min-w-0 max-w-full items-center gap-1 rounded-full px-2 text-[11px] font-semibold leading-5 ${className}`}
     >
       <Icon aria-hidden="true" className="h-3 w-3 shrink-0" />
       <span className="min-w-0 truncate">{text}</span>

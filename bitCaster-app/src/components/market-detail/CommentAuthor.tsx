@@ -13,6 +13,8 @@ interface CommentAuthorProps {
   compact?: boolean;
   /** Shown after the name, for example a badge or an amount. */
   badge?: ReactNode;
+  /** Let a trade badge move below the author when space is limited. */
+  wrapBadge?: boolean;
   /** Shown below the name. */
   children?: ReactNode;
   className?: string;
@@ -27,6 +29,7 @@ export function CommentAuthor({
   fallbackName,
   compact = false,
   badge,
+  wrapBadge = false,
   children,
   className = "",
 }: CommentAuthorProps) {
@@ -43,6 +46,7 @@ export function CommentAuthor({
   const name = profile?.displayName.trim() || fallbackName;
   const npub = useMemo(() => commentAuthorNpub(userId), [userId]);
   const size = compact ? "w-6 h-6" : "w-8 h-8";
+  const nameWidth = wrapBadge ? "min-w-[6ch] max-w-full" : "min-w-0";
   const avatar = npub ? (
     <DefaultProfileIcon
       pubkey={userId}
@@ -84,13 +88,13 @@ export function CommentAuthor({
         avatar
       )}
       <div className="flex-1 min-w-0">
-        <div className="flex min-w-0 items-center gap-1">
+        <div className={`flex min-w-0 items-center gap-1 ${wrapBadge ? "flex-wrap" : ""}`}>
           {npub ? (
-            <Link to={`/user/${npub}`} className="min-w-0 hover:underline">
+            <Link to={`/user/${npub}`} className={`${nameWidth} hover:underline`}>
               {nameLabel}
             </Link>
           ) : (
-            <div className="min-w-0">{nameLabel}</div>
+            <div className={nameWidth}>{nameLabel}</div>
           )}
           {npub && !compact && (
             // The negative margin keeps the name line height.

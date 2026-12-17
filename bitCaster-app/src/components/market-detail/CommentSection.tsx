@@ -70,6 +70,7 @@ function CommentRow({
       <CommentAuthor
         userId={comment.userId}
         fallbackName={comment.userDisplayName}
+        wrapBadge={look.direction !== null || look.amountSubunits !== null}
         badge={
           <>
             <SuperChatAmount look={look} />

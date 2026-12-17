@@ -486,7 +486,8 @@ describe("Portfolio", () => {
     });
 
     it("renders stats row", () => {
-      renderPortfolio();
+      renderPortfolio({ stats: { ...mockStats, score: 1250 } });
+      expect(screen.getByText("1,250")).toBeVisible();
       expect(screen.getByText("Positions Value")).toBeInTheDocument();
       expect(screen.getByText("Total Value")).toBeInTheDocument();
       expect(screen.getByText("Predictions")).toBeInTheDocument();
@@ -531,7 +532,7 @@ describe("Portfolio", () => {
 
   describe("Monitoring status", () => {
     it.each([null, "unavailable"] as const)(
-      "omits stale and retained estimate notes: %s",
+      "shows one stale notice without a retained estimate note: %s",
       (error) => {
         renderPortfolio({
           stats: { ...mockStats, totalValueLoading: error === null },
@@ -551,7 +552,8 @@ describe("Portfolio", () => {
           },
         });
         const notice = screen.getByRole("status", { name: "" });
-        expect(notice).not.toHaveTextContent(/last successful|out of date/);
+        expect(screen.getByText("Portfolio data may be out of date.")).toBeVisible();
+        expect(notice).not.toHaveTextContent(/last successful/);
         if (error) expect(notice).not.toHaveTextContent("Loading…");
         else expect(notice).toHaveTextContent("Loading…");
         expect(notice).not.toHaveTextContent("only the wallet data in this browser");
@@ -647,7 +649,7 @@ describe("Portfolio", () => {
     it.each([
       ["complete", false, false, false, null],
       ["building", true, false, false, null],
-      ["stale", false, true, false, null],
+      ["stale", false, true, false, "Portfolio data may be out of date."],
       ["incomplete", false, false, true, "Some portfolio records are missing."],
     ] as const)(
       "distinguishes %s data from missing price estimates",
@@ -679,7 +681,7 @@ describe("Portfolio", () => {
 
         const status = screen.getByRole("status");
         expect(status).toHaveTextContent("One position has no price estimate yet.");
-        if (notice) expect(status).toHaveTextContent(notice);
+        if (notice) expect(screen.getByText(notice, { exact: false })).toBeVisible();
         expect(status).not.toHaveTextContent("Updating");
         expect(screen.getByText("Unpriced position")).toBeInTheDocument();
         expect(
