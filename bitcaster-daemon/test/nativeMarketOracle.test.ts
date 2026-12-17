@@ -680,8 +680,9 @@ test(
       const result = await publishNativeMarketOutcome(ports, conditionId, 'Yes')
       assert.ok(result.record.engineEvidence)
       assert.equal(nativeOraclePublicationRpcResult(result).result, 'Closed')
-      // Two shared artifact checks. The mint record is verified by the SDK, not the helper.
-      assert.equal(verifications, 2)
+      // One shared artifact check: a fresh preparation is not verified again after its exact save.
+      // The mint record is verified by the SDK, not the helper.
+      assert.equal(verifications, 1)
     })
   },
 )
