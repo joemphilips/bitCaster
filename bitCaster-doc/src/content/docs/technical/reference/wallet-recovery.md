@@ -31,6 +31,9 @@ Settings does. **Later**, or a close of the dialog, keeps the "needs backup"
 state. After either choice, this browser does not show the dialog of that
 secret again. A confirmation does not prove that you made an external backup.
 
+In Settings, view or copy the secret first. Select **I wrote it down** to confirm a written backup.
+Closing without confirmation leaves the backup state unchanged.
+
 The app shows no other backup reminder. Top-up and deposit screens show none.
 Settings, then Cashu, shows a warning while the recovery phrase is in the
 "needs backup" state. Logout still warns about a key without a backup. An
@@ -68,6 +71,7 @@ restore the copy and spend your funds.
 ### Save a backup
 
 You need a wallet, user verification, and the WebAuthn `prf` extension.
+Only one tab can start passkey setup at a time. Finish any pending setup first.
 Select **Also save with passkey** in either backup dialog.
 You can also select **Back up with passkey** under Cashu or Nostr in Settings.
 Normally, the app creates the passkey and saves the backup in one step.
@@ -109,6 +113,8 @@ details agree with your records.
 The app restores only missing secrets. If a key or phrase in the backup
 differs from its value on the device, the app refuses the entire restore.
 The paired public key and any active signer must match the backup, including for NIP-07.
+A NIP-07 extension counts as an active signer only if it supplied its key during this page load.
+At confirmation, that extension must return the same key again.
 
 When the app restores the phrase, it starts the same
 [wallet recovery](#open-your-wallet-in-a-new-browser) as when you enter
@@ -391,7 +397,9 @@ and you can remove it again.
 
 ## Remove an account
 
-Finish all orders, payments and passkey setup. In Settings, select **Remove account from this browser**.
+Finish all payments and passkey setup. Finish any orders that can still move funds.
+An order does not block removal if the wallet applied the result and only the engine acknowledgement remains.
+In Settings, select **Remove account from this browser**.
 This deletes the local key, seed, wallet data and passkey records. Remote backups remain.
 If either local secret has no written copy or verified passkey backup, removal requires explicit confirmation.
 You can lose access to your funds.

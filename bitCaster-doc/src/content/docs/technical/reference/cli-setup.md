@@ -13,15 +13,16 @@ you add funds.
 
 ## What the agent can do
 
-The CLI is an application interface for scripts and trading AI agents. It provides the operations of
-the web app. Tell the agent to run
+The CLI is an application interface for scripts and trading AI agents. Tell the agent to run
 `bitcaster-cli --help` and `bitcaster-cli <command> --help` to find the available commands and
-options. The command groups include `market`, `order`, `wallet`, `score`, `mint`, `relay`, `signer`,
+options. The command groups include `account`, `market`, `order`, `wallet`, `score`, `mint`, `relay`, `signer`,
 `config`, and `daemon`.
 
 The CLI sends long-running wallet work to `bitcaster-daemon`. The daemon is a local process that
 holds the wallet and its saved operations. The CLI starts the daemon when a command needs it. Keep
 the daemon running while an order, a payment, or a market creation is in progress.
+The CLI waits up to 60 seconds for the daemon to answer with matching settings.
+Check `result.state` in `bitcaster-cli health`. Even with `"ok": true`, `order-hub-start-failed` means the order hub failed to start.
 
 ## Set up the CLI
 
@@ -179,10 +180,13 @@ It contains `"ok": false`, `code`, and `error`.
 `engine-response-invalid` means the CLI could not decode the response. Other failures without a
 specific code use `cli-error`. The usual exit code is 1. A usage error (`cli-usage`) exits with code 2.
 A validation error (`cli-input`) exits with code 3. Warnings and progress messages go to standard error.
+If a funds command has extra positional arguments, the CLI stops before execution with `cli-usage` and exit code 2.
 `market watch`, `market chat follow`, and `wallet watch`
 print one JSON object on each line. A few setup commands, such as `daemon init`, print plain text.
 
 `order-submission-unconfirmed` means the request may have reached the engine, so do not resend the order.
+An interrupted submission stream can produce this code.
+If you stop waiting with Ctrl+C, the CLI reports the same code and exits with code 130.
 During recovery, the daemon only reads the order, and `order list` shows it when the daemon finds it.
 
 `order-preparation-incomplete` means the daemon did not send the order.
@@ -230,6 +234,12 @@ them. These commands can stop with this code: `wallet send`, `wallet pay quote`,
 `wallet pay execute`, `market fund`, `score buy`, the Score top-up of `order submit`, `wallet split`,
 and `wallet consolidate`. A command that the recorded proofs can pay does not stop.
 
+New ecash sends and payments through the mint can use at most 128 input proofs.
+The estimated custody record must also fit in 64 KiB.
+`wallet-operation-too-large` means the wallet sent nothing.
+Use a smaller amount. For a fixed amount, combine proofs first.
+Send part of your balance as ecash to yourself. Receive it in the same wallet.
+
 ## Split and consolidate positions
 
 `wallet split <condition-id> <amount-sats>` turns regular funds into the given amount of each
@@ -274,6 +284,9 @@ With `--dry-run --all`, the CLI shows one plan per condition.
   It spends no regular funds.
 
 The CLI prints one JSON response per market ID. Check `ok`. A refusal includes `code` and `error`.
+Check each response even if the exit code is 0.
+`ctf-consolidation-no-gain` can return `"ok": false` with exit code 0.
+With `--all`, the same applies to `market-not-pending`.
 If no inputs match, `result.status` is `skipped`. Check `result.reason`.
 
 Use `bitcaster-cli --dry-run wallet consolidate <market-id>` with a running daemon.

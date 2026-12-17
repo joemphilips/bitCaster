@@ -34,6 +34,8 @@ For a new payment, the app and CLI compare the requested gross amount with
 gives the cap in msat. If the gross amount exceeds the cap, the wallet
 prepares no proofs. The check excludes sender fees and does not deduct
 receive fees. If the cap is unavailable, the payment can proceed.
+If the gross amount exceeds the cap, `market fund begin` returns `market-funding-refused`.
+`result` contains `conditionId`, `requestedAmountMsat` and `botFundingCapMsat`.
 
 The check reserves no capacity. The server checks the net amount after
 receive fees together with existing commitments. If the server refuses a

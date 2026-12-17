@@ -46,9 +46,18 @@ portfolio total are unavailable, not zero. The app reports missing prices
 separately from data that is still updating. Missing historical prices can
 make the chart unavailable without hiding a valid current estimate.
 
+Portfolio shows the Participation Score balance or `—` if the balance is unavailable.
+Portfolio shows the latest monitoring response. If the data is stale, one muted line reads “Portfolio data may be out of date.”
+If monitoring fails while Portfolio shows an earlier response, “Portfolio monitoring is unavailable.” replaces that line.
+
 Portfolio reads these estimates and the value chart with a signed request.
 Without a Nostr login, Portfolio sends no such request. It shows only the
 wallet data in this browser and tells you to log in to see the values.
+
+Activity shows each completed on-chain deposit credit separately.
+For on-chain withdrawals, it shows `pending`, `completed` or `Failed`.
+The withdrawal amount excludes fees and change.
+Activity records each credited Score purchase as a separate `score_purchase` entry with status `completed`.
 
 ## Log in
 
@@ -115,6 +124,7 @@ Enable Web Push separately in each browser while logged in. The app does not ask
 It offers Web Push once per account in that browser after you bookmark a market or follow a user.
 You can also enable it in Settings. The app requests browser permission only when you opt in.
 A previous browser permission for local alerts does not subscribe you.
+Browser permission alone does not turn on Web Push. **Notifications in this browser** is on only when the browser allows notifications and this browser has a registration for the current account.
 If the browser blocks notifications, change the permission in the browser settings.
 
 On iOS, Web Push requires the installed app. Use **Share** → **Add to Home Screen**.
@@ -123,6 +133,11 @@ offers installation. The standalone app hides install guidance.
 
 Delivery can be late or fail. The bell checks for recent notices even without Web Push.
 It can still show saved `market_closed` notices. The app no longer adds them.
+
+The Web Push JSON payload must specify `kind` (`resolved` or `created`) and a `conditionId` of 64 lowercase hexadecimal digits.
+`noticeId` must equal `{conditionId}-{kind}`. Otherwise the app shows a generic notice.
+The app shows `title` only with `outcome` for `resolved` or `creatorName` for `created`.
+It limits each text field to 100 characters on one line. If either text is missing, it omits both.
 The link in a push notice points to `/markets/{conditionId}`. An invalid notice opens the home page.
 The service worker displays the notice without accessing your wallet.
 
@@ -144,6 +159,7 @@ address, endpoint, time and message size. Web Push encrypts the message content.
 Settings can stop delivery to this browser or all browsers. Explicit logout or account
 removal asks the engine to end this browser's registration and unsubscribes the browser.
 Other browsers keep their registrations. A notice already in transit can still appear.
+Logout clears account notices from the bell. Wallet notices remain.
 Losing access to the signing extension does not end the registration.
 
 ## Trade comments
@@ -163,12 +179,14 @@ that amount, the largest first. The chat is directly below **Trade**. See
 
 Select the oracle in the market header to open its profile page. The page
 gets the banner, name, description and follow count from the selected
-Nostr relays. It gets the picture from bitCaster. Then it lists the
-markets created by this user, and after them the latest notes. A NIP-05
+Nostr relays. It gets the picture from bitCaster.
+The creator and the oracle can have different Nostr IDs.
+The page shows the list of markets where this user is the oracle only when the list has entries.
+It then lists markets this user created and the latest notes. A NIP-05
 address appears only when its domain confirms that the address belongs to
 this key.
 
-**Contact on Nostr** is a NIP-21 `nostr:` link to the npub of the user. A
+**Contact on Nostr** is a NIP-21 `nostr:` link to the user's Nostr ID. A
 Nostr app on your device opens the profile. If no app opens it, copy the
 Nostr ID with the copy control beside the ID.
 

@@ -29,9 +29,9 @@ In essence, you write the question, name the possible outcomes, and describe how
 
 ### Be the oracle
 
-The oracle is the referee who announces what actually happened. **Whoever creates a market is its oracle.**
+The oracle is the referee who announces what actually happened. **The market creator can also be its oracle.**
 
-The risk that an oracle lies is an old one, known as the **oracle problem**, and nobody has solved it completely. On bitCaster the oracle is the market's creator and can never be changed afterwards. The oracle's key is tied to that person's identity on the web, so what keeps them honest is plain reputation.
+The risk that an oracle lies is an old one, known as the **oracle problem**, and nobody has solved it completely. On bitCaster the oracle cannot change after market creation. The oracle's key is tied to that person's identity on the web, so what keeps them honest is plain reputation.
 
 That is why you should check for yourself, before you trade, whether a market's oracle deserves your trust.
 

@@ -121,6 +121,9 @@ CLI は、値を設定している最も上の層の値を使います。層は�
 エンジンとミントの URL には、表示可能な ASCII 文字だけを使えます。空白や、ホストの前の
 ユーザー名とパスワードは使えません。
 
+トークンのインポート時、デーモンはキーセットの取得先としてリダイレクトと非公開のミントアドレスを拒否します。
+設定済みのミントがループバックの HTTP URL を使う場合だけ、ループバックアドレスを許可します。
+
 `bitcaster-cli config set` は `config.json` だけに書き込みます。設定のオプションを
 指定してください。例: `bitcaster-cli config set --engine-url <url>`。
 `config set --asset-monitoring enabled` または `disabled` も
@@ -422,6 +425,7 @@ JSON レスポンスは次の形式です。
 一部を回収した場合、完了金額は受取人が使用した元本だけです。
 回収手数料はこの金額に含めません。自分の資金の回収では入金項目を作りません。
 ボットへの資金提供と Score の送金は、この出金履歴の対象外です。
+アクティビティには、反映済みの Score 購入を 1 件ずつ `score_purchase` として記録します。状態は `completed` です。
 復旧では同じ操作の識別子を再利用します。再試行で項目は増えません。
 
 「請求の払戻金を復元」は、新たにウォレットへ反映した払戻金の proof だけを表示します。
@@ -579,7 +583,7 @@ Bitcoin アドレスまたは BIP21 の `bitcoin:` URI を使ってください�
 `state` が `pending` の間、ウォレットは ecash を確保したままにします。同じ出金を再実行しないでください。
 デーモンは再起動後も、同じ出金の見積もりを自動で確認します。
 ブロードキャスト後は、状態の確認時に `outpoint` が返ることがあります。これはトランザクション ID と出力番号（`txid:vout`）を示します。
-支払いが確定するのは `paid` の場合だけです。`state` が `unpaid` になると、ウォレットは ecash の確保を解除します。
+支払いが確定するのは `paid` の場合だけです。`unpaid` は支払いが行われなかったことを示します。ウォレットは未使用の入力を解放し、使用済みの入力を削除済みです。
 
 ### 支払いリクエストで受け取る
 
@@ -592,6 +596,7 @@ Bitcoin アドレスまたは BIP21 の `bitcoin:` URI を使ってください�
 未完了の受取記録には `wallet request recover <request-id>` を使います。
 監視を停止しても、リクエストや受信処理は取り消しません。
 受け取りの手順は[入金・出金・ミント手数料](/ja/technical/reference/payments/)を参照してください。
+支払いには [`wallet request pay`](/ja/technical/reference/payments/#cashu-の支払いリクエストに支払う) を使います。
 
 ### ウォレットなしで注文を見積もる
 
@@ -696,6 +701,8 @@ bitcaster-cli market fund begin <condition-id> --amount-msat 8000 --max-wallet-d
 `grossFundingMsat` は、受取側の受取手数料を差し引く前の送金額です。
 `totalWalletDebitMsat` は、ウォレットの準備手数料を含む支払総額です。
 `netFundingMsat` は、送金額から受取手数料の見積額を差し引いた資金提供額です。
+送金額が上限を超えると、`market fund begin` は `market-funding-refused` を返します。
+`result` には `conditionId`、`requestedAmountMsat`、`botFundingCapMsat` が含まれます。
 見積もりを確認してから、支払総額の上限を指定してください。
 ウォレットは、新しい支払いを準備する前にこの上限を再確認します。
 `begin` は、実行するたびに新しい支払いを要求します。
@@ -855,6 +862,9 @@ bitcaster-cli wallet remove --preview-file "$preview_file" --acknowledge-loss
 
 #### ブックマーク、フォロー、設定
 
+一括追加を含め、ブックマークの各 `conditionId` には 1 ～ 128 桁の 16 進数を使います。
+パスの値または本文が無効な場合は `400`（`account-invalid-request`）を返し、何も変更しません。
+未登録のマーケットへのブックマークの `PUT` は、自動追加の場合も `404`（`account-market-not-found`）を返すことがあります。
 ブックマークとフォローの変更は冪等です。これらの `PUT` と `DELETE` ではボディを空にします。
 
 | 署名付きリクエスト | 動作 |
@@ -899,6 +909,8 @@ bitcaster-cli wallet remove --preview-file "$preview_file" --acknowledge-loss
 `creatorPubkey` は `created` の場合は作成者の公開鍵、`resolved` の場合は null です。
 この読み取りと [Web Push](/ja/technical/reference/web-app/#ブックマークフォローweb-push) の重複は
 `noticeId`（`{conditionId}-resolved` または `{conditionId}-created`）で判別します。
+Web Push のペイロードには `noticeId`、`kind` と小文字の 16 進数 64 桁の `conditionId` を使います。
+任意のテキストは `title` と、`resolved` なら `outcome`、`created` なら `creatorName` の組み合わせです。
 
 #### 競合とリクエストの制限
 

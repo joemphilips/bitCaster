@@ -125,6 +125,9 @@ market creation needs an https or loopback engine URL that you trust.
 An engine or mint URL can contain only printable ASCII characters. It cannot
 contain a space or a user name and password before the host.
 
+During token import, the daemon rejects redirects and nonpublic mint addresses for keyset lookups.
+It allows loopback addresses only if the configured mint uses a loopback HTTP URL.
+
 `bitcaster-cli config set` writes only `config.json`. Give it the setting
 options, for example `bitcaster-cli config set --engine-url <url>`.
 `config set --asset-monitoring enabled` or `disabled` also sets
@@ -426,6 +429,7 @@ After a partial reclaim, the completed amount is only the principal the
 recipient spent. Reclaim fees do not increase that amount. Reclaiming your own
 funds does not create a deposit entry. Bot funding and Score transfers are
 excluded from these withdrawal rows.
+Activity records each credited Score purchase as a separate `score_purchase` entry with status `completed`.
 Recovery reuses the same source identity. A retry does not add another entry.
 
 `Claim payout recovered` reports only newly credited payout proofs.
@@ -575,7 +579,7 @@ Save `operationId`. Use `wallet pay status` to read the local record.
 While `state` is `pending`, the wallet keeps the ecash in reserve. Do not repeat the withdrawal.
 After a restart, the daemon checks the same melt quote automatically.
 After broadcast, the status can include `outpoint`. It gives the transaction ID and the output index (`txid:vout`).
-Only `paid` confirms payment. If `state` is `unpaid`, the wallet releases the ecash.
+Only `paid` confirms payment. `unpaid` means that the payment did not occur. The wallet released the unspent inputs and removed any spent inputs.
 
 ### Receive payment requests
 
@@ -588,6 +592,7 @@ Only `credited` confirms wallet credit. `pending` does not.
 Use `wallet request recover <request-id>` for the same incomplete receipt.
 Stopping the watch does not cancel the request or receiver.
 See [Deposits, withdrawals, and mint fees](/technical/reference/payments/) for the receive workflow.
+To pay a request, use [`wallet request pay`](/technical/reference/payments/#pay-a-cashu-request).
 
 ### Order estimates without a wallet
 
@@ -691,6 +696,8 @@ The quote does not reserve funds or send a payment.
 `grossFundingMsat` is the amount sent before the recipient's receive fee.
 `totalWalletDebitMsat` includes the wallet's preparation fee.
 `netFundingMsat` subtracts the estimated recipient receive fee from gross funding.
+If the gross amount exceeds the cap, `market fund begin` returns `market-funding-refused`.
+`result` contains `conditionId`, `requestedAmountMsat` and `botFundingCapMsat`.
 Choose the maximum wallet debit after checking the quote.
 The wallet checks that limit again before it prepares a new payment.
 Each `begin` command requests a new payment. Funding is a subsidy, not a deposit
@@ -852,6 +859,9 @@ Use 64 lowercase hex digits for `pubkey`. These two reads need no signature.
 
 #### Bookmarks, follows and settings
 
+Use 1 to 128 hexadecimal digits for each bookmark `conditionId`, including backfill entries.
+An invalid path value or body returns `400` (`account-invalid-request`). Nothing changes.
+A bookmark `PUT` for an unregistered market can return `404` (`account-market-not-found`), including for automatic bookmarks.
 Bookmark and follow changes are idempotent. Send an empty body for their `PUT` and `DELETE` requests.
 
 | Signed request | Effect |
@@ -896,6 +906,8 @@ follows and notice settings. Each notice has `noticeId`, `kind`, `conditionId` a
 `creatorPubkey` identifies the creator for `created` and is null for `resolved`.
 Use `noticeId` (`{conditionId}-resolved` or `{conditionId}-created`) to identify duplicates across
 this read and [Web Push](/technical/reference/web-app/#bookmarks-follows-and-web-push).
+A Web Push payload uses `noticeId`, `kind` and a `conditionId` of 64 lowercase hexadecimal digits.
+The optional text fields are `title` and either `outcome` for `resolved` or `creatorName` for `created`.
 
 #### Conflicts and request limits
 

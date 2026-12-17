@@ -14,14 +14,15 @@ CLI は JSON を出力するため、エージェントは各結果を読み取�
 ## エージェントにできること
 
 CLI は、スクリプトや取引用 AI エージェントのためのアプリケーションインターフェースです。
-CLI は Web アプリの操作を提供します。
 利用できるコマンドとオプションは、エージェントに `bitcaster-cli --help` と `bitcaster-cli <command> --help` を実行させて確認してください。
-コマンドグループには `market`、`order`、`wallet`、`score`、`mint`、`relay`、`signer`、`config`、`daemon` があります。
+コマンドグループには `account`、`market`、`order`、`wallet`、`score`、`mint`、`relay`、`signer`、`config`、`daemon` があります。
 
 CLI は、時間のかかるウォレット処理を `bitcaster-daemon` に任せます。
 daemon は、ウォレットと保存された処理を保持するローカルプロセスです。
 コマンドが daemon を必要とするとき、CLI が daemon を起動します。
 注文、支払い、マーケット作成が進行中の間は、daemon を動かしたままにしてください。
+CLI は設定が一致するデーモンの応答を最大 60 秒待ちます。
+`bitcaster-cli health` の `result.state` を確認してください。`"ok": true` でも `order-hub-start-failed` は注文ハブの起動失敗を示します。
 
 ## CLI を準備する
 
@@ -184,10 +185,13 @@ daemon の結果は `{ "ok": true, "result": ... }` の形式です。
 `engine-unreachable` はリクエストの失敗、`engine-deadline` はタイムアウトまたは中断を示します。
 `engine-response-invalid` は応答を解読できなかったことを示します。固有のコードがない場合は `cli-error` を使います。
 使い方の誤り（`cli-usage`）では終了コード 2、入力の検証エラー（`cli-input`）では終了コード 3 で終了します。警告と進捗メッセージは標準エラー出力に出ます。
+資金を扱うコマンドに余分な位置引数があると、CLI は実行前に `cli-usage` を返し、終了コード 2 で終了します。
 `market watch`、`market chat follow`、`wallet watch` は、1 行に 1 つの JSON オブジェクトを出力します。
 `daemon init` など一部の準備用コマンドは、プレーンテキストを出力します。
 
 `order-submission-unconfirmed` の場合、注文リクエストがエンジンに届いた可能性があるため、注文を再送しないでください。
+注文送信のストリームが途切れた場合も、このコードが返ることがあります。
+Ctrl+C で待機を中止すると、CLI は同じコードを返し、終了コード 130 で終了します。
 回復時に daemon は注文の照会だけを行い、注文が見つかると `order list` に表示します。
 
 `order-preparation-incomplete` は、daemon が注文を送信しなかったことを示します。
@@ -234,6 +238,12 @@ daemon は、使える各 proof のカストディ記録を保持します。
 このコードで停止することがあるコマンドは、`wallet send`、`wallet pay quote`、`wallet pay execute`、`market fund`、`score buy`、`order submit` の Score 補充、`wallet split`、`wallet consolidate` です。
 記録のある proof で支払えるコマンドは停止しません。
 
+新規の ecash 送金とミント経由の支払いで使える入力プルーフは最大 128 個です。
+カストディ記録の推定サイズも 64 KiB 以内である必要があります。
+`wallet-operation-too-large` の場合、ウォレットは何も送信していません。
+金額を減らしてください。金額が固定なら、先にプルーフをまとめてください。
+残高の一部を ecash で自分に送り、同じウォレットで受け取ってください。
+
 ## ポジションを分割・統合する
 
 `wallet split <condition-id> <amount-sats>` は、通常の資金を、マーケットの各アウトカム集合の指定額に変えます。
@@ -276,6 +286,9 @@ daemon は、使える各 proof のカストディ記録を保持します。
   通常の資金は使いません。
 
 CLI はマーケット ID ごとに JSON 応答を 1 件出力します。`ok` を確認してください。拒否時の応答には `code` と `error` があります。
+終了コードが 0 でも、各応答を確認してください。
+`ctf-consolidation-no-gain` では、`"ok": false` でも終了コードが 0 になることがあります。
+`--all` の場合は `market-not-pending` も同様です。
 条件に合う入力がない場合、`result.status` は `skipped` です。`result.reason` を確認してください。
 
 daemon が稼働中に `bitcaster-cli --dry-run wallet consolidate <market-id>` を使います。
