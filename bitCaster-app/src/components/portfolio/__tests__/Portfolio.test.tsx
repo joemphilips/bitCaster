@@ -552,7 +552,9 @@ describe("Portfolio", () => {
           },
         });
         const notice = screen.getByRole("status", { name: "" });
-        expect(screen.getByText("Portfolio data may be out of date.")).toBeVisible();
+        // One message for one condition: the unavailable notice replaces the stale line.
+        if (error) expect(screen.queryByText("Portfolio data may be out of date.")).toBeNull();
+        else expect(screen.getByText("Portfolio data may be out of date.")).toBeVisible();
         expect(notice).not.toHaveTextContent(/last successful/);
         if (error) expect(notice).not.toHaveTextContent("Loading…");
         else expect(notice).toHaveTextContent("Loading…");

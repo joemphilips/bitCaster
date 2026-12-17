@@ -236,7 +236,8 @@ export function Portfolio(props: PortfolioProps) {
             onTimeRangeChange={props.onTimeRangeChange}
           />
         </div>
-        {props.monitoring?.stale && (
+        {/* The unavailable notice already says that the kept estimate can be old. */}
+        {props.monitoring?.stale && !props.monitoring.error && (
           <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
             {t("portfolio.monitoringStale")}
           </p>
