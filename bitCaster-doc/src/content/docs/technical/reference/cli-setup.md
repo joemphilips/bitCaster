@@ -226,6 +226,10 @@ refusal shows "mint request was refused (mint code 11001)", with the code and a 
 
 ## Funds that a command cannot spend
 
+During custody recovery, `score buy` returns `custody-recovery-pending`.
+Use `score status --fee-consent-file <file>` with the original quote to check the delivery.
+This command reads the status without starting a payment.
+
 The daemon keeps a custody record of each proof that it can spend. A proof without this record
 still counts in `wallet balance`, but no command spends it. When only such proofs could complete a
 command, the command stops before any effect with the code `custody-repair-required`. The `error`

@@ -368,6 +368,15 @@ test('standalone Score purchase binds consent and reuses authenticated recipient
     })
     remoteStatus = pendingRecipientStatus(submission)
 
+    // The pending delivery can itself block custody until the daemon observes credit.
+    const recovering = { ...deps, isCustodyReady: () => false }
+    const blocked = await dispatch({ method: 'score.buy', params: { consent } }, recovering)
+    assert.equal(blocked.code, 'custody-recovery-pending')
+    const status = await dispatch({ method: 'score.status', params: { consent } }, recovering)
+    assert.equal(status.ok, true)
+    assert.equal((status.result as { state: string }).state, 'pending')
+    assert.equal(deliverCalls, 1)
+
     const pendingRetry = await dispatch({ method: 'score.buy', params: { consent } }, deps)
     assert.equal(pendingRetry.ok, true)
     assert.equal((pendingRetry.result as { state: string }).state, 'pending')
@@ -398,7 +407,7 @@ test('standalone Score purchase binds consent and reuses authenticated recipient
       deps,
     )
     assert.equal(foreignContext.ok, false)
-    assert.equal(statusReads, 4)
+    assert.equal(statusReads, 5)
     assert.equal(deliverCalls, 2)
 
     const foreignMetadata = createParticipationScoreDeliveryMetadata({
@@ -423,7 +432,7 @@ test('standalone Score purchase binds consent and reuses authenticated recipient
     assert.equal(statusFailure.ok, false)
     assert.match(statusFailure.error ?? '', /no new payment was started/)
     assert.equal(deliverCalls, 2)
-    assert.equal(statusReads, 6)
+    assert.equal(statusReads, 7)
     assert.equal(scoreReads, 2)
   } finally {
     if (fence !== undefined) {

@@ -231,6 +231,10 @@ daemon はそれらの出力を返金として使いません。
 
 ## コマンドが使えない資金
 
+カストディの回復中、`score buy` は `custody-recovery-pending` を返します。
+元の見積もりファイルを指定して `score status --fee-consent-file <file>` で配送状況を確認できます。
+このコマンドは支払いを開始しません。
+
 daemon は、使える各 proof のカストディ記録を保持します。
 この記録のない proof も `wallet balance` には含まれますが、どのコマンドもその proof を使いません。
 そのような proof でしかコマンドを完了できない場合、コマンドは何も実行せずにコード `custody-repair-required` で停止します。

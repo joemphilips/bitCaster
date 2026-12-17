@@ -2677,7 +2677,6 @@ function requiresReadyCustody(method: DaemonCommand['method']): boolean {
     method === 'market.fund' ||
     method === 'score.quote' ||
     method === 'score.buy' ||
-    method === 'score.status' ||
     method === 'wallet.receive' ||
     method === 'wallet.request.create' ||
     method === 'wallet.send' ||
