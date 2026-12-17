@@ -10,7 +10,7 @@ import {
   mintDenominationPrivateKey,
 } from "../../../../bitcaster-client-sdk/test/support/mintDenominationKeys.ts";
 import Dexie from "dexie";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "@noble/curves/utils.js";
 import {
@@ -198,11 +198,15 @@ beforeEach(() => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  await closeDatabases();
+});
+
+async function closeDatabases() {
   for (const database of openDatabases.splice(0)) {
     database.close();
     await database.delete();
   }
-});
+}
 
 describe("browser CTF range order coordinator", () => {
   it.each(["source", "consolidation"] as const)(
@@ -5679,28 +5683,65 @@ describe("browser CTF range recovery backoff", () => {
     ]);
     await expectStuckPartialSell(fixture);
   });
+});
+
+describe("browser CTF range recovery backoff for engine results", () => {
+  // One locked proof. Submit the order and sign its result once, before any recovery.
+  const preparation = persistedPreparation(
+    "engine-result-backoff",
+    "FOK",
+    { price: 1, maxQuotePaymentSubunits: 1 },
+    { ...reviewedMintFacts(), maxInputs: 1 },
+  );
+  let result: SettlementCapabilityResultResponse;
+  let database: BitcasterDB;
+  const submitted = new Map<string, unknown[]>();
+
+  beforeAll(async () => {
+    const source = createDatabase();
+    try {
+      const coordinator = createCoordinator(source, sourceWallet(), engineMock(), {
+        now: () => 20_000,
+      });
+      await coordinator.prepareAndSubmit({
+        seed: SEED,
+        preparation,
+        candidates: [sourceProof(preparation.offerKeyset.id)],
+      });
+      const snapshot = await new BrowserDurableCustodyAdapter(source).readOperationSnapshot(
+        walletScope(),
+        custodyOperationId(preparation.operationId),
+      );
+      const operation = browserRangeOperationFromSnapshot(snapshot!.record, snapshot!.artifacts);
+      const { selection, signatures } = confirmedRangeRecovery(operation, preparation);
+      result = confirmedEngineResult(operation, selection, signatures);
+      for (const table of source.tables) {
+        const rows = await table.toArray();
+        if (rows.length) submitted.set(table.name, rows);
+      }
+    } finally {
+      await closeDatabases();
+    }
+  });
+
+  beforeEach(() => {
+    database = createDatabase([]);
+    database.on("populate", async (tx) => {
+      for (const [name, rows] of submitted) await tx.table(name).bulkAdd(rows);
+    });
+  });
+
   it("retries a retained result acknowledgement at once after the acknowledgement fails", async () => {
     const now = 20_000;
-    const database = createDatabase();
-    const preparation = persistedPreparation("retained-result-acknowledgement-retry");
-    let confirmed: ReturnType<typeof confirmedRangeRecovery> | undefined;
     let mintRecoveryCalls = 0;
     const engine = engineMock({
       acknowledgeFailureOnce: true,
-      result: () => {
-        if (confirmed === undefined) throw new Error("confirmed fixture was not initialized");
-        return confirmedEngineResult(
-          confirmed.operation,
-          confirmed.selection,
-          confirmed.signatures,
-        );
-      },
+      result: () => result,
     });
     const coordinator = createCoordinator(database, sourceWallet(), engine, {
       now: () => now,
       recoverySchedule: new BrowserCtfRangeRecoverySchedule({ random: () => 1 }),
-      createMintRecovery: (operation) => {
-        confirmed = confirmedRangeRecovery(operation, preparation);
+      createMintRecovery: () => {
         return {
           async loadUncertainRecoveryObservation() {
             mintRecoveryCalls += 1;
@@ -5708,11 +5749,6 @@ describe("browser CTF range recovery backoff", () => {
           },
         };
       },
-    });
-    await coordinator.prepareAndSubmit({
-      seed: SEED,
-      preparation,
-      candidates: [sourceProof(preparation.offerKeyset.id)],
     });
     const clientOrder = { seed: SEED, clientOrderId: preparation.request.clientOrderId };
 
@@ -5741,28 +5777,19 @@ describe("browser CTF range recovery backoff", () => {
   // So an absent result for a result that the wallet already applied means complete.
   it("completes an applied result that the engine deleted after its acknowledgement", async () => {
     const now = 20_000;
-    const database = createDatabase();
-    const preparation = persistedPreparation("collected-result-after-acknowledgement");
-    let confirmed: ReturnType<typeof confirmedRangeRecovery> | undefined;
     let collected = false;
     let mintRecoveryCalls = 0;
     const engine = engineMock({
       acknowledgeFailureOnce: true,
       result: () => {
         if (collected) return null;
-        if (confirmed === undefined) throw new Error("confirmed fixture was not initialized");
-        return confirmedEngineResult(
-          confirmed.operation,
-          confirmed.selection,
-          confirmed.signatures,
-        );
+        return result;
       },
     });
     const coordinator = createCoordinator(database, sourceWallet(), engine, {
       now: () => now,
       recoverySchedule: new BrowserCtfRangeRecoverySchedule({ random: () => 1 }),
-      createMintRecovery: (operation) => {
-        confirmed = confirmedRangeRecovery(operation, preparation);
+      createMintRecovery: () => {
         return {
           async loadUncertainRecoveryObservation() {
             mintRecoveryCalls += 1;
@@ -5770,11 +5797,6 @@ describe("browser CTF range recovery backoff", () => {
           },
         };
       },
-    });
-    await coordinator.prepareAndSubmit({
-      seed: SEED,
-      preparation,
-      candidates: [sourceProof(preparation.offerKeyset.id)],
     });
     const clientOrder = { seed: SEED, clientOrderId: preparation.request.clientOrderId };
 
@@ -5802,38 +5824,24 @@ describe("browser CTF range recovery backoff", () => {
   // An unreachable engine is not a deleted result, so the applied result stays pending.
   it("keeps an applied result pending while the engine result transport fails", async () => {
     const now = 20_000;
-    const database = createDatabase();
-    const preparation = persistedPreparation("applied-result-transport-failure");
-    let confirmed: ReturnType<typeof confirmedRangeRecovery> | undefined;
     let offline = false;
     const engine = engineMock({
       acknowledgeFailureOnce: true,
       result: () => {
         if (offline) throw new Error("engine result transport is offline");
-        if (confirmed === undefined) throw new Error("confirmed fixture was not initialized");
-        return confirmedEngineResult(
-          confirmed.operation,
-          confirmed.selection,
-          confirmed.signatures,
-        );
+        return result;
       },
     });
     const coordinator = createCoordinator(database, sourceWallet(), engine, {
       now: () => now,
       recoverySchedule: new BrowserCtfRangeRecoverySchedule({ random: () => 1 }),
-      createMintRecovery: (operation) => {
-        confirmed = confirmedRangeRecovery(operation, preparation);
+      createMintRecovery: () => {
         return {
           async loadUncertainRecoveryObservation() {
             throw new Error("unexpected uncertain recovery");
           },
         };
       },
-    });
-    await coordinator.prepareAndSubmit({
-      seed: SEED,
-      preparation,
-      candidates: [sourceProof(preparation.offerKeyset.id)],
     });
     const clientOrder = { seed: SEED, clientOrderId: preparation.request.clientOrderId };
     await coordinator.recoverClientOrder(clientOrder);
@@ -5851,41 +5859,26 @@ describe("browser CTF range recovery backoff", () => {
 
   it("applies a confirmed engine result while the mint backoff waits, without a mint request", async () => {
     let now = 20_000;
-    const database = createDatabase();
-    const preparation = persistedPreparation("engine-result-during-mint-backoff");
     const unspentAtMint = refundableRecovery(preparation);
-    let confirmed: ReturnType<typeof confirmedRangeRecovery> | undefined;
     let settled = false;
     let mintRecoveryCalls = 0;
     const engine = engineMock({
       result: () => {
         if (!settled) return null;
-        if (confirmed === undefined) throw new Error("confirmed fixture was not initialized");
-        return confirmedEngineResult(
-          confirmed.operation,
-          confirmed.selection,
-          confirmed.signatures,
-        );
+        return result;
       },
     });
     const coordinator = createCoordinator(database, sourceWallet(), engine, {
       now: () => now,
       recoverySchedule: new BrowserCtfRangeRecoverySchedule({ random: () => 1 }),
       createMintRecovery: (operation) => {
-        confirmed = confirmedRangeRecovery(operation, preparation);
-        const mint = unspentAtMint(operation);
         return {
           async loadUncertainRecoveryObservation(input) {
             mintRecoveryCalls += 1;
-            return mint.loadUncertainRecoveryObservation(input);
+            return unspentAtMint(operation).loadUncertainRecoveryObservation(input);
           },
         };
       },
-    });
-    await coordinator.prepareAndSubmit({
-      seed: SEED,
-      preparation,
-      candidates: [sourceProof(preparation.offerKeyset.id)],
     });
 
     // Before the settlement, the engine has no result and the mint reads every input UNSPENT.
@@ -6783,12 +6776,11 @@ function foundSettlingOrder(
     now,
     recoverySchedule: schedule,
     createMintRecovery: (operation) => {
-      confirmed = confirmedRangeRecovery(operation, preparation);
-      const mint = unspentAtMint(operation);
+      if (settled) confirmed = confirmedRangeRecovery(operation, preparation);
       return {
         async loadUncertainRecoveryObservation(input) {
           mintObservations += 1;
-          return mint.loadUncertainRecoveryObservation(input);
+          return unspentAtMint(operation).loadUncertainRecoveryObservation(input);
         },
       };
     },

@@ -2162,9 +2162,13 @@ describe("MarketDetailPage live market status", () => {
 
     const view = render(<MarketDetailPage />);
     await screen.findByRole("heading", { name: "Will it happen?" });
-    const oldHandler = mocks.fundingHandlers.find(
-      ({ conditionId }) => conditionId === initial.id,
-    )!.handler;
+    const oldHandler = await waitFor(() => {
+      const registration = mocks.fundingHandlers.find(
+        ({ conditionId }) => conditionId === initial.id,
+      );
+      expect(registration).toBeDefined();
+      return registration!.handler;
+    });
 
     mocks.routeParams.id = next.id;
     view.rerender(<MarketDetailPage />);
