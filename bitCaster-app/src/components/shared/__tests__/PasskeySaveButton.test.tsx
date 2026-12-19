@@ -1,5 +1,15 @@
 import "fake-indexeddb/auto";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render as renderInDom,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import type { ReactElement } from "react";
+import { MemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { getPublicKey, nip19 } from "nostr-tools";
@@ -29,6 +39,9 @@ import { setDevice as setRestoredDevice } from "@/test/passkeyRestoreFixture";
 import { installTestLockManager } from "@/test/webLocks";
 import type { SettingsState } from "@/types/settings";
 import { SecretBackupDialogs } from "../SecretBackupDialogs";
+
+// Settings links to the own user page, so each render needs a router.
+const render = (ui: ReactElement) => renderInDom(ui, { wrapper: MemoryRouter });
 
 const harness = vi.hoisted(() => ({ runtime: null as unknown }));
 vi.mock("@/lib/browserPasskeyRuntime", () => ({ browserPasskeyRuntime: () => harness.runtime }));

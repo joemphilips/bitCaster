@@ -672,6 +672,8 @@ describe("UserPage follow", () => {
     renderPage();
 
     expect(await screen.findByText("2 followers on bitCaster")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Contact on Nostr" })).toBeVisible();
+    expect(screen.queryByTestId("nostr-profile-edit")).toBeNull();
     const follow = await screen.findByRole("button", { name: "Follow" });
     await waitFor(() => expect(follow).toBeEnabled());
     await user.click(follow);
@@ -698,6 +700,9 @@ describe("UserPage follow", () => {
     renderPage();
 
     expect(await screen.findByText("4 followers on bitCaster")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Contact on Nostr" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Edit profile" })).toBeVisible();
+    expect(screen.queryByTestId("identity-profile")).toBeNull();
     expect(screen.queryByRole("button", { name: /^Follow/ })).not.toBeInTheDocument();
   });
 

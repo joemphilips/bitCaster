@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nip19 } from "nostr-tools";
 import { generateSecretKey } from "nostr-tools/pure";
 import { NDKPrivateKeySigner } from "@nostr-dev-kit/ndk";
+import { MemoryRouter } from "react-router";
+import { useSettingsStore } from "@/stores/settings";
 import { Settings } from "../Settings";
 import i18n from "@/i18n";
 import { getNdk } from "@/lib/nostr";
@@ -55,7 +57,7 @@ describe("Settings Nostr connection", () => {
     render(
       <Settings
         activeCategory="nostr"
-        onDisconnectNostr={disconnect}
+        onCancelExtension={disconnect}
         settings={settingsState({
           signerMode: "nip07",
           connectionStatus: "connecting",
@@ -427,41 +429,35 @@ describe("Settings wallet setup entry", () => {
   });
 });
 
-describe("Settings deferred profile editing", () => {
-  it("loads canonical fields only after Edit is selected", async () => {
-    const load = vi.fn().mockResolvedValue({
-      publicKey: "01".repeat(32),
-      fields: { name: "Canonical", about: "Description", picture: "" },
-    });
-    const save = vi.fn();
-    const settings = settingsState({ signerMode: "nip07", signerSource: "nip07" });
-    const view = render(
-      <Settings
-        activeCategory="general"
-        settings={settings}
-        onLoadNostrProfileEdit={load}
-        onSaveNostrProfileEdit={save}
-      />,
-    );
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(load).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("nostr-profile-editor")).not.toBeInTheDocument();
-    view.rerender(
-      <Settings
-        activeCategory="nostr"
-        settings={settings}
-        onLoadNostrProfileEdit={load}
-        onSaveNostrProfileEdit={save}
-      />,
-    );
-    expect(load).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    await waitFor(() => expect(screen.getByTestId("nostr-profile-name")).toHaveValue("Canonical"));
-    expect(load).toHaveBeenCalledOnce();
-    expect(save).not.toHaveBeenCalled();
-  });
+it("opens the seed backup from logout without a local Nostr key", () => {
+  render(
+    <Settings
+      activeCategory="cashu"
+      settings={settingsState({ signerMode: "nip07" })}
+      seedPhrase="abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+      seedBackupRequest="request"
+    />,
+  );
+  expect(screen.getByRole("dialog", { name: "Wallet seed phrase backup" })).toBeVisible();
+});
+
+afterEach(() => {
+  useSettingsStore.setState({ signerConnectionStatus: "disconnected", signerPublicKey: null });
+});
+
+it("links to the own page without an editor", () => {
+  const key = "01".repeat(32);
+  useSettingsStore.setState({ signerConnectionStatus: "connected", signerPublicKey: key });
+  render(
+    <MemoryRouter>
+      <Settings activeCategory="nostr" settings={settingsState({ signerMode: "nip07" })} />
+    </MemoryRouter>,
+  );
+  expect(screen.getByRole("link", { name: "My page" })).toHaveAttribute(
+    "href",
+    `/user/${nip19.npubEncode(key)}`,
+  );
+  expect(screen.queryByTestId("nostr-profile-edit")).toBeNull();
 });
 
 describe("Settings language", () => {

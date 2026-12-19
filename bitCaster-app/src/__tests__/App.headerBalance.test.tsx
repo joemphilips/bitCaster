@@ -12,6 +12,8 @@ const TAG = { activation: { scopeId: "scope", epoch: 1 }, mintSetTag: "[]" };
 const recovery = vi.hoisted(() => ({
   status: null as unknown as WalletRecoveryStatus,
   profileExpected: true,
+  balance: 12_345,
+  connected: true,
 }));
 
 vi.mock("@/hooks/useWalletRecoveryStatus", () => ({
@@ -31,7 +33,12 @@ vi.mock("@/pages/SettingsPage", () => ({ SettingsPage: () => <div>Settings page<
 vi.mock("@/pages/MintDetailPage", () => ({ MintDetailPage: () => <div>Mint page</div> }));
 vi.mock("@/pages/UserPage", () => ({ UserPage: () => <div>User page</div> }));
 vi.mock("@/stores/settings", () => {
-  const state = { nostrProfile: null };
+  const state = {
+    nostrProfile: null,
+    get signerConnectionStatus() {
+      return recovery.connected ? "connected" : "disconnected";
+    },
+  };
   return {
     useSettingsStore: Object.assign(
       (selector: (value: typeof state) => unknown) => selector(state),
@@ -41,7 +48,7 @@ vi.mock("@/stores/settings", () => {
 });
 vi.mock("@/stores/wallet", () => ({
   DEFAULT_MINT_URL: "https://mint.example",
-  useBalance: () => 12_345,
+  useBalance: () => recovery.balance,
   useWalletStore: (selector: (state: { mnemonic: string; mints: [] }) => unknown) =>
     selector({ mnemonic: "", mints: [] }),
 }));
@@ -67,6 +74,8 @@ function renderShell() {
 beforeEach(() => {
   recovery.status = { kind: "completed", tag: TAG, passSeq: 1, coverage: "full" };
   recovery.profileExpected = true;
+  recovery.balance = 12_345;
+  recovery.connected = true;
 });
 
 describe("ShellRoutes header balance", () => {
@@ -90,7 +99,23 @@ describe("ShellRoutes header balance", () => {
     expect(mobileMenuBalance()).toMatch(/^12\.345\s*sats$/);
   });
 
-  it("keeps the balance of a visitor without a wallet", () => {
+  it("keeps the visitor balance when logged out", () => {
+    recovery.connected = false;
+    recovery.profileExpected = false;
+    recovery.balance = 0;
+    renderShell();
+    expect(headerBalance()).toMatch(/^0\s*sats$/);
+    expect(mobileMenuBalance()).toMatch(/^0\s*sats$/);
+  });
+
+  it("shows a zero balance for an empty wallet", () => {
+    recovery.balance = 0;
+    renderShell();
+    expect(headerBalance()).toMatch(/^0\s*sats$/);
+    expect(mobileMenuBalance()).toMatch(/^0\s*sats$/);
+  });
+
+  it("shows no wallet after login without a wallet", () => {
     recovery.status = {
       kind: "unavailable",
       tag: null,
@@ -101,6 +126,7 @@ describe("ShellRoutes header balance", () => {
 
     renderShell();
 
-    expect(headerBalance()).toMatch(/^12\.345\s*sats$/);
+    expect(headerBalance()).toBe("No wallet yet");
+    expect(mobileMenuBalance()).toBe("No wallet yet");
   });
 });

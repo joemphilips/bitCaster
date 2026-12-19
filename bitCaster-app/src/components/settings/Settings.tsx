@@ -27,7 +27,7 @@ import { SecretBackupDialog } from "@/components/shared/SecretBackupDialogs";
 import { MintRemovalPanel, useMintRemoval } from "@/components/shared/MintRemoval";
 import { PasskeySaveButton, PasskeySetup } from "@/components/shared/PasskeySaveButton";
 import { usePasskeyAction, usePasskeyCard } from "@/hooks/usePasskeyBackup";
-import { NostrProfilePanel } from "./NostrProfilePanel";
+import { IdentityProfile } from "@/components/shared/IdentityProfile";
 import { PasskeySettings } from "./PasskeySettings";
 import { PrimaryGradientButton } from "@/components/shared/PrimaryGradientButton";
 import { AccountSettings } from "./AccountSettings";
@@ -125,6 +125,7 @@ export function Settings({
   walletBackupState,
   localNsecSecret,
   keyBackupRequest,
+  seedBackupRequest,
   onCategoryToggle,
   onThemeChange,
   onAddMint,
@@ -138,9 +139,6 @@ export function Settings({
   onCancelExtension,
   onTradeNotesChange,
   onProfileIndexerChange,
-  onRetryNostrProfile,
-  onLoadNostrProfileEdit,
-  onSaveNostrProfileEdit,
   onAddRelay,
   onRemoveRelay,
 }: SettingsProps) {
@@ -158,7 +156,6 @@ export function Settings({
   const [backup, setBackup] = useState<"seed" | "nostr-key" | null>(null);
   const [showAddRelay, setShowAddRelay] = useState(false);
   const [newRelayUrl, setNewRelayUrl] = useState("");
-  const [isRetryingProfile, setIsRetryingProfile] = useState(false);
   const signerConnected = nostr.connectionStatus === "connected";
   const connectionPending = nostr.connectionStatus === "connecting";
 
@@ -168,28 +165,16 @@ export function Settings({
     }
   }, [keyBackupRequest, nostr.canRevealLocalNsec, nostr.signerBackupState]);
 
-  /**
-   * Manual retry for the Nostr profile fetch. Even after the persist-
-   * hydration fix in `App.tsx`, a pubkey may have no kind:0 yet on the
-   * connected relays, or the relays themselves may have been added after
-   * the initial rehydrate. The button gives the user an explicit way to
-   * trigger another fetch without a full reload.
-   */
-  const handleRetryProfile = async () => {
-    setIsRetryingProfile(true);
-    try {
-      await onRetryNostrProfile?.();
-    } finally {
-      setIsRetryingProfile(false);
-    }
-  };
+  useEffect(() => {
+    if (seedBackupRequest && seedPhrase) setBackup("seed");
+  }, [seedBackupRequest, seedPhrase]);
 
   const hasWallet = Boolean(seedPhrase?.trim());
   const backupSecret =
     backup === "seed" ? seedPhrase : nostr.canRevealLocalNsec ? localNsecSecret : null;
   useEffect(() => {
-    if (!backupSecret) setBackup(null);
-  }, [backupSecret]);
+    if (backup && !backupSecret) setBackup(null);
+  }, [backup, backupSecret]);
 
   const relayError = getRelayUrlValidationError(newRelayUrl);
 
@@ -209,7 +194,7 @@ export function Settings({
       </p>
       <button
         type="button"
-        onClick={() => (onCancelExtension ?? onDisconnectNostr)?.()}
+        onClick={onCancelExtension}
         className="rounded-lg px-3 py-2 font-medium hover:bg-slate-100 dark:hover:bg-slate-700"
       >
         {t("common.cancel")}
@@ -475,14 +460,13 @@ export function Settings({
         {/* Profile Preview */}
         {signerConnected && (
           <div>
-            <NostrProfilePanel
-              key={nostr.profileEditorKey ?? nostr.signerMode}
-              profile={nostr.profile}
+            <IdentityProfile
+              compact
+              profile={{
+                displayName: nostr.profile?.displayName ?? "",
+                avatarUrl: nostr.profile?.avatar ?? null,
+              }}
               status={nostr.profileFetchStatus}
-              retry={handleRetryProfile}
-              retrying={isRetryingProfile}
-              load={onLoadNostrProfileEdit}
-              save={onSaveNostrProfileEdit}
             />
             <div className="mt-3 flex items-center gap-3">
               <button

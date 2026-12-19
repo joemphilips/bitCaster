@@ -33,7 +33,7 @@ export type PushSyncResult =
 
 /** The localStorage key of the record. Another tab sees each change of it as a `storage` event. */
 export const PUSH_RECORD_KEY = "bitcaster:push-registration";
-/** Logout and account removal wait at most this long for the engine (ADR-059 decision 4). */
+/** Logout waits at most this long for the engine (ADR-059 decision 4). */
 export const PUSH_REVOKE_TIMEOUT_MS = 5_000;
 
 interface PushRecord {
@@ -67,13 +67,9 @@ function subjectOf(account: PushAccount): string | null {
   }
 }
 
-/** The checks that run in this tab. Logout and account removal wait for them. */
+/** The checks that run in this tab. Logout waits for them. */
 const runningChecks = new Set<Promise<unknown>>();
 
-/** Whether logout has push work: an account turned notices on, or a check runs. */
-export function hasPushRegistrationWork(): boolean {
-  return readRecord() !== null || runningChecks.size > 0;
-}
 const permitted = () => globalThis.Notification?.permission === "granted";
 
 async function browserPushManager(): Promise<PushManager | null> {
@@ -187,22 +183,41 @@ export async function enablePushNotifications(account: PushAccount): Promise<Pus
 }
 
 /**
- * Logout and account removal (ADR-059 decision 4): end the registration of the record with the
+ * Logout (ADR-059 decision 4): end the registration of the record with the
  * signer, which is still active, then unsubscribe the browser. Only a signer with the record key
- * ends it. It never rejects. When the engine cannot be reached, the registration stays until the
+ * ends it. A failed final guard preserves consent. When the engine cannot be reached, the registration stays until the
  * push service answers 404 or 410 for the unsubscribed endpoint; then the engine ends it
  * (decision 3).
  */
-export async function revokePushRegistration(account: PushAccount | null): Promise<void> {
+export async function revokePushRegistration(
+  account: PushAccount | null,
+  beforeEnd?: () => Promise<void>,
+): Promise<void> {
   const deadline = revokeDeadline();
   // A running check can register this browser after the record is read. It ends within the bound.
   await deadline.wait(Promise.allSettled(runningChecks));
+  try {
+    await beforeEnd?.();
+  } catch (error) {
+    deadline.end();
+    throw error;
+  }
   const record = readRecord();
   // Other tabs check the record before each step, so they stop with it.
   localStorage.removeItem(PUSH_RECORD_KEY);
   if (record?.registrationId && account && record.subject === subjectOf(account))
     await deadline.wait(account.engine.endPushRegistration(record.registrationId, deadline.signal));
-  deadline.end();
+  // A different tab can submit an order even while the engine answers the end request.
+  // Keep the subscription on refusal. A fresh registration replaces the ended one.
+  try {
+    if (record?.registrationId && beforeEnd) await beforeEnd();
+  } catch (error) {
+    if (account && record?.subject === subjectOf(account) && !readRecord())
+      await deadline.wait(enablePushNotifications(account));
+    throw error;
+  } finally {
+    deadline.end();
+  }
   try {
     await (await (await browserPushManager())?.getSubscription())?.unsubscribe();
   } catch {

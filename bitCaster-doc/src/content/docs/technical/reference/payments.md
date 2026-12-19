@@ -161,10 +161,10 @@ For error `11003`, it also checks `amount_issued` on the original quote.
 If the result is uncertain, the wallet keeps the original request for recovery.
 See also [CLI deposit commands](/technical/#deposit-bitcoin-on-chain).
 
-You cannot remove the account during an on-chain operation.
+You cannot log out during an on-chain operation.
 This also applies if the mint has issued only part or none of the paid amount (`amount_paid > amount_issued`).
 A quote can show no payment while you wait for confirmations.
-If the mint still knows the quote, the app also prevents account removal until 6 hours after expiry.
+If the mint still knows the quote, the app also prevents logout until 6 hours after expiry.
 This restriction has no time limit for a quote without an expiry.
 
 ### Withdrawal in the app

@@ -1,3 +1,5 @@
+import { IdentityProfile } from "@/components/shared/IdentityProfile";
+import { MemoryRouter } from "react-router";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { finalizeEvent } from "nostr-tools/pure";
@@ -51,7 +53,7 @@ function panel(
   return { load, save };
 }
 async function edit() {
-  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  fireEvent.click(screen.getByRole("button", { name: "Edit profile" }));
   // Wait for the real deferred module, not a machine-dependent cold transform deadline.
   await act(async () => {
     await vi.dynamicImportSettled();
@@ -60,14 +62,9 @@ async function edit() {
 }
 
 describe("public profile card and editor", () => {
-  it("shows the shared identity card before fetching editable metadata", async () => {
+  it("loads editable metadata only after a click", async () => {
     const { load } = panel();
-    expect(screen.getByTestId("identity-profile")).toHaveTextContent("Aki Nakamura");
-    expect(screen.getByTestId("identity-profile")).toHaveTextContent("Independent forecasts.");
-    expect(screen.getByRole("img", { name: "Aki Nakamura" })).toHaveAttribute(
-      "src",
-      profile.avatar,
-    );
+    expect(screen.queryByTestId("identity-profile")).toBeNull();
     expect(screen.queryByLabelText("Name")).toBeNull();
     expect(screen.queryByRole("button", { name: /upload avatar/i })).toBeNull();
     expect(load).not.toHaveBeenCalled();
@@ -82,11 +79,9 @@ describe("public profile card and editor", () => {
     ["data:image/svg+xml,<svg onload=alert(1)>", false],
   ])("shows the own data picture %s only when it is an accepted image", (avatar, shown) => {
     const { container } = render(
-      <NostrProfilePanel
-        profile={{ ...profile, displayName: "joemphilips", avatar }}
+      <IdentityProfile
+        profile={{ ...profile, displayName: "joemphilips", avatarUrl: avatar }}
         status="found"
-        retry={vi.fn()}
-        retrying={false}
       />,
     );
     if (shown)
@@ -104,15 +99,15 @@ describe("public profile card and editor", () => {
       signerPublicKey: own.pubkey,
     });
     try {
-      const props = { retry: vi.fn(), retrying: false };
       const { rerender } = render(
-        <NostrProfilePanel profile={null} status="not-found" {...props} />,
+        <IdentityProfile profile={{ displayName: "", avatarUrl: null }} status="not-found" />,
+        { wrapper: MemoryRouter },
       );
       expect(screen.getByRole("img", { name: "Anon" })).toHaveAttribute(
         "src",
         defaultProfileIconSource(own.pubkey),
       );
-      rerender(<NostrProfilePanel profile={own} status="found" {...props} />);
+      rerender(<IdentityProfile profile={{ ...own, avatarUrl: own.avatar }} status="found" />);
       fireEvent.error(screen.getByRole("img", { name: "Aki Nakamura" }));
       expect(screen.getByRole("img", { name: "Aki Nakamura" })).toHaveAttribute(
         "src",
@@ -130,15 +125,14 @@ describe("public profile card and editor", () => {
   it("shows the own kind 0 name and description without bidi controls", () => {
     const rlo = "\u202E";
     render(
-      <NostrProfilePanel
+      <IdentityProfile
         profile={{
           ...profile,
+          avatarUrl: null,
           displayName: `Aki ${rlo}arumakaN ${"x".repeat(120)}`,
           bio: `Bitcoin ${rlo}researcher.\nIndependent forecasts.`,
         }}
         status="found"
-        retry={vi.fn()}
-        retrying={false}
       />,
     );
 
@@ -171,14 +165,14 @@ describe("public profile card and editor", () => {
         }),
     );
     panel(undefined, load);
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit profile" }));
     await act(async () => {
       await vi.dynamicImportSettled();
     });
     await screen.findByTestId("nostr-profile-editor");
     fireEvent.click(screen.getByTestId("nostr-profile-cancel"));
     expect(screen.queryByTestId("nostr-profile-editor")).toBeNull();
-    expect(screen.getByRole("button", { name: "Edit" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Edit profile" })).toBeVisible();
     await act(async () => finish(baseline));
     expect(screen.queryByTestId("nostr-profile-editor")).toBeNull();
   });
@@ -193,7 +187,7 @@ describe("public profile card and editor", () => {
     await waitFor(() => expect(screen.queryByLabelText("Name")).toBeNull());
     expect(save.mock.calls[0]?.[0]).toEqual({ about: "Updated research" });
     expect(screen.getByTestId("nostr-profile-result")).toHaveTextContent("Profile saved");
-    expect(screen.getByRole("button", { name: "Edit" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Edit profile" })).toBeVisible();
   });
 
   it("keeps an accepted-but-cancelled result and its draft visible", async () => {
@@ -220,7 +214,7 @@ describe("public profile card and editor", () => {
   it.each(["fetching", "not-found", "unavailable"] as const)(
     "distinguishes a %s profile read",
     (status) => {
-      render(<NostrProfilePanel profile={null} status={status} retry={vi.fn()} retrying={false} />);
+      render(<IdentityProfile profile={{ displayName: "", avatarUrl: null }} status={status} />);
       const messages = {
         fetching: "Fetching profile",
         "not-found": "No public profile was found",

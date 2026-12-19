@@ -1,4 +1,6 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { Link } from "react-router";
+import { nip19 } from "nostr-tools";
+import { useEffect, useState } from "react";
 import { Loader2, UserCircle, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -18,14 +20,14 @@ export interface IdentityProfileData {
   bio?: string;
 }
 
-/** The same public identity presentation is used in Settings and Portfolio. */
+/** The same public identity presentation is used in the Settings and Portfolio. */
 export function IdentityProfile({
   profile,
-  action,
+  compact,
   status,
 }: {
   profile: IdentityProfileData;
-  action?: ReactNode;
+  compact?: boolean;
   status?: NostrProfileFetchStatus;
 }) {
   const { t } = useTranslation();
@@ -34,7 +36,7 @@ export function IdentityProfile({
   const name =
     sanitizeNostrDisplayText(profile.displayName, MAX_NOSTR_PROFILE_NAME_CHARACTERS, {
       singleLine: true,
-    }) || t("settings.profileAnonymous");
+    }) || t(compact ? "nav.myPage" : "settings.profileAnonymous");
   const bio = sanitizeNostrDisplayText(profile.bio, MAX_NOSTR_PROFILE_ABOUT_CHARACTERS);
   // This component shows only the user's own profile.
   const avatarUrl = ownProfileImageUrl(profile.avatarUrl);
@@ -46,12 +48,12 @@ export function IdentityProfile({
   const loading = status === "fetching" || (status === "idle" && !profile.displayName);
   const unavailable = status === "unavailable" && !dismissedReadError;
   const absent = status === "not-found";
-  return (
-    <div
-      data-testid="identity-profile"
-      className="flex min-w-0 items-start gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-900/30"
-    >
-      <div className="h-16 w-16 shrink-0 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+  const url = pubkey && `/user/${nip19.npubEncode(pubkey)}`;
+  const row = (
+    <>
+      <div
+        className={`relative ${compact ? "size-10" : "size-16"} shrink-0 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700`}
+      >
         {avatarUrl && avatarUrl !== failedAvatar ? (
           <img
             src={avatarUrl}
@@ -68,13 +70,32 @@ export function IdentityProfile({
           />
         )}
       </div>
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <h3 className="min-w-0 break-words text-lg font-semibold text-slate-900 dark:text-white [overflow-wrap:anywhere]">
-            {name}
-          </h3>
-          {action}
-        </div>
+      <h3 className="min-w-0 truncate text-lg font-semibold text-slate-900 dark:text-white">
+        {name}
+      </h3>
+    </>
+  );
+  return (
+    <div
+      data-testid="identity-profile"
+      className={
+        compact
+          ? "flex items-center gap-3"
+          : "rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-900/30"
+      }
+    >
+      {url ? (
+        <Link
+          to={url}
+          aria-label={compact ? t("nav.myPage") : undefined}
+          className="flex min-w-0 items-center gap-3"
+        >
+          {row}
+        </Link>
+      ) : (
+        <div className="flex min-w-0 items-center gap-3">{row}</div>
+      )}
+      <div className="min-w-0">
         {bio && (
           <p
             data-user-content
@@ -83,7 +104,7 @@ export function IdentityProfile({
             {bio}
           </p>
         )}
-        {(loading || unavailable || absent) && (
+        {(loading || (!compact && (unavailable || absent))) && (
           <div
             role={unavailable ? "alert" : "status"}
             className="mt-2 flex items-start gap-2 text-sm text-slate-500 dark:text-slate-400"
@@ -105,7 +126,7 @@ export function IdentityProfile({
                 type="button"
                 aria-label={t("settings.profileEditDismiss")}
                 onClick={() => setDismissedReadError(true)}
-                className="shrink-0 rounded p-1"
+                className="relative shrink-0 rounded p-1"
               >
                 <X aria-hidden="true" className="h-4 w-4" />
               </button>

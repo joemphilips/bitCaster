@@ -9,7 +9,7 @@ import { openSecretWriterTab, publicKeyOf, storedState, until } from "@/test/sec
 import { installFakePushManager, pushKey } from "@/test/fakePushManager";
 import type { Notification } from "@/stores/notifications";
 
-// ADR-059 decision 4: logout and account removal end the push registration of this browser.
+// ADR-059 decision 4: logout ends the push registration of this browser.
 // Each tab of this file has its own modules over one localStorage and one push manager.
 vi.mock("../kormir", () => ({ setPendingKormirNsec: vi.fn() }));
 vi.mock("@nostr-dev-kit/ndk-wallet", () => ({ NDKNWCWallet: class {} }));
@@ -150,8 +150,19 @@ it("logout ends the registration with the account signer and unsubscribes the br
   const tab = await openTab("login");
   expect(await tab.push.enablePushNotifications(tab.account())).toBe("registered");
   requests = [];
+  const signer = tab.account().signer;
+  let cleared = false;
+  const clear = tab.notices.getState().clearAccountNotices;
+  vi.spyOn(tab.notices.getState(), "clearAccountNotices").mockImplementation(() => {
+    expect(requests.at(-1)?.method).toBe("DELETE");
+    expect(push.manager.current).toBeNull();
+    expect(tab.account().signer === signer).toBe(true);
+    cleared = true;
+    clear();
+  });
 
-  expect(await tab.identity.disconnectNostrIdentity()).toEqual({ ok: true });
+  await removeAccount(tab);
+  expect(cleared).toBe(true);
 
   expect(requests).toEqual([
     { method: "DELETE", path: `/api/v1/account/push-registrations/${R1}`, signer: ACCOUNT },
@@ -165,7 +176,7 @@ function accountNotice(kind: "market_created" | "market_resolved" | "market_clos
   return { ...notice(`condition-${kind}`), kind, orderId: "", marketId: "condition" };
 }
 
-it("logout clears the account bell notices and keeps the wallet order notices", async () => {
+it("logout clears the account bell notices and wallet order notices", async () => {
   const tab = await openTab("login");
   tab.notices.getState().add(notice("order"));
   tab.notices.getState().add(accountNotice("market_closed"));
@@ -175,18 +186,6 @@ it("logout clears the account bell notices and keeps the wallet order notices", 
       accountNotice("market_created"),
       accountNotice("market_resolved"),
     ]);
-
-  expect(await tab.identity.disconnectNostrIdentity()).toEqual({ ok: true });
-
-  expect(tab.notices.getState().items).toEqual([notice("order")]);
-  expect(tab.notices.getState().accountNotices).toBeNull();
-  const stored = JSON.parse(localStorage.getItem("bitcaster-notifications") ?? "{}");
-  expect(stored.state).toEqual({ items: [notice("order")], accountNotices: null });
-});
-
-it("account removal clears the record of the account notices", async () => {
-  const tab = await openTab("login");
-  tab.notices.getState().addAccountNotices(ACCOUNT, [accountNotice("market_created")]);
 
   await removeAccount(tab);
 
@@ -198,7 +197,7 @@ it("logout finishes and unsubscribes when the engine cannot be reached", async (
   await tab.push.enablePushNotifications(tab.account());
   engineReachable = false;
 
-  expect(await tab.identity.disconnectNostrIdentity()).toEqual({ ok: true });
+  await removeAccount(tab);
 
   expect(push.manager.current).toBeNull();
   expect(storedState("bitcaster-settings").nsecSecret).toBeNull();
@@ -266,12 +265,34 @@ it("a signer of another account sends nothing to the engine for this account's r
   (await import("../nostr")).getNdk().signer = new NDKPrivateKeySigner("22".repeat(32));
 
   await startCheck();
-  expect(await tab.identity.disconnectNostrIdentity()).toEqual({ ok: true });
+  await removeAccount(tab);
 
   expect(requests.filter(({ method }) => method !== "GET")).toEqual([]);
 });
 
-it("logout during a check ends the registration that the check makes", async () => {
+it("preserves delivery if an order appears while the engine ends the registration", async () => {
+  const tab = await openTab("login");
+  await tab.push.enablePushNotifications(tab.account());
+  const subscription = push.manager.current;
+  const engine = fetch;
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+    if (init.method === "DELETE")
+      localStorage.setItem(
+        "bitcaster-pending-trades",
+        JSON.stringify({ state: { byOrderId: { new: {} } } }),
+      );
+    return engine(url, init);
+  });
+  register = () => registration(R2);
+  await expect(removeAccount(tab)).rejects.toThrow(
+    (await import("@/i18n")).default.t("auth.unfinished"),
+  );
+  expect(push.manager.current).toBe(subscription);
+  expect(tab.push.pushNotificationsOn(ACCOUNT)).toBe(true);
+  expect(requests.at(-1)?.method).toBe("POST");
+});
+
+it.each([true, false])("rechecks orders after a push check (new order=%s)", async (order) => {
   const tab = await openTab("login");
   await tab.push.enablePushNotifications(tab.account());
   vapidKey = pushKey(2).text;
@@ -286,11 +307,31 @@ it("logout during a check ends the registration that the check makes", async () 
 
   await startCheck();
   await registering;
-  const loggedOut = tab.identity.disconnectNostrIdentity();
+  const revoke = tab.push.revokePushRegistration;
+  const revoking = new Promise<void>((resolve) => {
+    vi.spyOn(tab.push, "revokePushRegistration").mockImplementationOnce((...args) => {
+      resolve();
+      return revoke(...args);
+    });
+  });
+  const loggedOut = removeAccount(tab);
+  await revoking;
+  if (order)
+    localStorage.setItem(
+      "bitcaster-pending-trades",
+      JSON.stringify({ state: { byOrderId: { new: {} } } }),
+    );
   answer(registration(R2));
+  if (order) {
+    await expect(loggedOut).rejects.toThrow((await import("@/i18n")).default.t("auth.unfinished"));
+    expect(requests.some(({ method }) => method === "DELETE")).toBe(false);
+    expect(tab.push.pushNotificationsOn(ACCOUNT)).toBe(true);
+    expect(push.manager.current).not.toBeNull();
+    expect(tab.account().signer.pubkey).toBe(ACCOUNT);
+    return;
+  }
 
-  expect(await loggedOut).toEqual({ ok: true });
-  expect(tab.push.hasPushRegistrationWork()).toBe(false);
+  await loggedOut;
   expect(push.manager.current).toBeNull();
   expect(requests.filter(({ method }) => method === "DELETE")).toEqual([
     { method: "DELETE", path: `/api/v1/account/push-registrations/${R2}`, signer: ACCOUNT },

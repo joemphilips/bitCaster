@@ -1,6 +1,3 @@
-import type { BrowserProfileEditView, BrowserProfileSaveResult } from "@/lib/browserNostrProfile";
-import type { NostrProfileEditorPatch } from "@bitcaster/client-sdk/nostrProfile";
-
 // =============================================================================
 // Settings Category
 // =============================================================================
@@ -78,7 +75,6 @@ export interface NostrSettings {
   /** Read profile statistics from the optional indexer. */
   profileIndexerEnabled: boolean;
   tradeNotesEnabled: boolean;
-  profileEditorKey?: string;
 }
 
 // =============================================================================
@@ -109,6 +105,7 @@ export interface SettingsProps {
   localNsecSecret?: string | null;
   /** Navigation that requested the written key backup warning. */
   keyBackupRequest?: string;
+  seedBackupRequest?: string;
 
   /** Called when user toggles a category group */
   onCategoryToggle?: (category: SettingsCategory) => void;
@@ -130,12 +127,6 @@ export interface SettingsProps {
   onCancelExtension?: () => void;
   onTradeNotesChange?: (enabled: boolean) => void;
   onProfileIndexerChange?: (enabled: boolean) => void;
-  onRetryNostrProfile?: () => Promise<void>;
-  onLoadNostrProfileEdit?: (signal: AbortSignal) => Promise<BrowserProfileEditView>;
-  onSaveNostrProfileEdit?: (
-    patch: NostrProfileEditorPatch,
-    signal: AbortSignal,
-  ) => Promise<BrowserProfileSaveResult>;
   onAddRelay?: (url: string) => void;
   onRemoveRelay?: (url: string) => void;
 }

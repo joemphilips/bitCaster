@@ -1,4 +1,11 @@
-import { Component, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  Component,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useParams } from "react-router";
 import { nip19 } from "nostr-tools";
@@ -27,6 +34,12 @@ import {
 import { readFollowerCount, useFollowStore } from "@/stores/follows";
 import { useSettingsStore } from "@/stores/settings";
 import type { Market } from "@/types/market";
+
+import type { NostrProfileEditorPatch } from "@bitcaster/client-sdk/nostrProfile";
+import { ownProfileImageUrl } from "@/lib/ownProfileImageUrl";
+import { getNostrSignerRevision, subscribeToNostrSignerRevision } from "@/lib/nostrSignerRevision";
+import { NostrProfilePanel } from "@/components/settings/NostrProfilePanel";
+import { refreshNostrProfile } from "@/lib/identityOps";
 
 const PROFILE_MARKETS_PAGE_SIZE = 20;
 
@@ -87,7 +100,10 @@ function NostrProfileView({ pubkey }: { pubkey: string }) {
   const relayConfigs = useSettingsStore((s) => s.relays);
   const indexerEnabled = useSettingsStore((s) => s.profileIndexerEnabled);
   const relays = useMemo(() => profilePageRelayUrls(relayConfigs), [relayConfigs]);
-  const relayKey = `${pubkey} ${relays.join(" ")}`;
+  const ownProfile = useSettingsStore((s) =>
+    s.nostrProfile?.pubkey === pubkey ? s.nostrProfile : null,
+  );
+  const relayKey = JSON.stringify([pubkey, relays, ownProfile]);
   const page = useAbortableLoad(relayKey, (signal) => loadProfilePage(pubkey, relays, signal));
   const indexer = useAbortableLoad(`${pubkey} ${indexerEnabled}`, (signal) =>
     loadProfileIndexerStats(pubkey, indexerEnabled, signal),
@@ -121,6 +137,37 @@ function NostrProfileView({ pubkey }: { pubkey: string }) {
   );
 }
 
+async function loadBrowserNostrProfileEdit(signal: AbortSignal) {
+  const adapter = await import("@/lib/browserNostrProfile");
+  return adapter.loadBrowserNostrProfileEdit(signal);
+}
+async function saveBrowserNostrProfileEdit(patch: NostrProfileEditorPatch, signal: AbortSignal) {
+  const adapter = await import("@/lib/browserNostrProfile");
+  return adapter.saveBrowserNostrProfileEdit(patch, signal);
+}
+
+function OwnProfile() {
+  const signerRevision = useSyncExternalStore(
+    subscribeToNostrSignerRevision,
+    getNostrSignerRevision,
+  );
+  const profile = useSettingsStore((s) => s.nostrProfile);
+  const status = useSettingsStore((s) => s.nostrProfileFetchStatus);
+  return (
+    <div className="mt-4">
+      <NostrProfilePanel
+        key={signerRevision}
+        profile={profile}
+        status={status}
+        retry={refreshNostrProfile}
+        retrying={status === "fetching"}
+        load={loadBrowserNostrProfileEdit}
+        save={saveBrowserNostrProfileEdit}
+      />
+    </div>
+  );
+}
+
 function ProfileHeader({
   pubkey,
   page,
@@ -135,6 +182,7 @@ function ProfileHeader({
   onFollowChanged: () => void;
 }) {
   const { t } = useTranslation();
+  const own = useConnectedSignerPubkey() === pubkey;
   const npub = nip19.npubEncode(pubkey);
   const profile =
     page.status === "ready" && page.value.metadata.status === "found"
@@ -142,12 +190,17 @@ function ProfileHeader({
       : null;
   // Single-line names have no invisible characters, so an empty name falls back to the key.
   const picture = usePublicCommentProfiles([pubkey]).get(pubkey)?.avatar;
+  const avatar = useSettingsStore((s) =>
+    s.nostrProfile?.pubkey === pubkey ? s.nostrProfile.avatar : null,
+  );
+  const ownPicture = own && ownProfileImageUrl(avatar);
+  const [failedPicture, setFailedPicture] = useState<string>();
   const title = profile?.displayName || formatShortNpub(npub);
   // Without a banner image the page shows no banner area, so the picture does not overlap it.
   const [failedBanner, setFailedBanner] = useState<string | null>(null);
   const banner = profile?.banner && profile.banner !== failedBanner ? profile.banner : null;
   return (
-    <header aria-busy={page.status === "loading"}>
+    <header data-testid="profile-header" aria-busy={page.status === "loading"}>
       {banner && (
         <img
           src={banner}
@@ -162,17 +215,26 @@ function ProfileHeader({
       <div className="px-4 sm:px-6">
         <div className={`${banner ? "-mt-10" : "mt-6"} flex items-end justify-between gap-3`}>
           <div className="h-20 w-20 shrink-0 overflow-hidden rounded-full border-4 border-slate-50 bg-slate-200 dark:border-slate-950 dark:bg-slate-800">
-            <DefaultProfileIcon
-              pubkey={pubkey}
-              picture={picture}
-              alt=""
-              className="h-full w-full"
-            />
+            {ownPicture && failedPicture !== ownPicture ? (
+              <img
+                src={ownPicture}
+                alt={title}
+                className="h-full w-full object-cover"
+                onError={() => setFailedPicture(ownPicture)}
+              />
+            ) : (
+              <DefaultProfileIcon
+                pubkey={pubkey}
+                picture={picture}
+                alt=""
+                className="h-full w-full"
+              />
+            )}
           </div>
           {/* Below sm the actions always stack, so a longer label cannot move a control under the finger. */}
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
             <FollowButton pubkey={pubkey} onChanged={onFollowChanged} />
-            <ContactOnNostr npub={npub} />
+            {!own && <ContactOnNostr npub={npub} />}
           </div>
         </div>
         {/* Without a name the heading is the short Nostr ID, so its copy control sits beside it. */}
@@ -204,6 +266,7 @@ function ProfileHeader({
           followers={followers}
         />
         <ProfileReadState page={page} />
+        {own && <OwnProfile />}
         {page.status === "loading" && (
           <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">
             {t("userProfile.loading")}

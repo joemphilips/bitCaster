@@ -24,7 +24,7 @@ import {
 import type { NostrIdentityState } from "@/stores/settings";
 import { nsecIdentity } from "./nsecIdentity";
 import i18n from "@/i18n";
-import { nostrLogoutBlock, type IdentityChange } from "./nostrLogoutGuard";
+import { nostrLogoutNeedsBackupConfirmation } from "./nostrLogoutGuard";
 import {
   activeBrowserRecoveryIndex,
   browserRecoveryIndexListsEveryLocalKeyset,
@@ -65,7 +65,7 @@ import {
   withSecretWriterLock,
 } from "./secretWriterLock";
 import { createAuthenticatedBrowserEngineClient } from "./markets";
-import { hasPushRegistrationWork, revokePushRegistration } from "./pushRegistration";
+import { revokePushRegistration } from "./pushRegistration";
 import { announceAccountRemoval, onAccountRemoval } from "./accountRemovalBroadcast";
 
 export { resolveNsecIdentity } from "./nsecIdentity";
@@ -157,16 +157,11 @@ function pairedMessage() {
   return i18n.t("auth.paired", { npub: npub.slice(0, 12) + "…" + npub.slice(-4) });
 }
 
-function identityChangeRefusal(change?: IdentityChange): string | null {
-  if (!change) {
-    const identity = useSettingsStore.getState();
-    if (identity.nsecSecret || identity.signerConnectionStatus === "connected")
-      return pairedMessage() ?? secretsChangedMessage();
-    return null;
-  }
-  const block = nostrLogoutBlock(useSettingsStore.getState(), change);
-  if (!block) return null;
-  return i18n.t(block === "passkey" ? "passkey.finish" : "auth.unbackedKeyLogoutTitle");
+function identityChangeRefusal(): string | null {
+  const identity = useSettingsStore.getState();
+  if (identity.nsecSecret || identity.signerConnectionStatus === "connected")
+    return pairedMessage() ?? secretsChangedMessage();
+  return null;
 }
 
 /** Invalidate pending authorization or installation without disconnecting a signer. */
@@ -174,52 +169,12 @@ export function cancelNostrLogin(): void {
   beginNostrIdentityAttempt();
 }
 
-/**
- * Remove the Nostr identity. When storage holds another identity than the one
- * that this tab shows, this tab loads it and removes nothing.
- */
-export async function disconnectNostrIdentity(
-  change: "logout" | "dangerous" = "logout",
-): Promise<IdentityActionResult> {
-  const refusal = identityChangeRefusal(change);
-  if (refusal) return { ok: false, error: refusal };
-  const shown = nostrIdentitySecrets(useSettingsStore.getState());
-  if (hasPushRegistrationWork()) {
-    // Cancel a pending connection attempt at once. Only the installed signer can sign the end.
-    beginNostrIdentityAttempt();
-    await revokeBrowserPushRegistration();
-  }
-  // Stop signing at once. This also cancels a pending connection attempt.
-  disconnectNostrSigner();
-  const attempt = captureNostrIdentityAttempt();
-  try {
-    return await writeIdentity(
-      attempt,
-      shown,
-      async () => {
-        clearIdentity();
-        // A shared browser shows no notice of the previous account (ADR-059 decision 4).
-        useNotificationsStore.getState().clearAccountNotices();
-        return { ok: true };
-      },
-      change,
-    );
-  } catch (cause) {
-    if (!(cause instanceof SecretWriterLockError)) throw cause;
-    // The identity stays, so this tab signs with it again.
-    await rehydrateNostrSigner(attempt);
-    return { ok: false, error: cause.message };
-  }
-}
-
-/**
- * At logout and account removal, after the guards pass, end the push registration of this browser
- * with the signer, which is still active (ADR-059 decision 4).
- */
-function revokeBrowserPushRegistration(): Promise<void> {
+/** End this browser's registration while the signer is still active (ADR-059). */
+function revokeBrowserPushRegistration(beforeEnd: () => Promise<void>): Promise<void> {
   const signer = getNdk().signer;
   return revokePushRegistration(
     signer ? { signer, engine: createAuthenticatedBrowserEngineClient(signer) } : null,
+    beforeEnd,
   );
 }
 
@@ -236,42 +191,56 @@ function clearIdentity() {
 }
 
 export interface RemovalWarning {
-  dangerous: boolean;
+  missing?: "key" | "seed" | "both";
+  localKey?: boolean;
+  wallet?: boolean;
   commands: string[];
 }
 
 function clearWalletNotifications() {
+  useNotificationsStore.getState().clearAccountNotices();
+  clearWalletHistory();
+}
+
+function clearWalletHistory() {
   // Removal can leave orders that wait only for the engine acknowledgement.
   // A late removal message can follow an order of a newer account, so load the
   // stored orders and write none.
   void usePendingTradesStore.persist.rehydrate();
   useHeldPositionCloseMarkerStore.setState({ markers: {} });
   useActivityLogStore.getState().clear();
-  useNotificationsStore.getState().clearAccountNotices();
   useNotificationsStore.getState().clear();
   useHeldPositionCloseMarkerStore.persist.clearStorage();
   useActivityLogStore.persist.clearStorage();
   useNotificationsStore.persist.clearStorage();
 }
 
-/** Bind consent to the account shown when Settings opened the dialog. */
-export function prepareAccountRemoval() {
+/** Bind consent to the account shown when the user opened the dialog. */
+export function prepareAccountRemoval(signal?: AbortSignal) {
   const shown = passkeyShownSecrets();
   const scope = storedSeedScopeId(shown.mnemonic);
   const paired = useWalletStore.getState().pairedPubkey;
   return async (accepted?: RemovalWarning) =>
     withSecretWriterLock(async () => {
+      if (signal?.aborted) throw signal.reason;
       await requireShown(shown);
       const record = readPasskeyRecord();
       if (record.pending) throw new SecretWriterLockError(i18n.t("passkey.finish"));
       if (paired !== useWalletStore.getState().pairedPubkey || (shown.mnemonic && !scope))
         throw new SecretWriterLockError(secretsChangedMessage());
       const device = { ...passkeyDeviceSecrets(shown), extensionKey: paired };
-      const dangerous =
-        !!nostrLogoutBlock(useSettingsStore.getState()) ||
-        (!!scope &&
-          useWalletStore.getState().walletBackupState !== "confirmed" &&
-          passkeySaveState(record, device, "seed") !== "saved");
+      const key = nostrLogoutNeedsBackupConfirmation(useSettingsStore.getState(), record);
+      const seed =
+        !!scope &&
+        useWalletStore.getState().walletBackupState !== "confirmed" &&
+        passkeySaveState(record, device, "seed") !== "saved";
+      const missing: RemovalWarning["missing"] = key
+        ? seed
+          ? "both"
+          : "key"
+        : seed
+          ? "seed"
+          : undefined;
       const commands: string[] = [];
       const unfinished = () => new SecretWriterLockError(i18n.t("auth.unfinished"));
       const wallet =
@@ -291,13 +260,19 @@ export function prepareAccountRemoval() {
         if (await ordersCanMoveFunds()) throw unfinished();
         if (
           !accepted ||
-          (dangerous && !accepted.dangerous) ||
+          (missing && missing !== accepted.missing) ||
           commands.some((c) => !accepted.commands.includes(c))
         )
-          return { dangerous, commands };
-        await revokeBrowserPushRegistration();
-        // Another tab can start an order during the wait.
-        if (await ordersCanMoveFunds()) throw unfinished();
+          return {
+            missing,
+            localKey: !!shown.nsecSecret,
+            wallet: !!scope,
+            commands,
+          } satisfies RemovalWarning;
+        await revokeBrowserPushRegistration(async () => {
+          if (await ordersCanMoveFunds()) throw unfinished();
+        });
+        useNotificationsStore.getState().clearAccountNotices();
         disconnectNostrSigner();
         clearIdentity();
         useSettingsStore.setState({
@@ -310,16 +285,23 @@ export function prepareAccountRemoval() {
           db.close();
           await db.delete();
         }
+        usePendingTradesStore.persist.clearStorage();
+        clearWalletHistory();
         dropPasskeyBackup();
         useWalletStore.setState({ ...useWalletStore.getInitialState(), removed: true });
-        usePendingTradesStore.persist.clearStorage();
-        clearWalletNotifications();
         localStorage.removeItem("bitcaster-order-failures");
         announceAccountRemoval();
         return null;
       };
       if (!scope) return commit();
-      const index = await activeBrowserRecoveryIndex(scope)?.checkRemovalIndex();
+      // Dismissing the first check must release the secret writer lock even if the index stalls.
+      if (signal?.aborted) throw signal.reason;
+      const read = activeBrowserRecoveryIndex(scope)?.checkRemovalIndex();
+      const cancelled = () =>
+        new Promise<never>((_, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      const index = signal && !accepted ? await Promise.race([read, cancelled()]) : await read;
       const unavailable = () => new SecretWriterLockError(i18n.t("auth.index"));
       if (!index || index.kind === "unavailable") throw unavailable();
       return withWalletProfileLock(scope, async () => {
@@ -414,7 +396,6 @@ async function writeIdentity(
   attempt: NostrIdentityAttempt,
   shown: string,
   write: () => Promise<IdentityActionResult>,
-  change?: IdentityChange,
 ): Promise<IdentityActionResult> {
   requireIdentityGuard();
   const result = await withSecretWriterLock(async () => {
@@ -423,7 +404,7 @@ async function writeIdentity(
       return "changed" as const;
     }
     // Setup can have started in another tab while this writer waited.
-    const refusal = identityChangeRefusal(change);
+    const refusal = identityChangeRefusal();
     if (refusal) throw new SecretWriterLockError(refusal);
     return write();
   });
@@ -590,7 +571,7 @@ async function installIdentity(
 }
 
 export async function userConnectNostrSignerMode(
-  mode: NostrSignerMode,
+  mode: Exclude<NostrSignerMode, "none">,
 ): Promise<IdentityActionResult> {
   switch (mode) {
     case "nip07": {
@@ -604,8 +585,7 @@ export async function userConnectNostrSignerMode(
         },
       );
     }
-    case "none":
-      return disconnectNostrIdentity();
+
     case "nsec":
       return { ok: false, error: "A private key is required." };
     default:

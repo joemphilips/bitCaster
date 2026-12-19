@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { Pencil, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { IdentityProfile } from "@/components/shared/IdentityProfile";
-import type { NostrProfile, NostrProfileFetchStatus, SettingsProps } from "@/types/settings";
+import type { NostrProfile, NostrProfileFetchStatus } from "@/types/settings";
+import type { NostrProfileEditorProps } from "./NostrProfileEditor";
 import { DeferredNostrProfileEditor } from "./DeferredNostrProfileEditor";
 
 interface Props {
@@ -10,8 +10,8 @@ interface Props {
   status: NostrProfileFetchStatus;
   retry: () => void;
   retrying: boolean;
-  load?: SettingsProps["onLoadNostrProfileEdit"];
-  save?: SettingsProps["onSaveNostrProfileEdit"];
+  load: NostrProfileEditorProps["load"];
+  save: NostrProfileEditorProps["save"];
 }
 
 export function NostrProfilePanel({ profile, status, retry, retrying, load, save }: Props) {
@@ -21,31 +21,21 @@ export function NostrProfilePanel({ profile, status, retry, retrying, load, save
   const loading = status === "fetching" || (status === "idle" && !profile);
   return (
     <section aria-label={t("settings.profileTitle")}>
-      <IdentityProfile
-        status={status}
-        profile={{
-          displayName: profile?.displayName ?? "",
-          avatarUrl: profile?.avatar ?? null,
-          bio: profile?.bio,
-        }}
-        action={
-          load && save && !editing ? (
-            <button
-              type="button"
-              data-testid="nostr-profile-edit"
-              onClick={() => {
-                setOpened(true);
-                setEditing(true);
-              }}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium text-blue-600 hover:bg-blue-100 dark:text-blue-400 dark:hover:bg-blue-900/30"
-            >
-              <Pencil aria-hidden="true" className="h-4 w-4" />
-              {t("settings.profileEditAction")}
-            </button>
-          ) : undefined
-        }
-      />
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-sm">
+      <div className="mt-2 flex items-center justify-between">
+        {!editing && (
+          <button
+            type="button"
+            data-testid="nostr-profile-edit"
+            onClick={() => {
+              setOpened(true);
+              setEditing(true);
+            }}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium text-blue-600 hover:bg-blue-100 dark:text-blue-400 dark:hover:bg-blue-900/30"
+          >
+            <Pencil aria-hidden="true" className="h-4 w-4" />
+            {t("settings.profileEditAction")}
+          </button>
+        )}
         <button
           type="button"
           onClick={retry}
@@ -59,7 +49,7 @@ export function NostrProfilePanel({ profile, status, retry, retrying, load, save
           {t("settings.profileRefresh")}
         </button>
       </div>
-      {opened && load && save && (
+      {opened && (
         <DeferredNostrProfileEditor
           load={load}
           save={save}

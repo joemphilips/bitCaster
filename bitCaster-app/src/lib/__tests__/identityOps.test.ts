@@ -99,7 +99,7 @@ describe("identity lifecycle with real NDK and settings", () => {
     expect(nostr.getNdk().activeUser?.pubkey).toBe(publicKey);
     // The key stays known without a relay profile, so the default icon can use it.
     expect(store.getState().signerPublicKey).toBe(publicKey);
-    expect(await identity.disconnectNostrIdentity()).toEqual({ ok: true });
+    expect(await identity.prepareAccountRemoval()({ commands: [] })).toBeNull();
     expect(store.getState().signerPublicKey).toBeNull();
   });
 
@@ -111,20 +111,18 @@ describe("identity lifecycle with real NDK and settings", () => {
   });
 
   it.each(["{", "{}", '{"v":1,"passkeys":[],"pending":{}}'])(
-    "blocks logout and account removal until explicit discard of damaged setup %s",
+    "blocks logout until explicit discard of damaged setup %s",
     async (record) => {
       await identity.createGeneratedNostrIdentity();
       store.getState().setSignerBackupState("confirmed");
       wallet.getState().markWalletBackupConfirmed();
       localStorage.setItem(PASSKEY_RECORD_STORAGE_KEY, record);
-      expect((await identity.disconnectNostrIdentity()).ok).toBe(false);
-      expect((await identity.disconnectNostrIdentity("dangerous")).ok).toBe(false);
       await expect(identity.prepareAccountRemoval()()).rejects.toThrow(
         (await import("@/i18n")).default.t("passkey.finish"),
       );
       expect(localStorage.getItem(PASSKEY_RECORD_STORAGE_KEY)).toBe(record);
       await (await import("../browserPasskeyVault")).discardPasskeyEnrollment(null);
-      expect((await identity.disconnectNostrIdentity()).ok).toBe(true);
+      expect(localStorage.getItem(PASSKEY_RECORD_STORAGE_KEY)).not.toBe(record);
     },
   );
 
@@ -151,7 +149,7 @@ describe("identity lifecycle with real NDK and settings", () => {
       const mnemonic = wallet.getState().mnemonic;
       const release = deferred<void>();
       const other = locks.manager.request(SECRET_WRITER_LOCK_NAME, () => release.promise);
-      const logout = identity.disconnectNostrIdentity(writeAttempted ? "dangerous" : "logout");
+      const logout = identity.prepareAccountRemoval()();
       expect(locks.manager.waiting(SECRET_WRITER_LOCK_NAME)).toBe(1);
       const record = JSON.stringify({
         v: 1,
@@ -171,7 +169,7 @@ describe("identity lifecycle with real NDK and settings", () => {
       localStorage.setItem(PASSKEY_RECORD_STORAGE_KEY, record);
       release.resolve();
       await other;
-      expect((await logout).ok).toBe(false);
+      await expect(logout).rejects.toThrow((await import("@/i18n")).default.t("passkey.finish"));
       expect((await identity.userConnectNsecIdentity(privateKey)).ok).toBe(false);
       expect((await identity.userConnectNostrSignerMode("nip07")).ok).toBe(false);
       expect(extension).not.toHaveBeenCalled();
@@ -189,7 +187,7 @@ describe("identity lifecycle with real NDK and settings", () => {
       store.getState().setSignerBackupState(state);
       const key = store.getState().nsecSecret;
       const signer = nostr.getNdk().signer;
-      expect((await identity.disconnectNostrIdentity()).ok).toBe(false);
+      expect(identity.nostrLogoutNeedsBackupConfirmation(store.getState())).toBe(true);
       expect((await identity.userConnectNsecIdentity(privateKey)).ok).toBe(false);
       expect((await identity.createGeneratedNostrIdentity()).ok).toBe(false);
       expect((await identity.userConnectNostrSignerMode("nip07")).ok).toBe(false);
@@ -211,15 +209,23 @@ describe("identity lifecycle with real NDK and settings", () => {
     expect(store.getState().signerConnectionStatus).toBe("connected");
   });
 
-  it("ignores late extension success after disconnect", async () => {
+  it("requires separate backup confirmation only for an unbacked local key", () => {
+    const check = identity.nostrLogoutNeedsBackupConfirmation;
+    const local = { ...store.getState(), nostrSignerMode: "nsec" as const, nsecSecret: privateKey };
+    expect(check({ ...local, signerBackupState: "needs_backup" })).toBe(true);
+    expect(check({ ...local, signerBackupState: "confirmed" })).toBe(false);
+    expect(check({ ...local, nostrSignerMode: "nip07", nsecSecret: null })).toBe(false);
+  });
+
+  it("account removal supersedes a pending extension login", async () => {
     const pending = deferred<string>();
     const asked = askExtension(pending.promise);
     const result = identity.userConnectNostrSignerMode("nip07");
     await asked;
-    const loggedOut = identity.disconnectNostrIdentity();
+    const logout = identity.prepareAccountRemoval();
+    await logout((await logout())!);
     pending.resolve(publicKey);
     expect(await result).toEqual({ ok: false, superseded: true });
-    expect(await loggedOut).toEqual({ ok: true });
     expect(nostr.getNdk().signer).toBeUndefined();
     expect(nostr.getNdk().activeUser).toBeUndefined();
     expect(store.getState().nostrSignerMode).toBe("none");
@@ -229,9 +235,8 @@ describe("identity lifecycle with real NDK and settings", () => {
     const asked = askExtension(new Promise<string>(() => {}));
     const result = identity.userConnectNostrSignerMode("nip07");
     await asked;
-    const loggedOut = identity.disconnectNostrIdentity();
+    identity.cancelNostrLogin();
     expect(await result).toEqual({ ok: false, superseded: true });
-    expect(await loggedOut).toEqual({ ok: true });
     expect(store.getState().signerConnectionStatus).toBe("disconnected");
   });
 
@@ -286,18 +291,15 @@ describe("identity lifecycle with real NDK and settings", () => {
   });
 
   it("prevents the real NDK activeUser microtask from restoring a disconnected identity", async () => {
-    let loggedOut: Promise<unknown> | undefined;
     const unsubscribe = nostr.subscribeToNostrSignerRevision(() => {
-      if (nostr.getNdk().signer) loggedOut = identity.disconnectNostrIdentity();
+      if (nostr.getNdk().signer) nostr.disconnectNostrSigner();
     });
     const result = await identity.userConnectNsecIdentity(privateKey);
     await Promise.resolve();
     unsubscribe();
-    await loggedOut;
     expect(result).toEqual({ ok: false, superseded: true });
     expect(nostr.getNdk().signer).toBeUndefined();
     expect(nostr.getNdk().activeUser).toBeUndefined();
-    expect(store.getState().nostrSignerMode).toBe("none");
   });
 
   it("retains an imported key after invalid replacement", async () => {
@@ -377,10 +379,9 @@ describe("identity lifecycle with real NDK and settings", () => {
       return () => {};
     });
     const result = identity.rehydratePersistedNostrIdentity();
-    const loggedOut = identity.disconnectNostrIdentity();
+    identity.cancelNostrLogin();
     hydrated();
     await result;
-    expect(await loggedOut).toEqual({ ok: true });
     expect(extension).not.toHaveBeenCalled();
   });
 
@@ -465,11 +466,12 @@ describe("identity lifecycle with real NDK and settings", () => {
     },
   );
 
-  it("logout keeps the pair and another login cannot change it", async () => {
+  it("a wallet-only restore refuses another key", async () => {
     await identity.userConnectNsecIdentity(privateKey);
     await wallet.getState().ensureImplicitWallet();
     const key = store.getState().signerPublicKey;
-    await identity.disconnectNostrIdentity();
+    storeState("bitcaster-settings", { nostrSignerMode: "none", nsecSecret: null });
+    await identity.reloadStoredIdentity();
     const before = storedState("bitcaster-wallet");
     expect(before.pairedPubkey).toBe(key);
     expect(before.mnemonic).toBeTruthy();
@@ -568,7 +570,7 @@ describe("identity lifecycle with real NDK and settings", () => {
     } as never);
     const remove = identity.prepareAccountRemoval();
     const warning = await remove();
-    expect(warning?.dangerous).toBe(true);
+    expect(warning?.missing).toBe("both");
     localStorage.setItem(
       "bitcaster-pending-trades",
       JSON.stringify({ state: { byOrderId: { unfinished: {} } } }),

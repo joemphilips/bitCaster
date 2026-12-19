@@ -1,28 +1,15 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams, useNavigate, useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
 import { DeferredSettings } from "@/components/settings/DeferredSettings";
-import { NativeDialog } from "@/components/shared/NativeDialog";
-import { CliCommandText } from "@/components/shared/CliCommandText";
-import { SecretWriterLockError } from "@/lib/secretWriterLock";
 import { WalletSetupModal } from "@/components/shared/WalletSetupModal";
 import { NostrLogoutConfirmModal } from "@/components/shared/NostrLogoutConfirmModal";
 import { useNostrLogout } from "@/hooks/useNostrLogout";
 import { useWalletStore, DEFAULT_MINT_URL } from "@/stores/wallet";
 import { useSettingsStore } from "@/stores/settings";
 import { useLoginDialogStore } from "@/stores/loginDialog";
-import { useToastStore } from "@/stores/toast";
 import { detectMintCapabilities, getMintIconUrl } from "@/lib/mints";
-import {
-  cancelNostrLogin,
-  prepareAccountRemoval,
-  type RemovalWarning,
-  refreshNostrProfile,
-  resolveCreatorPubkey,
-} from "@/lib/identityOps";
-import type { NostrProfileEditorPatch } from "@bitcaster/client-sdk/nostrProfile";
-
-import { getNostrSignerRevision, subscribeToNostrSignerRevision } from "@/lib/nostrSignerRevision";
+import { cancelNostrLogin } from "@/lib/identityOps";
 import {
   userAddAndSelectMint,
   userAddRelay,
@@ -30,15 +17,6 @@ import {
   userRemoveRelay,
 } from "@/lib/walletOps";
 import type { SettingsState, MintConfig, SettingsCategory, ThemeOption } from "@/types/settings";
-
-async function loadBrowserNostrProfileEdit(signal: AbortSignal) {
-  const adapter = await import("@/lib/browserNostrProfile");
-  return adapter.loadBrowserNostrProfileEdit(signal);
-}
-async function saveBrowserNostrProfileEdit(patch: NostrProfileEditorPatch, signal: AbortSignal) {
-  const adapter = await import("@/lib/browserNostrProfile");
-  return adapter.saveBrowserNostrProfileEdit(patch, signal);
-}
 
 const VALID_CATEGORIES: readonly SettingsCategory[] = ["general", "cashu", "nostr", "passkeys"];
 
@@ -52,10 +30,6 @@ export function SettingsPage() {
   const { t } = useTranslation();
   const walletStore = useWalletStore();
   const settingsStore = useSettingsStore();
-  const signerRevision = useSyncExternalStore(
-    subscribeToNostrSignerRevision,
-    getNostrSignerRevision,
-  );
   const navigate = useNavigate();
   const location = useLocation();
   // Subscribe to the setter via a selector so we get the stable reference
@@ -65,9 +39,9 @@ export function SettingsPage() {
   const openLogin = useLoginDialogStore((s) => s.openLogin);
   const pendingExtension = useLoginDialogStore((s) => s.pendingExtension);
   function cancelExtension() {
-    if (!pendingExtension || useLoginDialogStore.getState().pendingExtension !== pendingExtension)
-      return;
+    if (useLoginDialogStore.getState().pendingExtension !== pendingExtension) return;
     cancelNostrLogin();
+    useSettingsStore.getState().setSignerConnectionStatus("disconnected");
     useLoginDialogStore.setState({ pendingExtension: null });
   }
   const [searchParams] = useSearchParams();
@@ -162,7 +136,6 @@ export function SettingsPage() {
       relays: settingsStore.relays,
       tradeNotesEnabled: settingsStore.tradeNotesEnabled,
       profileIndexerEnabled: settingsStore.profileIndexerEnabled,
-      profileEditorKey: `${settingsStore.nostrSignerMode}:${signerRevision}:${resolveCreatorPubkey({ nostrSignerMode: settingsStore.nostrSignerMode, nsecSecret: settingsStore.nsecSecret }) ?? ""}`,
     },
   };
 
@@ -183,30 +156,8 @@ export function SettingsPage() {
     [navigate],
   );
 
-  // The app bar logout uses the same guard for a local key without a backup.
   const { requestLogout: handleDisconnectNostr, confirmation: logoutConfirmation } =
     useNostrLogout();
-
-  const [removal, setRemoval] = useState<{
-    run: ReturnType<typeof prepareAccountRemoval>;
-    warning: RemovalWarning;
-  } | null>(null);
-  async function remove(run: ReturnType<typeof prepareAccountRemoval>, accepted?: RemovalWarning) {
-    setIsWalletActionPending(true);
-    try {
-      const warning = await run(accepted);
-      if (warning) setRemoval({ run, warning });
-      else window.location.replace("/");
-    } catch (error) {
-      setRemoval(null);
-      useToastStore.getState().addToast({
-        type: "error",
-        message: error instanceof SecretWriterLockError ? error.message : t("auth.index"),
-      });
-    } finally {
-      setIsWalletActionPending(false);
-    }
-  }
 
   const handleRemoveMint = useCallback((url: string) => {
     userRemoveMint(url);
@@ -277,6 +228,7 @@ export function SettingsPage() {
   return (
     <>
       <DeferredSettings
+        seedBackupRequest={location.state?.openSeedBackup ? location.key : undefined}
         keyBackupRequest={location.state?.openKeyBackup ? location.key : undefined}
         activeCategory={settingsStore.activeCategory}
         settings={settingsState}
@@ -300,52 +252,19 @@ export function SettingsPage() {
         onConfirmWalletBackup={walletStore.markWalletBackupConfirmed}
         onConfirmSignerBackup={() => settingsStore.setSignerBackupState("confirmed")}
         onDisconnectNostr={handleDisconnectNostr}
-        onCancelExtension={pendingExtension ? cancelExtension : undefined}
-        onRetryNostrProfile={refreshNostrProfile}
-        onLoadNostrProfileEdit={loadBrowserNostrProfileEdit}
-        onSaveNostrProfileEdit={saveBrowserNostrProfileEdit}
+        onCancelExtension={cancelExtension}
         onAddRelay={userAddRelay}
         onRemoveRelay={userRemoveRelay}
       />
-      {(walletStore.mnemonic || settingsStore.nostrSignerMode !== "none") && (
-        <button
-          disabled={isWalletActionPending}
-          className="block mx-auto my-6 px-4 py-3 text-red-600 dark:text-red-400"
-          onClick={() => void remove(prepareAccountRemoval())}
-        >
-          {t("auth.remove")}
-        </button>
-      )}
-      {removal && (
-        <NativeDialog
-          ariaLabel={t("auth.remove")}
-          canDismiss={!isWalletActionPending}
-          onDismiss={() => setRemoval(null)}
-        >
-          {(dismiss) => (
-            <div className="mx-auto mt-20 max-w-md space-y-4 rounded-xl bg-white p-5 text-slate-900 dark:bg-slate-900 dark:text-white">
-              <h2 className="font-semibold">{t("auth.remove")}</h2>
-              <p>{t("auth.removeDesc")}</p>
-              {removal.warning.dangerous && <p role="alert">{t("auth.removeRisk")}</p>}
-              {removal.warning.commands.map((command) => (
-                <p role="alert" key={command}>
-                  <CliCommandText command={command} i18nKey="auth.partial" />
-                </p>
-              ))}
-              <button
-                disabled={isWalletActionPending}
-                className="w-full rounded-xl bg-red-600 p-3 text-white"
-                onClick={() => void remove(removal.run, removal.warning)}
-              >
-                {t(removal.warning.dangerous ? "auth.dangerousRemove" : "auth.remove")}
-              </button>
-              <button disabled={isWalletActionPending} className="w-full p-3" onClick={dismiss}>
-                {t("common.cancel")}
-              </button>
-            </div>
-          )}
-        </NativeDialog>
-      )}
+      {settingsState.nostr.connectionStatus === "disconnected" &&
+        (walletStore.mnemonic || settingsStore.nostrSignerMode !== "none") && (
+          <button
+            className="mx-auto block py-3 text-red-600"
+            onClick={() => handleDisconnectNostr()}
+          >
+            {t("nav.logout")}
+          </button>
+        )}
       {walletDialog && (
         <WalletSetupModal
           key={walletDialog.generation}

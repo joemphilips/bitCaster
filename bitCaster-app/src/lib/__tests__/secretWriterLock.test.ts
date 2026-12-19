@@ -247,7 +247,7 @@ describe("two tabs that write secrets", () => {
         valid: false,
         error: BUSY,
       });
-      expect(await tab.identity.disconnectNostrIdentity()).toEqual({ ok: false, error: BUSY });
+      await expect(tab.identity.prepareAccountRemoval()()).rejects.toThrow(BUSY);
     } finally {
       release.resolve();
       await otherTab;
@@ -358,7 +358,7 @@ describe("two tabs that write secrets", () => {
     expect(nostr.hasInstalledNostrSigner()).toBe(true);
 
     const other = await openTab();
-    expect(await other.identity.disconnectNostrIdentity()).toEqual({ ok: true });
+    await other.identity.prepareAccountRemoval()({ commands: [] });
     expect(await other.identity.createGeneratedNostrIdentity()).toEqual({ ok: true });
     const saved = localStorage.getItem("bitcaster-settings");
     const paired = publicKeyOf(stored("bitcaster-settings").nsecSecret);
@@ -382,12 +382,14 @@ describe("two tabs that write secrets", () => {
     });
     const first = await openTab();
     const stale = await openTab();
-    await first.identity.disconnectNostrIdentity();
+    await first.identity.prepareAccountRemoval()({ commands: [] });
     expect(await first.identity.userConnectNsecIdentity(IMPORTED_KEY)).toEqual({ ok: true });
     const imported = stored("bitcaster-settings").nsecSecret;
     expect(imported).not.toBe(OLD_KEY);
 
-    expect(await stale.identity.disconnectNostrIdentity()).toEqual({ ok: false, error: CHANGED });
+    await expect(stale.identity.prepareAccountRemoval()()).rejects.toMatchObject({
+      kind: "changed",
+    });
 
     expect(stored("bitcaster-settings")).toMatchObject({
       nostrSignerMode: "nsec",
@@ -406,7 +408,7 @@ describe("two tabs that write secrets", () => {
     });
     const tab = await openTab();
 
-    expect(await tab.identity.disconnectNostrIdentity()).toEqual({ ok: true });
+    await tab.identity.prepareAccountRemoval()({ commands: [] });
 
     expect(stored("bitcaster-settings")).toMatchObject({
       nostrSignerMode: "none",
@@ -419,9 +421,6 @@ describe("two tabs that write secrets", () => {
     const tab = await openTab({ guardIdentity: false });
 
     await expect(tab.identity.createGeneratedNostrIdentity()).rejects.toThrow(
-      "guardStoredNostrIdentity",
-    );
-    await expect(tab.identity.disconnectNostrIdentity()).rejects.toThrow(
       "guardStoredNostrIdentity",
     );
     expect(stored("bitcaster-settings").nostrSignerMode ?? "none").toBe("none");

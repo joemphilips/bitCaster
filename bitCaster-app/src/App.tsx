@@ -53,6 +53,7 @@ import { usePushRegistrationSync } from "@/hooks/usePushRegistrationSync";
 import { useBrowserOracleRecovery } from "@/hooks/useBrowserOracleRecovery";
 import { useBrowserCtfRangeOrderRecovery } from "@/hooks/useBrowserCtfRangeOrderRecovery";
 import { useBrowserRecoveryIndex } from "@/hooks/useBrowserRecoveryIndex";
+import { useWalletProfileExpected } from "@/hooks/useWalletRecoveryStatus";
 import { useWalletHeaderBalance } from "@/hooks/useWalletHeaderBalance";
 import { useConnectedSignerPubkey } from "@/hooks/useConnectedSignerPubkey";
 import { DEFAULT_MARKET_BASE_ASSET } from "@bitcaster/client-sdk/marketUnits";
@@ -138,7 +139,7 @@ export function ShellRoutes({
     // Only the key owner signs the own kind 0, so its picture can use any http or https host.
     avatarUrl: ownProfileImageUrl(nostrProfile?.avatar),
     pubkey: ownPubkey,
-    balance: totalBalance,
+    balance: !useWalletProfileExpected() && isLoggedIn ? undefined : totalBalance,
   };
 
   return (

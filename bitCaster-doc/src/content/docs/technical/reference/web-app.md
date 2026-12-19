@@ -83,11 +83,12 @@ select **Restore with passkey**, then **Use passkey**. For an extension backup, 
 
 You cannot log out while passkey setup is incomplete. Finish the backup
 or select **Cancel setup**. Then select **Log out** again.
-If you have no written key or verified passkey backup, select **Back up key**.
-**Log out without a backup (dangerous)** removes the local key.
-Logout keeps the seed phrase and its paired public key in this browser profile.
-Only that key can log in. If the extension selects another key, the app signs you out.
-Use a different browser profile for another account.
+Finish all orders and payments that can still move funds before you log out.
+**Log out** checks the backups of the local Nostr key and seed phrase separately.
+If either has no written copy or verified passkey backup, the app requires **Log out without a backup (dangerous)**.
+After the [recovery checks](/technical/reference/wallet-recovery/#log-out), logout deletes the local key, seed phrase, paired public key and local wallet data.
+To use the wallet again in this browser, restore it with the phrase or a passkey.
+If the extension selects another key, the app disconnects the signer and keeps the wallet.
 
 With a browser extension, you can trade and chat, but you cannot create
 markets yet. Market creation needs a Nostr private key in this browser,
@@ -154,10 +155,9 @@ Keep these values private. Ending a registration
 stops delivery but does not erase its record. The push service sees the engine
 address, endpoint, time and message size. Web Push encrypts the message content.
 
-Settings can stop delivery to this browser or all browsers. Explicit logout or account
-removal asks the engine to end this browser's registration and unsubscribes the browser.
+Settings can stop delivery to this browser or all browsers. Logout asks the engine to end this browser's registration and unsubscribes the browser.
 Other browsers keep their registrations. A notice already in transit can still appear.
-Logout clears account notices from the bell. Wallet notices remain.
+Logout clears account and wallet notices from the bell.
 Losing access to the signing extension does not end the registration.
 
 ## Trade comments
@@ -184,7 +184,11 @@ It then lists markets this user created and the latest notes. A NIP-05
 address appears only when its domain confirms that the address belongs to
 this key.
 
-**Contact on Nostr** is a NIP-21 `nostr:` link to the user's Nostr ID. A
+In the user menu, **My page** opens your profile. You can edit your Nostr profile there.
+Nostr Settings links to the same page. **Manage markets** opens the creator dashboard.
+If you log in without a wallet, the menu shows **No wallet yet**.
+
+On another user's page, **Contact on Nostr** is a NIP-21 `nostr:` link to their Nostr ID. A
 Nostr app on your device opens the profile. If no app opens it, copy the
 Nostr ID with the copy control beside the ID.
 

@@ -1,19 +1,14 @@
 // @vitest-environment node
 import "fake-indexeddb/auto";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   encodeCtfRangeOrderPreparationArtifact,
   type CtfRangeOrderPreparationIdentity,
 } from "@bitcaster/client-sdk/ctfRangeOrderJournal";
-import {
-  browserWalletIdFromMnemonic,
-  browserWalletScopeIdFromMnemonic,
-} from "@/lib/browserWalletProfile";
-import { hasLocalOrdersInProgress } from "@/lib/nostrLogoutGuard";
+import { browserWalletScopeIdFromMnemonic } from "@/lib/browserWalletProfile";
+import { hasPendingWalletWork } from "@/lib/browserRecoveryIndex";
 import { insertCtfRangePreparation } from "@/stores/ctf-range-order-db";
-import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { BitcasterDB } from "@/stores/proof-db";
-import { useWalletStore } from "@/stores/wallet";
 
 const WALLET =
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -50,36 +45,18 @@ function preparation(scopeId: string): CtfRangeOrderPreparationIdentity {
   };
 }
 
-beforeEach(() => {
-  usePendingTradesStore.setState({ byOrderId: {} });
-  useWalletStore.setState({ mnemonic: WALLET });
-});
+const scope = browserWalletScopeIdFromMnemonic(WALLET)!;
 
 afterEach(async () => {
-  usePendingTradesStore.setState({ byOrderId: {} });
-  useWalletStore.setState({ mnemonic: "" });
   for (const database of openDatabases.splice(0)) {
     database.close();
     await database.delete();
   }
 });
 
-describe("local orders in progress for a logout", () => {
+describe("hasPendingWalletWork for range orders", () => {
   it("finds none without pending orders or active journal work", async () => {
-    expect(await hasLocalOrdersInProgress(createDatabase())).toBe(false);
-  });
-
-  it("finds a pending order of any wallet, because a restore of that wallet needs the signer", async () => {
-    usePendingTradesStore.getState().add({
-      orderId: "order-1",
-      walletId: browserWalletIdFromMnemonic(OTHER_WALLET)!,
-      marketId: "condition-a-YES",
-      submittedAt: 1,
-      baseAsset: "sat",
-      divisibility: 1_000,
-    });
-
-    expect(await hasLocalOrdersInProgress(createDatabase())).toBe(true);
+    expect(await hasPendingWalletWork(createDatabase(), scope)).toBe(false);
   });
 
   it("finds an active range order in the journal of the active wallet", async () => {
@@ -89,7 +66,7 @@ describe("local orders in progress for a logout", () => {
       database,
     );
 
-    expect(await hasLocalOrdersInProgress(database)).toBe(true);
+    expect(await hasPendingWalletWork(database, scope)).toBe(true);
   });
 
   it("does not count journal work of another wallet scope", async () => {
@@ -99,13 +76,13 @@ describe("local orders in progress for a logout", () => {
       database,
     );
 
-    expect(await hasLocalOrdersInProgress(database)).toBe(false);
+    expect(await hasPendingWalletWork(database, scope)).toBe(false);
   });
 
-  it("counts an unreadable journal as work in progress", async () => {
+  it("rejects an unreadable journal", async () => {
     const database = createDatabase();
     database.close({ disableAutoOpen: true });
 
-    expect(await hasLocalOrdersInProgress(database)).toBe(true);
+    await expect(hasPendingWalletWork(database, scope)).rejects.toThrow();
   });
 });

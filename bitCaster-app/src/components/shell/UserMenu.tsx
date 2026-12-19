@@ -1,3 +1,5 @@
+import { Link } from "react-router";
+import { nip19 } from "nostr-tools";
 import { useRef, useState } from "react";
 import {
   User,
@@ -45,17 +47,15 @@ export function UserMenu({
   const [langOpen, setLangOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [failedAvatar, setFailedAvatar] = useState<string>();
+  const own = user.pubkey ? `/user/${nip19.npubEncode(user.pubkey)}` : undefined;
   const avatarUrl = user.avatarUrl !== failedAvatar ? user.avatarUrl : undefined;
 
+  const Avatar = own ? Link : "span";
+
   return (
-    <div className="relative">
-      <button
-        ref={triggerRef}
-        onClick={() => setIsOpen(!isOpen)}
-        className="flex min-w-0 items-center space-x-3 px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-      >
-        {/* Avatar */}
-        <div className="w-8 h-8 shrink-0 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center">
+    <div className="relative flex items-center">
+      <div className="w-8 h-8 shrink-0 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center">
+        <Avatar to={own!} onClick={() => setIsOpen(false)}>
           {avatarUrl ? (
             <img
               src={avatarUrl}
@@ -72,8 +72,13 @@ export function UserMenu({
           ) : (
             <User className="w-5 h-5 text-slate-400" />
           )}
-        </div>
-
+        </Avatar>
+      </div>
+      <button
+        ref={triggerRef}
+        onClick={() => setIsOpen(!isOpen)}
+        className={`flex min-w-0 items-center space-x-3 px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors ${own ? "" : "after:absolute after:inset-0"}`}
+      >
         {/* User Info */}
         <div className="min-w-0 text-left">
           {/* A long name must not squeeze the navigation and the search box. */}
@@ -85,7 +90,9 @@ export function UserMenu({
           </div>
           <div className="text-xs text-amber-400 font-mono">
             {/* Null: the wallet recovery has not settled the balance. */}
-            {user.balance === null ? (
+            {isLoggedIn && user.balance === undefined ? (
+              t("nav.noWallet")
+            ) : user.balance === null ? (
               "—"
             ) : (
               <InlineAmount amountSubunits={user.balance ?? 0} baseAsset="sat" />
@@ -106,7 +113,17 @@ export function UserMenu({
               setLangOpen(false);
             }}
           />
-          <div className="absolute right-0 mt-2 w-48 bg-white dark:bg-slate-800 rounded-lg shadow-lg border border-slate-200 dark:border-slate-700 z-20 overflow-hidden">
+          <div className="absolute top-full right-0 mt-2 w-48 bg-white dark:bg-slate-800 rounded-lg shadow-lg border border-slate-200 dark:border-slate-700 z-20 overflow-hidden">
+            {own && (
+              <Link
+                to={own}
+                onClick={() => setIsOpen(false)}
+                className="flex items-center gap-2 px-4 py-3 text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
+              >
+                <User className="w-4 h-4" />
+                {t("nav.myPage")}
+              </Link>
+            )}
             {onCreateClick && (
               <button
                 onClick={() => {

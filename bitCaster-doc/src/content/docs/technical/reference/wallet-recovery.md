@@ -36,7 +36,7 @@ Closing without confirmation leaves the backup state unchanged.
 
 The app shows no other backup reminder. Top-up and deposit screens show none.
 Settings, then Cashu, shows a warning while the recovery phrase is in the
-"needs backup" state. Logout still warns about a key without a backup. An
+"needs backup" state. Logout warns if the key or phrase has no backup. An
 imported or restored secret gets no dialog. A new key or a new wallet gets its
 own dialog. A key or a recovery phrase that already exists when this version
 of the app first loads gets its dialog once, if its backup state is not
@@ -83,7 +83,7 @@ If the app has not saved the backup, select **Save backup** and use the
 same passkey. If the app could not verify the backup, select **Check again**.
 The app checks for an existing copy before it tries to save again.
 
-Setup stays incomplete after a reload. You cannot log out or remove the account
+Setup stays incomplete after a reload. You cannot log out
 until you finish setup or select **Cancel setup**. If a warning appears,
 select **Cancel setup** again to stop. This does not delete an existing backup.
 
@@ -395,13 +395,13 @@ Removing a resolved losing position is local to this browser. A later restore
 of the wallet in another browser can show the position again. It has no value,
 and you can remove it again.
 
-## Remove an account
+## Log out
 
 Finish all payments and passkey setup. Finish any orders that can still move funds.
-An order does not block removal if the wallet applied the result and only the engine acknowledgement remains.
-In Settings, select **Remove account from this browser**.
-This deletes the local key, seed, wallet data and passkey records. Remote backups remain.
-If either local secret has no written copy or verified passkey backup, removal requires explicit confirmation.
+An order does not block logout if the wallet applied the result and only the engine acknowledgement remains.
+Select **Log out** in the user menu or Settings.
+The app checks each local secret separately. If either has no written copy or verified passkey backup, you must confirm **Log out without a backup (dangerous)**.
+After the checks, logout deletes the local Nostr key, seed, paired public key, wallet data and local passkey records. Remote backups remain.
 You can lose access to your funds.
 
 If the app cannot verify the recovery index, try again later.

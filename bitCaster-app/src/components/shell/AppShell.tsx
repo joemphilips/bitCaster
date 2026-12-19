@@ -1,3 +1,5 @@
+import { Link } from "react-router";
+import { nip19 } from "nostr-tools";
 import { useEffect, useRef, useState } from "react";
 import { TrendingUp, Search, User, Sparkles, ExternalLink } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -49,6 +51,8 @@ export function AppShell({
   const [mobileUserMenuOpen, setMobileUserMenuOpen] = useState(false);
   const mobileUserTabRef = useRef<HTMLButtonElement>(null);
   const [failedAvatar, setFailedAvatar] = useState<string>();
+  const own = user?.pubkey ? `/user/${nip19.npubEncode(user.pubkey)}` : undefined;
+  const Profile = own ? Link : "div";
   const avatarUrl = user?.avatarUrl !== failedAvatar ? user?.avatarUrl : undefined;
 
   useEffect(() => {
@@ -221,9 +225,14 @@ export function AppShell({
       {mobileUserMenuOpen && user && (
         <div className="fixed inset-0 z-[60] bg-black/50 md:hidden">
           <div className="absolute inset-0" onClick={() => setMobileUserMenuOpen(false)} />
-          <div className="absolute bottom-0 left-0 right-0 bg-white dark:bg-slate-900 rounded-t-xl p-6 space-y-4">
+          <div className="absolute bottom-0 left-0 right-0 bg-white dark:bg-slate-900 rounded-t-xl p-6 space-y-4 max-h-dvh overflow-y-auto">
             {/* User Info */}
-            <div className="flex items-center gap-3 pb-4 border-b border-slate-200 dark:border-slate-700">
+            <Profile
+              to={own!}
+              onClick={() => setMobileUserMenuOpen(false)}
+              aria-label={own ? t("nav.myPage") : undefined}
+              className="flex items-center gap-3 pb-4 border-b border-slate-200 dark:border-slate-700"
+            >
               <div className="w-12 h-12 shrink-0 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center">
                 {avatarUrl ? (
                   <img
@@ -251,16 +260,28 @@ export function AppShell({
                 </div>
                 <div className="text-sm text-amber-400 font-mono">
                   {/* Null: the wallet recovery has not settled the balance. */}
-                  {user.balance === null ? (
+                  {isLoggedIn && user.balance === undefined ? (
+                    t("nav.noWallet")
+                  ) : user.balance === null ? (
                     "—"
                   ) : (
                     <InlineAmount amountSubunits={user.balance ?? 0} baseAsset="sat" />
                   )}
                 </div>
               </div>
-            </div>
+              {own && <span className="ml-auto shrink-0">{t("nav.myPage")}</span>}
+            </Profile>
 
             {/* Menu Items */}
+            <button
+              className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3"
+              onClick={() => {
+                setMobileUserMenuOpen(false);
+                onCreateClick?.();
+              }}
+            >
+              {t("nav.creator")}
+            </button>
             <button
               onClick={() => {
                 setMobileUserMenuOpen(false);
