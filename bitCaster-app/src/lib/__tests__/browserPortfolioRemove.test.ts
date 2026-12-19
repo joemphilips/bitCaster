@@ -26,11 +26,13 @@ import {
   MINT_PUBLIC_KEY,
   OUTCOME,
   OUTCOME_ID,
+  PAYOUT_KEYSET,
   REGULAR_KEYSET,
   SEED,
   fixture,
   immediateLockManager,
   signOutputs,
+  signPayoutOutputs,
 } from "./fixtures/browserCtfRedeemFixture";
 import { browserWalletDatabaseName } from "../browserWalletProfile";
 import { browserWalletScope } from "../browserCtfRangeOrderSource";
@@ -159,7 +161,11 @@ afterEach(async () => {
 
 async function useFixture(
   amounts: readonly number[] = [13015],
-  options: { counterSource?: "memory" | "browser"; databaseName?: string } = {},
+  options: {
+    counterSource?: "memory" | "browser";
+    databaseName?: string;
+    oneKeyset?: boolean;
+  } = {},
 ) {
   const entry = await fixture({ amounts, ...options });
   databases.push(entry.database);
@@ -226,6 +232,43 @@ function runLosingClaim(
         regular: signOutputs(outputs.regular as never),
       }),
       observedAtMs,
+      lockManager: immediateLockManager,
+    },
+  });
+}
+
+/** The real claim of a winning position, with the options that the removal passes. */
+function runWinningClaim(
+  entry: Awaited<ReturnType<typeof fixture>>,
+  input: Pick<
+    Parameters<typeof claimBrowserCanonicalCtfPosition>[0],
+    "targets" | "stopOnCommittedPayout"
+  >,
+) {
+  return claimBrowserCanonicalCtfPosition({
+    position: { conditionId: CONDITION, outcomeCollection: OUTCOME },
+    targets: input.targets,
+    stopOnCommittedPayout: input.stopOnCommittedPayout,
+    walletProfileLockHeld: true,
+    context: {
+      seed: SEED,
+      mintUrl: MINT,
+      prepareNewLegAuthority: async () => ({
+        regularKeyset: PAYOUT_KEYSET,
+        oracleWitness: '{"oracle_sig":"test"}',
+      }),
+      counterStore: entry.counterStore,
+      database: entry.database,
+      adapter: entry.adapter,
+      owner: entry.owner,
+      wallet: {
+        ...losingWallet(),
+        redeemOutcomeProofs: async ({ outputs }) => signPayoutOutputs(outputs as OutputData[]),
+      },
+      restoreOutputs: async (_mintUrl, outputs) => ({
+        regular: signPayoutOutputs(outputs.regular as unknown as OutputData[]),
+      }),
+      observedAtMs: 5,
       lockManager: immediateLockManager,
     },
   });
@@ -395,7 +438,6 @@ describe("Portfolio remove entry point", () => {
             proofFingerprint: entry.proof.proofFingerprint,
           }),
         ],
-        stopOnCommittedPayout: true,
         onCommittedLeg,
       }),
     );
@@ -440,7 +482,8 @@ describe("Portfolio remove entry point", () => {
     );
   });
 
-  it.each([1, 8])(
+  // Two outputs exercise reconciliation of multiple proofs in one claim with minimal signing.
+  it.each([1, 2])(
     "terminalizes a losing claim after a real conditional receive (%i outputs)",
     async (proofCount) => {
       const { entry, received, owner } = await receiveConditionalPosition(proofCount);
@@ -710,12 +753,11 @@ describe("Portfolio remove entry point", () => {
     await useFixture();
     mocks.claim.mockResolvedValue({
       oracleEvidence: unverifiedOracleEvidence,
-      kind: "stopped",
+      kind: "completed",
       committedPayoutAmount: 13015,
       committedLegs: 1,
       losingLegs: 0,
       pendingLegs: 0,
-      reason: "winning-payout",
       error: null,
     });
 
@@ -727,6 +769,29 @@ describe("Portfolio remove entry point", () => {
     });
     expect(mocks.remove).not.toHaveBeenCalled();
   });
+
+  // A position larger than one claim page of 64 proofs. A removal that finds a
+  // payout claims every page, so no part of the payout stays behind.
+  it("claims each page of a large winning position before it stops the removal", async () => {
+    const count = 65;
+    const entry = await useFixture(Array(count).fill(1), { oneKeyset: true });
+    mocks.claim.mockImplementation((input) => runWinningClaim(entry, input));
+
+    await expect(removePortfolioPosition(position)).resolves.toMatchObject({
+      kind: "stopped",
+      reason: "winning-payout",
+      committedPayoutAmount: count,
+    });
+
+    const rows = await entry.database.custodyProofs.toArray();
+    const selectable = (assetKind: string) =>
+      rows
+        .filter((row) => row.assetKind === assetKind && row.selectability === "selectable")
+        .reduce((sum, row) => sum + row.amount, 0);
+    expect(selectable("conditional")).toBe(0);
+    expect(selectable("regular")).toBe(count);
+    expect(mocks.remove).not.toHaveBeenCalled();
+  }, 60_000);
 
   it("removes a derivation-backed losing token locally", async () => {
     const { entry, received, owner } = await receiveConditionalPosition(2);

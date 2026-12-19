@@ -5,7 +5,7 @@ sidebar:
   order: 4
 ---
 
-bitCaster is normally used from the browser. If you want your own AI agent to operate it, `bitcaster-cli` is the tool for the job. It can do everything the browser can.
+bitCaster is normally used from the browser. If you want your own AI agent to operate it, `bitcaster-cli` is the tool for the job.
 
 ## Set it up
 

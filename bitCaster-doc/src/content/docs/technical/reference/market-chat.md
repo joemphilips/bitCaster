@@ -132,8 +132,9 @@ fill. It excludes mint fees. It grows when the order fills again. It is absent
 or `null` when the value is unknown, for example for an old comment.
 
 The web app shows the amount in sats. When `trade.authorTrade` is known, it
-also shows an up mark for Buy or a down mark for Sell in the outcome color of
-the traded token. The tint of a super chat has five steps by amount: under 10
+also shows "Bought" for Buy or "Sold" for Sell with the traded token, for
+example "Bought YES". A super chat has a bar in the outcome color of the
+traded token. The tint of a super chat has five steps by amount: under 10
 sats, 10 to 99, 100 to 999, 1,000 to 9,999, and 10,000 sats or more. A comment
 with no amount shows no amount and no tint.
 
@@ -152,7 +153,7 @@ the recent comments, oldest first. Both reads accept `minimumEventOrder` and
 `refresh`. See
 [Refresh comments and price history](/technical/#refresh-comments-and-price-history).
 The web app shows this list under **Top traders' comments** on the market
-page.
+page, with the colors and the "Bought" or "Sold" of a super chat.
 
 ## Operator moderation
 

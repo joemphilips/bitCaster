@@ -41,6 +41,42 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
 
+it.each([
+  ["en", "On-chain deposit", "On-chain withdrawal", "Pending", "Completed"],
+  ["ja", "オンチェーン入金", "オンチェーン出金", "処理中", "完了"],
+])(
+  "shows on-chain payments and updates a pending withdrawal in %s",
+  async (language, deposit, withdrawal, pending, completed) => {
+    await i18n.changeLanguage(language);
+    const credit: ActivityItem = {
+      id: "credit",
+      type: "deposit",
+      onchain: true,
+      amountSubunits: 3000,
+      baseAsset: "sat",
+      status: "completed",
+      date: "2026-09-27T12:00:00.000Z",
+      txId: null,
+      lightningInvoice: null,
+    };
+    const debit: ActivityItem = {
+      ...credit,
+      id: "debit",
+      type: "withdrawal",
+      date: "",
+      status: "pending",
+    };
+    const { rerender } = render(<ActivityFeed activity={[debit, credit]} />);
+    expect(screen.getByText(deposit)).toBeVisible();
+    expect(screen.getByText(withdrawal)).toBeVisible();
+    expect(screen.getByText(pending)).toBeVisible();
+    expect(screen.queryByText(/Invalid Date/)).toBeNull();
+    rerender(<ActivityFeed activity={[{ ...debit, status: "completed" }, credit]} />);
+    expect(screen.queryByText(pending)).toBeNull();
+    expect(screen.getAllByText(completed)).toHaveLength(2);
+  },
+);
+
 describe("ActivityFeed trade details", () => {
   it("groups two recorded fills of one submitted order without hiding fill details", () => {
     const first = trade();

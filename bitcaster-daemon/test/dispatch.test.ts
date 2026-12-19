@@ -30,7 +30,9 @@ import { deriveRootCtfOutcomeCollectionId } from '@bitcaster-market/client-sdk/d
 import {
   EngineClientError,
   OrderQuoteRefreshWaitStopped,
+  type SubmitOrderRequest,
 } from '@bitcaster-market/client-sdk/engineClient'
+import { verifyEvent } from 'nostr-tools/pure'
 import { CtfRangeOrderOutputCheckError } from '@bitcaster-market/client-sdk/ctfRangeOrderOutputCheck'
 import type {
   AssetMonitoringAssetsResponse,
@@ -366,6 +368,15 @@ test('standalone Score purchase binds consent and reuses authenticated recipient
     })
     remoteStatus = pendingRecipientStatus(submission)
 
+    // The pending delivery can itself block custody until the daemon observes credit.
+    const recovering = { ...deps, isCustodyReady: () => false }
+    const blocked = await dispatch({ method: 'score.buy', params: { consent } }, recovering)
+    assert.equal(blocked.code, 'custody-recovery-pending')
+    const status = await dispatch({ method: 'score.status', params: { consent } }, recovering)
+    assert.equal(status.ok, true)
+    assert.equal((status.result as { state: string }).state, 'pending')
+    assert.equal(deliverCalls, 1)
+
     const pendingRetry = await dispatch({ method: 'score.buy', params: { consent } }, deps)
     assert.equal(pendingRetry.ok, true)
     assert.equal((pendingRetry.result as { state: string }).state, 'pending')
@@ -396,7 +407,7 @@ test('standalone Score purchase binds consent and reuses authenticated recipient
       deps,
     )
     assert.equal(foreignContext.ok, false)
-    assert.equal(statusReads, 4)
+    assert.equal(statusReads, 5)
     assert.equal(deliverCalls, 2)
 
     const foreignMetadata = createParticipationScoreDeliveryMetadata({
@@ -421,7 +432,7 @@ test('standalone Score purchase binds consent and reuses authenticated recipient
     assert.equal(statusFailure.ok, false)
     assert.match(statusFailure.error ?? '', /no new payment was started/)
     assert.equal(deliverCalls, 2)
-    assert.equal(statusReads, 6)
+    assert.equal(statusReads, 7)
     assert.equal(scoreReads, 2)
   } finally {
     if (fence !== undefined) {
@@ -1764,6 +1775,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
 
         const pendingDelivery = await dispatch(command, dispatchDeps)
         assert.equal(pendingDelivery.ok, false)
+        assert.equal(pendingDelivery.code, 'order-preparation-incomplete')
         assert.match(pendingDelivery.error ?? '', /preparation did not finish; no order was sent/)
         assert.ok(pendingDelivery.clientOrderId)
         assert.equal(deliveryStatusReads, 10)
@@ -1774,6 +1786,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
         creditAvailable = true
         const pendingCredit = await dispatch(command, dispatchDeps)
         assert.equal(pendingCredit.ok, false)
+        assert.equal(pendingCredit.code, 'order-preparation-incomplete')
         assert.match(pendingCredit.error ?? '', /preparation did not finish; no order was sent/)
         assert.ok(pendingCredit.clientOrderId)
         const response = await dispatch(command, dispatchDeps)
@@ -2808,7 +2821,10 @@ test('daemon dispatch persists wallet and order state', async (t) => {
         )
 
         assert.equal(response.ok, false)
-        assert.equal(response.code, failure.rejected ? 'order-book-conflict' : undefined)
+        assert.equal(
+          response.code,
+          failure.rejected ? 'order-book-conflict' : 'order-submission-unconfirmed',
+        )
         assert.match(
           response.error ?? '',
           failure.rejected ? /submission was rejected/ : /submission is uncertain/,
@@ -3631,6 +3647,119 @@ test('daemon dispatch persists wallet and order state', async (t) => {
       ])
     })
 
+    await t.test('protected submit signs a super chat note and its deletion request', async () => {
+      await writeState(backedDaemonState())
+      const marketUrl = 'https://other.example/markets/cond'
+      const requests: SubmitOrderRequest[] = []
+      let readPolicy = async () => ({ enabled: true, relays: ['ws://relay.test'] })
+      let prepareCalls = 0
+      const engine: EngineClientLike = {
+        ...testOrderEngine(),
+        async getMarket(conditionId) {
+          return {
+            conditionId,
+            baseAsset: 'sat',
+            divisibility: 1_000,
+            outcomes: ['YES', 'NO'],
+            title: 'Will it rain?',
+          }
+        },
+        getTradeNotePolicy() {
+          return readPolicy()
+        },
+        async submitOrder(_marketId, request) {
+          requests.push(request)
+          return {
+            orderId: 'note-order',
+            status: 'resting',
+            remainingAmountSubunits: 10_000,
+            fills: [],
+            baseAsset: 'sat',
+            divisibility: 1_000,
+            activeSettlementGroup: null,
+          }
+        },
+      }
+      const deps = {
+        createEngineClient: () => engine,
+        prepareSettlementCapability: async (
+          input: PrepareSettlementCapabilityInput,
+          client: EngineClientLike,
+          beforeCreateCapability?: (score: number) => Promise<void>,
+        ) => {
+          prepareCalls += 1
+          return prepareSettlementCapability('note-order')(input, client, beforeCreateCapability)
+        },
+      }
+      // The accepted Buy bound is 4,200 msat, so the note states 4 sats.
+      const approved = withFeeConsent({
+        marketId: 'cond-YES',
+        outcomeId: 'YES',
+        side: 'Buy' as const,
+        price: 420,
+        amountSubunits: 10_000,
+        timeInForce: 'FOK' as const,
+      })
+      const submit = (extra: Record<string, unknown>) =>
+        dispatch({ method: 'order.submit', params: { ...approved, ...extra } } as never, deps)
+
+      for (const invalid of [
+        { nostrNote: { language: 'en' } },
+        { comment: { content: 'hello', marketUrl }, nostrNote: { language: 'fr' } },
+        { comment: { content: 'hello', marketUrl }, nostrNote: { language: 'en', extra: 1 } },
+      ])
+        assert.equal((await submit(invalid)).error, 'Order note is invalid')
+      assert.equal(prepareCalls, 0)
+
+      const signed = await submit({
+        comment: { content: 'hello', marketUrl },
+        nostrNote: { language: 'en' },
+      })
+      assert.equal(signed.ok, true, signed.error)
+      const request = requests.shift() as Extract<SubmitOrderRequest, { nostrNote: unknown }>
+      const { nostrNote: note, nostrNoteDeletion: deletion } = request
+      assert.equal(request.comment, null)
+      assert.deepEqual((signed.result as { nostrNote: unknown }).nostrNote, { noteId: note.id })
+      assert.equal(note.pubkey, secrets.nostrPublicKeyHex)
+      assert.equal(
+        note.content,
+        `I bet 4 sats on YES: Will it rain?\n\nhello\n\n${marketUrl}\n#bitCaster`,
+      )
+      assert.deepEqual(note.tags, [
+        ['r', marketUrl],
+        ['t', 'bitcaster'],
+      ])
+      assert.equal(deletion.pubkey, secrets.nostrPublicKeyHex)
+      assert.equal(deletion.createdAt, note.createdAt)
+      assert.deepEqual(deletion.tags, [
+        ['e', note.id],
+        ['k', '1'],
+      ])
+      for (const { createdAt, ...event } of [note, deletion])
+        assert.equal(verifyEvent({ ...event, created_at: createdAt }), true)
+
+      // A disabled policy, and an older engine with no policy path, give a plain comment.
+      for (const [policy, reason] of [
+        [async () => ({ enabled: false, relays: [] }), 'policy-disabled'],
+        [() => Promise.reject(new EngineClientError(404, 'Not Found')), 'policy-unavailable'],
+      ] as const) {
+        readPolicy = policy
+        const plain = await submit({
+          comment: { content: 'hello', marketUrl },
+          nostrNote: { language: 'ja' },
+        })
+        assert.equal(plain.ok, true, plain.error)
+        const plainRequest = requests.shift()!
+        assert.equal('nostrNote' in plainRequest, false)
+        assert.equal(plainRequest.comment?.content, 'hello')
+        assert.deepEqual((plain.result as { nostrNote: unknown }).nostrNote, {
+          noteId: null,
+          reason,
+        })
+      }
+      assert.equal(prepareCalls, 3)
+    })
+
     await t.test(
       'fee preview refuses an unavailable execution preview before fee or Score work',
       async () => {
@@ -3718,6 +3847,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
           },
         )
         assert.equal(response.ok, false)
+        assert.equal(response.code, 'order-submission-unconfirmed')
         assert.match(response.error ?? '', /submission is uncertain/)
         assert.ok(response.clientOrderId)
         assert.equal(response.operationId, `range:${response.clientOrderId}`)
@@ -3970,7 +4100,7 @@ test('wallet positions and portfolio keep custody and display values separate', 
         baseAsset: 'sat',
         unit: 'msat',
       }),
-      proofRecord('https://mint.example', 150_000, 'available', {
+      proofRecord('https://mint.example', 150_001, 'available', {
         kind: 'Outcome',
         conditionId,
         outcomeSetId: 'Bob|Carol',
@@ -3990,7 +4120,21 @@ test('wallet positions and portfolio keep custody and display values separate', 
     )
     await persistState(state)
 
-    const positions = await dispatch({ method: 'wallet.positions' })
+    const queries: URLSearchParams[] = []
+    const positions = await dispatch(
+      { method: 'wallet.positions' },
+      {
+        isAssetMonitoringEnabled: () => true,
+        fetchPositionMarkets: async (url) => {
+          queries.push(new URL(String(url)).searchParams)
+          return Response.json({ markets: [{ conditionId, state: 'closed', finalOutcome: 'Bob' }] })
+        },
+      },
+    )
+    assert.deepEqual(
+      queries.map((query) => Object.fromEntries(query)),
+      [{ state: 'All', ids: conditionId, page_size: '1' }],
+    )
     assert.deepEqual(positions, {
       ok: true,
       result: {
@@ -3999,6 +4143,7 @@ test('wallet positions and portfolio keep custody and display values separate', 
             mintUrl: 'https://mint.example',
             conditionId,
             outcomeSetId: 'Alice',
+            market: { closed: true, result: 'loser', claimableAmountMsat: 0 },
             availableSats: 100,
             reservedSats: 0,
             lockedSats: 0,
@@ -4007,12 +4152,31 @@ test('wallet positions and portfolio keep custody and display values separate', 
             mintUrl: 'https://mint.example',
             conditionId,
             outcomeSetId: 'Bob|Carol',
-            availableSats: 150,
+            market: { closed: true, result: 'winner', claimableAmountMsat: 175_001 },
+            availableSats: 150.001,
             reservedSats: 25,
             lockedSats: 0,
           },
         ],
       },
+    })
+
+    const fetchPositionMarkets: typeof fetch = async (url) => {
+      queries.push(new URL(String(url)).searchParams)
+      return Response.json({ markets: [] })
+    }
+    const disabled = await dispatch({ method: 'wallet.positions' }, { fetchPositionMarkets })
+    const local = await dispatch(
+      { method: 'wallet.positions', params: { offline: true } },
+      { isAssetMonitoringEnabled: () => true, fetchPositionMarkets },
+    )
+    assert.equal(queries.length, 1)
+    assert.deepEqual(disabled, local)
+    assert.deepEqual(local.result, {
+      positions: (await readDaemonWalletBalance(home)).outcomePositions.map((row) => ({
+        ...row,
+        market: null,
+      })),
     })
 
     await t.test('disabled monitoring makes no client or network request', async () => {
@@ -4192,6 +4356,48 @@ test('wallet positions and portfolio keep custody and display values separate', 
         },
       })
     })
+
+    await t.test(
+      'wallet positions keeps pending and unknown rows across catalogue batches',
+      async () => {
+        const holdings = emptyDaemonState()
+        for (let i = 1; i <= 51; i++) {
+          holdings.wallet.proofs.push(
+            proofRecord('https://mint.example', i, 'available', {
+              kind: 'Outcome',
+              conditionId: i.toString(16).padStart(64, '0'),
+              outcomeSetId: 'Alice',
+              baseAsset: 'sat',
+              unit: 'msat',
+            }),
+          )
+        }
+        await persistState(holdings)
+        const sizes: number[] = []
+        const response = await dispatch(
+          { method: 'wallet.positions' },
+          {
+            isAssetMonitoringEnabled: () => true,
+            fetchPositionMarkets: async (url) => {
+              const query = new URL(String(url)).searchParams
+              sizes.push(Number(query.get('page_size')))
+              if (sizes.length > 1) throw new Error('offline')
+              const ids = query.get('ids')!.split(',')
+              return Response.json({ markets: [{ conditionId: ids[0], state: 'closed' }] })
+            },
+          },
+        )
+        assert.deepEqual(sizes, [50, 1])
+        const { positions } = response.result as { positions: { market: unknown }[] }
+        assert.equal(positions.length, 51)
+        assert.deepEqual(positions[0]!.market, {
+          closed: true,
+          result: 'pending',
+          claimableAmountMsat: 0,
+        })
+        assert.ok(positions.slice(1).every((row) => row.market === null))
+      },
+    )
   } finally {
     if (previousHome === undefined) delete process.env.BITCASTER_DAEMON_HOME
     else process.env.BITCASTER_DAEMON_HOME = previousHome

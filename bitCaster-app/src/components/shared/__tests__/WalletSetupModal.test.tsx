@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -16,92 +16,9 @@ function renderWalletSetupModal() {
 }
 
 describe("WalletSetupModal", () => {
-  it("shows a warning and only the replacement seed action in replace mode", async () => {
-    const onImportSeed = vi.fn();
-    render(
-      <WalletSetupModal
-        mode="replace"
-        onClose={vi.fn()}
-        onCreateNew={vi.fn()}
-        onImportSeed={onImportSeed}
-      />,
-    );
-
-    expect(screen.getByRole("dialog", { name: "Replace This Wallet" })).toBeInTheDocument();
-    expect(screen.getByText(/back up your current seed phrase/i)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /create new wallet/i })).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: /import existing wallet/i }),
-    ).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Replace Wallet" })).toBeDisabled();
-
-    fireEvent.change(screen.getByLabelText("Seed word 1"), { target: { value: validSeedPhrase } });
-    await userEvent.click(screen.getByRole("button", { name: "Replace Wallet" }));
-
-    expect(onImportSeed).toHaveBeenCalledWith(validSeedPhrase.split(" "));
-  });
-
-  it("shows a counter gap as an amber alert above the backup warning, with the command as code", () => {
-    const command = "bitcaster wallet recover-seed --gap-limit 401";
-    render(
-      <WalletSetupModal
-        mode="replace"
-        warning={{ code: "counter-gap", command }}
-        confirmWarning
-        onClose={vi.fn()}
-        onCreateNew={vi.fn()}
-        onImportSeed={vi.fn()}
-      />,
-    );
-
-    // A proceedable warning is not an error: it uses the amber warning box,
-    // and a screen reader hears why the action became Replace Anyway.
-    const alert = screen.getByRole("alert");
-    expect(alert).toHaveTextContent(
-      /^A restore in another browser can miss some funds of this wallet\. To find them, use bitcaster wallet recover-seed --gap-limit 401\.$/,
-    );
-    const box = alert.parentElement!;
-    expect(box).toHaveClass("border-amber-200", "bg-amber-50");
-    expect(alert.nextElementSibling).toHaveTextContent(/back up your current seed phrase/i);
-    expect(document.querySelector(".border-rose-200")).toBeNull();
-    const code = within(alert).getByText((_, element) => element?.tagName === "CODE");
-    expect(code).toHaveTextContent(command);
-    expect(code).toHaveClass("font-mono");
-    // A line breaks only between the command tokens, never inside a flag.
-    expect(Array.from(code.children).map((token) => [token.textContent, token.className])).toEqual(
-      command.split(" ").map((token) => [token, "whitespace-nowrap"]),
-    );
-    expect(screen.getByRole("button", { name: "Replace Anyway" })).toBeInTheDocument();
-  });
-
-  it("shows the partial backup warning with its command as code", () => {
-    render(
-      <WalletSetupModal
-        mode="replace"
-        warning={{
-          code: "backup-partial",
-          command: "bitcaster wallet recover-seed --all-conditions",
-        }}
-        onClose={vi.fn()}
-        onCreateNew={vi.fn()}
-        onImportSeed={vi.fn()}
-      />,
-    );
-
-    const alert = screen.getByRole("alert");
-    expect(alert).toHaveTextContent(
-      "The backup of this wallet is incomplete. To restore this wallet fully after the replacement, use bitcaster wallet recover-seed --all-conditions.",
-    );
-    expect(alert.parentElement).toHaveClass("border-amber-200");
-    expect(alert.querySelector("code")).toHaveTextContent(
-      "bitcaster wallet recover-seed --all-conditions",
-    );
-  });
-
   it("keeps a real error in the rose error box", () => {
     render(
       <WalletSetupModal
-        mode="replace"
         error="A wallet operation is unfinished."
         onClose={vi.fn()}
         onCreateNew={vi.fn()}
@@ -128,8 +45,7 @@ describe("WalletSetupModal", () => {
     fireEvent.change(textarea, { target: { value: "abandon ability able about" } });
 
     expect(screen.getByText(/enter all 12 or 24 seed words/i)).toBeInTheDocument();
-    expect(textarea).toHaveAttribute("aria-invalid", "true");
-    expect(textarea).toHaveClass("border-rose-500");
+    expect(textarea).toHaveAttribute("aria-invalid", "false");
     expect(restoreButton).toBeDisabled();
   });
 
@@ -163,24 +79,35 @@ describe("WalletSetupModal", () => {
     expect(restoreButton).toBeEnabled();
   });
 
-  it("disables seedphrase import and shows the invalid BIP-39 word", async () => {
+  it("checks individual words on blur and clears their errors independently", async () => {
     renderWalletSetupModal();
-
     await userEvent.click(screen.getByRole("button", { name: /import existing wallet/i }));
-    const textarea = screen.getByLabelText("Seed word 1");
+    const first = screen.getByLabelText("Seed word 1");
+    const last = screen.getByLabelText("Seed word 12");
+    fireEvent.change(first, { target: { value: "zzz" } });
+    expect(first).toHaveAttribute("aria-invalid", "false");
+    fireEvent.blur(first);
+    expect(first).toHaveAccessibleDescription("Invalid word: zzz");
+    fireEvent.paste(last, { clipboardData: { getData: () => "123" } });
+    expect(last).toHaveAccessibleDescription("Invalid word: 123");
+    const invalid = validSeedPhrase.replace("abandon", "zzz").replace("about", "xxx");
+    fireEvent.paste(last, { clipboardData: { getData: () => invalid } });
+    expect(screen.getAllByRole("alert")).toHaveLength(2);
+    expect(first).toHaveAccessibleDescription("Invalid word: zzz");
+    expect(last).toHaveAccessibleDescription("Invalid word: xxx");
+    expect(last).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByLabelText("Seed word 2")).toHaveAttribute("aria-invalid", "false");
+    fireEvent.change(first, { target: { value: "abandon" } });
+    expect(first).toHaveAttribute("aria-invalid", "false");
+    expect(screen.getByRole("alert")).toHaveTextContent("Invalid word: xxx");
     const restoreButton = screen.getByRole("button", { name: /restore wallet/i });
-
-    fireEvent.change(textarea, {
-      target: {
-        value:
-          "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon zzzzzzz",
-      },
-    });
-
-    expect(screen.getByText(/invalid word: zzzzzzz/i)).toBeInTheDocument();
-    expect(textarea).toHaveAttribute("aria-invalid", "true");
-    expect(textarea).toHaveClass("border-rose-500");
     expect(restoreButton).toBeDisabled();
+    // The checksum normalizes full-width letters, but the English wordlist rejects them.
+    fireEvent.paste(last, { clipboardData: { getData: () => "ａｂｏｕｔ" } });
+    expect(last).toHaveAttribute("aria-invalid", "true");
+    expect(restoreButton).toBeDisabled();
+    fireEvent.change(last, { target: { value: "about" } });
+    expect(restoreButton).toBeEnabled();
   });
 
   it("enables seedphrase import for valid BIP-39 words and submits normalized words", async () => {
@@ -225,23 +152,6 @@ describe("WalletSetupModal", () => {
     fireEvent.paste(first, { clipboardData: { getData: () => validSeedPhrase + " abandon" } });
     expect(screen.getByRole("alert")).toHaveTextContent("12 or 24");
     expect(screen.getByRole("button", { name: /restore wallet/i })).toBeDisabled();
-  });
-
-  it("locks replacement fields and dismissal while import is pending", () => {
-    const onClose = vi.fn();
-    render(
-      <WalletSetupModal
-        mode="replace"
-        isCreating
-        onClose={onClose}
-        onCreateNew={vi.fn()}
-        onImportSeed={vi.fn()}
-      />,
-    );
-    expect(screen.getByLabelText("Seed word 1")).toBeDisabled();
-    expect(screen.getByRole("combobox")).toBeDisabled();
-    fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
-    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("keeps the existing native cancel path available while creation is busy", () => {

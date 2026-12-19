@@ -3,8 +3,9 @@
 import {
   Amount,
   hashToCurve,
+  type Wallet,
   type OutputDataLike,
-  type OutputData,
+  OutputData,
   type MintPreview,
   type MintQuoteBolt11Response,
   type MeltPreview,
@@ -112,7 +113,7 @@ export type DurableWalletSendOperation = DurableWalletCommon & {
 export type DurableWalletMeltOperation = DurableWalletCommon & {
   kind: 'wallet-melt'
   preview: {
-    method: string
+    method: 'bolt11' | 'onchain'
     inputs: DurableWalletProof[]
     outputData: DurableWalletOutputData[]
     keysetId: string
@@ -526,19 +527,29 @@ export function serializeDurableWalletSendOperation(input: {
   return operation
 }
 
-/** Persist one exact msat BOLT11 wallet-melt plan before the mint request starts. */
+/**
+ * Persist one exact msat wallet-melt plan before the mint request starts. A
+ * BOLT11 melt has no request payload. An on-chain melt stores its NUT-30
+ * `fee_index` in the request payload, so recovery sends the same option.
+ */
 export function serializeDurableWalletMeltOperation(input: {
   readonly operationId: string
   readonly mintUrl: string
   readonly unit: string
   readonly preview: MeltPreview<Pick<MeltQuoteBaseResponse, 'quote' | 'amount'>>
+  readonly feeIndex?: number
 }): DurableWalletMeltOperation {
   if (input.unit !== 'msat') {
     throw new Error('durable wallet melt requires msat')
   }
-  if (input.preview.method !== 'bolt11') {
-    throw new Error('durable wallet melt requires bolt11')
+  const { method } = input.preview
+  if (method !== 'bolt11' && method !== 'onchain') {
+    throw new Error('durable wallet melt requires bolt11 or onchain')
   }
+  if ((method === 'onchain') !== (input.feeIndex !== undefined)) {
+    throw new Error('durable wallet melt fee index is required only for onchain')
+  }
+  const extraPayload = input.feeIndex === undefined ? {} : { fee_index: input.feeIndex }
   const operation = decodeDurableWalletOperation({
     schemaVersion: DURABLE_WALLET_OPERATION_SCHEMA_VERSION,
     operationId: input.operationId,
@@ -554,7 +565,7 @@ export function serializeDurableWalletMeltOperation(input: {
         quote: input.preview.quote.quote,
         amount: Amount.from(input.preview.quote.amount).toString(),
       },
-      requestOptions: { preferAsync: false, extraPayload: {} },
+      requestOptions: { preferAsync: false, extraPayload },
     },
   })
   if (operation.kind !== 'wallet-melt') {
@@ -635,6 +646,70 @@ export function hydrateDurableWalletMintPreview(
         : { expiry: operation.preview.quoteExpiryUnixSeconds }),
     },
   }
+}
+
+export async function confirmedRestore(
+  mint: Wallet['mint'],
+  payload: Parameters<typeof mint.restore>[0],
+) {
+  const call = mint.requestWithStatus
+  const result = await mint.restore(payload, call.request)
+  if (call.status !== 200) throw new Error('Unconfirmed restore response')
+  return result
+}
+
+/* NUT-09 can return any subset, including signatures for another denomination. */
+export async function restoreSignedOnchainMintOutputs(
+  wallet: Wallet,
+  input: Parameters<DurableWalletMintExecutionInput['restoreExactOutputs']>[0],
+): Promise<Proof[]> {
+  if (wallet.mint.mintUrl !== input.mintUrl) throw new Error('Foreign restore wallet')
+  return restoreSignedMintOutputs(wallet, input.unit, input.outputs.map(hydrateOutput))
+}
+
+export async function restoreSignedMintOutputs(
+  wallet: Wallet,
+  unit: string,
+  outputs: OutputDataLike[],
+) {
+  const id = outputs[0]?.blindedMessage.id
+  const requested = new Map(outputs.map((o) => [o.blindedMessage.B_, o]))
+  if (!id || requested.size !== outputs.length || outputs.some((o) => o.blindedMessage.id !== id))
+    throw new Error('Invalid restore request')
+  const { outputs: answers, signatures } = await confirmedRestore(wallet.mint, {
+    outputs: outputs.map((o) => o.blindedMessage),
+  })
+  if (!Array.isArray(answers) || !Array.isArray(signatures)) throw new Error('Bad restore')
+  if (answers.length !== signatures.length) throw new Error('Invalid restore response')
+  if (!answers.length) return []
+  await wallet.keyChain.ensureKeysetKeys(id)
+  const keyset = wallet.getKeyset(id)
+  if (keyset.unit !== unit || !keyset.verify()) throw new Error('Invalid restore keyset')
+  const proofs = new Map<string, Proof>()
+  for (const [i, answer] of answers.entries()) {
+    const output = requested.get(answer.B_)
+    requested.delete(answer.B_)
+    const signature = signatures[i]!
+    if (
+      !output ||
+      answer.id !== id ||
+      (!answer.amount.equals(output.blindedMessage.amount) &&
+        !answer.amount.equals(signature.amount))
+    )
+      throw new Error('Foreign restore output')
+    // CDK echoes the requested amount. Verify the actual signature for conflict
+    // evidence. The exact plan check excludes a different denomination from credit.
+    const signed = signature.amount.equals(output.blindedMessage.amount)
+      ? output
+      : new OutputData(
+          { ...answer, amount: signature.amount },
+          output.blindingFactor,
+          output.secret,
+          output.ephemeralE,
+        )
+    proofs.set(answer.B_, signed.toProof(signature, keyset))
+  }
+  return outputs.flatMap((o) => proofs.get(o.blindedMessage.B_) ?? [])
 }
 
 /** Execute or recover a persisted mint without selecting fresh outputs. */
@@ -780,6 +855,17 @@ async function persistExactMintResult(
     throw new Error('persisted wallet mint result was not completed')
   }
   return { state, proofs: receive }
+}
+
+/** Verify proofs from a mint or an exact restore against one persisted wallet-mint plan. */
+export function verifyDurableWalletMintResult(
+  operation: DurableWalletMintOperation,
+  result: readonly Proof[],
+): Proof[] {
+  return requireExactMintResult(
+    requireMintOperation(decodeDurableWalletOperation(operation)),
+    result,
+  )
 }
 
 function requireExactMintResult(
@@ -1457,16 +1543,28 @@ function decodeMeltPreview(value: Record<string, unknown>): void {
     throw new Error('durable wallet melt options are invalid')
   }
   exactKeys(value.requestOptions, ['preferAsync', 'extraPayload'])
-  if (
-    typeof value.requestOptions.preferAsync !== 'boolean' ||
-    !isRecord(value.requestOptions.extraPayload)
-  ) {
+  const { preferAsync, extraPayload } = value.requestOptions
+  if (preferAsync !== false || !isRecord(extraPayload)) {
     throw new Error('durable wallet melt options are invalid')
   }
-  encodeBoundedDurableArtifact(
-    value.requestOptions.extraPayload,
-    DURABLE_CUSTODY_ARTIFACT_BYTES_MAX,
-  )
+  switch (value.method) {
+    case 'bolt11':
+      exactKeys(extraPayload, [])
+      return
+    case 'onchain':
+      // NUT-30 `fee_index`. The mint reads it as an unsigned 32-bit integer.
+      exactKeys(extraPayload, ['fee_index'])
+      if (
+        !Number.isSafeInteger(extraPayload.fee_index) ||
+        (extraPayload.fee_index as number) < 0 ||
+        (extraPayload.fee_index as number) > 0xffff_ffff
+      ) {
+        throw new Error('durable wallet melt fee index is invalid')
+      }
+      return
+    default:
+      throw new Error('durable wallet melt method is unsupported')
+  }
 }
 
 function decodeProof(value: unknown): void {

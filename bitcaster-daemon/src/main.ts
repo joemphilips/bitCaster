@@ -4,14 +4,28 @@ import {
   type SeedRecoveryScanPolicy,
 } from '@bitcaster-market/client-sdk/seedRecoveryScanPolicy'
 
+import {
+  generateSeedRecoveryMnemonic,
+  seedRecoveryMnemonicBytes,
+} from '@bitcaster-market/client-sdk/seedRecoveryMnemonic'
+import {
+  createOwnerPrivateRecoveryPhraseFile,
+  readOwnerPrivateRecoveryPhraseFile,
+} from '@bitcaster-market/client-sdk/seedRecoveryPhraseFile'
 import { constants } from 'node:fs'
-import { open } from 'node:fs/promises'
+import { open, realpath } from 'node:fs/promises'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import { profileDir } from './profile.ts'
 import { createDaemonSecrets, createDaemonSecretsFromImport } from './secrets.ts'
-import { bootstrapFreshDaemonProfile } from './profileBootstrap.ts'
+import {
+  assertFreshDaemonProfileDirectory,
+  bootstrapFreshDaemonProfile,
+} from './profileBootstrap.ts'
 import { configureDataDir } from './dataDir.ts'
 import { readNativeConfig } from './nativeConfig.ts'
 import { rpcSocketPath } from './rpcAuth.ts'
+import { DAEMON_RUN_LOCK_BUSY_EXIT_CODE } from './protocol.ts'
+import { DaemonRunLockBusyError } from './runLock.ts'
 
 const MAX_SECRET_HEX_FILE_BYTES = 256
 const SECRET_FILE_READ_CHUNK_BYTES = 128
@@ -27,14 +41,24 @@ switch (command) {
   case 'init': {
     const initOptions = parseInitOptions(args)
     const config = readNativeConfig(true).config
-    const importedSecrets = await resolveImportedSecrets(initOptions)
+    const newPhraseFile =
+      initOptions.newRecoveryPhraseFile === undefined
+        ? undefined
+        : {
+            path: resolve(initOptions.newRecoveryPhraseFile),
+            phrase: generateSeedRecoveryMnemonic(),
+          }
+    const importedSecrets = await resolveImportedSecrets(initOptions, newPhraseFile?.phrase)
     const secrets =
       importedSecrets === null
         ? createDaemonSecrets()
-        : createDaemonSecretsFromImport({
-            walletSeedHex: importedSecrets.walletSeedHex,
-            nostrSecretKeyHex: importedSecrets.nostrSecretKeyHex,
-          })
+        : createDaemonSecretsFromImport(importedSecrets)
+    if (newPhraseFile !== undefined) {
+      await assertOutsideProfileDirectory(newPhraseFile.path)
+      // Refuse an unusable profile first, so that a refused init leaves no unused phrase.
+      await assertFreshDaemonProfileDirectory(profileDir())
+      await createOwnerPrivateRecoveryPhraseFile(newPhraseFile.path, newPhraseFile.phrase)
+    }
     await bootstrapFreshDaemonProfile({
       directory: profileDir(),
       engineBaseUrl: config.daemon.engineUrl,
@@ -44,12 +68,32 @@ switch (command) {
       nostrPublicKeyHex: secrets.nostrPublicKeyHex,
       nativeOracleNonceSeedHex: secrets.nativeOracleNonceSeedHex,
       passphrase: process.env.BITCASTER_DAEMON_PASSPHRASE || undefined,
+    }).catch((error: unknown) => {
+      // The user can need the phrase if the failed init still published the profile.
+      if (newPhraseFile !== undefined) {
+        process.stderr.write(
+          `init failed after it wrote the recovery phrase file ${newPhraseFile.path}. The file was kept.\n`,
+        )
+      }
+      throw error
     })
     process.stdout.write('bitcaster-daemon profile initialized\n')
-    if (initOptions.walletSeedHexFile !== undefined) {
+    if (newPhraseFile !== undefined) {
+      process.stdout.write(
+        `Recovery phrase file: ${newPhraseFile.path}\n` +
+          'Write the recovery phrase on paper. Then delete the file.\n',
+      )
+    } else if (importedSecrets !== null) {
       // An imported seed can hold funds and positions at the mint already.
       const { importedSeedRestoreHint } = await import('./allConditionsSeedRecovery.ts')
-      process.stdout.write(importedSeedRestoreHint(config.daemon.mintUrl))
+      process.stdout.write(
+        importedSeedRestoreHint(
+          config.daemon.mintUrl,
+          initOptions.walletSeedHexFile === undefined
+            ? '--recovery-phrase-file'
+            : '--wallet-seed-hex-file',
+        ),
+      )
     }
     break
   }
@@ -75,13 +119,20 @@ switch (command) {
     const { parseNativeSettingLaunchArguments } = await import('./nativeConfigLayers.ts')
     const settingOverrides = parseNativeSettingLaunchArguments(args)
     const { runDaemonRuntime } = await import('./daemonRuntime.ts')
-    await runDaemonRuntime({ settingOverrides })
+    try {
+      await runDaemonRuntime({ settingOverrides })
+    } catch (error) {
+      if (!(error instanceof DaemonRunLockBusyError)) throw error
+      process.stderr.write(`${error.message}\n`)
+      process.exitCode = DAEMON_RUN_LOCK_BUSY_EXIT_CODE
+    }
     break
   }
   default:
     process.stderr.write(`Unknown command: ${command}\n`)
     process.stderr.write(`Usage:
-  bitcaster-daemon [--datadir <path>] init [--wallet-seed-hex-file <path>]
+  bitcaster-daemon [--datadir <path>] init [--wallet-seed-hex-file <path>
+                         | --recovery-phrase-file <path> | --new-recovery-phrase-file <path>]
                          [--nostr-secret-key-hex-file <path>]
   bitcaster-daemon [--datadir <path>] recover-seed --wallet-seed-hex-file <path>
                          OR --recovery-phrase-file <path>
@@ -184,44 +235,109 @@ function parseInvocation(argv: string[]): {
   }
 }
 
-function parseInitOptions(args: string[]): {
+interface InitOptions {
   walletSeedHexFile?: string
+  recoveryPhraseFile?: string
+  newRecoveryPhraseFile?: string
   nostrSecretKeyHexFile?: string
-} {
-  const options: {
-    walletSeedHexFile?: string
-    nostrSecretKeyHexFile?: string
-  } = {}
+}
+
+function parseInitOptions(args: string[]): InitOptions {
+  const options: InitOptions = {}
+  const seen = new Set<string>()
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i]
+    // A repeated file option must not silently select the last file.
+    if (seen.has(arg)) throw new Error(`init accepts ${arg} only once`)
+    seen.add(arg)
     if (arg === '--wallet-seed-hex-file') {
       options.walletSeedHexFile = requiredArg(args[++i], '--wallet-seed-hex-file')
+    } else if (arg === '--recovery-phrase-file') {
+      options.recoveryPhraseFile = requiredArg(args[++i], '--recovery-phrase-file')
+    } else if (arg === '--new-recovery-phrase-file') {
+      options.newRecoveryPhraseFile = requiredArg(args[++i], '--new-recovery-phrase-file')
     } else if (arg === '--nostr-secret-key-hex-file') {
       options.nostrSecretKeyHexFile = requiredArg(args[++i], '--nostr-secret-key-hex-file')
     } else {
       throw new Error(`Unknown init option: ${arg}`)
     }
   }
-  return options
-}
-
-async function resolveImportedSecrets(options: {
-  walletSeedHexFile?: string
-  nostrSecretKeyHexFile?: string
-}): Promise<{ walletSeedHex: string; nostrSecretKeyHex: string } | null> {
-  const walletSeedHex = options.walletSeedHexFile
-    ? await readSecretHexFile(options.walletSeedHexFile, '--wallet-seed-hex-file')
-    : undefined
-  const nostrSecretKeyHex = options.nostrSecretKeyHexFile
-    ? await readSecretHexFile(options.nostrSecretKeyHexFile, '--nostr-secret-key-hex-file')
-    : undefined
-  if (!walletSeedHex && !nostrSecretKeyHex) return null
-  if (!walletSeedHex || !nostrSecretKeyHex) {
+  const seedSources = [
+    options.walletSeedHexFile,
+    options.recoveryPhraseFile,
+    options.newRecoveryPhraseFile,
+  ].filter((path) => path !== undefined)
+  if (seedSources.length > 1) {
+    throw new Error(
+      'init accepts only one of --wallet-seed-hex-file, --recovery-phrase-file or --new-recovery-phrase-file',
+    )
+  }
+  if (seedSources.length === 0 && options.nostrSecretKeyHexFile !== undefined) {
+    throw new Error('--nostr-secret-key-hex-file needs a wallet seed source')
+  }
+  if (options.walletSeedHexFile !== undefined && options.nostrSecretKeyHexFile === undefined) {
     throw new Error(
       '--wallet-seed-hex-file and --nostr-secret-key-hex-file must be supplied together',
     )
   }
-  return { walletSeedHex, nostrSecretKeyHex }
+  return options
+}
+
+/** Return null when init creates both secrets. A phrase holds no Nostr key (no NIP-06). */
+async function resolveImportedSecrets(
+  options: InitOptions,
+  newRecoveryPhrase: string | undefined,
+): Promise<{ walletSeedHex: string; nostrSecretKeyHex: string | undefined } | null> {
+  const walletSeedHex = await readWalletSeedHex(options, newRecoveryPhrase)
+  if (walletSeedHex === undefined) return null
+  return {
+    walletSeedHex,
+    nostrSecretKeyHex:
+      options.nostrSecretKeyHexFile === undefined
+        ? undefined
+        : await readSecretHexFile(options.nostrSecretKeyHexFile, '--nostr-secret-key-hex-file'),
+  }
+}
+
+async function readWalletSeedHex(
+  options: InitOptions,
+  newRecoveryPhrase: string | undefined,
+): Promise<string | undefined> {
+  if (options.walletSeedHexFile !== undefined) {
+    return readSecretHexFile(options.walletSeedHexFile, '--wallet-seed-hex-file')
+  }
+  const phrase =
+    options.recoveryPhraseFile === undefined
+      ? newRecoveryPhrase
+      : await readOwnerPrivateRecoveryPhraseFile(options.recoveryPhraseFile)
+  return phrase === undefined
+    ? undefined
+    : Buffer.from(seedRecoveryMnemonicBytes(phrase)).toString('hex')
+}
+
+/**
+ * The profile directory admits no other file, and an agent can read it. Compare
+ * canonical paths, so that a symlinked alias of the directory is refused too.
+ */
+async function assertOutsideProfileDirectory(path: string): Promise<void> {
+  const [file, profile] = await Promise.all([canonicalPath(path), canonicalPath(profileDir())])
+  if (file === profile || file.startsWith(`${profile}${sep}`)) {
+    throw new Error('--new-recovery-phrase-file must name a file outside the data directory')
+  }
+}
+
+/** Resolve the symlinks of the longest existing prefix, and keep the missing components. */
+async function canonicalPath(path: string): Promise<string> {
+  const missing: string[] = []
+  for (let existing = resolve(path); ; existing = dirname(existing)) {
+    try {
+      return join(await realpath(existing), ...missing)
+    } catch (error) {
+      const notFound = (error as NodeJS.ErrnoException).code === 'ENOENT'
+      if (!notFound || dirname(existing) === existing) throw error
+      missing.unshift(basename(existing))
+    }
+  }
 }
 
 async function readSecretHexFile(path: string, option: string): Promise<string> {

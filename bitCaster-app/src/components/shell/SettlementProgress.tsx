@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { useTranslation } from "react-i18next";
 import { AlertCircle, X } from "lucide-react";
@@ -6,7 +13,7 @@ import type { CtfRangeOrderPreparationPageCursor } from "@bitcaster/client-sdk/c
 import { pageActiveCtfRangePreparations } from "@/stores/ctf-range-order-db";
 import { readBrowserCtfRangeOrderRefusalOperations } from "@/stores/ctf-range-order-messages";
 import {
-  dismissOrderFailureNotice,
+  dismissOrderFailureNotices,
   isFinalFunds,
   offersRetry,
   orderFailureFundsReader,
@@ -36,7 +43,13 @@ import {
   type SettlementProgressEntry,
   type SettlementProgressScope,
 } from "@/hooks/useSettlementProgress";
+import { OrderOnMarket } from "./OrderOnMarket";
 
+/** A page of failures keeps the list short on a small screen. */
+const FAILURES_PER_PAGE = 3;
+/** A text control of the failure list with a normal touch size. */
+const FAILURE_TEXT_CONTROL =
+  "inline-flex min-h-11 items-center rounded px-2 font-medium underline enabled:hover:bg-rose-100 disabled:no-underline disabled:opacity-50 dark:enabled:hover:bg-rose-900/50";
 const NO_ENTRIES: readonly SettlementProgressEntry[] = [];
 const NO_OPERATIONS: readonly string[] = [];
 const NO_LOCKS: Readonly<Record<string, CtfRangeOrderLock>> = {};
@@ -83,26 +96,82 @@ function TradeFailures({
 }) {
   const { t, i18n } = useTranslation();
   const stored = useOrderFailureNotices((state) => state.notices);
-  const notices = useMemo(() => visibleFailures(stored, scopeId), [stored, scopeId]);
+  // A failure dismissed with the mouse keeps its place until the pointer
+  // leaves the list, so the next dismiss control does not move under it.
+  const [held, setHeld] = useState<readonly string[]>([]);
+  const [page, setPage] = useState(0);
+  const listed = useMemo(() => visibleFailures(stored, scopeId, held), [stored, scopeId, held]);
+  const open = useMemo(() => listed.filter((notice) => !notice.dismissed), [listed]);
+  const pageCount = Math.ceil(listed.length / FAILURES_PER_PAGE);
+  const current = Math.min(page, Math.max(0, pageCount - 1));
   const titles = useMarketTitles();
   useRefundObservation(stored, scopeId);
   const pendingOperations = useMemo(
-    () =>
-      notices.filter((notice) => !isFinalFunds(notice.funds)).map((notice) => notice.operationId),
-    [notices],
+    () => open.filter((notice) => !isFinalFunds(notice.funds)).map((notice) => notice.operationId),
+    [open],
   );
   const locks = useCtfRangeOrderLocks(scopeId, pendingOperations);
-  if (notices.length === 0) return null;
+  const heading = useRef<HTMLHeadingElement>(null);
+  const dismissControls = useRef(new Map<string, HTMLButtonElement>());
+  // After a keyboard dismissal, the failure whose dismiss control gets the
+  // focus, or null for the heading.
+  const focusAfterDismissal = useRef<string | null | undefined>(undefined);
+  // A later failure must not show the place of an earlier one.
+  useEffect(() => {
+    if (open.length === 0) setHeld([]);
+  }, [open.length]);
+  useEffect(() => {
+    const target = focusAfterDismissal.current;
+    if (target === undefined) return;
+    focusAfterDismissal.current = undefined;
+    const control = target === null ? undefined : dismissControls.current.get(target);
+    (control ?? heading.current)?.focus();
+  });
+  if (open.length === 0) return null;
+  const notices = listed.slice(current * FAILURES_PER_PAGE, (current + 1) * FAILURES_PER_PAGE);
+  const showPage = (next: number) => {
+    setHeld([]);
+    setPage(next);
+  };
+  const dismiss = (notice: OrderFailureNotice, event: ReactMouseEvent) => {
+    // A touch pointer leaves the list before its click, so only a mouse holds the place.
+    const mouse = (event.nativeEvent as Partial<PointerEvent>).pointerType === "mouse";
+    if (mouse && open.length > 1) setHeld((ids) => [...ids, notice.operationId]);
+    // A keyboard click has no click count.
+    if (event.detail === 0)
+      focusAfterDismissal.current =
+        listed.slice(listed.indexOf(notice) + 1).find((next) => !next.dismissed)?.operationId ??
+        null;
+    void dismissOrderFailureNotices(notice.scopeId, [notice.operationId]);
+  };
+  const dismissAll = () => {
+    setHeld([]);
+    void dismissOrderFailureNotices(
+      scopeId,
+      open.map((notice) => notice.operationId),
+    );
+  };
   return (
     <section
       className="mb-4 rounded-lg border border-rose-200 bg-rose-50 p-3 text-rose-800 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-200"
       aria-label={t("settlementProgress.failedTitle")}
     >
-      <h2 className="flex items-center gap-2 font-medium">
-        <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-        {t("settlementProgress.failedTitle")}
-      </h2>
-      <ul className="mt-2 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <h2 ref={heading} tabIndex={-1} className="flex items-center gap-2 font-medium">
+          <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+          {t("settlementProgress.failedTitleCount", { count: open.length })}
+        </h2>
+        {open.length > 1 && (
+          <button
+            type="button"
+            className={`-my-2 -mr-1 shrink-0 text-sm ${FAILURE_TEXT_CONTROL}`}
+            onClick={dismissAll}
+          >
+            {t("settlementProgress.dismissAll")}
+          </button>
+        )}
+      </div>
+      <ul className="mt-2 space-y-2" onPointerLeave={() => setHeld([])}>
         {notices.map((notice) => {
           const market = marketLabel(notice.marketId, titles, notice.marketTitle);
           const reason = orderFailureReasonText(t, notice.reason);
@@ -115,17 +184,19 @@ function TradeFailures({
               ? null
               : fundsSentence(t, notice.funds, { lock, locale: i18n.language });
           return (
-            <li key={notice.operationId} className="flex items-start gap-1 text-sm">
+            <li
+              key={notice.operationId}
+              aria-hidden={notice.dismissed || undefined}
+              className={`flex items-start gap-1 text-sm ${notice.dismissed ? "invisible" : ""}`}
+            >
               <div className="min-w-0 flex-1">
-                <p className="break-words font-medium">
-                  {t("settlementProgress.orderOnMarket", { market })}
-                </p>
+                <OrderOnMarket market={market} />
                 {reason !== null && <p>{reason}</p>}
                 {funds !== null && <p>{funds}</p>}
                 {pending && lock !== null && offersRetry(notice.reason) && (
                   <button
                     type="button"
-                    className="-ml-2 inline-flex min-h-11 items-center rounded px-2 font-medium underline hover:bg-rose-100 dark:hover:bg-rose-900/50"
+                    className={`-ml-2 ${FAILURE_TEXT_CONTROL}`}
                     aria-label={t("settlementProgress.retryTrade", { market })}
                     onClick={() => {
                       requestTradeRetry(lock.retry);
@@ -138,9 +209,16 @@ function TradeFailures({
               </div>
               <button
                 type="button"
-                className="-mr-2 -mt-2.5 flex h-11 w-11 shrink-0 items-center justify-center rounded hover:bg-rose-100 dark:hover:bg-rose-900/50"
+                className="-mr-2 -mt-3.5 flex h-11 w-11 shrink-0 items-center justify-center rounded hover:bg-rose-100 dark:hover:bg-rose-900/50"
                 aria-label={t("settlementProgress.dismissFailure", { market })}
-                onClick={() => void dismissOrderFailureNotice(notice.scopeId, notice.operationId)}
+                ref={(control) => {
+                  if (control === null) return;
+                  dismissControls.current.set(notice.operationId, control);
+                  return () => {
+                    dismissControls.current.delete(notice.operationId);
+                  };
+                }}
+                onClick={(event) => dismiss(notice, event)}
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -148,6 +226,27 @@ function TradeFailures({
           );
         })}
       </ul>
+      {pageCount > 1 && (
+        // Both controls keep their places; the one without a page is disabled.
+        <div className="-mx-2 -mb-2 mt-1 flex justify-between text-sm">
+          <button
+            type="button"
+            className={FAILURE_TEXT_CONTROL}
+            disabled={current === 0}
+            onClick={() => showPage(current - 1)}
+          >
+            {t("common.previous")}
+          </button>
+          <button
+            type="button"
+            className={FAILURE_TEXT_CONTROL}
+            disabled={current === pageCount - 1}
+            onClick={() => showPage(current + 1)}
+          >
+            {t("common.next")}
+          </button>
+        </div>
+      )}
     </section>
   );
 }
@@ -180,13 +279,18 @@ function useRefundObservation(
   }, [observed]);
 }
 
+/** The failures of this wallet, with the dismissed ones that still hold their place. */
 function visibleFailures(
   notices: Readonly<Record<string, OrderFailureNotice>>,
   scopeId: string,
+  held: readonly string[],
 ): OrderFailureNotice[] {
   return Object.values(notices)
     .filter(
-      (notice) => notice.scopeId === scopeId && !notice.dismissed && showsOrderFailure(notice),
+      (notice) =>
+        notice.scopeId === scopeId &&
+        (!notice.dismissed || held.includes(notice.operationId)) &&
+        showsOrderFailure(notice),
     )
     .sort(
       (left, right) =>
@@ -381,11 +485,7 @@ function ProgressItems({
           const text = t(`settlementProgress.${message}`);
           return (
             <li key={entry.operationId} className="text-sm">
-              <p className="break-words text-xs font-medium">
-                {t("settlementProgress.orderOnMarket", {
-                  market: marketLabel(entry.marketId, titles),
-                })}
-              </p>
+              <OrderOnMarket market={marketLabel(entry.marketId, titles)} />
               <p>
                 {final
                   ? withFundsSentence(t, text, "pending", {
@@ -402,11 +502,7 @@ function ProgressItems({
         })}
         {completed.map((entry) => (
           <li key={entry.operationId} className="text-sm">
-            <p className="break-words text-xs font-medium">
-              {t("settlementProgress.orderOnMarket", {
-                market: marketLabel(entry.marketId, titles),
-              })}
-            </p>
+            <OrderOnMarket market={marketLabel(entry.marketId, titles)} />
             <p className="text-emerald-700 dark:text-emerald-300">
               {t("settlementProgress.complete")}
             </p>

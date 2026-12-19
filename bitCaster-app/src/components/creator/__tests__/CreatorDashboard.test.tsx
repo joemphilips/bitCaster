@@ -44,9 +44,6 @@ function emptyStats(): DashboardStats {
     resolvedMarketsCount: 0,
     refundedMarketsCount: 0,
     totalVolumeSubunits: 0,
-    totalFeesEarnedSats: 0,
-    totalFeesClaimedSats: 0,
-    totalFeesUnclaimedSats: 0,
   };
 }
 
@@ -144,11 +141,33 @@ describe("CreatorDashboard", () => {
       engineDataStatus: "current",
     });
     renderDashboard();
-    for (const name of ["Active Markets", "Resolved", "Total Volume", "Fees Earned"]) {
+    for (const name of ["Active Markets", "Resolved", "Total Volume"]) {
       const label = screen.getByText(name);
       expect(label).toHaveClass("min-w-0");
       expect(label.parentElement).toHaveClass("gap-2");
       expect(label.nextElementSibling).toHaveClass("shrink-0");
+    }
+  });
+
+  // The engine has no read of creator earnings, so a figure would always be zero.
+  it.each(["en", "ja"])("shows no creator earnings figure (%s)", async (language) => {
+    await i18n.changeLanguage(language);
+    mockUseCreatorDashboardState.mockReturnValue({
+      pubkey: "a".repeat(64),
+      stats: emptyStats(),
+      markets: [],
+      isLoading: false,
+      error: null,
+      refresh: vi.fn(),
+      engineDataStatus: "current",
+    });
+    try {
+      renderDashboard();
+      expect(screen.getByText(language === "en" ? "Total Volume" : "総取引高")).toBeVisible();
+      expect(screen.queryByText(/Fees Earned|獲得手数料/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Coming soon|近日対応/)).not.toBeInTheDocument();
+    } finally {
+      await i18n.changeLanguage("en");
     }
   });
 
@@ -409,11 +428,13 @@ describe("CreatorDashboard", () => {
           exact: true,
         }),
       ).toBeVisible();
-      await user.click(
-        within(dialog).getByRole("button", {
-          name: "Close market with this outcome",
-        }),
-      );
+      const confirm = within(dialog).getByRole("button", {
+        name: "Close market with this outcome",
+      });
+      // The confirmation is the primary action of the dialog.
+      expect(confirm).toHaveClass("bg-blue-600");
+      expect(confirm.className).not.toMatch(/emerald/);
+      await user.click(confirm);
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(screen.queryByText(/confirmed by the engine|relay/i)).toBeNull();
       expect(mockPublishOracleOutcome).toHaveBeenCalledWith(
@@ -890,6 +911,31 @@ describe("oracle owner confirmation", () => {
         await Promise.resolve();
       });
       expect(nextStage.mock.calls.length === 0).toBe(true);
+    },
+  );
+  it.each(["created", "imported"] as const)(
+    "keeps %s relay copies current after the close until the signer changes",
+    async (kind) => {
+      await setup(kind);
+      let guard!: () => void;
+      mockPublishOracleOutcome.mockImplementationOnce(
+        async (_id, _outcome, _text, _relays, _store, _read, { requireCurrent }) => {
+          guard = requireCurrent;
+          return { failures: [], record: {}, completed: new Promise(() => {}) };
+        },
+      );
+      const user = userEvent.setup();
+      const view = renderDashboard();
+      await chooseOutcome(user);
+      await user.click(within(screen.getByRole("dialog")).getByTestId("creator-oracle-confirm"));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      // The relay copies continue after the dialog closes and after the page changes.
+      view.unmount();
+      expect(guard).not.toThrow();
+      act(() => {
+        useSettingsStore.setState({ nostrSignerMode: "nip07" });
+      });
+      expect(guard).toThrow();
     },
   );
 

@@ -1,5 +1,7 @@
 import { homedir } from 'node:os'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
+
+export const DAEMON_RUN_LOCK = 'daemon-run.lock'
 
 let selectedDataDir: string | undefined
 let testDataDirSource: (() => string | undefined) | undefined
@@ -20,6 +22,12 @@ export function dataDir(): string {
   const testPath = testDataDirSource?.()
   if (testPath !== undefined && testPath.trim().length > 0) return resolve(testPath)
   throw new Error('data directory is not configured')
+}
+
+export const profileDir = dataDir
+
+export function runLockPath(): string {
+  return join(profileDir(), DAEMON_RUN_LOCK)
 }
 
 /** Install a dynamic directory source for in-process tests. */

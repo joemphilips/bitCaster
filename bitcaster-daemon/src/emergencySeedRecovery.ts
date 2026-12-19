@@ -161,7 +161,7 @@ export async function runOfflineDaemonSeedRecovery(
       'seed recovery requires exactly one of --wallet-seed-hex-file or --recovery-phrase-file',
     )
   }
-  const runLock = await acquireDaemonRunLock()
+  const runLock = await acquireDaemonRunLock(true)
   try {
     await upgradeDaemonProfileSchema(profileDir())
     return await runOfflineRecoveryWithLease(input)

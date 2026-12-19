@@ -9,6 +9,7 @@ import {
   type ConditionalKeysetSeedRecoveryDescriptor,
   type ExactSeedRecoveryCandidate,
 } from './conditionalKeysetSeedRecovery.ts'
+import { EngineReadHttpError } from './engineClient.ts'
 import { classifyCashuMintFailure } from './mintRefusal.ts'
 import type { RecoveryIndexEntry, RecoveryIndexKeysetAuthority } from './recoveryIndexDocument.ts'
 
@@ -104,7 +105,12 @@ export async function readSeedRestoreCataloguePage(input: {
     redirect: 'error',
     ...(input.signal === undefined ? {} : { signal: input.signal }),
   })
-  if (!response.ok) throw new Error(`market catalogue read failed with HTTP ${response.status}`)
+  if (!response.ok) {
+    throw EngineReadHttpError.withoutDetail(
+      response.status,
+      `market catalogue read failed with HTTP ${response.status}`,
+    )
+  }
   const body = await readAllocationBoundedJsonResponse(response, CATALOGUE_RESPONSE_BYTES_MAX)
   if (!isRecord(body) || !Array.isArray(body.markets)) {
     throw new Error('market catalogue response is invalid')

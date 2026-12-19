@@ -5,9 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nip19 } from "nostr-tools";
 import { finalizeEvent, getPublicKey, type Event } from "nostr-tools/pure";
 import type { Filter } from "nostr-tools/filter";
+import { NDKPrivateKeySigner } from "@nostr-dev-kit/ndk";
 import type { NostrProfileIndexerStats } from "@bitcaster/client-sdk/primalProfileIndexer";
 import { UserPage } from "../UserPage";
+import i18n from "@/i18n";
 import { ToastContainer } from "@/components/ui/Toast";
+import { getNdk } from "@/lib/nostr";
+import { useFollowStore } from "@/stores/follows";
+import { useLoginDialogStore } from "@/stores/loginDialog";
 import { useSettingsStore } from "@/stores/settings";
 import { useToastStore } from "@/stores/toast";
 import type { Market } from "@/types/market";
@@ -39,8 +44,15 @@ vi.mock("@bitcaster/client-sdk/nip05Verification", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@bitcaster/client-sdk/nip05Verification")>()),
   verifyNip05Address,
 }));
+const fetchPublicNostrProfile = vi.hoisted(() => vi.fn());
+// The follow store signs with the real signer and the real engine client.
+vi.mock("@/lib/nostr", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/nostr")>()),
+  fetchPublicNostrProfile,
+}));
 const getMarkets = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/markets", () => ({
+vi.mock("@/lib/markets", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/markets")>()),
   getMarkets,
   getMarketThumbnail: (market: { imageUrl?: string }) => market.imageUrl || null,
 }));
@@ -84,6 +96,57 @@ function serve(url: string, events: Event[]) {
 
 const shortNpub = `${npub.slice(0, 12)}...${npub.slice(-8)}`;
 
+/**
+ * The engine account resources of ADR-059 decision 2, as the REST contract answers them. Without a count, the
+ * public follower count read fails.
+ */
+function engine(options: { count?: number; full?: boolean } = {}) {
+  const follows: string[] = [];
+  let count = options.count;
+  const requests: Array<{ method: string; path: string; signed: boolean }> = [];
+  const problem = (status: number, code: string) =>
+    new Response(JSON.stringify({ type: `/errors/${code}`, status, code }), {
+      status,
+      headers: { "content-type": "application/problem+json" },
+    });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const { pathname } = new URL(String(input));
+      const method = init.method ?? "GET";
+      const signed = new Headers(init.headers).get("authorization")?.startsWith("Nostr ") ?? false;
+      requests.push({ method, path: pathname, signed });
+      if (pathname === `/api/v1/accounts/${pubkey}/follower-count`)
+        return count === undefined
+          ? problem(503, "unavailable")
+          : Response.json({ pubkey, followerCount: count });
+      if (pathname === "/api/v1/account/follows") return Response.json({ pubkeys: [...follows] });
+      if (pathname !== `/api/v1/account/follows/${pubkey}` || count === undefined)
+        return problem(404, "not-found");
+      const index = follows.indexOf(pubkey);
+      if (method === "PUT" && index < 0) {
+        if (options.full) return problem(409, "account-list-full");
+        follows.unshift(pubkey);
+        count += 1;
+      }
+      if (method === "DELETE" && index >= 0) {
+        follows.splice(index, 1);
+        count -= 1;
+      }
+      return new Response(null, { status: 204 });
+    }),
+  );
+  return { follows, requests };
+}
+
+const VIEWER_KEY = "11".repeat(32);
+const viewer = getPublicKey(new Uint8Array(32).fill(0x11));
+
+function logIn(signerKey: string, subject: string) {
+  getNdk().signer = new NDKPrivateKeySigner(signerKey);
+  useSettingsStore.setState({ signerConnectionStatus: "connected", signerPublicKey: subject });
+}
+
 function renderPage(route = `/user/${npub}`) {
   return render(
     <MemoryRouter initialEntries={[route]}>
@@ -96,13 +159,19 @@ function renderPage(route = `/user/${npub}`) {
   );
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  fetchPublicNostrProfile.mockResolvedValue(null);
   relayBehavior.clear();
+  engine();
+  await useFollowStore.getState().load(null);
+  useLoginDialogStore.setState({ isOpen: false });
   useToastStore.setState({ toasts: [] });
   useSettingsStore.setState({
     relays: relays.map((url) => ({ url, connectionStatus: "disconnected" as const })),
     profileIndexerEnabled: true,
     language: "en",
+    signerConnectionStatus: "disconnected",
+    signerPublicKey: null,
   });
   readPrimalProfileStats.mockResolvedValue(stats);
   verifyNip05Address.mockResolvedValue(false);
@@ -114,6 +183,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  getNdk().signer = undefined;
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
@@ -122,6 +193,8 @@ describe("UserPage", () => {
     const user = userEvent.setup();
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const avatar = `/api/v1/nostr-profiles/${pubkey}/picture?v=xyz`;
+    fetchPublicNostrProfile.mockResolvedValue({ pubkey, avatar });
     const metadata = profileEvent({
       name: "alice",
       display_name: "Alice Oracle",
@@ -140,6 +213,7 @@ describe("UserPage", () => {
     const banner = screen.getByTestId("profile-banner");
     expect(banner).toHaveAttribute("src", "https://img.example/banner.jpg");
     expect(banner).toHaveAttribute("referrerpolicy", "no-referrer");
+    expect(screen.getByTestId("profile-picture")).toHaveAttribute("src", avatar);
     expect(screen.getByTestId("profile-picture")).toHaveAttribute("referrerpolicy", "no-referrer");
     const website = screen.getByRole("link", { name: "alice.example" });
     expect(website).toHaveAttribute("href", "https://alice.example/");
@@ -161,7 +235,7 @@ describe("UserPage", () => {
         expect.stringContaining("older note"),
       ]),
     );
-    const markets = screen.getByRole("region", { name: "Markets created by this key" });
+    const markets = screen.getByRole("region", { name: "Markets created by this user" });
     expect(
       await within(markets).findByRole("link", { name: /Will the oracle publish\?/ }),
     ).toHaveAttribute("href", `/markets/${market.id}`);
@@ -174,6 +248,28 @@ describe("UserPage", () => {
     await user.click(screen.getByRole("button", { name: "Copy Nostr ID" }));
     expect(writeText).toHaveBeenCalledWith(npub);
     expect(await screen.findByRole("status")).toHaveTextContent("Nostr ID copied.");
+  });
+
+  it("lists markets signed by this oracle separately from markets it created", async () => {
+    getMarkets.mockImplementation(async (params) => ({
+      markets: params.oraclePubkey === pubkey && !params.creatorPubkey ? [market] : [],
+    }));
+    renderPage();
+    const oracles = await screen.findByRole("region", { name: "Markets as oracle" });
+    expect(
+      await within(oracles).findByRole("link", { name: /Will the oracle publish/ }),
+    ).toHaveAttribute("href", `/markets/${market.id}`);
+    expect(getMarkets).toHaveBeenCalledWith(
+      expect.objectContaining({ oraclePubkey: pubkey, state: "All" }),
+    );
+    expect(await screen.findByText("This user has not created a market.")).toBeInTheDocument();
+  });
+
+  it("hides the oracle section when the user has no oracle markets", async () => {
+    getMarkets.mockResolvedValue({ markets: [] });
+    renderPage();
+    await screen.findByText("This user has not created a market.");
+    expect(screen.queryByRole("region", { name: "Markets as oracle" })).toBeNull();
   });
 
   it("labels a created market as resolved only when its outcome is known", async () => {
@@ -195,7 +291,7 @@ describe("UserPage", () => {
     serve(relays[0]!, [profileEvent({ name: "alice" })]);
     renderPage();
 
-    const markets = screen.getByRole("region", { name: "Markets created by this key" });
+    const markets = screen.getByRole("region", { name: "Markets created by this user" });
     const label = async (name: string) =>
       (await within(markets).findByRole("link", { name: new RegExp(name) })).textContent;
     expect(await label("Will the oracle publish")).toContain("Active");
@@ -348,6 +444,48 @@ describe("UserPage", () => {
     expect(copy.parentElement).toContainElement(screen.getByText(shortNpub));
   });
 
+  it.each([
+    {
+      language: "en",
+      contact: "Contact on Nostr",
+      copy: "Copy Nostr ID",
+      region: "Markets created by this user",
+    },
+    {
+      language: "ja",
+      contact: "Nostrで連絡",
+      copy: "Nostr IDをコピー",
+      region: "このユーザーが作成したマーケット",
+    },
+  ])(
+    "offers Contact on Nostr as a NIP-21 link and a copy control for the npub ($language)",
+    async ({ language, contact, copy, region }) => {
+      await i18n.changeLanguage(language);
+      try {
+        const user = userEvent.setup();
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: { writeText },
+        });
+        serve(relays[0]!, [profileEvent({ display_name: "Frank" })]);
+        renderPage();
+
+        await screen.findByRole("heading", { name: "Frank" });
+        // A Nostr app opens the profile from the link. Without one, the user copies the npub.
+        expect(screen.getByRole("link", { name: contact })).toHaveAttribute(
+          "href",
+          `nostr:${npub}`,
+        );
+        await user.click(screen.getByRole("button", { name: copy }));
+        expect(writeText).toHaveBeenCalledWith(npub);
+        expect(screen.getByRole("region", { name: region })).toBeInTheDocument();
+      } finally {
+        await i18n.changeLanguage("en");
+      }
+    },
+  );
+
   it("shows no banner placeholder without a banner and lists created markets before notes", async () => {
     serve(relays[0]!, [profileEvent({ display_name: "Carol" }), ...notes]);
     const { container } = renderPage();
@@ -355,7 +493,7 @@ describe("UserPage", () => {
     expect(await screen.findByRole("heading", { name: "Carol" })).toBeInTheDocument();
     expect(screen.queryByTestId("profile-banner")).not.toBeInTheDocument();
     expect(container.querySelector("header .bg-gradient-to-br")).toBeNull();
-    const markets = screen.getByRole("region", { name: "Markets created by this key" });
+    const markets = screen.getByRole("region", { name: "Markets created by this user" });
     const notesRegion = screen.getByRole("region", { name: "Notes" });
     expect(markets.compareDocumentPosition(notesRegion) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
@@ -379,7 +517,7 @@ describe("UserPage", () => {
     },
   );
 
-  it("shows a data image picture as an image source and no data banner", async () => {
+  it("ignores the relay picture and a data banner", async () => {
     const picture =
       "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E";
     serve(relays[0]!, [
@@ -392,7 +530,7 @@ describe("UserPage", () => {
     const { container } = renderPage();
 
     expect(await screen.findByRole("heading", { name: "alice" })).toBeInTheDocument();
-    expect(screen.getByTestId("profile-picture")).toHaveAttribute("src", picture);
+    expect(screen.queryByTestId("profile-picture")).toBeNull();
     expect(screen.queryByTestId("profile-banner")).not.toBeInTheDocument();
     expect(container.querySelector("object, iframe, embed")).toBeNull();
   });
@@ -447,6 +585,11 @@ describe("UserPage", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText(/following$/)).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: shortNpub })).toBeInTheDocument();
+    // The link needs only the key, so it stays without a relay answer.
+    expect(screen.getByRole("link", { name: "Contact on Nostr" })).toHaveAttribute(
+      "href",
+      `nostr:${npub}`,
+    );
   });
 
   it("renders hostile profile and note content as inert text", async () => {
@@ -517,5 +660,81 @@ describe("UserPage", () => {
     expect(await screen.findByText("This Nostr ID is invalid.")).toBeInTheDocument();
     expect(readPrimalProfileStats).not.toHaveBeenCalled();
     expect(getMarkets).not.toHaveBeenCalled();
+  });
+});
+
+// ADR-059 decision 2: a follow is engine account data of the logged-in account.
+describe("UserPage follow", () => {
+  it("follows and unfollows with signed engine changes and shows the bitCaster follower count", async () => {
+    const user = userEvent.setup();
+    const fake = engine({ count: 2 });
+    logIn(VIEWER_KEY, viewer);
+    renderPage();
+
+    expect(await screen.findByText("2 followers on bitCaster")).toBeInTheDocument();
+    const follow = await screen.findByRole("button", { name: "Follow" });
+    await waitFor(() => expect(follow).toBeEnabled());
+    await user.click(follow);
+    expect(screen.getByRole("button", { name: "Following" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(await screen.findByText("3 followers on bitCaster")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Following" }));
+    expect(await screen.findByText("2 followers on bitCaster")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Follow" })).toHaveAttribute("aria-pressed", "false");
+    expect(fake.follows).toEqual([]);
+    expect(fake.requests.filter(({ path }) => path.startsWith("/api/v1/account/"))).toEqual([
+      { method: "GET", path: "/api/v1/account/follows", signed: true },
+      { method: "PUT", path: `/api/v1/account/follows/${pubkey}`, signed: true },
+      { method: "DELETE", path: `/api/v1/account/follows/${pubkey}`, signed: true },
+    ]);
+  });
+
+  it("shows no follow button on the own page", async () => {
+    engine({ count: 4 });
+    logIn("09".repeat(32), pubkey);
+    renderPage();
+
+    expect(await screen.findByText("4 followers on bitCaster")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Follow/ })).not.toBeInTheDocument();
+  });
+
+  it("opens the login dialog without a login and sends no change", async () => {
+    const user = userEvent.setup();
+    const fake = engine({ count: 1 });
+    renderPage();
+
+    await user.click(await screen.findByRole("button", { name: "Follow" }));
+
+    expect(useLoginDialogStore.getState().isOpen).toBe(true);
+    expect(screen.getByRole("button", { name: "Follow" })).toHaveAttribute("aria-pressed", "false");
+    expect(await screen.findByText("1 follower on bitCaster")).toBeInTheDocument();
+    expect(fake.requests.map(({ path }) => path)).toEqual([
+      `/api/v1/accounts/${pubkey}/follower-count`,
+    ]);
+  });
+
+  it("takes back a refused follow of a full list and names the limit", async () => {
+    const user = userEvent.setup();
+    engine({ count: 1, full: true });
+    logIn(VIEWER_KEY, viewer);
+    renderPage();
+
+    const follow = await screen.findByRole("button", { name: "Follow" });
+    await waitFor(() => expect(follow).toBeEnabled());
+    await user.click(follow);
+
+    expect(
+      await screen.findByText("You follow 500 users. Unfollow one first."),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Follow" })).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      ),
+    );
+    expect(screen.getByText("1 follower on bitCaster")).toBeInTheDocument();
   });
 });

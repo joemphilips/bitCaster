@@ -1,4 +1,4 @@
-import { awaitAbortable } from '@bitcaster-market/client-sdk/engineClient'
+import { awaitAbortable, PortfolioReadBudget } from '@bitcaster-market/client-sdk/engineClient'
 import {
   ASSET_MONITORING_CONDITIONS_MAX,
   type AssetMonitoringPortfolioResponse,
@@ -42,6 +42,7 @@ interface Observer {
 
 /** This view passes through local holdings and display estimates. It does not authorize custody. */
 export function createWalletWatch(input: WalletWatchDependencies) {
+  const budget = new PortfolioReadBudget()
   const observers = new Set<Observer>()
   let connected = false
   let connectionRevision = 0
@@ -118,12 +119,19 @@ export function createWalletWatch(input: WalletWatchDependencies) {
               setConnected(false, false, observer)
             }
             const revision = connectionRevision
+            let waited = false
             const snapshot = await readMonitoringSnapshot(
               input,
+              budget,
               local.localHoldings,
               connected,
               signal,
+              () => (waited = true),
             )
+            if (waited)
+              snapshot.localHoldings = (
+                await awaitAbortable(input.readLocal(signal), signal)
+              ).localHoldings
             signal.throwIfAborted()
             if (revision !== connectionRevision) {
               observer.dirty = true
@@ -190,13 +198,18 @@ export function createWalletWatch(input: WalletWatchDependencies) {
 
 async function readMonitoringSnapshot(
   input: WalletWatchDependencies,
+  budget: PortfolioReadBudget,
   localHoldings: WalletBalance,
   connected: boolean,
   signal: AbortSignal,
+  onWait: () => void,
 ): Promise<WalletWatchSnapshot> {
   if (connected) {
     try {
-      const portfolio = await awaitAbortable(input.readPortfolio(signal), signal)
+      const portfolio = await awaitAbortable(
+        budget.read(() => input.readPortfolio(signal), signal, onWait),
+        signal,
+      )
       return { localHoldings, monitoring: { status: 'available', portfolio } }
     } catch {
       signal.throwIfAborted()

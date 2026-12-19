@@ -1,7 +1,7 @@
 [submodule "nuts"]
 	path = nuts
 	url = git@github.com:joemphilips/nuts.git
-	branch = nut-ctf-settle
+	branch = nut-ctf-settle-nut30
 [submodule "cdk"]
 	path = cdk
 	url = git@github.com:joemphilips/cdk.git

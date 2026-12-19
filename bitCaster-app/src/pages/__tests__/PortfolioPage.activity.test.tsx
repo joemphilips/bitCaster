@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
+import { scorePurchaseActivity } from "@bitcaster/client-sdk/activityLog";
 import type { ActivityItem, PortfolioProps } from "@/types/portfolio";
 
 const controlled = vi.hoisted(() => ({ activity: [] as ActivityItem[] }));
@@ -18,7 +19,7 @@ vi.mock("../usePortfolioState", () => ({
         avatarUrl: null,
       },
       plChartData: { "1D": [], "1W": [], "1M": [], ALL: [] },
-      stats: { positionsValueSats: 0, totalValueSats: 0, predictionsCount: 0 },
+      stats: { positionsValueMsat: 0, totalValueMsat: 0, predictionsCount: 0, score: -12 },
       positions: [],
       funds: [],
       holdings: { funds: { kind: "unhydrated" }, positions: { kind: "unhydrated" } },
@@ -102,6 +103,30 @@ function fill(fillId: string, amountSubunits: number, faceAmountSubunits: number
 }
 
 describe("Portfolio route Activity records", () => {
+  it.each(["en", "ja"])(
+    "shows Score separately and each purchase as an expense in %s",
+    async (language) => {
+      await i18n.changeLanguage(language);
+      const id = "11111111-1111-4111-8111-111111111111";
+      controlled.activity = [
+        scorePurchaseActivity("a".repeat(64), id, "21000", "2026-09-27T12:00:00.000Z")!,
+      ];
+      render(
+        <MemoryRouter>
+          <PortfolioPage />
+        </MemoryRouter>,
+      );
+      expect(screen.getByText("Participation Score")).toBeVisible();
+      expect(screen.getByText("-12")).toBeVisible();
+      await userEvent.click(screen.getByRole("tab", { name: i18n.t("portfolio.activity") }));
+      const row = screen.getByRole("article");
+      expect(row).toHaveTextContent(
+        language === "en" ? "Participation Score purchase" : "Participation Score の購入",
+      );
+      expect(row).toHaveTextContent("-");
+      expect(within(row).getByRole("group", { name: "21 sats" })).toBeVisible();
+    },
+  );
   it.each([
     ["en", "Activity", "2 recorded fills", "Trade value before fees", "Outcome YES", "shares"],
     ["ja", "アクティビティ", "記録された約定 2 件", "手数料適用前の取引額", "YES のトークン", "枚"],

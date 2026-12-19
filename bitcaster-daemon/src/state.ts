@@ -8,6 +8,7 @@ import {
 } from '@bitcaster-market/client-sdk/ctfRangeOrderProtocol'
 import type { CtfRangeOrderCounterStarts } from '@bitcaster-market/client-sdk/ctfRangeOrderOutputCheck'
 import {
+  DURABLE_CUSTODY_INPUT_PROOF_LIMIT_MAX,
   deriveDurableCustodyArtifactFingerprint,
   deriveDurableCustodyWalletId,
   deriveDurableCustodyScopeId,
@@ -331,16 +332,23 @@ async function withStateUpdateLock<T>(run: () => Promise<T>): Promise<T> {
   return next
 }
 
-export async function ensureState(): Promise<DaemonState> {
-  const state = await readState()
+type StateViews = {
+  all: DaemonState
+  recovery: Pick<DaemonState, 'wallet' | 'proofOperations'>
+  conversions: Pick<DaemonState, 'proofOperations'>
+}
+type StateView = keyof StateViews
+
+export async function ensureState<V extends StateView = 'all'>(view?: V): Promise<StateViews[V]> {
+  const state = await readState(view)
   if (state) return state
   return withStateUpdateLock(async () => {
-    const latest = await readState()
+    const latest = await readState(view)
     if (latest) return latest
     // Only the metadata row is new. A row that a writer saved before it stays.
     return withDaemonStateSqliteTransaction(profileDir(), (database) => {
       insertTargetStateMetadata(database, readScopeId(database))
-      return readDaemonStateFromDatabase(database)!
+      return readDaemonStateFromDatabase(database, view)!
     })
   })
 }
@@ -354,11 +362,13 @@ function insertTargetStateMetadata(database: DatabaseSync, scopeId: string): voi
     .run(scopeId)
 }
 
-export async function readState(): Promise<DaemonState | null> {
+export async function readState<V extends StateView = 'all'>(
+  view?: V,
+): Promise<StateViews[V] | null> {
   return withProfileStorageAccess(async () => {
     const database = await openDaemonStateSqlite(profileDir())
     try {
-      return readDaemonStateFromDatabase(database)
+      return readDaemonStateFromDatabase(database, view)
     } finally {
       database.close()
     }
@@ -1324,6 +1334,47 @@ export interface SpendableWalletProofs {
   readonly custodyRepairAmount: number
 }
 
+// The amount index covers all regular keysets, including rotated ones.
+export const SPLIT_COLLATERAL_SQL = `
+  SELECT * FROM target_wallet_proofs
+  WHERE scope_id = ? AND normalized_mint = ? AND unit = 'msat' AND asset_kind = 'sats'
+    AND base_asset = 'sat' AND state = 'available' AND condition_id IS NULL AND outcome_set_id IS NULL
+  ORDER BY amount DESC, proof_id DESC`
+
+export async function readSplitCollateralFenced(input: {
+  readonly mintUrl: string
+  readonly mutation: FencedStateMutation
+}): Promise<SpendableWalletProofs> {
+  return withDurableCustodyFencedRead(
+    createDaemonStateSqliteSession(profileDir()),
+    input.mutation.fence,
+    input.mutation.observedAtMs,
+    (database) => {
+      const scopeId = readScopeId(database)
+      const asset: StoredProofAsset = { kind: 'sats', baseAsset: 'sat', unit: 'msat' }
+      const canonical = prepareCanonicalProofQuery(database)
+      const proofs: StoredProofRecord[] = []
+      let custodyRepairAmount = 0
+      const rows = database.prepare(SPLIT_COLLATERAL_SQL).iterate(scopeId, input.mintUrl)
+      for (const raw of rows) {
+        const record = decodeWalletProofRow(raw)
+        if (
+          !isCanonicalAvailableWalletProof(canonical, scopeId, record, input.mintUrl, asset, {
+            requireVerifiedDleq: false,
+          })
+        ) {
+          custodyRepairAmount += amountToNumber(record.proof.amount)
+          continue
+        }
+        proofs.push(record)
+        // One extra candidate distinguishes the input limit from short funds.
+        if (proofs.length > DURABLE_CUSTODY_INPUT_PROOF_LIMIT_MAX) break
+      }
+      return { proofs, custodyRepairAmount }
+    },
+  )
+}
+
 export async function readSpendableWalletProofsFenced(input: {
   readonly mintUrl: string
   readonly asset: StoredProofAsset
@@ -1549,7 +1600,10 @@ export function reserveExactAvailableWalletProofsFromDatabase(
   }
 }
 
-/** Release the full exact mirror reservation after an explicit unpaid response. */
+/**
+ * Release the full exact mirror reservation after an explicit unpaid response.
+ * Delete the rows of `spentSecrets`: these inputs read SPENT in NUT-07.
+ */
 export function releaseExactReservedWalletProofsFromDatabase(
   database: DatabaseSync,
   input: {
@@ -1557,19 +1611,27 @@ export function releaseExactReservedWalletProofsFromDatabase(
     readonly mintUrl: string
     readonly proofs: readonly CashuProofRecord[]
     readonly asset: StoredProofAsset
+    readonly spentSecrets: readonly string[]
     readonly nowMs: number
   },
 ): void {
   const rows = requireExactReservedWalletProofRows(database, input)
+  const spent = new Set(input.spentSecrets)
   const release = database.prepare(
     `UPDATE target_wallet_proofs
      SET state = 'available', reserved_by = NULL,
          updated_at_ms = MAX(created_at_ms, ?)
      WHERE scope_id = ? AND proof_id = ? AND state = 'reserved' AND reserved_by = ?`,
   )
+  const remove = database.prepare(
+    `DELETE FROM target_wallet_proofs
+     WHERE scope_id = ? AND proof_id = ? AND state = 'reserved' AND reserved_by = ?`,
+  )
   const scopeId = readScopeId(database)
-  for (const { proofId } of rows) {
-    const updated = release.run(input.nowMs, scopeId, proofId, input.reservationId)
+  for (const { proofId, record } of rows) {
+    const updated = spent.has(record.proof.secret)
+      ? remove.run(scopeId, proofId, input.reservationId)
+      : release.run(input.nowMs, scopeId, proofId, input.reservationId)
     if (updated.changes !== 1) {
       throw new Error('native wallet melt mirror reservation changed before release')
     }
@@ -3132,7 +3194,10 @@ function omitClientOrderId(candidate: Record<string, unknown>): Record<string, u
   return status
 }
 
-export function readDaemonStateFromDatabase(database: DatabaseSync): DaemonState | null {
+export function readDaemonStateFromDatabase<V extends StateView = 'all'>(
+  database: DatabaseSync,
+  view?: V,
+): StateViews[V] | null {
   const scopeId = readScopeId(database)
   const metadata = database
     .prepare('SELECT schema_version FROM target_state_metadata WHERE scope_id = ?')
@@ -3140,18 +3205,30 @@ export function readDaemonStateFromDatabase(database: DatabaseSync): DaemonState
   if (metadata === undefined) return null
 
   const state = emptyDaemonState()
+  // A completed conversion can still need recovery until custody applies its result.
+  const filters: Record<StateView, string> = {
+    all: '',
+    recovery: "AND state = 'prepared'",
+    conversions: `AND kind = 'ctf-consolidation'
+      AND (state = 'prepared' OR (state = 'completed' AND NOT EXISTS (
+        SELECT 1 FROM custody_operations c WHERE c.scope_id = target.scope_id
+          AND c.retained_operation_key = target.operation_id AND c.semantic_kind = 'ctf-merge'
+          AND c.wallet_stage = 'ctf-merge' AND c.result_state = 'applied'
+          AND c.reservation_id = target.reservation_id AND c.normalized_mint = target.normalized_mint
+      )))`,
+  }
+  const sql = `SELECT * FROM target_proof_operations target WHERE scope_id = ? ${filters[view ?? 'all']}`
+  for (const raw of database.prepare(sql).iterate(scopeId)) {
+    const operation = decodeProofOperationRow(database, scopeId, raw)
+    state.proofOperations[operation.operationId] = operation
+  }
+  if (view === 'conversions') return state
   for (const raw of database
     .prepare('SELECT * FROM target_wallet_proofs WHERE scope_id = ? ORDER BY proof_id')
     .all(scopeId) as Array<Record<string, unknown>>) {
     state.wallet.proofs.push(decodeWalletProofRow(raw))
   }
-  for (const raw of database
-    .prepare('SELECT * FROM target_proof_operations WHERE scope_id = ?')
-    .all(scopeId) as Array<Record<string, unknown>>) {
-    const operation = decodeProofOperationRow(database, scopeId, raw)
-    const operationId = operation.operationId
-    state.proofOperations[operationId] = operation
-  }
+  if (view === 'recovery') return state
   for (const raw of database
     .prepare('SELECT * FROM daemon_orders WHERE scope_id = ?')
     .all(scopeId) as Array<Record<string, unknown>>) {

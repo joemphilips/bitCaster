@@ -11,9 +11,21 @@ import {
   type PreparedMarketCreationRequest,
   submitOracleAttestationViaEngine,
   createTradeCommentTemplate,
+  createTradeNoteTemplate,
+  planTradeNote,
+  signTradeNotePair,
   tradeCommentToWire,
 } from "@bitcaster/client-sdk";
-import type { MarketSnapshotReadOptions } from "@bitcaster/client-sdk/engineClient";
+import { npubEncode } from "nostr-tools/nip19";
+import { getEventHash } from "nostr-tools/pure";
+import i18next from "i18next";
+import { storedTradeNotesEnabled, useSettingsStore } from "@/stores/settings";
+import type { TradeTicket } from "@bitcaster/client-sdk/tradeTicket";
+import {
+  buildMarketsQueryString,
+  type MarketSnapshotReadOptions,
+  type SubmitOrderComment,
+} from "@bitcaster/client-sdk/engineClient";
 import {
   marketUnitLabel,
   normalizeMarketBaseAsset,
@@ -147,6 +159,7 @@ const SORT_TO_QUERY: Record<MarketSort, "Trending" | "Popular" | "New"> = {
 };
 
 export interface GetMarketsParams {
+  signal?: AbortSignal;
   /** Sort dimension. Defaults to engine default (`Trending`) when omitted. */
   sort?: MarketSort;
   /** Repeatable category-tag filter. OR semantics across the supplied tags. */
@@ -163,6 +176,8 @@ export interface GetMarketsParams {
   search?: string;
   /** Lowercase hex public key of the market creator. */
   creatorPubkey?: string;
+  /** Lowercase hex public key of the announcement signer. */
+  oraclePubkey?: string;
 }
 
 export interface GetMarketsResult {
@@ -351,21 +366,6 @@ export function deriveCategoricalOdds(
   );
 }
 
-function buildMarketsQueryString(params: GetMarketsParams): string {
-  const search = new URLSearchParams();
-  if (params.sort) search.set("sort", SORT_TO_QUERY[params.sort]);
-  if (params.state) search.set("state", params.state);
-  if (params.cursor) search.set("cursor", params.cursor);
-  if (params.pageSize) search.set("page_size", String(params.pageSize));
-  if (params.search?.trim()) search.set("search", params.search.trim());
-  if (params.creatorPubkey) search.set("creator_pubkey", params.creatorPubkey);
-  for (const t of params.tags ?? []) search.append("tag", t);
-  // ?ids= is comma-separated per the OpenAPI spec, not repeated.
-  if (params.ids && params.ids.length > 0) search.set("ids", params.ids.join(","));
-  const qs = search.toString();
-  return qs ? `?${qs}` : "";
-}
-
 /**
  * Convert one catalogue entry into the frontend `Market` shape used by the
  * markets-list view. The response already carries the public market data the
@@ -449,6 +449,67 @@ export function mapCatalogueEntryToMarket(entry: MarketCatalogueEntry): Market {
   };
 }
 
+const CATALOGUE_RETRY_LIMIT_MS = 30_000;
+
+function catalogueRetryDelay(header: string | null, fallback: number): number {
+  if (!header) return fallback;
+  if (/^\d+$/.test(header)) return Number(header) * 1_000;
+  const delay = Date.parse(header) - Date.now();
+  return delay > 0 ? delay : fallback;
+}
+
+function waitForCatalogueRetry(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const timer = setTimeout(
+      () => {
+        signal.removeEventListener("abort", abort);
+        resolve();
+      },
+      Math.min(ms, CATALOGUE_RETRY_LIMIT_MS),
+    );
+    function abort() {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }
+    signal.addEventListener("abort", abort, { once: true });
+  });
+}
+
+async function readCatalogue(url: string, caller?: AbortSignal): Promise<MarketCatalogueResponse> {
+  const deadline = new AbortController();
+  const signal = caller ? AbortSignal.any([caller, deadline.signal]) : deadline.signal;
+  const started = Date.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let backoff = 1_000;
+  try {
+    while (true) {
+      signal.throwIfAborted();
+      const response = await fetch(url, { headers: { Accept: "application/json" }, signal });
+      if (response.ok) return await response.json();
+      const error = new Error(`Failed to query markets: ${response.status}`);
+      if (response.status !== 503) throw error;
+      // Count the initial request against the retry budget, including time spent in flight.
+      const remaining = CATALOGUE_RETRY_LIMIT_MS - (Date.now() - started);
+      if (remaining <= 0) throw error;
+      timer ??= setTimeout(() => deadline.abort(error), remaining);
+
+      const problem = await response.json().catch(() => null);
+      if (
+        problem?.type !== "/errors/market-latest-trades-unavailable" &&
+        problem?.type !== "/errors/market-catalogue-unavailable"
+      )
+        throw error;
+
+      const delay = catalogueRetryDelay(response.headers.get("Retry-After"), backoff);
+      await waitForCatalogueRetry(delay, signal);
+      backoff = Math.min(7_000, backoff * 2);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Fetch a page of markets from the matching-engine catalogue API
  * (`GET /api/v1/markets/query`). The frontend trust contract (ADR-009) is:
@@ -456,15 +517,21 @@ export function mapCatalogueEntryToMarket(entry: MarketCatalogueEntry): Market {
  * fail closed or perform a later mint-authority check before funds move.
  */
 export async function getMarkets(params: GetMarketsParams = {}): Promise<GetMarketsResult> {
-  const url = `/api/v1/markets/query${buildMarketsQueryString(params)}`;
-  const response = await fetch(url, {
-    headers: { Accept: "application/json" },
+  const query = buildMarketsQueryString({
+    ...params,
+    sort: params.sort && SORT_TO_QUERY[params.sort],
+    tag: params.tags,
+    search: params.search?.trim(),
   });
-  if (!response.ok) {
-    throw new Error(`Failed to query markets: ${response.status}`);
-  }
-  const body: MarketCatalogueResponse = await response.json();
-  const markets = (body.markets ?? []).map(mapCatalogueEntryToMarket);
+  const url = `/api/v1/markets/query${query}`;
+  const body = await readCatalogue(url, params.signal);
+  // Older servers ignore unknown query parameters. Never attribute their entire page to an oracle.
+  const entries = body.markets ?? [];
+  const markets = (
+    params.oraclePubkey
+      ? entries.filter((entry) => entry.oraclePubkey === params.oraclePubkey)
+      : entries
+  ).map(mapCatalogueEntryToMarket);
   return {
     markets,
     nextCursor: body.nextCursor ?? null,
@@ -583,6 +650,7 @@ function mapCatalogueEntryToMarketDetail(entry: MarketCatalogueEntry): MarketDet
     baseAsset,
     divisibility,
     baseUnit: marketUnitLabel(baseAsset),
+    registeredTitle: entry.title ?? null,
     registeredPrimitiveOutcomeIds,
     latestConfirmedTrades,
     latestConfirmedTradesValid,
@@ -757,6 +825,10 @@ export async function fetchMarketComments(
 
 /** The author name shown until the author's profile name loads. */
 export function commentAuthorFallbackName(pubkey: string): string {
+  if (/^[0-9a-f]{64}$/.test(pubkey)) {
+    const npub = npubEncode(pubkey);
+    return `${npub.slice(0, 12)}...${npub.slice(-8)}`;
+  }
   return `${pubkey.slice(0, 8)}…${pubkey.slice(-8)}`;
 }
 
@@ -899,17 +971,62 @@ export async function fetchOrderBook(
 }
 
 export async function signTradeComment(
-  conditionId: string,
+  market: Pick<MarketDetail, "id" | "registeredTitle" | "registeredPrimitiveOutcomeIds">,
   content: string,
-): Promise<NostrKind1Event> {
+  request: TradeTicket["request"],
+): Promise<SubmitOrderComment> {
   const ndk = getNdk();
-  if (!ndk.signer) throw new Error(NO_NOSTR_SIGNER_ERROR);
+  const signer = ndk.signer;
+  if (!signer) throw new Error(NO_NOSTR_SIGNER_ERROR);
+  const conditionId = market.id;
+  // Comments and notes must use the canonical market host even on another app origin.
+  const marketUrl = `${import.meta.env.VITE_MARKET_LINK_ORIGIN || window.location.origin}/markets/${encodeURIComponent(conditionId)}`;
+  const { tradeNotesEnabled, signerPublicKey } = useSettingsStore.getState();
+  if (tradeNotesEnabled) {
+    const client = new BitcasterEngineClient({ baseUrl: window.location.origin });
+    const plan = await planTradeNote(
+      {
+        getTradeNotePolicy: () => client.getTradeNotePolicy(AbortSignal.timeout(5000)),
+        // The final order check already read the catalogue row.
+        getMarket: async () => ({
+          conditionId,
+          title: market.registeredTitle,
+          outcomes: market.registeredPrimitiveOutcomeIds,
+        }),
+      },
+      {
+        ...request,
+        maxQuotePaymentSubunits: request.maxQuotePaymentSubunits ?? null,
+        minQuotePaymentSubunits: request.minQuotePaymentSubunits ?? null,
+        conditionId,
+        marketUrl,
+        comment: content,
+        language: i18next.resolvedLanguage === "ja" ? "ja" : "en",
+      },
+    );
+    if (plan.kind === "note" && storedTradeNotesEnabled()) {
+      if (!signerPublicKey) throw new Error(NO_NOSTR_SIGNER_ERROR);
+      try {
+        const pair = await signTradeNotePair(
+          createTradeNoteTemplate({ ...plan.input, createdAt: Math.floor(Date.now() / 1000) }),
+          async (template) => {
+            // NDKEvent.sign can add tags. Sign the exact SDK template instead.
+            const unsigned = { ...template, pubkey: signerPublicKey };
+            const id = getEventHash(unsigned);
+            return { ...unsigned, id, sig: await signer.sign(unsigned) };
+          },
+          signerPublicKey,
+        );
+        return { comment: null, ...pair };
+      } catch {
+        throw new Error(i18next.t("trade.noteSigningFailed"));
+      }
+    }
+  }
   const event = new NDKEvent(ndk);
   const template = createTradeCommentTemplate({
     conditionId,
-    // A comment is public. VITE_MARKET_LINK_ORIGIN keeps its link on the public market host
-    // when this app runs on another host. The engine checks the same origin.
-    marketUrl: `${import.meta.env.VITE_MARKET_LINK_ORIGIN || window.location.origin}/markets/${encodeURIComponent(conditionId)}`,
+    marketUrl,
     content,
     createdAt: Math.floor(Date.now() / 1000),
   });
@@ -917,9 +1034,9 @@ export async function signTradeComment(
   event.created_at = template.created_at;
   event.content = template.content;
   event.tags = template.tags;
-  await event.sign();
+  await event.sign(signer, { skipContentTagging: true });
   const raw = event.rawEvent();
-  return tradeCommentToWire({
+  const comment = tradeCommentToWire({
     id: raw.id ?? "",
     pubkey: raw.pubkey ?? "",
     created_at: raw.created_at ?? template.created_at,
@@ -928,6 +1045,7 @@ export async function signTradeComment(
     content: raw.content ?? content,
     sig: raw.sig ?? "",
   });
+  return { comment };
 }
 
 export function createAuthenticatedBrowserEngineClient(signer?: NDKSigner): BitcasterEngineClient {

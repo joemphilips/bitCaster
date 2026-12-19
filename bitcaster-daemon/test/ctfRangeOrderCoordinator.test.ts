@@ -25,8 +25,6 @@ import {
 import { signedCtfRegistrationFixture } from '../../bitcaster-client-sdk/test/support/ctfAnnouncementFixture.ts'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
@@ -89,8 +87,13 @@ import {
 } from '../src/ctfRangeOrderRelease.ts'
 import { DaemonCtfRangeCoordinator } from '../src/ctfRangeCoordinator.ts'
 import { SeedRecoverySqliteStore } from '../src/seedRecoverySqlite.ts'
-import { createCtfRangeRecoveryLoop } from '../src/ctfRangeRecoveryLoop.ts'
+import {
+  CTF_RANGE_RECOVERY_RETRY_BASE_MS,
+  createCtfRangeRecoveryLoop,
+} from '../src/ctfRangeRecoveryLoop.ts'
 import { bootstrapFreshDaemonProfile } from '../src/profileBootstrap.ts'
+import { dataDir } from '../src/dataDir.ts'
+import { withTestDataDir } from './dataDirTestSetup.ts'
 import { claimCustodyScopeLease, type CustodyScopeFence } from '../src/profileFencing.ts'
 import {
   reserveDaemonCtfPreparation,
@@ -1070,10 +1073,11 @@ test('daemon commits order-requested before the one request and never resends it
 })
 
 test(
-  'an unconfirmed order request reads on the backoff until expiry and then refunds without a creating request',
-  { timeout: 30_000 },
+  'an unconfirmed order request reads on the backoff until expiry ' +
+    'and then refunds without a creating request',
   async () => {
-    const sourceProof = signedProof(OutputData.createRandomData(Amount.from(8_192), mintKeys())[0]!)
+    // One locked output, one change output and one refund keep proof validation small.
+    const sourceProof = cashProof(4)
     await withDaemonProfile(
       {
         prefix: 'bitcaster-range-retry-wake-',
@@ -1111,7 +1115,10 @@ test(
           randomId: () => ids.shift()!,
         })
         // The response of the one request is lost; the journal holds order-requested.
-        await coordinator.prepare(orderRequest(), client)
+        await coordinator.prepare(
+          { ...orderRequest(), price: 1, maxQuotePaymentSubunits: 1 },
+          client,
+        )
         const before = await openDaemonStateSqlite(directory)
         const original = before
           .prepare(
@@ -1147,21 +1154,21 @@ test(
         try {
           // Each pass reads once; the loop waits 5, then 10 seconds, then until expiry.
           let result = await pass(() => loop.trigger())
-          const delays: number[] = []
-          while (timers.length > 0) {
+          for (const delayMs of [5_000, 10_000, 5_000]) {
             assert.deepEqual(result.recovered, [])
             assert.equal(result.pending.length, 1)
             assert.equal(orderCalls, 0)
             assert.equal(refundCalls, 0)
+            assert.equal(timers.length, 1)
             const timer = timers.shift()!
-            delays.push(timer.delayMs)
-            nowMs += timer.delayMs
+            assert.equal(timer.cancelled, false)
+            assert.equal(timer.delayMs, delayMs)
+            nowMs += delayMs
             result = await pass(timer.callback)
           }
           assert.deepEqual(lookupTimes, [10_000, 15_000, 25_000])
           // The third read caps its wait at the expiry (30 s). At expiry no read
           // runs; the unspent NUT-07 answer opens the refund.
-          assert.deepEqual(delays, [5_000, 10_000, 5_000])
           const finished = result
           assert.deepEqual(finished.pending, [])
           assert.deepEqual(finished.recovered, [
@@ -1221,10 +1228,10 @@ test(
             (operation) => operation.metadata.purpose === 'ctf-range-refund',
           )
           assert.equal(refund?.state, 'completed')
-          // One source swap fee and one refund fee; the original 8,192 msat is otherwise available.
+          // One source swap fee and one refund fee.
           assert.equal(
             state!.wallet.proofs.reduce((sum, { proof }) => sum + Number(proof.amount), 0),
-            8_190,
+            2,
           )
         } finally {
           loop.stop()
@@ -2500,6 +2507,89 @@ for (const generation of ['one-step', 'release 4'] as const) {
   })
 }
 
+// An order notice wakes recovery. When the notice is lost, an order that the
+// engine can still settle is read again on the normal interval, not at
+// authorization expiry plus 1 s. A status read only sets the cadence.
+for (const status of ['matched', 'filled', 'unavailable', 'failed'] as const)
+  test(`daemon reads a found ${status} order again on the recovery interval while it can settle`, async () => {
+    const sourceProof = signedProof(OutputData.createRandomData(Amount.from(8_192), mintKeys())[0]!)
+    await withDaemonProfile(
+      {
+        prefix: 'bitcaster-range-lost-notice-',
+        incarnationId: 'range-lost-notice-test',
+        proofs: [sourceProof],
+        asset: regularAsset(),
+      },
+      async ({ directory, fence }) => {
+        let nowMs = 10_000
+        let selectedOutputs = new Set<string>()
+        let result: SettlementCapabilityResultResponse | null = null
+        const client: EngineClientLike = {
+          ...fakeEngineClient(),
+          getSettlementCapabilityResultByOperation: async () => result,
+          acknowledgeSettlementCapabilityResult: async () => ({
+            ...result!,
+            acknowledgedAt: new Date(nowMs).toISOString(),
+            version: 2,
+          }),
+          getOrderStatus: async () => {
+            if (status === 'unavailable') throw new Error('engine order status is unavailable')
+            return { ...restingOrderStatus(), status }
+          },
+        }
+        const ids = ['range-operation-lost-notice', 'range-authorization-lost-notice']
+        const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
+          createMint: () => fakeMint(64, 1_000, () => selectedOutputs),
+          createWallet: () => new FakeWallet([sourceProof]),
+          now: () => nowMs,
+          randomId: () => ids.shift()!,
+        })
+        const request = orderRequest()
+        const prepared = await coordinator.prepare(request, client)
+        await acceptPrepared(prepared)
+        const database = await openDaemonStateSqlite(directory)
+        const custody = database
+          .prepare(
+            "SELECT operation_id FROM custody_operations WHERE semantic_kind = 'conditional-keyset-swap'",
+          )
+          .get() as { operation_id: string }
+        database.close()
+        const loaded = await new DaemonCtfRangeCoordinator(directory, fence).load(
+          custody.operation_id,
+        )
+        assert.ok(loaded)
+        const expiryRetryAtMs = loaded.operation.expiry * 1_000 + 1_000
+
+        // The engine has no result yet, and the mint reads each input UNSPENT.
+        const waiting = await coordinator.recover(WALLET_SEED_HEX, client)
+        assert.deepEqual(waiting.recovered, [])
+        assert.equal(waiting.pending.length, 1)
+        assert.match(waiting.pending[0]!.error, /remains unspent before expiry/)
+        if (status === 'failed') {
+          // The order ended without a fill. Only the refund at expiry can progress.
+          assert.equal(waiting.pending[0]!.retryAtMs, expiryRetryAtMs)
+          return
+        }
+        assert.equal(waiting.pending[0]!.retryAtMs, 10_000 + CTF_RANGE_RECOVERY_RETRY_BASE_MS)
+        assert.ok(waiting.pending[0]!.retryAtMs! < expiryRetryAtMs)
+
+        // The engine settles the order, and its notice is lost. The next pass applies the result.
+        const selection = validTerminalSelection(loaded.operation)
+        selectedOutputs = new Set(
+          loaded.operation.manifest.entries
+            .filter((_, index) => selection.selectedIndices.includes(index))
+            .map(({ B_ }) => B_),
+        )
+        result = engineResult(prepared, loaded.operation, selection.selection)
+        nowMs = waiting.pending[0]!.retryAtMs!
+        assert.deepEqual(await coordinator.recover(WALLET_SEED_HEX, client), {
+          recovered: [(await counterRangeId(directory, 'client-order-1')) + ':source'],
+          pending: [],
+        })
+      },
+    )
+  })
+
 test('daemon refunds a definitively rejected order without requiring engine order state', async () => {
   const sourceProof = signedProof(OutputData.createRandomData(Amount.from(8_192), mintKeys())[0]!)
   await withDaemonProfile(
@@ -2602,6 +2692,17 @@ test('daemon leaves an unexpectedly active FOK pending without cancellation or r
       const activeStatuses = [
         restingOrderStatus(),
         { ...restingOrderStatus()!, status: 'matched' as const },
+        // An ended order with a live settlement group can still settle.
+        {
+          ...cancelledOrderStatus()!,
+          activeSettlementGroup: {
+            groupId: SETTLEMENT_GROUP_ID,
+            status: 'SubmissionPending' as const,
+            revision: 1,
+            coalescingDeadline: new Date(0).toISOString(),
+            frozenAt: null,
+          },
+        },
         { ...restingOrderStatus()!, status: 'partially_filled' as const },
       ]
       let activeStatusIndex = 0
@@ -7302,6 +7403,22 @@ async function assertBoughtKeysetExpiryWarning(directory: string): Promise<void>
   }
 }
 
+test('a late profile cleanup leaves the next profile selected', async () => {
+  const firstStarted = Promise.withResolvers<void>()
+  const secondStarted = Promise.withResolvers<void>()
+  const first = withTestDataDir('range-first-', async (directory) => {
+    firstStarted.resolve()
+    await secondStarted.promise
+    assert.equal(dataDir(), directory)
+  })
+  await firstStarted.promise
+  await withTestDataDir('range-second-', async (directory) => {
+    secondStarted.resolve()
+    await first
+    assert.equal(dataDir(), directory)
+  })
+})
+
 async function withDaemonProfile(
   input: {
     readonly prefix: string
@@ -7312,10 +7429,7 @@ async function withDaemonProfile(
   },
   run: (context: { directory: string; fence: CustodyScopeFence }) => Promise<void>,
 ): Promise<void> {
-  const directory = await mkdtemp(join(tmpdir(), input.prefix))
-  const previousHome = process.env.BITCASTER_DAEMON_HOME
-  process.env.BITCASTER_DAEMON_HOME = directory
-  try {
+  await withTestDataDir(input.prefix, async (directory) => {
     await bootstrapFreshDaemonProfile({
       directory,
       engineBaseUrl: 'https://engine.example',
@@ -7333,11 +7447,7 @@ async function withDaemonProfile(
       observedAtMs: 10_000,
     })
     await run({ directory, fence })
-  } finally {
-    if (previousHome === undefined) delete process.env.BITCASTER_DAEMON_HOME
-    else process.env.BITCASTER_DAEMON_HOME = previousHome
-    await rm(directory, { recursive: true, force: true })
-  }
+  })
 }
 
 async function addAvailableProofs(
@@ -7356,7 +7466,7 @@ async function addAvailableProofs(
     })),
   )
   await writeState(state)
-  const database = await openDaemonStateSqlite(process.env.BITCASTER_DAEMON_HOME!)
+  const database = await openDaemonStateSqlite(dataDir())
   try {
     const custody = new DurableCustodySqliteStore(database)
     for (const proof of proofs) {
@@ -9296,9 +9406,7 @@ test('completed regular range refund is found by the production regular-msat see
         counterStart: number
         counterCount: number
       }
-      const directory = await mkdtemp(join(tmpdir(), 'completed-refund-seed-scan-'))
-      const previous = process.env.BITCASTER_DAEMON_HOME
-      try {
+      await withTestDataDir('completed-refund-seed-scan-', async (directory) => {
         await bootstrapFreshDaemonProfile({
           directory,
           engineBaseUrl: 'https://engine.example',
@@ -9312,7 +9420,6 @@ test('completed regular range refund is found by the production regular-msat see
           incarnationId: 'completed-refund-seed-scan',
           observedAtMs: 2,
         })
-        process.env.BITCASTER_DAEMON_HOME = directory
         assert.equal((await readAvailableWalletProofs(MINT_URL, regularAsset())).length, 0)
         let regularLists = 0
         let restoreCalls = 0
@@ -9383,11 +9490,7 @@ test('completed regular range refund is found by the production regular-msat see
           { normalizedMint: MINT_URL, unit: 'msat' },
         ).snapshot()
         assert.equal(counters[OFFER_KEYSET_ID], plan.counterStart + plan.counterCount)
-      } finally {
-        if (previous === undefined) delete process.env.BITCASTER_DAEMON_HOME
-        else process.env.BITCASTER_DAEMON_HOME = previous
-        await rm(directory, { recursive: true, force: true })
-      }
+      })
     },
   )
 })

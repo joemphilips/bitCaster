@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { Position } from "@/types/portfolio";
 import { I18nextProvider } from "react-i18next";
 import i18n from "@/i18n";
+import { useNotificationsStore } from "@/stores/notifications";
 
 // --- mocks -----------------------------------------------------------------
 
@@ -27,6 +28,7 @@ const cashuMocks = vi.hoisted(() => {
     claimPortfolioPosition: vi.fn(),
     removePortfolioPosition: vi.fn(),
     addActivity: vi.fn(),
+    recordCashOut: vi.fn(),
     walletState,
     walletListeners,
   };
@@ -110,11 +112,12 @@ vi.mock("../usePortfolioState", () => ({
     profile: { userId: "", displayName: "Anon", avatarUrl: null, registeredDate: "" },
     plChartData: { "1D": [], "1W": [], "1M": [], ALL: [] },
     stats: {
-      positionsValueSats: 0,
-      totalValueSats: 0,
+      positionsValueMsat: 0,
+      totalValueMsat: 0,
       predictionsCount: 0,
     },
     positions: mockPositions,
+    recordCashOut: cashuMocks.recordCashOut,
     funds: [],
     holdings: { funds: { kind: "unhydrated" }, positions: { kind: "unhydrated" } },
     activity: [],
@@ -140,7 +143,7 @@ function closedPosition(overrides: Partial<Position>): Position {
     outcomeId: "A|B",
     outcomeLabel: "A|B",
     shares: 100,
-    currentValueSats: 0,
+    currentValueMsat: 0,
     status: "closed",
     isWinner: false,
     isLoser: true,
@@ -205,6 +208,8 @@ describe("PortfolioPage position action dialogs", () => {
       coordinator(operation).mockResolvedValue({ kind: "completed", committedPayoutAmount: 0 });
     }
     cashuMocks.addActivity.mockReset();
+    cashuMocks.recordCashOut.mockReset();
+    useNotificationsStore.getState().clear();
     removeProofs.mockReset();
     removeProofs.mockResolvedValue(undefined);
     mockPositions = [closedPosition({})];
@@ -317,6 +322,47 @@ describe("PortfolioPage position action dialogs", () => {
     await act(async () => finish({ kind: "pending", committedPayoutAmount: 0 }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
+
+  it.each(["completed", "unmounted", "pending", "error"])(
+    "ends only the matching won notice on a positive completed cash out (%s)",
+    async (kind) => {
+      const position = positionFor("claim");
+      mockPositions = [position];
+      for (const scope of [cashuMocks.walletState.mnemonic, "other"]) {
+        useNotificationsStore.getState().add({
+          id: `cond1-position_result-${scope}`,
+          kind: "position_won",
+          orderId: "",
+          conditionId: "cond1",
+          marketId: position.marketId,
+          filledAmountSubunits: 0,
+          remainingAmountSubunits: 0,
+          unit: "sat",
+          occurredAt: 1,
+          read: false,
+        });
+      }
+      const view = render(<PortfolioPage />);
+      cashuMocks.claimPortfolioPosition.mockImplementation(async () => {
+        if (kind === "unmounted") view.unmount();
+        return {
+          kind: kind === "unmounted" ? "completed" : kind,
+          committedPayoutAmount: 1234,
+          error: claimFailure,
+        };
+      });
+      await startAction("claim");
+      const notices = useNotificationsStore.getState().items;
+      if (kind === "completed" || kind === "unmounted") {
+        expect(notices.map((n) => n.id)).toEqual(["cond1-position_result-other"]);
+        if (kind === "completed")
+          expect(cashuMocks.recordCashOut).toHaveBeenCalledWith(position.id);
+      } else {
+        expect(notices).toHaveLength(2);
+        expect(cashuMocks.recordCashOut).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   async function claimWithTimers() {
     await act(async () => fireEvent.click(screen.getByLabelText(/^cash out /i)));
@@ -492,7 +538,7 @@ describe("PortfolioPage position action dialogs", () => {
         marketId: "cond1-A",
         outcomeId: "A",
         outcomeLabel: "A",
-        currentValueSats: 0,
+        currentValueMsat: 0,
         valueKnown: false,
       }),
     ];
@@ -824,7 +870,7 @@ describe("PortfolioPage position action dialogs", () => {
         isPending: kind === "pending",
         finalOutcome: kind === "pending" ? null : "A",
         valueKnown: kind !== "pending",
-        currentValueSats: kind === "winner" ? 100_000 : 100,
+        currentValueMsat: kind === "winner" ? 100_000 : 100,
       }),
     ];
     render(<PortfolioPage />);

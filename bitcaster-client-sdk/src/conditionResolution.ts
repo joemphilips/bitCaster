@@ -23,8 +23,8 @@ export const ORACLE_ATTESTATION_RELAY_EVENTS_MAX = 16
 /**
  * The most pages that one relay read asks for. The oracle key of a creator
  * attests each of its markets, so newer attestations can fill the first page.
- * Each later page repeats the oldest event of the page before it, so the read
- * reaches the 121 newest events of the relay.
+ * With distinct timestamps, eight full pages cover 121 events. When more than
+ * 16 events share a second, `until` cannot reach the rest of that second.
  */
 export const ORACLE_ATTESTATION_RELAY_PAGES_MAX = 8
 /** The most relays that one resolution reads. */
@@ -619,8 +619,8 @@ async function readRelayResult(
 /**
  * Read one relay from its newest event backward. Each page asks for the events
  * at or before the oldest event of the page before it. The read stops at a
- * short page, at a page without a new event, at a valid attestation of the
- * registered event, after `ORACLE_ATTESTATION_RELAY_PAGES_MAX` pages, or at its
+ * short page, at a page without a new event, at the distinct oracle threshold,
+ * after `ORACLE_ATTESTATION_RELAY_PAGES_MAX` pages, or at its
  * deadline. A failed or late page ends the read. The earlier pages stay.
  *
  * An inclusive `until` repeats a full page of events that share its second.
@@ -636,6 +636,7 @@ async function readRelayAttestationEvents(
   const deadline = relayReadDeadline(relays.signal)
   const events: unknown[] = []
   const ids = new Set<string>()
+  const attesters = new Set<string>()
   let until: number | undefined
   let movedBack = false
   try {
@@ -653,7 +654,6 @@ async function readRelayAttestationEvents(
       // The oldest new event, and the oldest event of the page with the repeated ones.
       let oldest: number | undefined
       let pageOldest: number | undefined
-      let attested = false
       for (const raw of answer) {
         const event = eventFields(raw)
         if (typeof event.id !== 'string') continue
@@ -664,9 +664,12 @@ async function readRelayAttestationEvents(
         fresh += 1
         events.push(raw)
         if (createdAt !== undefined) oldest = Math.min(oldest ?? Infinity, createdAt)
-        attested ||= verifiedRelayAttestation(registered, raw, new Set()) !== null
+        if (attesters.size < registered.threshold) {
+          const attestation = verifiedRelayAttestation(registered, raw, new Set())
+          if (attestation) attesters.add(attestation.oraclePublicKey)
+        }
       }
-      if (answer.length < filter.limit || attested) break
+      if (answer.length < filter.limit || attesters.size >= registered.threshold) break
       if (fresh === 0) {
         if (movedBack || until === undefined || until === 0 || pageOldest !== until) break
         until -= 1

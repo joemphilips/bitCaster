@@ -1,16 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
-import {
-  Plus,
-  TrendingUp,
-  CheckCircle2,
-  BarChart3,
-  Coins,
-  AlertCircle,
-  Loader2,
-} from "lucide-react";
-import { formatBtc } from "@/lib/format";
+import { Plus, TrendingUp, CheckCircle2, BarChart3, AlertCircle, Loader2 } from "lucide-react";
 import { formatMarketSubunits } from "@bitcaster/client-sdk/marketUnits";
 import { OracleFirstSigningRefusedError } from "@bitcaster/client-sdk/oraclePublication";
 import { publishBrowserOracleOutcome } from "@/lib/oracleAttestation";
@@ -228,10 +219,22 @@ export function CreatorDashboard() {
     publication.current = operation;
     const captured = generation.current;
     const revision = getNostrSignerRevision();
-    const isCurrent = () =>
-      captured === generation.current && revision === getNostrSignerRevision();
+    const signer = useSettingsStore.getState();
+    const sameSigner = () => {
+      const current = useSettingsStore.getState();
+      return (
+        revision === getNostrSignerRevision() &&
+        current.nostrSignerMode === signer.nostrSignerMode &&
+        current.nsecSecret === signer.nsecSecret &&
+        current.nostrProfile?.pubkey === signer.nostrProfile?.pubkey
+      );
+    };
+    const isCurrent = () => captured === generation.current && sameSigner();
+    // The dialog binds the close. The relay copies continue after it until the signer changes.
+    let closing = true;
     const requireCurrent = () => {
-      if (!isCurrent()) throw new Error("The oracle publication action has expired.");
+      if (closing ? !isCurrent() : !sameSigner())
+        throw new Error("The oracle publication action has expired.");
     };
     setResolvingMarketId(marketId);
     try {
@@ -246,6 +249,7 @@ export function CreatorDashboard() {
         undefined,
         { requireCurrent },
       );
+      closing = false;
       if (!isCurrent()) return;
       setResolutionDialog(null);
       refresh();
@@ -305,8 +309,8 @@ export function CreatorDashboard() {
               </div>
             )}
 
-            {/* Stats grid */}
-            <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+            {/* Stats grid. Below lg the volume card takes the full second row. */}
+            <div className="grid grid-cols-2 gap-4 lg:grid-cols-3 [&>:last-child]:col-span-2 lg:[&>:last-child]:col-span-1">
               <StatCard
                 label={t("creator.statActiveMarkets")}
                 value={stats.activeMarketsCount}
@@ -328,12 +332,6 @@ export function CreatorDashboard() {
                 }
                 subValue={t(ENGINE_VOLUME_SUBLABELS[engineDataStatus])}
                 icon={<BarChart3 className="h-5 w-5" />}
-              />
-              <StatCard
-                label={t("creator.statFeesEarned")}
-                value={formatBtc(stats.totalFeesEarnedSats)}
-                subValue={t("creator.statFeesEarnedSub")}
-                icon={<Coins className="h-5 w-5" />}
               />
             </div>
 
@@ -504,7 +502,7 @@ export function CreatorDashboard() {
                       !resolutionDialog.outcomes.includes(selectedOutcome) ||
                       explanationTooLong
                     }
-                    className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-30"
+                    className="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-30"
                   >
                     {t(resolutionAction)}
                   </button>

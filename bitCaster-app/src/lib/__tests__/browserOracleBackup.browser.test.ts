@@ -500,8 +500,9 @@ it("publishes restored encrypted authority with the original Nostr key through t
     },
   );
   expect(result.failures).toHaveLength(0);
-  expect(result.record.relayPublished).toBe(true);
   expect(result.record.engineEvidence?.outcome).toBe("YES");
+  // The relay copy runs beside the mint stage and can end after the close.
+  expect((await result.completed).record.relayPublished).toBe(true);
   expect(network).toHaveBeenCalledTimes(1);
   expect(String(network.mock.calls[0][0])).toBe(
     `${window.location.origin}/api/v1/markets/${encodeURIComponent(f.record.conditionId)}/oracle-attestation`,
@@ -1041,7 +1042,7 @@ function engineOutagePublication(
       oracleNetwork.publish.mockImplementation(
         async (_relays, json: string) => JSON.parse(json).id,
       );
-    await publishBrowserOracleOutcome(
+    const result = await publishBrowserOracleOutcome(
       f.record.conditionId,
       "YES",
       undefined,
@@ -1049,6 +1050,8 @@ function engineOutagePublication(
       owner,
       read,
     ).catch(() => undefined);
+    // The relay copy can end after the close.
+    await result?.completed.catch(() => undefined);
     const saved = await owner.getState().readOraclePublication(f.record.conditionId);
     if (saved === null) throw new Error("The attempt must save the signed result.");
     return saved;
@@ -1381,7 +1384,7 @@ it.each([
   },
 );
 
-it("cancels signerless exact retry after its issued relay acknowledgment without subsequent engine work", async () => {
+it("cancels signerless exact retry during its relay copy without later engine work", async () => {
   const f = await fixture();
   const owner = await deliveryOwner("imported", f);
   const signed = await saveRelayConfirmedResult(f, owner);
@@ -1393,6 +1396,15 @@ it("cancels signerless exact retry after its issued relay acknowledgment without
     reached.resolve();
     await release.promise;
     return JSON.parse(json).id;
+  });
+  // The mint stage runs beside the relay copy. Hold it at its first local step.
+  const engineReached = oracleGate();
+  const decode = vi.mocked(decodeOracleAttestation);
+  const originalDecode = decode.getMockImplementation()!;
+  decode.mockImplementationOnce(async (hex) => {
+    engineReached.resolve();
+    await release.promise;
+    return originalDecode(hex);
   });
   const network = vi.fn();
   const read = vi.fn(async () =>
@@ -1414,6 +1426,7 @@ it("cancels signerless exact retry after its issued relay acknowledgment without
     },
   );
   await reached.promise;
+  await engineReached.promise;
   current = false;
   release.resolve();
   await expect(pending).rejects.toThrow("Oracle action cancelled.");

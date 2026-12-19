@@ -332,6 +332,15 @@ describe("TopUpOverlay", () => {
     expect(await screen.findByTestId("bolt11-display")).toHaveTextContent("lnbc1example");
   });
 
+  it("rounds a fractional msat prefill up to a whole sat", () => {
+    // 50,003.001 sats plus the 20% buffer is 60,003.602 sats.
+    render(
+      <TopUpOverlay deficit={50_003_001} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />,
+    );
+
+    expect(screen.getByTestId("top-up-amount-input")).toHaveValue(60_004);
+  });
+
   it("shows Score amounts in sats and mints the exact msat quote", async () => {
     const user = userEvent.setup();
 
@@ -377,6 +386,18 @@ describe("TopUpOverlay", () => {
     });
     expect(await screen.findByTestId("bolt11-display")).toHaveTextContent("lnbc1example");
     expect(screen.getByText("5 sats")).toBeInTheDocument();
+  });
+
+  it("shows contention when a closed tab still holds the wallet lease", async () => {
+    const user = userEvent.setup();
+    ingressReceiveCashuToken.mockRejectedValueOnce(new Error("custody scope is already owned"));
+    render(<TopUpOverlay deficit={0} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />);
+    await user.click(screen.getByTestId("top-up-method-ecash"));
+    await user.type(screen.getByTestId("top-up-ecash-input"), "cashuB-token");
+    await user.click(screen.getByTestId("top-up-ecash-submit"));
+    expect(await screen.findByRole("status")).toHaveTextContent("Another tab");
+    expect(screen.queryByText(/operation could not start/i)).toBeNull();
+    expect(ingressReceiveCashuToken).toHaveBeenCalledOnce();
   });
 
   it.each([0, 5_000])(

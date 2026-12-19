@@ -35,7 +35,7 @@ export default defineConfig({
     }),
     VitePWA({
       registerType: "autoUpdate",
-      includeAssets: ["favicon.svg", "apple-touch-icon.png", "masked-icon.svg"],
+      includeAssets: ["favicon.ico", "favicon.svg", "apple-touch-icon.png"],
       manifest: {
         name: "bitCaster – Bitcoin Prediction Markets",
         short_name: "bitCaster",
@@ -58,29 +58,20 @@ export default defineConfig({
             type: "image/png",
           },
           {
-            src: "pwa-512x512.png",
+            // The mark fills the full square, inside the safe zone of a mask.
+            src: "pwa-maskable-512x512.png",
             sizes: "512x512",
             type: "image/png",
-            purpose: "any maskable",
+            purpose: "maskable",
           },
         ],
       },
       workbox: {
         globPatterns: ["**/*.{js,css,html,ico,png,svg,woff2}"],
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
-        runtimeCaching: [
-          {
-            urlPattern: /^https:\/\/.*\/v1\//,
-            handler: "NetworkFirst",
-            options: {
-              cacheName: "mint-api-cache",
-              expiration: {
-                maxEntries: 50,
-                maxAgeSeconds: 60 * 5,
-              },
-            },
-          },
-        ],
+        // The push and notification click handlers (public/push-sw.js). The precache lists
+        // this script with its revision, so a change of it also changes sw.js.
+        importScripts: ["push-sw.js"],
       },
     }),
   ],

@@ -13,15 +13,24 @@ import {
   createBlindSignature,
   createDLEQProof,
   deriveKeysetId,
+  hashToCurve,
   pointFromHex,
+  type MeltQuoteOnchainResponse,
   type MeltQuoteResponse,
   type Proof,
+  type ProofState,
+  type RequestFn,
+  type RequestOptions,
 } from "@cashu/cashu-ts";
 import { bytesToHex } from "@noble/curves/utils.js";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import {
+  checkBrowserDurableWalletOnchainMelt,
+  walletMeltRecoveryDelayMs,
   meltBrowserDurableWallet,
+  meltBrowserDurableWalletOnchain,
   hasBrowserWalletMeltInProgress,
+  readOnchainWithdrawals,
   recoverBrowserDurableWalletMeltsInPass,
   type BrowserDurableWalletMeltContext,
   type BrowserDurableWalletMeltWallet,
@@ -37,13 +46,19 @@ import {
   BrowserDurableCustodyAdapter,
 } from "../../stores/durable-custody-db";
 import Dexie from "dexie";
-import { DurableWalletMeltUnsettledError } from "@bitcaster/client-sdk/durableWalletMelt";
+import {
+  DurableWalletMeltForeignQuoteError,
+  DurableWalletMeltUnsettledError,
+} from "@bitcaster/client-sdk/durableWalletMelt";
 import { createSpeculativeCounterTranscript } from "@bitcaster/client-sdk/speculativeCounterTranscript";
 import {
   serializeDurableWalletMeltOperation,
   toDurableCustodyProofOperationInput,
 } from "@bitcaster/client-sdk/durableWalletOperation";
-import { prepareDurableCustodyMintOperationAuthority } from "@bitcaster/client-sdk/durableCustodyMintResult";
+import {
+  DurableCustodyMeltUnderpaymentError,
+  prepareDurableCustodyMintOperationAuthority,
+} from "@bitcaster/client-sdk/durableCustodyMintResult";
 import {
   createDurableCustodyProofOperation,
   bindDurableCustodyProofOperation,
@@ -54,6 +69,8 @@ import { browserWalletScope } from "../browserCtfRangeOrderSource";
 import { BrowserWalletCounterDexieStore } from "../../stores/browser-wallet-counter-db";
 import { browserWalletDatabaseName } from "../browserWalletProfile";
 import { useActivityLogStore } from "../../stores/activity-log";
+import { removalWorkCheck } from "../../test/seedHandoff";
+import { WalletUserError } from "../walletOperationError";
 const privateDraft = vi.hoisted(() => ({
   create: undefined as
     | undefined
@@ -190,6 +207,52 @@ describe("browser durable wallet melt", () => {
     expect(wallet.completeMelt).toHaveBeenCalledOnce();
   });
 
+  it("keeps a melt unsettled and reserved when its change is below the approved debit", async () => {
+    const database = createDatabase();
+    // 4 msat pay 1 msat with a 1 msat fee reserve, so at least 2 msat must return.
+    const input = proofForOutput(OutputData.createSingleData(4, KEYSET_ID, "short-input", 7n));
+    const short = proofForOutput(OutputData.createSingleData(1, KEYSET_ID, "short-change", 11n));
+    const exact = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "short-change", 11n));
+    const inputProofId = await seedInput(database, input);
+    const quote = meltQuote("quote-short-change");
+    const wallet = meltWallet(meltPreview(quote, input, short), {
+      state: "PAID",
+      change: [short],
+    });
+
+    const failure = await meltBrowserDurableWallet({
+      quote,
+      mintUrl: MINT,
+      proofs: [input],
+      wallet,
+      context: meltContext(database),
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(DurableWalletMeltUnsettledError);
+    expect((failure as Error).cause).toBeInstanceOf(DurableCustodyMeltUnderpaymentError);
+    expect((failure as Error).cause).toMatchObject({
+      inputAmount: 4,
+      approvedDebit: 2,
+      returnedChange: 1,
+    });
+    expect(await database.custodyProofs.toArray()).toEqual([
+      expect.objectContaining({ proofId: inputProofId, selectability: "locked" }),
+    ]);
+    const [operation] = await database.custodyOperations.toArray();
+    expect(["aborted", "reconciled"]).not.toContain(operation?.record.operation.state);
+    expect(operation?.record.operation.result.state).toBe("none");
+
+    // The record still holds the melt: a later exact answer settles it.
+    vi.mocked(wallet.createMeltChangeProofs).mockReturnValue([exact]);
+    await expect(
+      recoverBrowserDurableWalletMeltsInPass({
+        walletForMint: async () => wallet,
+        context: meltContext(database),
+      }),
+    ).resolves.toMatchObject({ pending: 0 });
+    expect(await database.proofs.get(exact.secret)).toEqual(expect.objectContaining({ amount: 2 }));
+    expect(wallet.completeMelt).toHaveBeenCalledOnce();
+  });
+
   it("pays with the selected proofs and leaves the rest of the wallet selectable", async () => {
     const database = createDatabase();
     const input = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "pays", 7n));
@@ -250,6 +313,7 @@ describe("browser durable wallet melt", () => {
     const quote = meltQuote("quote-retry");
     const preview = meltPreview(quote, input, change);
     const wallet = meltWallet(preview, { state: "PAID", change: [change] });
+    wallet.ensureOperableKeysets = vi.fn(async () => {});
     vi.mocked(wallet.completeMelt).mockRejectedValueOnce(new Error("lost melt response"));
     // The status read after the lost response finds the payment still pending.
     vi.mocked(wallet.checkMeltQuote).mockResolvedValueOnce({
@@ -281,6 +345,7 @@ describe("browser durable wallet melt", () => {
     expect(wallet.prepareMelt).toHaveBeenCalledOnce();
     expect(wallet.completeMelt).toHaveBeenCalledOnce();
     expect(wallet.checkMeltQuote).toHaveBeenCalledTimes(2);
+    expect(wallet.ensureOperableKeysets).toHaveBeenCalledWith([KEYSET_ID]);
     expect(wallet.createMeltChangeProofs).toHaveBeenCalledOnce();
   });
 
@@ -418,10 +483,58 @@ describe("browser durable wallet melt", () => {
           walletForMint: async () => wallet,
           context: meltContext(database),
         }),
-      ).resolves.toEqual({ pending: 0, hasMore: false, nextCursor: null });
+      ).resolves.toEqual({ pending: 0, waitingOnchain: 0, hasMore: false, nextCursor: null });
     }
     expect(wallet.completeMelt).toHaveBeenCalledOnce();
     expect(wallet.checkMeltQuote).toHaveBeenCalledOnce();
+  });
+
+  it("releases once after a stop that follows the failure answer, and sends no second request", async () => {
+    const database = createDatabase();
+    const input = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "stopped-input", 7n));
+    await seedInput(database, input);
+    const quote = meltQuote("quote-stopped");
+    const preview = meltPreview(quote, input);
+    const wallet = meltWallet(preview, { state: "UNPAID", change: [] });
+    vi.mocked(wallet.completeMelt).mockRejectedValue(
+      new MintOperationError(20004, "Lightning payment failed"),
+    );
+    // The app stops after the failure answer: the NUT-07 reading before the
+    // release never returns.
+    vi.mocked(wallet.checkProofsStates).mockRejectedValueOnce(new Error("the app stopped"));
+
+    await expect(
+      meltBrowserDurableWallet({
+        quote,
+        mintUrl: MINT,
+        proofs: [input],
+        wallet,
+        context: meltContext(database),
+      }),
+    ).rejects.toBeInstanceOf(DurableWalletMeltUnsettledError);
+    expect((await database.custodyProofs.toArray())[0]?.selectability).toBe("locked");
+
+    // A reload resumes the stored melt.
+    for (let pass = 0; pass < 2; pass += 1) {
+      await expect(
+        recoverBrowserDurableWalletMeltsInPass({
+          walletForMint: async () => wallet,
+          context: meltContext(database),
+        }),
+      ).resolves.toEqual({ pending: 0, waitingOnchain: 0, hasMore: false, nextCursor: null });
+    }
+    expect(wallet.completeMelt).toHaveBeenCalledOnce();
+    expect(wallet.checkMeltQuote).toHaveBeenCalledTimes(2);
+    expect((await database.custodyProofs.toArray())[0]?.selectability).toBe("selectable");
+    const [operation] = await database.custodyOperations.toArray();
+    expect(operation?.record.operation.state).toBe("aborted");
+    expect(await database.walletMeltFailureAnswers.toArray()).toEqual([
+      {
+        scopeId: browserWalletScope(SEED).scopeId,
+        operationId: operation?.record.operation.operationId,
+        unpaidReason: "payment-failed",
+      },
+    ]);
   });
 
   it("reads an unsettled melt as in progress until recovery settles it", async () => {
@@ -503,6 +616,42 @@ describe("browser durable wallet melt", () => {
     ).resolves.toEqual({ paid: false, unpaidReason: "mint-limit", change: [] });
     expect(wallet.checkMeltQuote).toHaveBeenCalledOnce();
     expect((await database.custodyProofs.toArray())[0]?.selectability).toBe("selectable");
+    expect((await database.custodyOperations.toArray())[0]?.record.operation.state).toBe("aborted");
+  });
+
+  it("does not select again an input that NUT-07 reads spent after an already-spent refusal", async () => {
+    const database = createDatabase();
+    const spent = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "spent-input", 7n));
+    const kept = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "kept-input", 8n));
+    await seedInput(database, spent);
+    await seedInput(database, kept);
+    const quote = meltQuote("quote-spent");
+    const preview = { ...meltPreview(quote, spent), inputs: [spent, kept] };
+    quote.amount = Amount.from(4);
+    const wallet = meltWallet(preview, { state: "UNPAID", change: [] });
+    vi.mocked(wallet.completeMelt).mockRejectedValue(
+      new MintOperationError(11001, "Token already spent"),
+    );
+    vi.mocked(wallet.checkProofsStates).mockImplementation(async (proofs) =>
+      proofStates(proofs, (secret) => (secret === spent.secret ? "SPENT" : "UNSPENT")),
+    );
+
+    await expect(
+      meltBrowserDurableWallet({
+        quote,
+        mintUrl: MINT,
+        proofs: [spent, kept],
+        wallet,
+        context: meltContext(database),
+      }),
+    ).resolves.toEqual({ paid: false, unpaidReason: "mint-refused", change: [] });
+    expect(
+      (await getCanonicalSelectableProofs(browserWalletScope(SEED).scopeId, database))?.map(
+        ({ secret }) => secret,
+      ),
+    ).toEqual([kept.secret]);
+    expect(await database.proofs.get(spent.secret)).toBeUndefined();
+    expect(await database.proofs.get(kept.secret)).toBeDefined();
     expect((await database.custodyOperations.toArray())[0]?.record.operation.state).toBe("aborted");
   });
 
@@ -588,7 +737,7 @@ describe("browser durable wallet melt", () => {
         walletForMint: async () => recoveredWallet,
         context: meltContext(database),
       }),
-    ).resolves.toEqual({ pending: 0, hasMore: false, nextCursor: null });
+    ).resolves.toEqual({ pending: 0, waitingOnchain: 0, hasMore: false, nextCursor: null });
     expect(recoveredWallet.prepareMelt).not.toHaveBeenCalled();
     expect(recoveredWallet.completeMelt).not.toHaveBeenCalled();
     expect(recoveredWallet.checkMeltQuote).toHaveBeenCalledOnce();
@@ -696,7 +845,7 @@ describe("browser durable wallet melt", () => {
         walletForMint: async () => recoveryWallet,
         context: meltContext(database),
       }),
-    ).resolves.toEqual({ pending: 1, hasMore: false, nextCursor: null });
+    ).resolves.toEqual({ pending: 1, waitingOnchain: 0, hasMore: false, nextCursor: null });
     expect(recoveryWallet.completeMelt).not.toHaveBeenCalled();
     expect((await database.custodyProofs.toArray())[0]?.selectability).toBe("locked");
   });
@@ -738,7 +887,7 @@ describe("browser durable wallet melt", () => {
         walletForMint: async () => recoveryWallet,
         context: meltContext(database),
       }),
-    ).resolves.toEqual({ pending: 0, hasMore: false, nextCursor: null });
+    ).resolves.toEqual({ pending: 0, waitingOnchain: 0, hasMore: false, nextCursor: null });
     expect(recoveryWallet.checkMeltQuote).toHaveBeenCalledTimes(2);
     expect(recoveryWallet.completeMelt).toHaveBeenCalledOnce();
     expect(recoveryWallet.createMeltChangeProofs).toHaveBeenCalledOnce();
@@ -800,7 +949,7 @@ describe("browser durable wallet melt", () => {
         walletForMint: async () => recoveryWallet,
         context: meltContext(database),
       }),
-    ).resolves.toEqual({ pending: 1, hasMore: false, nextCursor: null });
+    ).resolves.toEqual({ pending: 1, waitingOnchain: 0, hasMore: false, nextCursor: null });
     expect(recoveryWallet.completeMelt).toHaveBeenCalledOnce();
     expect(recoveryWallet.checkMeltQuote).toHaveBeenCalledTimes(2);
     expect((await database.custodyProofs.toArray())[0]?.selectability).toBe("locked");
@@ -883,6 +1032,67 @@ describe("browser melt real private counter preparation", () => {
       await expect(f.run()).rejects.toThrow("preparation rollback");
       expect(await preparationFacts(f.database)).toEqual(before);
       expect(f.complete).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([23, 1047])(
+    "checks empty Lightning change against the saved %i msat reserve",
+    async (reserve) => {
+      const keys = { "1024": KEYS["1"], "2048": KEYS["2"] };
+      const id = deriveKeysetId(keys, { unit: "msat", versionByte: 1, input_fee_ppk: 1 });
+      const sign = (output: OutputData, amount: number, key: Uint8Array) => {
+        const point = pointFromHex(output.blindedMessage.B_);
+        const { e, s } = createDLEQProof(point, key);
+        return {
+          id,
+          amount: Amount.from(amount),
+          C_: createBlindSignature(point, key, id).C_.toHex(true),
+          dleq: { e: bytesToHex(e), s: bytesToHex(s) },
+        };
+      };
+      const output = OutputData.createSingleData(2048, id, "fee-input", 7n);
+      const input = output.toProof(sign(output, 2048, TWO_PRIVATE_KEY), { id, keys });
+      const database = createDatabase();
+      await seedInput(database, input);
+      const quote = meltQuote("fee-test");
+      quote.amount = Amount.from(1000);
+      quote.fee_reserve = Amount.from(reserve);
+      const create = (source?: CounterSource) => loadTestMintWallet({ keys, fee: 1, source });
+      privateDraft.create = create;
+      const wallet = await create();
+      const complete = vi
+        .spyOn(wallet, "completeMelt")
+        .mockRejectedValue(new Error("lost response"));
+      const status = vi.spyOn(wallet, "checkMeltQuote").mockRejectedValueOnce(new Error("offline"));
+      const context = meltContext(database);
+      const payment = { mintUrl: MINT, quote, proofs: [input], wallet, context };
+      await expect(meltBrowserDurableWallet(payment)).rejects.toMatchObject({
+        messageKey: "trade.feeConsentRequired",
+      });
+      expect(complete).not.toHaveBeenCalled();
+      await expect(
+        meltBrowserDurableWallet({ ...payment, shownInputFeeMsat: 1 }),
+      ).rejects.toBeInstanceOf(DurableWalletMeltUnsettledError);
+      database.close();
+      await database.open();
+      const recover = () =>
+        recoverBrowserDurableWalletMeltsInPass({ walletForMint: async () => wallet, context });
+      const result = async () =>
+        (await database.custodyOperations.toArray())[0]!.record.operation.result.state;
+      const paid = { ...quote, state: "PAID" as const, change: [] };
+      status.mockResolvedValueOnce(paid);
+      if (reserve === 23) {
+        expect((await recover()).pending).toBe(1);
+        expect(await result()).toBe("none");
+        const blank = complete.mock.calls[0]![0].outputData[0] as OutputData;
+        status.mockResolvedValueOnce({ ...paid, change: [sign(blank, 1024, PRIVATE_KEY)] });
+      }
+      expect((await recover()).pending).toBe(0);
+      expect(await result()).toBe("applied");
+      expect((await database.proofs.toArray()).map((p) => p.amount)).toEqual(
+        reserve === 23 ? [1024] : [],
+      );
+      expect(complete).toHaveBeenCalledOnce();
     },
   );
 
@@ -1106,7 +1316,9 @@ describe("browser melt real private counter preparation", () => {
           takeover = true;
           const at = testClock + 20 * 60 * 1000;
           f.context.now = () => at + 1;
-          await this.claimScope(scope, {
+          // The melt passes its full wallet scope.
+          const wallet = scope as Parameters<BrowserDurableCustodyAdapter["claimScope"]>[0];
+          await this.claimScope(wallet, {
             incarnationId: "replacement-owner",
             observedAtMs: at,
             leaseExpiresAtMs: at + 600000,
@@ -1254,6 +1466,228 @@ describe("browser melt real private counter preparation", () => {
   });
 });
 
+describe("browser durable on-chain melt", () => {
+  it("shows one pending withdrawal until restart recovery completes the same row", async () => {
+    const f = await onchainMeltFixture("activity");
+    const { scopeId, walletId } = browserWalletScope(SEED);
+    await f.withdraw();
+    const pending = await readOnchainWithdrawals(f.database, scopeId);
+    expect(pending).toMatchObject([
+      { type: "withdrawal", onchain: true, walletId, amountSubunits: 1, status: "pending" },
+    ]);
+    f.database.close();
+    await f.database.open();
+    f.mint.state = "PAID";
+    await f.recover(meltContext(f.database));
+    await f.recover(meltContext(f.database));
+    expect(await readOnchainWithdrawals(f.database, scopeId)).toEqual([
+      { ...pending[0], status: "completed" },
+    ]);
+  });
+
+  it("sends the saved fee_index through cashu-ts and reads the outpoint while the payment is pending", async () => {
+    const f = await onchainMeltFixture("fee-index");
+    await expect(f.withdraw()).resolves.toEqual({ state: "pending", outpoint: null });
+    expect(f.mint.melts).toEqual([expect.objectContaining({ quote: f.quote.quote, fee_index: 0 })]);
+    expect(await f.inputState()).toBe("locked");
+    const [operation] = await f.database.custodyOperations.toArray();
+    expect(operation?.record.operation.exactRequest.path).toBe("/v1/melt/onchain");
+
+    // The status read of the on-chain quote carries the transaction.
+    await expect(f.check()).resolves.toEqual({ state: "pending", outpoint: OUTPOINT });
+    expect(f.mint.melts).toHaveLength(1);
+    expect(await f.inputState()).toBe("locked");
+  });
+
+  it("restores the change of a paid quote once and records no Lightning activity", async () => {
+    const f = await onchainMeltFixture("paid");
+    await f.withdraw();
+    f.mint.state = "PAID";
+    const paid = await f.check();
+    if (paid.state !== "paid") throw new Error(`expected a paid melt, got ${paid.state}`);
+    expect(paid.change.map(({ amount }) => Amount.from(amount).toString())).toEqual(["1"]);
+    expect(await f.inputState()).toBe("spent");
+    expect(await f.selectableSecrets()).toEqual(paid.change.map(({ secret }) => secret));
+    await expect(f.check()).resolves.toMatchObject({ state: "paid" });
+    expect(f.mint.melts).toHaveLength(1);
+    expect(useActivityLogStore.getState().items).toEqual([]);
+  });
+
+  it("counts an on-chain melt that waits for confirmations apart from unsettled melts", async () => {
+    const f = await onchainMeltFixture("waiting");
+    await f.withdraw();
+
+    await expect(f.recover(meltContext(f.database))).resolves.toEqual({
+      pending: 0,
+      waitingOnchain: 1,
+      hasMore: false,
+      nextCursor: null,
+    });
+    expect(f.mint.melts).toHaveLength(1);
+  });
+
+  it("keeps the PENDING answer after a reload, and releases without a second request when the quote reads unpaid", async () => {
+    const f = await onchainMeltFixture("pending-fact");
+    await f.withdraw();
+    // The mint rolled the failed batch back: the quote reads unpaid, and the inputs are free.
+    f.mint.state = "UNPAID";
+    await expect(f.recover(meltContext(f.database))).resolves.toMatchObject({ pending: 0 });
+    expect(f.mint.melts).toHaveLength(1);
+    expect(await f.inputState()).toBe("selectable");
+    expect((await f.database.custodyOperations.toArray())[0]?.record.operation.state).toBe(
+      "aborted",
+    );
+    expect(
+      await readOnchainWithdrawals(f.database, browserWalletScope(SEED).scopeId),
+    ).toMatchObject([{ status: "Failed" }]);
+  });
+
+  it("runs one runner for each melt at a time, so a waiting check reads the PENDING fact", async () => {
+    const f = await onchainMeltFixture("one-runner");
+    const locks = mutexLockManager();
+    const entered = openableBarrier();
+    const answer = openableBarrier();
+    // The mint answers PENDING, then rolls back: a status read finds the quote unpaid.
+    f.mint.nextMelt = async () => {
+      entered.open();
+      await answer.wait();
+      return { quote: f.quote.quote, amount: 1, unit: "msat", state: "PENDING", expiry: 2_000 };
+    };
+    const first = f.withdraw({ context: { ...meltContext(f.database), lockManager: locks } });
+    await entered.wait();
+    const second = f.check({ ...meltContext(f.database), lockManager: locks });
+    answer.open();
+    await expect(first).resolves.toEqual({ state: "pending", outpoint: null });
+    await expect(second).resolves.toEqual({ state: "unpaid", unpaidReason: "payment-failed" });
+    expect(f.mint.melts).toHaveLength(1);
+    expect(await f.inputState()).toBe("selectable");
+  });
+
+  it("does not run a released melt again from a recovery page read before the release", async () => {
+    const f = await onchainMeltFixture("released");
+    // The request ends without a mint answer, so the melt stays in recovery.
+    f.mint.nextMelt = async () => {
+      throw new TypeError("network down");
+    };
+    await expect(f.withdraw()).rejects.toThrow(DurableWalletMeltUnsettledError);
+    let release: (() => Promise<unknown>) | undefined = async () => {
+      // Another runner sends the saved request again. The mint refuses it for its limit.
+      f.mint.nextMelt = async () => {
+        throw new MintOperationError(11006, "amount outside of limit range");
+      };
+      await expect(f.check()).resolves.toEqual({ state: "unpaid", unpaidReason: "mint-limit" });
+    };
+    const context = {
+      ...meltContext(f.database),
+      // The recovery page is read before this lock. The release happens in between.
+      lockManager: {
+        request: async (_name: string, _options: LockOptions, callback: () => Promise<unknown>) => {
+          const before = release;
+          release = undefined;
+          await before?.();
+          return callback();
+        },
+      } as Pick<LockManager, "request">,
+    };
+    await expect(f.recover(context)).resolves.toMatchObject({ pending: 0 });
+    expect(release).toBeUndefined();
+    expect(f.mint.melts).toHaveLength(2);
+    const reads = f.mint.statusReads;
+    await expect(f.check()).resolves.toEqual({ state: "unpaid", unpaidReason: "payment-failed" });
+    expect(f.mint.statusReads).toBe(reads);
+    expect(f.mint.melts).toHaveLength(2);
+    expect(await f.inputState()).toBe("selectable");
+  });
+
+  it("refuses a quote for another withdrawal or with another fee before it reserves", async () => {
+    const f = await onchainMeltFixture("mismatch");
+    await expect(
+      f.withdraw({ quote: onchainMeltQuote(f.quote.quote, "bc1qother") }),
+    ).rejects.toThrow("on-chain melt quote does not match the withdrawal");
+    await expect(f.withdraw({ shownFeeReserveMsat: 2 })).rejects.toThrow(
+      "browser wallet melt fee reserve differs from the shown fee",
+    );
+    expect(await f.database.custodyOperations.count()).toBe(0);
+    expect(f.mint.melts).toEqual([]);
+    expect(await f.inputState()).toBe("selectable");
+  });
+
+  it("refuses another fee for a stored withdrawal and sends nothing", async () => {
+    const f = await onchainMeltFixture("fee-choice");
+    const quote = {
+      ...f.quote,
+      fee_options: [
+        { fee_index: 0, fee_reserve: Amount.from(1), estimated_blocks: 6 },
+        { fee_index: 1, fee_reserve: Amount.from(1), estimated_blocks: 1 },
+      ],
+    };
+    // The mint answers for another quote: the first attempt stays stored and reserved.
+    const complete = vi.spyOn(f.wallet, "completeMelt").mockImplementationOnce(async () => ({
+      quote: { quote: "another-quote", state: "PENDING" },
+      change: [],
+    }));
+    await expect(f.withdraw({ quote, feeIndex: 0 })).rejects.toBeInstanceOf(
+      DurableWalletMeltForeignQuoteError,
+    );
+    expect(complete.mock.calls.map(([, , options]) => options?.extraPayload)).toEqual([
+      { fee_index: 0 },
+    ]);
+
+    const refused = f.withdraw({ quote, feeIndex: 1 });
+
+    await expect(refused).rejects.toBeInstanceOf(WalletUserError);
+    await expect(refused).rejects.toMatchObject({
+      messageKey: "deposit.onchainWithdrawal.feeChanged",
+    });
+    expect(complete).toHaveBeenCalledOnce();
+    expect(f.mint.melts).toEqual([]);
+    expect(f.mint.statusReads).toBe(0);
+    expect(await f.inputState()).toBe("locked");
+  });
+
+  it("counts a waiting on-chain melt as a withdrawal in progress", async () => {
+    const f = await onchainMeltFixture("in-progress");
+    const scopeId = browserWalletScope(SEED).scopeId;
+    await f.withdraw();
+    expect(await hasBrowserWalletMeltInProgress(scopeId, f.database)).toBe(true);
+    f.mint.state = "UNPAID";
+    await f.check();
+    expect(await hasBrowserWalletMeltInProgress(scopeId, f.database)).toBe(false);
+  });
+});
+
+describe("wallet melt recovery schedule", () => {
+  it("reads an unsettled melt again soon, and a melt that waits for blocks less often", () => {
+    expect(walletMeltRecoveryDelayMs({ pending: 1, waitingOnchain: 2 })).toBe(15_000);
+    expect(walletMeltRecoveryDelayMs({ pending: 0, waitingOnchain: 1 })).toBe(120_000);
+    expect(walletMeltRecoveryDelayMs({ pending: 0, waitingOnchain: 0 })).toBeNull();
+  });
+});
+
+describe("account removal and on-chain withdrawals", () => {
+  it("keeps the old wallet while a stored on-chain melt waits, and releases it after PAID", async () => {
+    const f = await onchainMeltFixture("handoff-paid");
+    const scopeId = browserWalletScope(SEED).scopeId;
+    await f.withdraw();
+    expect(await removalWorkCheck(f.database, scopeId)).toBe("active-wallet-work");
+    await f.check();
+    expect(await removalWorkCheck(f.database, scopeId)).toBe("active-wallet-work");
+    f.mint.state = "PAID";
+    await f.check();
+    expect(await removalWorkCheck(f.database, scopeId)).toBe("passed");
+  });
+
+  it("keeps the old wallet while a stored on-chain melt waits, and releases it after FAILED", async () => {
+    const f = await onchainMeltFixture("handoff-failed");
+    const scopeId = browserWalletScope(SEED).scopeId;
+    await f.withdraw();
+    expect(await removalWorkCheck(f.database, scopeId)).toBe("active-wallet-work");
+    f.mint.state = "UNPAID";
+    await f.check();
+    expect(await removalWorkCheck(f.database, scopeId)).toBe("passed");
+  });
+});
+
 async function preparationFacts(database: BitcasterDB) {
   const tables = [
     database.custodyOperations,
@@ -1312,46 +1746,8 @@ async function realMeltFixture(
       })(),
     })),
   }));
-  const selectedId = options.legacy
-    ? deriveKeysetId(KEYS, { unit: "msat", versionByte: 0 })
-    : KEYSET_ID;
   const create = async (source?: CounterSource) => {
-    const mint = new Mint(MINT);
-    mint.getInfo = async () => ({
-      name: "test",
-      pubkey: KEYS["1"],
-      version: "test",
-      contact: [],
-      nuts: {
-        "4": { methods: [], disabled: false },
-        "5": {
-          methods: [{ method: "bolt11", unit: "msat", min_amount: 1, max_amount: 10000 }],
-          disabled: false,
-        },
-      },
-    });
-    mint.getKeySets = async () => ({
-      keysets: [
-        { id: KEYSET_ID, unit: "msat", active: !options.noChange, input_fee_ppk: 0 },
-        ...(options.legacy
-          ? [{ id: selectedId, unit: "msat", active: false, input_fee_ppk: 0 }]
-          : []),
-      ],
-    });
-    mint.getKeys = async () => ({
-      keysets: [
-        { id: KEYSET_ID, unit: "msat", keys: KEYS },
-        ...(options.legacy ? [{ id: selectedId, unit: "msat", keys: KEYS }] : []),
-      ],
-    });
-    const wallet = new Wallet(mint, {
-      unit: "msat",
-      bip39seed: SEED,
-      counterSource: source,
-      keysetId: selectedId,
-      selectProofs: selectWalletProofs,
-    });
-    await wallet.loadMint();
+    const wallet = await loadTestMintWallet({ ...options, source });
     const prepare = wallet.prepareMelt.bind(wallet);
     wallet.prepareMelt = async (...args) => {
       const callback = args[3]?.onCountersReserved;
@@ -1383,6 +1779,222 @@ async function realMeltFixture(
     wallet,
     quote,
     run: () => meltBrowserDurableWallet({ mintUrl: MINT, quote, proofs: [input], wallet, context }),
+  };
+}
+
+/** A cashu-ts wallet over the test keyset. `request` answers the HTTP calls of the test mint. */
+async function loadTestMintWallet(options: {
+  keys?: Record<string, string>;
+  fee?: number;
+  source?: CounterSource;
+  request?: RequestFn;
+  noChange?: boolean;
+  legacy?: boolean;
+}): Promise<Wallet> {
+  const { keys = KEYS, fee = 0 } = options;
+  const id = deriveKeysetId(keys, { unit: "msat", versionByte: 1, input_fee_ppk: fee });
+  const selectedId = options.legacy ? deriveKeysetId(KEYS, { unit: "msat", versionByte: 0 }) : id;
+  const mint = new Mint(MINT, options.request ? { customRequest: options.request } : undefined);
+  mint.getInfo = async () => ({
+    name: "test",
+    pubkey: KEYS["1"],
+    version: "test",
+    contact: [],
+    nuts: {
+      "4": { methods: [], disabled: false },
+      "5": {
+        methods: [
+          { method: "bolt11", unit: "msat", min_amount: 1, max_amount: 10000 },
+          { method: "onchain", unit: "msat", min_amount: 1, max_amount: 10000 },
+        ],
+        disabled: false,
+      },
+    },
+  });
+  mint.getKeySets = async () => ({
+    keysets: [
+      { id, unit: "msat", active: !options.noChange, input_fee_ppk: fee },
+      ...(options.legacy
+        ? [{ id: selectedId, unit: "msat", active: false, input_fee_ppk: 0 }]
+        : []),
+    ],
+  });
+  mint.getKeys = async () => ({
+    keysets: [
+      { id, unit: "msat", keys },
+      ...(options.legacy ? [{ id: selectedId, unit: "msat", keys: KEYS }] : []),
+    ],
+  });
+  const wallet = new Wallet(mint, {
+    unit: "msat",
+    bip39seed: SEED,
+    counterSource: options.source,
+    keysetId: selectedId,
+    selectProofs: selectWalletProofs,
+  });
+  await wallet.loadMint();
+  return wallet;
+}
+
+const ONCHAIN_ADDRESS = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+const OUTPOINT = `${"ab".repeat(32)}:1`;
+
+function onchainMeltQuote(quote: string, request = ONCHAIN_ADDRESS): MeltQuoteOnchainResponse {
+  return {
+    quote,
+    amount: Amount.from(1),
+    unit: "msat",
+    state: "UNPAID",
+    expiry: 2_000,
+    request,
+    fee_options: [{ fee_index: 0, fee_reserve: Amount.from(1), estimated_blocks: 1 }],
+    selected_fee_index: null,
+    outpoint: null,
+  };
+}
+
+/**
+ * An on-chain melt through the real cashu-ts wallet and a test mint. Like cdk,
+ * the mint refuses a melt request without `fee_index` with code 50000.
+ * `mint.state` is the quote state of a status read.
+ */
+async function onchainMeltFixture(name: string) {
+  const database = createDatabase();
+  const input = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, `${name}-input`, 7n));
+  const inputProofId = await seedInput(database, input);
+  const quote = onchainMeltQuote(`${name}-quote`);
+  const drafts: OutputData[][] = [];
+  const mint = {
+    state: "UNPAID" as "UNPAID" | "PENDING" | "PAID",
+    melts: [] as Record<string, unknown>[],
+    statusReads: 0,
+    /** The answer to the next melt request. Without it the mint answers PENDING. */
+    nextMelt: undefined as undefined | (() => Promise<unknown>),
+  };
+  const quoteFields = () => ({
+    quote: quote.quote,
+    amount: 1,
+    unit: "msat",
+    state: mint.state,
+    expiry: 2_000,
+  });
+  const request = (async ({ endpoint, method, requestBody }: RequestOptions) => {
+    if (method === "POST" && endpoint === `${MINT}/v1/melt/onchain`) {
+      mint.melts.push(requestBody!);
+      if (requestBody!.fee_index === undefined) {
+        throw new MintOperationError(50000, "fee_index is required");
+      }
+      const answer = mint.nextMelt;
+      mint.nextMelt = undefined;
+      if (answer !== undefined) return answer();
+      mint.state = "PENDING";
+      return quoteFields();
+    }
+    if (method === "GET" && endpoint === `${MINT}/v1/melt/quote/onchain/${quote.quote}`) {
+      mint.statusReads += 1;
+      return {
+        ...quoteFields(),
+        request: ONCHAIN_ADDRESS,
+        fee_options: [{ fee_index: 0, fee_reserve: 1, estimated_blocks: 1 }],
+        selected_fee_index: mint.state === "UNPAID" ? null : 0,
+        outpoint: mint.state === "UNPAID" ? null : OUTPOINT,
+        ...(mint.state === "PAID" ? { change: (drafts.at(-1) ?? []).map(signBlank) } : {}),
+      };
+    }
+    if (method === "POST" && endpoint === `${MINT}/v1/checkstate`) {
+      // The mint frees the inputs of an unpaid quote.
+      const { Ys } = requestBody as { Ys: string[] };
+      return { states: Ys.map((Y) => ({ Y, state: "UNSPENT", witness: null })) };
+    }
+    throw new Error(`unexpected mint request ${method} ${endpoint}`);
+  }) as RequestFn;
+  const create = async (source?: CounterSource) => {
+    const wallet = await loadTestMintWallet({ source, request });
+    const prepare = wallet.prepareMelt.bind(wallet);
+    wallet.prepareMelt = async (...args) => {
+      const preview = await prepare(...args);
+      if (source) drafts.push(preview.outputData as OutputData[]);
+      return preview;
+    };
+    return wallet;
+  };
+  privateDraft.create = create;
+  const wallet = (await create()) as unknown as BrowserDurableWalletMeltWallet;
+  const context = meltContext(database);
+  const scopeId = browserWalletScope(SEED).scopeId;
+  return {
+    database,
+    quote,
+    mint,
+    wallet,
+    withdraw: (overrides: Partial<Parameters<typeof meltBrowserDurableWalletOnchain>[0]> = {}) =>
+      meltBrowserDurableWalletOnchain({
+        quote,
+        address: ONCHAIN_ADDRESS,
+        amountMsat: 1,
+        feeIndex: 0,
+        shownFeeReserveMsat: 1,
+        mintUrl: MINT,
+        proofs: [input],
+        wallet,
+        context,
+        ...overrides,
+      }),
+    check: (checkContext: BrowserDurableWalletMeltContext = context) =>
+      checkBrowserDurableWalletOnchainMelt({ mintUrl: MINT, quote, wallet, context: checkContext }),
+    recover: (recoverContext: BrowserDurableWalletMeltContext) =>
+      recoverBrowserDurableWalletMeltsInPass({
+        walletForMint: async () => wallet,
+        context: recoverContext,
+      }),
+    inputState: async () =>
+      (await database.custodyProofs.get([scopeId, inputProofId]))?.selectability,
+    selectableSecrets: async () =>
+      ((await getCanonicalSelectableProofs(scopeId, database)) ?? []).map(({ secret }) => secret),
+  };
+}
+
+function signBlank(output: OutputData) {
+  const dleq = createDLEQProof(pointFromHex(output.blindedMessage.B_), PRIVATE_KEY);
+  return {
+    id: KEYSET_ID,
+    amount: 1,
+    C_: createBlindSignature(
+      pointFromHex(output.blindedMessage.B_),
+      PRIVATE_KEY,
+      KEYSET_ID,
+    ).C_.toHex(true),
+    dleq: { e: bytesToHex(dleq.e), s: bytesToHex(dleq.s) },
+  };
+}
+
+/** An exclusive lock: each request runs after the one before it ends. */
+function mutexLockManager(): Pick<LockManager, "request"> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return {
+    request: async (_name: string, _options: LockOptions, callback: () => Promise<unknown>) => {
+      const run = tail.then(callback);
+      tail = run.catch(() => undefined);
+      return run;
+    },
+  } as Pick<LockManager, "request">;
+}
+
+/** A test barrier that one step opens and another awaits, with a bounded wait. */
+function openableBarrier() {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return {
+    open,
+    wait: () =>
+      Promise.race([
+        opened,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("test barrier was not opened")), 5_000),
+        ),
+      ]),
   };
 }
 
@@ -1444,7 +2056,7 @@ async function seedInput(database: BitcasterDB, proof: Proof): Promise<string> {
     database,
     scopeId: browserWalletScope(SEED).scopeId,
     isCurrentProfile: () => true,
-  }).restoreInContext({ mintUrl: MINT, unit: "msat" }, KEYSET_ID, 0, false, () => undefined);
+  }).restoreInContext({ mintUrl: MINT, unit: "msat" }, proof.id, 0, false, () => undefined);
   const row = createBrowserCustodyProofRow({
     scopeId: browserWalletScope(SEED).scopeId,
     normalizedMint: MINT,
@@ -1493,6 +2105,7 @@ function meltWallet(
   response: { state: string; change: Proof[]; quote?: string },
 ): BrowserDurableWalletMeltWallet {
   const wallet: BrowserDurableWalletMeltWallet = {
+    getFeesForProofs: () => Amount.zero(),
     selectProofsToSend: vi.fn((proofs: Proof[]) => ({ send: proofs })),
     prepareMelt: vi.fn(async () => preview),
     completeMelt: vi.fn(async () => ({
@@ -1509,6 +2122,9 @@ function meltWallet(
       })),
     })),
     createMeltChangeProofs: vi.fn(() => response.change),
+    checkProofsStates: vi.fn(async (proofs: Array<Pick<Proof, "id" | "secret">>) =>
+      proofStates(proofs, () => "UNSPENT"),
+    ),
     getKeyset: vi.fn(() => ({
       id: KEYSET_ID,
       unit: "msat",
@@ -1532,6 +2148,18 @@ function meltWallet(
     }),
   });
   return wallet;
+}
+
+/** A NUT-07 reading with one state for each proof. */
+function proofStates(
+  proofs: ReadonlyArray<Pick<Proof, "secret">>,
+  state: (secret: string) => ProofState["state"],
+): ProofState[] {
+  return proofs.map(({ secret }) => ({
+    Y: hashToCurve(new TextEncoder().encode(secret)).toHex(true),
+    state: state(secret),
+    witness: null,
+  }));
 }
 
 function proofForOutput(output: OutputData): Proof {

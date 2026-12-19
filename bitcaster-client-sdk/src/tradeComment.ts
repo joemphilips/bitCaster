@@ -16,15 +16,7 @@ export function createTradeCommentTemplate(input: {
   content: string
   createdAt: number
 }): TradeCommentTemplate {
-  const url = new URL(input.marketUrl)
-  // The engine URL does not identify the public frontend's canonical origin.
-  if (
-    !input.conditionId ||
-    !['http:', 'https:'].includes(url.protocol) ||
-    input.marketUrl !== `${url.origin}/markets/${encodeURIComponent(input.conditionId)}`
-  ) {
-    throw new Error('Trade comment requires the canonical market page URL')
-  }
+  assertCanonicalMarketUrl(input.conditionId, input.marketUrl, 'Trade comment')
   if (input.content.length > TRADE_COMMENT_MAX_LENGTH) {
     throw new Error(`Trade comment must be at most ${TRADE_COMMENT_MAX_LENGTH} characters`)
   }
@@ -36,6 +28,23 @@ export function createTradeCommentTemplate(input: {
     created_at: input.createdAt,
     tags: [['r', input.marketUrl]],
     content: input.content,
+  }
+}
+
+/** A comment and a note link to the canonical market page of their condition. */
+export function assertCanonicalMarketUrl(
+  conditionId: string,
+  marketUrl: string,
+  subject: 'Trade comment' | 'Trade note',
+): void {
+  const url = new URL(marketUrl)
+  // The engine URL does not identify the public frontend's canonical origin.
+  if (
+    !conditionId ||
+    !['http:', 'https:'].includes(url.protocol) ||
+    marketUrl !== `${url.origin}/markets/${encodeURIComponent(conditionId)}`
+  ) {
+    throw new Error(`${subject} requires the canonical market page URL`)
   }
 }
 

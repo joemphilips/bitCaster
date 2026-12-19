@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
-import { safeNostrProfilePictureUrl } from "@bitcaster/client-sdk/nostrProfilePage";
 import { usePublicCommentProfiles } from "@/lib/usePublicCommentProfiles";
 import { CopyNpubButton } from "@/components/shared/CopyNpubButton";
 import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
@@ -10,11 +9,12 @@ import { commentAuthorNpub } from "./commentAuthor";
 interface CommentAuthorProps {
   userId: string;
   fallbackName: string;
-  fallbackAvatarUrl?: string;
   /** A smaller avatar and no copy control, for a live chat line. */
   compact?: boolean;
   /** Shown after the name, for example a badge or an amount. */
   badge?: ReactNode;
+  /** Let a trade badge move below the author when space is limited. */
+  wrapBadge?: boolean;
   /** Shown below the name. */
   children?: ReactNode;
   className?: string;
@@ -27,9 +27,9 @@ interface CommentAuthorProps {
 export function CommentAuthor({
   userId,
   fallbackName,
-  fallbackAvatarUrl,
   compact = false,
   badge,
+  wrapBadge = false,
   children,
   className = "",
 }: CommentAuthorProps) {
@@ -44,30 +44,23 @@ export function CommentAuthor({
   }, []);
   const profile = usePublicCommentProfiles(visible ? [userId] : []).get(userId);
   const name = profile?.displayName.trim() || fallbackName;
-  const rawAvatar = profile?.avatar || fallbackAvatarUrl;
-  // A data image can be 64 KiB, so check it only when the raw value changes.
-  const safeAvatar = useMemo(() => safeNostrProfilePictureUrl(rawAvatar) ?? undefined, [rawAvatar]);
-  const [failedAvatar, setFailedAvatar] = useState<string>();
   const npub = useMemo(() => commentAuthorNpub(userId), [userId]);
   const size = compact ? "w-6 h-6" : "w-8 h-8";
-  const avatar =
-    safeAvatar && failedAvatar !== safeAvatar ? (
-      <img
-        src={safeAvatar}
-        referrerPolicy="no-referrer"
-        onError={() => setFailedAvatar(safeAvatar)}
-        alt={name}
-        className={`${size} shrink-0 rounded-full`}
-      />
-    ) : npub ? (
-      <DefaultProfileIcon pubkey={userId} alt={name} className={`${size} shrink-0 rounded-full`} />
-    ) : (
-      <div
-        className={`${size} shrink-0 rounded-full bg-gradient-to-br from-blue-500 to-blue-600 flex items-center justify-center text-white text-xs font-bold`}
-      >
-        {name.charAt(0).toUpperCase()}
-      </div>
-    );
+  const nameWidth = wrapBadge ? "min-w-[6ch] max-w-full" : "min-w-0";
+  const avatar = npub ? (
+    <DefaultProfileIcon
+      pubkey={userId}
+      picture={profile?.avatar}
+      alt={name}
+      className={`${size} shrink-0 rounded-full`}
+    />
+  ) : (
+    <div
+      className={`${size} shrink-0 rounded-full bg-gradient-to-br from-blue-500 to-blue-600 flex items-center justify-center text-white text-xs font-bold`}
+    >
+      {name.charAt(0).toUpperCase()}
+    </div>
+  );
   const nameLabel = (
     <span
       className={`block truncate font-medium text-slate-900 dark:text-white ${compact ? "text-xs" : "text-sm"}`}
@@ -95,13 +88,13 @@ export function CommentAuthor({
         avatar
       )}
       <div className="flex-1 min-w-0">
-        <div className="flex min-w-0 items-center gap-1">
+        <div className={`flex min-w-0 items-center gap-1 ${wrapBadge ? "flex-wrap" : ""}`}>
           {npub ? (
-            <Link to={`/user/${npub}`} className="min-w-0 hover:underline">
+            <Link to={`/user/${npub}`} className={`${nameWidth} hover:underline`}>
               {nameLabel}
             </Link>
           ) : (
-            <div className="min-w-0">{nameLabel}</div>
+            <div className={nameWidth}>{nameLabel}</div>
           )}
           {npub && !compact && (
             // The negative margin keeps the name line height.

@@ -32,6 +32,32 @@ test('startDaemonServer rejects non-loopback bind hosts', async () => {
   )
 })
 
+test('health reports failed order hub startup separately from custody recovery', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'bitcaster-daemon-hub-'))
+  const previous = process.env.BITCASTER_DAEMON_HOME
+  process.env.BITCASTER_DAEMON_HOME = home
+  try {
+    await bootstrapTestProfile(home)
+    const state = async (failed: boolean, ready = true) =>
+      (
+        await dispatch(
+          { method: 'health' },
+          {
+            isCustodyReady: () => ready,
+            orderHubStartFailed: () => failed,
+          },
+        )
+      ).result.state
+    assert.equal(await state(true), 'order-hub-start-failed')
+    assert.equal(await state(true, false), 'custody-recovery-pending')
+    assert.equal(await state(false), 'ready')
+  } finally {
+    if (previous === undefined) delete process.env.BITCASTER_DAEMON_HOME
+    else process.env.BITCASTER_DAEMON_HOME = previous
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
 test('complete-set pending reports custody unavailable and later clear recovery can mark ready', async () => {
   const home = await mkdtemp(join(tmpdir(), 'bitcaster-daemon-complete-set-startup-'))
   const previousHome = process.env.BITCASTER_DAEMON_HOME

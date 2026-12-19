@@ -59,6 +59,50 @@ export function requireMarketFundingActivationAmount(input: {
   return netMsat
 }
 
+export class MarketFundingCapError extends Error {
+  readonly capMsat: number
+
+  constructor(capMsat: number) {
+    super(
+      `Requested gross amount exceeds the bot funding cap of ${capMsat} msat. No payment was started.`,
+    )
+    this.capMsat = capMsat
+  }
+}
+
+export function exceedsMarketFundingCap(grossMsat: number, capMsat: number | bigint): boolean {
+  if (!Number.isSafeInteger(grossMsat) || grossMsat < 1) {
+    throw new Error('market funding requested amount is invalid')
+  }
+  return BigInt(grossMsat) > BigInt(capMsat)
+}
+
+/** Check gross before proof preparation. Only the server knows the exact net and remaining capacity. */
+export async function requireMarketFundingWithinCap(
+  conditionId: string,
+  grossMsat: number,
+  readMarket: (conditionId: string, signal: AbortSignal) => Promise<unknown>,
+): Promise<void> {
+  let market: unknown
+  try {
+    market = await readMarket(conditionId, AbortSignal.timeout(5000))
+  } catch {
+    return // An unavailable catalogue leaves admission to the server.
+  }
+  if (
+    !market ||
+    typeof market !== 'object' ||
+    !('conditionId' in market) ||
+    market.conditionId !== conditionId ||
+    !('botFundingCapMsat' in market)
+  )
+    return
+  const cap = market.botFundingCapMsat
+  if (typeof cap !== 'string' || !/^[1-9][0-9]{0,18}$/.test(cap)) return
+  // A cap smaller than a safe integer gross amount is also safe to display as a number.
+  if (exceedsMarketFundingCap(grossMsat, BigInt(cap))) throw new MarketFundingCapError(Number(cap))
+}
+
 export interface MarketFundingDeliveryInput {
   readonly deliveryId: string
   readonly accountSubject: string
@@ -78,14 +122,17 @@ export type MarketFundingDeliveryAttempt =
     }
   | { readonly kind: 'resume'; readonly transferId: string }
 
+export type MarketFundingRefreshAttempt = { readonly kind: 'refresh'; readonly transferId: string }
 export type MarketFundingDeliveryProgress = 'pending' | 'received' | 'credited'
 
 export interface MarketFundingDeliveryResult {
+  readonly submissionFailed?: boolean
   readonly transfer: DurableOutgoingCashuTransfer
   readonly progress: MarketFundingDeliveryProgress
 }
 
 export interface MarketFundingDeliveryPorts extends DurableRecipientDeliveryClient {
+  readMarket?(conditionId: string, signal: AbortSignal): Promise<unknown>
   readTransfer(transferId: string): Promise<DurableOutgoingCashuTransfer | null>
   findSuccessor(input: {
     readonly productBindingSha256: string
@@ -109,13 +156,23 @@ export interface MarketFundingDeliveryPorts extends DurableRecipientDeliveryClie
 /** Coordinate one explicit funding payment without owning the wallet or its storage transaction. */
 export async function executeMarketFundingDelivery(input: {
   readonly funding: Omit<MarketFundingDeliveryInput, 'deliveryId' | 'requestedAmount'>
-  readonly attempt: MarketFundingDeliveryAttempt
+  readonly attempt: MarketFundingDeliveryAttempt | MarketFundingRefreshAttempt
   readonly ports: MarketFundingDeliveryPorts
 }): Promise<MarketFundingDeliveryResult> {
   const { funding, attempt, ports } = input
-  if (attempt.kind === 'resume') {
+  if (attempt.kind === 'resume' || attempt.kind === 'refresh') {
     const persisted = await ports.readTransfer(attempt.transferId)
     if (persisted === null) throw new Error('market funding transfer is not persisted')
+    if (persisted.transferId !== attempt.transferId)
+      throw new Error('market funding transfer id conflicts')
+    if (attempt.kind === 'refresh') {
+      return reconcileMarketFundingDelivery({
+        metadata: persistedMarketFundingMetadata(funding, persisted),
+        transfer: persisted,
+        ports,
+        statusOnly: true,
+      })
+    }
     return reconcileOrRecoverMarketFunding({ funding, transfer: persisted, ports })
   }
   const productBindingSha256 = deriveMarketFundingProductBinding(funding)
@@ -138,6 +195,13 @@ export async function executeMarketFundingDelivery(input: {
     deliveryId: attempt.newAttemptId,
     requestedAmount: attempt.requestedAmount,
   })
+  if (ports.readMarket) {
+    await requireMarketFundingWithinCap(
+      funding.conditionId,
+      Number(metadata.requestedAmount),
+      ports.readMarket,
+    )
+  }
   const transfer = await ports.prepareTransfer({
     metadata,
     attempt,
@@ -199,6 +263,7 @@ async function requireCreditedMarketFundingPredecessor(input: {
 
 /** Reconcile only the exact stored bearer token and persist the recipient acknowledgement. */
 export async function reconcileMarketFundingDelivery(input: {
+  readonly statusOnly?: boolean
   readonly metadata: MarketFundingDeliveryInput
   readonly transfer: DurableOutgoingCashuTransfer
   readonly ports: Pick<
@@ -213,9 +278,19 @@ export async function reconcileMarketFundingDelivery(input: {
     metadata,
     token: transfer.token.encodedToken,
   })
-  const status = await reconcileDurableRecipientDelivery({ client: ports, submission })
-  if (status === null || status.state === 'pending') return { transfer, progress: 'pending' }
+  let submissionFailed = false
+  const status = input.statusOnly
+    ? await ports.getDurableRecipientDeliveryStatus(transfer.transferId)
+    : await reconcileDurableRecipientDelivery({
+        client: ports,
+        submission,
+        onSubmissionFailure: () => {
+          submissionFailed = true
+        },
+      })
+  if (status === null) return { transfer, progress: 'pending' }
   assertDurableRecipientDeliveryStatusAuthority({ expected: submission, status })
+  if (status.state === 'pending') return { transfer, progress: 'pending', submissionFailed }
   if (transfer.deliveryIntent.policy !== 'durable-recipient-ack') {
     throw new Error('market funding transfer is missing recipient delivery authority')
   }

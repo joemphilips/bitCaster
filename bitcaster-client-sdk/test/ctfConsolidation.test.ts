@@ -9,6 +9,7 @@ import {
   planCtfConsolidationAmounts,
   materializeCtfConsolidationPlan,
   planCtfCompleteSetSplit,
+  selectCtfConsolidationPage,
   type CtfConsolidationParams,
 } from '../src/ctfConsolidation.ts'
 
@@ -232,6 +233,22 @@ test('payoff conservation uses the computed fee floor and covers F greater than 
     output('ks-base', 331, COLLATERAL_COLLECTION),
   ])
   assert.deepEqual(result.request.outputs['A|B'], [output('ks-A|B', 1, 'A|B')])
+})
+
+test('a consolidation page takes the smallest proof of each position in turn', () => {
+  const page = selectCtfConsolidationPage(
+    {
+      A: [proof('ks-A', 4, 'a-4'), proof('ks-A', 1, 'a-1'), proof('ks-A', 2, 'a-2')],
+      'B|C': [proof('ks-B|C', 3, 'bc-3'), proof('ks-B|C', 1, 'bc-1')],
+      [COLLATERAL_COLLECTION]: [proof('ks-base', 1, 'base-1')],
+    },
+    4,
+  )
+
+  assert.deepEqual(page, {
+    A: [proof('ks-A', 1, 'a-1'), proof('ks-A', 2, 'a-2')],
+    'B|C': [proof('ks-B|C', 1, 'bc-1'), proof('ks-B|C', 3, 'bc-3')],
+  })
 })
 
 function params(

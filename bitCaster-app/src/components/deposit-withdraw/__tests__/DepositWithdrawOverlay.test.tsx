@@ -7,13 +7,14 @@ let successAmountMsat = 0;
 let successBaseAsset: "sat" = "sat";
 let meltIsPaying = false;
 let error: string | null = null;
+let onchainWithdrawal: unknown = null;
 
 vi.mock("@/pages/useDepositWithdrawState", () => ({
   useDepositWithdrawState: (mode: "deposit" | "withdraw", onClose: () => void) => ({
     mode,
     onClose,
     currentView,
-    meltQuote: { amount: 1_000, fee_reserve: 10 },
+    meltQuote: { amount: 1_000, fee_reserve: 10, inputFeeMsat: 1 },
     meltIsPaying,
     successAmountMsat,
     successBaseAsset,
@@ -26,6 +27,7 @@ vi.mock("@/pages/useDepositWithdrawState", () => ({
     selectedUnit: "sat",
     unitOptions: ["sat"],
     lightningInput: "",
+    onchainWithdrawal,
   }),
 }));
 
@@ -47,6 +49,7 @@ describe("DepositWithdrawOverlay", () => {
     successBaseAsset = "sat";
     meltIsPaying = false;
     error = null;
+    onchainWithdrawal = null;
   });
 
   it("shows an msat melt quote, its maximum fee and estimated total as sats", () => {
@@ -56,8 +59,9 @@ describe("DepositWithdrawOverlay", () => {
 
     expect(screen.getByText("1 sats")).toBeInTheDocument();
     expect(screen.getByText("up to 0.01 sats")).toBeInTheDocument();
+    expect(screen.getByText("Mint fee").parentElement).toHaveTextContent("0.001 sats");
     expect(screen.getByText("Estimated total")).toBeInTheDocument();
-    expect(screen.getByText("1.01 sats")).toBeInTheDocument();
+    expect(screen.getByText("up to 1.011 sats")).toBeInTheDocument();
   });
 
   it("renders a 1000 msat success amount as 1 sat", () => {
@@ -120,6 +124,36 @@ describe("DepositWithdrawOverlay", () => {
       new Event("cancel", { cancelable: true }),
     );
 
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("shows the on-chain confirmation and blocks native cancel while it pays", () => {
+    currentView = "pay-lightning";
+    onchainWithdrawal = {
+      paying: true,
+      confirmation: {
+        stage: "paying",
+        address: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+        amountMsat: 20_000_000,
+        feeOptions: [
+          { feeIndex: 0, inputFeeMsat: 0, feeReserveMsat: 1_500_000, estimatedBlocks: 6 },
+        ],
+        feeIndex: 0,
+        feeReserveMsat: 1_500_000,
+        outpoint: null,
+        message: null,
+      },
+    };
+    const onClose = vi.fn();
+    render(<DepositWithdrawOverlay mode="withdraw" onClose={onClose} />);
+
+    expect(screen.getByRole("heading", { name: "Confirm Payment" })).toBeInTheDocument();
+    expect(screen.getByTestId("onchain-melt-total")).toHaveTextContent("up to 21,500 sats");
+    expect(screen.queryByText("Mint fee")).toBeNull();
+    fireEvent(
+      screen.getByRole("dialog", { name: "Withdrawal" }),
+      new Event("cancel", { cancelable: true }),
+    );
     expect(onClose).not.toHaveBeenCalled();
   });
 });

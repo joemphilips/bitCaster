@@ -1,13 +1,7 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { test } from 'node:test'
 import { BitcasterEngineClient } from '@bitcaster-market/client-sdk/engineClient'
 import type { ObservedMarketState } from '@bitcaster-market/client-sdk/likedMarketClose'
-import { bootstrapFreshDaemonProfile } from '../src/profileBootstrap.ts'
-import { createDaemonStateSqliteSession } from '../src/stateSqlite.ts'
-import { readLocalNativeBookmarks, setNativeMarketBookmark } from '../src/nativeBookmarks.ts'
 import { createMarketWatch } from '../src/marketWatch.ts'
 import { createLikedMarketWatch } from '../src/likedMarketWatch.ts'
 import { validateDaemonWatchCommand, type DaemonWatchEvent } from '../src/protocol.ts'
@@ -15,9 +9,9 @@ import { validateDaemonWatchCommand, type DaemonWatchEvent } from '../src/protoc
 const BINARY = 'ab'.repeat(32)
 const CATEGORY = 'cd'.repeat(32)
 
-test('liked admission deduplicates the complete local set; unlike applies on watch restart, not during capture', async () => {
-  await fixture([BINARY, BINARY, CATEGORY], async (f) => {
-    await f.setLiked(CATEGORY, false)
+test('the selection is the engine list at watch start; a bookmark change applies on watch restart', async () => {
+  await fixture([BINARY, CATEGORY], async (f) => {
+    f.setLiked(CATEGORY, false)
     const reader = f.liked.watch(f.controller.signal)
     const selection = (await reader.next()).value!
     assert.deepEqual(selection.data, {
@@ -29,14 +23,13 @@ test('liked admission deduplicates the complete local set; unlike applies on wat
     assert.equal(f.calls.length, 0)
     await reader.next()
     await reader.next()
-    await f.setLiked(BINARY, false)
-    await f.setLiked(CATEGORY, true)
+    f.setLiked(BINARY, false)
+    f.setLiked(CATEGORY, true)
     f.states.set(BINARY, 'closed')
     f.marketWatch.invalidate(CATEGORY)
     f.marketWatch.invalidate(BINARY)
     assert.equal(((await reader.next()).value!.data as { conditionId: string }).conditionId, BINARY)
     assert.equal((await reader.next()).value!.event, 'market.closed')
-    assert.deepEqual(await readLocalNativeBookmarks({ directory: f.directory }), [CATEGORY])
     await reader.return()
     const reopened = f.liked.watch(f.controller.signal)
     assert.deepEqual(
@@ -54,16 +47,18 @@ test('liked admission deduplicates the complete local set; unlike applies on wat
   })
 })
 
-test('an empty liked selection completes truthfully without hub work, even when application login is disabled', async () => {
+test('a disconnected signer refuses before the list read; an empty list completes without hub work', async () => {
   await fixture([], async (f) => {
-    const liked = createLikedMarketWatch({
+    const refused = createLikedMarketWatch({
       marketWatch: f.marketWatch,
-      readBookmarks: () => readLocalNativeBookmarks({ directory: f.directory }),
+      readBookmarks: f.readBookmarks,
       assertCanWatch: () => {
         throw new Error('disconnected')
       },
     })
-    const reader = liked.watch(f.controller.signal)
+    await assert.rejects(refused.watch(f.controller.signal).next(), /disconnected/)
+    assert.equal(f.bookmarkReads(), 0)
+    const reader = f.liked.watch(f.controller.signal)
     const selection = (await reader.next()).value!
     assert.equal(selection.event, 'market.liked.selection')
     assert.deepEqual(selection.data, {
@@ -78,19 +73,24 @@ test('an empty liked selection completes truthfully without hub work, even when 
   })
 })
 
-test('watch admission refuses excessive and invalid saved IDs without truncation or subscription', async () => {
-  const many = Array.from({ length: 201 }, (_, index) => index.toString(16).padStart(64, '0'))
-  for (const ids of [many, ['invalid']]) {
-    await fixture(ids, async (f) => {
-      await assert.rejects(
-        f.liked.watch(f.controller.signal).next(),
-        ids.length > 200 ? /at most 200.*unchanged/ : /invalid daemon watch command/,
-      )
-      assert.deepEqual(await readLocalNativeBookmarks({ directory: f.directory }), ids)
-      assert.equal(f.calls.length, 0)
-      assert.equal(f.owners.size, 0)
+test('more than 200 bookmarks: the watch follows the newest 200 and names the count once', async () => {
+  const ids = Array.from({ length: 201 }, (_, index) => index.toString(16).padStart(64, '0'))
+  await fixture(ids, async (f) => {
+    const reader = f.liked.watch(f.controller.signal)
+    const selection = (await reader.next()).value!
+    assert.deepEqual(selection.data, {
+      conditionIds: ids.slice(0, 200),
+      state: 'selected',
+      selection: 'captured-at-start',
+      restartAfterBookmarkEdit: true,
+      bookmarkCount: 201,
+      warning: 'The account has 201 bookmarks. This watch follows the newest 200.',
     })
-  }
+    await reader.next()
+    const routes = [...f.owners.values()].flat()
+    assert.deepEqual(new Set(routes.map((route) => route.slice(0, 64))), new Set(ids.slice(0, 200)))
+    await reader.return()
+  })
 })
 
 test('liked watch refreshes on reconnect, emits one observed closure, and ignores repeated closed snapshots', async () => {
@@ -264,7 +264,6 @@ test('typed watch selector accepts liked only and rejects mixed, false, or unkno
 async function fixture(
   ids: string[],
   run: (f: {
-    directory: string
     controller: AbortController
     calls: string[]
     states: Map<string, ObservedMarketState>
@@ -272,98 +271,82 @@ async function fixture(
     released: () => number
     marketWatch: ReturnType<typeof createMarketWatch>
     liked: ReturnType<typeof createLikedMarketWatch>
-    setLiked: (id: string, liked: boolean) => Promise<unknown>
+    readBookmarks: (signal: AbortSignal) => Promise<string[]>
+    bookmarkReads: () => number
+    setLiked: (id: string, liked: boolean) => void
   }) => Promise<void>,
 ) {
-  const root = await mkdtemp(join(tmpdir(), 'bitcaster-liked-watch-'))
-  const directory = join(root, 'profile')
   const controller = new AbortController()
+  // The engine bookmarks of the account (ADR-059 decision 1), newest first.
+  const bookmarks = [...ids]
+  let bookmarkReads = 0
+  const calls: string[] = []
+  const owners = new Map<object, readonly string[]>()
+  const states = new Map<string, ObservedMarketState>([
+    [BINARY, 'open'],
+    [CATEGORY, 'closed'],
+  ])
+  let released = 0
+  const engine = new BitcasterEngineClient({
+    baseUrl: 'https://engine.example',
+    fetchImpl: async (input) => {
+      const url = new URL(String(input))
+      if (url.pathname === '/api/v1/account/bookmarks') {
+        bookmarkReads++
+        return Response.json({ conditionIds: bookmarks })
+      }
+      calls.push(url.pathname + url.search)
+      if (url.pathname.endsWith('/registration'))
+        return Response.json({
+          conditionId: url.pathname.split('/').at(-2),
+          outcomes: ['YES', 'NO'],
+          baseAsset: 'sat',
+          divisibility: 1000,
+        })
+      if (url.pathname.endsWith('/query')) {
+        const conditionId = url.searchParams.get('ids')!
+        return Response.json({
+          markets: [{ conditionId, state: states.get(conditionId) }],
+          nextCursor: null,
+        })
+      }
+      return Response.json({ marketId: url.pathname.split('/').at(-2), bids: [], asks: [] })
+    },
+  })
+  const marketWatch = createMarketWatch({
+    engine,
+    hub: {
+      start: async () => {},
+      isConnected: () => true,
+      setMarkets: async (owner, routes) => {
+        owners.set(owner, routes)
+      },
+      releaseMarkets: async (owner) => {
+        owners.delete(owner)
+        released++
+      },
+    },
+  })
+  const readBookmarks = (signal: AbortSignal) => engine.listAccountBookmarks(signal)
   try {
-    await bootstrapFreshDaemonProfile({
-      directory,
-      engineBaseUrl: 'https://engine.example',
-      mintUrl: 'https://mint.example',
-      walletSeedHex: '11'.repeat(64),
-      nostrSecretKeyHex: '22'.repeat(32),
-    })
-    await createDaemonStateSqliteSession(directory).transaction((db) =>
-      db
-        .prepare(
-          `INSERT INTO daemon_bookmark_preferences
-      (singleton,markets_json,sync_context,pending_local_edit,revision,last_event_time) VALUES(1,?,NULL,1,1,0)`,
-        )
-        .run(JSON.stringify(ids)),
-    )
-    const calls: string[] = []
-    const owners = new Map<object, readonly string[]>()
-    const states = new Map<string, ObservedMarketState>([
-      [BINARY, 'open'],
-      [CATEGORY, 'closed'],
-    ])
-    let released = 0
-    const engine = new BitcasterEngineClient({
-      baseUrl: 'https://engine.example',
-      fetchImpl: async (input) => {
-        const url = new URL(String(input))
-        calls.push(url.pathname + url.search)
-        if (url.pathname.endsWith('/registration'))
-          return Response.json({
-            conditionId: url.pathname.split('/').at(-2),
-            outcomes: ['YES', 'NO'],
-            baseAsset: 'sat',
-            divisibility: 1000,
-          })
-        if (url.pathname.endsWith('/query')) {
-          const conditionId = url.searchParams.get('ids')!
-          return Response.json({
-            markets: [{ conditionId, state: states.get(conditionId) }],
-            nextCursor: null,
-          })
-        }
-        return Response.json({ marketId: url.pathname.split('/').at(-2), bids: [], asks: [] })
-      },
-    })
-    const marketWatch = createMarketWatch({
-      engine,
-      hub: {
-        start: async () => {},
-        isConnected: () => true,
-        setMarkets: async (owner, routes) => {
-          owners.set(owner, routes)
-        },
-        releaseMarkets: async (owner) => {
-          owners.delete(owner)
-          released++
-        },
-      },
-    })
-    const liked = createLikedMarketWatch({
-      marketWatch,
-      readBookmarks: () => readLocalNativeBookmarks({ directory }),
-    })
     await run({
-      directory,
       controller,
       calls,
       states,
       owners,
       marketWatch,
-      liked,
+      liked: createLikedMarketWatch({ marketWatch, readBookmarks }),
+      readBookmarks,
+      bookmarkReads: () => bookmarkReads,
       released: () => released,
-      setLiked: (id, value) =>
-        setNativeMarketBookmark(id, value, {
-          directory,
-          readSelection: async () => ({
-            publicKeyHex: '00'.repeat(32),
-            enabled: false,
-            revision: 0,
-            relays: [],
-          }),
-        }),
+      setLiked: (id, liked) => {
+        const index = bookmarks.indexOf(id)
+        if (index >= 0) bookmarks.splice(index, 1)
+        if (liked) bookmarks.unshift(id)
+      },
     })
   } finally {
     controller.abort()
-    await rm(root, { recursive: true, force: true })
   }
 }
 

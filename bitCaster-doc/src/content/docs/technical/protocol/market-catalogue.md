@@ -19,7 +19,15 @@ The catalogue exposes lifetime/display metrics for market cards and discovery pa
 
 The response also includes `volume24hSubunits` and `volume30dSubunits` for rolling-volume views and sorting. Use `volumeLifetimeSubunits`, `ammBotBudgetSubunits`, and `traderCount` to show Volume, Total funding, and Traders. `liquiditySubunits` summarizes resting orders. Do not label it as Total funding.
 
-Each entry also has a nullable `creatorPubkey` and a nullable `oraclePubkey`. `creatorPubkey` is the Nostr key that registered the market. `oraclePubkey` is the x-only public key that signed the oracle announcement that the market uses. Only that key can attest the outcome. The two keys can be different. The market page shows `oraclePubkey` as the oracle, and the oracle link opens the profile page of that key.
+Each entry includes `creatorPubkey` and `oraclePubkey`. Either field can be null.
+`creatorPubkey` is the Nostr public key of the market creator.
+`oraclePubkey` is the x-only public key that verifies the signature on the oracle announcement.
+The two keys can differ. The oracle link opens the profile for `oraclePubkey`.
+
+Use the optional `oracle_pubkey` query parameter to select markets with a matching `oraclePubkey`.
+Use `creator_pubkey` to select markets with a matching `creatorPubkey`.
+Specify each key as 64 lowercase hexadecimal characters.
+If you supply both parameters, the catalogue returns only markets that match both filters.
 
 ## Registration lookup for creation recovery
 
@@ -109,14 +117,17 @@ The catalogue uses null for `fundingRevision` before the first payment.
 
 ## Real-time comment invalidation
 
-Clients in any outcome market group receive the best-effort
-`MarketCommentsChanged { conditionId, eventOrder }` notification after a comment
-source event commits. It also covers a comment submitted after trade confirmation.
-The notification does not prove that the comment snapshot is ready.
+The server sends `MarketCommentsChanged { conditionId, eventOrder }` to each
+outcome group after it records a plain comment or an operator hides a comment.
+This includes a plain comment that arrives after trade confirmation.
+Delivery is best effort. An order with `nostrNote` sends no `MarketCommentsChanged`.
+Read the comments again after `ConfirmedTradeRecorded`. Use
+`latestConfirmedTrade.eventOrder` as `minimumEventOrder`.
+Neither message proves that the comment snapshot is ready.
 See [Refresh comments and price history](/technical/#refresh-comments-and-price-history)
 for the bounded read and reconnect rules.
 
-Native `market-watch` converts this notification into a refreshed
+Native `market-watch` converts `MarketCommentsChanged` into a refreshed
 `market.snapshot` trigger, even when market and order-book values do not change.
 It does not forward the raw notification or its source position.
 Use `refresh=true` when this trigger causes a comment read.

@@ -41,8 +41,8 @@ export interface UserProfile {
 // =============================================================================
 
 export interface PortfolioStats {
-  positionsValueSats: number;
-  totalValueSats: number;
+  positionsValueMsat: number;
+  totalValueMsat: number;
   positionsValueKnown?: boolean;
   totalValueKnown?: boolean;
   positionsValueLoading?: boolean;
@@ -50,6 +50,7 @@ export interface PortfolioStats {
   positionsValueByUnit?: Array<{ unit: "sat"; amount: number }>;
   totalValueByUnit?: Array<{ unit: "sat"; amount: number }>;
   predictionsCount: number;
+  score?: number;
 }
 
 export interface PortfolioMonitoringState {
@@ -115,7 +116,7 @@ export interface Position {
   divisibility?: import("./market").ProductMarketDivisibility;
   /** Exact share count when the client knows the market divisibility. */
   shares?: number;
-  currentValueSats: number;
+  currentValueMsat: number;
   /** False when the display-only monitor cannot value this asset. */
   valueKnown?: boolean;
   status: PositionStatus;
@@ -179,6 +180,7 @@ import type { ActivityItem as RecordedActivityItem } from "@bitcaster/client-sdk
 
 /** Catalogue display metadata. Never persist this projection as activity facts. */
 export interface ActivityDisplayItem extends RecordedActivityItem {
+  onchain?: boolean;
   activityMarket?: { title: string | null; outcomes: readonly string[] };
 }
 

@@ -12,6 +12,7 @@ import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { nip19 } from 'nostr-tools'
 import {
   Amount,
+  getEncodedToken,
   CheckStateEnum,
   OutputData,
   createBlindSignature,
@@ -25,7 +26,11 @@ import {
 } from '@cashu/cashu-ts'
 import { deriveRootCtfOutcomeCollectionId } from '@bitcaster-market/client-sdk/durableCtfRangeOperation'
 import { serializeDurableWalletReceiveOperation } from '@bitcaster-market/client-sdk/durableWalletOperation'
-import { derivePaymentRequestReceiveKeyPair } from '@bitcaster-market/client-sdk/paymentRequest'
+import { decryptNip17PaymentRequestMessage } from '@bitcaster-market/client-sdk/nip17PaymentRequest'
+import {
+  derivePaymentRequestReceiveKeyPair,
+  payCashuPaymentRequest,
+} from '@bitcaster-market/client-sdk/paymentRequest'
 import { NativePaymentRequestReceiptCoordinator } from '../src/nativePaymentRequestReceiptCoordinator.ts'
 import {
   NativePaymentRequestReceiptSqlite,
@@ -126,6 +131,44 @@ test('request presentation commits before return and remains bound to the seed i
   } finally {
     await f.close()
   }
+})
+
+test('a NIP-17 sender delivers full v2 proof IDs to the durable daemon receipt path', async (t) => {
+  const f = await fixture()
+  const original = globalThis.WebSocket
+  t.after(async () => {
+    globalThis.WebSocket = original
+    await f.close()
+  })
+  let wrap: unknown
+  globalThis.WebSocket = class {
+    onopen?: () => void
+    onmessage?: (event: { data: string }) => void
+    constructor() {
+      queueMicrotask(() => this.onopen?.())
+    }
+    send(frame: string) {
+      const event = JSON.parse(frame)[1]
+      wrap = event
+      this.onmessage?.({ data: JSON.stringify(['OK', event.id, true, '']) })
+    }
+    close() {}
+  } as unknown as typeof WebSocket
+  const { encoded } = await f.create()
+  const token = getEncodedToken({ mint: MINT, unit: 'msat', proofs: REGULAR })
+  await payCashuPaymentRequest({ encoded, mintUrl: MINT, amountMsat: 2 }, async () => ({
+    token,
+    keysetIds: [REGULAR_ID],
+  }))
+  const { privateKey } = derivePaymentRequestReceiveKeyPair(Buffer.from(SEED, 'hex'))
+  const dm = decryptNip17PaymentRequestMessage({ wrap, privateKey })
+  assert.ok(dm)
+  assert.deepEqual(await f.service().receive(dm.content), {
+    state: 'credited',
+    requestId: 'request',
+    amountMsat: 2,
+    proofCount: 2,
+  })
 })
 
 test('concurrent reordered duplicate receipts replay once before fresh classification or preparation', async () => {

@@ -73,6 +73,7 @@ import {
   leaveMarket,
   onMarketFundingUpdated,
   onConfirmedTradeRecorded,
+  onMarketHubReconnected,
   onMarketRejoined,
   onMarketResyncRequired,
   onOrderCancelled,
@@ -84,9 +85,10 @@ import {
 } from "@/lib/marketHub";
 import { createDisplayResyncRepair } from "@bitcaster/client-sdk/displayResync";
 import { BitcasterEngineClient } from "@bitcaster/client-sdk/engineClient";
-import type {
-  PreviewFokOrderCapacityRequest,
-  PreviewFokOrderRequest,
+import {
+  discoveryLimitPrice,
+  type PreviewFokOrderCapacityRequest,
+  type PreviewFokOrderRequest,
 } from "@bitcaster/client-sdk/fokOrderPreview";
 import { debounce } from "@/lib/debounce";
 import { refreshOrderBook } from "@/lib/orderBookRefresh";
@@ -365,17 +367,6 @@ export function resolveTradeOrderBooks(
   };
 }
 
-function discoveryLimitPrice(side: TradeSide, divisibility: number): number {
-  switch (side) {
-    case "Buy":
-      return divisibility - 1;
-    case "Sell":
-      return 1;
-    default:
-      return assertNever(side);
-  }
-}
-
 function acceptedQuotePaymentFits(ticket: TradeTicket, payment: number | null): boolean {
   if (payment === null) return false;
   switch (ticket.request.side) {
@@ -428,8 +419,16 @@ async function fetchMarketOrderBooks(
   requireAll = false,
   signal?: AbortSignal,
   retryRefreshing = true,
+  selection?: TradeSelection,
 ): Promise<MarketOrderBooksLoad> {
-  const outcomeSetIds = outcomeSetIdsForMarketBooks(detail);
+  const routes = outcomeSetIdsForMarketBooks(detail);
+  // Composite complements share their primitive's public route.
+  const pair = selection && resolveOutcomeSets(detail, selection);
+  const outcomeSetIds = selection
+    ? routes.filter(
+        (id) => id === pair?.selectedOutcomeSetId || id === pair?.complementOutcomeSetId,
+      )
+    : routes;
   if (outcomeSetIds.length === 0) {
     return {
       orderBook: detail.orderBook,
@@ -470,7 +469,7 @@ async function fetchMarketOrderBooks(
       ...(detail.outcomeOrderBooks ?? {}),
       ...Object.fromEntries(entries),
     };
-    const defaultOrderBook = outcomeOrderBooks[outcomeSetIds[0]] ?? detail.orderBook;
+    const defaultOrderBook = outcomeOrderBooks[routes[0]] ?? detail.orderBook;
     return {
       orderBook: defaultOrderBook,
       outcomeOrderBooks,
@@ -1628,6 +1627,7 @@ export function MarketDetailPage() {
         showLoading?: boolean;
         singleFlight?: boolean;
         requireAllBooks?: boolean;
+        refreshBooks?: "all" | TradeSelection;
         signal?: AbortSignal;
       } = {},
     ): Promise<MarketDetailLoadResult> => {
@@ -1688,8 +1688,11 @@ export function MarketDetailPage() {
           if (options.requireAllBooks) {
             applyBooks(await fetchMarketOrderBooks(routeId, detail, true, depthSignal));
             if (!isCurrentLoad()) return "stale";
-          } else {
-            void fetchMarketOrderBooks(routeId, detail, false, depthSignal).then(applyBooks);
+          } else if (options.refreshBooks) {
+            const selection = options.refreshBooks === "all" ? undefined : options.refreshBooks;
+            void fetchMarketOrderBooks(routeId, detail, false, depthSignal, true, selection).then(
+              applyBooks,
+            );
           }
           return "success";
         })
@@ -1843,7 +1846,7 @@ export function MarketDetailPage() {
     preparingCreation,
   ]);
 
-  // Secondary live close-detection: subscribe to MarketStatusChanged pushes
+  // Live lifecycle state: subscribe to MarketStatusChanged pushes
   // while this detail page is mounted and joined to at least one per-outcome
   // market hub group. This is best-effort detail-page UX only: apply the pushed
   // state immediately, then reconcile via the catalogue as the correctness
@@ -1859,11 +1862,14 @@ export function MarketDetailPage() {
         status,
         expectedRouteId: routeId,
       });
-      loadMarket({ showLoading: false });
+      // A closed market join also repeats the status after sending empty depth.
+      const alreadyClosed =
+        isEngineMarketClosed(market?.state) && isEngineMarketClosed(status.state);
+      loadMarket({ showLoading: false, refreshBooks: alreadyClosed ? undefined : "all" });
     },
-    [isCurrentRoute, loadMarket, market?.id],
+    [isCurrentRoute, loadMarket, market?.id, market?.state],
   );
-  useMarketStatusLive(market?.id ?? null, handleLiveStatus, market?.title);
+  useMarketStatusLive(market?.id ?? null, handleLiveStatus);
 
   const handleFundingCredited = useCallback(() => {
     const conditionId = market?.id;
@@ -1900,11 +1906,9 @@ export function MarketDetailPage() {
       }),
     );
 
-    // SignalR is a best-effort delta channel. Reconnect repair must go
-    // through the existing condition-authoritative REST read, once for the
-    // page, before the live order-book refreshes are applied.
-    const refreshAuthoritativeMarket = debounce(() => {
-      loadMarket({ showLoading: false });
+    // Reconcile metadata once per page. Each rejoin supplies its own depth.
+    const refreshAuthoritativeMarket = debounce((refreshBooks?: "all") => {
+      loadMarket({ showLoading: false, refreshBooks });
     }, 200);
     cleanups.push(refreshAuthoritativeMarket.cancel);
 
@@ -1917,12 +1921,18 @@ export function MarketDetailPage() {
           trade: message.latestConfirmedTrade,
           expectedRouteId: id,
         });
-        refreshAuthoritativeMarket();
+        refreshAuthoritativeMarket("all");
       }),
     );
 
     for (const outcomeSetId of outcomeSetIds) {
       const liveMarketId = outcomeSetMarketId(id, outcomeSetId);
+      let receivedSnapshot = false;
+      cleanups.push(
+        onMarketHubReconnected(() => {
+          receivedSnapshot = false;
+        }),
+      );
       const refreshLiveOrderBook = debounce(() => {
         void refreshOrderBook(liveMarketId, depthSignal)
           .then((orderBook) => {
@@ -1944,6 +1954,7 @@ export function MarketDetailPage() {
       cleanups.push(
         onOrderBookUpdated(liveMarketId, (snapshot) => {
           if (cancelled || !isCurrentRoute(id, generation)) return;
+          receivedSnapshot = true;
           refreshLiveOrderBook.cancel();
           const liveBook = mapSnapshotToOrderBook(snapshot);
           invalidatePreviewForMarket();
@@ -1966,12 +1977,26 @@ export function MarketDetailPage() {
         onMarketRejoined(liveMarketId, () => {
           if (cancelled || !isCurrentRoute(id, generation)) return;
           refreshAuthoritativeMarket();
-          refreshLiveOrderBook();
+          if (!receivedSnapshot) refreshLiveOrderBook();
         }),
       );
-      void joinMarket(liveMarketId).catch((err) => {
-        console.warn("[MarketDetailPage] joinMarket failed:", err);
-      });
+      // JoinMarket sends available depth before it completes. A cold, failed
+      // or already shared join may finish without a snapshot for this page.
+      void joinMarket(liveMarketId)
+        .catch((err) => console.warn("[MarketDetailPage] joinMarket failed:", err))
+        .then(async () => {
+          if (receivedSnapshot || cancelled || !isCurrentRoute(id, generation)) return;
+          const book = await refreshOrderBook(liveMarketId, depthSignal);
+          if (receivedSnapshot || cancelled || !isCurrentRoute(id, generation)) return;
+          invalidatePreviewForMarket();
+          dispatchMarketData({
+            type: "booksLoaded",
+            marketId: id,
+            booksByOutcomeSetId: { [outcomeSetId]: book },
+            replaceOutcomeSetIds: [outcomeSetId],
+          });
+        })
+        .catch((err) => console.warn("[MarketDetailPage] initial order-book read failed:", err));
     }
 
     return () => {
@@ -2470,6 +2495,7 @@ export function MarketDetailPage() {
           false,
           depthReadAbortRef.current?.signal,
           false,
+          tradeSelection,
         );
         if (abortIfAttemptStale()) return;
         latestMarket = {
@@ -2558,7 +2584,7 @@ export function MarketDetailPage() {
       try {
         if (abortIfAttemptStale()) return;
         const signedComment = comment?.trim()
-          ? await signTradeComment(latestMarket.id, comment.trim())
+          ? await signTradeComment(latestMarket, comment.trim(), ticket.request)
           : undefined;
         if (abortIfAttemptStale()) return;
         const walletState = useWalletStore.getState();
@@ -2600,7 +2626,7 @@ export function MarketDetailPage() {
           clientOrderId,
           mintUrl: activeMintUrl,
           mnemonic: walletState.mnemonic,
-          comment: signedComment ?? null,
+          orderComment: signedComment,
           consentedFeeFacts,
           signal: quoteRefreshController.signal,
           onQuotesRefreshing: () => {
@@ -2750,7 +2776,7 @@ export function MarketDetailPage() {
           default:
             assertNever(response.status);
         }
-        loadMarket({ showLoading: false });
+        loadMarket({ showLoading: false, refreshBooks: tradeSelection });
       } catch (e) {
         if (
           !routeStillActive() ||
@@ -2817,7 +2843,12 @@ export function MarketDetailPage() {
           return;
         setTradeSubmitStatus({
           kind: "error",
-          message: e instanceof Error ? e.message : "Failed to submit order.",
+          message:
+            e instanceof BrowserCtfRangeOrderError && e.code === "order-invalid-note"
+              ? t("walletRecovery.errors.order-invalid-note")
+              : e instanceof Error
+                ? e.message
+                : "Failed to submit order.",
           reviewedFeeFacts,
           reviewedFeeIdentityKey: capturedPreviewIdentityKey,
         });
@@ -3360,7 +3391,7 @@ export function MarketDetailPage() {
         onWalletRequired={handleWalletRequired}
         onTopUpRequired={handleTradingPanelTopUp}
         onFundingCredited={handleFundingCredited}
-        onTradeMarketRefresh={() => loadMarket({ showLoading: false })}
+        onTradeMarketRefresh={() => loadMarket({ showLoading: false, refreshBooks: "all" })}
       />
       {topUpStage === "modal" && (
         <InsufficientBalanceModal

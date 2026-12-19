@@ -19,7 +19,15 @@ sidebar:
 
 レスポンスには、ローリング出来高やソート用の `volume24hSubunits` と `volume30dSubunits` も含まれます。Volume、資金提供総額、Traders の表示には、`volumeLifetimeSubunits`、`ammBotBudgetSubunits`、`traderCount` を使ってください。`liquiditySubunits` は残存注文のサマリです。資金提供総額として表示しないでください。
 
-各項目には、null の場合がある `creatorPubkey` と `oraclePubkey` も含まれます。`creatorPubkey` はマーケットを登録したNostr鍵です。`oraclePubkey` は、そのマーケットが使うオラクルのアナウンスメントに署名したx-only公開鍵です。結果をアテストできるのはこの鍵だけです。2つの鍵は異なる場合があります。マーケットページはオラクルとして `oraclePubkey` を表示し、オラクルのリンクはその鍵のプロフィールページを開きます。
+各項目には `creatorPubkey` と `oraclePubkey` が含まれます。どちらも null の場合があります。
+`creatorPubkey` はマーケット作成者の Nostr 公開鍵です。
+`oraclePubkey` はオラクルのアナウンスメントの署名を検証するための x-only 公開鍵です。
+この 2 つの鍵は異なる場合があります。オラクルのリンクを開くと、`oraclePubkey` のプロフィールが表示されます。
+
+任意のクエリパラメーター `oracle_pubkey` で、`oraclePubkey` が一致するマーケットを選択します。
+`creator_pubkey` で、`creatorPubkey` が一致するマーケットを選択します。
+各公開鍵は 64 桁の 16 進数で指定してください。英字には小文字を使ってください。
+両方を指定すると、カタログは両方の条件に一致するマーケットだけを返します。
 
 ## 作成結果を確認する登録情報の読み取り
 
@@ -85,15 +93,17 @@ sidebar:
 
 ## コメントのリアルタイム更新通知
 
-いずれかのアウトカムマーケットグループに参加したクライアントは、コメントの
-ソースイベントがコミットされた後に、ベストエフォートの
-`MarketCommentsChanged { conditionId, eventOrder }` 通知を受け取ります。
-取引確定後に送信したコメントも対象です。
-この通知は、コメントスナップショットを読み取れることを保証しません。
+通常のコメントが記録されたとき、または運営者がコメントを非表示にしたとき、サーバーは
+各アウトカムグループに `MarketCommentsChanged { conditionId, eventOrder }` を送ります。
+取引確定後に届いた通常のコメントも対象です。配信はベストエフォートです。
+`nostrNote` を含む注文では `MarketCommentsChanged` は届きません。
+`ConfirmedTradeRecorded` を受け取ったら、`latestConfirmedTrade.eventOrder` を
+`minimumEventOrder` に指定してコメントを再取得してください。
+どちらの通知も、コメントスナップショットを読み取れることを保証しません。
 上限付きの読み取りと再接続の規則は、
 [コメントと価格履歴の更新](/ja/technical/#コメントと価格履歴の更新)を参照してください。
 
-ネイティブの `market-watch` は、この通知を更新済みの `market.snapshot` に変換します。
+ネイティブの `market-watch` は、`MarketCommentsChanged` を更新済みの `market.snapshot` に変換します。
 マーケットと注文板の値が変わらない場合も、この更新トリガーを返します。
 元の通知やソース位置は転送しません。
 このトリガーでコメントを読み取る場合は、`refresh=true` を使ってください。

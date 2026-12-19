@@ -65,6 +65,7 @@ import { configureDaemonStateSqlite } from '../src/stateSqlite.ts'
 import { configureDataDirForTest as configureSourceDataDirForTest } from '../src/dataDir.ts'
 import { configureDataDirForTest as configurePackageDataDirForTest } from '@bitcaster-market/daemon/dataDir'
 import { readRpcToken, readLiveRpcToken } from '../src/rpcAuth.ts'
+import { DAEMON_RUN_LOCK_BUSY_EXIT_CODE } from '../src/protocol.ts'
 
 function configureDataDirForTest(source: () => string | undefined): void {
   // The CLI loads the built daemon package, not this test's source module.
@@ -619,6 +620,68 @@ test('concurrent CLI callers share a refusal and a later explicit call revalidat
   assert.equal(transport.requests, 1)
 })
 
+test('CLI auto-start reports an immediate child exit and the daemon log path', async (t) => {
+  const directory = await freshProfileDirectory('rpc-startup-exit')
+  configureDataDirForTest(() => directory)
+  const spawnProcess = childProcess.spawn
+  const launch = mock.method(childProcess, 'spawn', () =>
+    spawnProcess(process.execPath, ['-e', 'process.exit(23)'], { stdio: 'ignore' }),
+  )
+  syncBuiltinESMExports()
+  t.after(() => {
+    launch.mock.restore()
+    syncBuiltinESMExports()
+    configureDataDirForTest(() => process.env.BITCASTER_DAEMON_HOME)
+  })
+  const url = new URL('../../bitcaster-cli/src/rpc.ts', import.meta.url)
+  url.searchParams.set('fixture', 'startup-exit')
+  const rpc = await import(url.href)
+  await assert.rejects(
+    rpc.callDaemon({ method: 'health' }, { signal: AbortSignal.timeout(5_000) }),
+    { message: `bitcaster-daemon exited with code 23 during startup. See ${rpc.daemonLogPath()}` },
+  )
+})
+
+test('daemon stop can terminate a live child after the startup bound expires', async (t) => {
+  const directory = await freshProfileDirectory('rpc-startup-hang')
+  configureDataDirForTest(() => directory)
+  const rpc = await import(new URL('../../bitcaster-cli/src/rpc.ts?hang', import.meta.url).href)
+  const spawnProcess = childProcess.spawn
+  // Keep the real daemon arguments for stop's identity checks, but never serve health.
+  const launch = mock.method(childProcess, 'spawn', (file: string, args: string[]) =>
+    spawnProcess(file, ['-e', 'process.stdin.resume()', '--', ...args]),
+  )
+  syncBuiltinESMExports()
+  t.after(() => {
+    launch.mock.calls[0]?.result?.kill()
+    launch.mock.restore()
+    syncBuiltinESMExports()
+    configureDataDirForTest(() => process.env.BITCASTER_DAEMON_HOME)
+  })
+  let clock = 0
+  const now = t.mock.method(Date, 'now', () => (clock += rpc.DAEMON_STARTUP_TIMEOUT_MS))
+  await assert.rejects(rpc.startDaemonProcess(), /timed out waiting for bitcaster-daemon to start/)
+  now.mock.restore()
+  const child = launch.mock.calls[0]!.result!
+  assert.equal(JSON.parse(await readFile(rpc.daemonPidPath(), 'utf8')).pid, child.pid)
+  assert.equal((await rpc.stopDaemon()).stopped, true)
+  await assert.rejects(stat(rpc.daemonPidPath()), { code: 'ENOENT' })
+})
+
+test('a child losing the run lock leaves the CLI waiting for the owner’s health', async (t) => {
+  const directory = await freshProfileDirectory('rpc-startup-busy')
+  configureDataDirForTest(() => directory)
+  t.after(() => configureDataDirForTest(() => process.env.BITCASTER_DAEMON_HOME))
+  const transport = installUnixRpcMock(t, 'ECONNREFUSED', DAEMON_RUN_LOCK_BUSY_EXIT_CODE)
+  const url = new URL('../../bitcaster-cli/src/rpc.ts', import.meta.url)
+  url.searchParams.set('fixture', 'startup-busy')
+  const rpc = await import(url.href)
+  const result = await rpc.callDaemon({ method: 'health' })
+  assert.equal(result.ok, true)
+  assert.equal(transport.spawns, 1)
+  assert.equal(transport.requests, 3)
+})
+
 test('startup cancellation surrounds token preflight and its deadline includes preflight time', async (t) => {
   const directory = await freshProfileDirectory('rpc-startup-boundary')
   await bootstrap(directory)
@@ -659,10 +722,11 @@ test('startup cancellation surrounds token preflight and its deadline includes p
   let clock = 1000
   const now = mock.method(Date, 'now', () => clock)
   t.after(() => now.mock.restore())
-  inspect = () => {
-    clock = 11001
-  }
   const expired = await load('preflight-consumes-deadline')
+  const deadline = clock + expired.DAEMON_STARTUP_TIMEOUT_MS
+  inspect = () => {
+    clock = deadline + 1
+  }
   await assert.rejects(expired.waitForDaemon(), /timed out waiting for bitcaster-daemon to start/)
   assert.equal(transport.requests, 0)
 })
@@ -773,7 +837,7 @@ test('a missing Activity display table is refused without schema repair', async 
 test('production schema manifest is pinned and excludes source-only recovery authority', () => {
   assert.equal(finalProfileSchemaManifestDigest(), FINAL_PROFILE_SCHEMA_MANIFEST_DIGEST)
   const manifest = getFinalProfileSchemaManifest()
-  assert.equal(FINAL_PROFILE_SCHEMA_VERSION, 17)
+  assert.equal(FINAL_PROFILE_SCHEMA_VERSION, 20)
   assert.equal(Object.isFrozen(manifest), true)
   assert.equal(Object.isFrozen(manifest.objects), true)
   const names = new Set(manifest.objects.map((object) => object.name))
@@ -796,6 +860,7 @@ test('production schema manifest is pinned and excludes source-only recovery aut
     'seed_recovery_jobs',
     'seed_recovery_keysets',
     'daemon_market_funding_heads',
+    'daemon_onchain_mint_quotes',
     'daemon_bolt11_mint_quotes',
     'daemon_activity_feed',
     'daemon_activity_feed_meta',
@@ -1721,7 +1786,7 @@ function missingFile(error: unknown): boolean {
   )
 }
 
-function installUnixRpcMock(t: TestContext, firstErrorCode?: string) {
+function installUnixRpcMock(t: TestContext, firstErrorCode?: string, childExitCode?: number) {
   const observed = { requests: 0, spawns: 0 }
   const request = mock.method(
     http,
@@ -1756,7 +1821,10 @@ function installUnixRpcMock(t: TestContext, firstErrorCode?: string) {
   )
   const spawn = mock.method(childProcess, 'spawn', () => {
     observed.spawns += 1
-    throw new Error('unexpected daemon autostart')
+    if (childExitCode === undefined) throw new Error('unexpected daemon autostart')
+    const child = Object.assign(new EventEmitter(), { unref() {} })
+    queueMicrotask(() => child.emit('exit', childExitCode, null))
+    return child
   })
   const globals = globalThis as Record<symbol, unknown>
   const symbol = Symbol.for('bitcaster.test.daemon-url')
@@ -1781,15 +1849,23 @@ test('exact v15 recovery jobs remain byte-identical and cannot enter the current
     database.exec(`PRAGMA foreign_keys=OFF;
       DROP TRIGGER profile_schema_marker_no_update;
       DROP TRIGGER profile_schema_marker_no_delete;
+      ALTER TABLE custody_operations DROP COLUMN melt_failure_answer;
+      ALTER TABLE custody_operations DROP COLUMN melt_outpoint;
+      ALTER TABLE custody_operations DROP COLUMN melt_pending_seen;
+      DROP TABLE daemon_onchain_mint_quotes;
+      DROP TABLE daemon_nut20_counters;
       DROP TRIGGER seed_recovery_jobs_no_rebind;
       DROP TRIGGER seed_recovery_keysets_no_rekey;
       DROP TABLE seed_recovery_keysets;
       DROP TABLE seed_recovery_jobs;
       DROP TABLE profile_schema_marker;
-      DROP TABLE daemon_ctf_range_preparations;`)
-    // Version 15 had the version 16 order journal; no upgrade starts from it.
+      DROP TABLE daemon_ctf_range_preparations;
+      DROP TABLE daemon_outgoing_cashu_transfers;`)
+    // Version 15 had the version 16 order journal and outgoing transfers; no upgrade starts from it.
     for (const statement of release5aProfileSchemaSql()) {
       if (
+        statement.startsWith('CREATE TABLE daemon_outgoing_cashu_transfers (') ||
+        / ON daemon_outgoing_cashu_transfers /.test(statement) ||
         statement.startsWith('CREATE TABLE daemon_ctf_range_preparations (') ||
         statement.startsWith('CREATE INDEX daemon_ctf_range_active_recovery_idx') ||
         statement.startsWith('CREATE UNIQUE INDEX daemon_ctf_range_active_client_order_idx')

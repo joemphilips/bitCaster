@@ -301,7 +301,7 @@ test('SDK freezes bytes including comment while refreshing authentication', asyn
     comment: {
       id: 'a'.repeat(64),
       pubkey: 'b'.repeat(64),
-      createdAt: 1234,
+      createdAt: Math.floor(Date.now() / 1000),
       kind: 1 as const,
       tags: [['r', 'https://app.example/markets/condition']],
       content: 'original signed content',

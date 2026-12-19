@@ -15,7 +15,8 @@ namespace BitCaster.MatchingEngine.Contracts.Tests.Json;
 /// </summary>
 public sealed class SubmitOrderRequestContractTests
 {
-    private static readonly string[] RequestProperties = ["comment", "settlementCapabilityAdmission", "walletId"];
+    private static readonly string[] RequestProperties =
+        ["comment", "nostrNote", "nostrNoteDeletion", "settlementCapabilityAdmission", "walletId"];
 
     private static readonly string[] AdmissionProperties =
         ["artifact", "clientOrderId", "marketId", "orderIntent", "stageIdempotencyKey"];
@@ -26,8 +27,9 @@ public sealed class SubmitOrderRequestContractTests
     /// A strict reader: every constructor parameter must be present, a non-nullable
     /// member must not be null, and an unknown member is refused
     /// (<c>additionalProperties: false</c>). It is stricter than the schema: the
-    /// generated constructor has no default for <c>walletId</c>, so this reader also
-    /// requires <c>walletId</c>, which the schema leaves optional. The tests send it.
+    /// generated constructor has no default for <c>walletId</c>, <c>nostrNote</c>, or
+    /// <c>nostrNoteDeletion</c>, so this reader also requires them, although the schema
+    /// leaves them optional. The tests send them.
     /// </summary>
     private static readonly JsonSerializerOptions SchemaOptions = new(JsonSerializerDefaults.Web)
     {
@@ -70,12 +72,12 @@ public sealed class SubmitOrderRequestContractTests
 
         var withoutAdmission = Assert.Throws<JsonException>(() =>
             JsonSerializer.Deserialize<SubmitOrderRequest>(
-                """{"comment":null,"walletId":null}""",
+                """{"comment":null,"nostrNote":null,"nostrNoteDeletion":null,"walletId":null}""",
                 SchemaOptions));
         Assert.Contains("'settlementCapabilityAdmission'", withoutAdmission.Message, StringComparison.Ordinal);
         var nullAdmission = Assert.Throws<JsonException>(() =>
             JsonSerializer.Deserialize<SubmitOrderRequest>(
-                """{"settlementCapabilityAdmission":null,"comment":null,"walletId":null}""",
+                """{"settlementCapabilityAdmission":null,"comment":null,"nostrNote":null,"nostrNoteDeletion":null,"walletId":null}""",
                 SchemaOptions));
         Assert.Contains("'settlementCapabilityAdmission'", nullAdmission.Message, StringComparison.Ordinal);
     }
@@ -85,6 +87,8 @@ public sealed class SubmitOrderRequestContractTests
     {
         var request = new SubmitOrderRequest(
             comment: null,
+            nostrNote: null,
+            nostrNoteDeletion: null,
             settlementCapabilityAdmission: new CreateSettlementCapabilityRequest(
                 artifact: [1, 2, 3],
                 clientOrderId: "client-order-1",

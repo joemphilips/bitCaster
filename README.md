@@ -137,12 +137,6 @@ For an old store, stop its writer and review an explicit `config init
 --existing-mint` import with the same signer and a complete configuration.
 Do not import old container-local SQLite files automatically.
 
-For CI, use both Compose files, set `MINT_IMAGE` to a reviewed immutable image,
-and use one unique project name for setup, startup, and cleanup. The CI override
-removes the local mint build. Obtain the reviewed image before running setup.
-Remove only that project's owned volume
-after the check. Do not run `down --volumes` against a developer's project.
-
 ### 5. CDK mint (standalone)
 
 ```bash

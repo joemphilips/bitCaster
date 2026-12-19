@@ -122,6 +122,21 @@ export const useHeldPositionCloseMarkerStore = create<HeldPositionCloseMarkerSta
   ),
 );
 
+function resultNoticeId(scopeId: string, conditionId: string) {
+  return `${conditionId}-position_result-${scopeId}`;
+}
+
+export function clearWonNotice(scopeId: string, conditionId: string) {
+  const id = resultNoticeId(scopeId, conditionId);
+  try {
+    useNotificationsStore.setState(({ items }) => ({
+      items: items.filter((n) => n.id !== id || n.kind !== "position_won"),
+    }));
+  } catch {
+    // Storage can be full. A bell update cannot invalidate a completed cash out.
+  }
+}
+
 interface HeldMarketFacts {
   title: string | null | undefined;
   state: string | null | undefined;
@@ -179,7 +194,7 @@ function reconcileHeldPositionCloses(
     byCondition.set(conditionId, {
       // The wallet is part of the ID, so a second wallet that holds the same
       // condition gets its own entry.
-      id: `${conditionId}-position_result-${scopeId}`,
+      id: resultNoticeId(scopeId, conditionId),
       kind,
       orderId: "",
       marketId,

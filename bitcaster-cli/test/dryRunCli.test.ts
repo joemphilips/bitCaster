@@ -1,3 +1,4 @@
+import { createAmountlessCashuPaymentRequest } from '@bitcaster-market/client-sdk/paymentRequest'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -41,6 +42,7 @@ const READ_DAEMON_METHODS = new Set([
   'wallet.portfolio',
   'wallet.assets',
   'wallet.backup.status',
+  'wallet.onchain.show',
   'wallet.invoice.show',
   'wallet.pay.status',
   'wallet.operations',
@@ -78,12 +80,12 @@ interface Request {
 
 interface Files {
   readonly token: string
+  readonly request: string
   readonly invoice: string
   readonly payQuote: string
   readonly scoreQuote: string
   readonly removalPreview: string
   readonly seed: string
-  readonly signerKey: string
   readonly exportTarget: string
 }
 
@@ -96,7 +98,7 @@ interface Fixture {
   close(): Promise<void>
 }
 
-async function fixture(): Promise<Fixture> {
+async function fixture(botFundingCapMsat?: string): Promise<Fixture> {
   const root = await mkdtemp(join(tmpdir(), 'bitcaster-cli-dry-run-'))
   const directory = join(root, 'datadir')
   const logPath = join(root, 'requests.log')
@@ -132,6 +134,7 @@ async function fixture(): Promise<Fixture> {
         ...process.env,
         NODE_NO_WARNINGS: '1',
         BITCASTER_TEST_FETCH_LOG: logPath,
+        BITCASTER_TEST_FUNDING_CAP: botFundingCapMsat,
       }
       delete env.BITCASTER_TEST_DAEMON_URL
       if (daemon === 'mock') env.BITCASTER_TEST_DAEMON_URL = 'http://daemon.test'
@@ -188,6 +191,15 @@ async function writeInputFiles(root: string): Promise<Files> {
     return path
   }
   return {
+    request: await write(
+      'request.txt',
+      createAmountlessCashuPaymentRequest({
+        id: 'test',
+        mintUrl: MINT_URL,
+        nprofile:
+          'nprofile1qy28wumn8ghj7un9d3shjtnyv9kh2uewd9hsz9mhwden5te0wfjkccte9curxven9eehqctrv5hszrthwden5te0dehhxtnvdakqqgydaqy7curk439ykptkysv7udhdhu68sucm295akqefdehkf0d495cwunl5',
+      }).encoded,
+    ),
     token: await write('token.cashu', `${TOKEN_TEXT}\n`),
     invoice: await write('invoice.txt', 'lnbc10n1pexampleinvoice\n'),
     payQuote: await write(
@@ -235,7 +247,6 @@ async function writeInputFiles(root: string): Promise<Files> {
       JSON.stringify({ ok: true, result: { version: 1, targets: [{}], batchDigest: RECORD_ID } }),
     ),
     seed: await write('wallet-seed.hex', `${SEED_HEX}\n`),
-    signerKey: await write('nostr-key.txt', `${SIGNER_KEY_HEX}\n`),
     exportTarget: join(root, 'exported-nsec.txt'),
   }
 }
@@ -344,9 +355,20 @@ const SUPPORTED: Record<string, { args: Args; method: string }> = {
     args: () => ['market', 'close', '--condition-id', CONDITION, '--outcome', 'Yes'],
     method: 'market.attest',
   },
-  'market liked': { args: () => ['market', 'liked'], method: 'market.liked' },
   'market like': { args: () => ['market', 'like', CONDITION], method: 'market.like' },
   'market unlike': { args: () => ['market', 'unlike', CONDITION], method: 'market.unlike' },
+  'account settings set': {
+    args: () => ['account', 'settings', 'set', 'autoBookmark', 'off'],
+    method: 'account.settings.set',
+  },
+  'account follow': {
+    args: () => ['account', 'follow', '02'.repeat(32)],
+    method: 'account.follow',
+  },
+  'account unfollow': {
+    args: () => ['account', 'unfollow', '02'.repeat(32)],
+    method: 'account.unfollow',
+  },
   'mint add': { args: () => ['mint', 'add', 'https://mint2.example'], method: 'mint.add' },
   'mint select': { args: () => ['mint', 'select', MINT_URL], method: 'mint.select' },
   'mint remove': { args: () => ['mint', 'remove', MINT_URL], method: 'mint.remove' },
@@ -354,6 +376,19 @@ const SUPPORTED: Record<string, { args: Args; method: string }> = {
   'relay remove': {
     args: () => ['relay', 'remove', 'wss://relay2.example'],
     method: 'relay.remove',
+  },
+  'wallet request pay': {
+    args: (files) => [
+      'wallet',
+      'request',
+      'pay',
+      '--request-file',
+      files.request,
+      '--amount-sats',
+      '1',
+      '--confirm',
+    ],
+    method: 'wallet.send',
   },
   'wallet request create': {
     args: () => ['wallet', 'request', 'create'],
@@ -384,6 +419,18 @@ const SUPPORTED: Record<string, { args: Args; method: string }> = {
   'wallet backup delete': {
     args: (files) => ['wallet', 'backup', 'delete', '--wallet-seed-hex-file', files.seed],
     method: 'wallet.backup.delete',
+  },
+  'wallet onchain withdraw': {
+    args: () => ['wallet', 'onchain', 'withdraw', '--address', 'destination', '--amount', '25'],
+    method: 'wallet.onchain.quote',
+  },
+  'wallet onchain deposit': {
+    args: () => ['wallet', 'onchain', 'deposit', '--amount', '25'],
+    method: 'wallet.onchain.deposit',
+  },
+  'wallet onchain recover': {
+    args: () => ['wallet', 'onchain', 'recover', '--quote', 'id'],
+    method: 'wallet.onchain.recover',
   },
   'wallet invoice create': {
     args: () => ['wallet', 'invoice', 'create', '--amount-msat', '1000'],
@@ -495,21 +542,6 @@ const SUPPORTED: Record<string, { args: Args; method: string }> = {
     args: () => ['signer', 'connect', '--expected-revision', '0'],
     method: 'signer.connect',
   },
-  'signer import': {
-    args: (files) => [
-      'signer',
-      'import',
-      '--key-file',
-      files.signerKey,
-      '--expected-revision',
-      '0',
-    ],
-    method: 'signer.import',
-  },
-  'signer generate': {
-    args: () => ['signer', 'generate', '--expected-revision', '0'],
-    method: 'signer.generate',
-  },
   'signer export': {
     args: (files) => ['signer', 'export', '--output-file', files.exportTarget],
     method: 'signer.export',
@@ -535,6 +567,10 @@ const READ_ONLY: Record<string, Args> = {
   'market oracle-backup-list': () => ['market', 'oracle-backup-list'],
   'market oracle-backup-status': () => ['market', 'oracle-backup-status'],
   'market resolution-status': () => ['market', 'resolution-status', CONDITION],
+  'market liked': () => ['market', 'liked'],
+  'account settings': () => ['account', 'settings'],
+  'account follows': () => ['account', 'follows'],
+  'account notices': () => ['account', 'notices'],
   'mint info': () => ['mint', 'info'],
   'mint list': () => ['mint', 'list'],
   'relay list': () => ['relay', 'list'],
@@ -543,6 +579,7 @@ const READ_ONLY: Record<string, Args> = {
   'wallet portfolio': () => ['wallet', 'portfolio'],
   'wallet assets': () => ['wallet', 'assets'],
   'wallet backup status': () => ['wallet', 'backup', 'status'],
+  'wallet onchain show': () => ['wallet', 'onchain', 'show', RECORD_ID],
   'wallet invoice show': () => ['wallet', 'invoice', 'show', RECORD_ID],
   'wallet pay status': () => ['wallet', 'pay', 'status', `wallet-melt:${RECORD_ID}`],
   'wallet operations': () => ['wallet', 'operations'],
@@ -629,8 +666,139 @@ test('every declared command has one dry-run case of its mode', () => {
   assert.deepEqual(Object.keys(REFUSED).sort(), declaredWithMode('refused'))
 })
 
-test('every supported command previews with no network, daemon, relay, or saved-state change', async () => {
-  await forEachCase(Object.keys(SUPPORTED), async (path, f) => {
+test('wallet send 25 50 fails before any daemon request or state change', async () => {
+  const f = await fixture()
+  try {
+    const before = await f.snapshot()
+    const result = await f.run(['wallet', 'send', '25', '50'])
+    assert.deepEqual(await f.requests(), [])
+    assert.deepEqual(await f.snapshot(), before)
+    assert.equal(result.code, 2)
+    assert.match(result.stderr, /too many arguments for 'send'/)
+  } finally {
+    await f.close()
+  }
+})
+
+test('every funds command refuses excess positional arguments', async () => {
+  const funds = [
+    'market fund begin',
+    'market fund resume',
+    'market create',
+    'market creation-resume',
+    'wallet request pay',
+    'wallet request create',
+    'wallet request status',
+    'wallet request recover',
+    'wallet request list',
+    'wallet request watch',
+    'wallet onchain withdraw',
+    'wallet onchain deposit',
+    'wallet onchain recover',
+    'wallet invoice create',
+    'wallet invoice hide',
+    'wallet invoice replace',
+    'wallet pay quote',
+    'wallet pay execute',
+    'wallet receive',
+    'wallet recover-seed',
+    'wallet send',
+    'wallet reclaim',
+    'wallet split',
+    'wallet consolidate',
+    'wallet retire-condition',
+    'wallet claim',
+    'wallet remove-preview',
+    'wallet remove',
+    'wallet recover',
+    'score quote',
+    'score buy',
+    'order submit',
+    'order cancel',
+    'order retry',
+  ]
+  // Require an explicit classification for each new command that can change state.
+  const other = [
+    'market watch',
+    'market chat send',
+    'market chat hide',
+    'market chat pin',
+    'market chat unpin',
+    'market chat mute',
+    'market chat unmute',
+    'market oracle-backup-restore',
+    'market oracle-backup-retry',
+    'market announcement-republish',
+    'market close',
+    'market like',
+    'market unlike',
+    'account settings set',
+    'account follow',
+    'account unfollow',
+    'mint add',
+    'mint select',
+    'mint remove',
+    'relay add',
+    'relay remove',
+    'wallet activity',
+    'wallet activity-sync',
+    'wallet watch',
+    'wallet backup delete',
+    'daemon config',
+    'config set',
+    'signer profile',
+    'signer disconnect',
+    'signer connect',
+    'signer export',
+  ]
+  assert.deepEqual([...funds, ...other].sort(), declaredWithMode('supported'))
+  await forEachCase(funds, async (path, f) => {
+    const result = await f.run(['--dry-run', ...SUPPORTED[path]!.args(f.files), '50'])
+    assert.equal(result.code, 2)
+    assert.match(result.stderr, /too many arguments/)
+  })
+})
+
+test('wallet positions shows the result and supports local holdings only', async () => {
+  const f = await fixture()
+  try {
+    const read = async (...args: string[]) =>
+      JSON.parse((await f.run(['wallet', 'positions', ...args])).stdout).result.positions[0].market
+    assert.deepEqual(await read(), { closed: true, result: 'winner', claimableAmountMsat: 2 })
+    assert.equal(await read('--offline'), null)
+  } finally {
+    await f.close()
+  }
+})
+
+test('wallet consolidate dry run reads only plans and shows amounts for one market or all', async () => {
+  const f = await fixture()
+  try {
+    const before = await f.snapshot()
+    for (const target of [MARKET, '--all']) {
+      const run = await f.run(['wallet', 'consolidate', target, '--strategy', 'merge', '--dry-run'])
+      assert.equal(run.code, 0, run.stderr)
+      assert.deepEqual(JSON.parse(run.stdout), {
+        dryRun: true,
+        method: 'wallet.consolidateMarket',
+        params: { marketId: target === MARKET ? MARKET : 'cond-Yes', type: 't1' },
+        ok: true,
+        result: { status: 'planned', convertFeeMsat: 1, collateralReturnedMsat: 12 },
+      })
+    }
+    assert.deepEqual(
+      (await f.requests()).map((r) => r.method),
+      ['wallet.consolidatePreview', 'wallet.consolidateAllPreview'],
+    )
+    assert.deepEqual(await f.snapshot(), before)
+  } finally {
+    await f.close()
+  }
+})
+
+test('other supported commands preview with no network, daemon, relay, or saved-state change', async () => {
+  const other = Object.keys(SUPPORTED).filter((path) => path !== 'wallet consolidate')
+  await forEachCase(other, async (path, f) => {
     const { args, method } = SUPPORTED[path]!
     const before = await f.snapshot()
     const result = await f.run(['--dry-run', ...args(f.files)])
@@ -673,7 +841,11 @@ test('every refused command stops with exit code 2 before any action', async () 
     const before = await f.snapshot()
     const result = await f.run(['--dry-run', ...REFUSED[path]!(f.files)])
     assert.equal(result.code, 2, result.stdout + result.stderr)
-    assert.equal(result.stdout, '')
+    assert.deepEqual(JSON.parse(result.stdout), {
+      ok: false,
+      code: 'cli-usage',
+      error: result.stderr.trim(),
+    })
     assert.equal(
       result.stderr,
       `bitcaster-cli ${path} refuses --dry-run. It cannot show its effect without acting. Nothing was changed.\n`,
@@ -710,15 +882,34 @@ test('market fund begin --dry-run prints the funding request and makes no RPC or
   }
 })
 
-test('without --dry-run, market fund begin quotes, reads the head, and pays', async () => {
+test('market fund begin refuses above the published cap before any wallet RPC', async () => {
+  const f = await fixture('7999')
+  try {
+    const result = await f.run(fundBeginArgs)
+    assert.equal(result.code, 1)
+    const refusal = JSON.parse(result.stdout)
+    assert.equal(refusal.code, 'market-funding-refused')
+    assert.match(refusal.error, /funding cap.*7999 msat/)
+    assert.deepEqual(await f.requests(), [
+      {
+        url: `${ENGINE_URL}/api/v1/markets/query?state=All&ids=${CONDITION}&page_size=1`,
+        httpMethod: 'GET',
+      },
+    ])
+  } finally {
+    await f.close()
+  }
+})
+
+test('without --dry-run, market fund begin quotes, reads the head, and pays despite a failed cap read', async () => {
   const f = await fixture()
   try {
     const result = await f.run(fundBeginArgs)
     assert.equal(result.code, 0, result.stderr)
     assert.equal(JSON.parse(result.stdout).result.delivery.state, 'credited')
     assert.deepEqual(
-      (await f.requests()).map((request) => request.method),
-      ['market.funding.quote', 'market.funding.head', 'market.fund'],
+      (await f.requests()).map((request) => request.method ?? request.httpMethod),
+      ['GET', 'market.funding.quote', 'market.funding.head', 'market.fund'],
     )
   } finally {
     await f.close()
@@ -757,11 +948,15 @@ test('an unread --dry-run token stops with exit code 2 before any action', async
     ]) {
       const result = await f.run(args)
       assert.equal(result.code, 2, `${args.join(' ')}: ${result.stdout}${result.stderr}`)
-      assert.equal(
-        result.stderr,
-        'bitcaster-cli did not read --dry-run as an option. Put --dry-run before any "--" and give it no value. Nothing was changed.\n',
-      )
+      assert.match(result.stderr, /too many arguments/)
     }
+    // Commands that accept extra arguments still need the preAction guard.
+    const unread = await f.run(['wallet', 'balance', '--', '--dry-run'])
+    assert.equal(unread.code, 2)
+    assert.equal(
+      unread.stderr,
+      'bitcaster-cli did not read --dry-run as an option. Put --dry-run before any "--" and give it no value. Nothing was changed.\n',
+    )
     // The option parser rejects a value before any action.
     for (const args of [
       ['--dry-run=false', 'order', 'cancel', MARKET, 'order-1'],
@@ -769,7 +964,7 @@ test('an unread --dry-run token stops with exit code 2 before any action', async
     ]) {
       const result = await f.run(args)
       assert.equal(result.code, 2, `${args.join(' ')}: ${result.stdout}${result.stderr}`)
-      assert.match(result.stdout, /unknown option '--dry-run=false'/)
+      assert.match(result.stderr, /unknown option '--dry-run=false'/)
     }
     assert.deepEqual(await f.requests(), [])
     assert.deepEqual(await f.snapshot(), before)
@@ -784,7 +979,7 @@ test('a read-only command with --dry-run does not start the daemon', async () =>
     const before = await f.snapshot()
     const result = await f.run(['--dry-run', 'health'], { daemon: 'none' })
     assert.equal(result.code, 1, result.stdout)
-    const failure = JSON.parse(result.stderr) as { ok: boolean; error: string; hint: string }
+    const failure = JSON.parse(result.stdout) as { ok: boolean; error: string; hint: string }
     assert.equal(failure.ok, false)
     assert.match(failure.error, /^daemon not reachable at /)
     assert.match(failure.hint, /--dry-run does not start bitcaster-daemon/)

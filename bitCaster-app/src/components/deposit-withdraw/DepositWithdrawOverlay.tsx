@@ -6,6 +6,7 @@ import { DepositWithdraw } from "./DepositWithdraw";
 import { InvoiceDisplay } from "./InvoiceDisplay";
 import { TokenDisplay } from "./TokenDisplay";
 import { MeltConfirmation } from "./MeltConfirmation";
+import { OnchainMeltConfirmation } from "./OnchainMeltConfirmation";
 import { QrScannerView } from "./QrScanner";
 import { PaymentRequestDisplay } from "./PaymentRequestDisplay";
 import { SuccessView } from "./SuccessView";
@@ -21,7 +22,11 @@ interface DepositWithdrawOverlayProps {
 export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlayProps) {
   const { t } = useTranslation();
   const state = useDepositWithdrawState(mode, onClose);
-  const canDismiss = state.currentView !== "melt-confirm" || !state.meltIsPaying;
+  // A melt request in flight keeps the dialog open.
+  const canDismiss =
+    (state.currentView !== "melt-confirm" || !state.meltIsPaying) &&
+    !(state.requestPayment && state.isLoading) &&
+    state.onchainWithdrawal?.paying !== true;
   const dialog = (children: (dismiss: () => void) => ReactNode) => (
     <NativeDialog
       ariaLabel={mode === "deposit" ? t("deposit.title") : t("deposit.withdrawal")}
@@ -32,7 +37,17 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
     </NativeDialog>
   );
 
-  const fixedErrorBanner = state.error ? (
+  const waitMessage = state.walletWait ? (
+    <div
+      role="status"
+      className="rounded-xl bg-slate-800 px-4 py-2 text-center text-sm text-slate-100"
+    >
+      {t(state.walletWait.key)}
+    </div>
+  ) : null;
+  const fixedErrorBanner = waitMessage ? (
+    <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[80] max-w-sm">{waitMessage}</div>
+  ) : state.error ? (
     <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[80] bg-red-900/90 border border-red-700 text-red-200 text-sm px-4 py-2 rounded-xl max-w-sm text-center">
       {state.error}
     </div>
@@ -120,6 +135,17 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
     ));
   }
 
+  const onchainConfirmation =
+    state.currentView === "pay-lightning" ? (state.onchainWithdrawal?.confirmation ?? null) : null;
+  if (onchainConfirmation !== null) {
+    return dialog((dismiss) => (
+      <>
+        {fixedErrorBanner}
+        <OnchainMeltConfirmation confirmation={onchainConfirmation} onClose={dismiss} />
+      </>
+    ));
+  }
+
   const meltQuote = state.meltQuote;
   if (state.currentView === "melt-confirm" && meltQuote) {
     return dialog((dismiss) => (
@@ -127,12 +153,14 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
         {fixedErrorBanner}
         <MeltConfirmation
           amountSats={amountToNumber(meltQuote.amount) / 1_000}
+          inputFeeMsat={meltQuote.inputFeeMsat}
           feeSats={amountToNumber(meltQuote.fee_reserve) / 1_000}
           invoice={state.meltInvoice ?? state.lightningInput}
           isPaying={state.meltIsPaying}
           pending={state.meltPending}
           onConfirm={state.onConfirmMelt}
           onClose={dismiss}
+          onUseOnchain={state.onUseOnchain ?? undefined}
         />
       </>
     ));
@@ -143,20 +171,24 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
       <DepositWithdraw
         mode={state.mode}
         currentView={state.currentView as Parameters<typeof DepositWithdraw>[0]["currentView"]}
-        statusMessage={statusMessage}
+        statusMessage={waitMessage ?? statusMessage}
         mints={state.mints}
         selectedMintId={state.selectedMintId}
         amountSats={state.amountSats}
         amountLabel={state.amountLabel}
         depositAmountError={state.depositAmountError}
+        onchainDeposit={state.onchainDeposit}
         lightningInput={state.lightningInput}
+        lightningDestinationError={state.lightningDestinationError}
         lightningAddress={state.lightningAddress}
         withdrawalInvoiceError={state.withdrawalInvoiceError}
+        onchainWithdrawal={state.onchainWithdrawal}
         isLoading={state.isLoading}
         onSelectMethod={state.onSelectMethod}
         onNumpadPress={state.onNumpadPress}
         onMintChange={state.onMintChange}
         onCreateInvoice={state.onCreateInvoice}
+        requestPayment={state.requestPayment}
         onSendEcash={state.onSendEcash}
         onReclaimEcash={state.onReclaimEcash}
         hasPendingBearerReclaim={
@@ -176,6 +208,7 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
         onRequest={state.onRequest}
         onScanQR={state.onScanQR}
         onLightningInputChange={state.onLightningInputChange}
+        onLightningInputBlur={state.onLightningInputBlur}
         onContinueLightning={state.onContinueLightning}
         onRequestAddressInvoice={state.onRequestAddressInvoice}
         onBack={state.onBack}

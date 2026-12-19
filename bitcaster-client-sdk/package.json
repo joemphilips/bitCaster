@@ -120,10 +120,6 @@
       "types": "./dist/marketCatalogueBatches.d.ts",
       "import": "./dist/marketCatalogueBatches.js"
     },
-    "./bookmarks": {
-      "types": "./dist/bookmarks.d.ts",
-      "import": "./dist/bookmarks.js"
-    },
     "./nip17PaymentRequest": {
       "types": "./dist/nip17PaymentRequest.d.ts",
       "import": "./dist/nip17PaymentRequest.js"
@@ -275,6 +271,22 @@
     "./durableBolt11MintQuote": {
       "types": "./dist/durableBolt11MintQuote.d.ts",
       "import": "./dist/durableBolt11MintQuote.js"
+    },
+    "./durableOnchainMintQuote": {
+      "types": "./dist/durableOnchainMintQuote.d.ts",
+      "import": "./dist/durableOnchainMintQuote.js"
+    },
+    "./nut20QuoteKey": {
+      "types": "./dist/nut20QuoteKey.d.ts",
+      "import": "./dist/nut20QuoteKey.js"
+    },
+    "./onchainDeposit": {
+      "types": "./dist/onchainDeposit.d.ts",
+      "import": "./dist/onchainDeposit.js"
+    },
+    "./onchainWithdrawalInput": {
+      "types": "./dist/onchainWithdrawalInput.d.ts",
+      "import": "./dist/onchainWithdrawalInput.js"
     },
     "./durableWalletMelt": {
       "types": "./dist/durableWalletMelt.d.ts",
@@ -448,6 +460,14 @@
       "types": "./dist/recoveryIndexRestore.d.ts",
       "import": "./dist/recoveryIndexRestore.js"
     },
+    "./passkeyVault": {
+      "types": "./dist/passkeyVault.d.ts",
+      "import": "./dist/passkeyVault.js"
+    },
+    "./passkeyVaultStore": {
+      "types": "./dist/passkeyVaultStore.d.ts",
+      "import": "./dist/passkeyVaultStore.js"
+    },
     "./proofUnit": {
       "types": "./dist/proofUnit.d.ts",
       "import": "./dist/proofUnit.js"
@@ -480,9 +500,17 @@
       "types": "./dist/tradeComment.d.ts",
       "import": "./dist/tradeComment.js"
     },
+    "./tradeNote": {
+      "types": "./dist/tradeNote.d.ts",
+      "import": "./dist/tradeNote.js"
+    },
     "./marketChat": {
       "types": "./dist/marketChat.d.ts",
       "import": "./dist/marketChat.js"
+    },
+    "./accountData": {
+      "types": "./dist/accountData.d.ts",
+      "import": "./dist/accountData.js"
     },
     "./tradingClient": {
       "types": "./dist/tradingClient.d.ts",
@@ -545,6 +573,7 @@
     "registry": "https://registry.npmjs.org/"
   },
   "dependencies": {
+    "@scure/bip32": "2.4.0",
     "@scure/bip39": "2.4.0",
     "@cashu/cashu-ts": "file:../cashu-ts",
     "@ngraveio/bc-ur": "1.1.13",

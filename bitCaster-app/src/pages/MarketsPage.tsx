@@ -33,39 +33,43 @@ export function MarketsPage() {
   // Sort dimension is hoisted into the engine query (`?sort=`); the page now
   // owns only the active selection, not the client-side ordering.
   const [sort, setSort] = useState<MarketSort>(DEFAULT_MARKET_SORT);
-  const requestGeneration = useRef(0);
+  const request = useRef<AbortController | null>(null);
 
   const loadMarkets = useCallback(() => {
-    const generation = ++requestGeneration.current;
+    request.current?.abort();
+    request.current = new AbortController();
+    const { signal } = request.current;
     setLoading(true);
     setError(null);
     setNextCursor(null);
     setLoadingMore(false);
     const tags = selectedTags.length > 0 ? selectedTags : undefined;
     getMarkets({
+      signal,
       sort,
       tags,
       search: searchQuery || undefined,
       state: filter.includeClosed ? "All" : "Open",
     })
       .then((result) => {
-        if (generation !== requestGeneration.current) return;
+        if (signal.aborted) return;
         setMarkets(result.markets);
         setNextCursor(result.nextCursor);
         setLastSuccessfulRefreshAt(result.lastSuccessfulRefreshAt ?? null);
       })
       .catch(() => {
-        if (generation !== requestGeneration.current) return;
+        if (signal.aborted) return;
         setError("market.catalogueLoadFailed");
       })
       .finally(() => {
-        if (generation !== requestGeneration.current) return;
+        if (signal.aborted) return;
         setLoading(false);
       });
   }, [sort, selectedTags, searchQuery, filter.includeClosed]);
 
   useEffect(() => {
     loadMarkets();
+    return () => request.current?.abort();
   }, [loadMarkets]);
 
   const derivedCategoryTags = useMemo<CategoryTag[]>(() => {
@@ -149,11 +153,12 @@ export function MarketsPage() {
   );
 
   const handleLoadMore = useCallback(() => {
-    if (!nextCursor || loadingMore) return;
-    const generation = requestGeneration.current;
+    const signal = request.current?.signal;
+    if (!nextCursor || loadingMore || !signal || signal.aborted) return;
     setLoadingMore(true);
     const tags = selectedTags.length > 0 ? selectedTags : undefined;
     getMarkets({
+      signal,
       sort,
       tags,
       search: searchQuery || undefined,
@@ -161,17 +166,16 @@ export function MarketsPage() {
       cursor: nextCursor,
     })
       .then((result) => {
-        if (generation !== requestGeneration.current) return;
+        if (signal.aborted) return;
         setMarkets((prev) => [...prev, ...result.markets]);
         setNextCursor(result.nextCursor);
       })
       .catch(() => {
-        if (generation !== requestGeneration.current) return;
         // Pagination failure is non-fatal — leave the existing list in place
         // and surface nothing rather than blow up the page.
       })
       .finally(() => {
-        if (generation !== requestGeneration.current) return;
+        if (signal.aborted) return;
         setLoadingMore(false);
       });
   }, [nextCursor, loadingMore, sort, selectedTags, searchQuery, filter.includeClosed]);

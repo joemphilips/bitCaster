@@ -21,6 +21,7 @@ import { BrowserWalletCounterDexieStore } from "@/stores/browser-wallet-counter-
 import { browserWalletDatabaseName } from "../browserWalletProfile";
 import { browserWalletScope } from "../browserCtfRangeOrderSource";
 import { useActivityLogStore } from "@/stores/activity-log";
+import { removalWorkCheck } from "@/test/seedHandoff";
 
 const mocks = vi.hoisted(() => {
   const wallet = {
@@ -277,8 +278,21 @@ describe("browser durable BOLT11 mint quote coordinator", () => {
     await expect(
       createBrowserDurableBolt11MintQuote({ amount: 100, mintUrl: MINT_URL, unit: UNIT }),
     ).rejects.toMatchObject({ code: "recovery_incomplete" });
+    expect(mocks.wallet.createMintQuote).not.toHaveBeenCalled();
     expect(await quoteFacts()).toEqual(before);
     expect(mocks.privateFactory).not.toHaveBeenCalled();
+  });
+
+  it("requests a quote only after recovery of the selected keyset completes", async () => {
+    const { walletCounterAssociations } = mocks.context().database as BitcasterDB;
+    const key: [string, string, typeof UNIT, string] = [SCOPE, MINT_URL, UNIT, KEYSET_ID];
+    await walletCounterAssociations.update(key, { recoveryComplete: false });
+    const create = () => createBrowserDurableBolt11MintQuote({ amount: 100, unit: UNIT });
+    await expect(create()).rejects.toMatchObject({ code: "recovery_incomplete" });
+    expect(mocks.wallet.createMintQuote).not.toHaveBeenCalled();
+    await walletCounterAssociations.update(key, { recoveryComplete: true });
+    await expect(create()).resolves.toMatchObject({ invoiceRequest: "lnbc1invoice" });
+    expect(mocks.wallet.createMintQuote).toHaveBeenCalledOnce();
   });
 
   it.each(["quote", "journal"])(
@@ -575,6 +589,28 @@ describe("browser durable BOLT11 mint quote coordinator", () => {
     expect(lockedChecks.at(-1)).toBe(true);
     expect(mocks.wallet.completeMint).not.toHaveBeenCalled();
     expect(useActivityLogStore.getState().items).toEqual([]);
+  });
+
+  it("lets the account removal go after an unpaid quote ends, and keeps it while the quote is pending", async () => {
+    // The default fixture quote expired at Unix time 50, long before the 24 h grace.
+    const created = await createBrowserDurableBolt11MintQuote({
+      amount: 100,
+      mintUrl: MINT_URL,
+      unit: UNIT,
+    });
+    const database = mocks.context().database;
+    expect(await removalWorkCheck(database, SCOPE)).toBe("active-wallet-work");
+
+    await recoverBrowserDurableBolt11MintQuotesInPass({ passCutoffMs: 10 });
+    await recoverBrowserDurableBolt11MintQuotesInPass({ passCutoffMs: 11 });
+
+    const row = await database.mintQuotes.get([SCOPE, "bolt11", created.quote.quoteRecordId]);
+    expect(row?.recoveryState).toBe("completed");
+    // The ended quote keeps its operation prepared. The quote owns the decision.
+    expect((await getProofOperation(created.quote.walletMintOperationId, database))?.state).toBe(
+      "prepared",
+    );
+    expect(await removalWorkCheck(database, SCOPE)).toBe("passed");
   });
 
   it("mints an expired quote whose check under the lock reports PAID", async () => {

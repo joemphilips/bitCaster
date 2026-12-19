@@ -2,6 +2,8 @@ import { renderHook, act } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { useDepositWithdrawState } from "../useDepositWithdrawState";
 import { useWalletStore } from "@/stores/wallet";
+import { BrowserWalletCounterError } from "@/stores/browser-wallet-counter-db";
+import { installTestLockManager } from "@/test/webLocks";
 import { useActivityLogStore } from "@/stores/activity-log";
 import { usePaymentRequestInbox } from "@/stores/paymentRequestInbox";
 import { useToastStore } from "@/stores/toast";
@@ -10,7 +12,22 @@ import {
   browserWalletIdFromMnemonic,
   setActiveBrowserWalletProfile,
 } from "@/lib/browserWalletProfile";
-import { MintOperationError, NetworkError } from "@cashu/cashu-ts";
+import {
+  encodeNip17PaymentRequestNprofile,
+  decryptNip17PaymentRequestMessage,
+} from "@bitcaster/client-sdk/nip17PaymentRequest";
+import {
+  createAmountlessCashuPaymentRequest,
+  derivePaymentRequestReceiveKeyPair,
+} from "@bitcaster/client-sdk/paymentRequest";
+import { WalletUserError } from "@/lib/walletOperationError";
+import {
+  Amount,
+  getEncodedTokenV4,
+  PaymentRequest,
+  MintOperationError,
+  NetworkError,
+} from "@cashu/cashu-ts";
 import type { MintPaymentLimits } from "@bitcaster/client-sdk/mintPaymentLimits";
 import {
   DurableWalletMeltForeignQuoteError,
@@ -54,6 +71,7 @@ vi.mock("@/lib/browserDurableBolt11MintQuote", () => ({
 }));
 
 vi.mock("@/lib/walletOps", () => ({
+  isLocalDevelopmentOrigin: () => true,
   ingressReceiveCashuToken: vi.fn().mockResolvedValue({
     added: false,
     mintUrl: "http://localhost:8085",
@@ -76,6 +94,8 @@ const forgetBrowserMintPaymentLimits = vi.fn();
 vi.mock("@/lib/mintPaymentLimits", () => ({
   readBrowserMintPaymentLimits: (...args: unknown[]) => readBrowserMintPaymentLimits(...args),
   forgetBrowserMintPaymentLimits: (...args: unknown[]) => forgetBrowserMintPaymentLimits(...args),
+  // These mints have no on-chain deposit.
+  readBrowserOnchainDepositSettings: async () => null,
 }));
 
 // The SDK maps a full durable transfer. These tests use a reduced transfer.
@@ -131,7 +151,11 @@ vi.mock("@/lib/nip17", () => ({
   subscribeNip17DMs: vi.fn().mockReturnValue(() => {}),
 }));
 
+let locks: ReturnType<typeof installTestLockManager>;
+
 beforeEach(() => {
+  // A deposit creates the local wallet under the secret writer lock.
+  locks = installTestLockManager();
   // Limits that never load leave the mint to enforce them, as in production.
   readBrowserMintPaymentLimits.mockReset();
   readBrowserMintPaymentLimits.mockReturnValue(new Promise(() => undefined));
@@ -161,6 +185,10 @@ beforeEach(() => {
   });
   setActiveBrowserWalletProfile(useWalletStore.getState().mnemonic);
   useToastStore.setState({ toasts: [] });
+});
+
+afterEach(() => {
+  locks.restore();
 });
 
 describe("useDepositWithdrawState", () => {
@@ -419,6 +447,21 @@ describe("useDepositWithdrawState", () => {
   });
 
   describe("onCreateInvoice — durable BOLT11 authority", () => {
+    it("shows incomplete recovery without a failed invoice or automatic retry", async () => {
+      createBrowserDurableBolt11MintQuote.mockRejectedValueOnce(
+        new BrowserWalletCounterError("recovery_incomplete", "counter not ready"),
+      );
+      const { result } = renderHook(() => useDepositWithdrawState("deposit", vi.fn()));
+      act(() => result.current.onSelectMethod("lightning"));
+      act(() => result.current.onNumpadPress("1"));
+      await act(async () => result.current.onCreateInvoice());
+      expect(result.current.walletWait?.kind).toBe("recovery");
+      expect(result.current.error).toBeNull();
+      expect(result.current.invoiceStatus).toBe("pending");
+      expect(createBrowserDurableBolt11MintQuote).toHaveBeenCalledOnce();
+      expect(subscribeActiveBrowserDurableBolt11MintQuote).not.toHaveBeenCalled();
+    });
+
     it("sets an invoice only after the coordinator commits it and suppresses rapid double-fire", async () => {
       let resolveQuote: (value: ReturnType<typeof durableQuote>) => void;
       createBrowserDurableBolt11MintQuote.mockImplementationOnce(
@@ -680,6 +723,11 @@ describe("useDepositWithdrawState", () => {
   });
 
   describe("onLightningInputChange", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    });
+
     it("updates lightningInput for non-invoice text", async () => {
       const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
       await act(async () => {
@@ -706,44 +754,255 @@ describe("useDepositWithdrawState", () => {
       expect(result.current.currentView).toBe("pay-lightning");
 
       vi.mocked(cashu.createMeltQuote).mockClear();
-      for (const prefix of ["l", "lnbc", "lnbc100n1p"]) {
+      for (const prefix of ["l", "lnbc", "lnbc100n1q"]) {
         await act(async () => result.current.onLightningInputChange(prefix));
       }
-      await act(async () => result.current.onLightningInputChange("LIGHTNING:LNBC100N1PEXAMPLE"));
+      await act(async () =>
+        result.current.onLightningInputChange(`LIGHTNING:${INVOICE_10_SAT.toUpperCase()}`),
+      );
       expect(cashu.createMeltQuote).not.toHaveBeenCalled();
       expect(result.current.error).toBeNull();
 
       await act(async () => result.current.onContinueLightning());
       expect(cashu.createMeltQuote).toHaveBeenCalledExactlyOnceWith(
-        "lnbc100n1pexample",
+        INVOICE_10_SAT,
         expect.any(String),
       );
       expect(result.current.currentView).toBe("melt-confirm");
-      expect(result.current.meltInvoice).toBe("lnbc100n1pexample");
+      expect(result.current.meltInvoice).toBe(INVOICE_10_SAT);
+    });
+
+    it("accepts every prefix of a typed invoice and its BIP21 URI without an error", () => {
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => result.current.onSelectMethod("lightning"));
+      const uri = `bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?lightning=${INVOICE_2000_SAT}`;
+      for (const text of [INVOICE_2000_SAT, uri]) {
+        for (let i = 1; i <= text.length; i++) {
+          act(() => result.current.onLightningInputChange(text.slice(0, i)));
+          expect(result.current.lightningDestinationError, `prefix length ${i}`).toBeNull();
+        }
+        act(() => result.current.onLightningInputBlur());
+        expect(result.current.lightningDestinationError).toBeNull();
+      }
     });
 
     it.each([
       [
+        "a BIP21 URI without Lightning",
         `bitcoin:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq?amount=0.1`,
         "On-chain payments are not supported. Use a Lightning invoice or address.",
+        "on leave",
       ],
-      ["hello", "Enter a Lightning invoice, Lightning address, or LNURL."],
-    ])("explains typed text that cannot be paid: %s", async (text, message) => {
+      [
+        "an invoice of another network",
+        SIGNET_INVOICE_10_SAT,
+        "This invoice is for another Bitcoin network.",
+        "while typing",
+      ],
+      [
+        "other text",
+        "hello",
+        "Enter a Lightning invoice, Lightning address, or LNURL.",
+        "on leave",
+      ],
+      ["an incomplete address", "alice@pay", "This is not a valid Lightning address.", "on leave"],
+      [
+        "a bad invoice checksum",
+        INVOICE_10_SAT.slice(0, -1) + (INVOICE_10_SAT.endsWith("q") ? "p" : "q"),
+        "This is not a valid Lightning invoice.",
+        "on leave",
+      ],
+      [
+        "an invalid bech32 character",
+        INVOICE_10_SAT.slice(0, 80) + "b",
+        "This is not a valid Lightning invoice.",
+        "while typing",
+      ],
+      [
+        "an incomplete invoice",
+        INVOICE_10_SAT.slice(0, -1),
+        "This is not a valid Lightning invoice.",
+        "on leave",
+      ],
+      [
+        "an invoice without a payment secret",
+        INVOICE_10_SAT_WITHOUT_SECRET,
+        "This is not a valid Lightning invoice.",
+        "on leave",
+      ],
+      [
+        "an amount that is not a whole msat",
+        INVOICE_FRACTIONAL_MSAT,
+        "This is not a valid Lightning invoice.",
+        "on leave",
+      ],
+      [
+        "an invoice in mixed case",
+        `LNBC100N${INVOICE_10_SAT.slice("lnbc100n".length)}`,
+        "This is not a valid Lightning invoice.",
+        "on leave",
+      ],
+      [
+        "a BIP21 URI with a required parameter",
+        `bitcoin:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq?req-pop=x&lightning=${INVOICE_10_SAT}`,
+        "Enter a Lightning invoice, Lightning address, or LNURL.",
+        "on leave",
+      ],
+    ])("explains typed text that cannot be paid: %s", async (_label, text, message, shown) => {
       const cashu = await import("@/lib/cashu");
       vi.mocked(cashu.createMeltQuote).mockClear();
       const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
       act(() => result.current.onSelectMethod("lightning"));
       await act(async () => result.current.onLightningInputChange(text));
-      await act(async () => result.current.onContinueLightning());
 
-      expect(result.current.error).toBe(message);
+      expect(result.current.lightningDestinationError).toBe(
+        shown === "while typing" ? message : null,
+      );
+      // A Continue tap shows the problem and does not proceed.
+      await act(async () => result.current.onContinueLightning());
+      expect(result.current.error).toBeNull();
+      expect(result.current.lightningDestinationError).toBe(message);
       expect(result.current.currentView).toBe("pay-lightning");
+      expect(cashu.createMeltQuote).not.toHaveBeenCalled();
+
+      // Typing again hides an error that the next keystroke can fix. Leaving the field shows it.
+      act(() => result.current.onLightningInputChange(`${text} `));
+      expect(result.current.lightningDestinationError).toBe(
+        shown === "while typing" ? message : null,
+      );
+      act(() => result.current.onLightningInputBlur());
+      expect(result.current.lightningDestinationError).toBe(message);
+      expect(cashu.createMeltQuote).not.toHaveBeenCalled();
+    });
+
+    it("shows no destination error for an empty field, also after the user leaves it", () => {
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => result.current.onSelectMethod("lightning"));
+      act(() => result.current.onLightningInputBlur());
+
+      expect(result.current.lightningDestinationError).toBeNull();
+      // Leaving the empty field does not make the next incomplete text an error.
+      act(() => result.current.onLightningInputChange("a"));
+      expect(result.current.lightningDestinationError).toBeNull();
+    });
+
+    it("removes the error as soon as the text is a destination, and after the field is cleared", () => {
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => result.current.onSelectMethod("lightning"));
+      act(() => result.current.onLightningInputChange("alice@pay"));
+      act(() => result.current.onLightningInputBlur());
+      expect(result.current.lightningDestinationError).toBe(
+        "This is not a valid Lightning address.",
+      );
+
+      act(() => result.current.onLightningInputChange("alice@pay.example"));
+      expect(result.current.lightningDestinationError).toBeNull();
+
+      act(() => result.current.onLightningInputChange("alice@pay."));
+      expect(result.current.lightningDestinationError).toBeNull();
+      act(() => result.current.onLightningInputBlur());
+      expect(result.current.lightningDestinationError).toBe(
+        "This is not a valid Lightning address.",
+      );
+      act(() => result.current.onLightningInputChange(""));
+      act(() => result.current.onLightningInputChange("b"));
+      expect(result.current.lightningDestinationError).toBeNull();
+    });
+
+    it("hides the error of a pasted destination while the user types over it", async () => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { readText: vi.fn().mockResolvedValue("alice@localhost") },
+      });
+      vi.stubGlobal("fetch", vi.fn<typeof fetch>());
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => result.current.onSelectMethod("lightning"));
+      await act(async () => result.current.onPaste());
+      expect(result.current.lightningDestinationError).toBe(
+        "This is not a valid Lightning address.",
+      );
+
+      act(() => result.current.onLightningInputChange("alice@localhos"));
+      expect(result.current.lightningDestinationError).toBeNull();
+      act(() => result.current.onLightningInputChange("alice@pay.examp"));
+      expect(result.current.lightningDestinationError).toBeNull();
+      act(() => result.current.onLightningInputBlur());
+      expect(result.current.lightningDestinationError).toBeNull();
+    });
+
+    it("accepts an invoice of the configured network", () => {
+      vi.stubEnv("VITE_BITCOIN_NETWORK", "signet");
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => result.current.onSelectMethod("lightning"));
+      act(() => result.current.onLightningInputChange(SIGNET_INVOICE_10_SAT));
+      expect(result.current.lightningDestinationError).toBeNull();
+
+      act(() => result.current.onLightningInputChange(INVOICE_10_SAT));
+      expect(result.current.lightningDestinationError).toBe(
+        "This invoice is for another Bitcoin network.",
+      );
+    });
+
+    it.each([
+      ["paste", "a local address", "alice@localhost", "This is not a valid Lightning address."],
+      [
+        "paste",
+        "an invoice of another network",
+        SIGNET_INVOICE_10_SAT,
+        "This invoice is for another Bitcoin network.",
+      ],
+      [
+        "scan",
+        "an invoice of another network",
+        SIGNET_INVOICE_10_SAT,
+        "This invoice is for another Bitcoin network.",
+      ],
+    ])(
+      "shows a %s of %s next to the field and asks no service",
+      async (source, _label, text, message) => {
+        const cashu = await import("@/lib/cashu");
+        vi.mocked(cashu.createMeltQuote).mockClear();
+        const fetchMock = vi.fn<typeof fetch>();
+        vi.stubGlobal("fetch", fetchMock);
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: { readText: vi.fn().mockResolvedValue(text) },
+        });
+        const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+        act(() => result.current.onSelectMethod("lightning"));
+        if (source === "scan") act(() => result.current.onScanQR());
+        await act(async () =>
+          source === "scan" ? result.current.onScanResult(text) : result.current.onPaste(),
+        );
+
+        expect(result.current.currentView).toBe("pay-lightning");
+        expect(result.current.lightningInput).toBe(text);
+        expect(result.current.lightningDestinationError).toBe(message);
+        expect(result.current.error).toBeNull();
+        expect(cashu.createMeltQuote).not.toHaveBeenCalled();
+        expect(fetchMock).not.toHaveBeenCalled();
+      },
+    );
+
+    it("states a scanned destination problem above the view that has no Lightning field", async () => {
+      const cashu = await import("@/lib/cashu");
+      vi.mocked(cashu.createMeltQuote).mockClear();
+      const { result } = renderHook(() => useDepositWithdrawState("deposit", onDismiss));
+      act(() => result.current.onSelectMethod("ecash"));
+      act(() => result.current.onScan());
+      await act(async () => result.current.onScanResult(SIGNET_INVOICE_10_SAT));
+
+      expect(result.current.currentView).toBe("deposit-ecash");
+      expect(result.current.error).toBe("This invoice is for another Bitcoin network.");
       expect(cashu.createMeltQuote).not.toHaveBeenCalled();
     });
 
     it.each([
-      ["paste", "lightning:LNBC100N1PEXAMPLE"],
-      ["scan", "bitcoin:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq?lightning=LNBC100N1PEXAMPLE"],
+      ["paste", `lightning:${INVOICE_10_SAT.toUpperCase()}`],
+      [
+        "scan",
+        `bitcoin:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq?lightning=${INVOICE_10_SAT.toUpperCase()}`,
+      ],
     ])("quotes a %s invoice through the shared normalizer", async (source, text) => {
       const cashu = await import("@/lib/cashu");
       vi.mocked(cashu.createMeltQuote).mockReset();
@@ -766,10 +1025,152 @@ describe("useDepositWithdrawState", () => {
       );
 
       expect(cashu.createMeltQuote).toHaveBeenCalledExactlyOnceWith(
-        "lnbc100n1pexample",
+        INVOICE_10_SAT,
         "http://localhost:8085",
       );
       expect(result.current.currentView).toBe("melt-confirm");
+    });
+  });
+
+  describe("pay a Cashu request", () => {
+    const mintUrl = "http://localhost:8085";
+    const receiver = derivePaymentRequestReceiveKeyPair(new Uint8Array(64).fill(2));
+    const keysetId = "01" + "11".repeat(32);
+    const encoded = createAmountlessCashuPaymentRequest({
+      id: "private-request",
+      mintUrl,
+      nprofile: encodeNip17PaymentRequestNprofile(receiver.publicKey, ["wss://relay.example"]),
+    }).encoded;
+    afterEach(() => vi.unstubAllGlobals());
+    it("scans an amountless request, resets stale input, sends once and records pending Activity without displaying a token", async () => {
+      const token = getEncodedTokenV4({
+        mint: mintUrl,
+        unit: "msat",
+        proofs: [
+          {
+            id: keysetId,
+            C: "02" + "22".repeat(32),
+            amount: Amount.from(50000),
+            secret: "private-proof",
+          },
+        ],
+      });
+      executeBrowserBearerWithdrawal.mockResolvedValueOnce({
+        ...bearerTransfer(),
+        token: { encodedToken: token, proofs: [{ id: keysetId }] },
+      });
+      const publish = vi.fn();
+      vi.stubGlobal(
+        "WebSocket",
+        class {
+          onopen?: () => void;
+          onmessage?: (message: { data: string }) => void;
+          constructor() {
+            queueMicrotask(() => this.onopen?.());
+          }
+          send(frame: string) {
+            const dm = decryptNip17PaymentRequestMessage({
+              wrap: JSON.parse(frame)[1],
+              privateKey: receiver.privateKey,
+            });
+            publish(JSON.parse(dm!.content).proofs[0].id);
+            this.onmessage?.({ data: JSON.stringify(["OK", JSON.parse(frame)[1].id, true, ""]) });
+          }
+          close() {}
+        },
+      );
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => {
+        result.current.onSelectMethod("ecash");
+        result.current.onNumpadPress("9");
+      });
+      await act(async () => result.current.onScanResult(encoded));
+      expect(result.current.requestPayment?.amountMsat).toBe(0);
+      await act(async () => result.current.onSendEcash());
+      expect(executeBrowserBearerWithdrawal).not.toHaveBeenCalled();
+      act(() => {
+        result.current.onNumpadPress("5");
+        result.current.onNumpadPress("0");
+      });
+      expect(result.current.requestPayment?.amountMsat).toBe(50000);
+      await act(async () => {
+        await Promise.all([result.current.onSendEcash(), result.current.onSendEcash()]);
+      });
+      expect(executeBrowserBearerWithdrawal).toHaveBeenCalledExactlyOnceWith({
+        mintUrl,
+        amountMsat: 50000,
+      });
+      expect(publish).toHaveBeenCalledWith(keysetId);
+      expect(result.current.requestPayment?.published).toBe(true);
+      expect(result.current.ecashToken).toBeNull();
+      expect(useActivityLogStore.getState().items).toEqual([
+        expect.objectContaining({ type: "withdrawal", amountSubunits: 50000, status: "pending" }),
+      ]);
+    });
+    it("pastes a fixed request and surfaces the existing F3 refusal without publishing", async () => {
+      const request = PaymentRequest.fromEncodedRequest(encoded);
+      request.amount = Amount.from(1001);
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { readText: async () => request.toEncodedRequest() },
+      });
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => result.current.onSelectMethod("ecash"));
+      await act(async () => result.current.onPaste());
+      expect(result.current.requestPayment).toMatchObject({
+        amountMsat: 1001,
+        mintUrl,
+        fixed: true,
+      });
+      expect(executeBrowserBearerWithdrawal).not.toHaveBeenCalled();
+      executeBrowserBearerWithdrawal.mockRejectedValueOnce(
+        new WalletUserError("wallet.usedInAnotherBrowser"),
+      );
+      await act(async () => result.current.onSendEcash());
+      expect(executeBrowserBearerWithdrawal).toHaveBeenCalledExactlyOnceWith({
+        mintUrl,
+        amountMsat: 1001,
+      });
+      expect(result.current.error).toMatch(/another browser|usedInAnotherBrowser/i);
+      expect(result.current.ecashToken).toBeNull();
+    });
+    it("returns to the existing pending token instead of paying with it", async () => {
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => result.current.onSelectMethod("ecash"));
+      await act(async () => result.current.onScanResult(encoded));
+      act(() => result.current.onNumpadPress("1"));
+      resumeBrowserBearerWithdrawal.mockResolvedValueOnce(bearerTransfer());
+      executeBrowserBearerWithdrawal.mockRejectedValueOnce(
+        new WalletUserError("wallet.previousTokenPending"),
+      );
+      await act(async () => result.current.onSendEcash());
+      expect(result.current.requestPayment).toBeNull();
+      expect(result.current.amountSats).toBe(0);
+      expect(result.current.bearerWithdrawal?.deliveryState).toBe("delivery-pending");
+      expect(result.current.ecashToken).toBeNull();
+    });
+
+    it("blocks a second payment after an uncertain delivery", async () => {
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      await act(async () => result.current.onScanResult(encoded));
+      act(() => result.current.onNumpadPress("1"));
+      // The reduced fixture has an unreadable encoded token after admission.
+      await act(async () => result.current.onSendEcash());
+      expect(result.current.error).toMatch(/delivery unconfirmed/i);
+      expect(result.current.error).not.toMatch(/cashuA|private-request/);
+      await act(async () => result.current.onSendEcash());
+      expect(executeBrowserBearerWithdrawal).toHaveBeenCalledOnce();
+      expect(useActivityLogStore.getState().items[0]?.status).toBe("pending");
+    });
+
+    it("refuses a different mint before any withdrawal", async () => {
+      const request = PaymentRequest.fromEncodedRequest(encoded);
+      request.mints = ["https://foreign.example"];
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      await act(async () => result.current.onScanResult(request.toEncodedRequest()));
+      expect(result.current.error).toMatch(/mint/i);
+      expect(result.current.requestPayment).toBeNull();
+      expect(executeBrowserBearerWithdrawal).not.toHaveBeenCalled();
     });
   });
 
@@ -851,6 +1252,25 @@ describe("useDepositWithdrawState", () => {
 
       expect(executeBrowserBearerWithdrawal).toHaveBeenCalledOnce();
       expect(result.current.currentView).toBe("token-display");
+    });
+
+    it("keeps Activity persistence errors private", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const record = vi
+        .spyOn(useActivityLogStore.getState(), "recordWithdrawal")
+        .mockImplementationOnce(() => {
+          throw new Error("private-marker");
+        });
+      try {
+        const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+        act(() => result.current.onNumpadPress("5"));
+        await act(async () => result.current.onSendEcash());
+        expect(record).toHaveBeenCalledOnce();
+        expect(warn.mock.calls.some((call) => call.length > 1)).toBe(false);
+      } finally {
+        warn.mockRestore();
+        record.mockRestore();
+      }
     });
 
     it("records one Activity row for a sent token and updates it when spent", async () => {
@@ -1033,7 +1453,7 @@ describe("useDepositWithdrawState", () => {
 
         const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
         act(() => result.current.onSelectMethod("lightning"));
-        await act(async () => result.current.onLightningInputChange("lnbc100n1pexample"));
+        await act(async () => result.current.onLightningInputChange(INVOICE_10_SAT));
         await act(async () => result.current.onContinueLightning());
         await act(async () => {
           await result.current.onConfirmMelt();
@@ -1163,11 +1583,11 @@ describe("useDepositWithdrawState mint payment limits", () => {
     act(() => result.current.onSelectMethod("lightning"));
     await act(async () => undefined);
 
-    await act(async () => result.current.onLightningInputChange("lnbc2m1pfakeinvoice"));
+    await act(async () => result.current.onLightningInputChange(INVOICE_200000_SAT));
 
     expect(cashu.createMeltQuote).not.toHaveBeenCalled();
     expect(result.current.currentView).toBe("pay-lightning");
-    expect(result.current.lightningInput).toBe("lnbc2m1pfakeinvoice");
+    expect(result.current.lightningInput).toBe(INVOICE_200000_SAT);
     expect(result.current.withdrawalInvoiceError).toBe(
       "This mint accepts 1 to 150,000 sats for each withdrawal. Withdraw in parts.",
     );
@@ -1180,14 +1600,20 @@ describe("useDepositWithdrawState mint payment limits", () => {
     vi.mocked(cashu.createMeltQuote).mockRejectedValueOnce(
       new MintOperationError(11006, "Amount must be between `1000` and `150000000` is `200000000`"),
     );
-    readBrowserMintPaymentLimits
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(WITHDRAWAL_LIMITS);
+    // The first Lightning read has no limits. The read after the refusal has them.
+    let lightningReads = 0;
+    readBrowserMintPaymentLimits.mockImplementation(
+      async (_mintUrl: string, selection: { method: string }) => {
+        if (selection.method !== "bolt11") return null;
+        lightningReads += 1;
+        return lightningReads === 1 ? null : WITHDRAWAL_LIMITS;
+      },
+    );
     const { result } = renderHook(() => useDepositWithdrawState("withdraw", vi.fn()));
     act(() => result.current.onSelectMethod("lightning"));
     await act(async () => undefined);
 
-    await act(async () => result.current.onLightningInputChange("lnbc2m1pfakeinvoice"));
+    await act(async () => result.current.onLightningInputChange(INVOICE_200000_SAT));
     await act(async () => result.current.onContinueLightning());
 
     expect(cashu.createMeltQuote).toHaveBeenCalledOnce();
@@ -1211,6 +1637,21 @@ const ADDRESS_INVOICE_2000_SAT =
 // The same request for signet (lntbs prefix).
 const SIGNET_ADDRESS_INVOICE_2000_SAT =
   "lntbs20u1qqqqqqphp562gxtw9zjapczwx2kq0aykj7qdgqn3zwrpvkytv7y4ma9uughh7s88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888slkjsh";
+
+// Invoices with a valid checksum, a timestamp, zero `p`, `s` and `d` fields, and filler
+// signature words.
+const INVOICE_10_SAT =
+  "lnbc100n1qqqqqqppp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdqpq888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888885px2tc";
+const INVOICE_200000_SAT =
+  "lnbc2m1qqqqqqppp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdqpq88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888vyze2w";
+const SIGNET_INVOICE_10_SAT =
+  "lntbs100n1qqqqqqppp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdqpq88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888dqnrah";
+// The 10 sat invoice without its `s` field, as BOLT11 invoices were before the payment secret.
+const INVOICE_10_SAT_WITHOUT_SECRET =
+  "lnbc100n1qqqqqqppp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdqpq88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888m7sw69";
+// 2.5 msat: one pico-bitcoin is 0.1 msat, so 25p is not a whole msat.
+const INVOICE_FRACTIONAL_MSAT =
+  "lnbc25p1qqqqqqppp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdqpq8888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888872ynag";
 
 describe("useDepositWithdrawState Lightning address", () => {
   const fetchMock = vi.fn<typeof fetch>();
@@ -1369,21 +1810,30 @@ describe("useDepositWithdrawState Lightning address", () => {
     );
   });
 
-  it("refuses an invoice without the description hash of the address metadata", async () => {
+  it("pays an invoice with a plain description and no description hash", async () => {
+    // Wallet of Satoshi returns this shape. LUD-06 requires only the exact amount.
     fetchMock
       .mockResolvedValueOnce(jsonResponse(payRequest(1_000, 100_000_000)))
       .mockResolvedValueOnce(jsonResponse({ pr: INVOICE_2000_SAT }));
+    const cashu = await import("@/lib/cashu");
+    vi.mocked(cashu.createMeltQuote).mockResolvedValueOnce({
+      quote: "q-plain-description",
+      amount: 2_000_000,
+      fee_reserve: 2_000,
+      unit: "msat",
+      request: INVOICE_2000_SAT,
+      state: "UNPAID",
+      expiry: 0,
+    } as never);
     const { result } = await openAmountStep("alice@pay.example");
     act(() => {
       for (const key of "2000") result.current.onNumpadPress(key);
     });
     await act(async () => result.current.onRequestAddressInvoice());
 
-    const cashu = await import("@/lib/cashu");
-    expect(cashu.createMeltQuote).not.toHaveBeenCalled();
-    expect(result.current.error).toBe(
-      "The recipient returned an invoice that does not match. Nothing was paid.",
-    );
+    expect(cashu.createMeltQuote).toHaveBeenCalledWith(INVOICE_2000_SAT, "http://localhost:8085");
+    expect(result.current.currentView).toBe("melt-confirm");
+    expect(result.current.error).toBeNull();
   });
 
   it("shows the service range only for an amount outside it", async () => {
@@ -1506,6 +1956,125 @@ describe("useDepositWithdrawState melt result", () => {
     const { result } = await confirmMelt(async () => ({ paid: true, change: [] }));
     expect(result.current.currentView).toBe("success");
     expect(result.current.successAmountMsat).toBe(2_000_000);
+  });
+});
+
+describe("useDepositWithdrawState on-chain withdrawal", () => {
+  const ADDRESS = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+  const LIGHTNING_LIMITS: MintPaymentLimits = { state: "enabled", minSat: 1, maxSat: 150_000 };
+  const ONCHAIN_LIMITS: MintPaymentLimits = { state: "enabled", minSat: 1_000, maxSat: 5_000_000 };
+
+  function serveOnchainLimits(onchain: MintPaymentLimits | null) {
+    readBrowserMintPaymentLimits.mockImplementation(
+      async (_mintUrl: string, selection: { method: string }) =>
+        selection.method === "onchain" ? onchain : LIGHTNING_LIMITS,
+    );
+  }
+
+  async function openLightningForm() {
+    const hook = renderHook(() => useDepositWithdrawState("withdraw", vi.fn()));
+    act(() => hook.result.current.onSelectMethod("lightning"));
+    await act(async () => undefined);
+    return hook;
+  }
+
+  async function failLightning(unpaidReason: "payment-failed" | "mint-refused") {
+    const cashu = await import("@/lib/cashu");
+    vi.mocked(cashu.createMeltQuote).mockReset();
+    vi.mocked(cashu.createMeltQuote).mockResolvedValueOnce({
+      quote: "q1",
+      amount: 2_000_000,
+      fee_reserve: 2_000,
+      unit: "msat",
+      request: INVOICE_2000_SAT,
+      state: "UNPAID",
+      expiry: 0,
+    } as never);
+    vi.mocked(cashu.meltProofs).mockReset();
+    vi.mocked(cashu.meltProofs).mockResolvedValueOnce({
+      paid: false,
+      unpaidReason,
+      change: [],
+    } as never);
+    const hook = await openLightningForm();
+    await act(async () => hook.result.current.onLightningInputChange(INVOICE_2000_SAT));
+    await act(async () => hook.result.current.onContinueLightning());
+    await act(async () => hook.result.current.onConfirmMelt());
+    return hook;
+  }
+
+  it("offers on-chain with the same amount after a failed Lightning withdrawal", async () => {
+    serveOnchainLimits(ONCHAIN_LIMITS);
+    const { result } = await failLightning("payment-failed");
+    expect(result.current.error).toBe("Payment failed. The funds stay in your wallet.");
+    expect(result.current.onUseOnchain).not.toBeNull();
+
+    act(() => result.current.onUseOnchain!());
+
+    expect(result.current.currentView).toBe("pay-lightning");
+    expect(result.current.error).toBeNull();
+    expect(result.current.onchainWithdrawal?.method).toBe("onchain");
+    expect(result.current.onchainWithdrawal?.amountSats).toBe(2_000);
+    expect(result.current.onchainWithdrawal?.address).toBe("");
+  });
+
+  it.each([
+    [
+      "the amount is outside the on-chain limits",
+      { state: "enabled", minSat: 10_000, maxSat: null },
+      "payment-failed",
+    ],
+    ["the mint has no on-chain withdrawal", { state: "unsupported" }, "payment-failed"],
+    ["the mint refused the payment", ONCHAIN_LIMITS, "mint-refused"],
+  ] as const)("offers no on-chain withdrawal when %s", async (_case, limits, reason) => {
+    serveOnchainLimits(limits);
+    const { result } = await failLightning(reason);
+    expect(result.current.currentView).toBe("melt-confirm");
+    expect(result.current.error).not.toBeNull();
+    expect(result.current.onUseOnchain).toBeNull();
+  });
+
+  it("points a typed Bitcoin address to the On-chain tab when the mint pays on-chain", async () => {
+    serveOnchainLimits(ONCHAIN_LIMITS);
+    const { result } = await openLightningForm();
+    await act(async () => result.current.onLightningInputChange(ADDRESS));
+    expect(result.current.lightningDestinationError).toBeNull();
+    act(() => result.current.onLightningInputBlur());
+
+    expect(result.current.lightningDestinationError).toBe(
+      "This is a Bitcoin address. Use On-chain.",
+    );
+    expect(result.current.onchainWithdrawal?.method).toBe("lightning");
+  });
+
+  it("forgets the on-chain form when the user leaves the withdrawal method", async () => {
+    serveOnchainLimits(ONCHAIN_LIMITS);
+    const { result } = await openLightningForm();
+    act(() => result.current.onchainWithdrawal!.onMethodChange("onchain"));
+    act(() => result.current.onchainWithdrawal!.onAddressChange(ADDRESS));
+    act(() => result.current.onchainWithdrawal!.onNumpadPress("5"));
+    expect(result.current.onchainWithdrawal?.amountSats).toBe(5);
+
+    act(() => result.current.onBack());
+    act(() => result.current.onSelectMethod("lightning"));
+    await act(async () => undefined);
+
+    expect(result.current.onchainWithdrawal?.method).toBe("lightning");
+    expect(result.current.onchainWithdrawal?.address).toBe("");
+    expect(result.current.onchainWithdrawal?.amountSats).toBe(0);
+  });
+
+  it("keeps the on-chain refusal for a mint without on-chain withdrawal", async () => {
+    serveOnchainLimits({ state: "disabled" });
+    const { result } = await openLightningForm();
+    await act(async () => result.current.onLightningInputChange(ADDRESS));
+    expect(result.current.lightningDestinationError).toBeNull();
+    act(() => result.current.onLightningInputBlur());
+
+    expect(result.current.onchainWithdrawal).toBeNull();
+    expect(result.current.lightningDestinationError).toBe(
+      "On-chain payments are not supported. Use a Lightning invoice or address.",
+    );
   });
 });
 

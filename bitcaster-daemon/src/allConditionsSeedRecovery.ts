@@ -242,11 +242,14 @@ function unique(markets: readonly SeedRestoreMarket[]): SeedRestoreMarket[] {
 }
 
 /** The follow-up command after `daemon init` with an imported seed. It names no secret. */
-export function importedSeedRestoreHint(mintUrl: string): string {
+export function importedSeedRestoreHint(
+  mintUrl: string,
+  seedOption: '--wallet-seed-hex-file' | '--recovery-phrase-file',
+): string {
   return [
     'The imported seed can already hold funds and market positions at the mint.',
     'Restore them with:',
-    `  bitcaster-cli wallet recover-seed --wallet-seed-hex-file <path> --recovery-id restore-1 --mint ${mintUrl} --all-conditions --acknowledge-seed-disclosure`,
+    `  bitcaster-cli wallet recover-seed ${seedOption} <path> --recovery-id restore-1 --mint ${mintUrl} --all-conditions --acknowledge-seed-disclosure`,
     '',
   ].join('\n')
 }

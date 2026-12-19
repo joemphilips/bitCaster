@@ -17,6 +17,7 @@ import {
 import { printDryRun } from './dryRunPolicy.ts'
 
 interface MarketChatCommandContext {
+  readonly printFailure: (fields: Record<string, unknown>) => void
   readonly isDryRun: () => boolean
   /** The configured engine URL. Throws a usage error when none is configured. */
   readonly engineUrl: () => string
@@ -41,7 +42,7 @@ export function registerMarketChatCommands(
     .command('read <conditionId>')
     .description('Read the newest regular messages, the pins, and the operator subjects.')
     .action(async (conditionId: string) => {
-      await printChatResult(() => context.engineClient().getMarketChat(conditionId))
+      await printChatResult(context, () => context.engineClient().getMarketChat(conditionId))
     })
   chat
     .command('follow <conditionId>')
@@ -61,7 +62,7 @@ export function registerMarketChatCommands(
           await import('@bitcaster-market/daemon/nativeMarketChat')
         const hub = await startPublicMarketChatHub(engineUrl)
         try {
-          await printChatResult(() =>
+          await printChatResult(context, () =>
             followMarketChat({
               conditionId,
               client: context.engineClient(),
@@ -104,6 +105,7 @@ export function registerMarketChatCommands(
         })
       const client = await signedClient(context)
       await printChatResult(
+        context,
         () => client.sendMarketChatMessage(conditionId, draft),
         draft.clientMessageId,
       )
@@ -170,7 +172,7 @@ async function moderate(
     return printDryRun(`market.chat.${action === 'hide-comment' ? 'hide' : action}`, params)
   }
   const client = await signedClient(context)
-  await printChatResult(async () => {
+  await printChatResult(context, async () => {
     // The engine can answer an operator request after the default engine deadline of the CLI.
     await request(client, AbortSignal.timeout(MARKET_CHAT_OPERATOR_REQUEST_TIMEOUT_MS))
     return { ok: true, result }
@@ -179,6 +181,7 @@ async function moderate(
 
 /** Print the result as JSON, or an engine refusal with exit code 1. */
 async function printChatResult(
+  context: MarketChatCommandContext,
   run: () => Promise<unknown>,
   clientMessageId?: string,
 ): Promise<void> {
@@ -188,8 +191,7 @@ async function printChatResult(
   } catch (error) {
     const refusal = refusalOutput(error, clientMessageId)
     if (refusal === null) throw error
-    process.stdout.write(`${JSON.stringify(refusal, null, 2)}\n`)
-    process.exitCode = 1
+    context.printFailure(refusal)
     return
   }
   if (result !== undefined) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
@@ -222,7 +224,7 @@ const TEXT_PROBLEMS: Record<MarketChatTextProblem['kind'], string> = {
 function refusalOutput(error: unknown, clientMessageId?: string): Record<string, unknown> | null {
   const cause = error instanceof MarketChatError ? error.cause : error
   if (!(cause instanceof EngineClientError)) return null
-  const output = { ok: false, status: cause.status, code: cause.code, clientMessageId }
+  const output = { status: cause.status, code: cause.code, clientMessageId }
   const retry = clientMessageId === undefined ? '' : ` with --client-message-id ${clientMessageId}`
   const refusal = error instanceof MarketChatError ? error.refusal : null
   if (refusal?.kind === 'score-required') {

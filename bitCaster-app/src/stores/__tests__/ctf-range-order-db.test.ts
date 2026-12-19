@@ -119,6 +119,34 @@ describe("browser CTF range order journal", () => {
     );
   });
 
+  it("refuses a newer preparation field without changing the journal", async () => {
+    const database = createDatabase();
+    const input = identity("range-newer", "client-newer", 10);
+    const original = await insertCtfRangePreparation(input, database);
+    const newer = { ...original, futureMetadata: { flags: [1, 2] } };
+    await database.ctfRangePreparations.put(newer);
+    database.close();
+    await database.open();
+
+    const journal = database.ctfRangePreparations;
+    const writes: string[] = [];
+    journal.hook("creating", () => {
+      writes.push("create");
+    });
+    journal.hook("updating", () => {
+      writes.push("update");
+    });
+    journal.hook("deleting", () => {
+      writes.push("delete");
+    });
+
+    await expect(
+      pageActiveCtfRangePreparations({ scopeId: input.scopeId, limit: 10 }, database),
+    ).rejects.toThrow(/preparation record fields are invalid/);
+    expect(writes).toEqual([]);
+    expect(await journal.toArray()).toEqual([newer]);
+  });
+
   it("reads a prior browser preparation without native fee consent authority", async () => {
     const database = createDatabase();
     const input = identity("range-legacy-consent", "client-legacy-consent", 11);

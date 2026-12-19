@@ -4,16 +4,20 @@ import {
   type TokenImportValidationErrorCode,
 } from "@bitcaster/client-sdk/tokenImportValidation";
 import { WalletOperationTooLargeError } from "@bitcaster/client-sdk/walletOperationSize";
+import { BrowserWalletCounterError } from "@/stores/browser-wallet-counter-db";
 
 /** Every fixed user message that wallet code can raise. */
 export type WalletUserMessageKey =
+  | "trade.feeConsentRequired"
   | "wallet.unavailable"
   | "wallet.clipboardDenied"
   | "wallet.withdrawalBalanceInsufficient"
   | "wallet.withdrawalRecoveryUnavailable"
   | "wallet.previousTokenPending"
   | "wallet.previousSendUnfinished"
+  | "wallet.usedInAnotherBrowser"
   | "deposit.tooManyProofsAmount"
+  | "deposit.onchainWithdrawal.feeChanged"
   | "mintLimits.withdrawal.refused";
 
 /** A wallet refusal with a fixed, translated user message. */
@@ -29,6 +33,24 @@ export class WalletUserError extends Error {
 /** Cashu NUT error code of a spent proof. */
 const MINT_TOKEN_SPENT = 11001;
 
+export type WalletOperationWait =
+  | { kind: "contention"; key: "wallet.tabContention" }
+  | { kind: "recovery"; key: "wallet.withdrawalRecoveryUnavailable" };
+
+export function walletOperationWait(error: unknown): WalletOperationWait | null {
+  if (error instanceof BrowserWalletCounterError && error.code === "recovery_incomplete") {
+    return { kind: "recovery", key: "wallet.withdrawalRecoveryUnavailable" };
+  }
+  if (
+    error instanceof Error &&
+    error.name === "Error" &&
+    error.message === "custody scope is already owned"
+  ) {
+    return { kind: "contention", key: "wallet.tabContention" };
+  }
+  return null;
+}
+
 /**
  * The translated message of a failed wallet operation. Raw error text names
  * transport or wallet internals, so it is never shown.
@@ -37,9 +59,24 @@ export function walletOperationErrorMessage(
   error: unknown,
   translate: (key: string) => string,
 ): string {
+  const issue = walletOperationIssue(error, translate);
+  return typeof issue === "string" ? issue : translate(issue.key);
+}
+
+export function walletOperationIssue(
+  error: unknown,
+  translate: (key: string) => string,
+): WalletOperationWait | string {
+  const wait = walletOperationWait(error);
+  if (wait) return wait;
   if (error instanceof WalletUserError) return translate(error.messageKey);
-  // This refusal is already translated where it is raised.
-  if (error instanceof WalletOperationTooLargeError) return error.message;
+  // An operation with its own advice translates this refusal where it is raised.
+  // The save-time check before the first effect keeps the SDK text.
+  if (error instanceof WalletOperationTooLargeError) {
+    return error.message === new WalletOperationTooLargeError().message
+      ? translate("wallet.operationTooLarge")
+      : error.message;
+  }
   if (error instanceof TokenImportValidationError) {
     return translate(tokenImportMessageKey(error.code));
   }

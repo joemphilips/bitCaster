@@ -99,8 +99,10 @@ a selected price limit. Send `marketId`, `side`, and `tokenSide`. Omit `price` f
 Send an integer `price` for Custom. Explicit `null` is invalid.
 Auto uses `floor(D * 20 / 100)` ticks and clamps the limit to `1..D-1`.
 The result includes all eligible makers, not only the bot.
-This API remains available to clients. The browser form does not display a
-maximum-capacity number. It checks the entered quantity and explains refusals.
+The browser form does not display a maximum-capacity number.
+After `insufficient_liquidity`, the app and CLI can suggest more shares only
+if a larger whole-share order can fill. Both previews must
+use the same route, side, identity, limit, denominator and `previewRevision`.
 The capacity result excludes wallet balance and fees. It does not reserve
 liquidity.
 
@@ -249,6 +251,8 @@ top-up buys 20 sats of Score, or the full shortfall if it is larger. Later
 trades use the remaining Score, so they often need no top-up. Otherwise, and
 while another order of the same client is prepared, the top-up buys only the
 shortfall, so a small wallet keeps its funds for trades.
+If the wallet can no longer pay for the extra Score before the transfer starts, the app retries once.
+It requests only the shortfall with a new delivery ID.
 Score is non-refundable and cannot be withdrawn.
 
 A market chat send needs a Score balance at or above the chat minimum. It
@@ -297,6 +301,7 @@ The first delay is one second. Later delays are two seconds. Each request has
 at most 30 seconds. It also ends no later than the wait deadline and the
 original authorization expiry. A shorter caller timeout stays in effect. A new
 attempt starts only while time remains before both limits.
+For a signed plain comment, retries also stop at `comment.createdAt + 55` seconds if that deadline comes first.
 
 The GUI shows progress and lets you stop waiting. The CLI shows progress on
 stderr. Press Ctrl-C to stop waiting. Stopping does not release reserved funds

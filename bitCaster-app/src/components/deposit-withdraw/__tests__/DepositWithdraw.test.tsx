@@ -5,7 +5,7 @@ import { DepositWithdraw } from "../DepositWithdraw";
 import type { DepositWithdrawProps } from "@/types/deposit-withdraw";
 
 const baseMints = [
-  { id: "mint-1", name: "Test Mint", url: "http://localhost:8085", balanceSats: 5000 },
+  { id: "mint-1", name: "Test Mint", url: "http://localhost:8085", balanceMsat: 5000 },
 ];
 
 function renderDepositWithdraw(overrides: Partial<DepositWithdrawProps> = {}) {
@@ -40,6 +40,12 @@ describe("DepositWithdraw", () => {
     it("shows Withdrawal title when mode is withdraw", () => {
       renderDepositWithdraw({ mode: "withdraw", currentView: "chooser" });
       expect(screen.getByText("Withdrawal")).toBeInTheDocument();
+    });
+
+    it.each(["deposit", "withdraw"] as const)("names both supported methods for %s", (mode) => {
+      const key = mode === "deposit" ? "onchainDeposit" : "onchainWithdrawal";
+      renderDepositWithdraw({ mode, [key]: {} });
+      expect(screen.getByRole("button", { name: "Lightning / On-chain" })).toBeVisible();
     });
 
     it("shows Ecash and Lightning options", () => {

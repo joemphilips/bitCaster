@@ -7,6 +7,7 @@ import {
 import { Link } from "react-router";
 import { activityConditionId } from "@/hooks/useActivityCatalogue";
 import { InlineAmount } from "@/components/shared/InlineAmount";
+import { ParticipationScoreHelp } from "@/components/shared/ParticipationScoreHelp";
 import { ArrowDownLeft, ArrowUpRight, ShoppingCart, Tag, Trophy, Coins } from "lucide-react";
 import { assertNever } from "@/lib/enumDiscipline";
 
@@ -18,6 +19,11 @@ const TYPE_META: Record<
     icon: ArrowDownLeft,
     labelKey: "activityType.deposit",
     colorClass: "text-emerald-500 bg-emerald-100 dark:bg-emerald-900/30",
+  },
+  score_purchase: {
+    icon: Coins,
+    labelKey: "activityType.score_purchase",
+    colorClass: "text-rose-500 bg-rose-100 dark:bg-rose-900/30",
   },
   withdrawal: {
     icon: ArrowUpRight,
@@ -178,12 +184,14 @@ export function ActivityFeed({ activity }: ActivityFeedProps) {
               maximumFractionDigits: shareFractionDigits(item.tradeDetails.divisibility),
             }).format(item.tradeDetails.faceAmountSubunits / item.tradeDetails.divisibility)
           : null;
-        const date = new Date(item.date).toLocaleDateString(i18n.language, {
-          month: "short",
-          day: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-        });
+        const date =
+          item.date &&
+          new Date(item.date).toLocaleDateString(i18n.language, {
+            month: "short",
+            day: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          });
 
         return (
           <article
@@ -200,7 +208,14 @@ export function ActivityFeed({ activity }: ActivityFeedProps) {
             {/* Description */}
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium text-slate-900 dark:text-white">
-                {t(item.claimRecovery ? "activityClaimRecovery.label" : config.labelKey)}
+                {t(
+                  item.onchain
+                    ? `activityType.onchain_${item.type}`
+                    : item.claimRecovery
+                      ? "activityClaimRecovery.label"
+                      : config.labelKey,
+                )}
+                {item.type === "score_purchase" && <ParticipationScoreHelp />}
               </p>
               {item.claimRecovery && (
                 <p className="text-xs text-slate-500 dark:text-slate-400 break-words">
@@ -252,7 +267,7 @@ export function ActivityFeed({ activity }: ActivityFeedProps) {
                 </p>
               )}
               <div className="flex flex-wrap items-center gap-1 mt-0.5 sm:justify-end">
-                <span className="text-xs text-slate-400 dark:text-slate-500">{date}</span>
+                {date && <span className="text-xs text-slate-400 dark:text-slate-500">{date}</span>}
                 <span
                   className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${STATUS_BADGES[item.status]}`}
                 >
@@ -395,6 +410,7 @@ function activityAmountPrefix(type: ActivityType): "+" | "-" {
     case "payout_claimed":
     case "creator_fee_claimed":
       return "+";
+    case "score_purchase":
     case "withdrawal":
     case "Buy":
       return "-";

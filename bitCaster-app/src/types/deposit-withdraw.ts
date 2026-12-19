@@ -1,4 +1,6 @@
 import type { ReactNode } from "react";
+import type { OnchainDepositView } from "@/hooks/useOnchainDeposit";
+import type { OnchainWithdrawalView } from "@/hooks/useOnchainWithdrawal";
 
 // =============================================================================
 // Deposit / Withdraw Types
@@ -33,7 +35,7 @@ export interface MintInfo {
   id: string;
   name: string;
   url: string;
-  balanceSats: number;
+  balanceMsat: number;
 }
 
 // =============================================================================
@@ -61,13 +63,19 @@ export interface DepositWithdrawProps {
   amountLabel?: string;
   /** Error for a deposit amount outside the mint limits (deposit lightning). */
   depositAmountError?: string | null;
+  /** The on-chain deposit method of the selected mint. Null when the mint has none. */
+  onchainDeposit?: OnchainDepositView | null;
 
   /** Lightning address or invoice text entered by user */
   lightningInput: string;
+  /** Error for a Lightning destination that cannot be paid (pay lightning). */
+  lightningDestinationError?: string | null;
   /** Lightning address or LNURL of the amount step. */
   lightningAddress?: string | null;
   /** Error for an invoice or address amount outside a limit (pay lightning). */
   withdrawalInvoiceError?: string | null;
+  /** The on-chain withdrawal method of the selected mint. Null when the mint has none. */
+  onchainWithdrawal?: OnchainWithdrawalView | null;
   /** True while an address or quote request runs. */
   isLoading?: boolean;
 
@@ -83,6 +91,13 @@ export interface DepositWithdrawProps {
   /** Called when user taps "CREATE INVOICE" (deposit lightning) */
   onCreateInvoice?: () => void;
 
+  requestPayment?: {
+    mintUrl: string;
+    amountMsat: number;
+    fixed: boolean;
+    published: boolean;
+    pending?: boolean;
+  } | null;
   /** Called when user taps "SEND" (send ecash) */
   onSendEcash?: () => void;
   /** Resume an explicit persisted bearer-token reclaim. */
@@ -109,6 +124,9 @@ export interface DepositWithdrawProps {
 
   /** Called when lightning input text changes */
   onLightningInputChange?: (value: string) => void;
+
+  /** Called when the user leaves the Lightning field */
+  onLightningInputBlur?: () => void;
 
   /** Called when user continues with a typed invoice, address, or LNURL */
   onContinueLightning?: () => void;

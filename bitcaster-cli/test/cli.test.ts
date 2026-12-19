@@ -1,3 +1,4 @@
+import { predecessorProfile } from '../../bitcaster-daemon/test/support/predecessorProfile.ts'
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import {
@@ -87,7 +88,10 @@ test('bitcaster-cli bin entrypoint is directly executable', async () => {
         env: process.env,
       }),
     (error: unknown) => {
-      assert.match((error as { stdout?: string }).stdout ?? '', /unknown command 'trade'/)
+      const output = JSON.parse((error as { stdout: string }).stdout)
+      assert.equal(output.code, 'cli-usage')
+      assert.match(output.error, /^unknown command 'trade'/)
+      assert.match((error as { stderr?: string }).stderr ?? '', /unknown command 'trade'/)
       return true
     },
   )
@@ -628,6 +632,7 @@ test('bitcaster-cli exits non-zero when daemon returns ok false', async () => {
         const stdout = (err as { stdout?: string }).stdout ?? ''
         assert.deepEqual(JSON.parse(stdout), {
           ok: false,
+          code: 'cli-error',
           error: 'daemon rejected command',
         })
         return true
@@ -665,7 +670,7 @@ test('bitcaster-cli consolidate treats no-gain as a warning exit', async () => {
       '--strategy',
       'sweep',
     ])
-    assert.equal(result.stdout, '')
+    assert.equal(JSON.parse(result.stdout).code, 'ctf-consolidation-no-gain')
     assert.match(
       result.stderr,
       /Warning: skipped cond-A: market cond consolidation has no net collateral gain/,
@@ -703,6 +708,11 @@ test('bitcaster-cli consolidate exits non-zero for a non-pending market', async 
         runCliWithOutput(`http://127.0.0.1:${address.port}`, ['wallet', 'consolidate', 'closed-A']),
       (err: unknown) => {
         assert.equal((err as { code?: unknown }).code, 1)
+        assert.deepEqual(JSON.parse((err as { stdout: string }).stdout), {
+          ok: false,
+          code: 'market-not-pending',
+          error: 'market closed is not pending',
+        })
         assert.match((err as { stderr?: string }).stderr ?? '', /market closed is not pending/)
         assert.doesNotMatch(
           (err as { stderr?: string }).stderr ?? '',
@@ -726,42 +736,33 @@ test('bitcaster-cli consolidate --all sweeps wallet markets and warns on non-pen
   await ensureRpcToken()
   const received: unknown[] = []
   const server = createServer(async (req, res) => {
-    const command = JSON.parse(await readBody(req)) as {
-      method: string
-      params?: { marketId?: string }
-    }
-    received.push(command)
-    if (command.method === 'wallet.balance') {
-      writeJson(res, 200, {
-        ok: true,
-        result: {
-          outcomePositions: [
-            { conditionId: 'cond1', outcomeSetId: 'A' },
-            { conditionId: 'cond2', outcomeSetId: 'B' },
-            { conditionId: 'closed', outcomeSetId: 'C' },
-          ],
-        },
-      })
-      return
-    }
-    if (command.params?.marketId === 'closed-C') {
-      writeJson(res, 200, {
-        ok: false,
-        code: 'market-not-pending',
-        error: 'market closed is not pending',
-      })
-      return
-    }
+    received.push(JSON.parse(await readBody(req)))
     writeJson(res, 200, {
       ok: true,
-      result: {
-        marketId: command.params?.marketId,
-        status: 'consolidated',
-        convertFeeMsat: 1,
-        collateralReturnedMsat: 2,
-        spentInputs: [],
-        outputs: [],
-      },
+      result: [
+        {
+          marketId: 'closed-C',
+          response: {
+            ok: false,
+            code: 'market-not-pending',
+            error: 'market closed is not pending',
+          },
+        },
+        ...['cond1-A', 'cond2-B'].map((marketId) => ({
+          marketId,
+          response: {
+            ok: true,
+            result: {
+              marketId,
+              status: 'consolidated',
+              convertFeeMsat: 1,
+              collateralReturnedMsat: 2,
+              spentInputs: [],
+              outputs: [],
+            },
+          },
+        })),
+      ],
     })
   })
   server.listen(0, '127.0.0.1')
@@ -780,14 +781,10 @@ test('bitcaster-cli consolidate --all sweeps wallet markets and warns on non-pen
     ])
     assert.match(result.stdout, /cond1-A/)
     assert.match(result.stdout, /cond2-B/)
+    assert.match(result.stdout, /market-not-pending/)
     assert.match(result.stderr, /Warning: skipped closed-C: market closed is not pending/)
     assert.doesNotMatch(`${result.stdout}\n${result.stderr}`, /secret|witness|mnemonic|nwc/i)
-    assert.deepEqual(received, [
-      { method: 'wallet.balance' },
-      { method: 'wallet.consolidateMarket', params: { marketId: 'closed-C', type: 't3' } },
-      { method: 'wallet.consolidateMarket', params: { marketId: 'cond1-A', type: 't3' } },
-      { method: 'wallet.consolidateMarket', params: { marketId: 'cond2-B', type: 't3' } },
-    ])
+    assert.deepEqual(received, [{ method: 'wallet.consolidateAll', params: { type: 't3' } }])
   } finally {
     server.close()
     if (previousHome === undefined) delete process.env.BITCASTER_DAEMON_HOME
@@ -1042,7 +1039,11 @@ test('bitcaster-cli refuses legacy default config before creating the new profil
   }
 })
 
-test('bitcaster-cli auto-starts default local daemon when RPC is unavailable', async () => {
+for (const version of [16, 17, 18, 19]) {
+  test(`bitcaster-cli auto-starts the local daemon on schema ${version}`, () => autoStart(version))
+}
+
+async function autoStart(version: number) {
   const home = await mkdtemp(join(tmpdir(), 'bitcaster-cli-autostart-'))
   const env = {
     ...process.env,
@@ -1063,6 +1064,7 @@ test('bitcaster-cli auto-starts default local daemon when RPC is unavailable', a
       { env },
     )
 
+    if (version < 19) predecessorProfile(home, version)
     const result = await execFileAsync(
       process.execPath,
       [
@@ -1088,7 +1090,7 @@ test('bitcaster-cli auto-starts default local daemon when RPC is unavailable', a
     if (daemonPid) await terminateProcess(daemonPid)
     await rm(home, { recursive: true, force: true })
   }
-})
+}
 
 test('bitcaster-cli daemon stop refuses a stale pid file when process start time differs', async () => {
   const home = await mkdtemp(join(tmpdir(), 'bitcaster-cli-stale-pid-'))
@@ -1729,6 +1731,8 @@ test('bitcaster-cli config list does not rewrite already sanitized config', asyn
       assetMonitoringEnabled: { value: false, source: 'file' },
       autoRetireResolvedConditionInventory: { value: false, source: 'file' },
       recoveryIndexRealm: { value: 'bitcaster-production', source: 'default' },
+      bitcoinNetwork: { value: 'bitcoin', source: 'default' },
+      tradeNotes: { value: 'on', source: 'default' },
     })
     const after = await stat(configPath)
     assert.equal(after.mtimeMs, before.mtimeMs)
@@ -1750,7 +1754,11 @@ test('P47-2: bitcaster-cli shows friendly error when daemon is unreachable', asy
         }),
       (err: unknown) => {
         const stderr = (err as { stderr?: string }).stderr ?? ''
-        const parsed = JSON.parse(stderr) as { ok?: boolean; error?: string; hint?: string }
+        const parsed = JSON.parse((err as { stdout: string }).stdout) as {
+          ok?: boolean
+          error?: string
+          hint?: string
+        }
         assert.equal(parsed.ok, false)
         assert.match(parsed.error ?? '', /daemon not reachable|daemon is not running/i)
         assert.equal(parsed.hint, "Run 'bitcaster daemon init' and verify the selected --datadir.")
@@ -2308,6 +2316,7 @@ test('P47-3 regression: engine HTTP 500 is surfaced without daemon fallback', as
         assert.equal((err as { code?: unknown }).code, 1)
         assert.deepEqual(JSON.parse((err as { stdout?: string }).stdout ?? ''), {
           ok: false,
+          code: 'cli-error',
           error: 'engine returned HTTP 500: {"error":"engine exploded"}',
         })
         assert.deepEqual(daemonCalls, [])
@@ -2445,6 +2454,9 @@ test('P47-3 regression: market list direct engine times out after 5s and falls b
       ok: true,
       result: { markets: [{ conditionId: 'from-daemon' }], nextCursor: null },
     })
+    assert.ok(
+      result.stderr.includes(`engine read failed at http://127.0.0.1:${engineAddress.port}`),
+    )
     assert.match(result.stderr, /falling back to daemon/)
     assert.deepEqual(engineRequests, [
       { method: 'GET', url: '/api/v1/markets/query?sort=Trending' },
@@ -3003,6 +3015,21 @@ test('order preview preserves direct/complement requests and non-fillable result
     }
     const result = await runPublicOrderCli(previewCliArgs(request), [
       { path: '/api/v1/orders/preview', request, response: testCase.response },
+      ...(testCase.response.reason === 'insufficient_liquidity'
+        ? [
+            {
+              path: '/api/v1/orders/capacity-preview',
+              request: {
+                marketId: request.marketId,
+                side: request.side,
+                tokenSide: request.tokenSide,
+                price: request.price,
+              },
+              status: 503,
+              response: {},
+            },
+          ]
+        : []),
     ])
 
     assert.deepEqual(JSON.parse(result.stdout), {
@@ -3010,6 +3037,54 @@ test('order preview preserves direct/complement requests and non-fillable result
       preview: testCase.response,
     })
     assert.equal(result.stderr, '')
+  }
+})
+
+test('order preview gives a snapshot hint on stderr only for matching depth', async () => {
+  const route = { marketId: 'condition-1-YES', side: 'Sell', tokenSide: 'Complement' }
+  const request = { ...route, price: 400, faceAmountSubunits: 1_000 }
+  const preview = {
+    fullFillAvailable: false,
+    reason: 'insufficient_liquidity',
+    previewRevision: 'current',
+    quotePaymentSubunits: null,
+    averagePrice: null,
+    worstPrice: null,
+    currentLatestTradePrice: null,
+    projectedFinalPrice: null,
+    priceDenominator: 1_000,
+    subsidyMayHelp: false,
+  }
+  for (const auto of [true, false]) {
+    const input = auto ? { ...route, faceAmountSubunits: 1_000 } : request
+    for (const previewRevision of ['current', 'stale']) {
+      const depth = {
+        path: '/api/v1/orders/capacity-preview',
+        request: auto ? route : { ...route, price: 400 },
+        response: {
+          status: 'ready',
+          referencePrice: 600,
+          effectiveLimitPrice: 400,
+          maxFaceAmountSubunits: 4_000,
+          quotePaymentSubunits: 2_400,
+          worstPrice: 600,
+          priceDenominator: 1_000,
+          previewRevision,
+        },
+      }
+      const amount = { path: '/api/v1/orders/preview', request, response: preview }
+      const result = await runPublicOrderCli(
+        previewCliArgs(input),
+        auto ? [depth, amount] : [amount, depth],
+      )
+      const output = JSON.parse(result.stdout)
+      assert.deepEqual(output, { request, preview })
+      const expected = auto ? request : { ...route, faceAmountSubunits: 1_000, price: 400 }
+      assert.deepEqual(Object.keys(output.request), Object.keys(expected))
+      if (previewRevision === 'current') {
+        assert.equal(result.stderr, 'This order may be below a maker’s minimum. Try more shares.\n')
+      } else assert.equal(result.stderr, '')
+    }
   }
 })
 
@@ -3334,6 +3409,7 @@ test('order preview keeps public engine errors in the JSON error envelope', asyn
       assert.equal(output.code, 1)
       assert.deepEqual(JSON.parse(output.stdout ?? ''), {
         ok: false,
+        code: 'engine-maintenance',
         error: `engine returned HTTP 503: ${JSON.stringify(response)}`,
       })
       assert.equal(output.stderr, '')
@@ -3563,6 +3639,7 @@ test('order submit forwards exact fee-preview consent for explicit and Auto requ
         },
         feeConsent: { request: explicitRequest, feeFacts },
         comment: { content: 'hello market', marketUrl: 'https://market.example/condition-1-YES' },
+        nostrNote: { language: 'en' },
       },
       {
         path: autoPath,
@@ -3608,6 +3685,7 @@ test('order submit forwards exact fee-preview consent for explicit and Auto requ
                 ...testCase.request,
                 feeConsent: testCase.feeConsent,
                 ...(testCase.comment === undefined ? {} : { comment: testCase.comment }),
+                ...(testCase.nostrNote === undefined ? {} : { nostrNote: testCase.nostrNote }),
               },
             },
             response,
@@ -3621,6 +3699,233 @@ test('order submit forwards exact fee-preview consent for explicit and Auto requ
     await rm(home, { recursive: true, force: true })
   }
 })
+
+test('order submit asks for a super chat note unless the order or the config turns it off', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'bitcaster-cli-order-note-'))
+  const request = noteOrderRequest()
+  const consentPath = join(home, 'fees.json')
+  await writeFile(consentPath, JSON.stringify(orderFeeConsentEnvelope(request)))
+  const comment = { content: 'hello market', marketUrl: NOTE_MARKET_URL }
+  const submit = (
+    extra: string[],
+    nostrNote: object | undefined,
+    env: NodeJS.ProcessEnv = {},
+  ): Promise<{ stdout: string; stderr: string }> =>
+    runCliWithEnv([...noteOrderArgs(consentPath), ...extra], {
+      ...process.env,
+      ...env,
+      BITCASTER_TEST_DAEMON_URL: 'http://daemon.test',
+      BITCASTER_TEST_FETCH_MODULE: daemonRpcFetchModule([
+        { command: { method: 'health' }, response: { ok: true, result: { status: 'ok' } } },
+        {
+          command: {
+            method: 'order.submit',
+            params: {
+              ...noteOrderDraft(request),
+              feeConsent: { request, feeFacts: orderFeeFactsFixture() },
+              comment,
+              ...(nostrNote === undefined ? {} : { nostrNote }),
+            },
+          },
+          response: { ok: true, result: { nostrNote: { noteId: 'ab'.repeat(32) } } },
+        },
+      ]),
+    })
+  const configured = join(home, 'datadir')
+  await mkdir(configured, { mode: 0o700 })
+  const config = nativeConfigFixture('http://localhost:5000', 'http://localhost:8085') as {
+    daemon: Record<string, unknown>
+  }
+  await writeFile(
+    join(configured, 'config.json'),
+    JSON.stringify({ ...config, daemon: { ...config.daemon, tradeNotes: 'off' } }),
+    { mode: 0o600 },
+  )
+  try {
+    const defaultNote = await submit([], { language: 'en' })
+    assert.deepEqual(JSON.parse(defaultNote.stdout).result.nostrNote, { noteId: 'ab'.repeat(32) })
+    await submit(['--note-language', 'ja'], { language: 'ja' })
+    await submit(['--no-nostr-note'], undefined)
+    await submit([], undefined, { BITCASTER_DAEMON_HOME: configured })
+    for (const [extra, message] of [
+      [['--note-language', 'fr'], /note language must be en or ja/],
+      [['--note-language', 'ja', '--no-nostr-note'], /--note-language or --no-nostr-note/],
+    ] as const)
+      await assert.rejects(
+        runCliWithEnv([...noteOrderArgs(consentPath), ...extra], process.env),
+        (error: { code?: number; stdout?: string; stderr?: string }) =>
+          error.code === 2 && message.test(`${error.stdout}${error.stderr}`),
+      )
+    await assert.rejects(
+      runCliWithEnv(
+        [...noteOrderArgs(consentPath).slice(0, -4), '--note-language', 'en'],
+        process.env,
+      ),
+      (error: { code?: number; stdout?: string; stderr?: string }) =>
+        error.code === 2 &&
+        /--note-language needs --comment/.test(`${error.stdout}${error.stderr}`),
+    )
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('order submit --dry-run prints the super chat note content from public engine reads', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'bitcaster-cli-order-note-dry-run-'))
+  const request = noteOrderRequest()
+  const consentPath = join(home, 'fees.json')
+  await writeFile(consentPath, JSON.stringify(orderFeeConsentEnvelope(request)))
+  const engine = 'https://engine.example'
+  const policy = (enabled: boolean) => ({
+    url: `${engine}/api/v1/trade-notes/policy`,
+    response: { enabled, relays: enabled ? ['wss://relay.example'] : [] },
+  })
+  const market = {
+    url: `${engine}/api/v1/markets/query?state=All&ids=${NOTE_CONDITION_ID}&page_size=1`,
+    response: {
+      markets: [
+        { conditionId: NOTE_CONDITION_ID, outcomes: ['YES', 'NO'], title: 'Will it rain?' },
+      ],
+      nextCursor: null,
+    },
+  }
+  const dryRun = async (extra: string[], engineReads: Array<{ url: string; response: unknown }>) =>
+    JSON.parse(
+      (
+        await runCliWithEnv(['--dry-run', ...noteOrderArgs(consentPath), ...extra], {
+          ...process.env,
+          BITCASTER_TEST_ENGINE_URL: engine,
+          BITCASTER_TEST_FETCH_MODULE: publicEngineGetSequenceModule(engineReads),
+        })
+      ).stdout,
+    )
+  try {
+    assert.deepEqual(await dryRun(['--note-language', 'ja'], [policy(true), market]), {
+      dryRun: true,
+      method: 'order.submit',
+      params: {
+        ...noteOrderDraft(request),
+        comment: { content: 'hello market', marketUrl: NOTE_MARKET_URL },
+        nostrNote: { language: 'ja' },
+      },
+      nostrNote: {
+        content: `「Will it rain?」のYESに4 sats賭けました\n\nhello market\n\n${NOTE_MARKET_URL}\n#bitCaster`,
+      },
+    })
+    assert.deepEqual((await dryRun([], [policy(false)])).nostrNote, {
+      content: null,
+      reason: 'policy-disabled',
+    })
+    // An order without a note previews with no engine read.
+    const plain = await dryRun(['--no-nostr-note'], [])
+    assert.deepEqual(Object.keys(plain), ['dryRun', 'method', 'params'])
+    assert.equal('nostrNote' in plain.params, false)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('order submit --dry-run previews no note content without the fee consent of this order', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'bitcaster-cli-order-note-no-consent-'))
+  // The consent file is for the NO outcome; the command is for YES.
+  const otherPath = join(home, 'other-fees.json')
+  await writeFile(
+    otherPath,
+    JSON.stringify(
+      orderFeeConsentEnvelope({
+        ...noteOrderRequest(),
+        marketId: `${NOTE_CONDITION_ID}-NO`,
+        outcomeId: 'NO',
+      }),
+    ),
+  )
+  const dryRun = async (args: string[]) =>
+    JSON.parse(
+      (
+        await runCliWithEnv(['--dry-run', ...args], {
+          ...process.env,
+          BITCASTER_TEST_ENGINE_URL: 'https://engine.example',
+          // No step: an engine read fails the command.
+          BITCASTER_TEST_FETCH_MODULE: publicEngineGetSequenceModule([]),
+        })
+      ).stdout,
+    )
+  try {
+    assert.deepEqual(await dryRun(noteOrderArgs()), {
+      dryRun: true,
+      method: 'order.submit',
+      params: {
+        ...noteOrderDraft(noteOrderRequest()),
+        comment: { content: 'hello market', marketUrl: NOTE_MARKET_URL },
+        nostrNote: { language: 'en' },
+      },
+      nostrNote: { content: null, reason: 'fee-consent-file-needed' },
+    })
+    assert.deepEqual((await dryRun(noteOrderArgs(otherPath))).nostrNote, {
+      content: null,
+      reason: 'fee-consent-mismatch',
+    })
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+const NOTE_CONDITION_ID = 'cd'.repeat(32)
+const NOTE_MARKET_URL = `https://bitcaster.example/markets/${NOTE_CONDITION_ID}`
+
+/** The accepted Buy bound is 4,200 msat, so the note states 4 sats. */
+function noteOrderRequest() {
+  return {
+    marketId: `${NOTE_CONDITION_ID}-YES`,
+    outcomeId: 'YES',
+    tokenSide: 'Outcome',
+    side: 'Buy',
+    price: 420,
+    maxQuotePaymentSubunits: 4_200,
+    minQuotePaymentSubunits: null,
+    amountSubunits: 10_000,
+    minimumFillAmountSubunits: 1_000,
+    consolidateProofs: false,
+    timeInForce: 'FOK',
+  }
+}
+
+function noteOrderDraft(request: ReturnType<typeof noteOrderRequest>) {
+  return {
+    marketId: request.marketId,
+    outcomeId: request.outcomeId,
+    tokenSide: 'Outcome',
+    side: 'Buy',
+    price: request.price,
+    amountSubunits: request.amountSubunits,
+    consolidateProofs: false,
+    timeInForce: 'FOK',
+    expiresAt: null,
+  }
+}
+
+function noteOrderArgs(consentPath?: string): string[] {
+  const request = noteOrderRequest()
+  return [
+    'order',
+    'submit',
+    '--market',
+    request.marketId,
+    '--outcome',
+    request.outcomeId,
+    '--side',
+    'Buy',
+    '--price',
+    String(request.price),
+    '--amount-msat',
+    String(request.amountSubunits),
+    ...(consentPath === undefined ? [] : ['--fee-consent-file', consentPath]),
+    '--comment',
+    'hello market',
+    '--market-url',
+    NOTE_MARKET_URL,
+  ]
+}
 
 test('order submit validates fee consent files before any daemon RPC and keeps errors safe', async () => {
   const home = await mkdtemp(join(tmpdir(), 'bitcaster-cli-order-fee-consent-invalid-'))
@@ -3904,6 +4209,7 @@ test('order wait bounds a slow status RPC and reports timeout, not success', asy
       assert.ok(result.stdout, result.stderr ?? 'timed-out CLI returned no JSON output')
       assert.deepEqual(JSON.parse(result.stdout), {
         ok: false,
+        code: 'cli-error',
         error: 'order wait timed out before terminal engine status was observed',
         result: {
           marketId,
@@ -3935,7 +4241,7 @@ test('order wait surfaces daemon command errors without polling again', async ()
     (error: unknown) => {
       const result = error as { code?: number; stdout?: string; stderr?: string }
       assert.equal(result.code, 1)
-      assert.deepEqual(JSON.parse(result.stdout ?? ''), response)
+      assert.deepEqual(JSON.parse(result.stdout ?? ''), { ...response, code: 'cli-error' })
       assert.equal(result.stderr, '')
       return true
     },
@@ -5669,11 +5975,6 @@ test('P47-7: bitcaster-cli wallet and market --dry-run commands do not call daem
       args: ['wallet', 'split', 'cond-1', '1.001', '--mint', 'mint-a', '--dry-run'],
       method: 'wallet.splitCompleteSet',
       expected: { conditionId: 'cond-1', amountMsat: 1_001, mintUrl: 'mint-a' },
-    },
-    {
-      args: ['wallet', 'consolidate', 'cond-A', '--strategy', 'merge', '--dry-run'],
-      method: 'wallet.consolidateMarket',
-      expected: { marketId: 'cond-A', type: 't1' },
     },
     {
       args: [

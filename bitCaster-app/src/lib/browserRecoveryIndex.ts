@@ -1,4 +1,22 @@
+import Dexie from "dexie";
+import { Mint } from "@cashu/cashu-ts";
+import {
+  decodeDurableOnchainMintQuote,
+  observeDurableOnchainMintQuote,
+} from "@bitcaster/client-sdk/durableOnchainMintQuote";
+import { decodeDurableWalletProofDerivationLocator } from "@bitcaster/client-sdk/durableWalletProofDerivationLocator";
+import { seedCounterGapWarning } from "@bitcaster/client-sdk/recoveryIndexRestore";
+import {
+  pageActiveCtfRangePreparations,
+  readActiveCtfRangePreparationByClientOrderId,
+} from "../stores/ctf-range-order-db";
+import {
+  DURABLE_BOLT11_MINT_QUOTE_OPERATION_METADATA_KEY,
+  DURABLE_ONCHAIN_MINT_QUOTE_OPERATION_METADATA_KEY,
+  type ProofOperationRecord,
+} from "../stores/proof-db";
 import { deriveRootCtfOutcomeCollectionId } from "@bitcaster/client-sdk/durableCtfRangeOperation";
+import type { DurableCustodyScope } from "@bitcaster/client-sdk/durableCustody";
 import {
   deriveRecoveryIndexKeys,
   unlistedRecoveryIndexEntries,
@@ -31,6 +49,10 @@ import { canonicalizeMintIdentityUrl } from "@bitcaster/client-sdk/tokenImportVa
 import { BROWSER_WALLET_COUNTER_SNAPSHOT_MAX } from "../stores/browser-wallet-counter-db";
 import { decodeBrowserCustodyConditionalKeysetRow } from "../stores/durable-custody-types";
 import type { BitcasterDB } from "../stores/proof-db";
+import type { PendingTrade } from "../stores/pendingTrades";
+import { readBrowserTradeRecoveryObservation } from "./browserTradeRecoveryObservation";
+import { isExactlySettledCtfRangeJournal } from "./browserCtfRangeOrderCoordinator";
+import type { CtfRangeOrderPreparationPageCursor } from "@bitcaster/client-sdk/ctfRangeOrderJournal";
 
 /**
  * The browser client of the recovery index (ADR-051, ADR-034 recovery index
@@ -43,8 +65,8 @@ import type { BitcasterDB } from "../stores/proof-db";
 
 export type BrowserRecoveryIndexStatus = RecoveryIndexUploaderStatus;
 
-/** The state of the index for a seed handoff (ADR-034 recovery index amendment, "Seed handoff"). */
-export type BrowserRecoveryIndexHandoff =
+/** The state of the index for account removal (ADR-034 recovery index amendment, "Account removal"). */
+export type RemovalIndexStatus =
   /** The engine acknowledged an index that lists these keysets. */
   | { readonly kind: "acknowledged"; readonly listed: readonly RecoveryIndexEntry[] }
   /** A limit, a budget refusal, or a local over-cap merge refused a growing write. */
@@ -311,14 +333,14 @@ export class BrowserRecoveryIndex {
     this.#uploader.requestUpload();
   }
 
-  /** Wait for the running upload, for a test or a seed handoff. */
+  /** Wait for the running upload, for a test or account removal. */
   settled(): Promise<void> {
     return this.#uploader.settled();
   }
 
-  /** Read the index again, upload the pending keysets, and report the handoff gate. */
-  async prepareSeedHandoff(): Promise<BrowserRecoveryIndexHandoff> {
-    const read = await this.#sync.read("seed-handoff");
+  /** Read the index again, upload the pending keysets, and report the removal gate. */
+  async checkRemovalIndex(): Promise<RemovalIndexStatus> {
+    const read = await this.#sync.read("account-removal");
     if (read.status !== "read") return { kind: "unavailable" };
     await this.settled();
     let outcome: RecoveryIndexUploadOutcome;
@@ -341,7 +363,7 @@ export class BrowserRecoveryIndex {
           ? { kind: "growing-write-refused" }
           : { kind: "unavailable" };
       case "retry":
-        return outcome.reason === "limited"
+        return outcome.reason === "limited" && outcome.operation === "growing-write"
           ? { kind: "growing-write-refused" }
           : { kind: "unavailable" };
       default:
@@ -468,16 +490,6 @@ export function subscribeBrowserRecoveryIndexRegistry(listener: () => void): () 
   };
 }
 
-/** The seed handoff gate of the active wallet. Without a recovery index the handoff waits. */
-export function prepareBrowserRecoveryIndexHandoff(
-  scopeId: string,
-): Promise<BrowserRecoveryIndexHandoff> {
-  return (
-    activeBrowserRecoveryIndex(scopeId)?.prepareSeedHandoff() ??
-    Promise.resolve({ kind: "unavailable" })
-  );
-}
-
 /**
  * After a recovery pass, upload the keysets that the pass found and that the
  * index does not list (ADR-039 "Restore order"). The request coalesces with
@@ -497,4 +509,231 @@ export function readBrowserRecoveryIndexAfterMintRefusal(scopeId: string, code: 
 
 function assertNever(value: never): never {
   throw new Error(`unexpected browser recovery index value: ${JSON.stringify(value)}`);
+}
+const TEXT_KEY_MIN = "";
+const TEXT_KEY_MAX = "￿";
+
+/** Warn when a GUI restore would stop before a later signed output (ADR-034).
+ * A missing locator can lengthen a gap. Assume its latest possible counter.
+ */
+export async function removalCounterGap(
+  database: BitcasterDB,
+  scopeId: string,
+): Promise<{ readonly longestRun: number; readonly cliGapLimit: number } | null> {
+  const cursors = new Map(
+    (await database.walletCounterCursors.where("scopeId").equals(scopeId).toArray()).map(
+      ({ keysetId, next }) => [keysetId, next],
+    ),
+  );
+  const local = new Set(cursors.keys());
+  const signed = new Map<string, number[]>();
+  const located = new Set<string>();
+  const authorities = await database.custodyProofBackupAuthorities
+    .where("[scopeId+proofId]")
+    .between([scopeId, Dexie.minKey], [scopeId, Dexie.maxKey], true, true)
+    .toArray();
+  for (const row of authorities) {
+    // A removal marker holds no locator.
+    const derivationLocator = (row as { readonly derivationLocator?: unknown }).derivationLocator;
+    if (derivationLocator === undefined || derivationLocator === null) continue;
+    let locator;
+    try {
+      locator = decodeDurableWalletProofDerivationLocator(derivationLocator);
+    } catch {
+      continue;
+    }
+    if (locator.kind !== "nut13" || !local.has(locator.keysetId)) continue;
+    located.add(row.proofId);
+    const counters = signed.get(locator.keysetId) ?? [];
+    counters.push(locator.counter);
+    signed.set(locator.keysetId, counters);
+  }
+  // The keysets that hold a live proof whose counter is not recorded.
+  const unknown = new Set<string>();
+  const proofs = await database.custodyProofs
+    .where("[scopeId+selectability]")
+    .between([scopeId, Dexie.minKey], [scopeId, Dexie.maxKey], true, true)
+    .toArray();
+  for (const proof of proofs) {
+    if (proof.selectability === "spent" || located.has(proof.proofId)) continue;
+    if (local.has(proof.keysetId)) unknown.add(proof.keysetId);
+  }
+  let worst: { readonly longestRun: number; readonly cliGapLimit: number } | null = null;
+  for (const keysetId of local) {
+    const counters = [...(signed.get(keysetId) ?? [])];
+    // The latest place of an unknown signed output: the counter below the cursor.
+    const cursor = cursors.get(keysetId);
+    if (unknown.has(keysetId) && cursor !== undefined && cursor > 0) counters.push(cursor - 1);
+    const warning = seedCounterGapWarning(counters);
+    if (warning !== null && (worst === null || warning.longestRun > worst.longestRun)) {
+      worst = warning;
+    }
+  }
+  return worst;
+}
+
+/** Keep the database while an operation can settle or a refund is due (ADR-034). */
+export async function hasPendingWalletWork(
+  database: BitcasterDB,
+  scopeId: string,
+): Promise<boolean> {
+  const pending = await Promise.all([
+    database.custodyActiveWork
+      .where("[scopeId+operationId]")
+      .between([scopeId, TEXT_KEY_MIN], [scopeId, TEXT_KEY_MAX])
+      .first(),
+    hasUnownedPreparedOperation(database, scopeId),
+    hasUnsettledCtfRangePreparation(database, scopeId),
+    database.outgoingCashuTransfers
+      .where("[scopeId+localAuthorityState+transferId]")
+      .between([scopeId, "nonterminal", TEXT_KEY_MIN], [scopeId, "nonterminal", TEXT_KEY_MAX])
+      .first(),
+    // An unfinished deposit has no signed proof yet. The seed restore cannot
+    // recover it after the old database is deleted.
+    database.mintQuotes
+      .where("[scopeId+paymentMethod+recoveryState+lastRecoveryAttemptAtMs+quoteRecordId]")
+      .between(
+        [scopeId, "bolt11", "pending", Dexie.minKey, Dexie.minKey],
+        [scopeId, "bolt11", "pending", Dexie.maxKey],
+      )
+      .first(),
+    hasOpenOnchainDeposit(database, scopeId, Date.now()),
+    database.custodyProofs
+      .where("[scopeId+selectability]")
+      .anyOf([
+        [scopeId, "locked"],
+        [scopeId, "retained-unverified"],
+      ])
+      .first(),
+  ]);
+  return pending.some(Boolean);
+}
+
+/** An active range journal blocks removal until the wallet applies its exact settlement (ADR-034). */
+async function hasUnsettledCtfRangePreparation(
+  database: BitcasterDB,
+  scopeId: string,
+): Promise<boolean> {
+  return database.transaction(
+    "r",
+    [database.ctfRangePreparations, database.custodyOperations, database.custodyArtifacts],
+    async () => {
+      let after: CtfRangeOrderPreparationPageCursor | null = null;
+      do {
+        const page = await pageActiveCtfRangePreparations(
+          { scopeId, limit: 64, ...(after === null ? {} : { after }) },
+          database,
+        );
+        for (const journal of page.preparations) {
+          if (!(await isExactlySettledCtfRangeJournal(journal, database))) return true;
+        }
+        after = page.nextCursor;
+      } while (after !== null);
+      return false;
+    },
+  );
+}
+
+/**
+ * Whether a pending order can still move funds. An order whose exact range
+ * settlement the wallet applied waits only for the engine acknowledgement
+ * (ADR-034). Every other order blocks, also an order of another wallet.
+ */
+export async function hasFundsMovingOrder(
+  database: BitcasterDB,
+  scope: Extract<DurableCustodyScope, { scopeKind: "wallet" }>,
+  orders: readonly Pick<PendingTrade, "walletId" | "marketId" | "orderId" | "clientOrderId">[],
+): Promise<boolean> {
+  for (const order of orders) {
+    // The observation checks that the order is the order of its active journal.
+    const observed = await readBrowserTradeRecoveryObservation(scope, order, database);
+    const journal =
+      observed?.resultState === "applied" &&
+      (await readActiveCtfRangePreparationByClientOrderId(
+        scope.scopeId,
+        order.clientOrderId!,
+        database,
+      ));
+    if (!journal || !(await isExactlySettledCtfRangeJournal(journal, database))) return true;
+  }
+  return false;
+}
+
+/** Let the owning quote decide. Ended quotes can leave their mint operation prepared. */
+async function hasUnownedPreparedOperation(
+  database: BitcasterDB,
+  scopeId: string,
+): Promise<boolean> {
+  const prepared = await database.proofOperations.where("state").equals("prepared").toArray();
+  for (const operation of prepared) {
+    if (!(await hasStoredQuoteOwner(database, scopeId, operation))) return true;
+  }
+  return false;
+}
+
+async function hasStoredQuoteOwner(
+  database: BitcasterDB,
+  scopeId: string,
+  operation: ProofOperationRecord,
+): Promise<boolean> {
+  if (operation.kind !== "wallet-mint") return false;
+  const bolt11 = operation.metadata[DURABLE_BOLT11_MINT_QUOTE_OPERATION_METADATA_KEY];
+  const onchain = operation.metadata[DURABLE_ONCHAIN_MINT_QUOTE_OPERATION_METADATA_KEY];
+  if (typeof bolt11 === "string" && onchain === undefined) {
+    return (await database.mintQuotes.get([scopeId, "bolt11", bolt11])) !== undefined;
+  }
+  if (typeof onchain === "string" && bolt11 === undefined) {
+    return (await database.onchainMintQuotes.get([scopeId, onchain])) !== undefined;
+  }
+  return false;
+}
+
+/** A payment sent just before the expiry can still wait this long for its confirmations. */
+const ONCHAIN_DEPOSIT_CONFIRMATION_GRACE_MS = 6 * 60 * 60 * 1_000;
+
+/** An apparently unpaid quote may still be waiting for confirmations. Fail closed on decode errors. */
+async function hasOpenOnchainDeposit(
+  database: BitcasterDB,
+  scopeId: string,
+  nowMs: number,
+): Promise<boolean> {
+  const rows = await database.onchainMintQuotes
+    .where("[scopeId+quoteRecordId]")
+    .between([scopeId, TEXT_KEY_MIN], [scopeId, TEXT_KEY_MAX])
+    .toArray();
+  for (const row of rows) {
+    if (await isOpenOnchainDeposit(row.quote, nowMs)) return true;
+  }
+  return false;
+}
+
+async function isOpenOnchainDeposit(value: unknown, nowMs: number): Promise<boolean> {
+  let quote: ReturnType<typeof decodeDurableOnchainMintQuote>;
+  try {
+    quote = decodeDurableOnchainMintQuote(value);
+  } catch {
+    return true;
+  }
+  if (quote.activeMintOperation !== null || BigInt(quote.amountPaid) > BigInt(quote.amountIssued)) {
+    return true;
+  }
+  switch (quote.mintState) {
+    case "unknown":
+      return false;
+    case "known":
+      if (
+        quote.expiryUnixSeconds === null ||
+        nowMs < quote.expiryUnixSeconds * 1_000 + ONCHAIN_DEPOSIT_CONFIRMATION_GRACE_MS
+      )
+        return true;
+      try {
+        const response = await new Mint(quote.mintUrl).checkMintQuoteOnchain(quote.quoteId);
+        const current = observeDurableOnchainMintQuote(quote, response);
+        return current.amountPaid !== current.amountIssued;
+      } catch {
+        return true;
+      }
+    default:
+      return assertNever(quote.mintState);
+  }
 }

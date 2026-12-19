@@ -149,6 +149,59 @@ test('the in-flow resend sends the identical bytes after each refusal that commi
   assert.equal(new Set(bodies).size, 1)
 })
 
+test('quote retries stop before the signed comment expires, including time before submission', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_800_000_000_000 })
+  const createdAt = Date.now() / 1000 - 10
+  const ages: number[] = []
+  const client = new BitcasterEngineClient({
+    baseUrl: 'https://engine.example',
+    fetchImpl: async () => {
+      ages.push(Date.now() / 1000 - createdAt)
+      return problem(503, 'order-quotes-refreshing')
+    },
+  })
+  const result = client.submitOrder(
+    MARKET_ID,
+    {
+      settlementCapabilityAdmission: ADMISSION,
+      comment: { id: 'a', pubkey: 'b', createdAt, kind: 1, tags: [], content: 'trade', sig: 'c' },
+    },
+    {
+      quoteRefreshRetry: {
+        authorizationExpiresAtUnixSeconds: createdAt + 120,
+        onWaiting: ({ attempt }) =>
+          queueMicrotask(() => t.mock.timers.tick(attempt === 1 ? 1000 : 2000)),
+      },
+    },
+  )
+  await assert.rejects(
+    result,
+    (e) => e instanceof OrderQuoteRefreshWaitStopped && e.reason === 'expired',
+  )
+  assert.ok(ages.length > 1 && ages.every((age) => age < 60))
+  assert.ok(Date.now() / 1000 - createdAt < 60)
+})
+
+test('late authentication cannot dispatch an expired comment', async (t) => {
+  const createdAt = 1_800_000_000
+  t.mock.timers.enable({ apis: ['Date'], now: createdAt * 1000 })
+  const fetchImpl = t.mock.fn(async () => ok(ORDER))
+  const client = new BitcasterEngineClient({
+    baseUrl: 'https://engine.example',
+    authorization: () => {
+      t.mock.timers.setTime((createdAt + 61) * 1000)
+      return 'auth'
+    },
+    fetchImpl,
+  })
+  const result = client.submitOrder(MARKET_ID, {
+    settlementCapabilityAdmission: ADMISSION,
+    comment: { id: 'a', pubkey: 'b', createdAt, kind: 1, tags: [], content: 'trade', sig: 'c' },
+  })
+  await assert.rejects(result, /timed out/)
+  assert.equal(fetchImpl.mock.callCount(), 0)
+})
+
 test('the in-flow resend stops at 30 attempts and sends nothing more', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   let calls = 0

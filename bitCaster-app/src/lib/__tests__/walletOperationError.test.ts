@@ -13,6 +13,12 @@ const en = i18n.getFixedT("en");
 const ja = i18n.getFixedT("ja");
 
 describe("walletOperationErrorMessage", () => {
+  it("translates the custody owner refusal without reporting an operation failure", () => {
+    const refusal = new Error("custody scope is already owned");
+    expect(walletOperationErrorMessage(refusal, en)).toContain("Another tab");
+    expect(walletOperationErrorMessage(refusal, ja)).toContain("別のタブ");
+  });
+
   it("never shows the raw text of an internal error", () => {
     const internal = new Error("Withdrawal balance is insufficient in the active V2 msat keyset");
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -62,6 +68,18 @@ describe("walletOperationErrorMessage", () => {
   it("keeps the translated too-many-proofs refusal", () => {
     const error = new WalletOperationTooLargeError("Use a smaller amount.");
     expect(walletOperationErrorMessage(error, en)).toBe("Use a smaller amount.");
+  });
+
+  // The save-time check refuses with the SDK text, for example for a long mint
+  // origin that the earlier size check allowed.
+  it("translates the save-time too-many-proofs refusal", () => {
+    const error = new WalletOperationTooLargeError();
+    expect(walletOperationErrorMessage(error, en)).toBe(
+      "This operation needs too many of your proofs. Nothing was sent.",
+    );
+    expect(walletOperationErrorMessage(error, ja)).toBe(
+      "この操作には多すぎるプルーフが必要です。何も送信していません。",
+    );
   });
 });
 

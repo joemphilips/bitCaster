@@ -7,9 +7,6 @@ export interface DashboardStats {
   resolvedMarketsCount: number;
   refundedMarketsCount: number;
   totalVolumeSubunits: number;
-  totalFeesEarnedSats: number;
-  totalFeesClaimedSats: number;
-  totalFeesUnclaimedSats: number;
 }
 
 // =============================================================================

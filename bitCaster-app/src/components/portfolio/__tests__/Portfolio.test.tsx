@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi } from "vitest";
@@ -6,7 +7,7 @@ import { Portfolio } from "../Portfolio";
 import { I18nextProvider } from "react-i18next";
 import i18n from "@/i18n";
 import { PositionRow } from "../PositionRow";
-import { useWalletStore } from "@/stores/wallet";
+import * as wallet from "@/stores/wallet";
 import type {
   PortfolioProps,
   UserProfile,
@@ -63,8 +64,8 @@ const mockPLData: PLChartData = {
 };
 
 const mockStats: PortfolioStats = {
-  positionsValueSats: 445750,
-  totalValueSats: 618750,
+  positionsValueMsat: 445750,
+  totalValueMsat: 618750,
   predictionsCount: 8,
 };
 
@@ -79,7 +80,7 @@ const mockPositions: Position[] = [
     mintUrl: "https://mint.bitcaster.io",
     side: "yes",
     shares: 150,
-    currentValueSats: 101250,
+    currentValueMsat: 101250,
     status: "active",
     isWinner: false,
     isLoser: false,
@@ -96,7 +97,7 @@ const mockPositions: Position[] = [
     mintUrl: "https://mint.bitcaster.io",
     side: "yes",
     shares: 100,
-    currentValueSats: 100000,
+    currentValueMsat: 100000,
     status: "closed",
     isWinner: true,
     isLoser: false,
@@ -114,7 +115,7 @@ const mockPositions: Position[] = [
     mintUrl: "https://mint.bitcaster.io",
     side: "yes",
     shares: 250,
-    currentValueSats: 0,
+    currentValueMsat: 0,
     status: "closed",
     isWinner: false,
     isLoser: true,
@@ -207,6 +208,33 @@ function renderPortfolio(overrides: Partial<PortfolioProps> = {}) {
 }
 
 describe("PositionRow", () => {
+  const INTERACTIVE =
+    "button, a[href], input, select, textarea, [role='button'], [tabindex]:not([tabindex='-1'])";
+
+  it.each([
+    { name: "won", position: mockPositions[1], actions: { onClaim: vi.fn() } },
+    { name: "lost", position: mockPositions[2], actions: { onDiscard: vi.fn() } },
+    { name: "active", position: mockPositions[0], actions: { onSell: vi.fn() } },
+  ])("opens a $name position from its title, with no control inside another", async (row) => {
+    const onView = vi.fn();
+    const user = userEvent.setup();
+    const { container } = render(
+      <PositionRow position={row.position} anchorId="anchor" onView={onView} {...row.actions} />,
+    );
+
+    for (const control of container.querySelectorAll(INTERACTIVE))
+      expect(control.parentElement!.closest(INTERACTIVE)).toBeNull();
+    const title = screen.getByRole("button", { name: row.position.marketTitle });
+    // The focus ring follows the title, and the pointer shows that the row opens.
+    expect(title).toHaveClass("w-fit", "max-w-full", "cursor-pointer");
+    expect(container.querySelector("#anchor")).toHaveClass("cursor-pointer");
+    await user.click(title);
+    expect(onView).toHaveBeenCalledExactlyOnceWith(row.position.id);
+    title.focus();
+    await user.keyboard("{Enter}");
+    expect(onView).toHaveBeenCalledTimes(2);
+  });
+
   it("shows the retained unverified amount without wallet action buttons", () => {
     render(
       <PositionRow
@@ -458,7 +486,8 @@ describe("Portfolio", () => {
     });
 
     it("renders stats row", () => {
-      renderPortfolio();
+      renderPortfolio({ stats: { ...mockStats, score: 1250 } });
+      expect(screen.getByText("1,250")).toBeVisible();
       expect(screen.getByText("Positions Value")).toBeInTheDocument();
       expect(screen.getByText("Total Value")).toBeInTheDocument();
       expect(screen.getByText("Predictions")).toBeInTheDocument();
@@ -503,15 +532,15 @@ describe("Portfolio", () => {
 
   describe("Monitoring status", () => {
     it.each([null, "unavailable"] as const)(
-      "labels retained estimates and progress without claiming current local balances: %s",
+      "shows one stale notice without a retained estimate note: %s",
       (error) => {
         renderPortfolio({
-          stats: { ...mockStats, totalValueLoading: true },
+          stats: { ...mockStats, totalValueLoading: error === null },
           monitoring: {
-            retainingDisplay: true,
+            retainingDisplay: error !== null,
             stale: true,
             incomplete: false,
-            building: true,
+            building: error === null,
             unvaluedAssetCount: 0,
             hasPendingOutgoing: false,
             pendingOutgoingValueMsat: null,
@@ -522,12 +551,13 @@ describe("Portfolio", () => {
             liveUpdateCoverageLimited: false,
           },
         });
-        const notice = screen
-          .getAllByRole("status")
-          .find((element) => element.textContent?.includes("last successful"));
-        expect(notice).toHaveTextContent("Showing the last successful portfolio estimate.");
-        expect(notice).toHaveTextContent("It is not a spendable balance.");
-        expect(notice).toHaveTextContent("Loading…");
+        const notice = screen.getByRole("status", { name: "" });
+        // One message for one condition: the unavailable notice replaces the stale line.
+        if (error) expect(screen.queryByText("Portfolio data may be out of date.")).toBeNull();
+        else expect(screen.getByText("Portfolio data may be out of date.")).toBeVisible();
+        expect(notice).not.toHaveTextContent(/last successful/);
+        if (error) expect(notice).not.toHaveTextContent("Loading…");
+        else expect(notice).toHaveTextContent("Loading…");
         expect(notice).not.toHaveTextContent("only the wallet data in this browser");
         if (error) expect(notice).toHaveTextContent("Portfolio monitoring is unavailable.");
       },
@@ -653,7 +683,7 @@ describe("Portfolio", () => {
 
         const status = screen.getByRole("status");
         expect(status).toHaveTextContent("One position has no price estimate yet.");
-        if (notice) expect(status).toHaveTextContent(notice);
+        if (notice) expect(screen.getByText(notice, { exact: false })).toBeVisible();
         expect(status).not.toHaveTextContent("Updating");
         expect(screen.getByText("Unpriced position")).toBeInTheDocument();
         expect(
@@ -721,7 +751,7 @@ describe("Portfolio", () => {
             outcomeId: "A",
             outcomeLabel: "A",
             shares: 10,
-            currentValueSats: 10,
+            currentValueMsat: 10,
             status: "active",
             isWinner: false,
             isLoser: false,
@@ -740,7 +770,7 @@ describe("Portfolio", () => {
             outcomeId: "B|C",
             outcomeLabel: "Not A",
             shares: 25,
-            currentValueSats: 25,
+            currentValueMsat: 25,
             status: "active",
             isWinner: false,
             isLoser: false,
@@ -773,7 +803,7 @@ describe("Portfolio", () => {
             outcomeId: "B|C",
             outcomeLabel: "Not A",
             shares: 10,
-            currentValueSats: 10,
+            currentValueMsat: 10,
             status: "closed",
             isWinner: false,
             isLoser: false,
@@ -803,7 +833,7 @@ describe("Portfolio", () => {
             side: "Outcome",
             outcomeId: "B|C",
             shares: 10,
-            currentValueSats: 10,
+            currentValueMsat: 10,
             status: "active",
             isWinner: false,
             isLoser: false,
@@ -820,7 +850,7 @@ describe("Portfolio", () => {
             mintUrl: "https://mint.bitcaster.io",
             side: "Outcome",
             shares: 1,
-            currentValueSats: 1,
+            currentValueMsat: 1,
             status: "active",
             isWinner: false,
             isLoser: false,
@@ -909,7 +939,7 @@ describe("Portfolio", () => {
       for (const label of [/Won/, /Lost/]) {
         const badge = screen.getByText(label);
         expect(badge).toHaveClass("bg-slate-100", "text-slate-700");
-        const row = badge.closest('[role="button"]');
+        const row = badge.closest("[aria-busy]");
         expect(row).not.toBeNull();
         expect(row?.className).not.toMatch(/bg-(emerald|rose|amber)-/);
       }
@@ -1116,8 +1146,9 @@ describe("Portfolio", () => {
     });
   });
 
-  it("shows the restore notice above the holdings of a new empty wallet", () => {
-    useWalletStore.setState({ walletBackupState: "needs_backup" });
+  it("shows the restore notice above the holdings of a new empty wallet", async () => {
+    const unusedSeed = vi.spyOn(wallet, "unusedGeneratedSeed").mockResolvedValue(true);
+    wallet.useWalletStore.setState({ walletBackupState: "needs_backup" });
     try {
       render(
         <MemoryRouter>
@@ -1127,7 +1158,7 @@ describe("Portfolio", () => {
             selectedTimeRange="ALL"
             profile={mockProfile}
             plChartData={mockPLData}
-            stats={{ positionsValueSats: 0, totalValueSats: 0, predictionsCount: 0 }}
+            stats={{ positionsValueMsat: 0, totalValueMsat: 0, predictionsCount: 0 }}
             positions={[]}
             funds={[]}
             holdings={{ funds: currentRead<Fund>([]), positions: currentRead<Position>([]) }}
@@ -1137,14 +1168,15 @@ describe("Portfolio", () => {
           />
         </MemoryRouter>,
       );
-      const notice = screen.getByRole("note");
+      const notice = await screen.findByRole("note");
       expect(notice).toHaveTextContent("Restore your wallet with its seed phrase.");
       expect(
         notice.compareDocumentPosition(screen.getAllByRole("tablist")[0]) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
     } finally {
-      useWalletStore.setState({ walletBackupState: "none" });
+      unusedSeed.mockRestore();
+      wallet.useWalletStore.setState({ walletBackupState: "none" });
       localStorage.removeItem("bitcaster-wallet");
     }
   });

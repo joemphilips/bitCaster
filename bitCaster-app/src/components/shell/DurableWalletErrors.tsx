@@ -23,6 +23,7 @@ import {
 } from "@/lib/ctfRangeOrderFunds";
 import { withFundsSentence, type FundsLockText } from "@/lib/orderFailureText";
 import { assertNever } from "@/lib/enumDiscipline";
+import { OrderOnMarket } from "./OrderOnMarket";
 
 const VISIBLE_MESSAGE_LIMIT = 8;
 
@@ -35,7 +36,7 @@ const PARTICIPATION_SCORE_MESSAGE_CODES: ReadonlySet<BrowserCtfRangeOrderErrorCo
 
 /**
  * An order alert names its market in plain words, as the failure panel does.
- * Other alerts name the wallet operation.
+ * Other alerts name the wallet operation. The subject follows the title.
  */
 function AlertSubject({
   message,
@@ -50,13 +51,11 @@ function AlertSubject({
   switch (message.kind) {
     case "order":
       return marketId === undefined ? null : (
-        <p className="mt-1 text-xs opacity-75">
-          {t("settlementProgress.orderOnMarket", { market: marketLabel(marketId, titles) })}
-        </p>
+        <OrderOnMarket market={marketLabel(marketId, titles)} />
       );
     case "funds":
       return (
-        <p className="mt-1 truncate font-mono text-xs opacity-75" title={message.operationId}>
+        <p className="truncate font-mono text-xs opacity-75" title={message.operationId}>
           {t("walletRecovery.operation", { operationId: message.operationId })}
         </p>
       );
@@ -157,6 +156,11 @@ function WalletAlertPage({ scopeId }: { scopeId: string }) {
                 ? t("walletRecovery.orderFailure")
                 : t("walletRecovery.fundsRecovery")}
             </p>
+            <AlertSubject
+              message={message}
+              marketId={page.orderMarkets[message.operationId]}
+              titles={titles}
+            />
             <div className="flex items-center gap-2">
               <p>
                 {message.code === "order-attempt-ended" && message.fundsReleased === true
@@ -173,11 +177,6 @@ function WalletAlertPage({ scopeId }: { scopeId: string }) {
                 {t("walletRecovery.mintCode", { code: message.mintError.code })}
               </p>
             )}
-            <AlertSubject
-              message={message}
-              marketId={page.orderMarkets[message.operationId]}
-              titles={titles}
-            />
             {message.retryable === true && (
               <button
                 type="button"

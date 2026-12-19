@@ -11,6 +11,7 @@ import { useLoginDialogStore } from "@/stores/loginDialog";
 import { useActivityLogStore } from "@/stores/activity-log";
 import { useWalletStore } from "@/stores/wallet";
 import { claimPortfolioPosition } from "@/lib/browserPortfolioClaim";
+import { clearWonNotice } from "@/lib/heldPositionCloseNotifications";
 import {
   removePortfolioPosition,
   type BrowserPortfolioRemoveFailure,
@@ -91,7 +92,7 @@ export function PortfolioPage() {
         : { key: location.key, positionMarketId: positionsQuery.positionMarketId },
     [location.key, positionsQuery],
   );
-  const { setPositionsTab } = state;
+  const { setPositionsTab, recordCashOut } = state;
   useEffect(() => {
     if (positionsQuery.tab !== null) setPositionsTab(positionsQuery.tab);
   }, [location.key, positionsQuery.tab, setPositionsTab]);
@@ -348,12 +349,14 @@ export function PortfolioPage() {
             });
           },
         });
-        if (!isCurrentOperation(captured)) return;
-        if (
+        const cashedOut =
           result.kind === "completed" &&
           Number.isSafeInteger(result.committedPayoutAmount) &&
-          result.committedPayoutAmount > 0
-        ) {
+          result.committedPayoutAmount > 0;
+        if (cashedOut && captured.scopeId) clearWonNotice(captured.scopeId, conditionId);
+        if (!isCurrentOperation(captured)) return;
+        if (cashedOut) {
+          recordCashOut(positionId);
           const snapshot: ScopedClaimCelebration = {
             id: `claim-${captured.epoch}-${++claimSequence.current}`,
             position: { ...position },
@@ -396,6 +399,7 @@ export function PortfolioPage() {
     },
     [
       addActivity,
+      recordCashOut,
       beginOperation,
       finishOperation,
       isCurrentOperation,

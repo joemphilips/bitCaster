@@ -42,6 +42,19 @@ describe("contract regeneration outputs", () => {
     ]);
   });
 
+  // Passkey snapshots and seed recovery indexes share the recovery index routes.
+  it.each([appApi, sdkApi])(
+    "describes passkey snapshots on the recovery index routes in %s",
+    (path) => {
+      expectNames(generatedFiles[path], [
+        "one recovery index per seed and one complete encrypted snapshot per passkey.",
+        "For a snapshot, the client derives the request key from the passkey.",
+        "The client must refuse a document whose embedded version differs from the returned version. This rule applies to both types.",
+        "The document classes share each limit.",
+      ]);
+    },
+  );
+
   it("carries the market chat DTOs in the C# contracts", () => {
     expectNames(generatedFiles[csharpApi], [
       "class MarketChatMessage",

@@ -836,7 +836,7 @@ test('authenticated losing evidence is typed, operation-bound, retained, and sur
     assert.equal(state.wallet.proofs[0]?.state, 'locked')
     assert.equal(state.wallet.proofs[0]?.proof.secret, 'losing-input')
     assert.equal(state.proofOperations[operationId]?.failureCode, 13015)
-    const positions = await dispatch({ method: 'wallet.positions' })
+    const positions = await dispatch({ method: 'wallet.positions', params: { offline: true } })
     assert.equal(positions.ok, true)
     assert.equal(
       (

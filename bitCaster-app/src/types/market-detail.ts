@@ -167,6 +167,8 @@ interface BaseMarketDetail {
   baseAsset: "sat";
   divisibility: ProductMarketDivisibility;
   baseUnit: string; // e.g. "sats", "USD"
+  /** Unmodified catalogue title, before the display fallback. */
+  registeredTitle?: string | null;
   /** Exact primitive outcome IDs from the REST registration snapshot. */
   registeredPrimitiveOutcomeIds?: string[];
   /** Exact bounded REST/live confirmed-trade records used for price authority. */
@@ -181,9 +183,8 @@ interface BaseMarketDetail {
   mint?: MarketMintInfo;
   creator: MarketCreator;
   /**
-   * The key that signed the registered oracle announcement. Only this key can
-   * attest the outcome, and it can differ from the creator. Absent when the
-   * engine has no recorded signer.
+   * The announcement signer can differ from the creator. Without this key,
+   * the catalogue does not identify the signer of an outcome.
    */
   oraclePubkey?: string;
   outcomes?: Outcome[];

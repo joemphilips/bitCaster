@@ -15,9 +15,12 @@ import {
   publishOracleOutcome,
   retryOraclePublication,
   snapshotOraclePublicationRecord,
+  startOraclePublication,
   mergeOraclePublicationRecords,
   type OraclePublicationAdapters,
+  type OraclePublicationFailureStage,
   type OraclePublicationRecord,
+  type VerifiedOraclePublicationEvidence,
 } from '../src/oraclePublication.ts'
 import {
   oracleFixture,
@@ -298,21 +301,33 @@ function harness() {
 test('choice and exact signed events are saved before any delivery', async () => {
   const h = harness()
   const result = await publishOracleOutcome(h.adapters, h.binding, 'YES', 'The result is YES.')
-  assert.deepEqual(h.calls, [
+  // A fresh signature is verified once, before it is saved.
+  const preparation = [
     'save-choice',
     'prepare',
     'verify',
     'save-attestation',
-    'verify',
     'prepare-explanation',
     'save-explanation',
-    'relay',
-    'save-relay',
+  ]
+  assert.deepEqual(h.calls.slice(0, preparation.length), preparation)
+  const delivery = h.calls.slice(preparation.length)
+  assert.deepEqual([...delivery].sort(), [
     'engine',
-    'save-engine',
     'explanation-relay',
+    'relay',
+    'save-engine',
     'save-explanation-relay',
+    'save-relay',
   ])
+  // The mint stage and the relay stages run concurrently. Each keeps its own order.
+  for (const [before, after] of [
+    ['engine', 'save-engine'],
+    ['relay', 'save-relay'],
+    ['save-relay', 'explanation-relay'],
+    ['explanation-relay', 'save-explanation-relay'],
+  ] as const)
+    assert.ok(delivery.indexOf(before) < delivery.indexOf(after), `${before} before ${after}`)
   assert.deepEqual(result.failures, [])
   assert.equal(h.sent[0], h.artifact.eventJson)
   assert.equal(h.sent[1], h.artifact.eventJson)
@@ -364,7 +379,7 @@ test('relay failure does not prevent engine success or lose signed artifacts', a
   assert.equal(result.record.relayPublished, false)
   assert.equal(result.record.engineEvidence?.outcome, 'YES')
   assert.equal(h.reload()?.attestation?.eventJson, h.artifact.eventJson)
-  assert.equal(h.calls.indexOf('relay-failed') < h.calls.indexOf('engine'), true)
+  assert.equal(h.calls.includes('engine'), true)
 })
 
 test('engine failure retains relay success and reload retries the exact saved event', async () => {
@@ -576,7 +591,20 @@ test('a false choice save or regressing confirmation cannot authorize delivery p
   })
   await assert.rejects(publishOracleOutcome(h.adapters, h.binding, 'YES'), /conflicts/)
   assert.equal(h.calls.includes('prepare'), false)
+  // The mint answers after the relay confirmation is saved. A save that drops it is refused.
   const other = harness()
+  const relaySaved = barrier()
+  const confirmRelay = other.adapters.store.confirmRelay
+  other.adapters.store.confirmRelay = async (id, eventId) => {
+    const saved = await confirmRelay(id, eventId)
+    relaySaved.resolve()
+    return saved
+  }
+  const submitEngine = other.adapters.submitEngine
+  other.adapters.submitEngine = async (binding, json) => {
+    await relaySaved.promise
+    return submitEngine(binding, json)
+  }
   other.adapters.store.confirmEngine = async () => ({
     ...other.reload()!,
     relayPublished: false,
@@ -850,3 +878,275 @@ test('engine evidence publishes the result while the relay copy stays pending', 
   assert.equal(oraclePublicationTerminal(relayed), true)
   assert.equal(oraclePublicationTerminal(engine), true)
 })
+
+/** A promise that the test settles. */
+function barrier<T = void>() {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((settle, refuse) => {
+    resolve = settle
+    reject = refuse
+  })
+  return { promise, resolve, reject }
+}
+
+/** The harness with the relay answer and the mint answer held until the test releases them. */
+function heldDelivery() {
+  const h = harness()
+  const relayAnswer = barrier<{ eventId: string }>()
+  const mintAnswer = barrier<VerifiedOraclePublicationEvidence>()
+  const relayStarted = barrier()
+  const mintStarted = barrier()
+  h.adapters.publishRelay = async (json) => {
+    const event = JSON.parse(json)
+    if (event.kind === 1111) {
+      h.calls.push('explanation-relay')
+      return { eventId: event.id }
+    }
+    h.calls.push('relay')
+    relayStarted.resolve()
+    return relayAnswer.promise
+  }
+  h.adapters.submitEngine = async () => {
+    h.calls.push('engine')
+    mintStarted.resolve()
+    return mintAnswer.promise
+  }
+  return { ...h, relayAnswer, mintAnswer, relayStarted, mintStarted, eventId: h.attestation.id }
+}
+
+test('the mint stage starts before the relay acknowledges', { timeout: 5_000 }, async () => {
+  const h = heldDelivery()
+  const running = publishOracleOutcome(h.adapters, h.binding, 'YES')
+  // The relay answer stays held. A flow that waits for it never reaches the mint stage.
+  await h.mintStarted.promise
+  assert.equal(h.calls.includes('save-relay'), false)
+  h.mintAnswer.resolve(h.evidence)
+  h.relayAnswer.resolve({ eventId: h.eventId })
+  const result = await running
+  assert.deepEqual(result.failures, [])
+  assert.equal(result.record.relayPublished, true)
+  assert.equal(result.record.engineEvidence?.outcome, 'YES')
+})
+
+test(
+  'the close finishes at the mint record while the relay copy continues',
+  { timeout: 5_000 },
+  async () => {
+    const h = heldDelivery()
+    const delivery = await startOraclePublication(h.adapters, h.binding, 'YES')
+    await h.relayStarted.promise
+    h.mintAnswer.resolve(h.evidence)
+
+    const recorded = await delivery.recorded
+    assert.deepEqual(recorded.failures, [])
+    assert.equal(recorded.record.engineEvidence?.outcome, 'YES')
+    assert.equal(recorded.record.relayPublished, false)
+    assert.notEqual(h.reload()!.engineEvidence, null)
+
+    h.relayAnswer.resolve({ eventId: h.eventId })
+    const completed = await delivery.completed
+    assert.deepEqual(completed.failures, [])
+    assert.equal(completed.record.relayPublished, true)
+    assert.deepEqual(completed.record.engineEvidence, recorded.record.engineEvidence)
+    assert.equal(h.reload()!.relayPublished, true)
+    assert.equal(h.reload()!.attestation?.eventJson, h.artifact.eventJson)
+  },
+)
+
+const INTERLEAVINGS: readonly {
+  readonly name: string
+  readonly first: 'relay' | 'mint'
+  readonly relay: 'ack' | 'error'
+  readonly mint: 'evidence' | 'error' | 'conflict'
+  readonly recorded: readonly OraclePublicationFailureStage[]
+  readonly recordedRelay: boolean
+  readonly completed: readonly OraclePublicationFailureStage[]
+  readonly relayPublished: boolean
+  readonly mintRecorded: boolean
+}[] = [
+  {
+    name: 'the relay acknowledges first',
+    first: 'relay',
+    relay: 'ack',
+    mint: 'evidence',
+    recorded: [],
+    recordedRelay: true,
+    completed: [],
+    relayPublished: true,
+    mintRecorded: true,
+  },
+  {
+    name: 'the mint answers first',
+    first: 'mint',
+    relay: 'ack',
+    mint: 'evidence',
+    recorded: [],
+    recordedRelay: false,
+    completed: [],
+    relayPublished: true,
+    mintRecorded: true,
+  },
+  {
+    name: 'the relay fails',
+    first: 'relay',
+    relay: 'error',
+    mint: 'evidence',
+    recorded: [],
+    recordedRelay: false,
+    completed: ['relay'],
+    relayPublished: false,
+    mintRecorded: true,
+  },
+  {
+    name: 'the mint fails',
+    first: 'mint',
+    relay: 'ack',
+    mint: 'error',
+    recorded: ['engine'],
+    recordedRelay: false,
+    completed: ['engine'],
+    relayPublished: true,
+    mintRecorded: false,
+  },
+  {
+    name: 'both fail',
+    first: 'relay',
+    relay: 'error',
+    mint: 'error',
+    recorded: ['engine'],
+    recordedRelay: false,
+    completed: ['relay', 'engine'],
+    relayPublished: false,
+    mintRecorded: false,
+  },
+  {
+    name: 'the mint records another outcome',
+    first: 'mint',
+    relay: 'ack',
+    mint: 'conflict',
+    recorded: ['conflict'],
+    recordedRelay: false,
+    completed: ['conflict'],
+    relayPublished: true,
+    mintRecorded: false,
+  },
+]
+
+for (const c of INTERLEAVINGS) {
+  test(`delivery keeps the durable record when ${c.name}`, { timeout: 5_000 }, async () => {
+    const h = heldDelivery()
+    const relaySaved = barrier()
+    const confirmRelay = h.adapters.store.confirmRelay
+    h.adapters.store.confirmRelay = async (id, eventId) => {
+      const saved = await confirmRelay(id, eventId)
+      relaySaved.resolve()
+      return saved
+    }
+    const delivery = await startOraclePublication(h.adapters, h.binding, 'YES')
+    await Promise.all([h.relayStarted.promise, h.mintStarted.promise])
+    const releaseRelay = () => {
+      if (c.relay === 'ack') h.relayAnswer.resolve({ eventId: h.eventId })
+      else h.relayAnswer.reject(new Error('Relay unavailable'))
+    }
+    const releaseMint = () => {
+      if (c.mint === 'evidence') h.mintAnswer.resolve(h.evidence)
+      else if (c.mint === 'conflict') h.mintAnswer.reject(new OraclePublicationConflictError())
+      else h.mintAnswer.reject(new Error('Engine unavailable'))
+    }
+
+    let recorded
+    if (c.first === 'relay') {
+      releaseRelay()
+      if (c.relay === 'ack') await relaySaved.promise
+      releaseMint()
+      recorded = await delivery.recorded
+    } else {
+      releaseMint()
+      recorded = await delivery.recorded
+      releaseRelay()
+    }
+    const completed = await delivery.completed
+
+    assert.deepEqual(recorded.failures, c.recorded)
+    assert.equal(recorded.record.relayPublished, c.recordedRelay)
+    assert.equal(recorded.record.engineEvidence !== null, c.mintRecorded)
+    assert.deepEqual(completed.failures, c.completed)
+    assert.equal(completed.record.relayPublished, c.relayPublished)
+    assert.equal(completed.record.engineEvidence !== null, c.mintRecorded)
+    const durable = h.reload()!
+    assert.equal(durable.relayPublished, c.relayPublished)
+    assert.equal(durable.engineEvidence !== null, c.mintRecorded)
+    assert.equal(durable.attestation?.eventJson, h.artifact.eventJson)
+  })
+}
+
+for (const first of ['relay', 'engine'] as const) {
+  test(
+    `concurrent confirmations keep both when the ${first} save finishes first`,
+    { timeout: 5_000 },
+    async () => {
+      const h = harness()
+      const held = { relay: barrier(), engine: barrier() }
+      const started = { relay: barrier(), engine: barrier() }
+      const confirmRelay = h.adapters.store.confirmRelay
+      const confirmEngine = h.adapters.store.confirmEngine
+      h.adapters.store.confirmRelay = async (id, eventId) => {
+        started.relay.resolve()
+        await held.relay.promise
+        return confirmRelay(id, eventId)
+      }
+      h.adapters.store.confirmEngine = async (id, evidence) => {
+        started.engine.resolve()
+        await held.engine.promise
+        return confirmEngine(id, evidence)
+      }
+      const delivery = await startOraclePublication(h.adapters, h.binding, 'YES')
+      // Both saves start before either one finishes.
+      await Promise.all([started.relay.promise, started.engine.promise])
+      held[first].resolve()
+      held[first === 'relay' ? 'engine' : 'relay'].resolve()
+
+      const completed = await delivery.completed
+      assert.deepEqual(completed.failures, [])
+      assert.equal(completed.record.relayPublished, true)
+      assert.deepEqual(completed.record.engineEvidence, h.evidence)
+      assert.equal(h.reload()!.relayPublished, true)
+      assert.deepEqual(h.reload()!.engineEvidence, h.evidence)
+    },
+  )
+}
+
+test(
+  'the explanation copy follows the attestation copy and does not wait for the mint',
+  { timeout: 5_000 },
+  async () => {
+    const h = heldDelivery()
+    const explanationSaved = barrier()
+    const confirmExplanationRelay = h.adapters.store.confirmExplanationRelay
+    h.adapters.store.confirmExplanationRelay = async (id, eventId) => {
+      const saved = await confirmExplanationRelay(id, eventId)
+      explanationSaved.resolve()
+      return saved
+    }
+    const delivery = await startOraclePublication(
+      h.adapters,
+      h.binding,
+      'YES',
+      'The result is YES.',
+    )
+    await h.relayStarted.promise
+    assert.equal(h.calls.includes('explanation-relay'), false)
+
+    h.relayAnswer.resolve({ eventId: h.eventId })
+    // The mint answer is still held.
+    await explanationSaved.promise
+    assert.equal(h.reload()!.engineEvidence, null)
+    h.mintAnswer.resolve(h.evidence)
+
+    const completed = await delivery.completed
+    assert.deepEqual(completed.failures, [])
+    assert.equal(completed.record.explanationRelayPublished, true)
+    assert.notEqual(completed.record.engineEvidence, null)
+  },
+)

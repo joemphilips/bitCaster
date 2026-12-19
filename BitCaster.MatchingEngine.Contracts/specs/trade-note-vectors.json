@@ -1,0 +1,177 @@
+{
+  "schemaVersion": 1,
+  "notes": [
+    "Shared vectors of the super chat note: NostrTradeNote and NostrNoteDeletion in openapi.yaml.",
+    "Every content vector uses marketUrl. Every note has exactly the tags in tags.",
+    "boundSubunits is maxQuotePaymentSubunits of a Buy or minQuotePaymentSubunits of a Sell, in msat.",
+    "outcomes is the registered outcome list, in registration order.",
+    "A content vector has the exact note content, or a refusal. A refusal means: send comment and no note. The server refuses such a note with order-invalid-note.",
+    "Content refusals: amount (below 1 sat), title (empty), comment (not 1 to 280 UTF-16 code units), link (://, nostr:, or www. in the comment, the full title, or the label).",
+    "A time vector gives the server time (engineTime) and the createdAt values of the note and its deletion request. Its refusal is null when the server accepts both values. The server checks the note time first.",
+    "Time refusals: note-time (the note createdAt is not from engineTime - 600 to engineTime + 60), deletion-time (the deletion createdAt is before the note createdAt or after engineTime + 60)."
+  ],
+  "marketUrl": "https://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d",
+  "tags": [["r", "https://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d"], ["t", "bitcaster"]],
+  "contentVectors": [
+    {
+      "name": "en-buy-yes", "language": "en", "side": "Buy", "outcomes": ["Yes", "No"], "outcomeId": "Yes", "tokenSide": "Outcome",
+      "boundSubunits": 1000000, "title": "Will BTC close above $200k in 2027?", "comment": "Halving cycles still matter.",
+      "content": "I bet 1,000 sats on YES: Will BTC close above $200k in 2027?\n\nHalving cycles still matter.\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "en-buy-no-by-complement", "language": "en", "side": "Buy", "outcomes": ["Yes", "No"], "outcomeId": "Yes", "tokenSide": "Complement",
+      "boundSubunits": 1000000, "title": "Will BTC close above $200k in 2027?", "comment": "Halving cycles still matter.",
+      "content": "I bet 1,000 sats on NO: Will BTC close above $200k in 2027?\n\nHalving cycles still matter.\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "en-buy-no-registered-no-yes", "language": "en", "side": "Buy", "outcomes": ["No", "Yes"], "outcomeId": "No", "tokenSide": "Outcome",
+      "boundSubunits": 1000000, "title": "Will BTC close above $200k in 2027?", "comment": "Halving cycles still matter.",
+      "content": "I bet 1,000 sats on NO: Will BTC close above $200k in 2027?\n\nHalving cycles still matter.\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "en-buy-yes-by-complement-registered-no-yes", "language": "en", "side": "Buy", "outcomes": ["No", "Yes"], "outcomeId": "No", "tokenSide": "Complement",
+      "boundSubunits": 1000000, "title": "Will BTC close above $200k in 2027?", "comment": "Halving cycles still matter.",
+      "content": "I bet 1,000 sats on YES: Will BTC close above $200k in 2027?\n\nHalving cycles still matter.\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "en-yes-no-case-ignored", "language": "en", "side": "Buy", "outcomes": ["YES", "no"], "outcomeId": "no", "tokenSide": "Outcome",
+      "boundSubunits": 1000000, "title": "Will BTC close above $200k in 2027?", "comment": "Halving cycles still matter.",
+      "content": "I bet 1,000 sats on NO: Will BTC close above $200k in 2027?\n\nHalving cycles still matter.\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "en-sell-yes-rounded-down", "language": "en", "side": "Sell", "outcomes": ["Yes", "No"], "outcomeId": "Yes", "tokenSide": "Outcome",
+      "boundSubunits": 999999, "title": "Will BTC close above $200k in 2027?", "comment": "Halving cycles still matter.",
+      "content": "I sold YES for 999 sats: Will BTC close above $200k in 2027?\n\nHalving cycles still matter.\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "en-buy-categorical-outcome", "language": "en", "side": "Buy", "outcomes": ["Alice", "Bob", "Carol"], "outcomeId": "Bob", "tokenSide": "Outcome",
+      "boundSubunits": 1000000, "title": "Who wins the 2028 race?", "comment": "Halving cycles still matter.",
+      "content": "I bet 1,000 sats on Bob: Who wins the 2028 race?\n\nHalving cycles still matter.\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "en-sell-categorical-complement", "language": "en", "side": "Sell", "outcomes": ["Alice", "Bob", "Carol"], "outcomeId": "Bob", "tokenSide": "Complement",
+      "boundSubunits": 1000000, "title": "Who wins the 2028 race?", "comment": "Halving cycles still matter.",
+      "content": "I sold Not Bob for 1,000 sats: Who wins the 2028 race?\n\nHalving cycles still matter.\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "en-two-outcomes-not-yes-no", "language": "en", "side": "Buy", "outcomes": ["Up", "Down"], "outcomeId": "Up", "tokenSide": "Complement",
+      "boundSubunits": 1000000, "title": "BTC up or down this week?", "comment": "Halving cycles still matter.",
+      "content": "I bet 1,000 sats on Not Up: BTC up or down this week?\n\nHalving cycles still matter.\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "en-three-outcomes-with-yes-and-no", "language": "en", "side": "Buy", "outcomes": ["Yes", "No", "Void"], "outcomeId": "Yes", "tokenSide": "Outcome",
+      "boundSubunits": 1000000, "title": "Will BTC close above $200k in 2027?", "comment": "Halving cycles still matter.",
+      "content": "I bet 1,000 sats on Yes: Will BTC close above $200k in 2027?\n\nHalving cycles still matter.\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "ja-buy-yes", "language": "ja", "side": "Buy", "outcomes": ["Yes", "No"], "outcomeId": "Yes", "tokenSide": "Outcome",
+      "boundSubunits": 1000000, "title": "2027年にBTCは20万ドルを超える？", "comment": "半減期サイクルはまだ効く。",
+      "content": "「2027年にBTCは20万ドルを超える？」のYESに1,000 sats賭けました\n\n半減期サイクルはまだ効く。\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "ja-sell-no", "language": "ja", "side": "Sell", "outcomes": ["Yes", "No"], "outcomeId": "No", "tokenSide": "Outcome",
+      "boundSubunits": 2500000, "title": "2027年にBTCは20万ドルを超える？", "comment": "半減期サイクルはまだ効く。",
+      "content": "「2027年にBTCは20万ドルを超える？」のNOを2,500 satsで売りました\n\n半減期サイクルはまだ効く。\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "ja-buy-categorical-complement", "language": "ja", "side": "Buy", "outcomes": ["Alice", "Bob", "Carol"], "outcomeId": "Carol", "tokenSide": "Complement",
+      "boundSubunits": 1000000, "title": "Who wins the 2028 race?", "comment": "半減期サイクルはまだ効く。",
+      "content": "「Who wins the 2028 race?」のCarol以外に1,000 sats賭けました\n\n半減期サイクルはまだ効く。\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "ja-sell-categorical-outcome", "language": "ja", "side": "Sell", "outcomes": ["Alice", "Bob", "Carol"], "outcomeId": "Alice", "tokenSide": "Outcome",
+      "boundSubunits": 1000000, "title": "Who wins the 2028 race?", "comment": "半減期サイクルはまだ効く。",
+      "content": "「Who wins the 2028 race?」のAliceを1,000 satsで売りました\n\n半減期サイクルはまだ効く。\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "amount-1-sat", "language": "en", "side": "Buy", "outcomes": ["Yes", "No"], "outcomeId": "Yes", "tokenSide": "Outcome",
+      "boundSubunits": 1000, "title": "Will BTC close above $200k in 2027?", "comment": "Halving cycles still matter.",
+      "content": "I bet 1 sats on YES: Will BTC close above $200k in 2027?\n\nHalving cycles still matter.\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "amount-grouped-and-rounded-down", "language": "en", "side": "Buy", "outcomes": ["Yes", "No"], "outcomeId": "Yes", "tokenSide": "Outcome",
+      "boundSubunits": 1234567890, "title": "Will BTC close above $200k in 2027?", "comment": "Halving cycles still matter.",
+      "content": "I bet 1,234,567 sats on YES: Will BTC close above $200k in 2027?\n\nHalving cycles still matter.\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "amount-below-1-sat", "language": "en", "side": "Buy", "outcomes": ["Yes", "No"], "outcomeId": "Yes", "tokenSide": "Outcome",
+      "boundSubunits": 999, "title": "Will BTC close above $200k in 2027?", "comment": "Halving cycles still matter.",
+      "refusal": "amount"
+    },
+    {
+      "name": "title-100-units-kept", "language": "en", "side": "Buy", "outcomes": ["Yes", "No"], "outcomeId": "Yes", "tokenSide": "Outcome",
+      "boundSubunits": 1000000, "title": "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789", "comment": "Halving cycles still matter.",
+      "content": "I bet 1,000 sats on YES: 0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\n\nHalving cycles still matter.\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "title-101-units-cut", "language": "en", "side": "Buy", "outcomes": ["Yes", "No"], "outcomeId": "Yes", "tokenSide": "Outcome",
+      "boundSubunits": 1000000, "title": "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789X", "comment": "Halving cycles still matter.",
+      "content": "I bet 1,000 sats on YES: 0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789…\n\nHalving cycles still matter.\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "title-cut-before-surrogate-pair", "language": "en", "side": "Buy", "outcomes": ["Yes", "No"], "outcomeId": "Yes", "tokenSide": "Outcome",
+      "boundSubunits": 1000000, "title": "012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678😀!", "comment": "Halving cycles still matter.",
+      "content": "I bet 1,000 sats on YES: 012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678…\n\nHalving cycles still matter.\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "title-cut-after-surrogate-pair", "language": "en", "side": "Buy", "outcomes": ["Yes", "No"], "outcomeId": "Yes", "tokenSide": "Outcome",
+      "boundSubunits": 1000000, "title": "01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567😀!!", "comment": "Halving cycles still matter.",
+      "content": "I bet 1,000 sats on YES: 01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567😀…\n\nHalving cycles still matter.\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "title-empty", "language": "en", "side": "Buy", "outcomes": ["Yes", "No"], "outcomeId": "Yes", "tokenSide": "Outcome",
+      "boundSubunits": 1000000, "title": "", "comment": "Halving cycles still matter.",
+      "refusal": "title"
+    },
+    {
+      "name": "title-link-after-cut", "language": "en", "side": "Buy", "outcomes": ["Yes", "No"], "outcomeId": "Yes", "tokenSide": "Outcome",
+      "boundSubunits": 1000000, "title": "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789 see http://x", "comment": "Halving cycles still matter.",
+      "refusal": "link"
+    },
+    {
+      "name": "comment-link-scheme", "language": "en", "side": "Buy", "outcomes": ["Yes", "No"], "outcomeId": "Yes", "tokenSide": "Outcome",
+      "boundSubunits": 1000000, "title": "Will BTC close above $200k in 2027?", "comment": "Read https://example.com first",
+      "refusal": "link"
+    },
+    {
+      "name": "comment-link-nostr-uppercase", "language": "en", "side": "Buy", "outcomes": ["Yes", "No"], "outcomeId": "Yes", "tokenSide": "Outcome",
+      "boundSubunits": 1000000, "title": "Will BTC close above $200k in 2027?", "comment": "Follow NOSTR:npub1example",
+      "refusal": "link"
+    },
+    {
+      "name": "comment-link-www-mixed-case", "language": "en", "side": "Buy", "outcomes": ["Yes", "No"], "outcomeId": "Yes", "tokenSide": "Outcome",
+      "boundSubunits": 1000000, "title": "Will BTC close above $200k in 2027?", "comment": "See Www.example.com",
+      "refusal": "link"
+    },
+    {
+      "name": "label-link", "language": "en", "side": "Buy", "outcomes": ["www.alpha", "Beta", "Gamma"], "outcomeId": "www.alpha", "tokenSide": "Outcome",
+      "boundSubunits": 1000000, "title": "Which site wins?", "comment": "Halving cycles still matter.",
+      "refusal": "link"
+    },
+    {
+      "name": "comment-280-units", "language": "en", "side": "Buy", "outcomes": ["Yes", "No"], "outcomeId": "Yes", "tokenSide": "Outcome",
+      "boundSubunits": 1000000, "title": "Will BTC close above $200k in 2027?", "comment": "🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀",
+      "content": "I bet 1,000 sats on YES: Will BTC close above $200k in 2027?\n\n🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀\n\nhttps://bitcaster.example/markets/3f8a5c2e9d1b4f6a7c0e2d4b6a8f1c3e5d7b9a0c2e4f6a8b0d2c4e6f8a1b3c5d\n#bitCaster"
+    },
+    {
+      "name": "comment-281-units", "language": "en", "side": "Buy", "outcomes": ["Yes", "No"], "outcomeId": "Yes", "tokenSide": "Outcome",
+      "boundSubunits": 1000000, "title": "Will BTC close above $200k in 2027?", "comment": "🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀!",
+      "refusal": "comment"
+    },
+    {
+      "name": "comment-empty", "language": "en", "side": "Buy", "outcomes": ["Yes", "No"], "outcomeId": "Yes", "tokenSide": "Outcome",
+      "boundSubunits": 1000000, "title": "Will BTC close above $200k in 2027?", "comment": "",
+      "refusal": "comment"
+    }
+  ],
+  "timeVectors": [
+    {"name": "note-at-earliest", "engineTime": 1800000000, "noteCreatedAt": 1799999400, "deletionCreatedAt": 1799999400, "refusal": null},
+    {"name": "note-too-old", "engineTime": 1800000000, "noteCreatedAt": 1799999399, "deletionCreatedAt": 1799999399, "refusal": "note-time"},
+    {"name": "note-at-latest", "engineTime": 1800000000, "noteCreatedAt": 1800000060, "deletionCreatedAt": 1800000060, "refusal": null},
+    {"name": "note-too-new", "engineTime": 1800000000, "noteCreatedAt": 1800000061, "deletionCreatedAt": 1800000061, "refusal": "note-time"},
+    {"name": "deletion-at-note-time", "engineTime": 1800000000, "noteCreatedAt": 1799999990, "deletionCreatedAt": 1799999990, "refusal": null},
+    {"name": "deletion-before-note", "engineTime": 1800000000, "noteCreatedAt": 1799999990, "deletionCreatedAt": 1799999989, "refusal": "deletion-time"},
+    {"name": "deletion-at-latest", "engineTime": 1800000000, "noteCreatedAt": 1799999990, "deletionCreatedAt": 1800000060, "refusal": null},
+    {"name": "deletion-too-new", "engineTime": 1800000000, "noteCreatedAt": 1799999990, "deletionCreatedAt": 1800000061, "refusal": "deletion-time"}
+  ]
+}

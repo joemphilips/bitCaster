@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { TrendingUp, Search, User, Sparkles } from "lucide-react";
+import { TrendingUp, Search, User, Sparkles, ExternalLink } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { LANGUAGES } from "@/i18n";
 import { MainNav } from "./MainNav";
-import { UserMenu } from "./UserMenu";
+import { DOCS_URL, UserMenu } from "./UserMenu";
 import { NotificationBell } from "./NotificationBell";
 import { BitCasterLogo } from "./BitCasterLogo";
 import { EnvironmentLink } from "./EnvironmentLink";
@@ -79,8 +79,8 @@ export function AppShell({
           <div className="flex items-center justify-between h-16 gap-4">
             {/* Logo */}
             <button onClick={() => onNavigate?.("/")} className="flex-shrink-0">
-              <h1 className="text-xl md:text-2xl text-blue-600 dark:text-blue-400 flex items-center">
-                <BitCasterLogo className="h-7 md:h-8 w-auto" />
+              <h1 className="flex items-center text-slate-900 dark:text-white">
+                <BitCasterLogo className="h-9 w-auto" />
               </h1>
             </button>
 
@@ -114,8 +114,8 @@ export function AppShell({
       <header className="sticky top-0 z-50 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 md:hidden">
         <div className="px-4 h-14 flex items-center justify-center">
           <button onClick={() => onNavigate?.("/")} className="flex-shrink-0">
-            <h1 className="text-xl text-blue-600 dark:text-blue-400 flex items-center">
-              <BitCasterLogo className="h-6 w-auto" />
+            <h1 className="flex items-center text-slate-900 dark:text-white">
+              <BitCasterLogo className="h-8 w-auto" />
             </h1>
           </button>
         </div>
@@ -307,6 +307,17 @@ export function AppShell({
                 ))}
               </div>
             </div>
+
+            <a
+              href={DOCS_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => setMobileUserMenuOpen(false)}
+              className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3 flex items-center gap-2"
+            >
+              <span>{t("nav.docs")}</span>
+              <ExternalLink className="w-4 h-4 ml-auto" aria-hidden="true" />
+            </a>
 
             <button
               onClick={() => {

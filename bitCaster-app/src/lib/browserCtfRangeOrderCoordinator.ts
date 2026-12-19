@@ -40,6 +40,7 @@ import {
   deriveDurableCustodyOperationId,
   deriveDurableCustodyProofId,
   type DurableCustodyOwnerAuthorization,
+  type DurableCustodyArtifactRow,
   type DurableCustodyRecord,
   type DurableCustodyScope,
 } from "@bitcaster/client-sdk/durableCustody";
@@ -177,7 +178,7 @@ import {
   OrderQuoteRefreshWaitStopped,
   type CreateSettlementCapabilityRequest,
   type OrderLookupResponse,
-  type NostrKind1Event,
+  type SubmitOrderComment,
   type OrderStatusResponse,
   type SettlementCapabilityResultResponse,
   type SettlementCapabilityAdmissionPolicyResponse,
@@ -186,16 +187,22 @@ import {
   type SubmitOrderOptions,
   type OrderQuotesRefreshingProgress,
 } from "@bitcaster/client-sdk/engineClient";
-import { decodeSubmitOrderResponse } from "@bitcaster/client-sdk/engineClient";
+import {
+  decodeSubmitOrderResponse,
+  publicOrderBlocksRefund,
+  publicOrderCanStillSettle,
+} from "@bitcaster/client-sdk/engineClient";
 import type { WalletId } from "@bitcaster/client-sdk/durableCustody";
 import {
   sameCtfRangeOrderPreparationIdentity,
   type CtfRangeOrderPreparationPageCursor,
+  type CtfRangeOrderPreparationRecord,
 } from "@bitcaster/client-sdk/ctfRangeOrderJournal";
 import { amountToNumber } from "@bitcaster/client-sdk/proofSelection";
 import { withWalletProfileLock } from "./walletProfileLock";
 import type { BrowserCtfRangeRecoverySchedule } from "./browserCtfRangeRecoverySchedule";
 import { BrowserDurableCustodyAdapter } from "../stores/durable-custody-db";
+import { browserRangeCustodyOperationId } from "./browserRangeCustodyIdentity";
 import { decodeBrowserProofBackupAuthorityTableRow } from "../stores/browser-proof-backup-authority";
 import {
   browserCustodyOperationId,
@@ -500,6 +507,7 @@ export const BROWSER_CTF_RANGE_ORDER_ERROR_CODES = [
   "settlement-capability-admission-unavailable",
   "order-invalid-request",
   "order-invalid-comment",
+  "order-invalid-note",
   "order-market-not-found",
   "order-capability-not-found",
   "order-capability-route-mismatch",
@@ -531,6 +539,7 @@ const SETTLEMENT_CAPABILITY_ERROR_CODES = new Set<string>([
 const DEFINITIVE_ORDER_SUBMISSION_ERROR_CODES = new Set<string>([
   "order-invalid-request",
   "order-invalid-comment",
+  "order-invalid-note",
   "order-market-not-found",
   "order-capability-not-found",
   "order-capability-route-mismatch",
@@ -748,7 +757,7 @@ export class BrowserCtfRangeOrderCoordinator {
       readonly collateralCandidates?: readonly Proof[];
       readonly maxOutputs?: number;
       readonly loadSourceInputs?: () => Promise<BrowserCtfRangeSourceInputs>;
-      readonly comment?: NostrKind1Event | null;
+      readonly orderComment?: SubmitOrderComment;
       readonly consentedFeeFacts: CtfRangeOrderFeeFacts;
       readonly paidConsolidationFeeSubunits?: string;
       readonly currentFeeFacts?: CtfRangeOrderFeeFacts;
@@ -835,7 +844,7 @@ export class BrowserCtfRangeOrderCoordinator {
             input.preparation,
             completed.operation,
             completed.capabilityRequest,
-            input.comment ?? null,
+            input.orderComment ?? { comment: null },
             input,
           );
         }),
@@ -3065,7 +3074,7 @@ export class BrowserCtfRangeOrderCoordinator {
     preparation: PersistedCtfRangeOrderPreparation,
     operation: DurableCtfRangeOperation,
     request: CreateSettlementCapabilityRequest,
-    comment: NostrKind1Event | null,
+    orderComment: SubmitOrderComment,
     control: BrowserCtfRangeOrderSubmitControl,
   ): Promise<SubmitOrderResponse> {
     if (Math.floor(this.#now() / 1_000) >= preparation.expiry) {
@@ -3105,8 +3114,8 @@ export class BrowserCtfRangeOrderCoordinator {
       submitted = await this.#engine.submitOrder(
         preparation.request.marketId,
         {
+          ...orderComment,
           settlementCapabilityAdmission: request,
-          comment,
           walletId: scope.walletId as WalletId,
         },
         {
@@ -3268,22 +3277,7 @@ export class BrowserCtfRangeOrderCoordinator {
     if (status.orderId !== capability.orderId || status.marketId !== journalRecord.orderRouteId) {
       return true;
     }
-    if (status.activeSettlementGroup !== null) return true;
-    switch (status.status) {
-      case "resting":
-      case "matched":
-      case "partially_filled":
-      case "filled":
-        return true;
-      case "cancelled":
-      case "expired":
-      case "evicted_capacity":
-      case "rejected_capacity":
-      case "failed":
-        return false;
-      default:
-        return assertNever(status.status);
-    }
+    return publicOrderCanStillSettle(status);
   }
 
   async #discoverBoundOrder(
@@ -3729,12 +3723,7 @@ export class BrowserCtfRangeOrderCoordinator {
     ) {
       throw rangeError("recovery-pending");
     }
-    switch (status.status) {
-      case "resting":
-      case "matched":
-      case "partially_filled":
-        throw rangeError("recovery-pending");
-    }
+    if (publicOrderBlocksRefund(status)) throw rangeError("recovery-pending");
   }
 
   async #commitOuterRefund(
@@ -3996,15 +3985,8 @@ export class BrowserCtfRangeOrderCoordinator {
 
   async #readExactResultArtifact(scope: DurableCustodyScope, record: DurableCustodyRecord) {
     const snapshot = await this.#custody.readOperationSnapshot(scope, record.operation.operationId);
-    const reference = record.operation.result.exactResult;
-    if (snapshot === null || reference === null) {
-      throw new Error("browser range result artifact is missing");
-    }
-    const row = snapshot.artifacts.find(
-      ({ reference: candidate }) => candidate.artifactId === reference.artifactId,
-    );
-    if (row === undefined) throw new Error("browser range result artifact is missing");
-    return row.artifact;
+    if (snapshot === null) throw new Error("browser range result artifact is missing");
+    return exactResultArtifact(record, snapshot.artifacts);
   }
 
   async #terminalizeRecoveredJournal(
@@ -4029,9 +4011,7 @@ export class BrowserCtfRangeOrderCoordinator {
     operation: DurableCtfRangeOperation,
     result: DurableCtfRangeRecoveredResult,
   ): void {
-    const request = decodeCtfRangeOrderPreparationFromRecord(journalRecord).request;
-    requireFokRequest(request);
-    if (deriveDurableCtfRangeSettledFaceAmount(operation, result) !== request.amountSubunits) {
+    if (!settlesExactFokRequest(journalRecord, operation, result)) {
       throw rangeError("recovery-pending");
     }
   }
@@ -4283,6 +4263,54 @@ export class BrowserCtfRangeOrderCoordinator {
       this.#database.custodyActiveWork,
     ] as const;
   }
+}
+
+function settlesExactFokRequest(
+  journalRecord: CtfRangeOrderPreparationRecord,
+  operation: DurableCtfRangeOperation,
+  result: DurableCtfRangeRecoveredResult,
+): boolean {
+  const request = decodeCtfRangeOrderPreparationFromRecord(journalRecord).request;
+  requireFokRequest(request);
+  return deriveDurableCtfRangeSettledFaceAmount(operation, result) === request.amountSubunits;
+}
+
+function exactResultArtifact(
+  record: DurableCustodyRecord,
+  artifacts: readonly DurableCustodyArtifactRow[],
+) {
+  const reference = record.operation.result.exactResult;
+  const row =
+    reference &&
+    artifacts.find((candidate) => candidate.reference.artifactId === reference.artifactId);
+  if (!row) throw new Error("browser range result artifact is missing");
+  return row.artifact;
+}
+
+/**
+ * Whether the wallet applied a range result that settles the exact FOK amount
+ * of the journal. Then only the engine acknowledgement waits, and account
+ * removal can continue (ADR-034). A partial result stays unresolved.
+ */
+export async function isExactlySettledCtfRangeJournal(
+  journal: CtfRangeOrderPreparationRecord,
+  database: BitcasterDB = db,
+): Promise<boolean> {
+  const snapshot = await new BrowserDurableCustodyAdapter(database).readOperationSnapshot(
+    { scopeId: journal.scopeId },
+    browserRangeCustodyOperationId(journal.scopeId, journal.rangeOperationId),
+  );
+  if (snapshot?.record.operation.result.state !== "applied") return false;
+  const operation = browserRangeOperationFromSnapshot(snapshot.record, snapshot.artifacts);
+  const result = recoverDurableCtfRangeVerifiedResultArtifact({
+    record: snapshot.record,
+    operation,
+    exactResult: exactResultArtifact(snapshot.record, snapshot.artifacts),
+    resolveKeyset: createCtfRangeOrderPreparationKeysetResolver(
+      decodeCtfRangeOrderPreparationFromRecord(journal),
+    ),
+  });
+  return settlesExactFokRequest(journal, operation, result);
 }
 
 /** The reason that a settlement result records on the refund that it retires. */
@@ -4626,6 +4654,7 @@ export function browserCtfRangeOrderErrorMessage(code: BrowserCtfRangeOrderError
       "Capability admission is temporarily unavailable. The capability result may be uncertain.",
     "order-invalid-request":
       "The engine rejected the order request because its fields are invalid.",
+    "order-invalid-note": "The server rejected the super chat note or its deletion request.",
     "order-invalid-comment": "The engine rejected the order comment.",
     "order-market-not-found": "The engine could not find the market.",
     "order-capability-not-found": "The engine could not find the settlement capability.",

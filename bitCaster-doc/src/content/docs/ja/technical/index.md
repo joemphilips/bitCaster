@@ -107,6 +107,7 @@ CLI の各設定には、`config.json` の `daemon` オブジェクトのキー�
 | -------------------------------------- | ---------------------------------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------- | ----------------------- |
 | `engineUrl`                            | `BITCASTER_ENGINE_URL`                               | `--engine-url`                               | https またはループバックの http の URL                                            | `http://localhost:5000` |
 | `mintUrl`                              | `BITCASTER_MINT_URL`                                 | `--mint-url`                                 | https またはループバックの http の URL                                            | `http://localhost:8085` |
+| `bitcoinNetwork`                       | `BITCASTER_BITCOIN_NETWORK`                          | `--bitcoin-network`                          | `bitcoin`、`testnet`、`signet`、または `regtest`                                  | `bitcoin`               |
 | `assetMonitoringEnabled`               | `BITCASTER_ASSET_MONITORING_ENABLED`                 | `--asset-monitoring-enabled`                 | `true` または `false`                                                             | `false`                 |
 | `autoRetireResolvedConditionInventory` | `BITCASTER_AUTO_RETIRE_RESOLVED_CONDITION_INVENTORY` | `--auto-retire-resolved-condition-inventory` | `true` または `false`                                                             | `true`                  |
 | `recoveryIndexRealm`                   | `BITCASTER_RECOVERY_INDEX_REALM`                     | `--recovery-index-realm`                     | `bitcaster-production`、`bitcaster-staging`、`bitcaster-local`、または `disabled` | `bitcaster-production`  |
@@ -119,6 +120,9 @@ CLI は、値を設定している最も上の層の値を使います。層は�
 信頼済みの https またはループバックのエンジンの URL が必要です。
 エンジンとミントの URL には、表示可能な ASCII 文字だけを使えます。空白や、ホストの前の
 ユーザー名とパスワードは使えません。
+
+トークンのインポート時、デーモンはキーセットの取得先としてリダイレクトと非公開のミントアドレスを拒否します。
+設定済みのミントがループバックの HTTP URL を使う場合だけ、ループバックアドレスを許可します。
 
 `bitcaster-cli config set` は `config.json` だけに書き込みます。設定のオプションを
 指定してください。例: `bitcaster-cli config set --engine-url <url>`。
@@ -200,25 +204,28 @@ seed recovery では `--recovery-phrase-file` または `--wallet-seed-hex-file`
 
 ```bash
 bitcaster-cli signer show
-bitcaster-cli signer import --key-file ./nostr-key.txt --expected-revision <revision>
+bitcaster-cli signer disconnect --expected-revision <revision>
+bitcaster-cli signer connect --expected-revision <revision>
 bitcaster-cli signer export --output-file ./new-nostr-backup.txt
 bitcaster-cli signer profile
+bitcaster-cli signer profile --oracle <hex-or-npub>
 ```
 
-インポートは、所有者だけがアクセスできる通常ファイルの秘密鍵16進数、`nsec`、`ncryptsec` に対応します。
-`ncryptsec` の復号パスワードは、別の `--key-passphrase-file` で指定します。
 秘密鍵やパスワードをコマンド引数に書かないでください。
 エクスポートは、新しい所有者専用ファイルに秘密の `nsec` を保存します。上書きはしません。
 通常の出力には公開ステータスを表示し、秘密鍵は表示しません。
-インポート、生成、接続、切断の前にデーモンを停止してください。
-これらの変更には `signer show` のリビジョンが必要です。未完了の処理がある場合は拒否されることがあります。
-ウォレットシードは置き換えません。
+署名鍵を接続または切断する前にデーモンを停止し、`signer show` のリビジョンを指定します。
+プロファイルごとに署名鍵とウォレットシードを 1 組だけ保存します。別のアカウントには別の `--datadir` を使ってください。
 
-`signer show` はオフラインで使えます。編集用フラグを付けずに `signer profile` を実行すると、
-選択中の署名鍵と設定済みリレーで公開情報を再取得します。キャッシュしたプロフィールは返しません。
+`signer show` はオフラインで使えます。プロフィールを読む前にリレーを設定してください。
+フラグなしで `signer profile` を実行すると、接続中の署名鍵の公開プロフィールを取得できます。
+CLI は毎回、選択したリレーからプロフィールを取得します。
 別の `signer refresh` コマンドはありません。
-プロフィールを読む前に、切断中の署名鍵を接続し、リレーを設定してください。
 プロフィールが見つからない場合も、有効な結果です。表示名は本人確認の証明ではありません。
+
+`signer profile --oracle <hex-or-npub>` で、選択したリレーからオラクルの公開プロフィールを取得します。
+オラクルの公開鍵は 64 文字の 16 進数または `npub` で指定してください。
+このオプションは読み取り専用です。CLI は `--oracle` と編集用フラグの併用を拒否します。
 
 任意のプロフィール用フラグで、公開する kind-0 メタデータを編集できます。
 
@@ -243,7 +250,6 @@ bitcaster-cli signer profile --about ""
 プロフィール編集の `--dry-run` は、通信、秘密情報のロック解除、公開を行わず、入力を検証します。
 
 `--dry-run` は、署名鍵の変更や秘密鍵の出力をせず、予定する操作を表示します。
-インポートの dry-run でも、秘密情報の入力ファイルは読み取り、検証します。
 
 ### ミントとリレーの設定を保存する
 
@@ -271,23 +277,26 @@ CLI が起動したデーモンが動作中なら、再起動して適用しま�
 代わりの公開リレーは選びません。ミントやエンジンとの通信を無効にする設定ではありません。
 公開プロフィールの再取得と、リレー経由の受け取りには、設定済みリレーが必要です。
 
-### お気に入りのマーケットを保存する
+### ブックマーク、フォロー、通知を管理する
 
 ```bash
 bitcaster-cli market liked
-bitcaster-cli market liked --local
 bitcaster-cli market like <condition-id>
 bitcaster-cli market unlike <condition-id>
+bitcaster-cli account follows
+bitcaster-cli account follow <pubkey>
+bitcaster-cli account unfollow <pubkey>
+bitcaster-cli account settings
+bitcaster-cli account settings set creationNotices off
+bitcaster-cli account notices
 ```
 
-アウトカムルート ID ではなく、コンディション ID を指定します。
+これらのコマンドは、選択した署名鍵に対応するマッチングエンジンのアカウントを使います。
+ブックマークにはコンディション ID を指定します。フォローには npub または 16 進数 64 桁の公開鍵を指定できます。
 `liked` は、マーケット情報を取得できなくても、保存済み ID の一覧を省略しません。
-`--local` は、リレーやエンジンへのリクエストを送らずに、保存済み ID を読みます。
-指定しない場合は、ブックマークの同期やマーケット情報の取得を行うことがあります。
-like と unlike は、リレーへの投稿に失敗してもローカルの変更を保持します。
-同じ操作を繰り返しても、お気に入りを逆の状態に切り替えません。
-`--dry-run` は予定する操作を表示します。編集やネットワークリクエストは行いません。
-お気に入りは、設定済み Nostr リレーで公開される場合があります。
+`account settings set <name> <state>` の状態には `on` または `off` を指定します。
+変更時に `--dry-run` を指定すると、予定する操作を表示します。編集やネットワークリクエストは行いません。
+設定名と通知の取得上限は[アカウント API](#アカウント-api)を参照してください。
 ブックマークや設定は、ウォレットのプルーフや未完了の支払いのバックアップではありません。
 
 ### 保有資産とポートフォリオの見積もりを読む
@@ -301,6 +310,12 @@ bitcaster-cli wallet assets --cursor <nextCursor> --page-size 100
 ```
 
 `wallet positions` は、ウォレットのコンディショナルトークンの保有記録を読みます。
+資産監視は既定で無効です。資産監視が無効な場合や `--offline` を指定した場合、daemon はエンジンに問い合わせません。
+この場合、各行は `market: null` になります。取得に失敗した場合も `market: null` になります。
+資産監視が有効な場合、問い合わせで保有するポジションの条件 ID をエンジンに送信します。
+`market.closed` は取引が終了したかどうかを示します。`market.result` はポジションの状態を示します。
+`market.claimableAmountMsat` は受取可能額を msat 単位の整数で示します。
+
 `wallet portfolio` は、`localHoldings` と、それとは別の `monitoring` を返します。
 監視状態は `available`、`disabled`、`unavailable` のいずれかです。
 監視が無効または利用不可でも、ローカル残高がゼロになったわけではありません。
@@ -347,7 +362,7 @@ CLI は、警告ごとに 1 行を標準エラー出力にも書きます。
 CLI は、この警告にウォレットのデータだけを使います。ミントにもエンジンにも要求を送りません。
 条件の注文は、その条件の各キーセットの `final_expiry` を記録します。
 1 つのキーセットだけを使う操作、例えばトークンの受け取りや注文の返金も、これを記録します。
-完全セットへの分割だけで得たキーセットには、警告が出ません。
+CLI は、完全セットへの分割で得たキーセットについても警告を表示します。
 `finalExpiryAt` より前に、ポジションを売るか償還してください。
 
 ### Wallet Activity を読む
@@ -410,6 +425,7 @@ JSON レスポンスは次の形式です。
 一部を回収した場合、完了金額は受取人が使用した元本だけです。
 回収手数料はこの金額に含めません。自分の資金の回収では入金項目を作りません。
 ボットへの資金提供と Score の送金は、この出金履歴の対象外です。
+アクティビティには、反映済みの Score 購入を 1 件ずつ `score_purchase` として記録します。状態は `completed` です。
 復旧では同じ操作の識別子を再利用します。再試行で項目は増えません。
 
 「請求の払戻金を復元」は、新たにウォレットへ反映した払戻金の proof だけを表示します。
@@ -484,9 +500,10 @@ bitcaster-cli wallet watch
 `market watch` は、異なるコンディション ID を最大 200 件受け付けます。
 アウトカムルート ID は指定しません。
 `market.snapshot` イベントには、マーケットと各アウトカムの注文板が含まれます。
-`--liked` は、監視の開始時に、ローカルのお気に入り一覧を確定します。
+`--liked` は監視の開始時にエンジンからアカウントのブックマークを取得します。
 ブックマークを編集しても、監視対象は変わりません。変更を適用するには監視を再開してください。
-`--liked` と明示的な ID は併用できません。保存済み ID が 200 件を超える場合は、省略せずに拒否します。
+`--liked` と明示的な ID は併用できません。ブックマークが 200 件を超える場合は最新の 200 件を監視します。
+この場合、`market.liked.selection` に `bookmarkCount` と `warning` が含まれます。
 保存済み一覧が空なら、`market.liked.selection` の `state: "empty"` を返して終了します。
 open から closed への変化を観測すると、`market.closed` を返します。
 観測した変化であり、すべての終了履歴や償還の完了を証明するものではありません。
@@ -514,6 +531,60 @@ Ctrl+C で監視を終了します。注文やウォレット操作は取り消�
 出力にプルーフの秘密情報は含まれませんが、非公開のウォレット情報が含まれる場合があります。
 保存した出力は、他のウォレット記録と同じように保護してください。
 
+### オンチェーンで bitcoin を入金する
+
+`--bitcoin-network` にミントのネットワークを指定してください。デーモンは別のネットワークのアドレスを拒否します。
+すべてのコマンドで同じ設定を使ってください。
+
+```bash
+bitcaster wallet onchain deposit --amount <sat>
+bitcaster wallet onchain show <quoteRecordId>
+```
+
+`deposit` は、sats 単位で指定した整数の金額がミントの制限内か確認します。
+`address` を返します。bitcoin は送金しません。
+`quoteRecordId` と `quoteId` を保存してください。`expiryUnixSeconds` に期限があれば、その期限までにアドレスに bitcoin を送金してください。
+承認と残高への反映については[オンチェーンでの入出金](/ja/technical/reference/payments/#オンチェーンでの入出金)を参照してください。
+
+見積もりの状態を確認するため、デーモンを起動したままにしてください。
+`show` は `quoteRecordId` でローカルの記録を読みます。ミントには問い合わせません。
+`amountPaid` と `amountIssued` の単位は msat です。`status` が `issued` なら、
+ミントは記録済みの支払いの全額に対して ecash を発行済みです。
+`pending` は入金が未完了であることを示します。未払いの見積もりは `unpaid` または `expired` になります。
+ミントが見積もりを認識しない場合は `unknown` になります。
+
+ミントに問い合わせて未発行分の ecash を要求するには、ミントの `quoteId` を使ってください。
+
+```bash
+bitcaster wallet onchain recover --quote <quoteId> [--counter-start <n>]
+```
+
+ローカルの記録がない場合、デーモンは同じウォレットのシードから導出した NUT-20 の見積もり用の鍵を最大 1,000 個調べます。
+`--counter-start` は最初のカウンターを指定します（既定値は `0`）。
+0 から 999 までに一致する鍵がなければ、`--counter-start 1000` を試してください。
+
+### オンチェーンで bitcoin を出金する
+
+```bash
+bitcaster wallet onchain withdraw --address <address or BIP21> --amount <sat> [--fee <index>]
+bitcaster wallet pay status <operationId>
+```
+
+Bitcoin アドレスまたは BIP21 の `bitcoin:` URI を使ってください。デーモンは `--bitcoin-network` の設定に合わないアドレスを拒否します。
+金額は sats 単位で正の整数を指定してください。URI に金額があれば、その金額と一致する必要があります。
+
+ミントが提示する手数料の選択肢が 1 つだけなら、CLI が自動で選びます。
+選択肢が複数ある場合は `--fee` が必須です。
+省略すると、CLI は `result.feeOptions` を標準出力（`stdout`）に表示し、支払い前に終了します。
+一覧から `feeIndex` の値を 1 つ選び、`--fee` に指定して `withdraw` を再実行してください。
+支払いの前に、CLI は `feeOptions`、`feeIndex`、`feeReserveMsat`、`totalWalletDebitMsat`、`operationId` を標準エラー出力（`stderr`）に書き出します。
+
+`operationId` を保存してください。`wallet pay status` でローカルの記録を確認できます。
+`state` が `pending` の間、ウォレットは ecash を確保したままにします。同じ出金を再実行しないでください。
+デーモンは再起動後も、同じ出金の見積もりを自動で確認します。
+ブロードキャスト後は、状態の確認時に `outpoint` が返ることがあります。これはトランザクション ID と出力番号（`txid:vout`）を示します。
+支払いが確定するのは `paid` の場合だけです。`unpaid` は支払いが行われなかったことを示します。ウォレットは未使用の入力を解放し、使用済みの入力を削除済みです。
+
 ### 支払いリクエストで受け取る
 
 `wallet request create` は、設定済みミント向けに、金額を固定しない msat のリクエストを保存します。
@@ -525,6 +596,7 @@ Ctrl+C で監視を終了します。注文やウォレット操作は取り消�
 未完了の受取記録には `wallet request recover <request-id>` を使います。
 監視を停止しても、リクエストや受信処理は取り消しません。
 受け取りの手順は[入金・出金・ミント手数料](/ja/technical/reference/payments/)を参照してください。
+支払いには [`wallet request pay`](/ja/technical/reference/payments/#cashu-の支払いリクエストに支払う) を使います。
 
 ### ウォレットなしで注文を見積もる
 
@@ -544,6 +616,8 @@ CLI はその価格を取得してから、指定数量の注文を見積もり�
 注文板が変わっても、制限価格を緩めません。
 
 プレビューの出力には `request` と `preview` が含まれます。
+CLI は[注文枚数のヒント](/ja/technical/reference/orders/#注文のルール)がある場合、標準エラー出力に表示します。
+標準出力の JSON は変わりません。
 リクエストの公開フィールド `faceAmountSubunits` の単位は msat です。
 Auto の制限価格を取得できない場合、`preview` は `null` です。
 `capacity` には、利用可能な数量に関するサーバーのレスポンスが保持されます。
@@ -627,6 +701,8 @@ bitcaster-cli market fund begin <condition-id> --amount-msat 8000 --max-wallet-d
 `grossFundingMsat` は、受取側の受取手数料を差し引く前の送金額です。
 `totalWalletDebitMsat` は、ウォレットの準備手数料を含む支払総額です。
 `netFundingMsat` は、送金額から受取手数料の見積額を差し引いた資金提供額です。
+送金額が上限を超えると、`market fund begin` は `market-funding-refused` を返します。
+`result` には `conditionId`、`requestedAmountMsat`、`botFundingCapMsat` が含まれます。
 見積もりを確認してから、支払総額の上限を指定してください。
 ウォレットは、新しい支払いを準備する前にこの上限を再確認します。
 `begin` は、実行するたびに新しい支払いを要求します。
@@ -774,6 +850,91 @@ bitcaster-cli wallet remove --preview-file "$preview_file" --acknowledge-loss
 確定した約定の座標を提供しません。
 [結果の報告と報酬受取](/ja/technical/reference/resolution/)を参照してください。
 
+### アカウント API
+
+`/api/v1/account/` 以下のすべてのリクエストに [NIP-98](/ja/technical/protocol/authentication/) で署名します。
+`pubkey` には小文字の 16 進数 64 桁を使います。次の 2 つの読み取りには署名が不要です。
+
+| 公開リクエスト | レスポンス |
+| --- | --- |
+| `GET /api/v1/accounts/{pubkey}/follower-count` | `pubkey` と bitCaster のフォロワー数 `followerCount`。 |
+| `GET /api/v1/web-push/vapid-public-key` | `publicKey`。非圧縮の P-256 公開鍵をパディングなしの base64url で表します。 |
+
+#### ブックマーク、フォロー、設定
+
+一括追加を含め、ブックマークの各 `conditionId` には 1 ～ 128 桁の 16 進数を使います。
+パスの値または本文が無効な場合は `400`（`account-invalid-request`）を返し、何も変更しません。
+未登録のマーケットへのブックマークの `PUT` は、自動追加の場合も `404`（`account-market-not-found`）を返すことがあります。
+ブックマークとフォローの変更は冪等です。これらの `PUT` と `DELETE` ではボディを空にします。
+
+| 署名付きリクエスト | 動作 |
+| --- | --- |
+| `GET /api/v1/account/bookmarks` | `conditionIds` を新しい順に最大 1,000 件返します。 |
+| `PUT /api/v1/account/bookmarks/{conditionId}` | 登録済みのマーケットを追加します。未登録の場合は `404` を返します。 |
+| `DELETE /api/v1/account/bookmarks/{conditionId}` | ブックマークを削除します。 |
+| `PUT /api/v1/account/bookmarks/{conditionId}/automatic` | 注文を受け付けるたびに送信します。`autoBookmark` がオンの場合だけマーケットを追加します。 |
+| `POST /api/v1/account/bookmark-backfill` | ポジションがあるマーケットの ID を、新しいポジションから順に 1 ～ 1,000 件、`conditionIds` で送信します。 |
+| `GET /api/v1/account/follows` | `pubkeys` を新しい順に最大 500 件返します。 |
+| `PUT /api/v1/account/follows/{pubkey}` | 別のアカウントをフォローします。自分はフォローできません。 |
+| `DELETE /api/v1/account/follows/{pubkey}` | そのアカウントのフォローを解除します。 |
+| `GET /api/v1/account/settings` | `autoBookmark`、`resolutionNotices`、`creationNotices` を返します。 |
+| `PUT /api/v1/account/settings/{setting}` | このうち 1 つの設定名を指定します。`{"enabled":true}` または `{"enabled":false}` を送信します。 |
+
+一括追加では、ブックマークの上限まで登録済みのマーケットを追加します。追加済みのものと削除したものは除きます。
+このアカウントで一括追加を実行済みの場合や、`autoBookmark` がオフの場合は何も変更しません。
+これらの変更に成功すると `204` を返します。上限に達したリストに新しいブックマークやフォローを追加すると `409`（`account-list-full`）を返します。
+
+#### プッシュ通知の登録と最近の通知
+
+購読の `applicationServerKey` に VAPID 公開鍵を使います。
+鍵が変わった場合は購読し直します。`replacesRegistrationId` に以前の ID を指定して新しい購読を登録します。
+
+| 署名付きリクエスト | 動作 |
+| --- | --- |
+| `POST /api/v1/account/push-registrations` | ブラウザーの購読情報から `endpoint`、`p256dh`、`auth` を送信します。`registrationId`（UUID）、`pushServiceHost`、`registeredAt` を返します。 |
+| `GET /api/v1/account/push-registrations` | 有効な登録の一覧 `registrations` を古い順に返します。各項目には上記 3 つのレスポンスフィールドが含まれます。 |
+| `DELETE /api/v1/account/push-registrations/{registrationId}` | ID が一致する有効な登録だけを終了します。無効な登録の ID では何も変更しません。 |
+| `DELETE /api/v1/account/push-registrations` | 署名した `created_at` より古い、このアカウントのすべての登録を終了します。 |
+| `GET /api/v1/account/notices` | 過去 30 日間の `notices` を新しい順に最大 100 件返します。ページ分割はありません。 |
+
+対応するプッシュサービスの正規の HTTPS URL を使います。ポートは 443 です。ユーザー情報は含めません。
+非圧縮の P-256 公開鍵（`p256dh`）と 16 バイトの秘密値（`auth`）はパディングなしの base64url で符号化します。
+同じアカウントで同じエンドポイントと鍵を送ると、有効な登録を返します。
+別のアカウントで同じエンドポイントを登録すると、以前の登録が終了します。
+有効な登録はアカウントごとに 10 件までです。次に登録すると、最も古い登録が終了します。
+プッシュサービスが `404` または `410` を返すと、そのエンドポイントの登録が終了します。
+
+アプリの起動時と再表示時に通知を取得します。エンジンは現在のブックマーク、フォロー、通知設定を使います。
+各通知には `noticeId`、`kind`、`conditionId`、`occurredAt` があります。
+`creatorPubkey` は `created` の場合は作成者の公開鍵、`resolved` の場合は null です。
+この読み取りと [Web Push](/ja/technical/reference/web-app/#ブックマークフォローweb-push) の重複は
+`noticeId`（`{conditionId}-resolved` または `{conditionId}-created`）で判別します。
+Web Push のペイロードには `noticeId`、`kind` と小文字の 16 進数 64 桁の `conditionId` を使います。
+Web Push には必ず `title` と、`resolved` なら `outcome`、`created` なら `creatorName` が含まれます。
+
+#### 競合とリクエストの制限
+
+設定や登録の変更には、同じ対象の前回の変更より新しい NIP-98 の `created_at` を使います。
+時刻の精度は 1 秒です。古い変更には `409`（`account-stale-change`）を返します。
+アカウントごとの既定の上限は、読み取りが毎分 60 回、ブックマーク、フォロー、設定の変更が合計で毎分 30 回、
+プッシュ通知の登録の変更が毎時 10 回です。送信元アドレスごとに、変更は毎分 120 回、公開情報の読み取りは毎分 60 回までです。
+拒否された試行も数えます。`429` の場合は `Retry-After` が示す時間を待ちます。
+通知と VAPID 公開鍵の取得先が利用できない場合は `503` を返すことがあります。
+
+### Nostr の公開プロフィール
+
+認証は不要です。プロフィール情報は信頼できないデータとして扱います。
+429 または 503 の場合は `Retry-After` が示す時間を待ってから再試行します。
+
+- `GET /api/v1/nostr-profiles?pubkeys=…`（`getNostrProfiles`）には、鍵を 1～50 個、カンマで区切って指定します。
+  各鍵は小文字の 16 進数 64 桁です。`profiles` 配列はリクエスト順に `pubkey`、`name`、`picture` を返します。
+  名前は表示前に無害化します。値が null の場合は短縮した npub と既定のアイコンを使います。
+- `GET /api/v1/nostr-profiles/{pubkey}/picture?v=…`（`getNostrProfilePicture`）は最大 256 × 256 px の WebP を返します。
+  返された `picture` の URL を変更せずに画像として使います。失敗時はアイコンを表示したままにします。
+- `POST /api/v1/nostr-profiles`（`pushNostrProfile`）で、最大 30 分の反映待ち時間を短縮できます。
+  リレーの受け入れ後、署名済みの kind-0 イベントを NIP-01 の JSON 形式（最大 128 KiB）で送信します。
+  古いため更新できないイベントでも、有効なら 204 が返ります。
+
 ### マーケットの購読
 
 公開 market hub の `JoinMarket` には、API が返す登録済みの正確なマーケット ID を指定します。
@@ -847,6 +1008,8 @@ SignalR の `MarketCommentsChanged { conditionId, eventOrder }` は、
 market hub の `{ token, conditionId }` は、購読中の該当 condition の再取得を要求します。
 `conditionId` が `null` の場合は、現在購読中のすべての condition が対象です。
 認証済み order hub の `{ token }` は、現在のユーザーの処理中の注文状態を再取得します。
+マーケットへの資金提供が反映されたときも、order hub は支払者に `ResyncRequired` を送信し、
+クライアントは保留中の支払いの状態を再取得します。
 token は小文字の16進数32文字です。イベント位置ではなく、不透明な再取得識別子として扱います。
 condition ID は小文字の16進数64文字です。不正な通知は拒否してください。
 
@@ -912,6 +1075,11 @@ Portfolio の評価額を通常の API から再取得します。source positio
 後続の page を読むには、返された asset cursor を `GET /api/v1/asset-monitoring/assets` と一緒に使用します。後続 page に portfolio endpoint を呼び出さないでください。private response は `Cache-Control: no-store` を使用します。API は無効な query には `400`、history read limit が上限の場合は `429`、監視データを読み取れない場合は `503` を返します。
 カーソルは、選択したアカウント、ウォレット、監視区間に属します。
 一方のウォレットで新しい区間を始めても、他方のカーソルは無効になりません。
+
+Portfolio と履歴の読み取りでは、`429` の応答に `Retry-After` ヘッダーと `limitCode` フィールドが含まれます。
+`Retry-After` が示す秒数だけ待ってから再試行してください。
+`asset-monitoring-history-rate-window` は、リクエスト数が上限に達したことを示します。
+`asset-monitoring-history-concurrency` は、同時に実行中の読み取りが多すぎることを示します。
 
 決済が確定した後、owner-filtered の `SettlementGroupStateChanged` update はアクティブな portfolio を更新できます。このベストエフォートの表示 update は、カストディの証明や支出の承認には使用しません。
 

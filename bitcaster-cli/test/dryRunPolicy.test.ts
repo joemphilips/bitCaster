@@ -13,6 +13,9 @@ const TREE_PRELOAD = join(import.meta.dirname, 'dryRunTreePreload.mjs')
 // These commands change no funds, orders, markets, keys, or settings, so they
 // run normally with --dry-run. Every other command must preview or refuse.
 const READ_ONLY_COMMANDS = [
+  'account follows',
+  'account notices',
+  'account settings',
   'completion',
   'config get',
   'config list',
@@ -32,6 +35,7 @@ const READ_ONLY_COMMANDS = [
   'market funding-head',
   'market funding-quote',
   'market history',
+  'market liked',
   'market list',
   'market oracle-backup-list',
   'market oracle-backup-status',
@@ -57,6 +61,7 @@ const READ_ONLY_COMMANDS = [
   'wallet backup status',
   'wallet balance',
   'wallet invoice show',
+  'wallet onchain show',
   'wallet operations',
   'wallet pay status',
   'wallet portfolio',

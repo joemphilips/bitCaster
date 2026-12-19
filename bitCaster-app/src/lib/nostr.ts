@@ -1,5 +1,4 @@
 import { createPublicNostrProfileCache } from "@bitcaster/client-sdk/publicNostrProfileCache";
-import { queryBrowserProfileRelay } from "./browserProfileRelay";
 /**
  * NDK singleton and helpers for bitCaster.
  *
@@ -23,7 +22,8 @@ import NDK, {
 import type { NDKNWCWallet } from "@nostr-dev-kit/ndk-wallet";
 import { decodePrivateNostrSignerKey } from "@bitcaster/client-sdk";
 import { setPendingKormirNsec } from "./kormir";
-import { useSettingsStore } from "@/stores/settings";
+import { clearSignerSession, useSettingsStore } from "@/stores/settings";
+import { requirePersistedSignerPair } from "./persistedWalletSecrets";
 import { DEFAULT_NOSTR_RELAYS, effectiveRelayUrls } from "./relayDefaults";
 import { selectNostrRelayUrls } from "@bitcaster/client-sdk/nostrRelays";
 import { awaitAbortable } from "@bitcaster/client-sdk/engineClient";
@@ -66,6 +66,7 @@ class BrowserIdentityNdk extends NDK {
 
 export interface NostrLoginOptions {
   attempt?: NostrIdentityAttempt;
+  checkPair?: (publicKey: string) => Promise<void>;
   /** Commit persisted identity synchronously with the live signer. */
   onCommit?: (nsec: string | null, publicKey: string) => void;
 }
@@ -80,6 +81,27 @@ async function authorizeAndInstall(
   const user = await awaitAbortable(signer.user(), attempt.signal);
   attempt.requireCurrent();
   if (!/^[0-9a-f]{64}$/.test(user.pubkey)) throw new Error("Invalid Nostr public key.");
+  if (options.checkPair) await options.checkPair(user.pubkey);
+  attempt.requireCurrent();
+  options.onCommit?.(nsec, user.pubkey);
+  attempt.requireCurrent();
+  const sign = signer.sign;
+  signer.sign = async (event) => {
+    // NDK's NIP-07 signer returns only the signature, dropping the signed event's pubkey.
+    const signed = nsec === null ? await window.nostr?.signEvent(event) : null;
+    if (nsec === null && !signed) throw new Error("Failed to sign event");
+    try {
+      if (signed && (!("pubkey" in signed) || signed.pubkey !== user.pubkey)) {
+        throw new Error("The extension account changed.");
+      }
+      if (_ndk?.signer !== signer) throw new Error("The signing account changed.");
+      requirePersistedSignerPair(user.pubkey);
+    } catch (error) {
+      if (_ndk?.signer === signer) disconnectChangedSigner();
+      throw error;
+    }
+    return signed ? signed.sig : sign.call(signer, event);
+  };
   const ndk = getNdk();
   const previous = ndk.signer;
   authorizedUsers.set(signer, user);
@@ -87,14 +109,22 @@ async function authorizeAndInstall(
   attempt.requireCurrent();
   ndk.activeUser = user;
   attempt.requireCurrent();
-  options.onCommit?.(nsec, user.pubkey);
-  attempt.requireCurrent();
   _installedNsec = nsec;
   setPendingKormirNsec(nsec);
   advanceNostrSignerRevision();
   void teardownSigner(previous);
   void ndk.connect().catch(() => {});
   return signer;
+}
+
+export function disconnectIncompatibleSigner(paired: string) {
+  const signer = _ndk?.signer;
+  if (signer && authorizedUsers.get(signer)?.pubkey !== paired) disconnectChangedSigner();
+}
+
+function disconnectChangedSigner() {
+  disconnectNostrSigner();
+  clearSignerSession();
 }
 
 export function hasInstalledNostrSigner(): boolean {
@@ -151,6 +181,8 @@ export interface RelayOperationOptions {
  * leaves time for a publish acknowledgement inside the 8 s oracle relay limit.
  */
 export const RELAY_CONNECT_TIMEOUT_MS = 4_000;
+// Stop before NDK fetchEvent's 10-second fallback can return a partial result.
+export const RELAY_SYNC_READ_TIMEOUT_MS = 9_000;
 
 export interface TemporaryRelayConnection {
   /** True only when every requested relay connected before the action started. */
@@ -170,10 +202,19 @@ export async function withTemporaryRelayNdk<T>(
   options: RelayOperationOptions,
   signer: NDKSigner | undefined,
   action: (ndk: NDK, connection: TemporaryRelayConnection) => Promise<T>,
+  connectTimeoutMs = RELAY_CONNECT_TIMEOUT_MS,
 ): Promise<T | undefined> {
   const relays = selectNostrRelayUrls(options.relays, selectedRelayUrls());
   if (relays.length === 0) return undefined;
   const signal = options.signal ?? new AbortController().signal;
+  // NIP-78 publishes with a separate local signer after the relay connection opens.
+  if (signer instanceof NDKPrivateKeySigner) {
+    const sign = signer.sign.bind(signer);
+    signer.sign = async (...args) => {
+      requirePersistedSignerPair(signer.pubkey);
+      return sign(...args);
+    };
+  }
   const ndk = createExplicitRelayNdk({ explicitRelayUrls: relays, signer });
   const dispose = () => {
     for (const subscription of ndk.subManager.subscriptions.values()) subscription.stop();
@@ -182,7 +223,7 @@ export async function withTemporaryRelayNdk<T>(
   signal.addEventListener("abort", dispose, { once: true });
   try {
     signal.throwIfAborted();
-    await awaitAbortable(ndk.connect(RELAY_CONNECT_TIMEOUT_MS), signal);
+    await awaitAbortable(ndk.connect(connectTimeoutMs), signal);
     signal.throwIfAborted();
     // NDK sends an author read only to connected relays. The pool holds one
     // relay for each requested URL unless NDK refused one.
@@ -199,22 +240,45 @@ export async function withTemporaryRelayNdk<T>(
   }
 }
 
-/**
- * Read one record for state synchronization. A null result means absence only
- * when every requested relay connected. Otherwise the read rejects with
- * {@link IncompleteRelayReadError}, so a caller cannot seed or publish from it.
- */
-export async function fetchTemporaryRelayRecord<T>(
+/** Require every relay before merging. Apply the newest event last, regardless of arrival order. */
+export async function fetchTemporaryRelayRecords(
   options: RelayOperationOptions,
-  read: (ndk: NDK) => Promise<T | null>,
-): Promise<T | null> {
-  return (
-    (await withTemporaryRelayNdk(options, undefined, async (ndk, connection) => {
-      const record = await read(ndk);
-      if (record === null && !connection.complete) throw new IncompleteRelayReadError();
-      return record;
-    })) ?? null
-  );
+  filter: NDKFilter,
+): Promise<NDKEvent[]> {
+  const relays = selectNostrRelayUrls(options.relays, selectedRelayUrls());
+  if (!relays.length) return [];
+  const controller = new AbortController();
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, controller.signal])
+    : controller.signal;
+  const timer = setTimeout(() => controller.abort(), RELAY_SYNC_READ_TIMEOUT_MS);
+  try {
+    const events = await Promise.all(
+      relays.map((relay) =>
+        withTemporaryRelayNdk(
+          { relays: [relay], signal },
+          undefined,
+          async (ndk, connection) => {
+            if (!connection.complete) throw new IncompleteRelayReadError();
+            return ndk.fetchEvent(filter);
+          },
+          RELAY_SYNC_READ_TIMEOUT_MS,
+        ),
+      ),
+    );
+    const unique = new Map(
+      events.filter((event) => event != null).map((event) => [event.id, event]),
+    );
+    return [...unique.values()].sort(
+      (a, b) => a.created_at! - b.created_at! || b.id.localeCompare(a.id),
+    );
+  } catch (error) {
+    if (controller.signal.aborted) throw new IncompleteRelayReadError();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
 }
 
 export function getNdk(): NDK {
@@ -283,10 +347,23 @@ export function isNip07Available(): boolean {
 // Signer helpers
 // ---------------------------------------------------------------------------
 
+/**
+ * Ask the extension for its public key. The prompt can stay open for a long
+ * time, so a caller does not hold a lock while it waits. A login with the
+ * returned signer does not ask again.
+ */
+export async function authorizeExtension(attempt: NostrIdentityAttempt): Promise<NDKNip07Signer> {
+  const signer = new NDKNip07Signer();
+  await awaitAbortable(signer.user(), attempt.signal);
+  return signer;
+}
+
 /** Authorize the extension before installing its signer. Relay reads are separate. */
-export async function loginWithExtension(options: NostrLoginOptions = {}): Promise<NDKSigner> {
+export async function loginWithExtension(
+  options: NostrLoginOptions & { readonly signer?: NDKNip07Signer } = {},
+): Promise<NDKSigner> {
   const attempt = options.attempt ?? beginNostrIdentityAttempt();
-  return authorizeAndInstall(new NDKNip07Signer(), null, { ...options, attempt });
+  return authorizeAndInstall(options.signer ?? new NDKNip07Signer(), null, { ...options, attempt });
 }
 
 /** Install a local signer without changing retained oracle authority. */
@@ -334,6 +411,7 @@ let _installedNsec: string | null = null;
  */
 export async function rehydrateNostrSigner(
   attempt: NostrIdentityAttempt = beginNostrIdentityAttempt(),
+  checkPair?: NostrLoginOptions["checkPair"],
 ): Promise<void> {
   if (!attempt.isCurrent()) return;
   const settings = useSettingsStore.getState();
@@ -350,6 +428,7 @@ export async function rehydrateNostrSigner(
   try {
     const options = {
       attempt,
+      checkPair,
       onCommit: (_nsec: string | null, publicKey: string) => {
         useSettingsStore.getState().confirmNostrIdentity(publicKey);
       },
@@ -359,6 +438,7 @@ export async function rehydrateNostrSigner(
     if (attempt.isCurrent()) void fetchAndStoreNostrProfile();
   } catch {
     if (!attempt.isCurrent()) return;
+    if (nostrSignerMode === "nip07") return disconnectChangedSigner();
     // Keep persisted provenance for retry. Cached settings do not prove authorization.
     useSettingsStore.getState().setSignerConnectionStatus("disconnected");
   }
@@ -420,26 +500,16 @@ export interface PublicNostrProfile {
   avatar: string;
 }
 
-const publicProfileCache = createPublicNostrProfileCache((url, filter, onEvent, signal) =>
-  queryBrowserProfileRelay(url, filter, onEvent, {
-    requireCurrent: () => {},
-    timeoutMs: 5000,
-    signal,
-  }),
-);
+const publicProfileCache = createPublicNostrProfileCache();
 
 export async function fetchPublicNostrProfile(
   pubkey: string,
   signal?: AbortSignal,
 ): Promise<PublicNostrProfile | null> {
   try {
-    const profile = await publicProfileCache.read(
-      pubkey,
-      effectiveRelayUrls(useSettingsStore.getState().relays),
-      signal,
-    );
+    const profile = await publicProfileCache.read(pubkey, signal);
     return profile
-      ? { pubkey: profile.pubkey, displayName: profile.displayName, avatar: profile.avatar }
+      ? { pubkey, displayName: profile.name ?? "", avatar: profile.picture ?? "" }
       : null;
   } catch {
     return null;

@@ -1,13 +1,9 @@
 import { createECDH, randomBytes } from 'node:crypto'
 import { isMissingDaemonProfileError, profileDatabasePath, profileDir } from './profile.ts'
-import { readBootstrappedProfileSecrets, readProfileSecretAuthority } from './profileBootstrap.ts'
+import { readBootstrappedProfileSecrets } from './profileBootstrap.ts'
 import { openDaemonStateSqlite, createDaemonStateSqliteSession } from './stateSqlite.ts'
 import { withProfileStorageAccess } from './profileAccess.ts'
 import { acquireDaemonRunLock } from './runLock.ts'
-import {
-  normalizeInitialProfileSecrets,
-  protectInitialProfileSecrets,
-} from './profileSecretProtection.ts'
 import type { DatabaseSync } from 'node:sqlite'
 
 export interface SelectedDaemonSigner {
@@ -17,13 +13,9 @@ export interface SelectedDaemonSigner {
 }
 
 export class DaemonSignerEditError extends Error {
-  readonly reason: 'stale-edit' | 'unfinished-account-work'
+  readonly reason: 'stale-edit'
   constructor(reason: DaemonSignerEditError['reason']) {
-    super(
-      reason === 'stale-edit'
-        ? 'Selected signer changed; read it again before editing.'
-        : 'Finish pending account-bound work before replacing the signer.',
-    )
+    super('Selected signer changed. Read it again before editing.')
     this.reason = reason
   }
 }
@@ -40,89 +32,31 @@ export function reconnectDaemonSigner(expectedRevision: number): Promise<Selecte
   return editDaemonSigner({ expectedRevision, enabled: true })
 }
 
-export function replaceDaemonSigner(input: {
-  readonly expectedRevision: number
-  readonly nostrSecretKeyHex: string
-  readonly injectFault?: (phase: 'before-protection' | 'before-commit') => void
-}): Promise<SelectedDaemonSigner> {
-  return editDaemonSigner(input)
-}
-
 async function editDaemonSigner(input: {
   readonly expectedRevision: number
-  readonly enabled?: boolean
-  readonly nostrSecretKeyHex?: string
-  readonly injectFault?: (phase: 'before-protection' | 'before-commit') => void
+  readonly enabled: boolean
 }): Promise<SelectedDaemonSigner> {
   if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0)
     throw new DaemonSignerEditError('stale-edit')
   const lock = await acquireDaemonRunLock()
   try {
-    return await createDaemonStateSqliteSession(profileDir()).transaction(
-      (database) => {
-        const current = readSelectedSignerRow(database)
-        if (
-          current.revision !== input.expectedRevision ||
-          current.revision === Number.MAX_SAFE_INTEGER
+    return await createDaemonStateSqliteSession(profileDir()).transaction((database) => {
+      const current = readSelectedSignerRow(database)
+      if (
+        current.revision !== input.expectedRevision ||
+        current.revision === Number.MAX_SAFE_INTEGER
+      )
+        throw new DaemonSignerEditError('stale-edit')
+      database
+        .prepare(
+          'UPDATE daemon_profile SET signer_enabled=?,signer_revision=signer_revision+1 WHERE singleton=1',
         )
-          throw new DaemonSignerEditError('stale-edit')
-        if (input.nostrSecretKeyHex !== undefined) {
-          replaceSignerAuthority(database, input.nostrSecretKeyHex, input.injectFault)
-        }
-        // Replacement does not silently reconnect a disconnected identity.
-        database
-          .prepare(
-            'UPDATE daemon_profile SET signer_enabled=?,signer_revision=signer_revision+1 WHERE singleton=1',
-          )
-          .run(input.enabled === undefined ? Number(current.enabled) : Number(input.enabled))
-        return readSelectedSignerRow(database)
-      },
-      {
-        injectFault: (phase) => {
-          if (phase === 'before-commit') input.injectFault?.(phase)
-        },
-      },
-    )
+        .run(Number(input.enabled))
+      return readSelectedSignerRow(database)
+    })
   } finally {
     await lock.release()
   }
-}
-
-function replaceSignerAuthority(
-  database: DatabaseSync,
-  nostrSecretKeyHex: string,
-  injectFault?: (phase: 'before-protection' | 'before-commit') => void,
-): void {
-  const old = readProfileSecretAuthority(database, daemonPassphrase())
-  const next = normalizeInitialProfileSecrets({
-    ...old,
-    nostrSecretKeyHex: nostrSecretKeyHex,
-    nostrPublicKeyHex: undefined,
-  })
-  if (next.nostrPublicKeyHex !== old.nostrPublicKeyHex) assertSignerReplacementRecoverable(database)
-  injectFault?.('before-protection')
-  const scope = (
-    database.prepare('SELECT wallet_scope_id AS scope FROM daemon_profile').get() as {
-      scope: string
-    }
-  ).scope
-  const protectedBody = protectInitialProfileSecrets(next, scope, daemonPassphrase())
-  database
-    .prepare(
-      `UPDATE daemon_secret_authority SET nostr_public_key_hex=?,protection=?,kdf=?,salt=?,iv=?,auth_tag=?,secret_body=? WHERE singleton=1`,
-    )
-    .run(
-      next.nostrPublicKeyHex,
-      protectedBody.protection,
-      protectedBody.kdf,
-      protectedBody.salt,
-      protectedBody.iv,
-      protectedBody.authTag,
-      protectedBody.body,
-    )
-  database
-    .prepare('UPDATE daemon_profile SET nostr_public_key_hex=? WHERE singleton=1')
-    .run(next.nostrPublicKeyHex)
 }
 
 function readSelectedSignerRow(database: DatabaseSync): SelectedDaemonSigner {
@@ -134,10 +68,6 @@ function readSelectedSignerRow(database: DatabaseSync): SelectedDaemonSigner {
   if (row === undefined || ![0, 1].includes(row.enabled))
     throw new Error('Selected signer authority is invalid.')
   return { ...row, enabled: row.enabled === 1 }
-}
-
-function assertSignerReplacementRecoverable(database: DatabaseSync): void {
-  if (hasUnfinishedAccountWork(database)) throw new DaemonSignerEditError('unfinished-account-work')
 }
 
 export async function hasUnfinishedDaemonAccountWork(): Promise<boolean> {
@@ -172,23 +102,18 @@ export function secretsPath(): string {
 }
 
 export function createDaemonSecrets(now = new Date().toISOString()): DaemonSecrets {
-  const nostr = createECDH('secp256k1')
-  nostr.generateKeys()
-  return createDaemonSecretsFromImport(
-    {
-      walletSeedHex: randomBytes(64).toString('hex'),
-      nostrSecretKeyHex: nostr.getPrivateKey('hex'),
-    },
-    now,
-  )
+  return createDaemonSecretsFromImport({ walletSeedHex: randomBytes(64).toString('hex') }, now)
 }
 
+/** Create a new Nostr key when the input has none, because a wallet seed holds no Nostr key. */
 export function createDaemonSecretsFromImport(
-  input: { walletSeedHex: string; nostrSecretKeyHex: string },
+  input: { walletSeedHex: string; nostrSecretKeyHex?: string },
   now = new Date().toISOString(),
 ): DaemonSecrets {
   const walletSeedHex = normalizeWalletSeedHex(input.walletSeedHex)
-  const nostrSecretKeyHex = normalizePrivateKeyHex(input.nostrSecretKeyHex)
+  const nostrSecretKeyHex = normalizePrivateKeyHex(
+    input.nostrSecretKeyHex ?? createNostrSecretKeyHex(),
+  )
   const nostr = createECDH('secp256k1')
   try {
     nostr.setPrivateKey(Buffer.from(nostrSecretKeyHex, 'hex'))
@@ -202,6 +127,12 @@ export function createDaemonSecretsFromImport(
     nativeOracleNonceSeedHex: randomBytes(32).toString('hex'),
     createdAt: normalizeIsoTime(now),
   }
+}
+
+function createNostrSecretKeyHex(): string {
+  const nostr = createECDH('secp256k1')
+  nostr.generateKeys()
+  return nostr.getPrivateKey('hex')
 }
 
 export async function ensureSecrets(): Promise<DaemonSecrets> {

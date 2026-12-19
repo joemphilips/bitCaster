@@ -1496,6 +1496,119 @@ test('all-UNSPENT inputs never confirm or stage restored outputs', async () => {
   }
 })
 
+// Another operation signed the blinded message of an entry outside the
+// committed selection (output reuse). The mint signs a blinded message once.
+function foreignSignature(B_: string, id: string, amount: string) {
+  const key = mintDenominationPrivateKey(MINT_PRIVATE_KEY, amount)
+  const signature = createBlindSignature(pointFromHex(B_), key, id)
+  return {
+    id: signature.id,
+    amount: Amount.from(amount),
+    C_: signature.C_.toHex(true),
+    dleq: serializeDleq(B_, key),
+  }
+}
+
+test('mint recovery sets aside a restored pair with another keyset or amount than its entry', async () => {
+  const operation = fixture()
+  const record = await recordFor(operation)
+  const selection = createCtfSelectionBitmap(4, [1, 3])
+  const query = buildDurableCtfRangeRecoveryQuery(operation, null)
+  const outside = operation.manifest.entries[0]!
+  assert.deepEqual([outside.id, outside.amount], [RECEIVE_KEYSET, '1'])
+  for (const [name, id, amount] of [
+    ['another amount', RECEIVE_KEYSET, '2'],
+    ['another keyset', OFFER_KEYSET, '1'],
+  ] as const) {
+    for (const known of [null, selection]) {
+      const observation = {
+        selection: known,
+        inputStates: [{ Y: inputY(operation), state: 'SPENT' as const, witness: null }],
+        queriedOutputs: query.outputs,
+        restoredOutputs: [
+          { id, amount: Amount.from(amount), B_: outside.B_ },
+          ...buildDurableCtfRangeRecoveryQuery(operation, selection).outputs,
+        ],
+        signatures: [
+          foreignSignature(outside.B_, id, amount),
+          ...signaturesFor(operation, selection),
+        ],
+        queryCompleted: true,
+        now: 50,
+      }
+      const label = `${name}, selection ${known ?? 'unknown'}`
+      const decision = classifyDurableCtfRangeRecovery({
+        operation,
+        record,
+        observation,
+        resolveKeyset,
+      })
+      assert.equal(decision.kind, 'confirmed', label)
+      if (decision.kind !== 'confirmed') continue
+      assert.equal(decision.result.selection, selection, label)
+      assert.deepEqual(
+        [decision.result.receive, decision.result.change].map((proofs) =>
+          proofs.map((proof) => proof.amount.toString()),
+        ),
+        [['2'], ['2']],
+        label,
+      )
+      const prepared = prepareDurableCtfRangeRecoveredResult({
+        operation,
+        record,
+        observation,
+        resolveKeyset,
+      })
+      assert.equal(prepared.kind, 'confirmed', label)
+      if (prepared.kind !== 'confirmed') continue
+      // The saved mint answer keeps only the pairs of this operation, so the
+      // saved result replays without the rule (also in release 9).
+      const artifact = prepared.exactResult.artifact as {
+        allManifestRecovery: { restoredOutputs: { B_: string }[]; signatures: unknown[] }
+      }
+      assert.deepEqual(
+        artifact.allManifestRecovery.restoredOutputs.map(({ B_ }) => B_),
+        buildDurableCtfRangeRecoveryQuery(operation, selection).outputs.map(({ B_ }) => B_),
+        label,
+      )
+      assert.equal(artifact.allManifestRecovery.signatures.length, 2, label)
+    }
+  }
+})
+
+test('mint recovery still credits a restored pair with the keyset and amount of its entry', async () => {
+  // An extra pair with the manifest keyset and amount cannot be told apart from
+  // a pair of this operation. The result keeps it (one active wallet scope).
+  const operation = fixture()
+  const record = await recordFor(operation)
+  const committed = createCtfSelectionBitmap(4, [1, 3])
+  const restored = createCtfSelectionBitmap(4, [0, 1, 3])
+  const decision = classifyDurableCtfRangeRecovery({
+    operation,
+    record,
+    observation: {
+      selection: null,
+      inputStates: [{ Y: inputY(operation), state: 'SPENT', witness: null }],
+      queriedOutputs: buildDurableCtfRangeRecoveryQuery(operation, null).outputs,
+      restoredOutputs: buildDurableCtfRangeRecoveryQuery(operation, restored).outputs,
+      signatures: signaturesFor(operation, restored),
+      queryCompleted: true,
+      now: 50,
+    },
+    resolveKeyset,
+  })
+  assert.equal(decision.kind, 'confirmed')
+  if (decision.kind !== 'confirmed') return
+  assert.notEqual(decision.result.selection, committed)
+  assert.equal(decision.result.selection, restored)
+  assert.deepEqual(
+    [decision.result.receive, decision.result.change].map((proofs) =>
+      proofs.map((proof) => proof.amount.toString()),
+    ),
+    [['1', '2'], ['2']],
+  )
+})
+
 test('mint-verified recovery stages the exact durable result without an engine envelope', async () => {
   const { operation, binding, resolveKeyset } = await sharedRangeBinding()
   const selection = createCtfSelectionBitmap(

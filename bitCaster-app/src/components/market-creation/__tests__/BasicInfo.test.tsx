@@ -38,7 +38,7 @@ describe("BasicInfo", () => {
       );
       const input = screen.getByRole("textbox", { name: "タイトル" });
       expect(input).toHaveValue(title);
-      expect(screen.getByText("101 / 100 文字（303 / 400 UTF-8 バイト）")).toBeVisible();
+      expect(screen.getByText("101 / 100 文字")).toBeVisible();
       expect(screen.getByRole("alert")).toHaveTextContent(
         "タイトルは 100 文字・UTF-8 で 400 バイト以内にしてください。",
       );
@@ -113,12 +113,12 @@ describe("BasicInfo", () => {
     );
   });
 
-  it("counts Unicode characters and UTF-8 bytes and preserves an over-limit title", () => {
+  it("shows characters when both title limits tie and preserves an over-limit title", () => {
     const onTitleChange = vi.fn();
     const props = { categoryTags, onTitleChange };
     const data = { ...defaultData, title: "🌦".repeat(100), closingDate: futureDate() };
     const view = render(<BasicInfo {...props} data={data} />);
-    expect(screen.getByText(/100\s*\/\s*100/)).toHaveTextContent(/400\s*\/\s*400/);
+    expect(screen.getByText("100 / 100 characters")).toBeVisible();
     expect(screen.getByRole("button", { name: "Next" })).toBeEnabled();
 
     const tooLong = "🌦".repeat(101);
@@ -200,6 +200,7 @@ describe("BasicInfo", () => {
         categoryTags={categoryTags}
       />,
     );
+    expect(screen.getByText("11 / 100 characters")).toBeVisible();
     const nextBtn = screen.getByRole("button", { name: "Next" });
     expect(nextBtn).toBeEnabled();
   });

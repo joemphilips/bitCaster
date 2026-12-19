@@ -1,5 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { decodeActivityItem, type ActivityItem } from '@bitcaster-market/client-sdk/activityLog'
+import {
+  decodeActivityItem,
+  SCORE_PURCHASE_ID_PREFIX,
+  scorePurchaseActivity,
+  type ActivityItem,
+} from '@bitcaster-market/client-sdk/activityLog'
+import { deriveParticipationScoreProductBinding } from '@bitcaster-market/client-sdk/participationScoreDelivery'
 
 const ACTIVITY_BYTES_MAX = 16 * 1_024
 const CURSOR_BYTES_MAX = 512
@@ -162,7 +168,7 @@ export class NativeActivitySqlite {
     ) {
       throw new Error('native Activity cursor is foreign or stale')
     }
-    const maximumSequence = cursor?.maximumSequence ?? this.#maximumSequence(scopeId)
+    let maximumSequence = cursor?.maximumSequence ?? this.#maximumSequence(scopeId)
     const rows = this.#database
       .prepare(
         `SELECT sequence, item_json AS itemJson
@@ -176,6 +182,30 @@ export class NativeActivitySqlite {
         cursor?.lastSequence ?? Number.MAX_SAFE_INTEGER,
         pageSize + 1,
       ) as unknown as ActivityRow[]
+    // Only one Score delivery is retained. The daemon acknowledges it only at credit.
+    // A virtual first row leaves the next page strictly below its sequence.
+    if (cursor === null) {
+      const receipt = this.#database
+        .prepare(
+          `SELECT transfer_id, requested_amount, updated_at_ms FROM daemon_outgoing_cashu_transfers t
+           WHERE scope_id = ? AND recipient_binding = ? AND funding_sequence = 0
+             AND delivery_policy = 'durable-recipient-ack' AND delivery_state = 'recipient-acknowledged'
+             AND unit = 'msat' AND NOT EXISTS (
+               SELECT 1 FROM daemon_activity_feed
+               WHERE scope_id = t.scope_id AND activity_id = ? || t.transfer_id
+             )`,
+        )
+        .get(scopeId, deriveParticipationScoreProductBinding(), SCORE_PURCHASE_ID_PREFIX)
+      if (receipt) {
+        const item = scorePurchaseActivity(
+          input.walletId,
+          String(receipt.transfer_id),
+          String(receipt.requested_amount),
+          new Date(Number(receipt.updated_at_ms)).toISOString(),
+        )
+        if (item) rows.unshift({ sequence: ++maximumSequence, itemJson: JSON.stringify(item) })
+      }
+    }
     const visible = rows.slice(0, pageSize)
     const items = visible.map((row) => {
       const item: unknown = JSON.parse(row.itemJson)

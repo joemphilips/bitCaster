@@ -19,7 +19,7 @@ Your shares are [ecash tokens](/user-guide/core-concepts/conditional-tokens/). T
 
 ### Trade on a prediction market
 
-You bring in bitcoin over Lightning and use it to take a position in a market. A position is an ecash token that can be exchanged for 1 sat, but only if a particular event happens. Buying and selling these tokens, at any price between 0 and 1,000 msats (1 sat), is what bitCaster is for. Start with the [open markets](https://bitcaster.market/markets).
+You can [deposit bitcoin](/technical/reference/payments/) over Lightning or on-chain and use the ecash to take a position in a market. A position is an ecash token that can be exchanged for 1 sat, but only if a particular event happens. Buying and selling these tokens, at any price between 0 and 1,000 msats (1 sat), is what bitCaster is for. Start with the [open markets](https://bitcaster.market/markets).
 
 ### Create a prediction market
 
@@ -29,9 +29,9 @@ In essence, you write the question, name the possible outcomes, and describe how
 
 ### Be the oracle
 
-The oracle is the referee who announces what actually happened. **Whoever creates a market is its oracle.**
+The oracle is the referee who announces what actually happened. **The market creator can also be its oracle.**
 
-The risk that an oracle lies is an old one, known as the **oracle problem**, and nobody has solved it completely. On bitCaster the oracle is the market's creator and can never be changed afterwards. The oracle's key is tied to that person's identity on the web, so what keeps them honest is plain reputation.
+The risk that an oracle lies is an old one, known as the **oracle problem**, and nobody has solved it completely. On bitCaster the oracle cannot change after market creation. The oracle's key is tied to that person's identity on the web, so what keeps them honest is plain reputation.
 
 That is why you should check for yourself, before you trade, whether a market's oracle deserves your trust.
 
@@ -43,7 +43,7 @@ See [Market resolution](/user-guide/core-concepts/resolution/).
 
 Your tokens are just signed data stored in your browser. That lets you send and swap them freely, even outside bitCaster, and it keeps the risk of a data leak to a minimum. It also means nobody can reset a password for you.
 
-When you create a wallet you get a 12-word recovery phrase. Write it down and keep it offline. The app asks you to save it, and any Nostr key it creates for you, only once. With the phrase, you can restore your funds and positions in any browser. Without it, losing the browser means losing the funds. The browser keeps each wallet for one web address, so if the bitCaster address changes, restore your wallet with the phrase at the new address. See [Wallet backup and recovery](/technical/reference/wallet-recovery/).
+Your Nostr private key identifies you. The 12-word recovery phrase restores your funds and positions. It cannot restore your key. When you create an account, write down both or use an encrypted [passkey backup](/technical/reference/wallet-recovery/#passkey-backup). If you use a passkey, you can still write down both later in Settings.
 
 ## What you still have to trust
 
@@ -52,12 +52,12 @@ bitCaster removes a lot of trust, but not all of it.
 - The mint: it holds the bitcoin behind your tokens, so you rely on it to honor withdrawals.
 - The oracle: it decides the result. A valid signature shows who reported the result, not that it is true, and as described above, an oracle can lie.
 
-As long as those two hold up, you will not lose your funds. bitCaster itself is only a matching engine, a convenient way to find someone to trade with.
+Anyone who can use your passkey can restore its entire backup. Protect your passkey account and your devices.
 
 ## Identity
 
-For now, bitCaster uses your [Nostr](https://en.wikipedia.org/wiki/Nostr) account as your identity. We are considering other ways to sign in.
+For now, bitCaster uses your [Nostr](https://en.wikipedia.org/wiki/Nostr) account as your identity. Your [bookmarks, follows and notification settings](/technical/reference/web-app/#bookmarks-follows-and-web-push) go with your account, but you choose which browsers receive notifications. We are considering other ways to sign in.
 
 ## Get started
 
-Open [bitcaster.market](https://bitcaster.market/markets), create a wallet, write down the recovery phrase, and try a small trade. If you would rather use the command line or an AI agent, see [Trade through an AI agent](/user-guide/getting-started/ai-trading/).
+Open [bitcaster.market](https://bitcaster.market/markets) and create an account. Back up your key and recovery phrase before you try a small trade. If you would rather use the command line or an AI agent, see [Trade through an AI agent](/user-guide/getting-started/ai-trading/).

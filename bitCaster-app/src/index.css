@@ -100,3 +100,32 @@
     transform: translateY(36px) rotate(150deg);
   }
 }
+
+/* One thin app scroll bar in the product neutral tokens. Use it instead of the
+   default scroll bar of the browser in a scrolling panel. A browser without
+   scrollbar-color (older Safari) uses the ::-webkit-scrollbar rules. */
+@layer utilities {
+  .app-scrollbar {
+    --app-scrollbar-thumb: var(--color-neutral-300);
+  }
+  .dark .app-scrollbar {
+    --app-scrollbar-thumb: var(--color-neutral-600);
+  }
+  @supports (scrollbar-color: auto) {
+    .app-scrollbar {
+      scrollbar-width: thin;
+      scrollbar-color: var(--app-scrollbar-thumb) transparent;
+    }
+  }
+  .app-scrollbar::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .app-scrollbar::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .app-scrollbar::-webkit-scrollbar-thumb {
+    border-radius: 9999px;
+    background-color: var(--app-scrollbar-thumb);
+  }
+}

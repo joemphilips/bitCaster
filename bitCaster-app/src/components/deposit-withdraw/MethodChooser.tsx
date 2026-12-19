@@ -5,6 +5,7 @@ import type { DepositWithdrawMode, MethodType } from "@/types/deposit-withdraw";
 
 interface MethodChooserProps {
   mode: DepositWithdrawMode;
+  onchain: boolean;
   statusMessage?: ReactNode;
   onSelectMethod?: (method: MethodType) => void;
   onClose?: () => void;
@@ -12,6 +13,7 @@ interface MethodChooserProps {
 
 export function MethodChooser({
   mode,
+  onchain,
   statusMessage,
   onSelectMethod,
   onClose,
@@ -60,7 +62,9 @@ export function MethodChooser({
             <div className="w-10 h-10 rounded-full bg-slate-600 flex items-center justify-center group-hover:bg-slate-500 transition-colors">
               <Zap className="w-5 h-5 text-slate-300" />
             </div>
-            <span className="text-base font-medium text-white">{t("deposit.lightning")}</span>
+            <span className="text-base font-medium text-white">
+              {t(onchain ? "deposit.lightningOrOnchain" : "deposit.lightning")}
+            </span>
           </button>
         </div>
       </div>

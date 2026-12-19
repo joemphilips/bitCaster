@@ -50,6 +50,17 @@ test('the CLI refuses to start the daemon with an untrusted engine URL from any 
   }
 })
 
+test('funding resume preserves a daemon startup refusal before any payment', async (t) => {
+  const home = await profile(UNTRUSTED, [])
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const result = await runCli(home, ['market', 'fund', 'resume', 'cond', 'transfer'])
+  assert.equal(result.code, 3)
+  const error = result.stderr.trim().split('\n').at(-1)
+  assert.match(error!, /Engine URL is not trusted/)
+  assert.deepEqual(JSON.parse(result.stdout), { ok: false, code: 'cli-input', error })
+  assert.deepEqual(result.log, [])
+})
+
 test('the trust option saves the engine URL before the daemon starts, and a saved or default URL needs no option', async () => {
   const home = await profile(TRUSTED, [TRUSTED])
   const defaultHome = await profile('http://localhost:5000', [])

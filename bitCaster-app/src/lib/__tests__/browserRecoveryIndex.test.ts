@@ -377,10 +377,20 @@ describe("browser recovery index", () => {
       expected: "acknowledged",
     },
     {
+      label: "unavailable on a rate-limited conflict read",
+      setUp: (engine: RecoveryIndexFakeEngine) =>
+        engine.interruptions.push(
+          () => problem(404, "recovery-index-not-found", { currentVersion: 0 }),
+          () => problem(409, "recovery-index-version-conflict", { currentVersion: 1 }),
+          () => problem(429, "recovery-index-limited", { limitCode: "ip-requests" }),
+        ),
+      expected: "unavailable",
+    },
+    {
       label: "refused as a limited growing write",
       setUp: (engine: RecoveryIndexFakeEngine) =>
         engine.interruptions.push(
-          // The read of the handoff, then the refused write.
+          // The read of the removal, then the refused write.
           () => problem(404, "recovery-index-not-found", { currentVersion: 0 }),
           () =>
             problem(
@@ -400,7 +410,7 @@ describe("browser recovery index", () => {
         engine.interruptions.push(() => Promise.reject(new TypeError("engine down"))),
       expected: "unavailable",
     },
-  ])("reports the seed handoff gate as $label", async ({ setUp, expected }) => {
+  ])("reports the account removal gate as $label", async ({ setUp, expected }) => {
     const engine = new RecoveryIndexFakeEngine(REALM);
     engine.nowSeconds = NOW_MS / 1000;
     const database = openDatabase();
@@ -408,7 +418,7 @@ describe("browser recovery index", () => {
     const index = runtime(engine, database);
     setUp(engine);
 
-    const gate = await index.prepareSeedHandoff();
+    const gate = await index.checkRemovalIndex();
 
     expect(gate.kind).toBe(expected);
     if (gate.kind === "acknowledged") {
@@ -489,7 +499,7 @@ describe("browser recovery index", () => {
     expect(engine.rows.get(KEYS.locatorPublicKey)?.version).toBe(2);
   });
 
-  it("lets a seed handoff pass when the index lists a keyset in a form this browser cannot check", async () => {
+  it("lets a account removal pass when the index lists a keyset in a form this browser cannot check", async () => {
     const database = openDatabase();
     // The association of this browser lacks the NUT-CTF identity of the keyset.
     await counters(database).reserveInContext(

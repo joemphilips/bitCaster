@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { walletOperationErrorMessage } from "@/lib/walletOperationError";
+import { walletOperationIssue, type WalletOperationWait } from "@/lib/walletOperationError";
 import { InvoiceDisplay } from "@/components/deposit-withdraw/InvoiceDisplay";
 import { NativeDialog } from "@/components/shared/NativeDialog";
 import {
@@ -94,6 +94,18 @@ function topUpBuffer(baseAsset: "sat", deficit: number, proofUnit: CashuProofUni
   return bufferSubunits(baseAsset, deficit);
 }
 
+/** Round up to a whole sat, so the amount field never starts with a fraction of a sat. */
+function wholeSatSubunits(amountSubunits: number, proofUnit: CashuProofUnit): number {
+  switch (proofUnit) {
+    case "sat":
+      return Math.ceil(amountSubunits);
+    case "msat":
+      return Math.ceil(amountSubunits / 1_000) * 1_000;
+    default:
+      return assertNeverProofUnit(proofUnit);
+  }
+}
+
 function formatTopUpAmount(amount: number, baseAsset: "sat", proofUnit: CashuProofUnit): string {
   if (baseAsset === "sat" && proofUnit === "sat") {
     return `${amount.toLocaleString()} sats`;
@@ -168,7 +180,12 @@ export function TopUpOverlay({
   const baseAsset = normalizeMarketBaseAsset(baseAssetInput);
   const proofUnit = proofUnitInput ?? defaultCollateralUnit(baseAsset);
   const prefill =
-    deficit > 0 ? Math.max(deficit + topUpBuffer(baseAsset, deficit, proofUnit), 1) : 0;
+    deficit > 0
+      ? wholeSatSubunits(
+          Math.max(deficit + topUpBuffer(baseAsset, deficit, proofUnit), 1),
+          proofUnit,
+        )
+      : 0;
   const inputStep = displayInputStep(baseAsset);
   const showFeeSummary = feeSubunits !== undefined && balanceSubunits !== undefined;
 
@@ -179,7 +196,8 @@ export function TopUpOverlay({
   const [bolt11, setBolt11] = useState("");
   const [expiresAtSec, setExpiresAtSec] = useState<number | undefined>();
   const [status, setStatus] = useState<InvoiceStatus>("pending");
-  const [error, setError] = useState<string | null>(null);
+  const [issue, setError] = useState<string | WalletOperationWait | null>(null);
+  const error = typeof issue === "string" ? issue : null;
   // A failed status check of the shown invoice. The next successful check clears it.
   const [invoiceCheckFailing, setInvoiceCheckFailing] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -370,8 +388,9 @@ export function TopUpOverlay({
           // The field shows the mint limits read again after this refusal.
           recordDepositRefusal(amountMsat);
         } else {
-          setStatus("error");
-          setError(walletOperationErrorMessage(e, t));
+          const issue = walletOperationIssue(e, t);
+          if (typeof issue === "string") setStatus("error");
+          setError(issue);
         }
       }
       inflightRef.current = false;
@@ -419,7 +438,7 @@ export function TopUpOverlay({
       });
       if (!cancelledRef.current) onSuccessRef.current();
     } catch (e) {
-      if (!cancelledRef.current) setError(walletOperationErrorMessage(e, t));
+      if (!cancelledRef.current) setError(walletOperationIssue(e, t));
     } finally {
       inflightRef.current = false;
       if (!cancelledRef.current) setLoading(false);
@@ -605,6 +624,11 @@ export function TopUpOverlay({
                 </>
               )}
 
+              {issue && typeof issue === "object" && (
+                <div role="status" className="mt-3 text-sm text-slate-700 dark:text-slate-200">
+                  {t(issue.key)}
+                </div>
+              )}
               {error && <div className="mt-3 text-xs text-red-500 dark:text-red-400">{error}</div>}
 
               {method === "lightning" ? (

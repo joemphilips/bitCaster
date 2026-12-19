@@ -51,6 +51,17 @@ export function formatNotificationText(n: Notification, t: Translate): string {
       ? t("notification.marketClosed", { market: n.marketTitle })
       : t("notification.marketClosedTitle");
   }
+  if (n.kind === "market_resolved") {
+    return n.marketTitle
+      ? t("notification.marketResolved", { market: n.marketTitle })
+      : t("notification.marketResolvedTitle");
+  }
+  if (n.kind === "market_created") {
+    if (!n.marketTitle) return t("notification.marketCreatedTitle");
+    return n.creatorName
+      ? t("notification.marketCreatedBy", { name: n.creatorName, market: n.marketTitle })
+      : t("notification.marketCreated", { market: n.marketTitle });
+  }
   if (n.kind === "position_won") {
     return t("notification.positionWon", { market });
   }

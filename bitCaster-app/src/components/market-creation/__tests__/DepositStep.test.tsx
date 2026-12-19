@@ -3,7 +3,16 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import userEvent from "@testing-library/user-event";
 import i18n from "@/i18n";
+import type { OrderHubCallbacks } from "@/hooks/useOrderHub";
 import { DepositStep } from "../DepositStep";
+import { MarketFundingCapError } from "@bitcaster/client-sdk/marketFundingDelivery";
+
+let hub: OrderHubCallbacks | undefined;
+vi.mock("@/hooks/useOrderHub", () => ({
+  useOrderHub: (enabled: boolean, callbacks: OrderHubCallbacks) => {
+    hub = enabled ? callbacks : undefined;
+  },
+}));
 
 const executeBrowserMarketFundingDelivery = vi.fn();
 const readBrowserMarketFundingHeadId = vi.fn();
@@ -113,6 +122,27 @@ describe("DepositStep", () => {
 
     view.unmount();
     timeoutSpy.mockRestore();
+  });
+
+  it("shows the funding cap in sats and clears the refusal on correction", async () => {
+    executeBrowserMarketFundingDelivery.mockRejectedValueOnce(new MarketFundingCapError(99000));
+    renderStep({ presentation: "detail" });
+    const user = userEvent.setup();
+    await enterFundingAmount(user);
+    const button = screen.getByTestId("confirm-amm-funding");
+    await user.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/99 sats/);
+    expect(button).toBeDisabled();
+    await act(() => i18n.changeLanguage("ja"));
+    expect(screen.getByRole("alert")).toHaveTextContent(/上限/);
+    const field = screen.getByTestId("amm-funding-custom-budget");
+    await user.type(field, "0");
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(button).toBeDisabled();
+    await user.clear(field);
+    await user.type(field, "99");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(button).toBeEnabled();
   });
 
   it("reload resumes a received payment and offers only its resume", async () => {
@@ -446,76 +476,104 @@ describe("DepositStep", () => {
     expect(screen.getByText("Payment received. Funding the market maker…")).toBeInTheDocument();
   });
 
-  it("resumes a pending payment automatically until the engine reports credit", async () => {
-    // The engine can finish a payment after the wallet request timed out. The
-    // wallet must observe that result without a manual retry.
+  it("checks the exact pending payment on an owner notice and only announces verified credit", async () => {
     const transfer = { transferId: "payment-1", requestedAmount: "100000" };
     executeBrowserMarketFundingDelivery
       .mockResolvedValueOnce({ progress: "pending", transfer })
-      .mockResolvedValueOnce({ progress: "pending", transfer })
+      .mockResolvedValueOnce({ progress: "received", transfer })
       .mockResolvedValueOnce({ progress: "credited", transfer });
     const onCredited = vi.fn();
-    vi.useFakeTimers();
     renderStep({ presentation: "detail", onCredited });
-    await act(async () => {
-      await vi.runOnlyPendingTimersAsync();
-    });
-    fireEvent.change(screen.getByTestId("amm-funding-custom-budget"), { target: { value: "100" } });
-    await act(async () => fireEvent.click(screen.getByTestId("confirm-amm-funding")));
+    const user = userEvent.setup();
+    await enterFundingAmount(user);
+    await user.click(screen.getByTestId("confirm-amm-funding"));
     expect(screen.getByText("Awaiting payment…")).toBeInTheDocument();
-    expect(executeBrowserMarketFundingDelivery).toHaveBeenCalledTimes(1);
 
-    await act(async () => vi.advanceTimersByTimeAsync(2_999));
-    expect(executeBrowserMarketFundingDelivery).toHaveBeenCalledTimes(1);
-    await act(async () => vi.advanceTimersByTimeAsync(1));
-    expect(executeBrowserMarketFundingDelivery).toHaveBeenCalledTimes(2);
+    await act(async () => hub!.onResyncRequired!("a".repeat(32)));
     expect(executeBrowserMarketFundingDelivery.mock.calls[1]![0].attempt).toEqual({
+      kind: "refresh",
+      transferId: "payment-1",
+    });
+    expect(screen.getByText("Payment received. Funding the market maker…")).toBeInTheDocument();
+    expect(onCredited).not.toHaveBeenCalled();
+    await act(async () => hub!.onResyncRequired!("a".repeat(32)));
+    expect(executeBrowserMarketFundingDelivery).toHaveBeenCalledTimes(2);
+    await act(async () => hub!.onResyncRequired!("b".repeat(32)));
+    expect(screen.getByText("Market maker funding is complete.")).toBeInTheDocument();
+    expect(onCredited).toHaveBeenCalledOnce();
+    expect(hub).toBeUndefined();
+  });
+
+  it("checks once on connect and reconnect, without polling or losing explicit retry", async () => {
+    const transfer = { transferId: "payment-1", requestedAmount: "100000" };
+    readBrowserMarketFundingHeadId.mockResolvedValue("payment-1");
+    executeBrowserMarketFundingDelivery.mockResolvedValue({ progress: "pending", transfer });
+    vi.useFakeTimers();
+    renderStep({ presentation: "detail" });
+    await act(async () => vi.advanceTimersByTimeAsync(600_000));
+    expect(executeBrowserMarketFundingDelivery).toHaveBeenCalledOnce();
+    await act(async () => hub!.onConnected!());
+    expect(executeBrowserMarketFundingDelivery).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(600_000));
+    expect(executeBrowserMarketFundingDelivery).toHaveBeenCalledTimes(2);
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: "Retry wallet payment" })),
+    );
+    expect(executeBrowserMarketFundingDelivery.mock.calls[2]![0].attempt).toEqual({
       kind: "resume",
       transferId: "payment-1",
     });
-    expect(screen.getByText("Awaiting payment…")).toBeInTheDocument();
-
-    await act(async () => vi.advanceTimersByTimeAsync(6_000));
-    expect(executeBrowserMarketFundingDelivery).toHaveBeenCalledTimes(3);
+    executeBrowserMarketFundingDelivery.mockResolvedValueOnce({ progress: "credited", transfer });
+    await act(async () => hub!.onReconnected!());
+    expect(executeBrowserMarketFundingDelivery).toHaveBeenCalledTimes(4);
     expect(screen.getByText("Market maker funding is complete.")).toBeInTheDocument();
-    expect(onCredited).toHaveBeenCalledOnce();
-
-    for (let step = 0; step < 10; step++) {
-      await act(async () => vi.advanceTimersByTimeAsync(60_000));
-    }
-    expect(executeBrowserMarketFundingDelivery).toHaveBeenCalledTimes(3);
   });
 
-  it("bounds automatic resume of a restored pending payment and keeps the retry action", async () => {
-    readBrowserMarketFundingHeadId.mockResolvedValue("payment-1");
-    executeBrowserMarketFundingDelivery.mockResolvedValue({
-      progress: "pending",
-      transfer: { transferId: "payment-1", requestedAmount: "100000" },
-    });
-    vi.useFakeTimers();
+  it("keeps a failed submission visible through a pending refresh and offers retry", async () => {
+    const transfer = { transferId: "payment-1", requestedAmount: "100000" };
+    readBrowserMarketFundingHeadId.mockResolvedValue(transfer.transferId);
+    executeBrowserMarketFundingDelivery
+      .mockResolvedValueOnce({ progress: "pending", transfer, submissionFailed: true })
+      .mockResolvedValueOnce({ progress: "pending", transfer });
     renderStep({ presentation: "detail" });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    expect(executeBrowserMarketFundingDelivery).toHaveBeenCalledTimes(1);
-
-    // React schedules each next resume after the previous result renders.
-    const advanceOneMinuteSteps = async (steps: number) => {
-      for (let step = 0; step < steps; step++) {
-        await act(async () => vi.advanceTimersByTimeAsync(60_000));
-      }
-    };
-    await advanceOneMinuteSteps(10);
-    const automaticCalls = executeBrowserMarketFundingDelivery.mock.calls.length - 1;
-    // The release tradeoff allows six automatic resumes in about 2.5 minutes.
-    expect(automaticCalls).toBe(6);
-    for (const [input] of executeBrowserMarketFundingDelivery.mock.calls) {
-      expect(input.attempt).toEqual({ kind: "resume", transferId: "payment-1" });
-    }
-    await advanceOneMinuteSteps(10);
-    expect(executeBrowserMarketFundingDelivery).toHaveBeenCalledTimes(automaticCalls + 1);
-    expect(vi.getTimerCount()).toBe(0);
+    await screen.findByText("Awaiting payment…");
+    await act(async () => hub!.onConnected!());
+    expect(screen.getByRole("alert")).toHaveTextContent("Failed to submit ecash");
     expect(screen.getByRole("button", { name: "Retry wallet payment" })).toBeEnabled();
+  });
+
+  it("retries a failed status read once without reporting a payment error", async () => {
+    readBrowserMarketFundingHeadId.mockResolvedValue("payment-1");
+    renderStep({ presentation: "detail" });
+    await screen.findByText("Payment received. Funding the market maker…");
+    executeBrowserMarketFundingDelivery.mockRejectedValue(new Error("429"));
+    await act(async () => hub!.onResyncRequired!("c".repeat(32)));
+    expect(executeBrowserMarketFundingDelivery).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a completion notice that arrives during a pending status read", async () => {
+    const transfer = { transferId: "payment-1", requestedAmount: "100000" };
+    let finish!: () => void;
+    readBrowserMarketFundingHeadId.mockResolvedValue(transfer.transferId);
+    executeBrowserMarketFundingDelivery
+      .mockResolvedValueOnce({ progress: "pending", transfer })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () => resolve({ progress: "pending", transfer });
+          }),
+      )
+      .mockResolvedValueOnce({ progress: "credited", transfer });
+    renderStep();
+    await openFunding();
+    await act(async () => hub!.onConnected!());
+    await act(async () => hub!.onResyncRequired!("d".repeat(32)));
+    expect(executeBrowserMarketFundingDelivery).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId("amm-funding-success")).toBeNull();
+    await act(async () => finish());
+    expect(screen.getByTestId("amm-funding-success")).toBeInTheDocument();
+    expect(executeBrowserMarketFundingDelivery).toHaveBeenCalledTimes(3);
   });
 
   it("navigates only after credited status", async () => {
@@ -621,7 +679,7 @@ describe("DepositStep", () => {
     expect(screen.getByTestId("market-detail-page")).toBeInTheDocument();
   });
 
-  it("keeps a pending detail payment and its automatic resume through a language change", async () => {
+  it("keeps a pending detail payment and its completion subscription through a language change", async () => {
     const transfer = { transferId: "payment-1", requestedAmount: "100000" };
     executeBrowserMarketFundingDelivery
       .mockResolvedValueOnce({ progress: "pending", transfer })
@@ -641,12 +699,7 @@ describe("DepositStep", () => {
 
     expect(readBrowserMarketFundingHeadId).toHaveBeenCalledOnce();
     expect(screen.getByTestId("amm-funding-custom-budget")).toBeDisabled();
-    await act(async () => vi.advanceTimersByTimeAsync(3_000));
-    expect(executeBrowserMarketFundingDelivery).toHaveBeenCalledTimes(2);
-    expect(executeBrowserMarketFundingDelivery.mock.calls[1]![0].attempt).toEqual({
-      kind: "resume",
-      transferId: "payment-1",
-    });
+    await act(async () => hub!.onResyncRequired!("c".repeat(32)));
     expect(screen.getByText("マーケットメイカーへの資金提供が完了しました。")).toBeInTheDocument();
   });
 

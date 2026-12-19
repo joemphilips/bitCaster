@@ -110,6 +110,7 @@ environment variable, and a global option:
 | -------------------------------------- | ---------------------------------------------------- | -------------------------------------------- | ----------------------------------------------------------------------------- | ----------------------- |
 | `engineUrl`                            | `BITCASTER_ENGINE_URL`                               | `--engine-url`                               | https or loopback http URL                                                    | `http://localhost:5000` |
 | `mintUrl`                              | `BITCASTER_MINT_URL`                                 | `--mint-url`                                 | https or loopback http URL                                                    | `http://localhost:8085` |
+| `bitcoinNetwork`                       | `BITCASTER_BITCOIN_NETWORK`                          | `--bitcoin-network`                          | `bitcoin`, `testnet`, `signet`, or `regtest`                                  | `bitcoin`               |
 | `assetMonitoringEnabled`               | `BITCASTER_ASSET_MONITORING_ENABLED`                 | `--asset-monitoring-enabled`                 | `true` or `false`                                                             | `false`                 |
 | `autoRetireResolvedConditionInventory` | `BITCASTER_AUTO_RETIRE_RESOLVED_CONDITION_INVENTORY` | `--auto-retire-resolved-condition-inventory` | `true` or `false`                                                             | `true`                  |
 | `recoveryIndexRealm`                   | `BITCASTER_RECOVERY_INDEX_REALM`                     | `--recovery-index-realm`                     | `bitcaster-production`, `bitcaster-staging`, `bitcaster-local`, or `disabled` | `bitcaster-production`  |
@@ -123,6 +124,9 @@ the layer. The engine URL checks apply to the URL of each layer. For example,
 market creation needs an https or loopback engine URL that you trust.
 An engine or mint URL can contain only printable ASCII characters. It cannot
 contain a space or a user name and password before the host.
+
+During token import, the daemon rejects redirects and nonpublic mint addresses for keyset lookups.
+It allows loopback addresses only if the configured mint uses a loopback HTTP URL.
 
 `bitcaster-cli config set` writes only `config.json`. Give it the setting
 options, for example `bitcaster-cli config set --engine-url <url>`.
@@ -203,25 +207,28 @@ Use public status to get its current revision:
 
 ```bash
 bitcaster-cli signer show
-bitcaster-cli signer import --key-file ./nostr-key.txt --expected-revision <revision>
+bitcaster-cli signer disconnect --expected-revision <revision>
+bitcaster-cli signer connect --expected-revision <revision>
 bitcaster-cli signer export --output-file ./new-nostr-backup.txt
 bitcaster-cli signer profile
+bitcaster-cli signer profile --oracle <hex-or-npub>
 ```
 
-Import accepts private hex, `nsec`, or `ncryptsec` from an owner-only regular file.
-For `ncryptsec`, use a separate `--key-passphrase-file` for its decryption password.
 Do not put private keys or passwords in command arguments.
 Export writes private `nsec` to a new owner-only file. It never overwrites a file.
 Normal output contains public status, not the private key.
-Stop the daemon before import, generation, connect, or disconnect.
-These changes require the revision from `signer show` and can refuse unfinished work.
-They do not replace the wallet seed.
+Stop the daemon before you connect or disconnect the signer. Use the revision from `signer show`.
+Each profile keeps one signer and one wallet seed. Use a different `--datadir` for another account.
 
-`signer show` works offline. With no edit flags, `signer profile` refreshes public
-metadata from the selected signer's configured relays. It does not return a cached profile.
+`signer show` works offline. Configure a relay before you read a profile.
+Use `signer profile` without flags to read the connected signer's public profile.
+The CLI reads the profile from the selected relays on each request.
 There is no separate `signer refresh` command.
-Connect a disconnected signer and configure a relay before reading a profile.
 No profile found is a valid result. A profile name is not proof of identity.
+
+Use `signer profile --oracle <hex-or-npub>` to read an oracle's public profile from the selected relays.
+Specify the oracle public key as 64 hexadecimal characters or an `npub`.
+This option is read-only. The CLI rejects edit flags with `--oracle`.
 
 Use optional profile flags to edit public kind-0 metadata:
 
@@ -246,7 +253,6 @@ Profile-edit `--dry-run` validates the supplied fields without network access,
 secret unlock, or publication.
 
 `--dry-run` prints the intended signer action without changing the signer or exporting a key.
-Import dry-run still reads and validates the private input files.
 
 ### Save mint and relay settings
 
@@ -274,23 +280,26 @@ An explicit relay list of `[]` is an offline opt-out from Nostr relay traffic.
 It does not select fallback public relays. It does not disable mint or engine traffic.
 Public profile refresh and relay receipt delivery need configured relays.
 
-### Keep liked markets
+### Manage bookmarks, follows and notices
 
 ```bash
 bitcaster-cli market liked
-bitcaster-cli market liked --local
 bitcaster-cli market like <condition-id>
 bitcaster-cli market unlike <condition-id>
+bitcaster-cli account follows
+bitcaster-cli account follow <pubkey>
+bitcaster-cli account unfollow <pubkey>
+bitcaster-cli account settings
+bitcaster-cli account settings set creationNotices off
+bitcaster-cli account notices
 ```
 
-Use condition IDs, not outcome-route IDs.
+These commands use the selected signer's account on the matching engine.
+Use a condition ID for a bookmark. For a follow, the CLI accepts an npub or a 64-digit hex public key.
 `liked` keeps the complete saved ID list even when market metadata is unavailable.
-`--local` reads saved IDs without relay or engine requests.
-Without it, the command can sync bookmarks and fetch market metadata.
-Like and unlike keep the local edit if relay publication fails.
-Repeating the same edit does not toggle the bookmark back.
-`--dry-run` prints the intended action without editing or making network requests.
-Liked markets can be public on configured Nostr relays.
+Use `account settings set <name> <state>` with `on` or `off`.
+For changes, `--dry-run` prints the intended action without editing or making network requests.
+See the [account API](#account-api) for setting names and notice limits.
 Bookmarks and preferences are not a backup of wallet proofs or unfinished payments.
 
 ### Read holdings and portfolio estimates
@@ -304,6 +313,12 @@ bitcaster-cli wallet assets --cursor <nextCursor> --page-size 100
 ```
 
 `wallet positions` reads the wallet's conditional-token holdings.
+Asset monitoring is off by default. When it is off or you use `--offline`, the daemon skips the engine query.
+Each row then has `market: null`. A failed lookup also gives `market: null`.
+With monitoring on, the query sends held condition IDs to the engine.
+`market.closed` shows whether trading has stopped. `market.result` gives the position status.
+`market.claimableAmountMsat` gives the claimable amount in whole msat.
+
 `wallet portfolio` returns `localHoldings` and a separate `monitoring` result.
 Monitoring can be `available`, `disabled`, or `unavailable`.
 Disabled or unavailable monitoring does not mean that your local balance is zero.
@@ -348,8 +363,8 @@ shows at most 32 warnings, the earliest first.
 The CLI uses only the wallet data for these warnings. It sends no mint or
 engine request. An order on a condition records the `final_expiry` of each
 keyset of that condition. An operation that uses only one keyset, for example
-a token receive or an order refund, also records it. A keyset that the wallet
-got only from a complete-set split gets no warning. Sell or claim the position
+a token receive or an order refund, also records it. The CLI also warns you
+about keysets from a complete-set split. Sell or claim the position
 before `finalExpiryAt`.
 
 ### Read Wallet Activity
@@ -414,6 +429,7 @@ After a partial reclaim, the completed amount is only the principal the
 recipient spent. Reclaim fees do not increase that amount. Reclaiming your own
 funds does not create a deposit entry. Bot funding and Score transfers are
 excluded from these withdrawal rows.
+Activity records each credited Score purchase as a separate `score_purchase` entry with status `completed`.
 Recovery reuses the same source identity. A retry does not add another entry.
 
 `Claim payout recovered` reports only newly credited payout proofs.
@@ -482,9 +498,10 @@ bitcaster-cli wallet watch
 
 `market watch` accepts up to 200 distinct condition IDs, not outcome-route IDs.
 It returns `market.snapshot` events with the market and its outcome order books.
-`--liked` captures local saved likes when the watch starts.
+`--liked` reads the account bookmarks from the engine when the watch starts.
 It does not change the watched set after a bookmark edit. Restart the watch to apply edits.
-Do not combine `--liked` with explicit IDs. More than 200 saved likes are refused, not truncated.
+Do not combine `--liked` with explicit IDs. If the account has more than 200 bookmarks,
+the watch takes the newest 200. `market.liked.selection` includes `bookmarkCount` and a `warning` in this case.
 An empty saved set reports `market.liked.selection` with `state: "empty"` and ends.
 An observed open-to-closed transition reports `market.closed`.
 This is an observed transition, not a complete closure log or proof of redemption.
@@ -510,6 +527,60 @@ A `type: "complete"` line marks the end of a stream, not a completed payment.
 Watch output excludes proof secrets, but it can contain private wallet metadata.
 Protect saved output as you protect other wallet records.
 
+### Deposit bitcoin on-chain
+
+Set `--bitcoin-network` to the network of the mint. The daemon rejects an
+address for a different network. Use the same setting for all commands.
+
+```bash
+bitcaster wallet onchain deposit --amount <sat>
+bitcaster wallet onchain show <quoteRecordId>
+```
+
+`deposit` checks the amount in whole sats against the mint limits.
+It returns an `address` and does not send bitcoin.
+Save `quoteRecordId` and `quoteId`. Send bitcoin to the address before `expiryUnixSeconds`, if set.
+See [on-chain payments](/technical/reference/payments/#on-chain-payments) for confirmation and credit.
+
+Keep the daemon running to check the quote.
+`show` reads the local record by `quoteRecordId`. It does not contact the mint.
+`amountPaid` and `amountIssued` are in msat. A `status` of `issued` means that
+the mint issued ecash for the full recorded payment.
+`pending` means that the deposit is incomplete. An unpaid quote can show
+`unpaid` or `expired`. If the mint does not recognize the quote, the status is `unknown`.
+
+To check the mint and request any remaining ecash, use the mint's `quoteId`.
+
+```bash
+bitcaster wallet onchain recover --quote <quoteId> [--counter-start <n>]
+```
+
+If the local record is missing, the daemon searches up to 1,000 NUT-20 quote
+keys from the same wallet seed. `--counter-start` sets the first counter (default `0`).
+If counters 0 to 999 give no match, try `--counter-start 1000`.
+
+### Withdraw bitcoin on-chain
+
+```bash
+bitcaster wallet onchain withdraw --address <address or BIP21> --amount <sat> [--fee <index>]
+bitcaster wallet pay status <operationId>
+```
+
+Use a Bitcoin address or a BIP21 `bitcoin:` URI. The daemon rejects an address that does not match `--bitcoin-network`.
+Specify a positive amount in whole sats. If the URI includes an amount, the two amounts must match.
+
+If the mint offers only one fee option, the CLI selects it automatically.
+If the mint offers more than one option, you must specify `--fee`.
+If you omit `--fee` in this case, the CLI writes `result.feeOptions` to `stdout` and stops before payment.
+Run `withdraw` again with one of the listed `feeIndex` values for `--fee`.
+Before payment, the CLI writes `feeOptions`, `feeIndex`, `feeReserveMsat`, `totalWalletDebitMsat`, and `operationId` to `stderr`.
+
+Save `operationId`. Use `wallet pay status` to read the local record.
+While `state` is `pending`, the wallet keeps the ecash in reserve. Do not repeat the withdrawal.
+After a restart, the daemon checks the same melt quote automatically.
+After broadcast, the status can include `outpoint`. It gives the transaction ID and the output index (`txid:vout`).
+Only `paid` confirms payment. `unpaid` means that the payment did not occur. The wallet released the unspent inputs and removed any spent inputs.
+
 ### Receive payment requests
 
 Use `wallet request create` to save an amountless msat request for the configured mint.
@@ -521,6 +592,7 @@ Only `credited` confirms wallet credit. `pending` does not.
 Use `wallet request recover <request-id>` for the same incomplete receipt.
 Stopping the watch does not cancel the request or receiver.
 See [Deposits, withdrawals, and mint fees](/technical/reference/payments/) for the receive workflow.
+To pay a request, use [`wallet request pay`](/technical/reference/payments/#pay-a-cashu-request).
 
 ### Order estimates without a wallet
 
@@ -540,6 +612,8 @@ The CLI captures that limit before it requests the exact order estimate.
 It does not widen the limit if the order book changes.
 
 Preview output contains `request` and `preview`.
+The CLI writes any [order size hint](/technical/reference/orders/#order-rules)
+to standard error. The JSON on standard output stays the same.
 The request uses the public field `faceAmountSubunits`, measured in msat.
 If Auto has no available limit, `preview` is `null`.
 The `capacity` field preserves the server's availability response.
@@ -622,6 +696,8 @@ The quote does not reserve funds or send a payment.
 `grossFundingMsat` is the amount sent before the recipient's receive fee.
 `totalWalletDebitMsat` includes the wallet's preparation fee.
 `netFundingMsat` subtracts the estimated recipient receive fee from gross funding.
+If the gross amount exceeds the cap, `market fund begin` returns `market-funding-refused`.
+`result` contains `conditionId`, `requestedAmountMsat` and `botFundingCapMsat`.
 Choose the maximum wallet debit after checking the quote.
 The wallet checks that limit again before it prepares a new payment.
 Each `begin` command requests a new payment. Funding is a subsidy, not a deposit
@@ -771,6 +847,92 @@ An oracle resolution explanation is separate from paid trade comments.
 It does not supply a confirmed fill coordinate. See
 [reporting results](/technical/reference/resolution/).
 
+### Account API
+
+Sign every request under `/api/v1/account/` with [NIP-98](/technical/protocol/authentication/).
+Use 64 lowercase hex digits for `pubkey`. These two reads need no signature.
+
+| Public request | Response |
+| --- | --- |
+| `GET /api/v1/accounts/{pubkey}/follower-count` | `pubkey` and the bitCaster `followerCount`. |
+| `GET /api/v1/web-push/vapid-public-key` | `publicKey`, the uncompressed P-256 key in unpadded base64url. |
+
+#### Bookmarks, follows and settings
+
+Use 1 to 128 hexadecimal digits for each bookmark `conditionId`, including backfill entries.
+An invalid path value or body returns `400` (`account-invalid-request`). Nothing changes.
+A bookmark `PUT` for an unregistered market can return `404` (`account-market-not-found`), including for automatic bookmarks.
+Bookmark and follow changes are idempotent. Send an empty body for their `PUT` and `DELETE` requests.
+
+| Signed request | Effect |
+| --- | --- |
+| `GET /api/v1/account/bookmarks` | Returns up to 1,000 `conditionIds`, newest first. |
+| `PUT /api/v1/account/bookmarks/{conditionId}` | Adds a registered market. An unknown market gives `404`. |
+| `DELETE /api/v1/account/bookmarks/{conditionId}` | Removes the bookmark. |
+| `PUT /api/v1/account/bookmarks/{conditionId}/automatic` | Send after each accepted order. Adds the market only if `autoBookmark` is on. |
+| `POST /api/v1/account/bookmark-backfill` | Send 1 to 1,000 held market IDs in `conditionIds`, newest position first. |
+| `GET /api/v1/account/follows` | Returns up to 500 `pubkeys`, newest first. |
+| `PUT /api/v1/account/follows/{pubkey}` | Follows another account. You cannot follow yourself. |
+| `DELETE /api/v1/account/follows/{pubkey}` | Stops following that account. |
+| `GET /api/v1/account/settings` | Returns `autoBookmark`, `resolutionNotices` and `creationNotices`. |
+| `PUT /api/v1/account/settings/{setting}` | Use one of those names. Send `{"enabled":true}` or `{"enabled":false}`. |
+
+The backfill adds registered markets up to the bookmark limit. It skips existing and removed bookmarks.
+It changes nothing if it already ran for this account or if `autoBookmark` is off.
+These changes return `204` on success. Adding a new bookmark or follow to a full list returns `409` (`account-list-full`).
+
+#### Push registrations and recent notices
+
+Use the VAPID public key as the subscription's `applicationServerKey`.
+If the key changes, subscribe again. Register the new subscription with the old ID in `replacesRegistrationId`.
+
+| Signed request | Effect |
+| --- | --- |
+| `POST /api/v1/account/push-registrations` | Send `endpoint`, `p256dh` and `auth` from the browser subscription. Returns `registrationId` (UUID), `pushServiceHost` and `registeredAt`. |
+| `GET /api/v1/account/push-registrations` | Returns active `registrations` with those three response fields, oldest first. |
+| `DELETE /api/v1/account/push-registrations/{registrationId}` | Ends only the matching active registration. An inactive ID changes nothing. |
+| `DELETE /api/v1/account/push-registrations` | Ends all registrations of this account older than the signed `created_at`. |
+| `GET /api/v1/account/notices` | Returns up to 100 `notices` from the last 30 days, newest first, without paging. |
+
+Use the canonical HTTPS URL of a supported push service on port 443 without user information.
+Encode the uncompressed P-256 key (`p256dh`) and the 16-byte secret (`auth`) in unpadded base64url.
+The same endpoint and keys for the same account return the active registration.
+Registering the endpoint for another account ends its previous registration.
+An account can have 10 active registrations. The next registration ends the oldest.
+A push service response of `404` or `410` ends the registration for that endpoint.
+
+Read notices at startup and when the app becomes visible. The engine uses the current bookmarks,
+follows and notice settings. Each notice has `noticeId`, `kind`, `conditionId` and `occurredAt`.
+`creatorPubkey` identifies the creator for `created` and is null for `resolved`.
+Use `noticeId` (`{conditionId}-resolved` or `{conditionId}-created`) to identify duplicates across
+this read and [Web Push](/technical/reference/web-app/#bookmarks-follows-and-web-push).
+A Web Push payload uses `noticeId`, `kind` and a `conditionId` of 64 lowercase hexadecimal digits.
+Web Push always includes `title` and either `outcome` for `resolved` or `creatorName` for `created`.
+
+#### Conflicts and request limits
+
+For a setting or registration change, use a NIP-98 `created_at` later than the last change to the same target.
+The timestamp has one-second precision. A stale change returns `409` (`account-stale-change`).
+The default limits per account are 60 reads per minute, 30 bookmark, follow and setting changes
+combined per minute and 10 registration changes per hour. Each caller address also has a limit of
+120 changes and 60 public reads per minute. Refused attempts count. On `429`, wait for `Retry-After`.
+The notices and VAPID key endpoints can return `503` when unavailable.
+
+### Public Nostr profiles
+
+These operations need no authentication. Treat profile data as untrusted.
+For 429 or 503, wait for `Retry-After` before you retry.
+
+- `GET /api/v1/nostr-profiles?pubkeys=…` (`getNostrProfiles`) takes 1 to 50 comma-separated keys.
+  Use 64 lowercase hex characters per key. The `profiles` array keeps request order.
+  Each entry has `pubkey`, `name` and `picture`. Clean the name before display.
+  Use a short npub and a default icon for null fields.
+- `GET /api/v1/nostr-profiles/{pubkey}/picture?v=…` (`getNostrProfilePicture`) returns WebP up to 256 × 256 px.
+  Use the returned `picture` URL unchanged as an image. Keep the icon on failure.
+- `POST /api/v1/nostr-profiles` (`pushNostrProfile`) can shorten the 30-minute update delay.
+  After relay acceptance, send the signed kind-0 event in NIP-01 JSON (at most 128 KiB).
+  Each valid event gets 204. Only a newer event replaces the current one.
+
 ### Market subscriptions
 
 Invoke `JoinMarket` on the public market hub with an exact registered market ID
@@ -846,6 +1008,8 @@ Both hubs can send `ResyncRequired` when display updates need repair. On the
 market hub, `{ token, conditionId }` refreshes the subscribed condition.
 A `null` condition means all currently subscribed conditions. On the authenticated
 order hub, `{ token }` refreshes the current user's pending order status.
+After a market funding credit, the order hub also sends `ResyncRequired` to
+the delivery owner so the client reads the pending delivery status.
 The token is 32 lowercase hexadecimal characters. Treat it as an opaque refresh
 identifier, not an event position. A condition ID is 64 lowercase hexadecimal
 characters. Reject malformed controls.
@@ -937,6 +1101,11 @@ invalid query, `429` when the history-read limit is full, and `503` when the
 monitoring reader is unavailable. Cursors belong to the selected account,
 wallet, and interval. Starting a new interval for one wallet does not invalidate
 another wallet's cursors.
+
+For Portfolio and history reads, a `429` response includes a `Retry-After` header
+and a `limitCode` field. Wait the number of seconds in `Retry-After` before you retry.
+`asset-monitoring-history-rate-window` means you reached the request limit.
+`asset-monitoring-history-concurrency` means too many reads are active.
 
 After a confirmed settlement, an owner-filtered
 `SettlementGroupStateChanged` update can refresh the active portfolio. This

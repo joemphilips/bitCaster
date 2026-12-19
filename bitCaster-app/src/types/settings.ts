@@ -5,7 +5,7 @@ import type { NostrProfileEditorPatch } from "@bitcaster/client-sdk/nostrProfile
 // Settings Category
 // =============================================================================
 
-export type SettingsCategory = "general" | "cashu" | "nostr" | null;
+export type SettingsCategory = "general" | "cashu" | "nostr" | "passkeys" | null;
 
 // =============================================================================
 // General Settings Types
@@ -20,11 +20,6 @@ export interface GeneralSettings {
   language: LanguageCode;
   theme: ThemeOption;
   appVersion: string;
-  /**
-   * Opt-in for client-side Web Notifications when a liked (bookmarked) market
-   * closes (P22 Link G). Client-only — no server push subscription.
-   */
-  likedMarketCloseNotifications: boolean;
 }
 
 // =============================================================================
@@ -82,6 +77,7 @@ export interface NostrSettings {
   relays: RelayConfig[];
   /** Read profile statistics from the optional indexer. */
   profileIndexerEnabled: boolean;
+  tradeNotesEnabled: boolean;
   profileEditorKey?: string;
 }
 
@@ -111,34 +107,28 @@ export interface SettingsProps {
 
   walletBackupState?: SecretBackupState;
   localNsecSecret?: string | null;
+  /** Navigation that requested the written key backup warning. */
+  keyBackupRequest?: string;
 
   /** Called when user toggles a category group */
   onCategoryToggle?: (category: SettingsCategory) => void;
 
   // General callbacks
   onThemeChange?: (theme: ThemeOption) => void;
-  /**
-   * Toggle the liked-market close notification opt-in. The handler is
-   * responsible for requesting browser notification permission when enabling
-   * (P22 Link G3); it returns the effective enabled state so the toggle can
-   * reflect a permission denial.
-   */
-  onLikedMarketCloseNotificationsChange?: (enabled: boolean) => Promise<boolean> | boolean;
-
   // Cashu callbacks
   onAddMint?: (url: string) => Promise<void>;
   onRemoveMint?: (url: string) => void;
   onCreateWallet?: () => void;
-  onReplaceWallet?: () => void;
   onMintClick?: (url: string) => void;
 
   // Nostr callbacks
-  onSignerModeChange?: (mode: NostrSignerMode) => Promise<boolean>;
   /** Opens the login dialog of the app. */
   onLogin?: () => void;
   onConfirmSignerBackup?: () => void;
   onConfirmWalletBackup?: () => void;
   onDisconnectNostr?: () => void;
+  onCancelExtension?: () => void;
+  onTradeNotesChange?: (enabled: boolean) => void;
   onProfileIndexerChange?: (enabled: boolean) => void;
   onRetryNostrProfile?: () => Promise<void>;
   onLoadNostrProfileEdit?: (signal: AbortSignal) => Promise<BrowserProfileEditView>;

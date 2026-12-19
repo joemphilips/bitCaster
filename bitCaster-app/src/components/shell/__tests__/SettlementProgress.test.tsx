@@ -26,6 +26,7 @@ import {
   ORDER_FAILURE_NOTICES_STORAGE_KEY,
   orderFailureNoticeKey,
   useOrderFailureNotices,
+  type OrderFailureNotice,
 } from "@/stores/orderFailureNotices";
 import { publishSettlementProgressHint } from "@/lib/settlementProgressHints";
 import { SETTLEMENT_COMPLETION_NOTICE_MS } from "@/hooks/useSettlementProgress";
@@ -37,6 +38,7 @@ import {
   ctfRangePreparationRecordFixture,
 } from "@/test/ctfRangePreparationRecordFixture";
 import { SettlementProgress } from "../SettlementProgress";
+import i18n from "@/i18n";
 import en from "@/i18n/locales/en.json";
 import ja from "@/i18n/locales/ja.json";
 
@@ -276,9 +278,7 @@ describe("active settlement progress", () => {
         en.settlementProgress.fundsPending,
       ]);
       // The failure uses the error colour role of the wallet alerts, not neutral text.
-      expect(
-        within(failed).getByRole("heading", { name: en.settlementProgress.failedTitle }),
-      ).toBeVisible();
+      expect(within(failed).getByRole("heading", { name: "Trade failed (1)" })).toBeVisible();
       expect(failed.className).toMatch(/\btext-rose-800\b/);
       expect(
         screen.queryByRole("region", { name: en.settlementProgress.title }),
@@ -381,7 +381,7 @@ describe("active settlement progress", () => {
         reason: "Unspecified",
         marketTitle: null,
       });
-      useOrderFailureNotices.getState().dismiss(fixture().scopeId, "range-1");
+      useOrderFailureNotices.getState().dismiss(fixture().scopeId, ["range-1"]);
     });
     act(() =>
       publishSettlementProgressHint({
@@ -566,7 +566,11 @@ describe("active settlement progress", () => {
     mocks.read.mockResolvedValue(statusRead(group("Refundable")));
     render(<SettlementProgress canReadStatus />);
     const failed = await screen.findByRole("region", { name: en.settlementProgress.failedTitle });
-    await waitFor(() => expect(within(failed).getAllByRole("listitem")).toHaveLength(8));
+    await waitFor(() =>
+      expect(Object.keys(useOrderFailureNotices.getState().notices)).toHaveLength(8),
+    );
+    // The failure list shows its first page.
+    expect(within(failed).getAllByRole("listitem")).toHaveLength(3);
     const active = screen.getByRole("region", { name: en.settlementProgress.title });
     expect(within(active).queryAllByRole("listitem")).toHaveLength(0);
     fireEvent.click(within(active).getByRole("button", { name: "Next" }));
@@ -750,7 +754,7 @@ describe("active settlement progress", () => {
     settleFunds(Object.fromEntries(keys.map((key) => [key, "ended" as const])));
     render(<SettlementProgress canReadStatus={false} />);
     const failed = await screen.findByRole("region", { name: en.settlementProgress.failedTitle });
-    expect(within(failed).getAllByRole("listitem")).toHaveLength(ORDER_FAILURE_NOTICES_MAX);
+    expect(within(failed).getAllByRole("listitem")).toHaveLength(3);
     const setItem = vi.spyOn(Storage.prototype, "setItem");
 
     // A tab of another wallet records a failure of an ended operation.
@@ -802,7 +806,7 @@ describe("active settlement progress", () => {
         },
         index,
       );
-      dismiss(fixture().scopeId, `ended-${index}`);
+      dismiss(fixture().scopeId, [`ended-${index}`]);
     }
     await database.ctfRangePreparations.put(fixture());
     mocks.read.mockResolvedValue(statusRead(group("Refundable")));
@@ -1291,6 +1295,174 @@ describe("active settlement progress", () => {
     expect(ja.settlementProgress.complete).not.toBe("");
   }, 15_000);
 });
+
+describe("failed trade list", () => {
+  const failedTitle = en.settlementProgress.failedTitle;
+
+  it("shows three failures on each page, with paging controls in fixed places", async () => {
+    seedFailures(4);
+    render(<SettlementProgress canReadStatus />);
+    const failed = await screen.findByRole("region", { name: failedTitle });
+    const previous = within(failed).getByRole("button", { name: en.common.previous });
+    const next = within(failed).getByRole("button", { name: en.common.next });
+    expect(marketLines(failed)).toEqual(["Market 1", "Market 2", "Market 3"]);
+    expect(previous).toBeDisabled();
+    expect(previous.compareDocumentPosition(next)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    // The same touch target as the dismiss-all control.
+    const dismissAll = within(failed).getByRole("button", {
+      name: en.settlementProgress.dismissAll,
+    });
+    for (const control of [previous, next, dismissAll]) expect(control).toHaveClass("min-h-11");
+
+    fireEvent.click(next);
+    expect(marketLines(failed)).toEqual(["Market 4"]);
+    expect(next).toBeDisabled();
+    expect(previous).toBeEnabled();
+
+    fireEvent.click(previous);
+    expect(marketLines(failed)).toEqual(["Market 1", "Market 2", "Market 3"]);
+  });
+
+  it.each([
+    ["en", en, "Trade failed (4)", "Trade failed (3)"],
+    ["ja", ja, "取引が失敗しました (4)", "取引が失敗しました (3)"],
+  ])("counts the open failures in the %s heading", async (language, copy, four, three) => {
+    await i18n.changeLanguage(language);
+    try {
+      seedFailures(4);
+      render(<SettlementProgress canReadStatus />);
+      const heading = await screen.findByRole("heading", { name: four });
+      const dismiss = copy.settlementProgress.dismissFailure.replace("{{market}}", "Market 1");
+      fireEvent.click(screen.getByRole("button", { name: dismiss }));
+      await waitFor(() => expect(heading).toHaveTextContent(three));
+    } finally {
+      await i18n.changeLanguage("en");
+    }
+  });
+
+  it("dismisses the failures of every page with one control", async () => {
+    seedFailures(4);
+    render(<SettlementProgress canReadStatus />);
+    const failed = await screen.findByRole("region", { name: failedTitle });
+
+    fireEvent.click(within(failed).getByRole("button", { name: en.settlementProgress.dismissAll }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: failedTitle })).not.toBeInTheDocument(),
+    );
+    for (const operationId of ["failed-1", "failed-2", "failed-3", "failed-4"])
+      expect(stored(operationId)?.dismissed).toBe(true);
+  });
+
+  it("offers no dismiss-all control for one failure", async () => {
+    seedFailures(1);
+    render(<SettlementProgress canReadStatus />);
+    const failed = await screen.findByRole("region", { name: failedTitle });
+    expect(within(failed).getByRole("button", { name: dismissName("Market 1") })).toBeVisible();
+    expect(
+      within(failed).queryByRole("button", { name: en.settlementProgress.dismissAll }),
+    ).not.toBeInTheDocument();
+  });
+
+  // Otherwise the next dismiss control moves under the pointer, and a second
+  // click dismisses a failure that the user did not read.
+  it("keeps the place of a failure dismissed with the mouse until the pointer leaves the list", async () => {
+    seedFailures(4);
+    render(<SettlementProgress canReadStatus />);
+    const failed = await screen.findByRole("region", { name: failedTitle });
+    const list = within(failed).getByRole("list");
+    const next = within(failed).getByRole("button", { name: dismissName("Market 2") });
+
+    fireEvent(
+      within(failed).getByRole("button", { name: dismissName("Market 1") }),
+      new PointerEvent("click", { bubbles: true, pointerType: "mouse" }),
+    );
+
+    await waitFor(() => expect(stored("failed-1")?.dismissed).toBe(true));
+    expect(marketLines(failed)).toEqual(["Market 2", "Market 3"]);
+    expect(list.children).toHaveLength(3);
+    expect(list.children[0]).toHaveAttribute("aria-hidden", "true");
+    expect(list.children[0]).toHaveClass("invisible");
+    expect(list.children[1]).toContainElement(next);
+
+    fireEvent.pointerLeave(list);
+    expect(marketLines(failed)).toEqual(["Market 2", "Market 3", "Market 4"]);
+    expect(list.children).toHaveLength(3);
+    expect(list.children[0]).toContainElement(next);
+  });
+
+  it("removes a failure dismissed with the keyboard at once and focuses the next dismiss control", async () => {
+    seedFailures(2);
+    render(<SettlementProgress canReadStatus />);
+    const failed = await screen.findByRole("region", { name: failedTitle });
+    const first = within(failed).getByRole("button", { name: dismissName("Market 1") });
+    first.focus();
+
+    fireEvent.click(first, { detail: 0 });
+
+    await waitFor(() => expect(marketLines(failed)).toEqual(["Market 2"]));
+    expect(within(failed).getByRole("list").children).toHaveLength(1);
+    expect(within(failed).getByRole("button", { name: dismissName("Market 2") })).toHaveFocus();
+  });
+
+  it("focuses the heading when the keyboard dismisses the last failure of the list", async () => {
+    seedFailures(3);
+    render(<SettlementProgress canReadStatus />);
+    const failed = await screen.findByRole("region", { name: failedTitle });
+    const last = within(failed).getByRole("button", { name: dismissName("Market 3") });
+    last.focus();
+
+    fireEvent.click(last, { detail: 0 });
+
+    await waitFor(() => expect(marketLines(failed)).toEqual(["Market 1", "Market 2"]));
+    expect(within(failed).getByRole("heading")).toHaveFocus();
+  });
+
+  it("names the market of a failure and of an order in progress in one style and place", async () => {
+    seedFailures(1);
+    await database.ctfRangePreparations.put(fixture());
+    render(<SettlementProgress canReadStatus />);
+    const failed = await screen.findByRole("region", { name: failedTitle });
+    const active = await screen.findByRole("region", { name: en.settlementProgress.title });
+    const failedLine = within(failed).getByText("Order on “Market 1”");
+    const activeLine = await within(active).findByText("Order on “Alpha”");
+
+    expect(failedLine).toHaveClass("text-xs", "font-medium", "break-words");
+    expect(activeLine.className).toBe(failedLine.className);
+    for (const line of [failedLine, activeLine]) expect(line.previousElementSibling).toBeNull();
+  });
+});
+
+/** Final failures of this wallet, so no journal read takes part. */
+function seedFailures(count: number) {
+  const scopeId = fixture().scopeId;
+  useOrderFailureNotices.setState({
+    notices: Object.fromEntries(
+      Array.from({ length: count }, (_, index) => {
+        const operationId = `failed-${index + 1}`;
+        const notice: OrderFailureNotice = {
+          scopeId,
+          operationId,
+          orderId: `order-${index + 1}`,
+          marketId: `condition-${index + 1}-Yes`,
+          reason: "Unspecified",
+          recordedAtMs: index + 1,
+          dismissed: false,
+          marketTitle: `Market ${index + 1}`,
+          funds: "refunded",
+        };
+        return [orderFailureNoticeKey(scopeId, operationId), notice];
+      }),
+    ),
+  });
+}
+
+/** The market titles of the failures that the list shows. */
+function marketLines(region: HTMLElement): string[] {
+  return within(region)
+    .getAllByRole("listitem")
+    .map((item) => /“(.*)”/.exec(item.textContent ?? "")?.[1] ?? "");
+}
 
 const realGetItem = Storage.prototype.getItem;
 const realSetItem = Storage.prototype.setItem;

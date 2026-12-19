@@ -1,7 +1,15 @@
+import type { DatabaseSync } from 'node:sqlite'
+import {
+  bindDurableOnchainMintQuoteOperation,
+  type DurableOnchainMintQuote,
+} from '@bitcaster-market/client-sdk/durableOnchainMintQuote'
+import type { OnchainDepositMintPreparation } from '@bitcaster-market/client-sdk/onchainDeposit'
+import type { PlannedSeedOutput } from '@bitcaster-market/client-sdk/seedCounterGapScan'
 import { creditedProofAmountMsat, writeNativeCompletedActivity } from './nativeCompletedActivity.ts'
 import type { CounterSource, MintPreview, MintQuoteBolt11Response, Proof } from '@cashu/cashu-ts'
 import {
   applyDurableCustodyTransaction,
+  deriveDurableCustodyOperationId,
   type DurableCustodyOwnerAuthorization,
   type DurableCustodyRecord,
   type DurableCustodyScope,
@@ -34,6 +42,7 @@ import {
   type DurableWalletMintOperation,
   type DurableWalletOutputData,
   type DurableWalletMintOperationSnapshot,
+  type DurableWalletMintOperationStore,
 } from '@bitcaster-market/client-sdk/durableWalletOperation'
 import { decodeCanonicalMintOrigin } from '@bitcaster-market/client-sdk/durableCustody'
 import { amountToNumber } from '@bitcaster-market/client-sdk/proofSelection'
@@ -102,10 +111,11 @@ export interface NativeBolt11MintQuoteWallet {
   loadMint(): Promise<unknown>
   createMintQuoteBolt11(amountMsat: number): Promise<MintQuoteBolt11Response>
   prepareMint(
-    method: 'bolt11',
+    method: 'bolt11' | 'onchain',
     amountMsat: number,
-    quote: MintQuoteBolt11Response,
+    quote: MintQuoteBolt11Response | { quote: string; pubkey: string },
     config: {
+      readonly privkey?: string
       readonly keysetId: string
       readonly onCountersReserved: (range: NativeBolt11MintCounterRange) => void
     },
@@ -189,6 +199,8 @@ export interface NativeBolt11MintQuoteCoordinatorOptions {
   readonly injectFault?: (phase: StateSqliteFaultPhase) => void
 }
 
+type ScanCounters = (id: string, planned?: PlannedSeedOutput[]) => Promise<boolean>
+
 interface LoadedQuote {
   readonly record: DurableCustodyRecord
   readonly quote: DurableBolt11MintQuote
@@ -220,8 +232,33 @@ export class NativeBolt11MintQuoteCoordinator {
     readonly mintUrl: string
     readonly amountMsat: number
   }): Promise<NativeBolt11MintQuoteView> {
+    const saved = await this.#prepare(input)
+    if (saved.paymentMethod !== 'bolt11') throw new Error('invoice binding conflicts')
+    return toView(saved)
+  }
+
+  async prepareOnchain(
+    part: OnchainDepositMintPreparation,
+    scan: ScanCounters,
+    save: (db: DatabaseSync, quote: DurableOnchainMintQuote) => void,
+  ) {
+    const saved = await this.#prepare(
+      { ...part, mintUrl: part.quote.mintUrl },
+      { ...part, save, scan },
+    )
+    if (saved.paymentMethod !== 'onchain') throw new Error('deposit binding conflicts')
+    return saved
+  }
+
+  async #prepare(
+    input: { mintUrl: string; amountMsat: number },
+    chain?: OnchainDepositMintPreparation & {
+      scan: ScanCounters
+      save: (db: DatabaseSync, quote: DurableOnchainMintQuote) => void
+    },
+  ) {
     let stage: NativeBolt11MintQuoteCreateStage = 'validate-input'
-    try {
+    const plan = async () => {
       const capturedFence = this.#getFence()
       const requireOperationFence = () => {
         const current = this.#getFence()
@@ -237,6 +274,12 @@ export class NativeBolt11MintQuoteCoordinator {
       const mintUrl = canonicalMintUrl(input.mintUrl)
       stage = 'load-wallet'
       const wallet = await this.#loadedWallet(mintUrl)
+      const common = { wallet, mintUrl, requireOperationFence }
+      if (chain) {
+        const { quote, operationId } = chain
+        const request = { quote: quote.quoteId, pubkey: quote.quotePubkey }
+        return { ...common, quote, operationId, request }
+      }
       stage = 'create-quote'
       const response = await wallet.createMintQuoteBolt11(input.amountMsat)
       stage = 'validate-quote'
@@ -251,9 +294,13 @@ export class NativeBolt11MintQuoteCoordinator {
         expiryUnixSeconds: response.expiry,
         observedState: response.state,
       })
-
-      const selectedKeyset = wallet.getKeyset()
-      const pinnedKeyset = selectedKeyset && {
+      return { ...common, quote, request: response, operationId: quote.walletMintOperationId }
+    }
+    try {
+      const { wallet, mintUrl, requireOperationFence, quote, operationId, request } = await plan()
+      const method = quote.paymentMethod
+      const selectedKeyset = requireMintOutputKeyset(wallet.getKeyset())
+      const pinnedKeyset = {
         id: selectedKeyset.id,
         unit: selectedKeyset.unit,
         fee: selectedKeyset.fee,
@@ -261,15 +308,7 @@ export class NativeBolt11MintQuoteCoordinator {
         conditional: selectedKeyset.conditional,
         keys: { ...selectedKeyset.keys },
       }
-      if (
-        !pinnedKeyset ||
-        !isV2KeysetId(pinnedKeyset.id) ||
-        pinnedKeyset.unit !== 'msat' ||
-        selectedKeyset?.verify?.() !== true ||
-        pinnedKeyset.conditional !== undefined
-      ) {
-        throw new Error('native BOLT11 mint output keyset is invalid')
-      }
+      if (chain) await chain.scan(pinnedKeyset.id)
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const transcript = createSpeculativeCounterTranscript(
           await readDaemonCounterSnapshots({
@@ -296,7 +335,8 @@ export class NativeBolt11MintQuoteCoordinator {
         let reservationCallbacks = 0
         let reservedRange: NativeBolt11MintCounterRange | null = null
         stage = 'prepare-output'
-        const preview = await draftWallet.prepareMint('bolt11', input.amountMsat, response, {
+        const preview = await draftWallet.prepareMint(method, input.amountMsat, request, {
+          ...(chain && { privkey: chain.quoteSigningKey }),
           keysetId: pinnedKeyset.id,
           onCountersReserved: (range) => {
             reservationCallbacks += 1
@@ -320,14 +360,25 @@ export class NativeBolt11MintQuoteCoordinator {
         ) {
           throw new Error('native BOLT11 mint counter transcript conflicts')
         }
+        if (chain) {
+          const planned = preview.payload.outputs.map(({ id, B_ }, index) => ({
+            keysetId: id,
+            counter: allocation.start + index,
+            B_,
+          }))
+          if (await chain.scan(pinnedKeyset.id, planned)) continue
+        }
         stage = 'serialize-operation'
         const operation = serializeDurableWalletMintOperation({
-          operationId: quote.walletMintOperationId,
+          operationId,
           mintUrl,
           unit: 'msat',
           preview,
         })
-        const boundQuote = bindDurableBolt11MintQuoteOperation(quote, operation)
+        const boundQuote =
+          quote.paymentMethod === 'bolt11'
+            ? bindDurableBolt11MintQuoteOperation(quote, operation)
+            : bindDurableOnchainMintQuoteOperation(quote, operation)
         const custodyOperation = toDurableCustodyProofOperationInput(operation)
         stage = 'prepare-authority'
         const authority = prepareDurableCustodyMintOperationAuthority({
@@ -347,7 +398,7 @@ export class NativeBolt11MintQuoteCoordinator {
           inventoryAccountId: null,
           exactBoundary: {
             method: 'POST',
-            path: '/v1/mint/bolt11',
+            path: `/v1/mint/${quote.paymentMethod}`,
             idempotencyKey: operation.operationId,
             requestBody: authority.exactRequest,
             output: authority.exactOutput,
@@ -366,7 +417,7 @@ export class NativeBolt11MintQuoteCoordinator {
                 scope.scopeId,
                 quote.quoteRecordId,
               )
-              if (saved !== null) {
+              if (saved !== null && quote.paymentMethod === 'bolt11') {
                 const loaded = loadQuoteWithCustody(database, scope.scopeId, saved)
                 assertSameRemoteQuote(loaded.quote, quote)
                 return loaded.quote
@@ -374,7 +425,7 @@ export class NativeBolt11MintQuoteCoordinator {
               if (
                 new DurableCustodySqliteStore(database).getOperationByRetainedOperationKey(
                   scope.scopeId,
-                  quote.walletMintOperationId,
+                  operationId,
                 ) !== null
               )
                 throw new Error('native BOLT11 mint quote binding is incomplete')
@@ -400,6 +451,10 @@ export class NativeBolt11MintQuoteCoordinator {
                     privateMaterial: authority.exactAuthority,
                   }),
               )
+              if (boundQuote.paymentMethod === 'onchain') {
+                chain!.save(database, boundQuote)
+                return boundQuote
+              }
               new NativeBolt11MintQuoteSqliteStore(database).insert({
                 scopeId: scope.scopeId,
                 custodyOperationId: record.operation.operationId,
@@ -409,20 +464,20 @@ export class NativeBolt11MintQuoteCoordinator {
             },
             this.#transactionOptions(),
           )
-          return toView(committedQuote)
+          return committedQuote
         } catch (error) {
           requireOperationFence()
-          const saved = await this.#loadQuote(quote.quoteRecordId, quote.walletMintOperationId)
-          if (saved !== null) {
+          const saved = chain ? null : await this.#loadQuote(quote.quoteRecordId, operationId)
+          if (saved !== null && quote.paymentMethod === 'bolt11') {
             assertSameRemoteQuote(saved.quote, quote)
-            return toView(saved.quote)
+            return saved.quote
           }
           if (!(error instanceof DaemonCounterSnapshotConflictError) || attempt === 2) throw error
         }
       }
       throw new Error('native BOLT11 mint preparation exhausted')
     } catch (error) {
-      writeNativeBolt11MintQuoteCreateDiagnostic(stage, error)
+      if (!chain) writeNativeBolt11MintQuoteCreateDiagnostic(stage, error)
       throw error
     }
   }
@@ -546,6 +601,19 @@ export class NativeBolt11MintQuoteCoordinator {
       },
       restoreExactOutputs: this.#restoreExactOutputs,
     })
+  }
+
+  #custodyId(id: string) {
+    return deriveDurableCustodyOperationId(this.#getFence().scopeId, {
+      retainedOperationKey: id,
+      binding: { kind: 'wallet', activityId: id, stage: 'receive' },
+    })
+  }
+
+  readonly onchainOperations: DurableWalletMintOperationStore = {
+    loadOperation: (id) => this.#loadMintSnapshot(this.#custodyId(id)),
+    persistCompletedResult: async ({ operation, result }) =>
+      this.#persistCompletedResult(this.#custodyId(operation.operationId), operation, result),
   }
 
   async #loadMintSnapshot(
@@ -714,6 +782,19 @@ export class NativeBolt11MintQuoteCoordinator {
             nowMs: observedAtMs,
           })
         }
+        if (loaded.operation.preview.method === 'onchain') {
+          const proofs = verified.proofs.map(({ proof }) => proof)
+          writeNativeCompletedActivity(database, {
+            scopeId: fence.scopeId,
+            sourceKind: 'onchain-mint',
+            sourceId: loaded.operation.operationId,
+            type: 'deposit',
+            amountMsat: creditedProofAmountMsat(proofs, 'msat'),
+            completedAtMs: observedAtMs,
+            txId: loaded.operation.preview.payload.quote,
+          })
+          return
+        }
         const quoteStore = new NativeBolt11MintQuoteSqliteStore(database)
         const quote = quoteStore.getByCustodyOperationId(fence.scopeId, custodyOperationId)
         if (quote === null) throw new Error('native BOLT11 mint quote is missing')
@@ -766,14 +847,23 @@ export class NativeBolt11MintQuoteCoordinator {
     })
   }
 
-  async #loadQuoteByCustodyOperationId(custodyOperationId: string): Promise<LoadedQuote | null> {
+  async #loadQuoteByCustodyOperationId(
+    custodyOperationId: string,
+  ): Promise<Omit<LoadedQuote, 'quote'> | null> {
     const fence = this.#getFence()
     return withDurableCustodyFencedRead(this.#storage, fence, this.#now(), (database) => {
       const quoteRecord = new NativeBolt11MintQuoteSqliteStore(database).getByCustodyOperationId(
         fence.scopeId,
         custodyOperationId,
       )
-      if (quoteRecord === null) return null
+      if (quoteRecord === null) {
+        const store = new DurableCustodySqliteStore(database)
+        const record = requiredRecord(store, custodyOperationId)
+        const loaded = loadMintAuthority(store, record)
+        if (record.scope.scopeId !== fence.scopeId || loaded.operation.preview.method !== 'onchain')
+          throw new Error('foreign deposit')
+        return loaded
+      }
       return loadQuoteWithCustody(database, fence.scopeId, quoteRecord)
     })
   }
@@ -835,6 +925,12 @@ function loadQuoteWithCustody(
   if (retained?.operation.operationId !== record.operation.operationId) {
     throw new Error('native BOLT11 mint retained operation binding conflicts')
   }
+  const loaded = loadMintAuthority(custodyStore, record)
+  const quote = verifyDurableBolt11MintQuoteRetry(quoteRecord.quote, loaded.operation)
+  return { ...loaded, quote }
+}
+
+function loadMintAuthority(custodyStore: DurableCustodySqliteStore, record: DurableCustodyRecord) {
   const exactAuthority = requiredAuthorityArtifact(record, custodyStore)
   const authority = assertDurableCustodyMintOperationAuthority(record, exactAuthority)
   const operation = requireDurableWalletMintJournal({
@@ -845,13 +941,12 @@ function loadQuoteWithCustody(
     outputs: authority.operation.outputs,
     metadata: authority.operation.metadata ?? {},
   })
-  const quote = verifyDurableBolt11MintQuoteRetry(quoteRecord.quote, operation)
   if (
     authority.operation.kind !== 'wallet-mint' ||
     authority.operation.inputs.length !== 0 ||
-    operation.operationId !== quote.walletMintOperationId ||
-    operation.mintUrl !== quote.mintUrl ||
-    operation.unit !== quote.unit
+    operation.operationId !== record.operation.retainedOperationKey ||
+    operation.mintUrl !== record.operation.custodyContext.normalizedMint ||
+    operation.unit !== record.operation.custodyContext.unit
   ) {
     throw new Error('native BOLT11 mint operation authority conflicts')
   }
@@ -859,7 +954,7 @@ function loadQuoteWithCustody(
     record.operation.result.exactResult === null
       ? null
       : requiredResultArtifact(record, custodyStore)
-  return { record, quote, operation, exactAuthority, exactResult }
+  return { record, operation, exactAuthority, exactResult }
 }
 
 function mintKeysets(
@@ -916,7 +1011,7 @@ function assertSameRemoteQuote(
 
 function assertPreparedMintPlan(
   preview: MintPreview<{ quote: string; expiry?: number | null }>,
-  quote: DurableBolt11MintQuote,
+  quote: { quoteId: string },
   range: NativeBolt11MintCounterRange | null,
 ): void {
   if (
@@ -973,7 +1068,7 @@ function assertQuoteStatus(
   }
 }
 
-function readVerifiedProofs(loaded: LoadedQuote): Proof[] {
+function readVerifiedProofs(loaded: Omit<LoadedQuote, 'quote'>): Proof[] {
   if (loaded.exactResult === null) {
     throw new Error('native BOLT11 mint result artifact is missing')
   }
@@ -1114,6 +1209,18 @@ function requirePositiveAmount(value: number): void {
   if (!Number.isSafeInteger(value) || value <= 0) {
     throw new Error('native BOLT11 mint amount must be a positive integer msat value')
   }
+}
+
+export function requireMintOutputKeyset(keyset: NativeBolt11MintKeyset | undefined) {
+  if (
+    !keyset ||
+    !isV2KeysetId(keyset.id) ||
+    keyset.unit !== 'msat' ||
+    keyset.verify?.() !== true ||
+    keyset.conditional !== undefined
+  )
+    throw new Error('native BOLT11 mint output keyset is invalid')
+  return keyset
 }
 
 function isV2KeysetId(value: unknown): value is string {

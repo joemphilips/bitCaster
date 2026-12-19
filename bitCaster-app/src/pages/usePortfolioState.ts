@@ -1,5 +1,5 @@
 import { createDisplayResyncRepair } from "@bitcaster/client-sdk/displayResync";
-import { EngineClientError } from "@bitcaster/client-sdk/engineClient";
+import { PortfolioReadBudget } from "@bitcaster/client-sdk/engineClient";
 import { useState, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import {
@@ -13,6 +13,8 @@ import { readCanonicalPortfolioCustody } from "@/stores/portfolio-custody";
 import { useWalletStore } from "@/stores/wallet";
 import { useSettingsStore } from "@/stores/settings";
 import { useActivityLogStore } from "@/stores/activity-log";
+import { readOnchainDeposits } from "@/lib/browserOnchainDeposit";
+import { readOnchainWithdrawals } from "@/lib/browserDurableWalletMelt";
 import { safeHostname } from "@/lib/url";
 import { canonicalizeOutcomeSet } from "@bitcaster/client-sdk/outcomeSets";
 import { createAuthenticatedBrowserEngineClient, type MarketCatalogueEntry } from "@/lib/markets";
@@ -44,6 +46,8 @@ import type {
   PortfolioHoldingsReads,
 } from "@/types/portfolio";
 import { amountToNumber } from "@bitcaster/client-sdk/proofSelection";
+import type { ActivityStatus } from "@bitcaster/client-sdk/activityLog";
+import { assertNever } from "@/lib/enumDiscipline";
 import { deriveDurableCustodyScopeId } from "@bitcaster/client-sdk/durableCustody";
 import {
   classifyHeldPosition,
@@ -74,91 +78,20 @@ import type {
   WalletRecoveryTag,
 } from "@bitcaster/client-sdk/walletRecoveryStatus";
 
-/**
- * A price or closure notice arrives before the engine valuation view applies
- * its event. The view applies events up to 13 s late, so notices for held
- * markets share one read after this delay.
- */
-const valuationRefreshDelayMs = 15_000;
-/** A projection that is still building is read again after these delays. */
-const buildingPortfolioRetryDelaysMs = [1_000, 2_000, 4_000, 8_000] as const;
-const maximumBuildingPortfolioExtraReads = buildingPortfolioRetryDelaysMs.length;
-/**
- * The engine admits 12 Portfolio reads per caller in each minute. One page
- * holds 2 read permits and gets one more every 15 s. Each read spends a
- * permit. An automatic read waits for a permit, so one page starts at most
- * 2 + 60 / 15 = 6 automatic reads in any minute. The rest of the engine limit
- * covers a reload, a second tab, or a timeframe change, which does not wait.
- */
-const portfolioReadBurst = 2;
-const portfolioReadIntervalMs = 15_000;
-/** A read that the engine refuses with 429 is read again after these delays. */
-const rateLimitedPortfolioRetryDelaysMs = [5_000, 10_000, 20_000, 40_000] as const;
-const maximumRateLimitedPortfolioRetries = rateLimitedPortfolioRetryDelaysMs.length;
-/** Retry-After can extend a retry delay to this bound, and not beyond. */
-const maximumRateLimitedPortfolioRetryDelayMs = 60_000;
-/** A 429 retry delay varies by this fraction, so refused pages do not retry together. */
-const rateLimitedPortfolioRetryJitter = 0.25;
-
-type AutomaticPortfolioReadKind = "notification" | "building";
-
-/**
- * The read permits of one page, as a generic cell rate: a read is in budget
- * when `nextReadAtMs` is at most `portfolioReadBurst - 1` intervals ahead.
- */
-interface PortfolioReadBudget {
-  nextReadAtMs: number;
-  /** After a 429, no automatic read starts before this time. */
-  refusedUntilMs: number;
-}
-
-function earliestBudgetedPortfolioReadAtMs(budget: PortfolioReadBudget, nowMs: number): number {
-  return Math.max(
-    nowMs,
-    budget.nextReadAtMs - (portfolioReadBurst - 1) * portfolioReadIntervalMs,
-    budget.refusedUntilMs,
-  );
-}
-
-/** A read that reached the engine uses one permit. The budget never goes below empty. */
-function spendPortfolioReadPermit(budget: PortfolioReadBudget, nowMs: number): void {
-  budget.nextReadAtMs = Math.min(
-    Math.max(budget.nextReadAtMs, nowMs) + portfolioReadIntervalMs,
-    nowMs + portfolioReadBurst * portfolioReadIntervalMs,
-  );
-}
-
-/**
- * A backoff delay varies by 25 % either side. A Retry-After delay only grows
- * by up to 25 %, because the engine does not admit the read before it.
- */
-function rateLimitedPortfolioRetryDelayMs(
-  error: EngineClientError,
-  retry: number,
-  unitRandom: number,
-): number {
-  if (error.retryAfterSeconds === undefined) {
-    const delayMs =
-      rateLimitedPortfolioRetryDelaysMs[retry - 1] ?? maximumRateLimitedPortfolioRetryDelayMs;
-    return Math.round(
-      delayMs *
-        (1 - rateLimitedPortfolioRetryJitter + 2 * rateLimitedPortfolioRetryJitter * unitRandom),
-    );
+function isPendingActivity(status: ActivityStatus): boolean {
+  switch (status) {
+    case "pending":
+      return true;
+    case "completed":
+    case "Failed":
+      return false;
+    default:
+      return assertNever(status);
   }
-  return Math.min(
-    maximumRateLimitedPortfolioRetryDelayMs,
-    Math.round(
-      error.retryAfterSeconds * 1_000 * (1 + rateLimitedPortfolioRetryJitter * unitRandom),
-    ),
-  );
 }
 
-function mergeAutomaticPortfolioReadKinds(
-  pending: AutomaticPortfolioReadKind | null,
-  requested: AutomaticPortfolioReadKind,
-): AutomaticPortfolioReadKind {
-  return pending === null || pending === requested ? requested : "notification";
-}
+// All mounts in this tab share the same Portfolio and range history permits.
+export const portfolioReadBudget = new PortfolioReadBudget();
 
 /** Where a local holdings read began (issue #161). */
 type LocalHoldingsReadStart = {
@@ -222,7 +155,7 @@ export function computeStats(positions: Position[], funds: Fund[]): PortfolioSta
   const positionsValueByUnit = groupAmountsByUnit(
     valuedActivePositions,
     (p) => p.baseAsset,
-    (p) => p.currentValueSats,
+    (p) => p.currentValueMsat,
   );
   const fundValueByUnit = groupAmountsByUnit(
     funds,
@@ -234,13 +167,13 @@ export function computeStats(positions: Position[], funds: Fund[]): PortfolioSta
     (entry) => entry.unit,
     (entry) => entry.amount,
   );
-  const positionsValueSats =
+  const positionsValueMsat =
     positionsValueByUnit.find((entry) => entry.unit === "sat")?.amount ?? 0;
-  const totalValueSats = totalValueByUnit.find((entry) => entry.unit === "sat")?.amount ?? 0;
+  const totalValueMsat = totalValueByUnit.find((entry) => entry.unit === "sat")?.amount ?? 0;
   const positionsValueKnown = positions.every((position) => position.valueKnown !== false);
   return {
-    positionsValueSats,
-    totalValueSats,
+    positionsValueMsat,
+    totalValueMsat,
     positionsValueKnown,
     totalValueKnown: positionsValueKnown,
     positionsValueByUnit,
@@ -413,7 +346,7 @@ function monitoringPosition(asset: AssetMonitoringAssetResponse): Position | nul
     monitoringAssetIdentity: identity,
     baseAsset: "sat",
     divisibility: divisibility ?? undefined,
-    currentValueSats: value,
+    currentValueMsat: value,
     valueKnown: asset.valuationStatus === "valued" && asset.estimatedValueMsat != null,
     status: "active",
     isWinner: false,
@@ -503,7 +436,7 @@ export function mergeMonitoringPositions(
     unmatchedLocal.delete(local);
     return {
       ...local,
-      currentValueSats: monitoringPosition.currentValueSats,
+      currentValueMsat: monitoringPosition.currentValueMsat,
       valueKnown: monitoringPosition.valueKnown,
     };
   });
@@ -541,9 +474,9 @@ export function mapMonitoringPortfolio(response: AssetMonitoringPortfolioRespons
     !response.assets.incomplete &&
     !response.assets.building &&
     positions.every((position) => position.valueKnown !== false);
-  const positionsValueSats = positions
+  const positionsValueMsat = positions
     .filter((position) => position.valueKnown !== false)
-    .reduce((total, position) => total + position.currentValueSats, 0);
+    .reduce((total, position) => total + position.currentValueMsat, 0);
   const totalValueKnown =
     response.summary.estimatedTotalValueMsat !== null &&
     response.summary.unvaluedAssetCount === 0 &&
@@ -551,12 +484,12 @@ export function mapMonitoringPortfolio(response: AssetMonitoringPortfolioRespons
     !response.summary.building;
   return {
     stats: {
-      positionsValueSats,
-      totalValueSats: response.summary.estimatedTotalValueMsat ?? 0,
+      positionsValueMsat,
+      totalValueMsat: response.summary.estimatedTotalValueMsat ?? 0,
       positionsValueKnown,
       totalValueKnown,
       positionsValueByUnit: positionsValueKnown
-        ? [{ unit: "sat", amount: positionsValueSats }]
+        ? [{ unit: "sat", amount: positionsValueMsat }]
         : undefined,
       totalValueByUnit: totalValueKnown
         ? [{ unit: "sat", amount: response.summary.estimatedTotalValueMsat! }]
@@ -617,16 +550,10 @@ function withRangeHistory(
   return { scopeKey, entries: { ...entries, [timeframe]: { history, generation } } };
 }
 
-function buildingRetryDelayMs(buildingExtraReadsStarted: number): number {
-  return (
-    buildingPortfolioRetryDelaysMs[buildingExtraReadsStarted] ??
-    buildingPortfolioRetryDelaysMs[maximumBuildingPortfolioExtraReads - 1]
-  );
-}
-
 export function usePortfolioState(): PortfolioState & {
   setSelectedTimeRange: (range: PLTimeSelector) => void;
   setPositionsTab: (tab: "active" | "closed") => void;
+  recordCashOut: (positionId: string) => void;
   dismissMonitoringError: () => void;
   loadMoreAssets: () => void;
   dismissAssetPageError: () => void;
@@ -653,16 +580,12 @@ export function usePortfolioState(): PortfolioState & {
     value: AssetMonitoringPortfolioResponse;
   } | null>(null);
   const [monitoringError, setMonitoringError] = useState<"unavailable" | null>(null);
-  // One bounded first-page response, for display only. Never retain local actions or proofs.
-  const [lastCompleteDisplay, setLastCompleteDisplay] = useState<{
-    scopeKey: string;
-    value: AssetMonitoringPortfolioResponse;
-  } | null>(null);
   const signerRevision = useSyncExternalStore(
     subscribeToNostrSignerRevision,
     getNostrSignerRevision,
     getNostrSignerRevision,
   );
+  const [builtMonitoringKey, setBuiltMonitoringKey] = useState<string | null>(null);
   const [loadingMonitoringKey, setLoadingMonitoringKey] = useState<string | null>(null);
   // A 429 is a wait, not an unavailable monitor: the scope shows loading
   // values and local data until its retry ends.
@@ -691,24 +614,7 @@ export function usePortfolioState(): PortfolioState & {
     requestId: number;
     controller: AbortController;
   } | null>(null);
-  const automaticRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // The read budget clock is performance.now(): a wall clock change must not refill permits.
-  const automaticRefreshTimerAtMs = useRef(0);
-  const valuationNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const valuationNoticeJoined = useRef(false);
-  const automaticRefreshTimerKind = useRef<AutomaticPortfolioReadKind | null>(null);
   const automaticRefreshScheduled = useRef(false);
-  const automaticRefreshScheduledKind = useRef<AutomaticPortfolioReadKind | null>(null);
-  const buildingRefreshCycle = useRef<{
-    monitoringKey: string;
-    extraReadsStarted: number;
-  } | null>(null);
-  // Every timeframe and wallet scope of this page shares one engine caller.
-  const portfolioReadBudget = useRef<PortfolioReadBudget>({
-    nextReadAtMs: Number.NEGATIVE_INFINITY,
-    refusedUntilMs: 0,
-  });
-  const rateLimitedPortfolioRetries = useRef(0);
   const portfolioObserver = useRef<ReturnType<typeof observePortfolioValuations> | null>(null);
   const portfolioRepair = useRef<ReturnType<typeof createDisplayResyncRepair> | null>(null);
   const portfolioRepairWaiter = useRef<{
@@ -753,14 +659,50 @@ export function usePortfolioState(): PortfolioState & {
     walletState === "ready" && walletId !== null
       ? `${walletId}:${signerRevision}:${nostrProfile?.pubkey ?? ""}`
       : null;
-  const activity = useMemo(
-    () => activityItems.filter((item) => walletId !== null && item.walletId === walletId),
-    [activityItems, walletId],
+  // Derive local rows on every journal change, including recovery. Never sync them to relays.
+  const onchain = useLiveQuery(
+    async function readOnchainActivity() {
+      const scopeId = recoveryRead.tag?.activation.scopeId;
+      if (!walletId || !scopeId || activeBrowserWalletScopeId() !== scopeId) return [];
+      const [deposits, withdrawals] = await Promise.all([
+        readOnchainDeposits(db, walletId).catch(() => []),
+        readOnchainWithdrawals(db, scopeId).catch(() => []),
+      ]);
+      return [...deposits, ...withdrawals];
+    },
+    [walletId, recoveryRead.tag],
   );
+  const activity = useMemo(() => {
+    if (!walletId) return [];
+    const items = [...activityItems, ...(onchain ?? [])].filter(
+      (item) => item.walletId === walletId,
+    );
+    // Undated withdrawals stay visible at the top while pending.
+    const pending = (item: ActivityDisplayItem) =>
+      Number(!item.date && isPendingActivity(item.status));
+    return items.sort((a, b) => pending(b) - pending(a) || b.date.localeCompare(a.date));
+  }, [activityItems, onchain, walletId]);
   // The portfolio read is a signed engine read. Without a connected signer,
   // the page sends no read and shows only the wallet data in this browser.
   const signerConnected = connectionStatus === "connected";
   const monitoringKey = signerConnected ? displayScopeKey : null;
+  const [score, setScore] = useState<{ key: string; balance: number }>();
+  const latestPurchase = activity.find((item) => item.type === "score_purchase")?.id;
+  useEffect(() => {
+    setScore(undefined);
+    if (!monitoringKey) return;
+    let current = true;
+    async function readScore(key: string) {
+      const { balance } = await createAuthenticatedBrowserEngineClient().getParticipationScore();
+      if (current && Number.isSafeInteger(balance)) setScore({ key, balance });
+    }
+    void readScore(monitoringKey).catch(() => {
+      // An unavailable account balance stays unknown. Wallet values are independent.
+    });
+    return () => {
+      current = false;
+    };
+  }, [monitoringKey, latestPurchase]);
   // Without a signer, the catalogue read does not wait for the monitor. A
   // wallet scope that was read so keeps that catalogue after a login, so its
   // rows do not go back to loading. An extension login can wait for a long
@@ -775,26 +717,13 @@ export function usePortfolioState(): PortfolioState & {
   const monitoringRateLimited =
     monitoringKey !== null && rateLimitedMonitoringKey === monitoringKey;
   useEffect(() => {
-    setLastCompleteDisplay(null);
+    setBuiltMonitoringKey(null);
     setRangeHistories(null);
     setMonitoringError(null);
     setMonitoringUnavailable(false);
     setRateLimitedMonitoringKey(null);
     setLoadingMoreAssets(false);
   }, [displayScopeKey]);
-  const clearValuationNoticeTimer = useCallback(() => {
-    valuationNoticeJoined.current = false;
-    if (valuationNoticeTimer.current === null) return;
-    clearTimeout(valuationNoticeTimer.current);
-    valuationNoticeTimer.current = null;
-  }, []);
-  const clearAutomaticRefreshTimer = useCallback(() => {
-    if (automaticRefreshTimer.current !== null) {
-      clearTimeout(automaticRefreshTimer.current);
-      automaticRefreshTimer.current = null;
-    }
-    automaticRefreshTimerKind.current = null;
-  }, []);
 
   const abortActivePortfolioRead = useCallback(() => {
     const read = activePortfolioRead.current;
@@ -808,95 +737,21 @@ export function usePortfolioState(): PortfolioState & {
     read.controller.abort();
   }, []);
 
-  // Wallet changes, price notices, building retries, 429 retries and display
-  // repairs all request reads here. A read in flight owns the next read: it
-  // starts when that read ends, and later requests only change its reason.
-  // Otherwise one timer holds the earliest requested read that the read
-  // budget permits. A notification read starts a new bounded building cycle.
+  // A notice during a read needs one follow-up. A pending send covers earlier notices.
   const requestAutomaticPortfolioRead = useCallback(
-    function request(kind: AutomaticPortfolioReadKind, delayMs: number): void {
+    function request(): void {
       if (monitoringKey === null || walletId === null) return;
       invalidateRangeHistories();
-      if (automaticRefreshScheduled.current) {
-        automaticRefreshScheduledKind.current = mergeAutomaticPortfolioReadKinds(
-          automaticRefreshScheduledKind.current,
-          kind,
-        );
-        return;
-      }
-
-      const nowMs = performance.now();
-      const atMs = Math.max(
-        nowMs + delayMs,
-        earliestBudgetedPortfolioReadAtMs(portfolioReadBudget.current, nowMs),
-      );
-      let readKind = kind;
-      if (automaticRefreshTimer.current !== null) {
-        readKind = mergeAutomaticPortfolioReadKinds(automaticRefreshTimerKind.current, kind);
-        automaticRefreshTimerKind.current = readKind;
-        if (automaticRefreshTimerAtMs.current <= atMs) return;
-        clearTimeout(automaticRefreshTimer.current);
-        automaticRefreshTimer.current = null;
-      }
-      if (atMs > nowMs) {
-        automaticRefreshTimerKind.current = readKind;
-        automaticRefreshTimerAtMs.current = atMs;
-        automaticRefreshTimer.current = setTimeout(() => {
-          automaticRefreshTimer.current = null;
-          const wakeKind = automaticRefreshTimerKind.current;
-          automaticRefreshTimerKind.current = null;
-          if (activeMonitoringKey.current !== monitoringKey || wakeKind === null) return;
-          request(wakeKind, 0);
-        }, atMs - nowMs);
-        return;
-      }
-
-      automaticRefreshTimerKind.current = null;
       if (activePortfolioRead.current?.monitoringKey === monitoringKey) {
         automaticRefreshScheduled.current = true;
-        automaticRefreshScheduledKind.current = readKind;
         return;
-      }
-      if (readKind === "notification") {
-        buildingRefreshCycle.current = { monitoringKey, extraReadsStarted: 0 };
-      } else {
-        const cycle = buildingRefreshCycle.current;
-        if (
-          cycle?.monitoringKey !== monitoringKey ||
-          cycle.extraReadsStarted >= maximumBuildingPortfolioExtraReads
-        )
-          return;
-        cycle.extraReadsStarted += 1;
       }
       setPortfolioRefreshEpoch((current) => current + 1);
     },
     [invalidateRangeHistories, monitoringKey, walletId],
   );
 
-  // The notice read keeps its own timer. A wallet change that reads at once
-  // comes before the valuation view applies the notice, so it must not take
-  // the place of this later read. A notice that joins a pending timer can
-  // arrive just before it fires, so its read is too early. One more timer for
-  // the full delay then follows that read.
-  const startValuationNoticeTimer = () => {
-    valuationNoticeTimer.current = setTimeout(() => {
-      valuationNoticeTimer.current = null;
-      if (activeMonitoringKey.current !== monitoringKey) return;
-      const joined = valuationNoticeJoined.current;
-      valuationNoticeJoined.current = false;
-      requestAutomaticPortfolioRead("notification", 0);
-      if (joined) startValuationNoticeTimer();
-    }, valuationRefreshDelayMs);
-  };
-  portfolioObserverRefresh.current = () => {
-    if (monitoringKey === null || walletId === null) return;
-    invalidateRangeHistories();
-    if (valuationNoticeTimer.current !== null) {
-      valuationNoticeJoined.current = true;
-      return;
-    }
-    startValuationNoticeTimer();
-  };
+  portfolioObserverRefresh.current = requestAutomaticPortfolioRead;
 
   useEffect(() => {
     const observer = observePortfolioValuations(
@@ -922,30 +777,17 @@ export function usePortfolioState(): PortfolioState & {
 
   useEffect(() => {
     activeMonitoringKey.current = monitoringKey;
-    clearAutomaticRefreshTimer();
     automaticRefreshScheduled.current = false;
-    automaticRefreshScheduledKind.current = null;
-    buildingRefreshCycle.current =
-      monitoringKey === null ? null : { monitoringKey, extraReadsStarted: 0 };
-    rateLimitedPortfolioRetries.current = 0;
     const activeRead = activePortfolioRead.current;
     if (activeRead && activeRead.monitoringKey !== monitoringKey) abortActivePortfolioRead();
     return () => {
-      clearAutomaticRefreshTimer();
-      clearValuationNoticeTimer();
       automaticRefreshScheduled.current = false;
-      automaticRefreshScheduledKind.current = null;
       if (activePortfolioRead.current?.monitoringKey === monitoringKey) {
         abortActivePortfolioRead();
       }
       if (activeMonitoringKey.current === monitoringKey) activeMonitoringKey.current = null;
     };
-  }, [
-    abortActivePortfolioRead,
-    clearAutomaticRefreshTimer,
-    clearValuationNoticeTimer,
-    monitoringKey,
-  ]);
+  }, [abortActivePortfolioRead, monitoringKey]);
 
   useEffect(() => {
     if (monitoringKey === null || walletId === null) return;
@@ -973,7 +815,7 @@ export function usePortfolioState(): PortfolioState & {
           };
           portfolioRepairWaiter.current = waiter;
           signal.addEventListener("abort", abort, { once: true });
-          requestAutomaticPortfolioRead("notification", 0);
+          requestAutomaticPortfolioRead();
         });
         signal.throwIfAborted();
       },
@@ -994,7 +836,7 @@ export function usePortfolioState(): PortfolioState & {
         return;
       }
       // A change of this wallet's holdings is read as soon as the budget permits.
-      requestAutomaticPortfolioRead("notification", 0);
+      requestAutomaticPortfolioRead();
     },
     [monitoringKey, requestAutomaticPortfolioRead, walletId],
   );
@@ -1015,8 +857,8 @@ export function usePortfolioState(): PortfolioState & {
     const requestId = ++activeMonitoringRequest.current;
     const controller = new AbortController();
     const read = { monitoringKey, requestKey, requestId, controller };
-    const timeframe = selectedTimeRangeRef.current;
-    const generation = historyGenerationRef.current;
+    let timeframe: PLTimeSelector;
+    let generation: number;
     const pendingRepair = portfolioRepairWaiter.current;
     const repairForRead =
       pendingRepair?.key === monitoringKey && requestId >= pendingRepair.minimumRequest
@@ -1028,18 +870,22 @@ export function usePortfolioState(): PortfolioState & {
     activeAssetPageRequest.current += 1;
     assetPageInFlight.current = false;
     setMonitoringUnavailable(false);
-    // An aborted read can end before its request leaves the browser, for
-    // example in a Strict Mode replay. Only a read that ends spends a permit.
-    let permitSpent = false;
-    const spendPermit = () => {
-      if (permitSpent || controller.signal.aborted) return;
-      permitSpent = true;
-      spendPortfolioReadPermit(portfolioReadBudget.current, performance.now());
-    };
-    void createAuthenticatedBrowserEngineClient()
-      .getPortfolio({ walletId, timeframe, pageSize: 200 }, controller.signal)
+    void portfolioReadBudget
+      .read(
+        () => {
+          timeframe = selectedTimeRangeRef.current;
+          generation = historyGenerationRef.current;
+          if (!portfolioRepairWaiter.current) automaticRefreshScheduled.current = false;
+          return createAuthenticatedBrowserEngineClient().getPortfolio(
+            { walletId, timeframe, pageSize: 200 },
+            controller.signal,
+          );
+        },
+        controller.signal,
+        () => setRateLimitedMonitoringKey(monitoringKey),
+        portfolioRefreshEpoch === 0,
+      )
       .then((value) => {
-        spendPermit();
         if (
           activeMonitoringKey.current !== monitoringKey ||
           getNostrSignerRevision() !== signerRevision ||
@@ -1050,7 +896,6 @@ export function usePortfolioState(): PortfolioState & {
         )
           return;
         // Any 200 ends a 429 wait, also a 200 whose assets are unusable.
-        rateLimitedPortfolioRetries.current = 0;
         setRateLimitedMonitoringKey(null);
         const initialAssets = appendMonitoringAssets([], value.assets.assets);
         if (initialAssets.kind !== "appended") {
@@ -1061,23 +906,12 @@ export function usePortfolioState(): PortfolioState & {
             waiter.reject(new Error("Portfolio assets are unavailable."));
           return;
         }
+        if (!value.summary.building && !value.assets.building && !value.history.building)
+          setBuiltMonitoringKey(monitoringKey);
         setMonitoringResponse({ key: monitoringKey, value });
         setRangeHistories((current) =>
           withRangeHistory(current, monitoringKey, timeframe, value.history, generation),
         );
-        if (
-          displayScopeKey !== null &&
-          !value.summary.building &&
-          !value.assets.building &&
-          !value.history.building &&
-          !value.summary.incomplete &&
-          !value.assets.incomplete &&
-          !value.history.incomplete &&
-          value.summary.estimatedTotalValueMsat !== null &&
-          value.summary.unvaluedAssetCount === 0
-        ) {
-          setLastCompleteDisplay({ scopeKey: displayScopeKey, value });
-        }
         setMonitoringAssets({
           key: monitoringKey,
           generation: requestId,
@@ -1099,25 +933,8 @@ export function usePortfolioState(): PortfolioState & {
             waiter.reject(new Error("Portfolio repair is not complete."));
           else waiter.resolve();
         }
-        const building = value.summary.building || value.assets.building || value.history.building;
-        const cycle = buildingRefreshCycle.current;
-        if (
-          building &&
-          cycle?.monitoringKey === monitoringKey &&
-          cycle.extraReadsStarted < maximumBuildingPortfolioExtraReads
-        ) {
-          requestAutomaticPortfolioRead("building", buildingRetryDelayMs(cycle.extraReadsStarted));
-        } else if (!building) {
-          const notificationWakePending =
-            automaticRefreshTimerKind.current === "notification" ||
-            (automaticRefreshScheduled.current &&
-              automaticRefreshScheduledKind.current === "notification");
-          if (!notificationWakePending) buildingRefreshCycle.current = null;
-          if (automaticRefreshTimerKind.current === "building") clearAutomaticRefreshTimer();
-        }
       })
-      .catch((error: unknown) => {
-        spendPermit();
+      .catch(() => {
         if (
           activeMonitoringKey.current !== monitoringKey ||
           getNostrSignerRevision() !== signerRevision ||
@@ -1127,37 +944,7 @@ export function usePortfolioState(): PortfolioState & {
           controller.signal.aborted
         )
           return;
-        if (
-          error instanceof EngineClientError &&
-          error.status === 429 &&
-          rateLimitedPortfolioRetries.current < maximumRateLimitedPortfolioRetries
-        ) {
-          // The engine read limit refused this read. Hold every automatic
-          // read, then read again. A pending display repair waits for that read.
-          rateLimitedPortfolioRetries.current += 1;
-          const delayMs = rateLimitedPortfolioRetryDelayMs(
-            error,
-            rateLimitedPortfolioRetries.current,
-            Math.random(),
-          );
-          const budget = portfolioReadBudget.current;
-          budget.refusedUntilMs = Math.max(budget.refusedUntilMs, performance.now() + delayMs);
-          setRateLimitedMonitoringKey(monitoringKey);
-          requestAutomaticPortfolioRead("notification", delayMs);
-          return;
-        }
-        rateLimitedPortfolioRetries.current = 0;
         setRateLimitedMonitoringKey(null);
-        const notificationWakePending =
-          automaticRefreshTimerKind.current === "notification" ||
-          (automaticRefreshScheduled.current &&
-            automaticRefreshScheduledKind.current === "notification");
-        if (!notificationWakePending) buildingRefreshCycle.current = null;
-        if (automaticRefreshTimerKind.current === "building") clearAutomaticRefreshTimer();
-        if (automaticRefreshScheduledKind.current === "building") {
-          automaticRefreshScheduled.current = false;
-          automaticRefreshScheduledKind.current = null;
-        }
         setMonitoringUnavailable(true);
         setMonitoringError("unavailable");
         const waiter = portfolioRepairWaiter.current;
@@ -1171,10 +958,8 @@ export function usePortfolioState(): PortfolioState & {
         activePortfolioRead.current = null;
         setLoadingMonitoringKey(null);
         if (automaticRefreshScheduled.current) {
-          const kind = automaticRefreshScheduledKind.current ?? "notification";
           automaticRefreshScheduled.current = false;
-          automaticRefreshScheduledKind.current = null;
-          requestAutomaticPortfolioRead(kind, 0);
+          requestAutomaticPortfolioRead();
         }
       });
     return () => {
@@ -1183,7 +968,6 @@ export function usePortfolioState(): PortfolioState & {
     };
   }, [
     abortActivePortfolioRead,
-    clearAutomaticRefreshTimer,
     monitoringKey,
     portfolioRefreshEpoch,
     requestAutomaticPortfolioRead,
@@ -1194,17 +978,14 @@ export function usePortfolioState(): PortfolioState & {
   ]);
 
   // A range selection reads the history of that range only, and only when the
-  // current generation has no complete history of it. A portfolio read in
-  // progress, a 429 wait or an unavailable monitor defers the selection.
+  // current generation has no complete history of it. A queued refresh must not block it.
   useEffect(() => {
     if (
       handledRangeSelection.current === rangeSelection ||
       monitoringKey === null ||
       walletId === null ||
       monitoringResponse?.key !== monitoringKey ||
-      monitoringUnavailable ||
-      monitoringRateLimited ||
-      loadingMonitoringKey === monitoringKey
+      monitoringUnavailable
     )
       return;
     handledRangeSelection.current = rangeSelection;
@@ -1213,23 +994,30 @@ export function usePortfolioState(): PortfolioState & {
     const entry =
       rangeHistories?.scopeKey === monitoringKey ? rangeHistories.entries[timeframe] : undefined;
     if (entry?.generation === generation && historyComplete(entry.history)) return;
+    const controller = new AbortController();
     const isCurrent = () =>
+      !controller.signal.aborted &&
       activeMonitoringKey.current === monitoringKey &&
       getNostrSignerRevision() === signerRevision &&
       activeBrowserWalletScopeId() === walletScopeId;
-    void createAuthenticatedBrowserEngineClient()
-      .getAssetMonitoringHistory({ walletId, timeframe })
+    const query = { walletId, timeframe };
+    void portfolioReadBudget
+      .read(
+        () => createAuthenticatedBrowserEngineClient().getAssetMonitoringHistory(query),
+        controller.signal,
+        undefined,
+        true,
+      )
       .then((history) => {
-        spendPortfolioReadPermit(portfolioReadBudget.current, performance.now());
         if (!isCurrent()) return;
         setRangeHistories((current) =>
           withRangeHistory(current, monitoringKey, timeframe, history, generation),
         );
       })
       .catch(() => {
-        spendPortfolioReadPermit(portfolioReadBudget.current, performance.now());
         if (isCurrent()) setMonitoringError("unavailable");
       });
+    return () => controller.abort();
   }, [
     rangeSelection,
     selectedTimeRange,
@@ -1237,8 +1025,6 @@ export function usePortfolioState(): PortfolioState & {
     walletId,
     monitoringResponse,
     monitoringUnavailable,
-    monitoringRateLimited,
-    loadingMonitoringKey,
     rangeHistories,
     signerRevision,
     walletScopeId,
@@ -1281,25 +1067,24 @@ export function usePortfolioState(): PortfolioState & {
       }
     };
     try {
-      void observer.replaceConditionIds(nextConditionIds).catch(resetFailedReplacement);
+      const joined = observer.replaceConditionIds(nextConditionIds);
+      const needsRead = !nextConditionIds.length && builtMonitoringKey !== monitoringKey;
+      void joined.then(() => {
+        if (needsRead && subscribedConditionIds.current === nextConditionIds)
+          portfolioObserverRefresh.current();
+      }, resetFailedReplacement);
     } catch {
       resetFailedReplacement();
     }
-  }, [firstPageConditionIds]);
+  }, [firstPageConditionIds, builtMonitoringKey, monitoringKey]);
 
   const visibleAssets = monitoringAssets?.key === monitoringKey ? monitoringAssets : null;
-  // Monitored conditions that a row can show: the current asset pages and the
-  // last complete display, which stays on screen when a later read fails.
   const displayMonitoringConditionIdsKey = useMemo(() => {
-    const retainedAssets =
-      lastCompleteDisplay?.scopeKey === displayScopeKey
-        ? lastCompleteDisplay.value.assets.assets
-        : [];
-    const ids = [...(visibleAssets?.assets ?? []), ...retainedAssets].flatMap((asset) =>
+    const ids = (visibleAssets?.assets ?? []).flatMap((asset) =>
       asset.asset.kind === "conditional" ? [asset.asset.conditionId] : [],
     );
     return [...new Set(ids)].sort().join(",");
-  }, [visibleAssets, lastCompleteDisplay, displayScopeKey]);
+  }, [visibleAssets]);
   const visibleAssetPageError =
     assetPageError?.key === monitoringKey &&
     assetPageError.generation === activeMonitoringRequest.current;
@@ -1428,7 +1213,7 @@ export function usePortfolioState(): PortfolioState & {
           const isLoser = classification.result === "loser";
           const isPending = classification.result === "pending";
           const status = isClosed ? "closed" : "active";
-          const currentValueSats = isClosed && isWinner ? classification.claimableAmount : 0;
+          const currentValueMsat = isClosed && isWinner ? classification.claimableAmount : 0;
           const position: Position = {
             id: JSON.stringify([
               entry.mintUrl,
@@ -1453,7 +1238,7 @@ export function usePortfolioState(): PortfolioState & {
             baseAsset: entry.baseAsset,
             divisibility: divisibility ?? undefined,
             shares: divisibility === null ? undefined : entry.amount / divisibility,
-            currentValueSats,
+            currentValueMsat,
             // Local proof rows have no current market valuation until an
             // authoritative attestation or the exact display-only asset monitor
             // supplies one. Face amount is not a current value and must not enter
@@ -1495,7 +1280,34 @@ export function usePortfolioState(): PortfolioState & {
     currentLocalPositions?.marketCatalogue ?? EMPTY_MARKET_CATALOGUE,
   );
   const positionsRead = localHoldingsRead(currentLocalPositions, currentLocalPositions?.positions);
-  const positions: Position[] = currentLocalPositions?.positions ?? [];
+  // A successful cash out retires this read and its stale monitoring row.
+  // A later local read can still show a residual holding of the same asset.
+  const [cashedOut, setCashedOut] = useState(new Map<string, Position>());
+  const latestPositions = useRef(currentLocalPositions);
+  latestPositions.current = currentLocalPositions;
+  useEffect(() => setCashedOut(new Map()), [walletScopeId]);
+  const recordCashOut = useCallback(
+    (positionId: string) => {
+      const row = currentLocalPositions?.positions?.find((p) => p.id === positionId);
+      if (!row) return;
+      const latest = latestPositions.current?.positions?.find((p) => p.id === positionId);
+      const spent =
+        latest &&
+        (latest.claimRecoveryPending ||
+          (latest.acquiredDate === row.acquiredDate && latest.shares === row.shares))
+          ? latest
+          : row;
+      setCashedOut((previous) => new Map(previous).set(positionId, spent));
+    },
+    [currentLocalPositions],
+  );
+  const positions = (currentLocalPositions?.positions ?? []).filter(
+    (p) => cashedOut.get(p.id) !== p,
+  );
+  const retiredAssets = new Set(
+    [...cashedOut.values()].map((p) => `monitoring:${p.monitoringAssetIdentity}`),
+  );
+
   const localPositionsUnavailable = positionsRead.kind !== "ok";
   const fundsFromDb = useLiveQuery(
     async (): Promise<PortfolioFundsSnapshot | undefined> => {
@@ -1533,21 +1345,13 @@ export function usePortfolioState(): PortfolioState & {
           },
         })
       : null;
-  const cachedDisplay =
-    lastCompleteDisplay?.scopeKey === displayScopeKey ? lastCompleteDisplay : null;
-  const claimInProgress = positions.some((position) => position.claimRecoveryPending);
   const valuesLoading =
-    (monitoringKey !== null && loadingMonitoringKey === monitoringKey) || monitoringRateLimited;
-  const retainingDisplay =
-    cachedDisplay !== null &&
-    (valuesLoading ||
-      monitoringUnavailable ||
-      visibleMonitoring === null ||
-      visibleMonitoring.monitoring.building ||
-      claimInProgress);
-  const displayMonitoring = retainingDisplay
-    ? mapMonitoringPortfolio(cachedDisplay.value)
-    : visibleMonitoring;
+    monitoringKey !== null &&
+    builtMonitoringKey !== monitoringKey &&
+    !monitoringUnavailable &&
+    (loadingMonitoringKey === monitoringKey || visibleMonitoring?.monitoring.building === true);
+  const retainingDisplay = monitoringUnavailable && visibleMonitoring !== null;
+  const displayMonitoring = visibleMonitoring;
   // Funds are wallet-local custody. The projection is a fallback only while
   // the local custody read is loading or unavailable. The typed read tells
   // the list that the projection rows are not final.
@@ -1564,8 +1368,9 @@ export function usePortfolioState(): PortfolioState & {
       : localStats;
   const stats = {
     ...currentStats,
-    totalValueLoading: valuesLoading || claimInProgress,
-    positionsValueLoading: valuesLoading || claimInProgress,
+    score: score?.key === monitoringKey ? score.balance : undefined,
+    totalValueLoading: valuesLoading,
+    positionsValueLoading: valuesLoading,
   };
   const visiblePositions = displayMonitoring
     ? mergeMonitoringPositions(
@@ -1579,21 +1384,13 @@ export function usePortfolioState(): PortfolioState & {
           marketLoading: !currentLocalPositions?.catalogueConditionIds.has(position.marketId),
         })),
         positions,
-      )
+      ).filter((p) => !retiredAssets.has(p.id))
     : positions;
   const rangeHistory =
     rangeHistories?.scopeKey === displayScopeKey
       ? rangeHistories.entries[selectedTimeRange]?.history
       : undefined;
-  // A retained display keeps its own history. Another complete history of
-  // the selected range can take its place, never a history of another range.
-  const retainedHistory =
-    cachedDisplay?.value.history.timeframe === selectedTimeRange
-      ? cachedDisplay.value.history
-      : rangeHistory !== undefined && historyComplete(rangeHistory)
-        ? rangeHistory
-        : undefined;
-  const chartHistory = retainingDisplay ? retainedHistory : rangeHistory;
+  const chartHistory = rangeHistory;
   const chartShown = displayMonitoring !== null && stats.totalValueKnown !== false;
   const plChartData = useMemo(
     () =>
@@ -1633,7 +1430,8 @@ export function usePortfolioState(): PortfolioState & {
     plChartData,
     plChartLoading:
       chartShown && !retainingDisplay && rangeHistory === undefined && monitoringError === null,
-    stats,
+    stats: { ...stats, predictionsCount: visiblePositions.length },
+    recordCashOut,
     positions: visiblePositions,
     funds,
     activity: displayedActivity,

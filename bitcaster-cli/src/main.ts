@@ -23,6 +23,7 @@ import { promisify } from 'node:util'
 import {
   BitcasterEngineClient,
   EngineClientError,
+  EngineResponseInvalidError,
   type EngineClientOptions,
 } from '@bitcaster-market/client-sdk/engineClient'
 import { ASSET_MONITORING_ASSETS_MAX } from '@bitcaster-market/client-sdk/assetMonitoring'
@@ -33,7 +34,17 @@ import {
   isLoopbackHttpUrl,
   validateMarketCreateEngineUrl,
 } from '@bitcaster-market/client-sdk/engineUrlSecurity'
+import {
+  CashuRequestError,
+  payCashuPaymentRequest,
+  reviewCashuPaymentRequest,
+} from '@bitcaster-market/client-sdk/paymentRequest'
 import { parseSatsToMsat } from '@bitcaster-market/client-sdk/marketUnits'
+import {
+  MarketFundingCapError,
+  requireMarketFundingWithinCap,
+} from '@bitcaster-market/client-sdk/marketFundingDelivery'
+import { fokMinimumHintShares } from '@bitcaster-market/client-sdk/fokOrderPreview'
 import {
   normalizeMarketCreationInput,
   MAX_MARKET_CREATION_MATURITY_EPOCH,
@@ -42,7 +53,6 @@ import {
   assertOracleExplanationText,
   ORACLE_EXPLANATION_UTF8_BYTES_MAX,
 } from '@bitcaster-market/client-sdk/oracleResolutionExplanation'
-import { readPublicMintMetadata } from '@bitcaster-market/client-sdk/mintMetadata'
 import type {
   MarketCreationInput,
   SupportedMarketCreationOutcomeType,
@@ -60,13 +70,19 @@ import {
 } from '@bitcaster-market/client-sdk/walletPaymentQuote'
 import { Command, CommanderError, Option } from 'commander'
 import { decodeOrderQuotePaymentBounds } from '@bitcaster-market/client-sdk/tradeTicket'
+import { conditionIdFromMarketId } from '@bitcaster-market/client-sdk/orderRoute'
+import {
+  isTradeNoteLanguage,
+  planTradeNote,
+  type TradeNoteLanguage,
+  type TradeNoteSkipReason,
+} from '@bitcaster-market/client-sdk/tradeNote'
 import { configureDataDir, dataDir } from '@bitcaster-market/daemon/dataDir'
 import { RECOVERY_INDEX_DISABLED } from '@bitcaster-market/daemon/nativeConfig'
 import {
   NATIVE_SETTING_KEYS,
   isNativeSettingKey,
   nativeSettingEnvironmentVariable,
-  nativeSettingOptionFlag,
   nativeSettingOptionHelp,
   parseNativeSettingEnvironment,
   parseNativeSettingOptions,
@@ -79,11 +95,8 @@ import {
   configureDaemonLaunchSettings,
   daemonLogPath,
   DaemonNotReachableError,
-  daemonSocketPath,
   isNetworkFailure,
   preventDaemonAutoStart,
-  restartDaemon,
-  stopDaemon,
   watchDaemonToOutput,
 } from './rpc.ts'
 import {
@@ -95,7 +108,6 @@ import {
   unreadDryRunRefusal,
 } from './dryRunPolicy.ts'
 import {
-  configFilePath,
   readConfig,
   resolveCliSettings,
   validateConfigSettingsWrite,
@@ -107,18 +119,24 @@ import {
   trustWrittenEngineUrl,
 } from './engineUrlTrust.ts'
 import { registerSignerCommands } from './signerCommands.ts'
-import { registerLikedMarketCommands } from './likedMarketCommands.ts'
+import { registerAccountCommands, registerLikedMarketCommands } from './accountCommands.ts'
 import { registerMarketChatCommands } from './marketChatCommands.ts'
 import {
   CONDITIONAL_KEYSET_FINAL_EXPIRY_WARNING_CODE,
   DAEMON_ACTIVITY_PAGE_SIZE_MAX,
   DAEMON_MARKET_WATCH_CONDITIONS_MAX,
+  ORDER_SUBMISSION_UNCERTAIN_CODE,
   validateDaemonWatchCommand,
   validateWalletActivityParams,
   validateWalletActivitySyncParams,
   DAEMON_ACTIVITY_SYNC_ROWS_MAX,
 } from '@bitcaster-market/daemon/protocol'
-import { applySavedSettings, registerSettingsCommands } from './settingsCommands.ts'
+import {
+  applySavedSettings,
+  registerSettingsCommands,
+  registerDaemonCommand,
+  registerConfigCommand,
+} from './settingsCommands.ts'
 import { readCliVersion } from './version.ts'
 import type {
   DaemonCommand,
@@ -134,6 +152,7 @@ import type {
   QueryMarketsParams,
   ScorePurchaseConsent,
   SubmitOrderParams,
+  WalletBulkConsolidationResult,
   WalletConsolidationResult,
   WalletRemovePreview,
 } from '@bitcaster-market/daemon/protocol'
@@ -171,6 +190,9 @@ const MARKET_COMMENTS_SORTS: Record<NonNullable<MarketSnapshotReadOptions['sort'
 const THUMBNAIL_OPTION_HELP =
   'Image file: JPEG, PNG, or WebP, at most 5 MiB. A relative path starts at the current directory'
 
+class EngineFetchError extends Error {}
+class DaemonCommandFailure extends Error {}
+
 await main()
 
 async function main(): Promise<void> {
@@ -202,7 +224,7 @@ async function main(): Promise<void> {
     .allowExcessArguments()
     .configureOutput({
       writeOut: (str) => process.stdout.write(str),
-      writeErr: (str) => process.stdout.write(str),
+      writeErr: (str) => process.stderr.write(str),
       outputError: (str, write) => write(str),
     })
 
@@ -270,19 +292,52 @@ async function main(): Promise<void> {
   } catch (err) {
     if (err instanceof CommanderError) {
       process.exitCode = commanderExitCode(err)
+      if (!err.code.startsWith('commander.')) process.stderr.write(err.message + '\n')
+      if (process.exitCode) {
+        const code = process.exitCode === 3 ? 'cli-input' : 'cli-usage'
+        printFailure({ code, error: err.message.replace(/^error: /, '') }, process.exitCode)
+      }
       return
     }
     if (err instanceof DaemonNotReachableError) {
-      printDaemonNotReachable(err)
+      printFailure({ error: err.message, hint: err.hint })
       return
     }
+    if (isEngineHttpError(err))
+      return printFailure({ code: err.code, error: engineHttpErrorMessage(err) })
+    if (isTimeoutFailure(err))
+      return printFailure({
+        code: 'engine-deadline',
+        error: 'Engine request timed out or stopped.',
+      })
+    if (err instanceof EngineFetchError)
+      return printFailure({ code: 'engine-unreachable', error: 'Cannot reach the engine.' })
+    if (err instanceof EngineResponseInvalidError)
+      return printFailure({ code: 'engine-response-invalid', error: 'Invalid engine response.' })
+    if (err instanceof DaemonCommandFailure)
+      return printFailure(isPlainRecord(err.cause) ? err.cause : {})
     if (err instanceof Error) {
       process.stderr.write(`${err.message}\n`)
-      process.exitCode = 1
-      return
     }
-    throw err
+    printFailure({})
   }
+}
+
+function printFailure<T extends object>(
+  fields: T & { code?: string; error?: string },
+  exit = 1,
+): void {
+  const code = fields.code ?? 'cli-error'
+  let error = fields.error ?? 'Command failed.'
+  if (typeof error === 'string') {
+    error = error.replace(/(https?:\/\/[^\s?"']+)\?[^\s"']*/gi, '$1')
+    if (
+      /\b(?:cashu[AB]|creqA|nsec1|Bearer )\S+|\b(?:secret|token|proofs?)["']?\s*[:=]/i.test(error)
+    )
+      error = 'Command failed.'
+  }
+  process.stdout.write(JSON.stringify({ ...fields, ok: false, code, error }) + '\n')
+  process.exitCode = exit
 }
 
 /** Only `--datadir` or `BITCASTER_DATADIR` selects the data directory, because it holds the file. */
@@ -360,11 +415,18 @@ function registerCommands(program: Command): void {
     })
 
   const market = registerMarketCommand(program)
-  registerLikedMarketCommands(market, {
+  const account = {
     isDryRun: () => globalDryRun,
-    engineUrl: () => globalEngineUrl,
-  })
+    publicEngineClient: () => directEngineClient(),
+    signedEngineClient,
+    printEngineResult: printPublicEngineResult,
+    throwUsage,
+    throwValidation,
+  }
+  registerLikedMarketCommands(market, account)
+  registerAccountCommands(program, account)
   registerMarketChatCommands(market, {
+    printFailure,
     isDryRun: () => globalDryRun,
     engineUrl: () => {
       if (globalEngineUrl === undefined)
@@ -377,15 +439,28 @@ function registerCommands(program: Command): void {
     ensureSignedEngineUrl: () => ensureTrustedAuthedEngineUrl('market chat'),
     throwValidation,
   })
-  registerSettingsCommands(program, registerMintCommand(program), {
+  registerSettingsCommands(program, {
+    mintUrl: () => globalMintUrl,
+    throwUsage,
+    throwValidation,
     isDryRun: () => globalDryRun,
   })
   registerWalletCommand(program)
   registerScoreCommand(program)
   registerOrderCommand(program)
-  registerDaemonCommand(program)
-  registerConfigCommand(program)
-  registerSignerCommands(program, { isDryRun: () => globalDryRun })
+  registerDaemonCommand(program, {
+    printDaemonResult,
+    printDaemonLogs,
+    runDaemonCommand,
+    setCliConfig,
+    parseNonNegativeIntegerOption,
+  })
+  registerConfigCommand(program, { printConfigValue, setCliConfig })
+  registerSignerCommands(program, {
+    printFailure,
+    isDryRun: () => globalDryRun,
+    engineUrl: () => globalEngineUrl,
+  })
 
   program
     .command('completion')
@@ -394,42 +469,6 @@ function registerCommands(program: Command): void {
     .action(() => {
       process.stdout.write('Shell completion not yet implemented\n')
     })
-}
-
-function registerMintCommand(program: Command): Command {
-  const mint = program.command('mint').description('Inspect mint metadata and manage saved mints.')
-  mint
-    .command('info [url]')
-    .description('Read public mint capabilities, keysets, fees, and keys.')
-    .addHelpText(
-      'after',
-      '\nPass a mint URL to read it without config. Otherwise, the configured mint URL is used.\nExample:\n  bitcaster-cli mint info https://mint.example',
-    )
-    .action(async (url?: string) => {
-      const configuredMintUrl = url ?? globalMintUrl
-      if (configuredMintUrl === undefined) {
-        throwUsage(
-          'mint info requires a mint URL. Pass one or run bitcaster-cli config set --mint-url <url>.',
-        )
-      }
-      const mintUrl = validatePublicMintUrl(configuredMintUrl)
-      const metadata = await readPublicMintMetadata(mintUrl)
-      process.stdout.write(`${JSON.stringify(metadata, null, 2)}\n`)
-    })
-  return mint
-}
-
-function validatePublicMintUrl(value: string): string {
-  let url: URL
-  try {
-    url = new URL(value)
-  } catch {
-    throwValidation(`Invalid mint URL: ${value}`)
-  }
-  if (url.protocol !== 'https:' && !isLoopbackHttpUrl(value)) {
-    throwValidation('Public mint reads require an https or loopback http URL.')
-  }
-  return value.replace(/\/+$/, '')
 }
 
 function registerMarketCommand(program: Command): Command {
@@ -446,11 +485,13 @@ function registerMarketCommand(program: Command): Command {
 
   market
     .command('watch [conditionIds...]')
-    .description('Watch up to 200 explicit condition IDs or saved likes as bounded JSON lines.')
-    .option('--liked', 'Capture saved likes at watch start; restart after bookmark edits')
+    .description(
+      `Watch up to ${DAEMON_MARKET_WATCH_CONDITIONS_MAX} explicit condition IDs or the engine bookmarks as bounded JSON lines.`,
+    )
+    .option('--liked', 'Read the engine bookmarks at watch start; restart after bookmark edits')
     .addHelpText(
       'after',
-      '\nExamples:\n  bitcaster-cli market watch <condition-id> <condition-id>\n  bitcaster-cli market watch --liked\n\nSaved likes are captured at watch start. Restart the watch after bookmark edits. More than 200 likes are refused, never truncated.',
+      `\nExamples:\n  bitcaster-cli market watch <condition-id> <condition-id>\n  bitcaster-cli market watch --liked\n\nThe bookmarks are read at watch start. Restart the watch after bookmark edits. Above ${DAEMON_MARKET_WATCH_CONDITIONS_MAX} bookmarks, the watch follows the newest ${DAEMON_MARKET_WATCH_CONDITIONS_MAX} and its first line names the count.`,
     )
     .action(async (conditionIds: string[], options: { liked?: boolean }) => {
       if (options.liked && conditionIds.length > 0)
@@ -464,17 +505,6 @@ function registerMarketCommand(program: Command): Command {
       if (globalDryRun) {
         printDryRun(command.method, command.params)
         return
-      }
-      if (options.liked) {
-        const { readLocalNativeBookmarks } =
-          await import('@bitcaster-market/daemon/nativeBookmarks')
-        const saved = await readLocalNativeBookmarks()
-        if (saved.length > DAEMON_MARKET_WATCH_CONDITIONS_MAX)
-          throw new Error(
-            'Liked market watch supports at most 200 saved condition IDs. The saved set is unchanged.',
-          )
-        if (saved.length > 0)
-          validateDaemonWatchCommand({ method: 'market.watch', params: { conditionIds: saved } })
       }
       const controller = new AbortController()
       const cancel = () => controller.abort()
@@ -492,7 +522,7 @@ function registerMarketCommand(program: Command): Command {
             break
         }
       } catch (error) {
-        if (!controller.signal.aborted) throw error
+        if (error instanceof CommanderError || !controller.signal.aborted) throw error
       } finally {
         process.removeListener('SIGINT', cancel)
         process.removeListener('SIGTERM', cancel)
@@ -657,6 +687,7 @@ function registerMarketCommand(program: Command): Command {
   const fund = market.command('fund').description('Make one explicit market funding payment.')
   fund
     .command('begin <conditionId>')
+    .allowExcessArguments(false)
     .description('Begin a new funding payment with an explicit wallet-debit limit.')
     .requiredOption(
       '--amount-msat <msat>',
@@ -687,6 +718,7 @@ function registerMarketCommand(program: Command): Command {
 
   fund
     .command('resume <conditionId> <transferId>')
+    .allowExcessArguments(false)
     .description('Resume the exact persisted funding transfer without creating a new payment.')
     .action(async (conditionId: string, transferId: string) => {
       if (globalDryRun) {
@@ -698,6 +730,7 @@ function registerMarketCommand(program: Command): Command {
 
   market
     .command('create')
+    .allowExcessArguments(false)
     .description('Create a market through the daemon using daemon-held Nostr auth.')
     .option('--condition-id <id>', 'Register an existing mint condition on the engine')
     .option('--creation-id <id>', 'Stable caller-retained ID for a complete native creation')
@@ -804,6 +837,7 @@ function registerMarketCommand(program: Command): Command {
 
   market
     .command('creation-resume <creationId>')
+    .allowExcessArguments(false)
     .description('Resume the exact native market creation saved in this daemon profile.')
     .option(
       '--max-wallet-debit-msat <msat>',
@@ -1135,8 +1169,11 @@ function marketFundingPublicView(market: unknown, conditionId: string): unknown 
     (market.ammBotBudgetSubunits as number) < 0 ||
     !(market.fundingRevision === null || typeof market.fundingRevision === 'string')
   ) {
-    process.exitCode = 1
-    return { ok: false, error: 'public market funding data is invalid' }
+    return {
+      ok: false,
+      code: 'engine-response-invalid',
+      error: 'public market funding data is invalid',
+    }
   }
   return {
     conditionId,
@@ -1163,6 +1200,19 @@ async function beginMarketFunding(
   conditionId: string,
   options: MarketFundingBeginOptions,
 ): Promise<void> {
+  try {
+    await requireMarketFundingWithinCap(conditionId, options.amountMsat, (id, signal) =>
+      directEngineClient().getMarket(id, signal),
+    )
+  } catch (error) {
+    if (!(error instanceof MarketFundingCapError)) throw error
+    printFundingFailure(error.message, 'market-funding-refused', {
+      conditionId,
+      requestedAmountMsat: options.amountMsat,
+      botFundingCapMsat: error.capMsat,
+    })
+    return
+  }
   const quoteResponse = await callDaemon<MarketFundingQuote>({
     method: 'market.funding.quote',
     params: { conditionId, requestedAmountMsat: options.amountMsat },
@@ -1218,7 +1268,8 @@ async function beginMarketFunding(
   let response: DaemonResponse<MarketFundingDeliveryResult>
   try {
     response = await callDaemon({ method: 'market.fund', params })
-  } catch {
+  } catch (error) {
+    if (error instanceof CommanderError) throw error
     printFundingUncertain(conditionId, attempt.newAttemptId, options, quote)
     return
   }
@@ -1275,7 +1326,8 @@ async function resumeMarketFunding(conditionId: string, transferId: string): Pro
         2,
       )}\n`,
     )
-  } catch {
+  } catch (error) {
+    if (error instanceof CommanderError) throw error
     printFundingUncertain(conditionId, transferId)
   }
 }
@@ -1295,7 +1347,7 @@ function printMarketFundingBeginRefusal(
     `${JSON.stringify(
       {
         ok: false,
-        ...(response.code === undefined ? {} : { code: response.code }),
+        code: response.code ?? 'cli-error',
         error: response.error ?? 'market funding was not confirmed',
         result: {
           conditionId,
@@ -1323,7 +1375,7 @@ function printMarketFundingResumeRefusal(
     `${JSON.stringify(
       {
         ok: false,
-        ...(response.code === undefined ? {} : { code: response.code }),
+        code: response.code ?? 'cli-error',
         error: response.error ?? 'market funding resume was not confirmed',
         result: {
           conditionId,
@@ -1377,10 +1429,7 @@ function printFundingFailure(
   code = 'market-funding-invalid-response',
   result?: unknown,
 ): void {
-  process.stdout.write(
-    `${JSON.stringify({ ok: false, code, error, ...(result === undefined ? {} : { result }) }, null, 2)}\n`,
-  )
-  process.exitCode = 1
+  printFailure({ code, error, result })
 }
 
 function marketFundingResumeCommand(conditionId: string, transferId: string): string {
@@ -1545,7 +1594,7 @@ function registerWalletCommand(program: Command): void {
             break
         }
       } catch (error) {
-        if (!controller.signal.aborted) throw error
+        if (error instanceof CommanderError || !controller.signal.aborted) throw error
       } finally {
         process.removeListener('SIGINT', cancel)
         process.removeListener('SIGTERM', cancel)
@@ -1562,10 +1611,13 @@ function registerWalletCommand(program: Command): void {
 
   wallet
     .command('positions')
-    .description('Show local conditional-token holdings grouped by exact outcome set.')
+    .description('Show holdings by outcome set and look up closed, winning and losing positions.')
+    .option('--offline', 'Skip the catalogue lookup. Show local holdings with market set to null.')
     .allowExcessArguments(false)
-    .action(async () => {
-      await printDaemonResult(callDaemon({ method: 'wallet.positions' }))
+    .action(async ({ offline }: { offline?: boolean }) => {
+      await printDaemonResult(
+        callDaemon({ method: 'wallet.positions', params: offline ? { offline } : undefined }),
+      )
     })
 
   wallet
@@ -1607,6 +1659,100 @@ function registerWalletCommand(program: Command): void {
           method: 'wallet.assets',
           ...(Object.keys(params).length ? { params } : {}),
         }),
+      )
+    })
+
+  const chain = wallet.command('onchain').description('Deposit or withdraw Bitcoin.')
+  chain
+    .command('withdraw')
+    .description('Withdraw Bitcoin. Check a pending payment with wallet pay status <operationId>.')
+    .requiredOption('--address <address>', 'Bitcoin address or BIP21 URI')
+    .requiredOption('--amount <sat>', 'Whole sats', parseSafeIntegerOption('amount'))
+    .option(
+      '--fee <index>',
+      'Mint fee index (required for multiple options)',
+      parseSafeNonNegativeIntegerOption('fee'),
+    )
+    .allowExcessArguments(false)
+    .action(async ({ address, amount, fee }) => {
+      const params = { address: requiredArg(address, 'address'), amountSat: amount, feeIndex: fee }
+      const method = 'wallet.onchain.quote'
+      if (globalDryRun) return printDryRun(method, params)
+      type Quote = {
+        quoteId?: string
+        consent?: WalletPaymentQuote
+        feeOptions: { feeIndex: number; feeReserveMsat: number }[]
+      }
+      let response = await callDaemon<Quote>({ method, params })
+      if (response.ok && fee === undefined) {
+        const { quoteId, feeOptions } = response.result!
+        if (!quoteId || !feeOptions?.length) throw new Error('Invalid withdrawal quote')
+        if (feeOptions.length > 1)
+          return printDaemonResult(
+            Promise.resolve({
+              ok: false,
+              error: 'Choose a fee index with --fee.',
+              result: { feeOptions },
+            }),
+          )
+        fee = feeOptions[0]!.feeIndex
+        response = await callDaemon<Quote>({
+          method,
+          params: { ...params, quoteId, feeIndex: fee },
+        })
+      }
+      if (!response.ok) return printDaemonResult(Promise.resolve(response))
+      const { consent, feeOptions } = response.result!
+      if (
+        !isWalletPaymentQuote(consent) ||
+        consent.method !== 'onchain' ||
+        !feeOptions?.some(
+          (o) => o.feeIndex === fee && o.feeReserveMsat === consent.feeReserveMsat,
+        ) ||
+        consent.amountMsat !== amount * 1000 ||
+        consent.feeIndex !== fee
+      )
+        throw new Error('Invalid withdrawal quote')
+      const { feeIndex, feeReserveMsat, totalWalletDebitMsat, operationId } = consent
+      const preview = { feeOptions, feeIndex, feeReserveMsat, totalWalletDebitMsat, operationId }
+      await new Promise<void>((resolve, reject) => {
+        process.stderr.write(JSON.stringify(preview) + '\n', (error) =>
+          error ? reject(error) : resolve(),
+        )
+      })
+      await printDaemonResult(callDaemon({ method: 'wallet.pay.execute', params: { consent } }))
+    })
+  chain
+    .command('deposit')
+    .requiredOption('--amount <sat>')
+    .allowExcessArguments(false)
+    .action(async ({ amount }) => {
+      const params = { amountSat: parseSafeIntegerOption('amount')(amount) }
+      const method = 'wallet.onchain.deposit'
+      if (globalDryRun) return printDryRun(method, params)
+      await printDaemonResult(callDaemon({ method, params }))
+    })
+  chain
+    .command('recover')
+    .requiredOption('--quote <id>')
+    .option(
+      '--counter-start <n>',
+      'First of 1000 quote keys to scan (default 0)',
+      parseSafeNonNegativeIntegerOption('counter start'),
+    )
+    .allowExcessArguments(false)
+    .action(async ({ quote, counterStart }) => {
+      const params = { quoteId: requiredArg(quote, 'quote'), counterStart }
+      const method = 'wallet.onchain.recover'
+      if (globalDryRun) return printDryRun(method, params)
+      await printDaemonResult(callDaemon({ method, params }))
+    })
+  chain
+    .command('show <quoteRecordId>')
+    .allowExcessArguments(false)
+    .action(async (quoteRecordId) => {
+      await printDaemonResult(
+        callDaemon({ method: 'wallet.onchain.show', params: { quoteRecordId } }),
       )
     })
 
@@ -1960,6 +2106,7 @@ function registerWalletCommand(program: Command): void {
 
   wallet
     .command('send <amountSats>')
+    .allowExcessArguments(false)
     .description('Prepare an ecash send operation for the requested amount.')
     .option('--mint <url>', 'Mint URL')
     .option('--operation-id <id>', 'Operation id')
@@ -1982,6 +2129,7 @@ function registerWalletCommand(program: Command): void {
 
   wallet
     .command('reclaim <transferId>')
+    .allowExcessArguments(false)
     .description('Reclaim one exact outgoing bearer transfer after a fresh proof-state check.')
     .addHelpText('after', '\nExample:\n  bitcaster-cli wallet reclaim <transfer-id>')
     .action(async (transferId: string) => {
@@ -1998,6 +2146,7 @@ function registerWalletCommand(program: Command): void {
 
   wallet
     .command('retire-condition <conditionId>')
+    .allowExcessArguments(false)
     .description('Redeem winning condition proofs and retain losing proofs for audit.')
     .option(
       '--acknowledge',
@@ -2021,6 +2170,7 @@ function registerWalletCommand(program: Command): void {
 
   wallet
     .command('claim <conditionId> <outcomeCollection>')
+    .allowExcessArguments(false)
     .description(
       'Claim one exact outcome collection. Return operation IDs and oracle verification status.',
     )
@@ -2114,6 +2264,7 @@ function registerWalletCommand(program: Command): void {
 
   wallet
     .command('recover')
+    .allowExcessArguments(false)
     .description('Resume or recover incomplete wallet operations.')
     .addHelpText('after', '\nExample:\n  bitcaster-cli wallet recover')
     .action(async () => {
@@ -2184,6 +2335,7 @@ function registerWalletActivityCommand(wallet: Command): void {
         '  bitcaster-cli wallet activity --cursor <nextCursor>\n' +
         '\nOutput: { ok, result: { items, nextCursor, hasMore } }.\n' +
         'Each item has id, walletId, type, amountSubunits (msats), baseAsset, date, and status.\n' +
+        'score_purchase = Participation Score purchase / Participation Score の購入.\n' +
         'Optional identifiers can be unavailable. The read uses retained local display rows.\n' +
         'Activity is display data. It is not a spendable balance or a complete lifetime audit.',
     )
@@ -2215,11 +2367,11 @@ function registerWalletActivityCommand(wallet: Command): void {
 function registerWalletRequestCommand(wallet: Command): void {
   const request = wallet
     .command('request')
-    .description('Receive Cashu through amountless msat requests bound to the configured mint.')
+    .description('Create or pay Cashu requests in msat at the configured mint.')
     .addHelpText(
       'after',
       '\nThe selected daemon profile owns the wallet, mint, and receive identity.\n' +
-        'This command receives payments. It does not pay a scanned request.\n' +
+        'Pay reads a private file with the encoded request. Use --dry-run to review it.\n' +
         'Create returns encoded for sharing. Status reports durable receipt progress.\n' +
         '\nExamples:\n  bitcaster-cli wallet request create\n' +
         '  bitcaster-cli wallet request status <request-id>\n' +
@@ -2227,10 +2379,109 @@ function registerWalletRequestCommand(wallet: Command): void {
         '  bitcaster-cli wallet request recover <request-id>\n' +
         '  bitcaster-cli wallet request watch <request-id>',
     )
+  request
+    .command('pay')
+    .description(
+      'Pay a Cashu request over Nostr (NIP-17). Check the amount, unit and mint before you confirm.',
+    )
+    .requiredOption('--request-file <path>', 'Private file containing the encoded Cashu request')
+    .option('--amount-sats <sats>', 'Amount in sats for an amountless request')
+    .option('--operation-id <id>', 'Reuse the original transfer when retrying the same request')
+    .option('--confirm', 'Send the payment after review')
+    .allowExcessArguments(false)
+    .action(payWalletRequest)
   registerWalletRequestCreate(request)
   registerWalletRequestStatusAndRecovery(request)
   registerWalletRequestList(request)
   registerWalletRequestWatch(request)
+}
+
+async function payWalletRequest(options: {
+  requestFile: string
+  operationId?: string
+  amountSats?: string
+  confirm?: boolean
+}): Promise<void> {
+  if (!globalMintUrl) throwValidation('Configure a mint before paying a request.')
+  const encoded = await readPrivateTokenFile(options.requestFile).catch(() =>
+    throwValidation('Use a readable private request file (mode 600).'),
+  )
+  let operationId = options.operationId
+  let mintRefused = false
+  // The SDK maps every send callback failure to CashuRequestError('send').
+  let startupRefusal: CommanderError | undefined
+  try {
+    const input = {
+      encoded,
+      allowLoopbackRelay: isLoopbackHttpUrl(globalMintUrl),
+      mintUrl: globalMintUrl,
+      amountMsat:
+        options.amountSats === undefined ? undefined : parseSatsToMsat(options.amountSats),
+    }
+    const preview = reviewCashuPaymentRequest(input)
+    if (preview.amountMsat === null)
+      throwValidation('Enter --amount-sats for an amountless payment request.')
+    const suffix = sha256Hex(`${encoded}:${preview.amountMsat}`).slice(0, 16)
+    if (
+      operationId !== undefined &&
+      (!/^wallet-send-[0-9a-f-]{36}-[0-9a-f]{16}$/.test(operationId) ||
+        !operationId.endsWith(`-${suffix}`))
+    )
+      throwUsage('--operation-id must match this payment request and amount.')
+    operationId ??= `wallet-send-${randomUUID()}-${suffix}`
+    if (globalDryRun) {
+      printDryRun('wallet.send', preview)
+      return
+    }
+    process.stderr.write(`Pay ${preview.amountMsat} ${preview.unit} from ${preview.mintUrl}\n`)
+    if (!options.confirm) throwUsage('Check the payment and use --confirm to send it.')
+    await payCashuPaymentRequest(input, async ({ amountMsat, mintUrl }) => {
+      const response = await callDaemon<{
+        token: string
+        operationId: string
+        keysetIds: string[]
+      }>({
+        method: 'wallet.send',
+        params: { amountMsat, mintUrl, operationId },
+      }).catch((error) => {
+        if (error instanceof CommanderError) startupRefusal = error
+        throw error
+      })
+      mintRefused =
+        !response.ok &&
+        response.error === 'the mint refused this send; the funds are back in the wallet'
+      if (!response.ok || !response.result || response.result.operationId !== operationId)
+        throw new Error()
+      return response.result
+    })
+    process.stdout.write(
+      JSON.stringify({ ok: true, result: { ...preview, operationId, status: 'pending' } }) + '\n',
+    )
+  } catch (error) {
+    if (error instanceof CommanderError) throw error
+    if (startupRefusal) throw startupRefusal
+    if (!(error instanceof CashuRequestError))
+      throwValidation('Enter a valid amount in sats with up to three decimal places.')
+    const messages: Record<CashuRequestError['code'], string> = {
+      invalid: 'Invalid or unsupported Cashu payment request.',
+      transport: 'Only Nostr requests with NIP-17 and valid relay hints are supported.',
+      mint: 'The request must specify only the configured mint.',
+      unit: 'The request must use msat.',
+      amount: 'Use a positive amount. Do not change the requested amount.',
+      send: mintRefused
+        ? 'The mint refused this payment. Start a new run without --operation-id.'
+        : 'Send unconfirmed. Check wallet activity before retrying with --operation-id.',
+      pending: `Relay delivery unconfirmed. Retry only with the same --operation-id or reclaim the transfer.`,
+    }
+    const { code } = error
+    if (code === 'send' || code === 'pending') {
+      const status = code === 'pending' ? 'pending' : 'unconfirmed'
+      process.stderr.write(messages[code] + '\n')
+      printFailure({ code, operationId, status, error: messages[code] })
+      return
+    }
+    throwValidation(messages[code])
+  }
 }
 
 function registerWalletRequestCreate(request: Command): void {
@@ -2348,7 +2599,7 @@ function registerWalletRequestWatch(request: Command): void {
             break
         }
       } catch (error) {
-        if (!controller.signal.aborted) throw error
+        if (error instanceof CommanderError || !controller.signal.aborted) throw error
       } finally {
         process.removeListener('SIGINT', cancel)
         process.removeListener('SIGTERM', cancel)
@@ -2404,6 +2655,7 @@ function registerScoreCommand(program: Command): void {
 
   score
     .command('quote <scorePoints>')
+    .allowExcessArguments(false)
     .description('Preview the exact wallet debit for one Score purchase.')
     .addHelpText(
       'after',
@@ -2432,6 +2684,7 @@ function registerScoreCommand(program: Command): void {
 
   score
     .command('buy')
+    .allowExcessArguments(false)
     .description('Pay for the exact Score purchase in a saved quote file.')
     .requiredOption(
       '--fee-consent-file <path>',
@@ -2474,6 +2727,7 @@ function registerScoreCommand(program: Command): void {
 function registerWalletSplitCommand(wallet: Command, name: string, hidden = false): void {
   wallet
     .command(`${name} <conditionId> <amountSats>`, { hidden })
+    .allowExcessArguments(false)
     .description('Split regular ecash into a complete conditional outcome set.')
     .option('--mint <url>', 'Mint URL')
     .option('--operation-id <id>', 'Operation id')
@@ -2508,7 +2762,10 @@ function registerWalletSplitCommand(wallet: Command, name: string, hidden = fals
 function registerConsolidateCommand(parent: Command, name: string, hidden = false): void {
   parent
     .command(`${name} [marketId]`, { hidden })
-    .description('Consolidate pending CTF market positions through bitcaster-daemon.')
+    .allowExcessArguments(false)
+    .description(
+      'Consolidate pending CTF market positions. With --dry-run, the running daemon reads the mint and returns the next conversion amounts in result.',
+    )
     .option('--all', 'Sweep every market id found in wallet balance')
     .addOption(
       new Option(
@@ -2548,40 +2805,27 @@ async function handleConsolidate(parsed: ConsolidateArgs): Promise<void> {
       'Usage: bitcaster-cli wallet consolidate <market-id> [--strategy merge|sweep|reclaim]',
     )
   }
-  if (globalDryRun) {
-    printDryRun(
-      'wallet.consolidateMarket',
-      parsed.all
-        ? { all: true, type: parsed.type }
-        : { marketId: parsed.marketId, type: parsed.type },
-    )
-    return
+  const print = (marketId: string, response: DaemonResponse<ConsolidationResult>) => {
+    const params = { marketId, type: parsed.type }
+    if (!response.ok) response = { code: 'cli-error', error: 'Consolidation failed.', ...response }
+    if (globalDryRun) printDryRun('wallet.consolidateMarket', params, { ...response })
+    else process.stdout.write(`${JSON.stringify(response, null, 2)}\n`)
+    writeConsolidationWarnings(response, { sweep: parsed.all, marketId })
   }
   if (parsed.all) {
-    const balance = await callDaemon<WalletBalanceResult>({ method: 'wallet.balance' })
-    if (!balance.ok) {
-      await printDaemonResult(Promise.resolve(balance))
-      return
-    }
-    const marketIds = uniqueMarketIdsFromWalletBalance(balance.result)
-    for (const marketId of marketIds) {
-      await printConsolidationResponse(
-        await callDaemon<WalletConsolidationResult>({
-          method: 'wallet.consolidateMarket',
-          params: { marketId, type: parsed.type },
-        }),
-        { sweep: true, marketId },
-      )
-    }
+    const bulk = await callDaemon<WalletBulkConsolidationResult>({
+      method: globalDryRun ? 'wallet.consolidateAllPreview' : 'wallet.consolidateAll',
+      params: { type: parsed.type },
+    })
+    if (!bulk.ok || !bulk.result) return printDaemonResult(Promise.resolve(bulk))
+    for (const { marketId, response } of bulk.result) print(marketId, response)
     return
   }
-  await printConsolidationResponse(
-    await callDaemon<WalletConsolidationResult>({
-      method: 'wallet.consolidateMarket',
-      params: { marketId: parsed.marketId, type: parsed.type },
-    }),
-    { sweep: false, marketId: parsed.marketId },
-  )
+  const response = await callDaemon<ConsolidationResult>({
+    method: globalDryRun ? 'wallet.consolidatePreview' : 'wallet.consolidateMarket',
+    params: { marketId: parsed.marketId, type: parsed.type },
+  })
+  print(parsed.marketId, response)
 }
 
 function registerOrderCommand(program: Command): void {
@@ -2618,39 +2862,25 @@ function registerOrderCommand(program: Command): void {
     .action(async (options: OrderPreviewOptions, command: Command) => {
       const input = orderPreviewInput(options, command.args)
       const client = directEngineClient()
-      if (input.price !== undefined) {
-        const request: PreviewFokOrderRequest = { ...input, price: input.price }
-        await printPublicEngineResult(
-          () => client.previewFokOrder(request),
-          (preview) => ({
-            request,
-            preview,
-          }),
-        )
-        return
-      }
+      await printPublicEngineResult(async () => {
+        const { faceAmountSubunits, ...route } = input
+        let capacity =
+          input.price === undefined ? await client.previewFokOrderCapacity(route) : null
+        const price = input.price ?? capacity?.effectiveLimitPrice
+        if (price == null) return { request: input, capacity, preview: null }
 
-      await printPublicEngineResult(
-        () =>
-          client.previewFokOrderCapacity({
-            marketId: input.marketId,
-            side: input.side,
-            tokenSide: input.tokenSide,
-          }),
-        async (capacity) => {
-          if (capacity.status !== 'ready' || capacity.effectiveLimitPrice === null) {
-            return { request: input, capacity, preview: null }
+        const request =
+          input.price === undefined ? { ...route, price, faceAmountSubunits } : { ...input, price }
+        const preview = await client.previewFokOrder(request)
+        if (preview.reason === 'insufficient_liquidity' && preview.previewRevision !== null) {
+          // A failed optional depth read must preserve the original preview.
+          capacity ??= await client.previewFokOrderCapacity(route).catch(() => null)
+          if (fokMinimumHintShares(request, preview, capacity) !== null) {
+            process.stderr.write('This order may be below a maker’s minimum. Try more shares.\n')
           }
-          const request: PreviewFokOrderRequest = {
-            marketId: input.marketId,
-            side: input.side,
-            tokenSide: input.tokenSide,
-            price: capacity.effectiveLimitPrice,
-            faceAmountSubunits: input.faceAmountSubunits,
-          }
-          return { request, preview: await client.previewFokOrder(request) }
-        },
-      )
+        }
+        return { request, preview }
+      })
     })
 
   order
@@ -2717,6 +2947,7 @@ function registerOrderCommand(program: Command): void {
 
   order
     .command('submit')
+    .allowExcessArguments(false)
     .description('Submit a buy or sell order to the matching engine.')
     .option('--market <id>', 'Market id')
     .option('--outcome <id>', 'Outcome id')
@@ -2757,24 +2988,35 @@ function registerOrderCommand(program: Command): void {
     )
     .option('--comment <content>', 'Optional order comment content')
     .option('--market-url <url>', 'Market URL to include with the optional order comment')
+    .option('--no-nostr-note', 'Send the comment as a plain comment, with no super chat note')
+    .option(
+      '--note-language <language>',
+      'Language of the super chat note: en or ja (default: en)',
+      parseNoteLanguage,
+    )
+    .addHelpText(
+      'after',
+      '\nSuper chat note: with --comment and --market-url, the daemon also signs the comment as a public Nostr note ("I bet ...") and its deletion request. The engine posts the note to its relays after the first confirmed fill. The daemon sends a plain comment when the engine does not publish notes, or when the note is not possible. The result field nostrNote gives the note ID, or the reason for a plain comment. --no-nostr-note or `config set --trade-notes off` sends a plain comment. With --dry-run and the --fee-consent-file of this order, the output field nostrNote gives the note content. Without that file, it gives the reason and no content, because the note states the accepted payment.',
+    )
     .addHelpText(
       'after',
       '\nThe daemon sends one order request that carries the settlement capability. While you wait, it sends the same request again only when the engine answers that the order book changed or quotes are updating; it stops after 60 seconds or 30 attempts. If the answer is lost, recovery only reads the order and never sends it again. Reserved funds return after the authorization expires.\n\nExample:\n  bitcaster-cli order submit --market cond-YES --outcome YES --side Buy --price 420 --amount-msat 1000 --fee-consent-file fees.json\n  bitcaster-cli --dry-run order submit --market cond-YES --outcome YES --side Buy --amount-msat 1000',
     )
     .action(async (options: OrderSubmitOptions, command: Command) => {
       const draft = orderDraftParams(options, command.args)
+      const comment = orderSubmitComment(options)
+      const nostrNote = orderSubmitNote(options, comment)
+      const commentParams = {
+        ...(comment === undefined ? {} : { comment }),
+        ...(nostrNote === undefined ? {} : { nostrNote }),
+      }
       if (globalDryRun) {
-        printDryRun('order.submit', draft)
+        await printOrderSubmitDryRun({ ...draft, ...commentParams }, options.feeConsentFile)
         return
       }
       const consentPath = requiredArg(options.feeConsentFile, 'fee-consent-file')
       const feeConsent = await readOrderFeeConsentFile(consentPath)
-      const comment = orderSubmitComment(options)
-      const params: SubmitOrderParams = {
-        ...draft,
-        feeConsent,
-        ...(comment === undefined ? {} : { comment }),
-      }
+      const params: SubmitOrderParams = { ...draft, feeConsent, ...commentParams }
       const controller = new AbortController()
       const cancel = () => controller.abort()
       process.once('SIGINT', cancel)
@@ -2794,11 +3036,15 @@ function registerOrderCommand(program: Command): void {
           ),
         )
       } catch (error) {
-        if (!controller.signal.aborted) throw error
-        process.stderr.write(
-          'Stopped waiting. The original order and reserved funds stay with recovery, which reads the order and never sends it again; it appears in `order list` once found.\n',
+        if (error instanceof CommanderError || !controller.signal.aborted) throw error
+        printFailure(
+          {
+            code: ORDER_SUBMISSION_UNCERTAIN_CODE,
+            error:
+              'Stopped waiting. The original order and reserved funds stay with recovery, which reads the order and never sends it again; it appears in `order list` once found.',
+          },
+          130,
         )
-        process.exitCode = 130
       } finally {
         process.removeListener('SIGINT', cancel)
         process.removeListener('SIGTERM', cancel)
@@ -2865,6 +3111,7 @@ function registerOrderCommand(program: Command): void {
 
   order
     .command('cancel <marketId> <orderId>')
+    .allowExcessArguments(false)
     .description('Cancel an open order.')
     .addHelpText('after', '\nExample:\n  bitcaster-cli order cancel <market-id> <order-id>')
     .action(async (marketId: string, orderId: string) => {
@@ -2891,6 +3138,7 @@ function registerOrderCommand(program: Command): void {
 
   order
     .command('retry <operationId>')
+    .allowExcessArguments(false)
     .description(
       'Send one more recovery check for an order operation whose automatic retries stopped.',
     )
@@ -3030,6 +3278,7 @@ async function waitForOrderStatus(
         { signal },
       )
     } catch (error) {
+      if (error instanceof CommanderError) throw error
       if (signal.aborted || performance.now() >= deadline) break
       throw error
     }
@@ -3075,7 +3324,10 @@ function printOrderWaitResult(
       {
         ok: !timedOut,
         ...(timedOut
-          ? { error: 'order wait timed out before terminal engine status was observed' }
+          ? {
+              code: 'cli-error',
+              error: 'order wait timed out before terminal engine status was observed',
+            }
           : {}),
         result: {
           marketId,
@@ -3127,6 +3379,9 @@ interface OrderSubmitOptions extends OrderDraftOptions {
   feeConsentFile?: string
   comment?: string
   marketUrl?: string
+  /** False with --no-nostr-note. */
+  nostrNote: boolean
+  noteLanguage?: TradeNoteLanguage
 }
 
 function orderDraftParams(options: OrderDraftOptions, positionals: string[]): OrderDraftParams {
@@ -3174,146 +3429,94 @@ function orderSubmitComment(
   return { content: options.comment, marketUrl: options.marketUrl }
 }
 
+/** A note request goes with a comment, unless this order or the config turns notes off. */
+function orderSubmitNote(
+  options: OrderSubmitOptions,
+  comment: SubmitOrderParams['comment'],
+): SubmitOrderParams['nostrNote'] {
+  if (options.noteLanguage !== undefined && comment === undefined) {
+    throwUsage('--note-language needs --comment and --market-url')
+  }
+  if (options.noteLanguage !== undefined && !options.nostrNote) {
+    throwUsage('Specify --note-language or --no-nostr-note, not both.')
+  }
+  if (comment === undefined || !options.nostrNote) return undefined
+  const setting = requireSettings().tradeNotes.value
+  switch (setting) {
+    case 'on':
+      return { language: options.noteLanguage ?? 'en' }
+    case 'off':
+      return undefined
+    default:
+      throw new Error(`unknown tradeNotes setting: ${String(setting satisfies never)}`)
+  }
+}
+
+type OrderSubmitDryRunParams = OrderDraftParams & Pick<SubmitOrderParams, 'comment' | 'nostrNote'>
+
+/** A dry run with a note request reads the public policy and title, and prints the note content. */
+async function printOrderSubmitDryRun(
+  params: OrderSubmitDryRunParams,
+  feeConsentFile: string | undefined,
+): Promise<void> {
+  if (params.comment === undefined || params.nostrNote === undefined) {
+    printDryRun('order.submit', params)
+    return
+  }
+  printDryRun('order.submit', params, {
+    nostrNote: await previewOrderNote(params, params.comment, params.nostrNote, feeConsentFile),
+  })
+}
+
+/**
+ * The note states the accepted preview payment, so only the fee consent of
+ * this order gives the content. Without it, the preview reads nothing and
+ * gives a CLI reason.
+ */
+async function previewOrderNote(
+  draft: OrderDraftParams,
+  comment: NonNullable<SubmitOrderParams['comment']>,
+  nostrNote: NonNullable<SubmitOrderParams['nostrNote']>,
+  feeConsentFile: string | undefined,
+): Promise<
+  | { content: string }
+  | {
+      content: null
+      reason: TradeNoteSkipReason | 'fee-consent-file-needed' | 'fee-consent-mismatch'
+    }
+> {
+  if (feeConsentFile === undefined) return { content: null, reason: 'fee-consent-file-needed' }
+  const { request } = await readOrderFeeConsentFile(feeConsentFile)
+  if (
+    request.marketId !== draft.marketId ||
+    request.outcomeId !== draft.outcomeId ||
+    request.tokenSide !== (draft.tokenSide ?? 'Outcome') ||
+    request.side !== draft.side
+  ) {
+    return { content: null, reason: 'fee-consent-mismatch' }
+  }
+  const plan = await planTradeNote(directEngineClient(), {
+    language: nostrNote.language,
+    conditionId: conditionIdFromMarketId(request.marketId),
+    marketUrl: comment.marketUrl,
+    comment: comment.content,
+    side: request.side,
+    outcomeId: request.outcomeId,
+    tokenSide: request.tokenSide,
+    maxQuotePaymentSubunits: request.maxQuotePaymentSubunits,
+    minQuotePaymentSubunits: request.minQuotePaymentSubunits,
+  })
+  return plan.kind === 'note' ? { content: plan.content } : { content: null, reason: plan.reason }
+}
+
+function parseNoteLanguage(value: string): TradeNoteLanguage {
+  if (isTradeNoteLanguage(value)) return value
+  throwUsage('The note language must be en or ja')
+}
+
 function requiredParsedOption<T>(value: T | undefined, name: string): T {
   if (value !== undefined) return value
   throwUsage(`Missing ${name}`)
-}
-
-function registerDaemonCommand(program: Command): void {
-  const daemon = program
-    .command('daemon')
-    .description('Initialize, configure, and inspect the local daemon.')
-    .addHelpText('after', '\nExamples:\n  bitcaster-cli daemon init\n  bitcaster-cli daemon status')
-
-  daemon
-    .command('status')
-    .description('Show daemon health and runtime status.')
-    .addHelpText('after', '\nExample:\n  bitcaster-cli daemon status')
-    .action(async () => {
-      await printDaemonResult(callDaemon({ method: 'daemon.status' }))
-    })
-
-  daemon
-    .command('config')
-    .description('Write setting options to config.json, like config set.')
-    .addHelpText('after', configSetHelp())
-    .addHelpText(
-      'after',
-      '\nExample:\n  bitcaster-cli daemon config --engine-url <url> --mint-url <url>',
-    )
-    .action(async () => {
-      await setCliConfig('daemon config', {})
-    })
-
-  daemon
-    .command('stop')
-    .description('Stop the CLI-spawned daemon if it is running.')
-    .addHelpText('after', '\nExample:\n  bitcaster-cli daemon stop')
-    .action(async () => {
-      const result = await stopDaemon()
-      process.stdout.write(`${result.message}\n`)
-    })
-
-  daemon
-    .command('restart')
-    .description('Restart the CLI-spawned daemon and wait for health.')
-    .addHelpText('after', '\nExample:\n  bitcaster-cli daemon restart')
-    .action(async () => {
-      await restartDaemon()
-      process.stdout.write('daemon restarted\n')
-    })
-
-  daemon
-    .command('logs')
-    .description('Print recent daemon log lines.')
-    .option(
-      '--lines <n>',
-      'Number of log lines to print',
-      parseNonNegativeIntegerOption('lines'),
-      50,
-    )
-    .addHelpText('after', '\nExample:\n  bitcaster-cli daemon logs --lines 100')
-    .action(async (options: { lines: number }) => {
-      await printDaemonLogs(options.lines)
-    })
-
-  daemon
-    .command('init')
-    .description('Initialize daemon profile, wallet seed, Nostr key, and endpoints.')
-    .option('--wallet-seed-hex-file <path>', 'File containing wallet seed hex')
-    .option('--nostr-secret-key-hex-file <path>', 'File containing Nostr secret key hex')
-    .addHelpText('after', '\nExample:\n  bitcaster-cli daemon init')
-    .action(async (options: { walletSeedHexFile?: string; nostrSecretKeyHexFile?: string }) => {
-      // Report a socket path over the Unix limit here, not as the failed daemon command.
-      daemonSocketPath()
-      const passthrough = ['init']
-      pushOption(passthrough, '--wallet-seed-hex-file', options.walletSeedHexFile)
-      pushOption(passthrough, '--nostr-secret-key-hex-file', options.nostrSecretKeyHexFile)
-      await runDaemonCommand(passthrough)
-      process.stdout.write(`Config: ${configFilePath()}\n`)
-    })
-}
-
-function registerConfigCommand(program: Command): void {
-  const config = program
-    .command('config')
-    .description('Inspect and update CLI configuration.')
-    .addHelpText(
-      'after',
-      `
-Examples:
-  bitcaster-cli config set --engine-url <url>
-  bitcaster-cli config set --mint-url <url>
-  bitcaster-cli config set --asset-monitoring disabled`,
-    )
-
-  config
-    .command('get [key]')
-    .description(
-      'Print the effective value of one setting and its source (default, file, environment, or option), or of all settings.',
-    )
-    .addHelpText('after', '\nExample:\n  bitcaster-cli config get engineUrl')
-    .action((key?: string) => {
-      printConfigValue(key)
-    })
-
-  config
-    .command('set')
-    .description('Write setting options to config.json and restart a daemon that the CLI started.')
-    .option('--asset-monitoring <enabled|disabled>', 'Asset monitoring. Disabled is privacy mode.')
-    .addHelpText('after', configSetHelp())
-    .addHelpText('after', '\nExample:\n  bitcaster-cli config set --engine-url <url>')
-    .action(async (options: { assetMonitoring?: string }) => {
-      await setCliConfig('config set', options)
-    })
-
-  config
-    .command('path')
-    .description('Print the CLI config file path.')
-    .addHelpText('after', '\nExample:\n  bitcaster-cli config path')
-    .action(() => {
-      process.stdout.write(`${configFilePath()}\n`)
-    })
-
-  config
-    .command('list')
-    .description('List the effective value and the source of each setting as JSON.')
-    .addHelpText('after', '\nExample:\n  bitcaster-cli config list')
-    .action(() => {
-      printConfigValue(undefined)
-    })
-}
-
-function configSetHelp(): string {
-  const rows = NATIVE_SETTING_KEYS.map(
-    (key) =>
-      `  ${key.padEnd(38)} ${nativeSettingOptionFlag(key)}, ${nativeSettingEnvironmentVariable(key)}`,
-  )
-  return `
-Settings (each is also a global option and an environment variable):
-${rows.join('\n')}
-This command writes only config.json. An environment variable or an option
-of another command replaces the file value for that command.`
 }
 
 function printConfigValue(key: string | undefined): void {
@@ -3390,17 +3593,12 @@ function parseAssetMonitoringOption(value: string | undefined): boolean | undefi
   throwUsage('asset monitoring must be enabled or disabled')
 }
 
+type ConsolidationResult = WalletConsolidationResult | { status: 'planned' }
+
 interface ConsolidateArgs {
   all: boolean
   marketId: string
   type: 't1' | 't2' | 't3'
-}
-
-interface WalletBalanceResult {
-  outcomePositions?: Array<{
-    conditionId?: string
-    outcomeSetId?: string
-  }>
 }
 
 function parseConsolidationStrategy(value: string): 't1' | 't2' | 't3' {
@@ -3416,12 +3614,12 @@ function parseConsolidationStrategy(value: string): 't1' | 't2' | 't3' {
   throwUsage(`Invalid consolidation strategy: ${value}`)
 }
 
-async function printConsolidationResponse(
-  response: DaemonResponse<WalletConsolidationResult>,
+function writeConsolidationWarnings(
+  response: DaemonResponse<ConsolidationResult>,
   options: { sweep: boolean; marketId: string },
-): Promise<void> {
+): void {
+  writeDaemonWarnings(response)
   if (response.ok) {
-    process.stdout.write(`${JSON.stringify(response, null, 2)}\n`)
     if (response.result?.status === 'skipped') {
       process.stderr.write(
         `Warning: skipped ${options.marketId}: ${response.result.reason ?? 'no matching consolidation'}\n`,
@@ -3445,15 +3643,6 @@ async function printConsolidationResponse(
   process.exitCode = 1
 }
 
-function uniqueMarketIdsFromWalletBalance(balance: WalletBalanceResult | undefined): string[] {
-  const marketIds = new Set<string>()
-  for (const position of balance?.outcomePositions ?? []) {
-    if (!position.conditionId || !position.outcomeSetId) continue
-    marketIds.add(`${position.conditionId}-${position.outcomeSetId}`)
-  }
-  return [...marketIds].sort()
-}
-
 async function printDirectEngineResultOrDaemon<T>(
   engineCall: () => Promise<unknown>,
   daemonCall: () => Promise<T>,
@@ -3466,13 +3655,10 @@ async function printDirectEngineResultOrDaemon<T>(
     const result = await engineCall()
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
   } catch (err) {
-    if (isEngineHttpError(err)) {
-      printEngineHttpFailure(err)
-      return
-    }
-    if (!isNetworkFailure(err) && !isTimeoutFailure(err)) throw err
+    const cause = err instanceof EngineFetchError ? err.cause : err
+    if (!isNetworkFailure(cause) && !isTimeoutFailure(cause)) throw err
     process.stderr.write(
-      `Warning: engine read failed at ${globalEngineUrl}: ${errorMessage(err)}; falling back to daemon\n`,
+      `Warning: engine read failed at ${globalEngineUrl}: ${errorMessage(cause)}; falling back to daemon\n`,
     )
     await printDaemonResult(daemonCall())
   }
@@ -3482,20 +3668,9 @@ async function printPublicEngineResult<T>(
   engineCall: () => Promise<T>,
   toOutput: (result: T) => unknown | Promise<unknown> = (result) => result,
 ): Promise<void> {
-  try {
-    const result = await engineCall()
-    process.stdout.write(`${JSON.stringify(await toOutput(result), null, 2)}\n`)
-  } catch (err) {
-    if (!isEngineHttpError(err)) throw err
-    printEngineHttpFailure(err)
-  }
-}
-
-function printEngineHttpFailure(error: EngineClientError): void {
-  process.stdout.write(
-    `${JSON.stringify({ ok: false, error: engineHttpErrorMessage(error) }, null, 2)}\n`,
-  )
-  process.exitCode = 1
+  const result = await toOutput(await engineCall())
+  if (isDaemonFailure(result)) return printFailure(result)
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
 }
 
 async function fetchMarketListFromEngine(params: {
@@ -3526,6 +3701,17 @@ async function fetchOrderBookFromEngine(marketId: string): Promise<unknown> {
   return directEngineClient().getOrderBook(marketId)
 }
 
+/** An engine client that signs with the selected signer, after the engine URL checks. */
+async function signedEngineClient(purpose: string): Promise<BitcasterEngineClient> {
+  if (globalEngineUrl === undefined)
+    throwUsage(
+      `${purpose} requires an engine URL. Run bitcaster-cli config set --engine-url <url>.`,
+    )
+  await ensureTrustedAuthedEngineUrl(purpose)
+  const { selectedSignerAuthorization } = await import('@bitcaster-market/daemon/nativeMarketChat')
+  return directEngineClient(await selectedSignerAuthorization())
+}
+
 function directEngineClient(
   authorization?: EngineClientOptions['authorization'],
 ): BitcasterEngineClient {
@@ -3537,6 +3723,9 @@ function directEngineClient(
       fetch(input, {
         ...init,
         signal: init?.signal ?? AbortSignal.timeout(DIRECT_ENGINE_READ_TIMEOUT_MS),
+      }).catch((cause) => {
+        if (isTimeoutFailure(cause)) throw cause
+        throw new EngineFetchError('Engine request failed', { cause })
       }),
   })
 }
@@ -3742,7 +3931,8 @@ async function readWalletPaymentQuoteFile(path: string): Promise<WalletPaymentQu
     if (
       !isPlainRecord(envelope) ||
       envelope.ok !== true ||
-      !isWalletPaymentQuote(envelope.result)
+      !isWalletPaymentQuote(envelope.result) ||
+      envelope.result.method !== 'bolt11'
     ) {
       throw new Error('invalid wallet payment quote envelope')
     }
@@ -3902,11 +4092,9 @@ function errorMessage(value: unknown): string {
 
 async function printDaemonResult<T>(promise: Promise<T>): Promise<void> {
   const result = await promise
-  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
   writeDaemonWarnings(result)
-  if (isDaemonFailure(result)) {
-    process.exitCode = 1
-  }
+  if (isDaemonFailure(result)) return printFailure(result)
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
 }
 
 /** The JSON on stdout keeps each warning. A person reads one line for each on stderr. */
@@ -3932,11 +4120,6 @@ function daemonWarningText(warning: DaemonWarning): string {
 
 function assertNeverDaemonWarning(code: never): never {
   throw new Error(`Unknown daemon warning: ${String(code)}`)
-}
-
-function printDaemonNotReachable(error: DaemonNotReachableError): void {
-  process.stderr.write(`${JSON.stringify({ ok: false, error: error.message, hint: error.hint })}\n`)
-  process.exitCode = 1
 }
 
 async function printDaemonLogs(lines: number): Promise<void> {
@@ -4315,17 +4498,11 @@ function commanderExitCode(error: CommanderError): number {
 }
 
 function throwValidation(message: string): never {
-  process.stderr.write(`${message}\n`)
-  process.exit(3)
+  throw new CommanderError(3, 'cli.input', message)
 }
 
 function throwUsage(message: string): never {
-  process.stderr.write(`${message}\n`)
-  process.exit(2)
-}
-
-function pushOption(args: string[], flag: string, value: string | undefined): void {
-  if (value !== undefined) args.push(flag, value)
+  throw new CommanderError(2, 'cli.input', message)
 }
 
 async function runDaemonCommand(args: string[]): Promise<void> {
@@ -4340,7 +4517,16 @@ async function runDaemonCommand(args: string[]): Promise<void> {
   } catch (error) {
     // A failed command can still print its report, such as the failed markets of a recovery.
     const stdout = (error as { stdout?: unknown }).stdout
-    if (typeof stdout === 'string') process.stdout.write(stdout)
+    if (typeof stdout === 'string' && stdout.trim()) {
+      let report: unknown
+      try {
+        report = JSON.parse(stdout)
+      } catch {
+        // Plain text belongs on stderr.
+      }
+      if (!isPlainRecord(report)) process.stderr.write(stdout)
+      throw new DaemonCommandFailure('Daemon command failed', { cause: report })
+    }
     throw error
   }
   process.stdout.write(result.stdout)

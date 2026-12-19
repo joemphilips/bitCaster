@@ -70,6 +70,7 @@ import {
   type PreviewFokOrderRequest,
   type PreviewFokOrderResponse,
 } from './fokOrderPreview.ts'
+import type { NostrNoteDeletion, NostrTradeNote, TradeNotePolicyResponse } from './tradeNote.ts'
 import {
   decodeMarketChatMessage,
   decodeMarketChatRoomResponse,
@@ -78,6 +79,25 @@ import {
   type MarketChatMessage,
   type MarketChatRoomResponse,
 } from './marketChat.ts'
+import {
+  ACCOUNT_DATA_ERROR_RESPONSE_BYTES_MAX,
+  ACCOUNT_DATA_RESPONSE_BYTES_MAX,
+  decodeAccountBookmarks,
+  decodeAccountFollowerCount,
+  decodeAccountFollows,
+  decodeAccountNotices,
+  decodeAccountSettings,
+  decodePushRegistration,
+  decodePushRegistrations,
+  decodeVapidPublicKey,
+  isAccountConditionId,
+  PUSH_REGISTRATION_REFUSAL_CODES,
+  type AccountNotice,
+  type AccountSettingName,
+  type AccountSettings,
+  type PushRegistration,
+  type PushRegistrationRequest,
+} from './accountData.ts'
 
 export type EngineFetch = typeof fetch
 export const SETTLEMENT_CAPABILITY_RESULT_RESPONSE_BYTES_MAX = 384 * 1_024
@@ -87,6 +107,8 @@ export const CONDITION_ATTESTATION_RESPONSE_BYTES_MAX = 64 * 1_024
 export const DURABLE_RECIPIENT_DELIVERY_RESPONSE_BYTES_MAX = 64 * 1_024
 export const ORDER_SETTLEMENT_FAILURE_RESPONSE_BYTES_MAX = 4 * 1_024
 export const PARTICIPATION_SCORE_HISTORY_RESPONSE_BYTES_MAX = 16 * 1_024
+export const TRADE_NOTE_POLICY_RESPONSE_BYTES_MAX = 8 * 1_024
+const TRADE_NOTE_POLICY_RELAYS_MAX = 8
 /** A room read holds at most 264 messages of about 1.6 KiB each. */
 export const MARKET_CHAT_ROOM_RESPONSE_BYTES_MAX = 1024 * 1024
 const MARKET_CHAT_RESPONSE_BYTES_MAX = 16 * 1_024
@@ -218,11 +240,15 @@ export interface AcknowledgeSettlementCapabilityResultRequest {
  * or writes nothing. The engine no longer accepts the reference form of the
  * old two-step route (amendment of 2026-11-20).
  */
-export interface SubmitOrderRequest {
+export type SubmitOrderRequest = {
   settlementCapabilityAdmission: CreateSettlementCapabilityRequest
-  comment: NostrKind1Event | null
   walletId?: WalletId
-}
+} & SubmitOrderComment
+
+/** A plain comment, or a super chat note that is also the comment of its order. */
+export type SubmitOrderComment =
+  | { comment: NostrKind1Event | null; nostrNote?: never; nostrNoteDeletion?: never }
+  | { comment: null; nostrNote: NostrTradeNote; nostrNoteDeletion: NostrNoteDeletion }
 
 /** One accepted order of the authenticated owner, found by condition and client order id. */
 export interface OrderLookupResponse {
@@ -412,6 +438,7 @@ export interface QueryMarketsParams {
   /** @deprecated Use creatorPubkey; OpenAPI wire name is creator_pubkey. */
   creator?: string
   creatorPubkey?: string
+  oraclePubkey?: NonNullable<operations['queryMarkets']['parameters']['query']>['oracle_pubkey']
   ids?: string[]
   search?: string
   /** @deprecated Use pageSize; OpenAPI wire name is page_size. */
@@ -473,6 +500,7 @@ export class BitcasterEngineClient {
   private readonly authorization?: (request: EngineAuthorizationRequest) => string | Promise<string>
   private readonly settlementResultRequestTimeoutMs: number
   private readonly durableRecipientDeliveryRequestTimeoutMs: number
+  private readonly automaticBookmarks = new Set<Promise<void>>()
 
   constructor(options: EngineClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '')
@@ -592,6 +620,20 @@ export class BitcasterEngineClient {
     return decodeSettlementCapabilityAdmissionPolicy(await response.json())
   }
 
+  /** Anonymous read: whether the server publishes super chat notes, and to which relays. */
+  async getTradeNotePolicy(signal?: AbortSignal): Promise<TradeNotePolicyResponse> {
+    const response = await this.request(
+      '/api/v1/trade-notes/policy',
+      { signal },
+      undefined,
+      false,
+      TRADE_NOTE_POLICY_RESPONSE_BYTES_MAX,
+    )
+    return decodeTradeNotePolicyResponse(
+      await readAllocationBoundedJsonResponse(response, TRADE_NOTE_POLICY_RESPONSE_BYTES_MAX),
+    )
+  }
+
   async getSettlementCapability(
     reference: SettlementCapabilityReference,
   ): Promise<SettlementCapabilityResponse | null> {
@@ -644,13 +686,29 @@ export class BitcasterEngineClient {
     )
   }
 
+  /**
+   * After the engine accepts the order, the client sends the automatic bookmark add of its market in the background
+   * (ADR-059 decision 1). The add never changes the order result and never rejects.
+   */
   async submitOrder(
     marketId: string,
     request: SubmitOrderRequest,
     options: SubmitOrderOptions = {},
   ): Promise<SubmitOrderResponse> {
+    const response = await this.sendOrder(marketId, request, options)
+    this.startAutomaticBookmark(marketId)
+    return response
+  }
+
+  private async sendOrder(
+    marketId: string,
+    request: SubmitOrderRequest,
+    options: SubmitOrderOptions,
+  ): Promise<SubmitOrderResponse> {
     // Capture the complete signed protocol body once. Only HTTP authentication changes.
     const bodyText = JSON.stringify(request)
+    // A plain comment lasts 60 seconds from signing. Reserve five seconds for delivery.
+    const commentDeadlineMs = request.comment ? (request.comment.createdAt + 55) * 1_000 : undefined
     const submit = async (signal?: AbortSignal) => {
       const response = await this.request(
         `/api/v1/${encodePathSegment(marketId)}/orders`,
@@ -663,16 +721,19 @@ export class BitcasterEngineClient {
         bodyText,
         false,
         16 * 1024,
+        commentDeadlineMs,
       )
       return decodeSubmitOrderResponse(
         await readAllocationBoundedJsonResponse(response, SUBMIT_ORDER_RESPONSE_BYTES_MAX),
       )
     }
     if (options.quoteRefreshRetry !== undefined)
-      return runOrderQuoteRefreshRetry(submit, isOrderAdmissionResendableError, {
-        ...options,
-        quoteRefreshRetry: options.quoteRefreshRetry,
-      })
+      return runOrderQuoteRefreshRetry(
+        submit,
+        isOrderAdmissionResendableError,
+        { ...options, quoteRefreshRetry: options.quoteRefreshRetry },
+        commentDeadlineMs,
+      )
     if (options.requestTimeoutMs === undefined) return submit(options.signal)
     const lifetime = createBoundedRequestLifetime(
       options.signal,
@@ -683,6 +744,28 @@ export class BitcasterEngineClient {
     } finally {
       lifetime.dispose()
     }
+  }
+
+  /**
+   * The engine applies the add only while the account setting `autoBookmark` is on. An unsigned client has no account,
+   * so it sends nothing. Each accepted order sends the add, so a removed bookmark comes back at the next accepted order
+   * in its market.
+   */
+  private startAutomaticBookmark(marketId: string): void {
+    // A market ID is `{conditionId}-{outcome}`, and a condition ID is hexadecimal.
+    const conditionId = marketId.slice(0, Math.max(marketId.indexOf('-'), 0))
+    if (this.authorization === undefined || !isAccountConditionId(conditionId)) return
+    const add = this.addAutomaticAccountBookmark(conditionId).catch(() => undefined)
+    this.automaticBookmarks.add(add)
+    void add.finally(() => this.automaticBookmarks.delete(add))
+  }
+
+  /**
+   * Resolves when each automatic bookmark add that started before the call has ended. A process can await it before
+   * it exits. It never rejects.
+   */
+  async automaticBookmarksSettled(): Promise<void> {
+    await Promise.all(this.automaticBookmarks)
   }
 
   /**
@@ -710,7 +793,7 @@ export class BitcasterEngineClient {
       ).catch(() => '')
       const problem = parseEngineProblem(detail)
       if (problem?.code === 'order-not-found') return null
-      throw new EngineClientError(404, detail, problem?.code, problem?.detail)
+      throw new EngineReadHttpError(404, detail, problem?.code, problem?.detail)
     }
     const value = await readAllocationBoundedJsonResponse(response, ORDER_LOOKUP_RESPONSE_BYTES_MAX)
     signal?.throwIfAborted()
@@ -758,9 +841,8 @@ export class BitcasterEngineClient {
       false,
       FOK_PREVIEW_RESPONSE_BYTES_MAX,
     )
-    return decodePreviewFokOrderCapacityResponse(
-      await readAllocationBoundedJsonResponse(response, FOK_PREVIEW_RESPONSE_BYTES_MAX),
-      canonicalRequest,
+    return decodeEngineResponse(response, FOK_PREVIEW_RESPONSE_BYTES_MAX, (body) =>
+      decodePreviewFokOrderCapacityResponse(body, canonicalRequest),
     )
   }
 
@@ -864,7 +946,7 @@ export class BitcasterEngineClient {
       } finally {
         lifetime.dispose()
       }
-      await waitForOrderBookRetry(signal)
+      await waitForReadRetry(2_000, signal)
     }
   }
 
@@ -942,11 +1024,13 @@ export class BitcasterEngineClient {
       { method: 'POST', body: bodyText, headers: { 'content-type': 'application/json' }, signal },
       bodyText,
     )
-    const message = decodeMarketChatMessage(
-      await readAllocationBoundedJsonResponse(response, MARKET_CHAT_RESPONSE_BYTES_MAX),
+    const message = await decodeEngineResponse(
+      response,
+      MARKET_CHAT_RESPONSE_BYTES_MAX,
+      decodeMarketChatMessage,
     )
     if (message.clientMessageId !== draft.clientMessageId) {
-      throw new Error('market chat send returned another message')
+      throw new EngineResponseInvalidError('market chat send returned another message')
     }
     return message
   }
@@ -1010,6 +1094,188 @@ export class BitcasterEngineClient {
       `/api/v1/markets/${encodePathSegment(conditionId)}/comments/${encodePathSegment(commentId)}/hide`,
       { method: 'POST', signal },
     )
+  }
+
+  /** The bookmarked condition IDs of the signer, newest first. */
+  async listAccountBookmarks(signal?: AbortSignal): Promise<string[]> {
+    return decodeAccountBookmarks(await this.accountRead('/api/v1/account/bookmarks', signal))
+  }
+
+  /** Add (`true`) or remove (`false`) one bookmark. A change to the current value changes nothing. */
+  async changeAccountBookmark(
+    conditionId: string,
+    bookmarked: boolean,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.accountChange(
+      `/api/v1/account/bookmarks/${encodePathSegment(conditionId)}`,
+      bookmarked ? 'PUT' : 'DELETE',
+      signal,
+    )
+  }
+
+  /**
+   * The automatic add after an accepted order (ADR-059 decision 1). The engine applies it only while the account
+   * setting `autoBookmark` is on. A market that is a bookmark changes nothing.
+   */
+  async addAutomaticAccountBookmark(conditionId: string, signal?: AbortSignal): Promise<void> {
+    await this.accountChange(
+      `/api/v1/account/bookmarks/${encodePathSegment(conditionId)}/automatic`,
+      'PUT',
+      signal,
+    )
+  }
+
+  /**
+   * The one-time backfill of the held markets, newest position first. The engine adds them up to the bookmark cap
+   * and records a marker; with the marker present or the setting `autoBookmark` off, it adds nothing.
+   */
+  async backfillAccountBookmarks(
+    conditionIds: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.accountChange('/api/v1/account/bookmark-backfill', 'POST', signal, { conditionIds })
+  }
+
+  /** The account subjects that the signer follows, newest first. */
+  async listAccountFollows(signal?: AbortSignal): Promise<string[]> {
+    return decodeAccountFollows(await this.accountRead('/api/v1/account/follows', signal))
+  }
+
+  /** Follow (`true`) or unfollow (`false`) one account subject. */
+  async changeAccountFollow(
+    pubkey: string,
+    following: boolean,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.accountChange(
+      `/api/v1/account/follows/${encodePathSegment(pubkey)}`,
+      following ? 'PUT' : 'DELETE',
+      signal,
+    )
+  }
+
+  async getAccountSettings(signal?: AbortSignal): Promise<AccountSettings> {
+    return decodeAccountSettings(await this.accountRead('/api/v1/account/settings', signal))
+  }
+
+  /** The server refuses a change that is not newer than the last change of the setting (`account-stale-change`). */
+  async changeAccountSetting(
+    setting: AccountSettingName,
+    enabled: boolean,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.accountChange(`/api/v1/account/settings/${setting}`, 'PUT', signal, { enabled })
+  }
+
+  /**
+   * Record the push subscription of this browser. A repeated identical request returns the same registration.
+   * The request values are sensitive account data. Do not log them.
+   */
+  async registerPush(
+    request: PushRegistrationRequest,
+    signal?: AbortSignal,
+  ): Promise<PushRegistration> {
+    const response = await this.pushChange(
+      '/api/v1/account/push-registrations',
+      'POST',
+      signal,
+      request,
+    )
+    return decodePushRegistration(
+      await readAllocationBoundedJsonResponse(response, ACCOUNT_DATA_RESPONSE_BYTES_MAX),
+    )
+  }
+
+  /** The active push registrations of the account, oldest first. */
+  async listPushRegistrations(signal?: AbortSignal): Promise<PushRegistration[]> {
+    return decodePushRegistrations(
+      await this.accountRead('/api/v1/account/push-registrations', signal),
+    )
+  }
+
+  async endPushRegistration(registrationId: string, signal?: AbortSignal): Promise<void> {
+    await this.pushChange(
+      `/api/v1/account/push-registrations/${encodePathSegment(registrationId)}`,
+      'DELETE',
+      signal,
+    )
+  }
+
+  async endAllPushRegistrations(signal?: AbortSignal): Promise<void> {
+    await this.pushChange('/api/v1/account/push-registrations', 'DELETE', signal)
+  }
+
+  /** The notices of the last 30 days for the current bookmarks, follows and settings, newest first. */
+  async getAccountNotices(signal?: AbortSignal): Promise<AccountNotice[]> {
+    return decodeAccountNotices(await this.accountRead('/api/v1/account/notices', signal))
+  }
+
+  /** Public. The number of bitCaster accounts that follow the subject. */
+  async getAccountFollowerCount(pubkey: string, signal?: AbortSignal): Promise<number> {
+    return decodeAccountFollowerCount(
+      await this.accountRead(
+        `/api/v1/accounts/${encodePathSegment(pubkey)}/follower-count`,
+        signal,
+      ),
+      pubkey,
+    )
+  }
+
+  /** Public. Null when the server has no VAPID key and sends no push. */
+  async getVapidPublicKey(signal?: AbortSignal): Promise<string | null> {
+    try {
+      return decodeVapidPublicKey(
+        await this.accountRead('/api/v1/web-push/vapid-public-key', signal),
+      )
+    } catch (error) {
+      if (error instanceof EngineClientError && error.code === 'web-push-unavailable') return null
+      throw error
+    }
+  }
+
+  private async accountRead(path: string, signal?: AbortSignal): Promise<unknown> {
+    const response = await this.request(
+      path,
+      { signal },
+      undefined,
+      false,
+      ACCOUNT_DATA_ERROR_RESPONSE_BYTES_MAX,
+    )
+    return readAllocationBoundedJsonResponse(response, ACCOUNT_DATA_RESPONSE_BYTES_MAX)
+  }
+
+  private async accountChange(
+    path: string,
+    method: 'PUT' | 'POST' | 'DELETE',
+    signal?: AbortSignal,
+    body?: unknown,
+  ): Promise<Response> {
+    const bodyText = body === undefined ? undefined : JSON.stringify(body)
+    const init: RequestInit =
+      bodyText === undefined
+        ? { method, signal }
+        : { method, signal, body: bodyText, headers: { 'content-type': 'application/json' } }
+    return this.request(path, init, bodyText, false, ACCOUNT_DATA_ERROR_RESPONSE_BYTES_MAX)
+  }
+
+  /**
+   * A refusal can echo the subscription, so the error keeps only the status, a known code and the retry time. It
+   * keeps no response text.
+   */
+  private async pushChange(
+    path: string,
+    method: 'POST' | 'DELETE',
+    signal?: AbortSignal,
+    body?: PushRegistrationRequest,
+  ): Promise<Response> {
+    try {
+      return await this.accountChange(path, method, signal, body)
+    } catch (error) {
+      if (!(error instanceof EngineClientError)) throw error
+      const code = PUSH_REGISTRATION_REFUSAL_CODES.has(error.code ?? '') ? error.code : undefined
+      throw new EngineClientError(error.status, '', code, undefined, error.retryAfterSeconds)
+    }
   }
 
   async getParticipationScore(): Promise<ParticipationScoreResponse> {
@@ -1153,11 +1419,15 @@ export class BitcasterEngineClient {
     bodyText?: string,
     allowNotFound = false,
     errorResponseBytesMax?: number,
+    sendBeforeMs?: number,
   ): Promise<Response> {
     init.signal?.throwIfAborted()
     const url = `${this.baseUrl}${path}`
     const headers = await this.authorizedHeaders(url, init, bodyText)
     init.signal?.throwIfAborted()
+    // Signing can finish after the deadline, before the timeout callback runs.
+    if (sendBeforeMs !== undefined && Date.now() >= sendBeforeMs)
+      throw new Error('Order request timed out')
     const response = await this.fetchImpl(url, { ...init, headers })
     if (init.signal?.aborted) {
       await response.body?.cancel().catch(() => {})
@@ -1169,7 +1439,8 @@ export class BitcasterEngineClient {
           ? await response.text().catch(() => '')
           : await readAllocationBoundedTextResponse(response, errorResponseBytesMax).catch(() => '')
       const problem = parseEngineProblem(detail)
-      throw new EngineClientError(
+      const HttpError = engineHttpErrorClass(init)
+      throw new HttpError(
         response.status,
         detail,
         problem?.code,
@@ -1222,7 +1493,7 @@ export class BitcasterEngineClient {
         await response.body?.cancel().catch(() => {})
         return null
       }
-      if (!response.ok) throw await boundedSettlementResultError(response)
+      if (!response.ok) throw await boundedSettlementResultError(response, init)
       try {
         return await readSettlementCapabilityResultResponse(response)
       } catch (error) {
@@ -1278,7 +1549,11 @@ export class BitcasterEngineClient {
       }
       if (!response.ok && !(allowNotFound && response.status === 404)) {
         await response.body?.cancel().catch(() => undefined)
-        throw new Error(`durable recipient delivery request failed: HTTP ${response.status}`)
+        const message = `durable recipient delivery request failed: HTTP ${response.status}`
+        if ((init.method ?? 'GET') === 'GET') {
+          throw EngineReadHttpError.withoutDetail(response.status, message)
+        }
+        throw new Error(message)
       }
       if (allowNotFound && response.status === 404) {
         await response.body?.cancel().catch(() => undefined)
@@ -1898,18 +2173,55 @@ function decodeMatchPath(value: unknown, error: string): MatchPath {
   return value as MatchPath
 }
 
+/**
+ * The class of a public order status for the client wallet checks.
+ * `active`: the engine can still match or settle the order, so a refund waits.
+ * `settling`: the order filled, and its settlement result can still arrive.
+ * `ended-without-fill`: no settlement result can arrive.
+ */
+export type PublicOrderStatusClass = 'active' | 'settling' | 'ended-without-fill'
+
+// The only list of order statuses. A new generated value is a compile error here.
+const ORDER_STATUS_CLASSES: Readonly<Record<OrderLifecycleStatus, PublicOrderStatusClass>> = {
+  resting: 'active',
+  matched: 'active',
+  partially_filled: 'active',
+  filled: 'settling',
+  cancelled: 'ended-without-fill',
+  expired: 'ended-without-fill',
+  evicted_capacity: 'ended-without-fill',
+  rejected_capacity: 'ended-without-fill',
+  failed: 'ended-without-fill',
+}
+
+/** Refuses a value outside the contract, so no check gives it a meaning. */
+export function classifyPublicOrderStatus(status: OrderLifecycleStatus): PublicOrderStatusClass {
+  requireOrderStatus(status)
+  return ORDER_STATUS_CLASSES[status]
+}
+
+/** An active order can still match, and an ended order with a live group can still settle. */
+export function publicOrderBlocksRefund(
+  order: Pick<OrderStatusResponse, 'status' | 'activeSettlementGroup'>,
+): boolean {
+  const statusClass = classifyPublicOrderStatus(order.status)
+  return (
+    statusClass === 'active' || (statusClass !== 'settling' && order.activeSettlementGroup !== null)
+  )
+}
+
+/** Whether the engine can still give a settlement result for the order. */
+export function publicOrderCanStillSettle(
+  order: Pick<OrderStatusResponse, 'status' | 'activeSettlementGroup'>,
+): boolean {
+  return (
+    order.activeSettlementGroup !== null ||
+    classifyPublicOrderStatus(order.status) !== 'ended-without-fill'
+  )
+}
+
 function requireOrderStatus(value: unknown): asserts value is OrderLifecycleStatus {
-  if (
-    value !== 'resting' &&
-    value !== 'matched' &&
-    value !== 'partially_filled' &&
-    value !== 'filled' &&
-    value !== 'cancelled' &&
-    value !== 'expired' &&
-    value !== 'evicted_capacity' &&
-    value !== 'rejected_capacity' &&
-    value !== 'failed'
-  ) {
+  if (typeof value !== 'string' || !Object.hasOwn(ORDER_STATUS_CLASSES, value)) {
     throw new Error('order response status is invalid')
   }
 }
@@ -2012,7 +2324,10 @@ function requireIsoEngineTime(value: unknown, name: string): asserts value is st
   }
 }
 
-async function boundedSettlementResultError(response: Response): Promise<EngineClientError> {
+async function boundedSettlementResultError(
+  response: Response,
+  init: RequestInit,
+): Promise<EngineClientError> {
   let detail = ''
   try {
     detail = await readAllocationBoundedTextResponse(
@@ -2023,7 +2338,8 @@ async function boundedSettlementResultError(response: Response): Promise<EngineC
     detail = ''
   }
   const problem = parseEngineProblem(detail)
-  return new EngineClientError(response.status, detail, problem?.code, problem?.detail)
+  const HttpError = engineHttpErrorClass(init)
+  return new HttpError(response.status, detail, problem?.code, problem?.detail)
 }
 
 function createBoundedRequestLifetime(
@@ -2044,7 +2360,48 @@ function createBoundedRequestLifetime(
   }
 }
 
-function waitForOrderBookRetry(signal?: AbortSignal): Promise<void> {
+// Two permits, then one every 15 s, leave room for another client of the same caller.
+const portfolioIntervalMs = 15_000
+
+/** Share one budget across Portfolio and history reads for a tab or wallet watch. */
+export class PortfolioReadBudget {
+  private nextReadAtMs = 0
+  private refusedUntilMs = 0
+
+  async read<T>(send: () => Promise<T>, signal: AbortSignal, onWait?: () => void, manual = false) {
+    let retries = 0
+    for (;;) {
+      signal.throwIfAborted()
+      const now = performance.now()
+      const permit = manual && !retries ? now : this.nextReadAtMs - portfolioIntervalMs
+      const delay = Math.max(permit, this.refusedUntilMs) - now
+      if (delay > 0) {
+        onWait?.()
+        await waitForReadRetry(Math.min(Math.ceil(delay), 60_000), signal)
+        continue // Another reader can spend the permit while this one waits.
+      }
+      this.nextReadAtMs = Math.min(
+        Math.max(now, this.nextReadAtMs) + portfolioIntervalMs,
+        now + 2 * portfolioIntervalMs,
+      )
+      try {
+        return await send()
+      } catch (error) {
+        if (!(error instanceof EngineClientError) || error.status !== 429) throw error
+        // Jitter the fallback by ±25%. Bound the server delay after jitter.
+        const seconds = error.retryAfterSeconds
+        const backoff =
+          seconds === undefined
+            ? 5_000 * 2 ** retries * (0.75 + Math.random() * 0.5)
+            : Math.min(60_000, seconds * 1_000 * (1 + Math.random() * 0.25))
+        this.refusedUntilMs = Math.max(this.refusedUntilMs, performance.now() + Math.round(backoff))
+        if (++retries > 4) throw error
+      }
+    }
+  }
+}
+
+function waitForReadRetry(delayMs: number, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted()
   return new Promise((resolve, reject) => {
     const onAbort = () => {
@@ -2054,9 +2411,27 @@ function waitForOrderBookRetry(signal?: AbortSignal): Promise<void> {
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort)
       resolve()
-    }, 2_000)
+    }, delayMs)
     signal?.addEventListener('abort', onAbort, { once: true })
   })
+}
+
+function decodeTradeNotePolicyResponse(value: unknown): TradeNotePolicyResponse {
+  const record = value as Record<string, unknown>
+  const relays = record?.relays
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    Object.keys(record).sort().join() !== 'enabled,relays' ||
+    typeof record.enabled !== 'boolean' ||
+    !Array.isArray(relays) ||
+    relays.length > TRADE_NOTE_POLICY_RELAYS_MAX ||
+    relays.some((relay) => typeof relay !== 'string' || !/^wss?:\/\//.test(relay)) ||
+    (!record.enabled && relays.length > 0)
+  ) {
+    throw new Error('trade note policy is malformed')
+  }
+  return { enabled: record.enabled, relays: [...(relays as string[])] }
 }
 
 function decodeSettlementCapabilityAdmissionPolicy(
@@ -2103,18 +2478,19 @@ export async function listMyOrders(
   if (!response.ok) {
     const detail = await response.text().catch(() => '')
     const problem = parseEngineProblem(detail)
-    throw new EngineClientError(response.status, detail, problem?.code, problem?.detail)
+    throw new EngineReadHttpError(response.status, detail, problem?.code, problem?.detail)
   }
   return (await response.json()) as ListMyOrdersResponse
 }
 
-function buildMarketsQueryString(params: QueryMarketsParams): string {
+export function buildMarketsQueryString(params: QueryMarketsParams): string {
   const query = new URLSearchParams()
   if (params.state) query.set('state', params.state)
   if (params.sort) query.set('sort', params.sort)
   for (const tag of params.tag ?? []) query.append('tag', tag)
   const creatorPubkey = params.creatorPubkey ?? params.creator
   if (creatorPubkey) query.set('creator_pubkey', creatorPubkey)
+  if (params.oraclePubkey !== undefined) query.set('oracle_pubkey', params.oraclePubkey)
   if (params.ids?.length) query.set('ids', params.ids.join(','))
   if (params.search) query.set('search', params.search)
   const pageSize = params.pageSize ?? params.limit
@@ -2122,6 +2498,24 @@ function buildMarketsQueryString(params: QueryMarketsParams): string {
   if (params.cursor) query.set('cursor', params.cursor)
   const text = query.toString()
   return text ? `?${text}` : ''
+}
+
+export class EngineResponseInvalidError extends Error {
+  override name = 'EngineResponseInvalidError'
+}
+
+async function decodeEngineResponse<T>(
+  response: Response,
+  limit: number,
+  decode: (body: unknown) => T,
+): Promise<T> {
+  try {
+    return decode(await readAllocationBoundedJsonResponse(response, limit))
+  } catch (cause) {
+    if (!(cause instanceof Error) || cause.name === 'AbortError' || cause.name === 'TimeoutError')
+      throw cause
+    throw new EngineResponseInvalidError(cause.message, { cause })
+  }
 }
 
 export class EngineClientError extends Error {
@@ -2146,6 +2540,20 @@ export class EngineClientError extends Error {
     this.problemDetail = problemDetail
     this.retryAfterSeconds = retryAfterSeconds
   }
+}
+
+export class EngineReadHttpError extends EngineClientError {
+  override name = 'EngineReadHttpError'
+
+  static withoutDetail(status: number, message: string): EngineReadHttpError {
+    const error = new EngineReadHttpError(status, '')
+    error.message = message
+    return error
+  }
+}
+
+function engineHttpErrorClass(init: RequestInit): typeof EngineClientError {
+  return (init.method ?? 'GET') === 'GET' ? EngineReadHttpError : EngineClientError
 }
 
 /**

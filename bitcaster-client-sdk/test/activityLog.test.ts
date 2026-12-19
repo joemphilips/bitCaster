@@ -109,6 +109,20 @@ test('NIP-78 codec preserves browser envelope, exact msats, and unknown legacy w
   assert.deepEqual(decodeActivityLogPayload(encodeActivityLogPayload(rows)), rows)
 })
 
+test('Score purchases survive a NIP-78 merge by delivery identity, even at the same time and price', () => {
+  const first = item({
+    id: 'score:11111111-1111-4111-8111-111111111111',
+    type: 'score_purchase',
+    amountSubunits: 21000,
+  })
+  const second = { ...first, id: 'score:22222222-2222-4222-8222-222222222222' }
+  const remote = decodeActivityLogPayload(encodeActivityLogPayload([first, second]))!
+  assert.deepEqual(mergeActivityLogs([first], remote), [first, second])
+  assert.equal(decodeActivityItem({ ...first, status: 'pending' }), null)
+  assert.equal(decodeActivityItem({ ...first, amountSubunits: 21001 }), null)
+  assert.equal(decodeActivityItem({ ...first, id: 'random' }), null)
+})
+
 test('codec drops invalid incoming rows and refuses invalid outgoing rows', () => {
   for (const invalid of [
     { ...item(), type: 'unknown' },

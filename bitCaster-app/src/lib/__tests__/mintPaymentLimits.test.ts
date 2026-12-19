@@ -112,4 +112,53 @@ describe("browser mint payment limits", () => {
     ).resolves.toMatchObject({ maxSat: 200_000 });
     expect(readPublicMintInfo).toHaveBeenCalledTimes(3);
   });
+
+  it("offers on-chain deposit only for an enabled NUT-04 onchain msat method", async () => {
+    const onchain = (overrides: Record<string, unknown>) => ({
+      nuts: {
+        "4": {
+          methods: [
+            {
+              method: "onchain",
+              unit: "msat",
+              min_amount: 1_000,
+              max_amount: 5_000_000,
+              options: { confirmations: 3 },
+              ...overrides,
+            },
+          ],
+          disabled: false,
+        },
+        "29": { max_batch_size: 50, methods: ["onchain"] },
+      },
+    });
+    const cases: Array<[unknown, unknown]> = [
+      [
+        onchain({}),
+        {
+          limits: { state: "enabled", minSat: 1, maxSat: 5_000 },
+          confirmations: 3,
+          batchSize: 50,
+        },
+      ],
+      [
+        {
+          ...onchain({}),
+          nuts: { ...onchain({}).nuts, "4": { ...onchain({}).nuts["4"], disabled: true } },
+        },
+        null,
+      ],
+      [onchain({ unit: "sat" }), null],
+      [info(200_000_000), null],
+      [onchain({ options: { confirmations: 0 } }), null],
+    ];
+    for (const [mintInfo, expected] of cases) {
+      const limits = await freshModule();
+      readPublicMintInfo.mockReset();
+      readPublicMintInfo.mockResolvedValue(mintInfo);
+      await expect(
+        limits.readBrowserOnchainDepositSettings("https://mint.example"),
+      ).resolves.toEqual(expected);
+    }
+  });
 });

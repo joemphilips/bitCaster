@@ -1,3 +1,4 @@
+import { PortfolioReadBudget } from "@bitcaster/client-sdk/engineClient";
 import "fake-indexeddb/auto";
 import { Amount } from "@cashu/cashu-ts";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -7,8 +8,13 @@ import {
   type AssetMonitoringPortfolioResponse,
 } from "@bitcaster/client-sdk/assetMonitoring";
 import { createBrowserCustodyProofRow } from "@/stores/durable-custody-db";
-import { db } from "@/stores/proof-db";
-import { usePortfolioState } from "../usePortfolioState";
+import {
+  db,
+  DURABLE_ONCHAIN_MINT_QUOTE_OPERATION_METADATA_KEY,
+  markProofOperationCompleted,
+  prepareProofOperation,
+} from "@/stores/proof-db";
+import { portfolioReadBudget, usePortfolioState } from "../usePortfolioState";
 
 const mocks = vi.hoisted(() => ({
   getPortfolio: vi.fn(),
@@ -121,6 +127,7 @@ function readyPortfolio(value: number, ids = [conditionId]): AssetMonitoringPort
 }
 
 beforeEach(async () => {
+  Object.assign(portfolioReadBudget, new PortfolioReadBudget());
   await db.open();
   mocks.getPortfolio.mockReset();
   mocks.replaceConditionIds.mockClear();
@@ -198,6 +205,47 @@ afterEach(async () => {
   await db.delete();
 });
 
+it("adds each on-chain credit once to open Activity and rebuilds it on remount", async () => {
+  mocks.getPortfolio.mockResolvedValue(readyPortfolio(0, []));
+  const credit = async (operationId: string) => {
+    await prepareProofOperation(
+      {
+        operationId,
+        kind: "wallet-mint",
+        mintUrl,
+        inputs: [],
+        outputs: {},
+        metadata: {
+          unit: "msat",
+          [DURABLE_ONCHAIN_MINT_QUOTE_OPERATION_METADATA_KEY]: "b".repeat(64),
+        },
+      },
+      db,
+    );
+    await markProofOperationCompleted(
+      operationId,
+      {
+        receive: [{ id: "keyset", amount: Amount.from(3000), secret: operationId, C: "point" }],
+      },
+      db,
+    );
+  };
+  await credit("first");
+  const view = renderHook(() => usePortfolioState());
+  await waitFor(() =>
+    expect(view.result.current.activity).toMatchObject([
+      { type: "deposit", onchain: true, walletId, amountSubunits: 3000 },
+    ]),
+  );
+  await act(() => credit("second"));
+  await waitFor(() => expect(view.result.current.activity).toHaveLength(2));
+  const rows = view.result.current.activity;
+  view.unmount();
+  const reopened = renderHook(() => usePortfolioState());
+  await waitFor(() => expect(reopened.result.current.activity).toEqual(rows));
+  expect(mocks.activity.items).toEqual([]);
+});
+
 describe("Portfolio lifecycle catalogue refresh", () => {
   it.each([1, 51])(
     "refreshes closed/pending classification for %i unchanged conditions in bounded batches",
@@ -223,7 +271,7 @@ describe("Portfolio lifecycle catalogue refresh", () => {
         expect(result.current.positions[0]).toMatchObject({
           status: "active",
           isPending: false,
-          currentValueSats: 4_000,
+          currentValueMsat: 4_000,
         });
         expect(result.current.monitoring.building).toBe(false);
         expect(mocks.replaceConditionIds).toHaveBeenCalledWith(ids);
@@ -243,7 +291,7 @@ describe("Portfolio lifecycle catalogue refresh", () => {
       await notifyLifecycle();
       await waitFor(() => {
         expect(mocks.getPortfolio).toHaveBeenCalledTimes(2);
-        expect(result.current.positions[0]?.currentValueSats).toBe(3_000);
+        expect(result.current.positions[0]?.currentValueMsat).toBe(3_000);
         expect(result.current.monitoring.retainingDisplay).toBe(false);
       });
       expect(await db.custodyProofs.toArray()).toEqual(originalCustody);
@@ -279,7 +327,7 @@ describe("Portfolio lifecycle catalogue refresh", () => {
       .mockReturnValueOnce(oldResponse)
       .mockResolvedValueOnce(readyPortfolio(2_000));
     const { result, rerender } = renderHook(() => usePortfolioState());
-    await waitFor(() => expect(result.current.positions[0]?.currentValueSats).toBe(4_000));
+    await waitFor(() => expect(result.current.positions[0]?.currentValueMsat).toBe(4_000));
     monotonicNow.mockReturnValue(15_000);
     await notifyLifecycle();
     expect(mocks.getPortfolio).toHaveBeenCalledTimes(2);
@@ -291,7 +339,7 @@ describe("Portfolio lifecycle catalogue refresh", () => {
     });
     await waitFor(() => {
       expect(mocks.getPortfolio).toHaveBeenCalledTimes(3);
-      expect(result.current.positions[0]?.currentValueSats).toBe(2_000);
+      expect(result.current.positions[0]?.currentValueMsat).toBe(2_000);
       expect(result.current.positions[0]?.marketLoading).toBe(false);
     });
     const beforeStale = markets.fetch.mock.calls.length;
@@ -300,7 +348,7 @@ describe("Portfolio lifecycle catalogue refresh", () => {
       finishOld(readyPortfolio(9_000));
       await oldResponse;
     });
-    expect(result.current.positions[0]?.currentValueSats).toBe(2_000);
+    expect(result.current.positions[0]?.currentValueMsat).toBe(2_000);
     expect(markets.fetch).toHaveBeenCalledTimes(beforeStale);
   });
 
@@ -335,6 +383,6 @@ describe("Portfolio lifecycle catalogue refresh", () => {
       result.current.setPositionsTab("closed");
     });
     expect(markets.fetch).toHaveBeenCalledTimes(2);
-    expect(result.current.positions[0]?.currentValueSats).toBe(4_000);
+    expect(result.current.positions[0]?.currentValueMsat).toBe(4_000);
   });
 });

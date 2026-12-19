@@ -51,6 +51,25 @@ function invoice(hrp: string, tags: readonly (readonly [number, readonly number[
 const H_TAG = 23
 const hashTag = (text: string) =>
   [H_TAG, bech32.toWords(sha256(new TextEncoder().encode(text)))] as const
+const D_TAG = 13
+const descriptionTag = (text: string) =>
+  [D_TAG, bech32.toWords(new TextEncoder().encode(text))] as const
+
+/**
+ * The field set of a Wallet of Satoshi invoice: payment hash `p`, secret `s`,
+ * plain description `d`, expiry `x`, CLTV delta `c`, and features `9`. No `h`.
+ */
+function walletOfSatoshiShape(hrp: string): string {
+  const filler32 = bech32.toWords(new Uint8Array(32).fill(9))
+  return invoice(hrp, [
+    [1, filler32],
+    [16, filler32],
+    descriptionTag('Pay to Wallet of Satoshi user'),
+    [6, [1, 28]],
+    [24, [2, 16]],
+    [5, [16, 0, 0]],
+  ])
+}
 
 async function rejectsWith(promise: Promise<unknown>, code: string): Promise<void> {
   await assert.rejects(promise, (error: unknown) => {
@@ -119,7 +138,6 @@ test('resolves a pay request with a bounded, credential-free GET', async () => {
     callback: PAY_REQUEST.callback,
     minSendableMsat: 1_000,
     maxSendableMsat: 50_000_000,
-    metadata: METADATA,
   })
   assert.equal(calls.length, 1)
   assert.equal(calls[0]!.url, 'https://pay.example/.well-known/lnurlp/alice')
@@ -205,7 +223,6 @@ const REQUEST: LnurlPayRequest = {
   callback: PAY_REQUEST.callback,
   minSendableMsat: 1_000,
   maxSendableMsat: 50_000_000,
-  metadata: METADATA,
 }
 
 test('requests the invoice for the amount in msat and returns it after verification', async () => {
@@ -231,14 +248,17 @@ test('an amount outside the service range is refused before any request', async 
   assert.equal(calls.length, 0)
 })
 
-test('a returned invoice with another amount, network, or description hash is refused', async () => {
+test('a returned invoice with another amount or network, or that does not decode, is refused', async () => {
   const returned = [
     invoice('lnbc22u', [hashTag(METADATA)]),
     invoice('lnbc', [hashTag(METADATA)]),
     invoice('lntb21u', [hashTag(METADATA)]),
     invoice('lnbcrt21u', [hashTag(METADATA)]),
-    invoice('lnbc21u', [hashTag(`${METADATA} `)]),
-    invoice('lnbc21u', []),
+    invoice('lnbc22u', [descriptionTag('Pay alice')]),
+    invoice('lnbc', [descriptionTag('Pay alice')]),
+    invoice('lntbs21u', [descriptionTag('Pay alice')]),
+    // Valid bech32, but no room for the timestamp and the signature.
+    bech32.encode('lnbc21u', [0, 0, 0, 0, 0, 0, 1], 4_096),
     'lnbc21u1notbech32',
   ]
   for (const pr of returned) {
@@ -248,6 +268,38 @@ test('a returned invoice with another amount, network, or description hash is re
       'invoice-mismatch',
     )
   }
+})
+
+test('an invoice with a plain description and no description hash is paid (Wallet of Satoshi shape)', async () => {
+  // LUD-06 asks the wallet to check only the amount. Some services send a `d` field and no `h` field.
+  const pr = walletOfSatoshiShape('lnbc21u')
+  const { fetch } = fakeFetch(() => json({ pr, routes: [] }))
+
+  assert.equal(await requestLnurlPayInvoice(REQUEST, 2_100_000, { fetch, network: 'bitcoin' }), pr)
+})
+
+test('the returned invoice is the checked text: trimmed and in lower case', async () => {
+  const checked = walletOfSatoshiShape('lnbc21u')
+  const separator = checked.lastIndexOf('1')
+  const returned = [
+    ` ${checked.toUpperCase()}\n`,
+    `\t${checked.slice(0, separator).toUpperCase()}${checked.slice(separator)} `,
+  ]
+  for (const pr of returned) {
+    assert.equal(verifyLnurlPayInvoice(pr, { amountMsat: 2_100_000, network: 'bitcoin' }), checked)
+    const { fetch } = fakeFetch(() => json({ pr }))
+    assert.equal(
+      await requestLnurlPayInvoice(REQUEST, 2_100_000, { fetch, network: 'bitcoin' }),
+      checked,
+    )
+  }
+})
+
+test('the description hash of the invoice is not checked', () => {
+  const expected = { amountMsat: 2_100_000, network: 'bitcoin' } as const
+  verifyLnurlPayInvoice(invoice('lnbc21u', [hashTag(METADATA)]), expected)
+  verifyLnurlPayInvoice(invoice('lnbc21u', [hashTag(`${METADATA} `)]), expected)
+  verifyLnurlPayInvoice(invoice('lnbc21u', []), expected)
 })
 
 test('a callback error or a missing invoice is an invalid response', async () => {
@@ -260,25 +312,16 @@ test('a callback error or a missing invoice is an invalid response', async () =>
   }
 })
 
-test('an invoice without a description hash is refused, also for the exact amount', () => {
-  // The real invoice has the exact amount and network, but only a plain description.
+test('a spec invoice with only a plain description is accepted for its exact amount', () => {
+  verifyLnurlPayInvoice(REAL_INVOICE_2000_SAT, { amountMsat: 2_000_000, network: 'bitcoin' })
   throwsWith(
     () =>
-      verifyLnurlPayInvoice(REAL_INVOICE_2000_SAT, {
-        amountMsat: 2_000_000,
-        metadata: METADATA,
-        network: 'bitcoin',
-      }),
+      verifyLnurlPayInvoice(REAL_INVOICE_2000_SAT, { amountMsat: 2_000_001, network: 'bitcoin' }),
     'invoice-mismatch',
   )
-  const DESCRIPTION_TAG = 13
   throwsWith(
     () =>
-      verifyLnurlPayInvoice(invoice('lnbc21u', [[DESCRIPTION_TAG, [1, 2, 3]]]), {
-        amountMsat: 2_100_000,
-        metadata: METADATA,
-        network: 'bitcoin',
-      }),
+      verifyLnurlPayInvoice(REAL_INVOICE_2000_SAT, { amountMsat: 2_000_000, network: 'signet' }),
     'invoice-mismatch',
   )
 })
@@ -286,19 +329,16 @@ test('an invoice without a description hash is refused, also for the exact amoun
 test('the network of the invoice prefix is exact', () => {
   verifyLnurlPayInvoice(invoice('lntbs21u', [hashTag(METADATA)]), {
     amountMsat: 2_100_000,
-    metadata: METADATA,
     network: 'signet',
   })
   verifyLnurlPayInvoice(invoice('lnbcrt21u', [hashTag(METADATA)]), {
     amountMsat: 2_100_000,
-    metadata: METADATA,
     network: 'regtest',
   })
   throwsWith(
     () =>
       verifyLnurlPayInvoice(invoice('lntbs21u', [hashTag(METADATA)]), {
         amountMsat: 2_100_000,
-        metadata: METADATA,
         network: 'testnet',
       }),
     'invoice-mismatch',

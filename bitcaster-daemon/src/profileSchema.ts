@@ -3,6 +3,7 @@ import type { BigIntStats } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
+import { DAEMON_RUN_LOCK } from './dataDir.ts'
 
 export const DAEMON_PROFILE_DATABASE = 'daemon-state.sqlite'
 export const DAEMON_CONFIG_FILE = 'config.json'
@@ -19,7 +20,7 @@ export const DAEMON_PROFILE_SIDECARS = [
   `${DAEMON_PROFILE_DATABASE}-shm`,
 ] as const
 
-export const DAEMON_RUN_LOCK = 'daemon-run.lock'
+export { DAEMON_RUN_LOCK }
 export const DAEMON_RPC_SOCKET = 'daemon.sock'
 export const DAEMON_LOG_FILE = 'daemon.log'
 export const DAEMON_PID_FILE = 'daemon-autostart.pid'
@@ -1013,10 +1014,8 @@ function assertAdmissibleInventory(inventory: DaemonProfileInventory): void {
   ) {
     throw new ProfileSchemaRefusalError('sqlite-sidecar-invalid')
   }
-  // The schema is frozen and checkpointed before funded work. A crash WAL may
-  // therefore contain later data commits, but never a schema transition.
-  // Immutable inspection intentionally validates the frozen main database;
-  // the later fenced read/write open owns WAL recovery.
+  // Immutable inspection validates the main database. Only upgrade admission
+  // can recover a schema transition committed to the WAL before a crash.
   // Presence alone does not prove whether a lock/socket is live or stale.
   // Classification is non-mutating; lifecycle checks and cleanup belong to
   // the later runtime admission flow.

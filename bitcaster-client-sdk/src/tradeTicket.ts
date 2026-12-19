@@ -55,7 +55,6 @@ export function buildTradeTicket(params: {
   market: SdkMarketForTrading
   selection: SdkTradeSelection | null
   amountSubunits?: number
-  amountSats?: number
   side: SdkTradeSide
   orderType: SdkOrderType
   limitPrice: number
@@ -63,7 +62,7 @@ export function buildTradeTicket(params: {
   complementaryOrderBook?: SdkOrderBook | null
 }): TradeTicket {
   const { market, selection, side, orderType, limitPrice } = params
-  const amountSubunits = params.amountSubunits ?? params.amountSats
+  const amountSubunits = params.amountSubunits
 
   if (!selection) {
     throw new TradeTicketError('missing-selection', 'Choose an outcome before placing an order.')

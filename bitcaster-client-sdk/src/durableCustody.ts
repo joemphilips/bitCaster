@@ -980,7 +980,7 @@ export function createDurableCustodyDispatchIntent(input: {
     },
     terminalTombstone: null,
   }
-  return decodeDurableCustodyRecord(record)
+  return requireDurableCustodyRecordBytes(decodeDurableCustodyRecord(record), null)
 }
 
 export function decodeDurableCustodyRecord(value: unknown): DurableCustodyRecord {
@@ -1028,11 +1028,30 @@ export function decodeDurableCustodyRecord(value: unknown): DurableCustodyRecord
   validateOperationDetails(value.operation, value.scope)
   validateTerminalTombstone(value.terminalTombstone, value.operation)
   durableCustodyArtifactReferences(value as unknown as DurableCustodyRecord)
-  const bytes = new TextEncoder().encode(canonicalJson(value)).length
-  if (bytes > DURABLE_CUSTODY_RECORD_BYTES_MAX) {
-    throw new Error('custody record byte limit exceeded')
-  }
   return structuredClone(value) as unknown as DurableCustodyRecord
+}
+
+/**
+ * ADR-033: each written record keeps the 64 KiB limit. Older clients wrote some records above
+ * it. Such a record takes new states, with no size limit, until its operation is terminal, so
+ * that the operation can finish. A read of a stored record has no size limit.
+ */
+function requireDurableCustodyRecordBytes(
+  record: DurableCustodyRecord,
+  predecessor: DurableCustodyRecord | null,
+): DurableCustodyRecord {
+  const fits = (value: DurableCustodyRecord) =>
+    new TextEncoder().encode(canonicalJson(value)).length <= DURABLE_CUSTODY_RECORD_BYTES_MAX
+  if (
+    fits(record) ||
+    (predecessor !== null &&
+      (predecessor.operation.state === 'dispatch-intent' ||
+        predecessor.operation.state === 'transport-attempted') &&
+      !fits(predecessor))
+  ) {
+    return record
+  }
+  throw new Error('custody record byte limit exceeded')
 }
 
 export function assertDurableCustodyImmutableAuthorityMatches(
@@ -1199,7 +1218,7 @@ export function applyDurableCustodyTransaction<T>(
       ) {
         throw new Error('custody transaction put is not an exact insertion')
       }
-      decodeDurableCustodyRecord(input.record)
+      requireDurableCustodyRecordBytes(decodeDurableCustodyRecord(input.record), null)
       transaction.putOperation(input)
       selectedRows.set(input.record.operation.operationId, 0)
     },
@@ -1679,7 +1698,10 @@ export function reduceDurableCustodyState(
         ),
       },
     },
-    operation: decodeDurableCustodyRecord(operation),
+    operation: requireDurableCustodyRecordBytes(
+      decodeDurableCustodyRecord(operation),
+      state.operation,
+    ),
   }
 }
 
@@ -2212,6 +2234,17 @@ function validateProofLineageInput(
   }
 }
 
+function validSuccessorCount(operation: DurableCustodyRecord['operation'], count: number) {
+  if (!operation.verification.hasOutputs) return count === 0
+  // The mint result verifier checks the saved fee bound before staging unused NUT-08 blanks.
+  return (
+    count > 0 ||
+    (operation.semanticKind === 'generic-send' &&
+      operation.proofStorage.lineage.successorAdmissionMode === 'subset' &&
+      ['/v1/melt/bolt11', '/v1/melt/onchain'].includes(operation.exactRequest.path))
+  )
+}
+
 function selectSuccessorProofIds(
   record: DurableCustodyRecord,
   selectedValue: readonly string[],
@@ -2230,8 +2263,7 @@ function selectSuccessorProofIds(
   if (
     canonical.length !== selected.length ||
     canonical.some((proofId, index) => proofId !== selected[index]) ||
-    (record.operation.verification.hasOutputs && selected.length === 0) ||
-    (!record.operation.verification.hasOutputs && selected.length !== 0) ||
+    !validSuccessorCount(record.operation, selected.length) ||
     (lineage.successorAdmissionMode === 'exact' &&
       selected.length !== lineage.successorProofIds.length)
   ) {
@@ -2339,11 +2371,10 @@ function validateProofStorage(
   validateSelectedSuccessorProofIds(value.lineage)
   const selected = value.lineage.selectedSuccessorProofIds as string[] | null
   const resultState = (operation.result as DurableCustodyRecord['operation']['result']).state
-  const hasOutputs = (operation.verification as DurableCustodyRecord['operation']['verification'])
-    .hasOutputs
   if (
     (resultState === 'none') !== (selected === null) ||
-    (selected !== null && hasOutputs !== selected.length > 0)
+    (selected !== null &&
+      !validSuccessorCount(operation as DurableCustodyRecord['operation'], selected.length))
   ) {
     throw new Error('custody successor selection and result state are inconsistent')
   }

@@ -166,8 +166,8 @@ function portfolio(overrides: Partial<PortfolioProps> = {}): PortfolioProps {
     profile: { displayName: "Anonymous", avatarUrl: null, bio: "" },
     plChartData: { "1D": [], "1W": [], "1M": [], ALL: [] },
     stats: {
-      positionsValueSats: 0,
-      totalValueSats: 0,
+      positionsValueMsat: 0,
+      totalValueMsat: 0,
       positionsValueKnown: true,
       totalValueKnown: true,
       predictionsCount: 0,

@@ -18,9 +18,9 @@ export function recordBearerWithdrawalActivity(
       createdAtMs: Date.now(),
     });
     if (item !== null) useActivityLogStore.getState().recordWithdrawal(item);
-  } catch (error) {
+  } catch {
     // The Activity row is display data. The durable transfer is the withdrawal.
-    console.warn("[activity] bearer withdrawal row was not recorded", error);
+    console.warn("[activity] bearer withdrawal row was not recorded");
   }
 }
 

@@ -63,7 +63,7 @@ function recordMany(
   for (let index = 1; index <= count; index++) {
     const item = make(index);
     record(item, options.fromMs + index);
-    if (options.dismissed) dismiss(item.scopeId, item.operationId);
+    if (options.dismissed) dismiss(item.scopeId, [item.operationId]);
   }
 }
 
@@ -81,7 +81,7 @@ describe("order failure notices", () => {
     const { record, dismiss } = useOrderFailureNotices.getState();
     record(notice("operation-1"), 10);
     record(notice("operation-2", { reason: "Unspecified" }), 20);
-    dismiss("scope-1", "operation-1");
+    dismiss("scope-1", ["operation-1"]);
 
     await reload();
 
@@ -102,7 +102,7 @@ describe("order failure notices", () => {
   it("does not show a dismissed reason again when the same failure is read again", () => {
     const { record, dismiss } = useOrderFailureNotices.getState();
     record(notice("operation-1"), 10);
-    dismiss("scope-1", "operation-1");
+    dismiss("scope-1", ["operation-1"]);
     record(notice("operation-1"), 30);
 
     expect(stored("operation-1")).toMatchObject({ recordedAtMs: 10, dismissed: true });
@@ -111,7 +111,7 @@ describe("order failure notices", () => {
   it("replaces a generic reason with a later specific reason and keeps the dismissal", () => {
     const { record, dismiss } = useOrderFailureNotices.getState();
     record(notice("operation-1", { reason: "Unspecified" }), 10);
-    dismiss("scope-1", "operation-1");
+    dismiss("scope-1", ["operation-1"]);
     record(notice("operation-1", { reason: "GroupOutputReused" }), 30);
 
     expect(stored("operation-1")).toEqual({
@@ -144,7 +144,7 @@ describe("order failure notices", () => {
     const { record, dismiss } = useOrderFailureNotices.getState();
     record(notice("operation-1"), 10);
     record(notice("operation-1", { scopeId: "scope-2" }), 20);
-    dismiss("scope-2", "operation-1");
+    dismiss("scope-2", ["operation-1"]);
 
     expect(stored("operation-1")?.dismissed).toBe(false);
     expect(stored("operation-1", "scope-2")?.dismissed).toBe(true);
@@ -153,13 +153,13 @@ describe("order failure notices", () => {
   it("writes nothing when a record, a dismissal, an end mark or the bound changes nothing", async () => {
     const { record, dismiss, evictBeyondLimit } = useOrderFailureNotices.getState();
     record(notice("operation-1"), 10);
-    dismiss("scope-1", "operation-1");
+    dismiss("scope-1", ["operation-1"]);
     const writes = noticeWrites();
 
     record(notice("operation-1"), 20);
     record(notice("operation-1", { reason: "Unspecified" }), 30);
-    dismiss("scope-1", "operation-1");
-    dismiss("scope-1", "missing");
+    dismiss("scope-1", ["operation-1"]);
+    dismiss("scope-1", ["missing"]);
     evictBeyondLimit("scope-1");
     await observeOrderFailureFunds("scope-1", async () => "pending");
 
@@ -172,7 +172,9 @@ describe("order failure notices", () => {
       throw new DOMException("full", "QuotaExceededError");
     });
 
-    expect(() => useOrderFailureNotices.getState().dismiss("scope-1", "operation-1")).not.toThrow();
+    expect(() =>
+      useOrderFailureNotices.getState().dismiss("scope-1", ["operation-1"]),
+    ).not.toThrow();
     expect(stored("operation-1")?.dismissed).toBe(true);
 
     await reload();
@@ -232,7 +234,7 @@ describe("order failure notices", () => {
   it("keeps the dismissal of this tab when another tab still holds the notice undismissed", async () => {
     const { record, dismiss } = useOrderFailureNotices.getState();
     record(notice("operation-1", { reason: "OwnOutputReused" }), 10);
-    dismiss("scope-1", "operation-1");
+    dismiss("scope-1", ["operation-1"]);
     realSetItem.call(
       localStorage,
       ORDER_FAILURE_NOTICES_STORAGE_KEY,

@@ -13,7 +13,7 @@ import {
   decryptSelfNip44,
 } from "@bitcaster/client-sdk/privateNip78";
 import {
-  fetchTemporaryRelayRecord,
+  fetchTemporaryRelayRecords,
   withTemporaryRelayNdk,
   type RelayOperationOptions,
 } from "./nostr";
@@ -42,24 +42,20 @@ export async function publishPrivateNip78(
 }
 
 /**
- * Fetch and decrypt one private NIP-78 record. Rejects with
- * `IncompleteRelayReadError` instead of `null` when a selected relay did not
- * connect, because that read cannot prove the record is absent.
+ * Decrypt the selected relays' distinct records in event order.
  */
-export async function fetchPrivateNip78Content(
+export async function fetchPrivateNip78Contents(
   pubkey: string,
   dTag: string,
   privateKeyHex: string,
   options: RelayOperationOptions = {},
-): Promise<string | null> {
-  return fetchTemporaryRelayRecord(options, async (ndk) => {
-    const event = await ndk.fetchEvent({
-      kinds: [BITCASTER_PRIVATE_STATE_KIND as number],
-      authors: [pubkey],
-      "#d": [dTag],
-    });
-    if (!event) return null;
-
+): Promise<string[]> {
+  const events = await fetchTemporaryRelayRecords(options, {
+    kinds: [BITCASTER_PRIVATE_STATE_KIND as number],
+    authors: [pubkey],
+    "#d": [dTag],
+  });
+  return events.map((event) => {
     try {
       return decryptSelfNip44(privateKeyHex, pubkey, event.content);
     } catch {

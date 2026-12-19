@@ -223,3 +223,51 @@ modulo the secp256k1 group order. A `nostrSecretKey` is the SHA-256 hash of the
 label. The review recomputed the six values and found them equal. They are
 public test vectors, not live keys. The real-scanner regression adds a new
 credential beside a reviewed value and on a reviewed line. Both stay actionable.
+
+### Release 9 fixture dispositions
+
+The release 9 pull request secret-check run `49446247416` found 205
+candidates. All use the rule `generic-api-key`. They are 104 exact locations:
+
+| File                                                       | Blobs | Locations | Content                                  |
+| ---------------------------------------------------------- | ----- | --------- | ---------------------------------------- |
+| `bitcaster-client-sdk/test/fixtures/passkey-vault-v2.json` | 1     | 100       | Passkey vault v2 golden test vectors     |
+| `bitcaster-client-sdk/src/passkeyVault.ts`                 | 4     | 4         | Public domain-separation label constants |
+
+The fixture blob is `2c8a3c34633fbf6fefe3dd8a7c29e70235284fa9`. Its 100
+locations are the fields `encryptionKey` (76), `locatorSecretKey` (9),
+`vaultKey` (8), `wrappingKey` (4) and `nostrSecretKey` (3). Commit `b6a5759c`
+added the fixture and its generator,
+`scripts/generate-passkey-vault-v2-vectors.py`. Commit `b083fa8a` removed both.
+The generator derives every value from fixed public constants: byte ranges
+such as `bytes(range(32))`, and SHA-256 of ASCII labels such as
+`passkey vault key a` and `nostr secret key`. It reads no random source,
+environment value or other file. At `b083fa8a^`, its `--check` mode reproduced
+the exact fixture blob. The values are public test vectors, not live keys.
+
+The source locations are the constants `PASSKEY_PRF_DOMAIN`
+(`bitcaster/passkey/v2`) and `PASSKEY_SNAPSHOT_DOMAIN`
+(`bitcaster/passkey/v3`). The scanner matches `KEY` in the constant name. The
+values are protocol strings, not credentials. A later change of
+`passkeyVault.ts` makes a new blob, and the check reports the constant again.
+
+### Release 10 fixture dispositions
+
+The release 10 pull request secret-check run `50107027821` found six
+candidates. All use the rule `generic-api-key`. They are three locations in
+blob `5641a7460d15f4eb3a356194ef1ee57e3e7c24d8` of
+`bitcaster-daemon/test/init.test.ts`. The scan reports each location in
+two commits: `66c86f6a` ("Create or restore a CLI wallet from a BIP-39
+recovery phrase (U16)") and the pull request merge.
+
+| Line | Columns | Value                         |
+| ---- | ------- | ----------------------------- |
+| 45   | 8-96    | `NUT13_V2_KEYSET_ID`          |
+| 48   | 6-79    | `secret` of the first output  |
+| 52   | 6-79    | `secret` of the second output |
+
+The test checks the wallet secrets that a Cashu wallet derives from the
+example phrase of NUT-13. The NUT-13 test vectors (`tests/13-tests.md` of
+the NUTs repository) publish this phrase, the keyset ID and both secrets. The
+review compared each value with that file and found them equal. They are
+public test vectors, not live wallet secrets.

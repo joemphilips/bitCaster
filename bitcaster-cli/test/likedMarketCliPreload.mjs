@@ -1,43 +1,52 @@
-import { appendFileSync } from 'node:fs'
-import { bookmarkRelayFixture } from '../../bitcaster-daemon/test/bookmarkRelayFixture.ts'
+// The engine account resources of ADR-059 for a CLI child process. The state file keeps the bookmarks, the
+// follows, the notices and the settings across processes. The log records each request and whether it is signed.
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 
-const log = (entry) =>
-  appendFileSync(process.env.BITCASTER_TEST_BOOKMARK_LOG, `${JSON.stringify(entry)}\n`)
-globalThis.WebSocket = bookmarkRelayFixture({
-  events: JSON.parse(process.env.BITCASTER_TEST_BOOKMARK_EVENTS ?? '[]'),
-  failConnect: process.env.BITCASTER_TEST_BOOKMARK_FAIL_CONNECT === '1',
-  failPublish: process.env.BITCASTER_TEST_BOOKMARK_FAIL_PUBLISH === '1',
-  onFrame: (url, frame) => log({ action: 'relay', url, frame }),
-}).websocketImplementation
-
-globalThis.fetch = async (input) => {
-  const url = new URL(String(input))
-  if (url.origin !== 'https://engine.example' || url.pathname !== '/api/v1/markets/query')
-    throw new Error('Unexpected network request in bookmark CLI fixture.')
-  const ids = (url.searchParams.get('ids') ?? '').split(',').filter(Boolean)
-  log({
-    action: 'engine',
-    ids,
-    state: url.searchParams.get('state'),
-    pageSize: url.searchParams.get('page_size'),
+const statePath = process.env.BITCASTER_TEST_ACCOUNT_STATE
+const problem = (status, code) =>
+  new Response(JSON.stringify({ type: `/errors/${code}`, title: 'Refused', status, code }), {
+    status,
+    headers: { 'content-type': 'application/problem+json' },
   })
-  if (process.env.BITCASTER_TEST_BOOKMARK_FAIL_ENGINE === '1')
-    throw new Error('Fixture engine unavailable.')
-  // Public catalogue bounds: at most 100 IDs, page_size in [1, 50], default 20.
-  // A filtered query returns one page only.
-  const rawPageSize = url.searchParams.get('page_size')
-  const pageSize = rawPageSize === null ? 20 : Number(rawPageSize)
-  if (ids.length > 100 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 50)
-    return new Response(JSON.stringify({ title: 'Bad Request' }), { status: 400 })
-  const matches = ids
-    .filter((id) => id !== 'unresolved')
-    .reverse()
-    .map((conditionId) => ({ conditionId, title: `Title ${conditionId}`, state: 'open' }))
-  return new Response(
-    JSON.stringify({
-      markets: matches.slice(0, pageSize),
-      nextCursor: matches.length > pageSize ? 'next-page' : null,
-    }),
-    { status: 200, headers: { 'Content-Type': 'application/json' } },
-  )
+
+globalThis.fetch = async (input, init = {}) => {
+  const url = new URL(String(input))
+  const method = init.method ?? 'GET'
+  const authorization = new Headers(init.headers).get('authorization') ?? ''
+  const entry = { method, path: url.pathname, signed: authorization.startsWith('Nostr ') }
+  if (url.pathname === '/api/v1/markets/query') entry.ids = url.searchParams.get('ids').split(',')
+  if (init.body) entry.body = JSON.parse(init.body)
+  appendFileSync(process.env.BITCASTER_TEST_ACCOUNT_LOG, `${JSON.stringify(entry)}\n`)
+  const state = JSON.parse(readFileSync(statePath, 'utf8'))
+  if (url.origin !== 'https://engine.example') throw new TypeError('fetch failed')
+  if (url.pathname === '/api/v1/markets/query') {
+    // Public catalogue bounds: at most 100 IDs, page_size in [1, 50]. A filtered query returns one page.
+    if (state.catalogueDown) throw new TypeError('fetch failed')
+    const pageSize = Number(url.searchParams.get('page_size'))
+    if (entry.ids.length > 100 || !(pageSize >= 1 && pageSize <= 50))
+      return problem(400, 'bad-request')
+    const markets = entry.ids
+      .filter((id) => id !== state.unresolved)
+      .map((conditionId) => ({
+        conditionId,
+        title: `Title ${conditionId.slice(0, 4)}`,
+        state: 'open',
+      }))
+    return Response.json({ markets: markets.slice(0, pageSize), nextCursor: null })
+  }
+  if (url.pathname === '/api/v1/account/bookmarks')
+    return Response.json({ conditionIds: state.bookmarks })
+  if (url.pathname === '/api/v1/account/settings') return Response.json(state.settings)
+  if (url.pathname === '/api/v1/account/follows') return Response.json({ pubkeys: state.follows })
+  if (url.pathname === '/api/v1/account/notices') return Response.json({ notices: state.notices })
+  const [, resource, name] =
+    url.pathname.match(/^\/api\/v1\/account\/(bookmarks|follows|settings)\/(\w+)$/) ?? []
+  if (resource === 'bookmarks' || resource === 'follows') {
+    if (method === 'PUT' && state.full) return problem(409, 'account-list-full')
+    state[resource] = state[resource].filter((id) => id !== name)
+    if (method === 'PUT') state[resource].unshift(name)
+  } else if (resource === 'settings' && method === 'PUT') state.settings[name] = entry.body.enabled
+  else return problem(404, 'not-found')
+  writeFileSync(statePath, JSON.stringify(state))
+  return new Response(null, { status: 204 })
 }

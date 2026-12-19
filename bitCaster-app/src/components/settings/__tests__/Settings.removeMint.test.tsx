@@ -40,7 +40,6 @@ function renderSettings(onRemoveMint: (url: string) => void) {
       language: "en",
       theme: "dark",
       appVersion: "test",
-      likedMarketCloseNotifications: false,
     },
     cashu: { mints: [mint(DEFAULT_MINT_URL, true), mint(OTHER_MINT, false)] },
     nostr: {
@@ -53,6 +52,7 @@ function renderSettings(onRemoveMint: (url: string) => void) {
       profileFetchStatus: "idle",
       relays: [],
       profileIndexerEnabled: true,
+      tradeNotesEnabled: true,
     },
   };
   return render(
