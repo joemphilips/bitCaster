@@ -37,7 +37,7 @@ value with a leading `#`. Omit it for automatic assignment. See the
 
 New markets accept titles up to **100 characters / 400 UTF-8 bytes** and
 descriptions up to **1,024 characters / 1,024 UTF-8 bytes**. Both limits apply.
-The form shows the current character and byte counts while you type.
+The form shows one counter for the limit you are closer to reaching.
 If a field exceeds its limit, the form keeps your text, explains the limit,
 and disables the next action until you shorten it. Titles are not silently truncated.
 
@@ -46,6 +46,7 @@ uses three UTF-8 bytes per character; many emoji use four. An emoji made from
 multiple code points can count as more than one character.
 
 Tags are free text. New markets accept up to five distinct tags after normalization.
+The form suggests tags from listed open markets.
 Each tag must contain 1 to 32 Unicode code points. See the [tag rules](../../protocol/market-catalogue/#market-tags).
 The progress view shows completed, current and remaining steps.
 The steps are preparation and signing, the fee, announcement publication, mint registration and engine registration.
@@ -161,7 +162,7 @@ oracle records. It also retries when relay settings change or connectivity
 returns. Discovery uses bounded pages. Recovery never selects or publishes
 an outcome automatically.
 
-Open Creator to see restored oracle records in the normal market list.
+Open **Manage markets** to see restored oracle records in the normal market list.
 Use the row's Close market action to choose an outcome. Confirm the choice
 before publication. A saved outcome is delivered automatically.
 See [Resolution](/technical/reference/resolution/).
@@ -178,7 +179,7 @@ the matching local Nostr key.
 Discovery depends on relay retention. A page or an empty result does not
 prove that all backups were found. Configure another relay for automatic recovery,
 or use the CLI commands below with the exact backup event ID and source relay URL.
-Manual discovery and exact restore are CLI operations. Creator has no manual
+Manual discovery and exact restore are CLI operations. **Manage markets** has no manual
 recovery panel. CLI exact restore also works without configured discovery relays.
 
 The market row shows incomplete restoration. It shows backup delivery only when you must act, as described above.

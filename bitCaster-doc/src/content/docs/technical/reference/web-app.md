@@ -46,7 +46,6 @@ portfolio total are unavailable, not zero. The app reports missing prices
 separately from data that is still updating. Missing historical prices can
 make the chart unavailable without hiding a valid current estimate.
 
-Portfolio shows the Participation Score balance or `—` if the balance is unavailable.
 Portfolio shows the latest monitoring response. If the data is stale, one muted line reads “Portfolio data may be out of date.”
 If monitoring fails while Portfolio shows an earlier response, “Portfolio monitoring is unavailable.” replaces that line.
 
@@ -57,7 +56,8 @@ wallet data in this browser and tells you to log in to see the values.
 Activity shows each completed on-chain deposit credit separately.
 For on-chain withdrawals, it shows `pending`, `completed` or `Failed`.
 The withdrawal amount excludes fees and change.
-Activity records each credited Score purchase as a separate `score_purchase` entry with status `completed`.
+Activity shows each credited Participation Score purchase as **Trading fee**.
+Each entry has kind `score_purchase` and status `completed`.
 
 ## Log in
 
@@ -101,7 +101,8 @@ Log in to bookmark a market or follow a creator on their profile. Portfolio list
 The app, CLI and daemon use the same account bookmarks. They do not import old local or
 Nostr bookmark lists. bitCaster does not publish bookmarks to Nostr. Old public bookmarks
 can remain on relays. Following or unfollowing changes your public Nostr contact list (kind 3).
-Other Nostr clients share this list. Changes there affect market creation notices after your next login or follow change in bitCaster.
+Other Nostr clients share this list. The app tries to import changes when you log in or change a follow.
+Until the import succeeds, market creation notices use the last imported list.
 Profiles show only the Nostr follower count.
 
 Web Push can deliver two kinds of notices even when the app is closed.
@@ -228,7 +229,8 @@ WebP files can contain up to 5 MiB and 16 million pixels. The browser reduces ea
 side to at most 1024 pixels and re-encodes the image without its original metadata.
 The browser sends the picture and your signed upload authorization to bitCaster.
 bitCaster forwards them to the operator's Blossom server.
-Uploading does not publish the profile. Choose **Save profile** to publish its URL.
+The picture is public on the Blossom server as soon as the upload finishes, even before you save your profile.
+**Save profile** publishes the picture URL in your profile.
 You can still enter an existing HTTPS image URL instead.
 Your profile card also shows a PNG, JPEG, GIF, WebP, or SVG picture that the profile
 embeds as a `data:` URI. Other `data:` content does not appear.

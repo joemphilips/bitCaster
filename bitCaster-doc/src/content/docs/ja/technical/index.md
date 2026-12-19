@@ -293,7 +293,11 @@ bitcaster-cli account notices
 
 これらのコマンドは、選択した署名鍵に対応するマッチングエンジンのアカウントを使います。
 ブックマークにはコンディション ID を指定します。フォローには npub または 16 進数 64 桁の公開鍵を指定できます。
-`account follow` と `account unfollow` は署名済みの kind 3 連絡先リストを設定済みのリレーとアカウントの NIP-65 書き込みリレーに公開し、取り込みに失敗した場合は結果に `engineSyncPending` と `code` が含まれることがあります。
+`account follow` と `account unfollow` は署名済みの kind 3 連絡先リストを設定済みのリレーとアカウントの NIP-65 書き込みリレーに公開します。
+リレーが公開を確認すると、CLI は `ok: true`、`result.pubkey`、`result.following` を返します。
+`result.following` はフォロー時に `true`、解除時に `false` です。
+エンジンがリストの取り込みに失敗した場合は、`result` に `engineSyncPending: true` と `code` も含まれます。
+取り込みに成功するまで、マーケット作成通知には最後に取り込んだリストを使います。
 たとえば、`account-list-full` は通知対象が上限の 5,000 アカウントを超えていることを、`account-contact-list-future` はタイムスタンプが 10 分を超えて未来の時刻を示していることを意味します。
 通信障害の場合は `contact-list-transport`、コードのない拒否の場合は `contact-list-import-refused`、その他の取り込み失敗の場合は `contact-list-import-failed` を返します。
 連絡先リストのエラーコードは `contact-list-no-answer`、`contact-list-too-large`、`contact-list-invalid`、`contact-list-missing`、`contact-list-stale`、`contact-list-unconfirmed` です。
@@ -835,6 +839,11 @@ bitcaster-cli wallet remove --preview-file "$preview_file" --acknowledge-loss
 
 ## 公開契約
 
+`GET /api/v1/market-tags` は、掲載中で取引可能なマーケットのタグとタグごとの件数を返します。
+CLI では `bitcaster-cli market tags` でタグを検索できます。`--prefix` は任意です。
+サーバーは `prefix` または `limit` が無効なら `400`、リクエストが多すぎる場合は `429` を返します。
+カタログを利用できない場合は `503`、リクエストがタイムアウトした場合は `504` を返します。
+
 `GET /api/v1/markets/{conditionId}/comments` は各コメントに必須の `trade`
 フィールドを返します。正確な確定 fill の座標がない場合、この値は `null` です。
 座標がある場合、`fillId`、`outcomeId`、`executedAt`、`price`、
@@ -958,8 +967,11 @@ Web Push には必ず `title` と、`resolved` なら `outcome`、`created` な�
 200 の場合は `url`（認証情報、クエリ、フラグメントのない HTTPS）、`sha256`、`size`（バイト）、`type`、`uploaded`（Unix 時刻、秒）を確認します。
 パスは `/<sha256>` または `/<sha256>.<ext>` です。拡張子は画像形式と一致する必要があります（`png`、`jpg`、`jpeg`、`webp`）。
 URL を kind 0 の `picture` として公開し、上記の手順でイベントを送信します。
-画像が無効なら 400、認証失敗なら 401、アップロード許可が無効なら 403、サイズ超過なら 413、アップロード失敗なら 502 が返ります。
-アカウントごとに 1 時間に 10 回までです。送信元アドレスとサービス全体の上限もあります。429 の場合は `Retry-After` が示す時間を待ちます。
+サーバーは画像が無効なら `400`（`invalid-nostr-media`）、認証失敗なら `401` を返します。
+アップロード許可が無効なら `403`（`nostr-media-unauthorized`）、サイズ超過なら `413` を返します。
+アカウントごとに 1 時間に 10 回までです。送信元アドレスとサービス全体の上限もあります。
+`429`（`nostr-media-rate-limited`）の場合は `Retry-After` が示す時間を待ちます。
+アップロードに失敗した場合や画像の記述情報が無効な場合は `502`（`nostr-media-upstream-failed`）を返します。
 
 ### マーケットの購読
 

@@ -46,6 +46,7 @@ See [Market resolution](/user-guide/core-concepts/resolution/).
 Your tokens are just signed data stored in your browser. That lets you send and swap them freely, even outside bitCaster, and it keeps the risk of a data leak to a minimum. It also means nobody can reset a password for you.
 
 Your Nostr private key identifies you. The 12-word recovery phrase restores your funds and positions. It cannot restore your key. When you create an account, write down both or use an encrypted [passkey backup](/technical/reference/wallet-recovery/#passkey-backup). If you use a passkey, you can still write down both later in Settings.
+Logging out removes your account and wallet from this browser, and only a backup can restore them.
 
 ## What you still have to trust
 

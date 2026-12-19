@@ -296,7 +296,11 @@ bitcaster-cli account notices
 
 These commands use the selected signer's account on the matching engine.
 Use a condition ID for a bookmark. For a follow, the CLI accepts an npub or a 64-digit hex public key.
-`account follow` and `account unfollow` publish the signed kind 3 contact list to the configured relays and the account's NIP-65 write relays, and the result can include `engineSyncPending` with a `code` if the import fails.
+`account follow` and `account unfollow` publish the signed kind 3 contact list to the configured relays and the account's NIP-65 write relays.
+When a relay confirms publication, the CLI returns `ok: true`, `result.pubkey` and `result.following`.
+`result.following` is `true` for a follow and `false` for an unfollow.
+If the engine cannot import the list, `result` also contains `engineSyncPending: true` and `code`.
+Market creation notices use the last imported list until the import succeeds.
 For example, `account-list-full` means the list exceeds the 5,000-account notice limit, and `account-contact-list-future` means the timestamp is more than 10 minutes ahead.
 For a network failure the code is `contact-list-transport`. A refusal without a code gives `contact-list-import-refused`. Other import failures give `contact-list-import-failed`.
 Contact list errors use `contact-list-no-answer`, `contact-list-too-large`, `contact-list-invalid`, `contact-list-missing`, `contact-list-stale` or `contact-list-unconfirmed`.
@@ -829,6 +833,11 @@ For `remove`, this option still validates the preview file.
 
 ## Public contracts
 
+`GET /api/v1/market-tags` lists tags and their counts across listed open markets.
+Use `bitcaster-cli market tags` with an optional `--prefix` to find tags.
+The server returns `400` for an invalid prefix or limit and `429` for too many requests.
+It returns `503` if the catalogue is unavailable and `504` if the request times out.
+
 `GET /api/v1/markets/{conditionId}/comments` returns each comment with a
 required `trade` field. The field is `null` when the exact confirmed fill
 coordinate is unavailable. Otherwise, it contains `fillId`, `outcomeId`,
@@ -956,9 +965,11 @@ Sign both events with the same account key.
 On 200, check `url` (HTTPS without credentials, query or fragment), `sha256`, `size` (bytes), `type` and `uploaded` (Unix seconds).
 The path is `/<sha256>` or `/<sha256>.<ext>`. The extension must match the image type (`png`, `jpg`, `jpeg` or `webp`).
 Publish the URL as the kind-0 `picture`, then push the event as above.
-The server returns 400 for invalid media, 401 for failed login, 403 for invalid upload authorization,
-413 for excess size and 502 for upload failure. Each account can send 10 uploads per hour.
-Caller address and service limits also apply. On 429, wait for `Retry-After`.
+The server returns `400` (`invalid-nostr-media`) for invalid media and `401` for failed login.
+It returns `403` (`nostr-media-unauthorized`) for invalid upload authorization and `413` for excess size.
+Each account can send 10 uploads per hour. Caller address and service limits also apply.
+On `429` (`nostr-media-rate-limited`), wait for `Retry-After`.
+The server returns `502` (`nostr-media-upstream-failed`) if the upload fails or the descriptor is invalid.
 
 ### Market subscriptions
 

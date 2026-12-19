@@ -115,7 +115,7 @@ mint recorded the result.
 
 ## Resolve a restored oracle or publish while the engine is unavailable
 
-Creator lists restored oracle records separately from markets created on
+**Manage markets** lists restored oracle records separately from markets created on
 this device. An unresolved restored record can select a registered outcome
 and publish it with the original authority and destinations.
 Review and confirm the action in the resolution dialog. Opening or cancelling

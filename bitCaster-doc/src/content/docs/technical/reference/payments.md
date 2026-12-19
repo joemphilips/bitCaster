@@ -164,6 +164,9 @@ Use `payments` for display only. Only `amount_paid` authorizes issuance.
 After the required confirmations, the mint adds the eligible amount to `amount_paid`.
 The wallet requests ecash for `amount_paid - amount_issued`, in parts if necessary.
 Your balance increases when the wallet receives the ecash.
+The app hides the payment address when issuance starts or the wallet receives a credit.
+It shows any partial credit until the mint finishes issuing the full amount.
+The app then stops waiting.
 The app sends no Web Push notice for a deposit.
 To recover a deposit in the CLI, use the same mint, wallet seed and quote ID.
 If the mint refuses issuance, the wallet checks the original outputs before it replaces the request.

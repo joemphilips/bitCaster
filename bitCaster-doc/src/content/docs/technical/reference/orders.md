@@ -44,15 +44,16 @@ you accepted. It also checks the accepted worst execution price.
 These limits do not remove wallet preparation or refund fees.
 Preparation can cost a fee even if no trade completes.
 
-The trade summary can also show a Participation Score row. Participation Score
-is an anti-spam fee. bitCaster charges a few sats of Score when your order uses
-the order book. The row shows the Score charge for this order. If your Score
-balance does not cover the charge, a **Score top-up at confirm (kept as
-balance)** row also appears. It shows the Score that the app buys with ordinary
-sats from your wallet when you confirm. This purchase can be larger than the
-shortfall. Score that the order does not use stays in your Score balance for
-later orders. The trade totals do not include these rows. Score is not
-refundable. `bitcaster-cli score history` shows your recent Score changes,
+The trade preview shows the order fee as **Fee: N sat**.
+If the wallet payment differs from the fee, the preview also shows
+**(pay N sat at confirmation)**. This payment can be zero.
+The trade totals exclude both amounts.
+
+Participation Score is an anti-spam fee. bitCaster charges a few sats of Score
+when your order uses the order book. If your Score balance cannot cover the fee,
+the app buys Score with ordinary sats from your wallet when you confirm.
+The purchase can exceed the shortfall. Unused Score stays in your balance for
+later orders. Score is not refundable. `bitcaster-cli score history` shows your recent Score changes,
 including a penalty. See [Participation Score](/technical/architecture/trading-model/#participation-score)
 for the charge and top-up rules.
 

@@ -42,6 +42,7 @@ An invalid filter returns `400`.
 
 `GET /api/v1/market-tags` returns a public JSON array such as
 `[{"tag":"new york","marketCount":4}]`. Each listed open market counts once per tag.
+The app uses these tags for suggestions during market creation and for the tag bar on the markets page.
 Results sort by decreasing count, then by tag in ordinal order.
 The optional `prefix` matches the start of a tag after normalization.
 The optional `limit` accepts 1 to 50 and defaults to 20.
@@ -106,6 +107,7 @@ no confirmed trade existed at that read. If a market on the page has no earlier
 value, the request returns HTTP `503` with the problem type
 `/errors/market-latest-trades-unavailable`. A request with `ids` returns that
 response instead of earlier values. Retry the request later.
+The app automatically retries HTTP `503` responses with type `/errors/market-latest-trades-unavailable` or `/errors/market-catalogue-unavailable`.
 
 Price-history points expose `volumeSubunits` and `eventOrder`.
 The opaque `eventOrder` value identifies canonical trade order.
