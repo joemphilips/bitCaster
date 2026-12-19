@@ -146,6 +146,7 @@ The mint locks the quote to a public key from your wallet seed.
 The wallet can reuse an unpaid quote if it has no expiry or at least 12 hours left.
 
 Check the minimum amount and the required number of confirmations, if shown.
+The mint checks the minimum for each transaction output separately.
 Send bitcoin to the address before the quote expires. An `expiry` of `null` means no expiry.
 At expiry, the app hides the address. Get a new address for a new payment.
 The app still checks the saved quote because a payment can get its confirmations after expiry.
@@ -153,7 +154,8 @@ The app still checks the saved quote because a payment can get its confirmations
 After the required confirmations, the mint adds the eligible amount to `amount_paid`.
 The wallet requests ecash for `amount_paid - amount_issued`, in parts if necessary.
 Your balance increases when the wallet receives the ecash.
-To recover a deposit, use the same mint, wallet seed and quote ID.
+The app sends no Web Push notice for a deposit.
+To recover a deposit in the CLI, use the same mint, wallet seed and quote ID.
 If the mint refuses issuance, the wallet checks the original outputs before it replaces the request.
 For error `11003`, it also checks `amount_issued` on the original quote.
 If the result is uncertain, the wallet keeps the original request for recovery.

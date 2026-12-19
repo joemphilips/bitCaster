@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { X, Link, Zap } from "lucide-react";
+import { X, Link, Zap, Bitcoin } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { DepositWithdrawMode, MethodType } from "@/types/deposit-withdraw";
 
@@ -20,6 +20,12 @@ export function MethodChooser({
 }: MethodChooserProps) {
   const { t } = useTranslation();
   const title = mode === "deposit" ? t("deposit.title") : t("deposit.withdrawal");
+
+  const methods = [
+    { method: "ecash", icon: Link, label: t("deposit.ecash") },
+    { method: "lightning", icon: Zap, label: t("deposit.lightning") },
+    { method: "onchain", icon: Bitcoin, label: t("deposit.onchainDeposit.method") },
+  ] as const;
 
   return (
     <div className="fixed inset-0 z-[70] flex items-end md:items-center justify-center">
@@ -44,28 +50,19 @@ export function MethodChooser({
         {statusMessage && <div className="px-5 pb-3">{statusMessage}</div>}
 
         {/* Options */}
-        <div className="px-5 pb-6 space-y-3">
-          <button
-            onClick={() => onSelectMethod?.("ecash")}
-            className="w-full flex items-center gap-4 p-4 bg-slate-700/60 hover:bg-slate-700 rounded-xl transition-colors group"
-          >
-            <div className="w-10 h-10 rounded-full bg-slate-600 flex items-center justify-center group-hover:bg-slate-500 transition-colors">
-              <Link className="w-5 h-5 text-slate-300" />
-            </div>
-            <span className="text-base font-medium text-white">{t("deposit.ecash")}</span>
-          </button>
-
-          <button
-            onClick={() => onSelectMethod?.("lightning")}
-            className="w-full flex items-center gap-4 p-4 bg-slate-700/60 hover:bg-slate-700 rounded-xl transition-colors group"
-          >
-            <div className="w-10 h-10 rounded-full bg-slate-600 flex items-center justify-center group-hover:bg-slate-500 transition-colors">
-              <Zap className="w-5 h-5 text-slate-300" />
-            </div>
-            <span className="text-base font-medium text-white">
-              {t(onchain ? "deposit.lightningOrOnchain" : "deposit.lightning")}
-            </span>
-          </button>
+        <div className={`grid gap-2 px-5 pb-6 ${onchain ? "grid-cols-3" : "grid-cols-2"}`}>
+          {methods.map(({ method, icon: Icon, label }) =>
+            method === "onchain" && !onchain ? null : (
+              <button
+                key={method}
+                onClick={() => onSelectMethod?.(method)}
+                className="flex flex-col items-center gap-3 rounded-xl bg-slate-700/60 py-4 text-sm font-medium text-white transition-colors hover:bg-slate-700"
+              >
+                <Icon className="h-6 w-6 text-slate-300" />
+                {label}
+              </button>
+            ),
+          )}
         </div>
       </div>
     </div>

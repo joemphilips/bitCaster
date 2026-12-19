@@ -1,4 +1,5 @@
-import Dexie from "dexie";
+import Dexie, { liveQuery } from "dexie";
+import { useNotificationsStore } from "@/stores/notifications";
 import {
   type CounterSource,
   type MintQuoteOnchainResponse,
@@ -9,7 +10,6 @@ import {
 import {
   bindDurableOnchainMintQuoteOperation,
   decodeDurableOnchainMintQuote,
-  deriveDurableOnchainMintQuoteRecordId,
   type DurableOnchainMintQuote,
 } from "@bitcaster/client-sdk/durableOnchainMintQuote";
 import {
@@ -29,11 +29,9 @@ import {
   isMintRefusal,
   mintOnchainDeposit,
   openOnchainDeposit,
-  recoverOnchainDepositByQuoteId,
   type OnchainDepositContext,
   type OnchainDepositMintOutcome,
   type OnchainDepositMintPreparation,
-  type OnchainDepositRecoveryResult,
   type OnchainDepositStore,
   type OnchainDepositWallet,
 } from "@bitcaster/client-sdk/onchainDeposit";
@@ -60,6 +58,7 @@ import {
 } from "@/stores/browser-wallet-counter-db";
 import {
   DURABLE_ONCHAIN_MINT_QUOTE_OPERATION_METADATA_KEY,
+  db,
   getProofOperation,
   prepareProofOperation,
   type BitcasterDB,
@@ -91,12 +90,70 @@ export interface BrowserOnchainDepositRuntime {
   readonly now: () => number;
 }
 
-export interface BrowserOnchainDepositAddress {
+export interface OnchainDepositReference {
+  readonly issuedAtOpen: string;
   readonly quoteRecordId: string;
+}
+
+export interface BrowserOnchainDepositAddress extends OnchainDepositReference {
   readonly quoteId: string;
   readonly address: string;
   readonly expiryUnixSeconds: number | null;
 }
+
+export interface OnchainQuoteProgress {
+  readonly amountPaid: string;
+  readonly amountIssued: string;
+  readonly active: boolean;
+}
+
+export interface OnchainDepositController {
+  readSettings(mintUrl: string): Promise<BrowserOnchainDepositSettings | null>;
+  open(mintUrl: string): Promise<BrowserOnchainDepositAddress>;
+  resume(
+    scopeId: string,
+    mintUrl: string,
+    pending: OnchainDepositReference,
+  ): Promise<BrowserOnchainDepositAddress | null>;
+  watchQuote(
+    scopeId: string,
+    quoteRecordId: string,
+    notify: (progress: OnchainQuoteProgress | null) => void,
+  ): () => void;
+  mint(quoteRecordId: string): Promise<BrowserOnchainMintResult>;
+}
+
+async function readViewQuote(scopeId: string, quoteRecordId: string) {
+  const row = await db.onchainMintQuotes.get([scopeId, quoteRecordId]);
+  return row ? readQuoteRow(scopeId, row) : null;
+}
+
+export const browserOnchainDepositController: OnchainDepositController = {
+  readSettings: readBrowserOnchainDepositSettings,
+  open: (mintUrl) => openBrowserOnchainDeposit(mintUrl, captureBrowserOnchainDepositRuntime()),
+  async resume(scopeId, mintUrl, pending) {
+    const quote = await readViewQuote(scopeId, pending.quoteRecordId);
+    if (!quote || quote.mintUrl !== normalizeUrl(mintUrl) || quote.amountPaid === "0") return null;
+    const { quoteId, address, expiryUnixSeconds } = quote;
+    return { ...pending, quoteId, address, expiryUnixSeconds };
+  },
+  watchQuote(scopeId, quoteRecordId, notify) {
+    const subscription = liveQuery(() => readViewQuote(scopeId, quoteRecordId)).subscribe({
+      next: (quote) =>
+        notify(
+          quote && {
+            amountPaid: quote.amountPaid,
+            amountIssued: quote.amountIssued,
+            active: quote.activeMintOperation !== null,
+          },
+        ),
+      error: () => notify(null),
+    });
+    return () => subscription.unsubscribe();
+  },
+  mint: (quoteRecordId) =>
+    mintBrowserOnchainDeposit(quoteRecordId, captureBrowserOnchainDepositRuntime()),
+};
 
 type Refused = { readonly kind: "refused"; readonly retryAtMs: number };
 
@@ -104,8 +161,6 @@ export type BrowserOnchainMintResult =
   | { readonly kind: "outcome"; readonly outcome: OnchainDepositMintOutcome }
   /** The mint refused the mint requests again. The wallet asks again at `retryAtMs`. */
   | Refused;
-
-export type BrowserOnchainRecoveryResult = OnchainDepositRecoveryResult | Refused;
 
 export interface BrowserOnchainCheckSummary {
   readonly mintedMsat: string;
@@ -234,6 +289,7 @@ export async function openBrowserOnchainDeposit(
     }
     requireStoredProfile(runtime);
     return {
+      issuedAtOpen: stored.amountIssued,
       quoteRecordId: stored.quoteRecordId,
       quoteId: stored.quoteId,
       address: stored.address,
@@ -329,24 +385,6 @@ async function checkMintDeposits(
     if (refused) runtime.forgetSettings(mintUrl);
     return minted;
   });
-}
-
-/** Recover a deposit by the quote ID that the operator or the CLI gave the user. */
-export async function recoverBrowserOnchainDeposit(
-  input: { readonly mintUrl: string; readonly quoteId: string },
-  runtime: BrowserOnchainDepositRuntime,
-): Promise<BrowserOnchainRecoveryResult> {
-  const mintUrl = normalizeUrl(input.mintUrl);
-  const quoteId = input.quoteId.trim();
-  const quoteRecordId = deriveDurableOnchainMintQuoteRecordId({
-    mintUrl,
-    unit: UNIT,
-    paymentMethod: "onchain",
-    quoteId,
-  });
-  return withRefusalBackoff(runtime, mintUrl, quoteRecordId, (deposit, limits) =>
-    recoverOnchainDepositByQuoteId({ ...deposit, quoteId, limits }),
-  );
 }
 
 /**
@@ -549,14 +587,34 @@ function browserOnchainDepositStore(
     updateQuote: async ({ expectedRevision, quote: input }) => {
       const quote = decodeDurableOnchainMintQuote(input);
       context.requireCapturedProfile();
-      await database.transaction("rw", database.onchainMintQuotes, async () => {
+      const credited = await database.transaction("rw", database.onchainMintQuotes, async () => {
         context.requireCapturedProfile();
         const row = await database.onchainMintQuotes.get([scopeId, quote.quoteRecordId]);
         if (row === undefined) throw new Error("on-chain deposit quote record is absent");
-        requireNextRevision(readQuoteRow(scopeId, row), expectedRevision, quote);
+        const previous = readQuoteRow(scopeId, row);
+        requireNextRevision(previous, expectedRevision, quote);
         await database.onchainMintQuotes.put(quoteRow(scopeId, quote));
+        return BigInt(quote.amountIssued) - BigInt(previous.amountIssued);
       });
       context.requireCapturedProfile();
+      // Only the writer of the committed increase emits it, even with several observers.
+      if (credited > 0n) {
+        try {
+          useNotificationsStore.getState().add({
+            id: `deposit:${quote.quoteRecordId}:${quote.amountIssued}`,
+            kind: "deposit_received",
+            orderId: "",
+            marketId: "",
+            filledAmountSubunits: Number(credited),
+            remainingAmountSubunits: 0,
+            unit: "sat",
+            occurredAt: runtime.now(),
+            read: false,
+          });
+        } catch {
+          // A browser storage error in the bell must not interrupt issuance.
+        }
+      }
     },
 
     prepareMintOperation: async (input) => {

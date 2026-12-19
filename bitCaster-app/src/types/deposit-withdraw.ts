@@ -8,7 +8,7 @@ import type { OnchainWithdrawalView } from "@/hooks/useOnchainWithdrawal";
 
 export type DepositWithdrawMode = "deposit" | "withdraw";
 
-export type MethodType = "ecash" | "lightning";
+export type MethodType = "ecash" | "lightning" | "onchain";
 
 /**
  * Current view within the deposit/withdraw flow.

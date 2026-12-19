@@ -268,7 +268,7 @@ export function NotificationBell({ onNavigate, variant = "desktop" }: Notificati
 }
 
 function NotificationIcon({ kind }: { kind: Notification["kind"] }) {
-  if (kind === "accepted") {
+  if (kind === "accepted" || kind === "deposit_received") {
     return <Check className="w-4 h-4 text-emerald-500 flex-shrink-0 mt-0.5" />;
   }
   if (kind === "Filled") {
@@ -305,6 +305,7 @@ function carriesFailureReason(kind: NotificationKind): boolean {
     case "evicted_capacity":
     case "rejected_capacity":
       return true;
+    case "deposit_received":
     case "accepted":
     case "Matched":
     case "Filled":
@@ -326,6 +327,8 @@ function carriesFailureReason(kind: NotificationKind): boolean {
  */
 function notificationHref(n: Notification): string | null {
   switch (n.kind) {
+    case "deposit_received":
+      return "/portfolio";
     case "market_closed":
     case "market_resolved":
     case "market_created": {

@@ -17,6 +17,8 @@ const MAX_NOTIFICATIONS = 100;
  * render without translating between a separate vocabulary. `resting` never
  * produces a notification, so it's excluded here.
  *
+ * `deposit_received` reports each increase in the cumulative issued amount
+ * of one on-chain deposit quote. It belongs to the wallet.
  * `market_closed` is not an order status. It is a market-lifecycle event the
  * client detects for the user's bookmarked ("liked") markets (P22 Link G).
  * `position_won` and `position_lost` report the verified result of a market in
@@ -36,6 +38,7 @@ export type NotificationKind =
   | "rejected_capacity"
   | "Failed"
   | "market_closed"
+  | "deposit_received"
   | "position_won"
   | "position_lost"
   | "market_resolved"
@@ -60,6 +63,7 @@ export function isAccountNotification(kind: NotificationKind): boolean {
     case "evicted_capacity":
     case "rejected_capacity":
     case "Failed":
+    case "deposit_received":
     case "position_won":
     case "position_lost":
       return false;
@@ -76,6 +80,7 @@ export interface Notification {
    *
    *   filled / cancelled / failed → `{orderId}-{status}` (terminal, one per order)
    *   matched / partially_filled → `{orderId}-{status}-{remainingAmountSubunits}`
+   *   deposit_received → `deposit:{quoteRecordId}:{amountIssued}`
    *   market_closed      → `{conditionId}-market_closed` (one per liked market)
    *   market_resolved / market_created → the engine notice identity
    *     `{conditionId}-resolved` or `{conditionId}-created`
@@ -201,6 +206,22 @@ export const useNotificationsStore = create<NotificationState>()(
       },
       clear: () => set({ items: [] }),
     }),
-    { name: "bitcaster-notifications" },
+    {
+      name: "bitcaster-notifications",
+      // Rehydration after removal must also discard the old in-memory notices.
+      merge: (stored, current) => ({
+        ...current,
+        items: [],
+        accountNotices: null,
+        ...(stored as Partial<NotificationState>),
+      }),
+    },
   ),
 );
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== null && event.key !== useNotificationsStore.persist.getOptions().name) return;
+    void useNotificationsStore.persist.rehydrate();
+  });
+}

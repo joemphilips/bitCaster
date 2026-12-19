@@ -1,4 +1,5 @@
 import { DEFAULT_SAT_MARKET_DIVISIBILITY } from "@bitcaster/client-sdk/marketUnits";
+import { formatAmount } from "@/lib/formatAmount";
 import { splitMarketId } from "@/lib/orderStatus";
 import type { Notification } from "@/stores/notifications";
 
@@ -16,6 +17,11 @@ export function notificationMarketName(n: Notification): string {
  * toast use it, so the same event reads the same in both places.
  */
 export function formatNotificationText(n: Notification, t: Translate): string {
+  if (n.kind === "deposit_received") {
+    return t("notification.depositReceived", {
+      amount: formatAmount(n.filledAmountSubunits, "sat"),
+    });
+  }
   const market = notificationMarketName(n);
   // Order amounts are share face subunits. Order entries stored before the
   // denominator was kept all come from sat markets with D = 1,000.

@@ -2034,7 +2034,7 @@ describe("useDepositWithdrawState on-chain withdrawal", () => {
     expect(result.current.onUseOnchain).toBeNull();
   });
 
-  it("points a typed Bitcoin address to the On-chain tab when the mint pays on-chain", async () => {
+  it("points a typed Bitcoin address to the On-chain method when the mint pays on-chain", async () => {
     serveOnchainLimits(ONCHAIN_LIMITS);
     const { result } = await openLightningForm();
     await act(async () => result.current.onLightningInputChange(ADDRESS));
@@ -2050,7 +2050,9 @@ describe("useDepositWithdrawState on-chain withdrawal", () => {
   it("forgets the on-chain form when the user leaves the withdrawal method", async () => {
     serveOnchainLimits(ONCHAIN_LIMITS);
     const { result } = await openLightningForm();
-    act(() => result.current.onchainWithdrawal!.onMethodChange("onchain"));
+    act(() => result.current.onBack());
+    act(() => result.current.onSelectMethod("onchain"));
+    expect(result.current.onchainWithdrawal?.method).toBe("onchain");
     act(() => result.current.onchainWithdrawal!.onAddressChange(ADDRESS));
     act(() => result.current.onchainWithdrawal!.onNumpadPress("5"));
     expect(result.current.onchainWithdrawal?.amountSats).toBe(5);

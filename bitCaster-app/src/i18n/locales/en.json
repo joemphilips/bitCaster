@@ -813,7 +813,7 @@
     "withdrawal": "Withdrawal",
     "ecash": "Ecash",
     "lightning": "Lightning",
-    "lightningOrOnchain": "Lightning / On-chain",
+    "depositOnchain": "Deposit on-chain",
     "depositLightning": "Deposit Lightning",
     "sendEcash": "Send Ecash",
     "payLightning": "Pay Lightning",
@@ -869,9 +869,9 @@
     "invoiceStatusRetrying": "Cannot reach the mint to check the payment. Retrying…",
     "onchainNotSupported": "On-chain payments are not supported. Use a Lightning invoice or address.",
     "onchainDeposit": {
+      "credited": "Credited so far: {{amount}}",
       "method": "On-chain",
-      "methods": "Deposit method",
-      "minimum": "Min {{amount}}",
+      "minimum": "Send at least {{amount}} in one payment. Smaller payments are not credited.",
       "confirmations_one": "{{count}} confirmation",
       "confirmations_other": "{{count}} confirmations",
       "expiresIn": "Expires in {{remaining}}",
@@ -883,16 +883,9 @@
       "tryAgain": "Try again",
       "pending": "Adding the deposit. The wallet tries again.",
       "blocked": "The mint does not accept this amount now.",
-      "refused": "The mint refused the deposit. The wallet tries again later.",
-      "recover": "Recover a deposit",
-      "quoteId": "Quote ID",
-      "recoverSubmit": "Recover",
-      "recoverNothing": "No new payment for this quote.",
-      "recoverUnknown": "The mint does not know this quote ID.",
-      "recoverForeign": "This quote ID is not from this wallet."
+      "refused": "The mint refused the deposit. The wallet tries again later."
     },
     "onchainWithdrawal": {
-      "methods": "Withdrawal method",
       "address": "Bitcoin address",
       "invalidAddress": "This is not a valid Bitcoin address.",
       "wrongNetwork": "This address is for another Bitcoin network.",
@@ -909,7 +902,7 @@
       "waiting": "The wallet is checking the payment status.",
       "transaction": "Transaction",
       "useOnchain": "Withdraw on-chain",
-      "useOnchainTab": "This is a Bitcoin address. Use On-chain."
+      "useOnchainMethod": "This is a Bitcoin address. Use On-chain."
     },
     "unrecognizedPaymentInput": "Enter a Lightning invoice, Lightning address, or LNURL.",
     "unrecognizedQr": "Unrecognized QR code format",
@@ -1337,6 +1330,7 @@
     }
   },
   "notification": {
+    "depositReceived": "Deposit received: {{amount}}",
     "empty": "No notifications yet.",
     "close": "Close notifications",
     "accepted": "Order accepted on “{{market}}”",

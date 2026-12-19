@@ -410,10 +410,10 @@ export function useDepositWithdrawState(
     (destinationEntered ||
       DESTINATION_PROBLEMS[destinationProblem].whileTyping ||
       !incompleteLightningDestination(lightningInput, configuredLightningNetwork()))
-      ? // A mint that pays on-chain has its own tab for a Bitcoin address.
+      ? // A mint that pays on-chain has a separate method for a Bitcoin address.
         t(
           destinationProblem === "on-chain" && onchainWithdrawal !== null
-            ? "deposit.onchainWithdrawal.useOnchainTab"
+            ? "deposit.onchainWithdrawal.useOnchainMethod"
             : DESTINATION_PROBLEMS[destinationProblem].key,
         )
       : null;
@@ -513,6 +513,9 @@ export function useDepositWithdrawState(
 
   const onSelectMethod = useCallback(
     (method: MethodType) => {
+      if (method !== "ecash") {
+        (mode === "deposit" ? onchainDeposit : onchainWithdrawal)?.onMethodChange(method);
+      }
       if (mode === "deposit") {
         setCurrentView(method === "ecash" ? "deposit-ecash" : "deposit-lightning");
       } else {
@@ -520,7 +523,7 @@ export function useDepositWithdrawState(
         if (method === "ecash") presentRetainedBearerToken(selectedMintId);
       }
     },
-    [mode, presentRetainedBearerToken, selectedMintId],
+    [mode, onchainDeposit, onchainWithdrawal, presentRetainedBearerToken, selectedMintId],
   );
 
   const onNumpadPress = useCallback((key: string) => {

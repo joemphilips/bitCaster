@@ -806,7 +806,7 @@
     "withdrawal": "出金",
     "ecash": "Ecash",
     "lightning": "Lightning",
-    "lightningOrOnchain": "Lightning / オンチェーン",
+    "depositOnchain": "オンチェーンで入金",
     "depositLightning": "Lightningで入金",
     "sendEcash": "Ecashを送る",
     "payLightning": "Lightningで支払う",
@@ -862,9 +862,9 @@
     "invoiceStatusRetrying": "支払いを確認するためにミントに接続できません。再試行しています…",
     "onchainNotSupported": "オンチェーン送金には対応していません。Lightningインボイスまたはアドレスを使用してください。",
     "onchainDeposit": {
+      "credited": "入金反映済み：{{amount}}",
       "method": "オンチェーン",
-      "methods": "入金方法",
-      "minimum": "最小 {{amount}}",
+      "minimum": "1回に{{amount}}以上を送金してください。最低金額に満たない送金は入金に反映されません。",
       "confirmations_other": "{{count}}承認",
       "expiresIn": "期限まで{{remaining}}",
       "hoursMinutes": "{{hours}}時間{{minutes}}分",
@@ -875,16 +875,9 @@
       "tryAgain": "もう一度試す",
       "pending": "入金を反映しています。ウォレットが再試行します。",
       "blocked": "ミントは現在この金額を受け付けていません。",
-      "refused": "ミントが入金を拒否しました。ウォレットが後で再試行します。",
-      "recover": "入金を復旧",
-      "quoteId": "見積もりID",
-      "recoverSubmit": "復旧",
-      "recoverNothing": "この見積もりに新しい支払いはありません。",
-      "recoverUnknown": "ミントはこの見積もりIDを認識していません。",
-      "recoverForeign": "この見積もりIDはこのウォレットのものではありません。"
+      "refused": "ミントが入金を拒否しました。ウォレットが後で再試行します。"
     },
     "onchainWithdrawal": {
-      "methods": "出金方法",
       "address": "ビットコインアドレス",
       "invalidAddress": "有効なビットコインアドレスではありません。",
       "wrongNetwork": "このアドレスは別のビットコインネットワーク用です。",
@@ -900,7 +893,7 @@
       "waiting": "ウォレットが支払い状況を確認しています。",
       "transaction": "トランザクション",
       "useOnchain": "オンチェーンで出金",
-      "useOnchainTab": "これはビットコインアドレスです。オンチェーンを使ってください。"
+      "useOnchainMethod": "これはビットコインアドレスです。オンチェーンを使ってください。"
     },
     "unrecognizedPaymentInput": "Lightningインボイス、Lightningアドレス、またはLNURLを入力してください。",
     "unrecognizedQr": "読み取れない形式のQRコードです",
@@ -1326,6 +1319,7 @@
     }
   },
   "notification": {
+    "depositReceived": "{{amount}}の入金を受け取りました",
     "empty": "通知はまだありません。",
     "close": "通知を閉じる",
     "accepted": "「{{market}}」の注文が受理されました",

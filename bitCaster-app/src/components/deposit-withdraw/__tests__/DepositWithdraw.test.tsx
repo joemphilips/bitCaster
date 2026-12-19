@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi } from "vitest";
 import { DepositWithdraw } from "../DepositWithdraw";
@@ -42,10 +42,16 @@ describe("DepositWithdraw", () => {
       expect(screen.getByText("Withdrawal")).toBeInTheDocument();
     });
 
-    it.each(["deposit", "withdraw"] as const)("names both supported methods for %s", (mode) => {
+    it.each(["deposit", "withdraw"] as const)("offers three peer methods for %s", (mode) => {
       const key = mode === "deposit" ? "onchainDeposit" : "onchainWithdrawal";
-      renderDepositWithdraw({ mode, [key]: {} });
-      expect(screen.getByRole("button", { name: "Lightning / On-chain" })).toBeVisible();
+      const onSelectMethod = vi.fn();
+      renderDepositWithdraw({ mode, [key]: {}, onSelectMethod });
+      for (const name of ["Ecash", "Lightning", "On-chain"]) {
+        const button = screen.getByRole("button", { name });
+        expect(button).toBeVisible();
+        fireEvent.click(button);
+      }
+      expect(onSelectMethod.mock.calls).toEqual([["ecash"], ["lightning"], ["onchain"]]);
     });
 
     it("shows Ecash and Lightning options", () => {

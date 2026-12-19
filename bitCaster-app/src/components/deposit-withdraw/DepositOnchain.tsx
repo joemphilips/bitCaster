@@ -23,11 +23,6 @@ export function DepositOnchain({ onchain }: { onchain: OnchainDepositView }) {
   };
 
   const facts = [
-    onchain.minimumSat === null
-      ? null
-      : t("deposit.onchainDeposit.minimum", {
-          amount: formatAmount(onchain.minimumSat * 1_000, "sat"),
-        }),
     onchain.confirmations === null
       ? null
       : t("deposit.onchainDeposit.confirmations", { count: onchain.confirmations }),
@@ -40,6 +35,23 @@ export function DepositOnchain({ onchain }: { onchain: OnchainDepositView }) {
 
   return (
     <div data-testid="deposit-onchain" className="flex flex-1 flex-col items-center px-5 pt-6">
+      {onchain.creditedMsat > 0 && (
+        <p role="status" className="mb-4 text-emerald-400">
+          {t("deposit.onchainDeposit.credited", {
+            amount: formatAmount(onchain.creditedMsat, "sat"),
+          })}
+        </p>
+      )}
+      {onchain.minimumSat !== null && (status === "opening" || address !== null) && (
+        <p
+          role="alert"
+          className="mb-4 rounded-xl bg-amber-400/10 p-3 text-sm font-semibold text-amber-300"
+        >
+          {t("deposit.onchainDeposit.minimum", {
+            amount: formatAmount(onchain.minimumSat * 1_000, "sat"),
+          })}
+        </p>
+      )}
       {status === "opening" && (
         <Loader2
           aria-label={t("common.loading")}
@@ -110,57 +122,6 @@ export function DepositOnchain({ onchain }: { onchain: OnchainDepositView }) {
           {onchain.notice === "retrying"
             ? t("deposit.invoiceStatusRetrying")
             : t(`deposit.onchainDeposit.${onchain.notice}`)}
-        </p>
-      )}
-
-      <OnchainRecovery recovery={onchain.recovery} />
-    </div>
-  );
-}
-
-function OnchainRecovery({ recovery }: { recovery: OnchainDepositView["recovery"] }) {
-  const { t } = useTranslation();
-  if (!recovery.open) {
-    return (
-      <button
-        type="button"
-        onClick={recovery.onOpen}
-        className="mt-auto py-6 text-xs text-slate-300 underline underline-offset-2 hover:text-white"
-      >
-        {t("deposit.onchainDeposit.recover")}
-      </button>
-    );
-  }
-  return (
-    <div className="mt-auto w-full py-6">
-      <form
-        className="flex gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          recovery.onSubmit();
-        }}
-      >
-        <input
-          type="text"
-          value={recovery.quoteId}
-          onChange={(event) => recovery.onQuoteIdChange(event.target.value)}
-          aria-label={t("deposit.onchainDeposit.quoteId")}
-          placeholder={t("deposit.onchainDeposit.quoteId")}
-          autoComplete="off"
-          spellCheck={false}
-          className="min-w-0 flex-1 rounded-xl border border-slate-600 bg-slate-900 px-3 py-3 font-mono text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-        />
-        <button
-          type="submit"
-          disabled={recovery.quoteId.trim() === "" || recovery.running}
-          className="shrink-0 rounded-xl bg-slate-200 px-4 text-sm font-bold text-slate-900 transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          {t("deposit.onchainDeposit.recoverSubmit")}
-        </button>
-      </form>
-      {recovery.message !== null && (
-        <p role="status" className="mt-2 text-center text-xs text-slate-300">
-          {recovery.message}
         </p>
       )}
     </div>
