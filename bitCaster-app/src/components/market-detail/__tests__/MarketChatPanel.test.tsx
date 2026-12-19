@@ -326,7 +326,7 @@ const composer = () => screen.getByRole("textbox", { name: "Chat message" });
 const scoreRequired = () =>
   problem(402, "market-chat-score-required", { minimumScore: 10, balance: 3 });
 // The order form's Score shortfall dialog opens before the wallet top-up.
-const SCORE_TITLE = "Top Up Participation Score";
+const SCORE_TITLE = "Top Up Trading Fees";
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -744,7 +744,7 @@ describe("MarketChatPanel composer", () => {
       await expect(mocks.sends[1]).rejects.toBeInstanceOf(MarketChatSendFailed);
     });
     expect(screen.getByTestId("market-chat-send-error")).toHaveTextContent(
-      "Your Score is still below the chat minimum. The message was not sent.",
+      "Your prepaid trading fees are below the chat minimum. The message was not sent.",
     );
     expect(mocks.executeDelivery).toHaveBeenCalledOnce();
     expect(sentBodies).toHaveLength(3);
@@ -763,7 +763,7 @@ describe("MarketChatPanel composer", () => {
       await expect(mocks.sends[0]).rejects.toBeInstanceOf(MarketChatSendFailed);
     });
     expect(screen.getByTestId("market-chat-send-error")).toHaveTextContent(
-      "The Score purchase did not finish.",
+      "The trading fee payment did not finish.",
     );
     const paymentId = mocks.pointer?.deliveryId;
 
@@ -882,7 +882,7 @@ describe("MarketChatPanel composer", () => {
 
     const shortfall = await screen.findByRole("dialog", { name: SCORE_TITLE });
     expect(within(shortfall).getByRole("heading", { name: SCORE_TITLE })).toBeInTheDocument();
-    expect(shortfall).toHaveTextContent("Participation Score needs 7 sats");
+    expect(shortfall).toHaveTextContent("Trading fees require 7 sats");
     expect(shortfall).toHaveTextContent("short by 5 sats");
     expect(mocks.overlayRenders).toBe(0);
     fireEvent.click(within(shortfall).getByRole("button", { name: "Top Up" }));
@@ -908,7 +908,7 @@ describe("MarketChatPanel composer", () => {
     fireEvent.click(sendButton());
 
     expect(await screen.findByTestId("market-chat-send-error")).toHaveTextContent(
-      "Your Score is still below the chat minimum. The message was not sent.",
+      "Your prepaid trading fees are below the chat minimum. The message was not sent.",
     );
     expect(mocks.executeDelivery).toHaveBeenCalledOnce();
     expect(sentBodies).toHaveLength(2);
@@ -949,7 +949,7 @@ describe("MarketChatPanel composer", () => {
     fireEvent.click(within(overlay).getByText("Cancel top-up"));
 
     expect(await screen.findByTestId("market-chat-send-error")).toHaveTextContent(
-      "The Score purchase did not finish. The message was not sent.",
+      "The trading fee payment did not finish. The message was not sent.",
     );
     expect(screen.getByRole("textbox", { name: "Chat message" })).toHaveValue("hello");
     expect(sentBodies).toHaveLength(1);
@@ -983,7 +983,7 @@ describe("MarketChatPanel composer", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "送信" }));
 
-    const title = "Participation Score をチャージ";
+    const title = "取引手数料をチャージ";
     const shortfall = await screen.findByRole("dialog", { name: title });
     expect(within(shortfall).getByRole("heading", { name: title })).toBeInTheDocument();
     expect(within(shortfall).getByRole("button", { name: "チャージ" })).toBeInTheDocument();

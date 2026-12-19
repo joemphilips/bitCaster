@@ -686,23 +686,6 @@ export function usePortfolioState(): PortfolioState & {
   // the page sends no read and shows only the wallet data in this browser.
   const signerConnected = connectionStatus === "connected";
   const monitoringKey = signerConnected ? displayScopeKey : null;
-  const [score, setScore] = useState<{ key: string; balance: number }>();
-  const latestPurchase = activity.find((item) => item.type === "score_purchase")?.id;
-  useEffect(() => {
-    setScore(undefined);
-    if (!monitoringKey) return;
-    let current = true;
-    async function readScore(key: string) {
-      const { balance } = await createAuthenticatedBrowserEngineClient().getParticipationScore();
-      if (current && Number.isSafeInteger(balance)) setScore({ key, balance });
-    }
-    void readScore(monitoringKey).catch(() => {
-      // An unavailable account balance stays unknown. Wallet values are independent.
-    });
-    return () => {
-      current = false;
-    };
-  }, [monitoringKey, latestPurchase]);
   // Without a signer, the catalogue read does not wait for the monitor. A
   // wallet scope that was read so keeps that catalogue after a login, so its
   // rows do not go back to loading. An extension login can wait for a long
@@ -1368,7 +1351,6 @@ export function usePortfolioState(): PortfolioState & {
       : localStats;
   const stats = {
     ...currentStats,
-    score: score?.key === monitoringKey ? score.balance : undefined,
     totalValueLoading: valuesLoading,
     positionsValueLoading: valuesLoading,
   };

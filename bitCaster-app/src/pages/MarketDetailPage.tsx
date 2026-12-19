@@ -2844,8 +2844,12 @@ export function MarketDetailPage() {
         setTradeSubmitStatus({
           kind: "error",
           message:
-            e instanceof BrowserCtfRangeOrderError && e.code === "order-invalid-note"
-              ? t("walletRecovery.errors.order-invalid-note")
+            e instanceof BrowserCtfRangeOrderError &&
+            (e.code === "order-invalid-note" ||
+              e.code === "score-top-up-required" ||
+              e.code === "score-top-up-cancelled" ||
+              e.code === "settlement-capability-score-required")
+              ? t(`walletRecovery.errors.${e.code}`)
               : e instanceof Error
                 ? e.message
                 : "Failed to submit order.",

@@ -127,7 +127,6 @@ const stats = {
   positionsValueMsat: 0,
   positionsValueKnown: true,
   predictionsCount: 0,
-  score: 12,
 } as PortfolioStats;
 
 const fund: Fund = {

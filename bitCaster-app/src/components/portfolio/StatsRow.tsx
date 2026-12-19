@@ -1,7 +1,6 @@
 import { useTranslation } from "react-i18next";
 import type { PortfolioStats } from "@/types/portfolio";
 import { InlineAmount } from "@/components/shared/InlineAmount";
-import { ParticipationScoreHelp } from "@/components/shared/ParticipationScoreHelp";
 import type { AmountByUnit } from "@/lib/formatAmount";
 import type { ReactNode } from "react";
 import { LoaderCircle } from "lucide-react";
@@ -98,7 +97,7 @@ export function StatsRow({
       ? false
       : stats.positionsValueKnown;
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-4 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
+    <div className="grid grid-cols-2 sm:grid-cols-3 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
       <StatCard
         label={t("portfolio.totalValue")}
         loading={stats.totalValueLoading}
@@ -119,20 +118,10 @@ export function StatsRow({
         )}
       />
       <StatCard
-        className="border-t sm:border-t-0 sm:border-l"
+        className="col-span-2 border-t sm:col-span-1 sm:border-t-0 sm:border-l"
         label={t("portfolio.predictions")}
         value={
           zeroUnknown && stats.predictionsCount === 0 ? "—" : stats.predictionsCount.toString()
-        }
-      />
-      <StatCard
-        className="border-l border-t sm:border-t-0"
-        label={t("participationScore.name")}
-        value={
-          <>
-            {stats.score?.toLocaleString() ?? "—"}
-            <ParticipationScoreHelp />
-          </>
         }
       />
     </div>

@@ -15,11 +15,25 @@ import {
 import { captureBrowserMintPersistenceContext } from "@/lib/cashu";
 import { resolveCreatorPubkey } from "@/lib/identityOps";
 import { getParticipationScore, type ParticipationScoreResponse } from "@/lib/markets";
+import i18n from "@/i18n";
 import { useSettingsStore } from "@/stores/settings";
 import {
   planExactParticipationScoreTopUp,
   planParticipationScoreTopUpFromWallet,
 } from "@bitcaster/client-sdk/participationScore";
+
+export class TradingFeePaymentError extends Error {
+  constructor(
+    key:
+      | "feePaymentPending"
+      | "feeUpdatePending"
+      | "feePaymentUnknown"
+      | "selectActiveMintBeforeSubmit",
+    options?: ErrorOptions,
+  ) {
+    super(i18n.t(`trade.${key}`), options);
+  }
+}
 
 export interface ParticipationScorePaymentResult {
   paymentId: string;
@@ -57,7 +71,7 @@ interface PaymentTarget {
 
 function paymentTarget(mintUrl: string): PaymentTarget {
   if (!mintUrl) {
-    throw new Error("Select an active mint before paying Participation Score.");
+    throw new TradingFeePaymentError("selectActiveMintBeforeSubmit");
   }
   const settings = useSettingsStore.getState();
   const accountSubject = resolveCreatorPubkey({
@@ -90,7 +104,7 @@ async function reconcileStoredPayment(
       mintUrl,
     });
     if (current !== null && current.progress !== "credited") {
-      throw new Error("Participation Score delivery is pending authoritative credit.");
+      throw new TradingFeePaymentError("feePaymentPending");
     }
     if (current?.progress === "credited") {
       creditedPointer = pointer;
@@ -99,7 +113,7 @@ async function reconcileStoredPayment(
   const score = await getParticipationScore();
   if (creditedPointer !== null) {
     if (score.purchasedTotal <= creditedPointer.purchaseEpoch) {
-      throw new Error("Participation Score credit is waiting for authoritative projection.");
+      throw new TradingFeePaymentError("feeUpdatePending");
     }
     await clearBrowserParticipationScoreDeliveryPointer({
       pointer: creditedPointer,
@@ -182,16 +196,15 @@ export async function ensureParticipationScoreForNextMatch(input: {
       // for the original ID; otherwise another caller pays with it.
       const retryId = crypto.randomUUID();
       const retry = await claim(retryId, claimed);
-      if (retry.deliveryId !== retryId)
-        throw new Error("Participation Score delivery is pending authoritative credit.");
+      if (retry.deliveryId !== retryId) throw new TradingFeePaymentError("feePaymentPending");
       delivery = await deliver(retry.deliveryId, requiredSats);
     }
     if (delivery.progress !== "credited") {
-      throw new Error("Participation Score delivery is pending authoritative credit.");
+      throw new TradingFeePaymentError("feePaymentPending");
     }
     const result = delivery.delivery?.result;
     if (result === null || result === undefined || result.businessEventAt === undefined) {
-      throw new Error("Participation Score delivery lacks authoritative credit evidence.");
+      throw new TradingFeePaymentError("feePaymentUnknown");
     }
     return {
       kind: "paid",

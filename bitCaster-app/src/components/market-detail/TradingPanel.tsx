@@ -686,6 +686,7 @@ function FokOrderPreviewSection({
 }) {
   const { t } = useTranslation();
   const [feesOpen, setFeesOpen] = useState(false);
+  const paymentAtConfirm = participationScore?.purchaseScore ?? 0;
   if (preview == null || preview.status === "idle") {
     const message = discoveryMessage(capacityPreview, isSell);
     return message === null ? null : (
@@ -920,34 +921,22 @@ function FokOrderPreviewSection({
               </div>
             )}
             {participationScore != null && (
-              // Score is paid apart from the trade, so the totals above exclude both lines.
-              <>
-                <div
-                  data-testid="trade-participation-score"
-                  className="mt-2 flex items-center justify-between gap-2 text-sm"
-                >
-                  <span className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
-                    {t("participationScore.name")}
-                    <ParticipationScoreHelp testId="trade-participation-score-help" />
-                  </span>
-                  <span className="shrink-0 whitespace-nowrap text-slate-600 dark:text-slate-300">
-                    {formatMsatSubunits(BigInt(participationScore.chargeScore) * 1_000n)}
-                  </span>
-                </div>
-                {participationScore.purchaseScore != null && (
-                  <div
-                    data-testid="trade-participation-score-purchase"
-                    className="mt-1 flex items-start justify-between gap-2 text-sm"
-                  >
-                    <span className="text-slate-500 dark:text-slate-400">
-                      {t("participationScore.purchaseAtConfirm")}
+              // The wallet payment funds the fee and is separate from the trade totals.
+              <div
+                data-testid="trade-participation-score"
+                className="mt-2 flex items-center gap-1.5 text-sm text-slate-600 dark:text-slate-300"
+              >
+                <span>
+                  {t("participationScore.name", { amount: participationScore.chargeScore })}
+                  {paymentAtConfirm !== participationScore.chargeScore && (
+                    <span data-testid="trade-participation-score-purchase">
+                      {" "}
+                      {t("participationScore.purchaseAtConfirm", { amount: paymentAtConfirm })}
                     </span>
-                    <span className="shrink-0 whitespace-nowrap font-medium text-amber-700 dark:text-amber-300">
-                      +{formatMsatSubunits(BigInt(participationScore.purchaseScore) * 1_000n)}
-                    </span>
-                  </div>
-                )}
-              </>
+                  )}
+                </span>
+                <ParticipationScoreHelp testId="trade-participation-score-help" />
+              </div>
             )}
             {!feeConsentCurrent && (
               <p

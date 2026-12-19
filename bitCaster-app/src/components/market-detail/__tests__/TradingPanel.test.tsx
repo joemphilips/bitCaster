@@ -1077,7 +1077,7 @@ describe("TradingPanel", () => {
   }
 
   it.each(["Buy", "Sell"] as const)(
-    "shows the %s Participation Score charge and a separate purchase at confirm",
+    "shows the %s fee with the full payment at confirmation",
     async (tradeSide) => {
       const user = userEvent.setup();
       render(
@@ -1096,25 +1096,22 @@ describe("TradingPanel", () => {
       );
 
       const charge = screen.getByTestId("trade-participation-score");
-      expect(charge).toHaveTextContent(/^Participation Score.*2\.000 sats$/);
-      const purchase = screen.getByTestId("trade-participation-score-purchase");
-      expect(purchase).toHaveTextContent(
-        /^Score top-up at confirm \(kept as balance\)\+20\.000 sats$/,
-      );
-      // Score is paid apart from the trade, so the trade totals exclude both lines.
+      expect(within(charge).getByText("Fee: 2 sat")).toBeVisible();
+      expect(screen.getByText("(pay 20 sat at confirmation)")).toBeVisible();
+      // Score is paid apart from the trade, so the trade totals exclude it.
       expect(
         screen.getByTestId(tradeSide === "Buy" ? "trade-grand-total" : "trade-net-proceeds"),
       ).toHaveTextContent(tradeSide === "Buy" ? "30.000 sats" : "0.000 sats");
-      const help = within(charge).getByRole("button", { name: "About Participation Score" });
+      const help = within(charge).getByRole("button", { name: "About trading fees" });
       expect(help).toHaveAccessibleDescription(
-        "An anti-spam fee. bitCaster charges a few sats of Score when your order uses the order book. It is not refundable.",
+        "An anti-spam fee. bitCaster charges a few sats when your order uses the order book. The fee is non-refundable.",
       );
       await user.pointer({ keys: "[TouchA]", target: help });
       expect(screen.getByRole("tooltip")).toHaveTextContent("An anti-spam fee.");
     },
   );
 
-  it("shows the charge without a purchase line when the Score balance covers the order", () => {
+  it.each([null, 1, 2])("shows the wallet payment for %s sat", (purchaseScore) => {
     render(
       <TradingPanel
         market={makeMarket()}
@@ -1122,15 +1119,17 @@ describe("TradingPanel", () => {
         tradeAmount={5}
         tradePreview={readyPreview()}
         tradeFeeFacts={feeFacts()}
-        participationScore={{ chargeScore: 2, purchaseScore: null }}
+        participationScore={{ chargeScore: 2, purchaseScore }}
         feeConsentCurrent
         tradeSide="Buy"
         onTradeConfirm={vi.fn()}
       />,
     );
 
-    expect(screen.getByTestId("trade-participation-score")).toHaveTextContent("2.000 sats");
-    expect(screen.queryByTestId("trade-participation-score-purchase")).not.toBeInTheDocument();
+    const row = screen.getByTestId("trade-participation-score");
+    expect(row).toHaveTextContent("Fee: 2 sat");
+    if (purchaseScore === 2) expect(row).not.toHaveTextContent("at confirmation");
+    else expect(row).toHaveTextContent(`(pay ${purchaseScore ?? 0} sat at confirmation)`);
   });
 
   it("shows no Score lines when Score is off or its read failed", () => {
@@ -1151,7 +1150,7 @@ describe("TradingPanel", () => {
     expect(screen.getByTestId("trade-grand-total")).toBeInTheDocument();
     expect(screen.queryByTestId("trade-participation-score")).not.toBeInTheDocument();
     expect(screen.queryByTestId("trade-participation-score-purchase")).not.toBeInTheDocument();
-    expect(screen.queryByText("Participation Score")).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Fee: /)).not.toBeInTheDocument();
   });
 
   it("does not show Score lines before the fee check is current", () => {
@@ -1197,7 +1196,7 @@ describe("TradingPanel", () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
-  it("puts the Participation Score help next to a Score status message", () => {
+  it("shows fee help only for a fee status", () => {
     const { rerender } = render(
       <TradingPanel
         market={makeMarket()}
@@ -1207,16 +1206,14 @@ describe("TradingPanel", () => {
         tradeSide="Buy"
         tradeSubmitStatus={{
           kind: "info",
-          message: "Participation Score top-up was cancelled. The order was not submitted.",
+          message: "The trading fee top-up was cancelled. The order was not submitted.",
           participationScoreHelp: true,
         }}
       />,
     );
 
     const status = screen.getByTestId("trade-submit-status");
-    expect(
-      within(status).getByRole("button", { name: "About Participation Score" }),
-    ).toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: "About trading fees" })).toBeInTheDocument();
 
     rerender(
       <TradingPanel
@@ -1230,7 +1227,7 @@ describe("TradingPanel", () => {
     );
     expect(
       within(screen.getByTestId("trade-submit-status")).queryByRole("button", {
-        name: "About Participation Score",
+        name: "About trading fees",
       }),
     ).not.toBeInTheDocument();
   });
@@ -1265,7 +1262,7 @@ describe("TradingPanel", () => {
     expect(screen.getByRole("button", { name: "Buy YES for 50 shares" })).toBeInTheDocument();
     expect(screen.queryByText("Market Creator fee (1%)")).not.toBeInTheDocument();
     expect(screen.queryByText("Mint fee")).not.toBeInTheDocument();
-    expect(screen.queryByText("Participation Score")).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Fee: /)).not.toBeInTheDocument();
     expect(
       screen.queryByText("Gross settlement payout per filled share if this outcome wins"),
     ).not.toBeInTheDocument();
@@ -1614,7 +1611,7 @@ describe("TradingPanel", () => {
     expect(screen.queryByText("Shares you receive if order fills")).not.toBeInTheDocument();
     expect(screen.queryByText("Market Creator fee (1%)")).not.toBeInTheDocument();
     expect(screen.queryByText("Mint fee")).not.toBeInTheDocument();
-    expect(screen.queryByText("Participation Score")).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Fee: /)).not.toBeInTheDocument();
     expect(
       screen.queryByText("Gross settlement payout per filled share if this outcome wins"),
     ).not.toBeInTheDocument();

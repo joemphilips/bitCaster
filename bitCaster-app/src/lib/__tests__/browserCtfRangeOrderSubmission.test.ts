@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { TradingFeePaymentError } from "../participationScorePayment";
+import { BrowserParticipationScoreConsolidationRequiredError } from "../browserParticipationScoreDelivery";
+import { WalletOperationTooLargeError } from "@bitcaster/client-sdk/walletOperationSize";
+import en from "@/i18n/locales/en.json";
 import type { TradeTicket } from "@bitcaster/client-sdk/tradeTicket";
 import type { CtfRangeOrderFeeFacts } from "@bitcaster/client-sdk/ctfRangeOrderFeeComposition";
 import type { MarketDetail } from "@/types/market-detail";
@@ -138,11 +142,13 @@ vi.mock("../markets", () => ({
   createAuthenticatedBrowserEngineClient: () => mocks.engine,
 }));
 
-vi.mock("../participationScorePayment", () => ({
+vi.mock("../participationScorePayment", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../participationScorePayment")>()),
   ensureParticipationScoreForNextMatch: mocks.ensureParticipationScoreForNextMatch,
 }));
 
 vi.mock("../browserParticipationScoreDelivery", () => ({
+  BrowserParticipationScoreConsolidationRequiredError: class extends Error {},
   readBrowserParticipationScorePayableScore: mocks.readPayableScore,
 }));
 
@@ -892,6 +898,27 @@ describe("submitBrowserCtfRangeOrder", () => {
       requiredScore: 7,
     });
     expect(mocks.prepareAndSubmit).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [new Error("Participation Score requested amount is invalid"), en.trade.feePaymentUnknown],
+    [new TradingFeePaymentError("feePaymentPending"), en.trade.feePaymentPending],
+    [new TradingFeePaymentError("feeUpdatePending"), en.trade.feeUpdatePending],
+    [
+      new TradingFeePaymentError("selectActiveMintBeforeSubmit"),
+      en.trade.selectActiveMintBeforeSubmit,
+    ],
+    [new BrowserParticipationScoreConsolidationRequiredError(), en.deposit.tooManyProofsFixed],
+    [new WalletOperationTooLargeError(), en.deposit.tooManyProofsFixed],
+  ] as const)("localizes fee preflight failure %s", async (error, message) => {
+    mocks.ensureParticipationScoreForNextMatch.mockRejectedValueOnce(error);
+    await submitBrowserCtfRangeOrder(scoreOrderInput());
+    const { beforeCreateCapability } = mocks.coordinatorInput as {
+      beforeCreateCapability(input: { mintUrl: string; requiredScore: number }): Promise<void>;
+    };
+    await expect(
+      beforeCreateCapability({ mintUrl: "https://mint.example", requiredScore: 7 }),
+    ).rejects.toMatchObject({ message });
   });
 
   it("throws the typed Score top-up error when no continuation is available", async () => {

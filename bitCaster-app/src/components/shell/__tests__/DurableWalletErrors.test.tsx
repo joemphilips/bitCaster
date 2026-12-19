@@ -216,18 +216,18 @@ describe("DurableWalletErrors", () => {
     "score-top-up-required",
     "score-top-up-cancelled",
     "settlement-capability-score-required",
-  ])("puts the Participation Score help next to the %s alert", (code) => {
+  ])("puts the trading fee help next to the %s alert", (code) => {
     const original = mocks.page;
     mocks.page = { ...original, messages: [{ ...original.messages[0]!, code, kind: "order" }] };
     try {
       render(<DurableWalletErrors />);
 
       const alert = screen.getByRole("alert");
-      expect(alert).toHaveTextContent("Participation Score");
+      expect(alert).toHaveTextContent("trading fee");
       expect(
-        within(alert).getByRole("button", { name: "About Participation Score" }),
+        within(alert).getByRole("button", { name: "About trading fees" }),
       ).toHaveAccessibleDescription(
-        "An anti-spam fee. bitCaster charges a few sats of Score when your order uses the order book. It is not refundable.",
+        "An anti-spam fee. bitCaster charges a few sats when your order uses the order book. The fee is non-refundable.",
       );
     } finally {
       mocks.page = original;
@@ -312,10 +312,10 @@ describe("DurableWalletErrors", () => {
     }
   });
 
-  it("shows no Participation Score help on another alert", () => {
+  it("shows no trading fee help on another alert", () => {
     render(<DurableWalletErrors />);
 
-    expect(screen.queryByRole("button", { name: "About Participation Score" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "About trading fees" })).toBeNull();
   });
 
   // An empty row in the stack would add one more uneven gap.

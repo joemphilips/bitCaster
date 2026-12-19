@@ -15,7 +15,6 @@ import type { ActivityItem, Fund, Position } from "@/types/portfolio";
 
 const mocks = vi.hoisted(() => ({
   getPortfolio: vi.fn(),
-  getParticipationScore: vi.fn(async () => ({ balance: -12 })),
   getAssetMonitoringAssets: vi.fn(),
   // A range history read that no test controls stays pending.
   getAssetMonitoringHistory: vi.fn(
@@ -146,7 +145,6 @@ vi.mock("@/lib/nostr", () => ({
 vi.mock("@/lib/markets", () => ({
   createAuthenticatedBrowserEngineClient: () => ({
     getPortfolio: mocks.getPortfolio,
-    getParticipationScore: mocks.getParticipationScore,
     getAssetMonitoringAssets: mocks.getAssetMonitoringAssets,
     getAssetMonitoringHistory: mocks.getAssetMonitoringHistory,
   }),
@@ -564,16 +562,6 @@ async function driveRealisticWalletMinute(
 }
 
 describe("usePortfolioState monitoring facade", () => {
-  it("shows the signed Score balance separately and clears it on disconnect", async () => {
-    mocks.getPortfolio.mockResolvedValue(completePortfolioResponse());
-    const { result, rerender } = renderHook(() => usePortfolioState());
-    await waitFor(() => expect(result.current.stats.score).toBe(-12));
-    expect(result.current.stats.totalValueMsat).toBe(15_000);
-    mocks.connectionStatus = "disconnected";
-    rerender();
-    expect(result.current.stats.score).toBeUndefined();
-  });
-
   it("drops a cashed-out row immediately through stale monitoring and keeps a new holding", async () => {
     const response = completePortfolioResponse();
     mocks.getPortfolio.mockResolvedValue(response);

@@ -16,7 +16,7 @@ bitCaster reuses the oracle model of [Discreet Log Contracts (DLC)](https://www.
 Without the oracle's public key, you cannot check the outcome signature.
 A valid signature shows which outcome the oracle key signed.
 It does not prove who controls the key or whether the outcome is correct.
-bitCaster gives oracles no trust score. You decide which oracles to trust.
+bitCaster does not rate oracles. You decide which oracles to trust.
 
 ### Check the oracle profile
 

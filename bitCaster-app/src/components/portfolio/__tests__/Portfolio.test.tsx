@@ -485,9 +485,12 @@ describe("Portfolio", () => {
       expect(screen.queryByText(/joined/i)).toBeNull();
     });
 
-    it("renders stats row", () => {
-      renderPortfolio({ stats: { ...mockStats, score: 1250 } });
-      expect(screen.getByText("1,250")).toBeVisible();
+    it("renders the stats row without a Score card", () => {
+      renderPortfolio();
+      expect(screen.queryByText(/score|スコア/i)).not.toBeInTheDocument();
+      expect(screen.getByText("Predictions").parentElement?.parentElement?.children).toHaveLength(
+        3,
+      );
       expect(screen.getByText("Positions Value")).toBeInTheDocument();
       expect(screen.getByText("Total Value")).toBeInTheDocument();
       expect(screen.getByText("Predictions")).toBeInTheDocument();

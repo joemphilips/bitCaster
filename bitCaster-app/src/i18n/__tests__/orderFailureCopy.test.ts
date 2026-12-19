@@ -63,7 +63,7 @@ describe("final order failure copy", () => {
   it("uses the approved plain English reasons and heading", () => {
     // Each reason starts with its cause.
     expect(en.settlementProgress.OwnOutputReused).toBe(
-      "This wallet was used in another browser or device at the same time, so nothing was traded. A Participation Score penalty was charged.",
+      "This wallet was used in another browser or device at the same time, so nothing was traded. A penalty was charged against your prepaid trading fees.",
     );
     expect(en.settlementProgress.GroupOutputReused).toBe(
       "Another order in the same settlement failed, so nothing was traded. No penalty was charged.",
@@ -149,8 +149,8 @@ describe("final order failure copy", () => {
   });
 
   it("uses the existing Japanese terms", () => {
-    expect(ja.settlementProgress.OwnOutputReused).toContain("Participation Score");
-    expect(ja.settlementProgress.GroupOutputReused).not.toContain("Participation Score");
+    expect(ja.settlementProgress.OwnOutputReused).toContain("取引手数料");
+    expect(ja.settlementProgress.GroupOutputReused).not.toContain("取引手数料");
     for (const key of REASON_KEYS) {
       expect(lookup(ja, key), key).toContain("取引は行われませんでした");
     }

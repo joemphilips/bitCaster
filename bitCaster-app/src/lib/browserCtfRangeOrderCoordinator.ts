@@ -1,3 +1,4 @@
+import i18n from "@/i18n";
 import {
   createSpeculativeCounterTranscript,
   type SpeculativeCounterTranscript,
@@ -4622,10 +4623,8 @@ export function browserCtfRangeOrderErrorMessage(code: BrowserCtfRangeOrderError
   const messages: Record<BrowserCtfRangeOrderErrorCode, string> = {
     "invalid-order-type": "The browser supports only FOK range orders.",
     "insufficient-funds": "The wallet has insufficient selectable funds for this order.",
-    "score-top-up-required":
-      "Participation Score top-up is required before this order can be submitted.",
-    "score-top-up-cancelled":
-      "Participation Score top-up was cancelled. The order was not submitted.",
+    "score-top-up-required": i18n.t("walletRecovery.errors.score-top-up-required"),
+    "score-top-up-cancelled": i18n.t("walletRecovery.errors.score-top-up-cancelled"),
     "asset-recovery-failed": "The wallet could not recover the exact funds for this order.",
     "source-preparation-failed": "The wallet could not prepare the range authorization.",
     "mint-source-uncertain": "The mint result is uncertain. Funds recovery is pending.",
@@ -4640,8 +4639,9 @@ export function browserCtfRangeOrderErrorMessage(code: BrowserCtfRangeOrderError
     "settlement-capability-invalid-artifact": "The engine rejected the capability artifact.",
     "settlement-capability-policy-rejected":
       "The engine rejected the capability because it does not meet admission policy.",
-    "settlement-capability-score-required":
-      "The engine requires more Participation Score for this capability.",
+    "settlement-capability-score-required": i18n.t(
+      "walletRecovery.errors.settlement-capability-score-required",
+    ),
     "settlement-capability-not-found": "The engine could not find the capability request.",
     "settlement-capability-conflict": "The capability request conflicts with an earlier request.",
     "settlement-capability-market-unavailable": "The market is not available for this capability.",

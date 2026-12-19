@@ -3510,6 +3510,17 @@ describe("MarketDetailPage live market status", () => {
   it.each([
     { result: "success", message: "Order filled.", remainsVisible: false },
     { result: "error", message: "The order was refused.", remainsVisible: true },
+    ...(
+      [
+        "score-top-up-required",
+        "score-top-up-cancelled",
+        "settlement-capability-score-required",
+      ] as const
+    ).map((result) => ({
+      result,
+      message: en.walletRecovery.errors[result],
+      remainsVisible: true,
+    })),
   ] as const)(
     "keeps only unresolved $result messages when a new trade is selected",
     async ({ result, message, remainsVisible }) => {
@@ -3523,6 +3534,10 @@ describe("MarketDetailPage live market status", () => {
       mockAcceptedOrder();
       if (result === "error") {
         vi.mocked(submitBrowserCtfRangeOrder).mockRejectedValueOnce(new Error(message));
+      } else if (result !== "success") {
+        vi.mocked(submitBrowserCtfRangeOrder).mockRejectedValueOnce(
+          new BrowserCtfRangeOrderError(result, "Participation Score diagnostic"),
+        );
       }
 
       render(<MarketDetailPage />);
@@ -4343,12 +4358,13 @@ describe("MarketDetailPage live market status", () => {
   });
 
   it.each([
-    { balance: 0, enabled: true, charge: "2.000 sats", purchase: "+20.000 sats" },
-    { balance: 2, enabled: true, charge: "2.000 sats", purchase: null },
-    { balance: 0, enabled: false, charge: null, purchase: null },
-  ])(
-    "shows the Participation Score charge and purchase for Score $balance (enabled: $enabled)",
-    async ({ balance, enabled, charge, purchase }) => {
+    [1, 500, true, "Fee: 2 sat", "(pay 20 sat at confirmation)"],
+    [1, 10, true, "Fee: 2 sat", "(pay 1 sat at confirmation)"],
+    [2, 500, true, "Fee: 2 sat", "(pay 0 sat at confirmation)"],
+    [0, 500, false, null, null],
+  ] as const)(
+    "shows the fee and payment with %i prepaid and %i spare (enabled: %s)",
+    async (balance, spare, enabled, charge, purchase) => {
       mocks.walletState.setupComplete = true;
       mocks.walletState.activeMintUrl = "https://mint.example";
       mocks.settingsState.nostrSignerMode = "nsec";
@@ -4359,11 +4375,9 @@ describe("MarketDetailPage live market status", () => {
         consumedTotal: 0,
         enabled,
       });
-      // The order charges 2 Score. The wallet keeps 500 Score spare, so a
-      // purchase buys the 20 Score buffer.
       mocks.previewBrowserCtfRangeOrderScore
         .mockReset()
-        .mockResolvedValue({ requiredScore: 2, availableScore: 500 });
+        .mockResolvedValue({ requiredScore: 2, availableScore: spare });
       const market = fundedSatYesNoMarket({ state: "open" });
       vi.mocked(fetchMarketDetail).mockResolvedValue(market);
       vi.mocked(fetchOrderBook).mockImplementation(async (marketId) =>
@@ -5618,12 +5632,12 @@ describe("MarketDetailPage live market status", () => {
     fireEvent.click(screen.getAllByTestId("trade-confirm")[0]);
 
     await screen.findByTestId("insufficient-balance-top-up");
-    const scoreDialog = screen.getByRole("dialog", { name: "Top Up Participation Score" });
+    const scoreDialog = screen.getByRole("dialog", { name: "Top Up Trading Fees" });
     expect(
-      within(scoreDialog).getByRole("heading", { name: "Top Up Participation Score" }),
+      within(scoreDialog).getByRole("heading", { name: "Top Up Trading Fees" }),
     ).toBeInTheDocument();
     expect(
-      within(scoreDialog).getByRole("button", { name: "About Participation Score" }),
+      within(scoreDialog).getByRole("button", { name: "About trading fees" }),
     ).toBeInTheDocument();
     expect(screen.getByText("3.201 sats")).toBeInTheDocument();
     expect(screen.getByText("1.6 sats")).toBeInTheDocument();
@@ -5631,11 +5645,11 @@ describe("MarketDetailPage live market status", () => {
 
     fireEvent.click(screen.getByTestId("insufficient-balance-top-up"));
     expect(
-      await screen.findByText("Amount must be at least 1.601 sats to cover Participation Score."),
+      await screen.findByText("Amount must be at least 1.601 sats to cover trading fees."),
     ).toBeInTheDocument();
     expect(
       within(screen.getByRole("dialog", { name: "Top Up Wallet" })).getByRole("button", {
-        name: "About Participation Score",
+        name: "About trading fees",
       }),
     ).toBeInTheDocument();
     expect(mocks.topUpOverlayProps).toEqual({
@@ -5821,11 +5835,11 @@ describe("MarketDetailPage live market status", () => {
     expect(screen.queryByTestId("insufficient-balance-cancel")).not.toBeInTheDocument();
     expect(screen.queryByTestId("insufficient-balance-top-up")).not.toBeInTheDocument();
     expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-      "Participation Score top-up was cancelled. The order was not submitted.",
+      "The trading fee top-up was cancelled. The order was not submitted.",
     );
     expect(
       within(screen.getByTestId("trade-submit-status")).getByRole("button", {
-        name: "About Participation Score",
+        name: "About trading fees",
       }),
     ).toBeInTheDocument();
     const retainedFees = await screen.findByTestId("trade-attempt-fees");

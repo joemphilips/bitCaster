@@ -87,8 +87,14 @@ import {
 import { RECOVERY_INDEX_READ_MINT_REFUSAL_CODES } from "@bitcaster/client-sdk/recoveryIndexSync";
 import { readBrowserRecoveryIndexAfterMintRefusal } from "./browserRecoveryIndex";
 import i18n from "@/i18n";
-import { ensureParticipationScoreForNextMatch } from "./participationScorePayment";
+import { WalletOperationTooLargeError } from "@bitcaster/client-sdk/walletOperationSize";
+import { NO_NOSTR_SIGNER_ERROR } from "./nostrSignerError";
 import {
+  TradingFeePaymentError,
+  ensureParticipationScoreForNextMatch,
+} from "./participationScorePayment";
+import {
+  BrowserParticipationScoreConsolidationRequiredError,
   readBrowserParticipationScorePayableScore,
   type BrowserParticipationScoreRecoveryStatus,
 } from "./browserParticipationScoreDelivery";
@@ -1327,10 +1333,20 @@ function createBrowserCtfRangeCoordinator(
     },
     beforeCreateCapability: async ({ mintUrl, requiredScore }) => {
       while (true) {
-        const score = await ensureParticipationScoreForNextMatch({
-          mintUrl,
-          requiredScore,
-        });
+        let score;
+        try {
+          score = await ensureParticipationScoreForNextMatch({ mintUrl, requiredScore });
+        } catch (error) {
+          if (error instanceof TradingFeePaymentError) throw error;
+          if (error instanceof Error && error.message.includes(NO_NOSTR_SIGNER_ERROR)) throw error;
+          if (
+            error instanceof BrowserParticipationScoreConsolidationRequiredError ||
+            error instanceof WalletOperationTooLargeError
+          )
+            throw new Error(i18n.t("deposit.tooManyProofsFixed"), { cause: error });
+          // Delivery and SDK validation errors can contain private diagnostic text.
+          throw new TradingFeePaymentError("feePaymentUnknown", { cause: error });
+        }
         switch (score.kind) {
           case "disabled":
           case "sufficient":
@@ -1339,7 +1355,7 @@ function createBrowserCtfRangeCoordinator(
           case "needs-regular-top-up":
             break;
           default:
-            throw new Error("Participation Score preflight result is invalid");
+            throw new TradingFeePaymentError("feePaymentUnknown");
         }
         if (onScoreTopUpRequired === undefined) {
           throw new BrowserCtfRangeScoreTopUpRequiredError({
