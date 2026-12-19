@@ -25,7 +25,7 @@ const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
 let ndk: NDK;
 
 interface Script {
-  event?: NostrEvent;
+  event?: NostrEvent | null;
   floodRead?: boolean;
   oversizedRead?: boolean;
   floodPublish?: boolean;
@@ -74,7 +74,7 @@ function transport(script: Script = {}) {
           if (script.closedReads?.includes(this.url))
             this.deliver(["CLOSED", frame[1], "private reason"]);
           else {
-            this.deliver(["EVENT", frame[1], script.event ?? base]);
+            if (script.event !== null) this.deliver(["EVENT", frame[1], script.event ?? base]);
             this.deliver(["EOSE", frame[1]]);
           }
         });
@@ -143,6 +143,29 @@ afterEach(() => {
 });
 
 describe("verified browser profile editing", () => {
+  it("publishes and pushes a signed initial picture once and never replaces an existing kind 0", async () => {
+    const picture = "https://images.example/icon.png";
+    const save = (relay: ReturnType<typeof transport>) =>
+      saveBrowserNostrProfileEdit({ picture }, undefined, {
+        ...relay,
+        initialPictureFor: base.pubkey,
+      });
+    const existing = transport();
+    await expect(save(existing)).rejects.toMatchObject({ code: "base-unavailable" });
+    expect(existing.publications).toHaveLength(0);
+    const empty = transport({ event: null });
+    const { event } = await save(empty);
+    expect(verifyEvent(event)).toBe(true);
+    expect(event.kind).toBe(0);
+    expect(JSON.parse(event.content)).toEqual({ picture });
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      "/api/v1/nostr-profiles",
+      expect.objectContaining({ body: JSON.stringify(event) }),
+    );
+    await expect(save(empty)).rejects.toMatchObject({ code: "base-unavailable" });
+    expect(empty.publications).toHaveLength(relays.length);
+  });
+
   it("loads the shown raw fields and preserves retained edits after reload and stale relay replies", async () => {
     // The profile shows display_name, so the name field edits display_name.
     expect((await loadBrowserNostrProfileEdit(undefined, transport())).fields).toEqual({

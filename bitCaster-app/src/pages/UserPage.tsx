@@ -36,7 +36,7 @@ import { useSettingsStore } from "@/stores/settings";
 import type { Market } from "@/types/market";
 
 import type { NostrProfileEditorPatch } from "@bitcaster/client-sdk/nostrProfile";
-import { ownProfileImageUrl } from "@/lib/ownProfileImageUrl";
+import { ownProfileImageUrl, useOwnAvatarLoading } from "@/lib/ownProfileImageUrl";
 import { getNostrSignerRevision, subscribeToNostrSignerRevision } from "@/lib/nostrSignerRevision";
 import { NostrProfilePanel } from "@/components/settings/NostrProfilePanel";
 import { refreshNostrProfile } from "@/lib/identityOps";
@@ -189,7 +189,9 @@ function ProfileHeader({
       ? page.value.metadata.metadata
       : null;
   // Single-line names have no invisible characters, so an empty name falls back to the key.
-  const picture = usePublicCommentProfiles([pubkey]).get(pubkey)?.avatar;
+  const pictureProfile = usePublicCommentProfiles(own ? [] : [pubkey]).get(pubkey);
+  const ownLoading = useOwnAvatarLoading(pubkey);
+  const loading = own ? ownLoading : pictureProfile === undefined;
   const avatar = useSettingsStore((s) =>
     s.nostrProfile?.pubkey === pubkey ? s.nostrProfile.avatar : null,
   );
@@ -215,7 +217,7 @@ function ProfileHeader({
       <div className="px-4 sm:px-6">
         <div className={`${banner ? "-mt-10" : "mt-6"} flex items-end justify-between gap-3`}>
           <div className="h-20 w-20 shrink-0 overflow-hidden rounded-full border-4 border-slate-50 bg-slate-200 dark:border-slate-950 dark:bg-slate-800">
-            {ownPicture && failedPicture !== ownPicture ? (
+            {!loading && ownPicture && failedPicture !== ownPicture ? (
               <img
                 src={ownPicture}
                 alt={title}
@@ -225,7 +227,8 @@ function ProfileHeader({
             ) : (
               <DefaultProfileIcon
                 pubkey={pubkey}
-                picture={picture}
+                picture={pictureProfile?.avatar}
+                loading={loading}
                 alt=""
                 className="h-full w-full"
               />

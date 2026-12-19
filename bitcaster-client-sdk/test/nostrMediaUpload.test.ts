@@ -1,15 +1,16 @@
-import { npubEncode } from 'nostr-tools/nip19'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { finalizeEvent, getPublicKey, verifyEvent, type EventTemplate } from 'nostr-tools/pure'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import {
-  uploadNostrProfileImage,
-  readNostrProfileImage,
+  uploadNostrProfileImage as upload,
   NOSTR_PROFILE_IMAGE_DEADLINE_MS,
 } from '../src/nostrMediaUpload.ts'
 
+const baseUrl = 'https://engine.example'
+const uploadNostrProfileImage = (options: Omit<Parameters<typeof upload>[0], 'baseUrl'>) =>
+  upload({ ...options, baseUrl })
 const key = new Uint8Array(32).fill(1)
 const pubkey = getPublicKey(key)
 const bytes = Uint8Array.from([137, 80, 78, 71])
@@ -23,47 +24,47 @@ const blob = {
   uploaded: 1,
 }
 const signEvent = async (template: EventTemplate) => finalizeEvent(template, key)
-const response = (value: unknown = blob) => new Response(JSON.stringify(value), { status: 201 })
+const response = (value: unknown = blob) => new Response(JSON.stringify(value), { status: 200 })
 
-test('upload binds actual bytes, action, host and short expiry; public read sends no authorization', async () => {
+test('engine login and short-lived Blossom authorization bind the image and signer', async () => {
   const receipt = await uploadNostrProfileImage({
     image,
     publicKeyHex: pubkey,
     signEvent,
     fetch: async (url, init) => {
-      assert.equal(url, 'https://blossom.nostr.build/upload')
-      assert.equal(init?.method, 'PUT')
+      assert.equal(url, `${baseUrl}/api/v1/nostr-media`)
+      assert.equal(init?.method, 'POST')
       assert.equal(init?.redirect, 'error')
       assert.equal(init?.credentials, 'omit')
       const headers = new Headers(init?.headers)
-      assert.equal(headers.get('X-SHA-256'), hash)
-      const encoded = headers.get('authorization')!.slice(6)
+      const login = JSON.parse(
+        Buffer.from(headers.get('authorization')!.slice(6), 'base64url').toString(),
+      )
+      assert.equal(verifyEvent(login), true)
+      assert.equal(login.kind, 27235)
+      assert.equal(login.pubkey, pubkey)
+      assert.deepEqual(login.tags, [
+        ['u', url],
+        ['method', 'POST'],
+        ['payload', hash],
+      ])
+      const encoded = headers.get('X-Blossom-Authorization')!.slice(6)
       assert.match(encoded, /^[A-Za-z0-9_-]+$/)
       const event = JSON.parse(Buffer.from(encoded, 'base64url').toString())
       assert.equal(verifyEvent(event), true)
       assert.equal(event.kind, 24242)
       assert.equal(event.pubkey, pubkey)
-      assert.deepEqual(event.tags.slice(0, 3), [
+      assert.deepEqual(event.tags.slice(0, 2), [
         ['t', 'upload'],
         ['x', hash],
-        ['server', 'blossom.nostr.build'],
       ])
-      assert.equal(Number(event.tags[3][1]) - event.created_at, 121)
+      assert.equal(Number(event.tags[2][1]) - event.created_at, 121)
       assert.equal(bytesToHex(sha256(init!.body as Uint8Array)), hash)
       return response()
     },
   })
   assert.equal(receipt.publicKeyHex, pubkey)
-  const read = await readNostrProfileImage(receipt, {
-    fetch: async (url, init) => {
-      assert.equal(url, `https://image.nostr.build/${hash}.png`)
-      assert.equal(init?.redirect, 'error')
-      assert.equal(init?.credentials, 'omit')
-      assert.equal(new Headers(init?.headers).has('authorization'), false)
-      return new Response(bytes, { headers: { 'content-type': image.type } })
-    },
-  })
-  assert.equal(bytesToHex(sha256(read)), hash)
+  assert.equal(receipt.url, blob.url)
 })
 
 for (const mutation of ['identity', 'tags', 'content', 'signature'] as const) {
@@ -94,13 +95,25 @@ for (const mutation of ['identity', 'tags', 'content', 'signature'] as const) {
   })
 }
 
+test('accepts a content hash without a file extension', async () => {
+  const url = `https://blossom.nostr.build/${hash}`
+  const receipt = await uploadNostrProfileImage({
+    image,
+    publicKeyHex: pubkey,
+    signEvent,
+    fetch: async () => response({ ...blob, url }),
+  })
+  assert.equal(receipt.url, url)
+})
+
 for (const altered of [
   { sha256: '0'.repeat(64) },
   { size: 2 },
   { type: 'image/jpeg' },
-  { url: `https://evil.example/${hash}.png` },
+  { url: `http://evil.example/${hash}.png` },
   { url: `https://user:pass@blossom.nostr.build/${hash}.png` },
   { url: `https://blossom.nostr.build/other.png` },
+  { url: `https://blossom.nostr.build/other/../${hash}.png` },
   { uploaded: -1 },
 ]) {
   test(`rejects invalid descriptor ${Object.keys(altered)[0]} ${JSON.stringify(altered).slice(0, 60)}`, async () => {
@@ -117,7 +130,7 @@ for (const altered of [
 }
 
 for (const [status, code] of [
-  [402, 'payment-required'],
+  [403, 'invalid-authorization'],
   [429, 'rate-limited'],
   [503, 'http-error'],
 ] as const) {
@@ -146,7 +159,7 @@ test('bounds descriptor bytes and rejects malformed JSON', async () => {
         image,
         publicKeyHex: pubkey,
         signEvent,
-        fetch: async () => new Response(data, { status: 201 }),
+        fetch: async () => new Response(data, { status: 200 }),
       }),
       { code: 'invalid-response' },
     )
@@ -204,18 +217,6 @@ test('two-minute deadline settles an uncooperative signer using a controlled clo
   await Promise.resolve()
 })
 
-test('rejects oversized and altered public content', async () => {
-  const receipt = { ...blob, publicKeyHex: pubkey }
-  for (const content of [new Uint8Array(5), new Uint8Array(4)]) {
-    await assert.rejects(
-      readNostrProfileImage(receipt, {
-        fetch: async () => new Response(content, { headers: { 'content-type': image.type } }),
-      }),
-      { code: 'invalid-response' },
-    )
-  }
-})
-
 test('rejects invalid normalized inputs before signing', async () => {
   for (const invalid of [
     { ...image, width: 1025 },
@@ -260,7 +261,7 @@ test('cancellation closes a stalled descriptor stream', async () => {
             closed()
           },
         }),
-        { status: 201 },
+        { status: 200 },
       ),
   })
   try {
@@ -288,88 +289,4 @@ test('upload snapshots image bytes before external signer work', async () => {
       return response()
     },
   })
-})
-
-test('accepts only the exact signer-owned provider CDN origin for upload and read', async () => {
-  const url = `https://${npubEncode(pubkey)}.blossom.band/${hash}.png`
-  const receipt = await uploadNostrProfileImage({
-    image,
-    publicKeyHex: pubkey,
-    signEvent,
-    fetch: async () => response({ ...blob, url }),
-  })
-  assert.equal(receipt.url, url)
-  await readNostrProfileImage(receipt, {
-    fetch: async (request, init) => {
-      assert.equal(request, `https://image.nostr.build/${hash}.png`)
-      assert.equal(init?.redirect, 'error')
-      assert.equal(init?.credentials, 'omit')
-      assert.equal(new Headers(init?.headers).has('authorization'), false)
-      return new Response(bytes, { headers: { 'content-type': image.type } })
-    },
-  })
-  const otherPubkey = getPublicKey(new Uint8Array(32).fill(2))
-  let calls = 0
-  await assert.rejects(
-    readNostrProfileImage(
-      { ...receipt, publicKeyHex: otherPubkey },
-      {
-        fetch: async () => {
-          calls++
-          return new Response(bytes)
-        },
-      },
-    ),
-    { code: 'invalid-response' },
-  )
-  assert.equal(calls, 0)
-  for (const origin of [
-    `https://${npubEncode(otherPubkey)}.blossom.band`,
-    `https://${npubEncode(pubkey)}.blossom.band.evil.example`,
-    'https://custom.blossom.band',
-  ]) {
-    await assert.rejects(
-      uploadNostrProfileImage({
-        image,
-        publicKeyHex: pubkey,
-        signEvent,
-        fetch: async () => response({ ...blob, url: `${origin}/${hash}.png` }),
-      }),
-      { code: 'invalid-response' },
-    )
-  }
-})
-
-test('public CDN redirects are not followed and receipt cannot select a different CDN', async () => {
-  let calls = 0
-  await assert.rejects(
-    readNostrProfileImage(
-      { ...blob, publicKeyHex: pubkey },
-      {
-        fetch: async (_url, init) => {
-          calls++
-          assert.equal(init?.redirect, 'error')
-          return new Response(null, {
-            status: 307,
-            headers: { location: 'https://evil.example/image.png' },
-          })
-        },
-      },
-    ),
-    { code: 'invalid-response' },
-  )
-  assert.equal(calls, 1)
-  for (const url of [`https://image.nostr.build/${hash}.png`, `https://evil.example/${hash}.png`]) {
-    await assert.rejects(
-      readNostrProfileImage(
-        { ...blob, url, publicKeyHex: pubkey },
-        {
-          fetch: async () => {
-            assert.fail('only original provider or signer-owned descriptor URLs are accepted')
-          },
-        },
-      ),
-      { code: 'invalid-response' },
-    )
-  }
 })

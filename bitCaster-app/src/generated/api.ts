@@ -268,6 +268,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/nostr-media": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload one public profile picture
+         * @description Send at most 5 MiB of PNG, JPEG or WebP bytes. The file signature determines the type. Sign the NIP-98 payload and the BUD-02 event with the same account key. The server selects the Blossom server. Use the returned URL as the picture in a signed kind-0 event.
+         */
+        post: operations["uploadNostrMedia"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/nostr-profiles": {
         parameters: {
             query?: never;
@@ -1962,6 +1982,23 @@ export interface components {
             /** @description The URL of getNostrProfilePicture for the key, with a picture version `v`. Show it only as an image, and show a default icon when it fails to load. Null when the profile has no accepted picture source. The source is the first of `picture` and `image` that is a string with a character other than white space. An accepted source is an `https` URL of at most 2,048 characters on port 443, with a DNS host name and no user information, or a base64 `data:` URI of a PNG, JPEG, GIF, or WebP image of at most 65,536 characters. */
             picture: string | null;
         };
+        NostrMediaDescriptor: {
+            /** @description HTTPS content URL without user information, query or fragment. The path is /<sha256> or /<sha256>.<ext> with png, jpg, jpeg or webp for the image type. */
+            url: string;
+            sha256: string;
+            /**
+             * Format: int32
+             * @description Image size in bytes.
+             */
+            size: number;
+            /** @description Image media type. */
+            type: string;
+            /**
+             * Format: int64
+             * @description Unix time in seconds.
+             */
+            uploaded: number;
+        };
         /** @description A signed Nostr kind-0 event in NIP-01 form, as the client publishes it. The server ignores other members. */
         NostrProfileEvent: {
             id: string;
@@ -3564,6 +3601,86 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TradeNotePolicyResponse"];
+                };
+            };
+        };
+    };
+    uploadNostrMedia: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Nostr followed by a space and the base64url-encoded signed event JSON. Use kind 24242, one t tag with upload, one x tag with the lowercase SHA-256 hex of the body and one expiration tag with a future Unix time in seconds at most one hour ahead. */
+                "X-Blossom-Authorization": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "image/png": string;
+                "image/jpeg": string;
+                "image/webp": string;
+            };
+        };
+        responses: {
+            /** @description The public image descriptor. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NostrMediaDescriptor"];
+                };
+            };
+            /** @description invalid-nostr-media. The file signature is missing or unsupported. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description NIP-98 authentication failed. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description nostr-media-unauthorized. The upload authorization is missing or invalid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The body exceeds 5 MiB. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The account (10 per hour) or caller address reached its limit, or service capacity was exhausted (nostr-media-rate-limited). */
+            429: {
+                headers: {
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description nostr-media-upstream-failed. The upload failed or the descriptor was invalid. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
         };

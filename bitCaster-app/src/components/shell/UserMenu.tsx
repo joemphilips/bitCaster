@@ -24,7 +24,13 @@ import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
 export const DOCS_URL = "https://bitcasterdoc.com/";
 
 interface UserMenuProps {
-  user: { name: string; avatarUrl?: string; pubkey?: string | null; balance?: number | null };
+  user: {
+    name: string;
+    avatarUrl?: string;
+    avatarLoading?: boolean;
+    pubkey?: string | null;
+    balance?: number | null;
+  };
   /** A Nostr signer is connected. */
   isLoggedIn: boolean;
   onLogin?: () => void;
@@ -48,7 +54,8 @@ export function UserMenu({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [failedAvatar, setFailedAvatar] = useState<string>();
   const own = user.pubkey ? `/user/${nip19.npubEncode(user.pubkey)}` : undefined;
-  const avatarUrl = user.avatarUrl !== failedAvatar ? user.avatarUrl : undefined;
+  const avatarUrl =
+    !user?.avatarLoading && user.avatarUrl !== failedAvatar ? user.avatarUrl : undefined;
 
   const Avatar = own ? Link : "span";
 
@@ -65,6 +72,7 @@ export function UserMenu({
             />
           ) : user.pubkey ? (
             <DefaultProfileIcon
+              loading={user.avatarLoading}
               pubkey={user.pubkey}
               alt={user.name}
               className="w-8 h-8 rounded-full"

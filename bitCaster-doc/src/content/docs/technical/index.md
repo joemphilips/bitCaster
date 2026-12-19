@@ -920,18 +920,35 @@ The notices and VAPID key endpoints can return `503` when unavailable.
 
 ### Public Nostr profiles
 
-These operations need no authentication. Treat profile data as untrusted.
+The three profile operations below need no authentication. Treat profile data as untrusted.
 For 429 or 503, wait for `Retry-After` before you retry.
 
 - `GET /api/v1/nostr-profiles?pubkeys=…` (`getNostrProfiles`) takes 1 to 50 comma-separated keys.
   Use 64 lowercase hex characters per key. The `profiles` array keeps request order.
   Each entry has `pubkey`, `name` and `picture`. Clean the name before display.
-  Use a short npub and a default icon for null fields.
+  Show a neutral placeholder during the read. Use a short npub and a default icon for null fields.
 - `GET /api/v1/nostr-profiles/{pubkey}/picture?v=…` (`getNostrProfilePicture`) returns WebP up to 256 × 256 px.
-  Use the returned `picture` URL unchanged as an image. Keep the icon on failure.
+  Use the returned `picture` URL unchanged as an image. Show the default icon if the image fails to load.
 - `POST /api/v1/nostr-profiles` (`pushNostrProfile`) can shorten the 30-minute update delay.
   After relay acceptance, send the signed kind-0 event in NIP-01 JSON (at most 128 KiB).
   Each valid event gets 204. Only a newer event replaces the current one.
+
+### Profile picture upload
+
+Send one PNG, JPEG or WebP image (up to 5 MiB) to `POST /api/v1/nostr-media` (`uploadNostrMedia`).
+The server checks the file signature and selects the Blossom server.
+Sign both events with the same account key.
+
+- Use NIP-98 with the SHA-256 of the exact bytes in the `payload` tag.
+- Set `X-Blossom-Authorization` to `Nostr`, a space and the base64url-encoded signed BUD-02 event JSON.
+  Use kind 24242, `t=upload`, the lowercase SHA-256 hex in `x` and a future `expiration` at most one hour ahead (Unix seconds).
+
+On 200, check `url` (HTTPS without credentials, query or fragment), `sha256`, `size` (bytes), `type` and `uploaded` (Unix seconds).
+The path is `/<sha256>` or `/<sha256>.<ext>`. The extension must match the image type (`png`, `jpg`, `jpeg` or `webp`).
+Publish the URL as the kind-0 `picture`, then push the event as above.
+The server returns 400 for invalid media, 401 for failed login, 403 for invalid upload authorization,
+413 for excess size and 502 for upload failure. Each account can send 10 uploads per hour.
+Caller address and service limits also apply. On 429, wait for `Retry-After`.
 
 ### Market subscriptions
 

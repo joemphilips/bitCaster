@@ -169,6 +169,8 @@ beforeEach(async () => {
   useSettingsStore.setState({
     relays: relays.map((url) => ({ url, connectionStatus: "disconnected" as const })),
     profileIndexerEnabled: true,
+    nostrProfile: null,
+    nostrProfileFetchStatus: "idle",
     language: "en",
     signerConnectionStatus: "disconnected",
     signerPublicKey: null,
@@ -694,11 +696,20 @@ describe("UserPage follow", () => {
     ]);
   });
 
-  it("shows no follow button on the own page", async () => {
+  it("keeps the cached picture and hides Follow on the own page during refresh", async () => {
     engine({ count: 4 });
     logIn("09".repeat(32), pubkey);
+    const avatar = "https://img.example/cached.png";
+    useSettingsStore.setState({
+      nostrProfile: { pubkey, avatar, displayName: "Me", nip05: "", nip05verified: false, bio: "" },
+      nostrProfileFetchStatus: "fetching",
+    });
     renderPage();
-
+    expect(screen.getByTestId("profile-header").querySelector("img")).toHaveAttribute(
+      "src",
+      avatar,
+    );
+    await waitFor(() => expect(useFollowStore.getState().read).toBe("ready"));
     expect(await screen.findByText("4 followers on bitCaster")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Contact on Nostr" })).toBeNull();
     expect(screen.getByRole("button", { name: "Edit profile" })).toBeVisible();

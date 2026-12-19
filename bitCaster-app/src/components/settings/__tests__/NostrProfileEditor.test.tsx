@@ -303,7 +303,7 @@ describe("profile image interaction", () => {
     const dropZone = screen.getByTestId("profile-image-drop");
     const chooser = screen.getByRole("button", { name: "Choose image" });
     expect(dropZone).not.toHaveTextContent(/MiB|JPEG/);
-    expect(dropZone).toHaveTextContent("Uploads are public on nostr.build.");
+    expect(dropZone).toHaveTextContent("Uploaded images are public.");
 
     drop();
 

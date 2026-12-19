@@ -213,13 +213,20 @@ that a result is true.
 bitCaster supplies names and pictures for comments, chat, charts and market headers.
 The relay selection and **Profile indexer** do not affect these requests.
 bitCaster sees your IP address and the requested keys. The browser does not
-contact picture hosts or relays for these requests. If a picture fails, the
-default icon stays visible. A short npub replaces a missing name.
+contact picture hosts or relays for these requests. While a profile loads, the
+app shows a neutral placeholder. If the profile has no picture or the picture
+fails to load, the app shows the key's default icon. A short npub replaces a
+missing name.
+
+While your own profile reloads, the app shows your cached picture.
+When the app generates a key for a new account, it tries to publish the key's
+default icon as the Nostr profile picture if no profile exists.
 
 Choose **Choose image**, or drop one image into the picture area. JPEG, PNG, and
 WebP files can contain up to 5 MiB and 16 million pixels. The browser reduces each
 side to at most 1024 pixels and re-encodes the image without its original metadata.
-The upload goes to the public nostr.build service with your Nostr signer.
+The browser sends the picture and your signed upload authorization to bitCaster.
+bitCaster forwards them to the operator's Blossom server.
 Uploading does not publish the profile. Choose **Save profile** to publish its URL.
 You can still enter an existing HTTPS image URL instead.
 Your profile card also shows a PNG, JPEG, GIF, WebP, or SVG picture that the profile

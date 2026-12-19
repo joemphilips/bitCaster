@@ -61,7 +61,7 @@ import {
   MAX_NOSTR_PROFILE_NAME_CHARACTERS,
   sanitizeNostrDisplayText,
 } from "@bitcaster/client-sdk/nostrProfilePage";
-import { ownProfileImageUrl } from "@/lib/ownProfileImageUrl";
+import { ownProfileImageUrl, useOwnAvatarLoading } from "@/lib/ownProfileImageUrl";
 import { browserWalletScopeIdFromMnemonic } from "@/lib/browserWalletProfile";
 import { useNostrLogout } from "@/hooks/useNostrLogout";
 import { NostrLogoutConfirmModal } from "@/components/shared/NostrLogoutConfirmModal";
@@ -138,6 +138,7 @@ export function ShellRoutes({
       }) || t("settings.profileAnonymous"),
     // Only the key owner signs the own kind 0, so its picture can use any http or https host.
     avatarUrl: ownProfileImageUrl(nostrProfile?.avatar),
+    avatarLoading: useOwnAvatarLoading(ownPubkey),
     pubkey: ownPubkey,
     balance: !useWalletProfileExpected() && isLoggedIn ? undefined : totalBalance,
   };

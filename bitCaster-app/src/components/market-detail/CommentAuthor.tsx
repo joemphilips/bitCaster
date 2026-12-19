@@ -50,6 +50,7 @@ export function CommentAuthor({
   const avatar = npub ? (
     <DefaultProfileIcon
       pubkey={userId}
+      loading={profile === undefined}
       picture={profile?.avatar}
       alt={name}
       className={`${size} shrink-0 rounded-full`}

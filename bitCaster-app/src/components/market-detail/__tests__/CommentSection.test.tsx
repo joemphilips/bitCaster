@@ -393,7 +393,7 @@ describe("CommentSection author identity", () => {
       screen.getByRole("button", { name: "Copy Trader's Nostr ID" }),
     );
     // The avatar repeats the name link for pointer users only.
-    const avatar = screen.getByRole("img", { name: "Trader", hidden: true });
+    const avatar = screen.getByTestId("profile-placeholder");
     const avatarLink = avatar.closest("a");
     expect(avatarLink).toHaveAttribute("href", `/user/${authorNpub}`);
     expect(avatarLink).toHaveAttribute("tabindex", "-1");
@@ -401,10 +401,24 @@ describe("CommentSection author identity", () => {
     expect(screen.getAllByRole("link")).toEqual([nameLink]);
   });
 
-  it("links the key's default icon when the author has no picture", () => {
+  it("links the key's default icon when the author has no picture", async () => {
+    fetchProfile.mockResolvedValue(null);
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(private callback: IntersectionObserverCallback) {}
+        observe() {
+          this.callback(
+            [{ isIntersecting: true } as IntersectionObserverEntry],
+            this as unknown as IntersectionObserver,
+          );
+        }
+        disconnect() {}
+      },
+    );
     renderComments(<CommentSection comments={[authorComment(authorHex)]} />);
 
-    const icon = screen.getByRole("img", { name: "Trader", hidden: true });
+    const icon = await screen.findByTestId("default-profile-icon");
     expect(icon).toHaveAttribute("src", defaultProfileIconSource(authorHex));
     expect(icon.closest("a")).toHaveAttribute("href", `/user/${authorNpub}`);
   });
@@ -419,10 +433,7 @@ describe("CommentSection author identity", () => {
     );
 
     expect(screen.queryByTestId("profile-picture")).toBeNull();
-    expect(screen.getByRole("img", { name: "Trader", hidden: true })).toHaveAttribute(
-      "src",
-      defaultProfileIconSource(authorHex),
-    );
+    expect(screen.getByTestId("profile-placeholder")).toBeInTheDocument();
   });
 
   it("copies the author's npub and reports success after the write completes", async () => {

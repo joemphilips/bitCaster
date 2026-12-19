@@ -1,13 +1,9 @@
-import { npubEncode } from 'nostr-tools/nip19'
+import type { components } from './generated/api.ts'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import { verifyEvent, type Event, type EventTemplate } from 'nostr-tools/pure'
 import { readAllocationBoundedJsonResponse } from './boundedJsonResponse.ts'
 
-// BUD-02 and BUD-11 at hzrd149/blossom b5bd2801d1763aa635fc8fea7a76597e0eb18990.
-// https://github.com/hzrd149/blossom/tree/b5bd2801d1763aa635fc8fea7a76597e0eb18990/buds
-export const NOSTR_PROFILE_IMAGE_PROVIDER = 'https://blossom.nostr.build'
-const NOSTR_PROFILE_IMAGE_CONTENT_ORIGIN = 'https://image.nostr.build'
 export const MAX_NOSTR_PROFILE_IMAGE_BYTES = 5 * 1024 * 1024
 export const NOSTR_PROFILE_IMAGE_DEADLINE_MS = 120_000
 export type NostrProfileImageType = 'image/jpeg' | 'image/png' | 'image/webp'
@@ -19,19 +15,14 @@ export interface NormalizedNostrProfileImage {
   readonly width: number
   readonly height: number
 }
-export interface NostrProfileImageReceipt {
-  readonly url: string
-  readonly sha256: string
-  readonly size: number
+export type NostrProfileImageReceipt = components['schemas']['NostrMediaDescriptor'] & {
   readonly type: NostrProfileImageType
-  readonly uploaded: number
   readonly publicKeyHex: string
 }
 type NostrMediaUploadErrorCode =
   | 'invalid-image'
   | 'invalid-authorization'
   | 'invalid-response'
-  | 'payment-required'
   | 'rate-limited'
   | 'http-error'
   | 'cancelled'
@@ -40,19 +31,7 @@ type NostrMediaUploadErrorCode =
 export class NostrMediaUploadError extends Error {
   readonly code: NostrMediaUploadErrorCode
   readonly status?: number
-  constructor(
-    code:
-      | 'invalid-image'
-      | 'invalid-authorization'
-      | 'invalid-response'
-      | 'payment-required'
-      | 'rate-limited'
-      | 'http-error'
-      | 'cancelled'
-      | 'deadline'
-      | 'network-error',
-    status?: number,
-  ) {
+  constructor(code: NostrMediaUploadErrorCode, status?: number) {
     super(`Profile image upload: ${code}`)
     this.name = 'NostrMediaUploadError'
     this.code = code
@@ -99,11 +78,7 @@ async function withDeadline<T>(
 function imageType(value: unknown): value is NostrProfileImageType {
   return value === 'image/jpeg' || value === 'image/png' || value === 'image/webp'
 }
-function contentUrl(value: unknown, publicKeyHex: string): string {
-  if (!/^[0-9a-f]{64}$/.test(publicKeyHex)) throw new NostrMediaUploadError('invalid-response')
-  // Provider docs: https://blossom.nostr.build/ — each npub gets its own domain.
-  // Bind this CDN origin to the signer; never accept arbitrary Blossom tenants.
-  const signerOrigin = `https://${npubEncode(publicKeyHex)}.blossom.band`
+function contentUrl(value: unknown): string {
   if (typeof value !== 'string' || value.length > 2048)
     throw new NostrMediaUploadError('invalid-response')
   let url: URL
@@ -112,15 +87,9 @@ function contentUrl(value: unknown, publicKeyHex: string): string {
   } catch {
     throw new NostrMediaUploadError('invalid-response')
   }
-  if (
-    (url.origin !== NOSTR_PROFILE_IMAGE_PROVIDER && url.origin !== signerOrigin) ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
-  )
+  if (url.protocol !== 'https:' || url.port || /[?#]/.test(value) || url.username || url.password)
     throw new NostrMediaUploadError('invalid-response')
-  return url.href
+  return value
 }
 function descriptor(
   value: unknown,
@@ -128,7 +97,8 @@ function descriptor(
 ): NostrProfileImageReceipt {
   if (!value || typeof value !== 'object') throw new NostrMediaUploadError('invalid-response')
   const data = value as Record<string, unknown>
-  const url = contentUrl(data.url, expected.publicKeyHex)
+  const url = contentUrl(data.url)
+  const path = url.slice(url.indexOf('/', 'https://'.length))
   const extensions = expected.type === 'image/jpeg' ? ['jpg', 'jpeg'] : [expected.type.slice(6)]
   if (
     data.sha256 !== expected.hash ||
@@ -136,7 +106,8 @@ function descriptor(
     data.type !== expected.type ||
     !Number.isSafeInteger(data.uploaded) ||
     (data.uploaded as number) < 0 ||
-    !extensions.some((extension) => new URL(url).pathname === `/${expected.hash}.${extension}`)
+    (path !== `/${expected.hash}` &&
+      !extensions.some((extension) => path === `/${expected.hash}.${extension}`))
   )
     throw new NostrMediaUploadError('invalid-response')
   return {
@@ -152,7 +123,7 @@ function descriptor(
 function exactAuthorization(value: Event, expected: EventTemplate, publicKeyHex: string): Event {
   try {
     // Copy fields without nostr-tools' cached verification symbol. Never trust a
-    // signer to retain the requested action, identity, hash, or server scope.
+    // signer to retain the requested action, identity, hash, or method.
     if (
       value.pubkey !== publicKeyHex ||
       value.kind !== expected.kind ||
@@ -186,6 +157,7 @@ function exactAuthorization(value: Event, expected: EventTemplate, publicKeyHex:
 
 export async function uploadNostrProfileImage(
   options: TransportOptions & {
+    readonly baseUrl: string
     readonly image: NormalizedNostrProfileImage
     readonly publicKeyHex: string
     readonly signEvent: (event: EventTemplate) => Promise<Event>
@@ -220,35 +192,47 @@ export async function uploadNostrProfileImage(
       tags: [
         ['t', 'upload'],
         ['x', hash],
-        ['server', new URL(NOSTR_PROFILE_IMAGE_PROVIDER).hostname],
         ['expiration', String(createdAt + 120)],
       ],
     }
-    const signed = await signEvent({ ...template, tags: template.tags.map((tag) => [...tag]) })
+    const authorize = async (request: EventTemplate) => {
+      const signed = await signEvent({ ...request, tags: request.tags.map((tag) => [...tag]) })
+      signal.throwIfAborted()
+      const event = exactAuthorization(signed, request, publicKeyHex)
+      const encoded = btoa(JSON.stringify(event))
+        .replaceAll('+', '-')
+        .replaceAll('/', '_')
+        .replace(/=+$/, '')
+      return `Nostr ${encoded}`
+    }
+    const url = new URL('/api/v1/nostr-media', options.baseUrl).href
+    const blossom = await authorize(template)
+    const login = await authorize({
+      kind: 27235,
+      created_at: Math.floor(Date.now() / 1000),
+      content: '',
+      tags: [
+        ['u', url],
+        ['method', 'POST'],
+        ['payload', hash],
+      ],
+    })
     signal.throwIfAborted()
-    const event = exactAuthorization(signed, template, publicKeyHex)
-    const auth = btoa(JSON.stringify(event))
-      .replaceAll('+', '-')
-      .replaceAll('/', '_')
-      .replace(/=+$/, '')
-    const response = await (options.fetch ?? globalThis.fetch)(
-      `${NOSTR_PROFILE_IMAGE_PROVIDER}/upload`,
-      {
-        method: 'PUT',
-        body: bytes,
-        headers: { Authorization: `Nostr ${auth}`, 'Content-Type': type, 'X-SHA-256': hash },
-        signal,
-        credentials: 'omit',
-        redirect: 'error',
-        referrerPolicy: 'no-referrer',
-      },
-    )
+    const response = await (options.fetch ?? globalThis.fetch)(url, {
+      method: 'POST',
+      body: bytes,
+      headers: { Authorization: login, 'X-Blossom-Authorization': blossom, 'Content-Type': type },
+      signal,
+      credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+    })
     signal.throwIfAborted()
-    if (response.status !== 200 && response.status !== 201) {
+    if (response.status !== 200) {
       void response.body?.cancel().catch(() => {})
       throw new NostrMediaUploadError(
-        response.status === 402
-          ? 'payment-required'
+        response.status === 403
+          ? 'invalid-authorization'
           : response.status === 429
             ? 'rate-limited'
             : 'http-error',
@@ -288,71 +272,5 @@ export async function uploadNostrProfileImage(
     }
     signal.throwIfAborted()
     return descriptor(value, { hash, size: bytes.length, type, publicKeyHex })
-  })
-}
-
-/** Verify the public read without forwarding the upload authorization. */
-export async function readNostrProfileImage(
-  receipt: NostrProfileImageReceipt,
-  options: TransportOptions = {},
-): Promise<Uint8Array> {
-  if (
-    !/^[0-9a-f]{64}$/.test(receipt.sha256) ||
-    !Number.isSafeInteger(receipt.size) ||
-    receipt.size < 1 ||
-    receipt.size > MAX_NOSTR_PROFILE_IMAGE_BYTES ||
-    !imageType(receipt.type)
-  )
-    throw new NostrMediaUploadError('invalid-response')
-  const checked = descriptor(receipt, {
-    hash: receipt.sha256,
-    size: receipt.size,
-    type: receipt.type,
-    publicKeyHex: receipt.publicKeyHex,
-  })
-  return withDeadline(options, async (signal) => {
-    // The provider redirects its signer tenant URLs to this fixed content CDN.
-    // Derive the path from the validated descriptor, not an untrusted Location.
-    // Keep the original tenant URL in the public profile and receipt.
-    const readUrl = `${NOSTR_PROFILE_IMAGE_CONTENT_ORIGIN}${new URL(checked.url).pathname}`
-    const response = await (options.fetch ?? globalThis.fetch)(readUrl, {
-      signal,
-      credentials: 'omit',
-      redirect: 'error',
-      referrerPolicy: 'no-referrer',
-    })
-    if (
-      response.status !== 200 ||
-      response.headers.get('content-type')?.split(';')[0].trim() !== checked.type ||
-      !response.body
-    ) {
-      void response.body?.cancel().catch(() => {})
-      throw new NostrMediaUploadError('invalid-response')
-    }
-    const reader = response.body.getReader()
-    const cancel = () => {
-      void reader.cancel().catch(() => {})
-    }
-    signal.addEventListener('abort', cancel, { once: true })
-    const bytes = new Uint8Array(checked.size)
-    let size = 0
-    try {
-      while (true) {
-        signal.throwIfAborted()
-        const chunk = await reader.read()
-        if (chunk.done) break
-        size += chunk.value.length
-        if (size > bytes.length) throw new NostrMediaUploadError('invalid-response')
-        bytes.set(chunk.value, size - chunk.value.length)
-      }
-      signal.throwIfAborted()
-      if (size !== checked.size || bytesToHex(sha256(bytes)) !== checked.sha256)
-        throw new NostrMediaUploadError('invalid-response')
-      return bytes
-    } finally {
-      signal.removeEventListener('abort', cancel)
-      void reader.cancel().catch(() => {})
-      reader.releaseLock()
-    }
   })
 }

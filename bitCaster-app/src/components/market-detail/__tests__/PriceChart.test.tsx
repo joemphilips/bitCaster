@@ -990,7 +990,8 @@ describe("PriceChart", () => {
       />,
     );
     expect(fetchPublicNostrProfile).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId("default-profile-icon")).toHaveClass("h-4", "w-4");
+    expect(screen.getByTestId("profile-placeholder")).toHaveClass("h-4", "w-4");
+    expect(screen.queryByTestId("default-profile-icon")).toBeNull();
 
     const marker = screen.getByTestId("price-chart-comment-marker");
     fireEvent.click(marker);

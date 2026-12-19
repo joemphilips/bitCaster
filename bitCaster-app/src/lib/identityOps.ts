@@ -562,7 +562,24 @@ async function installIdentity(
       }
     });
     if (!attempt.isCurrent()) return { ok: false, superseded: true };
-    void refreshNostrProfile();
+    const read = refreshNostrProfile();
+    if (identity.signerSource === "implicit-generated") {
+      void read
+        .then(async () => {
+          const state = useSettingsStore.getState();
+          if (
+            !attempt.isCurrent() ||
+            state.nostrProfileFetchStatus !== "not-found" ||
+            !state.signerPublicKey
+          )
+            return;
+          const { publishDefaultPicture } = await import("./browserNostrProfileMedia");
+          await publishDefaultPicture(state.signerPublicKey, attempt.signal);
+        })
+        .catch(() => {
+          /* Account creation succeeds even if the optional picture fails. */
+        });
+    }
     return { ok: true };
   } catch (cause) {
     if (cause instanceof SecretWriterLockError) return { ok: false, error: cause.message };

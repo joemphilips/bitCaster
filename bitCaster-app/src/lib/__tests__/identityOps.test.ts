@@ -405,6 +405,49 @@ describe("identity lifecycle with real NDK and settings", () => {
     expect(persisted.state.signerConnectionStatus).toBeUndefined();
   });
 
+  it.each(["nip07", "nsec", "passkey"])(
+    "does not start a default picture for %s",
+    async (source) => {
+      const media = await import("../browserNostrProfileMedia");
+      const publish = vi.spyOn(media, "publishDefaultPicture").mockResolvedValue(undefined);
+      vi.spyOn(nostr, "fetchAndStoreNostrProfile").mockImplementation(async () => {
+        store.getState().setProfile(null, "not-found");
+      });
+      if (source === "passkey") {
+        const { withSecretWriterLock } = await import("../secretWriterLock");
+        const { nip19, getPublicKey } = await import("nostr-tools");
+        const key = new Uint8Array(32).fill(17);
+        const nsec = nip19.nsecEncode(key);
+        const attempt = await withSecretWriterLock(async () =>
+          identity.commitRestoredNostrKey(nsec, getPublicKey(key)),
+        );
+        await identity.installRestoredNostrKey(nsec, attempt);
+      } else if (source === "nsec") await identity.userConnectNsecIdentity(privateKey);
+      else await identity.userConnectNostrSignerMode("nip07");
+      await vi.dynamicImportSettled();
+      expect(store.getState().nostrProfileFetchStatus).toBe("not-found");
+      expect(publish).not.toHaveBeenCalled();
+    },
+  );
+
+  it("starts a default picture only for a newly generated account and ignores upload failure", async () => {
+    const started = deferred<string>();
+    const media = await import("../browserNostrProfileMedia");
+    const publish = vi.spyOn(media, "publishDefaultPicture").mockImplementation(async (key) => {
+      started.resolve(key);
+      throw new Error("upload failed");
+    });
+    vi.spyOn(nostr, "fetchAndStoreNostrProfile").mockImplementation(async () => {
+      store.getState().setProfile(null, "not-found");
+    });
+    expect(await identity.createGeneratedNostrIdentity()).toEqual({ ok: true });
+    expect(await started.promise).toBe(store.getState().signerPublicKey);
+    await identity.refreshNostrProfile();
+    await identity.createImplicitWalletAndNostrIdentity();
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(store.getState().nostrProfileFetchStatus).toBe("not-found");
+  });
+
   it("stores the independent outputs of the Nostr and BIP-39 generators together", async () => {
     const { generateSecretKey, nip19 } = await import("nostr-tools");
     const bip39 = await import("../bip39");

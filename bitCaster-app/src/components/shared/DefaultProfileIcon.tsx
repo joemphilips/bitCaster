@@ -1,16 +1,18 @@
 import { safeNostrProfilePictureUrl } from "@bitcaster/client-sdk/nostrProfilePage";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { nostrDefaultProfileIconSvg } from "@bitcaster/client-sdk/nostrDefaultProfileIcon";
 
 /** The generated icon of a Nostr key without a usable profile picture. */
 export function DefaultProfileIcon({
   pubkey,
   picture,
+  loading,
   alt,
   className,
 }: {
   pubkey: string;
   picture?: string;
+  loading?: boolean;
   alt: string;
   className: string;
 }) {
@@ -26,21 +28,26 @@ export function DefaultProfileIcon({
       ? picture
       : safeNostrProfilePictureUrl(picture);
   }, [picture, pubkey]);
-  if (url)
+  const [failed, setFailed] = useState<string>();
+  if (loading)
     return (
-      <span className={`relative block overflow-hidden ${className}`}>
-        <img
-          key={url}
-          src={url}
-          alt={alt}
-          data-testid="profile-picture"
-          referrerPolicy="no-referrer"
-          className="absolute inset-0 h-full w-full object-cover opacity-0"
-          onLoad={(event) => (event.currentTarget.style.opacity = "1")}
-          onError={(event) => (event.currentTarget.style.opacity = "0")}
-        />
-        <img src={src} alt="" data-testid="default-profile-icon" className="h-full w-full" />
-      </span>
+      <span
+        aria-hidden="true"
+        data-testid="profile-placeholder"
+        className={`block bg-slate-200 dark:bg-slate-700 ${className}`}
+      />
+    );
+  if (url && failed !== url)
+    return (
+      <img
+        key={url}
+        src={url}
+        alt={alt}
+        data-testid="profile-picture"
+        referrerPolicy="no-referrer"
+        className={`object-cover bg-slate-200 dark:bg-slate-700 ${className}`}
+        onError={() => setFailed(url)}
+      />
     );
   return <img src={src} alt={alt} data-testid="default-profile-icon" className={className} />;
 }

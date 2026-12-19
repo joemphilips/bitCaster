@@ -10,7 +10,7 @@ import {
   MAX_NOSTR_PROFILE_NAME_CHARACTERS,
   sanitizeNostrDisplayText,
 } from "@bitcaster/client-sdk/nostrProfilePage";
-import { ownProfileImageUrl } from "@/lib/ownProfileImageUrl";
+import { ownProfileImageUrl, useOwnAvatarLoading } from "@/lib/ownProfileImageUrl";
 import { useConnectedSignerPubkey } from "@/hooks/useConnectedSignerPubkey";
 import { DefaultProfileIcon } from "./DefaultProfileIcon";
 
@@ -46,6 +46,7 @@ export function IdentityProfile({
     if (status !== "unavailable") setDismissedReadError(false);
   }, [status]);
   const loading = status === "fetching" || (status === "idle" && !profile.displayName);
+  const avatarLoading = useOwnAvatarLoading(pubkey, loading);
   const unavailable = status === "unavailable" && !dismissedReadError;
   const absent = status === "not-found";
   const url = pubkey && `/user/${nip19.npubEncode(pubkey)}`;
@@ -54,7 +55,7 @@ export function IdentityProfile({
       <div
         className={`relative ${compact ? "size-10" : "size-16"} shrink-0 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700`}
       >
-        {avatarUrl && avatarUrl !== failedAvatar ? (
+        {!avatarLoading && avatarUrl && avatarUrl !== failedAvatar ? (
           <img
             src={avatarUrl}
             alt={name}
@@ -62,7 +63,12 @@ export function IdentityProfile({
             onError={() => setFailedAvatar(avatarUrl)}
           />
         ) : pubkey ? (
-          <DefaultProfileIcon pubkey={pubkey} alt={name} className="h-full w-full" />
+          <DefaultProfileIcon
+            loading={avatarLoading}
+            pubkey={pubkey}
+            alt={name}
+            className="h-full w-full"
+          />
         ) : (
           <UserCircle
             aria-hidden="true"

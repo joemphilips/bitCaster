@@ -118,6 +118,7 @@ export function MarketHeader({ market, onShare }: MarketHeaderProps) {
       {oracleHex ? (
         <DefaultProfileIcon
           pubkey={oracleHex}
+          loading={profile.status === "loading"}
           picture={oracleProfile?.avatar}
           alt={oracleLabel}
           className="w-10 h-10 rounded-full"

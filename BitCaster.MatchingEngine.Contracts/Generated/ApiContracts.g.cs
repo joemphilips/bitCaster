@@ -2349,6 +2349,48 @@ namespace BitCaster.MatchingEngine.Contracts
 
     }
 
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NostrMediaDescriptor
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NostrMediaDescriptor(string @sha256, int @size, string @type, long @uploaded, string @url)
+        {
+            this.Url = @url;
+            this.Sha256 = @sha256;
+            this.Size = @size;
+            this.Type = @type;
+            this.Uploaded = @uploaded;
+        }
+
+        /// <summary>
+        /// HTTPS content URL without user information, query or fragment. The path is /&lt;sha256&gt; or /&lt;sha256&gt;.&lt;ext&gt; with png, jpg, jpeg or webp for the image type.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("url")]
+        public string Url { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("sha256")]
+        public string Sha256 { get; }
+
+        /// <summary>
+        /// Image size in bytes.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("size")]
+        public int Size { get; }
+
+        /// <summary>
+        /// Image media type.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("type")]
+        public string Type { get; }
+
+        /// <summary>
+        /// Unix time in seconds.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("uploaded")]
+        public long Uploaded { get; }
+
+    }
+
     /// <summary>
     /// A signed Nostr kind-0 event in NIP-01 form, as the client publishes it. The server ignores other members.
     /// <br/>

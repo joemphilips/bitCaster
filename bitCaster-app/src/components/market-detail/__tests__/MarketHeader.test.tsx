@@ -423,11 +423,9 @@ describe("MarketHeader", () => {
       expect(safe.container.querySelector("img")).toHaveAttribute("referrerpolicy", "no-referrer"),
     );
     const image = screen.getByTestId("profile-picture");
-    expect(image).toHaveClass("opacity-0");
-    fireEvent.load(image);
-    expect(image.style.opacity).toBe("1");
+    expect(screen.queryByTestId("default-profile-icon")).toBeNull();
     fireEvent.error(image);
-    expect(image.style.opacity).toBe("0");
+    expect(screen.queryByTestId("profile-picture")).toBeNull();
     expect(screen.getByTestId("default-profile-icon")).toHaveAttribute(
       "src",
       defaultProfileIconSource(oraclePubkey),

@@ -40,6 +40,7 @@ export class BrowserProfileError extends Error {
 }
 
 export interface BrowserNostrProfileOptions {
+  readonly initialPictureFor?: string;
   readonly getNdk?: () => NDK;
   readonly websocketImplementation?: typeof WebSocket;
   readonly withSession?: typeof withBrowserProfileEditSession;
@@ -341,7 +342,13 @@ async function saveInSession(
   session: ProfileEditSession,
 ): Promise<BrowserProfileSaveResult> {
   selection.requireCurrent();
-  const { base } = await editBase(selection, session.read(), options);
+  const { base, incompleteRead } = await editBase(selection, session.read(), options);
+  // A manual save can win while the generated picture uploads. Check again under the edit lock.
+  if (
+    options.initialPictureFor &&
+    (options.initialPictureFor !== selection.publicKey || base || incompleteRead)
+  )
+    throw new BrowserProfileError("base-unavailable");
   let template: EventTemplate;
   try {
     // The editor name goes to the key that the card shows on this fresh base.

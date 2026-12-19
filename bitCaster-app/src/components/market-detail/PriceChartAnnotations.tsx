@@ -537,6 +537,7 @@ export function PriceChartAnnotations({
                       {commentAuthorNpub(author) && (
                         <DefaultProfileIcon
                           pubkey={author}
+                          loading={!authorProfiles.has(author)}
                           picture={authorProfiles.get(author)?.avatar}
                           alt=""
                           className="mr-1 h-4 w-4 shrink-0 rounded-full"

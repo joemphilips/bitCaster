@@ -107,6 +107,9 @@ describe("public profile card and editor", () => {
         "src",
         defaultProfileIconSource(own.pubkey),
       );
+      act(() => useSettingsStore.setState({ nostrProfile: own }));
+      rerender(<IdentityProfile profile={{ ...own, avatarUrl: own.avatar }} status="fetching" />);
+      expect(screen.getByRole("img", { name: "Aki Nakamura" })).toHaveAttribute("src", own.avatar);
       rerender(<IdentityProfile profile={{ ...own, avatarUrl: own.avatar }} status="found" />);
       fireEvent.error(screen.getByRole("img", { name: "Aki Nakamura" }));
       expect(screen.getByRole("img", { name: "Aki Nakamura" })).toHaveAttribute(
@@ -116,6 +119,7 @@ describe("public profile card and editor", () => {
     } finally {
       useSettingsStore.setState({
         signerConnectionStatus: "disconnected",
+        nostrProfile: null,
         nostrSignerMode: "none",
         signerPublicKey: null,
       });

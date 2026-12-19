@@ -14,7 +14,6 @@ import { useToastStore } from "@/stores/toast";
 import { useWalletStore } from "@/stores/wallet";
 import { ToastContainer } from "@/components/ui/Toast";
 import type { Comment } from "@/types/market-detail";
-import { defaultProfileIconSource } from "@/test/defaultProfileIcon";
 import { MarketChatPanel } from "../MarketChatPanel";
 import type { SuperChatOutcomes } from "../commentTradePresentation";
 
@@ -358,12 +357,16 @@ describe("MarketChatPanel timeline", () => {
       .at(-1)!
       .closest("[data-testid='market-chat-message']");
     expect(within(authorRow as HTMLElement).queryByText("Operator")).not.toBeInTheDocument();
+    // The row is off screen, so its profile read has not started. The avatar
+    // is the neutral placeholder, linked like the name.
+    const nameLink = within(authorRow as HTMLElement).getByRole("link", {
+      name: "npub14242424...4qamrcaj",
+    });
     expect(
-      within(authorRow as HTMLElement).getByRole("img", {
-        name: "npub14242424...4qamrcaj",
-        hidden: true,
-      }),
-    ).toHaveAttribute("src", defaultProfileIconSource(AUTHOR));
+      within(authorRow as HTMLElement)
+        .getByTestId("profile-placeholder")
+        .closest("a"),
+    ).toHaveAttribute("href", nameLink.getAttribute("href"));
     expect(mocks.hubInvoke).toHaveBeenCalledWith("JoinMarketChat", CONDITION);
   });
 

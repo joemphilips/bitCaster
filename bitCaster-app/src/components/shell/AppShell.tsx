@@ -15,7 +15,13 @@ import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
 export interface AppShellProps {
   children: React.ReactNode;
   navigationItems: Array<{ label: string; href: string; isActive?: boolean }>;
-  user?: { name: string; avatarUrl?: string; pubkey?: string | null; balance?: number | null };
+  user?: {
+    name: string;
+    avatarUrl?: string;
+    avatarLoading?: boolean;
+    pubkey?: string | null;
+    balance?: number | null;
+  };
   /** A Nostr signer is connected. The account item offers log out, not log in. */
   isLoggedIn: boolean;
   onNavigate?: (href: string) => void;
@@ -53,7 +59,8 @@ export function AppShell({
   const [failedAvatar, setFailedAvatar] = useState<string>();
   const own = user?.pubkey ? `/user/${nip19.npubEncode(user.pubkey)}` : undefined;
   const Profile = own ? Link : "div";
-  const avatarUrl = user?.avatarUrl !== failedAvatar ? user?.avatarUrl : undefined;
+  const avatarUrl =
+    !user?.avatarLoading && user?.avatarUrl !== failedAvatar ? user?.avatarUrl : undefined;
 
   useEffect(() => {
     if (lastUrlSearchQuery.current === searchQuery) return;
@@ -182,6 +189,7 @@ export function AppShell({
               />
             ) : user?.pubkey ? (
               <DefaultProfileIcon
+                loading={user.avatarLoading}
                 pubkey={user.pubkey}
                 alt={user.name || t("nav.user")}
                 className="w-5 h-5 rounded-full"
@@ -243,6 +251,7 @@ export function AppShell({
                   />
                 ) : user.pubkey ? (
                   <DefaultProfileIcon
+                    loading={user.avatarLoading}
                     pubkey={user.pubkey}
                     alt={user.name}
                     className="w-12 h-12 rounded-full"

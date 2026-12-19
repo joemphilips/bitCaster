@@ -593,6 +593,74 @@ paths:
               schema:
                 $ref: '#/components/schemas/TradeNotePolicyResponse'
 
+  /api/v1/nostr-media:
+    post:
+      operationId: uploadNostrMedia
+      summary: Upload one public profile picture
+      security:
+        - nip98: []
+      description: >
+        Send at most 5 MiB of PNG, JPEG or WebP bytes. The file signature
+        determines the type. Sign the NIP-98 payload and the BUD-02 event
+        with the same account key. The server selects the Blossom server.
+        Use the returned URL as the picture in a signed kind-0 event.
+      parameters:
+        - name: X-Blossom-Authorization
+          in: header
+          required: true
+          description: >
+            Nostr followed by a space and the base64url-encoded signed event
+            JSON. Use kind 24242, one t tag with upload, one x tag with the
+            lowercase SHA-256 hex of the body and one expiration tag with a
+            future Unix time in seconds at most one hour ahead.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          image/png:
+            schema: { type: string, format: binary }
+          image/jpeg:
+            schema: { type: string, format: binary }
+          image/webp:
+            schema: { type: string, format: binary }
+      responses:
+        '200':
+          description: The public image descriptor.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NostrMediaDescriptor'
+        '400':
+          description: invalid-nostr-media. The file signature is missing or unsupported.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '401':
+          description: NIP-98 authentication failed.
+        '403':
+          description: nostr-media-unauthorized. The upload authorization is missing or invalid.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '413':
+          description: The body exceeds 5 MiB.
+        '429':
+          description: >
+            The account (10 per hour) or caller address reached its limit,
+            or service capacity was exhausted (nostr-media-rate-limited).
+          headers:
+            Retry-After:
+              schema: { type: integer, minimum: 1 }
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '502':
+          description: nostr-media-upstream-failed. The upload failed or the descriptor was invalid.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+
   /api/v1/nostr-profiles:
     get:
       operationId: getNostrProfiles
@@ -5201,6 +5269,30 @@ components:
             base64 `data:` URI of a PNG, JPEG, GIF, or WebP image of at most
             65,536 characters.
 
+    NostrMediaDescriptor:
+      type: object
+      additionalProperties: false
+      required: [url, sha256, size, type, uploaded]
+      properties:
+        url:
+          type: string
+          description: >-
+            HTTPS content URL without user information, query or fragment.
+            The path is /<sha256> or /<sha256>.<ext> with png, jpg, jpeg or webp for the image type.
+        sha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        size:
+          type: integer
+          format: int32
+          description: Image size in bytes.
+        type:
+          type: string
+          description: Image media type.
+        uploaded:
+          type: integer
+          format: int64
+          description: Unix time in seconds.
     NostrProfileEvent:
       type: object
       required:
