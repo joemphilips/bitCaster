@@ -124,6 +124,8 @@
   },
   "auth": {
     "unbackedKeyLogoutTitle": "Write down your Nostr key",
+    "unbackedBothLogoutTitle": "Write down your Nostr key and seed phrase",
+    "backUpBoth": "Back up key and seed phrase",
     "backUpKey": "Back up key",
     "secretsChanged": "Your key or wallet changed. Try again.",
     "secretLockUnavailable": "This browser cannot safely lock your key and wallet. Use a browser that supports locking.",
@@ -143,7 +145,7 @@
       "seed": "Your seed phrase has no backup.",
       "both": "Your Nostr key and seed phrase have no backup."
     },
-    "unfinished": "Finish or recover all orders and payments. Wait for open deposit addresses to expire.",
+    "unfinished": "Finish or recover orders and payments. Wait for deposit addresses to expire.",
     "index": "Cannot verify the wallet backup. Try again later.",
     "partial": "A browser restore can miss funds. Use {{command}}."
   },
@@ -650,7 +652,7 @@
     "contactOnNostr": "Contact on Nostr",
     "followButton": "Follow",
     "followingButton": "Following",
-    "locksUnavailable": "This browser cannot coordinate profile edits safely.",
+    "locksUnavailable": "This browser can’t edit profiles safely. Update your browser.",
     "followFailed": "Could not change the follow.",
     "noAnswer": "No relay answered.",
     "tooLarge": "The contact list exceeds 512 KiB.",
@@ -658,10 +660,10 @@
     "missing": "Relays did not return your saved contact list.",
     "stale": "The contact list changed. Refresh and retry.",
     "unconfirmed": "No relay confirmed the follow change.",
-    "listFull": "Published on Nostr. bitCaster supports notices for up to 5,000 accounts.",
-    "clock": "Published on Nostr. Your device clock is ahead. Correct it to sync notices.",
-    "importFailed": "Published on Nostr. bitCaster could not import your contacts.",
-    "syncPending": "Published on Nostr. Notice sync will retry at login.",
+    "listFull": "Published on Nostr. Notices support up to 5,000 accounts.",
+    "clock": "Published on Nostr. Your clock is fast. Correct it to sync notices.",
+    "importFailed": "Published on Nostr. bitCaster couldn’t import contacts.",
+    "syncPending": "Published on Nostr. Notice sync retries at login.",
     "following": "{{formattedCount}} following",
     "followers_one": "{{formattedCount}} follower via Primal",
     "followers_other": "{{formattedCount}} followers via Primal",
@@ -672,8 +674,10 @@
     "noNotes": "No notes found on the selected relays.",
     "notesUnavailable": "Could not read notes from the selected relays.",
     "oracleMarkets": "Markets as oracle",
+    "yourMarkets": "Your markets",
     "createdMarkets": "Markets created by this user",
     "noCreatedMarkets": "This user has not created a market.",
+    "noOwnMarkets": "You have not created a market.",
     "createdMarketsUnavailable": "Could not load the markets created by this user.",
     "showMore": "More",
     "showLess": "Less",
@@ -773,12 +777,11 @@
       "network-error": "Could not reach the image host. Check your connection and try again."
     },
     "profileEditTitle": "Edit public profile",
-    "profileEditHint": "Edit your name, description, and picture URL. Other metadata stays unchanged.",
     "profileEditRelayWarning": "Some relays did not answer. If you have a profile on another relay, saving replaces it.",
     "profileEditFields": {
       "name": "Name",
       "about": "Description",
-      "picture": "Picture URL"
+      "picture": "Picture"
     },
     "profileEditSave": "Save profile",
     "profileEditReload": "Reload metadata",
@@ -827,7 +830,6 @@
     "tooManyProofsFixed": "This payment needs too many of your proofs. Nothing was sent. First combine them: withdraw a part of your balance as ecash and receive it in this wallet. Then try again.",
     "title": "Deposit",
     "acknowledgeTokenHandoff": "I saved or sent the token",
-    "withdrawal": "Withdrawal",
     "ecash": "Ecash",
     "lightning": "Lightning",
     "depositOnchain": "Deposit on-chain",
@@ -887,7 +889,10 @@
     "onchainNotSupported": "On-chain payments are not supported. Use a Lightning invoice or address.",
     "onchainDeposit": {
       "detected": "Payment detected: {{amount}}",
-      "firstConfirmation": "waiting for the first confirmation",
+      "needed_one": "{{count}} confirmation needed",
+      "needed_other": "{{count}} confirmations needed",
+      "creditAfter_one": "Credited after {{count}} confirmation",
+      "creditAfter_other": "Credited after {{count}} confirmations",
       "depth": "{{depth}} of {{required}} confirmations",
       "belowMinimum": "Below the minimum. This payment will not be credited.",
       "credited": "Credited so far: {{amount}}",
@@ -1088,14 +1093,15 @@
     "stepReview": "Review",
     "satsSuffix": "sats",
     "tagPlaceholder": "Type a tag and press Enter",
-    "invalidTag": "Use up to {{count}} tags of 1–{{length}} characters each, without control characters.",
+    "tagLimit": "Up to {{count}} tags",
+    "invalidTag": "Use up to {{count}} tags of 1–{{length}} characters each, with visible characters only.",
     "completedStep": "Done",
     "progress": {
-      "sign": "Prepare and sign",
-      "fee": "Registration fee",
-      "announcement": "Publish announcement",
-      "mint": "Mint registration",
-      "engine": "Engine registration"
+      "sign": "Sign",
+      "fee": "Pay the fee",
+      "announcement": "Publish the announcement",
+      "mint": "Register with the mint",
+      "engine": "List the market"
     },
     "outcomesCountSummary": "{{count}} outcomes",
     "outcomeYesLetter": "Y",
@@ -1430,7 +1436,7 @@
   },
   "insufficientBalance": {
     "title": "Insufficient Balance",
-    "scoreTitle": "Top Up Trading Fees",
+    "scoreTitle": "Top up trading fees",
     "tradeNeeds": "This trade needs",
     "scoreNeeds": "Trading fees require",
     "youHave": "You have",
@@ -1442,10 +1448,11 @@
     "topUp": "Top Up"
   },
   "participationScore": {
-    "name": "Fee: {{amount}} sat",
+    "name": "Trading fee: {{amount}} sats",
     "helpLabel": "About trading fees",
     "help": "An anti-spam fee. bitCaster charges a few sats when your order uses the order book. The fee is non-refundable.",
-    "purchaseAtConfirm": "(pay {{amount}} sat at confirmation)"
+    "prepaid": "(prepaid)",
+    "purchaseAtConfirm": "(pay {{amount}} sats at confirmation)"
   },
   "sort": {
     "label": "Sort markets",

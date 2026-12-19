@@ -19,7 +19,7 @@ export function MethodChooser({
   onClose,
 }: MethodChooserProps) {
   const { t } = useTranslation();
-  const title = mode === "deposit" ? t("deposit.title") : t("deposit.withdrawal");
+  const title = mode === "deposit" ? t("deposit.title") : t("common.withdraw");
 
   const methods = [
     { method: "ecash", icon: Link, label: t("deposit.ecash") },

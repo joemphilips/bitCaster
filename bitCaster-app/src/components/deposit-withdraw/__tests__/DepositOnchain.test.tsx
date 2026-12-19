@@ -114,7 +114,7 @@ describe("on-chain deposit view", () => {
     );
     expect(screen.getByRole("heading")).toHaveTextContent("Deposit on-chain");
     expect(screen.getByRole("alert")).toHaveTextContent("Smaller payments are not credited.");
-    expect(screen.getByText("3 confirmations")).toBeInTheDocument();
+    expect(screen.getByText("3 confirmations needed")).toBeInTheDocument();
     expect(screen.getByText("Expires in 24h 0m")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Copy to Clipboard" })).toBeInTheDocument();
   });
@@ -171,9 +171,7 @@ describe("on-chain deposit view", () => {
       eligible: true,
     };
     await h.showAddress({ ...ADDRESS, payments: [payment] });
-    expect(
-      screen.getByText("Payment detected: 20,000 sats · waiting for the first confirmation"),
-    ).toBeVisible();
+    expect(screen.getByText("Payment detected: 20,000 sats · 0 of 6 confirmations")).toBeVisible();
     expect(screen.queryByText("Waiting for payment...")).toBeNull();
     await h.advance(POLL_MS);
     const { outcome: result } = outcome("settled", "0");
@@ -188,12 +186,16 @@ describe("on-chain deposit view", () => {
       },
     });
     expect(screen.getByText("Payment detected: 20,000 sats · 2 of 6 confirmations")).toBeVisible();
-    expect(screen.getByText(/Payment detected: 500 sats/)).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("Credited after 6 confirmations");
+    expect(screen.getByRole("status")).toHaveClass("bg-emerald-500/20");
+    const small = screen.getByText(/Payment detected: 500 sats/);
+    expect(small.parentElement).toHaveClass("bg-amber-400/10");
     expect(screen.getByText(/Below the minimum/)).toHaveTextContent("will not be credited");
     await act(async () => {
       await i18n.changeLanguage("ja");
     });
     expect(screen.getByText(/承認 2\/6/)).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("6承認後に残高に反映されます");
     expect(screen.getByText(/最低金額未満/)).toBeVisible();
     await h.advance(POLL_MS);
     await h.resolveMint(outcome("settled", "0"));
@@ -219,6 +221,8 @@ describe("on-chain deposit view", () => {
       expect(screen.getByText(/Payment detected:/).textContent).toBe(
         `Payment detected: ${eligible ? "20,000" : "500"} sats · ${expected}`,
       );
+      // At or past the required count, the panel no longer promises a later credit.
+      expect(screen.queryByText(/Credited after/)).toBeNull();
     },
   );
 
@@ -346,6 +350,23 @@ describe("on-chain deposit view", () => {
     expect(h.calls.mint).toHaveLength(1);
   });
 
+  it("replaces a detected payment and its address when another path credits it", async () => {
+    const h = harness();
+    const payment = {
+      outpoint: "a".repeat(64) + ":0",
+      amountMsat: 20_000_000,
+      confirmations: 3,
+      eligible: true,
+    };
+    await h.showAddress({ ...ADDRESS, payments: [payment] });
+    expect(screen.getByTestId("onchain-address")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("3 of 3 confirmations");
+    await saveQuote("20000000");
+    expect(screen.getByText("20,000 sats")).toBeVisible();
+    expect(screen.queryByTestId("deposit-onchain")).toBeNull();
+    expect(h.onMinted).toHaveBeenCalledExactlyOnceWith(20_000_000);
+  });
+
   it("shows a credit from another path even after a settled zero poll", async () => {
     const h = harness();
     await h.showAddress();
@@ -373,7 +394,7 @@ describe("on-chain deposit view", () => {
     await h.showAddress();
     expect(screen.getByRole("heading")).toHaveTextContent("オンチェーンで入金");
     expect(screen.getByRole("alert")).toHaveTextContent("1回に1,000 sats以上");
-    expect(screen.getByText("3承認")).toBeInTheDocument();
+    expect(screen.getByText("3承認が必要です")).toBeInTheDocument();
     expect(screen.getByText("期限まで24時間0分")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "入金を復旧" })).toBeNull();
     for (const button of screen.getAllByRole("button")) expect(button).toHaveAccessibleName();

@@ -69,6 +69,11 @@ for (const layout of ["desktop", "mobile"] as const) {
       await expect.poll(() => host!.querySelectorAll("header").length).toBe(2);
       await document.fonts.ready;
       await frame();
+      if (layout === "mobile") {
+        const icons = [...host.querySelectorAll("nav button > svg")].filter(visible);
+        expect(icons.length).toBeGreaterThan(2);
+        expect(new Set(icons.map((icon) => icon.getBoundingClientRect().top)).size).toBe(1);
+      }
       const headers = [...host.querySelectorAll("header")];
       expect(headers.map(visible)).toEqual(layout === "desktop" ? [true, false] : [false, true]);
       const header = headers[layout === "desktop" ? 0 : 1]!;

@@ -453,6 +453,7 @@ it("links to the own page without an editor", () => {
       <Settings activeCategory="nostr" settings={settingsState({ signerMode: "nip07" })} />
     </MemoryRouter>,
   );
+  expect(screen.getByTestId("identity-profile")).toHaveClass("pt-4");
   expect(screen.getByRole("link", { name: "My page" })).toHaveAttribute(
     "href",
     `/user/${nip19.npubEncode(key)}`,

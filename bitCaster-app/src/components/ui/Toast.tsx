@@ -1,18 +1,20 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, AlertCircle, Info, X } from "lucide-react";
-import { useToastStore, type Toast, type ToastType } from "@/stores/toast";
+import { Check, TriangleAlert, AlertCircle, Info, X } from "lucide-react";
+import { isTransient, useToastStore, type Toast, type ToastType } from "@/stores/toast";
 
-const DEFAULT_DURATION: Record<Exclude<ToastType, "error">, number> = {
-  success: 4000,
-  info: 4000,
-};
+const DEFAULT_DURATION = 4000;
 
 const TYPE_STYLES: Record<ToastType, { border: string; icon: string; bg: string }> = {
   success: {
     border: "border-green-500/50",
     icon: "text-green-400",
     bg: "bg-green-500/10",
+  },
+  warning: {
+    border: "border-amber-500/50",
+    icon: "text-amber-400",
+    bg: "bg-amber-500/10",
   },
   error: {
     border: "border-red-500/50",
@@ -29,6 +31,7 @@ const TYPE_STYLES: Record<ToastType, { border: string; icon: string; bg: string 
 const TYPE_ICONS: Record<ToastType, typeof Check> = {
   success: Check,
   error: AlertCircle,
+  warning: TriangleAlert,
   info: Info,
 };
 
@@ -43,12 +46,12 @@ function ToastItem({ toast }: { toast: Toast }) {
   }, []);
 
   useEffect(() => {
-    if (toast.type === "error") return;
+    if (!isTransient(toast)) return;
 
-    const duration = toast.duration ?? DEFAULT_DURATION[toast.type];
+    const duration = toast.duration ?? DEFAULT_DURATION;
     const timer = setTimeout(() => removeToast(toast.id), duration);
     return () => clearTimeout(timer);
-  }, [toast.id, toast.type, toast.duration, removeToast]);
+  }, [toast, removeToast]);
 
   const styles = TYPE_STYLES[toast.type];
   const Icon = TYPE_ICONS[toast.type];
@@ -68,12 +71,10 @@ function ToastItem({ toast }: { toast: Toast }) {
       <div className={["flex-shrink-0 mt-0.5 rounded-full p-1", styles.bg].join(" ")}>
         <Icon className={["w-3.5 h-3.5", styles.icon].join(" ")} strokeWidth={2} />
       </div>
-      {/* Two lines keep a toast with a long market title off the page heading.
-          The clamp is visual only; assistive technology reads the whole text. */}
       <p
         className={[
           "text-sm text-slate-200 flex-1 min-w-0 break-words leading-snug pt-0.5",
-          toast.lines === 3 ? "line-clamp-3" : "line-clamp-2",
+          isTransient(toast) ? (toast.lines === 3 ? "line-clamp-3" : "line-clamp-2") : "",
         ].join(" ")}
       >
         {toast.message}
@@ -99,7 +100,7 @@ export function ToastContainer() {
       role="status"
       aria-live="polite"
       aria-label="Notifications"
-      className="fixed z-50 pointer-events-auto flex max-h-[calc(100dvh-5rem)] flex-col gap-2 overflow-y-auto top-16 left-3 right-3 sm:top-auto sm:left-auto sm:bottom-4 sm:right-4 sm:w-80"
+      className="fixed z-50 pointer-events-auto flex max-h-[50dvh] flex-col gap-2 overflow-y-auto bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-3 right-3 md:left-auto md:bottom-4 md:right-4 md:w-80"
     >
       {toasts.map((t) => (
         <ToastItem key={t.id} toast={t} />

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, Copy, Loader2, RotateCcw } from "lucide-react";
+import { Check, Copy, Loader2, RotateCcw, TriangleAlert } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { useTranslation } from "react-i18next";
 import { assertNever } from "@/lib/enumDiscipline";
@@ -19,7 +19,6 @@ export function DepositOnchain({ onchain }: { onchain: OnchainDepositView }) {
   const confirmationText = (count: number, eligible: boolean) => {
     const required = onchain.confirmations;
     if (!eligible || required === null) return t("deposit.onchainDeposit.confirmations", { count });
-    if (count === 0) return t("deposit.onchainDeposit.firstConfirmation");
     return t("deposit.onchainDeposit.depth", { depth: Math.min(count, required), required });
   };
 
@@ -32,7 +31,7 @@ export function DepositOnchain({ onchain }: { onchain: OnchainDepositView }) {
   const facts = [
     onchain.confirmations === null
       ? null
-      : t("deposit.onchainDeposit.confirmations", { count: onchain.confirmations }),
+      : t("deposit.onchainDeposit.needed", { count: onchain.confirmations }),
     onchain.expiresAtMs === null
       ? null
       : t("deposit.onchainDeposit.expiresIn", {
@@ -91,7 +90,7 @@ export function DepositOnchain({ onchain }: { onchain: OnchainDepositView }) {
               <span key={fact}>{fact}</span>
             ))}
           </div>
-          {!payments?.length && (
+          {!payments?.length && onchain.creditedMsat === 0 && (
             <div className="mt-4 flex items-center gap-2 text-sm text-amber-400">
               <Loader2 className="h-4 w-4 animate-spin" />
               <span>{t("deposit.waitingForPayment")}</span>
@@ -101,16 +100,28 @@ export function DepositOnchain({ onchain }: { onchain: OnchainDepositView }) {
       )}
 
       {payments?.map(({ outpoint, amountMsat, confirmations, eligible }) => (
-        <div key={outpoint} className="mt-3 text-center text-sm">
-          <p>
+        <div
+          key={outpoint}
+          role={eligible ? "status" : "alert"}
+          className={`mt-3 w-full rounded-xl p-3 text-center text-sm ${eligible ? "bg-emerald-500/20 text-emerald-400" : "bg-amber-400/10 text-amber-300"}`}
+        >
+          {eligible ? (
+            <Check aria-hidden="true" className="mx-auto mb-1 size-6" />
+          ) : (
+            <TriangleAlert aria-hidden="true" className="mx-auto mb-1 size-6" />
+          )}
+          <p className="font-semibold">
             {t("deposit.onchainDeposit.detected", { amount: formatAmount(amountMsat, "sat") })}
             {" · "}
             {confirmationText(confirmations, eligible)}
           </p>
-          {!eligible && (
-            <p role="alert" className="text-amber-300">
-              {t("deposit.onchainDeposit.belowMinimum")}
-            </p>
+          {eligible ? (
+            onchain.confirmations !== null &&
+            confirmations < onchain.confirmations && (
+              <p>{t("deposit.onchainDeposit.creditAfter", { count: onchain.confirmations })}</p>
+            )
+          ) : (
+            <p>{t("deposit.onchainDeposit.belowMinimum")}</p>
           )}
         </div>
       ))}

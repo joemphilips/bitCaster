@@ -531,6 +531,8 @@ function marketStateLabel(market: Market, t: (key: string) => string): string {
 function ProfileMarkets({ pubkey, role }: { pubkey: string; role: "oracle" | "creator" }) {
   const { t } = useTranslation();
   const oracle = role === "oracle";
+  const own = useConnectedSignerPubkey() === pubkey;
+  const createdTitle = own ? "userProfile.yourMarkets" : "userProfile.createdMarkets";
   const markets = useAbortableLoad(`${role} ${pubkey}`, async (signal) => {
     const page = await getMarkets({
       signal,
@@ -545,14 +547,16 @@ function ProfileMarkets({ pubkey, role }: { pubkey: string; role: "oracle" | "cr
   return (
     <ProfileSection
       id={`profile-${role}-markets-heading`}
-      title={t(oracle ? "userProfile.oracleMarkets" : "userProfile.createdMarkets")}
+      title={t(oracle ? "userProfile.oracleMarkets" : createdTitle)}
     >
       {markets.status === "loading" && <SectionMessage>{t("common.loading")}</SectionMessage>}
       {markets.status === "unavailable" && (
         <SectionMessage>{t("userProfile.createdMarketsUnavailable")}</SectionMessage>
       )}
       {markets.status === "ready" && markets.value.length === 0 && (
-        <SectionMessage>{t("userProfile.noCreatedMarkets")}</SectionMessage>
+        <SectionMessage>
+          {t(own ? "userProfile.noOwnMarkets" : "userProfile.noCreatedMarkets")}
+        </SectionMessage>
       )}
       {markets.status === "ready" && markets.value.length > 0 && (
         <ul className="mt-3 space-y-2">

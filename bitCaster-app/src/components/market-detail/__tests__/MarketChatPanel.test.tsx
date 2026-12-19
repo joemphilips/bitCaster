@@ -325,7 +325,7 @@ const composer = () => screen.getByRole("textbox", { name: "Chat message" });
 const scoreRequired = () =>
   problem(402, "market-chat-score-required", { minimumScore: 10, balance: 3 });
 // The order form's Score shortfall dialog opens before the wallet top-up.
-const SCORE_TITLE = "Top Up Trading Fees";
+const SCORE_TITLE = "Top up trading fees";
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -441,6 +441,9 @@ describe("MarketChatPanel super chats", () => {
     const [yes, no] = await screen.findAllByTestId("market-chat-super-chat");
     expect(yes).toHaveStyle({ borderLeftColor: "#10B981" });
     const bought = within(yes).getByTestId("super-chat-direction");
+    const author = within(yes).getByRole("link", { name: /^npub/ });
+    expect(author.parentElement).not.toHaveClass("flex-wrap");
+    expect(author.parentElement).toContainElement(bought);
     expect(bought).toHaveAttribute("data-direction", "up");
     expect(bought).toHaveTextContent(/^Bought YES$/);
     expect(no).toHaveStyle({ borderLeftColor: "#EF4444" });

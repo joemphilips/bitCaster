@@ -281,15 +281,23 @@ describe("MarketCreationWizard outcome-step rendering", () => {
     ).not.toBeInTheDocument();
   });
 
-  it.each(["sign", "fee", "announcement", "mint", "engine"] as const)(
-    "shows creation progress at %s",
-    (step) => {
+  it.each([
+    ["sign", "Sign", "署名する"],
+    ["fee", "Pay the fee", "手数料を支払う"],
+    ["announcement", "Publish the announcement", "告知を公開する"],
+    ["mint", "Register with the mint", "ミントに登録する"],
+    ["engine", "List the market", "マーケットを掲載する"],
+  ] as const)(
+    "shows the current market creation step and completed steps in English and Japanese at %s",
+    async (step, en, ja) => {
       render(<MarketCreationWizard {...makeProps("yesno")} isSubmitting creationStep={step} />);
       const items = screen.getAllByRole("listitem");
       expect(items).toHaveLength(5);
       const current = items.findIndex((item) => item.getAttribute("aria-current") === "step");
       expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", String(current + 1));
-      expect(items[current]).toHaveTextContent(i18n.t(`marketCreation.progress.${step}`));
+      expect(items[current]).toHaveTextContent(en);
+      await act(() => i18n.changeLanguage("ja"));
+      expect(items[current]).toHaveTextContent(ja);
       expect(screen.queryAllByLabelText(i18n.t("marketCreation.completedStep"))).toHaveLength(
         current,
       );

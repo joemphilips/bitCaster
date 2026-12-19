@@ -37,9 +37,9 @@ describe("DepositWithdraw", () => {
       expect(screen.getByText("Deposit")).toBeInTheDocument();
     });
 
-    it("shows Withdrawal title when mode is withdraw", () => {
+    it("shows Withdraw title when mode is withdraw", () => {
       renderDepositWithdraw({ mode: "withdraw", currentView: "chooser" });
-      expect(screen.getByText("Withdrawal")).toBeInTheDocument();
+      expect(screen.getByText("Withdraw")).toBeInTheDocument();
     });
 
     it.each(["deposit", "withdraw"] as const)("offers three peer methods for %s", (mode) => {

@@ -1,5 +1,5 @@
 import { useEffect, useId } from "react";
-import { Shield, X } from "lucide-react";
+import { Loader2, Shield, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { NostrLogoutConfirmation } from "@/hooks/useNostrLogout";
 import { usePasskeyAction, usePendingPasskey } from "@/hooks/usePasskeyBackup";
@@ -7,6 +7,10 @@ import { useToastStore } from "@/stores/toast";
 import { PasskeySetup } from "./PasskeySaveButton";
 import { CliCommandText } from "./CliCommandText";
 import { NativeDialog } from "./NativeDialog";
+
+const surface =
+  "text-slate-900 dark:text-white rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-800";
+const descriptionClass = "mt-1 text-sm text-slate-500 dark:text-slate-400";
 
 export function NostrLogoutConfirmModal({
   setup,
@@ -30,7 +34,7 @@ export function NostrLogoutConfirmModal({
   }, [setup, pending, action.busy, action.succeeded, onDismiss, t]);
   if (setup && !pending) return null;
   const missing = warning?.missing;
-  const key = missing === "key" || missing === "both";
+  const backup = { key: "auth.backUpKey", both: "auth.backUpBoth", seed: "auth.backUpSeed" };
   const description = warning?.wallet
     ? warning.localKey
       ? "auth.removeDesc"
@@ -42,7 +46,7 @@ export function NostrLogoutConfirmModal({
     return (
       <NativeDialog ariaLabel={t("auth.checking")} onDismiss={onDismiss}>
         {(dismiss) => (
-          <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-xl bg-white p-5 text-slate-900">
+          <div className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 ${surface}`}>
             <p role="status">{t("auth.checking")}</p>
             <button className="mt-3 w-full rounded-lg bg-blue-600 p-2 text-white" onClick={dismiss}>
               {t("common.cancel")}
@@ -51,7 +55,13 @@ export function NostrLogoutConfirmModal({
         )}
       </NativeDialog>
     );
-  const title = t(key ? "auth.unbackedKeyLogoutTitle" : "nav.logout");
+  const title = t(
+    missing === "both"
+      ? "auth.unbackedBothLogoutTitle"
+      : missing === "key"
+        ? "auth.unbackedKeyLogoutTitle"
+        : "nav.logout",
+  );
 
   return (
     <NativeDialog
@@ -68,7 +78,7 @@ export function NostrLogoutConfirmModal({
             if (event.target === event.currentTarget) dismiss();
           }}
         >
-          <div className="relative text-slate-900 dark:text-white w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-800">
+          <div className={`relative w-full max-w-md ${surface}`}>
             <div className="mb-5 flex items-start justify-between gap-4">
               {pending ? (
                 <div>
@@ -86,15 +96,16 @@ export function NostrLogoutConfirmModal({
                     <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
                       {title}
                     </h2>
-                    <p
-                      id={descriptionId}
-                      className="mt-1 text-sm text-slate-500 dark:text-slate-400"
-                    >
+                    <p id={descriptionId} className={descriptionClass}>
                       {t(description)}
                     </p>
-                    {missing && <p role="alert">{t(`auth.removeRisk.${missing}`)}</p>}
+                    {missing && (
+                      <p role="alert" className={descriptionClass}>
+                        {t(`auth.removeRisk.${missing}`)}
+                      </p>
+                    )}
                     {warning?.commands.map((command) => (
-                      <p key={command} role="alert">
+                      <p key={command} role="alert" className={descriptionClass}>
                         <CliCommandText command={command} i18nKey="auth.partial" />
                       </p>
                     ))}
@@ -105,7 +116,7 @@ export function NostrLogoutConfirmModal({
                 type="button"
                 disabled={action.busy || busy}
                 onClick={dismiss}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-white"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
                 aria-label={t("common.close")}
               >
                 <X className="h-5 w-5" />
@@ -118,17 +129,21 @@ export function NostrLogoutConfirmModal({
                   type="button"
                   disabled={busy}
                   onClick={missing ? onBackUp : onDismiss}
-                  className="flex-1 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
+                  className="flex-1 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors enabled:hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {t(key ? "auth.backUpKey" : missing ? "auth.backUpSeed" : "common.cancel")}
+                  {t(missing ? backup[missing] : "common.cancel")}
                 </button>
                 {onConfirm && (
                   <button
                     type="button"
                     disabled={busy}
+                    aria-busy={busy}
                     onClick={onConfirm}
-                    className="rounded-xl bg-red-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-red-700"
+                    className="rounded-xl bg-red-600 px-4 py-2.5 text-sm font-semibold text-white enabled:hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
                   >
+                    {busy && (
+                      <Loader2 aria-hidden="true" className="mr-2 inline size-4 animate-spin" />
+                    )}
                     {t(missing ? "auth.dangerousLogout" : "nav.logout")}
                   </button>
                 )}

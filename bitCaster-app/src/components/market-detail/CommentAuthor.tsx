@@ -46,7 +46,7 @@ export function CommentAuthor({
   const name = profile?.displayName.trim() || fallbackName;
   const npub = useMemo(() => commentAuthorNpub(userId), [userId]);
   const size = compact ? "w-6 h-6" : "w-8 h-8";
-  const nameWidth = wrapBadge ? "min-w-[6ch] max-w-full" : "min-w-0";
+  const nameWidth = wrapBadge ? "min-w-[6ch] max-w-full" : compact ? "min-w-0 flex-1" : "min-w-0";
   const avatar = npub ? (
     <DefaultProfileIcon
       pubkey={userId}

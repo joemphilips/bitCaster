@@ -368,6 +368,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
       clickAccountItem(layout, "Log out");
 
       expect(screen.getByText("Checking logout…")).toHaveAttribute("role", "status");
+      expect(screen.getByText("Checking logout…").parentElement).toHaveClass("dark:bg-slate-800");
       await waitFor(() =>
         expect(useToastStore.getState().toasts[0]?.message).toBe(i18n.t("auth.unfinished")),
       );
@@ -580,6 +581,7 @@ describe.each([
       setIdentity(identity);
       if (extension)
         useSettingsStore.getState().confirmNostrIdentity(useWalletStore.getState().pairedPubkey!);
+      if (path === "cancel") useWalletStore.setState({ walletBackupState: "needs_backup" });
       await startPasskeyEnrollment();
       const stop = await registerIndex();
       renderShell();
@@ -607,9 +609,17 @@ describe.each([
         requestLogout();
         const confirm = path === "cancel" ? i18n.t("auth.dangerousLogout") : logout;
         const ready = await screen.findByRole("dialog", {
-          name: path === "cancel" ? i18n.t("auth.unbackedKeyLogoutTitle") : logout,
+          name: path === "cancel" ? i18n.t("auth.unbackedBothLogoutTitle") : logout,
         });
-        fireEvent.click(within(ready).getByRole("button", { name: confirm }));
+        if (path === "cancel") {
+          const name =
+            language === "en" ? "Back up key and seed phrase" : "鍵とシードフレーズをバックアップ";
+          expect(within(ready).getByRole("button", { name })).toBeVisible();
+        }
+        const action = within(ready).getByRole("button", { name: confirm });
+        fireEvent.click(action);
+        expect(action).toBeDisabled();
+        expect(action.querySelector(".animate-spin")).toBeInTheDocument();
         await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
         expectIdentity(LOGGED_OUT);
         expect(useWalletStore.getState().mnemonic).toBe("");

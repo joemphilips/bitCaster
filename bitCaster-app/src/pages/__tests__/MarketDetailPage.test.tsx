@@ -4358,9 +4358,9 @@ describe("MarketDetailPage live market status", () => {
   });
 
   it.each([
-    [1, 500, true, "Fee: 2 sat", "(pay 20 sat at confirmation)"],
-    [1, 10, true, "Fee: 2 sat", "(pay 1 sat at confirmation)"],
-    [2, 500, true, "Fee: 2 sat", "(pay 0 sat at confirmation)"],
+    [1, 500, true, "Trading fee: 2 sats", "(pay 20 sats at confirmation)"],
+    [1, 10, true, "Trading fee: 2 sats", "(pay 1 sats at confirmation)"],
+    [2, 500, true, "Trading fee: 2 sats", "(prepaid)"],
     [0, 500, false, null, null],
   ] as const)(
     "shows the fee and payment with %i prepaid and %i spare (enabled: %s)",
@@ -5632,9 +5632,9 @@ describe("MarketDetailPage live market status", () => {
     fireEvent.click(screen.getAllByTestId("trade-confirm")[0]);
 
     await screen.findByTestId("insufficient-balance-top-up");
-    const scoreDialog = screen.getByRole("dialog", { name: "Top Up Trading Fees" });
+    const scoreDialog = screen.getByRole("dialog", { name: "Top up trading fees" });
     expect(
-      within(scoreDialog).getByRole("heading", { name: "Top Up Trading Fees" }),
+      within(scoreDialog).getByRole("heading", { name: "Top up trading fees" }),
     ).toBeInTheDocument();
     expect(
       within(scoreDialog).getByRole("button", { name: "About trading fees" }),

@@ -29,7 +29,7 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
     state.onchainWithdrawal?.paying !== true;
   const dialog = (children: (dismiss: () => void) => ReactNode) => (
     <NativeDialog
-      ariaLabel={mode === "deposit" ? t("deposit.title") : t("deposit.withdrawal")}
+      ariaLabel={mode === "deposit" ? t("deposit.title") : t("common.withdraw")}
       canDismiss={canDismiss}
       onDismiss={state.onClose}
     >

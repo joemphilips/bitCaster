@@ -32,6 +32,16 @@ describe("ToastContainer", () => {
     expect(screen.queryByText("Could not save")).not.toBeInTheDocument();
   });
 
+  it.each(["warning", "error"] as const)("keeps the full %s above mobile navigation", (type) => {
+    const message = i18n.t(type === "warning" ? "userProfile.clock" : "auth.unfinished");
+    addToast({ id: "refusal", type, message });
+    render(<ToastContainer />);
+    act(() => void vi.advanceTimersByTime(10_000));
+    expect(screen.getByText(message).className).not.toContain("line-clamp");
+    const stack = screen.getByRole("status");
+    expect(stack).toHaveClass("bottom-[calc(4.5rem+env(safe-area-inset-bottom))]");
+  });
+
   it("names the close control in Japanese", async () => {
     await i18n.changeLanguage("ja");
     try {

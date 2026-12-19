@@ -129,7 +129,7 @@ export function NotificationBell({ onNavigate, variant = "desktop" }: Notificati
       <button
         ref={triggerRef}
         onClick={() => setIsOpen(true)}
-        className="flex flex-col items-center justify-center gap-1 text-slate-500 dark:text-slate-400 transition-colors relative w-full h-full"
+        className="flex flex-col items-center justify-start gap-1 pt-1.5 text-slate-500 dark:text-slate-400 transition-colors relative w-full h-full"
       >
         <div className="relative">
           <Bell className="w-5 h-5" />

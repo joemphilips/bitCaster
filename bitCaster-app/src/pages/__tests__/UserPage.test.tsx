@@ -677,6 +677,7 @@ describe("UserPage follow", () => {
 
   it("keeps the cached picture and hides Follow on the own page during refresh", async () => {
     engine();
+    getMarkets.mockResolvedValue({ markets: [] });
     logIn("09".repeat(32), pubkey);
     const avatar = "https://img.example/cached.png";
     useSettingsStore.setState({
@@ -690,7 +691,16 @@ describe("UserPage follow", () => {
     );
     await waitFor(() => expect(useFollowStore.getState().read).toBe("ready"));
     expect(screen.queryByRole("link", { name: "Contact on Nostr" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Edit profile" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Edit profile" })).toHaveClass("text-sm");
+    expect(screen.getByRole("button", { name: "Refresh" })).toHaveClass("text-sm");
+    expect(screen.getByRole("region", { name: "Your markets" })).toBeVisible();
+    expect(await screen.findByText("You have not created a market.")).toBeVisible();
+    try {
+      await act(() => i18n.changeLanguage("ja"));
+      expect(screen.getByRole("region", { name: "あなたのマーケット" })).toBeVisible();
+    } finally {
+      await act(() => i18n.changeLanguage("en"));
+    }
     expect(screen.queryByTestId("identity-profile")).toBeNull();
     expect(screen.queryByRole("button", { name: /^Follow/ })).not.toBeInTheDocument();
   });

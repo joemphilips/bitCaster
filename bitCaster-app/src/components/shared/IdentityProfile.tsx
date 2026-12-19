@@ -1,7 +1,7 @@
 import { Link } from "react-router";
 import { nip19 } from "nostr-tools";
 import { useEffect, useState } from "react";
-import { Loader2, UserCircle, X } from "lucide-react";
+import { ChevronRight, Loader2, UserCircle, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { NostrProfileFetchStatus } from "@/types/settings";
@@ -86,7 +86,7 @@ export function IdentityProfile({
       data-testid="identity-profile"
       className={
         compact
-          ? "flex items-center gap-3"
+          ? "flex items-center gap-3 pt-4"
           : "rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-900/30"
       }
     >
@@ -97,6 +97,9 @@ export function IdentityProfile({
           className="flex min-w-0 items-center gap-3"
         >
           {row}
+          {compact && (
+            <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-slate-500" />
+          )}
         </Link>
       ) : (
         <div className="flex min-w-0 items-center gap-3">{row}</div>

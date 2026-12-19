@@ -220,9 +220,6 @@ export function NostrProfileEditor({
           <h4 className="font-semibold text-slate-900 dark:text-white">
             {t("settings.profileEditTitle")}
           </h4>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            {t("settings.profileEditHint")}
-          </p>
           {incompleteRead && (
             <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
               {t("settings.profileEditRelayWarning")}

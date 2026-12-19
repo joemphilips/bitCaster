@@ -1,3 +1,4 @@
+import i18n from "@/i18n";
 import { useSettingsStore } from "@/stores/settings";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -1096,8 +1097,8 @@ describe("TradingPanel", () => {
       );
 
       const charge = screen.getByTestId("trade-participation-score");
-      expect(within(charge).getByText("Fee: 2 sat")).toBeVisible();
-      expect(screen.getByText("(pay 20 sat at confirmation)")).toBeVisible();
+      expect(within(charge).getByText("Trading fee: 2 sats")).toBeVisible();
+      expect(screen.getByText("(pay 20 sats at confirmation)")).toBeVisible();
       // Score is paid apart from the trade, so the trade totals exclude it.
       expect(
         screen.getByTestId(tradeSide === "Buy" ? "trade-grand-total" : "trade-net-proceeds"),
@@ -1111,7 +1112,13 @@ describe("TradingPanel", () => {
     },
   );
 
-  it.each([null, 1, 2])("shows the wallet payment for %s sat", (purchaseScore) => {
+  const payments = [
+    [null, "(prepaid)", "（前払い済み）"],
+    [0, "(prepaid)", "（前払い済み）"],
+    [1, "(pay 1 sats at confirmation)", "（確定時に1 satsを支払い）"],
+    [2, undefined, undefined],
+  ] as const;
+  it.each(payments)("shows the wallet payment for %s sat", async (purchaseScore, en, ja) => {
     render(
       <TradingPanel
         market={makeMarket()}
@@ -1127,9 +1134,17 @@ describe("TradingPanel", () => {
     );
 
     const row = screen.getByTestId("trade-participation-score");
-    expect(row).toHaveTextContent("Fee: 2 sat");
-    if (purchaseScore === 2) expect(row).not.toHaveTextContent("at confirmation");
-    else expect(row).toHaveTextContent(`(pay ${purchaseScore ?? 0} sat at confirmation)`);
+    const hint = () =>
+      screen.queryByTestId("trade-participation-score-purchase")?.textContent?.trim();
+    expect(row).toHaveTextContent("Trading fee: 2 sats");
+    expect(hint()).toBe(en);
+    try {
+      await act(() => i18n.changeLanguage("ja"));
+      expect(row).toHaveTextContent("取引手数料: 2 sats");
+      expect(hint()).toBe(ja);
+    } finally {
+      await act(() => i18n.changeLanguage("en"));
+    }
   });
 
   it("shows no Score lines when Score is off or its read failed", () => {
@@ -1150,7 +1165,7 @@ describe("TradingPanel", () => {
     expect(screen.getByTestId("trade-grand-total")).toBeInTheDocument();
     expect(screen.queryByTestId("trade-participation-score")).not.toBeInTheDocument();
     expect(screen.queryByTestId("trade-participation-score-purchase")).not.toBeInTheDocument();
-    expect(screen.queryByText(/^Fee: /)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Trading fee: /)).not.toBeInTheDocument();
   });
 
   it("does not show Score lines before the fee check is current", () => {
@@ -1262,7 +1277,7 @@ describe("TradingPanel", () => {
     expect(screen.getByRole("button", { name: "Buy YES for 50 shares" })).toBeInTheDocument();
     expect(screen.queryByText("Market Creator fee (1%)")).not.toBeInTheDocument();
     expect(screen.queryByText("Mint fee")).not.toBeInTheDocument();
-    expect(screen.queryByText(/^Fee: /)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Trading fee: /)).not.toBeInTheDocument();
     expect(
       screen.queryByText("Gross settlement payout per filled share if this outcome wins"),
     ).not.toBeInTheDocument();
@@ -1611,7 +1626,7 @@ describe("TradingPanel", () => {
     expect(screen.queryByText("Shares you receive if order fills")).not.toBeInTheDocument();
     expect(screen.queryByText("Market Creator fee (1%)")).not.toBeInTheDocument();
     expect(screen.queryByText("Mint fee")).not.toBeInTheDocument();
-    expect(screen.queryByText(/^Fee: /)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Trading fee: /)).not.toBeInTheDocument();
     expect(
       screen.queryByText("Gross settlement payout per filled share if this outcome wins"),
     ).not.toBeInTheDocument();

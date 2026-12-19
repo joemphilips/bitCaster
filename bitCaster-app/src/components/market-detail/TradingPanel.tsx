@@ -931,7 +931,9 @@ function FokOrderPreviewSection({
                   {paymentAtConfirm !== participationScore.chargeScore && (
                     <span data-testid="trade-participation-score-purchase">
                       {" "}
-                      {t("participationScore.purchaseAtConfirm", { amount: paymentAtConfirm })}
+                      {paymentAtConfirm === 0
+                        ? t("participationScore.prepaid")
+                        : t("participationScore.purchaseAtConfirm", { amount: paymentAtConfirm })}
                     </span>
                   )}
                 </span>

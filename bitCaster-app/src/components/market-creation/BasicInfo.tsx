@@ -259,7 +259,11 @@ export function BasicInfo({
             id={categoriesId}
             value={input}
             disabled={full}
-            placeholder={full ? undefined : t("marketCreation.tagPlaceholder")}
+            placeholder={
+              full
+                ? t("marketCreation.tagLimit", { count: MAX_MARKET_TAGS })
+                : t("marketCreation.tagPlaceholder")
+            }
             aria-invalid={!!tagsError}
             aria-describedby={tagsError ? tagsErrorId : undefined}
             onChange={(e) => setInput(e.target.value)}

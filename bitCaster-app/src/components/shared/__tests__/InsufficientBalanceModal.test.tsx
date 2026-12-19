@@ -74,7 +74,7 @@ describe("InsufficientBalanceModal", () => {
     });
 
     expect(
-      screen.getByRole("heading", { name: "Top Up Trading Fees", level: 2 }),
+      screen.getByRole("heading", { name: "Top up trading fees", level: 2 }),
     ).toBeInTheDocument();
     expect(screen.getByText(/Trading fees require/)).toBeInTheDocument();
     const help = screen.getByRole("button", { name: "About trading fees" });

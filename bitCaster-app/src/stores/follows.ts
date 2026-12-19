@@ -53,7 +53,7 @@ function showImportError(code: string) {
     "contact-list-transport": "syncPending",
   };
   const key = keys[code] ?? "importFailed";
-  useToastStore.getState().addToast({ type: "error", message: i18n.t(`userProfile.${key}`) });
+  useToastStore.getState().addToast({ type: "warning", message: i18n.t(`userProfile.${key}`) });
 }
 
 export const useFollowStore = create<FollowState>()((set, get) => ({

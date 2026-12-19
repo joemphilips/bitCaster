@@ -34,6 +34,8 @@ describe("BasicInfo", () => {
     );
     const view = render(renderTags(["a", "b", "c"]));
     const input = screen.getByRole("textbox", { name: "Tags" });
+    fireEvent.change(input, { target: { value: "bad\u0001tag" } });
+    expect(screen.getByRole("alert")).toHaveTextContent("with visible characters only.");
     fireEvent.change(input, { target: { value: "ＮEW" } });
     fireEvent.click(await screen.findByRole("button", { name: "new york" }));
     expect(String(fetchTags.mock.calls.at(-1)?.[0])).toContain("/api/v1/market-tags?prefix=new");
@@ -48,6 +50,7 @@ describe("BasicInfo", () => {
     expect(change.mock.lastCall![0]).toEqual(["a", "b", "c", "new york", "city news"]);
     view.rerender(renderTags(change.mock.lastCall![0]));
     expect(input).toBeDisabled();
+    expect(input).toHaveAttribute("placeholder", "Up to 5 tags");
     fireEvent.click(screen.getByRole("button", { name: "Remove tag city news" }));
     expect(change.mock.lastCall![0]).toEqual(["a", "b", "c", "new york"]);
   });
@@ -56,7 +59,9 @@ describe("BasicInfo", () => {
     try {
       await i18n.changeLanguage("ja");
       const title = "界".repeat(101);
-      render(<BasicInfo data={{ ...defaultData, title, closingDate: futureDate() }} />);
+      const data = { ...defaultData, title, closingDate: futureDate() };
+      render(<BasicInfo data={{ ...data, categoryTags: ["a", "b", "c", "d", "e"] }} />);
+      expect(screen.getByPlaceholderText("タグは最大5個")).toBeDisabled();
       const input = screen.getByRole("textbox", { name: "タイトル" });
       expect(input).toHaveValue(title);
       expect(screen.getByText("101 / 100 文字")).toBeVisible();

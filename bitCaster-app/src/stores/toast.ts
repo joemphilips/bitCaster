@@ -1,14 +1,14 @@
 import { create } from "zustand";
 
-export type ToastType = "success" | "error" | "info";
+export type ToastType = "success" | "warning" | "error" | "info";
 
 export interface Toast {
   id: string;
   message: string;
   type: ToastType;
-  /** Auto-dismiss delay in ms. Defaults to 4000 for success and info. Errors ignore this value. */
+  /** Auto-dismiss delay in ms. Defaults to 4000 for success and info. Errors and warnings ignore this value. */
   duration?: number;
-  /** Visible text lines. Defaults to 2. Use 3 only for a short notice that names an action. */
+  /** Visible text lines for success and info. Defaults to 2. Use 3 only for a short notice that names an action. */
   lines?: 2 | 3;
 }
 
@@ -21,12 +21,12 @@ interface ToastState {
 const MAX_TOASTS = 10;
 let nextId = 0;
 
-function isTransient(toast: Toast): boolean {
-  return toast.type !== "error";
+export function isTransient({ type }: Pick<Toast, "type">): boolean {
+  return type === "success" || type === "info";
 }
 
 function removeOverflowingTransientToasts(toasts: Toast[], addedType: ToastType): Toast[] {
-  const maxExistingTransients = addedType === "error" ? MAX_TOASTS : MAX_TOASTS - 1;
+  const maxExistingTransients = isTransient({ type: addedType }) ? MAX_TOASTS - 1 : MAX_TOASTS;
   const excessCount = toasts.filter(isTransient).length - maxExistingTransients;
   if (excessCount <= 0) return toasts;
 

@@ -85,7 +85,7 @@ describe("useFollowStore", () => {
     await useFollowStore.getState().toggle(A);
     expect(fake.methods).toEqual(["GET"]);
     expect(useToastStore.getState().toasts[0]?.message).toBe(
-      "This browser cannot coordinate profile edits safely.",
+      "This browser can’t edit profiles safely. Update your browser.",
     );
   });
   it("retries a published list at login after a failed import", async () => {
@@ -106,10 +106,11 @@ describe("useFollowStore", () => {
     await Promise.all([A, A, A].map((pubkey) => useFollowStore.getState().toggle(pubkey)));
 
     expect(useFollowStore.getState().pubkeys).toEqual([A]);
+    expect(useToastStore.getState().toasts[0]?.type).toBe("warning");
     expect(fake.follows).toEqual([A]);
     expect(fake.methods).toEqual(["GET", ...Array(3).fill(["GET", "GET", "PUT"]).flat()]);
     expect(useToastStore.getState().toasts.map(({ message }) => message)).toEqual([
-      "Published on Nostr. Notice sync will retry at login.",
+      "Published on Nostr. Notice sync retries at login.",
     ]);
   });
 });

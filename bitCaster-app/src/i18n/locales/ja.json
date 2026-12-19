@@ -124,6 +124,8 @@
   },
   "auth": {
     "unbackedKeyLogoutTitle": "Nostr鍵を書き留めてください",
+    "unbackedBothLogoutTitle": "Nostr鍵とシードフレーズを書き留めてください",
+    "backUpBoth": "鍵とシードフレーズをバックアップ",
     "backUpKey": "鍵をバックアップ",
     "secretsChanged": "鍵またはウォレットが変更されました。もう一度お試しください。",
     "secretLockUnavailable": "このブラウザーでは鍵とウォレットを安全にロックできません。ロックに対応したブラウザーを使用してください。",
@@ -143,7 +145,7 @@
       "seed": "シードフレーズのバックアップがありません。",
       "both": "Nostr 秘密鍵とシードフレーズのバックアップがありません。"
     },
-    "unfinished": "注文と支払いを完了または復旧し、入金アドレスの期限が切れるまでお待ちください。",
+    "unfinished": "注文と支払いを完了または復旧し、入金アドレスの期限切れをお待ちください。",
     "index": "ウォレットのバックアップを確認できません。後でもう一度お試しください。",
     "partial": "ブラウザーでは資金をすべて復元できない場合があります。{{command}} を使ってください。"
   },
@@ -645,7 +647,7 @@
     "contactOnNostr": "Nostrで連絡",
     "followButton": "フォロー",
     "followingButton": "フォロー中",
-    "locksUnavailable": "このブラウザーでは、タブ間でプロフィールの編集を安全に調整できません。",
+    "locksUnavailable": "このブラウザーでは安全に編集できません。最新版に更新してください。",
     "followFailed": "フォローを変更できませんでした。",
     "noAnswer": "リレーから応答がありません。",
     "tooLarge": "連絡先リストが 512 KiB を超えています。",
@@ -653,9 +655,9 @@
     "missing": "保存済みの連絡先リストがリレーにありません。",
     "stale": "連絡先リストが変更されました。更新して再試行してください。",
     "unconfirmed": "フォローの変更を確認したリレーがありません。",
-    "listFull": "Nostr に公開しました。bitCaster で通知を受け取れるのは 5,000 アカウントまでです。",
+    "listFull": "Nostr に公開しました。通知は5,000アカウントまでです。",
     "clock": "Nostr に公開しました。端末の時計が進んでいます。時刻を直して通知を同期してください。",
-    "importFailed": "Nostr に公開しましたが、bitCaster に連絡先を取り込めませんでした。",
+    "importFailed": "Nostr に公開しました。bitCaster に連絡先を取り込めませんでした。",
     "syncPending": "Nostr に公開しました。次回ログイン時に通知の同期を再試行します。",
     "following": "フォロー {{formattedCount}}",
     "followers_other": "フォロワー {{formattedCount}}（Primal経由）",
@@ -666,8 +668,10 @@
     "noNotes": "選択したリレーにノートがありません。",
     "notesUnavailable": "選択したリレーからノートを読み込めませんでした。",
     "oracleMarkets": "オラクルを務めるマーケット",
+    "yourMarkets": "あなたのマーケット",
     "createdMarkets": "このユーザーが作成したマーケット",
     "noCreatedMarkets": "このユーザーが作成したマーケットはありません。",
+    "noOwnMarkets": "まだマーケットを作成していません。",
     "createdMarketsUnavailable": "このユーザーが作成したマーケットを読み込めませんでした。",
     "showMore": "もっと見る",
     "showLess": "閉じる",
@@ -767,12 +771,11 @@
       "network-error": "画像ホストに接続できませんでした。接続を確認して再試行してください。"
     },
     "profileEditTitle": "公開プロフィールを編集",
-    "profileEditHint": "名前、自己紹介、画像URLを編集します。その他のメタデータは保持されます。",
     "profileEditRelayWarning": "一部のリレーが応答しませんでした。別のリレーにプロフィールがある場合、保存するとそのプロフィールは置き換わります。",
     "profileEditFields": {
       "name": "名前",
       "about": "自己紹介",
-      "picture": "画像URL"
+      "picture": "画像"
     },
     "profileEditSave": "プロフィールを保存",
     "profileEditReload": "メタデータを再読み込み",
@@ -821,7 +824,6 @@
     "tooManyProofsFixed": "この支払いには多すぎるプルーフが必要です。何も送信していません。先に残高の一部を ecash として出金し、このウォレットで受け取ってプルーフをまとめてから、もう一度お試しください。",
     "title": "入金",
     "acknowledgeTokenHandoff": "トークンを保存または送信しました",
-    "withdrawal": "出金",
     "ecash": "Ecash",
     "lightning": "Lightning",
     "depositOnchain": "オンチェーンで入金",
@@ -881,7 +883,8 @@
     "onchainNotSupported": "オンチェーン送金には対応していません。Lightningインボイスまたはアドレスを使用してください。",
     "onchainDeposit": {
       "detected": "送金を検出：{{amount}}",
-      "firstConfirmation": "最初の承認待ち",
+      "needed_other": "{{count}}承認が必要です",
+      "creditAfter_other": "{{count}}承認後に残高に反映されます",
       "depth": "承認 {{depth}}/{{required}}",
       "belowMinimum": "最低金額未満のため、この送金は入金に反映されません。",
       "credited": "入金反映済み：{{amount}}",
@@ -1079,14 +1082,15 @@
     "stepReview": "確認",
     "satsSuffix": "sats",
     "tagPlaceholder": "タグを入力して Enter で追加",
-    "invalidTag": "タグは最大{{count}}個です。制御文字を除く1〜{{length}}文字で入力してください。",
+    "tagLimit": "タグは最大{{count}}個",
+    "invalidTag": "タグは最大{{count}}個、各1〜{{length}}文字で、表示される文字だけを使ってください。",
     "completedStep": "完了",
     "progress": {
-      "sign": "準備と署名",
-      "fee": "手数料",
-      "announcement": "告知",
-      "mint": "ミント登録",
-      "engine": "エンジン登録"
+      "sign": "署名する",
+      "fee": "手数料を支払う",
+      "announcement": "告知を公開する",
+      "mint": "ミントに登録する",
+      "engine": "マーケットを掲載する"
     },
     "outcomesCountSummary": "{{count}} 件のアウトカム",
     "outcomeYesLetter": "Y",
@@ -1432,10 +1436,11 @@
     "topUp": "チャージ"
   },
   "participationScore": {
-    "name": "手数料: {{amount}} sat",
+    "name": "取引手数料: {{amount}} sats",
     "helpLabel": "取引手数料について",
     "help": "スパム対策の手数料です。注文板を使う注文には、bitCaster が数 sats の手数料を請求します。返金はできません。",
-    "purchaseAtConfirm": "（確定時の支払額 {{amount}} sat）"
+    "prepaid": "（前払い済み）",
+    "purchaseAtConfirm": "（確定時に{{amount}} satsを支払い）"
   },
   "sort": {
     "label": "マーケットの並び替え",

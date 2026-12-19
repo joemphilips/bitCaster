@@ -143,7 +143,7 @@ export function AppShell({
           {/* Markets */}
           <button
             onClick={() => onNavigate?.("/markets")}
-            className={`flex flex-col items-center justify-center gap-1 transition-colors ${
+            className={`flex flex-col items-center justify-start gap-1 pt-1.5 transition-colors ${
               navigationItems.find((item) => item.href === "/markets")?.isActive
                 ? "text-blue-400"
                 : "text-slate-500 dark:text-slate-400"
@@ -156,7 +156,7 @@ export function AppShell({
           {/* Search */}
           <button
             onClick={() => setMobileSearchOpen(!mobileSearchOpen)}
-            className="flex flex-col items-center justify-center gap-1 text-slate-500 dark:text-slate-400 transition-colors"
+            className="flex flex-col items-center justify-start gap-1 pt-1.5 text-slate-500 dark:text-slate-400 transition-colors"
           >
             <Search className="w-5 h-5" />
             <span className="text-xs font-medium">{t("nav.search")}</span>
@@ -168,7 +168,7 @@ export function AppShell({
           {/* Creator */}
           <button
             onClick={onCreateClick}
-            className="flex flex-col items-center justify-center gap-1 text-slate-500 dark:text-slate-400 transition-colors"
+            className="flex flex-col items-center justify-start gap-1 pt-1.5 text-slate-500 dark:text-slate-400 transition-colors"
           >
             <Sparkles className="w-5 h-5" />
             <span className="text-xs font-medium">{t("nav.creator")}</span>
@@ -178,7 +178,7 @@ export function AppShell({
           <button
             ref={mobileUserTabRef}
             onClick={() => setMobileUserMenuOpen(true)}
-            className="flex flex-col items-center justify-center gap-1 text-slate-500 dark:text-slate-400 transition-colors"
+            className="flex flex-col items-center justify-start gap-1 pt-1.5 text-slate-500 dark:text-slate-400 transition-colors"
           >
             {avatarUrl ? (
               <img
