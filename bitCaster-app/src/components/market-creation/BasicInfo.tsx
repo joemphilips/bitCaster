@@ -10,6 +10,7 @@ import {
   MAX_MARKET_TITLE_UTF8_BYTES,
 } from "@bitcaster/client-sdk/marketCreationLimits";
 import { marketCreationTextError, marketCreationTagsError } from "@/lib/marketCreationValidation";
+import { marketCreationTextCount } from "./marketCreationTextCount";
 
 interface BasicInfoProps {
   data: WizardStepBasicInfo;
@@ -186,12 +187,12 @@ export function BasicInfo({
             className="w-full px-4 py-3 rounded-lg bg-slate-900 border border-slate-700 text-white text-sm placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 transition-colors"
           />
           <p id={titleCountId} className="mt-2 text-xs text-slate-400">
-            {t("marketCreation.textCount", {
-              characters: text.title.characters,
-              maxCharacters: MAX_MARKET_TITLE_CHARACTERS,
-              bytes: text.title.utf8Bytes,
-              maxBytes: MAX_MARKET_TITLE_UTF8_BYTES,
-            })}
+            {marketCreationTextCount(
+              t,
+              text.title,
+              MAX_MARKET_TITLE_CHARACTERS,
+              MAX_MARKET_TITLE_UTF8_BYTES,
+            )}
           </p>
           {titleError && (
             <p id={titleErrorId} role="alert" className="mt-2 text-sm text-red-400">

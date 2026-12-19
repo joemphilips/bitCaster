@@ -10,6 +10,7 @@ import {
   MAX_MARKET_DESCRIPTION_UTF8_BYTES,
 } from "@bitcaster/client-sdk/marketCreationLimits";
 import { marketCreationTextError, marketCreationTagsError } from "@/lib/marketCreationValidation";
+import { marketCreationTextCount } from "./marketCreationTextCount";
 
 import { MarketMarkdown } from "@/components/shared/MarketMarkdown";
 import { LoginLink } from "@/components/login/LoginLink";
@@ -158,12 +159,12 @@ export function ReviewAndCreate({
           {descriptionTab === "preview" && <MarketMarkdown source={description} />}
         </div>
         <p id={descriptionCountId} className="mt-2 text-xs text-slate-400">
-          {t("marketCreation.textCount", {
-            characters: text.description.characters,
-            maxCharacters: MAX_MARKET_DESCRIPTION_CHARACTERS,
-            bytes: text.description.utf8Bytes,
-            maxBytes: MAX_MARKET_DESCRIPTION_UTF8_BYTES,
-          })}
+          {marketCreationTextCount(
+            t,
+            text.description,
+            MAX_MARKET_DESCRIPTION_CHARACTERS,
+            MAX_MARKET_DESCRIPTION_UTF8_BYTES,
+          )}
         </p>
         {descriptionError && (
           <p id={descriptionErrorId} role="alert" className="mt-2 text-sm text-red-400">
