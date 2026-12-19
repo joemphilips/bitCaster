@@ -342,7 +342,6 @@ describe("Settings automatic bookmark (ADR-059 decision 8)", () => {
         if (pathname === "/api/v1/account/settings" && (init.method ?? "GET") === "GET")
           return Response.json({
             autoBookmark: false,
-            showMarketTitles: true,
             resolutionNotices: true,
             creationNotices: true,
           });

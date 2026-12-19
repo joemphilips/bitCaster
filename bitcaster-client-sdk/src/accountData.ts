@@ -28,7 +28,6 @@ const CONDITION_ID = /^[0-9A-Fa-f]{1,128}$/
 // A Record keeps the list complete: a new contract name fails the typecheck here.
 const SETTING_NAMES: Record<AccountSettingName, true> = {
   autoBookmark: true,
-  showMarketTitles: true,
   resolutionNotices: true,
   creationNotices: true,
 }
@@ -92,7 +91,6 @@ export function decodeAccountSettings(value: unknown): AccountSettings {
   }
   return {
     autoBookmark: flag('autoBookmark'),
-    showMarketTitles: flag('showMarketTitles'),
     resolutionNotices: flag('resolutionNotices'),
     creationNotices: flag('creationNotices'),
   }

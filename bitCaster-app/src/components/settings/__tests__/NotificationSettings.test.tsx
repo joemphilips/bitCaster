@@ -217,12 +217,8 @@ describe("account notification settings (ADR-059 decision 8)", () => {
   it("shows the engine values and changes one on the engine", async () => {
     const engine = stubAccountEngine();
     renderSettings();
-    const titles = await screen.findByRole("switch", {
-      name: "Show market titles in notifications",
-    });
-    const resolved = screen.getByRole("switch", { name: "A bookmarked market resolves" });
+    const resolved = await screen.findByRole("switch", { name: "A bookmarked market resolves" });
     const created = screen.getByRole("switch", { name: "A user I follow creates a market" });
-    expect(titles).toHaveAttribute("aria-checked", "true");
     expect(resolved).toHaveAttribute("aria-checked", "false");
     expect(created).toHaveAttribute("aria-checked", "true");
 

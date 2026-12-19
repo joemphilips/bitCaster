@@ -2343,14 +2343,13 @@ export interface components {
             followerCount: number;
         };
         /**
-         * @description `autoBookmark`: "Bookmark markets I trade in". `showMarketTitles`: "Show market titles in notifications". `resolutionNotices`: the verified resolution of a bookmarked market. `creationNotices`: a new market of a followed creator.
+         * @description `autoBookmark`: "Bookmark markets I trade in". `resolutionNotices`: the verified resolution of a bookmarked market. `creationNotices`: a new market of a followed creator.
          * @enum {string}
          */
-        AccountSettingName: "autoBookmark" | "showMarketTitles" | "resolutionNotices" | "creationNotices";
+        AccountSettingName: "autoBookmark" | "resolutionNotices" | "creationNotices";
         /** @description Each setting is on until the account turns it off. It applies to every browser of the account. */
         AccountSettings: {
             autoBookmark: boolean;
-            showMarketTitles: boolean;
             resolutionNotices: boolean;
             creationNotices: boolean;
         };

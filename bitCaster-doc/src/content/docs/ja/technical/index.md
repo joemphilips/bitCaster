@@ -287,7 +287,7 @@ bitcaster-cli account follows
 bitcaster-cli account follow <pubkey>
 bitcaster-cli account unfollow <pubkey>
 bitcaster-cli account settings
-bitcaster-cli account settings set showMarketTitles off
+bitcaster-cli account settings set creationNotices off
 bitcaster-cli account notices
 ```
 
@@ -877,7 +877,7 @@ bitcaster-cli wallet remove --preview-file "$preview_file" --acknowledge-loss
 | `GET /api/v1/account/follows` | `pubkeys` を新しい順に最大 500 件返します。 |
 | `PUT /api/v1/account/follows/{pubkey}` | 別のアカウントをフォローします。自分はフォローできません。 |
 | `DELETE /api/v1/account/follows/{pubkey}` | そのアカウントのフォローを解除します。 |
-| `GET /api/v1/account/settings` | `autoBookmark`、`showMarketTitles`、`resolutionNotices`、`creationNotices` を返します。 |
+| `GET /api/v1/account/settings` | `autoBookmark`、`resolutionNotices`、`creationNotices` を返します。 |
 | `PUT /api/v1/account/settings/{setting}` | このうち 1 つの設定名を指定します。`{"enabled":true}` または `{"enabled":false}` を送信します。 |
 
 一括追加では、ブックマークの上限まで登録済みのマーケットを追加します。追加済みのものと削除したものは除きます。
@@ -910,7 +910,7 @@ bitcaster-cli wallet remove --preview-file "$preview_file" --acknowledge-loss
 この読み取りと [Web Push](/ja/technical/reference/web-app/#ブックマークフォローweb-push) の重複は
 `noticeId`（`{conditionId}-resolved` または `{conditionId}-created`）で判別します。
 Web Push のペイロードには `noticeId`、`kind` と小文字の 16 進数 64 桁の `conditionId` を使います。
-任意のテキストは `title` と、`resolved` なら `outcome`、`created` なら `creatorName` の組み合わせです。
+Web Push には必ず `title` と、`resolved` なら `outcome`、`created` なら `creatorName` が含まれます。
 
 #### 競合とリクエストの制限
 

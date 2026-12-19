@@ -723,7 +723,6 @@
     "notificationsBlocked": "Notifications are blocked in your browser settings.",
     "notificationsUnsupported": "Your browser does not support notifications.",
     "notificationsThisBrowser": "Notifications in this browser",
-    "showMarketTitles": "Show market titles in notifications",
     "resolutionNotices": "A bookmarked market resolves",
     "creationNotices": "A user I follow creates a market",
     "notificationsOffAllBrowsers": "Turn off notifications on all browsers",

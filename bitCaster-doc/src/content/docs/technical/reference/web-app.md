@@ -103,14 +103,13 @@ can remain on relays. A bitCaster follow does not change your Nostr contacts.
 Profiles show the public bitCaster follower count separately.
 
 Web Push can deliver two kinds of notices even when the app is closed.
-The following settings apply to every browser of the account. All four are on by default.
+The following settings apply to every browser of the account. All three are on by default.
 
 | Setting | Effect |
 | --- | --- |
 | **Bookmark markets I trade in** (`autoBookmark`) | The app and CLI request a bookmark when they receive order acceptance from the engine. No fill is necessary. |
 | `resolutionNotices` | Get a notice when a bookmarked market has a verified result (`resolved`). The end of trading alone sends no such notice. |
 | `creationNotices` | Get a notice when a user you follow creates a market (`created`). The engine checks `creatorPubkey`. Acting only as the oracle does not qualify. |
-| **Show market titles in notifications** (`showMarketTitles`) | Web Push can show the title with the outcome for a resolution or the creator's name for a new market. |
 
 If you remove a bookmark, the next accepted order in that market can add it again.
 A failed bookmark request has no effect on the order.
@@ -136,17 +135,16 @@ It can still show saved `market_closed` notices. The app no longer adds them.
 
 The Web Push JSON payload must specify `kind` (`resolved` or `created`) and a `conditionId` of 64 lowercase hexadecimal digits.
 `noticeId` must equal `{conditionId}-{kind}`. Otherwise the app shows a generic notice.
-The app shows `title` only with `outcome` for `resolved` or `creatorName` for `created`.
-It limits each text field to 100 characters on one line. If either text is missing, it omits both.
+Web Push always includes `title` and either `outcome` for `resolved` or `creatorName` for `created`.
+The app limits each text field to 100 Unicode code points on one line. If either field is missing, the app shows a generic notice.
 The link in a push notice points to `/markets/{conditionId}`. An invalid notice opens the home page.
 The service worker displays the notice without accessing your wallet.
 
 ### Notification privacy
 
 Web Push shows only public facts in the app language. It never shows your position,
-amount or personal result. Turn off **Show market titles in notifications** to show
-only the type of notice. This also hides the outcome and creator name.
-The in-app bell can still show titles and creator names. It reads them separately.
+amount or personal result. To hide notice text on the lock screen, use your phone's
+notification settings. The in-app bell reads market titles and creator names separately.
 
 Only your account can read its lists and settings through the API.
 The matching engine keeps readable records of your bookmarks, follows, settings,

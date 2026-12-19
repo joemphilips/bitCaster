@@ -6092,10 +6092,9 @@ components:
 
     AccountSettingName:
       type: string
-      enum: [autoBookmark, showMarketTitles, resolutionNotices, creationNotices]
+      enum: [autoBookmark, resolutionNotices, creationNotices]
       description: >
-        `autoBookmark`: "Bookmark markets I trade in". `showMarketTitles`:
-        "Show market titles in notifications". `resolutionNotices`: the
+        `autoBookmark`: "Bookmark markets I trade in". `resolutionNotices`: the
         verified resolution of a bookmarked market. `creationNotices`: a new
         market of a followed creator.
 
@@ -6103,11 +6102,9 @@ components:
       type: object
       additionalProperties: false
       description: Each setting is on until the account turns it off. It applies to every browser of the account.
-      required: [autoBookmark, showMarketTitles, resolutionNotices, creationNotices]
+      required: [autoBookmark, resolutionNotices, creationNotices]
       properties:
         autoBookmark:
-          type: boolean
-        showMarketTitles:
           type: boolean
         resolutionNotices:
           type: boolean

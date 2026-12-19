@@ -716,7 +716,6 @@
     "notificationsBlocked": "ブラウザーの設定で通知がブロックされています。",
     "notificationsUnsupported": "お使いのブラウザーは通知に対応していません。",
     "notificationsThisBrowser": "このブラウザーで通知を受け取る",
-    "showMarketTitles": "通知にマーケットのタイトルを表示する",
     "resolutionNotices": "ブックマークしたマーケットの結果が判定されたとき",
     "creationNotices": "フォロー中のユーザーがマーケットを作成したとき",
     "notificationsOffAllBrowsers": "すべてのブラウザーで通知をオフにする",

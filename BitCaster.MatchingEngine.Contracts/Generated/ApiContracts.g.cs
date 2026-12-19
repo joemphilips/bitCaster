@@ -3758,7 +3758,7 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     /// <summary>
-    /// `autoBookmark`: "Bookmark markets I trade in". `showMarketTitles`: "Show market titles in notifications". `resolutionNotices`: the verified resolution of a bookmarked market. `creationNotices`: a new market of a followed creator.
+    /// `autoBookmark`: "Bookmark markets I trade in". `resolutionNotices`: the verified resolution of a bookmarked market. `creationNotices`: a new market of a followed creator.
     /// <br/>
     /// </summary>
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
@@ -3768,14 +3768,11 @@ namespace BitCaster.MatchingEngine.Contracts
         [System.Runtime.Serialization.EnumMember(Value = @"autoBookmark")]
         AutoBookmark = 0,
 
-        [System.Runtime.Serialization.EnumMember(Value = @"showMarketTitles")]
-        ShowMarketTitles = 1,
-
         [System.Runtime.Serialization.EnumMember(Value = @"resolutionNotices")]
-        ResolutionNotices = 2,
+        ResolutionNotices = 1,
 
         [System.Runtime.Serialization.EnumMember(Value = @"creationNotices")]
-        CreationNotices = 3,
+        CreationNotices = 2,
 
     }
 
@@ -3786,19 +3783,15 @@ namespace BitCaster.MatchingEngine.Contracts
     public partial class AccountSettings
     {
         [System.Text.Json.Serialization.JsonConstructor]
-        public AccountSettings(bool @autoBookmark, bool @creationNotices, bool @resolutionNotices, bool @showMarketTitles)
+        public AccountSettings(bool @autoBookmark, bool @creationNotices, bool @resolutionNotices)
         {
             this.AutoBookmark = @autoBookmark;
-            this.ShowMarketTitles = @showMarketTitles;
             this.ResolutionNotices = @resolutionNotices;
             this.CreationNotices = @creationNotices;
         }
 
         [System.Text.Json.Serialization.JsonPropertyName("autoBookmark")]
         public bool AutoBookmark { get; }
-
-        [System.Text.Json.Serialization.JsonPropertyName("showMarketTitles")]
-        public bool ShowMarketTitles { get; }
 
         [System.Text.Json.Serialization.JsonPropertyName("resolutionNotices")]
         public bool ResolutionNotices { get; }

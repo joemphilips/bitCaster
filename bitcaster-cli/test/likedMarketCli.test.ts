@@ -17,7 +17,6 @@ const A = 'ab'.repeat(32)
 const B = 'cd'.repeat(32)
 const SETTINGS = {
   autoBookmark: true,
-  showMarketTitles: true,
   resolutionNotices: true,
   creationNotices: true,
 }
@@ -97,7 +96,7 @@ test('a refused change, an invalid ID, the retired --local option and a disconne
     assert.equal((await f.requests()).length, 1)
   }))
 
-test('account settings prints the four settings; set changes one with a signed request', () =>
+test('account settings prints the three settings; set changes one with a signed request', () =>
   withFixture({ bookmarks: [] }, async (f) => {
     assert.deepEqual(JSON.parse((await f.run(['account', 'settings'])).stdout), SETTINGS)
     assert.deepEqual(

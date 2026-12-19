@@ -23,7 +23,6 @@ export const USER_AGENTS = {
 export function stubAccountEngine({ refuse = false, failRegistration = false } = {}) {
   const settings: Record<string, boolean> = {
     autoBookmark: true,
-    showMarketTitles: true,
     resolutionNotices: false,
     creationNotices: true,
   };

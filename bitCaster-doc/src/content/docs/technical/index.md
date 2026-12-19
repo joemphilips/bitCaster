@@ -290,7 +290,7 @@ bitcaster-cli account follows
 bitcaster-cli account follow <pubkey>
 bitcaster-cli account unfollow <pubkey>
 bitcaster-cli account settings
-bitcaster-cli account settings set showMarketTitles off
+bitcaster-cli account settings set creationNotices off
 bitcaster-cli account notices
 ```
 
@@ -874,7 +874,7 @@ Bookmark and follow changes are idempotent. Send an empty body for their `PUT` a
 | `GET /api/v1/account/follows` | Returns up to 500 `pubkeys`, newest first. |
 | `PUT /api/v1/account/follows/{pubkey}` | Follows another account. You cannot follow yourself. |
 | `DELETE /api/v1/account/follows/{pubkey}` | Stops following that account. |
-| `GET /api/v1/account/settings` | Returns `autoBookmark`, `showMarketTitles`, `resolutionNotices` and `creationNotices`. |
+| `GET /api/v1/account/settings` | Returns `autoBookmark`, `resolutionNotices` and `creationNotices`. |
 | `PUT /api/v1/account/settings/{setting}` | Use one of those names. Send `{"enabled":true}` or `{"enabled":false}`. |
 
 The backfill adds registered markets up to the bookmark limit. It skips existing and removed bookmarks.
@@ -907,7 +907,7 @@ follows and notice settings. Each notice has `noticeId`, `kind`, `conditionId` a
 Use `noticeId` (`{conditionId}-resolved` or `{conditionId}-created`) to identify duplicates across
 this read and [Web Push](/technical/reference/web-app/#bookmarks-follows-and-web-push).
 A Web Push payload uses `noticeId`, `kind` and a `conditionId` of 64 lowercase hexadecimal digits.
-The optional text fields are `title` and either `outcome` for `resolved` or `creatorName` for `created`.
+Web Push always includes `title` and either `outcome` for `resolved` or `creatorName` for `created`.
 
 #### Conflicts and request limits
 

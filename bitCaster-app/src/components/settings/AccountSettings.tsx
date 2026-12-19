@@ -17,7 +17,6 @@ const WARNING = "text-xs text-amber-600 dark:text-amber-400";
 
 /** The notice settings of ADR-059 decision 8, in their order on the page. */
 const NOTICE_SETTINGS = [
-  ["showMarketTitles", "settings.showMarketTitles"],
   ["resolutionNotices", "settings.resolutionNotices"],
   ["creationNotices", "settings.creationNotices"],
 ] as const satisfies ReadonlyArray<readonly [AccountSettingName, string]>;

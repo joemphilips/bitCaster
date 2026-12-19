@@ -17,16 +17,12 @@
   const TEXT = {
     en: {
       resolved: (title, outcome) => `Resolved: ${title} - ${outcome}`,
-      resolvedPlain: "A bookmarked market resolved",
       created: (name, title) => `${name} created ${title}`,
-      createdPlain: "A user you follow created a market",
       generic: "bitCaster has a new notice",
     },
     ja: {
       resolved: (title, outcome) => `結果判定済み: ${title} - ${outcome}`,
-      resolvedPlain: "ブックマークしたマーケットの結果が判定されました",
       created: (name, title) => `${name} が「${title}」を作成しました`,
-      createdPlain: "フォロー中のユーザーがマーケットを作成しました",
       generic: "bitCaster に新しいお知らせがあります",
     },
   };
@@ -83,17 +79,11 @@
       noticeId !== `${conditionId}-${kind}`
     )
       return { title: text.generic, tag: GENERIC_TAG, data: {} };
-    // Titles come only with the titles setting of the account. Both parts or none show.
     const title = plainText(payload.title);
     const detail = plainText(kind === "resolved" ? payload.outcome : payload.creatorName);
+    if (!title || !detail) return { title: text.generic, tag: GENERIC_TAG, data: {} };
     const heading =
-      kind === "resolved"
-        ? title && detail
-          ? text.resolved(title, detail)
-          : text.resolvedPlain
-        : title && detail
-          ? text.created(detail, title)
-          : text.createdPlain;
+      kind === "resolved" ? text.resolved(title, detail) : text.created(detail, title);
     // The notice ID is the tag, so a repeat of the notice replaces it.
     return { title: heading, tag: noticeId, data: { conditionId } };
   };

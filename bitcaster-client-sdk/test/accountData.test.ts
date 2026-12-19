@@ -62,7 +62,6 @@ test('each account request is signed, uses its documented route, and decodes the
     noContent(),
     json({
       autoBookmark: true,
-      showMarketTitles: false,
       resolutionNotices: true,
       creationNotices: true,
     }),
@@ -100,11 +99,10 @@ test('each account request is signed, uses its documented route, and decodes the
   await client.changeAccountFollow(CREATOR, false)
   assert.deepEqual(await client.getAccountSettings(), {
     autoBookmark: true,
-    showMarketTitles: false,
     resolutionNotices: true,
     creationNotices: true,
   })
-  await client.changeAccountSetting('showMarketTitles', true)
+  await client.changeAccountSetting('resolutionNotices', false)
   assert.deepEqual(await client.registerPush(push), registration)
   assert.deepEqual(await client.listPushRegistrations(), [registration])
   await client.endPushRegistration(REGISTRATION)
@@ -126,7 +124,7 @@ test('each account request is signed, uses its documented route, and decodes the
     'GET /api/v1/account/follows',
     `DELETE /api/v1/account/follows/${CREATOR}`,
     'GET /api/v1/account/settings',
-    'PUT /api/v1/account/settings/showMarketTitles {"enabled":true}',
+    'PUT /api/v1/account/settings/resolutionNotices {"enabled":false}',
     `POST /api/v1/account/push-registrations ${JSON.stringify(push)}`,
     'GET /api/v1/account/push-registrations',
     `DELETE /api/v1/account/push-registrations/${REGISTRATION}`,
@@ -174,7 +172,6 @@ test('an answer outside the documented bounds or shape is refused', async () => 
       'a setting that is not a boolean',
       json({
         autoBookmark: 'yes',
-        showMarketTitles: true,
         resolutionNotices: true,
         creationNotices: true,
       }),
@@ -288,13 +285,8 @@ test('a condition ID has the form that the engine accepts: 1 to 128 hexadecimal 
   await assert.rejects(client.listAccountBookmarks(), /response is invalid/)
 })
 
-test('the account setting names are the four documented names', () => {
-  assert.deepEqual(ACCOUNT_SETTING_NAMES, [
-    'autoBookmark',
-    'showMarketTitles',
-    'resolutionNotices',
-    'creationNotices',
-  ])
+test('the account setting names are the three documented names', () => {
+  assert.deepEqual(ACCOUNT_SETTING_NAMES, ['autoBookmark', 'resolutionNotices', 'creationNotices'])
   assert.equal(isAccountSettingName('creationNotices'), true)
   assert.equal(isAccountSettingName('bookmarks'), false)
   assert.equal(isAccountSettingName('toString'), false)

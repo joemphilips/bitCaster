@@ -111,9 +111,17 @@ const payload = (fields: Record<string, unknown>) => JSON.stringify(fields);
 const resolved = {
   noticeId: `${CONDITION_ID}-resolved`,
   kind: "resolved",
+  title: "Rain?",
+  outcome: "Yes",
   conditionId: CONDITION_ID,
 };
-const created = { noticeId: `${CONDITION_ID}-created`, kind: "created", conditionId: CONDITION_ID };
+const created = {
+  noticeId: `${CONDITION_ID}-created`,
+  kind: "created",
+  conditionId: CONDITION_ID,
+  title: "Rain?",
+  creatorName: "alice",
+};
 
 describe("push", () => {
   it("shows a resolution with its title and outcome, tagged with the notice ID", async () => {
@@ -129,23 +137,6 @@ describe("push", () => {
     await worker.push(payload({ ...created, title: "Rain in Tokyo?", creatorName: "alice" }));
     expect(worker.shown[0].title).toBe("alice created Rain in Tokyo?");
     expect(worker.shown[0].options.tag).toBe(`${CONDITION_ID}-created`);
-  });
-
-  it("shows the fixed text of each kind without titles", async () => {
-    const worker = startWorker();
-    await worker.push(payload(resolved));
-    await worker.push(payload(created));
-    // A title without its outcome or creator name is not a complete titled notice.
-    await worker.push(payload({ ...resolved, title: "Rain in Tokyo?" }));
-    await worker.push(payload({ ...created, creatorName: "alice", title: 7 }));
-    await worker.push(payload({ ...resolved, title: " \n ", outcome: "Yes" }));
-    expect(worker.shown.map((notice) => notice.title)).toEqual([
-      "A bookmarked market resolved",
-      "A user you follow created a market",
-      "A bookmarked market resolved",
-      "A user you follow created a market",
-      "A bookmarked market resolved",
-    ]);
   });
 
   it("uses one tag for a repeated notice, so the repeat replaces it", async () => {
@@ -168,14 +159,10 @@ describe("push", () => {
     const worker = startWorker({ languages: ["fr-FR", "ja-JP", "en-US"] });
     await worker.push(payload({ ...resolved, title: "東京は雨?", outcome: "はい" }));
     await worker.push(payload({ ...created, title: "東京は雨?", creatorName: "alice" }));
-    await worker.push(payload(resolved));
-    await worker.push(payload(created));
     await worker.push("not json");
     expect(worker.shown.map((notice) => notice.title)).toEqual([
       "結果判定済み: 東京は雨? - はい",
       "alice が「東京は雨?」を作成しました",
-      "ブックマークしたマーケットの結果が判定されました",
-      "フォロー中のユーザーがマーケットを作成しました",
       "bitCaster に新しいお知らせがあります",
     ]);
   });
@@ -183,29 +170,32 @@ describe("push", () => {
   it("shows the language that the user chose in the app before the browser language", async () => {
     const japanese = startWorker({ languages: ["en-US"], appLanguage: "ja" });
     await japanese.push(payload(resolved));
-    expect(japanese.shown[0].title).toBe("ブックマークしたマーケットの結果が判定されました");
+    expect(japanese.shown[0].title).toBe("結果判定済み: Rain? - Yes");
     expect(japanese.shown[0].options.lang).toBe("ja");
 
     const english = startWorker({ languages: ["ja-JP"], appLanguage: "en" });
     await english.push(payload(created));
-    expect(english.shown[0].title).toBe("A user you follow created a market");
+    expect(english.shown[0].title).toBe("alice created Rain?");
     expect(english.shown[0].options.lang).toBe("en");
   });
 
   it("uses the browser languages for an app language that it does not have", async () => {
     const worker = startWorker({ languages: ["ja-JP"], appLanguage: "fr" });
     await worker.push(payload(resolved));
-    expect(worker.shown[0].title).toBe("ブックマークしたマーケットの結果が判定されました");
+    expect(worker.shown[0].title).toBe("結果判定済み: Rain? - Yes");
   });
 
   it("shows English text for a browser language that the app does not have", async () => {
     const worker = startWorker({ languages: ["fr-FR", "de"] });
     await worker.push(payload(resolved));
-    expect(worker.shown[0].title).toBe("A bookmarked market resolved");
+    expect(worker.shown[0].title).toBe("Resolved: Rain? - Yes");
   });
 
   it.each([
     ["no payload", undefined],
+    ["a missing outcome", payload({ ...resolved, outcome: undefined })],
+    ["a blank title", payload({ ...created, title: " " })],
+    ["a numeric name", payload({ ...created, creatorName: 7 })],
     ["text that is not JSON", "{not json"],
     ["JSON null", "null"],
     ["a JSON array", "[]"],
