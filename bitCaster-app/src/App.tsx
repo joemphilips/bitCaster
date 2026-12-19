@@ -20,6 +20,7 @@ import { MintDetailPage } from "@/pages/MintDetailPage";
 import { UserPage } from "@/pages/UserPage";
 import { useEffect, useRef, useState } from "react";
 import { useBookmarkSync } from "@/stores/useBookmarkSync";
+import { useFollowStore } from "@/stores/follows";
 import { useAccountNoticeSync } from "@/hooks/useAccountNoticeSync";
 import { useCreatorSync } from "@/stores/useCreatorSync";
 import { useActivityLogSync } from "@/stores/useActivityLogSync";
@@ -204,6 +205,10 @@ function titleForPath(pathname: string): string {
 function AppRoutes() {
   const location = useLocation();
   useBookmarkSync();
+  const subject = useConnectedSignerPubkey();
+  useEffect(() => {
+    void useFollowStore.getState().load(subject, true);
+  }, [subject]);
   useAccountNoticeSync();
   useCreatorSync();
   useActivityLogSync();

@@ -99,9 +99,10 @@ because that key signs the market result. The **?** beside
 
 Log in to bookmark a market or follow a creator on their profile. Portfolio lists both.
 The app, CLI and daemon use the same account bookmarks. They do not import old local or
-Nostr lists. bitCaster does not publish bookmarks or follows to Nostr. Old public bookmarks
-can remain on relays. A bitCaster follow does not change your Nostr contacts.
-Profiles show the public bitCaster follower count separately.
+Nostr bookmark lists. bitCaster does not publish bookmarks to Nostr. Old public bookmarks
+can remain on relays. Following or unfollowing changes your public Nostr contact list (kind 3).
+Other Nostr clients share this list. Changes there affect market creation notices after your next login or follow change in bitCaster.
+Profiles show only the Nostr follower count.
 
 Web Push can deliver two kinds of notices even when the app is closed.
 The following settings apply to every browser of the account. All three are on by default.

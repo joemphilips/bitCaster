@@ -1,10 +1,33 @@
 import { act } from "@testing-library/react";
-import { vi } from "vitest";
+import { installTestLockManager } from "./webLocks";
+import * as profile from "@/lib/browserNostrProfile";
+import { onTestFinished, vi } from "vitest";
 import { NDKPrivateKeySigner } from "@nostr-dev-kit/ndk";
 import { getNdk } from "@/lib/nostr";
 import { listenForInstallPrompt } from "@/lib/pushPermission";
 import { useSettingsStore } from "@/stores/settings";
 import { installFakePushManager, pushKey } from "./fakePushManager";
+
+export function stubContactRelay(offline = false) {
+  const locks = installTestLockManager();
+  let list: import("nostr-tools/pure").Event | undefined;
+  const stub = vi.spyOn(profile, "contactTransport").mockImplementation((signal) => ({
+    signal,
+    async query(_url, _filters, receive) {
+      if (offline) throw new Error();
+      if (list) receive(list);
+    },
+    async publish(_url, event) {
+      list = event;
+      return "accepted";
+    },
+  }));
+  onTestFinished(() => {
+    locks.restore();
+    stub.mockRestore();
+  });
+  return locks.manager;
+}
 
 export const PUSH_TEST_SIGNER = new NDKPrivateKeySigner("11".repeat(32));
 export const PUSH_TEST_REGISTRATION_ID = "00000000-0000-4000-8000-000000000001";
@@ -33,7 +56,7 @@ export function stubAccountEngine({ refuse = false, failRegistration = false } =
     "/api/v1/account/settings": settings,
     "/api/v1/web-push/vapid-public-key": { publicKey: pushKey(1).text },
     "/api/v1/account/bookmarks": { conditionIds: [] },
-    "/api/v1/account/follows": { pubkeys: [] },
+    "/api/v1/account/follows": { pubkeys: [], createdAt: null, eventId: null },
   };
   vi.stubGlobal(
     "fetch",
@@ -53,6 +76,7 @@ export function stubAccountEngine({ refuse = false, failRegistration = false } =
         return Response.json(registration, { status: 201 });
       }
       if (refuse) return new Response(null, { status: 503 });
+      if (pathname === "/api/v1/account/follows") return Response.json(reads[pathname]);
       const setting = pathname.match(/^\/api\/v1\/account\/settings\/(\w+)$/)?.[1];
       if (setting)
         settings[setting] = (JSON.parse(String(init.body)) as { enabled: boolean }).enabled;

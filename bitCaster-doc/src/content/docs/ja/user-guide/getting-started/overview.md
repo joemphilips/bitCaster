@@ -58,7 +58,7 @@ bitCaster は信頼しなければならない相手を大きく減らします�
 
 ## アイデンティティ
 
-現在 bitCaster は [Nostr](https://en.wikipedia.org/wiki/Nostr) アカウントをユーザーアイデンティティとして使用しています。[ブックマーク、フォロー、通知の設定](/ja/technical/reference/web-app/#ブックマークフォローweb-push)はアカウントで共有しますが、通知を受け取るかどうかはブラウザーごとに選べます。将来は別の ID でのログインもサポートを検討しています。
+現在 bitCaster は [Nostr](https://en.wikipedia.org/wiki/Nostr) アカウントをユーザーアイデンティティとして使用しています。[ブックマークと通知の設定](/ja/technical/reference/web-app/#ブックマークフォローweb-push)はアカウントで共有します。フォローは公開され、他の Nostr クライアントと共有されます。通知を受け取るかどうかはブラウザーごとに選べます。将来は別の ID でのログインもサポートを検討しています。
 
 ## はじめよう
 

@@ -40,6 +40,10 @@
       "types": "./dist/mintPaymentLimits.d.ts",
       "import": "./dist/mintPaymentLimits.js"
     },
+    "./nostrContactList": {
+      "types": "./dist/nostrContactList.d.ts",
+      "import": "./dist/nostrContactList.js"
+    },
     "./nostrProfile": {
       "types": "./dist/nostrProfile.d.ts",
       "import": "./dist/nostrProfile.js"

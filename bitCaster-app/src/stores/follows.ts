@@ -1,6 +1,10 @@
 import { create } from "zustand";
 import type { NDKSigner } from "@nostr-dev-kit/ndk";
-import { BitcasterEngineClient, EngineClientError } from "@bitcaster/client-sdk/engineClient";
+import { ContactListError, syncContactList } from "@bitcaster/client-sdk/nostrContactList";
+import { contactTransport } from "@/lib/browserNostrProfile";
+import { getEventHash, type EventTemplate } from "nostr-tools/pure";
+import { effectiveRelayUrls } from "@/lib/relayDefaults";
+import { useSettingsStore } from "./settings";
 import i18n from "@/i18n";
 import { createAuthenticatedBrowserEngineClient } from "@/lib/markets";
 import { getNdk } from "@/lib/nostr";
@@ -15,7 +19,7 @@ interface FollowState {
   pubkeys: string[];
   read: "idle" | "loading" | "ready" | "failed";
   /** Reads the list of the account again. Null clears the list. */
-  load: (subject: string | null) => Promise<void>;
+  load: (subject: string | null, login?: boolean) => Promise<void>;
   /** Follows or unfollows one account subject. Without login, it opens the login dialog. */
   toggle: (pubkey: string) => Promise<void>;
 }
@@ -38,45 +42,69 @@ function withFollow(pubkeys: readonly string[], pubkey: string, following: boole
 
 const engine = (signer: NDKSigner | undefined) => createAuthenticatedBrowserEngineClient(signer);
 
-/** Public. The number of bitCaster accounts that follow the subject. */
-export function readFollowerCount(pubkey: string, signal?: AbortSignal): Promise<number> {
-  return new BitcasterEngineClient({ baseUrl: window.location.origin }).getAccountFollowerCount(
-    pubkey,
-    signal,
-  );
+const relays = () => effectiveRelayUrls(useSettingsStore.getState().relays);
+
+let session = new AbortController();
+
+function showImportError(code: string) {
+  const keys: Record<string, string> = {
+    "account-list-full": "listFull",
+    "account-contact-list-future": "clock",
+    "contact-list-transport": "syncPending",
+  };
+  const key = keys[code] ?? "importFailed";
+  useToastStore.getState().addToast({ type: "error", message: i18n.t(`userProfile.${key}`) });
 }
 
-/** Memory only: the engine is the authority, and each login reads the list again. */
 export const useFollowStore = create<FollowState>()((set, get) => ({
   subject: null,
   pubkeys: [],
   read: "idle",
-  load: (subject) => {
+  load: (subject, login) => {
     if (subject !== get().subject) {
+      session.abort();
+      session = new AbortController();
       clicks.length = 0;
       set({ subject, pubkeys: [], read: subject === null ? "idle" : "loading" });
     }
     if (subject === null) return Promise.resolve();
+    const { signal } = session;
     const signer = getNdk().signer;
     const firstClick = clicks.length;
     return enqueue(async () => {
       try {
-        const listed = await engine(signer).listAccountFollows();
-        if (get().subject !== subject) return;
+        const client = engine(signer);
+        const io = contactTransport(signal);
+        const synced =
+          login && signer
+            ? await syncContactList(client, subject, relays(), io).catch(() => undefined)
+            : undefined;
+        if (signal.aborted) return;
+        if (synced?.code) showImportError(synced.code);
+        const listed = (synced?.copy ?? (await client.listAccountFollows(signal))).pubkeys;
+        if (signal.aborted) return;
         const pubkeys = clicks
           .slice(firstClick)
           .reduce((list, click) => withFollow(list, click.pubkey, click.following), listed);
         set({ pubkeys, read: "ready" });
       } catch {
-        if (get().subject === subject) set({ read: "failed" });
+        if (!signal.aborted) set({ read: "failed" });
       }
     });
   },
   toggle: (pubkey) => {
     const { subject, pubkeys } = get();
+    const { signal } = session;
     const signer = getNdk().signer;
     if (subject === null || !signer) {
       useLoginDialogStore.getState().openLogin();
+      return Promise.resolve();
+    }
+    if (!navigator.locks) {
+      useToastStore.getState().addToast({
+        type: "error",
+        message: i18n.t("userProfile.locksUnavailable"),
+      });
       return Promise.resolve();
     }
     const click = { pubkey, following: !pubkeys.includes(pubkey) };
@@ -85,10 +113,28 @@ export const useFollowStore = create<FollowState>()((set, get) => ({
     let reconcile: Promise<void> | undefined;
     return enqueue(async () => {
       try {
-        await engine(signer).changeAccountFollow(pubkey, click.following);
+        const edit = {
+          key: pubkey,
+          following: click.following,
+          async sign(template: EventTemplate) {
+            if (getNdk().signer !== signer || get().subject !== subject) throw new Error();
+            const unsigned = { ...template, pubkey: subject };
+            const sig = await signer.sign(unsigned);
+            if (getNdk().signer !== signer) throw new Error();
+            return { ...unsigned, id: getEventHash(unsigned), sig };
+          },
+        };
+        const { copy, code } = await navigator.locks.request(
+          `bitcaster:contacts:${subject}`,
+          { signal },
+          () => syncContactList(engine(signer), subject, relays(), contactTransport(signal), edit),
+        );
+        if (signal.aborted) return;
+        if (code) showImportError(code);
+        else if (clicks.at(-1) === click) set({ pubkeys: copy.pubkeys });
         if (click.following && get().subject === subject) offerPushAsk(subject, "follow");
       } catch (error) {
-        if (get().subject !== subject) return;
+        if (signal.aborted) return;
         // A later click of the same subject keeps its state. The read after the queue shows the engine result.
         const later = clicks.slice(clicks.indexOf(click) + 1).some((c) => c.pubkey === pubkey);
         if (!later) {
@@ -96,10 +142,13 @@ export const useFollowStore = create<FollowState>()((set, get) => ({
           set({ pubkeys: withFollow(get().pubkeys, pubkey, !click.following) });
         }
         reconcile = get().load(subject);
-        const full = error instanceof EngineClientError && error.code === "account-list-full";
         useToastStore.getState().addToast({
           type: "error",
-          message: i18n.t(full ? "userProfile.followListFull" : "userProfile.followFailed"),
+          message: i18n.t(
+            error instanceof ContactListError
+              ? `userProfile.${error.code}`
+              : "userProfile.followFailed",
+          ),
         });
       }
     }).then(() => reconcile);

@@ -10,7 +10,7 @@ export type AccountNotice = Required<components['schemas']['AccountNotice']>
 
 /** The account limits of ADR-059. The server refuses a change past a limit with `account-list-full`. */
 export const ACCOUNT_BOOKMARKS_MAX = 1_000
-export const ACCOUNT_FOLLOWS_MAX = 500
+export const ACCOUNT_FOLLOWS_MAX = 5_000
 export const ACCOUNT_PUSH_REGISTRATIONS_MAX = 10
 /** The catch-up read returns the notices of the last 30 days, newest first, at most this many. */
 export const ACCOUNT_NOTICES_MAX = 100
@@ -76,11 +76,23 @@ export function decodeAccountBookmarks(value: unknown): string[] {
   )
 }
 
-/** Followed account subjects, newest first. */
-export function decodeAccountFollows(value: unknown): string[] {
-  return list(record(value, 'follows').pubkeys, ACCOUNT_FOLLOWS_MAX, 'follows').map((pubkey) =>
-    text(pubkey, HEX_64, 'follows'),
+export type AccountFollows = components['schemas']['AccountFollowsResponse']
+
+export function decodeAccountFollows(value: unknown): AccountFollows {
+  const { pubkeys, createdAt, eventId } = record(value, 'follows')
+  if (
+    (createdAt === null) !== (eventId === null) ||
+    (createdAt !== null &&
+      (typeof createdAt !== 'number' || !Number.isSafeInteger(createdAt) || createdAt < 0))
   )
+    throw new Error('follows response is invalid')
+  return {
+    pubkeys: list(pubkeys, ACCOUNT_FOLLOWS_MAX, 'follows').map((key) =>
+      text(key, HEX_64, 'follows'),
+    ),
+    createdAt,
+    eventId: eventId === null ? null : text(eventId, HEX_64, 'follows'),
+  }
 }
 
 export function decodeAccountSettings(value: unknown): AccountSettings {
@@ -135,14 +147,6 @@ export function decodeAccountNotices(value: unknown): AccountNotice[] {
       occurredAt: time(notice.occurredAt, 'notices'),
     }
   })
-}
-
-export function decodeAccountFollowerCount(value: unknown, pubkey: string): number {
-  const body = record(value, 'follower count')
-  const count = body.followerCount
-  if (body.pubkey !== pubkey || !Number.isSafeInteger(count) || (count as number) < 0)
-    throw new Error('follower count response is invalid')
-  return count as number
 }
 
 export function decodeVapidPublicKey(value: unknown): string {

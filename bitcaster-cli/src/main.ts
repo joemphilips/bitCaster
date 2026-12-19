@@ -23,6 +23,7 @@ import { promisify } from 'node:util'
 import {
   BitcasterEngineClient,
   EngineClientError,
+  EngineFetchError,
   EngineResponseInvalidError,
   type EngineClientOptions,
 } from '@bitcaster-market/client-sdk/engineClient'
@@ -121,6 +122,7 @@ import {
   trustWrittenEngineUrl,
 } from './engineUrlTrust.ts'
 import { registerSignerCommands } from './signerCommands.ts'
+import { ContactListError } from '@bitcaster-market/client-sdk/nostrContactList'
 import { registerAccountCommands, registerLikedMarketCommands } from './accountCommands.ts'
 import { registerMarketChatCommands } from './marketChatCommands.ts'
 import {
@@ -192,7 +194,6 @@ const MARKET_COMMENTS_SORTS: Record<NonNullable<MarketSnapshotReadOptions['sort'
 const THUMBNAIL_OPTION_HELP =
   'Image file: JPEG, PNG, or WebP, at most 5 MiB. A relative path starts at the current directory'
 
-class EngineFetchError extends Error {}
 class DaemonCommandFailure extends Error {}
 
 await main()
@@ -300,6 +301,10 @@ async function main(): Promise<void> {
         printFailure({ code, error: err.message.replace(/^error: /, '') }, process.exitCode)
       }
       return
+    }
+    if (err instanceof ContactListError) {
+      const code = 'contact-list-' + err.code.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase())
+      return printFailure({ code, error: err.message })
     }
     if (err instanceof DaemonNotReachableError) {
       printFailure({ error: err.message, hint: err.hint })

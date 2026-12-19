@@ -24,7 +24,7 @@ a mismatch.
 
 This binding prevents a captured authentication event from authorizing a
 different body during its freshness period. For an empty body on `POST`, `PUT`
-or `PATCH`, hash zero bytes. This includes bookmark and follow `PUT` requests.
+or `PATCH`, hash zero bytes. This includes bookmark `PUT` requests. For a follow `PUT`, hash the body with the contact list.
 Omit the `payload` tag for `GET` and `DELETE`.
 
 For multipart requests, calculate the digest from the exact bytes that you

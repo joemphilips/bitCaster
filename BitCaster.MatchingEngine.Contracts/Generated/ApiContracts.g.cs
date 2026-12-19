@@ -3799,31 +3799,68 @@ namespace BitCaster.MatchingEngine.Contracts
     public partial class AccountFollowsResponse
     {
         [System.Text.Json.Serialization.JsonConstructor]
-        public AccountFollowsResponse(System.Collections.Generic.List<string> @pubkeys)
+        public AccountFollowsResponse(long? @createdAt, string? @eventId, System.Collections.Generic.List<string> @pubkeys)
         {
             this.Pubkeys = @pubkeys;
+            this.CreatedAt = @createdAt;
+            this.EventId = @eventId;
         }
 
         [System.Text.Json.Serialization.JsonPropertyName("pubkeys")]
         public System.Collections.Generic.List<string> Pubkeys { get; }
 
+        [System.Text.Json.Serialization.JsonPropertyName("createdAt")]
+        public long? CreatedAt { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("eventId")]
+        public string? EventId { get; }
+
     }
 
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
-    public partial class AccountFollowerCountResponse
+    public partial class NostrContactList
     {
         [System.Text.Json.Serialization.JsonConstructor]
-        public AccountFollowerCountResponse(int @followerCount, string @pubkey)
+        public NostrContactList(string @content, long @created_at, string @id, NostrContactListKind @kind, string @pubkey, string @sig, System.Collections.Generic.List<System.Collections.Generic.List<string>> @tags)
         {
+            this.Id = @id;
             this.Pubkey = @pubkey;
-            this.FollowerCount = @followerCount;
+            this.Created_at = @created_at;
+            this.Kind = @kind;
+            this.Tags = @tags;
+            this.Content = @content;
+            this.Sig = @sig;
         }
+
+        [System.Text.Json.Serialization.JsonPropertyName("id")]
+        public string Id { get; }
 
         [System.Text.Json.Serialization.JsonPropertyName("pubkey")]
         public string Pubkey { get; }
 
-        [System.Text.Json.Serialization.JsonPropertyName("followerCount")]
-        public int FollowerCount { get; }
+        [System.Text.Json.Serialization.JsonPropertyName("created_at")]
+        public long Created_at { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("kind")]
+        public NostrContactListKind Kind { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("tags")]
+        public System.Collections.Generic.List<System.Collections.Generic.List<string>> Tags { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("content")]
+        public string Content { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("sig")]
+        public string Sig { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
 
     }
 
@@ -4984,6 +5021,20 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class Body
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public Body(NostrContactList @contactList)
+        {
+            this.ContactList = @contactList;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("contactList")]
+        public NostrContactList ContactList { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
     public enum State
     {
 
@@ -5334,6 +5385,14 @@ namespace BitCaster.MatchingEngine.Contracts
 
         [System.Runtime.Serialization.EnumMember(Value = @"all")]
         All = 4,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum NostrContactListKind
+    {
+
+        _3 = 3,
 
     }
 

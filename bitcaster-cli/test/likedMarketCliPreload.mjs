@@ -9,6 +9,35 @@ const problem = (status, code) =>
     headers: { 'content-type': 'application/problem+json' },
   })
 
+import { registerHooks } from 'node:module'
+import { nativeContactSigner as signer } from '../../bitcaster-daemon/dist/nativeSignerProfile.js'
+registerHooks({
+  resolve(id, context, next) {
+    return id === '@bitcaster-market/daemon/nativeSignerProfile'
+      ? { url: import.meta.url, shortCircuit: true }
+      : next(id, context)
+  },
+})
+export const nativeContactSigner = () => signer({ websocketImplementation: Relay })
+class Relay {
+  readyState = 1
+  constructor() {
+    queueMicrotask(() => this.onopen())
+  }
+  send(message) {
+    const [type, value] = JSON.parse(message)
+    const send = (...frame) => this.onmessage({ data: JSON.stringify(frame) })
+    if (type === 'CLOSE') return
+    if (type === 'REQ') {
+      const state = JSON.parse(readFileSync(statePath, 'utf8'))
+      if (state.offline) return this.onerror()
+      if (state.list) send('EVENT', value, state.list)
+      send('EOSE', value)
+    } else send('OK', value.id, true, '')
+  }
+  close() {}
+}
+
 globalThis.fetch = async (input, init = {}) => {
   const url = new URL(String(input))
   const method = init.method ?? 'GET'
@@ -37,11 +66,23 @@ globalThis.fetch = async (input, init = {}) => {
   if (url.pathname === '/api/v1/account/bookmarks')
     return Response.json({ conditionIds: state.bookmarks })
   if (url.pathname === '/api/v1/account/settings') return Response.json(state.settings)
-  if (url.pathname === '/api/v1/account/follows') return Response.json({ pubkeys: state.follows })
+  if (url.pathname === '/api/v1/account/follows') {
+    if (method === 'PUT') {
+      if (state.full) return problem(409, 'account-list-full')
+      state.list = entry.body.contactList
+      state.follows = state.list.tags.map((tag) => tag[1])
+      writeFileSync(statePath, JSON.stringify(state))
+    }
+    return Response.json({
+      pubkeys: state.follows,
+      createdAt: state.list?.created_at ?? null,
+      eventId: state.list?.id ?? null,
+    })
+  }
   if (url.pathname === '/api/v1/account/notices') return Response.json({ notices: state.notices })
   const [, resource, name] =
-    url.pathname.match(/^\/api\/v1\/account\/(bookmarks|follows|settings)\/(\w+)$/) ?? []
-  if (resource === 'bookmarks' || resource === 'follows') {
+    url.pathname.match(/^\/api\/v1\/account\/(bookmarks|settings)\/(\w+)$/) ?? []
+  if (resource === 'bookmarks') {
     if (method === 'PUT' && state.full) return problem(409, 'account-list-full')
     state[resource] = state[resource].filter((id) => id !== name)
     if (method === 'PUT') state[resource].unshift(name)

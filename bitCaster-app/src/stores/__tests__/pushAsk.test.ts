@@ -5,6 +5,7 @@ import { useBookmarkStore } from "../bookmarks";
 import { useFollowStore } from "../follows";
 import { usePushAskStore } from "../pushAsk";
 import {
+  stubContactRelay,
   PUSH_TEST_SIGNER,
   USER_AGENTS,
   pushTestBrowser,
@@ -32,6 +33,7 @@ async function login(subject: string | null) {
 const browser = pushTestBrowser();
 beforeEach(async () => {
   browser.start();
+  stubContactRelay();
   stubAccountEngine();
   await login(ALICE);
   usePushAskStore.getState().close();
@@ -77,11 +79,13 @@ describe("the ask after a bookmark or a follow", () => {
 
     stubAccountEngine({ refuse: true });
     await bookmark(MARKET_2);
+    stubContactRelay(true);
     await follow();
     expect(asked()).toBeNull();
 
     // The refused changes did not use the one ask of the account.
     stubAccountEngine();
+    stubContactRelay();
     await follow();
     expect(asked()).toBe("follow");
   });

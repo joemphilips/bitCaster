@@ -296,6 +296,10 @@ bitcaster-cli account notices
 
 These commands use the selected signer's account on the matching engine.
 Use a condition ID for a bookmark. For a follow, the CLI accepts an npub or a 64-digit hex public key.
+`account follow` and `account unfollow` publish the signed kind 3 contact list to the configured relays and the account's NIP-65 write relays, and the result can include `engineSyncPending` with a `code` if the import fails.
+For example, `account-list-full` means the list exceeds the 5,000-account notice limit, and `account-contact-list-future` means the timestamp is more than 10 minutes ahead.
+For a network failure the code is `contact-list-transport`. A refusal without a code gives `contact-list-import-refused`. Other import failures give `contact-list-import-failed`.
+Contact list errors use `contact-list-no-answer`, `contact-list-too-large`, `contact-list-invalid`, `contact-list-missing`, `contact-list-stale` or `contact-list-unconfirmed`.
 `liked` keeps the complete saved ID list even when market metadata is unavailable.
 Use `account settings set <name> <state>` with `on` or `off`.
 For changes, `--dry-run` prints the intended action without editing or making network requests.
@@ -856,11 +860,10 @@ It does not supply a confirmed fill coordinate. See
 ### Account API
 
 Sign every request under `/api/v1/account/` with [NIP-98](/technical/protocol/authentication/).
-Use 64 lowercase hex digits for `pubkey`. These two reads need no signature.
+The VAPID public key request needs no signature.
 
 | Public request | Response |
 | --- | --- |
-| `GET /api/v1/accounts/{pubkey}/follower-count` | `pubkey` and the bitCaster `followerCount`. |
 | `GET /api/v1/web-push/vapid-public-key` | `publicKey`, the uncompressed P-256 key in unpadded base64url. |
 
 #### Bookmarks, follows and settings
@@ -868,7 +871,7 @@ Use 64 lowercase hex digits for `pubkey`. These two reads need no signature.
 Use 1 to 128 hexadecimal digits for each bookmark `conditionId`, including backfill entries.
 An invalid path value or body returns `400` (`account-invalid-request`). Nothing changes.
 A bookmark `PUT` for an unregistered market can return `404` (`account-market-not-found`), including for automatic bookmarks.
-Bookmark and follow changes are idempotent. Send an empty body for their `PUT` and `DELETE` requests.
+Bookmark and follow changes are idempotent. Send an empty body for bookmark `PUT` and `DELETE` requests.
 
 | Signed request | Effect |
 | --- | --- |
@@ -877,15 +880,16 @@ Bookmark and follow changes are idempotent. Send an empty body for their `PUT` a
 | `DELETE /api/v1/account/bookmarks/{conditionId}` | Removes the bookmark. |
 | `PUT /api/v1/account/bookmarks/{conditionId}/automatic` | Send after each accepted order. Adds the market only if `autoBookmark` is on. |
 | `POST /api/v1/account/bookmark-backfill` | Send 1 to 1,000 held market IDs in `conditionIds`, newest position first. |
-| `GET /api/v1/account/follows` | Returns up to 500 `pubkeys`, newest first. |
-| `PUT /api/v1/account/follows/{pubkey}` | Follows another account. You cannot follow yourself. |
-| `DELETE /api/v1/account/follows/{pubkey}` | Stops following that account. |
+| `GET /api/v1/account/follows`                           | Returns up to 5,000 `pubkeys`, plus `createdAt` and `eventId`. Both fields are null before the first import.                                                                              |
+| `PUT /api/v1/account/follows`                           | Set `contactList` to the authenticated signer’s signed kind 3 event. The limit is 512 KiB and 10 minutes ahead. Only a newer event replaces the list. The lowest ID wins a timestamp tie. |
 | `GET /api/v1/account/settings` | Returns `autoBookmark`, `resolutionNotices` and `creationNotices`. |
 | `PUT /api/v1/account/settings/{setting}` | Use one of those names. Send `{"enabled":true}` or `{"enabled":false}`. |
 
 The backfill adds registered markets up to the bookmark limit. It skips existing and removed bookmarks.
 It changes nothing if it already ran for this account or if `autoBookmark` is off.
-These changes return `204` on success. Adding a new bookmark or follow to a full list returns `409` (`account-list-full`).
+Each follow import counts as one change and returns `200` with the current list. Other changes return `204` on success.
+If the contact list timestamp is more than 10 minutes ahead, the server returns `400` (`account-contact-list-future`).
+The server returns `409` (`account-list-full`) above the bookmark limit or above 5,000 distinct valid `p` keys excluding the signer.
 
 #### Push registrations and recent notices
 

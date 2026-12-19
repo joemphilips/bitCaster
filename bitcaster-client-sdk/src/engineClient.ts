@@ -83,7 +83,6 @@ import {
   ACCOUNT_DATA_ERROR_RESPONSE_BYTES_MAX,
   ACCOUNT_DATA_RESPONSE_BYTES_MAX,
   decodeAccountBookmarks,
-  decodeAccountFollowerCount,
   decodeAccountFollows,
   decodeAccountNotices,
   decodeAccountSettings,
@@ -100,6 +99,8 @@ import {
 } from './accountData.ts'
 
 export type EngineFetch = typeof fetch
+
+export class EngineFetchError extends Error {}
 export const SETTLEMENT_CAPABILITY_RESULT_RESPONSE_BYTES_MAX = 384 * 1_024
 export const SETTLEMENT_CAPABILITY_RESULT_ERROR_RESPONSE_BYTES_MAX = 64 * 1_024
 export const SUBMIT_ORDER_RESPONSE_BYTES_MAX = 1024 * 1024
@@ -504,7 +505,13 @@ export class BitcasterEngineClient {
 
   constructor(options: EngineClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '')
-    this.fetchImpl = options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init))
+    this.fetchImpl =
+      options.fetchImpl ??
+      ((input, init) =>
+        globalThis.fetch(input, init).catch((cause) => {
+          if (!(cause instanceof TypeError)) throw cause
+          throw new EngineFetchError('Engine request failed', { cause })
+        }))
     this.authorization = options.authorization
     this.settlementResultRequestTimeoutMs =
       options.settlementResultRequestTimeoutMs ?? SETTLEMENT_CAPABILITY_RESULT_REQUEST_TIMEOUT_MS
@@ -1146,22 +1153,17 @@ export class BitcasterEngineClient {
     await this.accountChange('/api/v1/account/bookmark-backfill', 'POST', signal, { conditionIds })
   }
 
-  /** The account subjects that the signer follows, newest first. */
-  async listAccountFollows(signal?: AbortSignal): Promise<string[]> {
-    return decodeAccountFollows(await this.accountRead('/api/v1/account/follows', signal))
+  async listAccountFollows(signal?: AbortSignal) {
+    return decodeAccountFollows(
+      await this.accountRead('/api/v1/account/follows', signal, 512 * 1024),
+    )
   }
 
-  /** Follow (`true`) or unfollow (`false`) one account subject. */
-  async changeAccountFollow(
-    pubkey: string,
-    following: boolean,
-    signal?: AbortSignal,
-  ): Promise<void> {
-    await this.accountChange(
-      `/api/v1/account/follows/${encodePathSegment(pubkey)}`,
-      following ? 'PUT' : 'DELETE',
-      signal,
-    )
+  async importAccountFollows(contactList: import('nostr-tools/pure').Event, signal?: AbortSignal) {
+    const response = await this.accountChange('/api/v1/account/follows', 'PUT', signal, {
+      contactList,
+    })
+    return decodeAccountFollows(await readAllocationBoundedJsonResponse(response, 512 * 1024))
   }
 
   async getAccountSettings(signal?: AbortSignal): Promise<AccountSettings> {
@@ -1220,17 +1222,6 @@ export class BitcasterEngineClient {
     return decodeAccountNotices(await this.accountRead('/api/v1/account/notices', signal))
   }
 
-  /** Public. The number of bitCaster accounts that follow the subject. */
-  async getAccountFollowerCount(pubkey: string, signal?: AbortSignal): Promise<number> {
-    return decodeAccountFollowerCount(
-      await this.accountRead(
-        `/api/v1/accounts/${encodePathSegment(pubkey)}/follower-count`,
-        signal,
-      ),
-      pubkey,
-    )
-  }
-
   /** Public. Null when the server has no VAPID key and sends no push. */
   async getVapidPublicKey(signal?: AbortSignal): Promise<string | null> {
     try {
@@ -1243,7 +1234,11 @@ export class BitcasterEngineClient {
     }
   }
 
-  private async accountRead(path: string, signal?: AbortSignal): Promise<unknown> {
+  private async accountRead(
+    path: string,
+    signal?: AbortSignal,
+    maxBytes = ACCOUNT_DATA_RESPONSE_BYTES_MAX,
+  ): Promise<unknown> {
     const response = await this.request(
       path,
       { signal },
@@ -1251,7 +1246,7 @@ export class BitcasterEngineClient {
       false,
       ACCOUNT_DATA_ERROR_RESPONSE_BYTES_MAX,
     )
-    return readAllocationBoundedJsonResponse(response, ACCOUNT_DATA_RESPONSE_BYTES_MAX)
+    return readAllocationBoundedJsonResponse(response, maxBytes)
   }
 
   private async accountChange(

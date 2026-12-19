@@ -1,3 +1,4 @@
+import type { ContactListTransport } from "@bitcaster/client-sdk/nostrContactList";
 import type NDK from "@nostr-dev-kit/ndk";
 import type { NDKSigner } from "@nostr-dev-kit/ndk";
 import { getEventHash, type Event, type EventTemplate } from "nostr-tools/pure";
@@ -149,6 +150,17 @@ function profileIndexRelays(options: BrowserNostrProfileOptions): readonly strin
   return useSettingsStore.getState().profileIndexerEnabled
     ? (options.indexRelays ?? PROFILE_INDEX_NOSTR_RELAYS)
     : [];
+}
+
+export function contactTransport(signal: AbortSignal): ContactListTransport {
+  const options = { signal, requireCurrent: () => signal.throwIfAborted() };
+  return {
+    signal,
+    indexRelays: profileIndexRelays({}),
+    query: (url, filters, receive, bounds) =>
+      queryBrowserProfileRelayFilters(url, filters, receive, { ...options, ...bounds }),
+    publish: (url, event) => publishBrowserProfileRelay(url, event, options),
+  };
 }
 
 /** Reads also cover the index relays and the write relays of the user's relay list. */

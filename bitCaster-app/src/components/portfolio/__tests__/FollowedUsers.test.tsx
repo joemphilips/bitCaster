@@ -17,7 +17,7 @@ function engine(pubkeys: string[]) {
     "fetch",
     vi.fn(async (input: RequestInfo | URL) =>
       new URL(String(input)).pathname === "/api/v1/account/follows"
-        ? Response.json({ pubkeys })
+        ? Response.json({ pubkeys, eventId: null, createdAt: null })
         : Response.json({ code: "not-found" }, { status: 404 }),
     ),
   );

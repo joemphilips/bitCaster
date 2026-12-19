@@ -11,6 +11,7 @@ import { UserPage } from "../UserPage";
 import i18n from "@/i18n";
 import { ToastContainer } from "@/components/ui/Toast";
 import { getNdk } from "@/lib/nostr";
+import { stubContactRelay } from "@/test/pushTestBrowser";
 import { useFollowStore } from "@/stores/follows";
 import { useLoginDialogStore } from "@/stores/loginDialog";
 import { useSettingsStore } from "@/stores/settings";
@@ -96,19 +97,9 @@ function serve(url: string, events: Event[]) {
 
 const shortNpub = `${npub.slice(0, 12)}...${npub.slice(-8)}`;
 
-/**
- * The engine account resources of ADR-059 decision 2, as the REST contract answers them. Without a count, the
- * public follower count read fails.
- */
-function engine(options: { count?: number; full?: boolean } = {}) {
-  const follows: string[] = [];
-  let count = options.count;
+function engine() {
+  let list: Event | undefined;
   const requests: Array<{ method: string; path: string; signed: boolean }> = [];
-  const problem = (status: number, code: string) =>
-    new Response(JSON.stringify({ type: `/errors/${code}`, status, code }), {
-      status,
-      headers: { "content-type": "application/problem+json" },
-    });
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -116,27 +107,15 @@ function engine(options: { count?: number; full?: boolean } = {}) {
       const method = init.method ?? "GET";
       const signed = new Headers(init.headers).get("authorization")?.startsWith("Nostr ") ?? false;
       requests.push({ method, path: pathname, signed });
-      if (pathname === `/api/v1/accounts/${pubkey}/follower-count`)
-        return count === undefined
-          ? problem(503, "unavailable")
-          : Response.json({ pubkey, followerCount: count });
-      if (pathname === "/api/v1/account/follows") return Response.json({ pubkeys: [...follows] });
-      if (pathname !== `/api/v1/account/follows/${pubkey}` || count === undefined)
-        return problem(404, "not-found");
-      const index = follows.indexOf(pubkey);
-      if (method === "PUT" && index < 0) {
-        if (options.full) return problem(409, "account-list-full");
-        follows.unshift(pubkey);
-        count += 1;
-      }
-      if (method === "DELETE" && index >= 0) {
-        follows.splice(index, 1);
-        count -= 1;
-      }
-      return new Response(null, { status: 204 });
+      if (method === "PUT") list = JSON.parse(String(init.body)).contactList;
+      return Response.json({
+        pubkeys: list?.tags.map((tag) => tag[1]) ?? [],
+        eventId: list?.id ?? null,
+        createdAt: list?.created_at ?? null,
+      });
     }),
   );
-  return { follows, requests };
+  return { requests };
 }
 
 const VIEWER_KEY = "11".repeat(32);
@@ -162,6 +141,7 @@ function renderPage(route = `/user/${npub}`) {
 beforeEach(async () => {
   fetchPublicNostrProfile.mockResolvedValue(null);
   relayBehavior.clear();
+  stubContactRelay();
   engine();
   await useFollowStore.getState().load(null);
   useLoginDialogStore.setState({ isOpen: false });
@@ -665,16 +645,14 @@ describe("UserPage", () => {
   });
 });
 
-// ADR-059 decision 2: a follow is engine account data of the logged-in account.
 describe("UserPage follow", () => {
-  it("follows and unfollows with signed engine changes and shows the bitCaster follower count", async () => {
+  it("follows and unfollows with signed Nostr contact lists", async () => {
     const user = userEvent.setup();
-    const fake = engine({ count: 2 });
+    const fake = engine();
     logIn(VIEWER_KEY, viewer);
     renderPage();
 
-    expect(await screen.findByText("2 followers on bitCaster")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Contact on Nostr" })).toBeVisible();
+    expect(await screen.findByRole("link", { name: "Contact on Nostr" })).toBeVisible();
     expect(screen.queryByTestId("nostr-profile-edit")).toBeNull();
     const follow = await screen.findByRole("button", { name: "Follow" });
     await waitFor(() => expect(follow).toBeEnabled());
@@ -683,21 +661,22 @@ describe("UserPage follow", () => {
       "aria-pressed",
       "true",
     );
-    expect(await screen.findByText("3 followers on bitCaster")).toBeInTheDocument();
+    await waitFor(() => expect(fake.requests.filter((r) => r.method === "PUT")).toHaveLength(1));
 
     await user.click(screen.getByRole("button", { name: "Following" }));
-    expect(await screen.findByText("2 followers on bitCaster")).toBeInTheDocument();
+    await waitFor(() => expect(fake.requests.filter((r) => r.method === "PUT")).toHaveLength(2));
     expect(screen.getByRole("button", { name: "Follow" })).toHaveAttribute("aria-pressed", "false");
-    expect(fake.follows).toEqual([]);
     expect(fake.requests.filter(({ path }) => path.startsWith("/api/v1/account/"))).toEqual([
-      { method: "GET", path: "/api/v1/account/follows", signed: true },
-      { method: "PUT", path: `/api/v1/account/follows/${pubkey}`, signed: true },
-      { method: "DELETE", path: `/api/v1/account/follows/${pubkey}`, signed: true },
+      ...["GET", "GET", "GET", "PUT", "GET", "GET", "PUT"].map((method) => ({
+        method,
+        path: "/api/v1/account/follows",
+        signed: true,
+      })),
     ]);
   });
 
   it("keeps the cached picture and hides Follow on the own page during refresh", async () => {
-    engine({ count: 4 });
+    engine();
     logIn("09".repeat(32), pubkey);
     const avatar = "https://img.example/cached.png";
     useSettingsStore.setState({
@@ -710,7 +689,6 @@ describe("UserPage follow", () => {
       avatar,
     );
     await waitFor(() => expect(useFollowStore.getState().read).toBe("ready"));
-    expect(await screen.findByText("4 followers on bitCaster")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Contact on Nostr" })).toBeNull();
     expect(screen.getByRole("button", { name: "Edit profile" })).toBeVisible();
     expect(screen.queryByTestId("identity-profile")).toBeNull();
@@ -719,22 +697,19 @@ describe("UserPage follow", () => {
 
   it("opens the login dialog without a login and sends no change", async () => {
     const user = userEvent.setup();
-    const fake = engine({ count: 1 });
+    const fake = engine();
     renderPage();
 
     await user.click(await screen.findByRole("button", { name: "Follow" }));
 
     expect(useLoginDialogStore.getState().isOpen).toBe(true);
     expect(screen.getByRole("button", { name: "Follow" })).toHaveAttribute("aria-pressed", "false");
-    expect(await screen.findByText("1 follower on bitCaster")).toBeInTheDocument();
-    expect(fake.requests.map(({ path }) => path)).toEqual([
-      `/api/v1/accounts/${pubkey}/follower-count`,
-    ]);
+    expect(fake.requests).toEqual([]);
   });
 
-  it("takes back a refused follow of a full list and names the limit", async () => {
+  it("takes back a refused follow when no relay answers", async () => {
     const user = userEvent.setup();
-    engine({ count: 1, full: true });
+    stubContactRelay(true);
     logIn(VIEWER_KEY, viewer);
     renderPage();
 
@@ -742,15 +717,12 @@ describe("UserPage follow", () => {
     await waitFor(() => expect(follow).toBeEnabled());
     await user.click(follow);
 
-    expect(
-      await screen.findByText("You follow 500 users. Unfollow one first."),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("No relay answered.")).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Follow" })).toHaveAttribute(
         "aria-pressed",
         "false",
       ),
     );
-    expect(screen.getByText("1 follower on bitCaster")).toBeInTheDocument();
   });
 });

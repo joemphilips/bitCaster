@@ -58,7 +58,7 @@ Anyone who can use your passkey can restore its entire backup. Protect your pass
 
 ## Identity
 
-For now, bitCaster uses your [Nostr](https://en.wikipedia.org/wiki/Nostr) account as your identity. Your [bookmarks, follows and notification settings](/technical/reference/web-app/#bookmarks-follows-and-web-push) go with your account, but you choose which browsers receive notifications. We are considering other ways to sign in.
+For now, bitCaster uses your [Nostr](https://en.wikipedia.org/wiki/Nostr) account as your identity. Your [bookmarks and notification settings](/technical/reference/web-app/#bookmarks-follows-and-web-push) go with your account. Your follows are public and shared with other Nostr clients. You choose which browsers receive notifications. We are considering other ways to sign in.
 
 ## Get started
 

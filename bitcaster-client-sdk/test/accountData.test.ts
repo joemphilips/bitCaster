@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { finalizeEvent } from 'nostr-tools/pure'
 import {
   ACCOUNT_BOOKMARKS_MAX,
   ACCOUNT_NOTICES_MAX,
@@ -43,6 +44,14 @@ function engine(...responses: Response[]) {
   return { client, requests }
 }
 
+test('imports the signed contact list as the NIP-98 request body', async () => {
+  const template = { kind: 3, created_at: 1, tags: [], content: '' }
+  const contactList = finalizeEvent(template, new Uint8Array(32).fill(1))
+  const { client, requests } = engine(json({ pubkeys: [], eventId: contactList.id, createdAt: 1 }))
+  await client.importAccountFollows(contactList)
+  assert.deepEqual(requests, ['PUT /api/v1/account/follows ' + JSON.stringify({ contactList })])
+})
+
 test('each account request is signed, uses its documented route, and decodes the answer', async () => {
   const registration = {
     registrationId: REGISTRATION,
@@ -58,8 +67,7 @@ test('each account request is signed, uses its documented route, and decodes the
     json({ conditionIds: [MARKET] }),
     noContent(),
     noContent(),
-    json({ pubkeys: [CREATOR] }),
-    noContent(),
+    json({ pubkeys: [CREATOR], eventId: CREATOR, createdAt: 1 }),
     json({
       autoBookmark: true,
       resolutionNotices: true,
@@ -88,15 +96,13 @@ test('each account request is signed, uses its documented route, and decodes the
         },
       ],
     }),
-    json({ pubkey: CREATOR, followerCount: 3 }),
     json({ publicKey: VAPID_KEY }),
   )
 
   assert.deepEqual(await client.listAccountBookmarks(), [MARKET])
   await client.changeAccountBookmark(MARKET, true)
   await client.changeAccountBookmark(MARKET, false)
-  assert.deepEqual(await client.listAccountFollows(), [CREATOR])
-  await client.changeAccountFollow(CREATOR, false)
+  assert.deepEqual((await client.listAccountFollows()).pubkeys, [CREATOR])
   assert.deepEqual(await client.getAccountSettings(), {
     autoBookmark: true,
     resolutionNotices: true,
@@ -114,7 +120,6 @@ test('each account request is signed, uses its documented route, and decodes the
       ['created', CREATOR],
     ],
   )
-  assert.equal(await client.getAccountFollowerCount(CREATOR), 3)
   assert.equal(await client.getVapidPublicKey(), VAPID_KEY)
 
   assert.deepEqual(requests, [
@@ -122,7 +127,6 @@ test('each account request is signed, uses its documented route, and decodes the
     `PUT /api/v1/account/bookmarks/${MARKET}`,
     `DELETE /api/v1/account/bookmarks/${MARKET}`,
     'GET /api/v1/account/follows',
-    `DELETE /api/v1/account/follows/${CREATOR}`,
     'GET /api/v1/account/settings',
     'PUT /api/v1/account/settings/resolutionNotices {"enabled":false}',
     `POST /api/v1/account/push-registrations ${JSON.stringify(push)}`,
@@ -130,7 +134,6 @@ test('each account request is signed, uses its documented route, and decodes the
     `DELETE /api/v1/account/push-registrations/${REGISTRATION}`,
     'DELETE /api/v1/account/push-registrations',
     'GET /api/v1/account/notices',
-    `GET /api/v1/accounts/${CREATOR}/follower-count`,
     'GET /api/v1/web-push/vapid-public-key',
   ])
 })
@@ -176,11 +179,6 @@ test('an answer outside the documented bounds or shape is refused', async () => 
         creationNotices: true,
       }),
       (c) => c.getAccountSettings(),
-    ],
-    [
-      'the count of another subject',
-      json({ pubkey: MARKET, followerCount: 1 }),
-      (c) => c.getAccountFollowerCount(CREATOR),
     ],
     ['a short VAPID key', json({ publicKey: 'B'.repeat(86) }), (c) => c.getVapidPublicKey()],
   ]

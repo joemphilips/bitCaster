@@ -31,7 +31,7 @@ import {
   loadProfilePage,
   profilePageRelayUrls,
 } from "@/lib/nostrProfilePage";
-import { readFollowerCount, useFollowStore } from "@/stores/follows";
+import { useFollowStore } from "@/stores/follows";
 import { useSettingsStore } from "@/stores/settings";
 import type { Market } from "@/types/market";
 
@@ -108,28 +108,9 @@ function NostrProfileView({ pubkey }: { pubkey: string }) {
   const indexer = useAbortableLoad(`${pubkey} ${indexerEnabled}`, (signal) =>
     loadProfileIndexerStats(pubkey, indexerEnabled, signal),
   );
-  // A finished follow change reads the count again. A failed read keeps the last count.
-  const [followChanges, setFollowChanges] = useState(0);
-  const [followers, setFollowers] = useState<number | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    readFollowerCount(pubkey, controller.signal).then(
-      (count) => {
-        if (!controller.signal.aborted) setFollowers(count);
-      },
-      () => {},
-    );
-    return () => controller.abort();
-  }, [pubkey, followChanges]);
   return (
     <>
-      <ProfileHeader
-        pubkey={pubkey}
-        page={page}
-        indexer={indexer}
-        followers={followers}
-        onFollowChanged={() => setFollowChanges((count) => count + 1)}
-      />
+      <ProfileHeader pubkey={pubkey} page={page} indexer={indexer} />
       <ProfileMarkets pubkey={pubkey} role="oracle" />
       <ProfileMarkets pubkey={pubkey} role="creator" />
       <RecentNotes page={page} />
@@ -172,14 +153,10 @@ function ProfileHeader({
   pubkey,
   page,
   indexer,
-  followers,
-  onFollowChanged,
 }: {
   pubkey: string;
   page: Loadable<NostrProfilePageSnapshot>;
   indexer: Loadable<NostrProfileIndexerStats | null>;
-  followers: number | null;
-  onFollowChanged: () => void;
 }) {
   const { t } = useTranslation();
   const own = useConnectedSignerPubkey() === pubkey;
@@ -236,7 +213,7 @@ function ProfileHeader({
           </div>
           {/* Below sm the actions always stack, so a longer label cannot move a control under the finger. */}
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-            <FollowButton pubkey={pubkey} onChanged={onFollowChanged} />
+            <FollowButton pubkey={pubkey} />
             {!own && <ContactOnNostr npub={npub} />}
           </div>
         </div>
@@ -266,7 +243,6 @@ function ProfileHeader({
           follows={page.status === "ready" ? page.value.follows : null}
           loading={page.status === "loading" || indexer.status === "loading"}
           indexer={indexer}
-          followers={followers}
         />
         <ProfileReadState page={page} />
         {own && <OwnProfile />}
@@ -362,10 +338,10 @@ const PROFILE_ACTION_CLASSES =
   "inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500";
 
 /**
- * Follows the account of the page in bitCaster (ADR-059 decision 2), never the own account. Without a login, it
+ * Follows the account of the page on Nostr, never the own account. Without a login, it
  * opens the login dialog.
  */
-function FollowButton({ pubkey, onChanged }: { pubkey: string; onChanged: () => void }) {
+function FollowButton({ pubkey }: { pubkey: string }) {
   const { t } = useTranslation();
   const viewer = useConnectedSignerPubkey();
   const following = useFollowStore((s) => s.subject === viewer && s.pubkeys.includes(pubkey));
@@ -382,10 +358,7 @@ function FollowButton({ pubkey, onChanged }: { pubkey: string; onChanged: () => 
       type="button"
       aria-pressed={following}
       disabled={loading}
-      onClick={() => {
-        const change = useFollowStore.getState().toggle(pubkey);
-        if (viewer !== null) void change.then(onChanged);
-      }}
+      onClick={() => void useFollowStore.getState().toggle(pubkey)}
       className={`${PROFILE_ACTION_CLASSES} disabled:opacity-50 ${
         following
           ? "border-slate-300 text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-800"
@@ -431,13 +404,10 @@ function ProfileStats({
   follows,
   loading,
   indexer,
-  followers,
 }: {
   follows: NostrFollowCount | null;
   loading: boolean;
   indexer: Loadable<NostrProfileIndexerStats | null>;
-  /** The bitCaster followers, or null before the first read. */
-  followers: number | null;
 }) {
   const { t, i18n } = useTranslation();
   const counted = (count: number) => ({
@@ -449,7 +419,6 @@ function ProfileStats({
   if (follows?.status === "counted") items.push(t("userProfile.following", counted(follows.count)));
   if (stats?.followersCount != null)
     items.push(t("userProfile.followers", counted(stats.followersCount)));
-  if (followers !== null) items.push(t("userProfile.bitcasterFollowers", counted(followers)));
   const firstSeen = stats?.firstActivityAt != null ? dateFromSeconds(stats.firstActivityAt) : null;
   if (firstSeen)
     items.push(

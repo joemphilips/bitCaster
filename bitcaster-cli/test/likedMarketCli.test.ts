@@ -23,7 +23,6 @@ const SETTINGS = {
 const BOOKMARKS = '/api/v1/account/bookmarks'
 const FOLLOWS = '/api/v1/account/follows'
 const CREATOR = '03'.repeat(32)
-const OTHER = '04'.repeat(32)
 const NOTICE = {
   noticeId: `${A}-created`,
   kind: 'created',
@@ -123,35 +122,50 @@ test('account settings prints the three settings; set changes one with a signed 
   }))
 
 test('account follow takes an npub or a hex key; follows and notices read the engine with the signer', () =>
-  withFixture({ follows: [OTHER], notices: [NOTICE] }, async (f) => {
+  withFixture({ notices: [NOTICE] }, async (f) => {
     assert.deepEqual(JSON.parse((await f.run(['account', 'follow', npubEncode(CREATOR)])).stdout), {
       ok: true,
       result: { pubkey: CREATOR, following: true },
     })
     assert.deepEqual(JSON.parse((await f.run(['account', 'follows'])).stdout), {
-      pubkeys: [CREATOR, OTHER],
+      pubkeys: [CREATOR],
     })
     assert.deepEqual(JSON.parse((await f.run(['account', 'unfollow', CREATOR])).stdout), {
       ok: true,
       result: { pubkey: CREATOR, following: false },
     })
-    assert.deepEqual((await f.state()).follows, [OTHER])
+    assert.deepEqual((await f.state()).follows, [])
     assert.deepEqual(JSON.parse((await f.run(['account', 'notices'])).stdout), {
       notices: [NOTICE],
     })
-    assert.deepEqual(await f.requests(), [
-      { method: 'PUT', path: `${FOLLOWS}/${CREATOR}`, signed: true },
-      { method: 'GET', path: FOLLOWS, signed: true },
-      { method: 'DELETE', path: `${FOLLOWS}/${CREATOR}`, signed: true },
-      { method: 'GET', path: '/api/v1/account/notices', signed: true },
-    ])
+    assert.deepEqual(
+      (await f.requests()).map(({ method, path, signed }) => ({ method, path, signed })),
+      [
+        { method: 'GET', path: FOLLOWS, signed: true },
+        { method: 'GET', path: FOLLOWS, signed: true },
+        { method: 'PUT', path: FOLLOWS, signed: true },
+        { method: 'GET', path: FOLLOWS, signed: true },
+        { method: 'GET', path: FOLLOWS, signed: true },
+        { method: 'GET', path: FOLLOWS, signed: true },
+        { method: 'PUT', path: FOLLOWS, signed: true },
+        { method: 'GET', path: '/api/v1/account/notices', signed: true },
+      ],
+    )
   }))
 
-test('account follow commands refuse an invalid key and extra arguments; a full list fails plainly', () =>
+test('a published follow reports the engine refusal', () =>
   withFixture({ full: true }, async (f) => {
-    const full = await f.run(['account', 'follow', CREATOR])
-    assert.equal(full.code, 1)
-    assert.match(JSON.parse(full.stdout).error, /HTTP 409/)
+    const { result } = JSON.parse((await f.run(['account', 'follow', CREATOR])).stdout)
+    assert.equal(result.engineSyncPending, true)
+    assert.equal(result.code, 'account-list-full')
+  }))
+
+test('account follow commands refuse an invalid key and extra arguments and show a relay refusal', () =>
+  withFixture({ offline: true }, async (f) => {
+    const refused = await f.run(['account', 'follow', CREATOR])
+    assert.equal(refused.code, 1)
+    assert.match(JSON.parse(refused.stdout).error, /No relay answered/)
+    assert.equal(JSON.parse(refused.stdout).code, 'contact-list-no-answer')
     for (const key of ['not-a-key', 'ab'.repeat(31), npubEncode(CREATOR).slice(0, -1)]) {
       const invalid = await f.run(['account', 'unfollow', key])
       assert.equal(invalid.code, 3, key)

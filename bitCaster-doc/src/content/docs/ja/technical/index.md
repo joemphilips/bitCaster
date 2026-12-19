@@ -293,6 +293,10 @@ bitcaster-cli account notices
 
 これらのコマンドは、選択した署名鍵に対応するマッチングエンジンのアカウントを使います。
 ブックマークにはコンディション ID を指定します。フォローには npub または 16 進数 64 桁の公開鍵を指定できます。
+`account follow` と `account unfollow` は署名済みの kind 3 連絡先リストを設定済みのリレーとアカウントの NIP-65 書き込みリレーに公開し、取り込みに失敗した場合は結果に `engineSyncPending` と `code` が含まれることがあります。
+たとえば、`account-list-full` は通知対象が上限の 5,000 アカウントを超えていることを、`account-contact-list-future` はタイムスタンプが 10 分を超えて未来の時刻を示していることを意味します。
+通信障害の場合は `contact-list-transport`、コードのない拒否の場合は `contact-list-import-refused`、その他の取り込み失敗の場合は `contact-list-import-failed` を返します。
+連絡先リストのエラーコードは `contact-list-no-answer`、`contact-list-too-large`、`contact-list-invalid`、`contact-list-missing`、`contact-list-stale`、`contact-list-unconfirmed` です。
 `liked` は、マーケット情報を取得できなくても、保存済み ID の一覧を省略しません。
 `account settings set <name> <state>` の状態には `on` または `off` を指定します。
 変更時に `--dry-run` を指定すると、予定する操作を表示します。編集やネットワークリクエストは行いません。
@@ -859,11 +863,10 @@ bitcaster-cli wallet remove --preview-file "$preview_file" --acknowledge-loss
 ### アカウント API
 
 `/api/v1/account/` 以下のすべてのリクエストに [NIP-98](/ja/technical/protocol/authentication/) で署名します。
-`pubkey` には小文字の 16 進数 64 桁を使います。次の 2 つの読み取りには署名が不要です。
+VAPID 公開鍵の取得には署名が不要です。
 
 | 公開リクエスト | レスポンス |
 | --- | --- |
-| `GET /api/v1/accounts/{pubkey}/follower-count` | `pubkey` と bitCaster のフォロワー数 `followerCount`。 |
 | `GET /api/v1/web-push/vapid-public-key` | `publicKey`。非圧縮の P-256 公開鍵をパディングなしの base64url で表します。 |
 
 #### ブックマーク、フォロー、設定
@@ -871,7 +874,7 @@ bitcaster-cli wallet remove --preview-file "$preview_file" --acknowledge-loss
 一括追加を含め、ブックマークの各 `conditionId` には 1 ～ 128 桁の 16 進数を使います。
 パスの値または本文が無効な場合は `400`（`account-invalid-request`）を返し、何も変更しません。
 未登録のマーケットへのブックマークの `PUT` は、自動追加の場合も `404`（`account-market-not-found`）を返すことがあります。
-ブックマークとフォローの変更は冪等です。これらの `PUT` と `DELETE` ではボディを空にします。
+ブックマークとフォローの変更は冪等です。ブックマークの `PUT` と `DELETE` ではボディを空にします。
 
 | 署名付きリクエスト | 動作 |
 | --- | --- |
@@ -880,15 +883,16 @@ bitcaster-cli wallet remove --preview-file "$preview_file" --acknowledge-loss
 | `DELETE /api/v1/account/bookmarks/{conditionId}` | ブックマークを削除します。 |
 | `PUT /api/v1/account/bookmarks/{conditionId}/automatic` | 注文を受け付けるたびに送信します。`autoBookmark` がオンの場合だけマーケットを追加します。 |
 | `POST /api/v1/account/bookmark-backfill` | ポジションがあるマーケットの ID を、新しいポジションから順に 1 ～ 1,000 件、`conditionIds` で送信します。 |
-| `GET /api/v1/account/follows` | `pubkeys` を新しい順に最大 500 件返します。 |
-| `PUT /api/v1/account/follows/{pubkey}` | 別のアカウントをフォローします。自分はフォローできません。 |
-| `DELETE /api/v1/account/follows/{pubkey}` | そのアカウントのフォローを解除します。 |
+| `GET /api/v1/account/follows`                           | 最大 5,000 件の `pubkeys` と、初回取り込みまでは null の `createdAt`、`eventId` を返します。                                                                                        |
+| `PUT /api/v1/account/follows`                           | `contactList` に認証者が署名した kind 3 イベントを指定します。上限は 512 KiB で、未来の時刻は 10 分先までです。新しいイベントだけを取り込み、同時刻なら ID が小さい方を採用します。 |
 | `GET /api/v1/account/settings` | `autoBookmark`、`resolutionNotices`、`creationNotices` を返します。 |
 | `PUT /api/v1/account/settings/{setting}` | このうち 1 つの設定名を指定します。`{"enabled":true}` または `{"enabled":false}` を送信します。 |
 
 一括追加では、ブックマークの上限まで登録済みのマーケットを追加します。追加済みのものと削除したものは除きます。
 このアカウントで一括追加を実行済みの場合や、`autoBookmark` がオフの場合は何も変更しません。
-これらの変更に成功すると `204` を返します。上限に達したリストに新しいブックマークやフォローを追加すると `409`（`account-list-full`）を返します。
+フォローの取り込みは変更 1 回として数え、`200` と現在の一覧を返します。他の変更は成功時に `204` を返します。
+連絡先リストのタイムスタンプがサーバーの時刻より 10 分を超えて進んでいる場合は `400`（`account-contact-list-future`）を返します。
+ブックマークの上限を超える場合、または自分を除く有効な `p` 鍵が重複を除いて 5,000 件を超える場合は `409`（`account-list-full`）を返します。
 
 #### プッシュ通知の登録と最近の通知
 

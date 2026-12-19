@@ -6,6 +6,7 @@ import {
   isAccountSettingName,
 } from '@bitcaster-market/client-sdk/accountData'
 import { marketCatalogueIdBatches } from '@bitcaster-market/client-sdk/marketCatalogueBatches'
+import { syncContactList } from '@bitcaster-market/client-sdk/nostrContactList'
 import { parseNostrPublicKey } from '@bitcaster-market/client-sdk/nostrProfilePage'
 import { printDryRun } from './dryRunPolicy.ts'
 
@@ -93,13 +94,13 @@ export function registerAccountCommands(program: Command, context: AccountComman
 function registerFollowCommands(account: Command, context: AccountCommandContext): void {
   account
     .command('follows')
-    .description('List the account subjects that the signer follows, newest first.')
+    .description('List the engine copy of the Nostr contacts.')
     .allowExcessArguments(false)
     .action(async () => {
       const client = await context.signedEngineClient('account follows')
       await context.printEngineResult(
         () => client.listAccountFollows(),
-        (pubkeys) => ({ pubkeys }),
+        ({ pubkeys }) => ({ pubkeys }),
       )
     })
   for (const action of ['follow', 'unfollow'] as const) {
@@ -115,8 +116,16 @@ function registerFollowCommands(account: Command, context: AccountCommandContext
         if (context.isDryRun()) return printDryRun(`account.${action}`, { pubkey })
         const client = await context.signedEngineClient(`account ${action}`)
         await context.printEngineResult(
-          () => client.changeAccountFollow(pubkey, following),
-          () => ({ ok: true, result: { pubkey, following } }),
+          async () => {
+            const { nativeContactSigner } =
+              await import('@bitcaster-market/daemon/nativeSignerProfile')
+            const { owner, relays, sign, ...io } = await nativeContactSigner()
+            return syncContactList(client, owner, relays, io, { key: pubkey, following, sign })
+          },
+          ({ code }) => ({
+            ok: true,
+            result: { pubkey, following, ...(code && { engineSyncPending: true, code }) },
+          }),
         )
       })
   }

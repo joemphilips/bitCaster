@@ -1759,10 +1759,10 @@ paths:
   /api/v1/account/follows:
     get:
       operationId: listAccountFollows
-      summary: List the followed account subjects, newest first (at most 500)
+      summary: Read the last imported Nostr contact list
       security:
         - nip98: []
-      description: These follows are separate from the Nostr contact list (kind 3).
+      description: Both event fields are null before the first import.
       responses:
         '200':
           description: The follows of the account
@@ -1774,43 +1774,44 @@ paths:
           $ref: '#/components/responses/AccountUnauthenticated'
         '429':
           $ref: '#/components/responses/AccountRateLimited'
-
-  /api/v1/account/follows/{pubkey}:
     put:
-      operationId: followAccount
-      summary: Follow one account subject
+      operationId: importAccountFollows
+      summary: Import the signed Nostr contact list of the signer
       security:
         - nip98: []
       description: >
-        The request has an empty body. An account cannot follow its own
-        subject. A followed subject changes nothing.
-      parameters:
-        - $ref: '#/components/parameters/AccountPubkey'
+        Send a kind 3 event of at most 512 KiB. A timestamp more than 10 minutes
+        ahead returns 400 with code account-contact-list-future.
+        Only a newer event replaces the copy. The lowest ID wins a timestamp tie.
+        Only distinct valid p keys other than the signer count toward the limit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [contactList]
+              properties:
+                contactList:
+                  $ref: '#/components/schemas/NostrContactList'
       responses:
-        '204':
-          description: The account follows the subject.
+        '200':
+          description: The follows of the account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountFollowsResponse'
         '400':
-          $ref: '#/components/responses/AccountInvalidRequest'
+          description: account-invalid-request or account-contact-list-future. Nothing changes.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '401':
           $ref: '#/components/responses/AccountUnauthenticated'
         '409':
           $ref: '#/components/responses/AccountListFull'
-        '429':
-          $ref: '#/components/responses/AccountRateLimited'
-    delete:
-      operationId: unfollowAccount
-      summary: Stop following one account subject
-      security:
-        - nip98: []
-      parameters:
-        - $ref: '#/components/parameters/AccountPubkey'
-      responses:
-        '204':
-          description: The account does not follow the subject.
-        '400':
-          $ref: '#/components/responses/AccountInvalidRequest'
-        '401':
-          $ref: '#/components/responses/AccountUnauthenticated'
         '429':
           $ref: '#/components/responses/AccountRateLimited'
 
@@ -1989,26 +1990,6 @@ paths:
           $ref: '#/components/responses/AccountRateLimited'
         '503':
           $ref: '#/components/responses/AccountUnavailable'
-
-  /api/v1/accounts/{pubkey}/follower-count:
-    get:
-      operationId: getAccountFollowerCount
-      summary: Read the public bitCaster follower count of an account subject
-      security: []
-      description: This count is separate from the Nostr follower count.
-      parameters:
-        - $ref: '#/components/parameters/AccountPubkey'
-      responses:
-        '200':
-          description: The follower count of the subject
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AccountFollowerCountResponse'
-        '400':
-          $ref: '#/components/responses/AccountInvalidRequest'
-        '429':
-          $ref: '#/components/responses/AccountRateLimited'
 
   /api/v1/web-push/vapid-public-key:
     get:
@@ -3121,15 +3102,6 @@ components:
       description: >
         The condition identifier (hex string derived from the oracle announcement).
 
-    AccountPubkey:
-      name: pubkey
-      in: path
-      required: true
-      schema:
-        type: string
-        pattern: '^[0-9a-f]{64}$'
-      description: An account subject that is a Nostr public key.
-
     MarketChatMessageId:
       name: messageId
       in: path
@@ -3195,7 +3167,7 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
     AccountListFull:
-      description: account-list-full. The list holds 1,000 bookmarks or 500 follows. Nothing changes.
+      description: account-list-full. The list holds 1,000 bookmarks or more than 5,000 follows. Nothing changes.
       content:
         application/problem+json:
           schema:
@@ -6219,27 +6191,28 @@ components:
     AccountFollowsResponse:
       type: object
       additionalProperties: false
-      required: [pubkeys]
+      required: [pubkeys, createdAt, eventId]
       properties:
         pubkeys:
           type: array
-          maxItems: 500
+          maxItems: 5000
           items:
             type: string
             pattern: '^[0-9a-f]{64}$'
+        createdAt: { type: [integer, 'null'], format: int64, minimum: 0 }
+        eventId: { type: [string, 'null'], pattern: '^[0-9a-f]{64}$' }
 
-    AccountFollowerCountResponse:
+    NostrContactList:
       type: object
-      additionalProperties: false
-      required: [pubkey, followerCount]
+      required: [id, pubkey, created_at, kind, tags, content, sig]
       properties:
-        pubkey:
-          type: string
-          pattern: '^[0-9a-f]{64}$'
-        followerCount:
-          type: integer
-          format: int32
-          minimum: 0
+        id: { type: string, pattern: '^[0-9a-f]{64}$' }
+        pubkey: { type: string, pattern: '^[0-9a-f]{64}$' }
+        created_at: { type: integer, format: int64, minimum: 0 }
+        kind: { type: integer, enum: [3] }
+        tags: { type: array, items: { type: array, items: { type: string } } }
+        content: { type: string }
+        sig: { type: string, pattern: '^[0-9a-f]{128}$' }
 
     AccountSettingName:
       type: string

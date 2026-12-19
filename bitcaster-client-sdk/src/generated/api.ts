@@ -718,34 +718,17 @@ export interface paths {
       cookie?: never
     }
     /**
-     * List the followed account subjects, newest first (at most 500)
-     * @description These follows are separate from the Nostr contact list (kind 3).
+     * Read the last imported Nostr contact list
+     * @description Both event fields are null before the first import.
      */
     get: operations['listAccountFollows']
-    put?: never
+    /**
+     * Import the signed Nostr contact list of the signer
+     * @description Send a kind 3 event of at most 512 KiB. A timestamp more than 10 minutes ahead returns 400 with code account-contact-list-future. Only a newer event replaces the copy. The lowest ID wins a timestamp tie. Only distinct valid p keys other than the signer count toward the limit.
+     */
+    put: operations['importAccountFollows']
     post?: never
     delete?: never
-    options?: never
-    head?: never
-    patch?: never
-    trace?: never
-  }
-  '/api/v1/account/follows/{pubkey}': {
-    parameters: {
-      query?: never
-      header?: never
-      path?: never
-      cookie?: never
-    }
-    get?: never
-    /**
-     * Follow one account subject
-     * @description The request has an empty body. An account cannot follow its own subject. A followed subject changes nothing.
-     */
-    put: operations['followAccount']
-    post?: never
-    /** Stop following one account subject */
-    delete: operations['unfollowAccount']
     options?: never
     head?: never
     patch?: never
@@ -845,26 +828,6 @@ export interface paths {
      * @description Returns the notices of the last 30 days for the current bookmarks, follows and notice settings of the account, newest first, at most 100, with no paging. Older or excess notices are lost. Read again when the app starts and when it becomes visible.
      */
     get: operations['getAccountNotices']
-    put?: never
-    post?: never
-    delete?: never
-    options?: never
-    head?: never
-    patch?: never
-    trace?: never
-  }
-  '/api/v1/accounts/{pubkey}/follower-count': {
-    parameters: {
-      query?: never
-      header?: never
-      path?: never
-      cookie?: never
-    }
-    /**
-     * Read the public bitCaster follower count of an account subject
-     * @description This count is separate from the Nostr follower count.
-     */
-    get: operations['getAccountFollowerCount']
     put?: never
     post?: never
     delete?: never
@@ -2440,11 +2403,20 @@ export interface components {
     }
     AccountFollowsResponse: {
       pubkeys: string[]
+      /** Format: int64 */
+      createdAt: number | null
+      eventId: string | null
     }
-    AccountFollowerCountResponse: {
+    NostrContactList: {
+      id: string
       pubkey: string
-      /** Format: int32 */
-      followerCount: number
+      /** Format: int64 */
+      created_at: number
+      /** @enum {integer} */
+      kind: 3
+      tags: string[][]
+      content: string
+      sig: string
     }
     /**
      * @description `autoBookmark`: "Bookmark markets I trade in". `resolutionNotices`: the verified resolution of a bookmarked market. `creationNotices`: a new market of a followed creator.
@@ -2874,7 +2846,7 @@ export interface components {
         'application/problem+json': components['schemas']['ProblemDetails']
       }
     }
-    /** @description account-list-full. The list holds 1,000 bookmarks or 500 follows. Nothing changes. */
+    /** @description account-list-full. The list holds 1,000 bookmarks or more than 5,000 follows. Nothing changes. */
     AccountListFull: {
       headers: {
         [name: string]: unknown
@@ -3036,8 +3008,6 @@ export interface components {
     MarketId: string
     /** @description The condition identifier (hex string derived from the oracle announcement). */
     ConditionId: string
-    /** @description An account subject that is a Nostr public key. */
-    AccountPubkey: string
     /** @description The `messageId` of a regular chat message. */
     MarketChatMessageId: string
     /** @description Canonical local durable wallet identifier. */
@@ -4885,52 +4855,41 @@ export interface operations {
       429: components['responses']['AccountRateLimited']
     }
   }
-  followAccount: {
+  importAccountFollows: {
     parameters: {
       query?: never
       header?: never
-      path: {
-        /** @description An account subject that is a Nostr public key. */
-        pubkey: components['parameters']['AccountPubkey']
-      }
+      path?: never
       cookie?: never
     }
-    requestBody?: never
+    requestBody: {
+      content: {
+        'application/json': {
+          contactList: components['schemas']['NostrContactList']
+        }
+      }
+    }
     responses: {
-      /** @description The account follows the subject. */
-      204: {
+      /** @description The follows of the account */
+      200: {
         headers: {
           [name: string]: unknown
         }
-        content?: never
+        content: {
+          'application/json': components['schemas']['AccountFollowsResponse']
+        }
       }
-      400: components['responses']['AccountInvalidRequest']
+      /** @description account-invalid-request or account-contact-list-future. Nothing changes. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
       401: components['responses']['AccountUnauthenticated']
       409: components['responses']['AccountListFull']
-      429: components['responses']['AccountRateLimited']
-    }
-  }
-  unfollowAccount: {
-    parameters: {
-      query?: never
-      header?: never
-      path: {
-        /** @description An account subject that is a Nostr public key. */
-        pubkey: components['parameters']['AccountPubkey']
-      }
-      cookie?: never
-    }
-    requestBody?: never
-    responses: {
-      /** @description The account does not follow the subject. */
-      204: {
-        headers: {
-          [name: string]: unknown
-        }
-        content?: never
-      }
-      400: components['responses']['AccountInvalidRequest']
-      401: components['responses']['AccountUnauthenticated']
       429: components['responses']['AccountRateLimited']
     }
   }
@@ -5113,31 +5072,6 @@ export interface operations {
       401: components['responses']['AccountUnauthenticated']
       429: components['responses']['AccountRateLimited']
       503: components['responses']['AccountUnavailable']
-    }
-  }
-  getAccountFollowerCount: {
-    parameters: {
-      query?: never
-      header?: never
-      path: {
-        /** @description An account subject that is a Nostr public key. */
-        pubkey: components['parameters']['AccountPubkey']
-      }
-      cookie?: never
-    }
-    requestBody?: never
-    responses: {
-      /** @description The follower count of the subject */
-      200: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/json': components['schemas']['AccountFollowerCountResponse']
-        }
-      }
-      400: components['responses']['AccountInvalidRequest']
-      429: components['responses']['AccountRateLimited']
     }
   }
   getVapidPublicKey: {
