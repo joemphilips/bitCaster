@@ -95,32 +95,75 @@ export interface OnchainDepositContext {
   }) => Promise<readonly Proof[]>
 }
 
-export type OnchainDepositMintOutcome =
-  /** No mint operation of the quote is active. `mintedMsat` is the total of this call. */
-  | {
-      readonly kind: 'settled'
-      readonly quote: DurableOnchainMintQuote
-      readonly mintedMsat: string
-    }
+// Display only. Never put a payment in the durable quote or use it to authorize issuance.
+export interface OnchainPayment {
+  readonly outpoint: string
+  readonly amountMsat: number
+  readonly confirmations: number
+  readonly eligible: boolean
+}
+
+function detectedPayments(response: unknown): readonly OnchainPayment[] | undefined {
+  if (!isRecord(response) || response.unit !== 'msat') return
+  const { payments } = response
+  if (!Array.isArray(payments) || payments.length > 50) return
+  const outpoints = new Set<string>()
+  const result: OnchainPayment[] = []
+  for (const payment of payments) {
+    if (!isRecord(payment)) return
+    const { outpoint, amount, confirmations, eligible } = payment
+    if (
+      typeof outpoint !== 'string' ||
+      !/^[0-9a-f]{64}:\d+$/.test(outpoint) ||
+      outpoints.has(outpoint) ||
+      typeof amount !== 'number' ||
+      !Number.isSafeInteger(amount) ||
+      amount < 0 ||
+      typeof confirmations !== 'number' ||
+      !Number.isInteger(confirmations) ||
+      confirmations < 0 ||
+      confirmations > 0xffff_ffff ||
+      typeof eligible !== 'boolean'
+    )
+      return
+    outpoints.add(outpoint)
+    result.push({ outpoint, amountMsat: amount, confirmations, eligible })
+  }
+  return result
+}
+
+/** Read display data alongside a saved status. Only send the ID to the mint of that record. */
+export async function readOnchainPayments(mintUrl: string, quoteId: string, quoteRecordId: string) {
+  const id = deriveDurableOnchainMintQuoteRecordId({
+    mintUrl,
+    quoteId,
+    unit: 'msat',
+    paymentMethod: 'onchain',
+  })
+  if (id !== quoteRecordId || quoteId === '.' || quoteId === '..') return
+  const response = await fetch(`${mintUrl}/v1/mint/quote/onchain/${encodeURIComponent(quoteId)}`, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(5_000),
+  })
+  if (!response.ok) return
+  const quote: unknown = await response.json()
+  if (isRecord(quote) && quote.quote === quoteId) return detectedPayments(quote)
+}
+
+export type OnchainDepositMintOutcome = {
+  readonly quote: DurableOnchainMintQuote
+  /** Total issued by this call. */
+  readonly mintedMsat: string
+  readonly payments?: readonly OnchainPayment[]
+} & (
+  | { readonly kind: 'settled' }
   /** The active operation is not resolved. A later call sends it again. */
-  | {
-      readonly kind: 'pending'
-      readonly quote: DurableOnchainMintQuote
-      readonly mintedMsat: string
-    }
+  | { readonly kind: 'pending' }
   /** The mint limits do not let the client mint the rest. */
-  | {
-      readonly kind: 'blocked'
-      readonly reason: 'not-accepted' | 'outside-limits'
-      readonly quote: DurableOnchainMintQuote
-      readonly mintedMsat: string
-    }
+  | { readonly kind: 'blocked'; readonly reason: 'not-accepted' | 'outside-limits' }
   /** The mint does not know the quote. The start check skips the record after this. */
-  | {
-      readonly kind: 'unknown-at-mint'
-      readonly quote: DurableOnchainMintQuote
-      readonly mintedMsat: string
-    }
+  | { readonly kind: 'unknown-at-mint' }
+)
 
 export type OnchainDepositCheckResult =
   | {
@@ -149,6 +192,7 @@ type QuoteRead =
  */
 export async function openOnchainDeposit(input: {
   readonly seed: Uint8Array
+  readonly onPayments?: (payments: readonly OnchainPayment[]) => void
   readonly nowUnixSeconds: number
   readonly quotes: readonly DurableOnchainMintQuote[]
   readonly wallet: OnchainDepositWallet
@@ -177,6 +221,8 @@ export async function openOnchainDeposit(input: {
     response,
   })
   await input.store.insertQuote(quote)
+  const payments = detectedPayments(response)
+  if (payments) input.onPayments?.(payments)
   return quote
 }
 
@@ -383,6 +429,7 @@ async function mintAfterRead(
         break
     }
     const observed = observeDurableOnchainMintQuote(quote, read.response)
+    const payments = detectedPayments(read.response)
     // Keep the issued amount at binding until the operation resolves. Otherwise a retry
     // after a lost reply could mistake an already issued part for an unsigned one.
     if (quote.activeMintOperation === null) {
@@ -390,13 +437,19 @@ async function mintAfterRead(
       const mintable = durableOnchainMintQuoteMintableMsat(quote)
       // The bound stops a mint that keeps a quote mintable. The next check mints the rest.
       if (mintable === 0n || operations === ONCHAIN_MINT_SPLIT_PARTS_MAX) {
-        return { kind: 'settled', quote, mintedMsat: minted.toString() }
+        return { kind: 'settled', payments, quote, mintedMsat: minted.toString() }
       }
       const split = splitOnchainMintAmount(mintable, input.limits)
       switch (split.kind) {
         case 'not-accepted':
         case 'outside-limits':
-          return { kind: 'blocked', reason: split.kind, quote, mintedMsat: minted.toString() }
+          return {
+            kind: 'blocked',
+            reason: split.kind,
+            payments,
+            quote,
+            mintedMsat: minted.toString(),
+          }
         case 'parts':
           quote = await prepareOperation(input, quote, split.partsMsat[0]!)
       }
@@ -412,7 +465,7 @@ async function mintAfterRead(
     const finished = await finishOperation(input, quote, active, observed)
     switch (finished.kind) {
       case 'pending':
-        return { kind: 'pending', quote, mintedMsat: minted.toString() }
+        return { kind: 'pending', payments, quote, mintedMsat: minted.toString() }
       case 'abandoned':
         // One new part may follow a refusal, for example on a new keyset. A second refusal in one
         // call means that the mint keeps refusing: stop, and report its answer.

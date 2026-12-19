@@ -19,7 +19,7 @@ Your shares are [ecash tokens](/user-guide/core-concepts/conditional-tokens/). T
 
 ### Trade on a prediction market
 
-For [deposits and withdrawals](/technical/reference/payments/), choose Ecash, Lightning or On-chain when available. Before you send bitcoin on-chain, check the minimum above the address. Smaller payments don’t count, even if they add up to the minimum. Each credit appears in the app’s notification bell. If you need to recover an on-chain deposit by quote ID, use `wallet onchain recover` in the CLI. The app has no recovery button for deposits.
+For [deposits and withdrawals](/technical/reference/payments/), choose Ecash, Lightning or On-chain when available. Before you send bitcoin on-chain, check the minimum above the address. Smaller payments don’t count, even if they add up to the minimum. The app may detect a payment before its first confirmation and show the count as it rises. Each credit appears in the app’s notification bell. If you need to recover an on-chain deposit by quote ID, use `wallet onchain recover` in the CLI. The app has no recovery button for deposits.
 
 Use the ecash in your wallet to take a position in a market. A position is an ecash token that can be exchanged for 1 sat, but only if a particular event happens. Buying and selling these tokens, at any price between 0 and 1,000 msats (1 sat), is what bitCaster is for. Start with the [open markets](https://bitcaster.market/markets).
 

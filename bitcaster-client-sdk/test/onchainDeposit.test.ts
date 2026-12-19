@@ -72,6 +72,91 @@ test('opening a deposit reuses an unpaid quote with at least 12 hours left', asy
   assert.notEqual(late.quoteId, first.quoteId)
 })
 
+test('detected payments are transient and cannot authorize a mint', async () => {
+  const h = await depositHarness()
+  const payment = {
+    outpoint: 'a'.repeat(64) + ':10',
+    amount: 3000,
+    confirmations: 0,
+    eligible: true,
+  }
+  const expected = {
+    outpoint: payment.outpoint,
+    amountMsat: 3000,
+    confirmations: 0,
+    eligible: true,
+  }
+  const create = h.wallet.createMintQuoteOnchain
+  h.wallet.createMintQuoteOnchain = async (key) => ({ ...(await create(key)), payments: [payment] })
+  let initial: unknown
+  const quote = await openOnchainDeposit({
+    seed: SEED,
+    nowUnixSeconds: NOW,
+    quotes: [],
+    wallet: h.wallet,
+    store: h.store,
+    onPayments: (value) => {
+      initial = value
+    },
+  })
+  assert.deepEqual(initial, [expected])
+  assert.equal('payments' in quote, false)
+  const response = await h.wallet.checkMintQuoteOnchain(quote.quoteId)
+  const read = async (payments: unknown) => {
+    h.wallet.checkMintQuoteOnchain = async () => ({ ...(response as object), payments })
+    const result = await h.mintDeposit(quote)
+    assert.equal(result.mintedMsat, '0')
+    assert.equal(result.quote.amountPaid, '0')
+    return result.payments
+  }
+  assert.deepEqual(await read([payment]), [expected])
+  assert.deepEqual(await read([{ ...payment, eligible: false, confirmations: 3 }]), [
+    { ...expected, eligible: false, confirmations: 3 },
+  ])
+  assert.deepEqual(await read([]), [])
+  const outputs = Array.from({ length: 51 }, (_, index) => ({
+    ...payment,
+    outpoint: 'a'.repeat(64) + ':' + index,
+  }))
+  assert.equal((await read(outputs.slice(0, 50)))?.length, 50)
+  assert.equal(await read([payment, { ...payment, amount: 4000 }]), undefined)
+  for (const invalid of [
+    null,
+    undefined,
+    {},
+    outputs,
+    [null],
+    ...[
+      { outpoint: 'A'.repeat(64) + ':0' },
+      { outpoint: 'a'.repeat(64) + ':-1' },
+      { amount: -1 },
+      { amount: 1.5 },
+      { amount: 2 ** 53 },
+      { amount: '3000' },
+      { confirmations: -1 },
+      { confirmations: 1.5 },
+      { confirmations: 2 ** 32 },
+      { eligible: 1 },
+    ].map((fields) => [payment, { ...outputs[0], ...fields }]),
+  ])
+    assert.equal(await read(invalid), undefined)
+  assert.deepEqual(h.store.mintedPartsMsat(), [])
+})
+
+test('a malformed payment list cannot block a credit', async () => {
+  const h = await depositHarness()
+  const quote = await h.open([])
+  const read = h.wallet.checkMintQuoteOnchain
+  h.wallet.checkMintQuoteOnchain = async (id) => ({
+    ...((await read(id)) as object),
+    payments: [null],
+  })
+  h.mint.pay(quote.quoteId, 3_000n)
+  const result = await h.mintDeposit(quote)
+  assert.equal(result.payments, undefined)
+  assert.equal(result.mintedMsat, '3000')
+})
+
 test('a paid deposit mints in signed parts inside the mint limits', async () => {
   const harness = await depositHarness()
   const quote = await harness.open([])

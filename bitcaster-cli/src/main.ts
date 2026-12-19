@@ -39,7 +39,8 @@ import {
   payCashuPaymentRequest,
   reviewCashuPaymentRequest,
 } from '@bitcaster-market/client-sdk/paymentRequest'
-import { parseSatsToMsat } from '@bitcaster-market/client-sdk/marketUnits'
+import { readOnchainPayments } from '@bitcaster-market/client-sdk/onchainDeposit'
+import { formatAmount, parseSatsToMsat } from '@bitcaster-market/client-sdk/marketUnits'
 import {
   MarketFundingCapError,
   requireMarketFundingWithinCap,
@@ -1762,8 +1763,31 @@ function registerWalletCommand(program: Command): void {
     .command('show <quoteRecordId>')
     .allowExcessArguments(false)
     .action(async (quoteRecordId) => {
+      const response = await callDaemon<{ quoteId: string }>({
+        method: 'wallet.onchain.show',
+        params: { quoteRecordId },
+      })
+      // The daemon owns the saved status. A failed display read must not hide it.
+      if (!response.ok || !response.result || !globalMintUrl) {
+        return printDaemonResult(Promise.resolve(response))
+      }
+      const payments = await readOnchainPayments(
+        globalMintUrl,
+        response.result.quoteId,
+        quoteRecordId,
+      ).catch(() => undefined)
+      if (!payments?.length) return printDaemonResult(Promise.resolve(response))
+      if (!globalJson) {
+        for (const { outpoint, amountMsat, confirmations, eligible } of payments) {
+          const unit = confirmations === 1 ? 'confirmation' : 'confirmations'
+          process.stderr.write(
+            `${outpoint} · ${formatAmount(amountMsat, 'sat')} · ${confirmations} ${unit}` +
+              (eligible ? '\n' : ' · below minimum, no credit\n'),
+          )
+        }
+      }
       await printDaemonResult(
-        callDaemon({ method: 'wallet.onchain.show', params: { quoteRecordId } }),
+        Promise.resolve({ ...response, result: { ...response.result, payments } }),
       )
     })
 

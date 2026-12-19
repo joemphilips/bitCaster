@@ -151,6 +151,16 @@ Send bitcoin to the address before the quote expires. An `expiry` of `null` mean
 At expiry, the app hides the address. Get a new address for a new payment.
 The app still checks the saved quote because a payment can get its confirmations after expiry.
 
+The creation response and `GET /v1/mint/quote/onchain/{id}` can include `payments`.
+The initial NUT-17 snapshot can also include it.
+The list contains up to 50 outputs ordered by confirmation count, then by outpoint.
+The mint omits the list when it cannot report payments.
+Each entry has an `outpoint` (`<txid>:<vout>`), an `amount` in the quote unit, a `confirmations` count and an `eligible` flag.
+A count of 0 means the mint detected the payment in the mempool before its first confirmation.
+An unconfirmed payment can disappear.
+An output below the minimum has `eligible: false` and gets no credit at any depth.
+Use `payments` for display only. Only `amount_paid` authorizes issuance.
+
 After the required confirmations, the mint adds the eligible amount to `amount_paid`.
 The wallet requests ecash for `amount_paid - amount_issued`, in parts if necessary.
 Your balance increases when the wallet receives the ecash.

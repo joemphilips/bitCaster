@@ -12,10 +12,13 @@ import {
 import type { BrowserOnchainDepositSettings } from "@/lib/mintPaymentLimits";
 import { assertNever } from "@/lib/enumDiscipline";
 import { walletOperationIssue, type WalletOperationWait } from "@/lib/walletOperationError";
-import type { OnchainDepositMintOutcome } from "@bitcaster/client-sdk/onchainDeposit";
+import type {
+  OnchainDepositMintOutcome,
+  OnchainPayment,
+} from "@bitcaster/client-sdk/onchainDeposit";
 
 /** A shown address reads its quote at this interval. */
-export const ONCHAIN_DEPOSIT_POLL_INTERVAL_MS = 30_000;
+export const ONCHAIN_DEPOSIT_POLL_INTERVAL_MS = 5_000;
 
 export type DepositMethod = "lightning" | "onchain";
 
@@ -55,6 +58,7 @@ export type OnchainDepositNotice = "pending" | "blocked" | "refused" | "retrying
 export interface OnchainDepositView {
   readonly method: DepositMethod;
   onMethodChange(method: DepositMethod): void;
+  readonly payments?: readonly OnchainPayment[];
   readonly creditedMsat: number;
   readonly minimumSat: number | null;
   readonly confirmations: number | null;
@@ -69,6 +73,7 @@ export interface OnchainDepositView {
 }
 
 interface Session {
+  readonly payments?: readonly OnchainPayment[];
   readonly progress?: OnchainQuoteProgress;
   readonly mintUrl: string;
   readonly status: OnchainDepositStatus;
@@ -106,6 +111,7 @@ export function useOnchainDeposit(input: {
   const openGeneration = useRef(0);
   const currentQuote = useRef<string | null>(null);
   const polling = useRef(false);
+  const retryDelay = useRef(ONCHAIN_DEPOSIT_POLL_INTERVAL_MS);
   const onMintedRef = useRef(onMinted);
   onMintedRef.current = onMinted;
 
@@ -134,6 +140,7 @@ export function useOnchainDeposit(input: {
     (target: string, resume = false) => {
       const generation = ++openGeneration.current;
       currentQuote.current = null;
+      retryDelay.current = ONCHAIN_DEPOSIT_POLL_INTERVAL_MS;
       setSession({
         mintUrl: target,
         status: "opening",
@@ -165,6 +172,7 @@ export function useOnchainDeposit(input: {
             mintUrl: target,
             status: isExpired(address, now) ? "expired" : "waiting",
             address,
+            payments: address.payments,
             notice: null,
             message: null,
             retryAtMs: null,
@@ -205,6 +213,7 @@ export function useOnchainDeposit(input: {
     (quoteRecordId: string, result: BrowserOnchainMintResult) => {
       if (currentQuote.current !== quoteRecordId) return;
       setNowMs(clock.now());
+      retryDelay.current = ONCHAIN_DEPOSIT_POLL_INTERVAL_MS;
       switch (result.kind) {
         case "refused":
           setSession((previous) =>
@@ -222,8 +231,14 @@ export function useOnchainDeposit(input: {
         if (previous === null) return null;
         const notice = outcomeNotice(result.outcome);
         return result.outcome.kind === "unknown-at-mint"
-          ? { ...previous, status: "unknown-at-mint", notice: null, retryAtMs: null }
-          : { ...previous, notice, retryAtMs: null };
+          ? {
+              ...previous,
+              status: "unknown-at-mint",
+              payments: undefined,
+              notice: null,
+              retryAtMs: null,
+            }
+          : { ...previous, payments: result.outcome.payments, notice, retryAtMs: null };
       });
     },
     [clock],
@@ -270,8 +285,15 @@ export function useOnchainDeposit(input: {
   const retryAtMs = session?.retryAtMs ?? null;
   useEffect(() => {
     if (!readsQuote || quoteRecordId === null || polling.current) return;
-    const delay = Math.max(ONCHAIN_DEPOSIT_POLL_INTERVAL_MS, (retryAtMs ?? 0) - clock.now());
-    const handle = clock.setTimeout(() => {
+    let handle: unknown;
+    const schedule = () => {
+      if (handle !== undefined) clock.clearTimeout(handle);
+      if (document.visibilityState === "hidden" || polling.current) return;
+      const delay = Math.max(retryDelay.current, (retryAtMs ?? 0) - clock.now());
+      handle = clock.setTimeout(poll, delay);
+    };
+    const poll = () => {
+      if (document.visibilityState === "hidden") return;
       polling.current = true;
       controller
         .mint(quoteRecordId)
@@ -279,6 +301,7 @@ export function useOnchainDeposit(input: {
           (result) => applyMintResult(quoteRecordId, result),
           () => {
             if (currentQuote.current !== quoteRecordId) return;
+            retryDelay.current = Math.min(60_000, retryDelay.current * 2);
             setNowMs(clock.now());
             setSession((previous) =>
               previous === null ? null : { ...previous, notice: "retrying" },
@@ -289,8 +312,13 @@ export function useOnchainDeposit(input: {
           polling.current = false;
           setPollTick((tick) => tick + 1);
         });
-    }, delay);
-    return () => clock.clearTimeout(handle);
+    };
+    schedule();
+    document.addEventListener("visibilitychange", schedule);
+    return () => {
+      document.removeEventListener("visibilitychange", schedule);
+      if (handle !== undefined) clock.clearTimeout(handle);
+    };
   }, [applyMintResult, clock, controller, pollTick, quoteRecordId, readsQuote, retryAtMs]);
 
   // Hide the address at its expiry.
@@ -313,18 +341,22 @@ export function useOnchainDeposit(input: {
   if (mintUrl === null || available === null) return null;
   // Do not flash a payable address before the first read of a resumed quote.
   const visible = session?.mintUrl === mintUrl && (!quoteRecordId || progress) ? session : null;
+  const issuing = progress && progress.amountPaid !== progress.amountIssued;
   return {
     method: activeMethod,
+    payments: visible?.payments,
     onMethodChange: setMethod,
     creditedMsat: visible && !complete ? credited : 0,
     minimumSat: available.limits.minSat,
     confirmations: available.confirmations,
     status: visible?.status ?? "opening",
     address:
-      visible?.status === "waiting" && credited === 0 ? (visible.address?.address ?? null) : null,
+      visible?.status === "waiting" && credited === 0 && !issuing
+        ? (visible.address?.address ?? null)
+        : null,
     expiresAtMs: visible?.status === "waiting" ? expiresAtMs : null,
     nowMs,
-    notice: visible?.notice ?? (credited > 0 && !complete ? "pending" : null),
+    notice: visible?.notice ?? ((issuing || credited > 0) && !complete ? "pending" : null),
     message: visible?.message ?? null,
     onNewAddress: () => openAddress(mintUrl),
   };

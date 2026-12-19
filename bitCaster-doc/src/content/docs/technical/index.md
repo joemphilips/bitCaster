@@ -543,7 +543,13 @@ Save `quoteRecordId` and `quoteId`. Send bitcoin to the address before `expiryUn
 See [on-chain payments](/technical/reference/payments/#on-chain-payments) for confirmation and credit.
 
 Keep the daemon running to check the quote.
-`show` reads the local record by `quoteRecordId`. It does not contact the mint.
+`show` reads the local record by `quoteRecordId`.
+Then it asks the configured mint for the quote one time, with a limit of 5 seconds.
+If the mint reports detected outputs, `show` adds `payments`.
+Each entry has `outpoint`, `amountMsat`, `confirmations` (0 = not confirmed yet) and `eligible`.
+`payments` is for display only.
+It is absent when the read fails or the mint reports no payments.
+Without `--json`, `show` also writes one line for each payment to stderr.
 `amountPaid` and `amountIssued` are in msat. A `status` of `issued` means that
 the mint issued ecash for the full recorded payment.
 `pending` means that the deposit is incomplete. An unpaid quote can show

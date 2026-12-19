@@ -29,6 +29,7 @@ import {
   isMintRefusal,
   mintOnchainDeposit,
   openOnchainDeposit,
+  type OnchainPayment,
   type OnchainDepositContext,
   type OnchainDepositMintOutcome,
   type OnchainDepositMintPreparation,
@@ -96,6 +97,7 @@ export interface OnchainDepositReference {
 }
 
 export interface BrowserOnchainDepositAddress extends OnchainDepositReference {
+  readonly payments?: readonly OnchainPayment[];
   readonly quoteId: string;
   readonly address: string;
   readonly expiryUnixSeconds: number | null;
@@ -275,7 +277,11 @@ export async function openBrowserOnchainDeposit(
     const deposit = await depositContext(runtime, mintUrl);
     // The SDK reuses only a quote of this mint.
     const rows = await listQuoteRows(runtime.context);
+    let payments: readonly OnchainPayment[] | undefined;
     const quote = await openOnchainDeposit({
+      onPayments: (detected) => {
+        payments = detected;
+      },
       seed: runtime.context.seed,
       nowUnixSeconds: Math.floor(runtime.now() / 1_000),
       quotes: rows.map((row) => row.quote),
@@ -289,6 +295,7 @@ export async function openBrowserOnchainDeposit(
     }
     requireStoredProfile(runtime);
     return {
+      payments,
       issuedAtOpen: stored.amountIssued,
       quoteRecordId: stored.quoteRecordId,
       quoteId: stored.quoteId,

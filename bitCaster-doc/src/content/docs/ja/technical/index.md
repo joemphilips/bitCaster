@@ -547,7 +547,13 @@ bitcaster wallet onchain show <quoteRecordId>
 承認と残高への反映については[オンチェーンでの入出金](/ja/technical/reference/payments/#オンチェーンでの入出金)を参照してください。
 
 見積もりの状態を確認するため、デーモンを起動したままにしてください。
-`show` は `quoteRecordId` でローカルの記録を読みます。ミントには問い合わせません。
+`show` は `quoteRecordId` でローカルの記録を読みます。
+その後、設定したミントに見積もりを 1 回だけ問い合わせます（上限 5 秒）。
+ミントが検出した出力を報告すると `payments` を追加します。
+各項目には `outpoint`、`amountMsat`、`confirmations`（0 は未承認）、`eligible` があります。
+`payments` は表示専用です。
+問い合わせに失敗した場合や、ミントが報告しない場合は含まれません。
+`--json` を指定しない場合は、送金ごとに 1 行を標準エラー出力に書きます。
 `amountPaid` と `amountIssued` の単位は msat です。`status` が `issued` なら、
 ミントは記録済みの支払いの全額に対して ecash を発行済みです。
 `pending` は入金が未完了であることを示します。未払いの見積もりは `unpaid` または `expired` になります。

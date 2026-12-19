@@ -28,7 +28,7 @@ const MINT = {
 };
 const START_MS = 1_800_000_000_000;
 const HOUR_MS = 60 * 60 * 1_000;
-const POLL_MS = 30_000;
+const POLL_MS = 5_000;
 const SETTINGS: BrowserOnchainDepositSettings = {
   limits: { state: "enabled", minSat: 1_000, maxSat: null },
   confirmations: 3,
@@ -119,7 +119,7 @@ describe("on-chain deposit view", () => {
     expect(screen.getByRole("button", { name: "Copy to Clipboard" })).toBeInTheDocument();
   });
 
-  it("reads the quote every 30 seconds and reports the minted amount", async () => {
+  it("reads the quote every 5 seconds and reports the minted amount", async () => {
     const h = harness();
     await h.showAddress();
 
@@ -137,6 +137,103 @@ describe("on-chain deposit view", () => {
     await saveQuote("3000");
     expect(await screen.findByText("3 sats")).toBeVisible();
     expect(h.onMinted).toHaveBeenCalledWith(3_000);
+  });
+
+  it("pauses when hidden, never overlaps reads and stops when closed", async () => {
+    const h = harness();
+    await h.showAddress();
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    const change = (state: DocumentVisibilityState) => {
+      visibility.mockReturnValue(state);
+      fireEvent(document, new Event("visibilitychange"));
+    };
+    change("hidden");
+    await h.advance(3 * POLL_MS);
+    expect(h.calls.mint).toHaveLength(0);
+    change("visible");
+    await h.advance(POLL_MS);
+    change("hidden");
+    change("visible");
+    await h.advance(3 * POLL_MS);
+    expect(h.calls.mint).toHaveLength(1);
+    await h.resolveMint(outcome("settled", "0"));
+    cleanup();
+    await h.advance(3 * POLL_MS);
+    expect(h.calls.mint).toHaveLength(1);
+  });
+
+  it("shows each payment and removes evicted payments without credit", async () => {
+    const h = harness({ settings: { ...SETTINGS, confirmations: 6 } });
+    const payment = {
+      outpoint: "a".repeat(64) + ":0",
+      amountMsat: 20_000_000,
+      confirmations: 0,
+      eligible: true,
+    };
+    await h.showAddress({ ...ADDRESS, payments: [payment] });
+    expect(
+      screen.getByText("Payment detected: 20,000 sats · waiting for the first confirmation"),
+    ).toBeVisible();
+    expect(screen.queryByText("Waiting for payment...")).toBeNull();
+    await h.advance(POLL_MS);
+    const { outcome: result } = outcome("settled", "0");
+    await h.resolveMint({
+      kind: "outcome",
+      outcome: {
+        ...result,
+        payments: [
+          { ...payment, confirmations: 2 },
+          { ...payment, outpoint: "b".repeat(64) + ":1", amountMsat: 500_000, eligible: false },
+        ],
+      },
+    });
+    expect(screen.getByText("Payment detected: 20,000 sats · 2 of 6 confirmations")).toBeVisible();
+    expect(screen.getByText(/Payment detected: 500 sats/)).toBeVisible();
+    expect(screen.getByText(/Below the minimum/)).toHaveTextContent("will not be credited");
+    await act(async () => {
+      await i18n.changeLanguage("ja");
+    });
+    expect(screen.getByText(/承認 2\/6/)).toBeVisible();
+    expect(screen.getByText(/最低金額未満/)).toBeVisible();
+    await h.advance(POLL_MS);
+    await h.resolveMint(outcome("settled", "0"));
+    expect(screen.queryByText(/送金を検出/)).toBeNull();
+    expect(h.onMinted).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { eligible: false, required: 3, expected: "4 confirmations" },
+    { eligible: true, required: 3, expected: "3 of 3 confirmations" },
+    { eligible: true, required: null, expected: "4 confirmations" },
+  ])(
+    "shows $expected when eligible=$eligible and target=$required",
+    async ({ eligible, required, expected }) => {
+      const h = harness({ settings: { ...SETTINGS, confirmations: required } });
+      const payment = {
+        outpoint: "a".repeat(64) + ":0",
+        amountMsat: eligible ? 20_000_000 : 500_000,
+        confirmations: 4,
+        eligible,
+      };
+      await h.showAddress({ ...ADDRESS, payments: [payment] });
+      expect(screen.getByText(/Payment detected:/).textContent).toBe(
+        `Payment detected: ${eligible ? "20,000" : "500"} sats · ${expected}`,
+      );
+    },
+  );
+
+  it("offers a new address while a paid amount waits for issuance", async () => {
+    const h = harness();
+    await h.showAddress();
+    await saveQuote("0", "5000", true);
+    expect(screen.queryByTestId("onchain-address")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Payment received, adding to your balance",
+    );
+    await saveQuote("3000", "5000");
+    fireEvent.click(screen.getByRole("button", { name: "New address" }));
+    expect(h.calls.open).toHaveLength(2);
+    expect(h.onMinted).not.toHaveBeenCalled();
   });
 
   it("waits for both parts and reports only the increase since opening", async () => {
@@ -165,7 +262,7 @@ describe("on-chain deposit view", () => {
       screen.getByText(
         kind === "blocked"
           ? "The mint does not accept this amount now."
-          : "Adding the deposit. The wallet tries again.",
+          : "Payment received, adding to your balance",
       ),
     ).toBeVisible();
     expect(h.onMinted).not.toHaveBeenCalled();
@@ -183,7 +280,7 @@ describe("on-chain deposit view", () => {
     await h.advance(POLL_MS);
     await h.resolveMint(outcome("pending", "0"));
     expect(screen.getByRole("status")).toHaveTextContent(
-      "Adding the deposit. The wallet tries again.",
+      "Payment received, adding to your balance",
     );
 
     await h.advance(POLL_MS);
@@ -202,8 +299,13 @@ describe("on-chain deposit view", () => {
       "Cannot reach the mint to check the payment. Retrying…",
     );
     expect(screen.getByTestId("onchain-address")).toBeInTheDocument();
-    await h.advance(POLL_MS);
+    await h.advance(2 * POLL_MS - 1);
+    expect(h.calls.mint).toHaveLength(3);
+    await h.advance(1);
     expect(h.calls.mint).toHaveLength(4);
+    await h.resolveMint(outcome("settled", "0"));
+    await h.advance(POLL_MS);
+    expect(h.calls.mint).toHaveLength(5);
   });
 
   it("hides the address at expiry and keeps reading the quote", async () => {

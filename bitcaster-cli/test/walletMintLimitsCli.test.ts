@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { after, before, test } from 'node:test'
+import { deriveDurableOnchainMintQuoteRecordId } from '@bitcaster-market/client-sdk/durableOnchainMintQuote'
 import { bootstrapFreshDaemonProfile } from '../../bitcaster-daemon/src/profileBootstrap.ts'
 
 const execFileAsync = promisify(execFile)
@@ -41,7 +42,7 @@ after(async () => {
 
 /**
  * Serve the CLI's daemon RPC with the daemon's own dispatcher and limit check.
- * Only the mint is fake: it serves its info and must receive no quote request.
+ * The fake mint serves its info and the display read for one on-chain quote.
  * `payResult` replaces the payment operations with the result of one payment.
  */
 function preload(payResult?: unknown): string {
@@ -86,9 +87,17 @@ function preload(payResult?: unknown): string {
       readMintInfo,
     })
     globalThis.fetch = async (url, init) => {
+      if (url === 'https://mint.example/v1/mint/quote/onchain/q11') {
+        assert.equal(init.redirect, 'error')
+        if (!payResult) throw new Error('offline')
+        return Response.json({quote:'q11',unit:'msat',amount_paid:99000,payments:payResult?.payments})
+      }
       assert.equal(url, 'http://daemon.test/rpc')
       const response = await dispatch(JSON.parse(init.body), {
-        nativeLightningOps:{...nativeLightningOps,onchain:{deposit:async amountSat=>({amountSat,quoteId:'q11'})}},
+        nativeLightningOps:{...nativeLightningOps,onchain:{
+          deposit:async amountSat=>({amountSat,quoteId:'q11'}),
+          show:async quoteRecordId=>({quoteRecordId,quoteId:'q11',amountPaid:'0',status:'unpaid'}),
+        }},
         nativeWalletPaymentOps,
         isCustodyReady: () => true,
       })
@@ -209,6 +218,51 @@ test('wallet pay execute reports a reached mint payment limit with its code', as
 test('prints the on-chain quote ID and sat amount', async () => {
   const result = await run(['wallet', 'onchain', 'deposit', '--amount', '23'])
   assert.deepEqual(JSON.parse(result.stdout).result, { amountSat: 23, quoteId: 'q11' })
+})
+
+test('onchain show adds detected payments to the saved status and prints a text warning', async () => {
+  const id = deriveDurableOnchainMintQuoteRecordId({
+    mintUrl: MINT,
+    unit: 'msat',
+    paymentMethod: 'onchain',
+    quoteId: 'q11',
+  })
+  const payments = [
+    { outpoint: 'a'.repeat(64) + ':0', amount: 30000000, confirmations: 0, eligible: true },
+    { outpoint: 'b'.repeat(64) + ':1', amount: 5000000, confirmations: 2, eligible: false },
+  ]
+  const args = ['wallet', 'onchain', 'show', id]
+  for (const json of [false, true]) {
+    const result = await run(json ? ['--json', ...args] : args, { payments })
+    assert.equal(result.code, 0, result.stderr)
+    const status = JSON.parse(result.stdout).result
+    assert.equal(status.amountPaid, '0')
+    assert.deepEqual(
+      status.payments,
+      payments.map(({ amount, ...fields }) => ({ ...fields, amountMsat: amount })),
+    )
+    if (json) assert.equal(result.stderr, '')
+    else {
+      assert.match(result.stderr, /a{64}:0 · 30,000 sats · 0 confirmations/)
+      assert.match(
+        result.stderr,
+        /b{64}:1 · 5,000 sats · 2 confirmations · below minimum, no credit/,
+      )
+    }
+  }
+  const empty = await run(args, { payments: [] })
+  assert.equal(JSON.parse(empty.stdout).result.payments, undefined)
+  assert.equal(empty.stderr, '')
+  const offline = await run(args)
+  assert.equal(offline.code, 0)
+  assert.deepEqual(JSON.parse(offline.stdout).result, {
+    quoteRecordId: id,
+    quoteId: 'q11',
+    amountPaid: '0',
+    status: 'unpaid',
+  })
+  const mismatch = await run([...args.slice(0, -1), 'c'.repeat(64)], { payments })
+  assert.equal(JSON.parse(mismatch.stdout).result.payments, undefined)
 })
 
 test('withdraw previews the fee and returns the pending payment with its outpoint', async (t) => {

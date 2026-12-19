@@ -871,6 +871,10 @@
     "invoiceStatusRetrying": "支払いを確認するためにミントに接続できません。再試行しています…",
     "onchainNotSupported": "オンチェーン送金には対応していません。Lightningインボイスまたはアドレスを使用してください。",
     "onchainDeposit": {
+      "detected": "送金を検出：{{amount}}",
+      "firstConfirmation": "最初の承認待ち",
+      "depth": "承認 {{depth}}/{{required}}",
+      "belowMinimum": "最低金額未満のため、この送金は入金に反映されません。",
       "credited": "入金反映済み：{{amount}}",
       "method": "オンチェーン",
       "minimum": "1回に{{amount}}以上を送金してください。最低金額に満たない送金は入金に反映されません。",
@@ -882,7 +886,7 @@
       "unknownAtMint": "ミントはこのアドレスを認識していません。",
       "newAddress": "新しいアドレス",
       "tryAgain": "もう一度試す",
-      "pending": "入金を反映しています。ウォレットが再試行します。",
+      "pending": "入金を受け付けました。残高に反映しています。",
       "blocked": "ミントは現在この金額を受け付けていません。",
       "refused": "ミントが入金を拒否しました。ウォレットが後で再試行します。"
     },

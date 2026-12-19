@@ -878,6 +878,10 @@
     "invoiceStatusRetrying": "Cannot reach the mint to check the payment. Retrying…",
     "onchainNotSupported": "On-chain payments are not supported. Use a Lightning invoice or address.",
     "onchainDeposit": {
+      "detected": "Payment detected: {{amount}}",
+      "firstConfirmation": "waiting for the first confirmation",
+      "depth": "{{depth}} of {{required}} confirmations",
+      "belowMinimum": "Below the minimum. This payment will not be credited.",
       "credited": "Credited so far: {{amount}}",
       "method": "On-chain",
       "minimum": "Send at least {{amount}} in one payment. Smaller payments are not credited.",
@@ -890,7 +894,7 @@
       "unknownAtMint": "The mint does not know this address.",
       "newAddress": "New address",
       "tryAgain": "Try again",
-      "pending": "Adding the deposit. The wallet tries again.",
+      "pending": "Payment received, adding to your balance",
       "blocked": "The mint does not accept this amount now.",
       "refused": "The mint refused the deposit. The wallet tries again later."
     },

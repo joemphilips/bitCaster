@@ -13,8 +13,15 @@ const MINUTE_MS = 60 * 1_000;
 export function DepositOnchain({ onchain }: { onchain: OnchainDepositView }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
-  const { address, status } = onchain;
+  const { address, status, payments } = onchain;
   const stopped = stoppedMessage(onchain, t);
+
+  const confirmationText = (count: number, eligible: boolean) => {
+    const required = onchain.confirmations;
+    if (!eligible || required === null) return t("deposit.onchainDeposit.confirmations", { count });
+    if (count === 0) return t("deposit.onchainDeposit.firstConfirmation");
+    return t("deposit.onchainDeposit.depth", { depth: Math.min(count, required), required });
+  };
 
   const handleCopy = async (value: string) => {
     await navigator.clipboard.writeText(value);
@@ -84,24 +91,42 @@ export function DepositOnchain({ onchain }: { onchain: OnchainDepositView }) {
               <span key={fact}>{fact}</span>
             ))}
           </div>
-          <div className="mt-4 flex items-center gap-2 text-sm text-amber-400">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            <span>{t("deposit.waitingForPayment")}</span>
-          </div>
+          {!payments?.length && (
+            <div className="mt-4 flex items-center gap-2 text-sm text-amber-400">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              <span>{t("deposit.waitingForPayment")}</span>
+            </div>
+          )}
         </>
       )}
 
-      {stopped !== null && (
-        <div className="my-12 flex flex-col items-center gap-3 text-center">
-          {status === "recovery" || status === "contention" ? (
-            <p role="status" className="text-sm text-slate-200">
-              {stopped}
-            </p>
-          ) : (
-            <p role="alert" className="text-sm text-red-300">
-              {stopped}
+      {payments?.map(({ outpoint, amountMsat, confirmations, eligible }) => (
+        <div key={outpoint} className="mt-3 text-center text-sm">
+          <p>
+            {t("deposit.onchainDeposit.detected", { amount: formatAmount(amountMsat, "sat") })}
+            {" · "}
+            {confirmationText(confirmations, eligible)}
+          </p>
+          {!eligible && (
+            <p role="alert" className="text-amber-300">
+              {t("deposit.onchainDeposit.belowMinimum")}
             </p>
           )}
+        </div>
+      ))}
+
+      {address === null && status !== "opening" && (
+        <div className="my-12 flex flex-col items-center gap-3 text-center">
+          {stopped !== null &&
+            (status === "recovery" || status === "contention" ? (
+              <p role="status" className="text-sm text-slate-200">
+                {stopped}
+              </p>
+            ) : (
+              <p role="alert" className="text-sm text-red-300">
+                {stopped}
+              </p>
+            ))}
           <button
             type="button"
             onClick={onchain.onNewAddress}
