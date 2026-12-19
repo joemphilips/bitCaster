@@ -7,6 +7,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import type {
+  CreationStep,
   WizardDraft,
   WizardStep,
   WizardStepBasicInfo,
@@ -368,7 +369,8 @@ export function useMarketCreationState() {
   // A rejected file never becomes the selection. Its error does not block the draft.
   const [thumbnailRejected, setThumbnailRejected] = useState(false);
   const thumbnailRejectionNotice = thumbnailRejected ? t("marketCreation.imageNotAdded") : null;
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [creationStep, setCreationStep] = useState<CreationStep>();
+  const isSubmitting = creationStep !== undefined;
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [retainedRecord, setRetainedRecord] = useState<MarketCreationRecord | null>(null);
   const [savedOwner, setSavedOwner] = useState<{
@@ -813,7 +815,13 @@ export function useMarketCreationState() {
   const submitMarket = useCallback(
     async (options: { registrationFeeConfirmed: boolean; resume?: boolean }) => {
       if (isSubmitting) return;
-      setIsSubmitting(true);
+      setCreationStep(
+        options.resume && currentRetainedRecord
+          ? currentRetainedRecord.mintConfirmed
+            ? "engine"
+            : "fee"
+          : "sign",
+      );
       setSubmitError(null);
       const draft = useMarketDraftStore.getState().draft;
       let session: ReturnType<typeof browserMarketCreationSession> | undefined;
@@ -916,8 +924,11 @@ export function useMarketCreationState() {
         }
         setRetainedRecord(record);
         const savedPointer = { creationId: record.creationId, binding: session.binding };
-        const result = await completeBrowserMarketCreation(session, record, () =>
-          retainCreationPointer(savedPointer),
+        const result = await completeBrowserMarketCreation(
+          session,
+          record,
+          () => retainCreationPointer(savedPointer),
+          setCreationStep,
         );
         switch (result.status) {
           case "payment-pending":
@@ -1027,10 +1038,19 @@ export function useMarketCreationState() {
                   : "Failed to create market"),
           );
       } finally {
-        setIsSubmitting(false);
+        setCreationStep(undefined);
       }
     },
-    [thumbnailPending, thumbnailError, isSubmitting, nostrSignerMode, relays, completeCreation, t],
+    [
+      currentRetainedRecord,
+      thumbnailPending,
+      thumbnailError,
+      isSubmitting,
+      nostrSignerMode,
+      relays,
+      completeCreation,
+      t,
+    ],
   );
 
   const onCreateMarket = useCallback(async () => {
@@ -1105,23 +1125,12 @@ export function useMarketCreationState() {
     await submitMarket({ registrationFeeConfirmed: false });
   }, [submitMarket]);
 
-  // Available category tags (could be fetched from an API in the future)
-  const categoryTags = [
-    "politics",
-    "sports",
-    "crypto",
-    "tech",
-    "entertainment",
-    "science",
-    "finance",
-  ];
-
   return {
     draft: draft.stepBasicInfo
       ? { ...draft, stepBasicInfo: { ...draft.stepBasicInfo, imageFile: thumbnailPreview } }
       : draft,
     hasSavedDraft,
-    categoryTags,
+    creationStep,
     thumbnailFile,
     thumbnailPending,
     thumbnailError,

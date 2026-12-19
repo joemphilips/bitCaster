@@ -917,6 +917,26 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/api/v1/market-tags': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * List tags by descending market count
+     * @description Counts each listed open market once per canonical tag. Ties sort by tag in ordinal order. The list can be up to 60 seconds old.
+     */
+    get: operations['getMarketTags']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/v1/markets/query': {
     parameters: {
       query?: never
@@ -2223,10 +2243,14 @@ export interface components {
       outcomeType?: 'yesno' | 'categorical' | 'numeric'
       /** @description Required immutable product base asset. Must be exact `sat`. */
       baseAsset: components['schemas']['BaseAsset']
-      /** @description Optional category tags for the market. */
+      /** @description For new creations, trim, apply NFKC, lowercase invariantly, apply NFKC again and collapse whitespace runs to one space. Use 1 to 32 Unicode code points per tag. Exclude controls, noncharacters and lone surrogates. Merge duplicates and use at most five tags. Replay signed values unchanged. Registration indexes the first five distinct valid tags and skips invalid tags. */
       categoryTags?: string[]
       /** @description Hex-encoded DLC oracle announcement TLV registered with the mint for this condition. The engine persists its oracle pubkey, DLC event id, and maturity time so direct oracle attestations can close the market. */
       oracleAnnouncementHex?: string | null
+    }
+    MarketTagCount: {
+      tag: string
+      marketCount: number
     }
     CreateMarketResponse: {
       /** @description The condition ID this market was registered for. */
@@ -5212,10 +5236,62 @@ export interface operations {
       }
     }
   }
+  getMarketTags: {
+    parameters: {
+      query?: {
+        /** @description Match the start of a tag after tag normalization. */
+        prefix?: string
+        limit?: number
+      }
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Matching tags */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['MarketTagCount'][]
+        }
+      }
+      /** @description Invalid limit or prefix */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Too many requests */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Catalogue unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Catalogue request timed out */
+      504: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
   queryMarkets: {
     parameters: {
       query?: {
-        /** @description Repeatable category tag filter (e.g. `?tag=politics&tag=tech`). A market matches when at least one of its category tags matches at least one supplied tag (OR semantics across the supplied tags). */
+        /** @description Repeatable tag filter (e.g. `?tag=politics&tag=tech`). The server normalizes both sides. Invalid query tags return 400. A market matches when at least one of its category tags matches at least one supplied tag (OR semantics across the supplied tags). */
         tag?: string[]
         /** @description State filter against the matching engine's lifecycle state. Default is `Open`. Use `All` to include both Open and Closed markets in a single response. The match is case-insensitive on the wire (`open` works the same as `Open`). */
         state?: 'Open' | 'Closed' | 'All'

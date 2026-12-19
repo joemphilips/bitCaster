@@ -14,6 +14,8 @@ export interface WizardStepGetStarted {
 // Basic Info Types (Step 2)
 // =============================================================================
 
+export type CreationStep = "sign" | "fee" | "announcement" | "mint" | "engine";
+
 export interface WizardStepBasicInfo {
   imageFile: string | null;
   title: string;
@@ -95,8 +97,7 @@ export interface MarketCreationWizardProps {
   /** Current wizard draft state */
   draft: WizardDraft;
 
-  /** Available category tags for basic info */
-  categoryTags: string[];
+  creationStep?: CreationStep;
 
   /** Whether market creation is in progress */
   isSubmitting: boolean;

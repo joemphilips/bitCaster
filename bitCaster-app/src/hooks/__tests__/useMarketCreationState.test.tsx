@@ -858,9 +858,23 @@ describe("durable browser market creation", () => {
     expect(retained.thumbnail?.filename).toBe("original.png");
     const reloaded = await coldReloadCreation();
     expect(reloaded.current.submitError).toBe(i18n.t("marketCreation.creationImageMismatch"));
-    mockFetchMarketRegistrationForRecovery.mockResolvedValue(registrationMarket());
+    let finish!: () => void;
+    const lookup = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    mockFetchMarketRegistrationForRecovery.mockImplementationOnce(async () => {
+      await lookup;
+      return registrationMarket();
+    });
+    let resume!: Promise<void>;
+    act(() => {
+      resume = reloaded.current.onResumeCreation();
+    });
+    await waitFor(() => expect(mockFetchMarketRegistrationForRecovery).toHaveBeenCalledTimes(2));
+    expect(reloaded.current.creationStep).toBe("engine");
     await act(async () => {
-      await reloaded.current.onResumeCreation();
+      finish();
+      await resume;
     });
     expect(reloaded.current.createdMarketConditionId).toBeNull();
     expect(mockCreateMarket).toHaveBeenCalledTimes(1);

@@ -950,6 +950,15 @@ export class BitcasterEngineClient {
     }
   }
 
+  async getMarketTags(
+    prefix?: string,
+    signal?: AbortSignal,
+  ): Promise<components['schemas']['MarketTagCount'][]> {
+    const query = prefix ? '?' + new URLSearchParams({ prefix }) : ''
+    const response = await this.request('/api/v1/market-tags' + query, { signal })
+    return response.json()
+  }
+
   async queryMarkets(
     params: QueryMarketsParams = {},
     signal?: AbortSignal,

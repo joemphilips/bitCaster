@@ -6,6 +6,11 @@ import { MarketsPage } from "../MarketsPage";
 const latest = "/errors/market-latest-trades-unavailable";
 const catalogue = "/errors/market-catalogue-unavailable";
 const request = vi.fn<typeof fetch>();
+// The page also loads the tag chips. Only catalogue requests reach `request`.
+const fetchByRoute: typeof fetch = (input, init) =>
+  String(input).includes("/api/v1/market-tags")
+    ? Promise.resolve(Response.json([]))
+    : request(input, init);
 
 function refused(type: string, retryAfter?: string) {
   return Response.json(
@@ -46,7 +51,8 @@ async function advance(ms: number) {
 describe("market catalogue retries", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    vi.stubGlobal("fetch", request.mockReset());
+    request.mockReset();
+    vi.stubGlobal("fetch", fetchByRoute);
   });
 
   afterEach(() => {

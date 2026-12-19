@@ -14,6 +14,7 @@ import {
   type NormalizedMarketCreationInput,
   type MarketThumbnailBytes,
 } from "@bitcaster/client-sdk";
+import type { CreationStep } from "@/types/market-creation";
 import { assertNewMarketCreationInput } from "@bitcaster/client-sdk/marketCreationLimits";
 import { assertOracleBackupLifecycleCapacity } from "@bitcaster/client-sdk/oracleBackupCapacity";
 import { captureBrowserMintPersistenceContext } from "./cashu";
@@ -310,9 +311,11 @@ export async function completeBrowserMarketCreation(
   preparation: MarketCreationPreparation,
   /** Writes the draft pointer of this creation again. It throws when the write fails. */
   retainPointer: () => void,
+  onStep?: (step: CreationStep) => void,
 ) {
   session.requireBinding();
   const retained = await session.store.read(preparation.creationId);
+  onStep?.(retained?.mintConfirmed ? "engine" : "fee");
   if (!retained?.mintConfirmed) {
     await preflightBrowserOracleCreation(preparation);
     session.requireBinding();
@@ -348,11 +351,13 @@ export async function completeBrowserMarketCreation(
         }
       },
       async confirmFee(record) {
+        onStep?.("engine");
         session.requireBinding();
         await confirmConditionRegistrationFee(feeInput(record));
         session.requireBinding();
       },
       async publishAnnouncement(record) {
+        onStep?.("announcement");
         session.requireBinding();
         try {
           // The transport bounds connection and acknowledgement. It requires one accepting relay.
@@ -377,6 +382,7 @@ export async function completeBrowserMarketCreation(
         return observed;
       },
       async registerMint(record) {
+        onStep?.("mint");
         session.requireBinding();
         if (fee === null) throw new Error("Registration fee preparation is missing.");
         // Another tab can discard an unpaid creation until the fee transfer row

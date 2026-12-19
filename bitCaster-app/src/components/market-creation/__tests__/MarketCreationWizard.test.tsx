@@ -67,7 +67,6 @@ function makeProps(outcomeType: "yesno" | "categorical"): MarketCreationWizardPr
   return {
     draft: makeDraft(outcomeType),
     hasSavedDraft: false,
-    categoryTags: [],
     isSubmitting: false,
     submitError: null,
     registrationFeePrompt: null,
@@ -281,6 +280,21 @@ describe("MarketCreationWizard outcome-step rendering", () => {
       screen.queryByRole("link", { name: i18n.t("marketCreation.registerNsecDirectly") }),
     ).not.toBeInTheDocument();
   });
+
+  it.each(["sign", "fee", "announcement", "mint", "engine"] as const)(
+    "shows creation progress at %s",
+    (step) => {
+      render(<MarketCreationWizard {...makeProps("yesno")} isSubmitting creationStep={step} />);
+      const items = screen.getAllByRole("listitem");
+      expect(items).toHaveLength(5);
+      const current = items.findIndex((item) => item.getAttribute("aria-current") === "step");
+      expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", String(current + 1));
+      expect(items[current]).toHaveTextContent(i18n.t(`marketCreation.progress.${step}`));
+      expect(screen.queryAllByLabelText(i18n.t("marketCreation.completedStep"))).toHaveLength(
+        current,
+      );
+    },
+  );
 
   it("shows progress instead of recovery while the saved creation is loading", () => {
     render(

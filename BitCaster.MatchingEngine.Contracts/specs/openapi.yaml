@@ -2108,6 +2108,47 @@ paths:
               schema:
                 $ref: '#/components/schemas/CreatorMarketsResponse'
 
+  /api/v1/market-tags:
+    get:
+      operationId: getMarketTags
+      summary: List tags by descending market count
+      description: >
+        Counts each listed open market once per canonical tag. Ties sort by tag in ordinal order.
+        The list can be up to 60 seconds old.
+      security:
+        - {}
+        - nip98: []
+      parameters:
+        - name: prefix
+          in: query
+          description: Match the start of a tag after tag normalization.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        '200':
+          description: Matching tags
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MarketTagCount'
+        '400':
+          description: Invalid limit or prefix
+        '429':
+          description: Too many requests
+        '503':
+          description: Catalogue unavailable
+        '504':
+          description: Catalogue request timed out
+
   /api/v1/markets/query:
     get:
       operationId: queryMarkets
@@ -2144,7 +2185,8 @@ paths:
           style: form
           explode: true
           description: >
-            Repeatable category tag filter (e.g. `?tag=politics&tag=tech`).
+            Repeatable tag filter (e.g. `?tag=politics&tag=tech`).
+            The server normalizes both sides. Invalid query tags return 400.
             A market matches when at least one of its category tags matches
             at least one supplied tag (OR semantics across the supplied tags).
         - name: state
@@ -5733,7 +5775,12 @@ components:
           type: array
           items:
             type: string
-          description: Optional category tags for the market.
+          description: >
+            For new creations, trim, apply NFKC, lowercase invariantly, apply NFKC
+            again and collapse whitespace runs to one space. Use 1 to 32 Unicode
+            code points per tag. Exclude controls, noncharacters and lone surrogates.
+            Merge duplicates and use at most five tags. Replay signed values unchanged.
+            Registration indexes the first five distinct valid tags and skips invalid tags.
         oracleAnnouncementHex:
           type: string
           nullable: true
@@ -5742,6 +5789,18 @@ components:
             for this condition. The engine persists its oracle pubkey, DLC
             event id, and maturity time so direct oracle attestations can
             close the market.
+
+    MarketTagCount:
+      type: object
+      required:
+        - tag
+        - marketCount
+      properties:
+        tag:
+          type: string
+        marketCount:
+          type: integer
+          minimum: 1
 
     CreateMarketResponse:
       type: object

@@ -23,19 +23,40 @@ const defaultData: WizardStepBasicInfo = {
   closingDate: "",
 };
 
-const categoryTags = ["politics", "sports", "crypto"];
-
 describe("BasicInfo", () => {
+  it("adds suggestions and normalized chips, merges duplicates and caps tags at five", async () => {
+    const fetchTags = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(Response.json([{ tag: "new york", marketCount: 3 }]));
+    const change = vi.fn();
+    const renderTags = (categoryTags: string[]) => (
+      <BasicInfo data={{ ...defaultData, categoryTags }} onCategoryTagsChange={change} />
+    );
+    const view = render(renderTags(["a", "b", "c"]));
+    const input = screen.getByRole("textbox", { name: "Tags" });
+    fireEvent.change(input, { target: { value: "ＮEW" } });
+    fireEvent.click(await screen.findByRole("button", { name: "new york" }));
+    expect(String(fetchTags.mock.calls.at(-1)?.[0])).toContain("/api/v1/market-tags?prefix=new");
+    fetchTags.mockRestore();
+    expect(change).toHaveBeenCalledWith(["a", "b", "c", "new york"]);
+    view.rerender(renderTags(change.mock.lastCall![0]));
+    fireEvent.change(input, { target: { value: " New  York" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(change.mock.lastCall![0]).toHaveLength(4);
+    fireEvent.change(input, { target: { value: " City  News" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(change.mock.lastCall![0]).toEqual(["a", "b", "c", "new york", "city news"]);
+    view.rerender(renderTags(change.mock.lastCall![0]));
+    expect(input).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Remove tag city news" }));
+    expect(change.mock.lastCall![0]).toEqual(["a", "b", "c", "new york"]);
+  });
+
   it("renders the Japanese title limit and preserves all pasted characters", async () => {
     try {
       await i18n.changeLanguage("ja");
       const title = "界".repeat(101);
-      render(
-        <BasicInfo
-          data={{ ...defaultData, title, closingDate: futureDate() }}
-          categoryTags={categoryTags}
-        />,
-      );
+      render(<BasicInfo data={{ ...defaultData, title, closingDate: futureDate() }} />);
       const input = screen.getByRole("textbox", { name: "タイトル" });
       expect(input).toHaveValue(title);
       expect(screen.getByText("101 / 100 文字")).toBeVisible();
@@ -56,7 +77,7 @@ describe("BasicInfo", () => {
       title: "Future market",
       closingDate: new Date(MAX_MARKET_CREATION_MATURITY_EPOCH * 1000).toISOString(),
     };
-    const view = render(<BasicInfo data={data} categoryTags={categoryTags} />);
+    const view = render(<BasicInfo data={data} />);
     expect(screen.getByRole("button", { name: "Next" })).toBeEnabled();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     view.rerender(
@@ -65,7 +86,6 @@ describe("BasicInfo", () => {
           ...data,
           closingDate: new Date((MAX_MARKET_CREATION_MATURITY_EPOCH + 1) * 1000).toISOString(),
         }}
-        categoryTags={categoryTags}
       />,
     );
     expect(screen.getByRole("button", { name: "Next" })).toBeDisabled();
@@ -74,23 +94,18 @@ describe("BasicInfo", () => {
 
   it("reports incomplete Unicode without confusing it with a character limit", () => {
     render(
-      <BasicInfo
-        data={{ ...defaultData, title: "Question \ud800", closingDate: futureDate() }}
-        categoryTags={categoryTags}
-      />,
+      <BasicInfo data={{ ...defaultData, title: "Question \ud800", closingDate: futureDate() }} />,
     );
     expect(screen.getByRole("alert")).toHaveTextContent("incomplete characters in the title");
     expect(screen.getByRole("button", { name: "Next" })).toBeDisabled();
   });
 
   it("shows a missing title only after blur and clears the error when corrected", () => {
-    const view = render(<BasicInfo data={defaultData} categoryTags={categoryTags} />);
+    const view = render(<BasicInfo data={defaultData} />);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     fireEvent.blur(screen.getByPlaceholderText("Type title..."));
     expect(screen.getByRole("alert")).toHaveTextContent("Enter a market title.");
-    view.rerender(
-      <BasicInfo data={{ ...defaultData, title: "日本語の質問" }} categoryTags={categoryTags} />,
-    );
+    view.rerender(<BasicInfo data={{ ...defaultData, title: "日本語の質問" }} />);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByPlaceholderText("Type title...")).toHaveAttribute("aria-invalid", "false");
   });
@@ -99,7 +114,6 @@ describe("BasicInfo", () => {
     render(
       <BasicInfo
         data={{ ...defaultData, title: "Future market", closingDate: "2200-01-01T00:00" }}
-        categoryTags={categoryTags}
       />,
     );
     expect(screen.getByRole("button", { name: "Next" })).toBeDisabled();
@@ -115,7 +129,7 @@ describe("BasicInfo", () => {
 
   it("shows characters when both title limits tie and preserves an over-limit title", () => {
     const onTitleChange = vi.fn();
-    const props = { categoryTags, onTitleChange };
+    const props = { onTitleChange };
     const data = { ...defaultData, title: "🌦".repeat(100), closingDate: futureDate() };
     const view = render(<BasicInfo {...props} data={data} />);
     expect(screen.getByText("100 / 100 characters")).toBeVisible();
@@ -135,13 +149,7 @@ describe("BasicInfo", () => {
 
   it("sends a dropped image through the same thumbnail callback", () => {
     const onThumbnailUpload = vi.fn();
-    render(
-      <BasicInfo
-        data={defaultData}
-        categoryTags={categoryTags}
-        onThumbnailUpload={onThumbnailUpload}
-      />,
-    );
+    render(<BasicInfo data={defaultData} onThumbnailUpload={onThumbnailUpload} />);
     const file = new File(["synthetic"], "thumbnail.png", { type: "image/png" });
     fireEvent.drop(screen.getByTestId("market-thumbnail-drop"), {
       dataTransfer: { files: [file] },
@@ -153,14 +161,7 @@ describe("BasicInfo", () => {
     "ignores drops while thumbnail input is unavailable: %j",
     (state) => {
       const onThumbnailUpload = vi.fn();
-      render(
-        <BasicInfo
-          data={defaultData}
-          categoryTags={categoryTags}
-          onThumbnailUpload={onThumbnailUpload}
-          {...state}
-        />,
-      );
+      render(<BasicInfo data={defaultData} onThumbnailUpload={onThumbnailUpload} {...state} />);
       fireEvent.drop(screen.getByTestId("market-thumbnail-drop"), {
         dataTransfer: { files: [new File(["synthetic"], "image.png")] },
       });
@@ -169,36 +170,26 @@ describe("BasicInfo", () => {
   );
 
   it("disables Next when title and closing date are empty", () => {
-    render(<BasicInfo data={defaultData} categoryTags={categoryTags} />);
+    render(<BasicInfo data={defaultData} />);
     const nextBtn = screen.getByRole("button", { name: "Next" });
     expect(nextBtn).toBeDisabled();
   });
 
   it("disables Next when title is present but closing date is empty", () => {
-    render(
-      <BasicInfo data={{ ...defaultData, title: "Test Market" }} categoryTags={categoryTags} />,
-    );
+    render(<BasicInfo data={{ ...defaultData, title: "Test Market" }} />);
     const nextBtn = screen.getByRole("button", { name: "Next" });
     expect(nextBtn).toBeDisabled();
   });
 
   it("disables Next when closing date is in the past", () => {
-    render(
-      <BasicInfo
-        data={{ ...defaultData, title: "Test Market", closingDate: pastDate() }}
-        categoryTags={categoryTags}
-      />,
-    );
+    render(<BasicInfo data={{ ...defaultData, title: "Test Market", closingDate: pastDate() }} />);
     const nextBtn = screen.getByRole("button", { name: "Next" });
     expect(nextBtn).toBeDisabled();
   });
 
   it("enables Next when title is present and closing date is in the future", () => {
     render(
-      <BasicInfo
-        data={{ ...defaultData, title: "Test Market", closingDate: futureDate() }}
-        categoryTags={categoryTags}
-      />,
+      <BasicInfo data={{ ...defaultData, title: "Test Market", closingDate: futureDate() }} />,
     );
     expect(screen.getByText("11 / 100 characters")).toBeVisible();
     const nextBtn = screen.getByRole("button", { name: "Next" });
@@ -206,7 +197,7 @@ describe("BasicInfo", () => {
   });
 
   it("renders the End Time picker trigger with placeholder when unset", () => {
-    render(<BasicInfo data={defaultData} categoryTags={categoryTags} />);
+    render(<BasicInfo data={defaultData} />);
     const trigger = screen.getByRole("button", { name: "End Time" });
     expect(trigger).toBeInTheDocument();
     expect(trigger).toHaveTextContent(/select date/i);
@@ -215,9 +206,7 @@ describe("BasicInfo", () => {
   it("calls onTitleChange when title is typed", async () => {
     const user = userEvent.setup();
     const onTitleChange = vi.fn();
-    render(
-      <BasicInfo data={defaultData} categoryTags={categoryTags} onTitleChange={onTitleChange} />,
-    );
+    render(<BasicInfo data={defaultData} onTitleChange={onTitleChange} />);
     const titleInput = screen.getByPlaceholderText("Type title...");
     await user.type(titleInput, "A");
     expect(onTitleChange).toHaveBeenCalledWith("A");
@@ -229,7 +218,6 @@ describe("BasicInfo", () => {
     render(
       <BasicInfo
         data={{ ...defaultData, title: "Test", closingDate: futureDate() }}
-        categoryTags={categoryTags}
         onNext={onNext}
       />,
     );
@@ -243,7 +231,6 @@ describe("thumbnail retention controls", () => {
     const onRemove = vi.fn();
     const props = {
       data: { ...defaultData, title: "Test", closingDate: futureDate() },
-      categoryTags,
       onThumbnailRemove: onRemove,
     };
     const view = render(<BasicInfo {...props} thumbnailPending />);
@@ -261,7 +248,6 @@ describe("thumbnail retention controls", () => {
     render(
       <BasicInfo
         data={{ ...defaultData, title: "Test", closingDate: futureDate() }}
-        categoryTags={categoryTags}
         onThumbnailRemove={vi.fn()}
         thumbnailRejectionNotice={message}
       />,
@@ -283,7 +269,6 @@ describe("thumbnail retention controls", () => {
   it("states the image limit only in an error that describes the upload control", () => {
     const props = {
       data: { ...defaultData, title: "Test", closingDate: futureDate() },
-      categoryTags,
     };
     const view = render(<BasicInfo {...props} />);
     const upload = screen.getByRole("button", { name: "Upload image" });

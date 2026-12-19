@@ -1,5 +1,6 @@
 import {
   normalizeMarketCreationInput,
+  normalizeMarketTags,
   marketCreationMintTags,
   type MarketCreationInput,
   type NormalizedMarketCreationInput,
@@ -113,8 +114,11 @@ export function assertNewMarketCreationInput(
   input: MarketCreationInput,
   policy: MarketCreationTextPolicy = ACTIVE_MARKET_CREATION_TEXT_POLICY,
 ): NormalizedMarketCreationInput {
-  const normalized = normalizeMarketCreationInput(input)
-  const inspection = inspectNewMarketCreationText(input, policy)
+  const normalized = normalizeMarketCreationInput({
+    ...input,
+    categoryTags: normalizeMarketTags(input.categoryTags),
+  })
+  const inspection = inspectNewMarketCreationText(normalized.metadata, policy)
   for (const field of ['title', 'description'] as const) {
     const issue = inspection[field].issue
     if (issue === 'invalid-unicode')
@@ -129,10 +133,10 @@ export function assertNewMarketCreationInput(
     }
   }
   if (inspection.mintTagsIssue === 'invalid-unicode')
-    throw new Error('Market categories contain incomplete Unicode characters.')
+    throw new Error('Market tags contain incomplete Unicode characters.')
   if (inspection.mintTagsIssue)
     throw new Error(
-      `Market title, description and categories exceed ${policy.mintTagsJsonBytes} serialized UTF-8 bytes.`,
+      `Market title, description and tags exceed ${policy.mintTagsJsonBytes} serialized UTF-8 bytes.`,
     )
   return normalized
 }

@@ -3207,7 +3207,8 @@ namespace BitCaster.MatchingEngine.Contracts
         public BaseAsset BaseAsset { get; }
 
         /// <summary>
-        /// Optional category tags for the market.
+        /// For new creations, trim, apply NFKC, lowercase invariantly, apply NFKC again and collapse whitespace runs to one space. Use 1 to 32 Unicode code points per tag. Exclude controls, noncharacters and lone surrogates. Merge duplicates and use at most five tags. Replay signed values unchanged. Registration indexes the first five distinct valid tags and skips invalid tags.
+        /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("categoryTags")]
         public System.Collections.Generic.List<string>? CategoryTags { get; }
@@ -3218,6 +3219,33 @@ namespace BitCaster.MatchingEngine.Contracts
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("oracleAnnouncementHex")]
         public string? OracleAnnouncementHex { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class MarketTagCount
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public MarketTagCount(int @marketCount, string @tag)
+        {
+            this.Tag = @tag;
+            this.MarketCount = @marketCount;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("tag")]
+        public string Tag { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("marketCount")]
+        public int MarketCount { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
 
     }
 

@@ -2329,6 +2329,18 @@ test('P47-3 regression: engine HTTP 500 is surfaced without daemon fallback', as
   }
 })
 
+test('market tags prints public counts for a free-text prefix', async () => {
+  const response = [{ tag: 'new york', marketCount: 3 }]
+  const result = await runCliWithEnv(['market', 'tags', '--prefix', 'new y'], {
+    ...process.env,
+    BITCASTER_TEST_ENGINE_URL: 'https://engine.example',
+    BITCASTER_TEST_FETCH_MODULE: publicEngineGetSequenceModule([
+      { url: 'https://engine.example/api/v1/market-tags?prefix=new+y', response },
+    ]),
+  })
+  assert.deepEqual(JSON.parse(result.stdout), response)
+})
+
 test('market list forwards every repeated OR tag to the direct engine query anonymously', async () => {
   const response = { markets: [], nextCursor: null }
   const result = await runCliWithEnv(
@@ -4640,9 +4652,9 @@ test('P47-6b: market create with named flags sends daemon RPC params', async () 
         '--outcomes',
         'YES,NO,MAYBE',
         '--tag',
-        'weather',
+        '  Ｒain   Storm ',
         '--tag',
-        'test',
+        'rain storm',
         '--thumbnail',
         thumbnail,
         '--trust-engine-url',
@@ -4663,7 +4675,7 @@ test('P47-6b: market create with named flags sends daemon RPC params', async () 
           title: 'Will it rain?',
           description: 'Weather market',
           outcomes: ['YES', 'NO', 'MAYBE'],
-          tags: ['weather', 'test'],
+          tags: ['rain storm'],
           thumbnailPath: thumbnail,
         },
       },
@@ -4718,7 +4730,7 @@ test('market create --creation-id sends canonical native creation params', async
       '--maturity-epoch',
       '1893456000',
       '--tag',
-      'weather',
+      ' ＷEATHER ',
       '--tag',
       'daily',
       '--relay',

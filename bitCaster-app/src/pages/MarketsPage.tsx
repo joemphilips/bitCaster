@@ -4,7 +4,8 @@ import { useTranslation } from "react-i18next";
 import { MarketDiscovery } from "@/components/markets";
 import { getMarkets, filterMarkets } from "@/lib/markets";
 import { DEFAULT_MARKET_SORT, type MarketSort } from "@/hooks/useMarketSort";
-import type { Market, MarketType, VolumeRange, FilterState, CategoryTag } from "@/types/market";
+import { useMarketTags } from "@/hooks/useMarketTags";
+import type { Market, MarketType, VolumeRange, FilterState } from "@/types/market";
 
 export function MarketsPage() {
   const { t } = useTranslation();
@@ -72,22 +73,7 @@ export function MarketsPage() {
     return () => request.current?.abort();
   }, [loadMarkets]);
 
-  const derivedCategoryTags = useMemo<CategoryTag[]>(() => {
-    const counts = new Map<string, number>();
-    for (const m of markets) {
-      for (const tagId of m.categoryTags) {
-        counts.set(tagId, (counts.get(tagId) ?? 0) + 1);
-      }
-    }
-    for (const id of selectedTags) {
-      if (!counts.has(id)) counts.set(id, 0);
-    }
-    return Array.from(counts.entries()).map(([id, count]) => ({
-      id,
-      label: id,
-      marketCount: count,
-    }));
-  }, [markets, selectedTags]);
+  const categoryTags = useMarketTags("");
 
   // Market-type / volume / closing-date filters stay client-side. Search and
   // tag selection are pushed up to the API call, so we strip them from the
@@ -213,7 +199,7 @@ export function MarketsPage() {
 
   return (
     <MarketDiscovery
-      categoryTags={derivedCategoryTags}
+      categoryTags={categoryTags}
       markets={filteredMarkets}
       selectedTags={selectedTags}
       sort={sort}

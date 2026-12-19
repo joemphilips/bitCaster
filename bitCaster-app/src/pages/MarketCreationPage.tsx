@@ -66,7 +66,7 @@ export function MarketCreationPage() {
       <MarketCreationWizard
         draft={state.draft}
         hasSavedDraft={state.hasSavedDraft}
-        categoryTags={state.categoryTags}
+        creationStep={state.creationStep}
         isSubmitting={state.isSubmitting}
         submitError={state.submitError}
         retainedCreation={state.retainedCreation}

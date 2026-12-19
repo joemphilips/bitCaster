@@ -21,6 +21,7 @@ export const DRY_RUN_MODES: Readonly<Record<string, DryRunMode>> = {
   market: 'read-only',
   'market watch': 'supported',
   'market list': 'read-only',
+  'market tags': 'read-only',
   'market show': 'read-only',
   'market comments': 'read-only',
   'market chat read': 'read-only',

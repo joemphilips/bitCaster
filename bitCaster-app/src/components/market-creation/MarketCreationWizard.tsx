@@ -7,6 +7,7 @@ import { assertNever } from "@/lib/enumDiscipline";
 import { createGeneratedNostrIdentity } from "@/lib/identityOps";
 import { useSettingsStore } from "@/stores/settings";
 import { LoginLink } from "@/components/login/LoginLink";
+import { CreationProgress } from "./CreationProgress";
 import { StepIndicator } from "./StepIndicator";
 import { GetStarted } from "./GetStarted";
 import { BasicInfo } from "./BasicInfo";
@@ -25,7 +26,7 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
   const {
     draft,
     hasSavedDraft,
-    categoryTags,
+    creationStep = "sign",
     isSubmitting,
     submitError,
     registrationFeePrompt,
@@ -187,10 +188,14 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
           data-testid="market-creation-progress"
           className="flex-1 flex items-center justify-center p-8"
         >
-          <Loader2 aria-hidden="true" className="h-8 w-8 animate-spin text-blue-500" />
-          <span className="sr-only">
-            {t(isSubmitting ? "marketCreation.creatingMarket" : "common.loading")}
-          </span>
+          {isSubmitting ? (
+            <CreationProgress step={creationStep} />
+          ) : (
+            <>
+              <Loader2 aria-hidden="true" className="h-8 w-8 animate-spin text-blue-500" />
+              <span className="sr-only">{t("common.loading")}</span>
+            </>
+          )}
         </div>
         {feeOverlays}
       </div>
@@ -296,7 +301,6 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
         {currentStep === 2 && draft.stepBasicInfo && (
           <BasicInfo
             data={draft.stepBasicInfo}
-            categoryTags={categoryTags}
             onTitleChange={onTitleChange}
             onCategoryTagsChange={onCategoryTagsChange}
             onClosingDateChange={onClosingDateChange}

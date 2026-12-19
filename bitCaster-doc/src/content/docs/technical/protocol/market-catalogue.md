@@ -29,6 +29,29 @@ Use `creator_pubkey` to select markets with a matching `creatorPubkey`.
 Specify each key as 64 lowercase hexadecimal characters.
 If you supply both parameters, the catalogue returns only markets that match both filters.
 
+## Market tags
+
+Tags are free text. To create a market, trim each tag and apply Unicode NFKC.
+Convert it to invariant lowercase. Apply NFKC again. Replace each run of whitespace with one space.
+Use 1 to 32 Unicode code points. Exclude control characters, noncharacters and lone surrogates.
+Merge duplicates and keep at most five distinct tags.
+On retry, send the original signed `categoryTags` unchanged.
+Registration indexes the first five distinct valid tags. It skips invalid tags.
+The catalogue normalizes both stored tags and `tag` filters for matching.
+An invalid filter returns `400`.
+
+`GET /api/v1/market-tags` returns a public JSON array such as
+`[{"tag":"new york","marketCount":4}]`. Each listed open market counts once per tag.
+Results sort by decreasing count, then by tag in ordinal order.
+The optional `prefix` matches the start of a tag after normalization.
+The optional `limit` accepts 1 to 50 and defaults to 20.
+Invalid parameters return `400`. The public catalogue rate limit applies.
+Counts can be up to 60 seconds old.
+
+Use `bitcaster-cli market tags --prefix "new"` to find existing tags.
+Omit `--prefix` for the most used tags. Repeat `--tag "new york"` with different
+values on `market create` to set multiple tags.
+
 ## Registration lookup for creation recovery
 
 `GET /api/v1/markets/{conditionId}/registration` returns the public registration facts for one condition. It returns `conditionId`, nullable `creatorPubkey`, registered `outcomes`, `baseAsset`, `divisibility`, nullable `thumbnailUrl`, and `outcomeDetails`. It does not require a wallet or sign-in.

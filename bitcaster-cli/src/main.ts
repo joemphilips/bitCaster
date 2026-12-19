@@ -45,8 +45,9 @@ import {
   requireMarketFundingWithinCap,
 } from '@bitcaster-market/client-sdk/marketFundingDelivery'
 import { fokMinimumHintShares } from '@bitcaster-market/client-sdk/fokOrderPreview'
+import { assertNewMarketCreationInput } from '@bitcaster-market/client-sdk/marketCreationLimits'
 import {
-  normalizeMarketCreationInput,
+  normalizeMarketTags,
   MAX_MARKET_CREATION_MATURITY_EPOCH,
 } from '@bitcaster-market/client-sdk/marketCreationInput'
 import {
@@ -389,6 +390,7 @@ function commandAllowsMissingConfig(command: Command): boolean {
     path === 'market history' ||
     path === 'market attestation' ||
     path === 'market creator' ||
+    path === 'market tags' ||
     path === 'market funding' ||
     path === 'mint info' ||
     path === 'mint list' ||
@@ -545,6 +547,14 @@ function registerMarketCommand(program: Command): Command {
     )
     .action(async (options: MarketListOptions) => {
       await queryMarkets(options)
+    })
+
+  market
+    .command('tags')
+    .description('List the most used tags with counts of listed open markets.')
+    .option('--prefix <text>', 'Match the start of a tag')
+    .action(async ({ prefix }: { prefix?: string }) => {
+      await printPublicEngineResult(() => directEngineClient().getMarketTags(prefix))
     })
 
   market
@@ -737,7 +747,7 @@ function registerMarketCommand(program: Command): Command {
     .requiredOption('--title <title>', 'Market title')
     .requiredOption('--description <description>', 'Market description')
     .requiredOption('--outcomes <a,b,c>', 'Comma-separated outcome names', parseOutcomeList)
-    .option('--tag <tag...>', 'Category tag (repeatable)')
+    .option('--tag <tag...>', 'Free-text tag (repeatable, up to 5 distinct tags)')
     .option(
       '--outcome-type <type>',
       'Native oracle type: yesno or categorical',
@@ -826,7 +836,8 @@ function registerMarketCommand(program: Command): Command {
         description: options.description,
         outcomes: options.outcomes,
       }
-      if (options.tag !== undefined && options.tag.length > 0) params.tags = options.tag
+      if (options.tag !== undefined && options.tag.length > 0)
+        params.tags = normalizeMarketTags(options.tag)
       if (thumbnailPath !== undefined) params.thumbnailPath = thumbnailPath
       if (globalDryRun) {
         printDryRun('market.create', params)
@@ -4348,7 +4359,7 @@ function nativeMarketCreationInput(options: MarketCreateOptions): MarketCreation
     throwUsage('Native market creation requires --maturity-epoch.')
   }
 
-  const normalized = normalizeMarketCreationInput({
+  const normalized = assertNewMarketCreationInput({
     title: options.title,
     description: options.description,
     outcomeType,

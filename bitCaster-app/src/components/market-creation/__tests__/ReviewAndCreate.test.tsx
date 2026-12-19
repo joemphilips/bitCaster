@@ -196,7 +196,7 @@ describe("ReviewAndCreate", () => {
         />
       </MemoryRouter>,
     );
-    expect(screen.getByRole("alert")).toHaveTextContent(/remove categories/);
+    expect(screen.getByRole("alert")).toHaveTextContent(/remove tags/);
     expect(screen.getByRole("button", { name: "Create Market" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Create Market" })).toHaveAccessibleDescription(
       /combined data/,

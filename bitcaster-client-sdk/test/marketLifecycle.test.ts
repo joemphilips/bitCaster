@@ -152,6 +152,7 @@ test('createMarketViaEngine signs a NIP-98 payload tag for the exact serialized 
       title: 'Will it rain?',
       description: 'Weather market',
       outcomes: [{ name: 'Yes', color: '#aabbcc' }, { name: 'No' }],
+      categoryTags: ['  ＮＥＷ   York ', 'new york'],
       baseAsset: 'sat',
     },
     {
@@ -165,6 +166,7 @@ test('createMarketViaEngine signs a NIP-98 payload tag for the exact serialized 
   assert.match(sentContentType ?? '', /^multipart\/form-data; boundary=/)
   assert.match(sentBodyText, /name="thumbnail"; filename="thumb\.png"\r\nContent-Type: image\/png/)
   assert.equal(readNip98PayloadTag(requests[0]?.auth), sentBodyHash)
+  assert.match(sentBodyText, /"categoryTags":\["  ＮＥＷ   York ","new york"\]/)
   assert.match(sentBodyText, /"outcomes":\[\{"name":"Yes","color":"#aabbcc"\},\{"name":"No"\}\]/)
   assert.deepEqual(requests, [
     {

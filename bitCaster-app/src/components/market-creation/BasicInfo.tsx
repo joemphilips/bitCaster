@@ -3,7 +3,14 @@ import { Upload, X, Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { WizardStepBasicInfo } from "@/types/market-creation";
 import { DateTimePicker } from "@/components/shared/DateTimePicker";
-import { MAX_MARKET_CREATION_MATURITY_EPOCH } from "@bitcaster/client-sdk/marketCreationInput";
+import { useMarketTags } from "@/hooks/useMarketTags";
+import {
+  MAX_MARKET_CREATION_MATURITY_EPOCH,
+  MAX_MARKET_TAGS,
+  MAX_MARKET_TAG_LENGTH,
+  normalizeMarketTag,
+  normalizeMarketTags,
+} from "@bitcaster/client-sdk/marketCreationInput";
 import {
   inspectNewMarketCreationText,
   MAX_MARKET_TITLE_CHARACTERS,
@@ -14,7 +21,6 @@ import { marketCreationTextCount } from "./marketCreationTextCount";
 
 interface BasicInfoProps {
   data: WizardStepBasicInfo;
-  categoryTags: string[];
   onTitleChange?: (title: string) => void;
   onCategoryTagsChange?: (tags: string[]) => void;
   onClosingDateChange?: (date: string) => void;
@@ -30,7 +36,6 @@ interface BasicInfoProps {
 
 export function BasicInfo({
   data,
-  categoryTags,
   onTitleChange,
   onCategoryTagsChange,
   onClosingDateChange,
@@ -58,7 +63,34 @@ export function BasicInfo({
     "title",
     text.title.issue === "required" && !titleBlurred ? null : text.title.issue,
   );
-  const tagsError = text.mintTagsIssue ? marketCreationTagsError(t, text.mintTagsIssue) : null;
+  const [input, setInput] = useState("");
+  const full = data.categoryTags.length >= MAX_MARKET_TAGS;
+  let tagsError = text.mintTagsIssue ? marketCreationTagsError(t, text.mintTagsIssue) : null;
+  let prefix = null;
+  try {
+    if (input.trim()) prefix = normalizeMarketTag(input);
+    normalizeMarketTags(data.categoryTags);
+  } catch {
+    tagsError = t("marketCreation.invalidTag", {
+      count: MAX_MARKET_TAGS,
+      length: MAX_MARKET_TAG_LENGTH,
+    });
+  }
+  const matches = useMarketTags(full ? null : prefix);
+  const suggestions = new Set<string>();
+  for (const { id } of matches) {
+    try {
+      const tag = normalizeMarketTag(id);
+      if (!data.categoryTags.includes(tag)) suggestions.add(tag);
+    } catch {
+      // Older markets can have tags outside today's limits.
+    }
+  }
+  function addTag(tag: string) {
+    if (full || tagsError) return;
+    onCategoryTagsChange?.(normalizeMarketTags([...data.categoryTags, tag]));
+    setInput("");
+  }
   const maxMaturity = new Date(MAX_MARKET_CREATION_MATURITY_EPOCH * 1000);
   const maturity = new Date(data.closingDate).getTime() / 1000;
   const dateError =
@@ -223,30 +255,35 @@ export function BasicInfo({
               </span>
             ))}
           </div>
-          <select
+          <input
             id={categoriesId}
+            value={input}
+            disabled={full}
+            placeholder={full ? undefined : t("marketCreation.tagPlaceholder")}
             aria-invalid={!!tagsError}
             aria-describedby={tagsError ? tagsErrorId : undefined}
-            onChange={(e) => {
-              if (e.target.value && !data.categoryTags.includes(e.target.value)) {
-                onCategoryTagsChange?.([...data.categoryTags, e.target.value]);
-              }
-              e.target.value = "";
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+              e.preventDefault();
+              if (prefix) addTag(prefix);
             }}
-            defaultValue=""
-            className="w-full px-4 py-3 rounded-lg bg-slate-900 border border-slate-700 text-sm text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 transition-colors"
-          >
-            <option value="" disabled>
-              {t("marketCreation.categoriesSelectPlaceholder")}
-            </option>
-            {categoryTags
-              .filter((tag) => !data.categoryTags.includes(tag))
-              .map((tag) => (
-                <option key={tag} value={tag}>
+            className="w-full px-4 py-3 rounded-lg bg-slate-900 border border-slate-700 text-white text-sm placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 transition-colors disabled:opacity-50"
+          />
+          {suggestions.size > 0 && (
+            <div className="mt-1 max-h-44 overflow-auto rounded-lg bg-slate-800">
+              {[...suggestions].map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => addTag(tag)}
+                  className="block w-full px-4 py-2 text-left text-sm text-white hover:bg-slate-700 focus:bg-slate-700"
+                >
                   {tag}
-                </option>
+                </button>
               ))}
-          </select>
+            </div>
+          )}
           {tagsError && (
             <p id={tagsErrorId} role="alert" className="mt-2 text-sm text-red-400">
               {tagsError}

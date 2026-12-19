@@ -52,6 +52,7 @@ export function TagBar({
           key={tag.id}
           tag={tag}
           isSelected={selectedSet.has(tag.id)}
+          disabled={selectedSet.size >= 16 && !selectedSet.has(tag.id)}
           onSelect={() => onTagSelect?.(tag.id)}
         />
       ))}
@@ -85,15 +86,17 @@ export function TagBar({
 interface CategoryChipProps {
   tag: CategoryTag;
   isSelected: boolean;
+  disabled: boolean;
   onSelect: () => void;
 }
 
-function CategoryChip({ tag, isSelected, onSelect }: CategoryChipProps) {
+function CategoryChip({ tag, isSelected, disabled, onSelect }: CategoryChipProps) {
   return (
     <button
       onClick={onSelect}
+      disabled={disabled}
       aria-pressed={isSelected}
-      className={`px-4 py-2 rounded-full font-semibold text-sm transition-all transform hover:scale-105 whitespace-nowrap ${
+      className={`disabled:opacity-50 px-4 py-2 rounded-full font-semibold text-sm transition-all transform hover:scale-105 whitespace-nowrap ${
         isSelected
           ? "bg-blue-600 dark:bg-blue-500 text-white shadow-lg scale-105"
           : "bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700"

@@ -552,6 +552,7 @@ const READ_ONLY: Record<string, Args> = {
   health: () => ['health'],
   market: () => ['market'],
   'market list': () => ['market', 'list'],
+  'market tags': () => ['market', 'tags'],
   'market show': () => ['market', 'show', CONDITION],
   'market comments': () => ['market', 'comments', CONDITION],
   'market chat read': () => ['market', 'chat', 'read', CONDITION],

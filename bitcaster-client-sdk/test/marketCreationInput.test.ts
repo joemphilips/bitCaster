@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
+import { assertNewMarketCreationInput } from '../src/marketCreationLimits.ts'
 import type { components } from '../src/generated/api.ts'
 import {
   MAX_MARKET_CREATION_METADATA_JSON_CODE_UNITS,
   MAX_MARKET_CREATION_MATURITY_EPOCH,
   assertMarketCreationMetadataSize,
   normalizeMarketCreationInput,
+  normalizeMarketTag,
   validateMarketOutcomeLabels,
   type MarketCreationInput,
 } from '../src/marketCreationInput.ts'
@@ -22,6 +25,35 @@ function validInput(overrides: Partial<MarketCreationInput> = {}): MarketCreatio
     ...overrides,
   }
 }
+
+test('shared tag vectors are canonical and idempotent', () => {
+  const rows = JSON.parse(
+    readFileSync(new URL('../../test-vectors/market-tags.json', import.meta.url), 'utf8'),
+  )
+  for (const { input, utf16, expected } of rows) {
+    const raw = input ?? String.fromCharCode(utf16)
+    if (expected === null) {
+      assert.throws(() => assertNewMarketCreationInput(validInput({ categoryTags: [raw] })), /tag/i)
+    } else {
+      assert.equal(normalizeMarketTag(raw), expected)
+      assert.equal(normalizeMarketTag(expected), expected)
+    }
+  }
+})
+
+test('canonical tags reach both engine metadata and mint tags in first occurrence order', () => {
+  const max = '🚀'.repeat(32)
+  const categoryTags = ['  ＦＯＯ\u3000  BÄR ', 'foo bär', max, 'ΟΣİ', 'a', 'b']
+  const result = assertNewMarketCreationInput(validInput({ categoryTags }))
+  const expected = ['foo bär', max, 'οσİ', 'a', 'b']
+  assert.deepEqual(result.metadata.categoryTags, expected)
+  assert.deepEqual(
+    result.mintTags.slice(2),
+    expected.map((tag) => ['t', tag]),
+  )
+  for (const tags of [[''], [' '], [max + 'x'], ['a\u0001b'], ['a', 'b', 'c', 'd', 'e', 'f']])
+    assert.throws(() => assertNewMarketCreationInput(validInput({ categoryTags: tags })), /tag/i)
+})
 
 test('normalizes exact binary labels and preserves metadata and mint-tag order', () => {
   const result = normalizeMarketCreationInput(validInput())

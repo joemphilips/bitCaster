@@ -2,6 +2,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation, useNavigate } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { BitcasterEngineClient } from "@bitcaster/client-sdk/engineClient";
 import { MarketsPage } from "@/pages/MarketsPage";
 import { getMarkets } from "@/lib/markets";
 import type { Market } from "@/types/market";
@@ -62,6 +63,10 @@ function LocationProbe() {
 describe("MarketsPage", () => {
   beforeEach(() => {
     mockedGetMarkets.mockReset();
+    vi.spyOn(BitcasterEngineClient.prototype, "getMarketTags").mockResolvedValue([
+      { tag: "sports", marketCount: 12 },
+      { tag: "other", marketCount: 7 },
+    ]);
   });
 
   it("shows a create-market empty state when the catalogue response is valid but empty", async () => {
@@ -181,13 +186,17 @@ describe("MarketsPage", () => {
       </MemoryRouter>,
     );
 
-    const sportsTag = await screen.findByRole("button", { name: /sports1/ });
+    const sportsTag = await screen.findByRole("button", { name: /sports12/ });
+    expect(screen.getByRole("button", { name: /other7/ })).toBeInTheDocument();
     await user.click(sportsTag);
     await waitFor(() =>
       expect(screen.getByText("No markets match these filters.")).toBeInTheDocument(),
     );
 
-    expect(screen.getByRole("button", { name: /sports0/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /sports12/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     expect(screen.getByTestId("market-tag-clear")).toBeInTheDocument();
 
     await user.click(screen.getByTestId("market-tag-clear"));
@@ -210,7 +219,7 @@ describe("MarketsPage", () => {
     );
 
     await screen.findByText("Sports market");
-    await user.click(screen.getByRole("button", { name: /sports1/ }));
+    await user.click(screen.getByRole("button", { name: /sports12/ }));
     await user.click(screen.getByTitle("Show filters"));
     await user.click(screen.getByRole("button", { name: "Yes/No" }));
     await user.click(screen.getByTestId("market-filter-clear-all"));
@@ -240,7 +249,7 @@ describe("MarketsPage", () => {
     );
 
     await screen.findByText("Sports market");
-    await user.click(screen.getByRole("button", { name: /sports1/ }));
+    await user.click(screen.getByRole("button", { name: /sports12/ }));
     await user.click(screen.getByTestId("market-discovery-clear-all"));
 
     await waitFor(() => expect(screen.getByTestId("location-search").textContent).toBe(""));

@@ -41,6 +41,7 @@ const READ_ONLY_COMMANDS = [
   'market oracle-backup-status',
   'market resolution-status',
   'market show',
+  'market tags',
   'mint info',
   'mint list',
   'order book',

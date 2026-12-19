@@ -45,9 +45,15 @@ Characters are counted as Unicode code points. Japanese and Chinese text usually
 uses three UTF-8 bytes per character; many emoji use four. An emoji made from
 multiple code points can count as more than one character.
 
-The title, description, and categories also share a **4,096-byte** limit on
+Tags are free text. New markets accept up to five distinct tags after normalization.
+Each tag must contain 1 to 32 Unicode code points. See the [tag rules](../../protocol/market-catalogue/#market-tags).
+The progress view shows completed, current and remaining steps.
+The steps are preparation and signing, the fee, announcement publication, mint registration and engine registration.
+When you resume creation, the view shows the current step.
+
+The title, description, and tags also share a **4,096-byte** limit on
 their serialized mint metadata. JSON escaping contributes to this size.
-If the combined data is too large, shorten the text or remove categories.
+If the combined data is too large, shorten the text or remove tags.
 These checks run before fee confirmation, signing, and registration.
 The client also checks that the eventual complete resolution record, including
 its explanation and configured destinations, will fit within the backup limit
