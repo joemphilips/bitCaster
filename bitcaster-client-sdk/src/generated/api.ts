@@ -909,7 +909,7 @@ export interface paths {
     }
     /**
      * List tags by descending market count
-     * @description Counts each listed open market once per canonical tag. Ties sort by tag in ordinal order. The list can be up to 60 seconds old.
+     * @description Counts each listed market in the selected state once per canonical tag. Ties sort by tag in ordinal order. The list can be up to 60 seconds old.
      */
     get: operations['getMarketTags']
     put?: never
@@ -2248,6 +2248,11 @@ export interface components {
       /** @description Hex-encoded DLC oracle announcement TLV registered with the mint for this condition. The engine persists its oracle pubkey, DLC event id, and maturity time so direct oracle attestations can close the market. */
       oracleAnnouncementHex?: string | null
     }
+    /**
+     * @default Open
+     * @enum {string}
+     */
+    MarketTagState: 'Open' | 'All'
     MarketTagCount: {
       tag: string
       marketCount: number
@@ -5290,6 +5295,8 @@ export interface operations {
   getMarketTags: {
     parameters: {
       query?: {
+        /** @description Use All to include closed markets as well as open markets. */
+        state?: components['schemas']['MarketTagState']
         /** @description Match the start of a tag after tag normalization. */
         prefix?: string
         limit?: number
@@ -5309,7 +5316,7 @@ export interface operations {
           'application/json': components['schemas']['MarketTagCount'][]
         }
       }
-      /** @description Invalid limit or prefix */
+      /** @description Invalid state, limit or prefix */
       400: {
         headers: {
           [name: string]: unknown

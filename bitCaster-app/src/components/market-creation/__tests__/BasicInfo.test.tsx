@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { BasicInfo } from "../BasicInfo";
 import type { WizardStepBasicInfo } from "@/types/market-creation";
 import i18n from "@/i18n";
@@ -24,6 +24,70 @@ const defaultData: WizardStepBasicInfo = {
 };
 
 describe("BasicInfo", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("keeps matching defaults available when the tag request fails", async () => {
+    const fetchTags = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+    const change = vi.fn();
+    render(<BasicInfo data={defaultData} onCategoryTagsChange={change} />);
+    const input = screen.getByRole("combobox", { name: "Tags" });
+    fireEvent.focus(input);
+    expect(screen.getAllByRole("option")).toHaveLength(7);
+    fireEvent.change(input, { target: { value: "FIna" } });
+    expect(screen.getByRole("option", { name: "finance" })).toBeVisible();
+    expect(fetchTags).not.toHaveBeenCalled();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not load tags from other markets.",
+    );
+    expect(screen.getByRole("option", { name: "finance" })).toBeVisible();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(change).toHaveBeenCalledWith(["fina"]);
+    fireEvent.change(input, { target: { value: "金融" } });
+    expect(screen.getByRole("option", { name: "finance" })).toBeVisible();
+  });
+
+  it("skips selected tags and navigates suggestions without moving focus", async () => {
+    const user = userEvent.setup();
+    const change = vi.fn();
+    render(
+      <BasicInfo
+        data={{ ...defaultData, categoryTags: ["politics"] }}
+        onCategoryTagsChange={change}
+      />,
+    );
+    const input = screen.getByRole("combobox", { name: "Tags" });
+    await user.click(input);
+    expect(screen.queryByRole("option", { name: "politics" })).toBeNull();
+    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowUp}");
+    expect(input).toHaveFocus();
+    expect(input).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { name: "sports", selected: true }).id,
+    );
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await user.keyboard("FIna{ArrowDown}{Enter}");
+    expect(change).toHaveBeenCalledWith(["politics", "finance"]);
+  });
+
+  it("lists defaults before distinct engine tags with counts", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json([
+        { tag: "finance", marketCount: 9 },
+        { tag: "finland", marketCount: 5 },
+        { tag: "fishing", marketCount: 2 },
+      ]),
+    );
+    render(<BasicInfo data={{ ...defaultData, categoryTags: ["finland"] }} />);
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "fi" } });
+    const fishing = await screen.findByRole("option", { name: "fishing" });
+    expect(fishing).toHaveAccessibleDescription("2");
+    expect(screen.getAllByRole("option")).toEqual([
+      screen.getByRole("option", { name: "finance" }),
+      fishing,
+    ]);
+  });
+
   it("adds suggestions and normalized chips, merges duplicates and caps tags at five", async () => {
     const fetchTags = vi
       .spyOn(globalThis, "fetch")
@@ -33,13 +97,14 @@ describe("BasicInfo", () => {
       <BasicInfo data={{ ...defaultData, categoryTags }} onCategoryTagsChange={change} />
     );
     const view = render(renderTags(["a", "b", "c"]));
-    const input = screen.getByRole("textbox", { name: "Tags" });
+    const input = screen.getByRole("combobox", { name: "Tags" });
     fireEvent.change(input, { target: { value: "bad\u0001tag" } });
     expect(screen.getByRole("alert")).toHaveTextContent("with visible characters only.");
     fireEvent.change(input, { target: { value: "ＮEW" } });
-    fireEvent.click(await screen.findByRole("button", { name: "new york" }));
-    expect(String(fetchTags.mock.calls.at(-1)?.[0])).toContain("/api/v1/market-tags?prefix=new");
-    fetchTags.mockRestore();
+    await userEvent.setup().click(await screen.findByRole("option", { name: "new york" }));
+    expect(String(fetchTags.mock.calls.at(-1)?.[0])).toContain(
+      "/api/v1/market-tags?prefix=new&state=All",
+    );
     expect(change).toHaveBeenCalledWith(["a", "b", "c", "new york"]);
     view.rerender(renderTags(change.mock.lastCall![0]));
     fireEvent.change(input, { target: { value: " New  York" } });
@@ -217,16 +282,21 @@ describe("BasicInfo", () => {
     expect(onTitleChange).toHaveBeenCalledWith("A");
   });
 
-  it("calls onNext when Next is clicked with valid data", async () => {
+  it("adds valid pending text before advancing with Next", async () => {
     const user = userEvent.setup();
     const onNext = vi.fn();
+    const change = vi.fn();
     render(
       <BasicInfo
         data={{ ...defaultData, title: "Test", closingDate: futureDate() }}
         onNext={onNext}
+        onCategoryTagsChange={change}
       />,
     );
+    await user.type(screen.getByRole("combobox"), " FIna ");
     await user.click(screen.getByRole("button", { name: "Next" }));
+    expect(change).toHaveBeenCalledWith(["fina"]);
+    expect(change).toHaveBeenCalledBefore(onNext);
     expect(onNext).toHaveBeenCalledOnce();
   });
 });

@@ -2162,12 +2162,18 @@ paths:
       operationId: getMarketTags
       summary: List tags by descending market count
       description: >
-        Counts each listed open market once per canonical tag. Ties sort by tag in ordinal order.
+        Counts each listed market in the selected state once per canonical tag.
+        Ties sort by tag in ordinal order.
         The list can be up to 60 seconds old.
       security:
         - {}
         - nip98: []
       parameters:
+        - name: state
+          in: query
+          description: Use All to include closed markets as well as open markets.
+          schema:
+            $ref: '#/components/schemas/MarketTagState'
         - name: prefix
           in: query
           description: Match the start of a tag after tag normalization.
@@ -2190,7 +2196,7 @@ paths:
                 items:
                   $ref: '#/components/schemas/MarketTagCount'
         '400':
-          description: Invalid limit or prefix
+          description: Invalid state, limit or prefix
         '429':
           description: Too many requests
         '503':
@@ -5853,6 +5859,11 @@ components:
             for this condition. The engine persists its oracle pubkey, DLC
             event id, and maturity time so direct oracle attestations can
             close the market.
+
+    MarketTagState:
+      type: string
+      enum: [Open, All]
+      default: Open
 
     MarketTagCount:
       type: object

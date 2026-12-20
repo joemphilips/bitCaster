@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import {
   BitcasterEngineClient,
+  type MarketTagsParams,
   EngineClientError,
   EngineFetchError,
   EngineResponseInvalidError,
@@ -49,6 +50,7 @@ import {
 import { fokMinimumHintShares } from '@bitcaster-market/client-sdk/fokOrderPreview'
 import { assertNewMarketCreationInput } from '@bitcaster-market/client-sdk/marketCreationLimits'
 import {
+  DEFAULT_MARKET_TAGS,
   normalizeMarketTags,
   MAX_MARKET_CREATION_MATURITY_EPOCH,
 } from '@bitcaster-market/client-sdk/marketCreationInput'
@@ -557,10 +559,13 @@ function registerMarketCommand(program: Command): Command {
 
   market
     .command('tags')
-    .description('List the most used tags with counts of listed open markets.')
+    .description('List the most used tags with counts of listed markets.')
     .option('--prefix <text>', 'Match the start of a tag')
-    .action(async ({ prefix }: { prefix?: string }) => {
-      await printPublicEngineResult(() => directEngineClient().getMarketTags(prefix))
+    .addOption(
+      new Option('--state <Open|All>', 'Market state (default: Open)').choices(['Open', 'All']),
+    )
+    .action(async ({ prefix, state }: MarketTagsParams) => {
+      await printPublicEngineResult(() => directEngineClient().getMarketTags({ prefix, state }))
     })
 
   market
@@ -753,7 +758,10 @@ function registerMarketCommand(program: Command): Command {
     .requiredOption('--title <title>', 'Market title')
     .requiredOption('--description <description>', 'Market description')
     .requiredOption('--outcomes <a,b,c>', 'Comma-separated outcome names', parseOutcomeList)
-    .option('--tag <tag...>', 'Free-text tag (repeatable, up to 5 distinct tags)')
+    .option(
+      '--tag <tag...>',
+      `Free-text tag (repeatable, up to 5 distinct tags). Default suggestions: ${DEFAULT_MARKET_TAGS.map(({ id }) => id).join(', ')}`,
+    )
     .option(
       '--outcome-type <type>',
       'Native oracle type: yesno or categorical',

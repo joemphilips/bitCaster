@@ -2341,6 +2341,18 @@ test('market tags prints public counts for a free-text prefix', async () => {
   assert.deepEqual(JSON.parse(result.stdout), response)
 })
 
+test('market tags can include closed markets', async () => {
+  const response = [{ tag: 'archive', marketCount: 1 }]
+  const result = await runCliWithEnv(['market', 'tags', '--state', 'All'], {
+    ...process.env,
+    BITCASTER_TEST_ENGINE_URL: 'https://engine.example',
+    BITCASTER_TEST_FETCH_MODULE: publicEngineGetSequenceModule([
+      { url: 'https://engine.example/api/v1/market-tags?state=All', response },
+    ]),
+  })
+  assert.deepEqual(JSON.parse(result.stdout), response)
+})
+
 test('market list forwards every repeated OR tag to the direct engine query anonymously', async () => {
   const response = { markets: [], nextCursor: null }
   const result = await runCliWithEnv(

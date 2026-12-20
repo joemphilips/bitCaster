@@ -7,11 +7,30 @@ import {
   MAX_MARKET_CREATION_METADATA_JSON_CODE_UNITS,
   MAX_MARKET_CREATION_MATURITY_EPOCH,
   assertMarketCreationMetadataSize,
+  matchingDefaultMarketTags,
   normalizeMarketCreationInput,
   normalizeMarketTag,
   validateMarketOutcomeLabels,
   type MarketCreationInput,
 } from '../src/marketCreationInput.ts'
+
+test('default market tags match normalized id and Japanese prefixes in display order', () => {
+  assert.deepEqual(matchingDefaultMarketTags(''), [
+    'politics',
+    'sports',
+    'crypto',
+    'tech',
+    'entertainment',
+    'science',
+    'finance',
+  ])
+  assert.deepEqual(matchingDefaultMarketTags('Ｓ'), ['sports', 'science'])
+  for (const prefix of [' FIna ', '金融', '経', 'ﾌｧｲ'])
+    assert.deepEqual(matchingDefaultMarketTags(prefix), ['finance'])
+  for (const prefix of ['暗号', '仮想通貨', 'ｸﾘ'])
+    assert.deepEqual(matchingDefaultMarketTags(prefix), ['crypto'])
+  assert.deepEqual(matchingDefaultMarketTags('ance'), [])
+})
 
 function validInput(overrides: Partial<MarketCreationInput> = {}): MarketCreationInput {
   return {

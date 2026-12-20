@@ -432,6 +432,11 @@ export interface OrderBookSnapshot {
   depthLimit?: number | null
 }
 
+export type MarketTagsParams = Pick<
+  NonNullable<operations['getMarketTags']['parameters']['query']>,
+  'prefix' | 'state'
+>
+
 export interface QueryMarketsParams {
   state?: NonNullable<NonNullable<operations['queryMarkets']['parameters']['query']>['state']>
   sort?: 'Trending' | 'Popular' | 'New'
@@ -958,11 +963,16 @@ export class BitcasterEngineClient {
   }
 
   async getMarketTags(
-    prefix?: string,
+    params: string | MarketTagsParams = {},
     signal?: AbortSignal,
   ): Promise<components['schemas']['MarketTagCount'][]> {
-    const query = prefix ? '?' + new URLSearchParams({ prefix }) : ''
-    const response = await this.request('/api/v1/market-tags' + query, { signal })
+    const { prefix, state } = typeof params === 'string' ? { prefix: params } : params
+    const query = new URLSearchParams()
+    if (prefix) query.set('prefix', prefix)
+    if (state) query.set('state', state)
+    const response = await this.request('/api/v1/market-tags' + (query.size ? '?' + query : ''), {
+      signal,
+    })
     return response.json()
   }
 

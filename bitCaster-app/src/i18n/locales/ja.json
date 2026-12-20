@@ -1071,6 +1071,7 @@
     "stepReview": "確認",
     "satsSuffix": "sats",
     "tagPlaceholder": "タグを入力して Enter で追加",
+    "tagLookupFailed": "他のマーケットのタグを読み込めませんでした。",
     "tagLimit": "タグは最大{{count}}個",
     "invalidTag": "タグは最大{{count}}個、各1〜{{length}}文字で、表示される文字だけを使ってください。",
     "completedStep": "完了",

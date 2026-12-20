@@ -9,6 +9,24 @@ import {
 export const MAX_MARKET_TAGS = 5
 export const MAX_MARKET_TAG_LENGTH = 32
 
+export const DEFAULT_MARKET_TAGS = [
+  { id: 'politics', aliases: ['政治'] },
+  { id: 'sports', aliases: ['スポーツ'] },
+  { id: 'crypto', aliases: ['暗号資産', '仮想通貨', 'クリプト'] },
+  { id: 'tech', aliases: ['テクノロジー', '技術'] },
+  { id: 'entertainment', aliases: ['エンタメ', 'エンターテインメント'] },
+  { id: 'science', aliases: ['科学'] },
+  { id: 'finance', aliases: ['金融', '経済', 'ファイナンス'] },
+] as const
+
+export function matchingDefaultMarketTags(text: string): string[] {
+  const prefix = text.trim() ? normalizeMarketTag(text) : ''
+  return DEFAULT_MARKET_TAGS.filter(
+    ({ id, aliases }) =>
+      id.startsWith(prefix) || aliases.some((alias) => alias.normalize('NFKC').startsWith(prefix)),
+  ).map(({ id }) => id)
+}
+
 export function normalizeMarketTag(value: string): string {
   // Match invariant scalar casing, including non-contextual sigma and dotted capital I.
   const trimmed = value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')

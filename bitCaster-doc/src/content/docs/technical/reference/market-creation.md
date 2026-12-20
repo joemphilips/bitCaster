@@ -46,7 +46,12 @@ uses three UTF-8 bytes per character; many emoji use four. An emoji made from
 multiple code points can count as more than one character.
 
 Tags are free text. New markets accept up to five distinct tags after normalization.
-The form suggests tags from listed open markets.
+The form suggests `politics`, `sports`, `crypto`, `tech`, `entertainment`, `science` and `finance` by default.
+It matches prefixes of these IDs and their Japanese aliases. For example, `FIna` and `金融` both suggest `finance`.
+Other matching tags from listed open and closed markets follow with their counts.
+The form omits selected tags and duplicates. If the lookup fails, the defaults stay available.
+Use the arrow keys to highlight a suggestion. Enter adds the highlighted ID or, if none is highlighted, the typed text.
+Escape closes the list. Next adds any valid text left in the field.
 Each tag must contain 1 to 32 Unicode code points. See the [tag rules](../../protocol/market-catalogue/#market-tags).
 The progress view shows completed, current and remaining steps.
 The steps are preparation and signing, the fee, announcement publication, mint registration and engine registration.

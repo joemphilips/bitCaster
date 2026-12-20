@@ -41,15 +41,17 @@ The catalogue normalizes both stored tags and `tag` filters for matching.
 An invalid filter returns `400`.
 
 `GET /api/v1/market-tags` returns a public JSON array such as
-`[{"tag":"new york","marketCount":4}]`. Each listed open market counts once per tag.
-The app uses these tags for suggestions during market creation and for the tag bar on the markets page.
+`[{"tag":"new york","marketCount":4}]`. Each listed market counts once per tag.
+The optional `state` defaults to `Open`. Use `All` to include closed markets.
+Neither value includes unlisted markets.
+The markets page tag bar uses `Open`. Market creation uses `All` for tag suggestions.
 Results sort by decreasing count, then by tag in ordinal order.
 The optional `prefix` matches the start of a tag after normalization.
 The optional `limit` accepts 1 to 50 and defaults to 20.
 Invalid parameters return `400`. The public catalogue rate limit applies.
 Counts can be up to 60 seconds old.
 
-Use `bitcaster-cli market tags --prefix "new"` to find existing tags.
+Use `bitcaster-cli market tags --state All --prefix "new"` to search both states.
 Omit `--prefix` for the most used tags. Repeat `--tag "new york"` with different
 values on `market create` to set multiple tags.
 

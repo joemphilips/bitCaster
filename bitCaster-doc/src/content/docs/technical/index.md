@@ -833,8 +833,9 @@ For `remove`, this option still validates the preview file.
 
 ## Public contracts
 
-`GET /api/v1/market-tags` lists tags and their counts across listed open markets.
-Use `bitcaster-cli market tags` with an optional `--prefix` to find tags.
+`GET /api/v1/market-tags` counts tags on listed open markets by default.
+Use `bitcaster-cli market tags` with optional `--prefix` and `--state <Open|All>`.
+Use `--state All` to include listed closed markets.
 The server returns `400` for an invalid prefix or limit and `429` for too many requests.
 It returns `503` if the catalogue is unavailable and `504` if the request times out.
 

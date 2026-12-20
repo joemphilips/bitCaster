@@ -839,8 +839,9 @@ bitcaster-cli wallet remove --preview-file "$preview_file" --acknowledge-loss
 
 ## 公開契約
 
-`GET /api/v1/market-tags` は、掲載中で取引可能なマーケットのタグとタグごとの件数を返します。
-CLI では `bitcaster-cli market tags` でタグを検索できます。`--prefix` は任意です。
+`GET /api/v1/market-tags` は、既定では掲載中で取引可能なマーケットのタグごとの件数を返します。
+`bitcaster-cli market tags` では `--prefix` と `--state <Open|All>` を任意で指定できます。
+`--state All` を指定すると、掲載中で取引が終了したマーケットも含みます。
 サーバーは `prefix` または `limit` が無効なら `400`、リクエストが多すぎる場合は `429` を返します。
 カタログを利用できない場合は `503`、リクエストがタイムアウトした場合は `504` を返します。
 

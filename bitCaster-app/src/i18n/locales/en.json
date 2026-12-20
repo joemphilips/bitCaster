@@ -1082,6 +1082,7 @@
     "stepReview": "Review",
     "satsSuffix": "sats",
     "tagPlaceholder": "Type a tag and press Enter",
+    "tagLookupFailed": "Could not load tags from other markets.",
     "tagLimit": "Up to {{count}} tags",
     "invalidTag": "Use up to {{count}} tags of 1–{{length}} characters each, with visible characters only.",
     "completedStep": "Done",
