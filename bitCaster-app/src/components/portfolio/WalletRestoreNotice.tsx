@@ -1,4 +1,5 @@
 import { useSyncExternalStore, useState } from "react";
+import { createPortal } from "react-dom";
 import { useLiveQuery } from "dexie-react-hooks";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
@@ -52,8 +53,11 @@ function RestoreNoticeRow() {
   const mnemonic = useWalletStore.getState().mnemonic;
   const unused = useLiveQuery(() => unusedGeneratedSeed(mnemonic), [mnemonic]);
   if (!unused) return null;
-  if (open)
-    return <LoginModal replace onClose={() => setOpen(false)} onLoggedIn={() => setOpen(false)} />;
+  if (open) {
+    // Keep Portfolio's space-y-6 margin off the full-screen dialog.
+    const close = () => setOpen(false);
+    return createPortal(<LoginModal replace onClose={close} onLoggedIn={close} />, document.body);
+  }
 
   return (
     <div

@@ -464,12 +464,13 @@ export function MarketDetail({
                   {tradeSelection.outcomeId && ` - ${tradeSelection.outcomeId}`}
                 </p>
                 <p className="text-sm font-medium text-slate-900 dark:text-white">
-                  {tradePreview?.response?.fullFillAvailable === false ||
-                  (tradeCapacityPreview?.status === "ready" &&
-                    tradeCapacityPreview.response?.status === "ready" &&
-                    tradeCapacityPreview.response.maxFaceAmountSubunits === 0)
+                  {!buyNeedsTopUp &&
+                  (tradePreview?.response?.fullFillAvailable === false ||
+                    (tradeCapacityPreview?.status === "ready" &&
+                      tradeCapacityPreview.response?.status === "ready" &&
+                      tradeCapacityPreview.response.maxFaceAmountSubunits === 0))
                     ? t("trade.previewNotFillable")
-                    : previewNeedsAttention
+                    : previewNeedsAttention && !buyNeedsTopUp
                       ? t("trade.previewLoading")
                       : tradeAmount > 0
                         ? t("trade.shareCount", {

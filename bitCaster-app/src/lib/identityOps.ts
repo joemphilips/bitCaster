@@ -334,10 +334,9 @@ export async function resumeAccountRemoval(): Promise<boolean> {
     await useWalletStore.persist.rehydrate();
     return true;
   } catch (error) {
-    useToastStore.getState().addToast({
-      type: "error",
-      message: error instanceof SecretWriterLockError ? error.message : i18n.t("login.interrupted"),
-    });
+    if (error instanceof SecretWriterLockError) {
+      useToastStore.getState().addToast({ type: "error", message: error.message });
+    }
     return false;
   }
 }

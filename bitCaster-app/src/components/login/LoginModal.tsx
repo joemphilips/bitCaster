@@ -255,10 +255,12 @@ export function LoginModal({
                   {phrase ? (
                     choose("login.lost", () => setMethodId("lost"))
                   ) : (
-                    <>
+                    <div className="space-y-1">
                       {choose("login.newKey", () => void finish())}
-                      <p className="text-sm">{t("login.bound")}</p>
-                    </>
+                      <p className="text-sm text-slate-600 dark:text-slate-400">
+                        {t("login.bound")}
+                      </p>
+                    </div>
                   )}
                   {legacy?.hasSeed &&
                     passkeys &&

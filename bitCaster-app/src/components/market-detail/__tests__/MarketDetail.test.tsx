@@ -931,6 +931,26 @@ describe("MarketDetail", () => {
     );
   });
 
+  it("shows the mobile share count while a buy needs a wallet top-up", () => {
+    render(
+      <MarketDetail
+        market={makeMarket()}
+        chartTimeframe="7d"
+        tradeSelection={{ side: "yes" }}
+        tradeAmount={5}
+        tradeSide="Buy"
+        tradePreview={null}
+        tradeFeasibility={{ canBack: false, reason: "funds" }}
+        onTopUpRequired={vi.fn()}
+      />,
+    );
+
+    const bar = screen.getByTestId("mobile-trade-bar");
+    expect(within(bar).getByRole("button", { name: "Top up wallet" })).toBeEnabled();
+    expect(bar).toHaveTextContent("5 shares");
+    expect(bar).not.toHaveTextContent("Checking the current market preview");
+  });
+
   it("disables the mobile sticky confirm without executable FOK liquidity", () => {
     render(
       <MarketDetail
