@@ -9,10 +9,16 @@ import {
   type PasskeySnapshotContent,
 } from "@bitcaster/client-sdk/passkeyVault";
 import { useSettingsStore } from "@/stores/settings";
-import { enterPasskeySeed, useWalletStore } from "@/stores/wallet";
+import {
+  activateEnteredSeed,
+  commitBrowserAccount,
+  storedSeedScopeId,
+  useWalletStore,
+} from "@/stores/wallet";
 import { PasskeyActionError } from "./browserPasskey";
 import {
   dropPasskeyBackup,
+  PASSKEY_RECORD_STORAGE_KEY,
   passkeyRecordViewSnapshot,
   readPasskeyRecord,
   writePasskeyRecord,
@@ -29,7 +35,7 @@ import {
   type PasskeyShownSecrets,
 } from "./browserPasskeyVault";
 import {
-  commitRestoredNostrKey,
+  prepareRestoredNostrKey,
   currentExtensionPublicKey,
   installRestoredNostrKey,
 } from "./identityOps";
@@ -163,8 +169,8 @@ export async function readPasskeyRestore(): Promise<PendingPasskeyRestore> {
 /**
  * Restore step 3, after the user confirms. An authorized NIP-07 signer gives
  * its key before the lock. Under the lock, the stored secrets must still be
- * the secrets of the preview. Then the seed, the device record, and the key
- * are written with no await between them. The signer installs after the lock.
+ * the secrets of the preview. Commit the account and the device record
+ * without yielding. Install the signer after the lock.
  */
 export async function applyPasskeyRestore(
   pending: PendingPasskeyRestore,
@@ -175,12 +181,14 @@ export async function applyPasskeyRestore(
   try {
     const extensionKey = restore.plan.asksExtension ? await askExtensionKey(signal) : null;
     if (signal?.aborted) throw new PasskeyActionError("changed");
-    const committed = await withSecretWriterLock(() => commitRestore(view, restore, extensionKey));
+    const committed = await withSecretWriterLock(() =>
+      commitRestore(view, restore, extensionKey, signal),
+    );
     if (committed.key !== null) {
       await installRestoredNostrKey(committed.key.nsec, committed.key.attempt);
     }
     // Register the default mint, as after a typed phrase. A mint can answer slowly, so this runs after the lock.
-    if (committed.seed) await useWalletStore.getState().ensureImplicitWallet();
+    if (committed.seed) await useWalletStore.getState().registerDefaultMint();
   } finally {
     zeroSecrets(restore.secrets);
   }
@@ -255,9 +263,11 @@ async function commitRestore(
   view: PasskeyRestoreView,
   restore: RestoreState,
   extensionKey: string | null,
+  signal?: AbortSignal,
 ): Promise<CommittedRestore> {
   // Another tab can have written a secret after the preview. Then this tab loads it, and the restore writes nothing.
   await requireShown(restore.shown);
+  if (signal?.aborted) throw new PasskeyActionError("changed");
   // No await from here to the last write: no other writer of this tab runs between the checks and the writes.
   const record = readPasskeyRecord();
   if (record.pending?.credentialId === null || JSON.stringify(record) !== restore.recordSnapshot) {
@@ -276,15 +286,28 @@ async function commitRestore(
   ) {
     throw new PasskeyActionError("changed");
   }
-  let key: CommittedRestore["key"] = null;
   const settings = useSettingsStore.getState();
   const wallet = useWalletStore.getState();
+  // Store patches can drop release 8 fields or create an absent record. Keep the exact originals.
+  const originalRecord = localStorage.getItem(PASSKEY_RECORD_STORAGE_KEY);
+  const originals = ["bitcaster-settings", "bitcaster-wallet", "bitcaster-cache"].map(
+    (name) => [name, localStorage.getItem(name)] as const,
+  );
+  const key =
+    plan.restoresKey && restore.secrets.nostrSecretKey
+      ? prepareRestoredNostrKey(nip19.nsecEncode(restore.secrets.nostrSecretKey), view.publicKey)
+      : null;
   try {
-    // The seed goes first and the key last. A browser stop between two writes
-    // can leave a seed without its key, which another restore completes. A key
-    // without its seed would let a wallet action create a new seed for the key.
-    if (plan.restoresSeed) enterPasskeySeed(mnemonic, view.publicKey);
-    else useWalletStore.setState({ pairedPubkey: view.publicKey, snapshotAttempted: true });
+    commitBrowserAccount(view.publicKey, key?.signer, {
+      mnemonic: plan.restoresSeed ? mnemonic : wallet.mnemonic,
+      snapshotAttempted: true,
+      ...(plan.restoresSeed && {
+        setupComplete: true,
+        removed: false,
+        walletBackupState: "needs_backup",
+        walletBackupDialogShownScopeId: storedSeedScopeId(mnemonic),
+      }),
+    });
     // Remember only the credential just opened. A restore never completes or drops setup.
     const { entry } = restore;
     if (record.pending?.credentialId !== entry.credentialId) {
@@ -296,22 +319,30 @@ async function commitRestore(
         ],
       });
     }
-    if (plan.restoresKey && restore.secrets.nostrSecretKey) {
-      const nsec = nip19.nsecEncode(restore.secrets.nostrSecretKey);
-      key = { nsec, attempt: commitRestoredNostrKey(nsec, view.publicKey) };
-    }
+    if (key) settings.setSignerConnectionStatus("connecting");
+    if (plan.restoresSeed) activateEnteredSeed(mnemonic);
   } catch (error) {
     try {
-      useSettingsStore.setState(settings);
+      if (useSettingsStore.getState() !== settings) useSettingsStore.setState(settings);
     } finally {
       try {
-        useWalletStore.setState(wallet);
+        if (useWalletStore.getState() !== wallet) useWalletStore.setState(wallet);
       } finally {
-        if (record.pending || record.passkeys.length) writePasskeyRecord(record);
-        else dropPasskeyBackup();
+        for (const [name, value] of originals) {
+          if (localStorage.getItem(name) === value) continue;
+          if (value === null) localStorage.removeItem(name);
+          else localStorage.setItem(name, value);
+        }
+        if (localStorage.getItem(PASSKEY_RECORD_STORAGE_KEY) !== originalRecord) {
+          if (originalRecord === null) dropPasskeyBackup();
+          else writePasskeyRecord(record);
+        }
       }
     }
     throw error;
   }
-  return { key, seed: plan.restoresSeed };
+  return {
+    key: key && { nsec: key.signer.nsecSecret, attempt: key.attempt },
+    seed: plan.restoresSeed,
+  };
 }

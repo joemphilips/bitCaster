@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { walletOperationIssue, type WalletOperationWait } from "@/lib/walletOperationError";
@@ -10,7 +10,7 @@ import {
   subscribeActiveBrowserDurableBolt11MintQuote,
 } from "@/lib/browserDurableBolt11MintQuote";
 import { decodeWalletIngressToken, ingressReceiveCashuToken } from "@/lib/walletOps";
-import { useWalletStore } from "@/stores/wallet";
+import { openPaymentWallet, paymentWalletReady, useWalletStore } from "@/stores/wallet";
 import type { DurableBolt11MintQuote } from "@bitcaster/client-sdk/durableBolt11MintQuote";
 import {
   formatAmount,
@@ -204,8 +204,10 @@ export function TopUpOverlay({
 
   const amountEditedRef = useRef(false);
   const amountMsat = topUpAmountMsat(amount, proofUnit);
+  const walletMnemonic = useWalletStore((s) => s.mnemonic);
+  const walletReady = useMemo(() => paymentWalletReady(), [walletMnemonic]);
   const depositLimit = useMintPaymentAmountLimit({
-    mintUrl: activeMintUrl || null,
+    mintUrl: activeMintUrl && walletReady ? activeMintUrl : null,
     direction: "deposit",
     unit: proofUnit,
     amountMsat,
@@ -323,20 +325,18 @@ export function TopUpOverlay({
   const startInvoice = useCallback(async () => {
     // The field shows the amount error. Continue stays disabled while the amount breaks a rule.
     if (inflightRef.current || amountLimitError !== null) return;
-    if (amount <= 0 || belowMinimum) return;
+    if (amount <= 0 || belowMinimum || !paymentWalletReady(setError)) return;
     const presentationGeneration = quotePresentationGenerationRef.current;
     inflightRef.current = true;
     setError(null);
     setStatus("pending");
     setLoading(true);
     try {
-      await useWalletStore.getState().ensureImplicitWallet();
-      if (
-        cancelledRef.current ||
-        presentationGeneration !== quotePresentationGenerationRef.current
-      ) {
+      if (!(await openPaymentWallet(setError))) {
+        inflightRef.current = false;
         return;
       }
+      if (presentationGeneration !== quotePresentationGenerationRef.current) return;
       const created = await createBrowserDurableBolt11MintQuote({
         amount,
         mintUrl: activeMintUrl,
@@ -416,11 +416,13 @@ export function TopUpOverlay({
       setError(t("topUp.ecash.errorRequired"));
       return;
     }
+    if (!paymentWalletReady(setError)) return;
+    const mnemonic = useWalletStore.getState().mnemonic;
     inflightRef.current = true;
     setLoading(true);
     setError(null);
     try {
-      await useWalletStore.getState().ensureImplicitWallet();
+      if (!(await openPaymentWallet(setError)) || cancelledRef.current) return;
       const validation = await validateTopUpEcashToken(trimmed, {
         activeMintUrl,
         baseAsset,
@@ -433,6 +435,11 @@ export function TopUpOverlay({
         return;
       }
 
+      if (cancelledRef.current) return;
+      if (useWalletStore.getState().mnemonic !== mnemonic || !paymentWalletReady()) {
+        setError(t("wallet.unavailable"));
+        return;
+      }
       await ingressReceiveCashuToken(trimmed, "paste", {
         mintUrl: validation.mintUrl,
       });

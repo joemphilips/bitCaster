@@ -68,6 +68,7 @@ beforeEach(() => {
 
 describe("useAccountBookmarkBackfill", () => {
   it("runs the backfill once for a ready wallet that holds a position", async () => {
+    mocks.wallet.setupComplete = false;
     mocks.custody = [
       { conditionId: null, receivedAtMs: 3 },
       { conditionId: MARKET, receivedAtMs: 2 },
@@ -97,7 +98,7 @@ describe("useAccountBookmarkBackfill", () => {
     mocks.subject = null;
     renderHook(() => useAccountBookmarkBackfill()).unmount();
     mocks.subject = SUBJECT;
-    mocks.wallet = { mnemonic: "wallet-a", setupComplete: false };
+    mocks.wallet = { mnemonic: "", setupComplete: true };
     renderHook(() => useAccountBookmarkBackfill()).unmount();
     mocks.wallet = { mnemonic: "wallet-a", setupComplete: true };
     mocks.activeScopeId = "scope-wallet-b";

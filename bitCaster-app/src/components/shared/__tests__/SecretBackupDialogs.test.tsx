@@ -180,8 +180,9 @@ describe("SecretBackupDialogs", () => {
   it("shows a created seed phrase once", async () => {
     render(<SecretBackupDialogs />);
     await act(async () => {
-      await useWalletStore.getState().ensureImplicitWallet();
+      await createGeneratedNostrIdentity();
     });
+    answer(KEY_DIALOG, "Later");
 
     const words = useWalletStore.getState().mnemonic.split(" ");
     expect(screen.getByText("••••••••••••")).toBeVisible();
@@ -204,8 +205,9 @@ describe("SecretBackupDialogs", () => {
   it("confirms the wallet backup when the user saved the created seed phrase", async () => {
     render(<SecretBackupDialogs />);
     await act(async () => {
-      await useWalletStore.getState().ensureImplicitWallet();
+      await createGeneratedNostrIdentity();
     });
+    answer(KEY_DIALOG, "Later");
 
     answer(SEED_DIALOG, "I saved it");
 

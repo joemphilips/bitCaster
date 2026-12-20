@@ -26,6 +26,7 @@ import {
   browserWalletRecoveryStatus,
   readWalletRecoveryDurableRows,
   useWalletRecoveryStatus,
+  useWalletProfileExpected,
 } from "../useWalletRecoveryStatus";
 
 // The status reads the real pass summary, written by the real coordinator,
@@ -46,7 +47,7 @@ const wallet = vi.hoisted(() => {
   let state = { mnemonic: "", mints: [] as { url: string }[] };
   const listeners = new Set<() => void>();
   return {
-    getState: () => state,
+    getState: () => ({ ...state, setupComplete: false }),
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => {
@@ -129,6 +130,13 @@ describe("useWalletRecoveryStatus", () => {
     for (const table of seedRestore.tables) await table.clear();
     activateBrowserWalletDatabase(SCOPE_A);
     await db.walletCounterAssociations.clear();
+  });
+
+  it("expects a profile whenever a seed exists, even with setupComplete false", () => {
+    const { result } = renderHook(useWalletProfileExpected);
+    expect(result.current).toBe(false);
+    act(() => wallet.set({ mnemonic: MNEMONIC_A, mints: [] }));
+    expect(result.current).toBe(true);
   });
 
   it("is checking on the first render", async () => {

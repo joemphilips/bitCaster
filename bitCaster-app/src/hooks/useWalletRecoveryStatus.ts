@@ -416,7 +416,7 @@ function activeWalletScopeId(mnemonic: string, activeScopeId: string | null): st
 }
 
 /**
- * True when this browser holds a set-up wallet. Then a missing wallet profile
+ * True when this browser holds a wallet seed. Then a missing wallet profile
  * is an error that the status row reports. A visitor without a wallet sees
  * the wallet setup instead.
  */
@@ -425,9 +425,7 @@ export function useWalletProfileExpected(): boolean {
 }
 
 type WalletStoreLike = {
-  getState?: () =>
-    | { mnemonic?: string; setupComplete?: boolean; mints?: readonly { url: string }[] }
-    | undefined;
+  getState?: () => { mnemonic?: string; mints?: readonly { url: string }[] } | undefined;
   subscribe?: (listener: () => void) => () => void;
 };
 
@@ -443,5 +441,5 @@ function readWalletKey(): string {
 
 function readWalletExpected(): boolean {
   const state = (useWalletStore as unknown as WalletStoreLike).getState?.();
-  return state?.setupComplete === true && (state.mnemonic ?? "") !== "";
+  return Boolean(state?.mnemonic);
 }

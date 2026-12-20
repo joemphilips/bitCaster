@@ -45,7 +45,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it.each(["storage event", "ensureImplicitWallet"])(
+it.each(["storage event", "reload"])(
   "a live tab restores its pair after a stale release 8 wallet rewrite via %s",
   async (path) => {
     const key = "bitcaster-wallet";
@@ -60,7 +60,7 @@ it.each(["storage event", "ensureImplicitWallet"])(
     if (path === "storage event") {
       window.dispatchEvent(new StorageEvent("storage", { key, storageArea: localStorage }));
       await locks.manager.request(SECRET_WRITER_LOCK_NAME, async () => {});
-    } else await tab.wallet.getState().ensureImplicitWallet();
+    } else await (await import("@/stores/wallet")).reloadStoredSeed();
     expect(tab.wallet.getState().mnemonic === mnemonic).toBe(true);
     expect(stored(key).mnemonic === mnemonic).toBe(true);
     expect(stored(key)).toMatchObject({
@@ -94,7 +94,7 @@ it.each(["removed", "removal marker", "another seed"])(
 
 it("a storage event without a seed does not unload the seed of the tab, which stores it again", async () => {
   const tab = await openTab();
-  await tab.wallet.getState().ensureImplicitWallet();
+  await tab.identity.createGeneratedNostrIdentity();
   const created = tab.wallet.getState().mnemonic;
   // A stale tab read storage before the seed was stored, and wrote its state without a seed.
   storeState("bitcaster-wallet", { mnemonic: "", walletBackupState: "none" });

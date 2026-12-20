@@ -20,7 +20,7 @@ import {
   reviewCashuPaymentRequest,
   payCashuPaymentRequest,
 } from "@bitcaster/client-sdk/paymentRequest";
-import { useWalletStore } from "@/stores/wallet";
+import { openPaymentWallet, paymentWalletReady, useWalletStore } from "@/stores/wallet";
 import { useActivityLogStore } from "@/stores/activity-log";
 import { useLiveQuery } from "dexie-react-hooks";
 import { createMeltQuote, meltProofs } from "@/lib/cashu";
@@ -197,7 +197,8 @@ export interface DepositWithdrawState {
   onClose: () => void;
 }
 
-function activeWalletId(): string | null {
+function activeWalletId(onError?: (message: string) => void): string | null {
+  if (!paymentWalletReady(onError)) return null;
   return browserWalletIdFromMnemonic(useWalletStore.getState().mnemonic);
 }
 
@@ -376,8 +377,12 @@ export function useDepositWithdrawState(
   const amountMsat = parseDisplayAmountMsat(amountString);
   const amountSats = amountMsat / 1_000;
   const amountLabel = `${amountSats.toLocaleString(undefined, { maximumFractionDigits: 3 })} sats`;
+  const walletReady = useMemo(() => paymentWalletReady(), [walletMnemonic]);
+  const readyMint = selectedMintId && walletReady ? selectedMintId : null;
+  const depositMint = mode === "deposit" ? readyMint : null;
+  const withdrawalMint = mode === "withdraw" ? readyMint : null;
   const depositLimit = useMintPaymentAmountLimit({
-    mintUrl: mode === "deposit" && selectedMintId ? selectedMintId : null,
+    mintUrl: depositMint,
     direction: "deposit",
     unit: defaultCollateralUnit("sat"),
     amountMsat: amountMsat > 0 ? amountMsat : null,
@@ -389,10 +394,7 @@ export function useDepositWithdrawState(
     setCurrentView("success");
   }, []);
   const onchainWithdrawal = useOnchainWithdrawal({
-    mintUrl:
-      mode === "withdraw" && selectedMintId && ONCHAIN_WITHDRAWAL_VIEWS.has(currentView)
-        ? selectedMintId
-        : null,
+    mintUrl: ONCHAIN_WITHDRAWAL_VIEWS.has(currentView) ? withdrawalMint : null,
     chooser: currentView === "chooser",
     onPaid: handleOnchainWithdrawn,
   });
@@ -418,7 +420,7 @@ export function useDepositWithdrawState(
         )
       : null;
   const withdrawalLimit = useMintPaymentAmountLimit({
-    mintUrl: mode === "withdraw" && selectedMintId ? selectedMintId : null,
+    mintUrl: withdrawalMint,
     direction: "withdrawal",
     unit: "msat",
     amountMsat: onAddressAmountStep
@@ -446,12 +448,7 @@ export function useDepositWithdrawState(
     setCurrentView("success");
   }, []);
   const onchainDeposit = useOnchainDeposit({
-    mintUrl:
-      mode === "deposit" &&
-      (currentView === "chooser" || currentView === "deposit-lightning") &&
-      selectedMintId
-        ? selectedMintId
-        : null,
+    mintUrl: currentView === "chooser" || currentView === "deposit-lightning" ? depositMint : null,
     chooser: currentView === "chooser",
     onMinted: handleOnchainMinted,
   });
@@ -466,11 +463,15 @@ export function useDepositWithdrawState(
       setBearerWithdrawal(null);
       setEcashToken(null);
       const walletId = activeWalletId();
-      if (walletId === null || !isWalletScopeActive(walletId)) return;
+      if (walletId === null || !isWalletScopeActive(walletId)) {
+        setError(t("wallet.unavailable"));
+        return;
+      }
       const isCurrent = () =>
         presentationGeneration === bearerPresentationGenerationRef.current &&
         isWalletScopeActive(walletId);
       void (async () => {
+        if (!(await openPaymentWallet(setError)) || !isCurrent()) return;
         const transfer = await resumeBrowserBearerWithdrawal(requestedMintId);
         if (!isCurrent() || transfer?.mintUrl !== requestedMintId || transfer.token === null) {
           return;
@@ -618,36 +619,23 @@ export function useDepositWithdrawState(
   const onCreateInvoice = useCallback(async () => {
     if (amountSats <= 0) return;
     if (depositAmountError !== null) return;
-    if (inflightRef.current) return;
+    if (inflightRef.current || mintQuoteDisposedRef.current) return;
+    const walletId = activeWalletId(setError);
+    if (!walletId) return;
     inflightRef.current = true;
     setIsLoading(true);
     setError(null);
     setInvoiceStatus("pending");
-    const initialWalletId = activeWalletId();
-    let operationWalletId = initialWalletId;
     const mintUrl = selectedMintId;
     const baseAsset = "sat" as const;
     const presentationGeneration = mintQuotePresentationGenerationRef.current;
     try {
+      if (!(await openPaymentWallet(setError))) {
+        inflightRef.current = false;
+        return;
+      }
+      if (presentationGeneration !== mintQuotePresentationGenerationRef.current) return;
       const quoteAmount = parseSatsToMsat(amountString);
-      await useWalletStore.getState().ensureImplicitWallet();
-      const walletId = activeWalletId();
-      if (walletId === null) throw new WalletUserError("wallet.unavailable");
-      operationWalletId = walletId;
-      if (initialWalletId !== null && !isWalletScopeActive(initialWalletId)) {
-        inflightRef.current = false;
-        return;
-      }
-      if (!isWalletScopeActive(walletId)) {
-        inflightRef.current = false;
-        return;
-      }
-      if (
-        mintQuoteDisposedRef.current ||
-        presentationGeneration !== mintQuotePresentationGenerationRef.current
-      ) {
-        return;
-      }
       const created = await createBrowserDurableBolt11MintQuote({
         amount: quoteAmount,
         mintUrl,
@@ -704,9 +692,7 @@ export function useDepositWithdrawState(
       unsubRef.current = unsub;
     } catch (e) {
       if (
-        (operationWalletId === null
-          ? activeWalletId() === null
-          : isWalletScopeActive(operationWalletId)) &&
+        isWalletScopeActive(walletId) &&
         !mintQuoteDisposedRef.current &&
         presentationGeneration === mintQuotePresentationGenerationRef.current
       ) {
@@ -806,6 +792,7 @@ export function useDepositWithdrawState(
   const openLightningPayment = useCallback(
     async (destination: LightningDestination, walletId: string): Promise<boolean> => {
       setError(null);
+      if (!(await openPaymentWallet(setError))) return false;
       switch (destination.kind) {
         case "bolt11":
           setIsLoading(true);
@@ -829,7 +816,7 @@ export function useDepositWithdrawState(
     [openAddressAmountStep, presentMeltQuote, quoteWithdrawalInvoice, t],
   );
 
-  const onContinueLightning = useCallback(() => {
+  const onContinueLightning = useCallback(async () => {
     if (lightningDestination === null) return;
     // A tap on Continue shows the problem next to the field and does not proceed.
     if (!lightningDestination.ok) {
@@ -841,16 +828,20 @@ export function useDepositWithdrawState(
       setError(t("wallet.unavailable"));
       return;
     }
-    void openLightningPayment(lightningDestination.destination, walletId);
+    await openLightningPayment(lightningDestination.destination, walletId);
   }, [lightningDestination, openLightningPayment, t]);
 
   const onRequestAddressInvoice = useCallback(async () => {
     if (resolvedAddress === null || amountMsat <= 0 || withdrawalInvoiceError !== null) return;
     const walletId = activeWalletId();
-    if (walletId === null || !isWalletScopeActive(walletId)) return;
+    if (walletId === null || !isWalletScopeActive(walletId)) {
+      setError(t("wallet.unavailable"));
+      return;
+    }
     setIsLoading(true);
     setError(null);
     try {
+      if (!(await openPaymentWallet(setError))) return;
       const invoice = await requestLnurlPayInvoice(resolvedAddress.request, amountMsat, {
         network: configuredLightningNetwork(),
       });
@@ -888,14 +879,12 @@ export function useDepositWithdrawState(
   /** Receive a scanned, pasted, or typed Cashu token. Returns false on an error. */
   const receiveEcash = useCallback(
     async (text: string, source: "paste" | "scan"): Promise<boolean> => {
-      const walletId = activeWalletId();
-      if (walletId === null || !isWalletScopeActive(walletId)) {
-        setError(t("wallet.unavailable"));
-        return false;
-      }
+      const walletId = activeWalletId(setError);
+      if (!walletId) return false;
       setError(null);
       setIsLoading(true);
       try {
+        if (!(await openPaymentWallet(setError))) return false;
         const received = await ingressReceiveCashuToken(text.trim(), source);
         useActivityLogStore.getState().addActivity({
           walletId,
@@ -921,7 +910,7 @@ export function useDepositWithdrawState(
   );
 
   const openCashuRequest = useCallback(
-    (text: string) => {
+    async (text: string) => {
       if (sendInflightRef.current) return false;
       setError(null);
       setAmountString("");
@@ -935,6 +924,7 @@ export function useDepositWithdrawState(
           setError(t("wallet.unavailable"));
           return false;
         }
+        if (!(await openPaymentWallet(setError))) return false;
         const review = reviewCashuPaymentRequest({
           encoded: text,
           mintUrl: selectedMintId,
@@ -956,7 +946,7 @@ export function useDepositWithdrawState(
 
   const onReceiveEcashText = useCallback(
     (text: string) => {
-      if (/^creq/i.test(text.trim())) openCashuRequest(text);
+      if (/^creq/i.test(text.trim())) void openCashuRequest(text);
       else if (text.trim() !== "") void receiveEcash(text, "paste");
     },
     [receiveEcash, openCashuRequest],
@@ -973,7 +963,7 @@ export function useDepositWithdrawState(
     }
     if (!text) return;
     if (currentView === "send-ecash" || /^creq/i.test(text.trim())) {
-      openCashuRequest(text);
+      await openCashuRequest(text);
     } else if (currentView === "deposit-ecash") {
       await receiveEcash(text, "paste");
     } else if (currentView === "pay-lightning") {
@@ -1008,6 +998,7 @@ export function useDepositWithdrawState(
     setIsLoading(true);
     setError(null);
     try {
+      if (!(await openPaymentWallet(setError))) return;
       const withdraw = async ({ amountMsat, mintUrl }: { amountMsat: number; mintUrl: string }) => {
         const transfer = await executeBrowserBearerWithdrawal({ amountMsat, mintUrl });
         if (transfer.token === null) throw new Error("Withdrawal token was not durably admitted");
@@ -1091,11 +1082,15 @@ export function useDepositWithdrawState(
   const onReclaimEcash = useCallback(async () => {
     if (bearerWithdrawal === null) return;
     const walletId = activeWalletId();
-    if (walletId === null || !isWalletScopeActive(walletId)) return;
+    if (walletId === null || !isWalletScopeActive(walletId)) {
+      setError(t("wallet.unavailable"));
+      return;
+    }
     setEcashToken(null);
     setCurrentView("send-ecash");
     setIsLoading(true);
     try {
+      if (!(await openPaymentWallet(setError))) return;
       const classified = await reclaimBrowserBearerWithdrawal({ transfer: bearerWithdrawal });
       recordBearerWithdrawalActivity(walletId, classified);
       if (!isWalletScopeActive(walletId)) return;
@@ -1163,11 +1158,15 @@ export function useDepositWithdrawState(
   const onConfirmMelt = useCallback(async () => {
     if (!meltQuote || meltPending) return;
     const walletId = activeWalletId();
-    if (walletId === null || !isWalletScopeActive(walletId)) return;
+    if (walletId === null || !isWalletScopeActive(walletId)) {
+      setError(t("wallet.unavailable"));
+      return;
+    }
     setMeltIsPaying(true);
     setError(null);
     setLightningFailedMsat(null);
     try {
+      if (!(await openPaymentWallet(setError))) return;
       const melt = await meltProofs(meltQuote, selectedMintId, {
         onPending: () => {
           if (isWalletScopeActive(walletId)) setMeltPending(true);
@@ -1217,7 +1216,7 @@ export function useDepositWithdrawState(
         return;
       }
       if (trimmed.toLowerCase().startsWith("creq")) {
-        if (!openCashuRequest(trimmed)) returnToScanSource();
+        if (!(await openCashuRequest(trimmed))) returnToScanSource();
         return;
       }
       const checked = checkLightningDestination(trimmed, configuredLightningNetwork());
@@ -1254,6 +1253,7 @@ export function useDepositWithdrawState(
   );
 
   const onRequest = useCallback(async () => {
+    if (!paymentWalletReady(setError) || !(await openPaymentWallet(setError))) return;
     setError(null);
 
     try {

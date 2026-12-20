@@ -1,6 +1,8 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import * as cards from "../MarketCard";
+import { useWalletStore } from "@/stores/wallet";
 import { MarketDiscovery } from "../MarketDiscovery";
 import type { Market, CategoryTag } from "@/types/market";
 import { disconnect } from "@/lib/marketHub";
@@ -194,6 +196,17 @@ function FundingDiscovery({ markets }: { markets: Market[] }) {
 }
 
 describe("MarketDiscovery", () => {
+  it("passes wallet readiness to cards for a legacy seed with setupComplete false", () => {
+    const card = vi.spyOn(cards, "MarketCard");
+    const { mnemonic, setupComplete } = useWalletStore.getState();
+    useWalletStore.setState({ mnemonic: "abandon ".repeat(11) + "about", setupComplete: false });
+    const view = render(<FundingDiscovery markets={testMarkets} />);
+    expect(card.mock.calls[0][0].walletReady).toBe(true);
+    view.unmount();
+    useWalletStore.setState({ mnemonic, setupComplete });
+    card.mockRestore();
+  });
+
   it("applies the joined funding snapshot and rejects stale REST without a page reload", async () => {
     const market = makeFundingMarket();
     const routeMarketId = `${market.id}-North Star`;

@@ -438,9 +438,12 @@ describe("identity lifecycle with real NDK and settings", () => {
         const { nip19, getPublicKey } = await import("nostr-tools");
         const key = new Uint8Array(32).fill(17);
         const nsec = nip19.nsecEncode(key);
-        const attempt = await withSecretWriterLock(async () =>
-          identity.commitRestoredNostrKey(nsec, getPublicKey(key)),
-        );
+        const { commitBrowserAccount } = await import("@/stores/wallet");
+        const attempt = await withSecretWriterLock(async () => {
+          const restored = identity.prepareRestoredNostrKey(nsec, getPublicKey(key));
+          commitBrowserAccount(getPublicKey(key), restored.signer);
+          return restored.attempt;
+        });
         await identity.installRestoredNostrKey(nsec, attempt);
       } else if (source === "nsec") await identity.userConnectNsecIdentity(privateKey);
       else await identity.userConnectNostrSignerMode("nip07");
@@ -529,8 +532,10 @@ describe("identity lifecycle with real NDK and settings", () => {
   );
 
   it("a wallet-only restore refuses another key", async () => {
-    await identity.userConnectNsecIdentity(privateKey);
-    await wallet.getState().ensureImplicitWallet();
+    await identity.userConnectNsecIdentity(privateKey, undefined, {
+      publicKey: null,
+      wallet: "generate",
+    });
     const key = store.getState().signerPublicKey;
     storeState("bitcaster-settings", {
       nostrSignerMode: "none",
@@ -603,8 +608,7 @@ describe("identity lifecycle with real NDK and settings", () => {
   });
 
   it("keeps the session when the extension rejects signing", async () => {
-    await identity.userConnectNostrSignerMode("nip07");
-    await wallet.getState().ensureImplicitWallet();
+    await identity.userConnectNostrSignerMode("nip07", { publicKey, wallet: "generate" });
     const signer = nostr.getNdk().signer!;
     const error = new Error("Signer unavailable");
     signEvent.mockRejectedValueOnce(error);
@@ -614,8 +618,7 @@ describe("identity lifecycle with real NDK and settings", () => {
   });
 
   it("discards the signature if the persisted pair changes while signing", async () => {
-    await identity.userConnectNostrSignerMode("nip07");
-    await wallet.getState().ensureImplicitWallet();
+    await identity.userConnectNostrSignerMode("nip07", { publicKey, wallet: "generate" });
     const pending = deferred<{ pubkey: string; sig: string }>();
     signEvent.mockReturnValueOnce(pending.promise);
     const signing = nostr.getNdk().signer!.sign(event);
@@ -626,8 +629,7 @@ describe("identity lifecycle with real NDK and settings", () => {
   });
 
   it("accepts a matching signature without asking for the public key again", async () => {
-    await identity.userConnectNostrSignerMode("nip07");
-    await wallet.getState().ensureImplicitWallet();
+    await identity.userConnectNostrSignerMode("nip07", { publicKey, wallet: "generate" });
     extension.mockClear();
     await expect(nostr.getNdk().signer!.sign(event)).resolves.toBe("signature");
     expect(signEvent).toHaveBeenCalledExactlyOnceWith(event);
@@ -635,8 +637,7 @@ describe("identity lifecycle with real NDK and settings", () => {
   });
 
   it("discards a signature from a different account and stays disconnected on reload", async () => {
-    await identity.userConnectNostrSignerMode("nip07");
-    await wallet.getState().ensureImplicitWallet();
+    await identity.userConnectNostrSignerMode("nip07", { publicKey, wallet: "generate" });
     signEvent.mockResolvedValueOnce({ pubkey: "33".repeat(32), sig: "wrong signature" });
     await expect(nostr.getNdk().signer!.sign(event)).rejects.toThrow(
       "The extension account changed.",

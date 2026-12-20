@@ -558,8 +558,6 @@ export function usePortfolioState(): PortfolioState & {
   loadMoreAssets: () => void;
   dismissAssetPageError: () => void;
 } {
-  const walletSetupComplete = useWalletStore((s) => s.setupComplete);
-  const walletState: WalletState = walletSetupComplete ? "ready" : "none";
   const [baseCurrency] = useState<BaseCurrency>("BTC");
   const [selectedTimeRange, setSelectedTimeRange] = useState<PLTimeSelector>("ALL");
   // A portfolio read takes the range selected when it starts. A range change
@@ -646,6 +644,7 @@ export function usePortfolioState(): PortfolioState & {
   // positions; base proofs are spendable ecash funds.
   const storeMints = useWalletStore((s) => s.mints);
   const walletMnemonic = useWalletStore((s) => s.mnemonic);
+  const walletState: WalletState = walletMnemonic ? "ready" : "none";
   const walletId = useMemo(() => browserWalletIdFromMnemonic(walletMnemonic), [walletMnemonic]);
   const walletScopeId = useMemo(
     () =>

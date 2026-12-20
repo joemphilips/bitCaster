@@ -57,7 +57,6 @@ it("keeps another tab's note opt-out before the storage event and shows it after
 it("an idle tab loads the key and the seed that another tab stored", async () => {
   const first = await openTab();
   const idle = await openTab();
-  await first.wallet.getState().ensureImplicitWallet();
   expect(await first.identity.createGeneratedNostrIdentity()).toEqual({ ok: true });
   const seed = stored("bitcaster-wallet").mnemonic;
   const key = stored("bitcaster-settings").nsecSecret;

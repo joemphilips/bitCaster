@@ -625,36 +625,23 @@ function requireIdentityGuard(): void {
   }
 }
 
-/**
- * Store the Nostr key of a passkey snapshot on a device with no key (ADR-017
- * "Restore with passkey"). The caller holds the secret writer lock, and it
- * checked the stored identity in the same task. A restored key needs a
- * written backup: it gets `needs_backup` and the provenance of a generated
- * key, so Settings shows its backup section. It gets no backup dialog.
- * `installRestoredNostrKey` installs its signer after the lock.
- */
-export function commitRestoredNostrKey(nsec: string, publicKey: string): NostrIdentityAttempt {
+/** A restored key needs written backup in Settings, but no backup dialog. */
+export function prepareRestoredNostrKey(nsec: string, publicKey: string) {
   requireIdentityGuard();
   if (!holdsSecretWriterLock()) throw new Error("A key write needs the secret writer lock.");
-  // Earlier identity work of this tab stops, so that it cannot replace the restored key.
-  const attempt = beginNostrIdentityAttempt();
-  const settings = useSettingsStore.getState();
-  settings.recordSignerBackupDialogShown(publicKey);
-  // No signer is installed yet, so the signer key stays unknown until the install.
-  settings.commitNostrIdentity(
-    {
+  return {
+    attempt: beginNostrIdentityAttempt(),
+    signer: {
       nostrSignerMode: "nsec",
       signerSource: "implicit-generated",
       signerBackupState: "needs_backup",
+      signerBackupDialogShownPubkey: publicKey,
       nsecSecret: nsec,
-    },
-    null,
-  );
-  settings.setSignerConnectionStatus("connecting");
-  return attempt;
+    } as const,
+  };
 }
 
-/** Install the signer of a key that `commitRestoredNostrKey` stored. A failure keeps the stored key, as at a page load. */
+/** Install the signer after the account commit. A failure keeps the stored key, as at a page load. */
 export async function installRestoredNostrKey(
   nsec: string,
   attempt: NostrIdentityAttempt,

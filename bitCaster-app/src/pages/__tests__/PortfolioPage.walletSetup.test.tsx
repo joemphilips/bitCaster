@@ -2,7 +2,6 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const ensureImplicitWallet = vi.fn();
 const recoverFromMnemonic = vi.fn();
 const navigate = vi.fn();
 let mockWalletState: "none" | "ready" = "none";
@@ -63,7 +62,6 @@ vi.mock("@/stores/wallet", () => ({
   useWalletStore: {
     subscribe: () => () => {},
     getState: () => ({
-      ensureImplicitWallet,
       recoverFromMnemonic,
       walletBackupState: mockWalletBackupState,
     }),
@@ -104,7 +102,6 @@ describe("PortfolioPage wallet setup", () => {
     mockConnectionStatus = "disconnected";
     mockWalletBackupState = "none";
     navigate.mockReset();
-    ensureImplicitWallet.mockReset();
     recoverFromMnemonic.mockReset();
   });
 
@@ -134,7 +131,6 @@ describe("PortfolioPage wallet setup", () => {
     await userEvent.click(screen.getByRole("button", { name }));
 
     expect(useLoginDialogStore.getState().isOpen).toBe(true);
-    expect(ensureImplicitWallet).not.toHaveBeenCalled();
   });
 
   it("opens deposit for an unbacked wallet instead of blocking on backup", async () => {

@@ -16,7 +16,6 @@ const creationResume = vi.hoisted(() => ({
 }));
 const walletState = vi.hoisted(() => ({
   mnemonic: "",
-  ensureImplicitWallet: vi.fn(async () => undefined),
   recoverFromMnemonic: vi.fn(async (_words: string[] = []) => ({
     valid: true,
   })),
@@ -125,9 +124,6 @@ describe("MarketCreationPage", () => {
     await useSettingsStore.persist.rehydrate();
     useLoginDialogStore.getState().closeLogin();
     walletState.mnemonic = "";
-    walletState.ensureImplicitWallet.mockReset().mockImplementation(async () => {
-      if (!walletState.mnemonic) walletState.mnemonic = "generated wallet seed";
-    });
     walletState.recoverFromMnemonic.mockReset().mockImplementation(async (words: string[] = []) => {
       walletState.mnemonic = words.join(" ");
       return { valid: true };
@@ -156,7 +152,6 @@ describe("MarketCreationPage", () => {
     expect(creationResume.resume).toHaveBeenCalledOnce();
     expect(creationResume.dismiss).toHaveBeenCalledOnce();
     expect(mockCreateMarket).not.toHaveBeenCalled();
-    expect(walletState.ensureImplicitWallet).not.toHaveBeenCalled();
     expect(screen.queryByRole("heading", { name: /wallet setup/i })).not.toBeInTheDocument();
   });
 
@@ -176,7 +171,6 @@ describe("MarketCreationPage", () => {
     expect(screen.queryByRole("heading", { name: /wallet setup/i })).not.toBeInTheDocument();
     expect(screen.getByTestId("draft-title")).toHaveTextContent("Market");
     expect(mockCreateMarket).not.toHaveBeenCalled();
-    expect(walletState.ensureImplicitWallet).not.toHaveBeenCalled();
   });
 
   it.each(incompleteAccounts)("keeps draft through %s", async (label, device) => {
@@ -208,7 +202,6 @@ describe("MarketCreationPage", () => {
     await user.click(screen.getByRole("button", { name: "Create Market" }));
 
     expect(mockCreateMarket).toHaveBeenCalledOnce();
-    expect(walletState.ensureImplicitWallet).not.toHaveBeenCalled();
     expect(walletState.mnemonic).toBe("existing wallet seed");
     expect(screen.queryByRole("heading", { name: /wallet setup/i })).not.toBeInTheDocument();
   });

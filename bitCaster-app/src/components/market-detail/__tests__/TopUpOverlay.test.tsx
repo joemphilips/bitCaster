@@ -1,3 +1,8 @@
+import "fake-indexeddb/auto";
+import { db } from "@/stores/proof-db";
+import { useLoginDialogStore } from "@/stores/loginDialog";
+import { openStoredWallet, useWalletStore } from "@/stores/wallet";
+import { incompleteAccounts, storeBrowserAccount } from "@/test/secretWriterTabs";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,7 +16,6 @@ const subscribeActiveBrowserDurableBolt11MintQuote = vi.fn();
 const hideBrowserDurableBolt11MintQuote = vi.fn();
 const decodeWalletIngressToken = vi.fn();
 const ingressReceiveCashuToken = vi.fn();
-const ensureImplicitWallet = vi.fn();
 
 vi.mock("@/lib/browserDurableBolt11MintQuote", () => ({
   createBrowserDurableBolt11MintQuote: (...args: unknown[]) =>
@@ -33,27 +37,6 @@ vi.mock("@/lib/mintPaymentLimits", () => ({
 vi.mock("@/lib/walletOps", () => ({
   decodeWalletIngressToken: (...args: unknown[]) => decodeWalletIngressToken(...args),
   ingressReceiveCashuToken: (...args: unknown[]) => ingressReceiveCashuToken(...args),
-}));
-
-vi.mock("@/stores/wallet", () => ({
-  useWalletStore: Object.assign(
-    (
-      selector: (state: {
-        activeMintUrl: string;
-        ensureImplicitWallet: typeof ensureImplicitWallet;
-      }) => unknown,
-    ) =>
-      selector({
-        activeMintUrl: "https://mint.example",
-        ensureImplicitWallet,
-      }),
-    {
-      getState: () => ({
-        activeMintUrl: "https://mint.example",
-        ensureImplicitWallet,
-      }),
-    },
-  ),
 }));
 
 describe("TopUpOverlay", () => {
@@ -81,12 +64,65 @@ describe("TopUpOverlay", () => {
       baseAsset: "sat",
       proofs: [{ id: "keyset-msat", amount: 15_000, secret: "received", C: "received-c" }],
     });
-    ensureImplicitWallet.mockReset();
-    ensureImplicitWallet.mockResolvedValue(undefined);
+    storeBrowserAccount({});
+    await useWalletStore.persist.rehydrate();
+    await openStoredWallet();
+    useLoginDialogStore.getState().closeLogin();
     // Limits that never load leave the mint to enforce them.
     readBrowserMintPaymentLimits.mockReset();
     readBrowserMintPaymentLimits.mockReturnValue(new Promise(() => undefined));
     forgetBrowserMintPaymentLimits.mockReset();
+  });
+
+  describe.each(["lightning", "ecash"])("%s top-up", (method) => {
+    const states = ["visitor", "signer only", "closed database", "open failure"];
+    it.each(states)("stops for %s", async (state) => {
+      const unavailable = state === "closed database" || state === "open failure";
+      if (state === "closed database") db.close();
+      else if (state === "open failure") db.close({ disableAutoOpen: false });
+      else {
+        storeBrowserAccount(incompleteAccounts[state === "visitor" ? 0 : 2][1]);
+        await useWalletStore.persist.rehydrate();
+      }
+      const before = JSON.stringify(localStorage);
+      const writes = vi.spyOn(Storage.prototype, "setItem");
+      render(
+        <TopUpOverlay deficit={5000} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />,
+      );
+      if (method === "ecash") {
+        fireEvent.click(screen.getByTestId("top-up-method-ecash"));
+        fireEvent.change(screen.getByTestId("top-up-ecash-input"), {
+          target: { value: "cashuB-token" },
+        });
+      }
+      const submit = screen.getByTestId(
+        method === "ecash" ? "top-up-ecash-submit" : "top-up-continue",
+      );
+      if (state === "open failure")
+        vi.spyOn(db, "open").mockRejectedValueOnce(new Error("unavailable"));
+      await userEvent.click(submit);
+      expect(writes).not.toHaveBeenCalled();
+      writes.mockRestore();
+      expect(JSON.stringify(localStorage) === before).toBe(true);
+      if (state !== "open failure") expect(readBrowserMintPaymentLimits).not.toHaveBeenCalled();
+      expect(useLoginDialogStore.getState().isOpen).toBe(!unavailable);
+      if (unavailable) expect(screen.getByText(i18n.t("wallet.unavailable"))).toBeVisible();
+      else
+        await act(async () => {
+          storeBrowserAccount(state === "visitor" ? incompleteAccounts[1][1] : {});
+          await useWalletStore.persist.rehydrate();
+          useLoginDialogStore.getState().closeLogin();
+        });
+      expect(createBrowserDurableBolt11MintQuote).not.toHaveBeenCalled();
+      expect(decodeWalletIngressToken).not.toHaveBeenCalled();
+      expect(ingressReceiveCashuToken).not.toHaveBeenCalled();
+      if (!unavailable) {
+        await userEvent.click(submit);
+        expect(
+          method === "ecash" ? ingressReceiveCashuToken : createBrowserDurableBolt11MintQuote,
+        ).toHaveBeenCalledOnce();
+      }
+    });
   });
 
   describe("mint deposit limits", () => {

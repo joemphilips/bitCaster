@@ -1,8 +1,11 @@
-import { storeBrowserAccount, legacyWalletOnly } from "@/test/secretWriterTabs";
+import "fake-indexeddb/auto";
+import { useLoginDialogStore } from "@/stores/loginDialog";
+import { activateBrowserWalletDatabase, db } from "@/stores/proof-db";
+import { storeBrowserAccount, legacyWalletOnly, incompleteAccounts } from "@/test/secretWriterTabs";
 import { renderHook, act } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { useDepositWithdrawState } from "../useDepositWithdrawState";
-import { useWalletStore } from "@/stores/wallet";
+import { openStoredWallet, useWalletStore } from "@/stores/wallet";
 import { BrowserWalletCounterError } from "@/stores/browser-wallet-counter-db";
 import { installTestLockManager } from "@/test/webLocks";
 import { useActivityLogStore } from "@/stores/activity-log";
@@ -117,25 +120,6 @@ vi.mock("@bitcaster/client-sdk/outgoingCashuActivity", () => ({
   }),
 }));
 
-// Mock proof-db
-vi.mock("@/stores/proof-db", () => ({
-  db: {
-    proofs: {
-      toArray: vi.fn().mockResolvedValue([]),
-      where: vi.fn().mockReturnThis(),
-      equals: vi.fn().mockReturnThis(),
-    },
-  },
-  getCanonicalSelectableProofs: vi
-    .fn()
-    .mockResolvedValue([
-      { secret: "s1", amount: 100, mintUrl: "http://localhost:8085", id: "id1", C: "C1" },
-    ]),
-  isCtfProof: vi.fn().mockReturnValue(false),
-  addProofs: vi.fn().mockResolvedValue(undefined),
-  removeProofs: vi.fn().mockResolvedValue(undefined),
-}));
-
 // Mock dexie-react-hooks — useLiveQuery returns balances keyed by mint URL
 vi.mock("dexie-react-hooks", () => ({
   useLiveQuery: vi.fn().mockReturnValue({ "http://localhost:8085": 5000 }),
@@ -154,8 +138,8 @@ vi.mock("@/lib/nip17", () => ({
 
 let locks: ReturnType<typeof installTestLockManager>;
 
-beforeEach(() => {
-  // A deposit creates the local wallet under the secret writer lock.
+beforeEach(async () => {
+  useLoginDialogStore.getState().closeLogin();
   locks = installTestLockManager();
   // Limits that never load leave the mint to enforce them, as in production.
   readBrowserMintPaymentLimits.mockReset();
@@ -177,6 +161,7 @@ beforeEach(() => {
   reclaimBrowserBearerWithdrawal.mockReset();
   useActivityLogStore.getState().clear();
   const mnemonic = "abandon ".repeat(11) + "about";
+  activateBrowserWalletDatabase(browserWalletScopeIdFromMnemonic(mnemonic)!);
   storeBrowserAccount(legacyWalletOnly(mnemonic));
   useWalletStore.setState({
     mnemonic,
@@ -186,6 +171,7 @@ beforeEach(() => {
     mintConnectionStatuses: {},
   });
   setActiveBrowserWalletProfile(useWalletStore.getState().mnemonic);
+  await openStoredWallet();
   useToastStore.setState({ toasts: [] });
 });
 
@@ -195,6 +181,99 @@ afterEach(() => {
 
 describe("useDepositWithdrawState", () => {
   const onDismiss = vi.fn();
+
+  it.each(["visitor", "signer only"])("opens login and stops deposit for %s", async (state) => {
+    await locks.manager.request("bitcaster-secret-writer", async () => {});
+    storeBrowserAccount(incompleteAccounts[state === "visitor" ? 0 : 2][1]);
+    await useWalletStore.persist.rehydrate();
+    const { ingressReceiveCashuToken } = await import("@/lib/walletOps");
+    vi.mocked(ingressReceiveCashuToken).mockClear();
+    const before = JSON.stringify(localStorage);
+    const writes = vi.spyOn(Storage.prototype, "setItem");
+    const { result } = renderHook(() => useDepositWithdrawState("deposit", onDismiss));
+    act(() => result.current.onNumpadPress("1"));
+    await act(async () => result.current.onCreateInvoice());
+    expect(useLoginDialogStore.getState().isOpen).toBe(true);
+    useLoginDialogStore.getState().closeLogin();
+    await act(async () => result.current.onReceiveEcashText("cashuB-token"));
+    expect(useLoginDialogStore.getState().isOpen).toBe(true);
+    expect(writes).not.toHaveBeenCalled();
+    writes.mockRestore();
+    expect(JSON.stringify(localStorage) === before).toBe(true);
+    expect(readBrowserMintPaymentLimits).not.toHaveBeenCalled();
+    await act(async () => {
+      storeBrowserAccount({});
+      await useWalletStore.persist.rehydrate();
+      useLoginDialogStore.getState().closeLogin();
+    });
+    expect(createBrowserDurableBolt11MintQuote).not.toHaveBeenCalled();
+    expect(ingressReceiveCashuToken).not.toHaveBeenCalled();
+    await act(async () => result.current.onCreateInvoice());
+    expect(createBrowserDurableBolt11MintQuote).toHaveBeenCalledOnce();
+  });
+
+  it.each(["bad seed", "inactive profile", "closed database", "changed seed"])(
+    "refuses deposit before mint I/O for %s",
+    async (state) => {
+      if (state === "bad seed") {
+        storeBrowserAccount(legacyWalletOnly("abandon ".repeat(12).trim()));
+        await useWalletStore.persist.rehydrate();
+      }
+      if (state === "inactive profile") setActiveBrowserWalletProfile("");
+      if (state === "closed database") db.close();
+      if (state === "changed seed")
+        storeBrowserAccount(
+          legacyWalletOnly(
+            "legal winner thank year wave sausage worth useful legal winner thank yellow",
+          ),
+        );
+      const { result } = renderHook(() => useDepositWithdrawState("deposit", onDismiss));
+      act(() => result.current.onNumpadPress("1"));
+      await act(async () => result.current.onCreateInvoice());
+      expect(result.current.error).toBe("The active wallet is unavailable.");
+      expect(useLoginDialogStore.getState().isOpen).toBe(false);
+      expect(readBrowserMintPaymentLimits).not.toHaveBeenCalled();
+      expect(createBrowserDurableBolt11MintQuote).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["visitor", "signer only", "closed database"])(
+    "blocks withdrawal for %s",
+    async (state) => {
+      if (state === "closed database") db.close();
+      else storeBrowserAccount(incompleteAccounts[state === "visitor" ? 0 : 2][1]);
+      const cashu = await import("@/lib/cashu");
+      vi.mocked(cashu.createMeltQuote).mockClear();
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => result.current.onSelectMethod("lightning"));
+      await act(async () => result.current.onLightningInputChange(INVOICE_10_SAT));
+      await act(async () => result.current.onContinueLightning());
+      expect(result.current.error).toBe("The active wallet is unavailable.");
+      expect(readBrowserMintPaymentLimits).not.toHaveBeenCalled();
+      expect(cashu.createMeltQuote).not.toHaveBeenCalled();
+      expect(useLoginDialogStore.getState().isOpen).toBe(false);
+    },
+  );
+
+  it.each(["fresh", "auto-closed"])(
+    "opens a %s database before requesting a quote",
+    async (state) => {
+      if (state === "fresh") {
+        storeBrowserAccount(legacyWalletOnly("zoo ".repeat(11) + "wrong"));
+        await useWalletStore.persist.rehydrate();
+      } else db.close({ disableAutoOpen: false });
+      const { result } = renderHook(() => useDepositWithdrawState("deposit", onDismiss));
+      act(() => result.current.onNumpadPress("1"));
+      expect(db.isOpen()).toBe(false);
+      expect(readBrowserMintPaymentLimits).toHaveBeenCalled();
+      createBrowserDurableBolt11MintQuote.mockImplementationOnce(() => {
+        expect(db.isOpen()).toBe(true);
+        return durableQuote();
+      });
+      await act(async () => result.current.onCreateInvoice());
+      expect(result.current.currentView).toBe("invoice-display");
+    },
+  );
 
   describe("initial state", () => {
     it("starts with chooser view for deposit mode", () => {
@@ -491,7 +570,8 @@ describe("useDepositWithdrawState", () => {
       expect(subscribeActiveBrowserDurableBolt11MintQuote).toHaveBeenCalledOnce();
     });
 
-    it("shows deposit success after the coordinator reports admitted PAID and writes no second activity", async () => {
+    it.each(["wallet only", "account"])("deposits once for %s", async (state) => {
+      if (state === "account") storeBrowserAccount({});
       const { result } = renderHook(() => useDepositWithdrawState("deposit", vi.fn()));
       act(() => result.current.onSelectMethod("lightning"));
       act(() => result.current.onNumpadPress("1"));
@@ -1432,6 +1512,9 @@ describe("useDepositWithdrawState", () => {
       "shows melt success only for confirmed payment: %s",
       async (outcome, expectedError) => {
         const proofDb = await import("@/stores/proof-db");
+        vi.spyOn(proofDb, "getCanonicalSelectableProofs");
+        vi.spyOn(proofDb, "addProofs");
+        vi.spyOn(proofDb, "removeProofs");
         const cashu = await import("@/lib/cashu");
         vi.mocked(cashu.createMeltQuote).mockResolvedValueOnce({
           quote: "q1",
@@ -1954,7 +2037,8 @@ describe("useDepositWithdrawState melt result", () => {
     expect(result.current.error).toBe("The mint did not respond. Nothing was paid. Try again.");
   });
 
-  it("finishes a paid payment", async () => {
+  it.each(["wallet only", "account"])("finishes a paid withdrawal for %s", async (state) => {
+    if (state === "account") storeBrowserAccount({});
     const { result } = await confirmMelt(async () => ({ paid: true, change: [] }));
     expect(result.current.currentView).toBe("success");
     expect(result.current.successAmountMsat).toBe(2_000_000);

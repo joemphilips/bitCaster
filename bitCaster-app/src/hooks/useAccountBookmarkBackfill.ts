@@ -18,12 +18,11 @@ import { useWalletStore } from "@/stores/wallet";
 export function useAccountBookmarkBackfill(): void {
   const subject = useConnectedSignerPubkey();
   const mnemonic = useWalletStore((state) => state.mnemonic);
-  const setupComplete = useWalletStore((state) => state.setupComplete);
 
   useEffect(() => {
     const signer = getNdk().signer;
     const scopeId = browserWalletScopeIdFromMnemonic(mnemonic);
-    if (subject === null || !setupComplete || !signer || scopeId === null) return;
+    if (subject === null || !signer || scopeId === null) return;
     if (activeBrowserWalletScopeId() !== scopeId) return;
     const engine = createAuthenticatedBrowserEngineClient(signer);
     const controller = new AbortController();
@@ -35,5 +34,5 @@ export function useAccountBookmarkBackfill(): void {
       signal: controller.signal,
     });
     return () => controller.abort();
-  }, [mnemonic, setupComplete, subject]);
+  }, [mnemonic, subject]);
 }

@@ -42,7 +42,6 @@ const nostrNetwork = vi.hoisted(() => ({
   }),
   rehydrateNostrSigner: vi.fn(async () => {}),
 }));
-const initialEnsureImplicitWallet = useWalletStore.getState().ensureImplicitWallet;
 const initialAddMint = useWalletStore.getState()._addMint;
 const initialRecoverFromMnemonic = useWalletStore.getState().recoverFromMnemonic;
 
@@ -472,7 +471,6 @@ describe("SettingsPage explicit wallet setup", () => {
       mintConnectionStatuses: {},
       setupComplete: false,
       recoverFromMnemonic: initialRecoverFromMnemonic,
-      ensureImplicitWallet: initialEnsureImplicitWallet,
       _addMint: vi.fn(async () => {}),
     });
     storeBrowserAccount(legacySignerOnly(secret), DEFAULT_MINT_URL);
@@ -487,7 +485,6 @@ describe("SettingsPage explicit wallet setup", () => {
       mnemonic: "",
       walletBackupState: "none",
       recoverFromMnemonic: initialRecoverFromMnemonic,
-      ensureImplicitWallet: initialEnsureImplicitWallet,
       _addMint: initialAddMint,
     });
     useSettingsStore.setState({
@@ -564,10 +561,8 @@ describe("SettingsPage explicit wallet setup", () => {
     expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
     expect(useSettingsStore.getState().nostrSignerMode).toBe("nsec");
   });
-  it("keeps setup available after a failed import and retries without ensuring the rejected import", async () => {
+  it("keeps setup available after a failed import and retries on request", async () => {
     const words = bip39.generate();
-    const ensure = vi.fn(initialEnsureImplicitWallet);
-    useWalletStore.setState({ ensureImplicitWallet: ensure });
     await renderSettingsPage("cashu");
     openImport(words);
     const originalSetItem = Storage.prototype.setItem;
@@ -586,7 +581,6 @@ describe("SettingsPage explicit wallet setup", () => {
           readSetup(() => screen.queryByText(i18n.t("auth.secretStorageUnavailable")) !== null),
         ).toBe(true),
       );
-      expect(ensure).not.toHaveBeenCalled();
       expect(useWalletStore.getState().mnemonic === "").toBe(true);
       expect(readSetup(() => screen.queryByTestId("settings-create-wallet") !== null)).toBe(true);
     } finally {
@@ -594,14 +588,12 @@ describe("SettingsPage explicit wallet setup", () => {
     }
     fireEvent.click(setupButton("Restore Wallet"));
     await waitForSetup(expectSetupClosed);
-    expect(ensure).not.toHaveBeenCalled();
     expect(useWalletStore.getState().mnemonic === words.join(" ")).toBe(true);
     expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
   });
   it("cancels before an action and refuses invalid recovery phrases", async () => {
-    const ensure = vi.fn(async () => {});
     const recover = vi.fn(initialRecoverFromMnemonic);
-    useWalletStore.setState({ ensureImplicitWallet: ensure, recoverFromMnemonic: recover });
+    useWalletStore.setState({ recoverFromMnemonic: recover });
     await renderSettingsPage("cashu");
     fireEvent.click(setupButton("Create Wallet"));
     fireEvent.click(
@@ -611,7 +603,6 @@ describe("SettingsPage explicit wallet setup", () => {
     expect(readSetup(() => (setupButton("Restore Wallet") as HTMLButtonElement).disabled)).toBe(
       true,
     );
-    expect(ensure).not.toHaveBeenCalled();
     expect(recover).not.toHaveBeenCalled();
     expect(useWalletStore.getState().mnemonic === "").toBe(true);
   });
@@ -628,13 +619,10 @@ describe("SettingsPage explicit wallet setup", () => {
   });
 
   it("rechecks the mnemonic before acting and never replaces a newly available wallet", async () => {
-    const ensure = vi.fn(async () => {});
-    useWalletStore.setState({ ensureImplicitWallet: ensure });
     await renderSettingsPage("cashu");
     fireEvent.click(setupButton("Create Wallet"));
     act(() => useWalletStore.setState({ mnemonic: bip39.generate().join(" ") }));
     fireEvent.click(setupButton("Create New Wallet"));
-    expect(ensure).not.toHaveBeenCalled();
     await screen.findByText(i18n.t("auth.secretsChanged"));
   });
 });
