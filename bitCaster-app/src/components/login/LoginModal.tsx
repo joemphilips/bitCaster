@@ -207,7 +207,7 @@ export function LoginModal({
             }}
           >
             {/* Mobile: a full-screen sheet. Wider screens: a centered card. */}
-            <section className="min-h-full w-full bg-white p-6 dark:bg-slate-900 md:min-h-0 md:max-w-md md:rounded-2xl md:border md:border-slate-200 md:shadow-2xl md:dark:border-slate-700">
+            <section className="min-h-full w-full bg-white p-6 text-slate-900 dark:bg-slate-900 dark:text-white md:min-h-0 md:max-w-md md:rounded-2xl md:border md:border-slate-200 md:shadow-2xl md:dark:border-slate-700">
               <div className="mb-4 flex items-center justify-between">
                 {methodId !== start ? (
                   <button
@@ -244,16 +244,13 @@ export function LoginModal({
               ) : methodId === "wallet" ? (
                 <div className="space-y-3">
                   {choose("wallet.restoreWallet", () => setMethodId("phrase"), true)}
+                  {choose("wallet.createNewWallet", () => void finish("generate"))}
                   {legacy &&
                     passkeys &&
                     choose("login.methods.passkey", () => setMethodId("passkey"))}
-                  {choose("wallet.createNewWallet", () => void finish("generate"))}
                 </div>
               ) : methodId === "identity" ? (
                 <div className="space-y-3">
-                  {legacy?.hasSeed &&
-                    passkeys &&
-                    choose("login.methods.passkey", () => setMethodId("passkey"))}
                   {choose("login.myKey", () => setMethodId("nostr"), true)}
                   {phrase ? (
                     choose("login.lost", () => setMethodId("lost"))
@@ -263,6 +260,9 @@ export function LoginModal({
                       <p className="text-sm">{t("login.bound")}</p>
                     </>
                   )}
+                  {legacy?.hasSeed &&
+                    passkeys &&
+                    choose("login.methods.passkey", () => setMethodId("passkey"))}
                 </div>
               ) : methodId === "lost" ? (
                 <div className="space-y-3">
@@ -323,12 +323,12 @@ export function LoginModal({
                 </p>
               )}
               {methodId === null && (
-                <p className="mt-6 flex items-center justify-center gap-1.5 border-t border-slate-200 pt-5 text-sm text-slate-600 dark:border-slate-700 dark:text-slate-400">
+                <p className="mt-6 flex flex-wrap items-center justify-center gap-1.5 border-t border-slate-200 pt-5 text-sm text-slate-600 dark:border-slate-700 dark:text-slate-400">
                   {t("login.nostr.noAccount")}
                   <button
                     type="button"
                     disabled={busy}
-                    className="font-semibold text-blue-600 hover:underline dark:text-blue-400"
+                    className="whitespace-nowrap font-semibold text-blue-600 hover:underline dark:text-blue-400"
                     onClick={() => setMethodId("create")}
                   >
                     {t("login.createOne")}

@@ -336,10 +336,7 @@ export async function resumeAccountRemoval(): Promise<boolean> {
   } catch (error) {
     useToastStore.getState().addToast({
       type: "error",
-      message:
-        error instanceof SecretWriterLockError
-          ? error.message
-          : i18n.t("auth.secretStorageUnavailable"),
+      message: error instanceof SecretWriterLockError ? error.message : i18n.t("login.interrupted"),
     });
     return false;
   }
