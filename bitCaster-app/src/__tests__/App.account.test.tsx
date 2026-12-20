@@ -20,7 +20,14 @@ import { useLoginDialogStore } from "@/stores/loginDialog";
 import { useSettingsStore, type NostrIdentityState } from "@/stores/settings";
 import { useWalletStore } from "@/stores/wallet";
 import { useToastStore } from "@/stores/toast";
-import { storeState, until } from "@/test/secretWriterTabs";
+import {
+  legacySignerOnly,
+  publicKeyOf,
+  registerEmptyIndex,
+  storeBrowserAccount,
+  storeState,
+  until,
+} from "@/test/secretWriterTabs";
 import { installTestLockManager } from "@/test/webLocks";
 import { ShellRoutes } from "../App";
 
@@ -90,10 +97,24 @@ const UNBACKED_KEY_TEXT = "This deletes the local Nostr key.";
 
 type Layout = "desktop" | "mobile";
 
+async function setAccount(identity: NostrIdentityState) {
+  await setDevice({ nsec: identity.nsecSecret, mode: identity.nostrSignerMode });
+  await registerEmptyIndex();
+  setIdentity(identity);
+}
+
+function setLegacySignerOnly(identity: NostrIdentityState) {
+  storeBrowserAccount(legacySignerOnly(identity.nsecSecret));
+  setIdentity(identity);
+}
+
 function setIdentity(identity: NostrIdentityState) {
   storeState("bitcaster-settings", { ...identity });
   useSettingsStore.setState({
     ...identity,
+    signerPublicKey: identity.nsecSecret
+      ? publicKeyOf(identity.nsecSecret)
+      : useWalletStore.getState().pairedPubkey,
     signerConnectionStatus: identity.nostrSignerMode === "none" ? "disconnected" : "connected",
     nostrProfile: null,
     nostrProfileFetchStatus: "idle",
@@ -210,7 +231,7 @@ function addPendingOrder() {
 async function loggedOut() {
   const dialog = await screen.findByRole("dialog", { name: "Log out" });
   fireEvent.click(within(dialog).getByRole("button", { name: "Log out" }));
-  await act(() => until(useSettingsStore, (state) => state.nostrSignerMode === "none"));
+  await act(() => until(useWalletStore, (state) => state.removed));
 }
 
 function finishPendingOrders() {
@@ -234,7 +255,13 @@ afterEach(() => {
   passkeys.runtime = null;
   act(() => {
     setIdentity(LOGGED_OUT);
-    useWalletStore.setState({ mnemonic: "", walletBackupState: "none" });
+    useWalletStore.setState({
+      mnemonic: "",
+      pairedPubkey: null,
+      setupComplete: false,
+      removed: false,
+      walletBackupState: "none",
+    });
     usePendingTradesStore.setState({ byOrderId: {} });
     useSettingsStore.setState({ activeCategory: "general" });
     useLoginDialogStore.setState({ isOpen: false });
@@ -302,7 +329,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
   it.each(BACKED_UP_IDENTITIES)(
     "confirms logout of %s when the browser has no wallet",
     async (_name, make) => {
-      setIdentity(make());
+      setLegacySignerOnly(make());
       renderShell();
 
       clickAccountItem(layout, "Log out");
@@ -323,7 +350,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
 
   it("offers backup and deletes the unbacked key only after the dangerous click", async () => {
     const identity = unbackedLocalKey();
-    setIdentity(identity);
+    await setAccount(identity);
     renderShell();
 
     clickAccountItem(layout, "Log out");
@@ -354,14 +381,14 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
     fireEvent.click(
       within(blocked).getByRole("button", { name: "Log out without a backup (dangerous)" }),
     );
-    await act(() => until(useSettingsStore, (state) => state.nostrSignerMode === "none"));
+    await act(() => until(useWalletStore, (state) => state.removed));
     expectIdentity(LOGGED_OUT);
   });
 
   it.each(BACKED_UP_IDENTITIES)(
     "blocks logout of %s while an order is in progress",
     async (_name, make) => {
-      setIdentity(make());
+      await setAccount(make());
       addPendingOrder();
       renderShell();
 
@@ -379,7 +406,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
 
   it("still warns about the missing backup after the order finishes", async () => {
     const identity = unbackedLocalKey();
-    setIdentity(identity);
+    await setAccount(identity);
     addPendingOrder();
     renderShell();
     clickAccountItem(layout, "Log out");
@@ -406,8 +433,8 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account state", (l
     ["disconnected", "Log in", "Log out"],
     ["connecting", "Log out", "Log in"],
     ["connected", "Log out", "Log in"],
-  ] as const)("follows a %s signer, as Settings does", (status, shown, hidden) => {
-    setIdentity(extensionSigner);
+  ] as const)("follows a %s signer, as Settings does", async (status, shown, hidden) => {
+    await setAccount(extensionSigner);
     useSettingsStore.setState({ signerConnectionStatus: status });
     renderShell();
 
@@ -417,9 +444,9 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account state", (l
     expect(screen.queryByRole("button", { name: hidden })).not.toBeInTheDocument();
   });
 
-  it("opens the login dialog for a stored identity that did not reconnect", () => {
+  it("opens the login dialog for a stored identity that did not reconnect", async () => {
     // An extension that is missing after a reload leaves its stored identity disconnected.
-    setIdentity(extensionSigner);
+    await setAccount(extensionSigner);
     useSettingsStore.setState({ signerConnectionStatus: "disconnected" });
     renderShell();
 
@@ -430,7 +457,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account state", (l
   });
 
   it("opens the Nostr card when the URL already names it", async () => {
-    setIdentity(unbackedLocalKey());
+    await setAccount(unbackedLocalKey());
     useSettingsStore.setState({ activeCategory: null });
     renderShell("/settings?category=nostr");
 
@@ -444,7 +471,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account state", (l
   });
 
   it("returns focus to the menu control after the dialog closes", async () => {
-    setIdentity(unbackedLocalKey());
+    await setAccount(unbackedLocalKey());
     renderShell();
     const control = menuControl(layout);
 
@@ -462,7 +489,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account state", (l
   });
 
   it("announces the text of each dialog variant", async () => {
-    setIdentity(unbackedLocalKey());
+    setLegacySignerOnly(unbackedLocalKey());
     renderShell();
 
     clickAccountItem(layout, "Log out");
@@ -510,7 +537,8 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s startup restore", 
     expectAccountItem("Log in");
   });
 
-  it("keeps log out until a failed restore completes, then shows log in", () => {
+  it("keeps log out until a failed restore completes, then shows log in", async () => {
+    await setDevice({ nsec: storedKey.nsecSecret });
     const view = startRestore(storedKey);
     expectAccountItem("Log out");
     setStatus("connecting");
@@ -523,7 +551,8 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s startup restore", 
     expectAccountItem("Log in");
   });
 
-  it("follows the status after the completion signal comes first", () => {
+  it("follows the status after the completion signal comes first", async () => {
+    await setDevice({ nsec: storedKey.nsecSecret });
     const view = startRestore(storedKey);
     setStatus("connecting");
 
@@ -632,12 +661,12 @@ describe.each([
 
 describe("ShellRoutes logout persistence", () => {
   it("refuses consent for a different account", async () => {
-    setIdentity(unbackedLocalKey());
+    await setAccount(unbackedLocalKey());
     renderShell();
     clickAccountItem("desktop", "Log out");
     const dialog = await screen.findByRole("dialog", { name: DIALOG });
     const replacement = unbackedLocalKey();
-    act(() => setIdentity(replacement));
+    await act(() => setAccount(replacement));
     fireEvent.click(within(dialog).getByText(i18n.t("auth.dangerousLogout")));
     await waitFor(() =>
       expect(useToastStore.getState().toasts[0]?.message).toBe(i18n.t("auth.secretsChanged")),
@@ -700,7 +729,7 @@ describe("ShellRoutes logout persistence", () => {
   });
 
   it("keeps the logout after the settings store reloads from storage", async () => {
-    setIdentity({
+    await setAccount({
       nostrSignerMode: "nsec",
       signerSource: "user-nsec",
       signerBackupState: "confirmed",
@@ -733,24 +762,24 @@ describe("ShellRoutes logout persistence", () => {
 describe("ShellRoutes account item in Japanese", () => {
   it.each(["desktop", "mobile"] as const)("links the %s menu to the own page", async (layout) => {
     await i18n.changeLanguage("ja");
-    setIdentity(unbackedLocalKey());
-    useSettingsStore.setState({ signerPublicKey: "33".repeat(32) });
+    setLegacySignerOnly(unbackedLocalKey());
+    const pubkey = useSettingsStore.getState().signerPublicKey!;
     renderShell();
     fireEvent.click(layout === "desktop" ? menuControl(layout) : screen.getByText("ユーザー"));
     expect(screen.getByRole("link", { name: /マイページ/ })).toHaveAttribute(
       "href",
-      `/user/${nip19.npubEncode("33".repeat(32))}`,
+      `/user/${nip19.npubEncode(pubkey)}`,
     );
     expect(screen.getAllByText("マーケット管理")).toHaveLength(2);
     expect(screen.getAllByText("ウォレット未作成")).toHaveLength(layout === "mobile" ? 2 : 1);
     fireEvent.click(screen.getByRole("link", { name: "マイページ" }));
-    expect(await screen.findByText(`/user/${nip19.npubEncode("33".repeat(32))}`)).toBeVisible();
+    expect(await screen.findByText(`/user/${nip19.npubEncode(pubkey)}`)).toBeVisible();
     expect(screen.queryByText("マイページ")).toBeNull();
   });
 
   it("names the confirmation and its actions in Japanese", async () => {
     await i18n.changeLanguage("ja");
-    setIdentity(unbackedLocalKey());
+    setLegacySignerOnly(unbackedLocalKey());
     renderShell();
 
     fireEvent.click(screen.getByRole("button", { name: /ユーザー$/ }));
@@ -764,7 +793,7 @@ describe("ShellRoutes account item in Japanese", () => {
 
   it("states the orders in progress in Japanese", async () => {
     await i18n.changeLanguage("ja");
-    setIdentity(unbackedLocalKey());
+    await setAccount(unbackedLocalKey());
     addPendingOrder();
     renderShell();
 

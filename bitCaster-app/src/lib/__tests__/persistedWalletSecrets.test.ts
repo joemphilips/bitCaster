@@ -1,7 +1,9 @@
+import { browserAccountRecords } from "@/test/secretWriterTabs";
 import { describe, expect, it } from "vitest";
 import { readPersistedWalletSecrets, WALLET_STORAGE_KEY } from "../persistedWalletSecrets";
 
-const SEED = "abandon ability able about above absent absorb abstract absurd abuse access accident";
+const SEED =
+  "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const NSEC = "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5";
 
 function storage(values: Record<string, unknown>): Pick<Storage, "getItem"> {
@@ -17,10 +19,7 @@ describe("readPersistedWalletSecrets", () => {
 
   it("reads only the recovery phrase that the app persisted", () => {
     const secrets = readPersistedWalletSecrets(
-      storage({
-        "bitcaster-wallet": { state: { mnemonic: SEED, setupComplete: true }, version: 0 },
-        "bitcaster-settings": { state: { nostrSignerMode: "nsec", nsecSecret: NSEC }, version: 0 },
-      }),
+      storage(browserAccountRecords({ mnemonic: SEED, nsec: NSEC })),
     );
     expect(secrets).toEqual({ seedWords: SEED.split(" ") });
   });

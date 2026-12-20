@@ -1,7 +1,13 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installTestLockManager } from "@/test/webLocks";
-import { storedState, storeState, until } from "@/test/secretWriterTabs";
+import {
+  legacyWalletOnly,
+  storeBrowserAccount,
+  storedState,
+  storeState,
+  until,
+} from "@/test/secretWriterTabs";
 import { PASSKEY_RECORD_STORAGE_KEY } from "../browserPasskeyRecord";
 import { SEED_2 } from "@/test/passkeyRestoreFixture";
 import { SECRET_WRITER_LOCK_NAME } from "../secretWriterLock";
@@ -719,7 +725,7 @@ describe("identity lifecycle with real NDK and settings", () => {
 
   it("opens a wallet another tab stored before account creation", async () => {
     const mnemonic = (await import("../bip39")).generate().join(" ");
-    storeState("bitcaster-wallet", { mnemonic, walletBackupState: "confirmed" });
+    storeBrowserAccount(legacyWalletOnly(mnemonic));
     expect(await identity.createGeneratedNostrIdentity()).toEqual({ ok: true });
     expect(wallet.getState().mnemonic === mnemonic).toBe(true);
     expect(storedState("bitcaster-wallet").mnemonic === mnemonic).toBe(true);

@@ -34,6 +34,7 @@ import {
   getCanonicalSelectableProofs,
   getProofOperations,
 } from "@/stores/proof-db";
+import { browserAccountRecords } from "@/test/secretWriterTabs";
 import { removalWorkCheck } from "@/test/seedHandoff";
 import { createTestLockManager, installTestLockManager } from "@/test/webLocks";
 
@@ -82,9 +83,9 @@ let locks: ReturnType<typeof installTestLockManager>;
 const databases: BitcasterDB[] = [];
 
 beforeEach(() => {
+  const records = browserAccountRecords({ mnemonic: MNEMONIC }, MINT_URL);
   vi.stubGlobal("localStorage", {
-    getItem: (name: string) =>
-      name === "bitcaster-wallet" ? JSON.stringify({ state: { mnemonic: MNEMONIC } }) : null,
+    getItem: (name: keyof typeof records) => JSON.stringify(records[name]) ?? null,
   });
   locks = installTestLockManager(createTestLockManager());
 });

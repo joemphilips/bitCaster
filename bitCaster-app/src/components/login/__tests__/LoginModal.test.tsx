@@ -1,3 +1,4 @@
+import { legacyWalletOnly } from "@/test/secretWriterTabs";
 import "fake-indexeddb/auto";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
@@ -352,7 +353,7 @@ describe("LoginModal Nostr step", () => {
   }
 
   it("keeps extension authorization cancellable in Settings after the dialog closes", async () => {
-    await setDevice({ mnemonic: SEED_1 });
+    await setDevice(legacyWalletOnly(SEED_1));
     await cancelExtensionInSettings("Log in");
     expect(identity().nostrSignerMode).toBe("none");
     expect(useWalletStore.getState().pairedPubkey).toBeNull();
@@ -518,7 +519,7 @@ describe("LoginModal Nostr step", () => {
   });
 
   async function choosePasskey(prfAtCreate: boolean, cancel = false) {
-    await setDevice({});
+    await setDevice({ mode: "none", mnemonic: "" });
     const bench = createPasskeyTestBench((runtime) => {
       passkeys.runtime = runtime;
     });
@@ -636,7 +637,7 @@ describe("LoginModal Nostr step", () => {
   });
 
   it("does not offer creation for a paired seed", async () => {
-    await setDevice({ mnemonic: "device seed", pairedPubkey: "11".repeat(32) });
+    await setDevice({ mnemonic: SEED_1, pairedPubkey: PUBLIC_KEY });
     renderModal();
     expect(screen.queryByRole("button", { name: "Create account" })).toBeNull();
   });

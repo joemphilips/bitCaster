@@ -19,7 +19,13 @@ import {
   type PasskeyTestBench,
   type PasskeyTestProvider,
 } from "@/test/passkeyRestoreFixture";
-import { openSecretWriterTab, storedState, storeState } from "@/test/secretWriterTabs";
+import {
+  legacySignerOnly,
+  legacyWalletOnly,
+  openSecretWriterTab,
+  storedState,
+  storeBrowserAccount,
+} from "@/test/secretWriterTabs";
 import { installTestLockManager } from "@/test/webLocks";
 import { useSettingsStore } from "@/stores/settings";
 import { browserSeedOrigin } from "@/stores/seed-restore-db";
@@ -155,7 +161,7 @@ beforeEach(async () => {
   });
   nostr.loginWithNsec.mockClear();
   setExtension(null);
-  await setDevice({});
+  await setDevice({ mode: "none", mnemonic: "" });
 });
 
 afterEach(() => {
@@ -273,7 +279,7 @@ describe("restore on a clean device", () => {
     const saved = await saveSnapshot({ mode: "nip07", mnemonic: SEED_1 });
     await testPasskeyRestore();
     for (const device of [
-      { nsec: OTHER_NSEC },
+      legacySignerOnly(OTHER_NSEC),
       { mnemonic: SEED_1, pairedPubkey: OTHER_PUBLIC_KEY },
     ]) {
       await newDevice(device);
@@ -297,8 +303,8 @@ describe("Test restore", () => {
     ["same account", { nsec: NSEC, mnemonic: SEED_1 }, true],
     ["different key", { nsec: OTHER_NSEC, mnemonic: SEED_1 }, false],
     ["different seed", { nsec: NSEC, mnemonic: SEED_2 }, false],
-    ["missing key", { mnemonic: SEED_1 }, false],
-    ["missing wallet", { nsec: NSEC }, false],
+    ["missing key", legacyWalletOnly(SEED_1), false],
+    ["missing wallet", legacySignerOnly(NSEC), false],
   ] as const)(
     "compares the whole account without changes (%s)",
     async (_scenario, device, match) => {
@@ -323,8 +329,8 @@ describe("Test restore", () => {
 
 describe("the restore rule on a device with secrets", () => {
   it.each([
-    ["another key", { nsec: OTHER_NSEC }],
-    ["another seed", { mnemonic: SEED_2 }],
+    ["another key", legacySignerOnly(OTHER_NSEC)],
+    ["another seed", legacyWalletOnly(SEED_2)],
     ["the same key and another seed", { nsec: NSEC, mnemonic: SEED_2 }],
   ] as const)("refuses on a device with %s and changes nothing", async (_name, device) => {
     useProvider();
@@ -342,7 +348,7 @@ describe("the restore rule on a device with secrets", () => {
   it("keeps an equal key with its backup state and restores the absent seed", async () => {
     useProvider();
     await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
-    await newDevice({ nsec: NSEC });
+    await newDevice(legacySignerOnly(NSEC));
 
     const pending = await readPasskeyRestore();
     await applyPasskeyRestore(pending);
@@ -366,7 +372,7 @@ describe("the restore rule on a device with secrets", () => {
   it("keeps an equal seed with its backup state and restores the absent key", async () => {
     useProvider();
     await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
-    await newDevice({ mnemonic: SEED_1 });
+    await newDevice(legacyWalletOnly(SEED_1));
 
     await restore();
 
@@ -381,7 +387,7 @@ describe("the restore rule on a device with secrets", () => {
   });
 
   it.each([
-    ["is missing", { mode: "nip07" }, null],
+    ["is missing", legacySignerOnly(null), null],
     // The page load refuses an extension key that differs from the paired key.
     ["selects another key", { mode: "nip07", mnemonic: SEED_1 }, async () => OTHER_PUBLIC_KEY],
   ] as const)(
@@ -415,7 +421,7 @@ describe("the restore rule on a device with secrets", () => {
   it("keeps a NIP-07 signer with the snapshot key, asks it before the lock, and restores the seed", async () => {
     useProvider();
     await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
-    await newDevice({ mode: "nip07" });
+    await newDevice(legacySignerOnly(null));
     authorizeExtension();
     const lockHeld: boolean[] = [];
     setExtension(async () => {
@@ -447,7 +453,7 @@ describe("the restore rule on a device with secrets", () => {
     async (_name, getPublicKey, code) => {
       useProvider();
       await saveSnapshot({ nsec: NSEC, mnemonic: SEED_1 });
-      await newDevice({ mode: "nip07" });
+      await newDevice(legacySignerOnly(null));
       authorizeExtension();
       setExtension(getPublicKey);
       const pending = await readPasskeyRestore();
@@ -617,7 +623,7 @@ describe("two tabs", () => {
       held.resolve();
       await release.promise;
       // The other tab stores a typed phrase inside the lock.
-      storeState("bitcaster-wallet", { mnemonic: SEED_2, walletBackupState: "confirmed" });
+      storeBrowserAccount(legacyWalletOnly(SEED_2));
     });
     await held.promise;
     const arrived = locks.manager.nextRequest(SECRET_WRITER_LOCK_NAME);

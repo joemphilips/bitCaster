@@ -25,7 +25,13 @@ import {
   storedRecord,
   type PasskeyTestBench,
 } from "@/test/passkeyRestoreFixture";
-import { openSecretWriterTab, storedState, storeState } from "@/test/secretWriterTabs";
+import {
+  legacySignerOnly,
+  legacyWalletOnly,
+  openSecretWriterTab,
+  storedState,
+  storeState,
+} from "@/test/secretWriterTabs";
 import { installTestLockManager } from "@/test/webLocks";
 import { useWalletStore } from "@/stores/wallet";
 import {
@@ -167,7 +173,7 @@ describe("snapshot setup", () => {
   );
 
   it("requires a wallet before creating a credential", async () => {
-    await setDevice({ nsec: NSEC });
+    await setDevice(legacySignerOnly(NSEC));
     const { fake } = bench.useProvider();
     await expect(startPasskeyEnrollment()).rejects.toMatchObject({ kind: "no-secret" });
     expect(fake.credentials.create).not.toHaveBeenCalled();
@@ -295,7 +301,7 @@ describe("snapshot setup", () => {
   it("checks account and pending state again under the writer lock", async () => {
     const { fake, assertions } = bench.useProvider();
     await startPasskeyEnrollment();
-    await setDevice({ mnemonic: SEED_1 });
+    await setDevice(legacyWalletOnly(SEED_1));
     await expect(confirmPasskeyEnrollment()).rejects.toMatchObject({ kind: "changed" });
     await setDevice(account);
     const discard = discardPasskeyEnrollment(readPasskeyRecord().pending!.credentialId);

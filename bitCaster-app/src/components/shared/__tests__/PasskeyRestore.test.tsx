@@ -1,3 +1,4 @@
+import { legacySignerOnly } from "@/test/secretWriterTabs";
 import "fake-indexeddb/auto";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
@@ -353,7 +354,7 @@ describe("Restore with passkey in the login dialog", () => {
 
   it("closes without login after a seed restore with a disconnected NIP-07 mode", async () => {
     await saveSnapshot({ mode: "nip07", mnemonic: SEED_1 });
-    await newDevice({ mode: "nip07" });
+    await newDevice(legacySignerOnly(null));
     setExtension(async () => PUBLIC_KEY);
     const { onClose, onLoggedIn } = renderLogin();
     await restoreInDialog();
@@ -364,7 +365,7 @@ describe("Restore with passkey in the login dialog", () => {
 
   it.each(["timeout", "unmount"])("stops waiting for the extension on %s", async (stop) => {
     await saveSnapshot({ nsec: NSEC, mnemonic: SEED_2 });
-    await newDevice({ mode: "nip07" });
+    await newDevice(legacySignerOnly(null));
     // The extension gave the snapshot key at this page load.
     useSettingsStore.getState().confirmNostrIdentity(PUBLIC_KEY);
     let answer!: (key: string) => void;

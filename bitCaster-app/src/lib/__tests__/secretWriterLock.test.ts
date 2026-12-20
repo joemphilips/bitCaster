@@ -7,6 +7,8 @@ import {
   openSecretWriterTab as openTab,
   publicKeyOf,
   storedState as stored,
+  registerEmptyIndex,
+  storeBrowserAccount,
   storeState,
   until,
   type SecretWriterTab,
@@ -40,7 +42,7 @@ function deferred<T>() {
 }
 
 // Fixed test values only.
-const EXTENSION_PUBLIC_KEY = "22".repeat(32);
+const EXTENSION_PUBLIC_KEY = publicKeyOf(nip19.nsecEncode(new Uint8Array(32).fill(0x11)));
 const IMPORTED_KEY = "11".repeat(32);
 const OLD_KEY = nip19.nsecEncode(new Uint8Array(32).fill(0x33));
 const SEED_1 =
@@ -206,7 +208,7 @@ describe("two tabs that write secrets", () => {
     // Another tab holds the lock and stores an extension identity.
     const otherTab = locks.manager.request(SECRET_WRITER_LOCK_NAME, async () => {
       await release.promise;
-      storeState("bitcaster-settings", { nostrSignerMode: "nip07", signerSource: "nip07" });
+      storeBrowserAccount({ mode: "nip07" });
     });
     const requested = locks.manager.nextRequest(SECRET_WRITER_LOCK_NAME);
     const generation = tab.identity.createGeneratedNostrIdentity();
@@ -487,13 +489,9 @@ describe("two tabs that write secrets", () => {
   });
 
   it("a stale tab that shows one key cannot delete another key by logging out", async () => {
-    storeState("bitcaster-settings", {
-      nostrSignerMode: "nsec",
-      nsecSecret: OLD_KEY,
-      signerSource: "user-nsec",
-      signerBackupState: "confirmed",
-    });
+    storeBrowserAccount({ nsec: OLD_KEY });
     const first = await openTab();
+    await registerEmptyIndex();
     const stale = await openTab();
     await first.identity.prepareAccountRemoval()({ commands: [] });
     expect(await first.identity.userConnectNsecIdentity(IMPORTED_KEY)).toEqual({ ok: true });
@@ -513,14 +511,10 @@ describe("two tabs that write secrets", () => {
   });
 
   it("a logout in a current tab removes the key", async () => {
-    storeState("bitcaster-settings", {
-      nostrSignerMode: "nsec",
-      nsecSecret: OLD_KEY,
-      signerSource: "user-nsec",
-      signerBackupState: "confirmed",
-    });
+    storeBrowserAccount({ nsec: OLD_KEY });
     const tab = await openTab();
 
+    await registerEmptyIndex();
     await tab.identity.prepareAccountRemoval()({ commands: [] });
 
     expect(stored("bitcaster-settings")).toMatchObject({

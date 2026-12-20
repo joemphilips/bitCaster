@@ -18,7 +18,12 @@ import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { useSettingsStore } from "@/stores/settings";
 import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { useToastStore } from "@/stores/toast";
-import { storeState, until } from "@/test/secretWriterTabs";
+import {
+  legacySignerOnly,
+  registerEmptyIndex,
+  storeBrowserAccount,
+  until,
+} from "@/test/secretWriterTabs";
 import { installTestLockManager } from "@/test/webLocks";
 
 // The app entry installs the identity guard at start.
@@ -64,8 +69,15 @@ function makeNsec(): string {
 
 const LOGOUT_DIALOG = "Write down your Nostr key";
 
-function setUnbackedLocalKey(): string {
+async function pairWallet(nsec: string | null, mnemonic = bip39.generate().join(" ")) {
+  storeBrowserAccount({ nsec, mode: nsec ? "nsec" : "nip07", mnemonic }, DEFAULT_MINT_URL);
+  await useWalletStore.persist.rehydrate();
+  await registerEmptyIndex();
+}
+
+async function setUnbackedLocalKey(mnemonic?: string) {
   const secret = makeNsec();
+  await pairWallet(secret, mnemonic);
   useSettingsStore.setState({
     nostrSignerMode: "nsec",
     signerConnectionStatus: "connected",
@@ -75,7 +87,6 @@ function setUnbackedLocalKey(): string {
     nostrProfileFetchStatus: "not-found",
     nsecSecret: secret,
   });
-  storeState("bitcaster-settings", { nostrSignerMode: "nsec", nsecSecret: secret });
   return secret;
 }
 
@@ -174,6 +185,9 @@ describe("SettingsPage local Nostr-key backup", () => {
     });
     useWalletStore.setState({
       mnemonic: "",
+      pairedPubkey: null,
+      setupComplete: false,
+      removed: false,
       walletBackupState: "none",
       mints: [],
       mintConnectionStatuses: {},
@@ -200,10 +214,7 @@ describe("SettingsPage local Nostr-key backup", () => {
   });
 
   it("sets readable light and dark text on the account removal panel", async () => {
-    storeState("bitcaster-settings", {
-      nostrSignerMode: "nsec",
-      nsecSecret: setUnbackedLocalKey(),
-    });
+    await setUnbackedLocalKey();
     await renderSettingsPage();
     fireEvent.click(screen.getByRole("button", { name: i18n.t("nav.logout") }));
     const risk = await screen.findByText(i18n.t("auth.removeRisk.key"));
@@ -321,7 +332,7 @@ describe("SettingsPage local Nostr-key backup", () => {
     "opens written key backup before allowing logout in %s",
     async (language, logout, title, backup, warning, reveal, close, wrote) => {
       await i18n.changeLanguage(language);
-      const secret = setUnbackedLocalKey();
+      const secret = await setUnbackedLocalKey();
       render(
         <MemoryRouter initialEntries={["/settings?category=nostr"]}>
           <SettingsPage />
@@ -351,7 +362,7 @@ describe("SettingsPage local Nostr-key backup", () => {
           name: logout,
         }),
       );
-      await act(() => until(useSettingsStore, (state) => state.nostrSignerMode === "none"));
+      await act(() => until(useWalletStore, (state) => state.removed));
       expect(useSettingsStore.getState()).toMatchObject({
         nostrSignerMode: "none",
         signerSource: "none",
@@ -364,7 +375,7 @@ describe("SettingsPage local Nostr-key backup", () => {
 
   it("keeps a local key without a backup while an order is in progress", async () => {
     const mnemonic = bip39.generate().join(" ");
-    const secret = setUnbackedLocalKey();
+    const secret = await setUnbackedLocalKey(mnemonic);
     addPendingOrder(mnemonic);
     await renderSettingsPage();
 
@@ -400,10 +411,7 @@ describe("SettingsPage local Nostr-key backup", () => {
           nsecSecret: local ? makeNsec() : null,
         });
       });
-      storeState("bitcaster-settings", {
-        nostrSignerMode: mode,
-        nsecSecret: useSettingsStore.getState().nsecSecret,
-      });
+      await pairWallet(useSettingsStore.getState().nsecSecret, mnemonic);
       if (orderInProgress) addPendingOrder(mnemonic);
       const view = await renderSettingsPage();
 
@@ -422,7 +430,7 @@ describe("SettingsPage local Nostr-key backup", () => {
           name: "Log out",
         }),
       );
-      await act(() => until(useSettingsStore, (state) => state.nostrSignerMode === "none"));
+      await act(() => until(useWalletStore, (state) => state.removed));
       expect(useSettingsStore.getState()).toMatchObject({
         nostrSignerMode: "none",
         signerSource: "none",
@@ -531,12 +539,7 @@ describe("SettingsPage explicit wallet setup", () => {
   it("imports a valid wallet and preserves the existing signer", async () => {
     const words = bip39.generate();
     const secret = makeNsec();
-    storeState("bitcaster-settings", {
-      nostrSignerMode: "nsec",
-      signerSource: "user-nsec",
-      signerBackupState: "confirmed",
-      nsecSecret: secret,
-    });
+    storeBrowserAccount(legacySignerOnly(secret), DEFAULT_MINT_URL);
     await useSettingsStore.persist.rehydrate();
     useSettingsStore.getState().setSignerConnectionStatus("connected");
     await renderSettingsPage("cashu");
