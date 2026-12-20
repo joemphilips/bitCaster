@@ -93,13 +93,14 @@ describe("identity lifecycle with real NDK and settings", () => {
     return asked.promise;
   }
 
-  it("returns false without a toast when conflicting signer fields prevent removal", async () => {
+  it("reports interrupted logout when conflicting signer fields prevent removal", async () => {
     const { useToastStore } = await import("@/stores/toast");
+    const { default: i18n } = await import("@/i18n");
     localStorage.setItem(ACCOUNT_REMOVAL_KEY, JSON.stringify({ walletId: null, publicKey: null }));
     storeState("bitcaster-settings", { nostrSignerMode: "nsec", signerSource: "none" });
 
     expect(await identity.resumeAccountRemoval()).toBe(false);
-    expect(useToastStore.getState().toasts).toHaveLength(0);
+    expect(useToastStore.getState().toasts[0]?.message).toBe(i18n.t("login.interrupted"));
   });
 
   it("waits for extension authorization before changing mode or reporting success", async () => {
