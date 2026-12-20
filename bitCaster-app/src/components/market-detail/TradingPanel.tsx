@@ -555,12 +555,14 @@ function displayedSelectedTokenPrice(
 function TradeFeeBreakdown({
   feeFacts,
   divisibility,
+  firstTradeFee = 0n,
   testIdPrefix = "trade",
   open,
   onOpenChange,
 }: {
   feeFacts: TradeFeeFacts;
   divisibility: number;
+  firstTradeFee?: bigint;
   testIdPrefix?: string;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -568,26 +570,13 @@ function TradeFeeBreakdown({
   const { t } = useTranslation();
   const feeTotals = summarizeCtfRangeOrderFees(feeFacts);
   const conditionalLabel = t("trade.conditionalShares");
-  const stages = [
-    [
-      "settlement-input-fee",
-      "trade.settlementInputFee",
-      feeFacts.settlementInputFeeSubunits,
-      feeFacts.settlementAsset,
-    ],
-    [
-      "source-preparation-fee",
-      "trade.sourcePreparationFee",
-      feeFacts.sourcePreparationFeeSubunits,
-      feeFacts.sourcePreparationAsset,
-    ],
-    [
-      "consolidation-fee",
-      "trade.consolidationFee",
-      feeFacts.consolidationFeeSubunits,
-      feeFacts.consolidationAsset,
-    ],
-  ] as const;
+  const summary = feeTotals.map(({ asset, amountSubunits }) => ({
+    asset,
+    amountSubunits: asset.kind === "regular" ? amountSubunits + firstTradeFee : amountSubunits,
+  }));
+  if (firstTradeFee > 0n && !summary.some(({ asset }) => asset.kind === "regular")) {
+    summary.push({ asset: { kind: "regular", unit: "msat" }, amountSubunits: firstTradeFee });
+  }
   return (
     <details
       data-testid={`${testIdPrefix}-fee-breakdown`}
@@ -597,7 +586,7 @@ function TradeFeeBreakdown({
     >
       <summary data-testid={`${testIdPrefix}-fee-summary`} className="cursor-pointer break-words">
         {t("trade.fees")}:{" "}
-        {feeTotals.map((fee, index) => (
+        {summary.map((fee, index) => (
           <React.Fragment key={index}>
             {index > 0 && "; "}
             <span
@@ -612,17 +601,26 @@ function TradeFeeBreakdown({
           </React.Fragment>
         ))}
       </summary>
-      {stages.map(([testId, label, value, asset]) => (
-        <div key={testId} className="mt-2 flex justify-between gap-2 text-sm">
-          <span className="text-slate-500 dark:text-slate-400">{t(label)}</span>
+      {feeTotals.map(({ asset, amountSubunits }, index) => (
+        <div key={index} className="mt-2 flex justify-between gap-2 text-sm">
+          <span className="text-slate-500 dark:text-slate-400">{t("trade.mintFee")}</span>
           <span
-            data-testid={`${testIdPrefix}-${testId}`}
+            data-testid={`${testIdPrefix}-mint-fee${asset.kind === "regular" ? "" : `-${asset.outcomeCollection}`}`}
             className="min-w-0 break-words text-right text-slate-600 dark:text-slate-300"
           >
-            {formatFeeAmount(value, asset, divisibility, conditionalLabel)}
+            {formatFeeAmount(amountSubunits, asset, divisibility, conditionalLabel)}
           </span>
         </div>
       ))}
+      {firstTradeFee > 0n && (
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
+            {t("participationScore.name")}
+            <ParticipationScoreHelp testId="trade-first-trade-fee-help" />
+          </span>
+          <span data-testid="trade-first-trade-fee">{formatMsatSubunits(firstTradeFee)}</span>
+        </div>
+      )}
     </details>
   );
 }
@@ -686,7 +684,7 @@ function FokOrderPreviewSection({
 }) {
   const { t } = useTranslation();
   const [feesOpen, setFeesOpen] = useState(false);
-  const paymentAtConfirm = participationScore?.purchaseScore ?? 0;
+  const firstTradeFee = BigInt(participationScore?.purchaseScore ?? 0) * 1_000n;
   if (preview == null || preview.status === "idle") {
     const message = discoveryMessage(capacityPreview, isSell);
     return message === null ? null : (
@@ -816,7 +814,7 @@ function FokOrderPreviewSection({
     previewDenominator,
     isComplement,
   );
-  const cashFees = feeFacts == null ? null : regularCtfRangeOrderFeeTotal(feeFacts);
+  const cashFees = feeFacts == null ? null : regularCtfRangeOrderFeeTotal(feeFacts) + firstTradeFee;
   const quotePayment = response.quotePaymentSubunits;
   const buyTotal =
     !isSell && quotePayment != null && cashFees != null ? BigInt(quotePayment) + cashFees : null;
@@ -893,6 +891,7 @@ function FokOrderPreviewSection({
             <TradeFeeBreakdown
               feeFacts={feeFacts}
               divisibility={divisibility}
+              firstTradeFee={firstTradeFee}
               open={feesOpen}
               onOpenChange={setFeesOpen}
             />
@@ -918,26 +917,6 @@ function FokOrderPreviewSection({
                 >
                   {formatMsatSubunits(sellNetProceeds)}
                 </span>
-              </div>
-            )}
-            {participationScore != null && (
-              // The wallet payment funds the fee and is separate from the trade totals.
-              <div
-                data-testid="trade-participation-score"
-                className="mt-2 flex items-center gap-1.5 text-sm text-slate-600 dark:text-slate-300"
-              >
-                <span>
-                  {t("participationScore.name", { amount: participationScore.chargeScore })}
-                  {paymentAtConfirm !== participationScore.chargeScore && (
-                    <span data-testid="trade-participation-score-purchase">
-                      {" "}
-                      {paymentAtConfirm === 0
-                        ? t("participationScore.prepaid")
-                        : t("participationScore.purchaseAtConfirm", { amount: paymentAtConfirm })}
-                    </span>
-                  )}
-                </span>
-                <ParticipationScoreHelp testId="trade-participation-score-help" />
               </div>
             )}
             {!feeConsentCurrent && (

@@ -12,7 +12,6 @@ import {
 interface HelpTipProps {
   /** Accessible name of the "?" button, for example "About Participation Score". */
   label: string;
-  /** The short explanation. Keep it to plain text; the explanation is a tooltip. */
   content: ReactNode;
   testId?: string;
   alwaysBelow?: boolean;
@@ -117,6 +116,12 @@ export function HelpTip({ label, content, testId, alwaysBelow }: HelpTipProps) {
     <span
       ref={wrapperRef}
       className="relative inline-flex align-middle"
+      onBlur={(event) => {
+        if (event.currentTarget.contains(event.relatedTarget)) return;
+        setFocused(false);
+        // A press on the explanation moves focus away but keeps it open.
+        if (!pressRef.current) setPinned(false);
+      }}
       onPointerDownCapture={() => {
         pressRef.current = true;
       }}
@@ -143,11 +148,6 @@ export function HelpTip({ label, content, testId, alwaysBelow }: HelpTipProps) {
         className="group -m-3 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full focus:outline-none"
         onFocus={() => {
           if (!pressRef.current && tabNavigation) setFocused(true);
-        }}
-        onBlur={() => {
-          setFocused(false);
-          // A press on the explanation moves focus away but keeps it open.
-          if (!pressRef.current) setPinned(false);
         }}
         onClick={(event) => {
           // A click toggles a kept-open explanation. It must not also act on

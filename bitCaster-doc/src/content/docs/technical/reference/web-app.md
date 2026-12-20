@@ -56,7 +56,7 @@ wallet data in this browser and tells you to log in to see the values.
 Activity shows each completed on-chain deposit credit separately.
 For on-chain withdrawals, it shows `pending`, `completed` or `Failed`.
 The withdrawal amount excludes fees and change.
-Activity shows each credited Participation Score purchase as **Trading fee**.
+Activity shows each credited Participation Score purchase as **First-trade fee**.
 Each entry has kind `score_purchase` and status `completed`.
 
 ## Log in
@@ -181,7 +181,8 @@ Select the oracle in the market header to open its profile page. The page
 gets the banner, name, description and follow count from the selected
 Nostr relays. It gets the picture from bitCaster.
 The creator and the oracle can have different Nostr IDs.
-The page shows the list of markets where this user is the oracle only when the list has entries.
+**Markets as oracle** lists only markets where this user is the oracle and
+the creator used a different key. The page hides this section if the list is empty.
 It then lists markets this user created and the latest notes. A NIP-05
 address appears only when its domain confirms that the address belongs to
 this key.

@@ -541,7 +541,8 @@ function ProfileMarkets({ pubkey, role }: { pubkey: string; role: "oracle" | "cr
       sort: "new",
       pageSize: PROFILE_MARKETS_PAGE_SIZE,
     });
-    return page.markets;
+    // Only the newest 20 oracle markets are checked. Older matches can be missed.
+    return oracle ? page.markets.filter((market) => market.creatorPubkey !== pubkey) : page.markets;
   });
   if (oracle && (markets.status !== "ready" || markets.value.length === 0)) return null;
   return (

@@ -3566,9 +3566,7 @@ describe("MarketDetailPage live market status", () => {
         expect(screen.getByTestId("trade-attempt-fees")).toHaveTextContent(
           "These amounts do not show which fees were paid",
         );
-        expect(getFeeBreakdownRow("trade-attempt-source-preparation-fee")).toHaveTextContent(
-          "0.000 sats",
-        );
+        expect(getFeeBreakdownRow("trade-attempt-mint-fee")).toHaveTextContent("0.001 sats");
         expect(screen.getAllByTestId("trade-confirm")[0]).toBeDisabled();
         fireEvent.click(screen.getByTestId("trade-submit-status").querySelector("button")!);
         expect(screen.queryByTestId("trade-attempt-fees")).not.toBeInTheDocument();
@@ -3726,9 +3724,7 @@ describe("MarketDetailPage live market status", () => {
     expect(screen.getByTestId("trade-attempt-fees")).toHaveTextContent(
       "These amounts do not show which fees were paid",
     );
-    expect(getFeeBreakdownRow("trade-attempt-source-preparation-fee")).toHaveTextContent(
-      "0.002 sats",
-    );
+    expect(getFeeBreakdownRow("trade-attempt-mint-fee")).toHaveTextContent("0.003 sats");
     expect(submitBrowserCtfRangeOrder).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.getByTestId("trade-amount-input")).toHaveValue(null));
     expect(screen.getByTestId("trade-confirm")).toBeDisabled();
@@ -4338,8 +4334,8 @@ describe("MarketDetailPage live market status", () => {
       target: { value: "1" },
     });
 
-    const consolidationFees = await screen.findAllByTestId("trade-consolidation-fee");
-    expect(consolidationFees[0]).toHaveTextContent("1.500 sats");
+    const mintFees = await screen.findAllByTestId("trade-mint-fee");
+    expect(mintFees[0]).toHaveTextContent("1.501 sats");
     fireEvent.click(screen.getAllByTestId("trade-confirm")[0]);
 
     await waitFor(() => expect(submitBrowserCtfRangeOrder).toHaveBeenCalledTimes(1));
@@ -4358,13 +4354,13 @@ describe("MarketDetailPage live market status", () => {
   });
 
   it.each([
-    [1, 500, true, "Trading fee: 2 sats", "(pay 20 sats at confirmation)"],
-    [1, 10, true, "Trading fee: 2 sats", "(pay 1 sats at confirmation)"],
-    [2, 500, true, "Trading fee: 2 sats", "(prepaid)"],
-    [0, 500, false, null, null],
+    [1, 500, true, "20.000 sats"],
+    [1, 10, true, "1.000 sats"],
+    [2, 500, true, null],
+    [0, 500, false, null],
   ] as const)(
-    "shows the fee and payment with %i prepaid and %i spare (enabled: %s)",
-    async (balance, spare, enabled, charge, purchase) => {
+    "shows the payment with %i prepaid and %i spare (enabled: %s)",
+    async (balance, spare, enabled, purchase) => {
       mocks.walletState.setupComplete = true;
       mocks.walletState.activeMintUrl = "https://mint.example";
       mocks.settingsState.nostrSignerMode = "nsec";
@@ -4396,17 +4392,11 @@ describe("MarketDetailPage live market status", () => {
       expect(mocks.previewBrowserCtfRangeOrderScore).toHaveBeenCalledWith(
         expect.objectContaining({ mintUrl: "https://mint.example" }),
       );
-      if (charge === null) {
-        await waitFor(() => expect(mocks.getParticipationScore).toHaveBeenCalled());
-        expect(screen.queryByTestId("trade-participation-score")).not.toBeInTheDocument();
-      } else {
-        const rows = await screen.findAllByTestId("trade-participation-score");
-        expect(rows[0]).toHaveTextContent(charge);
-      }
       if (purchase === null) {
-        expect(screen.queryByTestId("trade-participation-score-purchase")).not.toBeInTheDocument();
+        await waitFor(() => expect(mocks.getParticipationScore).toHaveBeenCalled());
+        expect(screen.queryByTestId("trade-first-trade-fee")).not.toBeInTheDocument();
       } else {
-        const lines = await screen.findAllByTestId("trade-participation-score-purchase");
+        const lines = await screen.findAllByTestId("trade-first-trade-fee");
         expect(lines[0]).toHaveTextContent(purchase);
       }
     },
@@ -4468,8 +4458,7 @@ describe("MarketDetailPage live market status", () => {
     await waitFor(() => expect(mocks.getParticipationScore).toHaveBeenCalled());
     await waitFor(() => expect(mocks.previewBrowserCtfRangeOrderScore).toHaveBeenCalled());
 
-    expect(screen.queryByTestId("trade-participation-score")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("trade-participation-score-purchase")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("trade-first-trade-fee")).not.toBeInTheDocument();
   });
 
   it("uses the accepted Sell worst price and minimum proceeds", async () => {
@@ -4543,7 +4532,7 @@ describe("MarketDetailPage live market status", () => {
       regularCashSubunits: [],
       maxOutputs: 256,
       refusal:
-        "The wallet needs ordinary sats to pay the preparation fee. Add sats to the wallet and try again.",
+        "The wallet needs ordinary sats to pay the mint fee. Add sats to the wallet and try again.",
     },
     {
       name: "the held share is missing from custody",
@@ -4627,7 +4616,7 @@ describe("MarketDetailPage live market status", () => {
           },
           sourceMode: "mixed-source-ctf-convert",
         });
-        expect(getFeeBreakdownRow("trade-source-preparation-fee")).toHaveTextContent("0.001 sats");
+        expect(getFeeBreakdownRow("trade-mint-fee")).toHaveTextContent("0.002 sats");
         expect(screen.queryByTestId("trade-feasibility-status")).not.toBeInTheDocument();
       } else {
         expect(await screen.findByTestId("trade-feasibility-status")).toHaveTextContent(refusal);
@@ -4685,7 +4674,7 @@ describe("MarketDetailPage live market status", () => {
     });
     await waitFor(() => expect(observedFeeFacts).toHaveLength(1));
     expect(screen.getByTestId("trade-confirm")).toBeDisabled();
-    expect(screen.queryByTestId("trade-source-preparation-fee")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("trade-mint-fee")).not.toBeInTheDocument();
 
     await act(async () => {
       pendingReads[1]!();
@@ -4759,7 +4748,7 @@ describe("MarketDetailPage live market status", () => {
       fireEvent.change(amountInput, { target: { value: "1" } });
       await waitFor(() => expect(screen.getByTestId("trade-confirm")).toBeEnabled());
       await waitFor(() =>
-        expect(getFeeBreakdownRow("trade-consolidation-fee")).toHaveTextContent("0.000 sats"),
+        expect(getFeeBreakdownRow("trade-mint-fee")).toHaveTextContent("0.001 sats"),
       );
       const callsBeforeReceive = vi.mocked(previewBrowserCtfRangeOrderFees).mock.calls.length;
 
@@ -4773,7 +4762,7 @@ describe("MarketDetailPage live market status", () => {
         ),
       );
       await waitFor(() =>
-        expect(getFeeBreakdownRow("trade-consolidation-fee")).toHaveTextContent("1.500 sats"),
+        expect(getFeeBreakdownRow("trade-mint-fee")).toHaveTextContent("1.501 sats"),
       );
       expect(amountInput).toHaveValue(1);
       expect(previewBrowserCtfRangeOrderFees).toHaveBeenLastCalledWith(
@@ -4810,11 +4799,11 @@ describe("MarketDetailPage live market status", () => {
     mocks.settingsState.nostrProfile = { pubkey: "b".repeat(64) };
     rendered.rerender(<MarketDetailPage />);
     await waitFor(() => expect(previewBrowserCtfRangeOrderFees).toHaveBeenCalledTimes(2));
-    expect(screen.queryByTestId("trade-consolidation-fee")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("trade-mint-fee")).not.toBeInTheDocument();
     expect(screen.getByTestId("trade-confirm")).toBeDisabled();
     await act(async () => resolveNewFees(rangeFeeFacts("1500")));
     await waitFor(() =>
-      expect(getFeeBreakdownRow("trade-consolidation-fee")).toHaveTextContent("1.500 sats"),
+      expect(getFeeBreakdownRow("trade-mint-fee")).toHaveTextContent("1.501 sats"),
     );
     await waitFor(() => expect(screen.getByTestId("trade-confirm")).toBeEnabled());
     expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
@@ -4896,7 +4885,7 @@ describe("MarketDetailPage live market status", () => {
       target: { value: "1" },
     });
     await waitFor(() =>
-      expect(getFeeBreakdownRow("trade-consolidation-fee")).toHaveTextContent("0.000 sats"),
+      expect(getFeeBreakdownRow("trade-mint-fee")).toHaveTextContent("0.003 sats"),
     );
     await waitFor(() => expect(screen.getAllByTestId("trade-confirm")[0]).toBeEnabled());
 
@@ -4907,26 +4896,21 @@ describe("MarketDetailPage live market status", () => {
       ),
     );
     expect(submitBrowserCtfRangeOrder).toHaveBeenCalledTimes(1);
-    await waitFor(() =>
-      expect(screen.queryByTestId("trade-consolidation-fee")).not.toBeInTheDocument(),
-    );
+    await waitFor(() => expect(screen.queryByTestId("trade-mint-fee")).not.toBeInTheDocument());
     expect(screen.getAllByTestId("trade-confirm")[0]).toBeDisabled();
     expect(screen.getByTestId("trade-attempt-fees")).toHaveTextContent(
       "These amounts do not show which fees were paid",
     );
-    expect(getFeeBreakdownRow("trade-attempt-consolidation-fee")).toHaveTextContent("0.000 sats");
-    expect(getFeeBreakdownRow("trade-attempt-source-preparation-fee")).toHaveTextContent(
-      "0.002 sats",
-    );
+    expect(getFeeBreakdownRow("trade-attempt-mint-fee")).toHaveTextContent("0.003 sats");
 
     await act(async () => {
       resolveFeeFactsF1(feeFactsF1);
     });
     await waitFor(() =>
-      expect(getFeeBreakdownRow("trade-consolidation-fee")).toHaveTextContent("1.500 sats"),
+      expect(getFeeBreakdownRow("trade-mint-fee")).toHaveTextContent("1.501 sats"),
     );
     expect(submitBrowserCtfRangeOrder).toHaveBeenCalledTimes(1);
-    expect(getFeeBreakdownRow("trade-attempt-consolidation-fee")).toHaveTextContent("0.000 sats");
+    expect(getFeeBreakdownRow("trade-attempt-mint-fee")).toHaveTextContent("0.003 sats");
     await waitFor(() => expect(screen.getAllByTestId("trade-confirm")[0]).toBeEnabled());
     fireEvent.click(screen.getAllByTestId("trade-confirm")[0]);
 
@@ -5632,12 +5616,12 @@ describe("MarketDetailPage live market status", () => {
     fireEvent.click(screen.getAllByTestId("trade-confirm")[0]);
 
     await screen.findByTestId("insufficient-balance-top-up");
-    const scoreDialog = screen.getByRole("dialog", { name: "Top up trading fees" });
+    const scoreDialog = screen.getByRole("dialog", { name: "Top up for the first-trade fee" });
     expect(
-      within(scoreDialog).getByRole("heading", { name: "Top up trading fees" }),
+      within(scoreDialog).getByRole("heading", { name: "Top up for the first-trade fee" }),
     ).toBeInTheDocument();
     expect(
-      within(scoreDialog).getByRole("button", { name: "About trading fees" }),
+      within(scoreDialog).getByRole("button", { name: "About the first-trade fee" }),
     ).toBeInTheDocument();
     expect(screen.getByText("3.201 sats")).toBeInTheDocument();
     expect(screen.getByText("1.6 sats")).toBeInTheDocument();
@@ -5645,11 +5629,11 @@ describe("MarketDetailPage live market status", () => {
 
     fireEvent.click(screen.getByTestId("insufficient-balance-top-up"));
     expect(
-      await screen.findByText("Amount must be at least 1.601 sats to cover trading fees."),
+      await screen.findByText("Amount must be at least 1.601 sats to cover the first-trade fee."),
     ).toBeInTheDocument();
     expect(
       within(screen.getByRole("dialog", { name: "Top Up Wallet" })).getByRole("button", {
-        name: "About trading fees",
+        name: "About the first-trade fee",
       }),
     ).toBeInTheDocument();
     expect(mocks.topUpOverlayProps).toEqual({
@@ -5835,20 +5819,18 @@ describe("MarketDetailPage live market status", () => {
     expect(screen.queryByTestId("insufficient-balance-cancel")).not.toBeInTheDocument();
     expect(screen.queryByTestId("insufficient-balance-top-up")).not.toBeInTheDocument();
     expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-      "The trading fee top-up was cancelled. The order was not submitted.",
+      "The first-trade fee top-up was cancelled. The order was not submitted.",
     );
     expect(
       within(screen.getByTestId("trade-submit-status")).getByRole("button", {
-        name: "About trading fees",
+        name: "About the first-trade fee",
       }),
     ).toBeInTheDocument();
     const retainedFees = await screen.findByTestId("trade-attempt-fees");
     expect(retainedFees).toHaveTextContent("These amounts do not show which fees were paid");
     expect(screen.getByTestId("trade-attempt-fee-breakdown")).not.toHaveAttribute("open");
     expect(screen.getByTestId("trade-attempt-fee-summary")).toHaveTextContent("0.003 sats");
-    expect(getFeeBreakdownRow("trade-attempt-source-preparation-fee")).toHaveTextContent(
-      "0.002 sats",
-    );
+    expect(getFeeBreakdownRow("trade-attempt-mint-fee")).toHaveTextContent("0.003 sats");
     expect(submitBrowserCtfRangeOrder).toHaveBeenLastCalledWith(
       expect.objectContaining({ consentedFeeFacts: reviewedFees }),
     );

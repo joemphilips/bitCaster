@@ -238,7 +238,8 @@ const creatorPubkey = "0123456789abcdef0123456789abcdef0123456789abcdef012345678
 
 describe("mapCatalogueEntryToMarket", () => {
   it("maps a 2-outcome YES/NO entry to a yesno market", () => {
-    const market = mapCatalogueEntryToMarket(yesNoEntry);
+    const market = mapCatalogueEntryToMarket({ ...yesNoEntry, creatorPubkey });
+    expect(market.creatorPubkey).toBe(creatorPubkey);
 
     expect(market.id).toBe("abc123");
     expect(market.title).toBe("Will BTC hit 100K?");

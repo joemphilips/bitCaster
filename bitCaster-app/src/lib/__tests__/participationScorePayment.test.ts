@@ -251,7 +251,7 @@ describe("ensureParticipationScoreForNextMatch", () => {
 
       await expect(
         reconcileParticipationScorePayment({ mintUrl: "https://mint.example" }),
-      ).rejects.toThrow("trading fee payment is awaiting confirmation");
+      ).rejects.toThrow("first-trade fee payment is awaiting confirmation");
       expect(mocks.clearBrowserParticipationScoreDeliveryPointer).not.toHaveBeenCalled();
       expect(mocks.executeBrowserParticipationScoreDelivery).not.toHaveBeenCalled();
     });
@@ -419,7 +419,7 @@ describe("ensureParticipationScoreForNextMatch", () => {
 
       await expect(
         ensureParticipationScoreForNextMatch({ mintUrl: "https://mint.example", requiredScore: 2 }),
-      ).rejects.toThrow(/trading fee payment is awaiting confirmation/);
+      ).rejects.toThrow(/first-trade fee payment is awaiting confirmation/);
       expect(mocks.executeBrowserParticipationScoreDelivery).toHaveBeenCalledOnce();
       expect(mocks.clearBrowserParticipationScoreDeliveryPointer).not.toHaveBeenCalled();
     });
@@ -436,7 +436,7 @@ describe("ensureParticipationScoreForNextMatch", () => {
 
       await expect(
         ensureParticipationScoreForNextMatch({ mintUrl: "https://mint.example", requiredScore: 2 }),
-      ).rejects.toThrow(/trading fee payment is awaiting confirmation/);
+      ).rejects.toThrow(/first-trade fee payment is awaiting confirmation/);
       expect(mocks.executeBrowserParticipationScoreDelivery).toHaveBeenCalledOnce();
     });
   });
@@ -507,7 +507,7 @@ describe("ensureParticipationScoreForNextMatch", () => {
 
     await expect(
       ensureParticipationScoreForNextMatch({ mintUrl: "https://mint.example", requiredScore: 1 }),
-    ).rejects.toThrow(/trading fee payment is awaiting confirmation/);
+    ).rejects.toThrow(/first-trade fee payment is awaiting confirmation/);
 
     expect(mocks.executeBrowserParticipationScoreDelivery).not.toHaveBeenCalled();
   });

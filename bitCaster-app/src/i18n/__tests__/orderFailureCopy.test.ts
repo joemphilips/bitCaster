@@ -63,7 +63,7 @@ describe("final order failure copy", () => {
   it("uses the approved plain English reasons and heading", () => {
     // Each reason starts with its cause.
     expect(en.settlementProgress.OwnOutputReused).toBe(
-      "This wallet was used in another browser or device at the same time, so nothing was traded. A penalty was charged against your prepaid trading fees.",
+      "This wallet was used in another browser or device at the same time, so nothing was traded. A penalty was charged against your first-trade fee balance.",
     );
     expect(en.settlementProgress.GroupOutputReused).toBe(
       "Another order in the same settlement failed, so nothing was traded. No penalty was charged.",
@@ -77,20 +77,20 @@ describe("final order failure copy", () => {
     );
     // The fee clause is part of the funds sentence (ADR-040, section 7).
     expect(lookup(en, "settlementProgress.fundsLockedSats")).toBe(
-      "{{amount}} are locked until {{time}}. Then they return to this wallet, less preparation and refund fees.",
+      "{{amount}} are locked until {{time}}. Then they return to this wallet, less mint fees.",
     );
     expect(lookup(en, "settlementProgress.fundsLockedShares_one")).toBe(
-      "{{amount}} is locked until {{time}}. Then it returns to this wallet, less preparation and refund fees.",
+      "{{amount}} is locked until {{time}}. Then it returns to this wallet, less mint fees.",
     );
     expect(lookup(en, "settlementProgress.fundsLockedShares_other")).toBe(
-      "{{amount}} are locked until {{time}}. Then they return to this wallet, less preparation and refund fees.",
+      "{{amount}} are locked until {{time}}. Then they return to this wallet, less mint fees.",
     );
     // Without the journal facts, the funds sentence names no amount or time.
     expect(lookup(en, "settlementProgress.fundsPending")).toBe(
-      "Your funds, less preparation and refund fees, return to this wallet after the order expires.",
+      "Your funds, less mint fees, return to this wallet after the order expires.",
     );
     expect(lookup(en, "settlementProgress.fundsReturned")).toBe(
-      "Your funds, less preparation and refund fees, were returned to this wallet.",
+      "Your funds, less mint fees, were returned to this wallet.",
     );
     expect(en.settlementProgress.failedTitle).toBe("Trade failed");
   });
@@ -108,8 +108,8 @@ describe("final order failure copy", () => {
   // Consolidation rounds commit before the mint refuses the source
   // preparation, so a consolidation fee can already be paid on this path.
   it.each([
-    ["en", en, "less any consolidation fee"],
-    ["ja", ja, "統合手数料"],
+    ["en", en, "less any mint fee"],
+    ["ja", ja, "ミント手数料"],
   ] as const)(
     "%s names the paid consolidation fee when the reserved funds are released",
     (_locale, catalogue, fee) => {
@@ -149,8 +149,8 @@ describe("final order failure copy", () => {
   });
 
   it("uses the existing Japanese terms", () => {
-    expect(ja.settlementProgress.OwnOutputReused).toContain("取引手数料");
-    expect(ja.settlementProgress.GroupOutputReused).not.toContain("取引手数料");
+    expect(ja.settlementProgress.OwnOutputReused).toContain("初回取引手数料");
+    expect(ja.settlementProgress.GroupOutputReused).not.toContain("初回取引手数料");
     for (const key of REASON_KEYS) {
       expect(lookup(ja, key), key).toContain("取引は行われませんでした");
     }
@@ -160,7 +160,7 @@ describe("final order failure copy", () => {
       "settlementProgress.fundsReturned",
       ...LOCKED_FUNDS_KEYS,
     ]) {
-      expect(lookup(ja, key), key).toContain("準備手数料と返金手数料");
+      expect(lookup(ja, key), key).toContain("ミント手数料");
       expect(lookup(ja, key), key).toContain("このウォレットに戻");
     }
     expect(lookup(ja, "settlementProgress.fundsPending")).toContain("注文の有効期限が切れた後");

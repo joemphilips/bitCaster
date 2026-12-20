@@ -19,7 +19,7 @@ site gets another language.
 | Winning portfolio position                                    | Won                   | 当たり😋                   |
 | Losing portfolio position                                     | Lost                  | ハズレ😭                   |
 | Unit for a count of shares                                    | shares                | 枚                         |
-| Prepaid anti-spam fee in the app and user guide               | trading fee           | 取引手数料                 |
+| Prepaid anti-spam fee in the app and user guide               | first-trade fee       | 初回取引手数料             |
 | Release stage of the product                                  | beta                  | ベータ版                   |
 | The product category                                          | prediction market     | 予測市場                   |
 | One question that people trade on                             | market                | マーケット                 |
@@ -60,6 +60,6 @@ available to assistive technology. Do not use an emoji as the only result cue.
 When changing a losing-position label, retain the warning that token deletion
 is irreversible.
 
-Use trading fee in English and 取引手数料 in Japanese in the app and user guide.
+Use first-trade fee in English and 初回取引手数料 in Japanese in the app and user guide.
 Keep Participation Score in both languages in the technical reference and CLI.
 There, use Score as the short form after the first use. Do not use Engine Score.

@@ -84,6 +84,7 @@ const stats: NostrProfileIndexerStats = {
 const market = {
   id: "c".repeat(64),
   title: "Will the oracle publish?",
+  creatorPubkey: pubkey,
   state: "open",
   imageUrl: "",
 } as unknown as Market;
@@ -234,23 +235,24 @@ describe("UserPage", () => {
 
   it("lists markets signed by this oracle separately from markets it created", async () => {
     getMarkets.mockImplementation(async (params) => ({
-      markets: params.oraclePubkey === pubkey && !params.creatorPubkey ? [market] : [],
+      markets:
+        params.oraclePubkey === pubkey
+          ? [market, { ...market, id: "other", creatorPubkey: "d".repeat(64), title: "Other" }]
+          : [market],
     }));
     renderPage();
     const oracles = await screen.findByRole("region", { name: "Markets as oracle" });
-    expect(
-      await within(oracles).findByRole("link", { name: /Will the oracle publish/ }),
-    ).toHaveAttribute("href", `/markets/${market.id}`);
+    expect(within(oracles).getByRole("link")).toHaveAttribute("href", "/markets/other");
     expect(getMarkets).toHaveBeenCalledWith(
       expect.objectContaining({ oraclePubkey: pubkey, state: "All" }),
     );
-    expect(await screen.findByText("This user has not created a market.")).toBeInTheDocument();
+    expect(screen.getByText(market.title)).toBeVisible();
   });
 
-  it("hides the oracle section when the user has no oracle markets", async () => {
-    getMarkets.mockResolvedValue({ markets: [] });
+  it("hides the oracle section when the user created every oracle market", async () => {
+    getMarkets.mockResolvedValue({ markets: [market] });
     renderPage();
-    await screen.findByText("This user has not created a market.");
+    await screen.findByText(market.title);
     expect(screen.queryByRole("region", { name: "Markets as oracle" })).toBeNull();
   });
 

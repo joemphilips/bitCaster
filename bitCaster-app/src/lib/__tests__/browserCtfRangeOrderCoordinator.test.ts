@@ -4359,7 +4359,7 @@ describe("browser CTF range final mint refusal", () => {
       released: true,
       // The consolidation rounds commit before the refused source swap.
       message:
-        "The mint refused this order. No order was submitted. The reserved funds, less any consolidation fee already paid, are available again.",
+        "The mint refused this order. No order was submitted. The reserved funds, less any mint fee already paid, are available again.",
       mintError: { code: 11001 },
     });
     await expectReleasedPartialSell(fixture, { spentSecrets: [fixture.cash.secret] });

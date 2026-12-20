@@ -216,18 +216,18 @@ describe("DurableWalletErrors", () => {
     "score-top-up-required",
     "score-top-up-cancelled",
     "settlement-capability-score-required",
-  ])("puts the trading fee help next to the %s alert", (code) => {
+  ])("puts the first-trade fee help next to the %s alert", (code) => {
     const original = mocks.page;
     mocks.page = { ...original, messages: [{ ...original.messages[0]!, code, kind: "order" }] };
     try {
       render(<DurableWalletErrors />);
 
       const alert = screen.getByRole("alert");
-      expect(alert).toHaveTextContent("trading fee");
+      expect(alert).toHaveTextContent("first-trade fee");
       expect(
-        within(alert).getByRole("button", { name: "About trading fees" }),
+        within(alert).getByRole("button", { name: "About the first-trade fee" }),
       ).toHaveAccessibleDescription(
-        "An anti-spam fee. bitCaster charges a few sats when your order uses the order book. The fee is non-refundable.",
+        "An anti-spam fee. You usually pay it only the first time. See the technical documentation for details.",
       );
     } finally {
       mocks.page = original;
@@ -277,7 +277,7 @@ describe("DurableWalletErrors", () => {
       const alert = screen.getByRole("alert");
       expect(alert).toHaveTextContent(en.walletRecovery.orderFailure);
       expect(alert).toHaveTextContent(
-        "The mint refused this order. No order was submitted. The reserved funds, less any consolidation fee already paid, are available again.",
+        "The mint refused this order. No order was submitted. The reserved funds, less any mint fee already paid, are available again.",
       );
       expect(alert).toHaveTextContent("Mint code: 11008");
     } finally {
@@ -312,10 +312,10 @@ describe("DurableWalletErrors", () => {
     }
   });
 
-  it("shows no trading fee help on another alert", () => {
+  it("shows no first-trade fee help on another alert", () => {
     render(<DurableWalletErrors />);
 
-    expect(screen.queryByRole("button", { name: "About trading fees" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "About the first-trade fee" })).toBeNull();
   });
 
   // An empty row in the stack would add one more uneven gap.

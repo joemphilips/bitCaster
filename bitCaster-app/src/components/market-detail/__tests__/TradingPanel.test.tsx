@@ -613,7 +613,7 @@ describe("TradingPanel", () => {
         "data-worst-price-numerator",
         "500",
       );
-      expect(getFeeBreakdownRow("trade-settlement-input-fee")).toBeInTheDocument();
+      expect(getFeeBreakdownRow("trade-mint-fee")).toBeInTheDocument();
     },
   );
 
@@ -1096,29 +1096,26 @@ describe("TradingPanel", () => {
         />,
       );
 
-      const charge = screen.getByTestId("trade-participation-score");
-      expect(within(charge).getByText("Trading fee: 2 sats")).toBeVisible();
-      expect(screen.getByText("(pay 20 sats at confirmation)")).toBeVisible();
-      // Score is paid apart from the trade, so the trade totals exclude it.
+      expect(screen.getByTestId("trade-fee-summary")).toHaveTextContent("Fees: 35.000 sats");
+      expect(getFeeBreakdownRow("trade-first-trade-fee")).toHaveTextContent("20.000 sats");
       expect(
         screen.getByTestId(tradeSide === "Buy" ? "trade-grand-total" : "trade-net-proceeds"),
-      ).toHaveTextContent(tradeSide === "Buy" ? "30.000 sats" : "0.000 sats");
-      const help = within(charge).getByRole("button", { name: "About trading fees" });
+      ).toHaveTextContent(tradeSide === "Buy" ? "50.000 sats" : "-20.000 sats");
+      const help = screen.getByRole("button", { name: "About the first-trade fee" });
       expect(help).toHaveAccessibleDescription(
-        "An anti-spam fee. bitCaster charges a few sats when your order uses the order book. The fee is non-refundable.",
+        "An anti-spam fee. You usually pay it only the first time. See the technical documentation for details.",
       );
       await user.pointer({ keys: "[TouchA]", target: help });
-      expect(screen.getByRole("tooltip")).toHaveTextContent("An anti-spam fee.");
+      const link = screen.getByRole("link", { name: "technical documentation" });
+      expect(link).toHaveAttribute("target", "_blank");
+      expect(link).toHaveAttribute(
+        "href",
+        "https://bitcasterdoc.com/technical/architecture/trading-model/#participation-score",
+      );
     },
   );
 
-  const payments = [
-    [null, "(prepaid)", "（前払い済み）"],
-    [0, "(prepaid)", "（前払い済み）"],
-    [1, "(pay 1 sats at confirmation)", "（確定時に1 satsを支払い）"],
-    [2, undefined, undefined],
-  ] as const;
-  it.each(payments)("shows the wallet payment for %s sat", async (purchaseScore, en, ja) => {
+  it.each([null, 0, 1, 2])("shows only the payment due for %s sat", async (purchaseScore) => {
     render(
       <TradingPanel
         market={makeMarket()}
@@ -1133,15 +1130,21 @@ describe("TradingPanel", () => {
       />,
     );
 
-    const row = screen.getByTestId("trade-participation-score");
-    const hint = () =>
-      screen.queryByTestId("trade-participation-score-purchase")?.textContent?.trim();
-    expect(row).toHaveTextContent("Trading fee: 2 sats");
-    expect(hint()).toBe(en);
+    if (!purchaseScore) {
+      expect(screen.queryByTestId("trade-first-trade-fee")).toBeNull();
+      expect(screen.getByTestId("trade-grand-total")).toHaveTextContent("30.000 sats");
+      return;
+    }
     try {
       await act(() => i18n.changeLanguage("ja"));
-      expect(row).toHaveTextContent("取引手数料: 2 sats");
-      expect(hint()).toBe(ja);
+      expect(getFeeBreakdownRow("trade-first-trade-fee")).toHaveTextContent(
+        `${purchaseScore}.000 sats`,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "初回取引手数料について" }));
+      expect(screen.getByRole("link", { name: "技術ドキュメント" })).toHaveAttribute(
+        "href",
+        "https://bitcasterdoc.com/ja/technical/architecture/trading-model/#participation-score",
+      );
     } finally {
       await act(() => i18n.changeLanguage("en"));
     }
@@ -1163,9 +1166,8 @@ describe("TradingPanel", () => {
     );
 
     expect(screen.getByTestId("trade-grand-total")).toBeInTheDocument();
-    expect(screen.queryByTestId("trade-participation-score")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("trade-participation-score-purchase")).not.toBeInTheDocument();
-    expect(screen.queryByText(/^Trading fee: /)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("trade-first-trade-fee")).not.toBeInTheDocument();
+    expect(screen.queryByText("First-trade fee")).not.toBeInTheDocument();
   });
 
   it("does not show Score lines before the fee check is current", () => {
@@ -1183,8 +1185,7 @@ describe("TradingPanel", () => {
     );
 
     expect(screen.getByTestId("trade-fees-loading")).toBeInTheDocument();
-    expect(screen.queryByTestId("trade-participation-score")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("trade-participation-score-purchase")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("trade-first-trade-fee")).not.toBeInTheDocument();
   });
 
   it("offers the halted earlier sell's retry next to the refusal of a second sell", () => {
@@ -1221,14 +1222,16 @@ describe("TradingPanel", () => {
         tradeSide="Buy"
         tradeSubmitStatus={{
           kind: "info",
-          message: "The trading fee top-up was cancelled. The order was not submitted.",
+          message: "The first-trade fee top-up was cancelled. The order was not submitted.",
           participationScoreHelp: true,
         }}
       />,
     );
 
     const status = screen.getByTestId("trade-submit-status");
-    expect(within(status).getByRole("button", { name: "About trading fees" })).toBeInTheDocument();
+    expect(
+      within(status).getByRole("button", { name: "About the first-trade fee" }),
+    ).toBeInTheDocument();
 
     rerender(
       <TradingPanel
@@ -1242,7 +1245,7 @@ describe("TradingPanel", () => {
     );
     expect(
       within(screen.getByTestId("trade-submit-status")).queryByRole("button", {
-        name: "About trading fees",
+        name: "About the first-trade fee",
       }),
     ).not.toBeInTheDocument();
   });
@@ -1270,14 +1273,12 @@ describe("TradingPanel", () => {
     expect(screen.queryByTestId("trade-current-latest-price")).not.toBeInTheDocument();
     expect(screen.getByText("Maximum trade payment")).toBeInTheDocument();
     expect(screen.getByTestId("trade-quote-payment")).toHaveTextContent("15.000 sats");
-    expect(getFeeBreakdownRow("trade-settlement-input-fee")).toHaveTextContent(/^10\.000 sats$/);
-    expect(getFeeBreakdownRow("trade-source-preparation-fee")).toHaveTextContent(/^2\.000 sats$/);
-    expect(getFeeBreakdownRow("trade-consolidation-fee")).toHaveTextContent(/^3\.000 sats$/);
+    expect(getFeeBreakdownRow("trade-mint-fee")).toHaveTextContent(/^15\.000 sats$/);
     expect(screen.getByTestId("trade-grand-total")).toHaveTextContent("30.000 sats");
     expect(screen.getByRole("button", { name: "Buy YES for 50 shares" })).toBeInTheDocument();
     expect(screen.queryByText("Market Creator fee (1%)")).not.toBeInTheDocument();
-    expect(screen.queryByText("Mint fee")).not.toBeInTheDocument();
-    expect(screen.queryByText(/^Trading fee: /)).not.toBeInTheDocument();
+    expect(screen.getByText("Mint fee")).toBeVisible();
+    expect(screen.queryByText("First-trade fee")).not.toBeInTheDocument();
     expect(
       screen.queryByText("Gross settlement payout per filled share if this outcome wins"),
     ).not.toBeInTheDocument();
@@ -1597,9 +1598,7 @@ describe("TradingPanel", () => {
     );
 
     expect(screen.getByTestId("trade-quote-payment")).toHaveTextContent("0.150 sats");
-    expect(getFeeBreakdownRow("trade-settlement-input-fee")).toHaveTextContent(/^0\.100 sats$/);
-    expect(getFeeBreakdownRow("trade-source-preparation-fee")).toHaveTextContent(/^0\.200 sats$/);
-    expect(getFeeBreakdownRow("trade-consolidation-fee")).toHaveTextContent(/^0\.300 sats$/);
+    expect(getFeeBreakdownRow("trade-mint-fee")).toHaveTextContent(/^0\.600 sats$/);
     expect(screen.getByTestId("trade-fee-consent-required")).toBeInTheDocument();
     expect(screen.getByTestId("trade-fee-summary")).toHaveTextContent("0.600 sats");
     expect(screen.getByTestId("trade-confirm")).toBeDisabled();
@@ -1621,12 +1620,12 @@ describe("TradingPanel", () => {
 
     expect(screen.getByText("Maximum trade payment")).toBeInTheDocument();
     expect(screen.getByTestId("trade-quote-payment")).toHaveTextContent("15.000 sats");
-    expect(getFeeBreakdownRow("trade-settlement-input-fee")).toHaveTextContent(/^10\.000 sats$/);
+    expect(getFeeBreakdownRow("trade-mint-fee")).toHaveTextContent(/^15\.000 sats$/);
     expect(screen.getByTestId("trade-grand-total")).toHaveTextContent("30.000 sats");
     expect(screen.queryByText("Shares you receive if order fills")).not.toBeInTheDocument();
     expect(screen.queryByText("Market Creator fee (1%)")).not.toBeInTheDocument();
-    expect(screen.queryByText("Mint fee")).not.toBeInTheDocument();
-    expect(screen.queryByText(/^Trading fee: /)).not.toBeInTheDocument();
+    expect(screen.getByText("Mint fee")).toBeVisible();
+    expect(screen.queryByText("First-trade fee")).not.toBeInTheDocument();
     expect(
       screen.queryByText("Gross settlement payout per filled share if this outcome wins"),
     ).not.toBeInTheDocument();
@@ -1667,7 +1666,7 @@ describe("TradingPanel", () => {
         <TradingPanel {...props} tradeFeeFacts={feeFacts({ consolidationFeeSubunits: "7" })} />,
       );
       expect(screen.getByTestId("trade-fee-breakdown")).toHaveAttribute("open");
-      expect(screen.getByTestId("trade-consolidation-fee")).toHaveTextContent("0.007 sats");
+      expect(screen.getByTestId("trade-mint-fee")).toHaveTextContent("12.007 sats");
       await user.click(screen.getByTestId("trade-fee-summary"));
       rerender(<TradingPanel {...props} tradePreview={loadingPreview()} />);
       rerender(<TradingPanel {...props} />);
@@ -1748,9 +1747,7 @@ describe("TradingPanel", () => {
 
     expect(screen.getByText("1 share = 1 sats if it wins")).toBeInTheDocument();
     expect(screen.getByTestId("trade-quote-payment")).toHaveTextContent("0.100 sats");
-    expect(getFeeBreakdownRow("trade-settlement-input-fee")).toHaveTextContent(/^0\.001 sats$/);
-    expect(getFeeBreakdownRow("trade-source-preparation-fee")).toHaveTextContent(/^0\.002 sats$/);
-    expect(getFeeBreakdownRow("trade-consolidation-fee")).toHaveTextContent(/^0\.003 sats$/);
+    expect(getFeeBreakdownRow("trade-mint-fee")).toHaveTextContent(/^0\.006 sats$/);
     expect(screen.getByTestId("trade-grand-total")).toHaveTextContent("0.106 sats");
   });
 
@@ -2118,8 +2115,8 @@ describe("TradingPanel", () => {
       consolidationAsset: conditionalAsset,
       sourceMode: "conditional-keyset-swap" as const,
       expectedNet: "-0.050 sats",
-      sourceLabel: "5 conditional shares (YES)",
-      consolidationLabel: "1 conditional shares (YES)",
+      cash: "0.100 sats",
+      shares: "6 conditional shares (YES)",
     },
     {
       name: "cash preparation and conditional consolidation",
@@ -2127,8 +2124,8 @@ describe("TradingPanel", () => {
       consolidationAsset: conditionalAsset,
       sourceMode: "mixed-source-ctf-convert" as const,
       expectedNet: "-5.050 sats",
-      sourceLabel: "5.000 sats",
-      consolidationLabel: "1 conditional shares (YES)",
+      cash: "5.100 sats",
+      shares: "1 conditional shares (YES)",
     },
     {
       name: "cash preparation and consolidation",
@@ -2136,8 +2133,8 @@ describe("TradingPanel", () => {
       consolidationAsset: regularAsset,
       sourceMode: "mixed-source-ctf-convert" as const,
       expectedNet: "-6.050 sats",
-      sourceLabel: "5.000 sats",
-      consolidationLabel: "1.000 sats",
+      cash: "6.100 sats",
+      shares: undefined,
     },
   ])("shows Sell net cash after $name without treating conditional fees as cash", (scenario) => {
     render(
@@ -2164,13 +2161,8 @@ describe("TradingPanel", () => {
     expect(screen.getByTestId("trade-quote-payment")).toHaveTextContent("0.050 sats");
     expect(screen.getByTestId("trade-net-proceeds")).toHaveTextContent(scenario.expectedNet);
     expect(screen.queryByTestId("trade-winning-payout")).not.toBeInTheDocument();
-    expect(getFeeBreakdownRow("trade-settlement-input-fee")).toHaveTextContent(/^0\.100 sats$/);
-    expect(getFeeBreakdownRow("trade-source-preparation-fee")).toHaveTextContent(
-      scenario.sourceLabel,
-    );
-    expect(getFeeBreakdownRow("trade-consolidation-fee")).toHaveTextContent(
-      scenario.consolidationLabel,
-    );
+    expect(getFeeBreakdownRow("trade-mint-fee")).toHaveTextContent(scenario.cash);
+    expect(screen.queryByTestId("trade-mint-fee-YES")?.textContent).toBe(scenario.shares);
   });
 
   it("keeps the share input as an integer of at least one on blur", async () => {
@@ -2327,11 +2319,11 @@ describe("TradingPanel", () => {
     const disclosure = screen.getByTestId("trade-fee-breakdown");
     expect(disclosure).not.toHaveAttribute("open");
     expect(screen.getByTestId("trade-fee-summary")).toHaveTextContent("Fees: 0.006 sats");
-    expect(screen.getByTestId("trade-settlement-input-fee")).not.toBeVisible();
+    expect(screen.getByTestId("trade-mint-fee")).not.toBeVisible();
     expect(screen.getByTestId("trade-grand-total")).toBeVisible();
     await user.click(screen.getByTestId("trade-fee-summary"));
     expect(disclosure).toHaveAttribute("open");
-    expect(screen.getByTestId("trade-settlement-input-fee")).toBeVisible();
+    expect(screen.getByTestId("trade-mint-fee")).toBeVisible();
     await user.click(screen.getByTestId("trade-fee-summary"));
     expect(disclosure).not.toHaveAttribute("open");
   });
@@ -2379,9 +2371,7 @@ describe("TradingPanel", () => {
       "These amounts do not show which fees were paid",
     );
     expect(screen.getByTestId("trade-attempt-fee-summary")).toHaveTextContent("15.000 sats");
-    expect(getFeeBreakdownRow("trade-attempt-source-preparation-fee")).toHaveTextContent(
-      "2.000 sats",
-    );
+    expect(getFeeBreakdownRow("trade-attempt-mint-fee")).toHaveTextContent("15.000 sats");
     expect(screen.getByTestId("trade-confirm")).toBeDisabled();
     expect(screen.queryByTestId("trade-winning-payout")).not.toBeInTheDocument();
   });

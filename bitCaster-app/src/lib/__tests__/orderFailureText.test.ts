@@ -40,7 +40,7 @@ describe("funds sentence of a pending refund", () => {
     ["an exact minute", new Date(2026, 10, 19, 14, 5, 0)],
   ])("rounds a lock end at %s up to the next minute", (_case, unlockAt) => {
     expect(fundsSentence(t, "pending", { lock: lock(unlockAt.getTime()), locale: "en" })).toMatch(
-      /^1,250 sats are locked until 2:05\sPM\. Then they return to this wallet, less preparation and refund fees\.$/u,
+      /^1,250 sats are locked until 2:05\sPM\. Then they return to this wallet, less mint fees\.$/u,
     );
   });
 });

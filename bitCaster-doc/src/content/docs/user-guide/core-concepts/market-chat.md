@@ -5,7 +5,7 @@ sidebar:
   order: 6
 ---
 
-Each market has a chat. On the market page, the chat is directly below **Trade**. Anyone can read it without signing in. To prevent spam, bitCaster requires a wallet and a minimum amount in prepaid trading fees to send a message. The current minimum is 10 sats. Sending a message does not use up those fees. If you have less than 10 sats prepaid, the app automatically pays the difference from your wallet before sending the message. If your wallet cannot pay, the app asks you to top up first, as for an order. Prepaid fees are non-refundable.
+Each market has a chat. On the market page, the chat is directly below **Trade**. Anyone can read it without signing in. To prevent spam, bitCaster requires a wallet and a minimum amount in prepaid first-trade fees to send a message. The current minimum is 10 sats. Sending a message does not use up those fees. If you have less than 10 sats prepaid, the app automatically pays the difference from your wallet before sending the message. If your wallet cannot pay, the app asks you to top up first, as for an order. Prepaid fees are non-refundable.
 
 Treat the chat as conversation, not as a record. It keeps only the newest 256 messages, and a server failure can lose about the last 30 seconds of messages. The chat stays open after the market closes, so you can still talk about the result.
 

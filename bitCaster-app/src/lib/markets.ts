@@ -415,6 +415,7 @@ export function mapCatalogueEntryToMarket(entry: MarketCatalogueEntry): Market {
     closingDate,
     createdDate: entry.createdAt,
     activeSince: entry.createdAt,
+    creatorPubkey: entry.creatorPubkey,
     creatorFeePercent: 0,
     baseAsset,
     divisibility,

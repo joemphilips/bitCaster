@@ -22,7 +22,7 @@ bitCaster does not rate oracles. You decide which oracles to trust.
 
 The market header shows **Identity unknown** when the oracle has no Nostr profile.
 Select the oracle in the header to open its profile page.
-The page lists markets this user created. If the search finds markets where this user is the oracle, it lists those too.
+The page lists markets this user created. If the search finds markets where this user is the oracle and the creator used a different key, it lists those too.
 You can also check the Nostr profile and recent notes when available.
 
 Opening a profile asks your Nostr relays about that key. An optional profile indexer run by Primal adds the follower count. To stop that extra request, turn off **Profile indexer** in the Nostr settings.

@@ -140,22 +140,23 @@ the accepted trade will deliver. Use the registered payout denomination. This
 value is not net profit. Redemption fees can apply. Sell shows expected proceeds
 and no winning payout for sold shares.
 
-One fee summary has a collapsed, accessible breakdown. It groups fees only when
-the asset and unit match. Distinct conditional collections stay separate.
-A cancelled or failed attempt keeps its reviewed preparation fees in a separate labelled
+The trade preview has one **Fees** summary. Its breakdown is collapsed by default.
+Each **Mint fee** row sums the settlement input, source preparation and
+consolidation fees for one asset. The app keeps sats and each collection of
+conditional shares separate.
+A cancelled or failed attempt keeps its reviewed mint fees in a separate labelled
 breakdown. These amounts do not show which fees were paid. A new draft does
 not reuse them as current consent. Dismissal, a new attempt, or an identity
 change clears this display. After reload, the durable recovery notice states
-that preparation and refund fees can apply even when no trade completes.
+that mint fees can apply even when no trade completes.
 Zero, pending, unavailable, and changed-fee states remain explicit.
 Current fee consent is required before confirmation.
 
-The UI displays amounts in sats: 100 msat is 0.1 sats. Buy cash totals add the quote and
-only fees paid in regular collateral. Sell totals
-show gross collateral proceeds and net proceeds after the settlement-input fee
-and preparation costs paid in regular cash.
-Show conditional-token preparation and consolidation fees separately. Do not
-add fees in different assets. Unused fee headroom is not a paid fee. If fee
+The UI displays amounts in sats: 100 msat is 0.1 sats. The sats subtotal includes
+mint fees in sats and any **First-trade fee** for a Participation Score purchase
+at confirmation. Buy adds this subtotal to the quote. Sell shows gross proceeds
+and subtracts this subtotal to get net proceeds.
+Unused fee headroom is not a paid fee. If fee
 amounts, assets, or preparation mode change, obtain fresh consent before the
 next new wallet step. A Sell can use held conditional tokens and regular cash
 to prepare the full offered quantity. The cash pays the preparation fee.

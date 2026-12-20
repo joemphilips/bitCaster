@@ -44,10 +44,13 @@ you accepted. It also checks the accepted worst execution price.
 These limits do not remove wallet preparation or refund fees.
 Preparation can cost a fee even if no trade completes.
 
-The trade preview shows the order fee as **Fee: N sat**.
-If the wallet payment differs from the fee, the preview also shows
-**(pay N sat at confirmation)**. This payment can be zero.
-The trade totals exclude both amounts.
+The trade preview has one **Fees** summary with a collapsed breakdown.
+It shows one **Mint fee** row per asset. The **First-trade fee** row appears
+only if confirmation requires a Participation Score purchase. The app includes
+the purchase amount in the sats subtotal and the Buy total. It subtracts the
+amount from gross Sell proceeds to show net proceeds. If prepaid Score covers
+the order, the app omits the row. The preview does not show the capability
+tariff as a separate fee.
 
 Participation Score is an anti-spam fee. bitCaster charges a few sats of Score
 when your order uses the order book. If your Score balance cannot cover the fee,
@@ -130,7 +133,7 @@ return to the start. Dismissing an alert does not stop recovery or delete funds.
 
 An alert can show the code that the mint returned, for example
 **Mint code: 11008**. If the mint refused an order preparation, the alert says
-**Trade failed**, and the reserved funds, less any consolidation fee
+**Trade failed**, and the reserved funds, less any mint fee
 already paid, are available again. If the
 wallet stopped the automatic retries, the alert shows **Retry**. Select
 **Retry** to send the check one more time.
@@ -155,10 +158,10 @@ shows no reason.
 
 Until the refund, the panel shows the locked amount and the time when the lock
 ends. A buy locks sats, and a sell locks shares. For example: **1,250 sats are
-locked until 2:05 PM. Then they return to this wallet, less preparation and
-refund fees.** The wallet recovers the funds automatically while the app is
-open. After the refund, the panel says **Your funds, less preparation and
-refund fees, were returned to this wallet.** The failure stays after the refund
+locked until 2:05 PM. Then they return to this wallet, less mint fees.**
+The wallet recovers the funds automatically while the app is open. After the
+refund, the panel says **Your funds, less mint fees, were returned to this
+wallet.** The failure stays after the refund
 and after a reload until you dismiss it. If the settlement completes after
 all, the failure leaves the panel. The failed-order notification in the
 notification list shows the same lines.

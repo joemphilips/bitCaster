@@ -65,6 +65,7 @@ interface BaseMarket {
   activeSince: string;
   baseAsset: "sat";
   divisibility: ProductMarketDivisibility;
+  creatorPubkey?: string | null;
   creatorFeePercent: number;
   baseMarket: string; // Default: "sats"
   /** Exact bounded REST/live confirmed-trade records used for price authority. */
