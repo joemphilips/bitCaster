@@ -194,6 +194,15 @@ export function storedSeedScopeId(mnemonic: unknown): string | null {
   }
 }
 
+export let failedWallet: BitcasterDB | null = null;
+export async function openStoredWallet() {
+  if (!storedSeedScopeId(useWalletStore.getState().mnemonic)) return true;
+  const target = db;
+  const opened = await target.open().catch(() => null);
+  failedWallet = opened ? null : target;
+  return !failedWallet;
+}
+
 function activateWalletProfile(mnemonic: string): void {
   setActiveBrowserWalletProfile(mnemonic);
   const scopeId = browserWalletScopeIdFromMnemonic(mnemonic);
@@ -249,6 +258,7 @@ export function commitBrowserAccount(
   const nsec = (signer ?? useSettingsStore.getState()).nsecSecret;
   if (
     !holdsSecretWriterLock() ||
+    db === failedWallet ||
     account.kind === "recovery-required" ||
     account.kind === "interrupted-removal" ||
     (account.kind !== "visitor" && account.publicKey && account.publicKey !== pairedPubkey) ||
@@ -283,7 +293,9 @@ export async function unusedGeneratedSeed(mnemonic: string) {
     db.name === browserWalletDatabaseName(scope) &&
     (await isBrowserSeedGeneratedHere(scope)) &&
     !(await db.walletCounterCursors.count()) &&
-    !(await db.nut20QuoteKeyCounters.get(scope))
+    !(await db.nut20QuoteKeyCounters.get(scope)) &&
+    !(await hasPendingWalletWork(db, scope)) &&
+    !hasPendingOrders()
   );
 }
 
@@ -301,12 +313,15 @@ function recordBrowserSeedEntry(mnemonic: string): void {
  * Store an entered seed on a device with no seed, and start the seed restore
  * for it (ADR-039). The caller holds the secret writer lock.
  */
-function enterSeed(
+export function enterSeed(
   mnemonic: string,
   seedState: Pick<WalletState, "walletBackupState" | "pairedPubkey"> &
     Partial<Pick<WalletState, "walletBackupDialogShownScopeId" | "snapshotAttempted">>,
+  signer?: NostrIdentityState,
 ): void {
-  commitBrowserAccount(seedState.pairedPubkey, undefined, {
+  if (signer && useWalletStore.getState().mnemonic)
+    throw new SecretWriterLockError(secretsChangedMessage());
+  commitBrowserAccount(seedState.pairedPubkey, signer, {
     mnemonic,
     setupComplete: true,
     removed: false,
@@ -314,6 +329,7 @@ function enterSeed(
     walletBackupDialogShownScopeId: null,
     ...seedState,
   });
+  _walletCache = new Map();
   recordBrowserSeedEntry(mnemonic);
   activateWalletProfile(mnemonic);
   requestWalletStoragePersistence(mnemonic);
@@ -605,8 +621,6 @@ export const useWalletStore = create<WalletState>()(
             return withWalletProfileLock(scope, async () => {
               if (
                 !(await unusedGeneratedSeed(currentMnemonic)) ||
-                (await hasPendingWalletWork(database, scope)) ||
-                hasPendingOrders() ||
                 get().mnemonic !== currentMnemonic
               )
                 return refused;
@@ -744,7 +758,9 @@ export const useWalletStore = create<WalletState>()(
         return (state) => {
           const seed = state?.mnemonic ?? "";
           activateWalletProfile(
-            account.kind !== "interrupted-removal" && storedSeedScopeId(seed) ? seed : "",
+            (account.kind !== "interrupted-removal" || !account.marker) && storedSeedScopeId(seed)
+              ? seed
+              : "",
           );
         };
       },

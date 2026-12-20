@@ -115,7 +115,7 @@ export function SeedWordGrid({
                 role="alert"
                 className="break-words text-rose-600 dark:text-rose-300"
               >
-                {t("wallet.invalidSeedphraseWord", { word })}
+                {t("wallet.invalidSeedphraseWord")}
               </span>
             )}
           </label>

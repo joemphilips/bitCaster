@@ -65,7 +65,7 @@ const nostrNetwork = vi.hoisted(() => ({
       options?: import("@/lib/nostr").NostrLoginOptions,
     ) => {
       options?.attempt?.requireCurrent();
-      options?.onCommit?.(nsec, "33".repeat(32));
+      options?.onCommit?.(nsec, publicKeyOf(nsec));
       return { nsec };
     },
   ),
@@ -271,10 +271,11 @@ afterEach(() => {
 
 describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (layout) => {
   it("logs in through the login dialog and logs out again", async () => {
+    await setDevice({ mode: "none", mnemonic: "" });
     nostrNetwork.fetchAndStoreNostrProfile.mockImplementationOnce(async () => {
       useSettingsStore.getState().setProfile(
         {
-          pubkey: "33".repeat(32),
+          pubkey: publicKeyOf(NSEC),
           displayName: "Alice",
           avatar: "",
           nip05: "",
@@ -288,14 +289,18 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
 
     clickAccountItem(layout, "Log in");
 
-    // The route does not change. Nostr is the only method, so its step opens at once.
+    fireEvent.click(screen.getByText("Continue with Nostr"));
     expect(screen.getByText("Markets page")).toBeInTheDocument();
     const step = screen.getByRole("dialog", { name: "Log in with Nostr" });
-    const nsec = nip19.nsecEncode(generateSecretKey());
+    const nsec = NSEC;
     fireEvent.change(within(step).getByLabelText("Secret key"), { target: { value: nsec } });
     fireEvent.click(within(step).getByRole("button", { name: "Log in with secret key" }));
 
+    fireEvent.click(await screen.findByText("Restore Wallet"));
+    fireEvent.change(screen.getByLabelText("Seed word 1"), { target: { value: WALLET_MNEMONIC } });
+    fireEvent.click(screen.getByText("Restore Wallet"));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await registerEmptyIndex();
     expectIdentity({
       nostrSignerMode: "nsec",
       signerSource: "user-nsec",
@@ -309,9 +314,9 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
     if (layout === "mobile") {
       expect(screen.getByTestId("mobile-user-menu-name")).toHaveTextContent("Alice");
     }
-    const url = `/user/${nip19.npubEncode("33".repeat(32))}`;
+    const url = `/user/${nip19.npubEncode(publicKeyOf(NSEC))}`;
     expect(screen.getByRole("link", { name: /My page/ })).toHaveAttribute("href", url);
-    expect(screen.getAllByText("No wallet yet")).toHaveLength(layout === "mobile" ? 2 : 1);
+    expect(screen.queryByText("No wallet yet")).toBeNull();
     expect(screen.getAllByText("Manage markets")).toHaveLength(2);
     expect(screen.getAllByRole("img", { name: "Alice" })[0]?.closest("a")).toHaveAttribute(
       "href",
@@ -452,7 +457,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account state", (l
 
     clickAccountItem(layout, "Log in");
 
-    expect(screen.getByRole("dialog", { name: "Log in with Nostr" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Reconnect" })).toBeInTheDocument();
     expectIdentity(extensionSigner);
   });
 

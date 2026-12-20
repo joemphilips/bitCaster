@@ -80,7 +80,7 @@
     "seedWordCount": "単語数",
     "seedWordNumber": "シード単語 {{number}}",
     "seedphraseWordCountError": "12語または24語のシードフレーズをすべて入力してください。",
-    "invalidSeedphraseWord": "無効な単語: {{word}}",
+    "invalidSeedphraseWord": "無効な単語です。",
     "seedphraseChecksumError": "このシードフレーズは無効です。単語と順序を確認してください。",
     "recovery": {
       "checking": "ウォレットを確認しています…",
@@ -150,7 +150,21 @@
     "partial": "ブラウザーでは資金をすべて復元できない場合があります。{{command}} を使ってください。"
   },
   "login": {
+    "createOne": "アカウントを作成",
+    "nsec": "nsec1...",
+    "myKey": "自分のNostr鍵でログイン",
+    "lost": "鍵を紛失した",
+    "loss": "初回取引手数料の残高と作成者としての本人情報は復元されないことを理解しました。",
+    "newKey": "このウォレット用に新しいNostr鍵を作成",
+    "bound": "ログアウトするまで、このNostr鍵がウォレットに紐づきます。",
+    "replace": "この端末の未使用のシードが入力したフレーズに置き換わることを理解しました。",
+    "reconnect": "再接続",
+    "recovery": "アカウントの復旧が必要です",
+    "unavailable": "ウォレットのデータベースを開けません。",
+    "interrupted": "ログアウトを完了できませんでした。",
+    "unknown": "ログアウト前の確認を一部完了できませんでした。資金やアカウントへのアクセスを失うおそれがあります。",
     "methods": {
+      "phrase": "リカバリーフレーズで復元",
       "nostr": "Nostrで続ける",
       "passkey": "パスキーで復元"
     },

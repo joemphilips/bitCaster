@@ -87,19 +87,19 @@ describe("WalletSetupModal", () => {
     fireEvent.change(first, { target: { value: "zzz" } });
     expect(first).toHaveAttribute("aria-invalid", "false");
     fireEvent.blur(first);
-    expect(first).toHaveAccessibleDescription("Invalid word: zzz");
+    expect(first).toHaveAccessibleDescription("Invalid word.");
     fireEvent.paste(last, { clipboardData: { getData: () => "123" } });
-    expect(last).toHaveAccessibleDescription("Invalid word: 123");
+    expect(last).toHaveAccessibleDescription("Invalid word.");
     const invalid = validSeedPhrase.replace("abandon", "zzz").replace("about", "xxx");
     fireEvent.paste(last, { clipboardData: { getData: () => invalid } });
     expect(screen.getAllByRole("alert")).toHaveLength(2);
-    expect(first).toHaveAccessibleDescription("Invalid word: zzz");
-    expect(last).toHaveAccessibleDescription("Invalid word: xxx");
+    expect(first).toHaveAccessibleDescription("Invalid word.");
+    expect(last).toHaveAccessibleDescription("Invalid word.");
     expect(last).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByLabelText("Seed word 2")).toHaveAttribute("aria-invalid", "false");
     fireEvent.change(first, { target: { value: "abandon" } });
     expect(first).toHaveAttribute("aria-invalid", "false");
-    expect(screen.getByRole("alert")).toHaveTextContent("Invalid word: xxx");
+    expect(screen.getByRole("alert")).toHaveTextContent("Invalid word.");
     const restoreButton = screen.getByRole("button", { name: /restore wallet/i });
     expect(restoreButton).toBeDisabled();
     // The checksum normalizes full-width letters, but the English wordlist rejects them.

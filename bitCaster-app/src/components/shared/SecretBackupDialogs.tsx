@@ -107,11 +107,13 @@ export function SecretBackupDialog({
   secret,
   passkeySecret,
   settings = false,
+  recovery = false,
   onClose,
 }: {
   secret: string;
   passkeySecret: PasskeySecret;
   settings?: boolean;
+  recovery?: boolean;
   onClose: (saved: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -144,7 +146,7 @@ export function SecretBackupDialog({
   const action = usePasskeyAction();
   // Creation persists a pending record even on the one-prompt path. Wait for it to settle.
   const pending = usePendingPasskey();
-  const setup = action.running !== "create" && pending;
+  const setup = !recovery && action.running !== "create" && pending;
   return (
     <NativeDialog
       ariaLabel={setup ? t("passkey.finish") : title}
@@ -216,6 +218,7 @@ export function SecretBackupDialog({
                   </button>
                   {/* In Settings, Close changes nothing. Only this statement confirms a written backup. */}
                   <button
+                    hidden={recovery}
                     type="button"
                     disabled={action.busy || (settings && !accessed)}
                     onClick={() => onClose(true)}

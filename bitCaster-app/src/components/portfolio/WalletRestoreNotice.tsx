@@ -6,7 +6,7 @@ import {
   walletRecoveryEmptyIsTerminal,
   type WalletRecoveryStatus,
 } from "@bitcaster/client-sdk/walletRecoveryStatus";
-import { WalletSetupModal } from "@/components/shared/WalletSetupModal";
+import { LoginModal } from "@/components/login/LoginModal";
 import { useSettingsStore } from "@/stores/settings";
 import { unusedGeneratedSeed, useWalletStore } from "@/stores/wallet";
 import type { PortfolioHoldingsReads } from "@/types/portfolio";
@@ -49,31 +49,11 @@ export function WalletRestoreNotice({
 function RestoreNoticeRow() {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
   const mnemonic = useWalletStore.getState().mnemonic;
   const unused = useLiveQuery(() => unusedGeneratedSeed(mnemonic), [mnemonic]);
   if (!unused) return null;
   if (open)
-    return (
-      <WalletSetupModal
-        isCreating={busy}
-        error={error}
-        onClose={() => setOpen(false)}
-        onImportSeed={async (words) => {
-          setBusy(true);
-          try {
-            const result = await useWalletStore.getState().recoverFromMnemonic(words);
-            if (result.valid) setOpen(false);
-            else setError(result.error);
-          } catch {
-            setError(t("wallet.setupFailed"));
-          } finally {
-            setBusy(false);
-          }
-        }}
-      />
-    );
+    return <LoginModal replace onClose={() => setOpen(false)} onLoggedIn={() => setOpen(false)} />;
 
   return (
     <div

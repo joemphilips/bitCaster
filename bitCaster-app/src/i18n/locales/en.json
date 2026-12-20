@@ -80,7 +80,7 @@
     "seedWordCount": "Number of words",
     "seedWordNumber": "Seed word {{number}}",
     "seedphraseWordCountError": "Enter all 12 or 24 seed words.",
-    "invalidSeedphraseWord": "Invalid word: {{word}}",
+    "invalidSeedphraseWord": "Invalid word.",
     "seedphraseChecksumError": "This seedphrase is not valid. Check the words and their order.",
     "recovery": {
       "checking": "Checking wallet…",
@@ -150,7 +150,21 @@
     "partial": "A browser restore can miss funds. Use {{command}}."
   },
   "login": {
+    "createOne": "Create one",
+    "nsec": "nsec1...",
+    "myKey": "Log in with my Nostr key",
+    "lost": "I lost my key",
+    "loss": "I understand that my first-trade fee balance and creator identity will not be restored.",
+    "newKey": "Create a new Nostr identity for this wallet",
+    "bound": "This identity stays with this wallet until logout.",
+    "replace": "I understand this phrase will replace the unused seed on this device.",
+    "reconnect": "Reconnect",
+    "recovery": "Account recovery required",
+    "unavailable": "Cannot open the wallet database.",
+    "interrupted": "Could not finish logging out.",
+    "unknown": "Some logout checks could not be completed. You could lose funds or access to this account.",
     "methods": {
+      "phrase": "Restore with recovery phrase",
       "nostr": "Continue with Nostr",
       "passkey": "Restore with passkey"
     },

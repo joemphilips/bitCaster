@@ -3,8 +3,8 @@ import { createRoot } from "react-dom/client";
 import "./index.css";
 import "./i18n";
 import App from "./App";
-import { ToastContainer } from "./components/ui/Toast";
-import { guardStoredNostrIdentity, resumeAccountRemoval } from "./lib/identityOps";
+import { AccountStart, accountStart } from "./components/login/AccountStart";
+import { guardStoredNostrIdentity } from "./lib/identityOps";
 import { removeReleaseEightPasskeyList } from "./lib/browserPasskeyRecord";
 import { listenForInstallPrompt } from "./lib/pushPermission";
 
@@ -17,12 +17,14 @@ guardStoredNostrIdentity();
 listenForInstallPrompt();
 
 const app = createRoot(root);
-void resumeAccountRemoval().then((ready) => {
-  if (!ready) return app.render(<ToastContainer />);
+async function start() {
+  const status = await accountStart();
+  if (status !== "ready") return app.render(<AccountStart failure={status} retry={start} />);
   removeReleaseEightPasskeyList();
   app.render(
     <StrictMode>
       <App />
     </StrictMode>,
   );
-});
+}
+void start();

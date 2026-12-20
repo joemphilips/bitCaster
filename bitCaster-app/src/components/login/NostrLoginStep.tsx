@@ -1,15 +1,14 @@
 import { useId, useState } from "react";
 import { Eye, EyeOff, Loader2, Plug } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import {
-  userConnectNostrSignerMode,
-  userConnectNsecIdentity,
-  type IdentityActionResult,
-} from "@/lib/identityOps";
+import { currentExtensionPublicKey, type IdentityActionResult } from "@/lib/identityOps";
+import { decodePrivateNostrSignerKey } from "@bitcaster/client-sdk";
+import { validPublicKey } from "@/lib/browserAccountState";
+import { captureNostrIdentityAttempt } from "@/lib/nostrIdentityAttempt";
 import { isNip07Available } from "@/lib/nostr";
 import { useLoginDialogStore } from "@/stores/loginDialog";
 import { HelpTip } from "@/components/shared/HelpTip";
-import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "./loginButtons";
+import { ERROR, PRIMARY_BUTTON, SECONDARY_BUTTON } from "./loginButtons";
 import type { LoginStepProps } from "./loginMethods";
 
 /** Product names are not translated. */
@@ -23,24 +22,23 @@ type NostrAction = "extension" | "secretKey";
 
 const INPUT =
   "w-full rounded-lg border bg-slate-50 px-3 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-slate-800 dark:text-white dark:placeholder-slate-500";
-const ERROR = "mt-2 text-sm text-red-600 dark:text-red-400";
 
 /** Log in with an extension or a secret key. Account creation is below the login methods. */
-export function NostrLoginStep({ login, busy }: LoginStepProps) {
+export function NostrLoginStep({ login, busy, onKey, reconnect, initialKey }: LoginStepProps) {
   const { t } = useTranslation();
   const ids = useId();
   const [pending, setPending] = useState<NostrAction | null>(null);
   const [message, setMessage] = useState<string>();
   const [failed, setFailed] = useState<NostrAction | null>(null);
-  const [secretKey, setSecretKey] = useState("");
+  const [secretKey, setSecretKey] = useState(initialKey ?? "");
   const [passphrase, setPassphrase] = useState("");
   const [showSecretKey, setShowSecretKey] = useState(false);
   const extensionAvailable = isNip07Available();
   const trimmedKey = secretKey.trim();
-  const encrypted = trimmedKey.startsWith("ncryptsec1");
+  const encrypted = !reconnect && trimmedKey.startsWith("ncryptsec1");
   const secretKeyError = failed === "secretKey";
 
-  const run = async (kind: NostrAction, action: () => Promise<IdentityActionResult>) => {
+  const run = async (kind: NostrAction, action: () => Promise<IdentityActionResult | null>) => {
     if (busy) return;
     setPending(kind);
     setFailed(null);
@@ -61,9 +59,18 @@ export function NostrLoginStep({ login, busy }: LoginStepProps) {
 
   const submitSecretKey = () => {
     if (!trimmedKey || (encrypted && !passphrase)) return;
-    void run("secretKey", () =>
-      userConnectNsecIdentity(trimmedKey, encrypted ? passphrase : undefined),
-    );
+    void run("secretKey", async () => {
+      try {
+        if (reconnect && !trimmedKey.startsWith("nsec1")) return { ok: false };
+        const { nsec, publicKeyHex } = decodePrivateNostrSignerKey(
+          trimmedKey,
+          encrypted ? passphrase : undefined,
+        );
+        return onKey({ nsec, publicKey: publicKeyHex });
+      } catch {
+        return { ok: false };
+      }
+    });
   };
 
   const spinner = (kind: NostrAction) =>
@@ -78,7 +85,16 @@ export function NostrLoginStep({ login, busy }: LoginStepProps) {
             <button
               type="button"
               disabled={busy}
-              onClick={() => void run("extension", () => userConnectNostrSignerMode("nip07"))}
+              onClick={() =>
+                void run("extension", async () => {
+                  const attempt = captureNostrIdentityAttempt();
+                  const publicKey = await currentExtensionPublicKey();
+                  if (!attempt.isCurrent()) return null;
+                  return validPublicKey(publicKey)
+                    ? onKey({ publicKey, nsec: null })
+                    : { ok: false };
+                })
+              }
               className={PRIMARY_BUTTON}
             >
               {spinner("extension") ?? <Plug className="h-4 w-4" />}
@@ -149,7 +165,7 @@ export function NostrLoginStep({ login, busy }: LoginStepProps) {
               if (!event.target.value.trim().startsWith("ncryptsec1")) setPassphrase("");
               if (failed === "secretKey") setFailed(null);
             }}
-            placeholder={t("settings.nsecPlaceholder")}
+            placeholder={t(reconnect ? "login.nsec" : "settings.nsecPlaceholder")}
             autoComplete="off"
             spellCheck={false}
             aria-invalid={secretKeyError}

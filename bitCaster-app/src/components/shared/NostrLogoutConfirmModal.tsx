@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { NostrLogoutConfirmation } from "@/hooks/useNostrLogout";
 import { usePasskeyAction, usePendingPasskey } from "@/hooks/usePasskeyBackup";
 import { useToastStore } from "@/stores/toast";
+import { ERROR } from "@/components/login/loginButtons";
 import { PasskeySetup } from "./PasskeySaveButton";
 import { CliCommandText } from "./CliCommandText";
 import { NativeDialog } from "./NativeDialog";
@@ -99,6 +100,11 @@ export function NostrLogoutConfirmModal({
                     <p id={descriptionId} className={descriptionClass}>
                       {t(description)}
                     </p>
+                    {warning?.unknown && (
+                      <p role="alert" className={ERROR}>
+                        {t("login.unknown")}
+                      </p>
+                    )}
                     {missing && (
                       <p role="alert" className={descriptionClass}>
                         {t(`auth.removeRisk.${missing}`)}
@@ -144,7 +150,7 @@ export function NostrLogoutConfirmModal({
                     {busy && (
                       <Loader2 aria-hidden="true" className="mr-2 inline size-4 animate-spin" />
                     )}
-                    {t(missing ? "auth.dangerousLogout" : "nav.logout")}
+                    {t(missing || warning?.unknown ? "auth.dangerousLogout" : "nav.logout")}
                   </button>
                 )}
               </div>
