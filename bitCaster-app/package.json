@@ -18,6 +18,7 @@
     "test": "vitest run",
     "test:server": "node --test server-tests/*.node-test.mjs",
     "test:old-host:browser": "npm run build && node --test server-tests/old-host-service-worker.browser-test.mjs",
+    "test:update:browser": "npm run build && node --test server-tests/update-service-worker.browser-test.mjs",
     "test:browser": "vitest run --config vitest.browser.config.ts",
     "test:browser:chart-geometry": "vitest run --config vitest.chart-geometry.config.ts",
     "test:browser:shell": "vitest run --config vitest.shell.config.ts",

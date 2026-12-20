@@ -69,9 +69,8 @@ export default defineConfig({
       workbox: {
         globPatterns: ["**/*.{js,css,html,ico,png,svg,woff2}"],
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
-        // The push and notification click handlers (public/push-sw.js). The precache lists
-        // this script with its revision, so a change of it also changes sw.js.
-        importScripts: ["push-sw.js"],
+        // The precache lists both scripts with their revisions, so changes also update sw.js.
+        importScripts: ["push-sw.js", "update-sw.js"],
       },
     }),
   ],

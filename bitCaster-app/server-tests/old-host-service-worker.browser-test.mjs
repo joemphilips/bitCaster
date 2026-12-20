@@ -187,10 +187,16 @@ test(
     await cdp.send('ServiceWorker.deliverPushMessage', {
       origin: targetOrigin,
       registrationId: await registrationId,
-      data: JSON.stringify({ noticeId: `${conditionId}-resolved`, kind: 'resolved', conditionId }),
+      data: JSON.stringify({
+        noticeId: `${conditionId}-resolved`,
+        kind: 'resolved',
+        conditionId,
+        title: 'Rain?',
+        outcome: 'Yes',
+      }),
     })
     assert.deepEqual(await worker.evaluate(() => self.shownNotice), {
-      title: 'A bookmarked market resolved',
+      title: 'Resolved: Rain? - Yes',
       tag: `${conditionId}-resolved`,
       data: { conditionId },
     })
