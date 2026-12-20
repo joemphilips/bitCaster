@@ -78,9 +78,9 @@ Score from the wallet, as the order form does. When the wallet cannot pay, it
 opens the Score top-up first. Then it sends the same message again. Each
 message buys Score at most once. A second `402` after the purchase stops the
 send with an error and buys nothing more. A failed send keeps the text in the
-composer. A retry of the same text uses the same `clientMessageId`. To send,
-the app needs a wallet. Without one, the first send opens the login dialog or
-creates the wallet, and sends nothing. Then send again.
+composer. A retry of the same text uses the same `clientMessageId`. If the wallet or its
+connected Nostr signer is missing, the account dialog opens. The text stays
+in the composer. Send the message again after login.
 
 `bitcaster-cli market chat send` does not buy Score. On a `402`, it prints
 `minimumScore`, `balance`, and `clientMessageId`, and exits with code 1. See

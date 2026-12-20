@@ -18,6 +18,10 @@ input fee. The mint returns the unused part of the fee reserve as change. If
 the mint does not confirm the result, the app shows the payment as in
 progress; do not pay the invoice again.
 
+If this browser has no wallet, a deposit or top-up opens the [account dialog](/technical/reference/web-app/#log-in).
+The app requests no quote when you finish or cancel setup. Start the deposit or top-up again after setup.
+If an older version saved only your wallet, you can deposit and withdraw without login.
+
 Before it requests a new Lightning or on-chain deposit quote, the app checks wallet access.
 If recovery for this mint is incomplete, wait for it to finish.
 If another tab is using the wallet or just closed, wait briefly and try again.

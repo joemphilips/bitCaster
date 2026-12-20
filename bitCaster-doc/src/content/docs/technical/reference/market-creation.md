@@ -9,9 +9,9 @@ sidebar:
 ## Oracle key and outcome names
 
 The oracle signs with a Nostr private key (nsec) that the browser keeps.
-Without one, the wizard asks you to register your nsec or create a new key.
+Without one, use the account dialog to log in or create an account.
 If you logged in with a NIP-07 extension, the wizard shows only
-**Register nsec directly**. It opens the login dialog. Enter the nsec of the
+**Register nsec directly**. It opens the account dialog. Enter the nsec of the
 identity that your extension uses.
 
 Before registration payment, the browser checks the complete private oracle
@@ -25,7 +25,7 @@ outcome-entry step. For a categorical market, enter the outcome names.
 Use 1–191 ASCII letters or digits per name, with no spaces or symbols.
 Each name must differ from the others in more
 than letter case: "Red" and "red" are the same outcome.
-If a payment needs a wallet, choose Create wallet or Restore wallet.
+If you have only a key, choose **Restore Wallet** or **Create New Wallet**.
 Setup and cancellation preserve your draft. Setup does not submit the market
 or pay its fee. Continue only after you review the next action.
 

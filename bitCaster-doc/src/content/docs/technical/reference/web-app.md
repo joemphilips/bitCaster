@@ -61,14 +61,26 @@ Each entry has kind `score_purchase` and status `completed`.
 
 ## Log in
 
-**Log in** in the user menu opens the login dialog. When you are not logged
-in, Nostr Settings shows **You are not logged in to Nostr.** and a **Log in**
-button. That button opens the same dialog.
-If the dialog shows **Continue with Nostr**, select it to use a browser
-extension or a Nostr private key.
+An account pairs a Nostr key with a wallet. The app saves both in one step.
+It never creates a key or wallet without your consent.
+If you cancel before you choose both parts, the app saves neither.
+**Log in** in the user menu or Nostr Settings opens the account dialog.
 
-Select **Create account** and choose a backup method. The app creates a
-Nostr private key. It creates a seed only if this browser has no wallet.
+You need both parts and a connected signer to trade, send chat messages,
+create markets, bookmark markets or follow users. If any part is missing,
+the same dialog opens. Deposits and top-ups also open it if this browser has no wallet.
+The app does not resume the action when the dialog closes. Start the action again.
+For a trade, review the new price preview before you confirm.
+
+**Continue with Nostr** accepts a browser extension or a private key
+(`nsec`, or `ncryptsec` with its passphrase). If this browser has no wallet,
+choose **Restore Wallet** or **Create New Wallet**. These choices also apply
+if an older version saved only your key.
+You can also [start with your recovery phrase](/technical/reference/wallet-recovery/#open-your-wallet-in-a-new-browser).
+
+For a new account, select **Create one** below the login methods.
+The app generates the Nostr private key and the wallet recovery phrase separately.
+It does not derive the key from the phrase.
 
 - **Create account with passkey** saves an encrypted copy of the key and
   recovery phrase without showing them. If the save is incomplete, try
@@ -89,6 +101,7 @@ If either has no written copy or verified passkey backup, the app requires **Log
 After the [recovery checks](/technical/reference/wallet-recovery/#log-out), logout deletes the local key, seed phrase, paired public key and local wallet data.
 To use the wallet again in this browser, restore it with the phrase or a passkey.
 If the extension selects another key, the app disconnects the signer and keeps the wallet.
+**Reconnect** accepts only the key paired with this wallet. Use the extension or enter the matching `nsec`.
 
 With a browser extension, you can trade and chat, but you cannot create
 markets yet. Market creation needs a Nostr private key in this browser,
@@ -189,7 +202,7 @@ this key.
 
 In the user menu, **My page** opens your profile. You can edit your Nostr profile there.
 Nostr Settings links to the same page. **Manage markets** opens the creator dashboard.
-If you log in without a wallet, the menu shows **No wallet yet**.
+If an older version saved only your Nostr key, the menu can show **No wallet yet**.
 
 On another user's page, **Contact on Nostr** is a NIP-21 `nostr:` link to their Nostr ID. A
 Nostr app on your device opens the profile. If no app opens it, copy the
