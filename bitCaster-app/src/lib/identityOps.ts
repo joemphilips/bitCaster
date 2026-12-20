@@ -41,7 +41,7 @@ import {
   type NostrIdentityAttempt,
 } from "./nostrIdentityAttempt";
 import type { NostrIdentityState } from "@/stores/settings";
-import { nsecIdentity } from "./nsecIdentity";
+import { nsecIdentity, resolveNsecIdentity } from "./nsecIdentity";
 import i18n from "@/i18n";
 import { nostrLogoutNeedsBackupConfirmation } from "./nostrLogoutGuard";
 import {
@@ -91,7 +91,7 @@ import { createAuthenticatedBrowserEngineClient } from "./markets";
 import { revokePushRegistration } from "./pushRegistration";
 import { announceAccountRemoval, onAccountRemoval } from "./accountRemovalBroadcast";
 
-export { resolveNsecIdentity } from "./nsecIdentity";
+export { resolveNsecIdentity };
 
 export interface IdentityActionResult {
   superseded?: boolean;
@@ -99,31 +99,20 @@ export interface IdentityActionResult {
   error?: string;
 }
 
-export interface CreatorPubkeyInput {
-  nostrSignerMode: NostrSignerMode;
-  nsecSecret: string | null | undefined;
-  nostrProfilePubkey?: string | null | undefined;
-}
+export type CreatorPubkeyInput = Pick<
+  ReturnType<typeof useSettingsStore.getState>,
+  "nostrSignerMode" | "nsecSecret" | "signerConnectionStatus" | "signerPublicKey"
+>;
 
 let rehydratePromise: Promise<void> | null = null;
 
 export function resolveCreatorPubkey(input: CreatorPubkeyInput): string | null {
-  return resolveSignerPubkey(input);
-}
-
-function resolveSignerPubkey(input: CreatorPubkeyInput): string | null {
-  if (input.nostrSignerMode === "nsec" && input.nsecSecret) {
-    try {
-      return nsecIdentity(input.nsecSecret).publicKey;
-    } catch {
-      return normalizePubkey(input.nostrProfilePubkey);
-    }
+  if (input.nostrSignerMode === "nsec") {
+    return resolveNsecIdentity(input.nsecSecret)?.publicKey ?? null;
   }
-
-  if (input.nostrSignerMode === "nip07") {
-    return normalizePubkey(input.nostrProfilePubkey);
+  if (input.nostrSignerMode === "nip07" && input.signerConnectionStatus === "connected") {
+    return normalizePubkey(input.signerPublicKey);
   }
-
   return null;
 }
 

@@ -29,7 +29,6 @@ const mocks = vi.hoisted(() => ({
   reconcileDelivery: vi.fn(),
   pointer: null as null | { deliveryId: string; purchaseEpoch: number; revision: number },
   overlayRenders: 0,
-  signer: null as string | null,
 }));
 
 // Keep each send promise, so a test can prove that the send settles.
@@ -108,10 +107,6 @@ vi.mock("@/lib/cashu", async (importOriginal) => ({
     requireCapturedProfile: () => {},
   }),
 }));
-vi.mock("@/lib/identityOps", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/identityOps")>()),
-  resolveCreatorPubkey: () => mocks.signer,
-}));
 vi.mock("@/components/market-detail/TopUpOverlay", () => ({
   TopUpOverlay: (props: { deficit: number; onSuccess: () => void; onCancel: () => void }) => {
     mocks.overlayRenders++;
@@ -128,7 +123,6 @@ vi.mock("@/components/market-detail/TopUpOverlay", () => ({
 const CONDITION = "c".repeat(64);
 const AUTHOR = "a".repeat(64);
 const OPERATOR = "b".repeat(64);
-const SIGNED_IN = "d".repeat(64);
 
 function message(n: number, overrides: Partial<MarketChatMessage> = {}): MarketChatMessage {
   const suffix = String(n).padStart(12, "0");
@@ -205,14 +199,13 @@ beforeEach(() => {
   sentBodies = [];
   moderations = [];
   moderationResponses = [];
-  // Only the Score purchase resolves the key through this mock.
-  mocks.signer = SIGNED_IN;
-  signIn(SIGNED_IN);
+  signIn(accountKey);
   mocks.sends = [];
   mocks.overlayRenders = 0;
   useWalletStore.setState({ activeMintUrl: "https://mint.example" });
+  storeBrowserAccount({ mode: "nip07", pairedPubkey: accountKey });
   mocks.getParticipationScore.mockResolvedValue({
-    pubkey: AUTHOR,
+    pubkey: accountKey,
     balance: 3,
     purchasedTotal: 0,
     consumedTotal: 0,
@@ -281,6 +274,7 @@ afterEach(() => {
 function signIn(key: string | null) {
   useSettingsStore.setState({
     nostrSignerMode: key === null ? "none" : "nip07",
+    signerSource: key === null ? "none" : "nip07",
     signerConnectionStatus: key === null ? "disconnected" : "connected",
     signerPublicKey: key,
     nostrProfile: null,

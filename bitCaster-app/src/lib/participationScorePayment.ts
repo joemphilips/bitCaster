@@ -15,6 +15,7 @@ import {
 import { captureBrowserMintPersistenceContext } from "@/lib/cashu";
 import { resolveCreatorPubkey } from "@/lib/identityOps";
 import { getParticipationScore, type ParticipationScoreResponse } from "@/lib/markets";
+import { requirePersistedSignerPair } from "@/lib/persistedWalletSecrets";
 import i18n from "@/i18n";
 import { useSettingsStore } from "@/stores/settings";
 import {
@@ -74,12 +75,9 @@ function paymentTarget(mintUrl: string): PaymentTarget {
     throw new TradingFeePaymentError("selectActiveMintBeforeSubmit");
   }
   const settings = useSettingsStore.getState();
-  const accountSubject = resolveCreatorPubkey({
-    nostrSignerMode: settings.nostrSignerMode,
-    nsecSecret: settings.nsecSecret,
-    nostrProfilePubkey: settings.nostrProfile?.pubkey,
-  });
+  const accountSubject = resolveCreatorPubkey(settings);
   if (!accountSubject) throw new Error("The active wallet identity is unavailable.");
+  requirePersistedSignerPair(accountSubject);
   return { mintUrl, accountSubject, context: captureBrowserMintPersistenceContext() };
 }
 

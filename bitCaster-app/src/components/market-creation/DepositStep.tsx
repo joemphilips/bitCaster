@@ -122,13 +122,7 @@ export function DepositStep({
   const cashuUnit = defaultCollateralUnit(baseAsset);
   const activeMintUrl = useWalletStore((state) => state.activeMintUrl);
   const walletMnemonic = useWalletStore((state) => state.mnemonic);
-  const accountSubject = useSettingsStore((settings) =>
-    resolveCreatorPubkey({
-      nostrSignerMode: settings.nostrSignerMode,
-      nsecSecret: settings.nsecSecret,
-      nostrProfilePubkey: settings.nostrProfile?.pubkey,
-    }),
-  );
+  const accountSubject = useSettingsStore(resolveCreatorPubkey);
   const balance = useBalance(activeMintUrl, { baseAsset });
   const divisibility = normalizeMarketDivisibility(divisibilityInput, baseAsset);
   const fundingAmountMsat = useMemo(

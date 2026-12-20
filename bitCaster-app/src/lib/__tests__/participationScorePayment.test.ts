@@ -1,3 +1,5 @@
+import { useSettingsStore } from "@/stores/settings";
+import { accountKey, storeBrowserAccount } from "@/test/secretWriterTabs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -9,12 +11,6 @@ const mocks = vi.hoisted(() => ({
   claimBrowserParticipationScoreDeliveryPointer: vi.fn(),
   clearBrowserParticipationScoreDeliveryPointer: vi.fn(),
   captureBrowserMintPersistenceContext: vi.fn(),
-  resolveCreatorPubkey: vi.fn(),
-  settings: {
-    nostrSignerMode: "nip07",
-    nsecSecret: null,
-    nostrProfile: { pubkey: "a".repeat(64) },
-  },
 }));
 
 vi.mock("@/lib/markets", () => ({ getParticipationScore: mocks.getParticipationScore }));
@@ -40,9 +36,6 @@ vi.mock("@/lib/browserParticipationScoreDelivery", () => ({
   reconcileBrowserParticipationScoreDeliveryIfPresent: (...args: unknown[]) =>
     mocks.reconcileBrowserParticipationScoreDeliveryIfPresent(...args),
 }));
-vi.mock("@/lib/identityOps", () => ({
-  resolveCreatorPubkey: (...args: unknown[]) => mocks.resolveCreatorPubkey(...args),
-}));
 vi.mock("@/lib/browserParticipationScoreDeliveryPointer", () => ({
   readBrowserParticipationScoreDeliveryPointer: (...args: unknown[]) =>
     mocks.readBrowserParticipationScoreDeliveryPointer(...args),
@@ -55,9 +48,6 @@ vi.mock("@/lib/cashu", () => ({
   captureBrowserMintPersistenceContext: (...args: unknown[]) =>
     mocks.captureBrowserMintPersistenceContext(...args),
 }));
-vi.mock("@/stores/settings", () => ({
-  useSettingsStore: { getState: () => mocks.settings },
-}));
 
 const { ensureParticipationScoreForNextMatch, reconcileParticipationScorePayment } =
   await import("../participationScorePayment");
@@ -67,7 +57,7 @@ const { BrowserParticipationScoreAssetUnavailableError } =
   await import("../browserParticipationScoreDelivery");
 
 const baseScore = {
-  pubkey: "a".repeat(64),
+  pubkey: accountKey,
   balance: 0,
   purchasedTotal: 0,
   consumedTotal: 0,
@@ -90,7 +80,15 @@ describe("ensureParticipationScoreForNextMatch", () => {
       seed: new Uint8Array(64),
       requireCapturedProfile: vi.fn(),
     });
-    mocks.resolveCreatorPubkey.mockReturnValue("subject-1");
+    storeBrowserAccount({ mode: "nip07", pairedPubkey: accountKey });
+    useSettingsStore.setState({
+      nostrSignerMode: "nip07",
+      signerSource: "nip07",
+      nsecSecret: null,
+      nostrProfile: null,
+      signerConnectionStatus: "connected",
+      signerPublicKey: accountKey,
+    });
     mocks.readBrowserParticipationScorePayableScore.mockResolvedValue(10_000);
     mocks.executeBrowserParticipationScoreDelivery.mockImplementation(async (input) => ({
       progress: "credited",
@@ -105,6 +103,39 @@ describe("ensureParticipationScoreForNextMatch", () => {
         },
       },
     }));
+  });
+
+  it("pays Score as the paired NIP-07 signer without a cached profile", async () => {
+    await expect(
+      ensureParticipationScoreForNextMatch({ mintUrl: "https://mint.example", requiredScore: 1 }),
+    ).resolves.toMatchObject({ kind: "paid" });
+    expect(mocks.executeBrowserParticipationScoreDelivery).toHaveBeenCalledWith(
+      expect.objectContaining({ accountSubject: accountKey }),
+    );
+  });
+
+  it.each([
+    ["disconnected", accountKey, "The active wallet identity is unavailable."],
+    ["connected", "22".repeat(32), "The paired account changed."],
+  ] as const)("refuses a %s NIP-07 signer without a live match", async (status, key, error) => {
+    useSettingsStore.setState({
+      signerConnectionStatus: status,
+      signerPublicKey: key,
+      nostrProfile: {
+        pubkey: accountKey,
+        displayName: "Cached profile",
+        avatar: "",
+        bio: "",
+        nip05: "",
+        nip05verified: false,
+      },
+    });
+    await expect(
+      ensureParticipationScoreForNextMatch({ mintUrl: "https://mint.example", requiredScore: 1 }),
+    ).rejects.toThrow(error);
+    expect(mocks.readBrowserParticipationScoreDeliveryPointer).not.toHaveBeenCalled();
+    expect(mocks.getParticipationScore).not.toHaveBeenCalled();
+    expect(mocks.executeBrowserParticipationScoreDelivery).not.toHaveBeenCalled();
   });
 
   it("does not select funds when Score is disabled or sufficient", async () => {
@@ -149,7 +180,7 @@ describe("ensureParticipationScoreForNextMatch", () => {
     );
     expect(mocks.executeBrowserParticipationScoreDelivery).toHaveBeenCalledWith({
       deliveryId: "3ab0f6ef-00f6-4ca3-bd69-1140528a0e83",
-      accountSubject: "subject-1",
+      accountSubject: accountKey,
       mintUrl: "https://mint.example",
       requestedAmount: "20000",
     });
@@ -226,7 +257,7 @@ describe("ensureParticipationScoreForNextMatch", () => {
       ).resolves.toBe(true);
       expect(mocks.reconcileBrowserParticipationScoreDeliveryIfPresent).toHaveBeenCalledWith({
         deliveryId: "d-1",
-        accountSubject: "subject-1",
+        accountSubject: accountKey,
         mintUrl: "https://mint.example",
       });
       expect(mocks.clearBrowserParticipationScoreDeliveryPointer).toHaveBeenCalledOnce();

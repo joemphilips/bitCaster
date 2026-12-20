@@ -825,9 +825,23 @@ describe("identity lifecycle with real NDK and settings", () => {
     const resolved = identity.resolveNsecIdentity(privateKey);
     expect(resolved?.publicKey).toMatch(/^[0-9a-f]{64}$/);
     expect(resolved?.privateKeyHex === privateKey).toBe(true);
-    expect(identity.resolveCreatorPubkey({ nostrSignerMode: "nsec", nsecSecret: privateKey })).toBe(
+    const input = { ...store.getState(), nostrSignerMode: "nsec" } as const;
+    expect(identity.resolveCreatorPubkey({ ...input, nsecSecret: privateKey })).toBe(
       resolved?.publicKey,
     );
-    expect(identity.resolveCreatorPubkey({ nostrSignerMode: "none", nsecSecret: null })).toBeNull();
+    expect(identity.resolveCreatorPubkey({ ...input, nsecSecret: "invalid" })).toBeNull();
+    expect(identity.resolveCreatorPubkey(store.getState())).toBeNull();
+  });
+
+  it("resolves only a connected NIP-07 key", () => {
+    const input = {
+      ...store.getState(),
+      nostrSignerMode: "nip07",
+      signerPublicKey: publicKey,
+    } as const;
+    expect(identity.resolveCreatorPubkey(input)).toBeNull();
+    expect(identity.resolveCreatorPubkey({ ...input, signerConnectionStatus: "connected" })).toBe(
+      publicKey,
+    );
   });
 });
