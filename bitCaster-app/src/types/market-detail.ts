@@ -452,6 +452,7 @@ export interface MarketDetailProps {
 
   /** Whether the user has a wallet configured (gates trade confirmation) */
   walletReady?: boolean;
+  signerConnecting?: boolean;
 
   /** Called when the trade UI needs wallet/Nostr setup before continuing. */
   onWalletRequired?: (comment?: string) => void;

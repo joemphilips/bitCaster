@@ -37,7 +37,6 @@ import {
 } from "@/test/passkeyRestoreFixture";
 import { installTestLockManager } from "@/test/webLocks";
 import { PasskeyRestore } from "../PasskeyRestore";
-import { WalletSetupModal } from "../WalletSetupModal";
 
 const harness = vi.hoisted(() => ({ runtime: null as unknown }));
 vi.mock("@/lib/browserPasskeyRuntime", () => ({ browserPasskeyRuntime: () => harness.runtime }));
@@ -424,16 +423,18 @@ describe("Restore with passkey in the login dialog", () => {
 describe("Restore with passkey in the wallet chooser", () => {
   function renderChooser() {
     const onClose = vi.fn();
-    render(<WalletSetupModal onClose={onClose} onCreateNew={vi.fn()} onImportSeed={vi.fn()} />);
+    render(<LoginModal onClose={onClose} onLoggedIn={vi.fn()} />);
     return { onClose };
   }
 
   it("restores the seed of a snapshot in setup mode and closes", async () => {
     await saveSnapshot({ mode: "nip07", mnemonic: SEED_1 });
-    await newDevice();
+    await newDevice(legacySignerOnly(null));
+    setExtension(async () => PUBLIC_KEY);
     const { onClose } = renderChooser();
 
     fireEvent.click(await start());
+    fireEvent.click(screen.getByText("Use passkey"));
     fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
 
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
@@ -445,6 +446,7 @@ describe("Restore with passkey in the wallet chooser", () => {
 
   it("offers no passkey restore without passkeys", async () => {
     harness.runtime = { ...(harness.runtime as PasskeyRuntime), offer: Promise.resolve(false) };
+    await newDevice(legacySignerOnly(null));
     renderChooser();
     await screen.findByRole("button", { name: "Create New Wallet" });
     await act(async () => (harness.runtime as PasskeyRuntime).offer);

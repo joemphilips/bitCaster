@@ -61,7 +61,7 @@ interface MarketChatPanelProps {
   /** Recent comments with a confirmed fill. */
   superChats: readonly Comment[];
   outcomes: SuperChatOutcomes;
-  walletReady: boolean;
+  walletReady: () => boolean;
   /** Opens the wallet chooser. A rejection carries a message for the user. */
   onWalletRequired: () => Promise<void> | void;
 }
@@ -320,7 +320,7 @@ export function MarketChatPanel({
     setSending(true);
     setSendError(null);
     try {
-      if (!walletReady) {
+      if (!walletReady()) {
         try {
           await onWalletRequired();
         } catch (error) {

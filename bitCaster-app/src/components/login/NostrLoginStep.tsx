@@ -24,7 +24,8 @@ const INPUT =
   "w-full rounded-lg border bg-slate-50 px-3 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-slate-800 dark:text-white dark:placeholder-slate-500";
 
 /** Log in with an extension or a secret key. Account creation is below the login methods. */
-export function NostrLoginStep({ login, busy, onKey, reconnect, initialKey }: LoginStepProps) {
+export function NostrLoginStep(props: LoginStepProps) {
+  const { login, busy, onKey, reconnect, localOnly, initialKey } = props;
   const { t } = useTranslation();
   const ids = useId();
   const [pending, setPending] = useState<NostrAction | null>(null);
@@ -78,7 +79,7 @@ export function NostrLoginStep({ login, busy, onKey, reconnect, initialKey }: Lo
 
   return (
     <div>
-      {extensionAvailable ? (
+      {localOnly ? null : extensionAvailable ? (
         <>
           {/* An extension cannot sign the market result. The help states this limit. */}
           <div className="flex items-center gap-3">
@@ -137,7 +138,13 @@ export function NostrLoginStep({ login, busy, onKey, reconnect, initialKey }: Lo
         </div>
       )}
 
-      <div className="my-5 flex items-center gap-3 text-sm text-slate-500 dark:text-slate-400">
+      <div
+        className={
+          localOnly
+            ? "hidden"
+            : "my-5 flex items-center gap-3 text-sm text-slate-500 dark:text-slate-400"
+        }
+      >
         <span className="h-px flex-1 bg-slate-200 dark:bg-slate-700" />
         {t("login.nostr.or")}
         <span className="h-px flex-1 bg-slate-200 dark:bg-slate-700" />

@@ -8,6 +8,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
+import { readBrowserAccountState } from "@/lib/browserAccountState";
 import {
   activeBrowserWalletScopeId,
   browserWalletIdFromMnemonic,
@@ -25,7 +26,7 @@ import { useTranslation } from "react-i18next";
 import { normalizeUrl } from "@/lib/url";
 import { MarketDetail } from "@/components/market-detail";
 import { InsufficientBalanceModal } from "@/components/shared/InsufficientBalanceModal";
-import { LoginModal } from "@/components/login/LoginModal";
+import { accountReady, useLoginDialogStore } from "@/stores/loginDialog";
 import { TopUpOverlay } from "@/components/market-detail/TopUpOverlay";
 import { MarketChatPanel } from "@/components/market-detail/MarketChatPanel";
 import { superChatOutcomes } from "@/components/market-detail/commentTradePresentation";
@@ -101,7 +102,6 @@ import {
 } from "@/stores/orderSettlementObservations";
 import { useNotificationsStore } from "@/stores/notifications";
 import { takeTradeRetryRequest, useTradeRetryRequest } from "@/stores/tradeRetryRequest";
-import { createImplicitWalletAndNostrIdentity } from "@/lib/identityOps";
 import {
   cashuAmountToMarketSubunits,
   formatMarketSubunits,
@@ -1335,7 +1335,6 @@ export function MarketDetailPage() {
   const invalidatePreviewForMarket = useCallback(() => {
     setPreviewMarketRevision((revision) => revision + 1);
   }, []);
-  const setupComplete = useWalletStore((s) => s.setupComplete);
   const activeMintUrl = useWalletStore((s) => s.activeMintUrl);
   const walletMnemonic = useWalletStore((s) => s.mnemonic);
   const signerRevision = useSyncExternalStore(
@@ -1491,12 +1490,22 @@ export function MarketDetailPage() {
   const [topUpStage, setTopUpStage] = useState<TopUpStage>("closed");
   const [topUpReason, setTopUpReason] = useState<TopUpReason | null>(null);
   const [balanceAtCheck, setBalanceAtCheck] = useState<number | null>(0);
-  const [showLogin, setShowLogin] = useState(false);
+  const { openLogin } = useLoginDialogStore.getState();
   const [pendingTopUpComment, setPendingTopUpComment] = useState<string | undefined>();
   const [pendingTopUpIntent, setPendingTopUpIntent] = useState<PendingTopUpOrderIntent | null>(
     null,
   );
-  const walletReady = setupComplete && nostrSignerMode !== "none";
+  const connection = useSettingsStore((s) => s.signerConnectionStatus);
+  const signerPublicKey = useSettingsStore((s) => s.signerPublicKey);
+  const pairedPubkey = useWalletStore((s) => s.pairedPubkey);
+  const { walletReady, signerConnecting } = useMemo(
+    () => ({
+      walletReady: accountReady(),
+      signerConnecting:
+        connection === "connecting" && readBrowserAccountState(localStorage).kind === "account",
+    }),
+    [connection, signerPublicKey, signerRevision, walletMnemonic, pairedPubkey],
+  );
 
   // Read Score only while the user drafts a trade, as the signed fee preview
   // does. Display only: the submission reads Score again before it buys any.
@@ -1746,7 +1755,6 @@ export function MarketDetailPage() {
     setBalanceAtCheck(0);
     setPendingTopUpComment(undefined);
     setPendingTopUpIntent(null);
-    setShowLogin(false);
     tradeSubmitInFlightRef.current = false;
 
     if (!currentRouteId) {
@@ -2129,10 +2137,10 @@ export function MarketDetailPage() {
 
   const previewClient = useMemo(
     () =>
-      nostrSignerMode === "none"
+      !walletReady
         ? new BitcasterEngineClient({ baseUrl: window.location.origin })
         : createAuthenticatedBrowserEngineClient(),
-    [nostrSignerMode],
+    [walletReady],
   );
   const previewIdentityKey = useMemo(
     () => currentTradePreviewIdentityKey(currentRouteId ?? ""),
@@ -2828,7 +2836,7 @@ export function MarketDetailPage() {
           return;
         }
         if (e instanceof Error && e.message.includes(NO_NOSTR_SIGNER_ERROR)) {
-          setShowLogin(true);
+          openLogin();
           return;
         }
         // Stop waiting, or a signer change, aborts this controller. The wallet
@@ -2893,6 +2901,7 @@ export function MarketDetailPage() {
   const handleTradeConfirm = useCallback(
     async (comment?: string, capturedTicket?: TradeTicket, capturedInputGeneration?: number) => {
       if (!market || !tradeSelection || !tradeAmount) return;
+      if (!accountReady()) return openLogin();
       const ticket = capturedTicket ?? protectedTradeTicket;
       if (ticket === null || ticket === undefined) {
         setTradeSubmitStatus({
@@ -2950,7 +2959,7 @@ export function MarketDetailPage() {
     ],
   );
 
-  const handleWalletRequired = useCallback(async () => {
+  const handleWalletRequired = useCallback(() => {
     if (market) {
       try {
         assertMarketAcceptsOrders(market);
@@ -2965,47 +2974,37 @@ export function MarketDetailPage() {
         return;
       }
     }
-    if (nostrSignerMode === "none") {
-      setShowLogin(true);
+    openLogin();
+  }, [market, openLogin]);
+
+  const loginOpen = useLoginDialogStore((s) => s.isOpen);
+  const lastReadyKey = useRef<string | null>(null);
+  const loginPending = useRef(false);
+  useEffect(() => {
+    // An extension can finish connecting after the dialog closes. Keep the login pending until the page is ready.
+    if (!walletReady) {
+      if (loginOpen) loginPending.current = true;
       return;
     }
-    const result = await createImplicitWalletAndNostrIdentity();
-    if (!result.ok) {
-      setTradeSubmitStatus({ kind: "error", message: result.error ?? "Could not create wallet" });
-      return;
-    }
+    const changed =
+      loginPending.current ||
+      (lastReadyKey.current !== null && lastReadyKey.current !== signerPublicKey);
+    lastReadyKey.current = signerPublicKey;
+    loginPending.current = false;
+    if (!changed || !tradeDraftActive) return;
     invalidateProtectedTradeAttempt();
     setTradeSubmitStatus({
       kind: "info",
-      message: "Trading identity changed. Review the new price preview and confirm again.",
+      message: t("trade.identityChanged"),
     });
-  }, [invalidateProtectedTradeAttempt, market, nostrSignerMode]);
-
-  // Chat stays open after the market closes, so it skips the order acceptance check.
-  const handleChatWalletRequired = useCallback(async () => {
-    if (nostrSignerMode === "none") {
-      setShowLogin(true);
-      return;
-    }
-    const result = await createImplicitWalletAndNostrIdentity();
-    if (!result.ok) throw new Error(result.error ?? "Could not create wallet");
-    // A new identity changes quote ownership, as after a login.
-    invalidateProtectedTradeAttempt();
-  }, [invalidateProtectedTradeAttempt, nostrSignerMode]);
-
-  const handleLoggedIn = useCallback(async () => {
-    const routeId = currentRouteId;
-    const generation = routeGenerationRef.current;
-    setShowLogin(false);
-    // The login installs the signer. A trade also needs the wallet.
-    const result = await createImplicitWalletAndNostrIdentity();
-    if (!routeId || !isCurrentRoute(routeId, generation)) return;
-    // A new identity changes quote ownership. Always invalidate consent.
-    invalidateProtectedTradeAttempt();
-    setTradeSubmitStatus(
-      result.ok ? null : { kind: "error", message: result.error ?? "Could not create wallet" },
-    );
-  }, [currentRouteId, invalidateProtectedTradeAttempt, isCurrentRoute]);
+  }, [
+    invalidateProtectedTradeAttempt,
+    tradeDraftActive,
+    walletReady,
+    signerPublicKey,
+    loginOpen,
+    t,
+  ]);
 
   // After a successful top-up, close the overlay and place the order once, but
   // only if the wallet proof store now confirms the exact unit/amount captured
@@ -3227,6 +3226,7 @@ export function MarketDetailPage() {
   const handleTradingPanelTopUp = useCallback(
     (comment?: string) => {
       if (!market || !tradeSelection || tradeAmount <= 0) return;
+      if (!accountReady()) return openLogin();
       const capturedComment = comment ?? (tradeComment.trim() || undefined);
       setBalanceAtCheck(0);
       // New proofs change input fees. Do not invent an exact shortfall from
@@ -3387,11 +3387,12 @@ export function MarketDetailPage() {
             conditionId={market.id}
             superChats={market.comments}
             outcomes={superChatOutcomes(market)}
-            walletReady={walletReady}
-            onWalletRequired={handleChatWalletRequired}
+            walletReady={accountReady}
+            onWalletRequired={openLogin}
           />
         }
         walletReady={walletReady}
+        signerConnecting={signerConnecting}
         onWalletRequired={handleWalletRequired}
         onTopUpRequired={handleTradingPanelTopUp}
         onFundingCredited={handleFundingCredited}
@@ -3446,9 +3447,6 @@ export function MarketDetailPage() {
           onSuccess={handleTopUpSuccess}
           onCancel={handleTopUpCancel}
         />
-      )}
-      {showLogin && (
-        <LoginModal onClose={() => setShowLogin(false)} onLoggedIn={() => void handleLoggedIn()} />
       )}
     </>
   );

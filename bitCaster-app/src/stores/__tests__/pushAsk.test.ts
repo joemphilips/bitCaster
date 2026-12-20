@@ -1,3 +1,5 @@
+import { useLoginDialogStore } from "../loginDialog";
+import { incompleteAccounts, storeBrowserAccount } from "@/test/secretWriterTabs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createAuthenticatedBrowserEngineClient } from "@/lib/markets";
 import { enablePushNotifications } from "@/lib/pushRegistration";
@@ -33,6 +35,7 @@ async function login(subject: string | null) {
 const browser = pushTestBrowser();
 beforeEach(async () => {
   browser.start();
+  storeBrowserAccount({});
   stubContactRelay();
   stubAccountEngine();
   await login(ALICE);
@@ -44,6 +47,14 @@ afterEach(async () => {
 });
 
 describe("the ask after a bookmark or a follow", () => {
+  it.each(incompleteAccounts)("opens %s before social changes", async (_, device) => {
+    storeBrowserAccount(device);
+    for (const action of [() => bookmark(MARKET_1), follow]) {
+      useLoginDialogStore.getState().closeLogin();
+      await action();
+      expect(useLoginDialogStore.getState().isOpen).toBe(true);
+    }
+  });
   it("appears after the first bookmark of the account, and not again", async () => {
     browser.push({ permission: "default" });
     await bookmark(MARKET_1);

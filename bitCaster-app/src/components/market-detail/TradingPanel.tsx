@@ -103,6 +103,7 @@ interface TradingPanelProps {
   tradeTab?: TradeTab;
   onTradeTabChange?: (tab: TradeTab) => void;
   walletReady?: boolean;
+  signerConnecting?: boolean;
   onWalletRequired?: (comment?: string) => void;
   onTopUpRequired?: (comment?: string) => void;
   onFundingCredited?: () => void;
@@ -973,6 +974,7 @@ export function TradingPanel({
   tradeTab: controlledTradeTab,
   onTradeTabChange,
   walletReady = true,
+  signerConnecting,
   onWalletRequired,
   onTopUpRequired,
   onFundingCredited,
@@ -1117,6 +1119,7 @@ export function TradingPanel({
     const sideLabel = tradeSelection?.side.toUpperCase() ?? "";
     const amountLabel = shareCountLabel(tradeAmount);
     if (isTradeSubmitting) return t("trade.submittingOrder");
+    if (signerConnecting) return t("settings.nostrConnecting");
     if (!walletReady) return t("wallet.startTrading");
     if (!tradeAmount || tradeAmount <= 0) return t("trade.enterAmount");
     if (isSell && selectedSellAvailability?.status === "restoring") {
@@ -1597,6 +1600,7 @@ export function TradingPanel({
             }}
             disabled={
               isTradeSubmitting ||
+              signerConnecting ||
               tradingDisabled ||
               commentTooLong ||
               selectedSellAmountUnavailable ||

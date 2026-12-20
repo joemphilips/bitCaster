@@ -125,6 +125,7 @@ export function MarketDetail({
   onTradeTabRequestApplied,
   sellHoldings,
   walletReady = true,
+  signerConnecting,
   onWalletRequired,
   onTopUpRequired,
   onFundingCredited,
@@ -159,6 +160,7 @@ export function MarketDetail({
         ? yesNoOutcomes(market)
         : undefined;
   const backingBlocked = walletReady && tradeFeasibility?.canBack === false;
+  const walletAction = signerConnecting ? t("settings.nostrConnecting") : t("wallet.startTrading");
   const backingBlockReason =
     tradeFeasibility?.reason ?? (tradeSide === "Sell" ? "outcome-tokens" : "funds");
   const buyNeedsTopUp = backingBlocked && backingBlockReason === "funds";
@@ -237,6 +239,7 @@ export function MarketDetail({
       onTradeTabChange={handleTradeTabChange}
       sellHoldings={sellHoldings}
       walletReady={walletReady}
+      signerConnecting={signerConnecting}
       onWalletRequired={onWalletRequired}
       onTopUpRequired={onTopUpRequired}
       onFundingCredited={onFundingCredited}
@@ -498,6 +501,7 @@ export function MarketDetail({
                 }}
                 disabled={
                   isTradeSubmitting ||
+                  signerConnecting ||
                   tradeCommentTooLong ||
                   (buyNeedsTopUp ? !onTopUpRequired : backingBlocked) ||
                   (walletReady && !buyNeedsTopUp && previewNeedsAttention) ||
@@ -523,12 +527,13 @@ export function MarketDetail({
                       ? buyNeedsTopUp
                         ? t("trade.topUpWallet")
                         : t("market.confirm")
-                      : t("wallet.startTrading")}
+                      : walletAction}
                 </span>
               </button>
             </div>
           ) : (
             <button
+              disabled={signerConnecting}
               onClick={() => {
                 if (!walletReady) {
                   onWalletRequired?.();
@@ -543,7 +548,7 @@ export function MarketDetail({
                   : "bg-blue-600 hover:bg-blue-700 text-white"
               }`}
             >
-              {walletReady ? t("trade.title") : t("wallet.startTrading")}
+              {walletReady ? t("trade.title") : walletAction}
             </button>
           )}
         </div>

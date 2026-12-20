@@ -9,6 +9,7 @@ export interface LoginStepProps {
   initialKey?: string | null;
   initialPhrase?: string;
   reconnect: boolean;
+  localOnly?: boolean;
   replace: boolean;
   onPhrase: (phrase: string) => void;
   onKey: (key: { publicKey: string; nsec: string | null }) => Promise<IdentityActionResult | null>;

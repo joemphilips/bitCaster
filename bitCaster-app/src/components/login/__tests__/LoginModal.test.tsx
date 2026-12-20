@@ -688,6 +688,41 @@ function submit(key: string, passphrase?: string) {
     fireEvent.change(screen.getByLabelText("Passphrase"), { target: { value: passphrase } });
   click("Log in with secret key");
 }
+it("checks the phrase length, checksum and individual words independently", () => {
+  renderModal();
+  click(restore);
+  const first = screen.getByLabelText("Seed word 1");
+  const last = screen.getByLabelText("Seed word 12");
+  const submit = button("Restore Wallet");
+  expect(submit).toBeDisabled();
+  paste("abandon ability");
+  expect(screen.getByRole("alert")).toHaveTextContent("12 or 24");
+  fireEvent.keyDown(first, { key: "ArrowRight" });
+  expect(screen.getByLabelText("Seed word 2")).toHaveFocus();
+  paste("zzz");
+  expect(first).toHaveAttribute("aria-invalid", "false");
+  fireEvent.blur(first);
+  expect(first).toHaveAccessibleDescription("Invalid word.");
+  const invalid = "zzz " + "abandon ".repeat(10) + "ａｂｏｕｔ";
+  fireEvent.paste(first, { clipboardData: { getData: () => invalid } });
+  expect(screen.getAllByRole("alert")).toHaveLength(2);
+  paste("abandon");
+  expect(screen.getByRole("alert")).toHaveTextContent("Invalid word.");
+  expect(last).toHaveAttribute("aria-invalid", "true");
+  expect(submit).toBeDisabled();
+  paste("abandon ".repeat(12));
+  expect(first).toHaveAttribute("aria-invalid", "true");
+  expect(submit).toBeDisabled();
+  fireEvent.paste(first, { clipboardData: { getData: () => "  " + SEED_1.toUpperCase() + "  " } });
+  expect(last).toHaveValue("about");
+  expect(submit).toBeEnabled();
+  fireEvent.paste(first, { clipboardData: { getData: () => SEED_1 + " abandon" } });
+  expect(screen.getByRole("alert")).toHaveTextContent("12 or 24");
+  expect(submit).toBeDisabled();
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "24" } });
+  expect(screen.getAllByRole("textbox")).toHaveLength(24);
+});
+
 it("pairs a 24-word phrase with the decrypted key", async () => {
   const { onLoggedIn } = renderModal();
   click(restore);

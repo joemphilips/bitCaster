@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import {
   createGeneratedNostrIdentity,
-  createImplicitWalletAndNostrIdentity,
   guardStoredNostrIdentity,
   nostrLogoutNeedsBackupConfirmation,
   userConnectNsecIdentity,
@@ -217,7 +216,7 @@ describe("SecretBackupDialogs", () => {
   it("shows the key and then the seed phrase when one action creates both", async () => {
     render(<SecretBackupDialogs />);
     await act(async () => {
-      expect((await createImplicitWalletAndNostrIdentity()).ok).toBe(true);
+      expect((await createGeneratedNostrIdentity()).ok).toBe(true);
     });
 
     expect(dialog(SEED_DIALOG)).toBeNull();

@@ -71,13 +71,11 @@ vi.mock("@/lib/browserWalletProfile", () => {
     isActiveBrowserWalletId: vi.fn(),
   };
 });
-vi.mock("@/lib/identityOps", () => ({ createImplicitWalletAndNostrIdentity: vi.fn() }));
 vi.mock("@/lib/browserPortfolioClaim", () => ({ claimPortfolioPosition: vi.fn() }));
 vi.mock("@/lib/browserPortfolioRemove", () => ({ removePortfolioPosition: vi.fn() }));
 vi.mock("@/components/deposit-withdraw/DepositWithdrawOverlay", () => ({
   DepositWithdrawOverlay: () => null,
 }));
-vi.mock("@/components/shared/WalletSetupModal", () => ({ WalletSetupModal: () => null }));
 
 import { PortfolioPage } from "../PortfolioPage";
 import { useLoginDialogStore } from "@/stores/loginDialog";

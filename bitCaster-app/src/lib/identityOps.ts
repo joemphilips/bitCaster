@@ -924,24 +924,3 @@ export async function createGeneratedNostrIdentity(
   if (result.ok && createdWallet) void useWalletStore.getState().registerDefaultMint();
   return result;
 }
-
-export async function createImplicitWalletAndNostrIdentity(): Promise<IdentityActionResult> {
-  const { nostrSignerMode, signerSource } = useSettingsStore.getState();
-  if (nostrSignerMode === "none") return createGeneratedNostrIdentity();
-  const wallet = useWalletStore.getState();
-  // A local account created in the login dialog already started mint registration.
-  if (signerSource === "implicit-generated" && wallet.setupComplete && wallet.mnemonic) {
-    return { ok: true };
-  }
-  const attempt = captureNostrIdentityAttempt();
-  try {
-    await wallet.ensureImplicitWallet();
-    if (!attempt.isCurrent()) return { ok: false, superseded: true };
-    return { ok: true };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : "Failed to create local wallet",
-    };
-  }
-}

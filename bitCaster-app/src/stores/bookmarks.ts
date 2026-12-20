@@ -4,7 +4,7 @@ import { EngineClientError } from "@bitcaster/client-sdk/engineClient";
 import i18n from "@/i18n";
 import { createAuthenticatedBrowserEngineClient } from "@/lib/markets";
 import { getNdk } from "@/lib/nostr";
-import { useLoginDialogStore } from "./loginDialog";
+import { accountReady, useLoginDialogStore } from "./loginDialog";
 import { offerPushAsk } from "./pushAsk";
 import { useToastStore } from "./toast";
 
@@ -70,7 +70,7 @@ export const useBookmarkStore = create<BookmarkState>()((set, get) => ({
   toggle: (conditionId) => {
     const { subject, markets } = get();
     const signer = getNdk().signer;
-    if (subject === null || !signer) {
+    if (subject === null || !signer || !accountReady()) {
       useLoginDialogStore.getState().openLogin();
       return Promise.resolve();
     }

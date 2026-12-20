@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect } from "react";
 import { useSearchParams, useNavigate, useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
 import { DeferredSettings } from "@/components/settings/DeferredSettings";
-import { WalletSetupModal } from "@/components/shared/WalletSetupModal";
 import { NostrLogoutConfirmModal } from "@/components/shared/NostrLogoutConfirmModal";
 import { useNostrLogout } from "@/hooks/useNostrLogout";
 import { useWalletStore, DEFAULT_MINT_URL } from "@/stores/wallet";
@@ -45,19 +44,6 @@ export function SettingsPage() {
     useLoginDialogStore.setState({ pendingExtension: null });
   }
   const [searchParams] = useSearchParams();
-  const [walletDialog, setWalletDialog] = useState<{
-    generation: number;
-  } | null>(null);
-  const [isWalletActionPending, setIsWalletActionPending] = useState(false);
-  const [walletDialogError, setWalletDialogError] = useState<string | null>(null);
-  const walletDialogGeneration = useRef(0);
-  const walletActionGeneration = useRef<number | null>(null);
-  useEffect(
-    () => () => {
-      walletDialogGeneration.current += 1;
-    },
-    [],
-  );
 
   // Allow other parts of the app (e.g. the market creation wizard) to
   // deep-link to a specific category via /settings?category=nostr. Use
@@ -163,61 +149,6 @@ export function SettingsPage() {
     userRemoveMint(url);
   }, []);
 
-  const closeWalletDialog = useCallback((generation: number) => {
-    if (walletDialogGeneration.current !== generation) return;
-    walletDialogGeneration.current += 1;
-    setWalletDialog(null);
-    setIsWalletActionPending(false);
-    setWalletDialogError(null);
-  }, []);
-
-  const openWalletDialog = useCallback(() => {
-    if (useWalletStore.getState().mnemonic) return;
-    const generation = ++walletDialogGeneration.current;
-    setWalletDialogError(null);
-    setIsWalletActionPending(false);
-    setWalletDialog({ generation });
-  }, []);
-
-  const handleWalletAction = useCallback(
-    async (words?: string[]) => {
-      if (
-        !walletDialog ||
-        walletDialogGeneration.current !== walletDialog.generation ||
-        walletActionGeneration.current !== null
-      )
-        return;
-      const { generation } = walletDialog;
-      if (Boolean(useWalletStore.getState().mnemonic.trim())) {
-        closeWalletDialog(generation);
-        return;
-      }
-      walletActionGeneration.current = generation;
-      setIsWalletActionPending(true);
-      setWalletDialogError(null);
-      const isCurrent = () => walletDialogGeneration.current === generation;
-      try {
-        if (words) {
-          const result = await useWalletStore.getState().recoverFromMnemonic(words);
-          if (!isCurrent()) return;
-          if (!result.valid) {
-            setWalletDialogError(result.error ?? t("wallet.setupFailed"));
-            return;
-          }
-        }
-        await useWalletStore.getState().ensureImplicitWallet();
-        if (!isCurrent()) return;
-        closeWalletDialog(generation);
-      } catch {
-        if (isCurrent()) setWalletDialogError(t("wallet.setupFailed"));
-      } finally {
-        if (walletActionGeneration.current === generation) walletActionGeneration.current = null;
-        if (isCurrent()) setIsWalletActionPending(false);
-      }
-    },
-    [walletDialog, closeWalletDialog, t],
-  );
-
   const handleThemeChange = useCallback(
     (theme: ThemeOption) => {
       settingsStore.setTheme(theme);
@@ -248,7 +179,7 @@ export function SettingsPage() {
         onRemoveMint={handleRemoveMint}
         onMintClick={handleMintClick}
         onLogin={openLogin}
-        onCreateWallet={openWalletDialog}
+        onCreateWallet={openLogin}
         onConfirmWalletBackup={walletStore.markWalletBackupConfirmed}
         onConfirmSignerBackup={() => settingsStore.setSignerBackupState("confirmed")}
         onDisconnectNostr={handleDisconnectNostr}
@@ -265,16 +196,6 @@ export function SettingsPage() {
             {t("nav.logout")}
           </button>
         )}
-      {walletDialog && (
-        <WalletSetupModal
-          key={walletDialog.generation}
-          isCreating={isWalletActionPending}
-          error={walletDialogError}
-          onClose={() => closeWalletDialog(walletDialog.generation)}
-          onCreateNew={() => void handleWalletAction()}
-          onImportSeed={(words) => handleWalletAction(words)}
-        />
-      )}
       {logoutConfirmation && <NostrLogoutConfirmModal {...logoutConfirmation} />}
     </>
   );

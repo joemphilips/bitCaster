@@ -14,6 +14,7 @@ import {
   type WalletChoice,
 } from "@/lib/identityOps";
 import { hasInstalledNostrSigner } from "@/lib/nostr";
+import { useLoginDialogStore } from "@/stores/loginDialog";
 import { useSettingsStore } from "@/stores/settings";
 import { ERROR, HEADING, PRIMARY_BUTTON, SECONDARY_BUTTON } from "./loginButtons";
 import { LOGIN_METHODS, type LoginMethod } from "./loginMethods";
@@ -26,7 +27,14 @@ function connectBrowserAccount({ publicKey, nsec }: LoginKey, wallet: WalletChoi
     : userConnectNostrSignerMode("nip07", { publicKey, wallet });
 }
 
+export function AccountDialog({ creator = false }) {
+  const { isOpen, closeLogin } = useLoginDialogStore();
+  if (!isOpen) return null;
+  return <LoginModal creator={creator} onClose={closeLogin} onLoggedIn={closeLogin} />;
+}
+
 interface LoginModalProps {
+  creator?: boolean;
   onClose: () => void;
   /** A method connected an identity. The owner closes the dialog. */
   onLoggedIn: () => void;
@@ -49,6 +57,7 @@ const ICON_BUTTON =
 export function LoginModal({
   onClose,
   onLoggedIn,
+  creator = false,
   replace = false,
   methods = LOGIN_METHODS,
 }: LoginModalProps) {
@@ -242,6 +251,9 @@ export function LoginModal({
                 </div>
               ) : methodId === "identity" ? (
                 <div className="space-y-3">
+                  {legacy?.hasSeed &&
+                    passkeys &&
+                    choose("login.methods.passkey", () => setMethodId("passkey"))}
                   {choose("login.myKey", () => setMethodId("nostr"), true)}
                   {phrase ? (
                     choose("login.lost", () => setMethodId("lost"))
@@ -272,6 +284,7 @@ export function LoginModal({
                   setClosable={setClosable}
                   replace={replace}
                   reconnect={reconnect}
+                  localOnly={creator && reconnect}
                   initialKey={key?.nsec}
                   initialPhrase={phrase?.phrase}
                   onPhrase={(phrase) => {

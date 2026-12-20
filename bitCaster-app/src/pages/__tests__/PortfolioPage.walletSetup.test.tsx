@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -94,6 +94,8 @@ vi.mock("../usePortfolioState", () => ({
   }),
 }));
 
+import { useLoginDialogStore } from "@/stores/loginDialog";
+import { incompleteAccounts, storeBrowserAccount } from "@/test/secretWriterTabs";
 import { PortfolioPage } from "../PortfolioPage";
 
 describe("PortfolioPage wallet setup", () => {
@@ -122,77 +124,17 @@ describe("PortfolioPage wallet setup", () => {
     },
   );
 
-  it("opens the wallet setup modal from the no-wallet portfolio CTA", async () => {
+  it.each(incompleteAccounts)("opens %s from Portfolio", async (_, device) => {
+    storeBrowserAccount(device);
+    useLoginDialogStore.getState().closeLogin();
+    mockWalletState = device.mnemonic ? "ready" : "none";
     render(<PortfolioPage />);
 
-    await userEvent.click(screen.getByRole("button", { name: /get started/i }));
+    const name = device.mnemonic ? /log in with nostr/i : /get started/i;
+    await userEvent.click(screen.getByRole("button", { name }));
 
-    expect(screen.getByRole("heading", { name: /wallet setup/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /create new wallet/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /import existing wallet/i })).toBeInTheDocument();
-  });
-
-  it("creates an implicit wallet, closes the modal, and shows the empty portfolio wallet", async () => {
-    ensureImplicitWallet.mockImplementation(async () => {
-      mockWalletState = "ready";
-    });
-
-    render(<PortfolioPage />);
-
-    await userEvent.click(screen.getByRole("button", { name: /get started/i }));
-    await userEvent.click(screen.getByRole("button", { name: /create new wallet/i }));
-
-    await waitFor(() => expect(ensureImplicitWallet).toHaveBeenCalledOnce());
-    await waitFor(() => {
-      expect(screen.queryByRole("heading", { name: /wallet setup/i })).not.toBeInTheDocument();
-    });
-    expect(screen.getByRole("button", { name: /deposit/i })).toBeInTheDocument();
-    expect(screen.getAllByText(/0 sats/i).length).toBeGreaterThan(0);
-  });
-
-  it("shows seedphrase input for importing an existing wallet", async () => {
-    render(<PortfolioPage />);
-
-    await userEvent.click(screen.getByRole("button", { name: /get started/i }));
-    await userEvent.click(screen.getByRole("button", { name: /import existing wallet/i }));
-
-    expect(screen.getByLabelText("Seed word 1")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /restore wallet/i })).toBeInTheDocument();
-  });
-
-  it("awaits an imported seed phrase before completing wallet setup", async () => {
-    let resolveRecovery: ((value: { valid: boolean }) => void) | undefined;
-    recoverFromMnemonic.mockImplementation(
-      () =>
-        new Promise<{ valid: boolean }>((resolve) => {
-          resolveRecovery = resolve;
-        }),
-    );
-    ensureImplicitWallet.mockImplementation(async () => {
-      mockWalletState = "ready";
-    });
-    const words =
-      "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-
-    render(<PortfolioPage />);
-
-    await userEvent.click(screen.getByRole("button", { name: /get started/i }));
-    await userEvent.click(screen.getByRole("button", { name: /import existing wallet/i }));
-    const user = userEvent.setup();
-    await user.click(screen.getByLabelText("Seed word 1"));
-    await user.paste(words);
-    await userEvent.click(screen.getByRole("button", { name: /restore wallet/i }));
-
-    await waitFor(() => expect(recoverFromMnemonic).toHaveBeenCalledWith(words.split(" ")));
-    expect(screen.getByRole("heading", { name: /wallet setup/i })).toBeInTheDocument();
+    expect(useLoginDialogStore.getState().isOpen).toBe(true);
     expect(ensureImplicitWallet).not.toHaveBeenCalled();
-
-    resolveRecovery?.({ valid: true });
-
-    await waitFor(() => {
-      expect(screen.queryByRole("heading", { name: /wallet setup/i })).not.toBeInTheDocument();
-    });
-    expect(screen.getByRole("button", { name: /deposit/i })).toBeInTheDocument();
   });
 
   it("opens deposit for an unbacked wallet instead of blocking on backup", async () => {

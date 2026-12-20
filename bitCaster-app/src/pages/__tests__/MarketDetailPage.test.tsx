@@ -1,3 +1,5 @@
+import { accountKey, incompleteAccounts, storeBrowserAccount } from "@/test/secretWriterTabs";
+import { useLoginDialogStore } from "@/stores/loginDialog";
 import "fake-indexeddb/auto";
 import type { ComponentProps } from "react";
 import i18n from "@/i18n";
@@ -83,7 +85,6 @@ const mocks = vi.hoisted(() => ({
     ["Alice", { selectableSubunits: 10_000, reservedSubunits: 0 }],
     ["Bob|Carol", { selectableSubunits: 10_000, reservedSubunits: 0 }],
   ]),
-  createImplicitWalletAndNostrIdentity: vi.fn(),
   getExactUnitBalance: vi.fn(),
   navigate: vi.fn(),
   previewFokOrder: vi.fn(),
@@ -101,6 +102,7 @@ const mocks = vi.hoisted(() => ({
   walletScopeId: "wallet-profile-a",
   signerRevision: 0,
   walletState: {
+    pairedPubkey: null as string | null,
     mnemonic:
       "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
     setupComplete: false,
@@ -139,6 +141,8 @@ const mocks = vi.hoisted(() => ({
   executeMarketFundingDelivery: vi.fn(),
   readMarketFundingHeadId: vi.fn(),
   settingsState: {
+    signerPublicKey: "",
+    signerConnectionStatus: "connected",
     nostrSignerMode: "none",
     nostrProfile: null as { pubkey: string } | null,
     signerBackupState: "confirmed",
@@ -436,19 +440,7 @@ vi.mock("@/lib/canonicalSellHoldings", async () => {
   };
 });
 
-// The login dialog has its own tests. Here a stub reports one completed login.
-vi.mock("@/components/login/LoginModal", () => ({
-  LoginModal: ({ onLoggedIn }: { onLoggedIn: () => void }) => (
-    <div role="dialog" aria-label="Log in">
-      <button type="button" onClick={onLoggedIn}>
-        Finish test login
-      </button>
-    </div>
-  ),
-}));
-
 vi.mock("@/lib/identityOps", () => ({
-  createImplicitWalletAndNostrIdentity: mocks.createImplicitWalletAndNostrIdentity,
   resolveCreatorPubkey: () => "funding-test-subject",
 }));
 
@@ -480,6 +472,7 @@ vi.mock("@/lib/browserWalletProfile", async () => ({
 
 vi.mock("@/lib/nostr", async () => ({
   ...(await vi.importActual<typeof import("@/lib/nostr")>("@/lib/nostr")),
+  hasInstalledNostrSigner: () => mocks.settingsState.nostrSignerMode !== "none",
   getNostrSignerRevision: () => mocks.signerRevision,
   subscribeToNostrSignerRevision: () => () => {},
 }));
@@ -1023,13 +1016,17 @@ describe("MarketDetailPage live market status", () => {
     mocks.tradeRecovery = { stages: [], suppressFundingHint: false, invalidationKey: "initial" };
     mocks.navigate.mockReset();
     mocks.walletState.setupComplete = false;
+    mocks.walletState.pairedPubkey = accountKey;
     mocks.walletState.walletBackupState = "confirmed";
     mocks.walletState.activeMintUrl = null;
     mocks.walletState.mints = [];
     mocks.settingsState.nostrSignerMode = "none";
+    mocks.settingsState.signerConnectionStatus = "connected";
     mocks.settingsState.nostrProfile = null;
     mocks.settingsState.signerBackupState = "confirmed";
-    mocks.createImplicitWalletAndNostrIdentity.mockReset();
+    mocks.settingsState.signerPublicKey = accountKey;
+    storeBrowserAccount({});
+    useLoginDialogStore.getState().closeLogin();
     mocks.topUpOverlayProps = null;
     useTradeRetryRequest.setState({ request: null });
   });
@@ -5302,19 +5299,10 @@ describe("MarketDetailPage live market status", () => {
     expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
   });
 
-  it("requires a new preview and action after implicit identity setup", async () => {
+  async function renderTradeDraft() {
     vi.mocked(fetchMarketDetail).mockResolvedValue(yesNoMarket({ state: "open" }));
     vi.mocked(fetchOrderBook).mockResolvedValue(askBook(400));
-    const previewCallsBeforeSetup = () => mocks.previewFokOrder.mock.calls.length;
-    mocks.createImplicitWalletAndNostrIdentity.mockImplementation(async () => {
-      mocks.walletState.setupComplete = true;
-      mocks.walletState.activeMintUrl = "https://mint.example";
-      mocks.settingsState.nostrSignerMode = "nsec";
-      mocks.settingsState.nostrProfile = { pubkey: "a".repeat(64) };
-      return { ok: true };
-    });
-
-    render(<MarketDetailPage />);
+    const view = render(<MarketDetailPage />);
 
     await screen.findByRole("heading", { name: "Will it happen?" });
     fireEvent.click(screen.getAllByTestId("trade-outcome-yes")[0]);
@@ -5322,21 +5310,91 @@ describe("MarketDetailPage live market status", () => {
       target: { value: "1" },
     });
     await screen.findByTestId("fok-preview-ready");
-    const callsBefore = previewCallsBeforeSetup();
-    fireEvent.click(screen.getByTestId("trade-confirm"));
-    const login = await screen.findByRole("dialog", { name: "Log in" });
-    expect(mocks.createImplicitWalletAndNostrIdentity).not.toHaveBeenCalled();
-    fireEvent.click(within(login).getByRole("button", { name: "Finish test login" }));
+    return view;
+  }
 
-    // The login closes, and the funnel creates the wallet for the new identity.
-    await waitFor(() => expect(previewCallsBeforeSetup()).toBeGreaterThan(callsBefore));
+  it("disables trading without opening the dialog while the extension connects", async () => {
+    storeBrowserAccount({ mode: "nip07" });
+    mocks.settingsState.nostrSignerMode = "nip07";
+    mocks.settingsState.signerConnectionStatus = "connecting";
+    await renderTradeDraft();
+    const buttons = screen.getAllByRole("button", { name: "Connecting to Nostr…" });
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) {
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+    }
+    expect(useLoginDialogStore.getState().isOpen).toBe(false);
+  });
+
+  it("shows no identity change on the first extension connection", async () => {
+    storeBrowserAccount({ mode: "nip07" });
+    mocks.settingsState.nostrSignerMode = "nip07";
+    mocks.settingsState.signerConnectionStatus = "connecting";
+    const view = await renderTradeDraft();
+    mocks.settingsState.signerConnectionStatus = "connected";
+    mocks.signerRevision++;
+    view.rerender(<MarketDetailPage />);
+    await screen.findByTestId("fok-preview-ready");
+    expect(screen.queryByTestId("trade-submit-status")).not.toBeInTheDocument();
+  });
+
+  it("invalidates consent when the ready public key changes", async () => {
+    storeBrowserAccount({ mode: "nip07" });
+    mocks.settingsState.nostrSignerMode = "nip07";
+    const view = await renderTradeDraft();
+    const pairedPubkey = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    storeBrowserAccount({ mode: "nip07", pairedPubkey });
+    mocks.walletState.pairedPubkey = mocks.settingsState.signerPublicKey = pairedPubkey;
+    view.rerender(<MarketDetailPage />);
+    expect(screen.getByTestId("trade-submit-status")).toHaveTextContent("Trading identity changed");
+    expect(screen.queryByTestId("fok-preview-ready")).not.toBeInTheDocument();
+  });
+
+  it("reprices when the extension connects after the dialog closed", async () => {
+    storeBrowserAccount({ mode: "nip07" });
+    mocks.settingsState.nostrSignerMode = "nip07";
+    mocks.settingsState.signerConnectionStatus = "disconnected";
+    const view = await renderTradeDraft();
+    fireEvent.click(screen.getByTestId("trade-confirm"));
+    expect(useLoginDialogStore.getState().isOpen).toBe(true);
+    mocks.settingsState.signerConnectionStatus = "connecting";
+    act(() => useLoginDialogStore.getState().closeLogin());
+    view.rerender(<MarketDetailPage />);
+    mocks.settingsState.signerConnectionStatus = "connected";
+    mocks.signerRevision++;
+    view.rerender(<MarketDetailPage />);
+    expect(screen.getByTestId("trade-submit-status")).toHaveTextContent("Trading identity changed");
+    expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
+  });
+
+  it.each(incompleteAccounts)("reprices after %s without trading", async (screenName, device) => {
+    storeBrowserAccount(device);
+    mocks.walletState.setupComplete = true;
+    mocks.walletState.pairedPubkey = screenName === "Reconnect" ? accountKey : null;
+    mocks.settingsState.nostrSignerMode = "nsec";
+    mocks.settingsState.signerConnectionStatus =
+      screenName === "Reconnect" ? "disconnected" : "connected";
+    const view = await renderTradeDraft();
+    const callsBefore = mocks.previewFokOrder.mock.calls.length;
+    fireEvent.click(screen.getByTestId("trade-confirm"));
+    expect(useLoginDialogStore.getState().isOpen).toBe(true);
+    storeBrowserAccount({});
+    mocks.walletState.pairedPubkey = accountKey;
+    mocks.settingsState.signerConnectionStatus = "connected";
+    act(() => useLoginDialogStore.getState().closeLogin());
+    view.rerender(<MarketDetailPage />);
+    expect(screen.getByTestId("trade-confirm")).toBeDisabled();
+    expect(screen.queryByTestId("fok-preview-ready")).not.toBeInTheDocument();
+    await screen.findByTestId("fok-preview-ready");
+    expect(mocks.previewFokOrder.mock.calls.length).toBeGreaterThan(callsBefore);
     expect(screen.queryByRole("dialog", { name: "Log in" })).not.toBeInTheDocument();
-    expect(mocks.createImplicitWalletAndNostrIdentity).toHaveBeenCalledOnce();
+    expect(screen.getAllByTestId("trade-amount-input")[0]).toHaveValue(1);
     expect(
       screen.queryByText(
         "Trading identity changed. Review the new price preview and confirm again.",
       ),
-    ).not.toBeInTheDocument();
+    ).toBeInTheDocument();
     expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
   });
 

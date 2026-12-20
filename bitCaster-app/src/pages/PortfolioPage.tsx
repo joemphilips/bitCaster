@@ -3,7 +3,6 @@ import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { Portfolio } from "@/components/portfolio";
 import { DepositWithdrawOverlay } from "@/components/deposit-withdraw/DepositWithdrawOverlay";
-import { WalletSetupModal } from "@/components/shared/WalletSetupModal";
 import { NativeDialog } from "@/components/shared/NativeDialog";
 import { usePortfolioState } from "./usePortfolioState";
 import { useSettingsStore } from "@/stores/settings";
@@ -105,9 +104,6 @@ export function PortfolioPage() {
   const mounted = useRef(true);
   const confirmation = useRef<RemovalConfirmation | null>(null);
   const [removalConfirmation, setRemovalConfirmation] = useState<RemovalConfirmation | null>(null);
-  const [showWalletSetup, setShowWalletSetup] = useState(false);
-  const [walletSetupCreating, setWalletSetupCreating] = useState(false);
-  const [walletSetupError, setWalletSetupError] = useState<string | null>(null);
   const [actionDialog, setActionDialog] = useState<PositionActionDialog | null>(null);
   const activeScopeId = activeBrowserWalletScopeId();
   const visibleDialog =
@@ -229,45 +225,6 @@ export function PortfolioPage() {
             ]
           : []),
       ].join("\n"),
-    [t],
-  );
-
-  const handleGetStarted = useCallback(() => {
-    setWalletSetupError(null);
-    setShowWalletSetup(true);
-  }, []);
-
-  const handleCreateNewWallet = useCallback(async () => {
-    setWalletSetupCreating(true);
-    setWalletSetupError(null);
-    try {
-      await useWalletStore.getState().ensureImplicitWallet();
-      setShowWalletSetup(false);
-    } catch (error) {
-      setWalletSetupError(error instanceof Error ? error.message : t("wallet.setupFailed"));
-    } finally {
-      setWalletSetupCreating(false);
-    }
-  }, [t]);
-
-  const handleImportSeed = useCallback(
-    async (words: string[]) => {
-      setWalletSetupCreating(true);
-      setWalletSetupError(null);
-      try {
-        const result = await useWalletStore.getState().recoverFromMnemonic(words);
-        if (!result.valid) {
-          setWalletSetupError(result.error ?? t("seed.invalidMnemonic"));
-          return;
-        }
-        await useWalletStore.getState().ensureImplicitWallet();
-        setShowWalletSetup(false);
-      } catch (error) {
-        setWalletSetupError(error instanceof Error ? error.message : t("wallet.setupFailed"));
-      } finally {
-        setWalletSetupCreating(false);
-      }
-    },
     [t],
   );
 
@@ -544,7 +501,7 @@ export function PortfolioPage() {
         positionsTab={state.positionsTab}
         positionsRequest={positionsRequest}
         monitoring={state.monitoring}
-        onGetStarted={handleGetStarted}
+        onGetStarted={handleConnectNostr}
         onTimeRangeChange={handleTimeRangeChange}
         onDeposit={handleDeposit}
         onWithdraw={handleWithdraw}
@@ -609,15 +566,6 @@ export function PortfolioPage() {
       )}
       {overlayMode && (
         <DepositWithdrawOverlay mode={overlayMode} onClose={() => setOverlayMode(null)} />
-      )}
-      {showWalletSetup && (
-        <WalletSetupModal
-          isCreating={walletSetupCreating}
-          error={walletSetupError}
-          onClose={() => setShowWalletSetup(false)}
-          onCreateNew={handleCreateNewWallet}
-          onImportSeed={handleImportSeed}
-        />
       )}
     </>
   );

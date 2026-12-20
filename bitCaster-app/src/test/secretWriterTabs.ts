@@ -83,6 +83,14 @@ export const legacySignerOnly = (nsec: string | null): TestDevice => ({
 
 const fixtureKey = nip19.nsecEncode(new Uint8Array(32).fill(0x11));
 
+export const accountKey = publicKeyOf(fixtureKey);
+export const incompleteAccounts = [
+  ["Continue with Nostr", { mode: "none", mnemonic: "" }],
+  ["Log in with my Nostr key", legacyWalletOnly("abandon ".repeat(11) + "about")],
+  ["Restore Wallet", legacySignerOnly(fixtureKey)],
+  ["Reconnect", { pairedPubkey: accountKey, mnemonic: "abandon ".repeat(11) + "about" }],
+] as const;
+
 export function browserAccountRecords(device: TestDevice = {}, mint = "https://mint.example") {
   const mnemonic = device.mnemonic ?? "abandon ".repeat(11) + "about";
   const mode = device.mode ?? (device.pairedPubkey && !device.nsec ? "none" : "nsec");

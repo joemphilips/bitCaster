@@ -1,3 +1,5 @@
+import { useSettingsStore } from "../settings";
+import { storeBrowserAccount } from "@/test/secretWriterTabs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NDKPrivateKeySigner } from "@nostr-dev-kit/ndk";
 import { getNdk } from "@/lib/nostr";
@@ -29,6 +31,8 @@ function engine(initial: string[], failPuts: number) {
 }
 
 beforeEach(async () => {
+  useSettingsStore.setState({ signerConnectionStatus: "connected", signerPublicKey: SUBJECT });
+  storeBrowserAccount({});
   getNdk().signer = new NDKPrivateKeySigner("11".repeat(32));
   await useFollowStore.getState().load(null);
   useToastStore.setState({ toasts: [] });

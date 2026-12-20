@@ -67,7 +67,7 @@ import { browserWalletScopeIdFromMnemonic } from "@/lib/browserWalletProfile";
 import { useNostrLogout } from "@/hooks/useNostrLogout";
 import { NostrLogoutConfirmModal } from "@/components/shared/NostrLogoutConfirmModal";
 import { SecretBackupDialogs } from "@/components/shared/SecretBackupDialogs";
-import { LoginModal } from "@/components/login/LoginModal";
+import { AccountDialog } from "@/components/login/LoginModal";
 import { PushAskDialog } from "@/components/shell/PushAskDialog";
 import { useLoginDialogStore } from "@/stores/loginDialog";
 
@@ -117,8 +117,7 @@ export function ShellRoutes({
       (!nostrIdentityRestored && s.nostrSignerMode !== "none"),
   );
   const { requestLogout, confirmation: logoutConfirmation } = useNostrLogout();
-  const loginOpen = useLoginDialogStore((s) => s.isOpen);
-  const { openLogin, closeLogin } = useLoginDialogStore.getState();
+  const { openLogin } = useLoginDialogStore.getState();
   const totalBalance = useWalletHeaderBalance(
     useBalance(undefined, { baseAsset: DEFAULT_MARKET_BASE_ASSET }),
   );
@@ -184,7 +183,6 @@ export function ShellRoutes({
         <Route path="/user/:pubkey" element={<UserPage />} />
       </Routes>
       {logoutConfirmation && <NostrLogoutConfirmModal {...logoutConfirmation} />}
-      {loginOpen && <LoginModal onClose={closeLogin} onLoggedIn={closeLogin} />}
       <PushAskDialog />
     </AppShell>
   );
@@ -205,7 +203,8 @@ function titleForPath(pathname: string): string {
 function AppRoutes() {
   const location = useLocation();
   useBookmarkSync();
-  const subject = useConnectedSignerPubkey();
+  const connected = useConnectedSignerPubkey();
+  const subject = useWalletStore((s) => (s.pairedPubkey === connected ? connected : null));
   useEffect(() => {
     void useFollowStore.getState().load(subject, true);
   }, [subject]);
@@ -460,6 +459,7 @@ function AppRoutes() {
         />
       )}
       {/* Outside the route switch, so that a secret created in the wizard also gets its dialog. */}
+      <AccountDialog creator={isWizard} />
       <SecretBackupDialogs />
     </>
   );

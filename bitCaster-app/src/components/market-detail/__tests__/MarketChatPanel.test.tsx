@@ -1,3 +1,5 @@
+import { accountKey, incompleteAccounts, storeBrowserAccount } from "@/test/secretWriterTabs";
+import { accountReady, useLoginDialogStore } from "@/stores/loginDialog";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { I18nextProvider } from "react-i18next";
 import { MemoryRouter } from "react-router";
@@ -54,7 +56,10 @@ vi.mock("@/lib/marketHub", () => ({
   }),
   onMarketHubReconnected: () => () => {},
 }));
-vi.mock("@/lib/nostr", () => ({ fetchPublicNostrProfile: vi.fn() }));
+vi.mock("@/lib/nostr", () => ({
+  fetchPublicNostrProfile: vi.fn(),
+  hasInstalledNostrSigner: () => true,
+}));
 vi.mock("@/lib/markets", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/markets")>()),
   createAuthenticatedBrowserEngineClient: () =>
@@ -298,7 +303,7 @@ function renderPanel(props: Partial<Parameters<typeof MarketChatPanel>[0]> = {},
           conditionId={CONDITION}
           superChats={[]}
           outcomes={YES_NO}
-          walletReady
+          walletReady={() => true}
           onWalletRequired={onWalletRequired}
           {...props}
         />
@@ -1011,11 +1016,19 @@ describe("MarketChatPanel composer", () => {
     expect(screen.getByRole("textbox", { name: "Chat message" })).toHaveValue("hello");
   });
 
-  it("asks a user with no wallet to set one up first and sends nothing", async () => {
-    const { onWalletRequired } = renderPanel({ walletReady: false });
+  it.each(incompleteAccounts)("keeps chat through %s", async (label, device) => {
+    signIn(label === "Reconnect" ? null : accountKey);
+    storeBrowserAccount(device);
+    const dialog = useLoginDialogStore.getState();
+    renderPanel({ walletReady: accountReady, onWalletRequired: dialog.openLogin });
     type("hello");
     fireEvent.click(sendButton());
-    await waitFor(() => expect(onWalletRequired).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(useLoginDialogStore.getState().isOpen).toBe(true));
+    act(() => {
+      signIn(accountKey);
+      storeBrowserAccount({});
+      dialog.closeLogin();
+    });
     expect(sentBodies).toEqual([]);
     expect(screen.getByRole("textbox", { name: "Chat message" })).toHaveValue("hello");
   });

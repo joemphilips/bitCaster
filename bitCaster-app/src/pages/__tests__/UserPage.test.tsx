@@ -1,3 +1,4 @@
+import { storeBrowserAccount } from "@/test/secretWriterTabs";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
@@ -125,6 +126,7 @@ const viewer = getPublicKey(new Uint8Array(32).fill(0x11));
 function logIn(signerKey: string, subject: string) {
   getNdk().signer = new NDKPrivateKeySigner(signerKey);
   useSettingsStore.setState({ signerConnectionStatus: "connected", signerPublicKey: subject });
+  storeBrowserAccount({ pairedPubkey: subject, mode: "nip07" });
 }
 
 function renderPage(route = `/user/${npub}`) {

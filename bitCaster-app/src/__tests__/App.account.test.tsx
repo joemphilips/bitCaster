@@ -22,6 +22,7 @@ import { useWalletStore } from "@/stores/wallet";
 import { useToastStore } from "@/stores/toast";
 import {
   legacySignerOnly,
+  incompleteAccounts,
   publicKeyOf,
   registerEmptyIndex,
   storeBrowserAccount,
@@ -29,6 +30,7 @@ import {
   until,
 } from "@/test/secretWriterTabs";
 import { installTestLockManager } from "@/test/webLocks";
+import { AccountDialog } from "@/components/login/LoginModal";
 import { ShellRoutes } from "../App";
 
 const passkeys = vi.hoisted(() => ({ runtime: null as unknown }));
@@ -139,6 +141,7 @@ function expectIdentity(expected: NostrIdentityState) {
 function shell(nostrIdentityRestored: boolean, initialEntry = "/markets") {
   return (
     <MemoryRouter initialEntries={[initialEntry]}>
+      <AccountDialog />
       <ShellRoutes canReadOrderStatus={false} nostrIdentityRestored={nostrIdentityRestored} />
     </MemoryRouter>
   );
@@ -270,6 +273,13 @@ afterEach(() => {
 });
 
 describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (layout) => {
+  it.each(incompleteAccounts)("opens %s from the header", async (label, device) => {
+    await setDevice(device);
+    renderShell();
+    clickAccountItem(layout, "Log in");
+    expect(screen.getByText(label)).toBeVisible();
+  });
+
   it("logs in through the login dialog and logs out again", async () => {
     await setDevice({ mode: "none", mnemonic: "" });
     nostrNetwork.fetchAndStoreNostrProfile.mockImplementationOnce(async () => {

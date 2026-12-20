@@ -254,12 +254,10 @@ describe("MarketCreationWizard outcome-step rendering", () => {
     fireEvent.click(link);
     expect(useLoginDialogStore.getState().isOpen).toBe(true);
     expect(screen.getAllByRole("link")).toHaveLength(1);
-    expect(
-      screen.queryByRole("button", { name: i18n.t("marketCreation.createNostrKey") }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Create Nostr key" })).toBeNull();
   });
 
-  it("offers key registration and key creation without a Nostr ID", () => {
+  it("opens the account dialog without a Nostr ID", () => {
     useSettingsStore.setState({ nostrSignerMode: "none", nsecSecret: null });
     render(
       <MemoryRouter>
@@ -272,9 +270,6 @@ describe("MarketCreationWizard outcome-step rendering", () => {
     expect(useLoginDialogStore.getState().isOpen).toBe(false);
     fireEvent.click(link);
     expect(useLoginDialogStore.getState().isOpen).toBe(true);
-    expect(
-      screen.getByRole("button", { name: i18n.t("marketCreation.createNostrKey") }),
-    ).toBeEnabled();
     expect(
       screen.queryByRole("link", { name: i18n.t("marketCreation.registerNsecDirectly") }),
     ).not.toBeInTheDocument();

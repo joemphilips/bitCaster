@@ -463,7 +463,6 @@ describe("identity lifecycle with real NDK and settings", () => {
     expect(await identity.createGeneratedNostrIdentity()).toEqual({ ok: true });
     expect(await started.promise).toBe(store.getState().signerPublicKey);
     await identity.refreshNostrProfile();
-    await identity.createImplicitWalletAndNostrIdentity();
     expect(publish).toHaveBeenCalledTimes(1);
     expect(store.getState().nostrProfileFetchStatus).toBe("not-found");
   });
@@ -793,11 +792,9 @@ describe("identity lifecycle with real NDK and settings", () => {
       locked = locks.manager.held(SECRET_WRITER_LOCK_NAME);
       return pending.promise;
     });
-    expect(await identity.createImplicitWalletAndNostrIdentity()).toEqual({ ok: true });
+    expect(await identity.createGeneratedNostrIdentity()).toEqual({ ok: true });
     expect(locked).toBe(false);
     expect(wallet.getState().setupComplete).toBe(true);
-    // Market detail also asks for the wallet after the login dialog closes.
-    expect(await identity.createImplicitWalletAndNostrIdentity()).toEqual({ ok: true });
     expect(mocks.addMint).toHaveBeenCalledOnce();
     expect(wallet.getState().mnemonic.split(" ")).toHaveLength(12);
     expect(store.getState().signerSource).toBe("implicit-generated");
@@ -805,18 +802,11 @@ describe("identity lifecycle with real NDK and settings", () => {
   });
 
   it("does not create a wallet or key if an explicit selection supersedes creation", async () => {
-    const result = identity.createImplicitWalletAndNostrIdentity();
+    const result = identity.createGeneratedNostrIdentity();
     await identity.userConnectNsecIdentity(privateKey);
     expect(await result).toEqual({ ok: false, superseded: true });
     expect(store.getState().signerSource).toBe("user-nsec");
     expect(wallet.getState().mnemonic).toBe("");
-  });
-
-  it("does not replace an existing identity during implicit wallet creation", async () => {
-    await identity.userConnectNostrSignerMode("nip07");
-    const signer = nostr.getNdk().signer;
-    expect(await identity.createImplicitWalletAndNostrIdentity()).toEqual({ ok: true });
-    expect(nostr.getNdk().signer).toBe(signer);
   });
 
   it("resolves the active local identity, not a wallet mnemonic", () => {

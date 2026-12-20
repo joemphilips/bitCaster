@@ -1,3 +1,4 @@
+import { accountKey, storeBrowserAccount } from "@/test/secretWriterTabs";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NDKPrivateKeySigner } from "@nostr-dev-kit/ndk";
@@ -11,7 +12,7 @@ import { useToastStore } from "../toast";
 // ADR-059 decision 1: the bookmarks of an account are an engine resource. The engine fake below answers like the
 // REST contract; the real SDK client signs each request with the installed signer.
 
-const SUBJECT = "a".repeat(64);
+const SUBJECT = accountKey;
 const A = "b".repeat(64);
 const B = "c".repeat(64);
 
@@ -64,6 +65,8 @@ function engine(
 }
 
 beforeEach(async () => {
+  useSettingsStore.setState({ signerConnectionStatus: "connected", signerPublicKey: SUBJECT });
+  storeBrowserAccount({});
   getNdk().signer = new NDKPrivateKeySigner("11".repeat(32));
   await useBookmarkStore.getState().load(null);
   useLoginDialogStore.setState({ isOpen: false });

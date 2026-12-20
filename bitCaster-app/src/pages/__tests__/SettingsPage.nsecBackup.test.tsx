@@ -1,9 +1,11 @@
+import "fake-indexeddb/auto";
+import { AccountDialog } from "@/components/login/LoginModal";
+import { useLoginDialogStore } from "@/stores/loginDialog";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { nip19 } from "nostr-tools";
 import { generateSecretKey } from "nostr-tools/pure";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import "fake-indexeddb/auto";
 import { createGeneratedNostrIdentity, guardStoredNostrIdentity } from "@/lib/identityOps";
 import i18n from "@/i18n";
 import * as bip39 from "@/lib/bip39";
@@ -19,6 +21,7 @@ import { useSettingsStore } from "@/stores/settings";
 import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { useToastStore } from "@/stores/toast";
 import {
+  incompleteAccounts,
   publicKeyOf,
   legacySignerOnly,
   registerEmptyIndex,
@@ -58,6 +61,7 @@ async function renderSettingsPage(category = "nostr") {
   const view = render(
     <MemoryRouter initialEntries={[`/settings?category=${category}`]}>
       <SettingsPage />
+      <AccountDialog />
     </MemoryRouter>,
   );
   await screen.findByRole("heading", { name: "Settings", level: 1 });
@@ -446,7 +450,8 @@ describe("SettingsPage local Nostr-key backup", () => {
 
 describe("SettingsPage explicit wallet setup", () => {
   let locks: ReturnType<typeof installTestLockManager>;
-  beforeEach(() => {
+  const secret = makeNsec();
+  beforeEach(async () => {
     localStorage.clear();
     locks = installTestLockManager();
     setActiveBrowserWalletProfile("");
@@ -470,6 +475,10 @@ describe("SettingsPage explicit wallet setup", () => {
       ensureImplicitWallet: initialEnsureImplicitWallet,
       _addMint: vi.fn(async () => {}),
     });
+    storeBrowserAccount(legacySignerOnly(secret), DEFAULT_MINT_URL);
+    await useWalletStore.persist.rehydrate();
+    await useSettingsStore.persist.rehydrate();
+    useLoginDialogStore.getState().closeLogin();
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -519,7 +528,7 @@ describe("SettingsPage explicit wallet setup", () => {
   }
   function openImport(words: string[]) {
     fireEvent.click(setupButton("Create Wallet"));
-    fireEvent.click(setupButton("Import Existing Wallet"));
+    fireEvent.click(setupButton("Restore Wallet"));
     fireEvent.change(
       setupElement(() => screen.queryByLabelText("Seed word 1")),
       {
@@ -527,23 +536,25 @@ describe("SettingsPage explicit wallet setup", () => {
       },
     );
   }
-  it("creates a local wallet without creating a signer", async () => {
+  it.each(incompleteAccounts)("opens %s from Settings", async (label, device) => {
+    await renderSettingsPage(device.mnemonic ? "nostr" : "cashu");
+    storeBrowserAccount(device);
+    fireEvent.click(setupButton(device.mnemonic ? "Log in" : "Create Wallet"));
+    expect(screen.getByText(label)).toBeVisible();
+  });
+  it("creates a local wallet for a legacy signer", async () => {
     await renderSettingsPage("cashu");
     fireEvent.click(setupButton("Create Wallet"));
     fireEvent.click(setupButton("Create New Wallet"));
     await waitForSetup(() => expect(Boolean(useWalletStore.getState().mnemonic)).toBe(true));
     await waitForSetup(expectSetupClosed);
     expect(bip39.validate(useWalletStore.getState().mnemonic.split(" "))).toBe(true);
-    expect(useSettingsStore.getState().nostrSignerMode).toBe("none");
-    expect(useSettingsStore.getState().nsecSecret === null).toBe(true);
+    expect(useSettingsStore.getState().nostrSignerMode).toBe("nsec");
+    expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
     expect(readSetup(() => screen.queryByTestId("settings-create-wallet") === null)).toBe(true);
   });
   it("imports a valid wallet and preserves the existing signer", async () => {
     const words = bip39.generate();
-    const secret = makeNsec();
-    storeBrowserAccount(legacySignerOnly(secret), DEFAULT_MINT_URL);
-    await useSettingsStore.persist.rehydrate();
-    useSettingsStore.getState().setSignerConnectionStatus("connected");
     await renderSettingsPage("cashu");
     openImport(words);
     fireEvent.click(setupButton("Restore Wallet"));
@@ -583,9 +594,9 @@ describe("SettingsPage explicit wallet setup", () => {
     }
     fireEvent.click(setupButton("Restore Wallet"));
     await waitForSetup(expectSetupClosed);
-    expect(ensure).toHaveBeenCalledOnce();
+    expect(ensure).not.toHaveBeenCalled();
     expect(useWalletStore.getState().mnemonic === words.join(" ")).toBe(true);
-    expect(useSettingsStore.getState().nsecSecret === null).toBe(true);
+    expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
   });
   it("cancels before an action and refuses invalid recovery phrases", async () => {
     const ensure = vi.fn(async () => {});
@@ -605,49 +616,15 @@ describe("SettingsPage explicit wallet setup", () => {
     expect(useWalletStore.getState().mnemonic === "").toBe(true);
   });
   it("starts only one wallet creation for repeated clicks", async () => {
-    let finish!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
-    const ensure = vi.fn(() => pending);
-    useWalletStore.setState({ ensureImplicitWallet: ensure });
+    const generate = vi.spyOn(useWalletStore.getState(), "generateMnemonic");
     await renderSettingsPage("cashu");
     fireEvent.click(setupButton("Create Wallet"));
     const create = setupButton("Create New Wallet");
-    try {
-      fireEvent.click(create);
-      fireEvent.click(create);
-      expect(create).toBeDisabled();
-    } finally {
-      await act(async () => finish());
-    }
+    fireEvent.click(create);
+    fireEvent.click(create);
+    expect(create).toBeDisabled();
     await waitForSetup(expectSetupClosed);
-    expect(ensure).toHaveBeenCalledOnce();
-  });
-
-  it("keeps an already saved seed when pending creation is dismissed", async () => {
-    let resolve!: () => void;
-    const words = bip39.generate();
-    useWalletStore.setState({
-      ensureImplicitWallet: () => {
-        useWalletStore.setState({ mnemonic: words.join(" "), walletBackupState: "needs_backup" });
-        return new Promise<void>((done) => {
-          resolve = done;
-        });
-      },
-    });
-    await renderSettingsPage("cashu");
-    fireEvent.click(setupButton("Create Wallet"));
-    fireEvent.click(setupButton("Create New Wallet"));
-    fireEvent.click(
-      setupElement(() => within(setupDialog()).queryByRole("button", { name: "Close" })),
-    );
-    await act(async () => {
-      resolve();
-    });
-    expect(useWalletStore.getState().mnemonic === words.join(" ")).toBe(true);
-    expectSetupClosed();
-    expect(readSetup(() => screen.queryByTestId("settings-create-wallet") === null)).toBe(true);
+    expect(generate).toHaveBeenCalledOnce();
   });
 
   it("rechecks the mnemonic before acting and never replaces a newly available wallet", async () => {
@@ -658,33 +635,6 @@ describe("SettingsPage explicit wallet setup", () => {
     act(() => useWalletStore.setState({ mnemonic: bip39.generate().join(" ") }));
     fireEvent.click(setupButton("Create New Wallet"));
     expect(ensure).not.toHaveBeenCalled();
-    expectSetupClosed();
-  });
-  it.each(["dismiss", "unmount"])("ignores a late import after %s", async (boundary) => {
-    let resolve!: (value: { valid: boolean }) => void;
-    const recover = vi.fn(
-      () =>
-        new Promise<{ valid: boolean }>((done) => {
-          resolve = done;
-        }),
-    );
-    const ensure = vi.fn(async () => {});
-    useWalletStore.setState({ recoverFromMnemonic: recover, ensureImplicitWallet: ensure });
-    const view = await renderSettingsPage("cashu");
-    openImport(bip39.generate());
-    fireEvent.click(setupButton("Restore Wallet"));
-    if (boundary === "unmount") view.unmount();
-    else {
-      fireEvent.click(
-        setupElement(() => within(setupDialog()).queryByRole("button", { name: "Close" })),
-      );
-      fireEvent.click(setupButton("Create Wallet"));
-    }
-    await act(async () => {
-      resolve({ valid: true });
-    });
-    expect(ensure).not.toHaveBeenCalled();
-    if (boundary === "dismiss")
-      expect(readSetup(() => screen.queryByRole("dialog") !== null)).toBe(true);
+    await screen.findByText(i18n.t("auth.secretsChanged"));
   });
 });
