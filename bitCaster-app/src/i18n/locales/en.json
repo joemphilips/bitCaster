@@ -539,7 +539,7 @@
   "portfolio": {
     "title": "Portfolio",
     "welcomeTitle": "Welcome to bitCaster",
-    "welcomeDesc": "Set up your wallet to start trading prediction markets with Bitcoin.",
+    "welcomeDesc": "Log in to start using bitCaster.",
     "positions": "Positions",
     "funds": "Funds",
     "activity": "Activity",

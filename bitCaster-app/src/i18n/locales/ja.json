@@ -535,7 +535,7 @@
   "portfolio": {
     "title": "ポートフォリオ",
     "welcomeTitle": "bitCasterへようこそ",
-    "welcomeDesc": "Bitcoinで予測マーケットのトレードを始めるには、ウォレットをセットアップしてください。",
+    "welcomeDesc": "bitCasterを使うには、まずログインしてください。",
     "positions": "ポジション",
     "funds": "資産",
     "activity": "アクティビティ",
