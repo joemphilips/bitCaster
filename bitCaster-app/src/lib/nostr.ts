@@ -87,6 +87,12 @@ async function authorizeAndInstall(
   attempt.requireCurrent();
   const sign = signer.sign;
   signer.sign = async (event) => {
+    try {
+      requirePersistedSignerPair(user.pubkey);
+    } catch (error) {
+      if (_ndk?.signer === signer) disconnectChangedSigner();
+      throw error;
+    }
     // NDK's NIP-07 signer returns only the signature, dropping the signed event's pubkey.
     const signed = nsec === null ? await window.nostr?.signEvent(event) : null;
     if (nsec === null && !signed) throw new Error("Failed to sign event");

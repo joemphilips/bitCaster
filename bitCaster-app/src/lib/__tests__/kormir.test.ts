@@ -219,6 +219,7 @@ describe("captured browser oracle mutation", () => {
     ).rejects.toMatchObject({ reason: "expired" });
   });
   it("prepares announcement and attestation through the same admitted core", async () => {
+    (await import("@/test/secretWriterTabs")).storeBrowserAccount({});
     const provider = fakeProvider();
     installLock();
     await withBrowserOracleMutation(pubkeyA, async (core) => {

@@ -153,8 +153,13 @@ describe("identity lifecycle with real NDK and settings", () => {
       store.getState().setSignerBackupState("confirmed");
       const key = store.getState().nsecSecret;
       const mnemonic = wallet.getState().mnemonic;
+      const held = deferred<void>();
       const release = deferred<void>();
-      const other = locks.manager.request(SECRET_WRITER_LOCK_NAME, () => release.promise);
+      const other = locks.manager.request(SECRET_WRITER_LOCK_NAME, () => {
+        held.resolve();
+        return release.promise;
+      });
+      await held.promise;
       const logout = identity.prepareAccountRemoval()();
       expect(locks.manager.waiting(SECRET_WRITER_LOCK_NAME)).toBe(1);
       const record = JSON.stringify({
@@ -318,8 +323,13 @@ describe("identity lifecycle with real NDK and settings", () => {
     expect(store.getState().nostrSignerMode).toBe("nsec");
   });
 
+  async function persistIdentity(patch: Partial<ReturnType<typeof store.getState>>) {
+    const { withSecretWriterLock } = await import("../secretWriterLock");
+    await withSecretWriterLock(async () => store.setState(patch));
+  }
+
   it("rehydrates persisted extension mode without treating cached mode as authorization", async () => {
-    store.setState({ nostrSignerMode: "nip07", signerSource: "nip07" });
+    await persistIdentity({ nostrSignerMode: "nip07", signerSource: "nip07" });
     const pending = deferred<string>();
     extension.mockReturnValue(pending.promise);
     const result = identity.rehydratePersistedNostrIdentity();
@@ -343,8 +353,9 @@ describe("identity lifecycle with real NDK and settings", () => {
         nip05: "",
         nip05verified: false,
       };
-      store.setState({
+      await persistIdentity({
         nostrSignerMode: "nip07",
+        signerSource: "nip07",
         nostrProfile: profile,
         nostrProfileFetchStatus: "found",
       });
@@ -364,7 +375,7 @@ describe("identity lifecycle with real NDK and settings", () => {
   );
 
   it("ignores a rejected reload attempt after an explicit local connection", async () => {
-    store.setState({ nostrSignerMode: "nip07" });
+    await persistIdentity({ nostrSignerMode: "nip07", signerSource: "nip07" });
     const pending = deferred<string>();
     extension.mockReturnValue(pending.promise);
     const result = identity.rehydratePersistedNostrIdentity();
@@ -377,7 +388,7 @@ describe("identity lifecycle with real NDK and settings", () => {
   });
 
   it("does not start deferred hydration after a newer disconnect", async () => {
-    store.setState({ nostrSignerMode: "nip07" });
+    await persistIdentity({ nostrSignerMode: "nip07", signerSource: "nip07" });
     let hydrated!: () => void;
     vi.spyOn(store.persist, "hasHydrated").mockReturnValue(false);
     vi.spyOn(store.persist, "onFinishHydration").mockImplementation((callback) => {
@@ -392,7 +403,7 @@ describe("identity lifecycle with real NDK and settings", () => {
   });
 
   it("preserves generated-key provenance on local rehydration", async () => {
-    store.setState({
+    await persistIdentity({
       nostrSignerMode: "nsec",
       nsecSecret: privateKey,
       signerSource: "implicit-generated",
@@ -519,7 +530,11 @@ describe("identity lifecycle with real NDK and settings", () => {
     await identity.userConnectNsecIdentity(privateKey);
     await wallet.getState().ensureImplicitWallet();
     const key = store.getState().signerPublicKey;
-    storeState("bitcaster-settings", { nostrSignerMode: "none", nsecSecret: null });
+    storeState("bitcaster-settings", {
+      nostrSignerMode: "none",
+      signerSource: "none",
+      nsecSecret: null,
+    });
     await identity.reloadStoredIdentity();
     const before = storedState("bitcaster-wallet");
     expect(before.pairedPubkey).toBe(key);
@@ -560,6 +575,30 @@ describe("identity lifecycle with real NDK and settings", () => {
   );
 
   const event = { kind: 1, pubkey: publicKey, content: "", tags: [], created_at: 1 };
+
+  it("never asks the extension to sign before commit", async () => {
+    storeBrowserAccount(legacyWalletOnly(SEED_2));
+    await wallet.persist.rehydrate();
+    const writes = vi.spyOn(Storage.prototype, "setItem");
+    expect(await identity.userConnectNostrSignerMode("nip07")).toEqual({ ok: true });
+    expect(
+      writes.mock.calls
+        .map(([key]) => key)
+        .filter((key) => key === "bitcaster-settings" || key === "bitcaster-wallet"),
+    ).toEqual(["bitcaster-settings", "bitcaster-wallet"]);
+    expect(storedState("bitcaster-wallet").pairedPubkey).toBe(publicKey);
+    expect(signEvent).not.toHaveBeenCalled();
+    await expect(nostr.getNdk().signer!.sign(event)).resolves.toBe("signature");
+  });
+
+  it.each(["nip07", "nsec"])("a Nostr-only login with no wallet can sign (%s)", async (mode) => {
+    if (mode === "nip07") await identity.userConnectNostrSignerMode("nip07");
+    else await identity.userConnectNsecIdentity(privateKey);
+    const pubkey = store.getState().signerPublicKey!;
+    await expect(nostr.getNdk().signer!.sign({ ...event, pubkey })).resolves.toBeTruthy();
+    expect(storedState("bitcaster-wallet").mnemonic ?? "").toBe("");
+    expect(store.getState().signerConnectionStatus).toBe("connected");
+  });
 
   it("keeps the session when the extension rejects signing", async () => {
     await identity.userConnectNostrSignerMode("nip07");
@@ -704,11 +743,13 @@ describe("identity lifecycle with real NDK and settings", () => {
       expect(store.getState().nsecSecret === before.nsecSecret).toBe(true);
       expect(storedState("bitcaster-settings").nsecSecret === before.nsecSecret).toBe(true);
       expect(!!wallet.getState().mnemonic).toBe(existing);
-      expect(storedState("bitcaster-wallet").mnemonic === wallet.getState().mnemonic).toBe(true);
+      expect((storedState("bitcaster-wallet").mnemonic ?? "") === wallet.getState().mnemonic).toBe(
+        true,
+      );
     },
   );
 
-  it("does not keep an unsaved signer if the wallet write fails", async () => {
+  it("keeps the stored signer disconnected if the wallet write fails", async () => {
     const write = Storage.prototype.setItem;
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
       if (key === "bitcaster-wallet") throw new Error("storage full");
@@ -717,7 +758,7 @@ describe("identity lifecycle with real NDK and settings", () => {
     expect((await identity.createGeneratedNostrIdentity()).ok).toBe(false);
     expect(nostr.getNdk().signer).toBeUndefined();
     expect(store.getState().signerConnectionStatus).toBe("disconnected");
-    expect(storedState("bitcaster-settings").nsecSecret).toBeNull();
+    expect(!!storedState("bitcaster-settings").nsecSecret).toBe(true);
     expect(wallet.getState().mnemonic).toBe("");
     expect(wallet.getState().setupComplete).toBe(false);
     expect(mocks.addMint).not.toHaveBeenCalled();
@@ -726,7 +767,7 @@ describe("identity lifecycle with real NDK and settings", () => {
   it("opens a wallet another tab stored before account creation", async () => {
     const mnemonic = (await import("../bip39")).generate().join(" ");
     storeBrowserAccount(legacyWalletOnly(mnemonic));
-    expect(await identity.createGeneratedNostrIdentity()).toEqual({ ok: true });
+    expect((await identity.createGeneratedNostrIdentity()).ok).toBe(false);
     expect(wallet.getState().mnemonic === mnemonic).toBe(true);
     expect(storedState("bitcaster-wallet").mnemonic === mnemonic).toBe(true);
     expect(wallet.getState().walletBackupState).toBe("confirmed");

@@ -1,4 +1,4 @@
-import type { StateCreator, StoreApi } from "zustand";
+import type { Mutate, StateCreator, StoreApi } from "zustand";
 import { persist, type PersistOptions } from "zustand/middleware";
 
 const KEY = "bitcaster-cache";
@@ -48,7 +48,14 @@ export function persistWithCache<T extends object, P>(
           const changed = cacheFields.filter((field) => Object.hasOwn(patch, field));
           const cacheOnly =
             changed.length > 0 && Object.keys(patch).every((key) => transient.has(key));
-          if (replace) persistedSet(patch as T, true);
+          // Guarded records commit before subscribers can observe a new secret.
+          const store = api as Mutate<StoreApi<T>, [["zustand/persist", P]]>;
+          const target = store.persist?.getOptions().storage;
+          if (target && "writePatch" in target && typeof target.writePatch === "function") {
+            target.writePatch(patch);
+            if (replace) set(patch as T, true);
+            else set(patch);
+          } else if (replace) persistedSet(patch as T, true);
           else if (cacheOnly) set(patch);
           else persistedSet(patch);
 

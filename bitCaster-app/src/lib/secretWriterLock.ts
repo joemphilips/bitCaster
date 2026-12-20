@@ -1,4 +1,4 @@
-import { createJSONStorage, type PersistStorage, type StorageValue } from "zustand/middleware";
+import { createJSONStorage, type StorageValue } from "zustand/middleware";
 import i18n from "@/i18n";
 
 type SecretWriterLockManager = Pick<LockManager, "request">;
@@ -117,7 +117,11 @@ interface PersistedSecretStore<S> {
   getState(): S;
   getInitialState(): S;
   persist?: {
-    getOptions(): { name?: string; storage?: { getItem(name: string): unknown } };
+    getOptions(): {
+      partialize?: (state: S) => unknown;
+      name?: string;
+      storage?: { getItem(name: string): unknown };
+    };
     setOptions(options: { storage: never }): void;
     rehydrate(): Promise<void> | void;
   };
@@ -129,7 +133,12 @@ async function storedSecrets<S>(
 ): Promise<string> {
   const { name, storage } = store.persist?.getOptions() ?? {};
   if (name === undefined || storage === undefined) throw new SecretStorageUnavailableError();
-  const value = (await storage.getItem(name)) as { readonly state?: Partial<S> } | null;
+  let value;
+  try {
+    value = (await storage.getItem(name)) as { readonly state?: Partial<S> } | null;
+  } catch {
+    throw new SecretStorageUnavailableError();
+  }
   // An absent field has its initial value, as at hydration.
   return secretsOf({ ...store.getInitialState(), ...value?.state });
 }
@@ -152,8 +161,7 @@ export async function loadStoredSecrets<S>(
  * `shown`, the secrets that the user saw when the writer started. Another tab
  * can have written the stored secrets. Then this tab loads them, and the
  * result is `changed`: the user saw other secrets, so a writer that the user
- * started writes nothing. Storage that holds no secret holds no secret of
- * another tab, so the writer continues with the secrets of this tab.
+ * started writes nothing. An empty record can mean another tab logged out.
  */
 export async function syncStoredSecrets<S>(
   store: PersistedSecretStore<S>,
@@ -161,22 +169,11 @@ export async function syncStoredSecrets<S>(
   shown: string = secretsOf(store.getState()),
 ): Promise<"current" | "changed"> {
   const stored = await storedSecrets(store, secretsOf);
-  if (stored === secretsOf(store.getInitialState())) return "current";
   if (stored !== secretsOf(store.getState())) await store.persist?.rehydrate();
   return stored === shown ? "current" : "changed";
 }
 
-/**
- * Keep the stored secrets of a persisted store (ADR-058). Zustand writes the
- * whole persisted state at each change, so a tab that shows old secrets would
- * write them over the secrets of another tab. A secret gets to storage only
- * from a write inside the secret writer lock. A write outside the lock with
- * other secrets than storage keeps the stored values of `fields`. When
- * storage holds a secret that this tab does not show, `reload` loads it into
- * this tab. When storage holds no secret, no secret of another tab is at
- * risk, and this tab keeps its secret: it can be the only copy. A change by
- * another tab also calls `reload`.
- */
+/** Merge explicit fields into the latest record under the secret writer lock. */
 export function guardStoredSecrets<S>(
   store: PersistedSecretStore<S>,
   input: {
@@ -192,26 +189,41 @@ export function guardStoredSecrets<S>(
   if (store.persist === undefined || name === undefined || json === undefined) return;
   const secretsOf = (state: Record<string, unknown>) =>
     input.secretsOf({ ...store.getInitialState(), ...state });
-  const noSecret = secretsOf({});
-  const storage: PersistStorage<Record<string, unknown>> = {
-    getItem: json.getItem,
-    removeItem: json.removeItem,
-    setItem: (key: string, value: StorageValue<Record<string, unknown>>) => {
-      if (heldLocks > 0) return json.setItem(key, value);
-      let stored: Record<string, unknown> = {};
-      try {
-        stored = (json.getItem(key) as StorageValue<Record<string, unknown>> | null)?.state ?? {};
-      } catch {
-        // Storage that does not parse holds no secret.
-      }
-      if (secretsOf(value.state) === secretsOf(stored)) return json.setItem(key, value);
-      const state = { ...value.state };
-      for (const field of input.fields) {
-        if (field in stored) state[field] = stored[field];
-        else delete state[field];
-      }
-      json.setItem(key, { ...value, state });
-      if (secretsOf(stored) !== noSecret) queueMicrotask(input.reload);
+  const initial = store.persist.getOptions().partialize!(store.getInitialState()) as Record<
+    string,
+    unknown
+  >;
+  const storage = {
+    ...json,
+    writePatch(patch: Record<string, unknown>) {
+      const entries = Object.entries(patch).filter(([field]) => Object.hasOwn(initial, field));
+      if (!entries.length) return;
+      const shown = input.secretsOf(store.getState());
+      const locked = holdsSecretWriterLock();
+      const save = () => {
+        try {
+          const record = json.getItem(name) as StorageValue<Record<string, unknown>> | null;
+          if (record && (!record.state || (record.version ?? 0) !== 0))
+            throw new SecretStorageUnavailableError();
+          const state = { ...(record?.state ?? initial) };
+          const stale = shown !== secretsOf(state);
+          const fields = entries.filter(
+            ([field]) => !stale || !input.fields.includes(field as keyof S & string),
+          );
+          const next = { ...state, ...Object.fromEntries(locked ? entries : fields) };
+          if (locked || (fields.length && secretsOf(next) === secretsOf(state))) {
+            delete next.mintConnectionStatuses;
+            delete next.nostrProfile;
+            delete next.nostrProfileFetchStatus;
+            json.setItem(name, { state: next, version: 0 });
+          }
+          if (!locked && stale) queueMicrotask(input.reload);
+        } catch {
+          throw new SecretStorageUnavailableError();
+        }
+      };
+      if (locked) save();
+      else void withSecretWriterLock(async () => save()).catch(() => undefined);
     },
   };
   store.persist.setOptions({ storage: storage as never });

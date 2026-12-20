@@ -1,3 +1,4 @@
+import { storeBrowserAccount, legacyWalletOnly } from "@/test/secretWriterTabs";
 import { renderHook, act } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { useDepositWithdrawState } from "../useDepositWithdrawState";
@@ -175,9 +176,10 @@ beforeEach(() => {
   resumeBrowserBearerWithdrawal.mockResolvedValue(null);
   reclaimBrowserBearerWithdrawal.mockReset();
   useActivityLogStore.getState().clear();
+  const mnemonic = "abandon ".repeat(11) + "about";
+  storeBrowserAccount(legacyWalletOnly(mnemonic));
   useWalletStore.setState({
-    mnemonic:
-      "test words here abandon abandon abandon abandon abandon abandon abandon abandon abandon",
+    mnemonic,
     setupComplete: true,
     mints: [{ url: "http://localhost:8085", info: { name: "Test Mint" } }],
     activeMintUrl: "http://localhost:8085",

@@ -63,6 +63,7 @@ function answer(name: string, action: "I saved it" | "Later" | "Escape") {
 
 /** Model a reload: clear the memory state, then read both stores from storage. */
 async function reload() {
+  await locks.manager.request("bitcaster-secret-writer", async () => {});
   const settings = localStorage.getItem("bitcaster-settings") ?? "";
   const wallet = localStorage.getItem(WALLET_STORAGE_KEY) ?? "";
   cleanup();
@@ -230,7 +231,7 @@ describe("SecretBackupDialogs", () => {
     await i18n.changeLanguage("ja");
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
-    useWalletStore.setState({ mnemonic: RESTORED_WORDS.join(" "), walletBackupState: "confirmed" });
+    await useWalletStore.getState().recoverFromMnemonic(RESTORED_WORDS);
     await createGeneratedNostrIdentity();
     render(<SecretBackupDialogs />);
     fireEvent.click(screen.getByRole("button", { name: "後で" }));

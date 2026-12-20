@@ -5,6 +5,7 @@ import en from "@/i18n/locales/en.json";
 import { createTestLockManager, installTestLockManager } from "@/test/webLocks";
 import {
   openSecretWriterTab as openTab,
+  browserAccountRecords,
   publicKeyOf,
   storedState as stored,
   registerEmptyIndex,
@@ -255,7 +256,7 @@ describe("two tabs that write secrets", () => {
       await otherTab;
     }
     expect(stored("bitcaster-settings").nsecSecret ?? null).toBeNull();
-    expect(stored("bitcaster-wallet").mnemonic ?? "").toBe("");
+    expect((await openTab()).wallet.getState().mnemonic).toBe("");
   });
 
   it("an extension prompt does not hold the lock", async () => {
@@ -366,6 +367,7 @@ describe("two tabs that write secrets", () => {
 
     reload.wallet.getState()._setActiveMint(mint);
     reload.settings.getState().setLanguage("en");
+    await locks.manager.request(SECRET_WRITER_LOCK_NAME, async () => {});
     const { mintConnectionStatuses, ...walletFields } = wallet;
     const { nostrProfile, nostrProfileFetchStatus, ...settingsFields } = settings;
     expect(stored("bitcaster-wallet")).toMatchObject(walletFields);
@@ -429,6 +431,7 @@ describe("two tabs that write secrets", () => {
     const loaded = until(stale.wallet, (state) => state.mnemonic === created);
 
     stale.wallet.setState({ mints: [{ url: mint }] });
+    await locks.manager.request(SECRET_WRITER_LOCK_NAME, async () => {});
 
     expect(stored("bitcaster-wallet")).toMatchObject({
       mnemonic: created,
@@ -452,6 +455,7 @@ describe("two tabs that write secrets", () => {
     );
 
     stale.settings.getState().setTheme("light");
+    await locks.manager.request(SECRET_WRITER_LOCK_NAME, async () => {});
 
     expect(stored("bitcaster-settings")).toMatchObject({
       theme: "light",
@@ -586,6 +590,109 @@ describe("two tabs that write secrets", () => {
     expect(stale.wallet.getState().walletBackupState).toBe("confirmed");
   });
 
+  const W = "bitcaster-wallet",
+    S = "bitcaster-settings";
+  it.each([0, 1, 2, 3])("reloads at write boundary %i without leaking secrets", async (stop) => {
+    if (stop === 1) storeBrowserAccount({ legacy: true, mode: "none", mnemonic: SEED_1 });
+    const tab = await openTab();
+    const log = [vi.spyOn(console, "error"), vi.spyOn(console, "warn"), vi.spyOn(console, "log")];
+    const save = Storage.prototype.setItem;
+    const writes: string[] = [];
+    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key,
+      value,
+    ) {
+      if (key !== S && key !== W) return save.call(this, key, value);
+      expect(locks.manager.held(SECRET_WRITER_LOCK_NAME)).toBe(true);
+      writes.push(key);
+      if (stop === 2 * writes.length - 2 || stop === 2 * writes.length - 1) {
+        if (stop % 2) save.call(this, key, value);
+        throw new DOMException(value, "QuotaExceededError");
+      }
+      save.call(this, key, value);
+    });
+    const result = await tab.identity.createGeneratedNostrIdentity({
+      existing: tab.wallet.getState().mnemonic,
+      mnemonic: SEED_1,
+      nsecSecret: OLD_KEY,
+    });
+    spy.mockRestore();
+    expect(writes).toEqual(stop < 2 ? [S] : [S, W]);
+    expect(result).toEqual({ ok: false, error: en.auth.secretStorageUnavailable });
+    expect(
+      log.every(
+        (spy) =>
+          !JSON.stringify(spy.mock.calls).includes(OLD_KEY) &&
+          !JSON.stringify(spy.mock.calls).includes(SEED_1),
+      ),
+    ).toBe(true);
+    const reload = await openTab();
+    await reload.identity.rehydratePersistedNostrIdentity();
+    expect((reload.settings.getState().nsecSecret ?? null) === (stop ? OLD_KEY : null)).toBe(true);
+    expect(reload.wallet.getState().mnemonic === (stop % 2 ? SEED_1 : "")).toBe(true);
+    if (stop === 2)
+      await expect(reload.wallet.getState().ensureImplicitWallet()).rejects.toThrow(CHANGED);
+    if (stop === 1) expect(reload.wallet.getState().pairedPubkey).toBe(publicKeyOf(OLD_KEY));
+    if (stop === 3) {
+      expect(reload.wallet.getState().walletBackupState).toBe("needs_backup");
+      expect(reload.settings.getState().signerBackupState).toBe("needs_backup");
+      expect(reload.wallet.getState().pairedPubkey).toBe(publicKeyOf(OLD_KEY));
+    }
+  });
+
+  it.each(["wallet", "settings", "language", "mint status", "deposit", "extension", "old seed"])(
+    "reloads a release 8 %s rewrite",
+    async (action) => {
+      const mode = action === "extension" ? "nip07" : "nsec";
+      const stale = action === "language" || action === "mint status";
+      const memory = browserAccountRecords({
+        legacy: true,
+        mode: stale ? "none" : mode,
+        mnemonic: stale ? "" : action === "deposit" || action === "old seed" ? SEED_2 : SEED_1,
+      });
+      storeBrowserAccount({ mode, mnemonic: SEED_1 });
+      const key = action === "language" || action === "settings" ? S : W;
+      memory[S].state.language = "ja";
+      memory[W].state.mintConnectionStatuses = { [mint]: "connected" };
+      localStorage.setItem(key, JSON.stringify(memory[key]));
+      const before = stored(W).mnemonic,
+        secret = stored(S).nsecSecret;
+      const reload = await openTab();
+      await reload.identity.rehydratePersistedNostrIdentity();
+      expect(stored(W).mnemonic === before && stored(S).nsecSecret === secret).toBe(true);
+      expect(stored(W).pairedPubkey).toBe(before ? EXTENSION_PUBLIC_KEY : undefined);
+      if (key === W) expect(stored(W)).not.toHaveProperty("snapshotAttempted");
+      if (action === "language") {
+        expect(reload.settings.getState().signerPublicKey).toBeNull();
+        expect((await import("../browserWalletProfile")).activeBrowserWalletScopeId()).toBeTruthy();
+      }
+    },
+  );
+
+  it("serializes two setups and rejects restore behind logout", async () => {
+    const first = await openTab(),
+      second = await openTab();
+    const setup = await Promise.all(
+      [first, second].map((tab) => tab.identity.createGeneratedNostrIdentity()),
+    );
+    expect(setup.filter((result) => result.ok)).toHaveLength(1);
+    const owner = await openTab();
+    await registerEmptyIndex();
+    const logout = owner.identity.prepareAccountRemoval()({ commands: [], missing: "both" });
+    const restore = owner.wallet.getState().recoverFromMnemonic(SEED_2.split(" "));
+    expect(await logout).toBeNull();
+    expect((await restore).valid).toBe(false);
+    expect(stored(W).mnemonic).toBe("");
+  });
+
+  it("rejects a switched extension before adoption", async () => {
+    extension.mockResolvedValueOnce(publicKeyOf(OLD_KEY));
+    const tab = await openTab();
+    expect((await tab.identity.userConnectNostrSignerMode("nip07")).ok).toBe(false);
+    expect(localStorage.getItem(S)).toBeNull();
+  });
+
   it("a writer in a browser without Web Locks writes no secret", async () => {
     locks.restore();
     const tab = await openTab();
@@ -602,6 +709,6 @@ describe("two tabs that write secrets", () => {
       en.auth.secretLockUnavailable,
     );
     expect(stored("bitcaster-settings").nsecSecret ?? null).toBeNull();
-    expect(stored("bitcaster-wallet").mnemonic ?? "").toBe("");
+    expect((await openTab()).wallet.getState().mnemonic).toBe("");
   });
 });

@@ -181,7 +181,9 @@ describe("restore on a clean device", () => {
         throw new Error("storage full");
       write.call(this, key, value);
     });
-    await expect(restore()).rejects.toThrow("storage full");
+    await expect(restore()).rejects.toThrow(
+      (await import("@/i18n")).default.t("auth.secretStorageUnavailable"),
+    );
     expect(storedState("bitcaster-settings").nsecSecret).toBeNull();
     expect(storedState("bitcaster-wallet").mnemonic).toBe("");
     expect(useWalletStore.getState().mnemonic).toBe("");

@@ -189,8 +189,7 @@ export const { useSettingsStore, clearSignerSession } = createSettingsStore(
         set({
           ...identity,
           signerPublicKey,
-          signerConnectionStatus:
-            identity.nostrSignerMode === "none" ? "disconnected" : "connected",
+          signerConnectionStatus: signerPublicKey ? "connected" : "disconnected",
           nostrProfile: null,
           nostrProfileFetchStatus: "idle",
         }),

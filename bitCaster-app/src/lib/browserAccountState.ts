@@ -47,7 +47,7 @@ export type BrowserAccountState =
       seedReplaceable: boolean;
     };
 
-function validSeed(mnemonic: string): boolean {
+export function validSeed(mnemonic: string): boolean {
   if (typeof mnemonic !== "string") return false;
   const words = mnemonic.trim().split(/\s+/);
   return (words.length === 12 || words.length === 24) && validate(words);
@@ -57,7 +57,7 @@ function isId(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 }
 
-function validPublicKey(value: unknown): value is string {
+export function validPublicKey(value: unknown): value is string {
   return isId(value) && secp256k1.utils.isValidPublicKey(hexToBytes("02" + value));
 }
 

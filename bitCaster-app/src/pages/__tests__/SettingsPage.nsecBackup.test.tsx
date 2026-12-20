@@ -19,6 +19,7 @@ import { useSettingsStore } from "@/stores/settings";
 import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { useToastStore } from "@/stores/toast";
 import {
+  publicKeyOf,
   legacySignerOnly,
   registerEmptyIndex,
   storeBrowserAccount,
@@ -33,7 +34,7 @@ const nostrNetwork = vi.hoisted(() => ({
   fetchAndStoreNostrProfile: vi.fn(async () => {}),
   loginWithNsec: vi.fn(async (nsec: string, options?: import("@/lib/nostr").NostrLoginOptions) => {
     options?.attempt?.requireCurrent();
-    options?.onCommit?.(nsec, "11".repeat(32));
+    options?.onCommit?.(nsec, publicKeyOf(nsec));
     return {};
   }),
   rehydrateNostrSigner: vi.fn(async () => {}),
@@ -260,6 +261,7 @@ describe("SettingsPage local Nostr-key backup", () => {
     await finishRevealAndDismiss(expectedNsec);
     view.unmount();
 
+    await locks.manager.request("bitcaster-secret-writer", async () => {});
     await clearMemoryAndRestorePersistedNsec(expectedNsec);
     await renderSettingsPage();
     expect(await screen.findByRole("button", { name: /view nsec/i })).toBeInTheDocument();
@@ -570,9 +572,7 @@ describe("SettingsPage explicit wallet setup", () => {
       fireEvent.click(setupButton("Restore Wallet"));
       await waitForSetup(() =>
         expect(
-          readSetup(
-            () => screen.queryByText("Could not set up wallet. Please try again.") !== null,
-          ),
+          readSetup(() => screen.queryByText(i18n.t("auth.secretStorageUnavailable")) !== null),
         ).toBe(true),
       );
       expect(ensure).not.toHaveBeenCalled();
