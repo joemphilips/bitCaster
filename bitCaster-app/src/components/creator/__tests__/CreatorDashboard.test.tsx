@@ -199,14 +199,16 @@ describe("CreatorDashboard", () => {
 
     renderDashboard();
 
-    expect(screen.getByRole("heading", { name: /create your first market/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: /you have not created a market yet/i }),
+    ).toBeInTheDocument();
     // Both the header CTA and the empty-state CTA are rendered.
     expect(screen.getAllByRole("button", { name: /create market/i }).length).toBeGreaterThanOrEqual(
       2,
     );
   });
 
-  it("prompts to configure a wallet when no pubkey is available", () => {
+  it("prompts to log in when no pubkey is available", () => {
     mockUseCreatorDashboardState.mockReturnValue({
       pubkey: null,
       stats: emptyStats(),
@@ -219,7 +221,7 @@ describe("CreatorDashboard", () => {
 
     renderDashboard();
 
-    expect(screen.getByText(/set up a wallet/i)).toBeInTheDocument();
+    expect(screen.getByText(/log in to create a market/i)).toBeInTheDocument();
   });
 
   it("renders created markets and aggregate stats", () => {

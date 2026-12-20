@@ -376,22 +376,9 @@ function NostrKeyRequired() {
       <div className="mb-6 inline-flex h-12 w-12 items-center justify-center rounded-full bg-blue-500/10 text-blue-400">
         <KeyRound className="h-5 w-5" strokeWidth={1.75} />
       </div>
-      <h2 className="text-xl sm:text-2xl font-bold text-white mb-2">
+      <h2 className="text-xl sm:text-2xl font-bold text-white mb-6">
         {t("marketCreation.mustRegisterNostrKey")}
       </h2>
-      <p className="text-sm text-slate-400 mb-6">
-        {t("marketCreation.nsecRequired")}
-        {extensionConnected && t("marketCreation.nip07Warning")}
-      </p>
-      <div className="rounded-xl border border-blue-500/20 bg-blue-500/10 p-4 mb-6">
-        <p className="text-sm text-blue-100">
-          {t(
-            extensionConnected
-              ? "marketCreation.registerExtensionNsec"
-              : "marketCreation.preferExistingNostrKey",
-          )}
-        </p>
-      </div>
 
       {extensionConnected ? (
         <LoginLink className="block w-full rounded-full bg-blue-600 px-4 py-3 text-center text-sm font-semibold text-white shadow-lg shadow-blue-600/25 transition-colors hover:bg-blue-700">

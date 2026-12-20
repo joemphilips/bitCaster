@@ -253,7 +253,6 @@ describe("MarketCreationWizard outcome-step rendering", () => {
     // The login dialog of the app shell takes the private key.
     fireEvent.click(link);
     expect(useLoginDialogStore.getState().isOpen).toBe(true);
-    expect(screen.getByText(i18n.t("marketCreation.registerExtensionNsec"))).toBeInTheDocument();
     expect(screen.getAllByRole("link")).toHaveLength(1);
     expect(
       screen.queryByRole("button", { name: i18n.t("marketCreation.createNostrKey") }),

@@ -531,7 +531,6 @@ function EmptyState({ isLoading, onCreate }: EmptyStateProps) {
       <h3 className="text-lg font-bold text-slate-900 dark:text-white">
         {isLoading ? t("creator.emptyLoading") : t("creator.emptyTitle")}
       </h3>
-      <p className="mt-2 text-slate-500 dark:text-slate-400">{t("creator.emptyDesc")}</p>
       <button
         onClick={onCreate}
         className="mt-6 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-6 py-3 font-bold text-white shadow-md transition-all hover:bg-blue-700 hover:shadow-lg"
