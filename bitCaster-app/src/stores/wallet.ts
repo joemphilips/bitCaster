@@ -1,6 +1,6 @@
 import { browserWalletScope } from "@/lib/browserCtfRangeOrderSource";
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { persistWithCache } from "./storeCache";
 import {
   Mint as CashuMint,
   Wallet as CashuWallet,
@@ -423,7 +423,7 @@ async function addOrUpdateMint(
 }
 
 export const useWalletStore = create<WalletState>()(
-  persist(
+  persistWithCache(
     (set, get) => ({
       mnemonic: "",
       pairedPubkey: null,
@@ -645,6 +645,7 @@ export const useWalletStore = create<WalletState>()(
     }),
     {
       name: WALLET_STORAGE_KEY,
+      cacheFields: ["mintConnectionStatuses"],
       // A build before the backup dialog stores no dialog flag. A confirmed seed
       // gets no dialog; another seed gets it once at this load. Keep the storage
       // version: a rollback to that build must still read this state.
@@ -671,10 +672,6 @@ export const useWalletStore = create<WalletState>()(
         walletBackupDialogShownScopeId: state.walletBackupDialogShownScopeId,
         mints: state.mints,
         activeMintUrl: state.activeMintUrl,
-        // Persist connection statuses so the Settings green/grey indicator
-        // doesn't reset to grey on every reload. A background refetch in
-        // App.tsx will correct any stale value on the next app load.
-        mintConnectionStatuses: state.mintConnectionStatuses,
       }),
       onRehydrateStorage: () => (state) => {
         activateWalletProfile(state?.mnemonic ?? "");

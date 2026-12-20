@@ -1,5 +1,5 @@
 import { create, type StateCreator } from "zustand";
-import { persist } from "zustand/middleware";
+import { persistWithCache } from "./storeCache";
 import type {
   SettingsCategory,
   BaseCurrency,
@@ -67,6 +67,8 @@ interface SettingsStoreState {
    * profiles the user opens. The default is on; the user can turn it off.
    */
   profileIndexerEnabled: boolean;
+  /** Retain the release 8 preference for rollback. */
+  likedMarketCloseNotifications?: boolean;
   tradeNotesEnabled: boolean;
 
   /**
@@ -143,7 +145,7 @@ function createSettingsStore<P>(
 }
 
 export const { useSettingsStore, clearSignerSession } = createSettingsStore(
-  persist(
+  persistWithCache(
     (set) => ({
       activeCategory: "general" as SettingsCategory,
       baseCurrency: "BTC",
@@ -224,6 +226,8 @@ export const { useSettingsStore, clearSignerSession } = createSettingsStore(
     }),
     {
       name: SETTINGS_KEY,
+      cacheFields: ["nostrProfile", "nostrProfileFetchStatus"],
+      sessionFields: ["signerConnectionStatus", "signerPublicKey"],
       // A build before the backup dialog stores no dialog flag. A confirmed key
       // gets no dialog; another key gets it once at this load. Keep the storage
       // version: a rollback to that build must still read this state.
@@ -245,8 +249,7 @@ export const { useSettingsStore, clearSignerSession } = createSettingsStore(
         signerSource: state.signerSource,
         signerBackupState: state.signerBackupState,
         relays: state.relays,
-        nostrProfile: state.nostrProfile,
-        nostrProfileFetchStatus: state.nostrProfileFetchStatus,
+        likedMarketCloseNotifications: state.likedMarketCloseNotifications,
         // Persist the decrypted nsec so the NDK signer can be rehydrated on
         // reload. Same localStorage surface as the BIP-39 mnemonic.
         nsecSecret: state.nsecSecret,

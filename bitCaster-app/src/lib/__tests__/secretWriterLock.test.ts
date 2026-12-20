@@ -304,6 +304,120 @@ describe("two tabs that write secrets", () => {
     expect(tab.wallet.getState().setupComplete).toBe(true);
   });
 
+  const mint = "https://mint.example";
+  const profile = {
+    pubkey: publicKeyOf(OLD_KEY),
+    displayName: "Alice",
+    avatar: "",
+    bio: "",
+    nip05: "",
+    nip05verified: false,
+  };
+  const cache = () => JSON.parse(localStorage.getItem("bitcaster-cache") ?? "{}");
+
+  it("adopts the release 8 cache once, including a later explicit profile clear", async () => {
+    const wallet = {
+      mnemonic: SEED_1,
+      setupComplete: true,
+      walletBackupState: "confirmed",
+      walletBackupDialogShownScopeId: null,
+      mints: [{ url: mint }],
+      activeMintUrl: mint,
+      mintConnectionStatuses: { [mint]: "connected" },
+    };
+    const settings = {
+      baseCurrency: "JPY",
+      language: "ja",
+      theme: "dark",
+      nostrSignerMode: "nsec",
+      signerSource: "user-nsec",
+      signerBackupState: "confirmed",
+      relays: [{ url: "wss://custom.example", connectionStatus: "disconnected" }],
+      nostrProfile: profile,
+      nostrProfileFetchStatus: "found",
+      nsecSecret: OLD_KEY,
+      likedMarketCloseNotifications: false,
+      profileIndexerEnabled: true,
+      walletRestoreNoticeDismissed: false,
+      signerBackupDialogShownPubkey: null,
+    };
+    storeState("bitcaster-wallet", wallet);
+    storeState("bitcaster-settings", settings);
+    const tab = await openTab();
+    expect(tab.wallet.getState().mintConnectionStatuses[mint]).toBe("connected");
+    expect(tab.settings.getState().nostrProfile).toEqual(profile);
+    expect(cache()).toEqual({
+      mintConnectionStatuses: wallet.mintConnectionStatuses,
+      nostrProfile: profile,
+      nostrProfileFetchStatus: "found",
+    });
+    expect(stored("bitcaster-wallet")).toEqual(wallet);
+    expect(stored("bitcaster-settings")).toEqual(settings);
+    tab.settings.getState().setProfile(null, "not-found");
+    await tab.wallet.getState().testMintConnection(mint);
+    storeState("bitcaster-wallet", wallet);
+    storeState("bitcaster-settings", settings);
+    const reload = await openTab();
+    expect(reload.wallet.getState().mintConnectionStatuses[mint]).toBe("failed");
+    expect(reload.settings.getState().nostrProfile).toBeNull();
+    expect(reload.settings.getState().nostrProfileFetchStatus).toBe("not-found");
+
+    reload.wallet.getState()._setActiveMint(mint);
+    reload.settings.getState().setLanguage("en");
+    const { mintConnectionStatuses, ...walletFields } = wallet;
+    const { nostrProfile, nostrProfileFetchStatus, ...settingsFields } = settings;
+    expect(stored("bitcaster-wallet")).toMatchObject(walletFields);
+    expect(stored("bitcaster-settings")).toMatchObject({ ...settingsFields, language: "en" });
+    expect(stored("bitcaster-wallet")).not.toHaveProperty("mintConnectionStatuses");
+    expect(stored("bitcaster-settings")).not.toHaveProperty("nostrProfile");
+    expect(stored("bitcaster-settings")).not.toHaveProperty("nostrProfileFetchStatus");
+  });
+
+  it.each([true, false])("keeps both secrets during setup (preference first=%s)", async (first) => {
+    const stale = await openTab();
+    const writer = await openTab();
+    const lock = await import("../secretWriterLock");
+    const writes = vi.spyOn(Storage.prototype, "setItem");
+    await lock.withSecretWriterLock(async () => {
+      writer.identity.commitRestoredNostrKey(OLD_KEY, profile.pubkey);
+      if (first) writer.settings.getState().setLanguage("ja");
+      writes.mockClear();
+      stale.settings.getState().setProfile(profile, "found");
+      expect(writes.mock.calls.map(([key]) => key)).toEqual(["bitcaster-cache"]);
+      writer.wallet.getState().generateMnemonic({ setupComplete: true, passkeyMnemonic: SEED_1 });
+      writes.mockClear();
+      await stale.wallet.getState().testMintConnection(mint);
+      expect(new Set(writes.mock.calls.map(([key]) => key))).toEqual(new Set(["bitcaster-cache"]));
+      if (!first) writer.settings.getState().setLanguage("ja");
+    });
+    expect(stored("bitcaster-wallet").mnemonic === SEED_1).toBe(true);
+    expect(stored("bitcaster-settings").nsecSecret === OLD_KEY).toBe(true);
+    expect(stored("bitcaster-settings").language).toBe("ja");
+    expect(cache()).toEqual({
+      mintConnectionStatuses: { [mint]: "failed" },
+      nostrProfile: profile,
+      nostrProfileFetchStatus: "found",
+    });
+  });
+
+  it("commits both secrets when cache storage fails", async () => {
+    const tab = await openTab();
+    const lock = await import("../secretWriterLock");
+    const save = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      if (key === "bitcaster-cache") throw new DOMException("full", "QuotaExceededError");
+      save.call(this, key, value);
+    });
+    await lock.withSecretWriterLock(async () => {
+      tab.identity.commitRestoredNostrKey(OLD_KEY, profile.pubkey);
+      tab.settings.getState().setProfile(profile, "found");
+      tab.wallet.getState().generateMnemonic({ setupComplete: true, passkeyMnemonic: SEED_1 });
+    });
+    expect(stored("bitcaster-settings").nsecSecret === OLD_KEY).toBe(true);
+    expect(stored("bitcaster-wallet").mnemonic === SEED_1).toBe(true);
+    expect(tab.settings.getState().nostrProfile).toEqual(profile);
+  });
+
   it("a store write in a stale tab keeps the seed that another tab created", async () => {
     const first = await openTab();
     const stale = await openTab();
@@ -312,13 +426,12 @@ describe("two tabs that write secrets", () => {
     expect(typeof created).toBe("string");
     const loaded = until(stale.wallet, (state) => state.mnemonic === created);
 
-    // Any write of the store, for example a mint status.
-    stale.wallet.setState({ mintConnectionStatuses: { "https://mint.example": "connected" } });
+    stale.wallet.setState({ mints: [{ url: mint }] });
 
     expect(stored("bitcaster-wallet")).toMatchObject({
       mnemonic: created,
       walletBackupState: "needs_backup",
-      mintConnectionStatuses: { "https://mint.example": "connected" },
+      mints: [{ url: mint }],
     });
     await loaded;
     await first.wallet.getState().ensureImplicitWallet();
