@@ -125,6 +125,19 @@ function readSigner(settings: Record<string, unknown> | null): {
   throw new Error("Conflicting browser signer fields");
 }
 
+/** Read both records independently. Removal can already have cleared the signer. */
+export function readRemovalSecrets(storage: Pick<Storage, "getItem">) {
+  const wallet = storedState(storage.getItem(WALLET_STORAGE_KEY)) ?? { mnemonic: "" };
+  const { mnemonic, pairedPubkey } = wallet;
+  if (typeof mnemonic !== "string" || (pairedPubkey != null && typeof pairedPubkey !== "string"))
+    throw new Error("Unreadable browser wallet");
+  return {
+    mnemonic,
+    pairedPubkey,
+    ...readSigner(storedState(storage.getItem("bitcaster-settings"))),
+  };
+}
+
 function unusedGeneratedSeed(wallet: Record<string, unknown>, usage?: BrowserSeedUsage): boolean {
   // Release 8 can erase the snapshot history. Never apply hydration defaults here.
   return (

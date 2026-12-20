@@ -114,10 +114,7 @@ export const useHeldPositionCloseMarkerStore = create<HeldPositionCloseMarkerSta
     }),
     {
       name: "bitcaster-held-position-close-markers",
-      merge: (persisted, current) =>
-        persisted === undefined
-          ? current
-          : { ...current, markers: readPersistedMarkers(persisted) },
+      merge: (persisted, current) => ({ ...current, markers: readPersistedMarkers(persisted) }),
     },
   ),
 );

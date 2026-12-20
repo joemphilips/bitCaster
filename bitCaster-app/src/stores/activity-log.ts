@@ -150,8 +150,7 @@ export const useActivityLogStore = create<ActivityLogState>()(
         const stored = persistedState as { items?: unknown } | undefined;
         return {
           ...currentState,
-          items:
-            stored?.items === undefined ? currentState.items : decodeActivityItems(stored.items),
+          items: stored?.items === undefined ? [] : decodeActivityItems(stored.items),
         };
       },
     },

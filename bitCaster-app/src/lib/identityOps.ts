@@ -1,6 +1,14 @@
 import { storedTradeNotesEnabled, useSettingsStore } from "@/stores/settings";
 import * as bip39 from "./bip39";
-import { readBrowserAccountState } from "./browserAccountState";
+import { deriveDurableCustodyScopeId } from "@bitcaster/client-sdk/durableCustody";
+import { useToastStore } from "@/stores/toast";
+import {
+  ACCOUNT_REMOVAL_KEY,
+  type AccountRemovalMarker,
+  readRemovalSecrets,
+  readBrowserAccountState,
+  validPublicKey,
+} from "./browserAccountState";
 import {
   commitBrowserAccount,
   reloadStoredSeed,
@@ -52,7 +60,7 @@ import {
   browserWalletIdFromMnemonic,
   setActiveBrowserWalletProfile,
 } from "./browserWalletProfile";
-import { db } from "@/stores/proof-db";
+import { db, BitcasterDB } from "@/stores/proof-db";
 import { useActivityLogStore } from "@/stores/activity-log";
 import { useNotificationsStore } from "@/stores/notifications";
 import { useHeldPositionCloseMarkerStore } from "./heldPositionCloseNotifications";
@@ -66,11 +74,15 @@ import {
 import { dropPasskeyBackup, readPasskeyRecord } from "./browserPasskeyRecord";
 import {
   SecretWriterLockError,
+  SecretWriterLockBusyError,
+  SecretStorageUnavailableError,
+  SECRET_WRITER_LOCK_WAIT_MS,
   guardStoredSecrets,
   holdsSecretWriterLock,
   loadStoredSecrets,
   secretsChangedMessage,
   syncStoredSecrets,
+  timeoutSignal,
   withSecretWriterLock,
 } from "./secretWriterLock";
 import { createAuthenticatedBrowserEngineClient } from "./markets";
@@ -220,9 +232,12 @@ export interface RemovalWarning {
   commands: string[];
 }
 
-function clearWalletNotifications() {
-  useNotificationsStore.getState().clearAccountNotices();
-  clearWalletHistory();
+// A receiving tab must never write its stale history back over a new account.
+function reloadWalletViews() {
+  void usePendingTradesStore.persist.rehydrate();
+  void useHeldPositionCloseMarkerStore.persist.rehydrate();
+  void useActivityLogStore.persist.rehydrate();
+  void useNotificationsStore.persist.rehydrate();
 }
 
 function clearWalletHistory() {
@@ -236,6 +251,95 @@ function clearWalletHistory() {
   useHeldPositionCloseMarkerStore.persist.clearStorage();
   useActivityLogStore.persist.clearStorage();
   useNotificationsStore.persist.clearStorage();
+}
+
+async function finishRemoval(marker: AccountRemovalMarker, scope: string | null) {
+  useNotificationsStore.getState().clearAccountNotices();
+  disconnectNostrSigner();
+  clearIdentity();
+  useSettingsStore.setState({
+    signerBackupDialogShownPubkey: null,
+    walletRestoreNoticeDismissed: false,
+  });
+  if (scope) {
+    setActiveBrowserWalletProfile("");
+    await deleteSeedRestoreDatabase(scope);
+    const name = browserWalletDatabaseName(scope);
+    const target = db.name === name ? db : new BitcasterDB(name);
+    target.close();
+    await target.delete();
+  }
+  usePendingTradesStore.persist.clearStorage();
+  clearWalletHistory();
+  dropPasskeyBackup();
+  useWalletStore.setState({ ...useWalletStore.getInitialState(), removed: true });
+  localStorage.removeItem("bitcaster-order-failures");
+  announceAccountRemoval(marker);
+  localStorage.removeItem(ACCOUNT_REMOVAL_KEY);
+}
+
+/** Block app startup until the guarded deletion has finished. */
+export async function resumeAccountRemoval(): Promise<boolean> {
+  if (readBrowserAccountState(localStorage).kind !== "interrupted-removal") return true;
+  try {
+    await withSecretWriterLock(async () => {
+      const state = readBrowserAccountState(localStorage);
+      if (state.kind !== "interrupted-removal") return;
+      const { marker } = state;
+      if (!marker) throw new SecretStorageUnavailableError();
+      const { mnemonic, pairedPubkey, nsecSecret } = readRemovalSecrets(localStorage);
+      if (
+        (mnemonic && browserWalletIdFromMnemonic(mnemonic) !== marker.walletId) ||
+        (pairedPubkey != null && pairedPubkey !== marker.publicKey) ||
+        (nsecSecret !== null && nsecIdentity(nsecSecret).publicKey !== marker.publicKey)
+      ) {
+        localStorage.removeItem(ACCOUNT_REMOVAL_KEY);
+        return;
+      }
+      const scope = marker.walletId
+        ? deriveDurableCustodyScopeId({ scopeKind: "wallet", walletId: marker.walletId })
+        : null;
+      // The guards passed before the marker. A fresh page has no signer, and the Push
+      // record went before the marker, so only the local subscription remains.
+      const resume = async () => {
+        await revokePushRegistration(null);
+        await finishRemoval(marker, scope);
+      };
+      if (!scope) return resume();
+      // Another tab can hold the wallet for a payment. Do not wait for it without a bound.
+      const wait = timeoutSignal(SECRET_WRITER_LOCK_WAIT_MS, "The wallet lock wait timed out.");
+      let granted = false;
+      try {
+        await withWalletProfileLock(
+          scope,
+          () => {
+            granted = true;
+            return resume();
+          },
+          undefined,
+          wait.signal,
+        );
+      } catch (error) {
+        if (!granted && wait.signal.aborted) throw new SecretWriterLockBusyError();
+        throw error;
+      } finally {
+        wait.stop();
+      }
+    });
+    // Another tab may have finished or installed a different account while we waited.
+    await useSettingsStore.persist.rehydrate();
+    await useWalletStore.persist.rehydrate();
+    return true;
+  } catch (error) {
+    useToastStore.getState().addToast({
+      type: "error",
+      message:
+        error instanceof SecretWriterLockError
+          ? error.message
+          : i18n.t("auth.secretStorageUnavailable"),
+    });
+    return false;
+  }
 }
 
 /** Bind consent to the account shown when the user opened the dialog. */
@@ -295,25 +399,18 @@ export function prepareAccountRemoval(signal?: AbortSignal) {
         await revokeBrowserPushRegistration(async () => {
           if (await ordersCanMoveFunds()) throw unfinished();
         });
-        useNotificationsStore.getState().clearAccountNotices();
-        disconnectNostrSigner();
-        clearIdentity();
-        useSettingsStore.setState({
-          signerBackupDialogShownPubkey: null,
-          walletRestoreNoticeDismissed: false,
-        });
-        if (scope) {
-          setActiveBrowserWalletProfile("");
-          await deleteSeedRestoreDatabase(scope);
-          db.close();
-          await db.delete();
+        const publicKey = paired ?? device.nostrPublicKey;
+        // An invalid key would make the marker unreadable, and the resume would stop for good.
+        const marker = {
+          walletId: wallet?.walletId ?? null,
+          publicKey: validPublicKey(publicKey) ? publicKey : null,
+        };
+        try {
+          localStorage.setItem(ACCOUNT_REMOVAL_KEY, JSON.stringify(marker));
+        } catch {
+          throw new SecretStorageUnavailableError();
         }
-        usePendingTradesStore.persist.clearStorage();
-        clearWalletHistory();
-        dropPasskeyBackup();
-        useWalletStore.setState({ ...useWalletStore.getInitialState(), removed: true });
-        localStorage.removeItem("bitcaster-order-failures");
-        announceAccountRemoval();
+        await finishRemoval(marker, scope);
         return null;
       };
       if (!scope) return commit();
@@ -400,10 +497,19 @@ export function guardStoredNostrIdentity(): void {
     if (wallet.pairedPubkey && wallet.pairedPubkey !== previous.pairedPubkey)
       disconnectIncompatibleSigner(wallet.pairedPubkey);
   });
-  useWalletStore.persist?.onFinishHydration((wallet) => {
-    if (wallet.removed) clearWalletNotifications();
+  // A storage event can load the next wallet before the removal message arrives.
+  useWalletStore.persist?.onFinishHydration(reloadWalletViews);
+  onAccountRemoval(async ({ walletId, publicKey }) => {
+    const shown = passkeyDeviceSecrets(passkeyShownSecrets());
+    const key = useWalletStore.getState().pairedPubkey ?? shown.nostrPublicKey;
+    await reloadStoredSeed();
+    await reloadStoredIdentity();
+    if (
+      (walletId === shown.walletId && publicKey === key) ||
+      publicKey === useNotificationsStore.getState().accountNotices?.subject
+    )
+      reloadWalletViews();
   });
-  onAccountRemoval(clearWalletNotifications);
   guardStoredSecrets(useSettingsStore, {
     secretsOf: nostrIdentitySecrets,
     fields: [

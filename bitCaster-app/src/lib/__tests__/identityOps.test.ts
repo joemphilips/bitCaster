@@ -6,7 +6,6 @@ import {
   storeBrowserAccount,
   storedState,
   storeState,
-  until,
 } from "@/test/secretWriterTabs";
 import { PASSKEY_RECORD_STORAGE_KEY } from "../browserPasskeyRecord";
 import { SEED_2 } from "@/test/passkeyRestoreFixture";
@@ -20,6 +19,10 @@ vi.mock("nostr-tools", async (original) => {
   const tools = await original<typeof import("nostr-tools")>();
   return { ...tools, generateSecretKey: vi.fn(tools.generateSecretKey) };
 });
+vi.mock("../accountRemovalBroadcast", () => ({
+  onAccountRemoval: vi.fn(),
+  announceAccountRemoval: vi.fn(),
+}));
 vi.mock("../kormir", () => ({ setPendingKormirNsec: mocks.invalidateOracle }));
 vi.mock("@nostr-dev-kit/ndk-wallet", () => ({ NDKNWCWallet: class {} }));
 vi.mock("../browserNostrProfile", () => ({
@@ -680,6 +683,7 @@ describe("identity lifecycle with real NDK and settings", () => {
     const { usePendingTradesStore: orders } = await import("@/stores/pendingTrades");
     orders.setState({ byOrderId: { applied: { orderId: "applied" } as never } });
     localStorage.removeItem("bitcaster-pending-trades");
+    localStorage.removeItem("bitcaster-held-position-close-markers");
     await wallet.persist.rehydrate();
     expect(markers.getState().markers).toEqual({});
     expect(localStorage.getItem("bitcaster-held-position-close-markers")).toBeNull();
@@ -699,10 +703,8 @@ describe("identity lifecycle with real NDK and settings", () => {
     orders.setState({ byOrderId: { old: { orderId: "old" } as never } });
     const newer = JSON.stringify({ state: { byOrderId: { new: { orderId: "new" } } }, version: 0 });
     localStorage.setItem("bitcaster-pending-trades", newer);
-    const otherTab = new BroadcastChannel("bitcaster-account");
-    otherTab.postMessage("account-removed");
-    await until(orders, (state) => !("old" in state.byOrderId));
-    otherTab.close();
+    const { onAccountRemoval } = await import("../accountRemovalBroadcast");
+    await vi.mocked(onAccountRemoval).mock.lastCall![0]({ walletId: null, publicKey: null });
     expect(localStorage.getItem("bitcaster-pending-trades")).toBe(newer);
     expect(orders.getState().byOrderId).toEqual({ new: { orderId: "new" } });
   });

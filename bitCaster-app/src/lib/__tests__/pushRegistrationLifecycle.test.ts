@@ -7,6 +7,9 @@ import { renderHook } from "@testing-library/react";
 import { installTestLockManager } from "@/test/webLocks";
 import { openSecretWriterTab, publicKeyOf, storedState, until } from "@/test/secretWriterTabs";
 import { installFakePushManager, pushKey } from "@/test/fakePushManager";
+import { registerEmptyIndex, storeBrowserAccount, storeState } from "@/test/secretWriterTabs";
+import { ACCOUNT_REMOVAL_KEY as marker, readBrowserAccountState } from "../browserAccountState";
+import { SEED_2 } from "@/test/passkeyRestoreFixture";
 import type { Notification } from "@/stores/notifications";
 
 // ADR-059 decision 4: logout ends the push registration of this browser.
@@ -21,6 +24,7 @@ vi.mock("../browserWalletStoragePersistence", () => ({
 }));
 
 const NSEC = nip19.nsecEncode(hexToBytes("11".repeat(32)));
+const OTHER = publicKeyOf(nip19.nsecEncode(hexToBytes("22".repeat(32))));
 const ACCOUNT = publicKeyOf(NSEC);
 const R1 = "00000000-0000-4000-8000-000000000001";
 const R2 = "00000000-0000-4000-8000-000000000002";
@@ -151,12 +155,29 @@ it("logout ends the registration with the account signer and unsubscribes the br
   expect(await tab.push.enablePushNotifications(tab.account())).toBe("registered");
   requests = [];
   const signer = tab.account().signer;
+  const guard = vi.fn();
+  const revoke = tab.push.revokePushRegistration;
+  vi.spyOn(tab.push, "revokePushRegistration").mockImplementationOnce((account, check) =>
+    revoke(account, async () => {
+      await check!();
+      guard();
+    }),
+  );
+  const write = vi.spyOn(Storage.prototype, "setItem");
   let cleared = false;
   const clear = tab.notices.getState().clearAccountNotices;
   vi.spyOn(tab.notices.getState(), "clearAccountNotices").mockImplementation(() => {
     expect(requests.at(-1)?.method).toBe("DELETE");
     expect(push.manager.current).toBeNull();
     expect(tab.account().signer === signer).toBe(true);
+    const index = write.mock.calls.findIndex(([name]) => name === marker);
+    expect(guard).toHaveBeenCalledTimes(2);
+    const lastGuard = guard.mock.invocationCallOrder[1];
+    expect(write.mock.invocationCallOrder[index]).toBeGreaterThan(lastGuard);
+    expect(JSON.parse(localStorage.getItem(marker)!)).toEqual({
+      walletId: null,
+      publicKey: ACCOUNT,
+    });
     cleared = true;
     clear();
   });
@@ -229,14 +250,22 @@ it("a suspended tab does not store old notifications again after it wakes", asyn
   );
   const removing = await openTab("login");
   const suspended = await openTab("stored");
+  const current = await openTab("stored");
   expect(suspended.notices.getState().items).toEqual([notice("old")]);
 
   await removeAccount(removing);
   // Another account and wallet are installed before the suspended tab reads a storage event.
   expect(await removing.identity.createGeneratedNostrIdentity()).toEqual({ ok: true });
 
+  removing.notices.getState().add(notice("current"));
+  await current.wallet.persist.rehydrate();
+  await current.identity.reloadStoredIdentity();
+  expect(current.notices.getState().items).toEqual([notice("current")]);
+  current.channel!.wake();
   // The tab wakes. It runs its queued message, then it reads the storage events.
-  suspended.channel?.wake();
+  suspended.channel!.wake();
+  await until(suspended.notices, (state) => state.items[0]?.id === "current");
+  expect(current.notices.getState().items).toEqual([notice("current")]);
   for (const key of ["bitcaster-wallet", "bitcaster-settings"])
     window.dispatchEvent(new StorageEvent("storage", { key, storageArea: localStorage }));
   const seed = storedState("bitcaster-wallet").mnemonic;
@@ -246,7 +275,174 @@ it("a suspended tab does not store old notifications again after it wakes", asyn
   suspended.notices.getState().add(notice("new"));
 
   const stored = JSON.parse(localStorage.getItem("bitcaster-notifications") ?? "{}");
-  expect(stored.state.items).toEqual([notice("new")]);
+  expect(stored.state.items).toEqual([notice("new"), notice("current")]);
+});
+
+it("marker quota failure preserves the account and reports a safe error", async () => {
+  storeBrowserAccount({});
+  const tab = await openTab("stored");
+  await registerEmptyIndex();
+  const before = tab.wallet.getState().mnemonic;
+  const write = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+    if (key === marker) throw new Error("sensitive detail");
+    write.call(this, key, value);
+  });
+  await expect(removeAccount(tab)).rejects.toThrow(
+    (await import("@/i18n")).default.t("auth.secretStorageUnavailable"),
+  );
+  expect(localStorage.getItem(marker)).toBeNull();
+  expect(storedState("bitcaster-wallet").mnemonic === before).toBe(true);
+  expect(storedState("bitcaster-settings").nsecSecret === NSEC).toBe(true);
+});
+
+const steps = [
+  "notifications",
+  "settings",
+  "settings-2",
+  "restore-db",
+  "wallet-db",
+  "pending-trades",
+  "held-position-close-markers",
+  "activity-log",
+  "notifications-2",
+  "held-position-close-markers-2",
+  "activity-log-2",
+  "notifications-3",
+  "passkey-snapshots",
+  "wallet",
+  "order-failures",
+];
+it.each(steps)("resumes on reload after deleting %s", async (step) => {
+  storeBrowserAccount({});
+  const tab = await openTab("stored");
+  await registerEmptyIndex();
+  const { db } = await import("@/stores/proof-db");
+  const { activeBrowserWalletScopeId, browserWalletIdFromMnemonic } =
+    await import("../browserWalletProfile");
+  const restore = (await import("@/stores/seed-restore-db")).seedRestoreDatabase(
+    activeBrowserWalletScopeId()!,
+  );
+  await restore.open();
+  const walletId = browserWalletIdFromMnemonic(tab.wallet.getState().mnemonic);
+  const counts = new Map<string, number>();
+  function stop(key: string) {
+    if (!localStorage.getItem(marker)) return;
+    const n = (counts.get(key) ?? 0) + 1;
+    counts.set(key, n);
+    if ((n === 1 ? key : key + "-" + n) === "bitcaster-" + step) throw new Error("stop");
+  }
+  const { setItem, removeItem } = Storage.prototype;
+  const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation((key, value) => {
+    setItem.call(localStorage, key, value);
+    stop(key);
+  });
+  const remove = vi.spyOn(Storage.prototype, "removeItem").mockImplementation((key) => {
+    if (key === "bitcaster-pending-trades") stop("bitcaster-wallet-db");
+    removeItem.call(localStorage, key);
+    stop(key);
+  });
+  if (step === "restore-db")
+    vi.spyOn(db, "close").mockImplementationOnce(() => stop("bitcaster-restore-db"));
+  await expect(removeAccount(tab)).rejects.toThrow();
+  expect(JSON.parse(localStorage.getItem(marker)!)).toEqual({ walletId, publicKey: ACCOUNT });
+  db.close();
+  restore.close();
+  if (step === "notifications") {
+    counts.clear();
+    const failed = await openSecretWriterTab();
+    expect(await failed.identity.resumeAccountRemoval()).toBe(false);
+    const { useToastStore } = await import("@/stores/toast");
+    expect(useToastStore.getState().toasts[0].type).toBe("error");
+    expect(localStorage.getItem(marker)).not.toBeNull();
+  }
+  set.mockRestore();
+  remove.mockRestore();
+  const next = await openSecretWriterTab();
+  expect(await next.identity.resumeAccountRemoval()).toBe(true);
+  expect(readBrowserAccountState(localStorage)).toEqual({ kind: "visitor" });
+  for (const name of [db.name, restore.name])
+    expect(await indexedDB.databases()).not.toContainEqual(expect.objectContaining({ name }));
+});
+
+it.each(["seed", "pair", "key", "unreadable"])("preserves other secrets (%s)", async (change) => {
+  storeBrowserAccount({});
+  const { browserWalletIdFromMnemonic } = await import("../browserWalletProfile");
+  const walletId = browserWalletIdFromMnemonic(storedState("bitcaster-wallet").mnemonic as string);
+  const raw = change === "unreadable" ? "{" : JSON.stringify({ walletId, publicKey: ACCOUNT });
+  localStorage.setItem(marker, raw);
+  if (change === "seed") storeState("bitcaster-wallet", { mnemonic: SEED_2 });
+  if (change === "pair") storeState("bitcaster-wallet", { pairedPubkey: OTHER });
+  if (change === "key") storeState("bitcaster-settings", { nsecSecret: "22".repeat(32) });
+  const tab = await openSecretWriterTab();
+  const before = ["bitcaster-settings", "bitcaster-wallet"].map((k) => localStorage.getItem(k));
+  const deleted = vi.spyOn(indexedDB, "deleteDatabase");
+  expect(await tab.identity.resumeAccountRemoval()).toBe(change !== "unreadable");
+  expect(localStorage.getItem(marker)).toBe(change === "unreadable" ? raw : null);
+  expect(deleted).not.toHaveBeenCalled();
+  expect(localStorage.getItem("bitcaster-settings") === before[0]).toBe(true);
+  expect(localStorage.getItem("bitcaster-wallet") === before[1]).toBe(true);
+});
+
+it("a resume that waits too long for the wallet keeps the marker and the account", async () => {
+  storeBrowserAccount({});
+  const { browserWalletIdFromMnemonic } = await import("../browserWalletProfile");
+  const { deriveDurableCustodyScopeId } = await import("@bitcaster/client-sdk/durableCustody");
+  const walletId = browserWalletIdFromMnemonic(storedState("bitcaster-wallet").mnemonic as string)!;
+  const raw = JSON.stringify({ walletId, publicKey: ACCOUNT });
+  localStorage.setItem(marker, raw);
+  const before = localStorage.getItem("bitcaster-wallet");
+  const name = `bitcaster:wallet-profile:${deriveDurableCustodyScopeId({ scopeKind: "wallet", walletId })}`;
+  // Another tab holds the wallet for a payment. The test stops the wait in place of its timer.
+  let release!: () => void;
+  const payment = locks.manager.request(name, () => new Promise<void>((r) => (release = r)));
+  const wait = new AbortController();
+  vi.spyOn(AbortSignal, "timeout")
+    .mockReturnValueOnce(new AbortController().signal)
+    .mockReturnValueOnce(wait.signal);
+  try {
+    const tab = await openSecretWriterTab();
+    const requested = locks.manager.nextRequest(name);
+    const resume = tab.identity.resumeAccountRemoval();
+    await requested;
+    wait.abort(new DOMException("The operation timed out.", "TimeoutError"));
+    expect(await resume).toBe(false);
+    const { useToastStore } = await import("@/stores/toast");
+    const i18n = (await import("@/i18n")).default;
+    expect(useToastStore.getState().toasts[0].message).toBe(i18n.t("auth.secretLockBusy"));
+  } finally {
+    release();
+    await payment;
+  }
+  expect(localStorage.getItem(marker)).toBe(raw);
+  expect(localStorage.getItem("bitcaster-wallet") === before).toBe(true);
+});
+
+it("resumes the local Push cleanup without an engine request", async () => {
+  const tab = await openTab("login");
+  await tab.push.enablePushNotifications(tab.account());
+  localStorage.setItem(marker, JSON.stringify({ walletId: null, publicKey: ACCOUNT }));
+  requests = [];
+  expect(await (await openSecretWriterTab()).identity.resumeAccountRemoval()).toBe(true);
+  expect(requests).toEqual([]);
+  expect(push.manager.current).toBeNull();
+});
+
+it.each(["changed", "unavailable"])("keeps Push when the extension is %s", async (loss) => {
+  const tab = await openTab("login");
+  await tab.push.enablePushNotifications(tab.account());
+  const subscription = push.manager.current;
+  storeBrowserAccount({ mode: "nip07" });
+  vi.stubGlobal(
+    "nostr",
+    loss === "changed" ? { getPublicKey: async () => "22".repeat(32) } : undefined,
+  );
+  requests = [];
+  const next = await openTab("stored");
+  expect(next.settings.getState().signerConnectionStatus).toBe("disconnected");
+  expect(next.push.pushNotificationsOn(ACCOUNT)).toBe(true);
+  expect(push.manager.current).toBe(subscription);
+  expect(requests).toEqual([]);
 });
 
 /** Run the check of the hook in `tab`, as at a start of the app. */
@@ -287,6 +483,7 @@ it("preserves delivery if an order appears while the engine ends the registratio
   await expect(removeAccount(tab)).rejects.toThrow(
     (await import("@/i18n")).default.t("auth.unfinished"),
   );
+  expect(localStorage.getItem(marker)).toBeNull();
   expect(push.manager.current).toBe(subscription);
   expect(tab.push.pushNotificationsOn(ACCOUNT)).toBe(true);
   expect(requests.at(-1)?.method).toBe("POST");
