@@ -789,6 +789,23 @@ it.each(["create", "nostr", "wallet", "phrase", "identity", "lost"])(
   },
 );
 
+it("reconnects with an encrypted key only for the paired account and correct passphrase", async () => {
+  await setDevice({ pairedPubkey: PUBLIC_KEY });
+  const before = JSON.stringify(localStorage);
+  const { onLoggedIn } = renderModal();
+  expect(screen.getByPlaceholderText("nsec1... or ncryptsec1...")).toBeVisible();
+  const encrypted = encryptNip49(nip19.decode(NSEC).data as Uint8Array, "right", 1);
+  submit(encrypted, "wrong");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Invalid secret key or passphrase.");
+  submit(encryptNip49(nip19.decode(OTHER_NSEC).data as Uint8Array, "right", 1), "right");
+  expect(await screen.findByRole("alert")).toHaveTextContent("This wallet is paired with");
+  expect(onLoggedIn).not.toHaveBeenCalled();
+  expect(before === JSON.stringify(localStorage)).toBe(true);
+  submit(encrypted, "right");
+  await waitFor(() => expect(onLoggedIn).toHaveBeenCalledOnce());
+  expectPair(PUBLIC_KEY, SEED_1);
+});
+
 it.each(["extension", "nsec"])("reconnects only P via %s", async (method) => {
   await setDevice({ pairedPubkey: PUBLIC_KEY });
   let key = OTHER_PUBLIC_KEY;

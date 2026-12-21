@@ -285,7 +285,6 @@ export function LoginModal({
                   done={done}
                   setClosable={setClosable}
                   replace={replace}
-                  reconnect={reconnect}
                   localOnly={creator && reconnect}
                   initialKey={key?.nsec}
                   initialPhrase={phrase?.phrase}

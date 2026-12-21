@@ -666,7 +666,7 @@ async function recover(metadata: Metadata): Promise<void> {
     'init',
     '--wallet-seed-hex-file',
     seedFile,
-    '--nostr-secret-key-hex-file',
+    '--nostr-secret-key-file',
     join(inputDirectory, 'nostr-secret-key.hex'),
   ])
   await assertFreshProfile()

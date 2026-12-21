@@ -162,7 +162,7 @@ CLI は確認しません。終了コード 3 で停止し、エラーは URL �
 既存のウォレットに上書きせず、新しいディレクトリにインポートしてください。
 
 ```bash
-bitcaster-cli --datadir ./wallet-new daemon init --wallet-seed-hex-file ./wallet-seed.hex --nostr-secret-key-hex-file ./nostr-secret-key.hex
+bitcaster-cli --datadir ./wallet-new daemon init --wallet-seed-hex-file ./wallet-seed.hex --nostr-secret-key-file ./nostr-secret-key.txt
 bitcaster-cli --datadir ./wallet-new signer show
 bitcaster-cli --datadir ./wallet-old signer show
 ```

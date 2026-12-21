@@ -19,6 +19,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
+import { encrypt } from 'nostr-tools/nip49'
 import { reserveAndConstructDurableSeedDerivedOutputs } from '@bitcaster-market/client-sdk/durableSeedDerivedOutputs'
 import { seedRecoveryMnemonicBytes } from '@bitcaster-market/client-sdk/seedRecoveryMnemonic'
 import { importedSeedRestoreHint } from '../src/allConditionsSeedRecovery.ts'
@@ -198,7 +199,7 @@ test('init rejects unsafe and oversized secret files', async () => {
             'init',
             '--wallet-seed-hex-file',
             source.walletSeedFile,
-            '--nostr-secret-key-hex-file',
+            '--nostr-secret-key-file',
             source.nostrSecretKeyFile,
           ]),
         /must not be accessible by group or other users/,
@@ -211,7 +212,7 @@ test('init rejects unsafe and oversized secret files', async () => {
             'init',
             '--wallet-seed-hex-file',
             source.walletSeedFile,
-            '--nostr-secret-key-hex-file',
+            '--nostr-secret-key-file',
             source.nostrSecretKeyFile,
           ]),
         /exceeds 256 bytes/,
@@ -219,6 +220,42 @@ test('init rejects unsafe and oversized secret files', async () => {
     } finally {
       await rm(source.directory, { recursive: true, force: true })
     }
+  })
+})
+
+test('init checks Nostr key and passphrase files before creating the profile', async () => {
+  if (process.platform === 'win32') return
+  await withFreshHome(async (home) => {
+    const seed = await writePhraseFile(`${home}-seed`, walletSeedHex)
+    const key = `${home}-key`
+    const args = ['init', '--wallet-seed-hex-file', seed, '--nostr-secret-key-file', key]
+    async function refuses(error: RegExp) {
+      await assert.rejects(runMain(home, args), error)
+      await assert.rejects(stat(home), { code: 'ENOENT' })
+    }
+    await symlink(seed, key)
+    await refuses(/ELOOP/)
+    await rm(key)
+    await execFileAsync('mkfifo', ['-m', '600', key])
+    await refuses(/--nostr-secret-key-file must name a regular file/)
+    await rm(key)
+
+    const passphrase = '鍵'.repeat(100)
+    await writePhraseFile(key, encrypt(Buffer.from(nostrSecretKeyHex, 'hex'), passphrase, 1))
+    const path = await writePhraseFile(`${home}-pass`, passphrase, 0o644)
+    args.push('--nostr-secret-key-passphrase-file', path)
+    await refuses(/--nostr-secret-key-passphrase-file must not be accessible/)
+    await writePhraseFile(path, 'a'.repeat(1025))
+    await refuses(/--nostr-secret-key-passphrase-file exceeds 1024 bytes/)
+    for (const empty of ['', '\n', '\r\n']) {
+      await writeFile(path, empty)
+      await refuses(/--nostr-secret-key-passphrase-file is empty/)
+    }
+    await writeFile(path, passphrase)
+    await runMain(home, args)
+    await withDaemonHome(home, async () => {
+      assert.ok((await readSecrets())?.nostrSecretKeyHex === nostrSecretKeyHex)
+    })
   })
 })
 
@@ -375,8 +412,8 @@ test('init refuses a repeated or second wallet seed source before it reads or wr
       /init accepts only one of --wallet-seed-hex-file, --recovery-phrase-file or --new-recovery-phrase-file/,
     )
     await assert.rejects(
-      () => runMain(home, ['init', '--nostr-secret-key-hex-file', '/missing']),
-      /--nostr-secret-key-hex-file needs a wallet seed source/,
+      () => runMain(home, ['init', '--nostr-secret-key-file', '/missing']),
+      /--nostr-secret-key-file needs a wallet seed source/,
     )
     await assert.rejects(stat(unused), { code: 'ENOENT' })
     await assert.rejects(stat(home), { code: 'ENOENT' })
@@ -634,7 +671,7 @@ async function runDaemonInit(
       'init',
       '--wallet-seed-hex-file',
       source.walletSeedFile,
-      '--nostr-secret-key-hex-file',
+      '--nostr-secret-key-file',
       source.nostrSecretKeyFile,
     ]
     return await runMain(home, args, extraEnv)

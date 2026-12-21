@@ -310,7 +310,16 @@ export function registerDaemonCommand(
         .argParser(singleUse)
         .conflicts(['walletSeedHexFile']),
     )
-    .option('--nostr-secret-key-hex-file <path>', 'File containing Nostr secret key hex', singleUse)
+    .option(
+      '--nostr-secret-key-file <path>',
+      'Owner-only Nostr key file (hex, nsec1 or ncryptsec1). Requires a wallet seed source.',
+      singleUse,
+    )
+    .option(
+      '--nostr-secret-key-passphrase-file <path>',
+      'Owner-only passphrase file. Required for ncryptsec1 and refused otherwise.',
+      singleUse,
+    )
     .addHelpText(
       'after',
       '\nExamples:\n  bitcaster-cli daemon init\n  bitcaster-cli daemon init --new-recovery-phrase-file ./phrase.txt\n  bitcaster-cli daemon init --recovery-phrase-file ./phrase.txt',
@@ -322,7 +331,12 @@ export function registerDaemonCommand(
       pushOption(passthrough, '--wallet-seed-hex-file', options.walletSeedHexFile)
       pushOption(passthrough, '--recovery-phrase-file', options.recoveryPhraseFile)
       pushOption(passthrough, '--new-recovery-phrase-file', options.newRecoveryPhraseFile)
-      pushOption(passthrough, '--nostr-secret-key-hex-file', options.nostrSecretKeyHexFile)
+      pushOption(passthrough, '--nostr-secret-key-file', options.nostrSecretKeyFile)
+      pushOption(
+        passthrough,
+        '--nostr-secret-key-passphrase-file',
+        options.nostrSecretKeyPassphraseFile,
+      )
       await runDaemonCommand(passthrough)
       process.stdout.write(`Config: ${configFilePath()}\n`)
     })
@@ -332,7 +346,8 @@ interface DaemonInitOptions {
   walletSeedHexFile?: string
   recoveryPhraseFile?: string
   newRecoveryPhraseFile?: string
-  nostrSecretKeyHexFile?: string
+  nostrSecretKeyFile?: string
+  nostrSecretKeyPassphraseFile?: string
 }
 
 /** Refuse a repeated file option, so that a second file never silently replaces the first. */

@@ -101,7 +101,7 @@ If either has no written copy or verified passkey backup, the app requires **Log
 After the [recovery checks](/technical/reference/wallet-recovery/#log-out), logout deletes the local key, seed phrase, paired public key and local wallet data.
 To use the wallet again in this browser, restore it with the phrase or a passkey.
 If the extension selects another key, the app disconnects the signer and keeps the wallet.
-**Reconnect** accepts only the key paired with this wallet. Use the extension or enter the matching `nsec`.
+**Reconnect** accepts only the key paired with this wallet. Use the extension or enter the matching `nsec`, or its `ncryptsec` with the passphrase.
 
 With a browser extension, you can trade and chat, but you cannot create
 markets yet. Market creation needs a Nostr private key in this browser,

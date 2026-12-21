@@ -12,6 +12,8 @@ import {
   readBootstrappedProfileSecrets,
 } from '../../bitcaster-daemon/src/profileBootstrap.ts'
 import test from 'node:test'
+import { nsecEncode } from 'nostr-tools/nip19'
+import { encrypt } from 'nostr-tools/nip49'
 
 test('recover-seed accepts only acknowledged owner-private seed-file input', async () => {
   const home = await mkdtemp(join(tmpdir(), 'bitcaster-cli-recovery-'))
@@ -519,6 +521,52 @@ async function recoveryCli(home: string, seedPath: string, dryRun = true) {
   ])
 }
 
+test('daemon init imports Nostr key files without printing secrets', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'cli-key-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const seed = join(root, 'seed')
+  const key = join(root, 'key')
+  const password = join(root, 'password')
+  await writeFile(seed, 'ab'.repeat(64), { mode: 0o600 })
+  const hex = '11'.repeat(32)
+  const bytes = Buffer.from(hex, 'hex')
+  const nsec = nsecEncode(bytes)
+  const right = ' test passphrase '
+  const encrypted = encrypt(bytes, right, 1)
+  const invalid = 'Private Nostr key is invalid or could not be decrypted.'
+  const pairing = '--nostr-secret-key-passphrase-file'
+  let profile = 0
+  for (const [input, pass, error] of [
+    [hex, '', ''],
+    [nsec, '', ''],
+    [encrypted, right, ''],
+    [encrypted, '', pairing],
+    [nsec, right, pairing],
+    [hex, right, pairing],
+    [encrypted, 'wrong passphrase', invalid],
+    ['nsec1invalidkey', '', invalid],
+  ] as const) {
+    const home = join(root, `profile-${++profile}`)
+    await writeFile(key, input + '\n', { mode: 0o600 })
+    const args = ['daemon', 'init', '--wallet-seed-hex-file', seed, '--nostr-secret-key-file', key]
+    if (pass) {
+      await writeFile(password, pass + '\r\n', { mode: 0o600 })
+      args.push(pairing, password)
+    }
+    const result = await runCli(home, args, {}, root)
+    for (const secret of [input, hex, nsec, pass.trim()].filter(Boolean))
+      assert.ok(!(result.stdout + result.stderr).includes(secret))
+    assert.equal(result.code === 0, !error)
+    if (error) {
+      assert.equal(JSON.parse(result.stdout).error, 'Command failed.')
+      assert.ok(result.stderr.includes(error))
+      assert.ok(!existsSync(home))
+    } else {
+      assert.ok((await readBootstrappedProfileSecrets(home)).nostrSecretKeyHex === hex)
+    }
+  }
+})
+
 test('daemon init restores a wallet seed from a recovery phrase file', async () => {
   const root = await mkdtemp(join(tmpdir(), 'bitcaster-cli-phrase-init-'))
   try {
@@ -528,7 +576,7 @@ test('daemon init restores a wallet seed from a recovery phrase file', async () 
     // A published BIP-39 vector, never a real phrase.
     await writeFile(phrasePath, `${'abandon '.repeat(11)}about\n`, { mode: 0o600 })
     await writeFile(nostrPath, '01'.padStart(64, '0'), { mode: 0o600 })
-    const args = ['--recovery-phrase-file', phrasePath, '--nostr-secret-key-hex-file', nostrPath]
+    const args = ['--recovery-phrase-file', phrasePath, '--nostr-secret-key-file', nostrPath]
     const result = await runCli(home, ['daemon', 'init', ...args], {}, root)
     assert.equal(result.code, 0, result.stderr)
     assert.match(result.stdout, /wallet recover-seed --recovery-phrase-file <path>/)

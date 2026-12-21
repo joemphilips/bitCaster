@@ -25,7 +25,7 @@ const INPUT =
 
 /** Log in with an extension or a secret key. Account creation is below the login methods. */
 export function NostrLoginStep(props: LoginStepProps) {
-  const { login, busy, onKey, reconnect, localOnly, initialKey } = props;
+  const { login, busy, onKey, localOnly, initialKey } = props;
   const { t } = useTranslation();
   const ids = useId();
   const [pending, setPending] = useState<NostrAction | null>(null);
@@ -36,7 +36,7 @@ export function NostrLoginStep(props: LoginStepProps) {
   const [showSecretKey, setShowSecretKey] = useState(false);
   const extensionAvailable = isNip07Available();
   const trimmedKey = secretKey.trim();
-  const encrypted = !reconnect && trimmedKey.startsWith("ncryptsec1");
+  const encrypted = trimmedKey.startsWith("ncryptsec1");
   const secretKeyError = failed === "secretKey";
 
   const run = async (kind: NostrAction, action: () => Promise<IdentityActionResult | null>) => {
@@ -62,7 +62,6 @@ export function NostrLoginStep(props: LoginStepProps) {
     if (!trimmedKey || (encrypted && !passphrase)) return;
     void run("secretKey", async () => {
       try {
-        if (reconnect && !trimmedKey.startsWith("nsec1")) return { ok: false };
         const { nsec, publicKeyHex } = decodePrivateNostrSignerKey(
           trimmedKey,
           encrypted ? passphrase : undefined,
@@ -172,7 +171,7 @@ export function NostrLoginStep(props: LoginStepProps) {
               if (!event.target.value.trim().startsWith("ncryptsec1")) setPassphrase("");
               if (failed === "secretKey") setFailed(null);
             }}
-            placeholder={t(reconnect ? "login.nsec" : "settings.nsecPlaceholder")}
+            placeholder={t("settings.nsecPlaceholder")}
             autoComplete="off"
             spellCheck={false}
             aria-invalid={secretKeyError}

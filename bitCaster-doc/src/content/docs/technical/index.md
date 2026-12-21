@@ -168,7 +168,7 @@ Use `--datadir` to select a native wallet profile for each command.
 Import into a fresh directory, not over an existing wallet:
 
 ```bash
-bitcaster-cli --datadir ./wallet-new daemon init --wallet-seed-hex-file ./wallet-seed.hex --nostr-secret-key-hex-file ./nostr-secret-key.hex
+bitcaster-cli --datadir ./wallet-new daemon init --wallet-seed-hex-file ./wallet-seed.hex --nostr-secret-key-file ./nostr-secret-key.txt
 bitcaster-cli --datadir ./wallet-new signer show
 bitcaster-cli --datadir ./wallet-old signer show
 ```

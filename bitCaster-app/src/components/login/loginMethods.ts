@@ -8,7 +8,6 @@ import { PasskeyLoginStep } from "./PasskeyLoginStep";
 export interface LoginStepProps {
   initialKey?: string | null;
   initialPhrase?: string;
-  reconnect: boolean;
   localOnly?: boolean;
   replace: boolean;
   onPhrase: (phrase: string) => void;

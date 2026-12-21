@@ -107,8 +107,11 @@ later.
   you cannot add a phrase later.
 
 The phrase does not contain the Nostr key, so `daemon init` creates a new Nostr key. To use a Nostr
-key that you have, also give `--nostr-secret-key-hex-file <path>`. Give each option only once. Give
-only one of `--wallet-seed-hex-file`, `--recovery-phrase-file`, and `--new-recovery-phrase-file`.
+key that you have, also give `--nostr-secret-key-file <path>`. The file holds the key as `nsec`,
+64-character hex or NIP-49 `ncryptsec`. For an `ncryptsec`, also give
+`--nostr-secret-key-passphrase-file <path>` with its passphrase. Make each file readable only by you.
+Give each option only once. Give only one of `--wallet-seed-hex-file`, `--recovery-phrase-file`, and
+`--new-recovery-phrase-file`.
 
 Before you add funds, write the new phrase on paper. Compare the paper with the file, word by word.
 Then delete the file. Then add funds:

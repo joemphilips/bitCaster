@@ -149,7 +149,6 @@
   },
   "login": {
     "createOne": "Create one",
-    "nsec": "nsec1...",
     "myKey": "Log in with my Nostr key",
     "lost": "I lost my key",
     "loss": "I understand that my first-trade fee balance and creator identity will not be restored.",

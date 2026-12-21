@@ -68,7 +68,7 @@ async function main(): Promise<void> {
     'init',
     '--wallet-seed-hex-file',
     seedFile,
-    '--nostr-secret-key-hex-file',
+    '--nostr-secret-key-file',
     join(inputDirectory, 'nostr-secret-key.hex'),
   ])
   const signer = await cli(['signer', 'show'])

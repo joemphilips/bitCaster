@@ -108,7 +108,10 @@ bitcaster-cli daemon init --new-recovery-phrase-file ./recovery-phrase.txt
 - シードのオプションを指定しない場合、`daemon init` はランダムなシードを作成します。
   このシードには復元フレーズがなく、後からフレーズを追加することもできません。
 
-フレーズには Nostr 鍵が含まれないため、`daemon init` は新しい Nostr 鍵を作成します。手持ちの Nostr 鍵を使うには、`--nostr-secret-key-hex-file <path>` も指定してください。
+フレーズには Nostr 鍵が含まれないため、`daemon init` は新しい Nostr 鍵を作成します。手持ちの Nostr 鍵を使うには、`--nostr-secret-key-file <path>` も指定してください。
+このファイルには、鍵を `nsec`、64 文字の 16 進数、または NIP-49 の `ncryptsec` で入れます。
+`ncryptsec` の場合は、パスフレーズを入れた `--nostr-secret-key-passphrase-file <path>` も指定してください。
+どちらのファイルも、自分だけが読めるようにしてください。
 各オプションは 1 回だけ指定してください。
 `--wallet-seed-hex-file`、`--recovery-phrase-file`、`--new-recovery-phrase-file` は、どれか 1 つだけを指定してください。
 

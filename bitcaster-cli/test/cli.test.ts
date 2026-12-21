@@ -940,7 +940,7 @@ test('bitcaster-cli daemon init delegates file-based setup/import to bitcaster-d
         'init',
         '--wallet-seed-hex-file',
         walletSeedFile,
-        '--nostr-secret-key-hex-file',
+        '--nostr-secret-key-file',
         nostrSecretKeyFile,
       ],
       {
