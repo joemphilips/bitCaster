@@ -27,7 +27,8 @@ import {
 import { requestTradeRetry } from "@/stores/tradeRetryRequest";
 import { useWalletStore } from "@/stores/wallet";
 import { browserWalletScopeIdFromMnemonic } from "@/lib/browserWalletProfile";
-import { fundsSentence, orderFailureReasonText } from "@/lib/orderFailureText";
+import { RefundLine } from "./TradeSteps";
+import { orderFailureReasonText } from "@/lib/orderFailureText";
 import { useCtfRangeOrderLocks } from "@/hooks/useCtfRangeOrderLocks";
 import { assertNever } from "@/lib/enumDiscipline";
 import { splitMarketId } from "@/lib/orderStatus";
@@ -52,7 +53,7 @@ const EMPTY_ITEMS: Notification[] = [];
 const NO_FAILURES: Readonly<Record<string, OrderFailureNotice>> = {};
 
 export function NotificationBell({ onNavigate, variant = "desktop" }: NotificationBellProps) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const unreadCount = useNotificationsStore(selectUnreadCount);
@@ -206,11 +207,6 @@ export function NotificationBell({ onNavigate, variant = "desktop" }: Notificati
                     const reason =
                       failure === undefined ? null : orderFailureReasonText(t, failure.reason);
                     // A pending refund of this wallet waits for the journal read.
-                    const funds =
-                      failure === undefined ||
-                      (pending && failure.scopeId === scopeId && locks === undefined)
-                        ? null
-                        : fundsSentence(t, failure.funds, { lock, locale: i18n.language });
                     return (
                       <li key={n.id}>
                         <button
@@ -227,11 +223,10 @@ export function NotificationBell({ onNavigate, variant = "desktop" }: Notificati
                                 {reason}
                               </div>
                             )}
-                            {funds !== null && (
-                              <div className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                                {funds}
-                              </div>
-                            )}
+                            {failure &&
+                              !(pending && failure.scopeId === scopeId && locks === undefined) && (
+                                <RefundLine funds={failure.funds} lock={lock} />
+                              )}
                             <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                               {formatTimeAgo(n.occurredAt)}
                             </div>

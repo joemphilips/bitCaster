@@ -56,6 +56,9 @@ it.each([
             operationId: `failed-${index}`,
             orderId: `order-${index}`,
             marketId: `condition-${index}-Yes`,
+            side: "Buy",
+            tokenSide: "Outcome",
+            failedStep: "match",
             reason: "FokCancelled",
             recordedAtMs: index,
             dismissed: false,
@@ -73,7 +76,7 @@ it.each([
     outside.textContent = "Page content";
     root = createRoot(host);
     root.render(createElement(SettlementProgress, { canReadStatus: false }));
-    await expect.poll(() => host!.querySelectorAll("li").length).toBe(3);
+    await expect.poll(() => host!.querySelectorAll("ul > li").length).toBe(3);
     await document.fonts.ready;
     await frame();
     const directory = import.meta.env.VITE_UI_REVIEW_DIR;
@@ -81,6 +84,13 @@ it.each([
       if (directory)
         await page.screenshot({ path: `${directory}/failures-${state}-${language}-${width}.png` });
     };
+    const bars = [...host.querySelectorAll("ol")].map((bar) => bar.getBoundingClientRect());
+    expect(bars).toHaveLength(3);
+    for (const bar of bars) {
+      expect(bar.left).toBe(bars[0].left);
+      expect(bar.width).toBe(width === 1280 ? 416 : width - 58);
+    }
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
     await capture("first-page");
 
     // The paging controls keep their sides on every page; a short page moves them up.
@@ -93,11 +103,11 @@ it.each([
       });
     const firstPage = places();
     await userEvent.click(paging("common.next"));
-    await expect.poll(() => host!.querySelectorAll("li").length).toBe(1);
+    await expect.poll(() => host!.querySelectorAll("ul > li").length).toBe(1);
     expect(places()).toEqual(firstPage);
     await capture("second-page");
     await userEvent.click(paging("common.previous"));
-    await expect.poll(() => host!.querySelectorAll("li").length).toBe(3);
+    await expect.poll(() => host!.querySelectorAll("ul > li").length).toBe(3);
 
     const list = host.querySelector("ul")!;
     // The dismiss control is the last child of its row.
@@ -113,7 +123,7 @@ it.each([
 
     await userEvent.hover(outside);
     await expect.poll(() => list.querySelector('li[aria-hidden="true"]')).toBeNull();
-    expect(list.querySelectorAll("li")).toHaveLength(3);
+    expect(list.querySelectorAll("ul > li")).toHaveLength(3);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
     await capture("after-leave");
   },

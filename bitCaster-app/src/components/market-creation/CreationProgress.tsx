@@ -1,3 +1,4 @@
+import { stepSegmentClass } from "@/components/shell/TradeSteps";
 import { Check } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { CreationStep } from "@/types/market-creation";
@@ -24,7 +25,7 @@ export function CreationProgress({ step }: { step: CreationStep }) {
         {steps.map((name, index) => (
           <div
             key={name}
-            className={`h-1.5 rounded ${index < current ? "bg-emerald-500" : index === current ? "bg-blue-500" : "bg-slate-300 dark:bg-slate-700"}`}
+            className={`h-1.5 rounded ${stepSegmentClass[index < current ? "done" : index === current ? "current" : "remaining"]}`}
           />
         ))}
       </div>

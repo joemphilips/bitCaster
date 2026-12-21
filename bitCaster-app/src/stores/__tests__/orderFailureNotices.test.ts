@@ -4,6 +4,7 @@ import {
   ORDER_FAILURE_NOTICES_STORAGE_KEY,
   observeOrderFailureFunds,
   orderFailureNoticeKey,
+  failedStepOf,
   showsOrderFailure,
   useOrderFailureNotices,
   type NewOrderFailureNotice,
@@ -23,6 +24,9 @@ function notice(operationId: string, overrides: Partial<NewOrderFailureNotice> =
     orderId: `order-${operationId}`,
     marketId: "condition-Alpha",
     marketTitle: null,
+    failedStep: null,
+    side: null,
+    tokenSide: null,
     reason: "OwnOutputReused" as const,
     ...overrides,
   };
@@ -77,6 +81,41 @@ afterEach(() => {
 });
 
 describe("order failure notices", () => {
+  it("hydrates legacy and current notices on first load and merges their details", async () => {
+    const key = orderFailureNoticeKey("scope-1", "legacy");
+    const legacy = {
+      scopeId: "scope-1",
+      operationId: "legacy",
+      orderId: "order",
+      marketId: "condition-Alpha",
+      marketTitle: null,
+      reason: "FokCancelled",
+      funds: "refunded",
+      dismissed: false,
+      recordedAtMs: 1,
+    };
+    const save = (data: object) =>
+      localStorage.setItem(
+        ORDER_FAILURE_NOTICES_STORAGE_KEY,
+        JSON.stringify({ version: 0, state: { notices: { [key]: data } } }),
+      );
+    save(legacy);
+    vi.resetModules();
+    const tab = (await import("../orderFailureNotices")).useOrderFailureNotices;
+    const read = () => tab.getState().notices[key]!;
+    expect(read()).toEqual({ ...legacy, failedStep: null, side: null, tokenSide: null });
+    expect(failedStepOf(read())).toBe("match");
+    expect(failedStepOf({ ...read(), reason: "Unspecified" })).toBe("settle");
+    const details = { failedStep: "match", side: "Sell", tokenSide: "Complement" };
+    save({ ...legacy, ...details });
+    await tab.persist.rehydrate();
+    expect(read()).toEqual({ ...legacy, ...details });
+    save(legacy);
+    await tab.persist.rehydrate();
+    expect(read()).toMatchObject(details);
+    expect(failedStepOf({ ...read(), reason: "Unspecified" })).toBe("match");
+  });
+
   it("keeps a recorded reason and its dismissal for each operation after a reload", async () => {
     const { record, dismiss } = useOrderFailureNotices.getState();
     record(notice("operation-1"), 10);

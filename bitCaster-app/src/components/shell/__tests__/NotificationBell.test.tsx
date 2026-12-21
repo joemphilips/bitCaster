@@ -218,13 +218,13 @@ describe("NotificationBell order failures", () => {
       "en",
       "OwnOutputReused",
       "pending",
-      [en.settlementProgress.OwnOutputReused, en.settlementProgress.fundsPending],
+      [en.settlementProgress.OwnOutputReused, "Refund pending less fees, after the order expires"],
     ],
     [
       "ja",
       "GroupOutputReused",
       "refunded",
-      [ja.settlementProgress.GroupOutputReused, ja.settlementProgress.fundsReturned],
+      [ja.settlementProgress.GroupOutputReused, ja.settlementProgress.refunded],
     ],
   ] as const)(
     "shows the recorded failure reason in the %s Failed notification, also after dismissal (%s, funds %s)",
@@ -256,8 +256,8 @@ describe("NotificationBell order failures", () => {
       expect(failed).toBeDefined();
       // Only the Failed entry of the order carries the reason.
       for (const line of lines) {
-        expect(within(failed!).getByText(line)).toBeVisible();
-        expect(screen.getAllByText(line)).toHaveLength(1);
+        expect(failed).toHaveTextContent(line);
+        expect(entries.filter((entry) => entry.textContent?.includes(line))).toHaveLength(1);
       }
     },
   );
@@ -282,7 +282,7 @@ describe("NotificationBell order failures", () => {
 
     const entry = screen.getByRole("listitem");
     expect(entry).toHaveTextContent(`Trade failed on “${TITLE}”`);
-    expect(entry).not.toHaveTextContent(/Your funds|were returned/);
+    expect(entry).not.toHaveTextContent(/Refund pending|Refunded/);
   });
 
   describe("an engine-cancelled FOK", () => {
@@ -301,7 +301,7 @@ describe("NotificationBell order failures", () => {
       unlockAtMs,
       retry,
     };
-    const lockedSats = en.settlementProgress.fundsLockedSats
+    const lockedSats = "Refund pending {{amount}} less fees, after {{time}}"
       .replace("{{amount}}", "1.025 sats")
       .replace("{{time}}", formatClockTime(unlockAtMs, Date.now(), "en"));
     const retryName = en.settlementProgress.retryTrade.replace("{{market}}", TITLE);
@@ -327,7 +327,7 @@ describe("NotificationBell order failures", () => {
       const entry = screen.getByRole("listitem");
       expect(entry).toHaveTextContent(`Trade failed on “${TITLE}”`);
       expect(within(entry).getByText(en.settlementProgress.FokCancelled)).toBeVisible();
-      expect(within(entry).getByText(lockedSats)).toBeVisible();
+      expect(entry).toHaveTextContent(lockedSats);
       expect(within(entry).getByRole("button", { name: retryName })).toBeVisible();
     });
 
@@ -363,7 +363,7 @@ describe("NotificationBell order failures", () => {
         openBell();
 
         const entry = screen.getByRole("listitem");
-        expect(within(entry).getByText(lockedSats)).toBeVisible();
+        expect(entry).toHaveTextContent(lockedSats);
         expect(within(entry).getByRole("button", { name: retryName })).toBeVisible();
       },
     );
@@ -384,7 +384,7 @@ describe("NotificationBell order failures", () => {
 
       const entry = screen.getByRole("listitem");
       expect(within(entry).getByText(en.settlementProgress.OwnOutputReused)).toBeVisible();
-      expect(within(entry).getByText(lockedSats)).toBeVisible();
+      expect(entry).toHaveTextContent(lockedSats);
       expect(within(entry).queryByRole("button", { name: retryName })).toBeNull();
     });
 
@@ -396,7 +396,7 @@ describe("NotificationBell order failures", () => {
       openBell();
 
       const entry = screen.getByRole("listitem");
-      expect(within(entry).getByText(en.settlementProgress.fundsReturned)).toBeVisible();
+      expect(within(entry).getByText(en.settlementProgress.refunded)).toBeVisible();
       expect(within(entry).queryByRole("button", { name: retryName })).toBeNull();
     });
   });

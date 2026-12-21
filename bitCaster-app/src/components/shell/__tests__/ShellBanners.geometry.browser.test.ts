@@ -6,6 +6,7 @@ import "@/index.css";
 import i18n from "@/i18n";
 import { AppShell } from "../AppShell";
 import { RecoveryIndexStatus } from "../RecoveryIndexStatus";
+import { SettlementProgress } from "../SettlementProgress";
 import { ShellBanners } from "../ShellBanners";
 
 // Notifications own unrelated external I/O. The banner is the real component.
@@ -41,7 +42,10 @@ async function renderShell(width: number) {
       children: [
         createElement(ShellBanners, {
           key: "banners",
-          children: createElement(RecoveryIndexStatus),
+          children: [
+            createElement(RecoveryIndexStatus, { key: "recovery" }),
+            createElement(SettlementProgress, { key: "trade", canReadStatus: false }),
+          ],
         }),
         createElement("p", { key: "content", "data-testid": "content" }, "Market content"),
       ],
@@ -81,6 +85,8 @@ it.each([390, 1280])("adds no gap when no banner shows at %i pixels", async (wid
   status.blocked = false;
   const { main } = await renderShell(width);
 
+  expect(document.querySelector('body > [role="status"]')).not.toBeNull();
+  expect(main.querySelector('[role="status"]')).toBeNull();
   const content = host!.querySelector('[data-testid="content"]')!;
   expect(content.getBoundingClientRect().top).toBeCloseTo(main.getBoundingClientRect().top, 0);
 });

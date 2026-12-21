@@ -98,7 +98,7 @@ the mint still processes a reserved input, the wallet waits.
 
 While an earlier sell in a market prepares its funds, the app does not start
 another sell in the same market. Wait until the earlier preparation finishes
-or ends. The **Active trade progress** list shows it.
+or ends. **Trade progress** shows the order at **Prepare**.
 
 ## If a trade is delayed
 
@@ -138,35 +138,30 @@ already paid, are available again. If the
 wallet stopped the automatic retries, the alert shows **Retry**. Select
 **Retry** to send the check one more time.
 
-The **Active trade progress** list shows operations that the wallet still needs
-to finish. It survives a reload while the wallet data remains available.
-Use **Refresh status** to check again. An unavailable status is not a failed
-trade, and it stays in this list. A confirmed settlement can still need wallet
-recovery. An operation leaves this active list when the wallet finishes its
-work. After a confirmed trade, the list shows **Trade complete.** for a few
-seconds before the trade leaves it. The list is not your completed-trade
-history.
+**Trade progress** shows the market and four steps for each trade.
+The steps are **Prepare**, **Match**, **Settle**, and **Receive**.
+The wallet restores progress after a reload if the wallet data is available.
+Use **Refresh status** to check again. **Can’t get the latest status** means
+the last check failed. The trade can still complete. **Taking longer than usual**
+means that bitCaster is checking an uncertain settlement result.
+After settlement, the wallet must still receive the shares or sats.
+The panel briefly shows **Complete** when the wallet finishes this work.
 
-When bitCaster accepts an order but its settlement does not complete, or when
-bitCaster ends the accepted order without a trade, the order leaves
-**Active trade progress**. A separate **Trade failed** panel shows the market of
-the order. bitCaster cancels an order only when it cannot fill the order within
-the total that you accepted. The panel then says **The price or the available
-shares changed after your preview, so nothing was traded.** A failure with
-another known cause starts with that cause. A failure with no known cause
-shows no reason.
+A failed trade stays in the same panel. **Failed** marks the step where the
+trade stopped. The panel shows the reason if known. bitCaster cancels an order
+only if it cannot fill the order within the total you accepted.
+The **Match** step then shows **The price or the available shares changed.**
 
-Until the refund, the panel shows the locked amount and the time when the lock
-ends. A buy locks sats, and a sell locks shares. For example: **1,250 sats are
-locked until 2:05 PM. Then they return to this wallet, less mint fees.**
-The wallet recovers the funds automatically while the app is open. After the
-refund, the panel says **Your funds, less mint fees, were returned to this
-wallet.** The failure stays after the refund
-and after a reload until you dismiss it. If the settlement completes after
-all, the failure leaves the panel. The failed-order notification in the
-notification list shows the same lines.
+A buy locks sats. A sell locks shares. The refund line shows the amount and
+the earliest refund time if known. For example, **Refund pending 1,250 sats
+less fees, after 2:05 PM**. Otherwise, it shows **Refund pending less fees,
+after the order expires**. The wallet recovers the funds while the app is open.
+After the refund, the line shows **Refunded, less fees**. The notification
+shows the same reason and refund status. The failure stays after a refund or
+reload until you dismiss it. If settlement completes, the failure disappears.
 
-Until the refund, the failure also shows **Retry**. **Retry** opens the trade
+**Retry** is available while the refund is pending if the wallet knows the lock details.
+**Retry** opens the trade
 form of the market with the same outcome, side, and shares. The form gets a new
 preview. Review it and confirm the order as usual. The wallet does not send the
 order again by itself. The locked funds cannot pay for the new order. In the
@@ -180,10 +175,10 @@ When bitCaster refuses the order request itself, the wallet alert
 A later cancellation does not hide a refusal that the wallet already received.
 The alert also shows the locked funds and the time when the lock ends, and that
 they were returned after the refund. The order does not
-show in either list. When you select **Stop waiting**, leave the market, or change the
+show in **Trade progress**. When you select **Stop waiting**, leave the market, or change the
 trade while the order waits between two attempts, that is not a failure. Until
-its refund, the order shows in **Active trade progress** as **This order ended
-without a trade.**, with the locked funds and the time when the lock ends.
+its refund, **Trade progress** shows **Ended without a trade** at **Match**
+and the refund status.
 Only its refund is still active. When the
 list shows only such orders, it does not show **Refresh status**. If you stop while the wallet is sending an attempt, the result is
 uncertain, and the order can still fill. The wallet then reads the status of
@@ -206,8 +201,8 @@ Portfolio Funds tab then update. You do not need to reload the page. If the
 result is not ready yet, the wallet checks again after short delays, then at
 a longer interval.
 
-Wallet preparation is separate from order acceptance. The progress list shows
-which stage is confirmed. A prepared payment does not prove that the engine
+Wallet preparation is separate from order acceptance. **Trade progress** shows
+the current step. A prepared payment does not prove that the engine
 accepted an order. A rejected order can still need funds recovery. An accepted
 order is not a completed trade until settlement is confirmed.
 

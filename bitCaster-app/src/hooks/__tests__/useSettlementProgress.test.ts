@@ -5,7 +5,11 @@ import type {
   SettlementGroupStatus,
   SettlementGroupSummary,
 } from "@bitcaster/client-sdk/engineClient";
-import { SETTLEMENT_COMPLETION_NOTICE_MS, useSettlementProgress } from "../useSettlementProgress";
+import {
+  settlementEntryDisplay,
+  SETTLEMENT_COMPLETION_NOTICE_MS,
+  useSettlementProgress,
+} from "../useSettlementProgress";
 import { publishSettlementProgressHint } from "@/lib/settlementProgressHints";
 import {
   useOrderSettlementObservations,
@@ -28,6 +32,8 @@ vi.mock("@/stores/ctf-range-order-db", () => ({ readCtfRangePreparation: mocks.r
 const scope = { scopeId: "scope-1", walletId: "a".repeat(64), signerRevision: 1 };
 const entries = [
   {
+    side: "Buy" as const,
+    tokenSide: "Complement" as const,
     operationId: "operation-1",
     orderId: "order-1",
     lifecycleState: "order-submitted" as const,
@@ -423,6 +429,33 @@ describe("read-only settlement progress", () => {
     expect(useOrderFailureNotices.getState().notices).toEqual({});
   });
 
+  it("fills in the trade details of a stored legacy notice without undoing dismissal", async () => {
+    const key = orderFailureNoticeKey(scope.scopeId, expectedNotice.operationId);
+    const legacy = {
+      ...expectedNotice,
+      reason: "Unspecified",
+      funds: "pending",
+      dismissed: true,
+      recordedAtMs: 1,
+    };
+    localStorage.setItem(
+      ORDER_FAILURE_NOTICES_STORAGE_KEY,
+      JSON.stringify({ state: { notices: { [key]: legacy } }, version: 0 }),
+    );
+    await useOrderFailureNotices.persist.rehydrate();
+    expect(recordedNotice()?.failedStep).toBeNull();
+    mocks.read.mockResolvedValue(progressRead(null, "expired"));
+    renderHook(() => useSettlementProgress(entries, true, scope));
+    await waitFor(() =>
+      expect(recordedNotice()).toMatchObject({
+        ...legacy,
+        failedStep: "match",
+        side: "Buy",
+        tokenSide: "Complement",
+      }),
+    );
+  });
+
   it("writes the notice once while later reads observe the same failure", async () => {
     mocks.read.mockResolvedValue(progressRead(groupWith("Refundable", 4)));
     const view = renderHook(() => useSettlementProgress(entries, true, scope));
@@ -523,3 +556,87 @@ function published(status: SettlementGroupStatus, revision: number): OrderSettle
 function publish(observation: OrderSettlementObservation) {
   useOrderSettlementObservations.setState({ byOrderId: { [observation.orderId]: observation } });
 }
+
+describe("trade steps", () => {
+  it.each([
+    ["prepared", "prepare"],
+    ["order-requested", "match"],
+    ["capability-requested", "match"],
+    ["capability-bound", "match"],
+    ["order-submitted", "settle"],
+    ["terminal", "receive"],
+  ] as const)("%s shows %s", (state, step) => {
+    expect(settlementEntryDisplay(state, undefined, true)).toEqual({
+      kind: "progress",
+      step,
+      condition: "normal",
+    });
+  });
+  it.each(["order-request-rejected", "submission-rejected"] as const)("stops at %s", (state) => {
+    expect(settlementEntryDisplay(state, undefined, true)).toEqual({ kind: "refusal" });
+  });
+  it.each([
+    "Prepared",
+    "SubmissionPending",
+    "Reconciling",
+    "Confirmed",
+    "DefinitivelyRejected",
+    "Refundable",
+    "ExpiredBeforeSubmission",
+    "RejectedBeforeSubmission",
+  ] as const)("maps group %s", (status) => {
+    const read = (unavailable = false) =>
+      settlementEntryDisplay(
+        "order-submitted",
+        { group: { ...group, status }, orderStatus: "matched", unavailable },
+        true,
+      );
+    if (["Prepared", "SubmissionPending", "Reconciling", "Confirmed"].includes(status)) {
+      const step = status === "Confirmed" ? "receive" : "settle";
+      expect(read()).toEqual({
+        kind: "progress",
+        step,
+        condition: status === "Reconciling" ? "slow" : "normal",
+      });
+      expect(read(true)).toEqual({ kind: "progress", step, condition: "unknown" });
+    } else expect(read()).toEqual({ kind: "failed", step: "settle", reason: "Unspecified" });
+  });
+  it.each([
+    "resting",
+    "matched",
+    "partially_filled",
+    "filled",
+    "cancelled",
+    "failed",
+    "rejected_capacity",
+    "evicted_capacity",
+    "expired",
+  ] as const)("maps order %s", (orderStatus) => {
+    const display = settlementEntryDisplay(
+      "order-submitted",
+      { group: null, orderStatus, unavailable: false },
+      true,
+    );
+    expect(display).toEqual(
+      ["resting", "matched", "partially_filled", "filled"].includes(orderStatus)
+        ? { kind: "progress", step: "settle", condition: "normal" }
+        : {
+            kind: "failed",
+            step: "match",
+            reason: orderStatus === "cancelled" ? "FokCancelled" : "Unspecified",
+          },
+    );
+  });
+  it.each([
+    [false, "signIn"],
+    [true, "unknown"],
+  ] as const)("maps access %s", (access, condition) => {
+    expect(
+      settlementEntryDisplay(
+        "order-submitted",
+        { group: null, orderStatus: null, unavailable: true },
+        access,
+      ),
+    ).toEqual({ kind: "progress", step: "settle", condition });
+  });
+});

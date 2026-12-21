@@ -133,7 +133,10 @@ export function AppShell({
       </header>
 
       {/* Main Content */}
-      <main className="relative pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-0">
+      <main
+        tabIndex={-1}
+        className="relative focus:outline-none pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-0"
+      >
         {children}
       </main>
 
