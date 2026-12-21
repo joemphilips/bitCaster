@@ -182,6 +182,28 @@ function feeFacts(): TradeFeeFacts {
 }
 
 describe("MarketDetail", () => {
+  it("reserves space for the wallet action only until the wallet is ready", () => {
+    const onWalletRequired = vi.fn();
+    const props = {
+      market: makeMarket(),
+      chartTimeframe: "7d" as const,
+      tradeSelection: null,
+      tradeAmount: 0,
+      tradePreview: null,
+      tradeSide: "Buy" as const,
+      onWalletRequired,
+    };
+    const { container, rerender } = render(<MarketDetail {...props} walletReady={false} />);
+    const bar = screen.getByTestId("mobile-trade-bar");
+    fireEvent.click(within(bar).getByRole("button", { name: "Start Trading" }));
+    expect(onWalletRequired).toHaveBeenCalledOnce();
+    const padding = "pb-[calc(9rem+env(safe-area-inset-bottom))]";
+    expect(container.firstChild).toHaveClass(padding);
+    rerender(<MarketDetail {...props} walletReady />);
+    expect(screen.queryByTestId("mobile-trade-bar")).not.toBeInTheDocument();
+    expect(container.firstChild).not.toHaveClass(padding);
+  });
+
   it("keeps mobile wait and Stop through an empty snapshot", () => {
     const stop = vi.fn();
     const props = {

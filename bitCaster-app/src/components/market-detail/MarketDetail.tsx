@@ -191,7 +191,7 @@ export function MarketDetail({
   const isTradingDisabled = isEffectivelyClosed;
   const showMobileTradeBar =
     !isTradingDisabled &&
-    (!isFullyEmptyBook || tradeSelection !== null) &&
+    (tradeSelection !== null || (!walletReady && !isFullyEmptyBook)) &&
     activeTradeTab !== "Liquidity";
   const previewNeedsAttention =
     !!tradeSelection &&
@@ -249,7 +249,11 @@ export function MarketDetail({
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-[calc(9rem+env(safe-area-inset-bottom))] dark:bg-slate-900 lg:pb-0">
+    <div
+      className={`min-h-screen bg-slate-50 dark:bg-slate-900 ${
+        showMobileTradeBar ? "pb-[calc(9rem+env(safe-area-inset-bottom))] lg:pb-0" : ""
+      }`}
+    >
       {/* Desktop Layout: keep the panel out of the main content flow so its
           height does not stretch the gap between the header and chart. */}
       <div className="max-w-7xl mx-auto">
@@ -535,21 +539,10 @@ export function MarketDetail({
           ) : (
             <button
               disabled={signerConnecting}
-              onClick={() => {
-                if (!walletReady) {
-                  onWalletRequired?.();
-                  return;
-                }
-                const panel = document.querySelector("[data-trading-panel]");
-                panel?.scrollIntoView({ behavior: "smooth" });
-              }}
-              className={`w-full py-3 rounded-xl font-semibold transition-colors ${
-                !walletReady
-                  ? "bg-[#f7931a] hover:bg-[#e8850f] text-white"
-                  : "bg-blue-600 hover:bg-blue-700 text-white"
-              }`}
+              onClick={() => onWalletRequired?.()}
+              className="w-full py-3 rounded-xl font-semibold transition-colors bg-[#f7931a] hover:bg-[#e8850f] text-white"
             >
-              {walletReady ? t("trade.title") : walletAction}
+              {walletAction}
             </button>
           )}
         </div>
