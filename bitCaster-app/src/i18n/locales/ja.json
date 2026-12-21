@@ -1276,7 +1276,7 @@
     "fundsLockedShares_other": "{{amount}}は{{time}}までロックされます。その後、ミント手数料を差し引いて、このウォレットに戻ります。",
     "fundsReturned": "ミント手数料を差し引いた資金は、このウォレットに戻りました。",
     "withFunds": "{{reason}}{{funds}}",
-    "first": "最初の操作",
+    "first": "最初のページ",
     "refresh": "状態を更新",
     "title": "取引の進行状況",
     "progressName": "進行状況",

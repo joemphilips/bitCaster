@@ -1288,7 +1288,7 @@
     "fundsLockedShares_other": "{{amount}} are locked until {{time}}. Then they return to this wallet, less mint fees.",
     "fundsReturned": "Your funds, less mint fees, were returned to this wallet.",
     "withFunds": "{{reason}} {{funds}}",
-    "first": "First operations",
+    "first": "First page",
     "refresh": "Refresh status",
     "title": "Trade progress",
     "progressName": "Progress",

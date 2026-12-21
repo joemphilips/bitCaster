@@ -52,8 +52,12 @@ import { TradeSteps, RefundLine, type TradeDisplay } from "./TradeSteps";
 
 /** A page of failures keeps the list short on a small screen. */
 const FAILURES_PER_PAGE = 3;
+// An icon control has a 44 px hit area. Its visible hover and focus mark is
+// smaller, so the mark stays inside the pane border.
 const ICON_BUTTON =
-  "-mr-3 flex h-11 w-11 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 focus-visible:ring-2 dark:text-slate-400 dark:hover:bg-slate-800";
+  "group -mr-3 flex h-11 w-11 items-center justify-center text-slate-500 focus-visible:outline-none dark:text-slate-400";
+const ICON_MARK =
+  "flex h-8 w-8 items-center justify-center rounded-md group-hover:bg-slate-100 group-focus-visible:ring-2 dark:group-hover:bg-slate-800";
 const TEXT_CONTROL =
   "inline-flex min-h-11 min-w-11 items-center justify-center rounded px-2 underline disabled:no-underline disabled:opacity-50 focus-visible:ring-2";
 const DIVIDER = "border-t border-slate-100 dark:border-slate-800";
@@ -210,7 +214,9 @@ function useTradeFailures(
                   }}
                   onClick={(event) => dismiss(notice, event)}
                 >
-                  <X className="h-4 w-4" aria-hidden="true" />
+                  <span className={ICON_MARK}>
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </span>
                 </button>
               }
             />
@@ -416,11 +422,13 @@ function ProgressPages({
             disabled={loading}
             onClick={refresh}
           >
-            <RefreshCw
-              size={16}
-              aria-hidden
-              className={loading ? "motion-safe:animate-spin" : undefined}
-            />
+            <span className={ICON_MARK}>
+              <RefreshCw
+                size={16}
+                aria-hidden
+                className={loading ? "motion-safe:animate-spin" : undefined}
+              />
+            </span>
           </button>
         )}
       </div>
