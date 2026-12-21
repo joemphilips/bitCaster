@@ -1,6 +1,8 @@
+import { ParticipationScoreConsentChangedError } from "@bitcaster/client-sdk/participationScore";
 import { accountKey, incompleteAccounts, storeBrowserAccount } from "@/test/secretWriterTabs";
 import { useLoginDialogStore } from "@/stores/loginDialog";
 import "fake-indexeddb/auto";
+import * as marketDetailComponents from "@/components/market-detail";
 import type { ComponentProps } from "react";
 import i18n from "@/i18n";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -944,6 +946,8 @@ describe("fetchMarketDetailWithBooks", () => {
 
 describe("MarketDetailPage live market status", () => {
   beforeEach(() => {
+    mocks.getParticipationScore.mockReset().mockResolvedValue({ enabled: false, balance: 0 });
+    mocks.previewBrowserCtfRangeOrderScore.mockReset().mockResolvedValue({ requiredScore: 2 });
     vi.mocked(signTradeComment).mockClear();
     vi.mocked(fetchMarketPriceHistory).mockReset().mockResolvedValue({
       conditionId: "condition-yesno",
@@ -4351,8 +4355,11 @@ describe("MarketDetailPage live market status", () => {
   });
 
   it.each([
-    [1, 500, true, "20.000 sats"],
-    [1, 10, true, "1.000 sats"],
+    [0, 1_000, true, "100.000 sats"],
+    [98, 900, true, null],
+    [1, 500, true, "99.000 sats"],
+    [1, 10, true, "2.000 sats"],
+    [1, 7, true, "1.000 sats"],
     [2, 500, true, null],
     [0, 500, false, null],
   ] as const)(
@@ -4431,32 +4438,136 @@ describe("MarketDetailPage live market status", () => {
     await waitFor(() => expect(mocks.getParticipationScore).toHaveBeenCalledOnce());
   });
 
-  it("shows no Participation Score lines when the Score read fails", async () => {
-    mocks.walletState.setupComplete = true;
-    mocks.walletState.activeMintUrl = "https://mint.example";
-    mocks.settingsState.nostrSignerMode = "nsec";
-    mocks.getParticipationScore.mockReset().mockRejectedValue(new Error("offline"));
-    mocks.previewBrowserCtfRangeOrderScore
-      .mockReset()
-      .mockResolvedValue({ requiredScore: 2, availableScore: 500 });
-    vi.mocked(fetchMarketDetail).mockResolvedValue(fundedSatYesNoMarket({ state: "open" }));
-    vi.mocked(fetchOrderBook).mockImplementation(async (marketId) =>
-      marketId === "condition-yesno-Yes" ? askBook(400) : emptyBook,
+  async function confirmRefreshedScorePurchase() {
+    await screen.findAllByText(
+      "The first-trade fee increased. Review the updated fee and confirm again.",
     );
+    expect(vi.mocked(submitBrowserCtfRangeOrder).mock.calls[0][0].reviewedPurchaseScore).toBe(0);
+    const fees = await screen.findAllByTestId("trade-first-trade-fee");
+    expect(fees[0]).toHaveTextContent("4.000 sats");
+    expect(submitBrowserCtfRangeOrder).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getAllByTestId("trade-confirm")[0]);
+    await waitFor(() => expect(submitBrowserCtfRangeOrder).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(submitBrowserCtfRangeOrder).mock.calls[1][0].reviewedPurchaseScore).toBe(4);
+  }
 
-    render(<MarketDetailPage />);
+  it.each(["balance", "preview", "success", "disabled"])(
+    "gates confirmation while Score settles (%s)",
+    async (status) => {
+      mocks.walletState.setupComplete = true;
+      mocks.walletState.activeMintUrl = "https://mint.example";
+      mocks.settingsState.nostrSignerMode = "nsec";
+      let finishRead!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finishRead = resolve;
+      });
+      mocks.getParticipationScore.mockImplementation(async () => {
+        if (status === "balance") {
+          await pending;
+          throw new Error("offline");
+        }
+        return { enabled: status !== "disabled", balance: 0 };
+      });
+      mocks.previewBrowserCtfRangeOrderScore.mockImplementation(async () => {
+        if (status !== "balance") await pending;
+        if (status === "preview") throw new Error("offline");
+        return { requiredScore: 2, availableScore: 500 };
+      });
+      mockAcceptedOrder();
+      await renderTradeDraft();
+      await screen.findAllByTestId("trade-grand-total");
+      await waitFor(() => expect(mocks.getParticipationScore).toHaveBeenCalled());
+      await waitFor(() => expect(mocks.previewBrowserCtfRangeOrderScore).toHaveBeenCalled());
 
-    await screen.findByRole("heading", { name: "Will it happen?" });
-    fireEvent.click(screen.getAllByTestId("trade-outcome-yes")[0]);
-    fireEvent.change(screen.getAllByTestId("trade-amount-input")[0], {
-      target: { value: "1" },
-    });
-    await screen.findAllByTestId("trade-grand-total");
-    await waitFor(() => expect(mocks.getParticipationScore).toHaveBeenCalled());
-    await waitFor(() => expect(mocks.previewBrowserCtfRangeOrderScore).toHaveBeenCalled());
+      const confirm = screen.getAllByTestId("trade-confirm")[0];
+      expect(screen.queryByTestId("trade-first-trade-fee")).not.toBeInTheDocument();
+      if (status === "disabled") expect(confirm).toBeEnabled();
+      else expect(confirm).toBeDisabled();
+      await act(async () => finishRead());
+      await waitFor(() => expect(confirm).toBeEnabled());
+      if (status === "success") {
+        expect(screen.getByTestId("trade-first-trade-fee")).toHaveTextContent("100.000 sats");
+        return;
+      }
+      if (status === "disabled") return;
+      vi.mocked(submitBrowserCtfRangeOrder).mockRejectedValueOnce(
+        new ParticipationScoreConsentChangedError(),
+      );
+      mocks.getParticipationScore.mockResolvedValue({ enabled: true, balance: 0 });
+      mocks.previewBrowserCtfRangeOrderScore.mockResolvedValue({
+        requiredScore: 2,
+        availableScore: 16,
+      });
+      fireEvent.click(screen.getAllByTestId("trade-confirm")[0]);
+      await confirmRefreshedScorePurchase();
+    },
+  );
 
-    expect(screen.queryByTestId("trade-first-trade-fee")).not.toBeInTheDocument();
-  });
+  it.each([true, false])(
+    "binds collateral top-up to the original click (purchase shown: %s)",
+    async (shown) => {
+      const mintUrl = "https://score-top-up.example";
+      mocks.walletState.setupComplete = true;
+      mocks.walletState.activeMintUrl = mintUrl;
+      mocks.settingsState.nostrSignerMode = "nsec";
+      mocks.getParticipationScore.mockResolvedValue({ enabled: true, balance: 0 });
+      mocks.previewBrowserCtfRangeOrderScore.mockResolvedValue({
+        requiredScore: 2,
+        availableScore: 8,
+      });
+      mockAcceptedOrder();
+      const scopeId = browserWalletScopeIdFromMnemonic(mocks.walletState.mnemonic)!;
+      const proof = selectableRegularProof(scopeId, mintUrl);
+      // Simulate a collateral refusal with an already visible fee breakdown.
+      const { MarketDetail } = marketDetailComponents;
+      const panel = vi.spyOn(marketDetailComponents, "MarketDetail");
+      let view: ReturnType<typeof render> | undefined;
+      if (shown) {
+        panel.mockImplementation((props) => (
+          <MarketDetail {...props} tradeFeasibility={{ canBack: false, reason: "funds" }} />
+        ));
+      } else {
+        vi.mocked(previewBrowserCtfRangeOrderFees).mockRejectedValue(insufficientExactFundsError());
+        vi.mocked(submitBrowserCtfRangeOrder).mockRejectedValueOnce(
+          new ParticipationScoreConsentChangedError(),
+        );
+      }
+      try {
+        view = await renderTradeDraft();
+        if (shown) {
+          expect(await screen.findByTestId("trade-first-trade-fee")).toHaveTextContent(
+            "2.000 sats",
+          );
+        }
+        fireEvent.click(await screen.findByRole("button", { name: "Top up sats wallet" }));
+        const success = await screen.findByTestId("top-up-success");
+        vi.mocked(previewBrowserCtfRangeOrderFees).mockResolvedValue(rangeFeeFacts());
+        mocks.previewBrowserCtfRangeOrderScore.mockResolvedValue({
+          requiredScore: 2,
+          availableScore: 16,
+        });
+        await act(async () => {
+          await db.custodyProofs.add(proof);
+        });
+        await waitFor(() =>
+          expect(screen.getByTestId("trade-first-trade-fee")).toHaveTextContent("4.000 sats"),
+        );
+        fireEvent.click(success);
+        if (shown) {
+          await waitFor(() => expect(submitBrowserCtfRangeOrder).toHaveBeenCalledOnce());
+          expect(vi.mocked(submitBrowserCtfRangeOrder).mock.calls[0][0].reviewedPurchaseScore).toBe(
+            2,
+          );
+        } else {
+          await confirmRefreshedScorePurchase();
+        }
+      } finally {
+        view?.unmount();
+        panel.mockRestore();
+        await db.custodyProofs.delete([scopeId, proof.proofId]);
+      }
+    },
+  );
 
   it("uses the accepted Sell worst price and minimum proceeds", async () => {
     mocks.walletState.setupComplete = true;
@@ -4693,19 +4804,7 @@ describe("MarketDetailPage live market status", () => {
     expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
   });
 
-  it("refreshes exact fee preview when selectable inventory arrives without amount edits", async () => {
-    mocks.walletState.setupComplete = true;
-    const mintUrl = "https://inventory-wake.example";
-    mocks.walletState.activeMintUrl = mintUrl;
-    mocks.settingsState.nostrSignerMode = "nsec";
-    vi.mocked(previewBrowserCtfRangeOrderFees)
-      .mockResolvedValueOnce(rangeFeeFacts("0"))
-      .mockResolvedValue(rangeFeeFacts("1500"));
-    vi.mocked(fetchMarketDetail).mockResolvedValue(fundedSatYesNoMarket({ state: "open" }));
-    vi.mocked(fetchOrderBook).mockImplementation(async (marketId) =>
-      marketId === "condition-yesno-Yes" ? askBook(400) : emptyBook,
-    );
-    const scopeId = browserWalletScopeIdFromMnemonic(mocks.walletState.mnemonic)!;
+  function selectableRegularProof(scopeId: string, mintUrl: string) {
     const proofMaterial = createDurableCustodyProofMaterialRecord({
       scopeId,
       normalizedMint: mintUrl,
@@ -4720,7 +4819,7 @@ describe("MarketDetailPage live market status", () => {
         witness: null,
       },
     });
-    const proof = decodeBrowserCustodyProofRow({
+    return decodeBrowserCustodyProofRow({
       scopeId,
       normalizedMint: mintUrl,
       unit: "msat",
@@ -4735,7 +4834,22 @@ describe("MarketDetailPage live market status", () => {
       reservationOperationId: null,
       receivedAtMs: 1,
     });
+  }
 
+  it("refreshes exact fee preview when selectable inventory arrives without amount edits", async () => {
+    mocks.walletState.setupComplete = true;
+    const mintUrl = "https://inventory-wake.example";
+    mocks.walletState.activeMintUrl = mintUrl;
+    mocks.settingsState.nostrSignerMode = "nsec";
+    vi.mocked(previewBrowserCtfRangeOrderFees)
+      .mockResolvedValueOnce(rangeFeeFacts("0"))
+      .mockResolvedValue(rangeFeeFacts("1500"));
+    vi.mocked(fetchMarketDetail).mockResolvedValue(fundedSatYesNoMarket({ state: "open" }));
+    vi.mocked(fetchOrderBook).mockImplementation(async (marketId) =>
+      marketId === "condition-yesno-Yes" ? askBook(400) : emptyBook,
+    );
+    const scopeId = browserWalletScopeIdFromMnemonic(mocks.walletState.mnemonic)!;
+    const proof = selectableRegularProof(scopeId, mintUrl);
     await db.custodyProofs.delete([scopeId, proof.proofId]);
     const rendered = render(<MarketDetailPage />);
     try {

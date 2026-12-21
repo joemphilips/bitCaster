@@ -398,6 +398,7 @@
     "previewNotFillable": "This order cannot be filled at the requested terms.",
     "previewSnapshot": "This is a snapshot. Refresh to check current availability.",
     "previewCurrentExecutablePrice": "Current best executable price: {{price}}",
+    "scoreConsentChanged": "The first-trade fee increased. Review the updated fee and confirm again.",
     "recoveryConsentChanged": "Wallet recovery changed. Review current funds and fees, then confirm again.",
     "recovery": {
       "order-pending": "An earlier order is still being checked.",
@@ -1463,7 +1464,7 @@
   "participationScore": {
     "name": "First-trade fee",
     "helpLabel": "About the first-trade fee",
-    "help": "An anti-spam fee. You usually pay it only the first time. See the <docs>technical documentation</docs> for details."
+    "help": "An anti-spam fee. You usually pay it only on your first trade. Larger wallets prepay for about 50 trades. Small wallets use up to a quarter of spare sats unless this trade needs more. See the <docs>technical documentation</docs>."
   },
   "sort": {
     "label": "Sort markets",

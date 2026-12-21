@@ -211,6 +211,7 @@ import {
   resolveCtfConsolidationInputFees,
   resolveCtfConsolidationOutputKeysets,
   resolveMintKeysByKeyset,
+  createWallet,
   type WalletOpsDependencies,
 } from './walletOps.ts'
 import { readDaemonAvailableRegularMsatBalance } from './walletHoldings.ts'
@@ -3641,7 +3642,7 @@ function rejectUnsupportedPublicOrder(command: DaemonCommand): DaemonResponse | 
 }
 
 // Order submissions run concurrently. While another order is prepared, its
-// source funds are not set aside yet, so a Score buffer could take them.
+// source funds are not set aside yet. Buy only the Score shortfall.
 let inFlightOrderSubmissions = 0
 
 function planOrderParticipationScoreTopUp(input: {
@@ -3654,6 +3655,8 @@ function planOrderParticipationScoreTopUp(input: {
   return planDaemonParticipationScoreTopUp({
     score: input.score,
     requiredScore: input.requiredScore,
+    mintUrl: input.profile.mintUrl,
+    createWallet: (mintUrl) => createWallet(mintUrl, input.secrets, input.deps, 'sat', 'msat'),
     buffer: inFlightOrderSubmissions <= 1,
     resumesDelivery: () =>
       resumesParticipationScoreDeliveryCashu({

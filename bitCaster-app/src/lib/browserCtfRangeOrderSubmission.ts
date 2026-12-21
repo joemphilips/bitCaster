@@ -28,8 +28,11 @@ import {
   type PersistedCtfRangeOrderPreparationV2,
 } from "@bitcaster/client-sdk/ctfRangeOrderProtocol";
 import {
+  ParticipationScoreConsentChangedError,
   CURRENT_SETTLEMENT_CAPABILITY_TARIFF_RULE_ID,
+  bindParticipationScoreTopUp,
   calculateSettlementCapabilityTariff,
+  planParticipationScoreTopUp,
 } from "@bitcaster/client-sdk/participationScore";
 import { encodeCtfRangeOrderFeeConsentArtifact } from "@bitcaster/client-sdk/ctfRangeOrderJournal";
 import type { DurableCtfRangeAsset } from "@bitcaster/client-sdk/durableCtfRangeOperation";
@@ -92,6 +95,7 @@ import { NO_NOSTR_SIGNER_ERROR } from "./nostrSignerError";
 import {
   TradingFeePaymentError,
   ensureParticipationScoreForNextMatch,
+  readReconciledParticipationScore,
 } from "./participationScorePayment";
 import {
   BrowserParticipationScoreConsolidationRequiredError,
@@ -161,6 +165,7 @@ export interface BrowserCtfRangeOrderSubmission extends BrowserCtfRangeOrderSubm
   readonly mnemonic: string;
   readonly orderComment?: SubmitOrderComment;
   readonly consentedFeeFacts: CtfRangeOrderFeeFacts;
+  readonly reviewedPurchaseScore?: number;
   readonly onScoreTopUpRequired?: (input: {
     readonly requiredSats: number;
     readonly balanceSats: number | null;
@@ -207,12 +212,20 @@ export async function previewBrowserCtfRangeOrderFees(input: {
   }
 }
 
-/** Display-only facts for the Participation Score purchase that an order can cause. */
+/** Preview facts for the Participation Score purchase that an order can cause. */
 export interface BrowserCtfRangeOrderScorePreview {
   /** Score that the order's capability admission charges under the current tariff rule. */
   readonly requiredScore: number;
   /** Whole Score that the wallet can pay after the order sets its own sats aside. */
-  readonly availableScore: number;
+  readonly availableScore: number | undefined;
+}
+
+function previewOrderTariff(preparation: PersistedCtfRangeOrderPreparation): number {
+  if (preparation.version !== 2) throw new Error("new browser preparation must be version 2");
+  return calculateSettlementCapabilityTariff(
+    CURRENT_SETTLEMENT_CAPABILITY_TARIFF_RULE_ID,
+    previewCtfRangeSettlementCapabilityWorkFacts(preparation),
+  );
 }
 
 /**
@@ -229,11 +242,7 @@ export async function previewBrowserCtfRangeOrderScore(input: {
     ...input,
     clientOrderId: crypto.randomUUID(),
   });
-  if (preparation.version !== 2) throw new Error("new browser preparation must be version 2");
-  const requiredScore = calculateSettlementCapabilityTariff(
-    CURRENT_SETTLEMENT_CAPABILITY_TARIFF_RULE_ID,
-    previewCtfRangeSettlementCapabilityWorkFacts(preparation),
-  );
+  const requiredScore = previewOrderTariff(preparation);
   // A Buy offers ordinary sats, so its authorization stays out of the Score
   // purchase. A Sell offers shares. Its small preparation fees are not set
   // aside here.
@@ -242,7 +251,11 @@ export async function previewBrowserCtfRangeOrderScore(input: {
       ? Math.ceil(Number(planPersistedCtfRangeOrderAuthorization(preparation).inputAmount) / 1_000)
       : 0;
   const payableScore = await readBrowserParticipationScorePayableScore(input.mintUrl);
-  return { requiredScore, availableScore: Math.max(0, payableScore - reservedScore) };
+  return {
+    requiredScore,
+    availableScore:
+      payableScore === undefined ? undefined : Math.max(0, payableScore - reservedScore),
+  };
 }
 
 export async function submitBrowserCtfRangeOrder(
@@ -262,6 +275,20 @@ export async function submitBrowserCtfRangeOrder(
     consolidateProofs: true,
   });
   const retained = await readCtfRangePreparationForIntent(preparationIntent.intent);
+  // Check the reviewed shortfall before reserving counters or starting a source operation.
+  // The capability hook checks again with the actual tariff and remaining proofs.
+  let reviewed: Awaited<ReturnType<typeof loadBrowserRangePreparation>> | undefined;
+  if (input.reviewedPurchaseScore !== undefined) {
+    reviewed = await loadBrowserRangePreparation(input, request);
+    const requiredScore = previewOrderTariff(reviewed.preparation);
+    const score = await readReconciledParticipationScore(input.mintUrl).catch(
+      throwScorePreflightError,
+    );
+    bindParticipationScoreTopUp(
+      planParticipationScoreTopUp(score, requiredScore),
+      input.reviewedPurchaseScore,
+    );
+  }
   let engine: ReturnType<typeof createAuthenticatedBrowserEngineClient>;
   let preparation: PersistedCtfRangeOrderPreparation;
   let initialMaxOutputs: number | undefined;
@@ -271,7 +298,7 @@ export async function submitBrowserCtfRangeOrder(
     reconstructCtfRangePreparation(preparation, seed);
     engine = createAuthenticatedBrowserEngineClient();
   } else {
-    const loaded = await loadBrowserRangePreparation(input, request);
+    const loaded = reviewed ?? (await loadBrowserRangePreparation(input, request));
     engine = loaded.engine;
     const basePreparation = loaded.preparation;
     if (basePreparation.version !== 2) throw new Error("new browser preparation must be version 2");
@@ -304,6 +331,7 @@ export async function submitBrowserCtfRangeOrder(
     input.mnemonic,
     isLoopbackMint(input.mintUrl),
     input.onScoreTopUpRequired,
+    input.reviewedPurchaseScore,
   );
   beginBrowserCtfRangeOrderAttempt({
     scopeId,
@@ -1295,11 +1323,25 @@ function orderFailureCode(code: BrowserCtfRangeOrderErrorCode): boolean {
   return ORDER_FAILURE_CODES.has(code);
 }
 
+function throwScorePreflightError(error: unknown): never {
+  if (error instanceof ParticipationScoreConsentChangedError) throw error;
+  if (error instanceof TradingFeePaymentError) throw error;
+  if (error instanceof Error && error.message.includes(NO_NOSTR_SIGNER_ERROR)) throw error;
+  if (
+    error instanceof BrowserParticipationScoreConsolidationRequiredError ||
+    error instanceof WalletOperationTooLargeError
+  )
+    throw new Error(i18n.t("deposit.tooManyProofsFixed"), { cause: error });
+  // Delivery and SDK validation errors can contain private diagnostic text.
+  throw new TradingFeePaymentError("feePaymentUnknown", { cause: error });
+}
+
 function createBrowserCtfRangeCoordinator(
   engine: ReturnType<typeof createAuthenticatedBrowserEngineClient>,
   mnemonic: string,
   allowInsecureLoopbackHttp: boolean,
   onScoreTopUpRequired?: BrowserCtfRangeOrderSubmission["onScoreTopUpRequired"],
+  reviewedPurchaseScore?: number,
 ): BrowserCtfRangeOrderCoordinator {
   return new BrowserCtfRangeOrderCoordinator({
     wallet: (mintUrl) => getWalletForMnemonicUnit(mintUrl, "msat", mnemonic),
@@ -1333,20 +1375,11 @@ function createBrowserCtfRangeCoordinator(
     },
     beforeCreateCapability: async ({ mintUrl, requiredScore }) => {
       while (true) {
-        let score;
-        try {
-          score = await ensureParticipationScoreForNextMatch({ mintUrl, requiredScore });
-        } catch (error) {
-          if (error instanceof TradingFeePaymentError) throw error;
-          if (error instanceof Error && error.message.includes(NO_NOSTR_SIGNER_ERROR)) throw error;
-          if (
-            error instanceof BrowserParticipationScoreConsolidationRequiredError ||
-            error instanceof WalletOperationTooLargeError
-          )
-            throw new Error(i18n.t("deposit.tooManyProofsFixed"), { cause: error });
-          // Delivery and SDK validation errors can contain private diagnostic text.
-          throw new TradingFeePaymentError("feePaymentUnknown", { cause: error });
-        }
+        const score = await ensureParticipationScoreForNextMatch({
+          mintUrl,
+          requiredScore,
+          reviewedPurchaseScore,
+        }).catch(throwScorePreflightError);
         switch (score.kind) {
           case "disabled":
           case "sufficient":

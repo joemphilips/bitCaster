@@ -16,7 +16,8 @@ import type { DurableWalletProofDerivationLocator } from "@bitcaster/client-sdk/
 import { mergeActivityLogs, scorePurchaseActivity } from "@bitcaster/client-sdk/activityLog";
 import { deriveDurableCustodyWalletId } from "@bitcaster/client-sdk/durableCustody";
 import { useActivityLogStore } from "@/stores/activity-log";
-import { amountToNumber, sumProofs } from "@bitcaster/client-sdk/proofSelection";
+import { payableParticipationScore } from "@bitcaster/client-sdk/participationScore";
+import { sumProofs } from "@bitcaster/client-sdk/proofSelection";
 import {
   createEncryptedWalletBackupV2AssetIdentity,
   type EncryptedWalletBackupV2AssetIdentity,
@@ -229,20 +230,15 @@ async function preflightParticipationScoreAsset(input: {
  * after the order reserves its source proofs, so those funds are excluded. The
  * input fee for every candidate bounds the fee of any selected subset.
  */
-export async function readBrowserParticipationScorePayableScore(mintUrl: string): Promise<number> {
+export async function readBrowserParticipationScorePayableScore(
+  mintUrl: string,
+): Promise<number | undefined> {
   const context = captureBrowserMintPersistenceContext();
   const wallet = await getWalletForUnit(mintUrl, "msat");
   context.requireCapturedProfile();
   const proofs = await readParticipationScoreCandidates(mintUrl, context.scopeId);
   context.requireCapturedProfile();
-  let inputFeeMsat: number;
-  try {
-    inputFeeMsat = amountToNumber(wallet.getFeesForProofs(proofs));
-  } catch {
-    // The send can load a missing keyset; this read cannot. Buy only the shortfall.
-    return 0;
-  }
-  return Math.max(0, Math.floor((sumProofs(proofs) - inputFeeMsat) / 1_000));
+  return payableParticipationScore(proofs, () => wallet.getFeesForProofs(proofs));
 }
 
 async function readParticipationScoreCandidates(

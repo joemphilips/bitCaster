@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
+import { activeNativeConfig, updateNativeConfig } from '../src/nativeConfig.ts'
+import { planDaemonParticipationScoreTopUp } from '../src/participationScoreTopUp.ts'
 import {
   Amount,
   OutputData,
@@ -1578,7 +1580,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
 
     await t.test(
       'order.submit bounds delayed Score credit, preserves one delivery identity, and retires it after the purchase epoch advances',
-      async () => {
+      async (orderTest) => {
         const privateKey = Uint8Array.from([...new Uint8Array(31), 9])
         const keys = mintDenominationKeys(privateKey, [
           '1',
@@ -1640,6 +1642,33 @@ test('daemon dispatch persists wallet and order state', async (t) => {
             { proof: row, expectedRevision: null },
           ])
         })
+        await orderTest.test(
+          'Score reads proofs and fees from the profile mint override',
+          async (t) => {
+            const { config } = activeNativeConfig()
+            const mintUrl = 'https://other-mint.example'
+            updateNativeConfig(() => ({
+              ...config,
+              daemon: { ...config.daemon, mintUrl, mintUrls: [mintUrl, profile.mintUrl] },
+            }))
+            t.after(() => {
+              updateNativeConfig(() => config)
+            })
+            const plan = await planDaemonParticipationScoreTopUp({
+              score: { enabled: true, balance: 1 },
+              requiredScore: 2,
+              mintUrl: profile.mintUrl,
+              resumesDelivery: async () => false,
+              readAvailableMsat: async () => 8_000,
+              createWallet: (mintUrl) => {
+                assert.equal(mintUrl, profile.mintUrl)
+                return { loadMint: async () => {}, getFeesForProofs: () => 0 }
+              },
+              quoteSend: async (amount) => assert.equal(amount, 2_000),
+            })
+            assert.equal(plan.kind === 'needs-top-up' && plan.topUpScore, 2)
+          },
+        )
         let scoreProofs: Proof[] = []
         let scoreKeepProofs: Proof[] = []
         let completed = 0
@@ -1676,8 +1705,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
             receive: async () => [],
             send: async () => ({ keep: [], send: [] }),
             prepareSwapToSend: async (amount, proofs, config) => {
-              // The wallet keeps 8 sats after the order's funds, less than the
-              // buffer needs, so the top-up buys only the shortfall.
+              // A quarter of the 8 spare sats buys exactly the 2 Score shortfall.
               assert.equal(amount, 2_000)
               assert.equal(proofs.length, 1)
               assert.equal(Number(proofs[0]?.amount), 8_000)

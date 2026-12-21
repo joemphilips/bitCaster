@@ -19,6 +19,7 @@ import { requirePersistedSignerPair } from "@/lib/persistedWalletSecrets";
 import i18n from "@/i18n";
 import { useSettingsStore } from "@/stores/settings";
 import {
+  bindParticipationScoreTopUp,
   planExactParticipationScoreTopUp,
   planParticipationScoreTopUpFromWallet,
 } from "@bitcaster/client-sdk/participationScore";
@@ -134,10 +135,19 @@ export async function reconcileParticipationScorePayment(input: {
   return (await reconcileStoredPayment(paymentTarget(input.mintUrl))).credited;
 }
 
+/** Reconcile a prior delivery without selecting proofs or starting a payment. */
+export async function readReconciledParticipationScore(
+  mintUrl: string,
+): Promise<ParticipationScoreResponse> {
+  return (await reconcileStoredPayment(paymentTarget(mintUrl))).score;
+}
+
 export async function ensureParticipationScoreForNextMatch(input: {
   mintUrl: string;
   paymentId?: string;
   requiredScore: number;
+  /** In-memory limit from the confirmed order preview. */
+  reviewedPurchaseScore?: number;
   /** Buy only the shortfall, with no buffer, and at most this many Score units. */
   exactMaxScore?: number;
   /** Checked before any funds operation starts. A started payment is never abandoned. */
@@ -153,8 +163,13 @@ export async function ensureParticipationScoreForNextMatch(input: {
   // payable Score excludes the order's own funds.
   const plan =
     input.exactMaxScore === undefined
-      ? await planParticipationScoreTopUpFromWallet(score, input.requiredScore, () =>
-          readBrowserParticipationScorePayableScore(input.mintUrl),
+      ? bindParticipationScoreTopUp(
+          await planParticipationScoreTopUpFromWallet(score, input.requiredScore, async () =>
+            input.reviewedPurchaseScore === undefined
+              ? undefined
+              : readBrowserParticipationScorePayableScore(input.mintUrl),
+          ),
+          input.reviewedPurchaseScore,
         )
       : planExactParticipationScoreTopUp(score, input.requiredScore, input.exactMaxScore);
   if (plan.kind === "disabled") return { kind: "disabled", score };

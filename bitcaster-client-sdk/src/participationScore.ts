@@ -1,3 +1,5 @@
+import { amountToNumber, sumProofs, type AmountProofLike } from './proofSelection.ts'
+
 export interface ParticipationScoreLike {
   enabled: boolean
   balance: number
@@ -23,18 +25,23 @@ export const CURRENT_SETTLEMENT_CAPABILITY_TARIFF_RULE_ID: SettlementCapabilityT
  */
 export const SETTLEMENT_CAPABILITY_V2_TARIFF_DIVISOR = 10
 
-/**
- * Score units that one top-up buys, so later trades can skip a delivery. One
- * Score unit costs 1 sat. The operator owns this value.
- */
-export const PARTICIPATION_SCORE_TOP_UP_BUFFER = 20
+export const PARTICIPATION_SCORE_TARGET_BALANCE = 100
 
-/**
- * The buffer applies only when the wallet keeps at least this much Score after
- * the order's own funds. A smaller wallet buys only the shortfall and keeps its
- * funds for trades.
- */
-export const PARTICIPATION_SCORE_TOP_UP_BUFFER_MINIMUM_SPARE = 200
+/** Subtract the input fee for all candidates before rounding to whole sats. */
+export function payableParticipationScore(
+  proofs: readonly AmountProofLike[],
+  getInputFeeMsat: () => unknown,
+): number | undefined {
+  const totalMsat = sumProofs(proofs)
+  let feeMsat: number
+  try {
+    feeMsat = amountToNumber(getInputFeeMsat())
+  } catch {
+    // Only a send can load a missing keyset. Leave the spare amount unknown.
+    return undefined
+  }
+  return Math.max(0, Math.floor((totalMsat - feeMsat) / 1_000))
+}
 
 export interface SettlementCapabilityScoreWorkFacts {
   inputCount: number
@@ -56,9 +63,7 @@ export type ParticipationScoreTopUpPlan =
  * true shortfall for this trade. `topUpScore` is the amount to buy.
  *
  * `availableScore` is the whole Score that the wallet can pay after the
- * order's own funds are set aside. The plan buys the buffer only when that is
- * at least `PARTICIPATION_SCORE_TOP_UP_BUFFER_MINIMUM_SPARE`. Without it, the
- * plan buys only the shortfall.
+ * order's own funds are set aside. Without it, buy only the shortfall.
  */
 export function planParticipationScoreTopUp(
   score: ParticipationScoreLike,
@@ -74,16 +79,14 @@ export function planParticipationScoreTopUp(
   }
 
   const deficitScore = requiredScore - score.balance
-  const bufferScore =
-    availableScore !== undefined &&
-    availableScore >= PARTICIPATION_SCORE_TOP_UP_BUFFER_MINIMUM_SPARE
-      ? PARTICIPATION_SCORE_TOP_UP_BUFFER
-      : 0
+  const targetGap = PARTICIPATION_SCORE_TARGET_BALANCE - score.balance
+  // Each eight spare sats fund one two-Score step.
+  const optionalPurchase = Math.min(targetGap, 2 * Math.floor((availableScore ?? 0) / 8))
   return {
     kind: 'needs-top-up',
     requiredScore,
     deficitScore,
-    topUpScore: Math.max(deficitScore, bufferScore),
+    topUpScore: Math.max(deficitScore, optionalPurchase),
   }
 }
 
@@ -94,7 +97,7 @@ export function planParticipationScoreTopUp(
 export async function planParticipationScoreTopUpFromWallet(
   score: ParticipationScoreLike,
   requiredScore: number,
-  readAvailableScore: () => Promise<number>,
+  readAvailableScore: () => Promise<number | undefined>,
 ): Promise<ParticipationScoreTopUpPlan> {
   const shortfall = planParticipationScoreTopUp(score, requiredScore)
   switch (shortfall.kind) {
@@ -106,6 +109,26 @@ export async function planParticipationScoreTopUpFromWallet(
     default:
       return assertNever(shortfall)
   }
+}
+
+export class ParticipationScoreConsentChangedError extends Error {
+  constructor() {
+    super('The Participation Score shortfall exceeds the reviewed purchase.')
+    this.name = 'ParticipationScoreConsentChangedError'
+  }
+}
+
+/** A fresh confirmation caps the purchase. Recovery has no reviewed amount. */
+export function bindParticipationScoreTopUp(
+  plan: ParticipationScoreTopUpPlan,
+  reviewedPurchaseScore?: number,
+): ParticipationScoreTopUpPlan {
+  if (plan.kind !== 'needs-top-up') return plan
+  const limit = reviewedPurchaseScore ?? plan.deficitScore
+  if (!Number.isSafeInteger(limit) || limit < plan.deficitScore) {
+    throw new ParticipationScoreConsentChangedError()
+  }
+  return { ...plan, topUpScore: Math.min(plan.topUpScore, limit) }
 }
 
 /**

@@ -1103,7 +1103,7 @@ describe("TradingPanel", () => {
       ).toHaveTextContent(tradeSide === "Buy" ? "50.000 sats" : "-20.000 sats");
       const help = screen.getByRole("button", { name: "About the first-trade fee" });
       expect(help).toHaveAccessibleDescription(
-        "An anti-spam fee. You usually pay it only the first time. See the technical documentation for details.",
+        "An anti-spam fee. You usually pay it only on your first trade. Larger wallets prepay for about 50 trades. Small wallets use up to a quarter of spare sats unless this trade needs more. See the technical documentation.",
       );
       await user.pointer({ keys: "[TouchA]", target: help });
       const link = screen.getByRole("link", { name: "technical documentation" });

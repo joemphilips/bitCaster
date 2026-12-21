@@ -1,3 +1,7 @@
+import {
+  ParticipationScoreConsentChangedError,
+  planParticipationScoreTopUp,
+} from "@bitcaster/client-sdk/participationScore";
 import { useSettingsStore } from "@/stores/settings";
 import { accountKey, storeBrowserAccount } from "@/test/secretWriterTabs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -49,8 +53,11 @@ vi.mock("@/lib/cashu", () => ({
     mocks.captureBrowserMintPersistenceContext(...args),
 }));
 
-const { ensureParticipationScoreForNextMatch, reconcileParticipationScorePayment } =
-  await import("../participationScorePayment");
+const {
+  ensureParticipationScoreForNextMatch,
+  reconcileParticipationScorePayment,
+  readReconciledParticipationScore,
+} = await import("../participationScorePayment");
 const { BrowserParticipationScoreInsufficientBalanceError } =
   await import("../browserParticipationScoreDelivery");
 const { BrowserParticipationScoreAssetUnavailableError } =
@@ -157,38 +164,78 @@ describe("ensureParticipationScoreForNextMatch", () => {
     expect(mocks.readBrowserParticipationScorePayableScore).not.toHaveBeenCalled();
   });
 
-  it("buys the 20 Score buffer and reports sats and Score separately", async () => {
-    // The shortfall is 2 Score, so a 20 Score purchase can only come from the buffer.
-    mocks.getParticipationScore.mockResolvedValue({
-      ...baseScore,
-      balance: -1,
-    });
-
+  it("prepays for 50 trades and needs no purchase for the second order", async () => {
+    const mintUrl = "https://mint.example";
+    const requiredScore = 2;
+    const spare = 1_000;
+    mocks.readBrowserParticipationScorePayableScore.mockResolvedValue(spare);
+    const preview = planParticipationScoreTopUp(baseScore, requiredScore, spare);
+    if (preview.kind !== "needs-top-up") throw new Error("Expected a purchase");
+    expect(preview.topUpScore).toBe(100);
     const result = await ensureParticipationScoreForNextMatch({
-      mintUrl: "https://mint.example",
+      mintUrl,
       paymentId: "3ab0f6ef-00f6-4ca3-bd69-1140528a0e83",
-      requiredScore: 1,
+      requiredScore,
+      reviewedPurchaseScore: preview.topUpScore,
     });
-
     expect(result).toMatchObject({
       kind: "paid",
       paymentId: "3ab0f6ef-00f6-4ca3-bd69-1140528a0e83",
-      payment: { amountSats: 20, creditedScore: 20 },
+      payment: { amountSats: 100, creditedScore: 100 },
     });
-    expect(mocks.readBrowserParticipationScorePayableScore).toHaveBeenCalledWith(
-      "https://mint.example",
-    );
     expect(mocks.executeBrowserParticipationScoreDelivery).toHaveBeenCalledWith({
       deliveryId: "3ab0f6ef-00f6-4ca3-bd69-1140528a0e83",
       accountSubject: accountKey,
-      mintUrl: "https://mint.example",
-      requestedAmount: "20000",
+      mintUrl,
+      requestedAmount: "100000",
     });
+    if (result.kind !== "paid") throw new Error("Expected a payment");
+    const balance = result.payment.creditedScore - requiredScore;
+    expect(balance).toBe(98);
+    const next = { ...baseScore, balance, purchasedTotal: 100, consumedTotal: 2 };
+    mocks.getParticipationScore.mockResolvedValue(next);
+    expect(planParticipationScoreTopUp(next, requiredScore, 900).kind).toBe("sufficient");
+    await expect(
+      ensureParticipationScoreForNextMatch({ mintUrl, requiredScore, reviewedPurchaseScore: 0 }),
+    ).resolves.toMatchObject({ kind: "sufficient" });
+    expect(mocks.executeBrowserParticipationScoreDelivery).toHaveBeenCalledOnce();
+    expect(mocks.readBrowserParticipationScorePayableScore).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [16, 100, 4],
+    [1_000, 4, 4],
+    [undefined, 100, 2],
+    [1_000, undefined, 2],
+  ])("limits the purchase with %s spare and %s reviewed", async (spare, reviewed, expected) => {
+    mocks.readBrowserParticipationScorePayableScore.mockResolvedValue(spare);
+    await expect(
+      ensureParticipationScoreForNextMatch({
+        mintUrl: "https://mint.example",
+        requiredScore: 2,
+        reviewedPurchaseScore: reviewed,
+      }),
+    ).resolves.toMatchObject({ kind: "paid", payment: { amountSats: expected } });
+  });
+
+  it.each([0, 1])("stops before payment when the shortfall exceeds %i", async (reviewed) => {
+    const onPaymentStart = vi.fn();
+    await expect(
+      ensureParticipationScoreForNextMatch({
+        mintUrl: "https://mint.example",
+        requiredScore: 2,
+        reviewedPurchaseScore: reviewed,
+        onPaymentStart,
+      }),
+    ).rejects.toBeInstanceOf(ParticipationScoreConsentChangedError);
+    expect(onPaymentStart).not.toHaveBeenCalled();
+    expect(mocks.claimBrowserParticipationScoreDeliveryPointer).not.toHaveBeenCalled();
+    expect(mocks.executeBrowserParticipationScoreDelivery).not.toHaveBeenCalled();
   });
 
   describe("an exact purchase", () => {
     it("buys the shortfall with no buffer and reads no payable Score", async () => {
-      // The wallet keeps 10,000 spare, so the order form would buy the 20 Score buffer.
+      // The wallet keeps 10,000 spare, so an order would target 100 Score.
       mocks.getParticipationScore.mockResolvedValue({ ...baseScore, balance: 3 });
 
       await expect(
@@ -335,7 +382,7 @@ describe("ensureParticipationScoreForNextMatch", () => {
     );
   });
 
-  it("buys only the shortfall when the wallet keeps less than 200 sats spare", async () => {
+  it("buys only the shortfall without a reviewed amount", async () => {
     mocks.getParticipationScore.mockResolvedValue({ ...baseScore, balance: -1 });
     mocks.readBrowserParticipationScorePayableScore.mockResolvedValue(20);
 
@@ -377,10 +424,11 @@ describe("ensureParticipationScoreForNextMatch", () => {
     const result = await ensureParticipationScoreForNextMatch({
       mintUrl: "https://mint.example",
       requiredScore: 2,
+      reviewedPurchaseScore: 100,
     });
 
     expect(mocks.executeBrowserParticipationScoreDelivery).toHaveBeenCalledWith(
-      expect.objectContaining({ requestedAmount: "20000" }),
+      expect.objectContaining({ requestedAmount: "100000" }),
     );
     expect(result).toMatchObject({
       kind: "needs-regular-top-up",
@@ -392,7 +440,7 @@ describe("ensureParticipationScoreForNextMatch", () => {
   });
 
   describe("a balance race after the payable read", () => {
-    // The read allows the 20 Score buffer. Another action then spends funds, so
+    // The read allows a 100 Score purchase. Another action then spends funds, so
     // only 5 sats remain: the buffered send fails, but the 2 sat shortfall fits.
     const raced = () => new BrowserParticipationScoreInsufficientBalanceError(5_000);
 
@@ -402,10 +450,11 @@ describe("ensureParticipationScoreForNextMatch", () => {
       const result = await ensureParticipationScoreForNextMatch({
         mintUrl: "https://mint.example",
         requiredScore: 2,
+        reviewedPurchaseScore: 100,
       });
 
       const sends = mocks.executeBrowserParticipationScoreDelivery.mock.calls.map(([send]) => send);
-      expect(sends.map((send) => send.requestedAmount)).toEqual(["20000", "2000"]);
+      expect(sends.map((send) => send.requestedAmount)).toEqual(["100000", "2000"]);
       expect(sends[1].deliveryId).not.toBe(sends[0].deliveryId);
       expect(result).toMatchObject({
         kind: "paid",
@@ -430,7 +479,11 @@ describe("ensureParticipationScoreForNextMatch", () => {
         .mockRejectedValue(new BrowserParticipationScoreInsufficientBalanceError(1_500));
 
       await expect(
-        ensureParticipationScoreForNextMatch({ mintUrl: "https://mint.example", requiredScore: 2 }),
+        ensureParticipationScoreForNextMatch({
+          mintUrl: "https://mint.example",
+          requiredScore: 2,
+          reviewedPurchaseScore: 100,
+        }),
       ).resolves.toMatchObject({
         kind: "needs-regular-top-up",
         requiredSats: 2,
@@ -449,7 +502,11 @@ describe("ensureParticipationScoreForNextMatch", () => {
       );
 
       await expect(
-        ensureParticipationScoreForNextMatch({ mintUrl: "https://mint.example", requiredScore: 2 }),
+        ensureParticipationScoreForNextMatch({
+          mintUrl: "https://mint.example",
+          requiredScore: 2,
+          reviewedPurchaseScore: 100,
+        }),
       ).rejects.toThrow(/first-trade fee payment is awaiting confirmation/);
       expect(mocks.executeBrowserParticipationScoreDelivery).toHaveBeenCalledOnce();
       expect(mocks.clearBrowserParticipationScoreDeliveryPointer).not.toHaveBeenCalled();
@@ -466,7 +523,11 @@ describe("ensureParticipationScoreForNextMatch", () => {
       );
 
       await expect(
-        ensureParticipationScoreForNextMatch({ mintUrl: "https://mint.example", requiredScore: 2 }),
+        ensureParticipationScoreForNextMatch({
+          mintUrl: "https://mint.example",
+          requiredScore: 2,
+          reviewedPurchaseScore: 100,
+        }),
       ).rejects.toThrow(/first-trade fee payment is awaiting confirmation/);
       expect(mocks.executeBrowserParticipationScoreDelivery).toHaveBeenCalledOnce();
     });
@@ -540,6 +601,31 @@ describe("ensureParticipationScoreForNextMatch", () => {
       ensureParticipationScoreForNextMatch({ mintUrl: "https://mint.example", requiredScore: 1 }),
     ).rejects.toThrow(/first-trade fee payment is awaiting confirmation/);
 
+    expect(mocks.executeBrowserParticipationScoreDelivery).not.toHaveBeenCalled();
+  });
+
+  it("reads the balance after reconciling a stored delivery without buying the remaining shortfall", async () => {
+    const pointer = {
+      deliveryId: "3ab0f6ef-00f6-4ca3-bd69-1140528a0e83",
+      purchaseEpoch: 0,
+      revision: 0,
+    };
+    mocks.readBrowserParticipationScoreDeliveryPointer.mockResolvedValue(pointer);
+    mocks.reconcileBrowserParticipationScoreDeliveryIfPresent.mockResolvedValue({
+      progress: "credited",
+    });
+    const score = { ...baseScore, purchasedTotal: 1, balance: 1 };
+    mocks.getParticipationScore.mockResolvedValue(score);
+
+    await expect(readReconciledParticipationScore("https://mint.example")).resolves.toEqual(score);
+    expect(mocks.reconcileBrowserParticipationScoreDeliveryIfPresent).toHaveBeenCalledBefore(
+      mocks.getParticipationScore,
+    );
+    expect(mocks.clearBrowserParticipationScoreDeliveryPointer).toHaveBeenCalledWith(
+      expect.objectContaining({ pointer }),
+    );
+    expect(mocks.readBrowserParticipationScorePayableScore).not.toHaveBeenCalled();
+    expect(mocks.claimBrowserParticipationScoreDeliveryPointer).not.toHaveBeenCalled();
     expect(mocks.executeBrowserParticipationScoreDelivery).not.toHaveBeenCalled();
   });
 

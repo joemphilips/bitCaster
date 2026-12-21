@@ -303,7 +303,7 @@ describe("browser Participation Score delivery", () => {
     },
   );
 
-  it("reports no payable Score when the wallet lacks a candidate keyset fee", async () => {
+  it("reports unknown payable Score when the wallet lacks a candidate keyset fee", async () => {
     captureBrowserMintPersistenceContext.mockReturnValue({
       activeMintUrl: input.mintUrl,
       scopeId: "test-scope",
@@ -317,7 +317,7 @@ describe("browser Participation Score delivery", () => {
     });
     getBoundedCanonicalRegularProofs.mockResolvedValue([{ id: OLD_KEYSET_ID, amount: "900000" }]);
 
-    await expect(readBrowserParticipationScorePayableScore(input.mintUrl)).resolves.toBe(0);
+    await expect(readBrowserParticipationScorePayableScore(input.mintUrl)).resolves.toBeUndefined();
   });
 
   it("reloads an acknowledged received transfer to credited without mint recovery", async () => {

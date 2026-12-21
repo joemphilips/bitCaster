@@ -247,11 +247,21 @@ Retries use the same delivery identity. Credit can be delayed after the mint
 receives the payment. If the bounded wait ends, the payment remains available
 for recovery. A pending delivery does not prove that the payment failed.
 
-When at least 200 sats remain spendable after the order's own funds, a Score
-top-up buys 20 sats of Score, or the full shortfall if it is larger. Later
-trades use the remaining Score, so they often need no top-up. Otherwise, and
-while another order of the same client is prepared, the top-up buys only the
-shortfall, so a small wallet keeps its funds for trades.
+For an order with tariff `T` and Score balance `B`, buy nothing if Score is
+disabled or `B >= T`. Otherwise the shortfall is `D = T - B`. Set aside the
+order funds. Sum the remaining regular proof candidates in msat. Subtract
+their input fee and round down to whole sats to get `A`.
+Buy `max(D, min(100 - B, 2 * floor(A / 8)))` Score. The target is 100 Score,
+enough for about 50 trades at 2 Score each. The purchase uses up to a quarter
+of the spare sats in steps of 2 Score, unless the shortfall is larger.
+Buy only the shortfall if the fee is unknown. The daemon also buys only the
+shortfall while it prepares another order.
+
+The app limits the purchase to the confirmed first-trade fee. If the preview
+cannot read Score, this limit is zero. The app can buy less. If the shortfall
+exceeds the limit, the app requests confirmation again before payment.
+Without a reviewed amount, the app buys only the shortfall.
+A delivery that has started keeps its ID and amount.
 If the wallet can no longer pay for the extra Score before the transfer starts, the app retries once.
 It requests only the shortfall with a new delivery ID.
 Score is non-refundable and cannot be withdrawn.

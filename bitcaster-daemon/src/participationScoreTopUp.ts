@@ -1,6 +1,11 @@
+import type { Proof } from '@cashu/cashu-ts'
+import type { CashuWalletLike } from './walletOps.ts'
+import { profileDir } from './dataDir.ts'
+import { readSpendableWalletProofsFromDatabase } from './state.ts'
+import { createDaemonStateSqliteSession } from './stateSqlite.ts'
 import {
   planParticipationScoreTopUp,
-  planParticipationScoreTopUpFromWallet,
+  payableParticipationScore,
   type ParticipationScoreLike,
   type ParticipationScoreTopUpPlan,
 } from '@bitcaster-market/client-sdk/participationScore'
@@ -12,58 +17,68 @@ export class InsufficientParticipationScoreBackingError extends Error {
   }
 }
 
+async function readScoreCandidates(mintUrl: string): Promise<Proof[]> {
+  return createDaemonStateSqliteSession(profileDir()).read((database) =>
+    readSpendableWalletProofsFromDatabase(database, mintUrl, {
+      kind: 'sats',
+      baseAsset: 'sat',
+      unit: 'msat',
+    }).proofs.map(({ proof }) => proof as Proof),
+  )
+}
+
 /**
- * Plan an order's Score top-up with the SDK buffer rule. The order source is
- * already bound, so the available balance excludes the order's own funds.
+ * The order has set its funds aside. The SDK uses up to a quarter of the
+ * remaining payable sats to prepay toward 100 Score, or more for the shortfall.
  */
 export async function planDaemonParticipationScoreTopUp(input: {
   readonly score: ParticipationScoreLike
   readonly requiredScore: number
   readonly resumesDelivery: () => Promise<boolean>
   readonly readAvailableMsat: () => Promise<number>
+  readonly mintUrl: string
+  readonly createWallet: (mintUrl: string) => Pick<CashuWalletLike, 'loadMint' | 'getFeesForProofs'>
+  readonly readCandidates?: typeof readScoreCandidates
   readonly quoteSend: (amountMsat: number) => Promise<unknown>
   /** False while another order is prepared: its funds are not set aside yet. */
   readonly buffer?: boolean
 }): Promise<ParticipationScoreTopUpPlan> {
-  const wallet = { resumed: false, availableMsat: 0 }
-  const plan = await planParticipationScoreTopUpFromWallet(
-    input.score,
-    input.requiredScore,
-    async () => {
-      // An active delivery resumes with its stored amount and spends no new
-      // wallet funds, so neither the backing check nor the buffer applies.
-      wallet.resumed = await input.resumesDelivery()
-      if (wallet.resumed) return 0
-      wallet.availableMsat = await input.readAvailableMsat()
-      return Math.floor(wallet.availableMsat / 1_000)
-    },
-  )
-  switch (plan.kind) {
-    case 'disabled':
-    case 'sufficient':
-      return plan
-    case 'needs-top-up':
-      break
-    default:
-      return assertNever(plan)
-  }
-  if (wallet.resumed) return plan
+  const shortfall = planParticipationScoreTopUp(input.score, input.requiredScore)
+  if (shortfall.kind !== 'needs-top-up' || (await input.resumesDelivery())) return shortfall
+
+  const availableMsat = await input.readAvailableMsat()
   const backingError = participationScoreBackingError({
-    availableMsat: wallet.availableMsat,
-    deficitScore: plan.deficitScore,
+    availableMsat,
+    deficitScore: shortfall.deficitScore,
   })
   if (backingError) throw new InsufficientParticipationScoreBackingError(backingError)
-  if (input.buffer === false) {
-    return planParticipationScoreTopUp(input.score, input.requiredScore, 0)
+  if (input.buffer === false) return shortfall
+
+  // Skip mint I/O if even a zero input fee cannot increase the purchase.
+  const upper = planParticipationScoreTopUp(
+    input.score,
+    input.requiredScore,
+    Math.floor(availableMsat / 1_000),
+  )
+  if (upper.kind !== 'needs-top-up' || upper.topUpScore === shortfall.deficitScore) return shortfall
+  const proofs = await (input.readCandidates ?? readScoreCandidates)(input.mintUrl)
+  // Any failure of the fee estimate leaves the spare amount unknown: buy only the shortfall.
+  let wallet: Pick<CashuWalletLike, 'loadMint' | 'getFeesForProofs'>
+  try {
+    wallet = input.createWallet(input.mintUrl)
+    await wallet.loadMint()
+  } catch {
+    return shortfall
   }
-  if (plan.topUpScore === plan.deficitScore) return plan
-  // The balance excludes input fees. Quote the buffered send against the same
-  // proofs. If it does not fit, buy only the shortfall, as before the buffer.
+  const payable = payableParticipationScore(proofs, () => wallet.getFeesForProofs?.(proofs))
+  const plan = planParticipationScoreTopUp(input.score, input.requiredScore, payable)
+  if (plan.kind !== 'needs-top-up' || plan.topUpScore === plan.deficitScore) return plan
+  // Recheck the planned send in case the selectable proofs changed.
   try {
     await input.quoteSend(participationScoreToMsat(plan.topUpScore))
     return plan
   } catch {
-    return planParticipationScoreTopUp(input.score, input.requiredScore, 0)
+    return shortfall
   }
 }
 
@@ -88,10 +103,4 @@ function participationScoreBackingError(input: {
   const requiredMsat = participationScoreToMsat(input.deficitScore)
   if (input.availableMsat >= requiredMsat) return null
   return `insufficient Participation Score backing: have ${input.availableMsat} msat, need ${requiredMsat} msat`
-}
-
-function assertNever(value: never): never {
-  throw new Error(
-    `unsupported Participation Score plan: ${String((value as { kind?: unknown }).kind)}`,
-  )
 }

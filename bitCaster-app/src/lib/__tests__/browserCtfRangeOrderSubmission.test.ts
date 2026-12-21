@@ -1,3 +1,4 @@
+import { ParticipationScoreConsentChangedError } from "@bitcaster/client-sdk/participationScore";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TradingFeePaymentError } from "../participationScorePayment";
 import { BrowserParticipationScoreConsolidationRequiredError } from "../browserParticipationScoreDelivery";
@@ -60,6 +61,7 @@ const mocks = vi.hoisted(() => ({
   recordMessage: vi.fn(),
   raiseMessage: vi.fn(),
   resolveMessages: vi.fn(),
+  readReconciledParticipationScore: vi.fn(),
   ensureParticipationScoreForNextMatch: vi.fn(),
   previewWorkFacts: vi.fn(),
   readPayableScore: vi.fn(),
@@ -144,6 +146,7 @@ vi.mock("../markets", () => ({
 
 vi.mock("../participationScorePayment", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../participationScorePayment")>()),
+  readReconciledParticipationScore: mocks.readReconciledParticipationScore,
   ensureParticipationScoreForNextMatch: mocks.ensureParticipationScoreForNextMatch,
 }));
 
@@ -253,6 +256,12 @@ describe("submitBrowserCtfRangeOrder", () => {
     mocks.raiseMessage.mockResolvedValue(undefined);
     mocks.resolveMessages.mockResolvedValue(undefined);
     mocks.ensureParticipationScoreForNextMatch.mockReset();
+    mocks.readReconciledParticipationScore.mockResolvedValue({ enabled: true, balance: 0 });
+    mocks.previewWorkFacts.mockReturnValue({
+      inputCount: 7,
+      manifestCount: 12,
+      artifactByteCount: 12_000,
+    });
     mocks.classifyFundedPlan.mockImplementation(async ({ loadPlan }) => ({
       kind: "ready",
       plan: await loadPlan(),
@@ -748,13 +757,8 @@ describe("submitBrowserCtfRangeOrder", () => {
         recoveryStatus: "insufficient",
       })
       .mockResolvedValueOnce({ kind: "sufficient", score: { ...score, balance: 3 } });
-    let releaseTopUp!: () => void;
-    const onScoreTopUpRequired = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          releaseTopUp = resolve;
-        }),
-    );
+    const prompt = scoreTopUpPrompt();
+    const onScoreTopUpRequired = vi.fn(prompt.show);
 
     await submitBrowserCtfRangeOrder({
       market: market(),
@@ -790,7 +794,7 @@ describe("submitBrowserCtfRangeOrder", () => {
       mintUrl: "https://mint.example",
       requiredScore: 7,
     });
-    await Promise.resolve();
+    await prompt.requested;
     expect(onScoreTopUpRequired).toHaveBeenCalledWith({
       requiredSats: 3,
       balanceSats: 0,
@@ -807,7 +811,7 @@ describe("submitBrowserCtfRangeOrder", () => {
     await Promise.resolve();
     expect(completed).toBe(false);
 
-    releaseTopUp();
+    prompt.release();
     await continuation;
     expect(mocks.ensureParticipationScoreForNextMatch).toHaveBeenNthCalledWith(2, {
       mintUrl: "https://mint.example",
@@ -835,13 +839,12 @@ describe("submitBrowserCtfRangeOrder", () => {
         recoveryStatus: "unavailable",
       })
       .mockResolvedValueOnce({ kind: "sufficient", score: { ...score, balance: 3 } });
-    const releases: Array<() => void> = [];
-    const onScoreTopUpRequired = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          releases.push(resolve);
-        }),
-    );
+    const first = scoreTopUpPrompt();
+    const second = scoreTopUpPrompt();
+    const onScoreTopUpRequired = vi
+      .fn<() => Promise<void>>()
+      .mockImplementationOnce(first.show)
+      .mockImplementationOnce(second.show);
 
     await submitBrowserCtfRangeOrder(scoreOrderInput(onScoreTopUpRequired));
 
@@ -858,14 +861,13 @@ describe("submitBrowserCtfRangeOrder", () => {
       mintUrl: "https://mint.example",
       requiredScore: 7,
     });
-    await Promise.resolve();
+    await first.requested;
     expect(onScoreTopUpRequired).toHaveBeenCalledWith({
       requiredSats: 3,
       balanceSats: 0,
       recoveryStatus: "unavailable",
     });
     expect(onScoreTopUpRequired).toHaveBeenCalledTimes(1);
-    expect(releases).toHaveLength(1);
     expect(mocks.ensureParticipationScoreForNextMatch).toHaveBeenCalledTimes(1);
     let completed = false;
     void continuation.then(() => {
@@ -874,15 +876,13 @@ describe("submitBrowserCtfRangeOrder", () => {
     await Promise.resolve();
     expect(completed).toBe(false);
 
-    releases[0]!();
-    await Promise.resolve();
-    await Promise.resolve();
+    first.release();
+    await second.requested;
     expect(onScoreTopUpRequired).toHaveBeenCalledTimes(2);
-    expect(releases).toHaveLength(2);
     expect(mocks.ensureParticipationScoreForNextMatch).toHaveBeenCalledTimes(2);
     expect(completed).toBe(false);
 
-    releases[1]!();
+    second.release();
     await continuation;
     expect(mocks.ensureParticipationScoreForNextMatch).toHaveBeenCalledTimes(3);
     expect(mocks.ensureParticipationScoreForNextMatch).toHaveBeenNthCalledWith(1, {
@@ -919,6 +919,67 @@ describe("submitBrowserCtfRangeOrder", () => {
     await expect(
       beforeCreateCapability({ mintUrl: "https://mint.example", requiredScore: 7 }),
     ).rejects.toMatchObject({ message });
+  });
+
+  it.each([0, 1])(
+    "stops before reservation when %i was reviewed and 2 is needed",
+    async (reviewedPurchaseScore) => {
+      const input = scoreOrderInput();
+      await expect(
+        submitBrowserCtfRangeOrder({ ...input, reviewedPurchaseScore }),
+      ).rejects.toBeInstanceOf(ParticipationScoreConsentChangedError);
+      expect(mocks.readReconciledParticipationScore).toHaveBeenCalledWith(input.mintUrl);
+      expect(mocks.previewWorkFacts).toHaveBeenCalledWith(expect.objectContaining({ version: 2 }));
+      expect(mocks.counterReady).not.toHaveBeenCalled();
+      expect(mocks.reserveChecked).not.toHaveBeenCalled();
+      expect(mocks.prepareAndSubmit).not.toHaveBeenCalled();
+      expect(mocks.ensureParticipationScoreForNextMatch).not.toHaveBeenCalled();
+
+      await submitBrowserCtfRangeOrder({ ...input, reviewedPurchaseScore: 100 });
+      expect(mocks.reserveChecked).toHaveBeenCalledOnce();
+      expect(mocks.prepareAndSubmit).toHaveBeenCalledOnce();
+      expect(mocks.sourceInputs).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    { enabled: false, balance: 0 },
+    { enabled: true, balance: 2 },
+  ])("allows a zero purchase for $enabled Score with balance $balance", async (score) => {
+    mocks.readReconciledParticipationScore.mockResolvedValue(score);
+    await submitBrowserCtfRangeOrder({ ...scoreOrderInput(), reviewedPurchaseScore: 0 });
+    expect(mocks.prepareAndSubmit).toHaveBeenCalledOnce();
+  });
+
+  it("skips the early Score read without a reviewed purchase", async () => {
+    await submitBrowserCtfRangeOrder(scoreOrderInput());
+    expect(mocks.previewWorkFacts).not.toHaveBeenCalled();
+    expect(mocks.readReconciledParticipationScore).not.toHaveBeenCalled();
+    expect(mocks.prepareAndSubmit).toHaveBeenCalledOnce();
+  });
+
+  it("stops before reservation without exposing a failed Score read", async () => {
+    mocks.readReconciledParticipationScore.mockRejectedValueOnce(new Error("private detail"));
+    await expect(
+      submitBrowserCtfRangeOrder({ ...scoreOrderInput(), reviewedPurchaseScore: 100 }),
+    ).rejects.toThrow(en.trade.feePaymentUnknown);
+    expect(mocks.reserveChecked).not.toHaveBeenCalled();
+    expect(mocks.prepareAndSubmit).not.toHaveBeenCalled();
+  });
+
+  it("passes the reviewed purchase to preflight and preserves a consent change", async () => {
+    const error = new ParticipationScoreConsentChangedError();
+    mocks.ensureParticipationScoreForNextMatch.mockRejectedValueOnce(error);
+    await submitBrowserCtfRangeOrder({ ...scoreOrderInput(), reviewedPurchaseScore: 2 });
+    const { beforeCreateCapability } = mocks.coordinatorInput as {
+      beforeCreateCapability(input: { mintUrl: string; requiredScore: number }): Promise<void>;
+    };
+    const input = { mintUrl: "https://mint.example", requiredScore: 3 };
+    await expect(beforeCreateCapability(input)).rejects.toBe(error);
+    expect(mocks.ensureParticipationScoreForNextMatch).toHaveBeenCalledWith({
+      ...input,
+      reviewedPurchaseScore: 2,
+    });
   });
 
   it("throws the typed Score top-up error when no continuation is available", async () => {
@@ -2267,6 +2328,25 @@ function preparationFor(request: TradeTicket["request"]) {
     maxPoolEntries: 64,
     maxInputs: 64,
     request,
+  };
+}
+
+function scoreTopUpPrompt() {
+  let notify!: () => void;
+  let release!: () => void;
+  const requested = new Promise<void>((resolve) => {
+    notify = resolve;
+  });
+  const response = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return {
+    requested,
+    release,
+    show: () => {
+      notify();
+      return response;
+    },
   };
 }
 
