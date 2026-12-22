@@ -2,6 +2,17 @@
 import { withCreatorDocumentLock } from "@/lib/browserCreatorDocumentLock";
 import { prepareEnumAnnouncement, prepareEnumAttestation } from "@/lib/kormir";
 import * as provider from "@/lib/kormir-wasm-pkg/kormir_wasm";
+import { useSettingsStore } from "@/stores/settings";
+
+/** Stores the signer fields together, as the app does. A partial record is not a valid account. */
+export function setFixtureSigner(nsecSecret: string | null) {
+  const mode = nsecSecret === null ? "none" : "nsec";
+  useSettingsStore.setState({
+    nostrSignerMode: mode,
+    signerSource: mode === "none" ? "none" : "user-nsec",
+    nsecSecret,
+  });
+}
 
 async function load() {
   await provider.default();

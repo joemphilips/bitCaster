@@ -123,7 +123,6 @@ before publication. These tests do not scan the project's history. The passkey
 vault regression copies one reviewed blob from that history, so it needs a full
 clone.
 
-
 ## Exact historical finding dispositions
 
 The default scan has no dispositions. A workflow can pass one explicit
@@ -271,3 +270,15 @@ example phrase of NUT-13. The NUT-13 test vectors (`tests/13-tests.md` of
 the NUTs repository) publish this phrase, the keyset ID and both secrets. The
 review compared each value with that file and found them equal. They are
 public test vectors, not live wallet secrets.
+
+Run `51018316436` found five more candidates with the same rule:
+
+- Commit `979a0bb8` added one line to `bitcaster-daemon/test/init.test.ts`
+  (blob `62cfc9485e4a1a07f690be27d98bccf10480f70f`). The three values moved
+  to lines 46, 49 and 53. The review compared each line with the reviewed blob
+  and found them equal.
+- Line 17 of `bitCaster-app/src/lib/__tests__/browserAccountState.test.ts`
+  (blob `9018bcc91821adce4ed9cca392128d7830c1d8d3`) is `otherKey`. The
+  review derived the public key of the test private key 2 and found it equal.
+  It is a public value. The scan reports it in commit `ce2548b2` and in the
+  pull request merge.
