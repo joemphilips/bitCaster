@@ -22,6 +22,7 @@ export type DurableCustodyProofOperationKind =
   | 'regular-split'
   | 'proof-split'
   | 'wallet-mint'
+  | 'funder-share'
   | 'wallet-receive'
   | 'wallet-melt'
 
@@ -135,6 +136,8 @@ export function decodeDurableCustodyProofOperationInput(
   if (!Array.isArray(value.inputs) || !isRecord(value.outputs)) {
     throw new Error('custody proof operation artifacts are invalid')
   }
+  if (value.kind === 'funder-share' && value.inputs.length !== 0)
+    throw new Error('Funder share cannot have inputs')
   if (value.inputs.length > 256) {
     throw new Error('custody proof operation input limit exceeded')
   }
@@ -227,7 +230,7 @@ export async function resolveDurableCustodyProofOperationFacts(
         publicKeys: keys.keys,
         keysetExpiryMs:
           keys.final_expiry === undefined ? null : secondsToMilliseconds(keys.final_expiry),
-        requireDleq: input.requireDleq,
+        requireDleq: operation.kind === 'funder-share' || input.requireDleq,
         usedByInputs: directions.inputs,
         usedByOutputs: directions.outputs,
       }
@@ -245,9 +248,13 @@ export async function resolveDurableCustodyProofOperationFacts(
     },
     horizon: { notBeforeMs: null, notAfterMs: null, safetyMarginMs: 0 },
     hasOutputs: Object.values(operation.outputs).some((group) => group.length > 0),
-    inputKeysetRequirement: operation.kind === 'wallet-mint' ? 'none' : 'required',
+    inputKeysetRequirement: isOutputOnlyWalletOperation(operation.kind) ? 'none' : 'required',
     keysets,
   })
+}
+
+export function isOutputOnlyWalletOperation(kind: DurableCustodyProofOperationKind): boolean {
+  return kind === 'wallet-mint' || kind === 'funder-share'
 }
 
 export function durableCustodyProofOperationSemanticKind(
@@ -278,6 +285,7 @@ export function durableCustodyProofOperationSemanticKind(
     case 'wallet-melt':
       return 'generic-send'
     case 'wallet-mint':
+    case 'funder-share':
     case 'wallet-receive':
       return 'generic-receive'
     default:

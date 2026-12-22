@@ -356,6 +356,10 @@
       "types": "./dist/walletRecoveryStatus.d.ts",
       "import": "./dist/walletRecoveryStatus.js"
     },
+    "./funderShareCashOut": {
+      "types": "./dist/funderShareCashOut.d.ts",
+      "import": "./dist/funderShareCashOut.js"
+    },
     "./engineClient": {
       "types": "./dist/engineClient.d.ts",
       "import": "./dist/engineClient.js"
