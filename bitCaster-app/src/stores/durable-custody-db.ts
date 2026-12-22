@@ -164,6 +164,7 @@ export interface BrowserCustodyTransactionOptions {
   readonly marketFundingHead?: BrowserMarketFundingHeadMutation;
   /** Include browser counter authority in this physical custody commit. */
   readonly walletCounterAuthority?: {
+    readonly includeProofOperations?: boolean;
     readonly beforePersist?: () => void | Promise<void>;
     readonly afterPersist: () => void | Promise<void>;
   };
@@ -851,6 +852,9 @@ export class BrowserDurableCustodyAdapter implements DurableCustodyPageStore {
       ...(options.walletCounterAuthority === undefined
         ? []
         : [this.#database.walletCounterAssociations, this.#database.walletCounterCursors]),
+      ...(options.walletCounterAuthority?.includeProofOperations
+        ? [this.#database.proofOperations]
+        : []),
       ...(options.legacyProofCache === undefined ? [] : [this.#database.proofs]),
     ];
   }

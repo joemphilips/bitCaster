@@ -188,6 +188,7 @@ vi.mock("@/stores/proof-db", () => ({
   addProofsIfMissing: mocks.addProofs,
   restoreProofsAndAdvanceCounter: mocks.restoreProofsAndAdvanceCounter,
   isWalletCounterRecoveryComplete: mocks.isWalletCounterRecoveryComplete,
+  hasOpenFunderShare: vi.fn(async () => false),
   getProofOperations: mocks.getProofOperations,
   getProofOperation: vi.fn(
     async (operationId: string) => mocks.proofOperations.get(operationId) ?? null,

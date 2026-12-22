@@ -123,6 +123,7 @@ export type ProofOperationKind =
   | "wallet-send"
   | "regular-split"
   | "proof-split"
+  | "funder-share"
   | "wallet-mint";
 export type ProofOperationState = "prepared" | "completed" | "Failed";
 
@@ -1446,6 +1447,28 @@ function validateStoredProofUnitInvariant(proof: StoredProof): StoredProof {
     throw new Error("CTF proofs require exact Cashu unit 'msat'");
   }
   return proof;
+}
+
+/** Protect all signers of this wallet. A seed scan only conflicts on the exact output secrets. */
+export async function hasOpenFunderShare(
+  scopeId: string,
+  mintUrl: string,
+  recoveredBySecret?: ReadonlyMap<string, unknown>,
+): Promise<boolean> {
+  if (db.name !== browserWalletDatabaseName(scopeId)) throw new Error("Wallet profile changed");
+  return (
+    (await db.proofOperations
+      .where("state")
+      .equals("prepared")
+      .and(
+        (row) =>
+          row.kind === "funder-share" &&
+          row.mintUrl === mintUrl &&
+          (recoveredBySecret === undefined ||
+            row.outputs.receive.some(({ secret }) => recoveredBySecret.has(secret))),
+      )
+      .first()) !== undefined
+  );
 }
 
 export async function getProofOperation(

@@ -10,6 +10,7 @@ vi.mock("@/lib/browserDurableBolt11MintQuote", () => ({
   hasPaidUnmintedBrowserMintQuote: vi.fn(async () => false),
 }));
 vi.mock("@/stores/proof-db", () => ({
+  hasOpenFunderShare: vi.fn(async () => false),
   getCanonicalCurrentProofs: vi.fn(async () => mocks.proofs),
   isCtfProof: (proof: { conditionId?: string }) => proof.conditionId !== undefined,
 }));

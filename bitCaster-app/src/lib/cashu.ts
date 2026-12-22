@@ -39,6 +39,7 @@ import {
   getBoundedCanonicalRegularProofs,
   getProofOperation,
   getProofOperations,
+  hasOpenFunderShare,
   isWalletCounterRecoveryComplete,
   markProofOperationCompleted,
   prepareProofOperation,
@@ -1946,8 +1947,10 @@ async function persistCounterRecoveryWindow(input: {
     // Check again in the admission transaction: an operation can start
     // after the caller's check and while this scan runs.
     if (
-      input.refuseWhileCustodyWork &&
-      (await browserCustodyWorkTouchesKeyset(scopeId, input.keysetId))
+      // An open share owns its signed outputs until the user retries the payment.
+      (input.stored.length > 0 && (await hasOpenFunderShare(scopeId, url, input.locators))) ||
+      (input.refuseWhileCustodyWork &&
+        (await browserCustodyWorkTouchesKeyset(scopeId, input.keysetId)))
     ) {
       throw new CounterRecoveryPostponedError();
     }
