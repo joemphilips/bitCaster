@@ -234,15 +234,11 @@ export type CreatedMarket = CreatedMarketDisplay &
         oracleOwnerKind?: "created";
         createdDate: string;
         volume: number;
-        creatorFeesEarned: number;
-        creatorFeePercent: number;
       }
     | {
         oracleOwnerKind: "imported";
         createdDate: null;
         volume: null;
-        creatorFeesEarned: null;
-        creatorFeePercent: null;
       }
   );
 
@@ -334,9 +330,6 @@ export interface PortfolioProps {
 
   /** Called when user switches positions sub-tab */
   onPositionsTabChange?: (tab: "active" | "closed") => void;
-
-  /** Called when user clicks to claim creator fees from a resolved market */
-  onClaimCreatorFees?: (marketId: string) => void;
 
   /** Called when user claims payout from a winning position */
   onClaimPayout?: (positionId: string) => void;

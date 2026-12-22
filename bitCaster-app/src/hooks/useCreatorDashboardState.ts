@@ -88,11 +88,10 @@ async function withVerifiedOutcomes(
  * Derive the CreatedMarket view used by the portfolio `MyMarkets` / `CreatedMarketRow`
  * components. Each market combines:
  *
- *  - Local wizard record (title, thumbnail, createdAt, creator fee %) — always present.
+ *  - Local wizard record (title, thumbnail, createdAt) — always present.
  *  - Engine lifecycle and confirmed volume, with explicit display freshness.
  *
- * Fees are stubbed to `0` for v1 since the matching engine does not accrue
- * them. Local oracle and relay metadata cannot establish trading lifecycle.
+ * Local oracle and relay metadata cannot establish trading lifecycle.
  */
 function buildCreatedMarket(
   stored: StoredCreatorMarket,
@@ -115,8 +114,6 @@ function buildCreatedMarket(
     baseAsset: normalizeMarketBaseAsset(stored.baseAsset),
     divisibility: normalizeMarketDivisibility(stored.divisibility, stored.baseAsset),
     volume: backend?.totalVolumeSubunits ?? 0,
-    creatorFeesEarned: 0,
-    creatorFeePercent: stored.creatorFeePercent,
     oracle: stored.oracle,
   };
 }
@@ -297,8 +294,6 @@ export function useCreatorDashboardState(): UseCreatorDashboardStateResult {
         baseAsset: "sat",
         divisibility: 1_000,
         volume: null,
-        creatorFeesEarned: null,
-        creatorFeePercent: null,
       }));
     return [...created, ...restored];
   }, [storedMarkets, importedOracles, backend, pubkey]);

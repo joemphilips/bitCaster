@@ -69,15 +69,7 @@ import {
   nextCategoricalOutcomeColor,
 } from "@/components/shared/OutcomeLabel";
 
-/**
- * Default creator fee applied to every market created via the wizard. The
- * matching engine does not track or accrue creator fees yet, so the value
- * is stamped onto the local creator-markets store and rendered as
- * informational metadata only. P7 §`/creator` flagged "0.02% fee" displayed
- * on every market as misleading — the engine accrues nothing. The constant
- * is kept (rather than removed) so a future engine-side fee model is a
- * one-line change here. CreatedMarketRow hides the row when the value is 0.
- */
+/** Creators have no fee. The number stays in the record because older app versions need it. */
 const DEFAULT_CREATOR_FEE_PERCENT = 0;
 export const MAX_MARKET_OUTCOMES = MAX_MARKET_CREATION_OUTCOMES;
 

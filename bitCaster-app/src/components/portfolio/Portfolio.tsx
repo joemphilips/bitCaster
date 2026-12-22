@@ -348,11 +348,7 @@ export function Portfolio(props: PortfolioProps) {
       <FollowedUsers />
 
       {/* My Markets (Collapsible) */}
-      <MyMarkets
-        markets={props.createdMarkets}
-        onViewMarket={props.onViewMarket}
-        onClaimCreatorFees={props.onClaimCreatorFees}
-      />
+      <MyMarkets markets={props.createdMarkets} onViewMarket={props.onViewMarket} />
     </div>
   );
 }
