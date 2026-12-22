@@ -369,13 +369,13 @@ export function MarketCard({
               onClick={handleSideClick("yes")}
               className="py-2.5 bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-600 text-white rounded-lg font-semibold text-sm transition-all transform hover:scale-[1.02] active:scale-[0.98] shadow-md"
             >
-              {OUTCOME_TERM.yes}
+              {t("trade.buySide", { side: OUTCOME_TERM.yes })}
             </button>
             <button
               onClick={handleSideClick("no")}
               className="py-2.5 bg-rose-600 hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-600 text-white rounded-lg font-semibold text-sm transition-all transform hover:scale-[1.02] active:scale-[0.98] shadow-md"
             >
-              {OUTCOME_TERM.no}
+              {t("trade.buySide", { side: OUTCOME_TERM.no })}
             </button>
           </div>
         </div>

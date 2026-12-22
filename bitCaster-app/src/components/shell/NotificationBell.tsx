@@ -1,15 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  Bell,
-  Check,
-  X,
-  TrendingUp,
-  AlertCircle,
-  Flag,
-  Trophy,
-  CircleX,
-  CirclePlus,
-} from "lucide-react";
+import { Bell, Check, X, AlertCircle, Flag, Trophy, CircleX, CirclePlus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   type Notification,
@@ -269,9 +259,6 @@ function NotificationIcon({ kind }: { kind: Notification["kind"] }) {
   if (kind === "Filled") {
     return <Check className="w-4 h-4 text-green-500 flex-shrink-0 mt-0.5" />;
   }
-  if (kind === "Matched" || kind === "partially_filled") {
-    return <TrendingUp className="w-4 h-4 text-blue-500 flex-shrink-0 mt-0.5" />;
-  }
   if (kind === "market_closed" || kind === "market_resolved") {
     return <Flag className="w-4 h-4 text-amber-500 flex-shrink-0 mt-0.5" />;
   }
@@ -302,9 +289,7 @@ function carriesFailureReason(kind: NotificationKind): boolean {
       return true;
     case "deposit_received":
     case "accepted":
-    case "Matched":
     case "Filled":
-    case "partially_filled":
     case "market_closed":
     case "market_resolved":
     case "market_created":

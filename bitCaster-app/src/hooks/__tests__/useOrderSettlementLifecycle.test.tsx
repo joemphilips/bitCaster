@@ -666,10 +666,10 @@ describe("useOrderSettlementLifecycle", () => {
 
   // ADR-049: a pending trade stored before release 4 has no market title.
   it.each([
-    ["en", "Will it rain?", "Order filled: 10 shares on “Will it rain?”"],
-    ["ja", "Will it rain?", "注文が約定しました: 「Will it rain?」で 10 枚"],
-    ["en", undefined, "Order filled: 10 shares on “Yes”"],
-  ])("announces a filled order in %s for title %s", async (language, marketTitle, text) => {
+    ["en", "Will it rain?", "Order completed: 10 shares on “Will it rain?”"],
+    ["ja", "Will it rain?", "「Will it rain?」の注文が完了しました: 10 枚"],
+    ["en", undefined, "Order completed: 10 shares on “Yes”"],
+  ])("announces a completed order in %s for title %s", async (language, marketTitle, text) => {
     await i18n.changeLanguage(language);
     useToastStore.setState({ toasts: [] });
     const orderId = "11111111-1111-4111-8111-111111111111";

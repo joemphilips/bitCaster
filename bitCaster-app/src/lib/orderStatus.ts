@@ -16,24 +16,26 @@ export type OrderStatus = components["schemas"]["OrderLifecycleStatus"];
 export { mapConfirmedTradeActivities } from "@bitcaster/client-sdk/activityLog";
 export type { ConfirmedTradeActivityContext } from "@bitcaster/client-sdk/activityLog";
 
-function notificationKindForTerminalStatus(status: OrderLifecycleStatus): NotificationKind {
+/**
+ * The bell shows the end of an order only. A matched order is reserved, not
+ * complete: the engine reports "filled" after the mint commits the trade, when
+ * the wallet can collect its tokens.
+ */
+function finalNotificationKind(status: OrderLifecycleStatus): NotificationKind | null {
   switch (status) {
     case "filled":
       return "Filled";
     case "failed":
       return "Failed";
     case "cancelled":
-      return "cancelled";
     case "expired":
-      return "expired";
     case "evicted_capacity":
-      return "evicted_capacity";
     case "rejected_capacity":
-      return "rejected_capacity";
+      return status;
     case "resting":
     case "matched":
     case "partially_filled":
-      throw new Error(`OrderStatus is not terminal: ${status}`);
+      return null;
     default:
       return assertNever(status);
   }
@@ -113,84 +115,30 @@ export function buildOrderStatusNotifications(
   return buildOrderNotifications(status, trade, now);
 }
 
-/**
- * The submit response, the order hub delta and the status read can each report
- * the same order transition. They share this identity so that the bell keeps
- * one entry for each transition. A fill step is identified by the remaining
- * amount, which all three sources carry.
- */
-export function orderTransitionNotificationId(
-  orderId: string,
-  status: Exclude<OrderLifecycleStatus, "resting">,
-  remainingAmountSubunits: number,
-): string {
-  switch (status) {
-    case "matched":
-    case "partially_filled":
-      return `${orderId}-${status}-${remainingAmountSubunits}`;
-    case "filled":
-    case "failed":
-    case "cancelled":
-    case "expired":
-    case "evicted_capacity":
-    case "rejected_capacity":
-      return `${orderId}-${status}`;
-    default:
-      return assertNever(status);
-  }
-}
-
 function buildOrderNotifications(
   state: OrderNotificationState,
   trade: PendingTradeForPromotion,
   now: number,
 ): Notification[] {
-  const unit = normalizeMarketBaseAsset(trade.baseAsset);
-  const current = state.status;
-  switch (current) {
-    case "matched":
-    case "partially_filled":
-      return [
-        {
-          id: orderTransitionNotificationId(trade.orderId, current, state.remainingAmountSubunits),
-          kind: current === "matched" ? "Matched" : "partially_filled",
-          orderId: trade.orderId,
-          marketId: trade.marketId,
-          filledAmountSubunits: state.filledAmountSubunits,
-          remainingAmountSubunits: state.remainingAmountSubunits,
-          unit,
-          divisibility: trade.divisibility,
-          marketTitle: trade.marketTitle,
-          occurredAt: now,
-          read: false,
-        },
-      ];
-    case "filled":
-    case "failed":
-    case "cancelled":
-    case "expired":
-    case "evicted_capacity":
-    case "rejected_capacity":
-      return [
-        {
-          id: orderTransitionNotificationId(trade.orderId, current, state.remainingAmountSubunits),
-          kind: notificationKindForTerminalStatus(current),
-          orderId: trade.orderId,
-          marketId: trade.marketId,
-          filledAmountSubunits: state.filledAmountSubunits,
-          remainingAmountSubunits: state.remainingAmountSubunits,
-          unit,
-          divisibility: trade.divisibility,
-          marketTitle: trade.marketTitle,
-          occurredAt: now,
-          read: false,
-        },
-      ];
-    case "resting":
-      return [];
-    default:
-      return assertNever(current);
-  }
+  const kind = finalNotificationKind(state.status);
+  if (kind === null) return [];
+  return [
+    {
+      // The order hub delta and the status read report the same final status.
+      // They share this identity, so the bell keeps one entry.
+      id: `${trade.orderId}-${state.status}`,
+      kind,
+      orderId: trade.orderId,
+      marketId: trade.marketId,
+      filledAmountSubunits: state.filledAmountSubunits,
+      remainingAmountSubunits: state.remainingAmountSubunits,
+      unit: normalizeMarketBaseAsset(trade.baseAsset),
+      divisibility: trade.divisibility,
+      marketTitle: trade.marketTitle,
+      occurredAt: now,
+      read: false,
+    },
+  ];
 }
 
 /**

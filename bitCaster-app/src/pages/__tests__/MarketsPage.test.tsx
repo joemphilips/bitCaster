@@ -222,7 +222,7 @@ describe("MarketsPage", () => {
       </MemoryRouter>,
     );
 
-    await user.click(await screen.findByRole("button", { name: "NO" }));
+    await user.click(await screen.findByRole("button", { name: "Buy NO" }));
     expect(screen.getByTestId("navigation")).toHaveTextContent(
       '/markets/sports-1 {"tradeSelection":{"side":"no"}}',
     );

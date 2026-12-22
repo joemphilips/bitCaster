@@ -14,5 +14,6 @@ describe.each(Object.entries(locales))("fixed terms in %s", (_path, locale) => {
     expect(locale.marketCreation.yesNo).toBe("YES / NO");
     expect(locale.marketCreation.yesNoSummaryLabel).toBe("YES / NO");
     expect(locale.trade.sellSide).toContain("{{side}}");
+    expect(locale.trade.buySide).toContain("{{side}}");
   });
 });

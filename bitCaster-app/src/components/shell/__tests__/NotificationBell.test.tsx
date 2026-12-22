@@ -230,7 +230,7 @@ describe("NotificationBell order failures", () => {
     "shows the recorded failure reason in the %s Failed notification, also after dismissal (%s, funds %s)",
     async (language, reason, funds, lines) => {
       await i18n.changeLanguage(language);
-      useNotificationsStore.getState().add(orderNotice("Matched", 1_000, 0));
+      useNotificationsStore.getState().add(orderNotice("Filled", 1_000, 0));
       useNotificationsStore
         .getState()
         .add({ ...orderNotice("Failed", 0, 1_000), id: "order-1-failed" });
@@ -464,44 +464,30 @@ function orderNotice(
 describe("NotificationBell order notices", () => {
   it("counts shares, not sats, and names the market", () => {
     useNotificationsStore.getState().add(orderNotice("accepted", 0, 1_000_000));
-    useNotificationsStore.getState().add(orderNotice("Matched", 1_000_000, 0));
-    useNotificationsStore.getState().add(orderNotice("partially_filled", 400_000, 600_000));
-    useNotificationsStore.getState().add(orderNotice("Filled", 1_000, 0));
+    useNotificationsStore.getState().add(orderNotice("Filled", 1_000_000, 0));
 
     openBell();
 
     expect(screen.getByText(`Order accepted on “${TITLE}”`)).toBeInTheDocument();
-    expect(
-      screen.getByText(`Order matched: 1,000 shares reserved on “${TITLE}”`),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(`Partial fill: 400 shares filled on “${TITLE}”, 600 shares remaining`),
-    ).toBeInTheDocument();
-    expect(screen.getByText(`Order filled: 1 share on “${TITLE}”`)).toBeInTheDocument();
+    expect(screen.getByText(`Order completed: 1,000 shares on “${TITLE}”`)).toBeInTheDocument();
     expect(screen.queryByText(/sats|on Yes/)).not.toBeInTheDocument();
   });
 
   it("shows the Japanese order text with the market title and share count", async () => {
     await i18n.changeLanguage("ja");
-    useNotificationsStore.getState().add(orderNotice("Matched", 1_000_000, 0));
-    useNotificationsStore.getState().add(orderNotice("partially_filled", 400_000, 600_000));
+    useNotificationsStore.getState().add(orderNotice("Filled", 1_000_000, 0));
     useNotificationsStore.getState().add(orderNotice("cancelled", 0, 1_000));
 
     openBell();
 
-    expect(
-      screen.getByText(`注文がマッチしました: 「${TITLE}」で 1,000 枚を予約済み`),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(`一部約定: 「${TITLE}」で 400 枚が約定、残り 600 枚`),
-    ).toBeInTheDocument();
+    expect(screen.getByText(`「${TITLE}」の注文が完了しました: 1,000 枚`)).toBeInTheDocument();
     expect(screen.getByText(`「${TITLE}」の取引が失敗しました`)).toBeInTheDocument();
   });
 
   // ADR-049: entries persisted before release 4 have no title and no denominator.
   it.each([
-    ["en", "Order filled: 250 shares on “Yes”"],
-    ["ja", "注文が約定しました: 「Yes」で 250 枚"],
+    ["en", "Order completed: 250 shares on “Yes”"],
+    ["ja", "「Yes」の注文が完了しました: 250 枚"],
   ])("reads an order entry stored before titles were kept in %s", async (language, text) => {
     await i18n.changeLanguage(language);
     useNotificationsStore.getState().add({

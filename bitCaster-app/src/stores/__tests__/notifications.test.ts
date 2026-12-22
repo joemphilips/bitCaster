@@ -43,6 +43,18 @@ describe("useNotificationsStore", () => {
     expect(useNotificationsStore.getState().items).toEqual([]);
   });
 
+  it("drops stored entries of the kinds that the bell does not show", () => {
+    const key = "bitcaster-notifications";
+    const completed = makeNotification("order-1-filled");
+    const items = ["Matched", "partially_filled"].map((kind) => ({ ...completed, id: kind, kind }));
+    localStorage.setItem(
+      key,
+      JSON.stringify({ state: { items: [...items, completed] }, version: 0 }),
+    );
+    window.dispatchEvent(new StorageEvent("storage", { key }));
+    expect(useNotificationsStore.getState().items).toEqual([completed]);
+  });
+
   it("prepends new notifications so latest comes first", () => {
     useNotificationsStore.getState().add(makeNotification("a", { occurredAt: 1 }));
     useNotificationsStore.getState().add(makeNotification("b", { occurredAt: 2 }));

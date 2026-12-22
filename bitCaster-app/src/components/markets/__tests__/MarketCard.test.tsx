@@ -66,8 +66,8 @@ describe("MarketCard", () => {
       "/markets/mkt-1",
     );
     expect(screen.getByText("65.0%")).toBeInTheDocument();
-    expect(screen.getByText("YES")).toBeInTheDocument();
-    expect(screen.getByText("NO")).toBeInTheDocument();
+    expect(screen.getByText("Buy YES")).toBeInTheDocument();
+    expect(screen.getByText("Buy NO")).toBeInTheDocument();
   });
 
   it("renders an accessible em dash instead of a zero price before the first trade", () => {
@@ -99,19 +99,20 @@ describe("MarketCard", () => {
       expect(screen.getByText("Awaiting resolution")).toBeInTheDocument();
       expect(screen.queryByText(/resolved/i)).not.toBeInTheDocument();
       expect(screen.queryByText("Closed")).not.toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "YES" })).not.toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "YES" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /YES|NO/ })).not.toBeInTheDocument();
     },
   );
 
-  it("labels both closed states with the Japanese resolution terms", () => {
+  it("labels the closed states and the buy buttons in Japanese", () => {
     const ja = i18n.cloneInstance({ lng: "ja" });
     render(
       <I18nextProvider i18n={ja}>
         <MarketCard market={{ ...yesNoMarket, state: "closed", finalOutcome: "Yes" }} />
         <MarketCard market={{ ...categoricalMarket, state: "closed" }} />
+        <MarketCard market={yesNoMarket} />
       </I18nextProvider>,
     );
+    expect(screen.getByRole("button", { name: "YES買い" })).toBeInTheDocument();
     expect(screen.getByText("結果判定済み")).toBeInTheDocument();
     expect(screen.getByText("結果判定待ち")).toBeInTheDocument();
   });
@@ -125,8 +126,7 @@ describe("MarketCard", () => {
     expect(screen.getByText("YES")).toBeInTheDocument();
     expect(screen.queryByText("Chance")).not.toBeInTheDocument();
     expect(screen.queryByText("65.0%")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "YES" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "NO" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /YES|NO/ })).not.toBeInTheDocument();
   });
 
   it("renders resolved NO for a closed binary market in red", () => {
@@ -147,8 +147,7 @@ describe("MarketCard", () => {
       backgroundColor: "#1A2B3C",
     });
     expect(screen.queryByText("Chance")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "YES" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "NO" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /YES|NO/ })).not.toBeInTheDocument();
   });
 
   it("formats sat-market volume and liquidity from msat subunits", () => {
@@ -188,8 +187,8 @@ describe("MarketCard", () => {
   });
 
   it.each([
-    [yesNoMarket, 0, "YES", { side: "yes" }],
-    [yesNoMarket, 0, "NO", { side: "no" }],
+    [yesNoMarket, 0, "Buy YES", { side: "yes" }],
+    [yesNoMarket, 0, "Buy NO", { side: "no" }],
     [categoricalMarket, 1, "YES", { side: "yes", outcomeId: "b" }],
     [categoricalMarket, 1, "NO", { side: "no", outcomeId: "b" }],
   ] as const)("opens the market with the pressed button", async (market, row, name, selection) => {
@@ -209,7 +208,7 @@ describe("MarketCard", () => {
 
     render(<MarketCard market={yesNoMarket} walletReady={false} onViewMarket={onViewMarket} />);
 
-    await user.click(screen.getByText("YES"));
+    await user.click(screen.getByText("Buy YES"));
 
     expect(screen.queryByTestId("wallet-required-modal")).not.toBeInTheDocument();
     expect(onViewMarket).toHaveBeenCalledWith("mkt-1", { side: "yes" });

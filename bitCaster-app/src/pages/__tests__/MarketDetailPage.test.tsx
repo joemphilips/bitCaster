@@ -1647,7 +1647,6 @@ describe("MarketDetailPage live market status", () => {
     expect(screen.queryByTestId("empty-trade-liquidity")).not.toBeInTheDocument();
     expect(screen.getByTestId("trade-amount-input")).toHaveValue(1);
     expect(screen.getByTestId("trade-confirm")).toBeDisabled();
-    expect(screen.getByTestId("mobile-trade-bar")).toBeInTheDocument();
     expect(screen.queryByTestId("open-liquidity-tab")).not.toBeInTheDocument();
     expect(screen.queryByTestId("fok-preview-subsidy")).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId("trade-tab-liquidity"));
@@ -2702,7 +2701,6 @@ describe("MarketDetailPage live market status", () => {
 
   it.each([
     "unchanged",
-    "mobile",
     "amount",
     "comment",
     "outcome",
@@ -2751,11 +2749,7 @@ describe("MarketDetailPage live market status", () => {
         target: { value: "Captured reasoning" },
       });
       await waitFor(() => expect(screen.getAllByTestId("trade-confirm")[0]).toBeEnabled());
-      fireEvent.click(
-        change === "mobile"
-          ? screen.getByRole("button", { name: "Confirm" })
-          : screen.getAllByTestId("trade-confirm")[0],
-      );
+      fireEvent.click(screen.getAllByTestId("trade-confirm")[0]);
       await waitFor(() => expect(submitBrowserCtfRangeOrder).toHaveBeenCalledTimes(1));
       expect(screen.getByPlaceholderText("Share your reasoning...")).toHaveValue(
         "Captured reasoning",
@@ -2822,7 +2816,7 @@ describe("MarketDetailPage live market status", () => {
         }
       });
       if (change.startsWith("wallet") || change.startsWith("signer") || change === "route") {
-        expect(screen.queryByText("Order filled.")).not.toBeInTheDocument();
+        expect(screen.queryByText("Order completed.")).not.toBeInTheDocument();
         expect(screen.queryByText("Submission refused")).not.toBeInTheDocument();
       } else if (change === "rejected") {
         await waitFor(() =>
@@ -2830,17 +2824,17 @@ describe("MarketDetailPage live market status", () => {
         );
       } else {
         await waitFor(() =>
-          expect(screen.getByTestId("trade-submit-status")).toHaveTextContent("Order filled."),
+          expect(screen.getByTestId("trade-submit-status")).toHaveTextContent("Order completed."),
         );
       }
       expect(
         screen.getAllByTestId(change === "outcome" ? "trade-outcome-no" : "trade-outcome-yes")[0],
       ).toHaveClass(change === "outcome" ? "border-red-500" : "border-emerald-500");
       expect(screen.getAllByTestId("trade-amount-input")[0]).toHaveValue(
-        change === "unchanged" || change === "mobile" ? null : 1,
+        change === "unchanged" ? null : 1,
       );
       expect(screen.getByPlaceholderText("Share your reasoning...")).toHaveValue(
-        change === "unchanged" || change === "mobile"
+        change === "unchanged"
           ? ""
           : change === "comment" || change === "route"
             ? "Next reasoning"
@@ -2906,7 +2900,6 @@ describe("MarketDetailPage live market status", () => {
           expect(screen.getByTestId("trade-amount-input")).toBe(amount);
           expect(amount).toHaveValue(1);
           expect(screen.getByTestId("trade-quotes-refreshing")).toBe(waiting);
-          expect(screen.getByTestId("mobile-trade-bar")).toHaveTextContent("Stop waiting");
           expect(submissionSignal?.aborted).toBe(false);
           expect(screen.queryByTestId("open-liquidity-tab")).not.toBeInTheDocument();
           fireEvent.click(within(waiting).getByRole("button", { name: "Stop waiting" }));
@@ -3511,13 +3504,13 @@ describe("MarketDetailPage live market status", () => {
           browserWalletIdFromMnemonic(mocks.walletState.mnemonic),
         ),
       );
-      expect(await screen.findByText("Order filled.")).toBeInTheDocument();
+      expect(await screen.findByText("Order completed.")).toBeInTheDocument();
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     },
   );
 
   it.each([
-    { result: "success", message: "Order filled.", remainsVisible: false },
+    { result: "success", message: "Order completed.", remainsVisible: false },
     { result: "error", message: "The order was refused.", remainsVisible: true },
     ...(
       [
@@ -3587,7 +3580,7 @@ describe("MarketDetailPage live market status", () => {
   );
 
   it.each([
-    { final: "filled", message: "Order filled." },
+    { final: "filled", message: "Order completed." },
     // One term names a trade that ended without a fill.
     { final: "failed", message: "Trade failed." },
     { final: "cancelled", message: en.trade.fokCancelled },
@@ -3646,14 +3639,10 @@ describe("MarketDetailPage live market status", () => {
       fireEvent.click(screen.getAllByTestId("trade-confirm")[0]);
 
       const status = await screen.findByTestId("trade-submit-status");
-      await waitFor(() =>
-        expect(status).toHaveTextContent("Order matched. Settlement is pending."),
-      );
+      await waitFor(() => expect(status).toHaveTextContent(en.trade.orderSettling));
       observe("matched");
       observe(final, "f".repeat(64));
-      expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-        "Order matched. Settlement is pending.",
-      );
+      expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(en.trade.orderSettling);
       observe(final);
       await waitFor(() =>
         expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(message),
@@ -5465,16 +5454,13 @@ describe("MarketDetailPage live market status", () => {
     mocks.settingsState.nostrSignerMode = "nip07";
     mocks.settingsState.signerConnectionStatus = "connecting";
     await renderTradeDraft();
-    const buttons = screen.getAllByRole("button", { name: "Connecting to Nostr…" });
-    expect(buttons).toHaveLength(2);
-    for (const button of buttons) {
-      expect(button).toBeDisabled();
-      fireEvent.click(button);
-    }
+    const button = screen.getByRole("button", { name: "Connecting to Nostr…" });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
     expect(useLoginDialogStore.getState().isOpen).toBe(false);
   });
 
-  it("shows no identity change on the first extension connection", async () => {
+  it("keeps the preview on the first extension connection", async () => {
     storeBrowserAccount({ mode: "nip07" });
     mocks.settingsState.nostrSignerMode = "nip07";
     mocks.settingsState.signerConnectionStatus = "connecting";
@@ -5494,7 +5480,7 @@ describe("MarketDetailPage live market status", () => {
     storeBrowserAccount({ mode: "nip07", pairedPubkey });
     mocks.walletState.pairedPubkey = mocks.settingsState.signerPublicKey = pairedPubkey;
     view.rerender(<MarketDetailPage />);
-    expect(screen.getByTestId("trade-submit-status")).toHaveTextContent("Trading identity changed");
+    expect(screen.queryByTestId("trade-submit-status")).not.toBeInTheDocument();
     expect(screen.queryByTestId("fok-preview-ready")).not.toBeInTheDocument();
   });
 
@@ -5511,7 +5497,7 @@ describe("MarketDetailPage live market status", () => {
     mocks.settingsState.signerConnectionStatus = "connected";
     mocks.signerRevision++;
     view.rerender(<MarketDetailPage />);
-    expect(screen.getByTestId("trade-submit-status")).toHaveTextContent("Trading identity changed");
+    expect(screen.queryByTestId("trade-submit-status")).not.toBeInTheDocument();
     expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
   });
 
@@ -5537,11 +5523,7 @@ describe("MarketDetailPage live market status", () => {
     expect(mocks.previewFokOrder.mock.calls.length).toBeGreaterThan(callsBefore);
     expect(screen.queryByRole("dialog", { name: "Log in" })).not.toBeInTheDocument();
     expect(screen.getAllByTestId("trade-amount-input")[0]).toHaveValue(1);
-    expect(
-      screen.queryByText(
-        "Trading identity changed. Review the new price preview and confirm again.",
-      ),
-    ).toBeInTheDocument();
+    expect(screen.queryByTestId("trade-submit-status")).not.toBeInTheDocument();
     expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
   });
 

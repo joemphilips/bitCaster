@@ -59,7 +59,7 @@ import { displaySharesToFaceSubunits, faceSubunitsToDisplayShares } from "@/lib/
 import { tradeSelectionForCard, tradeSelectionForRetry } from "@/lib/tradeRetrySelection";
 import type { MarketCardSelection } from "@/types/market";
 import { assertNever } from "@/lib/enumDiscipline";
-import { addOrderSubmitNotifications } from "@/lib/orderNotifications";
+import { addOrderAcceptedNotification } from "@/lib/orderNotifications";
 import {
   outcomeLabels,
   outcomeSetIdsForMarketBooks,
@@ -2816,16 +2816,13 @@ export function MarketDetailPage() {
           marketId: ticket.marketId,
         };
         setSubmittedTradeOrder(submittedOrder);
-        addOrderSubmitNotifications({
+        addOrderAcceptedNotification({
           add: useNotificationsStore.getState().add,
           orderId: response.orderId,
           marketId: ticket.marketId,
           marketTitle: latestMarket.title,
           divisibility: acceptedDivisibility,
           requestedAmountSubunits: ticket.request.amountSubunits,
-          remainingAmountSubunits: response.remainingAmountSubunits,
-          fillCount: response.fills?.length ?? 0,
-          status: response.status,
         });
         // Acceptance consumes only the draft that supplied this ticket. The
         // selected outcome remains available for the next order.
@@ -2843,7 +2840,9 @@ export function MarketDetailPage() {
               reviewedFeeIdentityKey: capturedPreviewIdentityKey,
             });
             break;
+          case "resting":
           case "matched":
+          case "partially_filled":
             // The order is reserved, not complete. The settled status replaces
             // this notice after the mint commit or a settlement failure.
             setTradeSubmitStatus({
@@ -2867,15 +2866,7 @@ export function MarketDetailPage() {
             });
             break;
           case "filled":
-          case "resting":
-          case "partially_filled":
-            setTradeSubmitStatus({
-              kind: "success",
-              message:
-                response.status === "resting"
-                  ? "Order posted to the book."
-                  : `Order ${response.status.replace("_", " ")}.`,
-            });
+            setTradeSubmitStatus({ kind: "success", message: t("trade.orderCompleted") });
             break;
           default:
             assertNever(response.status);
@@ -3099,18 +3090,8 @@ export function MarketDetailPage() {
     loginPending.current = false;
     if (!changed || !tradeDraftActive) return;
     invalidateProtectedTradeAttempt();
-    setTradeSubmitStatus({
-      kind: "info",
-      message: t("trade.identityChanged"),
-    });
-  }, [
-    invalidateProtectedTradeAttempt,
-    tradeDraftActive,
-    walletReady,
-    signerPublicKey,
-    loginOpen,
-    t,
-  ]);
+    setTradeSubmitStatus(null);
+  }, [invalidateProtectedTradeAttempt, tradeDraftActive, walletReady, signerPublicKey, loginOpen]);
 
   // After a successful top-up, close the overlay and place the order once, but
   // only if the wallet proof store now confirms the exact unit/amount captured
@@ -3571,7 +3552,7 @@ function settledOrderNotice(
     case "partially_filled":
       return null;
     case "filled":
-      return { kind: "success", message: "Order filled." };
+      return { kind: "success", message: t("trade.orderCompleted") };
     case "failed":
       return { kind: "error", message: t("trade.tradeFailed") };
     // The engine cancels a FOK only when it cannot fill within the consented total.
