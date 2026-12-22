@@ -99,7 +99,10 @@ const mocks = vi.hoisted(() => ({
   loadRangeMintMetadata: vi.fn(),
   readRangeProofs: vi.fn(),
   routeLocation: {
-    state: null as null | { createdMarket: { conditionId: string; acknowledgedAt: number } },
+    state: null as null | {
+      createdMarket?: { conditionId: string; acknowledgedAt: number };
+      tradeSelection?: { side: "yes" | "no"; outcomeId?: string };
+    },
   },
   routeParams: { id: "condition-yesno" } as { id?: string },
   walletScopeId: "wallet-profile-a",
@@ -3872,6 +3875,44 @@ describe("MarketDetailPage live market status", () => {
     await screen.findByRole("heading", { name: "Will it happen?" });
     expect(useTradeRetryRequest.getState().request).toEqual(request);
     expect(screen.queryByTestId("trade-amount-input")).not.toBeInTheDocument();
+  });
+
+  it("selects the side of the pressed market card button once", async () => {
+    mocks.routeLocation.state = { tradeSelection: { side: "no" } };
+    vi.mocked(fetchMarketDetail).mockImplementation(async () =>
+      fundedSatYesNoMarket({ state: "open" }),
+    );
+    vi.mocked(fetchOrderBook).mockResolvedValue(book(400));
+    render(<MarketDetailPage />);
+
+    expect(await screen.findByTestId("trade-amount-input")).toHaveValue(null);
+    expect(screen.getByTestId("trade-tab-buy")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getAllByTestId("trade-outcome-no")[0]).toHaveClass("border-red-500");
+
+    // A chart change updates the market. It must not undo the user's choice.
+    fireEvent.click(screen.getAllByTestId("trade-outcome-yes")[0]);
+    fireEvent.click(screen.getByRole("button", { name: "snapshot-24h" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("chart-snapshot")).toHaveTextContent('"timeframe":"24h"'),
+    );
+    expect(screen.getAllByTestId("trade-outcome-yes")[0]).toHaveClass("border-emerald-500");
+  });
+
+  it.each([
+    ["outcome-1", true],
+    ["outcome-9", false],
+  ])("selects a categorical card outcome only when the market has it (%s)", async (id, selects) => {
+    mocks.routeParams.id = "condition-1";
+    mocks.routeLocation.state = { tradeSelection: { side: "yes", outcomeId: id } };
+    vi.mocked(fetchMarketDetail).mockResolvedValue(categoricalMarket());
+    render(<MarketDetailPage />);
+    await screen.findByRole("heading", { name: "Winner" });
+
+    if (selects) {
+      await waitFor(() => expect(screen.getByTestId("buy-yes-Bob")).toHaveClass("bg-emerald-500"));
+    } else {
+      expect(screen.queryByTestId("trade-amount-input")).not.toBeInTheDocument();
+    }
   });
 
   it("does not attach an earlier failed attempt's fees to a new pre-submission refusal", async () => {

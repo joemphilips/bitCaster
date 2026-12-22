@@ -1,3 +1,4 @@
+import { outcomeDisplayName } from "@/lib/outcomeTerms";
 import { useEffect, useRef } from "react";
 import { Loader2, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -32,12 +33,12 @@ const activeSideColors: Record<Position["side"], string> = {
 
 function fallbackPositionLabel(position: Position, sideLabel: string): string {
   const explicit = position.outcomeLabel?.trim();
-  if (explicit) return explicit;
+  if (explicit) return outcomeDisplayName(explicit);
   const outcomeId = position.outcomeId?.trim();
   if (outcomeId) {
     return outcomeId
       .split("|")
-      .map((part) => part.trim())
+      .map((part) => outcomeDisplayName(part.trim()))
       .filter(Boolean)
       .join(" or ");
   }

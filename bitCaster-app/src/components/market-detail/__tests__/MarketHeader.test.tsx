@@ -185,7 +185,7 @@ describe("MarketHeader", () => {
     );
 
     expect(screen.getByText("Final Outcome")).toBeInTheDocument();
-    expect(screen.getByText("Yes")).toBeInTheDocument();
+    expect(screen.getByText("YES")).toBeInTheDocument();
     expect(screen.getByText(/Resolved on/)).toBeInTheDocument();
     expect(await screen.findByText(shortOracleNpub)).toBeInTheDocument();
   });

@@ -395,7 +395,8 @@ describe("snapshot setup", () => {
 
   it("repairs an empty stored seed during enrollment without losing the in-memory seed", async () => {
     bench.useProvider();
-    storeState("bitcaster-wallet", { mnemonic: "" });
+    // A release 8 page wrote this record, so it has no `removed` field.
+    storeState("bitcaster-wallet", { mnemonic: "", removed: undefined });
     await startPasskeyEnrollment();
     expect(useWalletStore.getState().mnemonic).toBe(SEED_1);
     expect(storedState("bitcaster-wallet").mnemonic).toBe(SEED_1);

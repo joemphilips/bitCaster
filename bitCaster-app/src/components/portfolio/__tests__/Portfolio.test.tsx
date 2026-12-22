@@ -340,7 +340,7 @@ describe("PositionRow", () => {
     expect(container.firstElementChild).toHaveAttribute("aria-busy", "true");
     expect(screen.getByRole("button", { name: "Sell" })).toBeInTheDocument();
     expect(screen.queryByTestId("outcome-color-swatch")).not.toBeInTheDocument();
-    expect(screen.getByText("Yes")).toHaveClass("bg-slate-100");
+    expect(screen.getByText("YES")).toHaveClass("bg-slate-100");
   });
 
   it("keeps the fallback title out of action names while the market loads", () => {

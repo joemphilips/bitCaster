@@ -80,7 +80,9 @@
     )
       return { title: text.generic, tag: GENERIC_TAG, data: {} };
     const title = plainText(payload.title);
-    const detail = plainText(kind === "resolved" ? payload.outcome : payload.creatorName);
+    const named = plainText(kind === "resolved" ? payload.outcome : payload.creatorName);
+    // YES and NO are fixed terms, as in src/lib/outcomeTerms.ts.
+    const detail = kind === "resolved" && /^(yes|no)$/i.test(named) ? named.toUpperCase() : named;
     if (!title || !detail) return { title: text.generic, tag: GENERIC_TAG, data: {} };
     const heading =
       kind === "resolved" ? text.resolved(title, detail) : text.created(detail, title);

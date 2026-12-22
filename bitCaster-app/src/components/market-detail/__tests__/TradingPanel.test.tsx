@@ -987,7 +987,7 @@ describe("TradingPanel", () => {
     expect(screen.getAllByLabelText("No trades yet")).toHaveLength(2);
     expect(screen.getAllByText("—")).toHaveLength(2);
     expect(screen.queryAllByLabelText("market.priceUnavailable")).toHaveLength(0);
-    expect(screen.getByTestId("trade-outcome-yes")).toHaveAccessibleName("Yes");
+    expect(screen.getByTestId("trade-outcome-yes")).toHaveAccessibleName("YES");
   });
 
   it("labels malformed or missing price authority as unavailable", () => {
@@ -1010,7 +1010,7 @@ describe("TradingPanel", () => {
     expect(screen.getAllByLabelText("market.priceUnavailable")).toHaveLength(2);
     expect(screen.queryAllByLabelText("No trades yet")).toHaveLength(0);
     expect(screen.getAllByText("—")).toHaveLength(2);
-    expect(screen.getByTestId("trade-outcome-yes")).toHaveAccessibleName("Yes");
+    expect(screen.getByTestId("trade-outcome-yes")).toHaveAccessibleName("YES");
   });
 
   it("keeps a valid partial categorical snapshot as no trades only for null outcomes", () => {

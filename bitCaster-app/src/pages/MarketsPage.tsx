@@ -5,7 +5,7 @@ import { MarketDiscovery } from "@/components/markets";
 import { getMarkets, filterMarkets } from "@/lib/markets";
 import { DEFAULT_MARKET_SORT, type MarketSort } from "@/hooks/useMarketSort";
 import { useMarketTags } from "@/hooks/useMarketTags";
-import type { Market, MarketType, VolumeRange, FilterState } from "@/types/market";
+import type { FilterState, Market, MarketType, ViewMarket, VolumeRange } from "@/types/market";
 
 export function MarketsPage() {
   const { t } = useTranslation();
@@ -131,9 +131,9 @@ export function MarketsPage() {
     setFilter((prev) => ({ ...prev, includeClosed }));
   }, []);
 
-  const handleViewMarket = useCallback(
-    (marketId: string) => {
-      navigate(`/markets/${marketId}`);
+  const handleViewMarket = useCallback<ViewMarket>(
+    (marketId, selection) => {
+      navigate(`/markets/${marketId}`, { state: selection && { tradeSelection: selection } });
     },
     [navigate],
   );

@@ -1,3 +1,4 @@
+import { outcomeDisplayName } from "@/lib/outcomeTerms";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2 } from "lucide-react";
@@ -51,7 +52,9 @@ function computeCurrentDisplay(
   }
 
   if (isResolved && market.resolution.finalOutcome) {
-    return t("marketStatus.resolvedOutcome", { outcome: market.resolution.finalOutcome });
+    return t("marketStatus.resolvedOutcome", {
+      outcome: outcomeDisplayName(market.resolution.finalOutcome),
+    });
   }
 
   const historyPending =

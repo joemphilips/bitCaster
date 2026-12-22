@@ -15,7 +15,7 @@ describe("FilterControls", () => {
     render(<FilterControls isVisible={true} selectedMarketTypes={[]} volumeRange={{}} />);
 
     expect(screen.getByText("Filters:")).toBeInTheDocument();
-    expect(screen.getByText("Yes/No")).toBeInTheDocument();
+    expect(screen.getByText("YES / NO")).toBeInTheDocument();
     expect(screen.getByText("Categorical")).toBeInTheDocument();
     expect(screen.queryByText("Two-Dimensional")).not.toBeInTheDocument();
   });
@@ -33,7 +33,7 @@ describe("FilterControls", () => {
       />,
     );
 
-    await user.click(screen.getByText("Yes/No"));
+    await user.click(screen.getByText("YES / NO"));
     expect(onMarketTypeChange).toHaveBeenCalledWith(["yesno"]);
   });
 

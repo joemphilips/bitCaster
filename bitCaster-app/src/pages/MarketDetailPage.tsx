@@ -56,7 +56,8 @@ import { buildTradeTicket } from "@/lib/tradeTicket";
 import { hasExecutableLiquidity } from "@/components/market-detail/orderBookViewModel";
 import { buildProtectedTradeTicket, type TradeTicket } from "@bitcaster/client-sdk/tradeTicket";
 import { displaySharesToFaceSubunits, faceSubunitsToDisplayShares } from "@/lib/tradeCostPreview";
-import { tradeSelectionForRetry } from "@/lib/tradeRetrySelection";
+import { tradeSelectionForCard, tradeSelectionForRetry } from "@/lib/tradeRetrySelection";
+import type { MarketCardSelection } from "@/types/market";
 import { assertNever } from "@/lib/enumDiscipline";
 import { addOrderSubmitNotifications } from "@/lib/orderNotifications";
 import {
@@ -2146,6 +2147,21 @@ export function MarketDetailPage() {
     marketDivisibility,
     invalidatePreviewForMarket,
   ]);
+  // The YES or NO button of a market card opens this page. Select it once for each
+  // navigation, so a later refresh keeps what the user chose.
+  const cardSelection = location.state?.tradeSelection as MarketCardSelection | undefined;
+  const cardSelectionKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (cardSelection === undefined || market === null || market.id !== id) return;
+    if (cardSelectionKeyRef.current === location.key) return;
+    cardSelectionKeyRef.current = location.key;
+    const selection = tradeSelectionForCard(market, cardSelection);
+    if (selection === null) return;
+    tradeInputGenerationRef.current += 1;
+    setTradeSide("Buy");
+    setTradeTabRequest({ side: "Buy" });
+    setTradeSelection(selection);
+  }, [cardSelection, id, location.key, market]);
 
   const previewClient = useMemo(
     () =>

@@ -1,3 +1,4 @@
+import { outcomeDisplayName } from "@/lib/outcomeTerms";
 import { useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -432,7 +433,7 @@ export function CreatorDashboard() {
                       <option value="">{t("oracleBackup.chooseOutcome")}</option>
                       {resolutionDialog.outcomes.map((outcome) => (
                         <option key={outcome} value={outcome}>
-                          {outcome}
+                          {outcomeDisplayName(outcome)}
                         </option>
                       ))}
                     </select>

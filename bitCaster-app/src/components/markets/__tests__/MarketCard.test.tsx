@@ -66,8 +66,8 @@ describe("MarketCard", () => {
       "/markets/mkt-1",
     );
     expect(screen.getByText("65.0%")).toBeInTheDocument();
-    expect(screen.getByText("Buy YES")).toBeInTheDocument();
-    expect(screen.getByText("Buy NO")).toBeInTheDocument();
+    expect(screen.getByText("YES")).toBeInTheDocument();
+    expect(screen.getByText("NO")).toBeInTheDocument();
   });
 
   it("renders an accessible em dash instead of a zero price before the first trade", () => {
@@ -99,8 +99,8 @@ describe("MarketCard", () => {
       expect(screen.getByText("Awaiting resolution")).toBeInTheDocument();
       expect(screen.queryByText(/resolved/i)).not.toBeInTheDocument();
       expect(screen.queryByText("Closed")).not.toBeInTheDocument();
-      expect(screen.queryByText("Buy YES")).not.toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "Yes" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "YES" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "YES" })).not.toBeInTheDocument();
     },
   );
 
@@ -125,8 +125,8 @@ describe("MarketCard", () => {
     expect(screen.getByText("YES")).toBeInTheDocument();
     expect(screen.queryByText("Chance")).not.toBeInTheDocument();
     expect(screen.queryByText("65.0%")).not.toBeInTheDocument();
-    expect(screen.queryByText("Buy YES")).not.toBeInTheDocument();
-    expect(screen.queryByText("Buy NO")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "YES" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "NO" })).not.toBeInTheDocument();
   });
 
   it("renders resolved NO for a closed binary market in red", () => {
@@ -147,8 +147,8 @@ describe("MarketCard", () => {
       backgroundColor: "#1A2B3C",
     });
     expect(screen.queryByText("Chance")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Yes" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "No" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "YES" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "NO" })).not.toBeInTheDocument();
   });
 
   it("formats sat-market volume and liquidity from msat subunits", () => {
@@ -187,26 +187,20 @@ describe("MarketCard", () => {
     expect(screen.getByText("Team C")).toBeInTheDocument();
   });
 
-  it("calls onViewMarket when Buy YES is clicked", async () => {
+  it.each([
+    [yesNoMarket, 0, "YES", { side: "yes" }],
+    [yesNoMarket, 0, "NO", { side: "no" }],
+    [categoricalMarket, 1, "YES", { side: "yes", outcomeId: "b" }],
+    [categoricalMarket, 1, "NO", { side: "no", outcomeId: "b" }],
+  ] as const)("opens the market with the pressed button", async (market, row, name, selection) => {
     const user = userEvent.setup();
     const onViewMarket = vi.fn();
 
-    render(<MarketCard market={yesNoMarket} onViewMarket={onViewMarket} />);
+    render(<MarketCard market={market} onViewMarket={onViewMarket} />);
 
-    await user.click(screen.getByText("Buy YES"));
+    await user.click(screen.getAllByRole("button", { name })[row]);
 
-    expect(onViewMarket).toHaveBeenCalledWith("mkt-1");
-  });
-
-  it("calls onViewMarket when Buy NO is clicked", async () => {
-    const user = userEvent.setup();
-    const onViewMarket = vi.fn();
-
-    render(<MarketCard market={yesNoMarket} onViewMarket={onViewMarket} />);
-
-    await user.click(screen.getByText("Buy NO"));
-
-    expect(onViewMarket).toHaveBeenCalledWith("mkt-1");
+    expect(onViewMarket).toHaveBeenCalledExactlyOnceWith(market.id, selection);
   });
 
   it("does not open the legacy wallet wizard when a no-wallet user clicks Buy", async () => {
@@ -215,10 +209,10 @@ describe("MarketCard", () => {
 
     render(<MarketCard market={yesNoMarket} walletReady={false} onViewMarket={onViewMarket} />);
 
-    await user.click(screen.getByText("Buy YES"));
+    await user.click(screen.getByText("YES"));
 
     expect(screen.queryByTestId("wallet-required-modal")).not.toBeInTheDocument();
-    expect(onViewMarket).toHaveBeenCalledWith("mkt-1");
+    expect(onViewMarket).toHaveBeenCalledWith("mkt-1", { side: "yes" });
   });
 
   it("calls onViewMarket when card body is clicked", async () => {

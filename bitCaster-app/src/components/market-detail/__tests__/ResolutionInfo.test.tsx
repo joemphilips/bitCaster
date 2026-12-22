@@ -94,7 +94,7 @@ describe("ResolutionInfo", () => {
       expect(screen.getByText("Use the official final result.")).toBeInTheDocument();
       if (finalOutcome) {
         expect(screen.getByText("Final Outcome")).toBeInTheDocument();
-        expect(screen.getByText(finalOutcome)).toBeInTheDocument();
+        expect(screen.getByText("YES")).toBeInTheDocument();
       } else {
         expect(screen.queryByText("Final Outcome")).not.toBeInTheDocument();
       }

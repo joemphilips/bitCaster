@@ -55,6 +55,11 @@ function SearchNavigationProbe() {
   return <button onClick={() => navigate("/markets?search=new")}>Change search</button>;
 }
 
+function NavigationProbe() {
+  const { pathname, state } = useLocation();
+  return <output data-testid="navigation">{`${pathname} ${JSON.stringify(state ?? null)}`}</output>;
+}
+
 function LocationProbe() {
   const location = useLocation();
   return <output data-testid="location-search">{location.search}</output>;
@@ -203,6 +208,28 @@ describe("MarketsPage", () => {
     expect(screen.queryByTestId("market-tag-clear")).not.toBeInTheDocument();
   });
 
+  it("opens a market with the side of the pressed card button", async () => {
+    const user = userEvent.setup();
+    mockedGetMarkets.mockResolvedValue({
+      markets: [makeMarket("sports-1", "Sports market")],
+      nextCursor: null,
+      lastSuccessfulRefreshAt: new Date("2026-07-01T00:00:00Z").toISOString(),
+    });
+    render(
+      <MemoryRouter initialEntries={["/markets"]}>
+        <MarketsPage />
+        <NavigationProbe />
+      </MemoryRouter>,
+    );
+
+    await user.click(await screen.findByRole("button", { name: "NO" }));
+    expect(screen.getByTestId("navigation")).toHaveTextContent(
+      '/markets/sports-1 {"tradeSelection":{"side":"no"}}',
+    );
+    await user.click(screen.getByRole("link", { name: "Sports market" }));
+    expect(screen.getByTestId("navigation").textContent).toBe("/markets/sports-1 null");
+  });
+
   it("clears tags, advanced filters, and the URL search together", async () => {
     const user = userEvent.setup();
     mockedGetMarkets.mockResolvedValue({
@@ -221,7 +248,7 @@ describe("MarketsPage", () => {
     await screen.findByText("Sports market");
     await user.click(screen.getByRole("button", { name: /sports12/ }));
     await user.click(screen.getByTitle("Show filters"));
-    await user.click(screen.getByRole("button", { name: "Yes/No" }));
+    await user.click(screen.getByRole("button", { name: "YES / NO" }));
     await user.click(screen.getByTestId("market-filter-clear-all"));
 
     await waitFor(() => expect(screen.getByTestId("location-search").textContent).toBe(""));

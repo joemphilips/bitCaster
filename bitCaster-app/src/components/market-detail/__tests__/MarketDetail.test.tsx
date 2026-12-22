@@ -630,7 +630,7 @@ describe("MarketDetail", () => {
 
   it.each([
     ["without an outcome", undefined, "5.0%"],
-    ["with a known outcome", "Yes", "Resolved: Yes"],
+    ["with a known outcome", "Yes", "Resolved: YES"],
   ])(
     "shows a closed market %s as resolved only when the outcome is known",
     (_case, finalOutcome, display) => {

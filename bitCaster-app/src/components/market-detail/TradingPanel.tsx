@@ -32,6 +32,7 @@ import {
   summarizeCtfRangeOrderFees,
   regularCtfRangeOrderFeeTotal,
 } from "@bitcaster/client-sdk/ctfRangeOrderFeeComposition";
+import { OUTCOME_TERM } from "@/lib/outcomeTerms";
 import { TRADE_COMMENT_MAX_LENGTH } from "@bitcaster/client-sdk/tradeComment";
 import { DepositStep } from "@/components/market-creation/DepositStep";
 import { OutcomeLabel } from "@/components/shared/OutcomeLabel";
@@ -309,7 +310,7 @@ function YesNoOutcomes({
     <div className="grid grid-cols-2 gap-3">
       <button
         data-testid="trade-outcome-yes"
-        aria-label={isSell ? t("trade.sellYes") : t("common.yes")}
+        aria-label={isSell ? t("trade.sellSide", { side: OUTCOME_TERM.yes }) : OUTCOME_TERM.yes}
         aria-describedby={isSell ? "trade-outcome-yes-availability" : undefined}
         disabled={disabled || (isSell && yesAvailability.status !== "available")}
         onClick={() => onTradeSelect?.({ side: "yes" })}
@@ -320,7 +321,7 @@ function YesNoOutcomes({
         }`}
       >
         <div className="text-xs font-medium text-emerald-600 dark:text-emerald-400 uppercase tracking-wider mb-1">
-          {isSell ? t("trade.sellYes") : t("common.yes")}
+          {isSell ? t("trade.sellSide", { side: OUTCOME_TERM.yes }) : OUTCOME_TERM.yes}
         </div>
         <div className="text-2xl font-bold text-slate-900 dark:text-white">
           {formatNullablePrice(
@@ -344,7 +345,7 @@ function YesNoOutcomes({
 
       <button
         data-testid="trade-outcome-no"
-        aria-label={isSell ? t("trade.sellNo") : t("common.no")}
+        aria-label={isSell ? t("trade.sellSide", { side: OUTCOME_TERM.no }) : OUTCOME_TERM.no}
         aria-describedby={isSell ? "trade-outcome-no-availability" : undefined}
         disabled={disabled || (isSell && noAvailability.status !== "available")}
         onClick={() => onTradeSelect?.({ side: "no" })}
@@ -355,7 +356,7 @@ function YesNoOutcomes({
         }`}
       >
         <div className="text-xs font-medium text-red-600 dark:text-red-400 uppercase tracking-wider mb-1">
-          {isSell ? t("trade.sellNo") : t("common.no")}
+          {isSell ? t("trade.sellSide", { side: OUTCOME_TERM.no }) : OUTCOME_TERM.no}
         </div>
         <div className="text-2xl font-bold text-slate-900 dark:text-white">
           {formatNullablePrice(
@@ -450,7 +451,9 @@ function CategoricalOutcomes({
             <div className="grid grid-cols-2 gap-2">
               <button
                 data-testid={`buy-yes-${outcome.label}`}
-                aria-label={isSell ? t("trade.sellYes") : t("trade.buyYes")}
+                aria-label={
+                  isSell ? t("trade.sellSide", { side: OUTCOME_TERM.yes }) : OUTCOME_TERM.yes
+                }
                 aria-describedby={isSell ? `sell-holding-yes-${outcomeIndex}` : undefined}
                 disabled={disabled || (isSell && yesAvailability.status !== "available")}
                 onClick={() => onTradeSelect?.(yesSelection)}
@@ -460,7 +463,9 @@ function CategoricalOutcomes({
                     : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20"
                 }`}
               >
-                <span>{isSell ? t("trade.sellYes") : t("trade.buyYes")}</span>
+                <span>
+                  {isSell ? t("trade.sellSide", { side: OUTCOME_TERM.yes }) : OUTCOME_TERM.yes}
+                </span>
                 {isSell && (
                   <span
                     id={`sell-holding-yes-${outcomeIndex}`}
@@ -473,7 +478,9 @@ function CategoricalOutcomes({
               </button>
               <button
                 data-testid={`buy-no-${outcome.label}`}
-                aria-label={isSell ? t("trade.sellNo") : t("trade.buyNo")}
+                aria-label={
+                  isSell ? t("trade.sellSide", { side: OUTCOME_TERM.no }) : OUTCOME_TERM.no
+                }
                 aria-describedby={isSell ? `sell-holding-no-${outcomeIndex}` : undefined}
                 disabled={disabled || (isSell && noAvailability.status !== "available")}
                 onClick={() => onTradeSelect?.(noSelection)}
@@ -483,7 +490,9 @@ function CategoricalOutcomes({
                     : "bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/20"
                 }`}
               >
-                <span>{isSell ? t("trade.sellNo") : t("trade.buyNo")}</span>
+                <span>
+                  {isSell ? t("trade.sellSide", { side: OUTCOME_TERM.no }) : OUTCOME_TERM.no}
+                </span>
                 {isSell && (
                   <span
                     id={`sell-holding-no-${outcomeIndex}`}
