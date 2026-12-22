@@ -41,6 +41,10 @@ A closed winning position shows its payout value, not profit. Portfolio does
 not report a profit amount or percentage because it does not have the purchase
 cost for that position.
 
+A position with the badge **Liquidity** is your
+[share of the bot's fees](/technical/reference/market-funding/#share-of-the-bots-fees)
+in a market that you funded. The portfolio total does not include it.
+
 A position without a usable price stays visible. Its value and the complete
 portfolio total are unavailable, not zero. The app reports missing prices
 separately from data that is still updating. Missing historical prices can

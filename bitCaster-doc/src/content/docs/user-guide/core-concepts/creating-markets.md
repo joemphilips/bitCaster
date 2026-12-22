@@ -31,9 +31,7 @@ The mint can charge a registration fee, and the app shows it before you pay. You
 
 ## Getting trading started
 
-A new market has an empty order book, so nobody can trade yet. You can fix that by [funding the market maker](/user-guide/core-concepts/funding-bot-liquidity/), a bot that posts buy and sell orders. It is optional, anyone can do it, and it is not refundable.
-
-Refunds, and a share of the fee income for funders, are planned for a later release.
+A new market has an empty order book, so nobody can trade yet. You can fix that by [funding the market maker](/user-guide/core-concepts/funding-bot-liquidity/), a bot that posts buy and sell orders. It is optional, anyone can do it, and it is not refundable. In return, funders earn a share of the bot's fees.
 
 ## After the event
 
