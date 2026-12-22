@@ -3,6 +3,8 @@ import { ArrowLeft, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { NativeDialog } from "@/components/shared/NativeDialog";
 import { useWalletStore, walletSecrets } from "@/stores/wallet";
+import { NostrLogoutConfirmModal } from "@/components/shared/NostrLogoutConfirmModal";
+import { useNostrLogout } from "@/hooks/useNostrLogout";
 import { usePasskeyOffer } from "@/hooks/usePasskeyBackup";
 import { readBrowserAccountState } from "@/lib/browserAccountState";
 import {
@@ -31,6 +33,35 @@ export function AccountDialog({ creator = false }) {
   const { isOpen, closeLogin } = useLoginDialogStore();
   if (!isOpen) return null;
   return <LoginModal creator={creator} onClose={closeLogin} onLoggedIn={closeLogin} />;
+}
+
+/** This browser holds one account. Another account needs the checked logout first. */
+function UseAnotherAccount({ disabled, onClose }: { disabled: boolean; onClose: () => void }) {
+  const { t } = useTranslation();
+  const { requestLogout, confirmation } = useNostrLogout();
+  return (
+    <div className="mt-6 border-t border-slate-200 pt-5 text-center text-sm dark:border-slate-700">
+      <button
+        type="button"
+        disabled={disabled}
+        className="font-semibold text-blue-600 hover:underline dark:text-blue-400"
+        onClick={() => requestLogout()}
+      >
+        {t("login.useAnother")}
+      </button>
+      {confirmation && (
+        <div className="text-left">
+          <NostrLogoutConfirmModal
+            {...confirmation}
+            onBackUp={() => {
+              confirmation.onBackUp();
+              onClose();
+            }}
+          />
+        </div>
+      )}
+    </div>
+  );
 }
 
 interface LoginModalProps {
@@ -322,6 +353,9 @@ export function LoginModal({
                 <p role="alert" className={ERROR}>
                   {error}
                 </p>
+              )}
+              {reconnect && !replace && methodId === start && (
+                <UseAnotherAccount disabled={busy} onClose={close} />
               )}
               {methodId === null && (
                 <p className="mt-6 flex flex-wrap items-center justify-center gap-1.5 border-t border-slate-200 pt-5 text-sm text-slate-600 dark:border-slate-700 dark:text-slate-400">

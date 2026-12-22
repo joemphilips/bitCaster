@@ -1,3 +1,4 @@
+import { MemoryRouter } from "react-router";
 import { accountKey, incompleteAccounts, storeBrowserAccount } from "@/test/secretWriterTabs";
 import { useLoginDialogStore } from "@/stores/loginDialog";
 import { useSettingsStore } from "@/stores/settings";
@@ -135,7 +136,7 @@ describe("MarketCreationPage", () => {
   });
 
   it("renders the sat-only creation wizard", () => {
-    render(<MarketCreationPage />);
+    render(<MarketCreationPage />, { wrapper: MemoryRouter });
     expect(screen.getByText("creation wizard")).toBeInTheDocument();
   });
 
@@ -145,7 +146,7 @@ describe("MarketCreationPage", () => {
       mintConfirmed: true,
     };
     const user = userEvent.setup();
-    render(<MarketCreationPage />);
+    render(<MarketCreationPage />, { wrapper: MemoryRouter });
     expect(screen.getByTestId("market-creation-resume")).toHaveTextContent("Saved paid market");
     await user.click(screen.getByRole("button", { name: "Resume saved creation" }));
     await user.click(screen.getByRole("button", { name: "Dismiss creation message" }));
@@ -157,7 +158,7 @@ describe("MarketCreationPage", () => {
 
   it("opens wallet setup before creation and preserves the draft when canceled", async () => {
     const user = userEvent.setup();
-    render(<MarketCreationPage />);
+    render(<MarketCreationPage />, { wrapper: MemoryRouter });
 
     storeBrowserAccount(incompleteAccounts[2][1]);
     expect(screen.getByTestId("draft-title")).toHaveTextContent("Market");
@@ -176,7 +177,7 @@ describe("MarketCreationPage", () => {
   it.each(incompleteAccounts)("keeps draft through %s", async (label, device) => {
     storeBrowserAccount(device);
     const user = userEvent.setup();
-    const view = render(<MarketCreationPage />);
+    const view = render(<MarketCreationPage />, { wrapper: MemoryRouter });
 
     await user.click(screen.getByRole("button", { name: "Create Market" }));
     expect(screen.getByText(label)).toBeVisible();
@@ -197,7 +198,7 @@ describe("MarketCreationPage", () => {
   it("bypasses setup for an existing wallet without replacing its seed", async () => {
     const user = userEvent.setup();
     walletState.mnemonic = "existing wallet seed";
-    render(<MarketCreationPage />);
+    render(<MarketCreationPage />, { wrapper: MemoryRouter });
 
     await user.click(screen.getByRole("button", { name: "Create Market" }));
 
@@ -208,7 +209,7 @@ describe("MarketCreationPage", () => {
 
   it("requires the local nsec of P even with a connected extension", async () => {
     storeBrowserAccount({ mode: "nip07" });
-    render(<MarketCreationPage />);
+    render(<MarketCreationPage />, { wrapper: MemoryRouter });
     await userEvent.click(screen.getByText("Create Market"));
     expect(screen.getByText("Reconnect")).toBeVisible();
     expect(screen.queryByText("Log in with browser extension")).toBeNull();

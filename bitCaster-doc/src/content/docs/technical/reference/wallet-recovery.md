@@ -418,12 +418,15 @@ and you can remove it again.
 
 ## Log out
 
-Finish all payments. Finish passkey setup or select **Cancel setup**. Finish any orders that can still move funds.
-An order does not block logout if the wallet applied the result and only the engine acknowledgement remains.
-Select **Log out** in the user menu or Settings.
-The app checks each local secret separately. If either has no written copy or verified passkey backup, you must confirm **Log out without a backup (dangerous)**.
-After the checks, logout deletes the local Nostr key, seed, paired public key, wallet data and local passkey records. Remote backups remain.
-You can lose access to your funds.
+Select **Log out** in the user menu or Settings. One dialog shows the risks. You decide.
+
+- If the key or the seed phrase has no written copy or verified passkey backup, the button is **Log out without a backup (dangerous)**.
+- If orders or payments are unfinished, you could lose their funds. This includes an on-chain address that can still receive a payment.
+- If a check fails, for example because the engine or your Nostr signer does not answer, the dialog says so. You can still log out.
+
+If a passkey setup is unfinished, finish it or select **Cancel setup** first.
+
+Logout deletes the local Nostr key, seed, paired public key, wallet data and local passkey records. Remote backups remain.
 
 After an interruption, the app resumes logout at startup.
 If it cannot finish, select **Retry**.

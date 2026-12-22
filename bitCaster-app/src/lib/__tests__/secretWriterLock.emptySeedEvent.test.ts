@@ -96,8 +96,9 @@ it("a storage event without a seed does not unload the seed of the tab, which st
   const tab = await openTab();
   await tab.identity.createGeneratedNostrIdentity();
   const created = tab.wallet.getState().mnemonic;
-  // A stale tab read storage before the seed was stored, and wrote its state without a seed.
-  storeState("bitcaster-wallet", { mnemonic: "", walletBackupState: "none" });
+  // A stale release 8 tab read storage before the seed was stored, and wrote its state without a seed.
+  const stale = browserAccountRecords({ legacy: true, mode: "none", mnemonic: "" });
+  localStorage.setItem("bitcaster-wallet", JSON.stringify(stale["bitcaster-wallet"]));
   const storing = locks.manager.nextRequest(SECRET_WRITER_LOCK_NAME);
 
   window.dispatchEvent(

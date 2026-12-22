@@ -1,3 +1,4 @@
+import { outcomeDisplayName } from "@/lib/outcomeTerms";
 import { FileText, Tag, Calendar, BarChart3, Loader2, Image as ImageIcon } from "lucide-react";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -298,7 +299,7 @@ export function ReviewAndCreate({
                                   style={{ backgroundColor: color }}
                                 />
                               )}
-                              <span>{o.label || t("common.unnamed")}</span>
+                              <span>{outcomeDisplayName(o.label) || t("common.unnamed")}</span>
                               {outcomes.outcomeType === "categorical" && (
                                 <span className="text-slate-500">
                                   {color ?? t("marketCreation.outcomeColorAutomatic")}

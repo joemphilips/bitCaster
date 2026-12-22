@@ -1,3 +1,4 @@
+import { outcomeDisplayName } from "@/lib/outcomeTerms";
 import type { Outcome } from "@/types/market";
 
 export const NEUTRAL_OUTCOME_COLOR = "#808080";
@@ -64,7 +65,7 @@ export function OutcomeLabel({
         className={`shrink-0 rounded-full ${swatchClassName}`}
         style={{ backgroundColor: normalizeOutcomeColor(outcome.color) }}
       />
-      {outcome.label && <span className={labelClassName}>{outcome.label}</span>}
+      {outcome.label && <span className={labelClassName}>{outcomeDisplayName(outcome.label)}</span>}
     </span>
   );
 }

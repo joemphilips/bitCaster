@@ -121,6 +121,8 @@ export interface SettingsProps {
   // Nostr callbacks
   /** Opens the login dialog of the app. */
   onLogin?: () => void;
+  /** The account of this browser only needs its signer again. */
+  reconnect?: boolean;
   onConfirmSignerBackup?: () => void;
   onConfirmWalletBackup?: () => void;
   onDisconnectNostr?: () => void;

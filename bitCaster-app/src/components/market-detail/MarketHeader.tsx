@@ -1,3 +1,4 @@
+import { outcomeDisplayName } from "@/lib/outcomeTerms";
 import { Heart, Share2, Clock, CheckCircle2, TrendingUp, Droplet, Landmark } from "lucide-react";
 import { nip19 } from "nostr-tools";
 import { useEffect, useState } from "react";
@@ -205,7 +206,7 @@ export function MarketHeader({ market, onShare }: MarketHeaderProps) {
                     {t("market.finalOutcome")}
                   </p>
                   <p className="text-2xl font-black leading-tight text-emerald-400">
-                    {market.resolution.finalOutcome}
+                    {outcomeDisplayName(market.resolution.finalOutcome)}
                   </p>
                 </div>
               )}

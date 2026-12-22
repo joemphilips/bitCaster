@@ -1461,7 +1461,7 @@ describe("useDepositWithdrawState", () => {
       await act(async () => result.current.onSendEcash());
       await act(async () => undefined);
 
-      expect(result.current.error).toMatch(/^An earlier token from this mint/);
+      expect(result.current.error).toMatch(/^An earlier token is not redeemed yet/);
       expect(result.current.bearerWithdrawal?.transferId).toBe("bearer-withdrawal:test");
     });
 

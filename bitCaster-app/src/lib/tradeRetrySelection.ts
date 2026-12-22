@@ -1,5 +1,6 @@
 import { outcomeSetMarketId, resolveOutcomeSets } from "@bitcaster/client-sdk/outcomeSets";
 import type { SdkMarketForTrading } from "@bitcaster/client-sdk/types";
+import type { MarketCardSelection } from "@/types/market";
 import type { TradeSelection } from "@/types/market-detail";
 import type { TradeRetryRequest } from "@/stores/tradeRetryRequest";
 import { assertNever } from "@/lib/enumDiscipline";
@@ -23,6 +24,18 @@ export function tradeSelectionForRetry(
         outcomeSetMarketId(market.id, resolved.publicOutcomeSetId) === retry.orderRouteId
       );
     }) ?? null
+  );
+}
+
+/** The trade form selection for the YES or NO button of a market card. */
+export function tradeSelectionForCard(
+  market: SdkMarketForTrading,
+  card: MarketCardSelection,
+): TradeSelection | null {
+  return (
+    selectionCandidates(market).find(
+      ({ side, outcomeId }) => side === card.side && outcomeId === card.outcomeId,
+    ) ?? null
   );
 }
 

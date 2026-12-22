@@ -17,6 +17,16 @@ export interface CategoryTag {
 // Combined tag type for single-select behavior
 export type Tag = MetaTag | CategoryTag;
 
+/** The YES or NO button that the user pressed on a market card. */
+export interface MarketCardSelection {
+  side: "yes" | "no";
+  /** Set for a categorical market. */
+  outcomeId?: string;
+}
+
+/** Opens the market page. A selection fills the Buy form there. */
+export type ViewMarket = (marketId: string, selection?: MarketCardSelection) => void;
+
 // =============================================================================
 // Market Data Types
 // =============================================================================
@@ -174,7 +184,7 @@ export interface MarketDiscoveryProps {
   onIncludeClosedChange?: (includeClosed: boolean) => void;
 
   /** Called when user navigates to market detail page */
-  onViewMarket?: (marketId: string) => void;
+  onViewMarket?: ViewMarket;
 
   /**
    * Whether more pages are available. When `false` (or omitted) the

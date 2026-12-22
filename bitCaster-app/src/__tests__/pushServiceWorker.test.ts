@@ -128,7 +128,7 @@ describe("push", () => {
     const worker = startWorker();
     await worker.push(payload({ ...resolved, title: "Rain in Tokyo?", outcome: "Yes" }));
     expect(worker.shown).toHaveLength(1);
-    expect(worker.shown[0].title).toBe("Resolved: Rain in Tokyo? - Yes");
+    expect(worker.shown[0].title).toBe("Resolved: Rain in Tokyo? - YES");
     expect(worker.shown[0].options.tag).toBe(`${CONDITION_ID}-resolved`);
   });
 
@@ -152,16 +152,16 @@ describe("push", () => {
   it("cuts untrusted text to 100 characters on one line", async () => {
     const worker = startWorker();
     await worker.push(payload({ ...resolved, title: `a\nb${"x".repeat(150)}`, outcome: "Yes" }));
-    expect(worker.shown[0].title).toBe(`Resolved: a b${"x".repeat(97)} - Yes`);
+    expect(worker.shown[0].title).toBe(`Resolved: a b${"x".repeat(97)} - YES`);
   });
 
   it("shows Japanese text when the browser prefers Japanese", async () => {
     const worker = startWorker({ languages: ["fr-FR", "ja-JP", "en-US"] });
-    await worker.push(payload({ ...resolved, title: "東京は雨?", outcome: "はい" }));
+    await worker.push(payload({ ...resolved, title: "東京は雨?", outcome: "Yes" }));
     await worker.push(payload({ ...created, title: "東京は雨?", creatorName: "alice" }));
     await worker.push("not json");
     expect(worker.shown.map((notice) => notice.title)).toEqual([
-      "結果判定済み: 東京は雨? - はい",
+      "結果判定済み: 東京は雨? - YES",
       "alice が「東京は雨?」を作成しました",
       "bitCaster に新しいお知らせがあります",
     ]);
@@ -170,7 +170,7 @@ describe("push", () => {
   it("shows the language that the user chose in the app before the browser language", async () => {
     const japanese = startWorker({ languages: ["en-US"], appLanguage: "ja" });
     await japanese.push(payload(resolved));
-    expect(japanese.shown[0].title).toBe("結果判定済み: Rain? - Yes");
+    expect(japanese.shown[0].title).toBe("結果判定済み: Rain? - YES");
     expect(japanese.shown[0].options.lang).toBe("ja");
 
     const english = startWorker({ languages: ["ja-JP"], appLanguage: "en" });
@@ -182,13 +182,13 @@ describe("push", () => {
   it("uses the browser languages for an app language that it does not have", async () => {
     const worker = startWorker({ languages: ["ja-JP"], appLanguage: "fr" });
     await worker.push(payload(resolved));
-    expect(worker.shown[0].title).toBe("結果判定済み: Rain? - Yes");
+    expect(worker.shown[0].title).toBe("結果判定済み: Rain? - YES");
   });
 
   it("shows English text for a browser language that the app does not have", async () => {
     const worker = startWorker({ languages: ["fr-FR", "de"] });
     await worker.push(payload(resolved));
-    expect(worker.shown[0].title).toBe("Resolved: Rain? - Yes");
+    expect(worker.shown[0].title).toBe("Resolved: Rain? - YES");
   });
 
   it.each([

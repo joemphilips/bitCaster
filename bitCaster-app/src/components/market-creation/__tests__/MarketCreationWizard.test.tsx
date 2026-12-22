@@ -360,9 +360,9 @@ describe("MarketCreationWizard outcome-step rendering", () => {
     render(<MarketCreationWizard {...makeProps("yesno")} />);
 
     expect(screen.getByRole("heading", { name: "Review & Create" })).toBeInTheDocument();
-    expect(screen.getByText("Yes / No")).toBeInTheDocument();
-    expect(screen.getByText("Yes")).toBeInTheDocument();
-    expect(screen.getByText("No")).toBeInTheDocument();
+    expect(screen.getByText("YES / NO")).toBeInTheDocument();
+    expect(screen.getByText("YES")).toBeInTheDocument();
+    expect(screen.getByText("NO")).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Define Outcomes" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add Outcome" })).not.toBeInTheDocument();
     expect(screen.queryByText("Automatic")).not.toBeInTheDocument();

@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
 import { activeNativeConfig, updateNativeConfig } from '../src/nativeConfig.ts'
-import { planDaemonParticipationScoreTopUp } from '../src/participationScoreTopUp.ts'
 import {
   Amount,
   OutputData,
@@ -1580,7 +1579,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
 
     await t.test(
       'order.submit bounds delayed Score credit, preserves one delivery identity, and retires it after the purchase epoch advances',
-      async (orderTest) => {
+      async () => {
         const privateKey = Uint8Array.from([...new Uint8Array(31), 9])
         const keys = mintDenominationKeys(privateKey, [
           '1',
@@ -1591,6 +1590,8 @@ test('daemon dispatch persists wallet and order state', async (t) => {
           '2000',
           '4000',
           '8000',
+          '16000',
+          '32000',
         ])
         const keysetId = deriveKeysetId(keys, { unit: 'msat', versionByte: 1 })
         const scopeId = deriveDurableCustodyScopeId({
@@ -1603,7 +1604,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
           observedAtMs: Date.now(),
         })
         const input = signedDenominationProof(
-          OutputData.createSingleData(8_000, keysetId, 'score-input', 19n),
+          OutputData.createSingleData(32_000, keysetId, 'score-input', 19n),
           privateKey,
           keys,
         )
@@ -1611,7 +1612,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
         state.wallet.proofs.push(
           proofRecord(
             'https://mint-a.example',
-            8_000,
+            32_000,
             'available',
             { kind: 'sats', baseAsset: 'sat', unit: 'msat' },
             input.secret,
@@ -1642,33 +1643,6 @@ test('daemon dispatch persists wallet and order state', async (t) => {
             { proof: row, expectedRevision: null },
           ])
         })
-        await orderTest.test(
-          'Score reads proofs and fees from the profile mint override',
-          async (t) => {
-            const { config } = activeNativeConfig()
-            const mintUrl = 'https://other-mint.example'
-            updateNativeConfig(() => ({
-              ...config,
-              daemon: { ...config.daemon, mintUrl, mintUrls: [mintUrl, profile.mintUrl] },
-            }))
-            t.after(() => {
-              updateNativeConfig(() => config)
-            })
-            const plan = await planDaemonParticipationScoreTopUp({
-              score: { enabled: true, balance: 1 },
-              requiredScore: 2,
-              mintUrl: profile.mintUrl,
-              resumesDelivery: async () => false,
-              readAvailableMsat: async () => 8_000,
-              createWallet: (mintUrl) => {
-                assert.equal(mintUrl, profile.mintUrl)
-                return { loadMint: async () => {}, getFeesForProofs: () => 0 }
-              },
-              quoteSend: async (amount) => assert.equal(amount, 2_000),
-            })
-            assert.equal(plan.kind === 'needs-top-up' && plan.topUpScore, 2)
-          },
-        )
         let scoreProofs: Proof[] = []
         let scoreKeepProofs: Proof[] = []
         let completed = 0
@@ -1705,17 +1679,17 @@ test('daemon dispatch persists wallet and order state', async (t) => {
             receive: async () => [],
             send: async () => ({ keep: [], send: [] }),
             prepareSwapToSend: async (amount, proofs, config) => {
-              // A quarter of the 8 spare sats buys exactly the 2 Score shortfall.
-              assert.equal(amount, 2_000)
+              // One purchase fills the balance of -1 to 20 Score.
+              assert.equal(amount, 21_000)
               assert.equal(proofs.length, 1)
-              assert.equal(Number(proofs[0]?.amount), 8_000)
+              assert.equal(Number(proofs[0]?.amount), 32_000)
               const { sendOutputs: scoreOutputs, keepOutputs: scoreKeepOutputs } =
                 await deterministicDispatchOutputs({
                   walletSeedHex: secrets.walletSeedHex,
                   counterSource,
                   keysetId,
-                  sendAmounts: [1_000, 1_000],
-                  keepAmounts: [2_000, 4_000],
+                  sendAmounts: [1_000, 4_000, 16_000],
+                  keepAmounts: [1_000, 2_000, 8_000],
                   config,
                 })
               scoreProofs = scoreOutputs.map((output) =>
@@ -1725,7 +1699,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
                 signedDenominationProof(output, privateKey, keys),
               )
               return {
-                amount: Amount.from(2_000),
+                amount: Amount.from(21_000),
                 fees: Amount.zero(),
                 keysetId,
                 inputs: proofs,
@@ -1751,7 +1725,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
               scoreReads += 1
               return scoreReads <= 4
                 ? scoreResponse({ balance: -1 })
-                : scoreResponse({ balance: 1, purchasedTotal: 2 })
+                : scoreResponse({ balance: 20, purchasedTotal: 21 })
             },
             getDurableRecipientDeliveryStatus: async (requestedDeliveryId) => {
               if (pendingScoreDelivery === null) return null
@@ -1770,7 +1744,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
               pendingScoreDelivery = submission
               submittedDeliveryIds.push(submission.deliveryId)
               submittedStates.push('pending')
-              assert.equal(submission.requestedAmount, '2000')
+              assert.equal(submission.requestedAmount, '21000')
               assert.match(submission.token, /^cashu/)
               return pendingRecipientStatus(submission)
             },
@@ -1837,7 +1811,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
         await restarted.preflightParticipationScoreDelivery({
           transferId: 'f4444444-4444-4444-8444-444444444444',
           amountMsat: 1_000,
-          purchasedTotal: 2,
+          purchasedTotal: 21,
           accountSubject: secrets.nostrPublicKeyHex,
           mintUrl: 'https://mint-a.example',
         })

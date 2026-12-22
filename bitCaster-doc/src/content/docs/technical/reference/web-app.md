@@ -97,15 +97,13 @@ It does not derive the key from the phrase.
 To open an existing [passkey backup](/technical/reference/wallet-recovery/#restore-with-a-passkey),
 select **Restore with passkey**, then **Use passkey**. For an extension backup, connect the same public key.
 
-You cannot log out while passkey setup is incomplete. Finish the backup
-or select **Cancel setup**. Then select **Log out** again.
-Finish all orders and payments that can still move funds before you log out.
-**Log out** checks the backups of the local Nostr key and seed phrase separately.
-If either has no written copy or verified passkey backup, the app requires **Log out without a backup (dangerous)**.
-After the [recovery checks](/technical/reference/wallet-recovery/#log-out), logout deletes the local key, seed phrase, paired public key and local wallet data.
+**Log out** deletes the local key, seed phrase, paired public key and local wallet data.
+One dialog shows the [risks](/technical/reference/wallet-recovery/#log-out), such as a missing backup or an unfinished payment. You can always continue.
+Only an unfinished passkey setup stops logout. Finish it or select **Cancel setup** first.
 To use the wallet again in this browser, restore it with the phrase or a passkey.
 If the extension selects another key, the app disconnects the signer and keeps the wallet.
 **Reconnect** accepts only the key paired with this wallet. Use the extension or enter the matching `nsec`, or its `ncryptsec` with the passphrase.
+To leave this account, select **Log out and use another account**.
 
 With a browser extension, you can trade and chat, but you cannot create
 markets yet. Market creation needs a Nostr private key in this browser,

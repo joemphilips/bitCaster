@@ -17,7 +17,7 @@ import {
 import { importBrowserOracleBackup } from "@/lib/browserOracleBackup";
 import { createBrowserOracleBackupDeliveryAdapters } from "@/lib/browserOracleBackupDelivery";
 import { publishBrowserOracleOutcome } from "@/lib/oracleAttestation";
-import { useSettingsStore } from "@/stores/settings";
+import { setFixtureSigner } from "@/test/localOracleProvider";
 import { resetKormir } from "@/lib/kormir";
 import { publicCreatorMarket } from "@/lib/nip78CreatorMarkets";
 import { mintConditionRecordFixture } from "@/test/mintConditionRecordFixture";
@@ -27,7 +27,7 @@ beforeEach(() => {
   expect(navigator.locks).toBeDefined();
   localStorage.clear();
   resetKormir();
-  useSettingsStore.setState({ nostrSignerMode: "nsec", nsecSecret: "11".repeat(32) });
+  setFixtureSigner("11".repeat(32));
 });
 afterEach(() => {
   for (const tab of tabs.splice(0)) tab.close();

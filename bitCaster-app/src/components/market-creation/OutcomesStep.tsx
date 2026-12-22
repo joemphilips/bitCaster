@@ -1,3 +1,4 @@
+import { outcomeDisplayName } from "@/lib/outcomeTerms";
 import { Plus, Trash2 } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
@@ -170,7 +171,9 @@ export function OutcomesStep({
                   </span>
                 </div>
                 <div>
-                  <p className="font-medium text-white text-sm">{outcome.label}</p>
+                  <p className="font-medium text-white text-sm">
+                    {outcomeDisplayName(outcome.label)}
+                  </p>
                 </div>
               </div>
             </div>

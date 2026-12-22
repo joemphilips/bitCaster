@@ -221,7 +221,6 @@ import {
   resolveCtfConsolidationInputFees,
   resolveCtfConsolidationOutputKeysets,
   resolveMintKeysByKeyset,
-  createWallet,
   type WalletOpsDependencies,
 } from './walletOps.ts'
 import { readDaemonAvailableRegularMsatBalance } from './walletHoldings.ts'
@@ -2328,7 +2327,6 @@ async function dispatchProtectedOrderSubmit(
   let orderId: string | undefined
   let participationScore: DaemonParticipationScorePreflightResult | undefined
   let prepared: PreparedOrderAdmission
-  inFlightOrderSubmissions += 1
   try {
     prepared = await deps.prepareSettlementCapability(
       preparationInput(resolved.value, clientOrderId),
@@ -2408,8 +2406,6 @@ async function dispatchProtectedOrderSubmit(
       operationId,
       orderId,
     }
-  } finally {
-    inFlightOrderSubmissions -= 1
   }
   let submitted: SubmitOrderResponse
   let signedComment: Awaited<ReturnType<typeof signOrderComment>>
@@ -3828,10 +3824,6 @@ function rejectUnsupportedPublicOrder(command: DaemonCommand): DaemonResponse | 
   }
 }
 
-// Order submissions run concurrently. While another order is prepared, its
-// source funds are not set aside yet. Buy only the Score shortfall.
-let inFlightOrderSubmissions = 0
-
 function planOrderParticipationScoreTopUp(input: {
   score: ParticipationScoreResponse
   requiredScore: number
@@ -3842,9 +3834,6 @@ function planOrderParticipationScoreTopUp(input: {
   return planDaemonParticipationScoreTopUp({
     score: input.score,
     requiredScore: input.requiredScore,
-    mintUrl: input.profile.mintUrl,
-    createWallet: (mintUrl) => createWallet(mintUrl, input.secrets, input.deps, 'sat', 'msat'),
-    buffer: inFlightOrderSubmissions <= 1,
     resumesDelivery: () =>
       resumesParticipationScoreDeliveryCashu({
         accountSubject: input.secrets.nostrPublicKeyHex,
@@ -3854,13 +3843,6 @@ function planOrderParticipationScoreTopUp(input: {
       }),
     readAvailableMsat: () =>
       readDaemonAvailableRegularMsatBalance(profileDir(), { mintUrl: input.profile.mintUrl }),
-    quoteSend: (amountMsat) =>
-      (input.deps.participationScoreOps?.quote ?? quoteParticipationScoreCashu)({
-        amountMsat,
-        profile: input.profile,
-        secrets: input.secrets,
-        deps: input.deps,
-      }),
   })
 }
 

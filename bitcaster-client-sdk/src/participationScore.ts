@@ -1,5 +1,3 @@
-import { amountToNumber, sumProofs, type AmountProofLike } from './proofSelection.ts'
-
 export interface ParticipationScoreLike {
   enabled: boolean
   balance: number
@@ -25,23 +23,8 @@ export const CURRENT_SETTLEMENT_CAPABILITY_TARIFF_RULE_ID: SettlementCapabilityT
  */
 export const SETTLEMENT_CAPABILITY_V2_TARIFF_DIVISOR = 10
 
-export const PARTICIPATION_SCORE_TARGET_BALANCE = 100
-
-/** Subtract the input fee for all candidates before rounding to whole sats. */
-export function payableParticipationScore(
-  proofs: readonly AmountProofLike[],
-  getInputFeeMsat: () => unknown,
-): number | undefined {
-  const totalMsat = sumProofs(proofs)
-  let feeMsat: number
-  try {
-    feeMsat = amountToNumber(getInputFeeMsat())
-  } catch {
-    // Only a send can load a missing keyset. Leave the spare amount unknown.
-    return undefined
-  }
-  return Math.max(0, Math.floor((totalMsat - feeMsat) / 1_000))
-}
+/** One purchase fills the balance to this Score, enough for about 10 orders. */
+export const PARTICIPATION_SCORE_TARGET_BALANCE = 20
 
 export interface SettlementCapabilityScoreWorkFacts {
   inputCount: number
@@ -60,54 +43,26 @@ export type ParticipationScoreTopUpPlan =
 
 /**
  * Plan the Score purchase before capability admission. `deficitScore` is the
- * true shortfall for this trade. `topUpScore` is the amount to buy.
- *
- * `availableScore` is the whole Score that the wallet can pay after the
- * order's own funds are set aside. Without it, buy only the shortfall.
+ * true shortfall for this trade. `topUpScore` is the amount to buy: it fills
+ * the balance to the target, or covers a larger shortfall.
  */
 export function planParticipationScoreTopUp(
   score: ParticipationScoreLike,
   requiredScore: number,
-  availableScore?: number,
 ): ParticipationScoreTopUpPlan {
   if (!score.enabled) return { kind: 'disabled' }
 
   validateRequiredScore(requiredScore)
-  if (availableScore !== undefined) validateAvailableScore(availableScore)
   if (score.balance >= requiredScore) {
     return { kind: 'sufficient', requiredScore }
   }
 
   const deficitScore = requiredScore - score.balance
-  const targetGap = PARTICIPATION_SCORE_TARGET_BALANCE - score.balance
-  // Each eight spare sats fund one two-Score step.
-  const optionalPurchase = Math.min(targetGap, 2 * Math.floor((availableScore ?? 0) / 8))
   return {
     kind: 'needs-top-up',
     requiredScore,
     deficitScore,
-    topUpScore: Math.max(deficitScore, optionalPurchase),
-  }
-}
-
-/**
- * Read the payable Score only when this trade has a shortfall, then plan the
- * buffered top-up. A sufficient or disabled Score needs no wallet read.
- */
-export async function planParticipationScoreTopUpFromWallet(
-  score: ParticipationScoreLike,
-  requiredScore: number,
-  readAvailableScore: () => Promise<number | undefined>,
-): Promise<ParticipationScoreTopUpPlan> {
-  const shortfall = planParticipationScoreTopUp(score, requiredScore)
-  switch (shortfall.kind) {
-    case 'disabled':
-    case 'sufficient':
-      return shortfall
-    case 'needs-top-up':
-      return planParticipationScoreTopUp(score, requiredScore, await readAvailableScore())
-    default:
-      return assertNever(shortfall)
+    topUpScore: Math.max(deficitScore, PARTICIPATION_SCORE_TARGET_BALANCE - score.balance),
   }
 }
 
@@ -132,7 +87,7 @@ export function bindParticipationScoreTopUp(
 }
 
 /**
- * Plan an exact purchase: the shortfall only, with no buffer, and never more
+ * Plan an exact purchase: the shortfall only, not the target, and never more
  * than `maxTopUpScore`. Market chat uses it with the shortfall that its 402
  * refusal reported, so Score spent after the refusal is not bought again.
  */
@@ -190,21 +145,9 @@ export function calculateSettlementCapabilityV2Tariff(
   )
 }
 
-function assertNever(value: never): never {
-  throw new Error(
-    `unsupported Participation Score plan: ${String((value as { kind?: unknown }).kind)}`,
-  )
-}
-
 function validateRequiredScore(value: number): void {
   if (!Number.isSafeInteger(value) || value <= 0) {
     throw new Error('Settlement capability tariff is invalid.')
-  }
-}
-
-function validateAvailableScore(value: number): void {
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new Error('Participation Score payable Score is invalid.')
   }
 }
 

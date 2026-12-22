@@ -8,6 +8,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import { TopUpOverlay } from "../TopUpOverlay";
+import type { OnchainDepositView } from "@/hooks/useOnchainDeposit";
 import { MintOperationError } from "@cashu/cashu-ts";
 import type { MintPaymentLimits } from "@bitcaster/client-sdk/mintPaymentLimits";
 
@@ -32,6 +33,12 @@ const forgetBrowserMintPaymentLimits = vi.fn();
 vi.mock("@/lib/mintPaymentLimits", () => ({
   readBrowserMintPaymentLimits: (...args: unknown[]) => readBrowserMintPaymentLimits(...args),
   forgetBrowserMintPaymentLimits: (...args: unknown[]) => forgetBrowserMintPaymentLimits(...args),
+}));
+
+const useOnchainDeposit = vi.fn();
+
+vi.mock("@/hooks/useOnchainDeposit", () => ({
+  useOnchainDeposit: (...args: unknown[]) => useOnchainDeposit(...args),
 }));
 
 vi.mock("@/lib/walletOps", () => ({
@@ -72,6 +79,7 @@ describe("TopUpOverlay", () => {
     readBrowserMintPaymentLimits.mockReset();
     readBrowserMintPaymentLimits.mockReturnValue(new Promise(() => undefined));
     forgetBrowserMintPaymentLimits.mockReset();
+    useOnchainDeposit.mockReset().mockReturnValue(null);
   });
 
   describe.each(["lightning", "ecash"])("%s top-up", (method) => {
@@ -179,6 +187,7 @@ describe("TopUpOverlay", () => {
         unit: "sat",
       });
       await waitFor(() => expect(screen.getByTestId("top-up-amount-input")).toHaveValue(1_000));
+      expect(screen.queryByTestId("top-up-amount-error")).not.toBeInTheDocument();
       expect(screen.getByTestId("top-up-continue")).toBeEnabled();
     });
 
@@ -247,13 +256,46 @@ describe("TopUpOverlay", () => {
     expect(screen.queryByRole("button", { name: "Later" })).not.toBeInTheDocument();
   });
 
-  it("asks for an amount when the trade shortfall is unknown", async () => {
-    render(<TopUpOverlay deficit={0} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />);
-    expect(screen.getByText(/Choose an amount to add/)).toBeInTheDocument();
-    expect(screen.getByTestId("top-up-amount-input")).toHaveValue(null);
-    expect(screen.getByTestId("top-up-continue")).toBeDisabled();
-    await userEvent.type(screen.getByTestId("top-up-amount-input"), "0.5");
+  it.each([
+    [0, 1_000],
+    [10_000, 1_000],
+    [2_000_000, 2_400],
+  ])("starts a shortfall of %i msat at %i sats", (deficit, sats) => {
+    render(
+      <TopUpOverlay deficit={deficit} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />,
+    );
+    expect(screen.getByTestId("top-up-amount-input")).toHaveValue(sats);
     expect(screen.getByTestId("top-up-continue")).toBeEnabled();
+  });
+
+  it("explains the top-up only in the help beside the title", async () => {
+    render(<TopUpOverlay deficit={0} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />);
+    const text = i18n.t("topUp.help");
+    expect(screen.getByText(text)).not.toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: i18n.t("topUp.helpLabel") }));
+    expect(screen.getByText(text)).toBeVisible();
+  });
+
+  it("offers an on-chain deposit only when the mint accepts it", async () => {
+    const onMethodChange = vi.fn();
+    const props = { deficit: 0, baseAsset: "sat", onCancel: vi.fn() } as const;
+    const onSuccess = vi.fn();
+    const { unmount } = render(<TopUpOverlay {...props} onSuccess={onSuccess} />);
+    expect(screen.queryByTestId("top-up-method-onchain")).not.toBeInTheDocument();
+    unmount();
+
+    useOnchainDeposit.mockReturnValue(onchainView({ onMethodChange }));
+    render(<TopUpOverlay {...props} onSuccess={onSuccess} />);
+    await userEvent.click(screen.getByTestId("top-up-method-onchain"));
+    expect(onMethodChange).toHaveBeenLastCalledWith("onchain");
+    expect(screen.getByTestId("deposit-onchain")).toHaveTextContent("bc1qexample");
+    expect(screen.queryByTestId("top-up-amount-input")).not.toBeInTheDocument();
+    act(() => useOnchainDeposit.mock.lastCall![0].onMinted());
+    expect(onSuccess).toHaveBeenCalledOnce();
+
+    await userEvent.click(screen.getByTestId("top-up-method-lightning"));
+    expect(onMethodChange).toHaveBeenLastCalledWith("lightning");
+    expect(screen.getByTestId("top-up-amount-input")).toBeInTheDocument();
   });
 
   it("shows the trade minimum only in an error after the user leaves an amount below it", () => {
@@ -333,17 +375,17 @@ describe("TopUpOverlay", () => {
     const user = userEvent.setup();
 
     render(
-      <TopUpOverlay deficit={10_000} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />,
+      <TopUpOverlay deficit={5_000_000} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />,
     );
 
     expect(screen.queryByText(/minimum|at least/i)).not.toBeInTheDocument();
-    expect(screen.getByTestId("top-up-amount-input")).toHaveValue(20);
+    expect(screen.getByTestId("top-up-amount-input")).toHaveValue(6_000);
 
     await user.click(screen.getByTestId("top-up-continue"));
 
     await waitFor(() => {
       expect(createBrowserDurableBolt11MintQuote).toHaveBeenCalledWith({
-        amount: 20_000,
+        amount: 6_000_000,
         mintUrl: "https://mint.example",
         unit: "msat",
       });
@@ -394,7 +436,7 @@ describe("TopUpOverlay", () => {
 
     expect(screen.queryByText(/at least/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "About the first-trade fee" })).toBeNull();
-    expect(screen.getByTestId("top-up-amount-input")).toHaveValue(15);
+    expect(screen.getByTestId("top-up-amount-input")).toHaveValue(1_000);
     await user.clear(screen.getByTestId("top-up-amount-input"));
     await user.type(screen.getByTestId("top-up-amount-input"), "4");
     await user.tab();
@@ -628,5 +670,23 @@ function durableQuote() {
       quoteRecordId: "a".repeat(64),
       expiryUnixSeconds: 123,
     },
+  };
+}
+
+function onchainView(overrides: Partial<OnchainDepositView>): OnchainDepositView {
+  return {
+    method: "onchain",
+    onMethodChange: vi.fn(),
+    creditedMsat: 0,
+    minimumSat: 1_000,
+    confirmations: 3,
+    status: "waiting",
+    address: "bc1qexample",
+    expiresAtMs: null,
+    nowMs: 0,
+    notice: null,
+    message: null,
+    onNewAddress: vi.fn(),
+    ...overrides,
   };
 }

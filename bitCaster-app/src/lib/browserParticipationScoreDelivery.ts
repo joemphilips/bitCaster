@@ -16,7 +16,6 @@ import type { DurableWalletProofDerivationLocator } from "@bitcaster/client-sdk/
 import { mergeActivityLogs, scorePurchaseActivity } from "@bitcaster/client-sdk/activityLog";
 import { deriveDurableCustodyWalletId } from "@bitcaster/client-sdk/durableCustody";
 import { useActivityLogStore } from "@/stores/activity-log";
-import { payableParticipationScore } from "@bitcaster/client-sdk/participationScore";
 import { sumProofs } from "@bitcaster/client-sdk/proofSelection";
 import {
   createEncryptedWalletBackupV2AssetIdentity,
@@ -223,22 +222,6 @@ async function preflightParticipationScoreAsset(input: {
     default:
       throw new Error("Participation Score recovery outcome is invalid");
   }
-}
-
-/**
- * Return the whole Score that the wallet can pay now. The order flow calls this
- * after the order reserves its source proofs, so those funds are excluded. The
- * input fee for every candidate bounds the fee of any selected subset.
- */
-export async function readBrowserParticipationScorePayableScore(
-  mintUrl: string,
-): Promise<number | undefined> {
-  const context = captureBrowserMintPersistenceContext();
-  const wallet = await getWalletForUnit(mintUrl, "msat");
-  context.requireCapturedProfile();
-  const proofs = await readParticipationScoreCandidates(mintUrl, context.scopeId);
-  context.requireCapturedProfile();
-  return payableParticipationScore(proofs, () => wallet.getFeesForProofs(proofs));
 }
 
 async function readParticipationScoreCandidates(

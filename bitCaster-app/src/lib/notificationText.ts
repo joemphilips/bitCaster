@@ -33,23 +33,14 @@ export function formatNotificationText(n: Notification, t: Translate): string {
       formattedCount: count.toLocaleString(undefined, { maximumFractionDigits: 6 }),
     });
   };
-  const filled = n.filledAmountSubunits ?? n.filledAmountSats ?? 0;
-  const remaining = n.remainingAmountSubunits ?? n.remainingAmountSats ?? 0;
   if (n.kind === "accepted") {
     return t("notification.accepted", { market });
   }
   if (n.kind === "Filled") {
-    return t("notification.filled", { amount: shares(filled), market });
-  }
-  if (n.kind === "partially_filled") {
-    return t("notification.partiallyFilled", {
-      amount: shares(filled),
-      remaining: shares(remaining),
+    return t("notification.completed", {
+      amount: shares(n.filledAmountSubunits ?? n.filledAmountSats ?? 0),
       market,
     });
-  }
-  if (n.kind === "Matched") {
-    return t("notification.matched", { amount: shares(filled), market });
   }
   if (n.kind === "market_closed") {
     // Entries stored before titles were kept hold only the bare condition ID.

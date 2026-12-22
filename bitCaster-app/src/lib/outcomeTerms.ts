@@ -1,0 +1,11 @@
+/**
+ * YES and NO are fixed terms. They stay in code and out of the locale files, so
+ * no language translates them.
+ */
+export const OUTCOME_TERM = { yes: "YES", no: "NO" } as const;
+
+/** The name to show for a registered outcome: a "Yes" or "no" outcome shows the fixed term. */
+export function outcomeDisplayName(name: string): string {
+  const term = name.trim().toLowerCase();
+  return term === "yes" || term === "no" ? OUTCOME_TERM[term] : name;
+}

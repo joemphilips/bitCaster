@@ -1345,13 +1345,11 @@ describe("durable browser market creation", () => {
         );
         expect(screen.getByRole("alert")).toHaveTextContent(
           language === "ja"
-            ? "このマーケットとリレー設定では、最終結果のバックアップに必要な容量が足りません。"
-            : "This market and its relay settings leave too little room to back up the final result.",
+            ? "結果のバックアップに必要な容量が足りません。"
+            : "This market is too large to back up its result.",
         );
         if (language === "ja")
-          expect(screen.getByRole("alert")).toHaveTextContent(
-            "設定でリレーの URL を減らしてから再試行してください。",
-          );
+          expect(screen.getByRole("alert")).toHaveTextContent("設定でリレーを減らしてください。");
         expect(result.current.registrationFeePrompt).toBeNull();
         expect(mockWithBrowserOracleMutation).not.toHaveBeenCalled();
         expect(mockPrepareEnumAnnouncement).not.toHaveBeenCalled();

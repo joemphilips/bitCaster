@@ -227,7 +227,7 @@ describe("DurableWalletErrors", () => {
       expect(
         within(alert).getByRole("button", { name: "About the first-trade fee" }),
       ).toHaveAccessibleDescription(
-        "An anti-spam fee. You usually pay it only on your first trade. Larger wallets prepay for about 50 trades. Small wallets use up to a quarter of spare sats unless this trade needs more. See the technical documentation.",
+        "An anti-spam fee. You usually pay it only on your first trade. See the technical docs.",
       );
     } finally {
       mocks.page = original;

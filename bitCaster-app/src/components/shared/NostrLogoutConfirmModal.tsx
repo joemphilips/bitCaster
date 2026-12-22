@@ -38,7 +38,9 @@ export function NostrLogoutConfirmModal({
   const backup = { key: "auth.backUpKey", both: "auth.backUpBoth", seed: "auth.backUpSeed" };
   const description = warning?.wallet
     ? warning.localKey
-      ? "auth.removeDesc"
+      ? missing
+        ? "auth.removeBoth"
+        : "auth.removeDesc"
       : "auth.removeWallet"
     : warning?.localKey
       ? "auth.removeKey"
@@ -56,13 +58,7 @@ export function NostrLogoutConfirmModal({
         )}
       </NativeDialog>
     );
-  const title = t(
-    missing === "both"
-      ? "auth.unbackedBothLogoutTitle"
-      : missing === "key"
-        ? "auth.unbackedKeyLogoutTitle"
-        : "nav.logout",
-  );
+  const title = t("nav.logout");
 
   return (
     <NativeDialog
@@ -105,9 +101,14 @@ export function NostrLogoutConfirmModal({
                         {t("login.unknown")}
                       </p>
                     )}
+                    {warning?.pending && (
+                      <p role="alert" className={ERROR}>
+                        {t("auth.pendingWork")}
+                      </p>
+                    )}
                     {missing && (
                       <p role="alert" className={descriptionClass}>
-                        {t(`auth.removeRisk.${missing}`)}
+                        {t("auth.noBackupRisk")}
                       </p>
                     )}
                     {warning?.commands.map((command) => (
@@ -150,7 +151,13 @@ export function NostrLogoutConfirmModal({
                     {busy && (
                       <Loader2 aria-hidden="true" className="mr-2 inline size-4 animate-spin" />
                     )}
-                    {t(missing || warning?.unknown ? "auth.dangerousLogout" : "nav.logout")}
+                    {t(
+                      missing
+                        ? "auth.dangerousLogout"
+                        : warning?.unknown || warning?.pending
+                          ? "auth.logoutAnyway"
+                          : "nav.logout",
+                    )}
                   </button>
                 )}
               </div>

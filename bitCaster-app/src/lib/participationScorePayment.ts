@@ -2,7 +2,6 @@ import {
   BrowserParticipationScoreAssetUnavailableError,
   BrowserParticipationScoreInsufficientBalanceError,
   executeBrowserParticipationScoreDelivery,
-  readBrowserParticipationScorePayableScore,
   reconcileBrowserParticipationScoreDeliveryIfPresent,
   type BrowserParticipationScoreRecoveryStatus,
 } from "@/lib/browserParticipationScoreDelivery";
@@ -10,7 +9,6 @@ import {
   claimBrowserParticipationScoreDeliveryPointer,
   clearBrowserParticipationScoreDeliveryPointer,
   readBrowserParticipationScoreDeliveryPointer,
-  type BrowserParticipationScoreDeliveryPointer,
 } from "@/lib/browserParticipationScoreDeliveryPointer";
 import { captureBrowserMintPersistenceContext } from "@/lib/cashu";
 import { resolveCreatorPubkey } from "@/lib/identityOps";
@@ -21,7 +19,7 @@ import { useSettingsStore } from "@/stores/settings";
 import {
   bindParticipationScoreTopUp,
   planExactParticipationScoreTopUp,
-  planParticipationScoreTopUpFromWallet,
+  planParticipationScoreTopUp,
 } from "@bitcaster/client-sdk/participationScore";
 
 export class TradingFeePaymentError extends Error {
@@ -148,7 +146,7 @@ export async function ensureParticipationScoreForNextMatch(input: {
   requiredScore: number;
   /** In-memory limit from the confirmed order preview. */
   reviewedPurchaseScore?: number;
-  /** Buy only the shortfall, with no buffer, and at most this many Score units. */
+  /** Buy only the shortfall, and at most this many Score units. */
   exactMaxScore?: number;
   /** Checked before any funds operation starts. A started payment is never abandoned. */
   signal?: AbortSignal;
@@ -159,59 +157,32 @@ export async function ensureParticipationScoreForNextMatch(input: {
   const target = paymentTarget(input.mintUrl);
   const { accountSubject, context } = target;
   const { score } = await reconcileStoredPayment(target);
-  // The order reserved its source proofs before this preflight, so the
-  // payable Score excludes the order's own funds.
   const plan =
     input.exactMaxScore === undefined
       ? bindParticipationScoreTopUp(
-          await planParticipationScoreTopUpFromWallet(score, input.requiredScore, async () =>
-            input.reviewedPurchaseScore === undefined
-              ? undefined
-              : readBrowserParticipationScorePayableScore(input.mintUrl),
-          ),
+          planParticipationScoreTopUp(score, input.requiredScore),
           input.reviewedPurchaseScore,
         )
       : planExactParticipationScoreTopUp(score, input.requiredScore, input.exactMaxScore);
   if (plan.kind === "disabled") return { kind: "disabled", score };
   if (plan.kind === "sufficient") return { kind: "sufficient", score };
-  // The wallet must pay the shortfall, or the smaller exact purchase.
-  const requiredSats = Math.min(plan.deficitScore, plan.topUpScore);
+  const requiredSats = plan.topUpScore;
   input.signal?.throwIfAborted();
   input.onPaymentStart?.();
-  const claim = (deliveryId: string, replaceUnsent?: BrowserParticipationScoreDeliveryPointer) =>
-    claimBrowserParticipationScoreDeliveryPointer({
-      deliveryId,
-      purchaseEpoch: score.purchasedTotal,
-      accountSubject,
-      mintUrl: input.mintUrl,
-      context,
-      replaceUnsent,
-    });
-  const deliver = (deliveryId: string, purchaseScore: number) =>
-    executeBrowserParticipationScoreDelivery({
-      deliveryId,
-      accountSubject,
-      mintUrl: input.mintUrl,
-      requestedAmount: (BigInt(purchaseScore) * 1_000n).toString(),
-    });
-  const claimed = await claim(input.paymentId ?? crypto.randomUUID());
+  const claimed = await claimBrowserParticipationScoreDeliveryPointer({
+    deliveryId: input.paymentId ?? crypto.randomUUID(),
+    purchaseEpoch: score.purchasedTotal,
+    accountSubject,
+    mintUrl: input.mintUrl,
+    context,
+  });
   try {
-    let delivery: Awaited<ReturnType<typeof deliver>>;
-    try {
-      delivery = await deliver(claimed.deliveryId, plan.topUpScore);
-    } catch (error) {
-      const buffered = plan.topUpScore > requiredSats;
-      if (!buffered || !(error instanceof BrowserParticipationScoreInsufficientBalanceError))
-        throw error;
-      // Another action spent funds after the payable read, so the buffer does not
-      // fit. Retry once with the exact shortfall. A delivery binds its amount, so
-      // the retry gets a new ID. The pointer moves only while no transfer exists
-      // for the original ID; otherwise another caller pays with it.
-      const retryId = crypto.randomUUID();
-      const retry = await claim(retryId, claimed);
-      if (retry.deliveryId !== retryId) throw new TradingFeePaymentError("feePaymentPending");
-      delivery = await deliver(retry.deliveryId, requiredSats);
-    }
+    const delivery = await executeBrowserParticipationScoreDelivery({
+      deliveryId: claimed.deliveryId,
+      accountSubject,
+      mintUrl: input.mintUrl,
+      requestedAmount: (BigInt(requiredSats) * 1_000n).toString(),
+    });
     if (delivery.progress !== "credited") {
       throw new TradingFeePaymentError("feePaymentPending");
     }

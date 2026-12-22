@@ -13,9 +13,9 @@ import type { ProductMarketDivisibility } from "@/types/market";
 const MAX_NOTIFICATIONS = 100;
 
 /**
- * Mirrors the engine's terminal / partial order statuses so the bell can
- * render without translating between a separate vocabulary. `resting` never
- * produces a notification, so it's excluded here.
+ * Mirrors the engine's final order statuses so the bell can render without
+ * translating between a separate vocabulary. The other statuses never produce
+ * a notification.
  *
  * `deposit_received` reports each increase in the cumulative issued amount
  * of one on-chain deposit quote. It belongs to the wallet.
@@ -29,9 +29,7 @@ const MAX_NOTIFICATIONS = 100;
  */
 export type NotificationKind =
   | "accepted"
-  | "Matched"
   | "Filled"
-  | "partially_filled"
   | "cancelled"
   | "expired"
   | "evicted_capacity"
@@ -55,9 +53,7 @@ export function isAccountNotification(kind: NotificationKind): boolean {
     case "market_created":
       return true;
     case "accepted":
-    case "Matched":
     case "Filled":
-    case "partially_filled":
     case "cancelled":
     case "expired":
     case "evicted_capacity":
@@ -79,7 +75,6 @@ export interface Notification {
    * duplicate bell entries. Format:
    *
    *   filled / cancelled / failed → `{orderId}-{status}` (terminal, one per order)
-   *   matched / partially_filled → `{orderId}-{status}-{remainingAmountSubunits}`
    *   deposit_received → `deposit:{quoteRecordId}:{amountIssued}`
    *   market_closed      → `{conditionId}-market_closed` (one per liked market)
    *   market_resolved / market_created → the engine notice identity
@@ -133,6 +128,9 @@ export interface Notification {
   /** Unix ms the market was observed closed. */
   closedAt?: number;
 }
+
+/** Kinds that earlier versions stored and the bell does not show. */
+const RETIRED_KINDS: ReadonlySet<string> = new Set(["Matched", "partially_filled"]);
 
 interface NotificationState {
   items: Notification[];
@@ -209,12 +207,14 @@ export const useNotificationsStore = create<NotificationState>()(
     {
       name: "bitcaster-notifications",
       // Rehydration after removal must also discard the old in-memory notices.
-      merge: (stored, current) => ({
-        ...current,
-        items: [],
-        accountNotices: null,
-        ...(stored as Partial<NotificationState>),
-      }),
+      merge: (stored, current) => {
+        const saved = stored as Partial<NotificationState> | undefined;
+        return {
+          ...current,
+          accountNotices: saved?.accountNotices ?? null,
+          items: (saved?.items ?? []).filter((n) => !RETIRED_KINDS.has(n.kind)),
+        };
+      },
     },
   ),
 );

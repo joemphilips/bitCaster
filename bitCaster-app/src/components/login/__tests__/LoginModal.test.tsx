@@ -422,12 +422,12 @@ describe("LoginModal Nostr step", () => {
     [
       "en",
       "About extension login",
-      "With a browser extension, you can trade and chat, but you cannot create markets yet. Market creation needs a Nostr private key in this browser, because that key signs the market result.",
+      "You can trade and chat with a browser extension. To create markets, this browser needs your Nostr private key.",
     ],
     [
       "ja",
       "拡張機能でのログインについて",
-      "ブラウザー拡張機能でログインすると、取引とチャットはできますが、マーケットはまだ作成できません。マーケットの作成には、このブラウザーにNostr秘密鍵が必要です。この鍵がマーケットの結果に署名するためです。",
+      "ブラウザー拡張機能では取引とチャットができます。マーケットの作成には、このブラウザーにNostr秘密鍵が必要です。",
     ],
   ])(
     "explains the extension limit beside the extension button in %s",
@@ -824,6 +824,24 @@ it.each(["extension", "nsec"])("reconnects only P via %s", async (method) => {
   expectPair(PUBLIC_KEY, SEED_1);
 });
 
+it("offers the checked logout to a browser whose signer did not reconnect", async () => {
+  await setDevice({ pairedPubkey: PUBLIC_KEY });
+  await registerEmptyIndex();
+  const before = JSON.stringify(localStorage);
+  const { onClose } = renderModal();
+  click("Log out and use another account");
+  const confirm = await screen.findByTestId("nostr-logout-confirm-dialog-backdrop");
+  // No secret changes before the user confirms.
+  expect(before === JSON.stringify(localStorage)).toBe(true);
+  fireEvent.click(within(confirm).getByRole("button", { name: "Close" }));
+  await waitFor(() =>
+    expect(screen.queryByTestId("nostr-logout-confirm-dialog-backdrop")).toBeNull(),
+  );
+  expect(button("Log out and use another account")).toBeEnabled();
+  expect(before === JSON.stringify(localStorage)).toBe(true);
+  expect(onClose).not.toHaveBeenCalled();
+});
+
 it.each([true, false])("keeps the legacy secret (wallet only %s)", async (wallet) => {
   await setDevice(wallet ? legacyWalletOnly(SEED_1) : legacySignerOnly(NSEC));
   const { onLoggedIn } = renderModal();
@@ -885,10 +903,10 @@ it.each(["conflict", "marker", "corrupt"])(
       click("Close");
     }
     click("Log out");
-    const danger = await screen.findByText(/Log out without a backup/);
+    const danger = await screen.findByText(i18n.t("auth.logoutAnyway"));
     addPendingOrder();
     fireEvent.click(danger);
-    await screen.findByText(i18n.t("auth.unfinished"));
+    await screen.findByText(i18n.t("auth.pendingWork"));
     expect(useWalletStore.getState().mnemonic === SEED_1).toBe(true);
   },
 );
@@ -910,7 +928,7 @@ it.each(["corrupt", "changed", "unavailable", "pending"])(
       expect(screen.getByRole("alert")).toHaveTextContent("Cannot open");
     expect(button("Wallet seed phrase backup")).toBeEnabled();
     click("Log out");
-    const danger = await screen.findByText(/Log out without a backup/);
+    const danger = await screen.findByText(i18n.t("auth.logoutAnyway"));
     expect(screen.getByText(i18n.t("login.unknown"))).toBeVisible();
     if (reason === "changed") localStorage.setItem("bitcaster-settings", "{{");
     if (reason === "pending") addPendingOrder();
@@ -918,7 +936,7 @@ it.each(["corrupt", "changed", "unavailable", "pending"])(
     fireEvent.click(danger);
     if (reason === "changed" || reason === "pending") {
       await screen.findByText(
-        i18n.t(reason === "changed" ? "auth.secretsChanged" : "auth.unfinished"),
+        i18n.t(reason === "changed" ? "auth.secretsChanged" : "auth.pendingWork"),
       );
       expect(JSON.stringify(localStorage) === before).toBe(true);
       expect(await indexedDB.databases()).toContainEqual(database);

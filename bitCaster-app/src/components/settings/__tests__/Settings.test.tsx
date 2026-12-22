@@ -52,6 +52,16 @@ describe("Settings Nostr connection", () => {
     expect(login).toHaveBeenCalledOnce();
   });
 
+  it("offers to reconnect the account of this browser", () => {
+    const login = vi.fn();
+    render(
+      <Settings activeCategory="nostr" settings={settingsState()} onLogin={login} reconnect />,
+    );
+    expect(screen.queryByRole("button", { name: "Log in" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+    expect(login).toHaveBeenCalledOnce();
+  });
+
   it("does not present a cached extension identity as connected during rehydration", () => {
     const disconnect = vi.fn();
     render(
@@ -566,7 +576,7 @@ describe("Settings profile indexer", () => {
     expect(toggle).toHaveAttribute("aria-checked", "true");
     // One sentence states the feature. The user guide states what the indexer and relays see.
     expect(toggle).toHaveAccessibleDescription(
-      "Profile pages show follower counts and the first activity date from the Primal indexer, and your profile also comes from an index relay.",
+      "Loads follower counts, first activity dates, and your profile from Primal and an index relay.",
     );
     expect(screen.getByRole("link", { name: "What the indexer sees" })).toHaveAttribute(
       "href",

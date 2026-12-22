@@ -33,7 +33,7 @@ describe("ToastContainer", () => {
   });
 
   it.each(["warning", "error"] as const)("keeps the full %s above mobile navigation", (type) => {
-    const message = i18n.t(type === "warning" ? "userProfile.clock" : "auth.unfinished");
+    const message = i18n.t(type === "warning" ? "userProfile.clock" : "auth.secretsChanged");
     addToast({ id: "refusal", type, message });
     render(<ToastContainer />);
     act(() => void vi.advanceTimersByTime(10_000));
@@ -57,7 +57,7 @@ describe("ToastContainer", () => {
 
   // A long market title must not push the toast over the page heading on mobile.
   it("shows at most two lines and keeps the whole text for assistive technology", () => {
-    const message = `Order filled: 1,000 shares on “${"Will the long market title wrap ".repeat(4)}?”`;
+    const message = `Order completed: 1,000 shares on “${"Will the long market title wrap ".repeat(4)}?”`;
     addToast({ id: "long", message, type: "success" });
     render(<ToastContainer />);
 

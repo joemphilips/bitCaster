@@ -486,7 +486,7 @@ describe("MarketDiscovery", () => {
     );
 
     await user.click(screen.getByTitle("Show filters"));
-    await user.click(screen.getByRole("button", { name: "Yes/No" }));
+    await user.click(screen.getByRole("button", { name: "YES / NO" }));
 
     expect(screen.queryByText(/currently loaded page/)).not.toBeInTheDocument();
     await user.click(screen.getByTestId("market-discovery-clear-all"));

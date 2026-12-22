@@ -79,8 +79,6 @@ function status(
 
 describe("order lifecycle notifications", () => {
   it.each([
-    ["matched", "Matched", 3, 7],
-    ["partially_filled", "partially_filled", 4, 6],
     ["filled", "Filled", 10, 0],
     ["failed", "Failed", 2, 8],
     ["evicted_capacity", "evicted_capacity", 0, 10],
@@ -98,8 +96,16 @@ describe("order lifecycle notifications", () => {
     },
   );
 
+  it.each(["resting", "matched", "partially_filled"] as const)(
+    "adds no entry while the order is %s",
+    (value) => {
+      expect(buildOrderStatusNotifications(status(value, 4, 6), trade, 1)).toEqual([]);
+      expect(buildOrderLifecycleNotifications(value, 6, trade, 1)).toEqual([]);
+    },
+  );
+
   it("derives filled amount from a lifecycle delta", () => {
-    expect(buildOrderLifecycleNotifications("partially_filled", 6, trade, 1)).toEqual([
+    expect(buildOrderLifecycleNotifications("failed", 6, trade, 1)).toEqual([
       expect.objectContaining({ filledAmountSubunits: 4, remainingAmountSubunits: 6 }),
     ]);
   });

@@ -33,6 +33,9 @@ interface UserMenuProps {
   };
   /** A Nostr signer is connected. */
   isLoggedIn: boolean;
+  /** This browser holds a seed or a signer. */
+  hasAccount?: boolean;
+  loginLabel?: string;
   onLogin?: () => void;
   /** Receives the menu button, so focus can return to it after a dialog. */
   onLogout?: (returnFocusTo: HTMLElement | null) => void;
@@ -43,6 +46,8 @@ interface UserMenuProps {
 export function UserMenu({
   user,
   isLoggedIn,
+  hasAccount = isLoggedIn,
+  loginLabel,
   onLogin,
   onLogout,
   onNavigate,
@@ -218,17 +223,30 @@ export function UserMenu({
               <ExternalLink className="w-3 h-3 ml-auto text-slate-500" />
             </a>
             <div className="border-t border-slate-200 dark:border-slate-700" />
-            <button
-              onClick={() => {
-                setIsOpen(false);
-                if (isLoggedIn) onLogout?.(triggerRef.current);
-                else onLogin?.();
-              }}
-              className="w-full px-4 py-3 text-left text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center space-x-2"
-            >
-              {isLoggedIn ? <LogOut className="w-4 h-4" /> : <LogIn className="w-4 h-4" />}
-              <span>{isLoggedIn ? t("nav.logout") : t("nav.login")}</span>
-            </button>
+            {!isLoggedIn && (
+              <button
+                onClick={() => {
+                  setIsOpen(false);
+                  onLogin?.();
+                }}
+                className="w-full px-4 py-3 text-left text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center space-x-2"
+              >
+                <LogIn className="w-4 h-4" />
+                <span>{loginLabel ?? t("nav.login")}</span>
+              </button>
+            )}
+            {(isLoggedIn || hasAccount) && (
+              <button
+                onClick={() => {
+                  setIsOpen(false);
+                  onLogout?.(triggerRef.current);
+                }}
+                className="w-full px-4 py-3 text-left text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center space-x-2"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>{t("nav.logout")}</span>
+              </button>
+            )}
           </div>
         </>
       )}

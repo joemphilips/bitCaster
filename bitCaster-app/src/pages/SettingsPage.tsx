@@ -179,6 +179,7 @@ export function SettingsPage() {
         onRemoveMint={handleRemoveMint}
         onMintClick={handleMintClick}
         onLogin={openLogin}
+        reconnect={!!walletStore.pairedPubkey}
         onCreateWallet={openLogin}
         onConfirmWalletBackup={walletStore.markWalletBackupConfirmed}
         onConfirmSignerBackup={() => settingsStore.setSignerBackupState("confirmed")}
