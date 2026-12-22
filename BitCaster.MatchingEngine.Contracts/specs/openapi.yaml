@@ -136,6 +136,106 @@ paths:
         '500':
           description: The registration authority could not be read
 
+  /api/v1/markets/{conditionId}/funder-share:
+    get:
+      operationId: getMarketFunderShare
+      summary: Read the public funder share totals of a market
+      description: >
+        A funder share is a part of the bot margin of a market. It belongs to
+        the accounts that funded the bot, in proportion to their funding at
+        the time of each bot trade. The response has the totals of the market
+        and names no account.
+      parameters:
+        - $ref: '#/components/parameters/ConditionId'
+      responses:
+        '200':
+          description: Public funder share totals
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketFunderShareResponse'
+        '400':
+          description: Invalid condition ID
+        '404':
+          description: No market registration exists for this condition ID
+        '429':
+          description: Anonymous or authenticated market-query rate limit exceeded
+        '503':
+          description: The funder share state could not be read
+
+  /api/v1/markets/{conditionId}/funder-share/payment:
+    post:
+      operationId: requestFunderSharePayment
+      summary: Cash out the funder share of the authenticated account in one market
+      security:
+        - nip98: []
+      description: >
+        The engine pays the payable amount of the account as ecash of the
+        canonical mint. The caller sends blinded outputs for exactly this
+        amount and gets the blind signatures. The engine pays the input fee.
+        Send a request only after an explicit action of the user.
+
+        Store the complete seed-derived output plan before the first request.
+        To repeat a request after a lost or uncertain result, send the same
+        outputs. If the engine asks for new outputs, make and store a new
+        plan. Keep every plan until the share is paid, because an earlier
+        request can still be the one that pays. Match each returned `B_` to
+        the plan that made it.
+
+        The engine pays each account once for each market. It first finishes
+        an earlier payment of the account, also when the new request has other
+        outputs. After the payment, every request returns the same paid
+        outputs and signatures.
+      parameters:
+        - $ref: '#/components/parameters/ConditionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FunderSharePaymentRequest'
+      responses:
+        '200':
+          description: The share is paid.
+          headers: { Cache-Control: { $ref: '#/components/headers/FunderShareNoStore' } }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FunderSharePaymentResponse'
+        '202':
+          description: The payment started and its result is not certain yet. Send the same request again.
+        '400':
+          description: "Invalid condition ID or outputs. Application code: funder-share-invalid-outputs."
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '401':
+          description: Missing or invalid authentication
+        '404':
+          description: No market registration exists for this condition ID
+        '409':
+          description: >
+            No payment is possible with this request. The response always has
+            one of these application codes: `funder-share-not-final`, the
+            share can still grow; `funder-share-nothing-payable`, the account
+            has no payable amount in this market;
+            `funder-share-new-outputs-required`, the mint signed one of the
+            outputs before, or their keyset is inactive or expired. For the
+            last code, send a request with new outputs.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '429':
+          description: Rate limit exceeded
+        '503':
+          description: >
+            The engine cannot pay now. The amount stays payable. Application
+            codes: `funder-share-payments-stopped`,
+            `funder-share-funds-unavailable`, `funder-share-unavailable`.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+
   /api/v1/markets/{conditionId}/oracle-attestation:
     post:
       operationId: submitOracleAttestation
@@ -2570,6 +2670,43 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/ProblemDetails' }
 
+  /api/v1/funder-shares/me:
+    get:
+      operationId: getOwnFunderShares
+      summary: Read the funder shares of the authenticated account
+      security:
+        - nip98: []
+      description: >
+        Returns the funder share of the authenticated account in each market
+        that it funded and that has a share rate, in ascending order of the
+        condition ID. The response contains no share of another account.
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 4096 }
+          description: The `nextCursor` value of the previous page.
+        - name: pageSize
+          in: query
+          required: false
+          schema: { type: integer, format: int32, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        '200':
+          description: Funder shares of the authenticated account
+          headers: { Cache-Control: { $ref: '#/components/headers/FunderShareNoStore' } }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnFunderSharesResponse'
+        '400':
+          description: Invalid cursor or page size
+        '401':
+          description: Missing or invalid authentication
+        '429':
+          description: Rate limit exceeded
+        '503':
+          description: The funder share state could not be read
+
   /api/v1/portfolio:
     get:
       operationId: getPortfolio
@@ -3021,6 +3158,11 @@ components:
         type: string
     RecoveryIndexNoStore:
       description: The response must not be stored.
+      schema:
+        type: string
+        enum: [no-store]
+    FunderShareNoStore:
+      description: The authenticated private response must not be stored.
       schema:
         type: string
         enum: [no-store]
@@ -5920,6 +6062,158 @@ components:
             yes/no and categorical markets use `1000`; `1000000` is reserved
             for a future numeric trade representation.
 
+    MarketFunderShareState:
+      type: string
+      enum: [none, accruing, final]
+      description: >
+        `none`: the market has no share rate or no funding. `accruing`: the
+        shares can still grow. `final`: the market ended and the shares do not
+        change again.
+    MarketFunderShareResponse:
+      type: object
+      required: [conditionId, rateBps, state, shareBasisMsat, sharesTotalMsat]
+      properties:
+        conditionId:
+          type: string
+        rateBps:
+          type: [integer, 'null']
+          format: int32
+          minimum: 0
+          maximum: 9999
+          description: >
+            The part of the bot margin that belongs to the funders, in basis
+            points. It is fixed when the market is registered. Null when the
+            market has no recorded rate.
+        state:
+          $ref: '#/components/schemas/MarketFunderShareState'
+        shareBasisMsat:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The nominal bot margin of the confirmed bot trades of the market, in msat.
+        sharesTotalMsat:
+          type: integer
+          format: int64
+          minimum: 0
+          description: >
+            The sum of the funder shares, each rounded down to a whole msat.
+            It is at most `floor(shareBasisMsat * rateBps / 10000)`.
+    OwnFunderShareState:
+      type: string
+      enum: [none, accruing, payable, paid]
+      description: >
+        `accruing`: the share can still grow. `payable`: the market ended and
+        the account can cash out the amount. `paid`: the engine paid the
+        amount. `none`: the market ended and the amount is zero.
+    OwnFunderShare:
+      type: object
+      required: [conditionId, state, amountMsat]
+      properties:
+        conditionId:
+          type: string
+        state:
+          $ref: '#/components/schemas/OwnFunderShareState'
+        amountMsat:
+          type: integer
+          format: int64
+          minimum: 0
+          description: >
+            For `accruing`, the share so far. For `payable` and `paid`, the
+            exact amount of the payment. It is less than the share only when
+            the rest of the market, after a small reserve for mint fees,
+            cannot cover all shares. All shares of the market then decrease by
+            the same ratio, and each amount is rounded down.
+    OwnFunderSharesResponse:
+      type: object
+      required: [shares, nextCursor]
+      properties:
+        shares:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/OwnFunderShare'
+        nextCursor:
+          type: [string, 'null']
+          description: Null on the last page.
+    FunderShareBlindedOutput:
+      type: object
+      additionalProperties: false
+      required: [amount, id, B_]
+      properties:
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+          description: A denomination of the keyset, in msat.
+        id:
+          type: string
+          pattern: '^01[0-9a-f]{64}$'
+          description: The active regular msat keyset of the canonical mint.
+        B_:
+          type: string
+          pattern: '^0[23][0-9a-f]{64}$'
+          description: The blinded message, as a compressed point.
+    FunderSharePaymentRequest:
+      type: object
+      additionalProperties: false
+      required: [outputs]
+      properties:
+        outputs:
+          type: array
+          minItems: 1
+          maxItems: 256
+          items:
+            $ref: '#/components/schemas/FunderShareBlindedOutput'
+          description: >
+            Blinded outputs of one keyset, each with a different `B_`. Their
+            sum is exactly the payable amount.
+    FunderShareSignatureProof:
+      type: object
+      required: [e, s]
+      description: The NUT-12 proof of the blind signature.
+      properties:
+        e: { type: string, pattern: '^[0-9a-f]{64}$' }
+        s: { type: string, pattern: '^[0-9a-f]{64}$' }
+    FunderSharePaidOutput:
+      type: object
+      required: [amount, id, B_, C_, dleq]
+      properties:
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+        id:
+          type: string
+          pattern: '^01[0-9a-f]{64}$'
+        B_:
+          type: string
+          pattern: '^0[23][0-9a-f]{64}$'
+          description: The blinded message that this signature belongs to.
+        C_:
+          type: string
+          pattern: '^0[23][0-9a-f]{64}$'
+          description: The blind signature, as a compressed point.
+        dleq:
+          $ref: '#/components/schemas/FunderShareSignatureProof'
+    FunderSharePaymentResponse:
+      type: object
+      required: [conditionId, amountMsat, outputs]
+      properties:
+        conditionId:
+          type: string
+        amountMsat:
+          type: integer
+          format: int64
+          minimum: 1
+        outputs:
+          type: array
+          minItems: 1
+          maxItems: 256
+          items:
+            $ref: '#/components/schemas/FunderSharePaidOutput'
+          description: >
+            The paid outputs in the order of the request that paid them. They
+            can belong to an earlier request of the account.
     MarketRegistrationResponse:
       type: object
       required:

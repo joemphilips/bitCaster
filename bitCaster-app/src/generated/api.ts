@@ -64,6 +64,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/markets/{conditionId}/funder-share": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the public funder share totals of a market
+         * @description A funder share is a part of the bot margin of a market. It belongs to the accounts that funded the bot, in proportion to their funding at the time of each bot trade. The response has the totals of the market and names no account.
+         */
+        get: operations["getMarketFunderShare"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/markets/{conditionId}/funder-share/payment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cash out the funder share of the authenticated account in one market
+         * @description The engine pays the payable amount of the account as ecash of the canonical mint. The caller sends blinded outputs for exactly this amount and gets the blind signatures. The engine pays the input fee. Send a request only after an explicit action of the user.
+         *     Store the complete seed-derived output plan before the first request. To repeat a request after a lost or uncertain result, send the same outputs. If the engine asks for new outputs, make and store a new plan. Keep every plan until the share is paid, because an earlier request can still be the one that pays. Match each returned `B_` to the plan that made it.
+         *     The engine pays each account once for each market. It first finishes an earlier payment of the account, also when the new request has other outputs. After the payment, every request returns the same paid outputs and signatures.
+         */
+        post: operations["requestFunderSharePayment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/markets/{conditionId}/oracle-attestation": {
         parameters: {
             query?: never;
@@ -1035,6 +1077,26 @@ export interface paths {
          * @description Reads history for the wallet id selected by the authenticated account. Each account-wallet pair has an independent monitoring interval.
          */
         get: operations["getAssetMonitoringHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/funder-shares/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the funder shares of the authenticated account
+         * @description Returns the funder share of the authenticated account in each market that it funded and that has a share rate, in ascending order of the condition ID. The response contains no share of another account.
+         */
+        get: operations["getOwnFunderShares"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2232,6 +2294,86 @@ export interface components {
              */
             divisibility: 1000 | 1000000;
         };
+        /**
+         * @description `none`: the market has no share rate or no funding. `accruing`: the shares can still grow. `final`: the market ended and the shares do not change again.
+         * @enum {string}
+         */
+        MarketFunderShareState: "none" | "accruing" | "final";
+        MarketFunderShareResponse: {
+            conditionId: string;
+            /**
+             * Format: int32
+             * @description The part of the bot margin that belongs to the funders, in basis points. It is fixed when the market is registered. Null when the market has no recorded rate.
+             */
+            rateBps: number | null;
+            state: components["schemas"]["MarketFunderShareState"];
+            /**
+             * Format: int64
+             * @description The nominal bot margin of the confirmed bot trades of the market, in msat.
+             */
+            shareBasisMsat: number;
+            /**
+             * Format: int64
+             * @description The sum of the funder shares, each rounded down to a whole msat. It is at most `floor(shareBasisMsat * rateBps / 10000)`.
+             */
+            sharesTotalMsat: number;
+        };
+        /**
+         * @description `accruing`: the share can still grow. `payable`: the market ended and the account can cash out the amount. `paid`: the engine paid the amount. `none`: the market ended and the amount is zero.
+         * @enum {string}
+         */
+        OwnFunderShareState: "none" | "accruing" | "payable" | "paid";
+        OwnFunderShare: {
+            conditionId: string;
+            state: components["schemas"]["OwnFunderShareState"];
+            /**
+             * Format: int64
+             * @description For `accruing`, the share so far. For `payable` and `paid`, the exact amount of the payment. It is less than the share only when the rest of the market, after a small reserve for mint fees, cannot cover all shares. All shares of the market then decrease by the same ratio, and each amount is rounded down.
+             */
+            amountMsat: number;
+        };
+        OwnFunderSharesResponse: {
+            shares: components["schemas"]["OwnFunderShare"][];
+            /** @description Null on the last page. */
+            nextCursor: string | null;
+        };
+        FunderShareBlindedOutput: {
+            /**
+             * Format: int64
+             * @description A denomination of the keyset, in msat.
+             */
+            amount: number;
+            /** @description The active regular msat keyset of the canonical mint. */
+            id: string;
+            /** @description The blinded message, as a compressed point. */
+            B_: string;
+        };
+        FunderSharePaymentRequest: {
+            /** @description Blinded outputs of one keyset, each with a different `B_`. Their sum is exactly the payable amount. */
+            outputs: components["schemas"]["FunderShareBlindedOutput"][];
+        };
+        /** @description The NUT-12 proof of the blind signature. */
+        FunderShareSignatureProof: {
+            e: string;
+            s: string;
+        };
+        FunderSharePaidOutput: {
+            /** Format: int64 */
+            amount: number;
+            id: string;
+            /** @description The blinded message that this signature belongs to. */
+            B_: string;
+            /** @description The blind signature, as a compressed point. */
+            C_: string;
+            dleq: components["schemas"]["FunderShareSignatureProof"];
+        };
+        FunderSharePaymentResponse: {
+            conditionId: string;
+            /** Format: int64 */
+            amountMsat: number;
+            /** @description The paid outputs in the order of the request that paid them. They can belong to an earlier request of the account. */
+            outputs: components["schemas"]["FunderSharePaidOutput"][];
+        };
         MarketRegistrationResponse: {
             /** @description Registered condition ID. */
             conditionId: string;
@@ -2982,6 +3124,8 @@ export interface components {
         /** @description The response must not be stored. */
         RecoveryIndexNoStore: "no-store";
         /** @description The authenticated private response must not be stored. */
+        FunderShareNoStore: "no-store";
+        /** @description The authenticated private response must not be stored. */
         AssetMonitoringNoStore: "no-store";
     };
     pathItems: never;
@@ -3137,6 +3281,140 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    getMarketFunderShare: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The condition identifier (hex string derived from the oracle announcement). */
+                conditionId: components["parameters"]["ConditionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Public funder share totals */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketFunderShareResponse"];
+                };
+            };
+            /** @description Invalid condition ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No market registration exists for this condition ID */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Anonymous or authenticated market-query rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The funder share state could not be read */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    requestFunderSharePayment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The condition identifier (hex string derived from the oracle announcement). */
+                conditionId: components["parameters"]["ConditionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FunderSharePaymentRequest"];
+            };
+        };
+        responses: {
+            /** @description The share is paid. */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["FunderShareNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FunderSharePaymentResponse"];
+                };
+            };
+            /** @description The payment started and its result is not certain yet. Send the same request again. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid condition ID or outputs. Application code: funder-share-invalid-outputs. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Missing or invalid authentication */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No market registration exists for this condition ID */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No payment is possible with this request. The response always has one of these application codes: `funder-share-not-final`, the share can still grow; `funder-share-nothing-payable`, the account has no payable amount in this market; `funder-share-new-outputs-required`, the mint signed one of the outputs before, or their keyset is inactive or expired. For the last code, send a request with new outputs. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The engine cannot pay now. The amount stays payable. Application codes: `funder-share-payments-stopped`, `funder-share-funds-unavailable`, `funder-share-unavailable`. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
             };
         };
     };
@@ -5610,6 +5888,59 @@ export interface operations {
                 content: {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
+            };
+        };
+    };
+    getOwnFunderShares: {
+        parameters: {
+            query?: {
+                /** @description The `nextCursor` value of the previous page. */
+                cursor?: string;
+                pageSize?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Funder shares of the authenticated account */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["FunderShareNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OwnFunderSharesResponse"];
+                };
+            };
+            /** @description Invalid cursor or page size */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing or invalid authentication */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The funder share state could not be read */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
