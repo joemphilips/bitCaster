@@ -732,6 +732,29 @@ Do not start another payment to retry the first payment.
 `result.head`, or `null` when the wallet has no funding transfer for that market.
 This local record is not the public funding total.
 
+### Cash out a share of the bot's fees
+
+List your [share of the bot's fees](/technical/reference/market-funding/#share-of-the-bots-fees)
+in each market that you funded, and cash one out:
+
+```bash
+bitcaster-cli market funder-share list
+bitcaster-cli market funder-share cash-out <condition-id>
+```
+
+`result.shares` has the `state` and `amountMsat` of each share. Only a `payable`
+share can be cashed out. `result.unfinished` lists the payments that this wallet
+started and did not finish. If the engine gives no answer, `ok` is `false` and
+`result.unfinished` is still there.
+
+Check `result.state` of the cash-out, not only `ok`:
+
+- `paid`: the wallet has the ecash.
+- `pending`: the result is not certain. Run the same command again. It continues
+  the same payment. Also do this after an error.
+- `not-payable`: the share is not payable. No payment is open.
+- `paid-elsewhere`: the engine paid the share to another wallet of this account.
+
 ### Wait for an order result
 
 ```bash

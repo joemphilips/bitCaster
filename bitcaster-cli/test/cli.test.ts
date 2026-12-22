@@ -2923,6 +2923,33 @@ test('market fund resume dispatches only the exact persisted transfer id', async
   assert.equal(result.stderr, '')
 })
 
+test('market funder-share lists the shares and cashes one out through the daemon', async () => {
+  const conditionId = 'e'.repeat(64)
+  const list = {
+    shares: [{ conditionId, state: 'payable', amountMsat: 100_500 }],
+    unfinished: [],
+  }
+  const payment = { conditionId, amountMsat: 100_500, state: 'paid' }
+  for (const [args, command, result] of [
+    [['list'], { method: 'funder-shares.list' }, list],
+    [
+      ['cash-out', conditionId],
+      { method: 'funder-shares.cash-out', params: { conditionId } },
+      payment,
+    ],
+  ] as const) {
+    const run = await runCliWithEnv(['market', 'funder-share', ...args], {
+      ...process.env,
+      BITCASTER_TEST_DAEMON_URL: 'http://daemon.test',
+      BITCASTER_TEST_FETCH_MODULE: daemonRpcFetchModule([
+        { command, response: { ok: true, result } },
+      ]),
+    })
+    assert.deepEqual(JSON.parse(run.stdout), { ok: true, result })
+    assert.equal(run.stderr, '')
+  }
+})
+
 test('market funding commands reject unsafe or non-positive msat before RPC', async () => {
   const invalidCases = [
     ['market', 'funding-quote', 'a'.repeat(64), '--amount-msat', '0'],

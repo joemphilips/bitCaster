@@ -737,6 +737,28 @@ bitcaster-cli market fund resume <condition-id> <transfer-id>
 そのマーケットへの資金提供記録がウォレットにない場合、値は `null` です。
 このローカル記録は、公開されている資金提供総額ではありません。
 
+### Botの手数料の分配を換金する
+
+資金を提供した各マーケットの[Botの手数料の分配](/ja/technical/reference/market-funding/#botの手数料の分配)を一覧表示し、換金します。
+
+```bash
+bitcaster-cli market funder-share list
+bitcaster-cli market funder-share cash-out <condition-id>
+```
+
+`result.shares` には、マーケットごとの `state` と `amountMsat` が含まれます。
+換金できるのは `payable` のものだけです。
+`result.unfinished` には、このウォレットが開始し、まだ完了していない支払いが含まれます。
+エンジンが応答しない場合、`ok` は `false` ですが、`result.unfinished` は確認できます。
+
+`ok` だけでなく、換金の `result.state` を確認してください。
+
+- `paid`: ウォレットがecashを受け取りました。
+- `pending`: 結果が確定していません。同じコマンドをもう一度実行すると、同じ支払いを続けます。
+  エラーの後も同じです。
+- `not-payable`: 換金できる状態ではありません。進行中の支払いはありません。
+- `paid-elsewhere`: エンジンは、このアカウントの別のウォレットに支払いました。
+
 ### 注文の結果を待つ
 
 ```bash

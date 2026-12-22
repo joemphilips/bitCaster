@@ -749,6 +749,33 @@ function registerMarketCommand(program: Command): Command {
       await resumeMarketFunding(conditionId, transferId)
     })
 
+  const funderShare = market
+    .command('funder-share')
+    .description("Read and cash out your share of the bot's fees in markets that you funded.")
+  funderShare
+    .command('list')
+    .allowExcessArguments(false)
+    .description('List your share in each market, and each cash-out that is not finished.')
+    .action(async () => {
+      await printDaemonResult(callDaemon({ method: 'funder-shares.list' }))
+    })
+  funderShare
+    .command('cash-out <conditionId>')
+    .allowExcessArguments(false)
+    .description('Cash out your payable share in one market.')
+    .addHelpText(
+      'after',
+      '\nIf the state is `pending`, run the same command again. It continues the same payment.',
+    )
+    .action(async (conditionId: string) => {
+      const params = { conditionId }
+      if (globalDryRun) {
+        printDryRun('funder-shares.cash-out', params)
+        return
+      }
+      await printDaemonResult(callDaemon({ method: 'funder-shares.cash-out', params }))
+    })
+
   market
     .command('create')
     .allowExcessArguments(false)
