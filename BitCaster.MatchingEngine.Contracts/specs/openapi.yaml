@@ -203,7 +203,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/FunderSharePaymentResponse'
         '202':
-          description: The payment started and its result is not certain yet. Send the same request again.
+          description: The result is not certain yet, and a payment can have started. Send the same request again.
         '400':
           description: "Invalid condition ID or outputs. Application code: funder-share-invalid-outputs."
           content:
@@ -225,6 +225,8 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '413':
+          description: The body exceeds 65,536 bytes; the server refuses it with no body.
         '429':
           description: Rate limit exceeded
         '503':

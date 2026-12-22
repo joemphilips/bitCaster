@@ -3361,7 +3361,7 @@ export interface operations {
                     "application/json": components["schemas"]["FunderSharePaymentResponse"];
                 };
             };
-            /** @description The payment started and its result is not certain yet. Send the same request again. */
+            /** @description The result is not certain yet, and a payment can have started. Send the same request again. */
             202: {
                 headers: {
                     [name: string]: unknown;
@@ -3399,6 +3399,13 @@ export interface operations {
                 content: {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
+            };
+            /** @description The body exceeds 65,536 bytes; the server refuses it with no body. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Rate limit exceeded */
             429: {
