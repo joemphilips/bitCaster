@@ -1363,7 +1363,7 @@ describe("TradingPanel", () => {
     expect(screen.getByTestId("trade-feasibility-status")).toHaveTextContent(
       "Insufficient outcome tokens",
     );
-    expect(screen.queryByRole("button", { name: "Top up wallet" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Top up/ })).not.toBeInTheDocument();
     expect(screen.queryByText(/VCS/i)).not.toBeInTheDocument();
   });
 

@@ -133,6 +133,7 @@ export function Settings({
   onCreateWallet,
   onMintClick,
   onLogin,
+  reconnect = false,
   onConfirmSignerBackup,
   onConfirmWalletBackup,
   onDisconnectNostr,
@@ -450,7 +451,7 @@ export function Settings({
               onClick={onLogin}
               className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-700"
             >
-              {t("nav.login")}
+              {t(reconnect ? "login.reconnect" : "nav.login")}
             </button>
           </div>
         )}

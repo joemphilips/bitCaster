@@ -52,6 +52,16 @@ describe("Settings Nostr connection", () => {
     expect(login).toHaveBeenCalledOnce();
   });
 
+  it("offers to reconnect the account of this browser", () => {
+    const login = vi.fn();
+    render(
+      <Settings activeCategory="nostr" settings={settingsState()} onLogin={login} reconnect />,
+    );
+    expect(screen.queryByRole("button", { name: "Log in" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+    expect(login).toHaveBeenCalledOnce();
+  });
+
   it("does not present a cached extension identity as connected during rehydration", () => {
     const disconnect = vi.fn();
     render(

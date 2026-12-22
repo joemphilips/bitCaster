@@ -487,7 +487,7 @@ export function MarketDetail({
               <button
                 onClick={onTradeClear}
                 disabled={isTradeSubmitting}
-                className="px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                className="whitespace-nowrap px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
               >
                 {t("common.cancel")}
               </button>
@@ -518,7 +518,7 @@ export function MarketDetail({
                       t(tradeFeasibilityMessageKey(backingBlockReason)))
                     : undefined
                 }
-                className={`px-6 py-2 rounded-xl font-semibold transition-colors disabled:cursor-not-allowed ${
+                className={`whitespace-nowrap px-6 py-2 rounded-xl font-semibold transition-colors disabled:cursor-not-allowed ${
                   !walletReady
                     ? "bg-[#f7931a] hover:bg-[#e8850f] text-white"
                     : "bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 dark:disabled:bg-slate-700 text-white"

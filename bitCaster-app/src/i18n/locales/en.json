@@ -469,7 +469,7 @@
     "insufficientPreparationFeeCash": "The wallet needs ordinary sats to pay the mint fee. Add sats to the wallet and try again.",
     "orderExceedsMintLimits": "This order needs more wallet proofs than the mint accepts in one request. Try a smaller amount.",
     "feePreviewUnavailable": "Could not check the cost of this trade. Retry to continue.",
-    "topUpWallet": "Top up wallet",
+    "topUpWallet": "Top up",
     "topUpWalletUnit": "Top up {{unit}} wallet",
     "confirmBuy": "Buy {{side}} for {{amount}}",
     "confirmSell": "Sell {{side}} for {{amount}}",
@@ -1415,7 +1415,7 @@
     "methodOnchain": "On-chain",
     "help": "This payment mints new ecash in sats. Your own wallet (seed phrase) in this browser manages it.",
     "helpLabel": "About this payment",
-    "methodEcash": "Ecash paste",
+    "methodEcash": "Ecash",
     "ecash": {
       "label": "Cashu ecash token",
       "placeholder": "Paste a cashu token here…",

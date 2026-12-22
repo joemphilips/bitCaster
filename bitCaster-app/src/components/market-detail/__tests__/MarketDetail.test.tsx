@@ -968,7 +968,7 @@ describe("MarketDetail", () => {
     );
 
     const bar = screen.getByTestId("mobile-trade-bar");
-    expect(within(bar).getByRole("button", { name: "Top up wallet" })).toBeEnabled();
+    expect(within(bar).getByRole("button", { name: "Top up" })).toBeEnabled();
     expect(bar).toHaveTextContent("5 shares");
     expect(bar).not.toHaveTextContent("Checking the current market preview");
   });

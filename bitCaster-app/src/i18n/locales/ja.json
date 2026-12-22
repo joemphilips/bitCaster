@@ -466,7 +466,7 @@
     "insufficientPreparationFeeCash": "ミント手数料の支払いに通常のsatsが必要です。ウォレットにsatsを追加してから、もう一度お試しください。",
     "orderExceedsMintLimits": "この注文には、ミントが1回のリクエストで受け付ける数より多くのウォレットプルーフが必要です。数量を減らしてお試しください。",
     "feePreviewUnavailable": "取引費用を確認できませんでした。再試行してください。",
-    "topUpWallet": "ウォレットをチャージ",
+    "topUpWallet": "チャージ",
     "topUpWalletUnit": "{{unit}} ウォレットをチャージ",
     "confirmBuy": "{{side}} を {{amount}} で買う",
     "confirmSell": "{{side}} を {{amount}} で売る",
@@ -1403,7 +1403,7 @@
     "methodOnchain": "オンチェーン",
     "help": "支払うと sats 建ての新しい ecash が発行され、このブラウザーの自分のウォレット（シードフレーズ）で管理されます。",
     "helpLabel": "この支払いについて",
-    "methodEcash": "Ecash貼り付け",
+    "methodEcash": "Ecash",
     "ecash": {
       "label": "Cashu ecashトークン",
       "placeholder": "cashuトークンをここに貼り付け…",
