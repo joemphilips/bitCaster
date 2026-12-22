@@ -2362,7 +2362,7 @@ export interface components {
       sharesTotalMsat: number
     }
     /**
-     * @description `accruing`: the share can still grow. `payable`: the market ended and the account can cash out the amount. `paid`: the engine paid the amount. `none`: the market ended and the amount is zero.
+     * @description `accruing`: the share can still grow, or the engine cannot read the final amount now. `payable`: the market ended and the account can cash out the amount. The state is also `payable` when the engine cannot read whether it paid: a payment request then returns the paid outputs. `paid`: the engine paid the amount. `none`: the market ended and the amount is zero.
      * @enum {string}
      */
     OwnFunderShareState: 'none' | 'accruing' | 'payable' | 'paid'

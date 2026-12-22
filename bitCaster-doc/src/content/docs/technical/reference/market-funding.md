@@ -136,7 +136,8 @@ does not pay twice.
 
 The public response names no account. In your own list, `state` is one of these:
 
-- `accruing`: the share can still grow. `amountMsat` is the share so far.
+- `accruing`: the share can still grow, or the engine cannot read the final
+  amount now. `amountMsat` is the share so far.
 - `payable`: you can cash out exactly `amountMsat`.
 - `paid`: the engine paid `amountMsat`.
 - `none`: the market ended and the amount is zero.
