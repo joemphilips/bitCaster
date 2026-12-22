@@ -119,8 +119,6 @@
     }
   },
   "auth": {
-    "unbackedKeyLogoutTitle": "Write down your Nostr key",
-    "unbackedBothLogoutTitle": "Write down your Nostr key and seed phrase",
     "backUpBoth": "Back up key and seed phrase",
     "backUpKey": "Back up key",
     "secretsChanged": "Your key or wallet changed. Try again.",
@@ -136,11 +134,8 @@
     "removeKey": "This deletes the local Nostr key.",
     "removeWallet": "This deletes the seed phrase and local wallet data.",
     "backUpSeed": "Back up seed phrase",
-    "removeRisk": {
-      "key": "Your Nostr key has no backup.",
-      "seed": "Your seed phrase has no backup.",
-      "both": "Your Nostr key and seed phrase have no backup."
-    },
+    "removeBoth": "This deletes the private key and seed phrase in this browser.",
+    "noBackupRisk": "Without a backup, you cannot recover your funds. If you are not sure how to back up, use a passkey.",
     "pendingWork": "You could lose the funds in unfinished orders and payments.",
     "logoutAnyway": "Log out anyway",
     "partial": "A browser restore can miss funds. Use {{command}}."

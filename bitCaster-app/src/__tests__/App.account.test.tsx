@@ -94,7 +94,7 @@ const LOGGED_OUT: NostrIdentityState = {
   nsecSecret: null,
 };
 
-const DIALOG = "Write down your Nostr key";
+const DIALOG = "Log out";
 const UNBACKED_KEY_TEXT = "This deletes the local Nostr key.";
 
 type Layout = "desktop" | "mobile";
@@ -366,7 +366,8 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
 
     clickAccountItem(layout, "Log out");
     const dialog = await screen.findByRole("dialog", { name: DIALOG });
-    expect(dialog).toHaveTextContent(i18n.t("auth.removeRisk.key"));
+    expect(dialog).toHaveTextContent(i18n.t("auth.removeBoth"));
+    expect(dialog).toHaveTextContent(i18n.t("auth.noBackupRisk"));
     expectIdentity(identity);
 
     // Close keeps the key.
@@ -652,9 +653,7 @@ describe.each([
       try {
         requestLogout();
         const confirm = path === "cancel" ? i18n.t("auth.dangerousLogout") : logout;
-        const ready = await screen.findByRole("dialog", {
-          name: path === "cancel" ? i18n.t("auth.unbackedBothLogoutTitle") : logout,
-        });
+        const ready = await screen.findByRole("dialog", { name: logout });
         if (path === "cancel") {
           const name =
             language === "en" ? "Back up key and seed phrase" : "鍵とシードフレーズをバックアップ";
@@ -726,7 +725,7 @@ describe("ShellRoutes logout persistence", () => {
       clickAccountItem("desktop", "Log out");
       const dialog = await screen.findByRole("dialog", { name: "Log out" });
       expect(within(dialog).getByRole("button", { name: "Back up seed phrase" })).toBeVisible();
-      expect(dialog).toHaveTextContent(i18n.t("auth.removeRisk.seed"));
+      expect(dialog).toHaveTextContent(i18n.t("auth.noBackupRisk"));
       expect(useSettingsStore.getState().nsecSecret === NSEC).toBe(true);
       expect(useWalletStore.getState().mnemonic === WALLET_MNEMONIC).toBe(true);
       const wallet = expect.objectContaining({ name: db.name });
@@ -800,7 +799,7 @@ describe("ShellRoutes account item in Japanese", () => {
     fireEvent.click(screen.getByRole("button", { name: /ユーザー$/ }));
     fireEvent.click(screen.getByRole("button", { name: "ログアウト" }));
 
-    const dialog = await screen.findByRole("dialog", { name: "Nostr鍵を書き留めてください" });
+    const dialog = await screen.findByRole("dialog", { name: "ログアウト" });
     expect(within(dialog).getByRole("button", { name: "鍵をバックアップ" })).toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: "ログアウト" })).toBeNull();
     expect(dialog).toHaveTextContent("このブラウザーの Nostr 秘密鍵を削除します。");

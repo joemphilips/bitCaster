@@ -71,8 +71,6 @@ function makeNsec(): string {
   return nip19.nsecEncode(generateSecretKey());
 }
 
-const LOGOUT_DIALOG = "Write down your Nostr key";
-
 async function pairWallet(nsec: string | null, mnemonic = bip39.generate().join(" ")) {
   storeBrowserAccount({ nsec, mode: nsec ? "nsec" : "nip07", mnemonic }, DEFAULT_MINT_URL);
   await useWalletStore.persist.rehydrate();
@@ -221,7 +219,7 @@ describe("SettingsPage local Nostr-key backup", () => {
     await setUnbackedLocalKey();
     await renderSettingsPage();
     fireEvent.click(screen.getByRole("button", { name: i18n.t("nav.logout") }));
-    const risk = await screen.findByText(i18n.t("auth.removeRisk.key"));
+    const risk = await screen.findByText(i18n.t("auth.noBackupRisk"));
     expect(risk.closest(".rounded-2xl")).toHaveClass("text-slate-900", "dark:text-white");
   });
 
@@ -316,7 +314,6 @@ describe("SettingsPage local Nostr-key backup", () => {
     [
       "en",
       "Log out",
-      LOGOUT_DIALOG,
       "Back up key",
       "Nostr private-key backup",
       "Show",
@@ -326,7 +323,6 @@ describe("SettingsPage local Nostr-key backup", () => {
     [
       "ja",
       "ログアウト",
-      "Nostr鍵を書き留めてください",
       "鍵をバックアップ",
       "Nostr秘密鍵をバックアップ",
       "表示",
@@ -335,7 +331,7 @@ describe("SettingsPage local Nostr-key backup", () => {
     ],
   ])(
     "opens written key backup before allowing logout in %s",
-    async (language, logout, title, backup, warning, reveal, close, wrote) => {
+    async (language, logout, backup, warning, reveal, close, wrote) => {
       await i18n.changeLanguage(language);
       const secret = await setUnbackedLocalKey();
       render(
@@ -345,7 +341,7 @@ describe("SettingsPage local Nostr-key backup", () => {
       );
       const openWrittenBackup = async () => {
         fireEvent.click(await screen.findByRole("button", { name: logout }));
-        const dialog = await screen.findByRole("dialog", { name: title });
+        const dialog = await screen.findByRole("dialog", { name: logout });
         expect(within(dialog).queryByRole("button", { name: logout })).toBeNull();
         fireEvent.click(within(dialog).getByRole("button", { name: backup }));
         const written = await screen.findByRole("dialog", { name: warning });
