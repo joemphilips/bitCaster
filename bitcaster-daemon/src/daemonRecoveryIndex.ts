@@ -259,7 +259,7 @@ interface ProofFormRow extends CounterKeysetRow {
  * record the form, so a proof row of that keyset gives it: a regular proof
  * gives the regular form, and a conditional proof gives the condition and its
  * root outcome collection. Any proof row counts, also a spent one. Before the
- * first proof row, an active Buy preparation gives the form of its receive
+ * first proof row, an open share plan or active Buy gives the form of its receive
  * keyset. Thus a position is listed while the daemon has not admitted the
  * outputs of its order. A keyset with neither, for example the receive keyset
  * of a failed order, has no signed output to restore.
@@ -285,9 +285,16 @@ export function readDaemonRecoveryIndexLocalEntries(
     .prepare(
       `SELECT DISTINCT normalized_mint AS normalizedMint, unit, keyset_id AS keysetId,
          condition_id AS conditionId, outcome_set_id AS outcomeSetId
-       FROM target_wallet_proofs WHERE scope_id = ?`,
+       FROM target_wallet_proofs WHERE scope_id = ?
+       UNION ALL
+       SELECT DISTINCT op.normalized_mint, op.unit, keys.keyset_id, NULL, NULL
+       FROM custody_operations op
+       JOIN custody_verification_keyset_uses keys USING (scope_id, operation_id)
+       WHERE op.scope_id = ? AND op.retained_operation_key GLOB 'funder-share:*'
+         AND op.operation_state IN ('dispatch-intent', 'transport-attempted')
+         AND keys.use_kind = 'output'`,
     )
-    .all(scopeId) as unknown as ProofFormRow[]) {
+    .all(scopeId, scopeId) as unknown as ProofFormRow[]) {
     addForm(forms, row)
   }
   // The custody store keeps every admitted proof. Read one row of each keyset

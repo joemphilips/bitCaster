@@ -1,5 +1,5 @@
 import { serveOrderSubmission } from './orderSubmissionTransport.ts'
-import { readMintCtfCondition } from './mintCtfCondition.ts'
+import { mintKnowsCondition, readMintCtfCondition } from './mintCtfCondition.ts'
 import { DAEMON_ORDER_SUBMISSION_MEDIA_TYPE } from './protocol.ts'
 import type {
   SubmitOrderOptions,
@@ -43,7 +43,14 @@ import {
 import { publishNativeOracleEvent } from './nativeOraclePublication.ts'
 import { MintConditionAttestationRefusedError } from '@bitcaster-market/client-sdk/conditionResolution'
 import { canonicalProofOperationMintIdentity } from '@bitcaster-market/client-sdk/ctfRedeem'
-import { type Proof } from '@cashu/cashu-ts'
+import { Mint, type Proof } from '@cashu/cashu-ts'
+import { cashOutFunderShare } from '@bitcaster-market/client-sdk/funderShareCashOut'
+import {
+  createNativeFunderShareStore,
+  funderShareMint,
+  unfinishedFunderShares,
+} from './nativeFunderShareStore.ts'
+import { withDurableCustodyFencedRead } from './durableCustodyUnitOfWork.ts'
 import { sumProofs } from '@bitcaster-market/client-sdk/proofSelection'
 import {
   classifyHeldPosition,
@@ -155,6 +162,8 @@ import type { NativePaymentRequestService } from './nativePaymentRequestService.
 import type {
   DaemonCommand,
   DaemonHealth,
+  FunderSharesResult,
+  FunderSharePaymentResult,
   DaemonResponse,
   DaemonWarning,
   OrderDraftParams,
@@ -184,6 +193,7 @@ import {
   CustodyRepairRequiredError,
   ensureState,
   listProofOperations,
+  readScopeId,
   listLocalOrders,
   readSpendableMarketProofsFenced,
   recordSubmittedOrder,
@@ -296,6 +306,8 @@ export interface DaemonServerOptions {
 }
 
 export interface EngineClientLike {
+  getOwnFunderShares?: BitcasterEngineClient['getOwnFunderShares']
+  requestFunderSharePayment?: BitcasterEngineClient['requestFunderSharePayment']
   submitOrder(
     marketId: string,
     request: SubmitOrderRequest,
@@ -1479,9 +1491,27 @@ async function dispatchCommand(
       if (!(await readProfile())) {
         return { ok: false, error: 'daemon profile is not initialized' }
       }
-      return {
-        ok: true,
-        result: await listProofOperations(command.params ?? {}),
+      const { kind, state } = command.params ?? {}
+      const operations = await listProofOperations(command.params ?? {})
+      if ((kind && kind !== 'funder-share') || (state && state !== 'prepared'))
+        return { ok: true, result: operations }
+      try {
+        const shares = await createDaemonStateSqliteSession(profileDir()).read((db) =>
+          unfinishedFunderShares(db, readScopeId(db)),
+        )
+        return {
+          ok: true,
+          result: [
+            ...shares.map((share) => ({ kind: 'funder-share', state: 'prepared', ...share })),
+            ...operations,
+          ],
+        }
+      } catch {
+        return {
+          ok: false,
+          code: 'funder-share-unavailable',
+          error: 'Cannot read local cash-outs.',
+        }
       }
     }
     case 'wallet.activity':
@@ -1534,6 +1564,9 @@ async function dispatchCommand(
         result: market,
       }
     }
+    case 'funder-shares.list':
+    case 'funder-shares.cash-out':
+      return dispatchFunderShares(command, deps)
     case 'market.funding.quote':
     case 'market.funding.head':
     case 'market.fund':
@@ -2673,6 +2706,8 @@ function requiresReadyCustody(method: DaemonCommand['method']): boolean {
     method === 'market.create-native' ||
     method === 'market.creation-resume' ||
     method === 'market.creation-quote' ||
+    method === 'funder-shares.list' ||
+    method === 'funder-shares.cash-out' ||
     method === 'market.funding.quote' ||
     method === 'market.funding.head' ||
     method === 'market.fund' ||
@@ -3413,6 +3448,158 @@ function scoreDeliveryStatusResult(
   }
 }
 
+function assertNeverShareState(_state: never): never {
+  throw new Error('Unexpected funder share state')
+}
+
+const OWN_SHARES_TIMEOUT_MS = 30_000
+
+async function ownShares(client: EngineClientLike) {
+  if (!client.getOwnFunderShares) throw new Error('Missing share endpoint')
+  const shares: NonNullable<FunderSharesResult['shares']> = []
+  const signal = AbortSignal.timeout(OWN_SHARES_TIMEOUT_MS)
+  const seen = new Set<string>()
+  let cursor: string | undefined
+  for (;;) {
+    const page = await client.getOwnFunderShares({ cursor, pageSize: 200 }, signal)
+    for (const { conditionId, amountMsat, state } of page.shares)
+      shares.push({ conditionId, amountMsat, state })
+    if (page.nextCursor === null) return shares
+    if (seen.has(page.nextCursor)) throw new Error('Repeated share cursor')
+    seen.add(page.nextCursor)
+    cursor = page.nextCursor
+  }
+}
+
+// Concurrent callers share this explicit action. No queued retry after a lost response.
+const cashOutCalls = new Map<string, Promise<DaemonResponse<FunderSharePaymentResult>>>()
+
+async function dispatchFunderShares(
+  command: Extract<DaemonCommand, { method: 'funder-shares.list' | 'funder-shares.cash-out' }>,
+  deps: DispatchDependencies,
+): Promise<DaemonResponse<FunderSharesResult | FunderSharePaymentResult>> {
+  const params = command.params
+  if (
+    command.method === 'funder-shares.list'
+      ? params !== undefined
+      : !isRpcRecord(params) ||
+        !isCanonicalConditionId(params.conditionId) ||
+        Object.keys(params).length !== 1
+  )
+    return { ok: false, code: 'invalid-funder-share', error: 'Invalid funder share request.' }
+  try {
+    const profile = await readProfile()
+    if (!profile) return { ok: false, error: 'daemon profile is not initialized' }
+    const secrets = await readSecrets()
+    if (!secrets) return { ok: false, error: 'daemon secrets are not initialized' }
+    if (!deps.getCustodyFence)
+      return { ok: false, error: 'funder shares require custody authority' }
+    const fence = deps.getCustodyFence()
+    const storage = createDaemonStateSqliteSession(profileDir())
+    const accountSubject = secrets.nostrPublicKeyHex
+    const client = await createEngineClient(deps, {
+      baseUrl: profile.engineBaseUrl,
+      nostrSecretKeyHex: secrets.nostrSecretKeyHex,
+    })
+    if (command.method === 'funder-shares.list') {
+      const unfinished = await withDurableCustodyFencedRead(storage, fence, Date.now(), (db) =>
+        unfinishedFunderShares(db, fence.scopeId, accountSubject),
+      )
+      try {
+        return { ok: true, result: { shares: await ownShares(client), unfinished } }
+      } catch {
+        // The open payments of this wallet stay visible.
+        return {
+          ok: false,
+          code: 'funder-share-unavailable',
+          error: 'The engine gave no valid list of funder shares.',
+          result: { shares: null, unfinished },
+        }
+      }
+    }
+    const { conditionId } = command.params
+    const seed = Buffer.from(secrets.walletSeedHex, 'hex')
+    const scope = {
+      walletId: deriveDurableCustodyWalletId(seed),
+      accountSubject,
+      conditionId,
+    }
+    const key = JSON.stringify([profileDir(), fence.fencingEpoch, scope])
+    const existing = cashOutCalls.get(key)
+    if (existing) return await existing
+    const answer = (amountMsat: number, state: FunderSharePaymentResult['state']) => ({
+      ok: true as const,
+      result: { conditionId, amountMsat, state },
+    })
+    const pay = async (): Promise<DaemonResponse<FunderSharePaymentResult>> => {
+      // A change of the selected mint must not strand or hide an earlier payment.
+      const earlierMint = await withDurableCustodyFencedRead(storage, fence, Date.now(), (db) =>
+        funderShareMint(db, fence.scopeId, accountSubject, conditionId),
+      )
+      const mintUrl = earlierMint ?? profile.mintUrl
+      const store = createNativeFunderShareStore(storage, fence)
+      const local = await store.load({ ...scope, mintUrl })
+      if (local.state !== 'open') return answer(local.amountMsat, local.state)
+      // A lost 200 may already show as paid or disappear from the account list.
+      let amountMsat = local.plans.at(-1)?.preview.amountMsat
+      if (amountMsat === undefined) {
+        const share = (await ownShares(client)).find((s) => s.conditionId === conditionId)
+        if (!share) return answer(0, 'not-payable')
+        switch (share.state) {
+          case 'payable':
+            amountMsat = share.amountMsat
+            break
+          case 'paid':
+            return answer(share.amountMsat, 'paid-elsewhere')
+          case 'none':
+          case 'accruing':
+            return answer(share.amountMsat, 'not-payable')
+          default:
+            return assertNeverShareState(share.state)
+        }
+        // The first plan fixes the mint. The engine pays only at the mint of the market.
+        if (
+          !(await mintKnowsCondition({
+            mintUrl,
+            conditionId,
+            fetch: deps.fetchConsolidationCondition,
+          }))
+        )
+          return {
+            ok: false,
+            code: 'market-not-found',
+            error: `The selected mint does not have market ${conditionId}. Select the mint of the market.`,
+          }
+      }
+      if (!client.requestFunderSharePayment) throw new Error('Missing payment endpoint')
+      const state = await cashOutFunderShare({
+        seed,
+        mintUrl,
+        accountSubject,
+        conditionId,
+        amountMsat,
+        store,
+        mint: deps.createCashuMint?.(mintUrl) ?? new Mint(mintUrl),
+        engine: { requestFunderSharePayment: client.requestFunderSharePayment.bind(client) },
+      })
+      return answer(amountMsat, state)
+    }
+    const payment = pay()
+    cashOutCalls.set(key, payment)
+    try {
+      return await payment
+    } finally {
+      cashOutCalls.delete(key)
+    }
+  } catch {
+    return {
+      ok: false,
+      code: 'funder-share-unavailable',
+      error: 'Funder share request could not be confirmed.',
+    }
+  }
+}
+
 type MarketFundingCommand = Extract<
   DaemonCommand,
   { method: 'market.funding.quote' | 'market.funding.head' | 'market.fund' }
@@ -4091,6 +4278,8 @@ async function createEngineClient(
 
 function requiresApplicationSigner(method: DaemonCommand['method']): boolean {
   switch (method) {
+    case 'funder-shares.list':
+    case 'funder-shares.cash-out':
     case 'market.create':
     case 'market.create-native':
     case 'score.show':
