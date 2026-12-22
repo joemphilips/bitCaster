@@ -26,6 +26,14 @@ vi.mock("@/lib/browserMarketFundingDelivery", () => ({
   readBrowserMarketFundingHeadId: (...args: unknown[]) => readBrowserMarketFundingHeadId(...args),
 }));
 
+const getMarketFunderShare = vi.fn();
+vi.mock("@bitcaster/client-sdk/engineClient", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  BitcasterEngineClient: class {
+    getMarketFunderShare = getMarketFunderShare;
+  },
+}));
+
 vi.mock("@/lib/identityOps", () => ({ resolveCreatorPubkey: () => "subject-1" }));
 
 vi.mock("@/stores/wallet", () => ({
@@ -98,6 +106,7 @@ describe("DepositStep", () => {
     mockWalletState.mnemonic = "test mnemonic";
     executeBrowserMarketFundingDelivery.mockReset();
     readBrowserMarketFundingHeadId.mockReset();
+    getMarketFunderShare.mockReset().mockRejectedValue(new Error("unavailable"));
     readBrowserMarketFundingHeadId.mockResolvedValue(null);
     executeBrowserMarketFundingDelivery.mockResolvedValue({
       progress: "received",
@@ -376,6 +385,41 @@ describe("DepositStep", () => {
     renderStep({ presentation: "detail" });
 
     expect(screen.getByText(disclosure)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["creation", "en", "You can cash out a share of the bot's fees after the market ends."],
+    ["detail", "ja", "マーケット終了後、ボットの手数料の一部を受け取れます。"],
+  ] as const)(
+    "adds one line about the share to %s funding in %s when the market has a rate",
+    async (presentation, language, line) => {
+      getMarketFunderShare.mockResolvedValue({ conditionId: CONDITION_ID, rateBps: 5_000 });
+      renderStep({ presentation });
+      if (presentation === "creation") await openFunding();
+      await act(async () => {
+        await i18n.changeLanguage(language);
+      });
+
+      expect(await screen.findByText(line)).toBeInTheDocument();
+      expect(getMarketFunderShare.mock.calls.map(([conditionId]) => conditionId)).toEqual([
+        CONDITION_ID,
+      ]);
+      expect(document.body.textContent).not.toMatch(/50\s*%|5[,.]?000/);
+    },
+  );
+
+  it.each([
+    ["a zero rate", async () => ({ rateBps: 0 })],
+    ["no rate", async () => ({ rateBps: null })],
+    ["a failed read", async () => Promise.reject(new Error("unavailable"))],
+  ])("promises no share with %s", async (_case, answer) => {
+    getMarketFunderShare.mockImplementation(answer);
+    renderStep({ presentation: "detail" });
+    await waitFor(() => expect(getMarketFunderShare).toHaveBeenCalledOnce());
+    await act(async () => {});
+
+    expect(screen.queryByText(/share of the bot's fees/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it.each([

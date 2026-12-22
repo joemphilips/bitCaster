@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import type { Position, PortfolioProps } from "@/types/portfolio";
+import type { FunderShare, Position, PortfolioProps } from "@/types/portfolio";
 import { portfolioPositionAnchorId } from "@/lib/portfolioRoute";
 import { PositionRow } from "./PositionRow";
 import { ClaimCelebrationRow } from "./ClaimCelebrationRow";
@@ -12,6 +12,7 @@ import { walletRecoveryRowsEmptyIsTerminal } from "@/lib/walletRecoveryDisplay";
 
 interface PositionsListProps {
   positions: Position[];
+  funderShares?: readonly FunderShare[];
   /** The local read behind `positions`. */
   read: WalletRecoveryHoldingsRead<Position>;
   recoveryStatus: WalletRecoveryStatus;
@@ -21,6 +22,8 @@ interface PositionsListProps {
   onClaimPayout?: (positionId: string) => void;
   onDiscardLostPosition?: (positionId: string) => void;
   onViewPosition?: (positionId: string) => void;
+  onCashOutFunderShare?: (shareId: string) => void;
+  onViewMarket?: (marketId: string) => void;
   positionAction?: PortfolioProps["positionAction"];
   claimCelebrations?: PortfolioProps["claimCelebrations"];
   removalConfirmationPositionId?: string;
@@ -34,6 +37,7 @@ interface PositionsListProps {
 
 export function PositionsList({
   positions,
+  funderShares = [],
   read,
   recoveryStatus,
   positionsTab,
@@ -42,6 +46,8 @@ export function PositionsList({
   onClaimPayout,
   onDiscardLostPosition,
   onViewPosition,
+  onCashOutFunderShare,
+  onViewMarket,
   positionAction,
   claimCelebrations = [],
   removalConfirmationPositionId,
@@ -54,6 +60,35 @@ export function PositionsList({
   // An empty tab is known to be empty only after the recovery and a later read.
   const tabRows = (tab: "active" | "closed") => positions.filter((p) => p.status === tab);
   const filtered = tabRows(positionsTab);
+  const tabShares = (tab: "active" | "closed") => funderShares.filter((s) => s.status === tab);
+  const shareRows = tabShares(positionsTab).map((share) => (
+    <PositionRow
+      key={share.id}
+      position={{
+        id: share.id,
+        marketId: share.conditionId,
+        marketTitle: share.marketTitle,
+        marketLoading: share.marketLoading,
+        marketImageUrl: share.marketImageUrl,
+        side: "Outcome",
+        baseAsset: "sat",
+        currentValueMsat: share.amountMsat,
+        status: share.status,
+        isWinner: false,
+        isLoser: false,
+        isPending: false,
+        canSell: false,
+        canDiscard: false,
+        canClaimPayout: share.status === "closed",
+        claimRecoveryPending: share.cashOutPending,
+      }}
+      badge={t("portfolio.funderShare")}
+      onClaim={onCashOutFunderShare}
+      onView={onViewMarket && (() => onViewMarket(share.conditionId))}
+      action={positionAction?.positionId === share.id ? positionAction.kind : undefined}
+      actionsDisabled={positionAction !== undefined}
+    />
+  ));
   // One row for each market ID owns the anchor. The same collection can be
   // held at more than one mint, and a DOM ID must be unique.
   const anchoredMarketIds = new Set<string>();
@@ -76,6 +111,7 @@ export function PositionsList({
       <div className="flex gap-1 mb-3" role="tablist">
         {(["active", "closed"] as const).map((tab) => {
           const rows = tabRows(tab);
+          const count = rows.length + tabShares(tab).length;
           return (
             <button
               key={tab}
@@ -89,9 +125,9 @@ export function PositionsList({
               }`}
             >
               {t(`common.${tab}`)}
-              {rows.length === 0 && !walletRecoveryRowsEmptyIsTerminal(recoveryStatus, read, rows)
+              {count === 0 && !walletRecoveryRowsEmptyIsTerminal(recoveryStatus, read, rows)
                 ? null
-                : ` (${rows.length})`}
+                : ` (${count})`}
             </button>
           );
         })}
@@ -101,7 +137,7 @@ export function PositionsList({
       {claimCelebrations.map((celebration) => (
         <ClaimCelebrationRow key={celebration.id} celebration={celebration} />
       ))}
-      {filtered.length === 0 && claimCelebrations.length === 0 ? (
+      {filtered.length + shareRows.length === 0 && claimCelebrations.length === 0 ? (
         !walletRecoveryRowsEmptyIsTerminal(recoveryStatus, read, filtered) ? null : (
           <div className="py-8 text-center text-sm text-slate-400 dark:text-slate-500">
             {positionsTab === "active"
@@ -111,6 +147,8 @@ export function PositionsList({
         )
       ) : (
         <div className="space-y-1">
+          {/* A share that waits for the user comes first. A growing one does not. */}
+          {positionsTab === "closed" && shareRows}
           {filtered.map((position) => {
             const ownsAnchor = !anchoredMarketIds.has(position.marketId);
             anchoredMarketIds.add(position.marketId);
@@ -133,6 +171,7 @@ export function PositionsList({
               />
             );
           })}
+          {positionsTab === "active" && shareRows}
         </div>
       )}
     </div>

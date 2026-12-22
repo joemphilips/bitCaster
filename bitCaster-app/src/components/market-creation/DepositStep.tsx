@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useNavigate } from "react-router";
 import { Check, Info, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { BitcasterEngineClient } from "@bitcaster/client-sdk/engineClient";
 import {
   exceedsMarketFundingCap,
   MarketFundingCapError,
@@ -119,6 +120,7 @@ export function DepositStep({
   }, [onCredited]);
   const [topUpStage, setTopUpStage] = useState<"closed" | "modal" | "overlay">("closed");
   const [error, setError] = useState<string | null>(null);
+  const [marketWithShare, setMarketWithShare] = useState<string | null>(null);
   const cashuUnit = defaultCollateralUnit(baseAsset);
   const activeMintUrl = useWalletStore((state) => state.activeMintUrl);
   const walletMnemonic = useWalletStore((state) => state.mnemonic);
@@ -236,6 +238,20 @@ export function DepositStep({
     applyFundingResult,
     headReadRevision,
   ]);
+
+  useEffect(() => {
+    const read = new AbortController();
+    new BitcasterEngineClient({ baseUrl: window.location.origin })
+      .getMarketFunderShare(conditionId, read.signal)
+      .then(
+        ({ rateBps }) => {
+          if (rateBps) setMarketWithShare(conditionId);
+        },
+        // Without the rate, the step does not promise a share.
+        () => {},
+      );
+    return () => read.abort();
+  }, [conditionId]);
 
   useEffect(() => {
     if (presentation === "detail") return undefined;
@@ -474,6 +490,9 @@ export function DepositStep({
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" strokeWidth={1.75} />
         <div>
           <p>{t("marketCreation.ammFundingDisclosure")}</p>
+          {marketWithShare === conditionId && (
+            <p className="mt-1">{t("marketCreation.ammFundingShare")}</p>
+          )}
           {/* The user guide explains what funding buys and why it is not returned. */}
           <a
             href={t("marketCreation.ammFundingHelpUrl")}

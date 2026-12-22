@@ -67,9 +67,9 @@ export interface FakeKeyset {
 
 let keySalt = 0;
 
-function privateKeysFor(salt: number): Map<number, Uint8Array> {
+function privateKeysFor(salt: number, amounts = [1, 2, 4, 8]): Map<number, Uint8Array> {
   return new Map(
-    [1, 2, 4, 8].map((amount) => [
+    amounts.map((amount) => [
       amount,
       Uint8Array.from({ length: 32 }, (_, index) => ((index + amount * 7 + salt * 31) % 250) + 1),
     ]),
@@ -86,8 +86,8 @@ function publicKeys(privateKeys: ReadonlyMap<number, Uint8Array>): Record<string
 }
 
 /** A regular msat keyset. Another salt gives other keys, for a keyset of another mint. */
-export function regularKeyset(salt = 1): FakeKeyset {
-  const privateKeys = privateKeysFor(salt);
+export function regularKeyset(salt = 1, amounts?: number[]): FakeKeyset {
+  const privateKeys = privateKeysFor(salt, amounts);
   const keys = publicKeys(privateKeys);
   return {
     id: deriveKeysetId(keys, { unit: "msat", input_fee_ppk: 0, versionByte: 1 }),

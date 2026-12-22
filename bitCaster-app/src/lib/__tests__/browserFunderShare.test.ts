@@ -40,7 +40,7 @@ import type { BitcasterDB } from "@/stores/proof-db";
 
 const conditionId = "a".repeat(64);
 const share = { conditionId, amountMsat: 6 };
-const empty = { unfinished: [], paid: [] };
+const empty = { unfinished: [], paid: [], settled: [] as string[] };
 const scope = scopeId();
 const keyset = regularKeyset();
 const association = {
@@ -127,7 +127,13 @@ async function openTab(mnemonic = MNEMONIC) {
     db: proofs.db,
     profile,
     pay: (id = conditionId) => api.cashOutBrowserFunderShare(id, share.amountMsat),
-    read: api.readBrowserFunderShares,
+    read: async () => {
+      const { accountSubject, activation, ...shares } = await api.readBrowserFunderShares();
+      expect(accountSubject).toBe(state.pairedPubkey);
+      expect(activation).toBe(profile.activeBrowserWalletActivation());
+      return shares;
+    },
+    activity: () => api.readFunderSharePayouts("wallet"),
   };
 }
 let tab: Awaited<ReturnType<typeof openTab>>;
@@ -186,6 +192,7 @@ async function credited(start = 0) {
   expect(await tab.read()).toEqual({
     unfinished: [],
     paid: [{ ...share, paidAtMs: expect.any(Number) }],
+    settled: [conditionId],
   });
 }
 
@@ -206,13 +213,39 @@ it("uses the market mint and paired signer, reserves before sending and imports 
   expect(requests).toHaveLength(1);
 });
 
+it("derives one stable Activity entry from each paid share", async () => {
+  answers.push("lost");
+  await tab.pay();
+  expect(await tab.activity()).toEqual([]);
+  await tab.pay();
+  const [entry, ...others] = await tab.activity();
+  expect(others).toEqual([]);
+  expect(entry).toEqual({
+    id: `funder-share:${conditionId}`,
+    walletId: "wallet",
+    type: "payout_claimed",
+    amountSubunits: share.amountMsat,
+    baseAsset: "sat",
+    date: new Date((await tab.read()).paid[0].paidAtMs).toISOString(),
+    status: "completed",
+    marketId: conditionId,
+    txId: null,
+    lightningInvoice: null,
+  });
+  db.close();
+  tab = await openTab();
+  db = tab.db;
+  await tab.pay();
+  expect(await tab.activity()).toEqual([entry]);
+});
+
 it("replays the exact plan after a lost answer and a reload", async () => {
   answers.push("lost");
   expect(await tab.pay()).toBe("pending");
   db.close();
   tab = await openTab();
   db = tab.db;
-  expect(await tab.read()).toEqual({ unfinished: [share], paid: [] });
+  expect(await tab.read()).toEqual({ ...empty, unfinished: [share] });
   expect(requests).toHaveLength(1);
   expect(await tab.pay()).toBe("paid");
   expect(requests[1]).toEqual(requests[0]);
@@ -228,7 +261,7 @@ it.each([
   answers.push(replace, "pending", answer);
   expect(await tab.pay()).toBe("pending");
   expect(await open()).toBe(2);
-  expect(await tab.read()).toEqual({ unfinished: [share], paid: [] });
+  expect(await tab.read()).toEqual({ ...empty, unfinished: [share] });
   expect(await tab.pay()).toBe("paid");
   expect(requests[0]).not.toEqual(requests[1]);
   expect(requests[2]).toEqual(requests[1]);
@@ -243,7 +276,7 @@ it("retains payment elsewhere without local credit or activity", async () => {
   expect(await open()).toBe(0);
   expect(await cursor()).toBe(4);
   expect(await db.custodyProofs.count()).toBe(0);
-  expect(await tab.read()).toEqual(empty);
+  expect(await tab.read()).toEqual({ ...empty, settled: [conditionId] });
 });
 it.each(["not-final", "nothing-payable"])(
   "closes %s and can pay later with new counters",
@@ -273,6 +306,7 @@ it("keeps separate conditions on the same shared keyset cursor", async () => {
   expect(await tab.read()).toEqual({
     unfinished: [share],
     paid: [{ conditionId: second, amountMsat: 6, paidAtMs: expect.any(Number) }],
+    settled: [second],
   });
   expect(await cursor()).toBe(6);
   expect(await open()).toBe(2);

@@ -25,6 +25,7 @@ import {
   type StoredProof,
 } from "@/stores/proof-db";
 import { DEFAULT_MINT_URL, getWalletForMnemonicUnit, useWalletStore } from "@/stores/wallet";
+import type { ActivityDisplayItem } from "@/types/portfolio";
 import { admitBrowserReceivedProofsWithHeldProfileLock } from "./browserCustodyProofReceive";
 import { activeBrowserWalletActivation, browserWalletDatabaseName } from "./browserWalletProfile";
 import { captureBrowserMintPersistenceContext, recoverKeysetCountersForMint } from "./cashu";
@@ -62,7 +63,7 @@ function captureAccount() {
     requirePersistedSignerPair(account.accountSubject);
   }
   requireAccount();
-  return { context, account, requireAccount };
+  return { context, activation, account, requireAccount };
 }
 
 // The SDK operation ID commits to the whole plan, including its private material and scope.
@@ -104,19 +105,47 @@ async function attempts(database: BitcasterDB, account: Account, conditionId?: s
     );
 }
 
-/** Only a local credit creates activity. A lost reply stays actionable even if the remote share is paid. */
+/**
+ * The stored cash-outs of the active wallet and its account. Only a local credit is in `paid`. A lost reply stays
+ * `unfinished`, even if the engine says that the share is paid. `settled` has each share that needs no more action.
+ */
 export async function readBrowserFunderShares() {
-  const { context, account, requireAccount } = captureAccount();
+  const { context, activation, account, requireAccount } = captureAccount();
   const unfinished = new Map<string, Share>();
   const paid: (Share & { paidAtMs: number })[] = [];
+  const settled = new Set<string>();
   for (const { row, operation, outcome } of await attempts(context.database, account)) {
     const { conditionId, amountMsat } = operation.preview;
     if (row.state === "prepared") unfinished.set(conditionId, { conditionId, amountMsat });
-    if (row.state === "completed" && outcome === "paid")
-      paid.push({ conditionId, amountMsat, paidAtMs: row.updatedAt });
+    if (row.state !== "completed") continue;
+    if (outcome === "paid") paid.push({ conditionId, amountMsat, paidAtMs: row.updatedAt });
+    if (outcome === "paid" || outcome === "paid-elsewhere") settled.add(conditionId);
   }
   requireAccount();
-  return { unfinished: [...unfinished.values()], paid };
+  return {
+    accountSubject: account.accountSubject,
+    activation,
+    unfinished: [...unfinished.values()],
+    paid,
+    settled: [...settled],
+  };
+}
+
+/** One Activity entry for each paid share. The stored row gives it a stable ID. */
+export async function readFunderSharePayouts(walletId: string): Promise<ActivityDisplayItem[]> {
+  const { paid } = await readBrowserFunderShares();
+  return paid.map(({ conditionId, amountMsat, paidAtMs }) => ({
+    id: `funder-share:${conditionId}`,
+    walletId,
+    type: "payout_claimed",
+    amountSubunits: amountMsat,
+    baseAsset: "sat",
+    date: new Date(paidAtMs).toISOString(),
+    status: "completed",
+    marketId: conditionId,
+    txId: null,
+    lightningInvoice: null,
+  }));
 }
 
 /** One explicit click. Serialize across tabs without holding the profile lock during network I/O. */

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import type { Position } from "@/types/portfolio";
+import type { FunderShare, Position } from "@/types/portfolio";
 import { I18nextProvider } from "react-i18next";
 import i18n from "@/i18n";
 import { useNotificationsStore } from "@/stores/notifications";
@@ -29,6 +29,7 @@ const cashuMocks = vi.hoisted(() => {
     removePortfolioPosition: vi.fn(),
     addActivity: vi.fn(),
     recordCashOut: vi.fn(),
+    cashOutFunderShare: vi.fn(),
     walletState,
     walletListeners,
   };
@@ -129,6 +130,11 @@ vi.mock("../usePortfolioState", () => ({
   }),
 }));
 
+let mockShares: FunderShare[] = [];
+vi.mock("@/hooks/useFunderShares", () => ({
+  useFunderShares: () => ({ shares: mockShares, cashOut: cashuMocks.cashOutFunderShare }),
+}));
+
 import { PortfolioPage } from "../PortfolioPage";
 
 function closedPosition(overrides: Partial<Position>): Position {
@@ -209,6 +215,8 @@ describe("PortfolioPage position action dialogs", () => {
     }
     cashuMocks.addActivity.mockReset();
     cashuMocks.recordCashOut.mockReset();
+    cashuMocks.cashOutFunderShare.mockReset();
+    mockShares = [];
     useNotificationsStore.getState().clear();
     removeProofs.mockReset();
     removeProofs.mockResolvedValue(undefined);
@@ -861,6 +869,109 @@ describe("PortfolioPage position action dialogs", () => {
       expect(coordinator(operation)).toHaveBeenCalledOnce();
     },
   );
+
+  describe("funder share", () => {
+    const share: FunderShare = {
+      id: "funder-share:cond2",
+      conditionId: "cond2",
+      marketTitle: "Funded market",
+      marketLoading: false,
+      marketImageUrl: "",
+      amountMsat: 1_234,
+      status: "closed",
+      cashOutPending: false,
+    };
+    const startCashOut = () =>
+      userEvent.click(screen.getByRole("button", { name: "Cash out Funded market" }));
+
+    beforeEach(() => {
+      mockPositions = [];
+      mockShares = [share];
+    });
+
+    it("celebrates a paid share like a winning token", async () => {
+      cashuMocks.cashOutFunderShare.mockImplementation(async () => {
+        mockShares = [];
+        return "paid";
+      });
+      render(<PortfolioPage />);
+      expect(cashuMocks.cashOutFunderShare).not.toHaveBeenCalled();
+      await startCashOut();
+
+      expect(cashuMocks.cashOutFunderShare.mock.calls).toEqual([[share]]);
+      const celebration = screen.getByTestId("claim-celebration");
+      expect(celebration).toHaveTextContent("Funded market");
+      expect(within(celebration).getByRole("group", { name: "1.234 sats" })).toBeVisible();
+      expect(screen.queryByRole("button", { name: /Funded market/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      // The stored cash-out gives the Activity entry, not this page.
+      expect(cashuMocks.addActivity).not.toHaveBeenCalled();
+      expect(cashuMocks.recordCashOut).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["pending", "The claim is not finished."],
+      ["error", "The claim did not finish."],
+      ["paid-elsewhere", null],
+      ["not-payable", null],
+    ])("shows the present message for %s and no celebration", async (outcome, message) => {
+      cashuMocks.cashOutFunderShare.mockImplementation(async () => {
+        if (outcome === "error") throw new Error("private protocol material");
+        if (outcome === "paid-elsewhere") mockShares = [];
+        return outcome;
+      });
+      render(<PortfolioPage />);
+      await startCashOut();
+
+      if (message === null) expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      else {
+        expect(actionDialog()).toHaveTextContent(message);
+        expect(actionDialog()).not.toHaveTextContent("private protocol material");
+      }
+      expect(screen.queryByTestId("claim-celebration")).not.toBeInTheDocument();
+      const button = screen.queryByRole("button", { name: "Cash out Funded market" });
+      if (outcome === "paid-elsewhere") expect(button).not.toBeInTheDocument();
+      else expect(button).toBeEnabled();
+    });
+
+    it("shares the guard and the progress message with a claim", async () => {
+      mockPositions = [positionFor("claim")];
+      let finish!: (value: string) => void;
+      cashuMocks.cashOutFunderShare.mockImplementation(
+        () => new Promise((resolve) => (finish = resolve)),
+      );
+      render(<PortfolioPage />);
+      await startCashOut();
+
+      expect(screen.getByRole("status")).toHaveTextContent("Claiming your payout");
+      const buttons = screen.getAllByRole("button", { name: /^Cash out/ });
+      expect(buttons).toHaveLength(2);
+      for (const button of buttons) {
+        expect(button).toBeDisabled();
+        fireEvent.click(button);
+      }
+      expect(cashuMocks.claimPortfolioPosition).not.toHaveBeenCalled();
+      expect(cashuMocks.cashOutFunderShare).toHaveBeenCalledOnce();
+      await act(async () => finish("pending"));
+      expect(screen.queryByText(/Claiming your payout/)).not.toBeInTheDocument();
+    });
+
+    it("gives no feedback to another wallet", async () => {
+      let finish!: (value: string) => void;
+      cashuMocks.cashOutFunderShare.mockImplementation(
+        () => new Promise((resolve) => (finish = resolve)),
+      );
+      const view = render(<PortfolioPage />);
+      await startCashOut();
+      act(() => {
+        cashuMocks.walletState.mnemonic = "other fake wallet seed";
+      });
+      view.rerender(<PortfolioPage />);
+      await act(async () => finish("paid"));
+      expect(screen.queryByTestId("claim-celebration")).not.toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+  });
 
   it.each(["winner", "pending"] as const)("never offers Remove for a %s position", (kind) => {
     mockPositions = [

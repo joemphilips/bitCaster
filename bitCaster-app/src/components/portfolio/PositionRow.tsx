@@ -7,7 +7,9 @@ import { InlineAmount } from "@/components/shared/InlineAmount";
 import { OutcomeLabel } from "@/components/shared/OutcomeLabel";
 
 interface PositionRowProps {
-  position: Position;
+  position: Omit<Position, "acquiredDate" | "mintUrl">;
+  /** Shown in place of the outcome, for a row that holds no outcome token. */
+  badge?: string;
   /** DOM ID that a Portfolio deep link scrolls to. */
   anchorId?: string;
   onSell?: (positionId: string) => void;
@@ -30,7 +32,7 @@ const activeSideColors: Record<Position["side"], string> = {
   Outcome: "bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300",
 };
 
-function fallbackPositionLabel(position: Position, sideLabel: string): string {
+function fallbackPositionLabel(position: PositionRowProps["position"], sideLabel: string): string {
   const explicit = position.outcomeLabel?.trim();
   if (explicit) return explicit;
   const outcomeId = position.outcomeId?.trim();
@@ -46,6 +48,7 @@ function fallbackPositionLabel(position: Position, sideLabel: string): string {
 
 export function PositionRow({
   position,
+  badge,
   anchorId,
   onSell,
   onClaim,
@@ -127,14 +130,16 @@ export function PositionRow({
       <div className="flex min-w-0 items-start gap-3 sm:contents">
         {/* Market Image */}
         <div className="w-10 h-10 rounded-lg bg-slate-200 dark:bg-slate-700 overflow-hidden shrink-0">
-          <img
-            src={position.marketImageUrl}
-            alt=""
-            className="w-full h-full object-cover"
-            onError={(e) => {
-              (e.target as HTMLImageElement).style.display = "none";
-            }}
-          />
+          {position.marketImageUrl && (
+            <img
+              src={position.marketImageUrl}
+              alt=""
+              className="w-full h-full object-cover"
+              onError={(e) => {
+                (e.target as HTMLImageElement).style.display = "none";
+              }}
+            />
+          )}
         </div>
 
         {/* Market Info */}
@@ -164,6 +169,10 @@ export function PositionRow({
             ) : isPending ? (
               <span className="text-xs font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
                 {t("marketStatus.awaitingResolution")}
+              </span>
+            ) : badge !== undefined ? (
+              <span className="text-xs font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
+                {badge}
               </span>
             ) : position.side === "Outcome" ? (
               categoricalOutcomeLabel

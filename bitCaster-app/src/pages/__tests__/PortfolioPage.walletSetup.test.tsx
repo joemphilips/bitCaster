@@ -68,6 +68,9 @@ vi.mock("@/stores/wallet", () => ({
   },
 }));
 
+vi.mock("@/hooks/useFunderShares", () => ({
+  useFunderShares: () => ({ shares: [], cashOut: vi.fn() }),
+}));
 vi.mock("../usePortfolioState", () => ({
   usePortfolioState: () => ({
     walletState: mockWalletState,
