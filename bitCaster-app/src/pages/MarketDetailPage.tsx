@@ -25,6 +25,7 @@ import { useParams, useNavigate, useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
 import { normalizeUrl } from "@/lib/url";
 import { MarketDetail } from "@/components/market-detail";
+import { rememberMarketTitle } from "@/hooks/useMarketTitles";
 import { InsufficientBalanceModal } from "@/components/shared/InsufficientBalanceModal";
 import { accountReady, useLoginDialogStore } from "@/stores/loginDialog";
 import { TopUpOverlay } from "@/components/market-detail/TopUpOverlay";
@@ -112,6 +113,7 @@ import {
   BrowserCtfRangeScoreTopUpCancelledError,
   BrowserCtfRangeScoreTopUpRequiredError,
   previewBrowserCtfRangeOrderFees,
+  estimateBrowserCtfRangeOrderFees,
   previewBrowserCtfRangeOrderScore,
   submitBrowserCtfRangeOrder,
   type BrowserCtfRangeOrderScorePreview,
@@ -121,6 +123,7 @@ import {
   planParticipationScoreTopUp,
   type ParticipationScoreLike,
 } from "@bitcaster/client-sdk/participationScore";
+import { regularCtfRangeOrderFeeTotal } from "@bitcaster/client-sdk/ctfRangeOrderFeeComposition";
 import { BrowserCtfRangeOrderError } from "@/lib/browserCtfRangeOrderCoordinator";
 import { retryBrowserCtfRangeOrderRecovery } from "@/lib/browserCtfRangeRecoveryRetry";
 import type { BrowserCtfRangeOrderFeePreview } from "@/lib/browserCtfRangeOrderSubmission";
@@ -153,7 +156,7 @@ function participationScoreOrderCostFor(
   preview: BrowserCtfRangeOrderScorePreview,
 ): ParticipationScoreOrderCost | null {
   if (score === null) return null;
-  const plan = planParticipationScoreTopUp(score, preview.requiredScore, preview.availableScore);
+  const plan = planParticipationScoreTopUp(score, preview.requiredScore);
   switch (plan.kind) {
     case "disabled":
       return null;
@@ -205,6 +208,8 @@ export interface PendingTopUpOrderIntent {
   previewIdentityKey: string | null;
   inputGeneration?: number;
   reviewedPurchaseScore?: number;
+  /** The Buy fees that the user saw before the top-up. The order can cost at most this. */
+  reviewedFeeMsat?: number;
 }
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
@@ -310,6 +315,7 @@ export function buildPendingTopUpOrderIntent(input: {
   previewIdentityKey?: string | null;
   inputGeneration?: number;
   reviewedPurchaseScore?: number;
+  reviewedFeeMsat?: number;
 }): PendingTopUpOrderIntent | null {
   if (!input.market || !input.tradeSelection || input.tradeAmount <= 0) return null;
   if (!Number.isFinite(input.required) || input.required < 0) return null;
@@ -325,6 +331,7 @@ export function buildPendingTopUpOrderIntent(input: {
     previewIdentityKey: input.previewIdentityKey ?? null,
     inputGeneration: input.inputGeneration,
     reviewedPurchaseScore: input.reviewedPurchaseScore,
+    reviewedFeeMsat: input.reviewedFeeMsat,
   };
 }
 
@@ -1479,6 +1486,8 @@ export function MarketDetailPage() {
     feeFacts: BrowserCtfRangeOrderFeePreview;
     // Undefined while pending, null when the Score preview failed.
     scorePreview?: BrowserCtfRangeOrderScorePreview | null;
+    /** The sats that a Buy can spend. Null when the wallet could not read them. */
+    balanceMsat?: number | null;
   } | null>(null);
   const [feeFactsRefreshGeneration, setFeeFactsRefreshGeneration] = useState(0);
   const [participationScore, setParticipationScore] = useState<ParticipationScoreLike | null>();
@@ -2327,10 +2336,6 @@ export function MarketDetailPage() {
     rangeFeePreviewKey !== null && rangeFeePreview?.key === rangeFeePreviewKey
       ? rangeFeePreview.feeFacts
       : null;
-  const tradeFeasibility =
-    rangeFeePreviewKey !== null && tradeFeasibilityResult?.key === rangeFeePreviewKey
-      ? tradeFeasibilityResult
-      : null;
   const scorePreview = displayedTradeFeeFacts ? rangeFeePreview?.scorePreview : undefined;
   const feeConsentCurrent =
     displayedTradeFeeFacts !== null &&
@@ -2339,6 +2344,39 @@ export function MarketDetailPage() {
   const participationScoreOrderCost = scorePreview
     ? participationScoreOrderCostFor(participationScore ?? null, scorePreview)
     : null;
+  // The sats that a Buy sets aside: its worst price, the mint fees, and the first-trade fee.
+  const buyFeeMsat =
+    protectedTradeTicket?.request.side === "Buy" && displayedTradeFeeFacts !== null
+      ? Number(regularCtfRangeOrderFeeTotal(displayedTradeFeeFacts))
+      : undefined;
+  const buyCostMsat =
+    market && protectedTradeTicket && buyFeeMsat !== undefined
+      ? Math.ceil(
+          (protectedTradeTicket.request.price * protectedTradeTicket.request.amountSubunits) /
+            market.divisibility,
+        ) +
+        buyFeeMsat +
+        (participationScoreOrderCost?.purchaseScore ?? 0) * 1_000
+      : 0;
+  const buyBalanceMsat = displayedTradeFeeFacts ? (rangeFeePreview?.balanceMsat ?? null) : null;
+  const tradeFeasibility = useMemo(() => {
+    if (rangeFeePreviewKey === null || tradeFeasibilityResult?.key !== rangeFeePreviewKey)
+      return null;
+    const result =
+      tradeFeasibilityResult.canBack && buyBalanceMsat !== null && buyBalanceMsat < buyCostMsat
+        ? { key: rangeFeePreviewKey, canBack: false, reason: "funds" as const }
+        : tradeFeasibilityResult;
+    // A top-up starts from the full cost. Wait for the first-trade fee.
+    const costPending = buyFeeMsat !== undefined && !feeConsentCurrent;
+    return result.reason === "funds" && costPending ? null : result;
+  }, [
+    buyBalanceMsat,
+    buyCostMsat,
+    buyFeeMsat,
+    feeConsentCurrent,
+    rangeFeePreviewKey,
+    tradeFeasibilityResult,
+  ]);
   const feeInputsRef = useRef({ market, protectedTradeTicket });
   feeInputsRef.current = { market, protectedTradeTicket };
   const hasTradeSelection = tradeSelection !== null;
@@ -2385,17 +2423,27 @@ export function MarketDetailPage() {
     setTradeFeasibility(null);
     setRangeFeePreview(null);
     const evaluate = async () => {
+      const order = { market, ticket: protectedTradeTicket, mintUrl: activeMintUrl };
+      const balanceMsat =
+        tradeSide === "Buy"
+          ? await getExactUnitBalance(activeMintUrl, "msat").catch(() => null)
+          : null;
       try {
-        const feePreview = await previewBrowserCtfRangeOrderFees({
-          market,
-          ticket: protectedTradeTicket,
-          mintUrl: activeMintUrl,
-        });
+        const feePreview = await previewBrowserCtfRangeOrderFees(order);
         if (cancelled || !isCurrentRoute(routeId, generation)) return;
-        setRangeFeePreview({ key: rangeFeePreviewKey, feeFacts: feePreview });
+        setRangeFeePreview({ key: rangeFeePreviewKey, feeFacts: feePreview, balanceMsat });
         setTradeFeasibility({ key: rangeFeePreviewKey, canBack: true });
       } catch (error) {
         if (cancelled || !isCurrentRoute(routeId, generation)) return;
+        const reason = rangeFeePreviewRefusalReason(error, tradeSide);
+        // Show the full cost before the wallet has the funds, so that one deposit is enough.
+        const estimate =
+          reason === "funds"
+            ? await estimateBrowserCtfRangeOrderFees(order).catch(() => null)
+            : null;
+        if (cancelled || !isCurrentRoute(routeId, generation)) return;
+        if (estimate !== null)
+          setRangeFeePreview({ key: rangeFeePreviewKey, feeFacts: estimate, balanceMsat });
         // The panel shows a coarse reason. Log the code for diagnosis, not the proof details.
         console.warn(
           "[MarketDetailPage] trade cost check refused:",
@@ -2404,7 +2452,7 @@ export function MarketDetailPage() {
         setTradeFeasibility({
           key: rangeFeePreviewKey,
           canBack: false,
-          reason: rangeFeePreviewRefusalReason(error, tradeSide),
+          reason,
         });
       }
     };
@@ -2464,6 +2512,7 @@ export function MarketDetailPage() {
       comment?: string,
       capturedTicket?: TradeTicket,
       capturedInputGeneration?: number,
+      reviewedFeeMsat?: number,
     ) => {
       if (!market || !tradeSelection || !tradeAmount) return;
       const ticket = capturedTicket ?? protectedTradeTicket;
@@ -2629,7 +2678,9 @@ export function MarketDetailPage() {
           recoveryInvalidationKey: capturedRecoveryInvalidationKey,
         });
         let consentedFeeFacts =
-          rangeFeePreview?.key === exactFeePreviewKey ? rangeFeePreview.feeFacts : null;
+          reviewedFeeMsat === undefined && rangeFeePreview?.key === exactFeePreviewKey
+            ? rangeFeePreview.feeFacts
+            : null;
         if (consentedFeeFacts === null) {
           const feePreview = await previewBrowserCtfRangeOrderFees({
             market: latestMarket,
@@ -2638,17 +2689,24 @@ export function MarketDetailPage() {
           });
           consentedFeeFacts = feePreview;
           if (abortIfAttemptStale()) return;
-          setRangeFeePreview({
-            key: exactFeePreviewKey,
-            feeFacts: consentedFeeFacts,
-          });
-          throw new Error("Wallet fee facts changed. Review the updated trade cost and retry.");
+          // A top-up changes the source proofs. The same or a lower fee needs no new confirmation.
+          if (
+            reviewedFeeMsat === undefined ||
+            regularCtfRangeOrderFeeTotal(feePreview) > BigInt(reviewedFeeMsat)
+          ) {
+            setRangeFeePreview({
+              key: exactFeePreviewKey,
+              feeFacts: consentedFeeFacts,
+            });
+            throw new Error("Wallet fee facts changed. Review the updated trade cost and retry.");
+          }
         }
         if (abortIfAttemptStale()) return;
         reviewedFeeFacts = consentedFeeFacts;
         quoteRefreshController = new AbortController();
         quoteRefreshAbortRef.current = quoteRefreshController;
         setQuoteRefreshWait(null);
+        rememberMarketTitle(ticket.marketId, latestMarket.title);
         const response = await submitBrowserCtfRangeOrder({
           market: latestMarket,
           ticket,
@@ -2970,6 +3028,7 @@ export function MarketDetailPage() {
         captured ? comment : (comment ?? (tradeComment.trim() || undefined)),
         ticket,
         captured?.inputGeneration,
+        captured?.reviewedFeeMsat,
       );
     },
     [
@@ -3255,10 +3314,9 @@ export function MarketDetailPage() {
       if (!market || !tradeSelection || tradeAmount <= 0) return;
       if (!accountReady()) return openLogin();
       const capturedComment = comment ?? (tradeComment.trim() || undefined);
-      setBalanceAtCheck(0);
-      // New proofs change input fees. Do not invent an exact shortfall from
-      // the share payout; normal preparation checks the received funds.
-      const required = 0;
+      setBalanceAtCheck(buyBalanceMsat ?? 0);
+      // Zero when the cost is unknown. Order preparation checks the received funds.
+      const required = buyCostMsat;
       const baseAsset = marketBaseAsset;
       setPendingTopUpComment(capturedComment);
       setPendingTopUpIntent(
@@ -3272,6 +3330,7 @@ export function MarketDetailPage() {
           required,
           protectedTicket: protectedTradeTicket,
           reviewedPurchaseScore: displayedPurchaseScore,
+          reviewedFeeMsat: buyFeeMsat,
           previewIdentityKey,
           inputGeneration: tradeInputGenerationRef.current,
         }),
@@ -3287,7 +3346,10 @@ export function MarketDetailPage() {
       market,
       marketBaseAsset,
       previewIdentityKey,
+      buyBalanceMsat,
+      buyCostMsat,
       displayedPurchaseScore,
+      buyFeeMsat,
       protectedTradeTicket,
       tradeAmount,
       tradeComment,

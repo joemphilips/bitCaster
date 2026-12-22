@@ -50,6 +50,7 @@ import {
   hasFundsMovingOrder,
   hasPendingWalletWork,
   removalCounterGap,
+  type RemovalIndexStatus,
 } from "./browserRecoveryIndex";
 import {
   RECOVERY_INDEX_CLI_ALL_CONDITIONS_COMMAND,
@@ -217,7 +218,10 @@ function clearIdentity() {
 }
 
 export interface RemovalWarning {
+  /** A check could not run. */
   unknown?: boolean;
+  /** An order or a payment can still move funds. */
+  pending?: boolean;
   missing?: "key" | "seed" | "both";
   localKey?: boolean;
   wallet?: boolean;
@@ -356,7 +360,7 @@ export function prepareAccountRemoval(signal?: AbortSignal) {
       if (signal?.aborted) throw signal.reason;
       const state = readBrowserAccountState(localStorage);
       const failed = !!scope && db === failedWallet;
-      const unknown =
+      let unknown =
         failed ||
         state.kind === "recovery-required" ||
         (state.kind === "interrupted-removal" && !state.marker);
@@ -399,7 +403,7 @@ export function prepareAccountRemoval(signal?: AbortSignal) {
           ? "seed"
           : undefined;
       const commands: string[] = [];
-      const unfinished = () => new SecretWriterLockError(i18n.t("auth.unfinished"));
+      let pending = false;
       const wallet =
         scope === null
           ? null
@@ -416,24 +420,40 @@ export function prepareAccountRemoval(signal?: AbortSignal) {
           (!wallet || failed || (await hasFundsMovingOrder(db, wallet, orders)))
         );
       };
+      const warning = (): RemovalWarning => ({
+        unknown,
+        pending,
+        missing,
+        localKey: !!shown.nsecSecret,
+        wallet: !!scope,
+        commands,
+      });
+      // A risk never blocks logout. The user accepts each risk before any deletion.
+      const acceptsEachRisk = async () => {
+        try {
+          pending ||= await ordersCanMoveFunds();
+        } catch {
+          unknown = true;
+        }
+        return (
+          !!accepted &&
+          (!unknown || accepted.unknown) &&
+          (!pending || accepted.pending) &&
+          (!missing || missing === accepted.missing) &&
+          commands.every((c) => accepted.commands.includes(c))
+        );
+      };
       const commit = async () => {
-        if (await ordersCanMoveFunds()) throw unfinished();
-        if (
-          !accepted ||
-          (unknown && !accepted.unknown) ||
-          (missing && missing !== accepted.missing) ||
-          commands.some((c) => !accepted.commands.includes(c))
-        )
-          return {
-            unknown,
-            missing,
-            localKey: !!shown.nsecSecret,
-            wallet: !!scope,
-            commands,
-          } satisfies RemovalWarning;
-        await revokeBrowserPushRegistration(async () => {
-          if (await ordersCanMoveFunds()) throw unfinished();
-        });
+        if (!(await acceptsEachRisk())) return warning();
+        const newRisk = new Error("A risk appeared during logout.");
+        try {
+          await revokeBrowserPushRegistration(async () => {
+            if (!(await acceptsEachRisk())) throw newRisk;
+          });
+        } catch (error) {
+          if (error !== newRisk) throw error;
+          return warning();
+        }
         const publicKey = paired ?? device.nostrPublicKey;
         // An invalid key would make the marker unreadable, and the resume would stop for good.
         const marker = {
@@ -450,39 +470,55 @@ export function prepareAccountRemoval(signal?: AbortSignal) {
         return null;
       };
       if (!scope) return commit();
-      // Dismissing the first check must release the secret writer lock even if the index stalls.
       if (signal?.aborted) throw signal.reason;
-      const runtime = activeBrowserRecoveryIndex(scope);
-      const read = failed ? undefined : runtime?.checkRemovalIndex();
-      const cancelled = () =>
-        new Promise<never>((_, reject) => {
-          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-        });
-      const index = signal && !accepted ? await Promise.race([read, cancelled()]) : await read;
-      const unavailable = () => new SecretWriterLockError(i18n.t("auth.index"));
-      if (!failed && (!index || index.kind === "unavailable")) {
-        // A failed engine read still blocks removal. Only a fresh undecodable document is unknown.
-        const check = unknown && (await runtime?.read("account-removal"));
-        if (!check || check.status !== "read" || check.document.status !== "undecodable")
-          throw unavailable();
-      }
+      // The user already accepted that the index is unknown, so do not wait for it again.
+      const index =
+        failed || accepted?.unknown
+          ? null
+          : await readRemovalIndex(scope, accepted ? null : signal);
       return withWalletProfileLock(scope, async () => {
         if (activeBrowserWalletScopeId() !== scope || db.name !== browserWalletDatabaseName(scope))
-          throw unavailable();
+          throw new SecretWriterLockError(secretsChangedMessage());
         if (failed) return commit();
-        if (await hasPendingWalletWork(db, scope)) throw unfinished();
-        if (index?.kind === "growing-write-refused")
-          commands.push(RECOVERY_INDEX_CLI_ALL_CONDITIONS_COMMAND);
-        else if (
-          index?.kind === "acknowledged" &&
-          !(await browserRecoveryIndexListsEveryLocalKeyset(db, scope, index.listed))
-        )
-          throw unavailable();
-        const gap = await removalCounterGap(db, scope);
-        if (gap) commands.push(recoveryIndexCliGapCommand(gap.cliGapLimit));
+        try {
+          pending = await hasPendingWalletWork(db, scope);
+          if (index?.kind === "growing-write-refused")
+            commands.push(RECOVERY_INDEX_CLI_ALL_CONDITIONS_COMMAND);
+          else if (
+            index?.kind !== "acknowledged" ||
+            !(await browserRecoveryIndexListsEveryLocalKeyset(db, scope, index.listed))
+          )
+            unknown = true;
+          const gap = await removalCounterGap(db, scope);
+          if (gap) commands.push(recoveryIndexCliGapCommand(gap.cliGapLimit));
+        } catch {
+          unknown = true;
+        }
         return commit();
       });
     });
+}
+
+/**
+ * Read the recovery index for a logout. The result is null when the engine
+ * gives no answer in time. `dismissed` ends the wait, so that a dismissed
+ * check releases the secret writer lock.
+ */
+async function readRemovalIndex(
+  scope: string,
+  dismissed?: AbortSignal | null,
+): Promise<RemovalIndexStatus | null> {
+  const wait = timeoutSignal(SECRET_WRITER_LOCK_WAIT_MS, "The recovery index read timed out.");
+  const ended = new Promise<null>((resolve, reject) => {
+    wait.signal.addEventListener("abort", () => resolve(null), { once: true });
+    dismissed?.addEventListener("abort", () => reject(dismissed.reason), { once: true });
+  });
+  const read = activeBrowserRecoveryIndex(scope)?.checkRemovalIndex();
+  try {
+    return await Promise.race([read?.catch(() => null) ?? null, ended]);
+  } finally {
+    wait.stop();
+  }
 }
 
 export async function refreshNostrProfile(): Promise<void> {

@@ -108,9 +108,13 @@ async function openTab(login: "login" | "stored") {
   };
 }
 
-async function removeAccount(tab: Awaited<ReturnType<typeof openTab>>) {
+async function confirmRemoval(tab: Awaited<ReturnType<typeof openTab>>) {
   const remove = tab.identity.prepareAccountRemoval();
-  expect(await remove((await remove())!)).toBeNull();
+  return remove((await remove())!);
+}
+
+async function removeAccount(tab: Awaited<ReturnType<typeof openTab>>) {
+  expect(await confirmRemoval(tab)).toBeNull();
 }
 
 function notice(id: string): Notification {
@@ -480,9 +484,7 @@ it("preserves delivery if an order appears while the engine ends the registratio
     return engine(url, init);
   });
   register = () => registration(R2);
-  await expect(removeAccount(tab)).rejects.toThrow(
-    (await import("@/i18n")).default.t("auth.unfinished"),
-  );
+  expect(await confirmRemoval(tab)).toMatchObject({ pending: true });
   expect(localStorage.getItem(marker)).toBeNull();
   expect(push.manager.current).toBe(subscription);
   expect(tab.push.pushNotificationsOn(ACCOUNT)).toBe(true);
@@ -511,7 +513,7 @@ it.each([true, false])("rechecks orders after a push check (new order=%s)", asyn
       return revoke(...args);
     });
   });
-  const loggedOut = removeAccount(tab);
+  const loggedOut = confirmRemoval(tab);
   await revoking;
   if (order)
     localStorage.setItem(
@@ -520,7 +522,7 @@ it.each([true, false])("rechecks orders after a push check (new order=%s)", asyn
     );
   answer(registration(R2));
   if (order) {
-    await expect(loggedOut).rejects.toThrow((await import("@/i18n")).default.t("auth.unfinished"));
+    expect(await loggedOut).toMatchObject({ pending: true });
     expect(requests.some(({ method }) => method === "DELETE")).toBe(false);
     expect(tab.push.pushNotificationsOn(ACCOUNT)).toBe(true);
     expect(push.manager.current).not.toBeNull();
@@ -528,7 +530,7 @@ it.each([true, false])("rechecks orders after a push check (new order=%s)", asyn
     return;
   }
 
-  await loggedOut;
+  expect(await loggedOut).toBeNull();
   expect(push.manager.current).toBeNull();
   expect(requests.filter(({ method }) => method === "DELETE")).toEqual([
     { method: "DELETE", path: `/api/v1/account/push-registrations/${R2}`, signer: ACCOUNT },

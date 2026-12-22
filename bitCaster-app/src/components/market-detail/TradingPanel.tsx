@@ -850,18 +850,10 @@ function FokOrderPreviewSection({
             : formatPricePercentage(projectedSelectedTokenPrice, previewDenominator)}
         </span>
       </div>
-      <p className="text-xs text-slate-500 dark:text-slate-400">
-        {t("trade.newProbabilityEstimate")}
-      </p>
       {winningPayout != null && (
-        <div className="text-sm">
-          <div className="flex justify-between gap-2">
-            <span>{t("trade.payoutIfYouWin")}</span>
-            <span data-testid="trade-winning-payout">{formatMsatSubunits(winningPayout)}</span>
-          </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {t("trade.redemptionFeeNotice")}
-          </p>
+        <div className="flex justify-between gap-2 text-sm">
+          <span>{t("trade.payoutIfYouWin")}</span>
+          <span data-testid="trade-winning-payout">{formatMsatSubunits(winningPayout)}</span>
         </div>
       )}
       <div className="border-t border-slate-200 pt-2 dark:border-slate-700">

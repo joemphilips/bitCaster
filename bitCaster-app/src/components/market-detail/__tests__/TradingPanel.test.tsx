@@ -1103,10 +1103,10 @@ describe("TradingPanel", () => {
       ).toHaveTextContent(tradeSide === "Buy" ? "50.000 sats" : "-20.000 sats");
       const help = screen.getByRole("button", { name: "About the first-trade fee" });
       expect(help).toHaveAccessibleDescription(
-        "An anti-spam fee. You usually pay it only on your first trade. Larger wallets prepay for about 50 trades. Small wallets use up to a quarter of spare sats unless this trade needs more. See the technical documentation.",
+        "An anti-spam fee. You usually pay it only on your first trade. See the technical docs.",
       );
       await user.pointer({ keys: "[TouchA]", target: help });
-      const link = screen.getByRole("link", { name: "technical documentation" });
+      const link = screen.getByRole("link", { name: "technical docs" });
       expect(link).toHaveAttribute("target", "_blank");
       expect(link).toHaveAttribute(
         "href",
@@ -1865,10 +1865,7 @@ describe("TradingPanel", () => {
 
     expect(screen.getByTestId("fok-preview-nonfillable")).toBeInTheDocument();
     expect(screen.getByTestId("fok-preview-subsidy")).toHaveTextContent(
-      "Additional condition funding may help.",
-    );
-    expect(screen.getByTestId("fok-preview-subsidy")).toHaveTextContent(
-      "non-refundable and cannot guarantee this order will fill",
+      "Adding liquidity may help. It is non-refundable.",
     );
     expect(screen.queryByTestId("fok-preview-ready")).not.toBeInTheDocument();
     expect(screen.queryByTestId("trade-quote-payment")).not.toBeInTheDocument();
@@ -2368,7 +2365,7 @@ describe("TradingPanel", () => {
       />,
     );
     expect(screen.getByTestId("trade-attempt-fees")).toHaveTextContent(
-      "These amounts do not show which fees were paid",
+      "Mint fees can apply even without a trade.",
     );
     expect(screen.getByTestId("trade-attempt-fee-summary")).toHaveTextContent("15.000 sats");
     expect(getFeeBreakdownRow("trade-attempt-mint-fee")).toHaveTextContent("15.000 sats");

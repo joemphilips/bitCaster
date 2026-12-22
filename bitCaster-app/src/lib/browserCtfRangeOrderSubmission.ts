@@ -34,6 +34,7 @@ import {
   calculateSettlementCapabilityTariff,
   planParticipationScoreTopUp,
 } from "@bitcaster/client-sdk/participationScore";
+import { computeInputFeeSubunitsFromPpk } from "@bitcaster/client-sdk/proofSelection";
 import { encodeCtfRangeOrderFeeConsentArtifact } from "@bitcaster/client-sdk/ctfRangeOrderJournal";
 import type { DurableCtfRangeAsset } from "@bitcaster/client-sdk/durableCtfRangeOperation";
 import { createEncryptedWalletBackupV2AssetIdentity } from "@bitcaster/client-sdk/encryptedWalletBackupV2ProofSet";
@@ -99,7 +100,6 @@ import {
 } from "./participationScorePayment";
 import {
   BrowserParticipationScoreConsolidationRequiredError,
-  readBrowserParticipationScorePayableScore,
   type BrowserParticipationScoreRecoveryStatus,
 } from "./browserParticipationScoreDelivery";
 import {
@@ -212,12 +212,33 @@ export async function previewBrowserCtfRangeOrderFees(input: {
   }
 }
 
+/**
+ * The most that a Buy can cost in fees while the wallet cannot fund it. A later
+ * deposit decides the source proofs. The submission needs the exact fees of
+ * those proofs, so these facts are not a consent.
+ */
+export async function estimateBrowserCtfRangeOrderFees(input: {
+  readonly market: MarketDetail;
+  readonly ticket: TradeTicket;
+  readonly mintUrl: string;
+}): Promise<BrowserCtfRangeOrderFeePreview> {
+  const { preparation } = await loadBrowserRangePreparation({
+    ...input,
+    clientOrderId: crypto.randomUUID(),
+  });
+  const sourceFee = computeInputFeeSubunitsFromPpk(
+    preparation.maxInputs * preparation.offerKeyset.inputFeePpk,
+  );
+  return browserBoundedFeeFacts(preparation, {
+    sourceFee: String(sourceFee),
+    consolidationFee: "0",
+  });
+}
+
 /** Preview facts for the Participation Score purchase that an order can cause. */
 export interface BrowserCtfRangeOrderScorePreview {
   /** Score that the order's capability admission charges under the current tariff rule. */
   readonly requiredScore: number;
-  /** Whole Score that the wallet can pay after the order sets its own sats aside. */
-  readonly availableScore: number | undefined;
 }
 
 function previewOrderTariff(preparation: PersistedCtfRangeOrderPreparation): number {
@@ -230,8 +251,7 @@ function previewOrderTariff(preparation: PersistedCtfRangeOrderPreparation): num
 
 /**
  * Preview the Score facts for a new order, without reserving funds or
- * counters. The submission computes the tariff again from its real artifact
- * and reads the spare Score again after it reserves the order's funds.
+ * counters. The submission computes the tariff again from its real artifact.
  */
 export async function previewBrowserCtfRangeOrderScore(input: {
   readonly market: MarketDetail;
@@ -242,20 +262,7 @@ export async function previewBrowserCtfRangeOrderScore(input: {
     ...input,
     clientOrderId: crypto.randomUUID(),
   });
-  const requiredScore = previewOrderTariff(preparation);
-  // A Buy offers ordinary sats, so its authorization stays out of the Score
-  // purchase. A Sell offers shares. Its small preparation fees are not set
-  // aside here.
-  const reservedScore =
-    preparation.side === "Buy"
-      ? Math.ceil(Number(planPersistedCtfRangeOrderAuthorization(preparation).inputAmount) / 1_000)
-      : 0;
-  const payableScore = await readBrowserParticipationScorePayableScore(input.mintUrl);
-  return {
-    requiredScore,
-    availableScore:
-      payableScore === undefined ? undefined : Math.max(0, payableScore - reservedScore),
-  };
+  return { requiredScore: previewOrderTariff(preparation) };
 }
 
 export async function submitBrowserCtfRangeOrder(
@@ -701,7 +708,7 @@ function browserFeeFacts(
 /** Both fees come from the one SDK plan, which already holds the mint limits. */
 function browserBoundedFeeFacts(
   preparation: PersistedCtfRangeOrderPreparation,
-  plan: ReadyRangeSourcePlan,
+  plan: Pick<ReadyRangeSourcePlan, "sourceFee" | "consolidationFee">,
 ): CtfRangeOrderFeeFacts {
   const authorization = planPersistedCtfRangeOrderAuthorization(preparation);
   const sourceMode: CtfRangeSourceMode =

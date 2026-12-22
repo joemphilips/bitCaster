@@ -109,7 +109,7 @@ export function useNostrLogout(): {
                 : i18n.t(
                     error instanceof PasskeyActionError && error.kind === "changed"
                       ? "auth.secretsChanged"
-                      : "auth.index",
+                      : "login.interrupted",
                   ),
           });
         } finally {

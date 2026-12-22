@@ -105,6 +105,11 @@ export function NostrLogoutConfirmModal({
                         {t("login.unknown")}
                       </p>
                     )}
+                    {warning?.pending && (
+                      <p role="alert" className={ERROR}>
+                        {t("auth.pendingWork")}
+                      </p>
+                    )}
                     {missing && (
                       <p role="alert" className={descriptionClass}>
                         {t(`auth.removeRisk.${missing}`)}
@@ -150,7 +155,13 @@ export function NostrLogoutConfirmModal({
                     {busy && (
                       <Loader2 aria-hidden="true" className="mr-2 inline size-4 animate-spin" />
                     )}
-                    {t(missing || warning?.unknown ? "auth.dangerousLogout" : "nav.logout")}
+                    {t(
+                      missing
+                        ? "auth.dangerousLogout"
+                        : warning?.unknown || warning?.pending
+                          ? "auth.logoutAnyway"
+                          : "nav.logout",
+                    )}
                   </button>
                 )}
               </div>

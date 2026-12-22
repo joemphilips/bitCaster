@@ -92,6 +92,7 @@ const mocks = vi.hoisted(() => ({
   previewFokOrder: vi.fn(),
   previewFokOrderCapacity: vi.fn(),
   previewBrowserCtfRangeOrderFees: vi.fn(),
+  estimateBrowserCtfRangeOrderFees: vi.fn(),
   previewBrowserCtfRangeOrderScore: vi.fn(),
   getParticipationScore: vi.fn(),
   getSettlementCapabilityAdmissionPolicy: vi.fn(),
@@ -393,6 +394,7 @@ vi.mock("@/lib/browserCtfRangeOrderSubmission", () => ({
   BrowserCtfRangeScoreTopUpCancelledError: class extends Error {},
   BrowserCtfRangeScoreTopUpRequiredError: class extends Error {},
   previewBrowserCtfRangeOrderFees: mocks.previewBrowserCtfRangeOrderFees,
+  estimateBrowserCtfRangeOrderFees: mocks.estimateBrowserCtfRangeOrderFees,
   previewBrowserCtfRangeOrderScore: mocks.previewBrowserCtfRangeOrderScore,
   submitBrowserCtfRangeOrder: vi.fn(),
 }));
@@ -1008,7 +1010,10 @@ describe("MarketDetailPage live market status", () => {
         byOutcomeSetId: new Map(mocks.sellHoldingsByOutcomeSet),
       }),
     );
-    mocks.getExactUnitBalance.mockReset();
+    mocks.getExactUnitBalance.mockReset().mockResolvedValue(1_000_000);
+    mocks.estimateBrowserCtfRangeOrderFees
+      .mockReset()
+      .mockRejectedValue(new Error("mint facts unavailable"));
     mocks.liveStatusHandlers.length = 0;
     mocks.confirmedTradeHandlers.length = 0;
     mocks.orderBookHandlers.clear();
@@ -3565,7 +3570,7 @@ describe("MarketDetailPage live market status", () => {
       if (remainsVisible) {
         expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(message);
         expect(screen.getByTestId("trade-attempt-fees")).toHaveTextContent(
-          "These amounts do not show which fees were paid",
+          "Mint fees can apply even without a trade.",
         );
         expect(getFeeBreakdownRow("trade-attempt-mint-fee")).toHaveTextContent("0.001 sats");
         expect(screen.getAllByTestId("trade-confirm")[0]).toBeDisabled();
@@ -3723,7 +3728,7 @@ describe("MarketDetailPage live market status", () => {
     );
     expect(screen.getByTestId("trade-submit-status")).toHaveClass("border-amber-200");
     expect(screen.getByTestId("trade-attempt-fees")).toHaveTextContent(
-      "These amounts do not show which fees were paid",
+      "Mint fees can apply even without a trade.",
     );
     expect(getFeeBreakdownRow("trade-attempt-mint-fee")).toHaveTextContent("0.003 sats");
     expect(submitBrowserCtfRangeOrder).toHaveBeenCalledTimes(1);
@@ -4355,16 +4360,14 @@ describe("MarketDetailPage live market status", () => {
   });
 
   it.each([
-    [0, 1_000, true, "100.000 sats"],
-    [98, 900, true, null],
-    [1, 500, true, "99.000 sats"],
-    [1, 10, true, "2.000 sats"],
-    [1, 7, true, "1.000 sats"],
-    [2, 500, true, null],
-    [0, 500, false, null],
+    [0, true, "20.000 sats"],
+    [18, true, null],
+    [1, true, "19.000 sats"],
+    [2, true, null],
+    [0, false, null],
   ] as const)(
-    "shows the payment with %i prepaid and %i spare (enabled: %s)",
-    async (balance, spare, enabled, purchase) => {
+    "shows the payment with %i prepaid (enabled: %s)",
+    async (balance, enabled, purchase) => {
       mocks.walletState.setupComplete = true;
       mocks.walletState.activeMintUrl = "https://mint.example";
       mocks.settingsState.nostrSignerMode = "nsec";
@@ -4375,9 +4378,7 @@ describe("MarketDetailPage live market status", () => {
         consumedTotal: 0,
         enabled,
       });
-      mocks.previewBrowserCtfRangeOrderScore
-        .mockReset()
-        .mockResolvedValue({ requiredScore: 2, availableScore: spare });
+      mocks.previewBrowserCtfRangeOrderScore.mockReset().mockResolvedValue({ requiredScore: 2 });
       const market = fundedSatYesNoMarket({ state: "open" });
       vi.mocked(fetchMarketDetail).mockResolvedValue(market);
       vi.mocked(fetchOrderBook).mockImplementation(async (marketId) =>
@@ -4417,9 +4418,7 @@ describe("MarketDetailPage live market status", () => {
       consumedTotal: 0,
       enabled: true,
     });
-    mocks.previewBrowserCtfRangeOrderScore
-      .mockReset()
-      .mockResolvedValue({ requiredScore: 2, availableScore: 500 });
+    mocks.previewBrowserCtfRangeOrderScore.mockReset().mockResolvedValue({ requiredScore: 2 });
     vi.mocked(fetchMarketDetail).mockResolvedValue(fundedSatYesNoMarket({ state: "open" }));
     vi.mocked(fetchOrderBook).mockImplementation(async (marketId) =>
       marketId === "condition-yesno-Yes" ? askBook(400) : emptyBook,
@@ -4438,17 +4437,19 @@ describe("MarketDetailPage live market status", () => {
     await waitFor(() => expect(mocks.getParticipationScore).toHaveBeenCalledOnce());
   });
 
-  async function confirmRefreshedScorePurchase() {
+  async function confirmRefreshedScorePurchase(purchase: number) {
     await screen.findAllByText(
       "The first-trade fee increased. Review the updated fee and confirm again.",
     );
     expect(vi.mocked(submitBrowserCtfRangeOrder).mock.calls[0][0].reviewedPurchaseScore).toBe(0);
     const fees = await screen.findAllByTestId("trade-first-trade-fee");
-    expect(fees[0]).toHaveTextContent("4.000 sats");
+    expect(fees[0]).toHaveTextContent(`${purchase}.000 sats`);
     expect(submitBrowserCtfRangeOrder).toHaveBeenCalledOnce();
     fireEvent.click(screen.getAllByTestId("trade-confirm")[0]);
     await waitFor(() => expect(submitBrowserCtfRangeOrder).toHaveBeenCalledTimes(2));
-    expect(vi.mocked(submitBrowserCtfRangeOrder).mock.calls[1][0].reviewedPurchaseScore).toBe(4);
+    expect(vi.mocked(submitBrowserCtfRangeOrder).mock.calls[1][0].reviewedPurchaseScore).toBe(
+      purchase,
+    );
   }
 
   it.each(["balance", "preview", "success", "disabled"])(
@@ -4471,7 +4472,7 @@ describe("MarketDetailPage live market status", () => {
       mocks.previewBrowserCtfRangeOrderScore.mockImplementation(async () => {
         if (status !== "balance") await pending;
         if (status === "preview") throw new Error("offline");
-        return { requiredScore: 2, availableScore: 500 };
+        return { requiredScore: 2 };
       });
       mockAcceptedOrder();
       await renderTradeDraft();
@@ -4486,7 +4487,7 @@ describe("MarketDetailPage live market status", () => {
       await act(async () => finishRead());
       await waitFor(() => expect(confirm).toBeEnabled());
       if (status === "success") {
-        expect(screen.getByTestId("trade-first-trade-fee")).toHaveTextContent("100.000 sats");
+        expect(screen.getByTestId("trade-first-trade-fee")).toHaveTextContent("20.000 sats");
         return;
       }
       if (status === "disabled") return;
@@ -4494,12 +4495,9 @@ describe("MarketDetailPage live market status", () => {
         new ParticipationScoreConsentChangedError(),
       );
       mocks.getParticipationScore.mockResolvedValue({ enabled: true, balance: 0 });
-      mocks.previewBrowserCtfRangeOrderScore.mockResolvedValue({
-        requiredScore: 2,
-        availableScore: 16,
-      });
+      mocks.previewBrowserCtfRangeOrderScore.mockResolvedValue({ requiredScore: 2 });
       fireEvent.click(screen.getAllByTestId("trade-confirm")[0]);
-      await confirmRefreshedScorePurchase();
+      await confirmRefreshedScorePurchase(20);
     },
   );
 
@@ -4511,10 +4509,7 @@ describe("MarketDetailPage live market status", () => {
       mocks.walletState.activeMintUrl = mintUrl;
       mocks.settingsState.nostrSignerMode = "nsec";
       mocks.getParticipationScore.mockResolvedValue({ enabled: true, balance: 0 });
-      mocks.previewBrowserCtfRangeOrderScore.mockResolvedValue({
-        requiredScore: 2,
-        availableScore: 8,
-      });
+      mocks.previewBrowserCtfRangeOrderScore.mockResolvedValue({ requiredScore: 2 });
       mockAcceptedOrder();
       const scopeId = browserWalletScopeIdFromMnemonic(mocks.walletState.mnemonic)!;
       const proof = selectableRegularProof(scopeId, mintUrl);
@@ -4536,30 +4531,27 @@ describe("MarketDetailPage live market status", () => {
         view = await renderTradeDraft();
         if (shown) {
           expect(await screen.findByTestId("trade-first-trade-fee")).toHaveTextContent(
-            "2.000 sats",
+            "20.000 sats",
           );
         }
         fireEvent.click(await screen.findByRole("button", { name: "Top up sats wallet" }));
         const success = await screen.findByTestId("top-up-success");
         vi.mocked(previewBrowserCtfRangeOrderFees).mockResolvedValue(rangeFeeFacts());
-        mocks.previewBrowserCtfRangeOrderScore.mockResolvedValue({
-          requiredScore: 2,
-          availableScore: 16,
-        });
+        mocks.previewBrowserCtfRangeOrderScore.mockResolvedValue({ requiredScore: 25 });
         await act(async () => {
           await db.custodyProofs.add(proof);
         });
         await waitFor(() =>
-          expect(screen.getByTestId("trade-first-trade-fee")).toHaveTextContent("4.000 sats"),
+          expect(screen.getByTestId("trade-first-trade-fee")).toHaveTextContent("25.000 sats"),
         );
         fireEvent.click(success);
         if (shown) {
           await waitFor(() => expect(submitBrowserCtfRangeOrder).toHaveBeenCalledOnce());
           expect(vi.mocked(submitBrowserCtfRangeOrder).mock.calls[0][0].reviewedPurchaseScore).toBe(
-            2,
+            20,
           );
         } else {
-          await confirmRefreshedScorePurchase();
+          await confirmRefreshedScorePurchase(25);
         }
       } finally {
         view?.unmount();
@@ -5010,7 +5002,7 @@ describe("MarketDetailPage live market status", () => {
     await waitFor(() => expect(screen.queryByTestId("trade-mint-fee")).not.toBeInTheDocument());
     expect(screen.getAllByTestId("trade-confirm")[0]).toBeDisabled();
     expect(screen.getByTestId("trade-attempt-fees")).toHaveTextContent(
-      "These amounts do not show which fees were paid",
+      "Mint fees can apply even without a trade.",
     );
     expect(getFeeBreakdownRow("trade-attempt-mint-fee")).toHaveTextContent("0.003 sats");
 
@@ -5741,6 +5733,7 @@ describe("MarketDetailPage live market status", () => {
       proofUnit: "msat",
     });
 
+    mocks.getExactUnitBalance.mockClear();
     fireEvent.click(await screen.findByTestId("top-up-success"));
     await waitFor(() => expect(mocks.getExactUnitBalance).toHaveBeenCalledTimes(1));
     expect(mocks.getExactUnitBalance).toHaveBeenCalledWith("https://mint.example", "msat");
@@ -5999,7 +5992,7 @@ describe("MarketDetailPage live market status", () => {
       }),
     ).toBeInTheDocument();
     const retainedFees = await screen.findByTestId("trade-attempt-fees");
-    expect(retainedFees).toHaveTextContent("These amounts do not show which fees were paid");
+    expect(retainedFees).toHaveTextContent("Mint fees can apply even without a trade.");
     expect(screen.getByTestId("trade-attempt-fee-breakdown")).not.toHaveAttribute("open");
     expect(screen.getByTestId("trade-attempt-fee-summary")).toHaveTextContent("0.003 sats");
     expect(getFeeBreakdownRow("trade-attempt-mint-fee")).toHaveTextContent("0.003 sats");
@@ -6043,6 +6036,71 @@ describe("MarketDetailPage live market status", () => {
     );
     expect(previewBrowserCtfRangeOrderFees).toHaveBeenCalledTimes(2);
     expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
+  });
+
+  describe("the first order of an empty wallet", () => {
+    async function openTopUp() {
+      mocks.walletState.setupComplete = true;
+      mocks.walletState.activeMintUrl = "https://mint.example";
+      mocks.settingsState.nostrSignerMode = "nsec";
+      mocks.getExactUnitBalance.mockResolvedValue(0);
+      mocks.getParticipationScore.mockResolvedValue({ enabled: true, balance: 0 });
+      mocks.previewBrowserCtfRangeOrderScore.mockResolvedValue({ requiredScore: 2 });
+      vi.mocked(previewBrowserCtfRangeOrderFees).mockRejectedValue(insufficientExactFundsError());
+      mocks.estimateBrowserCtfRangeOrderFees.mockResolvedValue({
+        ...rangeFeeFacts(),
+        sourcePreparationFeeSubunits: "64",
+      });
+      mockAcceptedOrder();
+      await renderTradeDraft();
+      expect(await screen.findByTestId("trade-first-trade-fee")).toHaveTextContent("20.000 sats");
+      fireEvent.click(await screen.findByRole("button", { name: "Top up sats wallet" }));
+      return screen.findByTestId("top-up-success");
+    }
+
+    it("tops up from the full cost and sends the order at the lower exact fee", async () => {
+      const success = await openTopUp();
+      const { price } = vi.mocked(mocks.estimateBrowserCtfRangeOrderFees).mock.calls[0]![0].ticket
+        .request;
+      // One share at its worst price, 65 msat of mint fees, and the first-trade fee.
+      expect(mocks.topUpOverlayProps?.deficit).toBe(price + 65 + 20_000);
+      const exact = { ...rangeFeeFacts(), sourcePreparationFeeSubunits: "3" };
+      vi.mocked(previewBrowserCtfRangeOrderFees).mockResolvedValue(exact);
+      fireEvent.click(success);
+
+      await waitFor(() => expect(submitBrowserCtfRangeOrder).toHaveBeenCalledOnce());
+      expect(submitBrowserCtfRangeOrder).toHaveBeenCalledWith(
+        expect.objectContaining({ consentedFeeFacts: exact, reviewedPurchaseScore: 20 }),
+      );
+    });
+
+    it("asks again when the exact fee is higher than the shown fee", async () => {
+      const success = await openTopUp();
+      vi.mocked(previewBrowserCtfRangeOrderFees).mockResolvedValue({
+        ...rangeFeeFacts(),
+        sourcePreparationFeeSubunits: "65",
+      });
+      fireEvent.click(success);
+
+      await waitFor(() =>
+        expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
+          "Wallet fee facts changed. Review the updated trade cost and retry.",
+        ),
+      );
+      expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
+    });
+
+    it("offers a top-up when the balance covers the shares but not the first-trade fee", async () => {
+      mocks.walletState.setupComplete = true;
+      mocks.walletState.activeMintUrl = "https://mint.example";
+      mocks.settingsState.nostrSignerMode = "nsec";
+      mocks.getExactUnitBalance.mockResolvedValue(5_000);
+      mocks.getParticipationScore.mockResolvedValue({ enabled: true, balance: 0 });
+      mocks.previewBrowserCtfRangeOrderScore.mockResolvedValue({ requiredScore: 2 });
+      await renderTradeDraft();
+
+      expect(await screen.findByRole("button", { name: "Top up sats wallet" })).toBeEnabled();
+    });
   });
 
   it("drops a pending sat market order intent when order details change during top-up", async () => {

@@ -379,16 +379,18 @@ export function walletSecrets(state: WalletState = useWalletStore.getState()): s
   return JSON.stringify([mnemonic, pairedPubkey, snapshotAttempted, removed]);
 }
 
-/** A stale release 8 page can erase the only stored copy of this tab's seed. */
+/**
+ * A stale release 8 page can blank the only stored copy of this tab's seed. Its
+ * record has no `removed` field. After the user erases the site data, the record
+ * is absent, or it is the new record of another tab, which has that field.
+ */
 function storageLostSeed(): boolean {
   const { mnemonic, removed } = useWalletStore.getState();
   if (removed || !validSeed(mnemonic)) return false;
   try {
     if (localStorage.getItem(ACCOUNT_REMOVAL_KEY) !== null) return false;
-    const raw = localStorage.getItem(WALLET_STORAGE_KEY);
-    if (raw === null) return true;
-    const stored = JSON.parse(raw)?.state;
-    return stored?.mnemonic === "" && !stored.removed;
+    const stored = JSON.parse(localStorage.getItem(WALLET_STORAGE_KEY) ?? "null")?.state;
+    return stored?.mnemonic === "" && stored.removed === undefined;
   } catch {
     return false;
   }

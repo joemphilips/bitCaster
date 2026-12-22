@@ -6,6 +6,7 @@ import {
   storeBrowserAccount,
   storedState,
   storeState,
+  registerEmptyIndex,
 } from "@/test/secretWriterTabs";
 import { PASSKEY_RECORD_STORAGE_KEY } from "../browserPasskeyRecord";
 import { ACCOUNT_REMOVAL_KEY } from "../browserAccountState";
@@ -677,7 +678,7 @@ describe("identity lifecycle with real NDK and settings", () => {
       "bitcaster-pending-trades",
       JSON.stringify({ state: { byOrderId: { unfinished: {} } } }),
     );
-    await expect(remove(warning!)).rejects.toThrow();
+    expect(await remove(warning!)).toMatchObject({ pending: true });
     expect(wallet.getState().pairedPubkey).toBeTruthy();
     localStorage.removeItem("bitcaster-pending-trades");
     const { useHeldPositionCloseMarkerStore: markers } =
@@ -707,6 +708,46 @@ describe("identity lifecycle with real NDK and settings", () => {
     );
     stop();
   });
+
+  it("removes the account after a warning when the stored orders are unreadable", async () => {
+    await identity.createGeneratedNostrIdentity();
+    await registerEmptyIndex();
+    localStorage.setItem("bitcaster-pending-trades", "{");
+    const remove = identity.prepareAccountRemoval();
+    const warning = await remove();
+    expect(warning).toMatchObject({ unknown: true, pending: false });
+    expect(wallet.getState().pairedPubkey).toBeTruthy();
+    expect(await remove(warning!)).toBeNull();
+    expect(storedState("bitcaster-wallet")).toMatchObject({ mnemonic: "", pairedPubkey: null });
+    expect(localStorage.getItem("bitcaster-pending-trades")).toBeNull();
+  });
+
+  it.each(["absent", "unavailable", "failing"])(
+    "removes the account after a warning when the recovery index is %s",
+    async (index) => {
+      const { registerBrowserRecoveryIndex } = await import("../browserRecoveryIndex");
+      const { activeBrowserWalletScopeId } = await import("../browserWalletProfile");
+      await identity.createGeneratedNostrIdentity();
+      const checkRemovalIndex = vi.fn(async () => {
+        if (index === "failing") throw new Error("offline");
+        return { kind: "unavailable" };
+      });
+      const stop =
+        index === "absent"
+          ? () => undefined
+          : registerBrowserRecoveryIndex(activeBrowserWalletScopeId()!, {
+              checkRemovalIndex,
+            } as never);
+      const remove = identity.prepareAccountRemoval();
+      const warning = await remove();
+      expect(warning).toMatchObject({ unknown: true, pending: false });
+      expect(await remove(warning!)).toBeNull();
+      // The accepted logout does not wait for the engine again.
+      expect(checkRemovalIndex).toHaveBeenCalledTimes(index === "absent" ? 0 : 1);
+      expect(storedState("bitcaster-wallet")).toMatchObject({ mnemonic: "", pairedPubkey: null });
+      stop();
+    },
+  );
 
   it("keeps the stored order of a newer account when a removal message arrives late", async () => {
     const { usePendingTradesStore: orders } = await import("@/stores/pendingTrades");

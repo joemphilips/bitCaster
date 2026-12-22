@@ -1,5 +1,6 @@
 import { createJSONStorage, type StorageValue } from "zustand/middleware";
 import i18n from "@/i18n";
+import { reloadPage } from "./pageReload";
 
 type SecretWriterLockManager = Pick<LockManager, "request">;
 
@@ -127,10 +128,16 @@ interface PersistedSecretStore<S> {
   };
 }
 
+interface StoredSecrets {
+  readonly secrets: string;
+  /** The record is absent: this is a new browser, or the user erased the site data. */
+  readonly absent: boolean;
+}
+
 async function storedSecrets<S>(
   store: PersistedSecretStore<S>,
   secretsOf: (state: S) => string,
-): Promise<string> {
+): Promise<StoredSecrets> {
   const { name, storage } = store.persist?.getOptions() ?? {};
   if (name === undefined || storage === undefined) throw new SecretStorageUnavailableError();
   let value;
@@ -140,7 +147,22 @@ async function storedSecrets<S>(
     throw new SecretStorageUnavailableError();
   }
   // An absent field has its initial value, as at hydration.
-  return secretsOf({ ...store.getInitialState(), ...value?.state });
+  return {
+    secrets: secretsOf({ ...store.getInitialState(), ...value?.state }),
+    absent: value === null,
+  };
+}
+
+/**
+ * Show the stored secrets in this tab. The user erased the secrets of an
+ * absent record, so start the page again: only that drops every copy in memory.
+ */
+async function adoptStoredSecrets<S>(
+  store: PersistedSecretStore<S>,
+  stored: StoredSecrets,
+): Promise<void> {
+  if (stored.absent) reloadPage();
+  else await store.persist?.rehydrate();
 }
 
 /**
@@ -151,9 +173,10 @@ export async function loadStoredSecrets<S>(
   store: PersistedSecretStore<S>,
   secretsOf: (state: S) => string,
 ): Promise<"current" | "changed"> {
-  if ((await storedSecrets(store, secretsOf)) === secretsOf(store.getState())) return "current";
-  await store.persist?.rehydrate();
-  return "changed";
+  const stored = await storedSecrets(store, secretsOf);
+  if (stored.secrets === secretsOf(store.getState())) return "current";
+  await adoptStoredSecrets(store, stored);
+  return stored.absent ? "current" : "changed";
 }
 
 /**
@@ -169,8 +192,8 @@ export async function syncStoredSecrets<S>(
   shown: string = secretsOf(store.getState()),
 ): Promise<"current" | "changed"> {
   const stored = await storedSecrets(store, secretsOf);
-  if (stored !== secretsOf(store.getState())) await store.persist?.rehydrate();
-  return stored === shown ? "current" : "changed";
+  if (stored.secrets !== secretsOf(store.getState())) await adoptStoredSecrets(store, stored);
+  return stored.secrets === shown ? "current" : "changed";
 }
 
 /** Merge explicit fields into the latest record under the secret writer lock. */
@@ -207,6 +230,8 @@ export function guardStoredSecrets<S>(
             throw new SecretStorageUnavailableError();
           const state = { ...(record?.state ?? initial) };
           const stale = shown !== secretsOf(state);
+          // Never write a new record for erased secrets.
+          if (!locked && stale && !record) return queueMicrotask(input.reload);
           const fields = entries.filter(
             ([field]) => !stale || !input.fields.includes(field as keyof S & string),
           );
@@ -229,7 +254,12 @@ export function guardStoredSecrets<S>(
   store.persist.setOptions({ storage: storage as never });
   if (typeof window !== "undefined") {
     window.addEventListener("storage", (event) => {
-      if (event.key === name) input.reload();
+      // A null key means that another tab cleared the storage.
+      if (event.key === name || event.key === null) input.reload();
+    });
+    // The browser can erase the site data of an open page without an event.
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") input.reload();
     });
   }
 }

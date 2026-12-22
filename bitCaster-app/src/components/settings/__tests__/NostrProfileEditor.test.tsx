@@ -77,9 +77,7 @@ describe("Nostr profile editor", () => {
     );
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Published draft" } });
     fireEvent.click(screen.getByRole("button", { name: "Save profile" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      /accepted by a relay.*could not retain/i,
-    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(/was published.*could not save/i);
     expect(screen.getByLabelText("Name")).toHaveValue("Published draft");
   });
 

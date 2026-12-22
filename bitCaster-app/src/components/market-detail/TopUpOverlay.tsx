@@ -3,6 +3,8 @@ import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { walletOperationIssue, type WalletOperationWait } from "@/lib/walletOperationError";
 import { InvoiceDisplay } from "@/components/deposit-withdraw/InvoiceDisplay";
+import { DepositOnchain } from "@/components/deposit-withdraw/DepositOnchain";
+import { HelpTip } from "@/components/shared/HelpTip";
 import { NativeDialog } from "@/components/shared/NativeDialog";
 import {
   createBrowserDurableBolt11MintQuote,
@@ -23,10 +25,14 @@ import { validateTopUpEcashToken, type TopUpPasteValidationError } from "./topUp
 import { isMintAmountOutsideLimitError } from "@bitcaster/client-sdk/mintPaymentLimits";
 import { useMintPaymentAmountLimit } from "@/hooks/useMintPaymentAmountLimit";
 import { useErrorAfterBlur } from "@/hooks/useErrorAfterBlur";
+import { useOnchainDeposit } from "@/hooks/useOnchainDeposit";
 
 type View = "amount" | "invoice";
 type InvoiceStatus = "pending" | "paid" | "expired" | "error";
-type TopUpMethod = "lightning" | "ecash";
+type TopUpMethod = "lightning" | "onchain" | "ecash";
+
+/** A top-up starts with at least this amount, enough for a few small trades. */
+const DEFAULT_TOP_UP_SATS = 1_000;
 
 function displayInputAmount(
   amountSubunits: number,
@@ -139,6 +145,15 @@ function assertNeverTopUpPasteError(code: never): never {
   throw new Error(`unhandled top-up paste validation error: ${code}`);
 }
 
+/** Not every mint accepts on-chain deposits. */
+function topUpMethods(onchain: boolean): readonly { method: TopUpMethod; label: string }[] {
+  return [
+    { method: "lightning", label: "topUp.methodLightning" },
+    ...(onchain ? [{ method: "onchain" as const, label: "topUp.methodOnchain" }] : []),
+    { method: "ecash", label: "topUp.methodEcash" },
+  ];
+}
+
 interface TopUpOverlayProps {
   /** Known minimum top-up in subunits. Zero means no exact minimum is known. */
   deficit: number;
@@ -161,7 +176,8 @@ interface TopUpOverlayProps {
 /**
  * Self-contained Lightning top-up flow mirroring
  * `useDepositWithdrawState.onCreateInvoice` but scoped to the trade context:
- * user picks an amount (prefilled with the deficit plus a unit-aware buffer),
+ * user picks an amount (prefilled with the deficit plus a unit-aware buffer,
+ * and at least a small default),
  * sees a bolt11, and the overlay tears itself down once proofs are stored.
  */
 export function TopUpOverlay({
@@ -179,13 +195,12 @@ export function TopUpOverlay({
   const activeMintUrl = useWalletStore((s) => s.activeMintUrl);
   const baseAsset = normalizeMarketBaseAsset(baseAssetInput);
   const proofUnit = proofUnitInput ?? defaultCollateralUnit(baseAsset);
-  const prefill =
+  const prefill = Math.max(
     deficit > 0
-      ? wholeSatSubunits(
-          Math.max(deficit + topUpBuffer(baseAsset, deficit, proofUnit), 1),
-          proofUnit,
-        )
-      : 0;
+      ? wholeSatSubunits(deficit + topUpBuffer(baseAsset, deficit, proofUnit), proofUnit)
+      : 0,
+    inputAmountToSubunits(DEFAULT_TOP_UP_SATS, baseAsset, proofUnit),
+  );
   const inputStep = displayInputStep(baseAsset);
   const showFeeSummary = feeSubunits !== undefined && balanceSubunits !== undefined;
 
@@ -206,6 +221,16 @@ export function TopUpOverlay({
   const amountMsat = topUpAmountMsat(amount, proofUnit);
   const walletMnemonic = useWalletStore((s) => s.mnemonic);
   const walletReady = useMemo(() => paymentWalletReady(), [walletMnemonic]);
+  const onchain = useOnchainDeposit({
+    mintUrl: activeMintUrl && walletReady ? activeMintUrl : null,
+    onMinted: () => onSuccess(),
+  });
+  const methods = topUpMethods(onchain !== null);
+  const selectMethod = (next: TopUpMethod) => {
+    setMethod(next);
+    setError(null);
+    onchain?.onMethodChange(next === "onchain" ? "onchain" : "lightning");
+  };
   const depositLimit = useMintPaymentAmountLimit({
     mintUrl: activeMintUrl && walletReady ? activeMintUrl : null,
     direction: "deposit",
@@ -495,8 +520,13 @@ export function TopUpOverlay({
               className="relative mx-4 max-h-[calc(100vh-2rem)] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-700 dark:bg-slate-800"
             >
               <div className="flex items-center justify-between mb-4">
-                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                <h2 className="flex items-center gap-2 text-lg font-bold text-slate-900 dark:text-white">
                   {t("topUp.title")}
+                  <HelpTip
+                    label={t("topUp.helpLabel")}
+                    content={t("topUp.help")}
+                    testId="top-up-help"
+                  />
                 </h2>
                 <button
                   data-testid="top-up-close"
@@ -507,12 +537,6 @@ export function TopUpOverlay({
                   <X className="w-5 h-5" />
                 </button>
               </div>
-
-              {deficit <= 0 && (
-                <p className="text-sm text-slate-500 dark:text-slate-400 mb-4">
-                  {t("topUp.chooseAmount")}
-                </p>
-              )}
 
               {showFeeSummary && (
                 <dl className="mb-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 p-3 text-sm">
@@ -541,32 +565,28 @@ export function TopUpOverlay({
                 </dl>
               )}
 
-              <div className="mb-4 grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1 dark:bg-slate-900">
-                <button
-                  type="button"
-                  data-testid="top-up-method-lightning"
-                  onClick={() => {
-                    setMethod("lightning");
-                    setError(null);
-                  }}
-                  className={`rounded-lg px-3 py-2 text-sm font-semibold transition-colors ${method === "lightning" ? "bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white" : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"}`}
-                >
-                  {t("topUp.methodLightning")}
-                </button>
-                <button
-                  type="button"
-                  data-testid="top-up-method-ecash"
-                  onClick={() => {
-                    setMethod("ecash");
-                    setError(null);
-                  }}
-                  className={`rounded-lg px-3 py-2 text-sm font-semibold transition-colors ${method === "ecash" ? "bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white" : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"}`}
-                >
-                  {t("topUp.methodEcash")}
-                </button>
+              <div className="mb-4 flex gap-2 rounded-xl bg-slate-100 p-1 dark:bg-slate-900">
+                {methods.map(({ method: option, label }) => (
+                  <button
+                    key={option}
+                    type="button"
+                    data-testid={`top-up-method-${option}`}
+                    aria-pressed={method === option}
+                    onClick={() => selectMethod(option)}
+                    className={`flex-1 rounded-lg px-2 py-2 text-sm font-semibold transition-colors ${method === option ? "bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white" : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"}`}
+                  >
+                    {t(label)}
+                  </button>
+                ))}
               </div>
 
-              {method === "lightning" ? (
+              {method === "onchain" && onchain !== null && (
+                <div className="-mx-6 -mb-6 rounded-b-2xl bg-slate-900 pb-6">
+                  <DepositOnchain onchain={onchain} />
+                </div>
+              )}
+
+              {method === "lightning" && (
                 <>
                   <label
                     className="block text-xs text-slate-400 dark:text-slate-500 mb-1"
@@ -611,7 +631,8 @@ export function TopUpOverlay({
                     </div>
                   )}
                 </>
-              ) : (
+              )}
+              {method === "ecash" && (
                 <>
                   <label
                     className="block text-xs text-slate-400 dark:text-slate-500 mb-1"
@@ -638,7 +659,7 @@ export function TopUpOverlay({
               )}
               {error && <div className="mt-3 text-xs text-red-500 dark:text-red-400">{error}</div>}
 
-              {method === "lightning" ? (
+              {method === "lightning" && (
                 <button
                   data-testid="top-up-continue"
                   onClick={startInvoice}
@@ -647,7 +668,8 @@ export function TopUpOverlay({
                 >
                   {loading ? t("topUp.requesting") : t("common.continue")}
                 </button>
-              ) : (
+              )}
+              {method === "ecash" && (
                 <button
                   data-testid="top-up-ecash-submit"
                   onClick={submitEcashToken}

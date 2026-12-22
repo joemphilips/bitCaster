@@ -116,6 +116,10 @@ export function ShellRoutes({
       s.signerConnectionStatus === "connecting" ||
       (!nostrIdentityRestored && s.nostrSignerMode !== "none"),
   );
+  // The account stays in this browser until logout, also without its signer.
+  const paired = useWalletStore((s) => !!s.pairedPubkey);
+  const hasSeed = useWalletStore((s) => !!s.mnemonic);
+  const hasSigner = useSettingsStore((s) => s.nostrSignerMode !== "none");
   const { requestLogout, confirmation: logoutConfirmation } = useNostrLogout();
   const { openLogin } = useLoginDialogStore.getState();
   const totalBalance = useWalletHeaderBalance(
@@ -148,6 +152,8 @@ export function ShellRoutes({
       navigationItems={navigationItems}
       user={user}
       isLoggedIn={isLoggedIn}
+      hasAccount={hasSeed || hasSigner}
+      loginLabel={paired ? t("login.reconnect") : undefined}
       searchQuery={searchQuery}
       onNavigate={(href) => navigate(href)}
       onLogin={openLogin}

@@ -123,9 +123,9 @@ describe("browser deterministic outgoing Cashu preparation", () => {
 
   it.each([
     ["en", "smaller-amount", "Use a smaller amount."],
-    ["en", "combine-proofs", "First combine them"],
+    ["en", "combine-proofs", "Withdraw part of your balance as ecash"],
     ["ja", "smaller-amount", "金額を小さくしてください"],
-    ["ja", "combine-proofs", "プルーフをまとめてから"],
+    ["ja", "combine-proofs", "残高の一部をecashとして出金し"],
   ] as const)(
     "localizes a refusal (%s, %s) and reserves nothing",
     async (language, advice, text) => {

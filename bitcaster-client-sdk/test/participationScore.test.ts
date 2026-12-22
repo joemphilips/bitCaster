@@ -8,17 +8,12 @@ import {
   bindParticipationScoreTopUp,
   ParticipationScoreConsentChangedError,
   SETTLEMENT_CAPABILITY_V2_TARIFF_DIVISOR,
-  payableParticipationScore,
   planExactParticipationScoreTopUp,
   planParticipationScoreTopUp,
-  planParticipationScoreTopUpFromWallet,
 } from '../src/participationScore.ts'
 
 test('planParticipationScoreTopUp disables payment when Score is off', () => {
   assert.deepEqual(planParticipationScoreTopUp({ enabled: false, balance: -10 }, 7), {
-    kind: 'disabled',
-  })
-  assert.deepEqual(planParticipationScoreTopUp({ enabled: false, balance: -10 }, 7, 0), {
     kind: 'disabled',
   })
 })
@@ -28,68 +23,30 @@ test('planParticipationScoreTopUp accepts an existing sufficient balance', () =>
     kind: 'sufficient',
     requiredScore: 2,
   })
-  assert.deepEqual(planParticipationScoreTopUp({ enabled: true, balance: 2 }, 2, 0), {
-    kind: 'sufficient',
-    requiredScore: 2,
-  })
 })
 
-test('orders target 100 Score in two-Score steps and always cover the shortfall', () => {
-  for (const [spare, balance, tariff, purchase] of [
-    [0, 0, 2, 2],
-    [7, 0, 2, 2],
-    [8, 1, 2, 2],
-    [15, 1, 2, 2],
-    [16, 0, 2, 4],
-    [199, 0, 2, 48],
-    [200, 0, 2, 50],
-    [399, 0, 2, 98],
-    [400, 0, 2, 100],
-    [401, 0, 2, 100],
-    [10_000, 0, 2, 100],
-    [10_000, 1, 3, 99],
-    [10_000, -1, 3, 101],
-    [16, -2, 14, 16],
-    [7, 2, 3, 1],
-    [undefined, -2, 14, 16],
+test('one purchase fills the balance to 20 Score and always covers the shortfall', () => {
+  for (const [balance, tariff, purchase] of [
+    [0, 2, 20],
+    [1, 3, 19],
+    [-1, 3, 21],
+    [2, 3, 18],
+    [0, 20, 20],
+    [0, 25, 25],
+    [-10, 14, 30],
   ] as const) {
-    const plan = planParticipationScoreTopUp({ enabled: true, balance }, tariff, spare)
+    const plan = planParticipationScoreTopUp({ enabled: true, balance }, tariff)
     assert.equal(plan.kind, 'needs-top-up')
-    assert.equal(plan.topUpScore, purchase, `spare=${spare}, balance=${balance}, tariff=${tariff}`)
+    assert.equal(plan.topUpScore, purchase, `balance=${balance}, tariff=${tariff}`)
   }
-  for (const balance of [2, 99, 100]) {
-    assert.equal(planParticipationScoreTopUp({ enabled: true, balance }, 2, 400).kind, 'sufficient')
-  }
-})
-
-test('payable Score deducts the proof fee before rounding and tolerates missing keysets', () => {
-  const proofs = [{ amount: 8_001 }, { amount: 8_000 }]
-  assert.equal(
-    payableParticipationScore(proofs, () => 1),
-    16,
-  )
-  assert.equal(
-    payableParticipationScore(proofs, () => 2),
-    15,
-  )
-  assert.equal(
-    payableParticipationScore(proofs, () => 17_000),
-    0,
-  )
-  assert.equal(
-    payableParticipationScore(proofs, () => {
-      throw new Error('keyset')
-    }),
-    undefined,
-  )
 })
 
 test('a reviewed purchase caps the new plan and requires consent for a larger shortfall', () => {
-  const plan = planParticipationScoreTopUp({ enabled: true, balance: 0 }, 3, 200)
+  const plan = planParticipationScoreTopUp({ enabled: true, balance: 0 }, 3)
   assert.equal(plan.kind, 'needs-top-up')
   for (const [reviewed, expected] of [
-    [100, 50],
-    [50, 50],
+    [100, 20],
+    [20, 20],
     [4, 4],
     [3, 3],
     [undefined, 3],
@@ -104,53 +61,10 @@ test('a reviewed purchase caps the new plan and requires consent for a larger sh
   }
 })
 
-test('planParticipationScoreTopUp rejects an invalid payable Score', () => {
-  for (const availableScore of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
-    assert.throws(
-      () => planParticipationScoreTopUp({ enabled: true, balance: 0 }, 1, availableScore),
-      /payable Score is invalid/,
-    )
-  }
-})
-
-test('planParticipationScoreTopUpFromWallet reads the wallet only for a shortfall', async () => {
-  let reads = 0
-  const readAvailableScore = async () => {
-    reads += 1
-    return 20
-  }
-  assert.deepEqual(
-    await planParticipationScoreTopUpFromWallet(
-      { enabled: false, balance: -10 },
-      7,
-      readAvailableScore,
-    ),
-    { kind: 'disabled' },
-  )
-  assert.deepEqual(
-    await planParticipationScoreTopUpFromWallet(
-      { enabled: true, balance: 2 },
-      2,
-      readAvailableScore,
-    ),
-    { kind: 'sufficient', requiredScore: 2 },
-  )
-  assert.equal(reads, 0)
-  assert.deepEqual(
-    await planParticipationScoreTopUpFromWallet(
-      { enabled: true, balance: 1 },
-      4,
-      readAvailableScore,
-    ),
-    { kind: 'needs-top-up', requiredScore: 4, deficitScore: 3, topUpScore: 4 },
-  )
-  assert.equal(reads, 1)
-})
-
 test('planExactParticipationScoreTopUp buys only the shortfall, bounded by the maximum', () => {
-  // A buffered plan with this much spare would buy 97.
-  const buffered = planParticipationScoreTopUp({ enabled: true, balance: 3 }, 10, 10_000)
-  assert.equal(buffered.kind === 'needs-top-up' ? buffered.topUpScore : null, 97)
+  // An order plan would buy 17.
+  const order = planParticipationScoreTopUp({ enabled: true, balance: 3 }, 10)
+  assert.equal(order.kind === 'needs-top-up' ? order.topUpScore : null, 17)
   assert.deepEqual(planExactParticipationScoreTopUp({ enabled: true, balance: 3 }, 10, 7), {
     kind: 'needs-top-up',
     requiredScore: 10,

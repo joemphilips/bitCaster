@@ -22,8 +22,12 @@ export interface AppShellProps {
     pubkey?: string | null;
     balance?: number | null;
   };
-  /** A Nostr signer is connected. The account item offers log out, not log in. */
+  /** A Nostr signer is connected. The account item offers no log in. */
   isLoggedIn: boolean;
+  /** This browser holds a seed or a signer. The menu offers log out, also without a signer. */
+  hasAccount?: boolean;
+  /** The log in item of an account that lost its signer. */
+  loginLabel?: string;
   onNavigate?: (href: string) => void;
   onLogin?: () => void;
   /** Receives the control that opened the menu, so focus can return to it after a dialog. */
@@ -38,6 +42,8 @@ export function AppShell({
   navigationItems,
   user,
   isLoggedIn,
+  hasAccount = isLoggedIn,
+  loginLabel,
   onNavigate,
   onLogin,
   onLogout,
@@ -111,6 +117,8 @@ export function AppShell({
               <UserMenu
                 user={user}
                 isLoggedIn={isLoggedIn}
+                hasAccount={hasAccount}
+                loginLabel={loginLabel}
                 onLogin={onLogin}
                 onLogout={onLogout}
                 onNavigate={onNavigate}
@@ -352,16 +360,28 @@ export function AppShell({
               <ExternalLink className="w-4 h-4 ml-auto" aria-hidden="true" />
             </a>
 
-            <button
-              onClick={() => {
-                setMobileUserMenuOpen(false);
-                if (isLoggedIn) onLogout?.(mobileUserTabRef.current);
-                else onLogin?.();
-              }}
-              className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3"
-            >
-              {isLoggedIn ? t("nav.logout") : t("nav.login")}
-            </button>
+            {!isLoggedIn && (
+              <button
+                onClick={() => {
+                  setMobileUserMenuOpen(false);
+                  onLogin?.();
+                }}
+                className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3"
+              >
+                {loginLabel ?? t("nav.login")}
+              </button>
+            )}
+            {(isLoggedIn || hasAccount) && (
+              <button
+                onClick={() => {
+                  setMobileUserMenuOpen(false);
+                  onLogout?.(mobileUserTabRef.current);
+                }}
+                className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3"
+              >
+                {t("nav.logout")}
+              </button>
+            )}
           </div>
         </div>
       )}

@@ -38,10 +38,10 @@ describe("walletOperationErrorMessage", () => {
   it("points a second token of the same mint to Show token and Reclaim", () => {
     const error = new WalletUserError("wallet.previousTokenPending");
     expect(walletOperationErrorMessage(error, en)).toBe(
-      "An earlier token from this mint is not redeemed yet. Select Show token or Reclaim before you send another token.",
+      "An earlier token is not redeemed yet. Show or reclaim it before you send another.",
     );
     expect(walletOperationErrorMessage(error, ja)).toBe(
-      "このミントの以前のトークンはまだ受け取られていません。新しいトークンを送る前に、「トークンを表示」または「回収する」を選択してください。",
+      "以前のトークンがまだ受け取られていません。表示または回収してから、新しいトークンを送ってください。",
     );
   });
 

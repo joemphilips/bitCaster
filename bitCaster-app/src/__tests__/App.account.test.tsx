@@ -174,7 +174,7 @@ function openMenu(layout: Layout) {
   fireEvent.click(menuControl(layout));
 }
 
-function clickAccountItem(layout: Layout, name: "Log in" | "Log out") {
+function clickAccountItem(layout: Layout, name: "Log in" | "Reconnect" | "Log out") {
   openMenu(layout);
   fireEvent.click(screen.getByRole("button", { name }));
 }
@@ -237,10 +237,6 @@ async function loggedOut() {
   await act(() => until(useWalletStore, (state) => state.removed));
 }
 
-function finishPendingOrders() {
-  act(() => usePendingTradesStore.setState({ byOrderId: {} }));
-}
-
 let locks: ReturnType<typeof installTestLockManager>;
 
 beforeEach(async () => {
@@ -276,8 +272,8 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
   it.each(incompleteAccounts)("opens %s from the header", async (label, device) => {
     await setDevice(device);
     renderShell();
-    clickAccountItem(layout, "Log in");
-    expect(screen.getByText(label)).toBeVisible();
+    clickAccountItem(layout, label === "Reconnect" ? label : "Log in");
+    expect(within(screen.getByRole("dialog")).getByText(label)).toBeVisible();
   });
 
   it("logs in through the login dialog and logs out again", async () => {
@@ -401,7 +397,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
   });
 
   it.each(BACKED_UP_IDENTITIES)(
-    "blocks logout of %s while an order is in progress",
+    "warns about an order in progress, then logs out %s",
     async (_name, make) => {
       await setAccount(make());
       addPendingOrder();
@@ -411,27 +407,27 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
 
       expect(screen.getByText("Checking logout…")).toHaveAttribute("role", "status");
       expect(screen.getByText("Checking logout…").parentElement).toHaveClass("dark:bg-slate-800");
-      await waitFor(() =>
-        expect(useToastStore.getState().toasts[0]?.message).toBe(i18n.t("auth.unfinished")),
-      );
+      const confirm = await screen.findByRole("button", { name: i18n.t("auth.logoutAnyway") });
+      expect(screen.getByText(i18n.t("auth.pendingWork"))).toBeVisible();
       expect(useSettingsStore.getState().nostrSignerMode).not.toBe("none");
       expect(Object.keys(usePendingTradesStore.getState().byOrderId)).toEqual(["order-1"]);
+      fireEvent.click(confirm);
+      await act(() => until(useWalletStore, (state) => state.removed));
+      expectIdentity(LOGGED_OUT);
     },
   );
 
-  it("still warns about the missing backup after the order finishes", async () => {
+  it("shows the order and the missing backup in one dialog", async () => {
     const identity = unbackedLocalKey();
     await setAccount(identity);
     addPendingOrder();
     renderShell();
     clickAccountItem(layout, "Log out");
-    await waitFor(() =>
-      expect(useToastStore.getState().toasts[0]?.message).toBe(i18n.t("auth.unfinished")),
-    );
-    finishPendingOrders();
-    clickAccountItem(layout, "Log out");
-    const nextDialog = await screen.findByRole("dialog", { name: DIALOG });
-    expect(within(nextDialog).queryByRole("button", { name: "Log out" })).toBeNull();
+    const dialog = await screen.findByRole("dialog", { name: DIALOG });
+    expect(dialog).toHaveTextContent(i18n.t("auth.pendingWork"));
+    expect(
+      within(dialog).getByRole("button", { name: i18n.t("auth.dangerousLogout") }),
+    ).toBeEnabled();
     expectIdentity(identity);
   });
 });
@@ -445,18 +441,19 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account state", (l
   };
 
   it.each([
-    ["disconnected", "Log in", "Log out"],
-    ["connecting", "Log out", "Log in"],
-    ["connected", "Log out", "Log in"],
-  ] as const)("follows a %s signer, as Settings does", async (status, shown, hidden) => {
+    ["disconnected", true],
+    ["connecting", false],
+    ["connected", false],
+  ] as const)("always offers logout with a %s signer", async (status, reconnect) => {
     await setAccount(extensionSigner);
     useSettingsStore.setState({ signerConnectionStatus: status });
     renderShell();
 
     openMenu(layout);
 
-    expect(screen.getByRole("button", { name: shown })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: hidden })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Log out" })).toBeInTheDocument();
+    expect(screen.queryAllByRole("button", { name: "Reconnect" })).toHaveLength(reconnect ? 1 : 0);
+    expect(screen.queryByRole("button", { name: "Log in" })).not.toBeInTheDocument();
   });
 
   it("opens the login dialog for a stored identity that did not reconnect", async () => {
@@ -465,7 +462,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account state", (l
     useSettingsStore.setState({ signerConnectionStatus: "disconnected" });
     renderShell();
 
-    clickAccountItem(layout, "Log in");
+    clickAccountItem(layout, "Reconnect");
 
     expect(screen.getByRole("dialog", { name: "Reconnect" })).toBeInTheDocument();
     expectIdentity(extensionSigner);
@@ -524,12 +521,13 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s startup restore", 
     nsecSecret: nip19.nsecEncode(generateSecretKey()),
   };
 
-  function expectAccountItem(name: "Log in" | "Log out") {
+  function expectAccountItem(name: "Reconnect" | "Log out") {
     openMenu(layout);
-    expect(screen.getByRole("button", { name })).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: name === "Log in" ? "Log out" : "Log in" }),
-    ).not.toBeInTheDocument();
+    // The account stays in this browser, so log out always shows.
+    expect(screen.getByRole("button", { name: "Log out" })).toBeInTheDocument();
+    expect(screen.queryAllByRole("button", { name: "Reconnect" })).toHaveLength(
+      name === "Reconnect" ? 1 : 0,
+    );
     // Close the menu again without an account action.
     if (layout === "desktop") fireEvent.click(menuControl(layout));
     else fireEvent.click(screen.getByRole("button", { name: "Settings" }));
@@ -549,10 +547,12 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s startup restore", 
   it("shows log in during the restore when no identity is stored", () => {
     startRestore(LOGGED_OUT);
 
-    expectAccountItem("Log in");
+    openMenu(layout);
+    expect(screen.getByRole("button", { name: "Log in" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Log out|Reconnect/ })).toBeNull();
   });
 
-  it("keeps log out until a failed restore completes, then shows log in", async () => {
+  it("offers Reconnect only after a failed restore completes", async () => {
     await setDevice({ nsec: storedKey.nsecSecret });
     const view = startRestore(storedKey);
     expectAccountItem("Log out");
@@ -563,7 +563,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s startup restore", 
     expectAccountItem("Log out");
 
     view.rerender(shell(true));
-    expectAccountItem("Log in");
+    expectAccountItem("Reconnect");
   });
 
   it("follows the status after the completion signal comes first", async () => {
@@ -576,7 +576,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s startup restore", 
     setStatus("connected");
     expectAccountItem("Log out");
     setStatus("disconnected");
-    expectAccountItem("Log in");
+    expectAccountItem("Reconnect");
   });
 });
 
@@ -815,8 +815,8 @@ describe("ShellRoutes account item in Japanese", () => {
     fireEvent.click(screen.getByRole("button", { name: /ユーザー$/ }));
     fireEvent.click(screen.getByRole("button", { name: "ログアウト" }));
 
-    await waitFor(() =>
-      expect(useToastStore.getState().toasts[0]?.message).toBe(i18n.t("auth.unfinished")),
-    );
+    expect(
+      await screen.findByText("処理中の注文や入出金の資金を失うおそれがあります。"),
+    ).toBeVisible();
   });
 });

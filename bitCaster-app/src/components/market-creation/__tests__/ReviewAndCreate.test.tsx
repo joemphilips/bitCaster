@@ -196,10 +196,10 @@ describe("ReviewAndCreate", () => {
         />
       </MemoryRouter>,
     );
-    expect(screen.getByRole("alert")).toHaveTextContent(/remove tags/);
+    expect(screen.getByRole("alert")).toHaveTextContent(/description, and tags are too long/);
     expect(screen.getByRole("button", { name: "Create Market" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Create Market" })).toHaveAccessibleDescription(
-      /combined data/,
+      /tags are too long/,
     );
   });
 

@@ -561,7 +561,7 @@ describe("Portfolio", () => {
         expect(notice).not.toHaveTextContent(/last successful/);
         if (error) expect(notice).not.toHaveTextContent("Loading…");
         else expect(notice).toHaveTextContent("Loading…");
-        expect(notice).not.toHaveTextContent("only the wallet data in this browser");
+        expect(notice).not.toHaveTextContent("only this browser's wallet");
         if (error) expect(notice).toHaveTextContent("Portfolio monitoring is unavailable.");
       },
     );
@@ -588,10 +588,8 @@ describe("Portfolio", () => {
       const notice = screen
         .getAllByRole("status")
         .find((element) => element.textContent?.includes("Log in with Nostr to see"));
-      expect(notice).toHaveTextContent(
-        "Log in with Nostr to see the value of your positions and the value chart. Until then, this page shows only the wallet data in this browser.",
-      );
-      expect(screen.queryByText(/could not get the value/)).not.toBeInTheDocument();
+      expect(notice).toHaveTextContent("Log in with Nostr to see the value of your positions.");
+      expect(screen.queryByText(/Could not load the value/)).not.toBeInTheDocument();
       // The profile button is the one login action on the page.
       expect(within(notice!).queryByRole("button")).not.toBeInTheDocument();
       await userEvent.click(screen.getByRole("button", { name: "Log in with Nostr" }));
@@ -605,9 +603,9 @@ describe("Portfolio", () => {
       renderPortfolio({ monitoring: { ...currentMonitoring, error: "unavailable" } });
       const notice = screen
         .getAllByRole("status")
-        .find((element) => element.textContent?.includes("could not get"));
+        .find((element) => element.textContent?.includes("Could not load"));
       expect(notice).toHaveTextContent(
-        "The app could not get the value of your positions from the server. This page shows only the wallet data in this browser.",
+        "Could not load the value of your positions. This page shows only this browser's wallet.",
       );
       expect(screen.queryByRole("button", { name: "Log in" })).not.toBeInTheDocument();
       expect(screen.queryByText(/Log in with Nostr to see/)).not.toBeInTheDocument();

@@ -378,16 +378,15 @@ describe("SettingsPage local Nostr-key backup", () => {
     },
   );
 
-  it("keeps a local key without a backup while an order is in progress", async () => {
+  it("keeps a local key without a backup until the user accepts the risks", async () => {
     const mnemonic = bip39.generate().join(" ");
     const secret = await setUnbackedLocalKey(mnemonic);
     addPendingOrder(mnemonic);
     await renderSettingsPage();
 
     fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
-    await waitFor(() =>
-      expect(useToastStore.getState().toasts[0]?.message).toBe(i18n.t("auth.unfinished")),
-    );
+    expect(await screen.findByText(i18n.t("auth.pendingWork"))).toBeVisible();
+    expect(screen.getByRole("button", { name: i18n.t("auth.dangerousLogout") })).toBeEnabled();
     expect(useSettingsStore.getState().nsecSecret === secret).toBe(true);
   });
 
@@ -423,9 +422,9 @@ describe("SettingsPage local Nostr-key backup", () => {
       fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
 
       if (orderInProgress) {
-        await waitFor(() =>
-          expect(useToastStore.getState().toasts[0]?.message).toBe(i18n.t("auth.unfinished")),
-        );
+        expect(
+          await screen.findByRole("button", { name: i18n.t("auth.logoutAnyway") }),
+        ).toBeEnabled();
         expect(useSettingsStore.getState().nostrSignerMode).toBe(mode);
         view.unmount();
         continue;

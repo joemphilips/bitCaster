@@ -101,7 +101,7 @@
     "clipboardDenied": "The browser blocked clipboard access. Paste into the field instead.",
     "withdrawalBalanceInsufficient": "The balance on this mint is too low for this amount.",
     "withdrawalRecoveryUnavailable": "Wallet recovery for this mint is not finished. Try again later.",
-    "previousTokenPending": "An earlier token from this mint is not redeemed yet. Select Show token or Reclaim before you send another token.",
+    "previousTokenPending": "An earlier token is not redeemed yet. Show or reclaim it before you send another.",
     "previousSendUnfinished": "An earlier send from this mint did not finish. Try again later. Your funds stay reserved for that send.",
     "mintUnavailable": "The mint did not respond. Try again.",
     "mintRefused": "The mint refused this operation.",
@@ -143,8 +143,8 @@
       "seed": "Your seed phrase has no backup.",
       "both": "Your Nostr key and seed phrase have no backup."
     },
-    "unfinished": "Finish or recover orders and payments. Wait for deposit addresses to expire.",
-    "index": "Cannot verify the wallet backup. Try again later.",
+    "pendingWork": "You could lose the funds in unfinished orders and payments.",
+    "logoutAnyway": "Log out anyway",
     "partial": "A browser restore can miss funds. Use {{command}}."
   },
   "login": {
@@ -156,10 +156,11 @@
     "bound": "This identity stays with this wallet until logout.",
     "replace": "I understand this phrase will replace the unused seed on this device.",
     "reconnect": "Reconnect",
+    "useAnother": "Log out and use another account",
     "recovery": "Account recovery required",
     "unavailable": "Cannot open the wallet database.",
     "interrupted": "Could not finish logging out.",
-    "unknown": "Some logout checks could not be completed. You could lose funds or access to this account.",
+    "unknown": "Some checks failed. You could lose funds or this account.",
     "methods": {
       "phrase": "Restore with recovery phrase",
       "nostr": "Continue with Nostr",
@@ -168,7 +169,7 @@
     "nostr": {
       "title": "Log in with Nostr",
       "extension": "Log in with browser extension",
-      "extensionHelpTip": "With a browser extension, you can trade and chat, but you cannot create markets yet. Market creation needs a Nostr private key in this browser, because that key signs the market result.",
+      "extensionHelpTip": "You can trade and chat with a browser extension. To create markets, this browser needs your Nostr private key.",
       "extensionHelpTipLabel": "About extension login",
       "extensionMissing": "No browser extension found.",
       "extensionHelp": "Which extensions can I use?",
@@ -408,7 +409,7 @@
       "unavailable": "Earlier trade recovery details are unavailable. Current wallet checks apply to each new trade.",
       "wallet-updating": "Updating your wallet…"
     },
-    "previewSubsidyMayHelp": "Additional condition funding may help. It is non-refundable and cannot guarantee this order will fill. Review funding on the Liquidity tab.",
+    "previewSubsidyMayHelp": "Adding liquidity may help. It is non-refundable. See the Liquidity tab.",
     "previewRetryAfter_one": "Try again in {{count}} second.",
     "previewRetryAfter_other": "Try again in {{count}} seconds.",
     "previewRetry": "Retry preview",
@@ -496,12 +497,10 @@
     "priceUnavailable": "Price unavailable",
     "loadMoreTrades": "Load more trades",
     "newProbability": "New probability",
-    "newProbabilityEstimate": "Estimated final execution price for the selected outcome.",
     "payoutIfYouWin": "Payout if you win",
-    "redemptionFeeNotice": "Face value, not net profit. Redemption fees can apply.",
     "fees": "Fees",
     "conditionalShares": "conditional shares",
-    "attemptFeeNotice": "Reviewed fees for this attempt. These amounts do not show which fees were paid. Mint fees can apply even when no trade completes."
+    "attemptFeeNotice": "Mint fees can apply even without a trade."
   },
   "comment": {
     "title": "Top traders' comments",
@@ -578,8 +577,8 @@
     "loadingMoreAssets": "Loading…",
     "assetPageUnavailable": "More portfolio assets are unavailable. Current rows are shown.",
     "dismissAssetPageError": "Dismiss asset page error",
-    "monitoringUnavailable": "The app could not get the value of your positions from the server. This page shows only the wallet data in this browser.",
-    "monitoringLoginRequired": "Log in with Nostr to see the value of your positions and the value chart. Until then, this page shows only the wallet data in this browser.",
+    "monitoringUnavailable": "Could not load the value of your positions. This page shows only this browser's wallet.",
+    "monitoringLoginRequired": "Log in with Nostr to see the value of your positions.",
     "dismissMonitoringError": "Dismiss portfolio monitoring error",
     "myMarkets": "My Markets ({{count}})",
     "joined": "Joined {{date}}",
@@ -590,9 +589,9 @@
     "claimInProgress": "Claiming your payout. Keep this page open until the result is confirmed.",
     "removalInProgress": "Removing the token. It stays in your wallet until removal is confirmed.",
     "retainedUnverified": "{{amount}} msat of conditional tokens retained. The outcome is unverified. These tokens cannot be claimed, sold, or removed.",
-    "claimPending": "The claim is not finished. Any completed payout is in your wallet. You can retry Claim to recover the remaining payment.",
+    "claimPending": "The claim is not finished. Claim again to receive the rest.",
     "unverifiedOracleOutcome": "The mint reports this outcome, but we have not verified evidence from the intended oracle.",
-    "claimFailed": "The claim did not finish. Any payout already committed is in your wallet. Follow the error details before trying again.",
+    "claimFailed": "The claim did not finish. Any completed payout is in your wallet.",
     "claimFailureProfileOwnership": "The active wallet or its tokens changed. Check the wallet and reload the page.",
     "claimFailureCounterReadiness": "Wallet counter recovery for this keyset is incomplete. Recover the wallet before starting another claim.",
     "claimFailureKeysetAuthority": "The selected mint keyset could not be verified. Try again when the mint is available.",
@@ -761,7 +760,7 @@
     "notificationsFailed": "Could not turn on notifications.",
     "tradeNotes": "Post super chats to Nostr",
     "profileIndexer": "Profile indexer",
-    "profileIndexerDesc": "Profile pages show follower counts and the first activity date from the Primal indexer, and your profile also comes from an index relay.",
+    "profileIndexerDesc": "Loads follower counts, first activity dates, and your profile from Primal and an index relay.",
     "profileIndexerHelp": "What the indexer sees",
     "profileIndexerHelpUrl": "https://bitcasterdoc.com/user-guide/core-concepts/resolution/#check-the-oracle-profile",
     "pageLoading": "Loading Settings…",
@@ -797,8 +796,8 @@
     "profileEditCancel": "Cancel",
     "profileEditDismiss": "Dismiss profile message",
     "profileEditSaved": "Profile saved.",
-    "profileEditNotAcknowledged": "No relay acknowledged acceptance. Delivery may be uncertain. Your draft is kept. Check the relay results and retry.",
-    "profileEditRetentionFailed": "The profile was accepted by a relay, but this browser could not retain it. Your draft is kept. Check browser storage before editing again.",
+    "profileEditNotAcknowledged": "No relay confirmed the update. Your draft is kept. Try again.",
+    "profileEditRetentionFailed": "The profile was published, but this browser could not save it. Your draft is kept.",
     "profileEditSelectionChanged": "The signer or relay selection changed. Your draft was not applied to the new selection.",
     "profileEditCancelled": "Profile editing was cancelled. Your draft is kept.",
     "profileEditCancelledPublished": "Editing was cancelled after publication started. A relay accepted the event, and it is retained for its original identity.",
@@ -836,7 +835,7 @@
   },
   "deposit": {
     "tooManyProofsAmount": "This payment needs too many of your proofs. Nothing was sent. Use a smaller amount.",
-    "tooManyProofsFixed": "This payment needs too many of your proofs. Nothing was sent. First combine them: withdraw a part of your balance as ecash and receive it in this wallet. Then try again.",
+    "tooManyProofsFixed": "This payment needs too many proofs. Nothing was sent. Withdraw part of your balance as ecash, receive it in this wallet, then try again.",
     "title": "Deposit",
     "acknowledgeTokenHandoff": "I saved or sent the token",
     "ecash": "Ecash",
@@ -860,10 +859,10 @@
     "paymentFailed": "Payment failed",
     "requote": "Re-quote",
     "ecashTokenReady": "Ecash token ready",
-    "ecashTokenReadyHint": "Share this token with the recipient. It is a bearer Cashu token and may be redeemed in any Cashu wallet.",
+    "ecashTokenReadyHint": "Share this token with the recipient. Anyone who has it can redeem it.",
     "reclaim": "Reclaim",
     "reclaimPrepared": "The reclaim is ready. Select Reclaim to execute the exact operation.",
-    "reclaimFeeDisclosure": "Reclaim returns {{returnedAmount}} sat. The receive fee is {{receiveFee}} sat. Select Reclaim to continue.",
+    "reclaimFeeDisclosure": "You get back {{returnedAmount}} sat. The fee is {{receiveFee}} sat.",
     "reclaimOriginalHidden": "Some token proofs were spent. The original token will not be shown again.",
     "reclaimSpent": "This Ecash token was spent and cannot be reclaimed.",
     "reclaimUncertain": "The mint did not confirm reclaim authority. The token remains retained.",
@@ -992,7 +991,7 @@
     "emptyLoading": "Loading your markets…",
     "emptyTitle": "You have not created a market yet",
     "analyticsTitle": "Analytics coming soon",
-    "analyticsDesc": "Volume charts, per-market breakdowns, and fee tracking will arrive in a future release. Check back after you've created a few markets to see aggregated trends.",
+    "analyticsDesc": "Volume and fee charts will arrive in a future release.",
     "analyticsBadge": "In progress",
     "winningOutcomeLabel": "Winning outcome",
     "closeMarket": "Close market",
@@ -1005,7 +1004,7 @@
     "creationRetainedTitle": "Finish your saved market creation",
     "creationRetainedDescription": "This creation is saved. Registration is not yet confirmed.",
     "creationMintConfirmed": "Mint registration is confirmed. Finish engine registration for this same market.",
-    "creationResumeDescription": "Use the original wallet, identity, mint, and engine. Your original announcement and thumbnail are saved. You do not need to select the file again.",
+    "creationResumeDescription": "Your announcement and thumbnail are saved. Continue with the same account and mint.",
     "resumeCreation": "Resume saved creation",
     "discardCreation": "Discard saved creation",
     "creationOtherCreator": "This creation belongs to Nostr ID {{npub}}. Switch to that ID to resume it.",
@@ -1015,7 +1014,7 @@
     "creationAnnouncementRelayUnavailable": "No Nostr relay accepted the oracle announcement. Resume this saved creation later. Do not start another payment.",
     "creationResumeUnavailable": "The saved creation is unavailable for this wallet or identity. Restore the original wallet and configuration, then resume.",
     "creationStorageUnavailable": "Browser draft storage is unavailable. Enable browser storage, then reload before creating or resuming a market.",
-    "creationPaymentPending": "The original registration payment is still being reconciled. Resume this same creation when the mint is available.",
+    "creationPaymentPending": "The registration payment is still processing. Resume this creation later.",
     "dismissCreationError": "Dismiss error",
     "getStarted": "Get Started",
     "yesNo": "Yes / No",
@@ -1038,10 +1037,10 @@
     "descriptionInvalidUnicode": "Remove or re-enter incomplete characters in the description.",
     "tagsInvalidUnicode": "Remove tags containing incomplete characters.",
     "removeCategory": "Remove tag {{category}}",
-    "oracleCapacityExceeded": "This market and its relay settings leave too little room to back up the final result. Shorten the title or description, or reduce the relay URLs in Settings, then try again.",
+    "oracleCapacityExceeded": "This market is too large to back up its result. Shorten the title or description, or remove relays in Settings.",
     "titleTooLong": "Use at most {{maxCharacters}} characters and {{maxBytes}} UTF-8 bytes for the title.",
     "descriptionTooLong": "Use at most {{maxCharacters}} characters and {{maxBytes}} UTF-8 bytes for the description.",
-    "tagsTooLarge": "Shorten the title or description, or remove tags. Their combined data must fit within {{maxBytes}} UTF-8 bytes.",
+    "tagsTooLarge": "The title, description, and tags are too long. Use at most {{maxBytes}} bytes in total.",
     "endTimeTooLate": "Choose an end time on or before {{maxDate}}.",
     "categories": "Tags",
     "endTime": "End Time",
@@ -1172,7 +1171,7 @@
     "retryEcashDeposit": "Retry ecash deposit",
     "statusPollError": "Status poll failed",
     "imageRetentionMissing": "The selected image is missing from this browser. Select it again or remove it before continuing.",
-    "imageRetentionFailed": "The image could not be saved in this browser. Enable browser storage and select the image again, or remove it before continuing.",
+    "imageRetentionFailed": "This browser could not save the image. Select it again, or remove it.",
     "imageRetentionInvalid": "Choose a valid JPEG, PNG, or WebP image, up to 5 MiB.",
     "imageNotAdded": "Image not added. Choose a valid JPEG, PNG, or WebP image, up to 5 MiB.",
     "creationImageMismatch": "The registered market image does not match this saved creation. Keep this creation and its browser data. Do not pay again or create a replacement. Automatic image repair is not available."
@@ -1405,7 +1404,6 @@
   "topUp": {
     "title": "Top Up Wallet",
     "minimumError": "Amount must be at least {{amount}} to cover the trade.",
-    "chooseAmount": "Choose an amount to add. After the funds arrive, review the updated trade cost before confirming. The required amount depends on wallet fees.",
     "scoreMinimumError": "Amount must be at least {{amount}} to cover the first-trade fee.",
     "registrationFee": "Registration fee",
     "yourBalance": "Your balance",
@@ -1414,6 +1412,9 @@
     "amountSats": "Amount (sats)",
     "requesting": "Requesting invoice…",
     "methodLightning": "Lightning",
+    "methodOnchain": "On-chain",
+    "help": "This payment mints new ecash in sats. Your own wallet (seed phrase) in this browser manages it.",
+    "helpLabel": "About this payment",
     "methodEcash": "Ecash paste",
     "ecash": {
       "label": "Cashu ecash token",
@@ -1464,7 +1465,7 @@
   "participationScore": {
     "name": "First-trade fee",
     "helpLabel": "About the first-trade fee",
-    "help": "An anti-spam fee. You usually pay it only on your first trade. Larger wallets prepay for about 50 trades. Small wallets use up to a quarter of spare sats unless this trade needs more. See the <docs>technical documentation</docs>."
+    "help": "An anti-spam fee. You usually pay it only on your first trade. See the <docs>technical docs</docs>."
   },
   "sort": {
     "label": "Sort markets",
@@ -1521,6 +1522,6 @@
     "removeConfirm": "Remove this mint from your wallet?",
     "removeBlockedBalance": "This mint holds {{amount}}. Withdraw it before you remove the mint.",
     "removeBlockedPositions": "This mint holds your positions. Cash out or sell them before you remove the mint.",
-    "removeBlockedTransfer": "This mint has a transfer that is not finished. Wait for it, or reclaim the Ecash token, before you remove the mint."
+    "removeBlockedTransfer": "This mint has an unfinished transfer. Wait for it, or reclaim the Ecash token first."
   }
 }

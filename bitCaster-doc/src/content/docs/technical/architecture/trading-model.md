@@ -248,22 +248,15 @@ receives the payment. If the bounded wait ends, the payment remains available
 for recovery. A pending delivery does not prove that the payment failed.
 
 For an order with tariff `T` and Score balance `B`, buy nothing if Score is
-disabled or `B >= T`. Otherwise the shortfall is `D = T - B`. Set aside the
-order funds. Sum the remaining regular proof candidates in msat. Subtract
-their input fee and round down to whole sats to get `A`.
-Buy `max(D, min(100 - B, 2 * floor(A / 8)))` Score. The target is 100 Score,
-enough for about 50 trades at 2 Score each. The purchase uses up to a quarter
-of the spare sats in steps of 2 Score, unless the shortfall is larger.
-Buy only the shortfall if the fee is unknown. The daemon also buys only the
-shortfall while it prepares another order.
+disabled or `B >= T`. Otherwise buy `max(T - B, 20 - B)` Score. One purchase
+fills the balance to 20 Score, enough for about 10 orders at 2 Score each.
+If the wallet cannot pay the purchase, the app asks for a top-up.
 
 The app limits the purchase to the confirmed first-trade fee. If the preview
-cannot read Score, this limit is zero. The app can buy less. If the shortfall
-exceeds the limit, the app requests confirmation again before payment.
+cannot read Score, this limit is zero. If the shortfall `T - B` exceeds the
+limit, the app requests confirmation again before payment.
 Without a reviewed amount, the app buys only the shortfall.
 A delivery that has started keeps its ID and amount.
-If the wallet can no longer pay for the extra Score before the transfer starts, the app retries once.
-It requests only the shortfall with a new delivery ID.
 Score is non-refundable and cannot be withdrawn.
 
 A market chat send needs a Score balance at or above the chat minimum. It

@@ -33,7 +33,7 @@ describe("ToastContainer", () => {
   });
 
   it.each(["warning", "error"] as const)("keeps the full %s above mobile navigation", (type) => {
-    const message = i18n.t(type === "warning" ? "userProfile.clock" : "auth.unfinished");
+    const message = i18n.t(type === "warning" ? "userProfile.clock" : "auth.secretsChanged");
     addToast({ id: "refusal", type, message });
     render(<ToastContainer />);
     act(() => void vi.advanceTimersByTime(10_000));
