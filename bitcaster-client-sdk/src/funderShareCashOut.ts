@@ -6,6 +6,7 @@ import {
   verifyDLEQProof,
   type MintKeys,
   type Proof,
+  type SerializedBlindedMessage,
 } from '@cashu/cashu-ts'
 import { hexToBytes } from '@noble/hashes/utils.js'
 import { requireValidCashuProofs } from './cashuProofAdmission.ts'
@@ -88,7 +89,12 @@ export interface FunderShareCashOutInput {
   readonly accountSubject: string
   readonly amountMsat: number
   readonly store: FunderShareStore
-  readonly mint: NonNullable<RedeemWallet['mint']> & { readonly mintUrl: string }
+  readonly mint: NonNullable<RedeemWallet['mint']> & {
+    readonly mintUrl: string
+    restore(payload: { outputs: SerializedBlindedMessage[] }): Promise<{
+      outputs: readonly Pick<SerializedBlindedMessage, 'B_'>[]
+    }>
+  }
   /** Bound to accountSubject. Report uncertain transport failures as EngineFetchError. */
   readonly engine: Pick<BitcasterEngineClient, 'requestFunderSharePayment'>
 }
@@ -201,6 +207,9 @@ export async function cashOutFunderShare(
           continue
         case 'funder-share-not-final':
         case 'funder-share-nothing-payable':
+          // This answer is wrong when the mint paid a plan, for example after a
+          // change of the engine. A plan closes only when the mint denies it.
+          if ((await signedPlan(mint, plans)) !== false) return 'pending'
           await store.close(scope, plans, { state: 'not-payable' })
           return 'not-payable'
         default:
@@ -219,6 +228,23 @@ export async function cashOutFunderShare(
     )
     await store.close(scope, plans, completion)
     return completion.state
+  }
+}
+
+/** The mint signs all outputs of one swap or none. Null means that the mint gave no answer. */
+async function signedPlan(
+  mint: FunderShareCashOutInput['mint'],
+  plans: readonly DurableFunderShareOperation[],
+): Promise<boolean | null> {
+  const messages = plans.map(({ preview }) =>
+    preview.plan.outputs.map((output) => OutputData.deserialize(output).blindedMessage),
+  )
+  try {
+    const { outputs } = await mint.restore({ outputs: messages.flat() })
+    const signed = new Set(outputs.map(({ B_ }) => B_))
+    return messages.some((plan) => plan.every(({ B_ }) => signed.has(B_)))
+  } catch {
+    return null
   }
 }
 

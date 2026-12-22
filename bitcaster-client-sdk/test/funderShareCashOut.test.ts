@@ -119,7 +119,11 @@ function fixture(...answers: string[]) {
     mintUrl,
     getKeySets: async () => ({ keysets: keysets() }),
     getKeys: async (id?: string) => ({ keysets: keysets().filter((k) => k.id === id) }),
+    restore: async ({ outputs }: { outputs: { B_: string }[] }) => ({
+      outputs: outputs.filter(({ B_ }) => signed.has(B_)),
+    }),
   }
+  const signed = new Set<string>()
   let paid: Output[] | undefined
   const engine = new BitcasterEngineClient({
     baseUrl: 'https://engine.example',
@@ -132,6 +136,7 @@ function fixture(...answers: string[]) {
       const answer = answers.shift() ?? 'paid'
       if (answer === 'lost') {
         paid = sent
+        for (const { B_ } of sent) signed.add(B_)
         throw new EngineFetchError('lost 200')
       }
       if (answer === 'pending') return new Response(null, { status: 202 })
@@ -180,6 +185,7 @@ function fixture(...answers: string[]) {
     requests,
     imported,
     mint,
+    signed,
     get winner() {
       return winner
     },
@@ -379,6 +385,37 @@ for (const answer of ['foreign', 'not-final', 'nothing-payable']) {
   test(answer + ' closes without credit', async () => {
     const f = fixture('fresh', answer)
     assert.equal(await f.run(), answer === 'foreign' ? 'paid-elsewhere' : 'not-payable')
+    assert.equal(f.plans.length, 0)
+    assert.equal(f.imported.length, 0)
+  })
+}
+
+for (const answer of ['not-final', 'nothing-payable']) {
+  test(answer + ' keeps a plan that the mint signed, and a later answer pays it', async () => {
+    const f = fixture('lost', answer, 'paid')
+    assert.equal(await f.run(), 'pending')
+    assert.equal(await f.run(), 'pending')
+    assert.equal(f.plans.length, 1)
+    assert.equal(await f.run(), 'paid')
+    assert.equal(f.imported.length, 2)
+  })
+
+  test(answer + ' keeps an older signed plan and an unknown mint state', async () => {
+    const f = fixture('fresh', 'pending', answer, answer, answer)
+    assert.equal(await f.run(), 'pending')
+    for (const { B_ } of f.requests[0]) f.signed.add(B_)
+    assert.equal(await f.run(), 'pending')
+    f.signed.clear()
+    const { restore } = f.mint
+    f.mint.restore = async () => {
+      throw new Error('mint offline')
+    }
+    assert.equal(await f.run(), 'pending')
+    assert.equal(f.plans.length, 2)
+    // One signed output is not a swap: another use of the seed signed it.
+    f.mint.restore = restore
+    f.signed.add(f.requests[0][0].B_)
+    assert.equal(await f.run(), 'not-payable')
     assert.equal(f.plans.length, 0)
     assert.equal(f.imported.length, 0)
   })
