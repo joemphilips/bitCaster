@@ -882,7 +882,7 @@ describe("PortfolioPage position action dialogs", () => {
       cashOutPending: false,
     };
     const startCashOut = () =>
-      userEvent.click(screen.getByRole("button", { name: "Cash out Funded market" }));
+      userEvent.click(screen.getByRole("button", { name: "Cash out Funded market (Liquidity)" }));
 
     beforeEach(() => {
       mockPositions = [];
@@ -929,7 +929,7 @@ describe("PortfolioPage position action dialogs", () => {
         expect(actionDialog()).not.toHaveTextContent("private protocol material");
       }
       expect(screen.queryByTestId("claim-celebration")).not.toBeInTheDocument();
-      const button = screen.queryByRole("button", { name: "Cash out Funded market" });
+      const button = screen.queryByRole("button", { name: "Cash out Funded market (Liquidity)" });
       if (outcome === "paid-elsewhere") expect(button).not.toBeInTheDocument();
       else expect(button).toBeEnabled();
     });

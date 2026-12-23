@@ -282,7 +282,10 @@ export function PositionRow({
               aria-label={
                 marketLoading
                   ? undefined
-                  : t("portfolio.claimAria", { title: position.marketTitle })
+                  : t(badge === undefined ? "portfolio.claimAria" : "portfolio.claimBadgeAria", {
+                      title: position.marketTitle,
+                      badge,
+                    })
               }
               className="shrink-0 px-3 py-1.5 text-xs font-medium rounded-lg bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 hover:bg-amber-200 dark:hover:bg-amber-800/40 transition-colors"
             >

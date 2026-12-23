@@ -109,7 +109,7 @@ describe("PositionsList funder shares", () => {
   it("sends the share to its own action and opens its market", async () => {
     const handlers = renderList({ funderShares: [share("a"), share("b")] });
 
-    await userEvent.click(screen.getByRole("button", { name: "Cash out Market b" }));
+    await userEvent.click(screen.getByRole("button", { name: "Cash out Market b (Liquidity)" }));
     expect(handlers.onCashOutFunderShare.mock.calls).toEqual([["funder-share:b"]]);
     expect(handlers.onViewMarket).not.toHaveBeenCalled();
 
@@ -117,6 +117,19 @@ describe("PositionsList funder shares", () => {
     expect(handlers.onViewMarket.mock.calls).toEqual([["a"]]);
     expect(handlers.onViewPosition).not.toHaveBeenCalled();
     expect(handlers.onClaimPayout).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["en", ["Cash out Market a (Liquidity)", "Cash out Market a"]],
+    ["ja", ["Market a（流動性提供）を換金する", "Market a を換金する"]],
+  ])("names the two cash-outs of one market differently in %s", (language, names) => {
+    const won = { ...position("a", "closed"), marketTitle: "Market a", isWinner: true };
+    renderList({ positions: [{ ...won, isLoser: false }], funderShares: [share("a")] }, language);
+    expect(
+      screen
+        .getAllByRole("button", { name: /Cash out|換金する/ })
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual(names);
   });
 
   it("gives a growing share no action", () => {
@@ -128,7 +141,9 @@ describe("PositionsList funder shares", () => {
     renderList({ funderShares: [share("a", { cashOutPending: true })] });
     const row = rowOf("Market a");
     expect(within(row).getByRole("status")).toHaveTextContent("The claim is not finished.");
-    expect(within(row).getByRole("button", { name: "Cash out Market a" })).toBeEnabled();
+    expect(
+      within(row).getByRole("button", { name: "Cash out Market a (Liquidity)" }),
+    ).toBeEnabled();
   });
 
   it("counts shares in both tabs, first when the user can act and last when not", () => {

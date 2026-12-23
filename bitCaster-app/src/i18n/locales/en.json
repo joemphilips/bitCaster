@@ -548,6 +548,7 @@
     "won": "Won",
     "lost": "Lost",
     "claimAria": "Cash out {{title}}",
+    "claimBadgeAria": "Cash out {{title}} ({{badge}})",
     "sellAria": "Sell {{title}}",
     "noActivity": "No activity yet",
     "noFunds": "No funds",

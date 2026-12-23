@@ -111,7 +111,11 @@ async function openPortfolio(lang: "en" | "ja", width: number) {
     accruing,
     tab,
     cashOut: screen.getByRole("button", {
-      name: i18n.t("portfolio.claimAria", { title: payable }),
+      name: i18n.t("portfolio.claimBadgeAria", {
+        title: payable,
+        badge: i18n.t("portfolio.funderShare"),
+      }),
+      exact: true,
     }),
     async capture(name: string) {
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);

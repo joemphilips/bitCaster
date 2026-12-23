@@ -544,6 +544,7 @@
     "won": "当たり",
     "lost": "ハズレ",
     "claimAria": "{{title}} を換金する",
+    "claimBadgeAria": "{{title}}（{{badge}}）を換金する",
     "sellAria": "{{title}} を売却",
     "noActivity": "アクティビティはありません",
     "noFunds": "資産はありません",
