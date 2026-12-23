@@ -1687,7 +1687,17 @@ function registerWalletCommand(program: Command): void {
       )
     })
 
-  const chain = wallet.command('onchain').description('Deposit or withdraw Bitcoin.')
+  const chain = wallet
+    .command('onchain')
+    .description('Deposit or withdraw Bitcoin.')
+    .addHelpText(
+      'after',
+      '\nTo deposit:\n' +
+        '  1. bitcaster-cli wallet onchain deposit --amount 20000\n' +
+        '  2. Send the amount to the printed address. Pay the network fee on top.\n' +
+        '  3. bitcaster-cli wallet onchain show <quoteRecordId>\n' +
+        '  4. The daemon adds the ecash to the wallet after the confirmations that the mint requires.',
+    )
   chain
     .command('withdraw')
     .description('Withdraw Bitcoin. Check a pending payment with wallet pay status <operationId>.')
@@ -1749,7 +1759,8 @@ function registerWalletCommand(program: Command): void {
     })
   chain
     .command('deposit')
-    .requiredOption('--amount <sat>')
+    .description('Get a Bitcoin address for a deposit. Save the printed quoteId.')
+    .requiredOption('--amount <sat>', 'Whole sats that you plan to send')
     .allowExcessArguments(false)
     .action(async ({ amount }) => {
       const params = { amountSat: parseSafeIntegerOption('amount')(amount) }
@@ -1759,7 +1770,8 @@ function registerWalletCommand(program: Command): void {
     })
   chain
     .command('recover')
-    .requiredOption('--quote <id>')
+    .description('Claim the ecash of a paid deposit, also when this wallet has no record of it.')
+    .requiredOption('--quote <id>', 'The quoteId from the deposit output')
     .option(
       '--counter-start <n>',
       'First of 1000 quote keys to scan (default 0)',
@@ -1773,7 +1785,11 @@ function registerWalletCommand(program: Command): void {
       await printDaemonResult(callDaemon({ method, params }))
     })
   chain
-    .command('show <quoteRecordId>')
+    .command('show')
+    .description(
+      'Show a deposit and the payments that the mint sees. The status stays unpaid until the payment has enough confirmations.',
+    )
+    .argument('<quoteRecordId>', 'The quoteRecordId from the deposit output')
     .allowExcessArguments(false)
     .action(async (quoteRecordId) => {
       const response = await callDaemon<{ quoteId: string }>({

@@ -69,7 +69,7 @@ const READ_ONLY_COMMANDS = [
   'wallet positions',
 ]
 
-test('every CLI command declares its dry-run mode', async () => {
+test('every CLI command has help and declares its dry-run mode', async () => {
   const { stdout } = await execFileAsync(
     process.execPath,
     ['--experimental-strip-types', '--import', TREE_PRELOAD, MAIN],
@@ -79,7 +79,15 @@ test('every CLI command declares its dry-run mode', async () => {
     path: string
     hasAction: boolean
     mode: string | null
+    described: boolean
+    bareOptions: string[]
   }>
+  assert.deepEqual(
+    commands
+      .filter((command) => !command.described || command.bareOptions.length)
+      .map((command) => command.path),
+    [],
+  )
   const actionable = commands.filter((command) => command.hasAction)
   assert.ok(actionable.length > 90, 'the walk must reach the registered command tree')
   assert.deepEqual(
