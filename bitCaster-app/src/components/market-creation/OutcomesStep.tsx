@@ -69,14 +69,14 @@ export function OutcomesStep({
 
     return (
       <div className="w-full max-w-xl">
-        <h2 className="text-xl sm:text-2xl font-bold text-white mb-8">
+        <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-8">
           {t("marketCreation.numericRange")}
         </h2>
 
         <div className="space-y-5 mb-8">
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-slate-300 mb-2">
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
                 {t("marketCreation.lowBound")}
               </label>
               <input
@@ -88,7 +88,7 @@ export function OutcomesStep({
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-slate-300 mb-2">
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
                 {t("marketCreation.highBound")}
               </label>
               <input
@@ -102,7 +102,7 @@ export function OutcomesStep({
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-300 mb-2">
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
               {t("marketCreation.unit")}
             </label>
             <input
@@ -115,7 +115,7 @@ export function OutcomesStep({
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-300 mb-2">
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
               {t("marketCreation.precision")}
             </label>
             <input
@@ -151,7 +151,7 @@ export function OutcomesStep({
 
     return (
       <div className="w-full max-w-xl">
-        <h2 className="text-xl sm:text-2xl font-bold text-white mb-8">
+        <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-8">
           {t("marketCreation.marketOutcomes")}
         </h2>
 
@@ -212,7 +212,7 @@ export function OutcomesStep({
 
   return (
     <div className="w-full max-w-xl">
-      <h2 className="text-xl sm:text-2xl font-bold text-white mb-8">
+      <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-8">
         {t("marketCreation.defineOutcomes")}
       </h2>
 

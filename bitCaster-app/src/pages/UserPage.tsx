@@ -28,6 +28,10 @@ import {
   type NostrProfilePageSnapshot,
 } from "@bitcaster/client-sdk/nostrProfilePage";
 import type { NostrProfileIndexerStats } from "@bitcaster/client-sdk/primalProfileIndexer";
+import {
+  externalIdentityProofUrl,
+  type ExternalIdentityClaim,
+} from "@bitcaster/client-sdk/nostrExternalIdentity";
 import { CopyNpubButton } from "@/components/shared/CopyNpubButton";
 import { copyNpub } from "@/lib/copyNpub";
 import { usePublicCommentProfiles } from "@/lib/usePublicCommentProfiles";
@@ -37,7 +41,9 @@ import { useConnectedSignerPubkey } from "@/hooks/useConnectedSignerPubkey";
 import { assertNever } from "@/lib/enumDiscipline";
 import { getMarketThumbnail, getMarkets } from "@/lib/markets";
 import { MARKET_RESOLUTION_LABEL_KEYS, marketResolutionState } from "@/lib/marketResolution";
+import { externalAccountName } from "@/lib/browserExternalIdentity";
 import {
+  checkExternalIdentity,
   loadNip05Verification,
   loadProfileIndexerStats,
   loadProfilePage,
@@ -50,6 +56,7 @@ import type { Market } from "@/types/market";
 import type { NostrProfileEditorPatch } from "@bitcaster/client-sdk/nostrProfile";
 import { ownProfileImageUrl, useOwnAvatarLoading } from "@/lib/ownProfileImageUrl";
 import { getNostrSignerRevision, subscribeToNostrSignerRevision } from "@/lib/nostrSignerRevision";
+import { LinkedAccounts, type LinkedAccountsProps } from "@/components/settings/LinkedAccounts";
 import { NostrProfilePanel } from "@/components/settings/NostrProfilePanel";
 import { refreshNostrProfile } from "@/lib/identityOps";
 
@@ -139,7 +146,7 @@ async function saveBrowserNostrProfileEdit(patch: NostrProfileEditorPatch, signa
   return adapter.saveBrowserNostrProfileEdit(patch, signal);
 }
 
-function OwnProfile() {
+function OwnProfile(links: LinkedAccountsProps) {
   const signerRevision = useSyncExternalStore(
     subscribeToNostrSignerRevision,
     getNostrSignerRevision,
@@ -147,9 +154,8 @@ function OwnProfile() {
   const profile = useSettingsStore((s) => s.nostrProfile);
   const status = useSettingsStore((s) => s.nostrProfileFetchStatus);
   return (
-    <div className="mt-4">
+    <div key={signerRevision} className="mt-4">
       <NostrProfilePanel
-        key={signerRevision}
         profile={profile}
         status={status}
         retry={refreshNostrProfile}
@@ -157,6 +163,7 @@ function OwnProfile() {
         load={loadBrowserNostrProfileEdit}
         save={saveBrowserNostrProfileEdit}
       />
+      <LinkedAccounts {...links} />
     </div>
   );
 }
@@ -184,6 +191,13 @@ function ProfileHeader({
   const avatar = useSettingsStore((s) =>
     s.nostrProfile?.pubkey === pubkey ? s.nostrProfile.avatar : null,
   );
+  // The accounts stay during a new read of the page, so a visit checks each link once.
+  const [linked, setLinked] = useState<{
+    read: NostrProfilePageSnapshot | null;
+    claims: readonly ExternalIdentityClaim[];
+  }>({ read: null, claims: [] });
+  if (page.status === "ready" && page.value !== linked.read)
+    setLinked({ read: page.value, claims: page.value.externalIdentities });
   const ownPicture = own && ownProfileImageUrl(avatar);
   const [failedPicture, setFailedPicture] = useState<string>();
   const title = profile?.displayName || formatShortNpub(npub);
@@ -242,6 +256,9 @@ function ProfileHeader({
           </p>
         )}
         {profile?.nip05 && <Nip05Address address={profile.nip05} pubkey={pubkey} />}
+        {linked.claims.map((claim) => (
+          <LinkedAccount key={externalIdentityProofUrl(claim)} claim={claim} pubkey={pubkey} />
+        ))}
         {profile?.displayName && (
           <div className="mt-1 flex items-center gap-1 text-slate-500 dark:text-slate-400">
             <span className="font-mono text-xs" title={npub}>
@@ -257,7 +274,13 @@ function ProfileHeader({
           indexer={indexer}
         />
         <ProfileReadState page={page} />
-        {own && <OwnProfile />}
+        {own && (
+          <OwnProfile
+            pubkey={pubkey}
+            claims={linked.claims}
+            onChange={(claims) => setLinked((previous) => ({ ...previous, claims }))}
+          />
+        )}
         {page.status === "loading" && (
           <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">
             {t("userProfile.loading")}
@@ -278,6 +301,23 @@ function Nip05Address({ address, pubkey }: { address: string; pubkey: string }) 
     <p className="mt-1 flex min-w-0 items-center gap-1 text-sm text-slate-600 dark:text-slate-300">
       <BadgeCheck aria-hidden="true" className="h-4 w-4 shrink-0 text-blue-500" />
       <span className="truncate">{address.startsWith("_@") ? address.slice(2) : address}</span>
+    </p>
+  );
+}
+
+/** Show the account only after its post names this key, as for the NIP-05 address. */
+function LinkedAccount({ claim, pubkey }: { claim: ExternalIdentityClaim; pubkey: string }) {
+  const url = externalIdentityProofUrl(claim)!;
+  const checked = useAbortableLoad(`${pubkey} ${url}`, (signal) =>
+    checkExternalIdentity(claim, pubkey, signal),
+  );
+  if (checked.status !== "ready" || !checked.value) return null;
+  return (
+    <p className="mt-1 flex min-w-0 items-center gap-1 text-sm text-slate-600 dark:text-slate-300">
+      <BadgeCheck aria-hidden="true" className="h-4 w-4 shrink-0 text-blue-500" />
+      <a href={url} target="_blank" rel="noopener noreferrer" className="truncate hover:underline">
+        {externalAccountName(claim)}
+      </a>
     </p>
   );
 }

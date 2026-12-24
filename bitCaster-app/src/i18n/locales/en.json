@@ -638,6 +638,35 @@
     "exactPriceRatio": "Exact execution price: {{numerator}}/{{denominator}} sats/share",
     "otherOutcomes": "All outcomes except {{outcomeId}}"
   },
+  "linkAccount": {
+    "title": "Link an account",
+    "action": "Link X or GitHub",
+    "post": {
+      "twitter": "1. Post this text on X",
+      "github": "1. Save this text as a public gist"
+    },
+    "open": "Open {{platform}}",
+    "paste": {
+      "twitter": "2. Paste the link to the post",
+      "github": "2. Paste the link to the gist"
+    },
+    "invalidLink": {
+      "twitter": "This is not a link to a post on X.",
+      "github": "This is not a link to a gist."
+    },
+    "notFound": "We could not find the text there. Check the link and try again.",
+    "relayWarning": "Some relays did not answer. If you have linked accounts on another relay, linking replaces them.",
+    "submit": "Link",
+    "submitAnyway": "Link anyway",
+    "linked": "Account linked.",
+    "remove": "Unlink {{account}}",
+    "removeFailed": "Could not unlink the account. Try again."
+  },
+  "dateTimePicker": {
+    "title": "Pick date and time",
+    "time": "Time",
+    "apply": "Apply"
+  },
   "userProfile": {
     "invalidKey": "This Nostr ID is invalid.",
     "loading": "Loading profile…",

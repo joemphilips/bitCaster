@@ -6,6 +6,11 @@ import {
   readPrimalProfileStats,
   type NostrProfileIndexerStats,
 } from "@bitcaster/client-sdk/primalProfileIndexer";
+import {
+  verifyExternalIdentity,
+  type ExternalIdentityClaim,
+} from "@bitcaster/client-sdk/nostrExternalIdentity";
+import { npubEncode } from "nostr-tools/nip19";
 import { verifyNip05Address } from "@bitcaster/client-sdk/nip05Verification";
 import { queryBrowserProfileRelayFilters } from "./browserProfileRelay";
 import { effectiveRelayUrls } from "./relayDefaults";
@@ -48,9 +53,38 @@ export function loadProfileIndexerStats(
   return enabled ? readPrimalProfileStats(pubkey, { signal }) : Promise.resolve(null);
 }
 
+const passedChecks = new Set<string>();
+
 /**
- * True only when the reads show that the key has no note. One note on a relay
- * or in the indexer is enough for false. The read rejects when no relay answers.
+ * Ask the platform if the post names this key. Null means that the platform
+ * gave no answer. A pass stays for the life of the tab, because GitHub permits
+ * 60 requests in an hour. A failure does not, so the person can correct the post.
+ */
+export async function checkExternalIdentity(
+  claim: ExternalIdentityClaim,
+  pubkey: string,
+  signal: AbortSignal,
+): Promise<boolean | null> {
+  const key = JSON.stringify([claim.platform, claim.identity, claim.proof, pubkey]);
+  if (passedChecks.has(key)) return true;
+  let answered = false;
+  const passed = await verifyExternalIdentity(claim, npubEncode(pubkey), {
+    signal,
+    fetch: async (...request) => {
+      const response = await fetch(...request);
+      answered = response.ok || response.status === 404;
+      return response;
+    },
+  });
+  if (passed) passedChecks.add(key);
+  return passed || (answered ? false : null);
+}
+
+/**
+ * True only when the reads show that the key has no note and no linked account
+ * that passes its check. One note on a relay or in the indexer is enough for
+ * false, and so is a link that cannot be checked. The read rejects when no
+ * relay answers.
  *
  * An answer without a note is weak evidence, because some relays keep only
  * profiles. So the indexer must also count no note. It is asked only when no
@@ -75,9 +109,16 @@ export async function loadAccountWithoutNotes(
     Math.floor(Date.now() / 1000),
   );
   if (page.notes.length > 0) return false;
-  if (!indexerEnabled || !import.meta.env.PROD) return unanswered === 0;
-  const stats = await loadProfileIndexerStats(pubkey, true, signal);
-  return stats?.noteCount === 0 && stats.replyCount === 0;
+  if (!indexerEnabled || !import.meta.env.PROD) {
+    if (unanswered > 0) return false;
+  } else {
+    const stats = await loadProfileIndexerStats(pubkey, true, signal);
+    if (stats?.noteCount !== 0 || stats.replyCount !== 0) return false;
+  }
+  const checks = await Promise.all(
+    page.externalIdentities.map((claim) => checkExternalIdentity(claim, pubkey, signal)),
+  );
+  return checks.every((passed) => passed === false);
 }
 
 /** The address domain sees the visitor's IP address, as an image host does. */

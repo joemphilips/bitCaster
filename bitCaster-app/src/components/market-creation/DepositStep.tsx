@@ -401,7 +401,7 @@ export function DepositStep({
         <div className="mb-5 inline-flex h-12 w-12 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-300">
           <Check className="h-5 w-5" strokeWidth={1.75} />
         </div>
-        <h2 className="text-xl sm:text-2xl font-bold text-white mb-6">
+        <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-6">
           {t("marketCreation.marketCreatedTitle")}
         </h2>
         <button
@@ -422,7 +422,10 @@ export function DepositStep({
         <div className="mx-auto mb-6 flex h-20 w-20 items-center justify-center rounded-full bg-emerald-500/20">
           <Check className="h-10 w-10 text-emerald-400" />
         </div>
-        <h2 className="mb-2 text-xl font-bold text-white sm:text-2xl" aria-live="polite">
+        <h2
+          className="mb-2 text-xl font-bold text-slate-900 dark:text-white sm:text-2xl"
+          aria-live="polite"
+        >
           {t("marketCreation.ammFundingComplete")}
         </h2>
         <p className="mt-4 text-sm text-slate-400">
@@ -450,7 +453,7 @@ export function DepositStep({
 
   return (
     <div className="w-full max-w-2xl">
-      <h2 className="text-xl sm:text-2xl font-bold text-white mb-5">
+      <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-5">
         {t("marketCreation.ammFundingTitle")}
       </h2>
 
@@ -515,7 +518,7 @@ export function DepositStep({
             className={`mb-4 rounded-lg border p-3 text-sm ${
               error && deliveryProgress === "pending"
                 ? "border-slate-700 bg-slate-800 text-slate-300"
-                : "border-emerald-400/30 bg-emerald-500/10 text-emerald-100"
+                : "border-emerald-400/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-100"
             }`}
           >
             {deliveryProgress === "credited"
@@ -552,7 +555,7 @@ export function DepositStep({
             data-testid="skip-amm-funding"
             type="button"
             onClick={continueToMarket}
-            className="w-full rounded-lg border border-slate-700 px-4 py-3 font-medium text-slate-200 transition-colors hover:border-slate-500 hover:bg-slate-800 sm:flex-1"
+            className="w-full rounded-lg border border-slate-300 px-4 py-3 font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:border-slate-500 dark:hover:bg-slate-800 sm:flex-1"
           >
             {t("marketCreation.skipFunding")}
           </button>
@@ -560,7 +563,7 @@ export function DepositStep({
       </div>
 
       {error && (
-        <div className="mt-3 rounded-lg border border-red-400/30 bg-red-500/10 p-3 text-sm text-red-100">
+        <div className="mt-3 rounded-lg border border-red-400/30 bg-red-500/10 p-3 text-sm text-red-800 dark:text-red-100">
           <p role="alert" data-testid="amm-funding-error">
             {error}
           </p>

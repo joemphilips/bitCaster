@@ -713,6 +713,113 @@ describe("UserPage", () => {
     expect(screen.queryByText("alice@alice.example")).not.toBeInTheDocument();
   });
 
+  describe("linked accounts", () => {
+    let proofs = 0;
+    // A pass stays for the life of the module, so each test needs its own proof.
+    const link = (account: string) => [
+      "i",
+      `github:${account}`,
+      (++proofs).toString(16).padStart(32, "e"),
+    ];
+    const gist = (login: string) => {
+      const [user, created_at] = [{ login }, "2026-12-01T00:00:00Z"];
+      const content = `Verifying that I control the following Nostr public key: ${npub}`;
+      const history = [{ user, committed_at: created_at }];
+      const files = { proof: { truncated: false, content } };
+      return Response.json({ owner: user, created_at, fork_of: null, history, files });
+    };
+    function answer(posts: Record<string, () => Promise<Response>>) {
+      const fetchPost = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+        const post = posts[String(input).split("/").at(-1)!];
+        return post ? post() : new Response(null, { status: 404 });
+      });
+      vi.stubGlobal("fetch", fetchPost);
+      const asked = () =>
+        fetchPost.mock.calls.filter(([url]) => String(url).startsWith("https://api.github.com/"));
+      return { asked };
+    }
+    const serveLinks = (...tags: string[][]) =>
+      serve(relays[0]!, [profileEvent({ name: "alice" }), sign(10011, "", 60, tags)]);
+    const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+    it("shows only an account that passes its check, and asks for a pass once in a tab", async () => {
+      const [good, bad] = [link("alice"), link("mallory")];
+      const { asked } = answer({ [good[2]!]: async () => gist("alice") });
+      serveLinks(good, bad);
+      const visit = renderPage();
+      const account = await screen.findByRole("link", { name: "GitHub: alice" });
+      expect(account).toHaveAttribute("href", `https://gist.github.com/alice/${good[2]}`);
+      expect(account).toHaveAttribute("target", "_blank");
+      expect(account).toHaveAttribute("rel", "noopener noreferrer");
+      await settle();
+      expect(screen.queryByText(/mallory/)).toBeNull();
+      expect(asked()).toHaveLength(2);
+      // Another read of the page keeps the accounts and asks nobody again.
+      act(() =>
+        useSettingsStore.setState({
+          relays: [{ url: relays[0]!, connectionStatus: "disconnected" }],
+        }),
+      );
+      await settle();
+      expect(account).toBeVisible();
+      expect(asked()).toHaveLength(2);
+      visit.unmount();
+
+      renderPage();
+      expect(await screen.findByRole("link", { name: "GitHub: alice" })).toBeVisible();
+      await settle();
+      expect(asked().map(([url]) => String(url).split("/").at(-1))).toEqual([
+        good[2],
+        bad[2],
+        bad[2],
+      ]);
+    });
+
+    it("does not show the account on the page of another key that copies the link", async () => {
+      const post = link("alice");
+      const { asked } = answer({ [post[2]!]: async () => gist("alice") });
+      serveLinks(post);
+      const visit = renderPage();
+      expect(await screen.findByRole("link", { name: "GitHub: alice" })).toBeVisible();
+      visit.unmount();
+
+      const copier = new Uint8Array(32).fill(10);
+      const list = { kind: 10011, content: "", created_at: 60, tags: [post] };
+      serve(relays[0]!, [finalizeEvent(list, copier)]);
+      renderPage(`/user/${nip19.npubEncode(getPublicKey(copier))}`);
+      await waitFor(() => expect(asked()).toHaveLength(2));
+      await settle();
+      expect(screen.queryByRole("link", { name: "GitHub: alice" })).toBeNull();
+    });
+
+    it("stops an unfinished check when the visitor leaves", async () => {
+      const slow = link("alice");
+      const { asked } = answer({ [slow[2]!]: () => new Promise(() => {}) });
+      serveLinks(slow);
+      const visit = renderPage();
+      await waitFor(() => expect(asked()).toHaveLength(1));
+      expect(screen.queryByRole("link", { name: "GitHub: alice" })).toBeNull();
+      const { signal } = asked()[0]![1]!;
+      expect(signal!.aborted).toBe(false);
+      visit.unmount();
+      expect(signal!.aborted).toBe(true);
+    });
+
+    it("lists the own accounts, also one that does not pass, below the profile editor", async () => {
+      const bad = link("alice");
+      answer({});
+      serveLinks(bad);
+      logIn("09".repeat(32), pubkey);
+      renderPage();
+      expect(await screen.findByRole("button", { name: "Unlink GitHub: alice" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "Link an account" })).toBeVisible();
+      await settle();
+      expect(screen.queryByRole("link", { name: "GitHub: alice" })).toBeNull();
+      act(() => useSettingsStore.setState({ signerConnectionStatus: "disconnected" }));
+      expect(screen.queryByRole("button", { name: "Link an account" })).toBeNull();
+    });
+  });
+
   it("rejects an invalid key in the route without any network read", async () => {
     renderPage("/user/not-a-key");
 

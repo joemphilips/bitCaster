@@ -150,14 +150,14 @@ export function BasicInfo({
 
   return (
     <div className="w-full max-w-xl">
-      <h2 className="text-xl sm:text-2xl font-bold text-white mb-8">
+      <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-8">
         {t("marketCreation.basicInfo")}
       </h2>
 
       <div className="space-y-6">
         {/* Thumbnail */}
         <div>
-          <label className="block text-sm font-medium text-slate-300 mb-2">
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
             {t("marketCreation.thumbnail")}
           </label>
           <div
@@ -208,7 +208,7 @@ export function BasicInfo({
                   type="button"
                   onClick={onThumbnailRemove}
                   disabled={thumbnailLocked}
-                  className="ml-2 rounded-lg px-3 py-2 text-sm text-slate-300 disabled:opacity-50"
+                  className="ml-2 rounded-lg px-3 py-2 text-sm text-slate-700 disabled:opacity-50 dark:text-slate-300"
                 >
                   {t("common.remove")}
                 </button>
@@ -235,7 +235,10 @@ export function BasicInfo({
 
         {/* Title */}
         <div>
-          <label htmlFor={titleId} className="block text-sm font-medium text-slate-300 mb-2">
+          <label
+            htmlFor={titleId}
+            className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2"
+          >
             {t("marketCreation.titleLabel")}
           </label>
           <input
@@ -268,7 +271,10 @@ export function BasicInfo({
 
         {/* Categories */}
         <div>
-          <label htmlFor={categoriesId} className="block text-sm font-medium text-slate-300 mb-2">
+          <label
+            htmlFor={categoriesId}
+            className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2"
+          >
             {t("marketCreation.categories")}
           </label>
           <div className="flex flex-wrap gap-2 mb-2">
@@ -363,7 +369,7 @@ export function BasicInfo({
 
         {/* Closing Date */}
         <div>
-          <label className="block text-sm font-medium text-slate-300 mb-2">
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
             {t("marketCreation.endTime")}
           </label>
           <DateTimePicker

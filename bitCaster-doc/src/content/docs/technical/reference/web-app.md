@@ -202,7 +202,16 @@ It then lists markets this user created and the latest notes. A NIP-05
 address appears only when its domain confirms that the address belongs to
 this key.
 
+The page also shows the X, GitHub, Mastodon and Bluesky accounts that the user
+linked to this key (NIP-39). When the page opens, the browser looks for the
+user's Nostr ID in the post or gist behind each link, for at most 10 links. An
+account appears only when the ID is there. This shows that one person controls
+both accounts. It does not show that the person is honest.
+
 In the user menu, **My page** opens your profile. You can edit your Nostr profile there.
+To link an X or GitHub account, select **Link an account**, publish the text on that
+platform and paste the link. The app looks for the text before it asks for a signature.
+The link is public. If you unlink an account, the post stays on the platform.
 Nostr Settings links to the same page. **Manage markets** opens the creator dashboard.
 If an older version saved only your Nostr key, the menu can show **No wallet yet**.
 
@@ -225,8 +234,10 @@ Settings.
 The selected relays also receive the key of each profile that you open.
 The bitCaster engine also receives the key to list the markets created by it.
 Primal runs one of the default relays. On this page, the setting stops only
-the indexer request. The browser contacts the hosts for the banner
-and the NIP-05 check directly. The relays, the indexer and
+the indexer request. The browser contacts the hosts for the banner,
+the NIP-05 check and the check of linked accounts directly. The hosts for linked
+accounts are `publish.x.com`, `api.github.com`, `public.api.bsky.app` and the
+Mastodon server of the account. The relays, the indexer and
 these hosts see your IP address and the profile that you open. A long
 history and real followers help you judge the identity. They do not prove
 that a result is true.
@@ -237,7 +248,10 @@ If the relays return no note, the app also asks the profile indexer. The review
 step shows a warning if the indexer has no note either. If no relay answers, or
 if the indexer does not answer, there is no warning. If **Profile indexer** is
 off, the app does not ask the indexer, and the warning needs an answer from
-every selected relay. The warning does not stop the creation.
+every selected relay. Before the app shows the warning, the browser also checks
+the accounts that you linked. If one passes, or if its host does not answer,
+there is no warning. You can link an X or GitHub account from the warning. The
+warning does not stop the creation.
 
 ## Nostr profile pictures and relays
 

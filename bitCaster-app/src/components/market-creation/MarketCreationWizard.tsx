@@ -27,6 +27,7 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
   const signerPubkey = useConnectedSignerPubkey();
   // Read here and not in the review step, so the answer is ready when the user gets there.
   const accountWithoutNotes = useAccountWithoutNotes(hasNsecOracleKey ? signerPubkey : null);
+  const [linkedPubkey, setLinkedPubkey] = useState<string | null>(null);
   const {
     draft,
     hasSavedDraft,
@@ -345,7 +346,10 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
             outcomes={draft.stepOutcomes}
             isSubmitting={isSubmitting || !!thumbnailPending}
             submitError={thumbnailError ?? submitError}
-            accountWithoutNotes={accountWithoutNotes}
+            accountWithoutNotes={
+              accountWithoutNotes && signerPubkey !== linkedPubkey ? signerPubkey : null
+            }
+            onAccountLinked={() => setLinkedPubkey(signerPubkey)}
             onDescriptionChange={onDescriptionChange}
             onCreateMarket={onCreateMarket}
           />
@@ -370,7 +374,7 @@ function NostrKeyRequired() {
       <div className="mb-6 inline-flex h-12 w-12 items-center justify-center rounded-full bg-blue-500/10 text-blue-400">
         <KeyRound className="h-5 w-5" strokeWidth={1.75} />
       </div>
-      <h2 className="text-xl sm:text-2xl font-bold text-white mb-6">
+      <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-6">
         {t("marketCreation.mustRegisterNostrKey")}
       </h2>
 

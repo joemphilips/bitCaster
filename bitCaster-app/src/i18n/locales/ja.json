@@ -633,6 +633,35 @@
     "exactPriceRatio": "正確な約定単価：{{numerator}}/{{denominator}} sats/枚",
     "otherOutcomes": "{{outcomeId}} 以外のすべての結果"
   },
+  "linkAccount": {
+    "title": "アカウントを連携",
+    "action": "XかGitHubを連携",
+    "post": {
+      "twitter": "1. この文をXに投稿",
+      "github": "1. この文をGistとして公開"
+    },
+    "open": "{{platform}}を開く",
+    "paste": {
+      "twitter": "2. 投稿のリンクを貼り付け",
+      "github": "2. Gistのリンクを貼り付け"
+    },
+    "invalidLink": {
+      "twitter": "Xの投稿のリンクではありません。",
+      "github": "Gistのリンクではありません。"
+    },
+    "notFound": "リンク先にこの文が見つかりません。リンクを確認して、もう一度お試しください。",
+    "relayWarning": "一部のリレーが応答しませんでした。別のリレーに連携済みのアカウントがある場合、その情報は置き換わります。",
+    "submit": "連携する",
+    "submitAnyway": "このまま連携する",
+    "linked": "アカウントを連携しました。",
+    "remove": "{{account}}の連携を解除",
+    "removeFailed": "連携を解除できませんでした。もう一度お試しください。"
+  },
+  "dateTimePicker": {
+    "title": "日時を選択",
+    "time": "時刻",
+    "apply": "決定"
+  },
   "userProfile": {
     "invalidKey": "このNostr IDは無効です。",
     "loading": "プロフィールを読み込み中…",

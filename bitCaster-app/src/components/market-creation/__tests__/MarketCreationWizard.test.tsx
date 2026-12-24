@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { finalizeEvent, getPublicKey, type Event as NostrEvent } from "nostr-tools/pure";
 import type { NostrProfileIndexerStats } from "@bitcaster/client-sdk/primalProfileIndexer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { npubEncode } from "nostr-tools/nip19";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { MarketCreationWizard } from "../MarketCreationWizard";
 import i18n from "@/i18n";
@@ -26,6 +27,11 @@ const queryBrowserProfileRelayFilters = vi.hoisted(() =>
 vi.mock("@/lib/browserProfileRelay", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/browserProfileRelay")>()),
   queryBrowserProfileRelayFilters,
+}));
+const saveExternalIdentity = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/browserExternalIdentity", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/browserExternalIdentity")>()),
+  saveExternalIdentity,
 }));
 const readPrimalProfileStats = vi.hoisted(() =>
   vi.fn<
@@ -473,12 +479,26 @@ describe("MarketCreationWizard account without notes", () => {
   };
   const initialSettings = useSettingsStore.getState();
 
+  // A pass stays for the life of the module, so each test needs its own proof.
+  let proofs = 0;
+  let links: string[][] = [];
+  const fetchPost = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
+  const gist = () => {
+    const [user, created_at] = [{ login: "alice" }, "2026-12-01T00:00:00Z"];
+    const content = `Verifying that I control the following Nostr public key: ${npubEncode(creator)}`;
+    const history = [{ user, committed_at: created_at }];
+    const files = { proof: { truncated: false, content } };
+    return Response.json({ owner: user, created_at, fork_of: null, history, files });
+  };
+
   type Answer = "note" | "none" | "failure";
   function answer(...answers: Answer[]) {
     queryBrowserProfileRelayFilters.mockImplementation(async (url, _filters, onEvent) => {
       const value = answers[relays.indexOf(url)];
       if (value === "failure") throw new Error("down");
       if (value === "note") onEvent(note);
+      if (links.length)
+        onEvent(finalizeEvent({ kind: 10011, created_at: 5, tags: links, content: "" }, key));
     });
   }
   /** Each relay read waits until the test settles it. */
@@ -505,6 +525,9 @@ describe("MarketCreationWizard account without notes", () => {
     queryBrowserProfileRelayFilters.mockReset();
     readPrimalProfileStats.mockReset().mockResolvedValue(noNotes);
     answer("none", "none");
+    links = [];
+    fetchPost.mockReset().mockImplementation(async () => gist());
+    vi.stubGlobal("fetch", fetchPost);
     useSettingsStore.setState({
       nostrSignerMode: "nsec",
       nsecSecret: "nsec-test",
@@ -517,6 +540,7 @@ describe("MarketCreationWizard account without notes", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     useSettingsStore.setState(initialSettings, true);
   });
 
@@ -562,7 +586,8 @@ describe("MarketCreationWizard account without notes", () => {
       const warning = await screen.findByText(
         "Nostrにまだ投稿がないため、トレーダーに信用されないかもしれません。",
       );
-      expect(warning.nextElementSibling).toBe(
+      expect(screen.getByRole("button", { name: "XかGitHubを連携" })).toBeVisible();
+      expect(warning.parentElement!.nextElementSibling).toBe(
         screen.getByRole("button", { name: "マーケットを作成" }),
       );
     } finally {
@@ -668,6 +693,65 @@ describe("MarketCreationWizard account without notes", () => {
     expect(screen.getByTestId("market-creation-progress")).toBeVisible();
     expect(screen.queryByText(WARNING)).toBeNull();
     expect(props.onCreateMarket).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<[string, () => Promise<Response>, boolean]>([
+    ["passes", async () => gist(), false],
+    ["is gone", async () => new Response(null, { status: 404 }), true],
+    ["names no key", async () => Response.json({}), true],
+    ["cannot be checked now", async () => new Response(null, { status: 403 }), false],
+    ["is on a platform that cannot be reached", () => Promise.reject(new Error("down")), false],
+  ])("with a link that %s", async (_name, check, warns) => {
+    links = [["i", "github:alice", (++proofs).toString(16).padStart(32, "c")]];
+    fetchPost.mockImplementation(check);
+    render(<MarketCreationWizard {...makeProps("yesno")} />);
+    await waitFor(() => expect(fetchPost).toHaveBeenCalledTimes(1));
+    await settled();
+    expect(screen.queryAllByText(WARNING)).toHaveLength(warns ? 1 : 0);
+  });
+
+  it("checks no link of an account with a note", async () => {
+    links = [["i", "github:alice", (++proofs).toString(16).padStart(32, "c")]];
+    answer("note", "none");
+    render(<MarketCreationWizard {...makeProps("yesno")} />);
+    await settled();
+    expect(fetchPost).not.toHaveBeenCalled();
+  });
+
+  it("links an account in place, keeps the draft, and shows no warning after that", async () => {
+    const props = makeProps("yesno");
+    const { rerender } = render(<MarketCreationWizard {...props} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Link X or GitHub" }));
+    const dialog = screen.getByRole("dialog", { name: "Link an account" });
+    expect(dialog).toHaveTextContent(npubEncode(creator));
+    saveExternalIdentity.mockResolvedValue("saved");
+    fireEvent.click(screen.getByRole("button", { name: "GitHub" }));
+    const link = `https://gist.github.com/alice/${"d".repeat(32)}`;
+    fireEvent.change(screen.getByLabelText("2. Paste the link to the gist"), {
+      target: { value: link },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Link" }));
+
+    await waitFor(() => expect(screen.queryByText(WARNING)).toBeNull());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("textbox")).toHaveValue("Resolution criteria");
+    expect(props.onClose).not.toHaveBeenCalled();
+    rerender(<MarketCreationWizard {...props} draft={{ ...props.draft, currentStep: 1 }} />);
+    rerender(<MarketCreationWizard {...props} />);
+    expect(screen.queryByText(WARNING)).toBeNull();
+
+    act(() => useSettingsStore.setState({ signerPublicKey: other }));
+    expect(await screen.findByText(WARNING)).toBeVisible();
+  });
+
+  it("closes the dialog when the signer changes", async () => {
+    render(<MarketCreationWizard {...makeProps("yesno")} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Link X or GitHub" }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    act(() => useSettingsStore.setState({ signerPublicKey: other }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(await screen.findByText(WARNING)).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it.each([

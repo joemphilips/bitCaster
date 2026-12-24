@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { DayPicker, getDefaultClassNames } from "react-day-picker";
+import { ja } from "react-day-picker/locale/ja";
+import { useTranslation } from "react-i18next";
 import { Calendar } from "lucide-react";
 import "react-day-picker/style.css";
 
@@ -52,12 +54,13 @@ export function DateTimePicker({
   value,
   onChange,
   min,
-  placeholder = "Select date & time",
+  placeholder,
   id,
   "aria-label": ariaLabel,
   "aria-invalid": ariaInvalid,
   "aria-describedby": ariaDescribedBy,
 }: DateTimePickerProps) {
+  const { t, i18n } = useTranslation();
   const parsed = parseLocalString(value);
   const [open, setOpen] = useState(false);
   const [draftDate, setDraftDate] = useState<Date | undefined>(parsed);
@@ -100,7 +103,7 @@ export function DateTimePicker({
   const effectiveMin = min ?? startOfToday();
   const displayText = parsed
     ? parsed.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
-    : placeholder;
+    : (placeholder ?? t("marketCreation.endTimePlaceholder"));
 
   // Combine draft date + time into a Date (for validation) and into the committed string.
   function combineDraft(): Date | undefined {
@@ -164,11 +167,12 @@ export function DateTimePicker({
       {open && (
         <div
           role="dialog"
-          aria-label="Pick date and time"
+          aria-label={t("dateTimePicker.title")}
           className="absolute left-0 right-0 z-50 mt-2 rounded-xl border border-slate-700 bg-slate-900 shadow-2xl p-4"
           style={popoverStyle}
         >
           <DayPicker
+            locale={i18n.resolvedLanguage === "ja" ? ja : undefined}
             mode="single"
             selected={draftDate}
             onSelect={setDraftDate}
@@ -186,12 +190,12 @@ export function DateTimePicker({
 
           <div className="mt-3 pt-3 border-t border-slate-800">
             <label className="flex items-center justify-between gap-3 text-sm text-slate-300">
-              <span>Time</span>
+              <span>{t("dateTimePicker.time")}</span>
               <input
                 type="time"
                 value={draftTime}
                 onChange={(e) => setDraftTime(e.target.value)}
-                aria-label="Time"
+                aria-label={t("dateTimePicker.time")}
                 className="px-3 py-1.5 rounded-md bg-slate-800 border border-slate-700 text-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
               />
             </label>
@@ -203,7 +207,7 @@ export function DateTimePicker({
               onClick={handleCancel}
               className="px-4 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-slate-800 transition-colors"
             >
-              Cancel
+              {t("common.cancel")}
             </button>
             <button
               type="button"
@@ -215,7 +219,7 @@ export function DateTimePicker({
                   : "bg-slate-800 text-slate-500 cursor-not-allowed"
               }`}
             >
-              Apply
+              {t("dateTimePicker.apply")}
             </button>
           </div>
         </div>

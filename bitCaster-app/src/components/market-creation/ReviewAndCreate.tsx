@@ -14,6 +14,7 @@ import { marketCreationTextError, marketCreationTagsError } from "@/lib/marketCr
 import { marketCreationTextCount } from "./marketCreationTextCount";
 
 import { MarketMarkdown } from "@/components/shared/MarketMarkdown";
+import { LinkAccountDialog } from "@/components/shared/LinkAccountDialog";
 import { LoginLink } from "@/components/login/LoginLink";
 import { NO_NOSTR_SIGNER_ERROR } from "@/lib/nostrSignerError";
 
@@ -26,8 +27,9 @@ interface ReviewAndCreateProps {
   outcomes: WizardStepOutcomes | null;
   isSubmitting: boolean;
   submitError: string | null;
-  /** The Nostr account of the creator, the oracle of this market, has no note. */
-  accountWithoutNotes?: boolean;
+  /** The creator is the oracle: the public key when it has no note and no linked account. */
+  accountWithoutNotes?: string | null;
+  onAccountLinked?: () => void;
   onDescriptionChange?: (description: string) => void;
   onCreateMarket?: () => void;
 }
@@ -38,7 +40,8 @@ export function ReviewAndCreate({
   outcomes,
   isSubmitting,
   submitError,
-  accountWithoutNotes = false,
+  accountWithoutNotes = null,
+  onAccountLinked,
   onDescriptionChange,
   onCreateMarket,
 }: ReviewAndCreateProps) {
@@ -73,14 +76,17 @@ export function ReviewAndCreate({
 
   return (
     <div className="w-full max-w-xl">
-      <h2 className="text-xl sm:text-2xl font-bold text-white mb-8">
+      <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-8">
         {t("marketCreation.reviewAndCreate")}
       </h2>
 
       {/* Description */}
       <div className="mb-8">
         <div className="mb-2 flex items-end justify-between gap-3">
-          <label htmlFor={descriptionId} className="block text-sm font-medium text-slate-300">
+          <label
+            htmlFor={descriptionId}
+            className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+          >
             {t("marketCreation.description")}
           </label>
           <div role="tablist" aria-label={t("marketCreation.description")} className="flex gap-1">
@@ -323,13 +329,11 @@ export function ReviewAndCreate({
       </div>
 
       {accountWithoutNotes && (
-        <p
-          id={withoutNotesId}
-          role="status"
-          className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300"
-        >
-          {t("marketCreation.accountWithoutNotes")}
-        </p>
+        <AccountWithoutNotes
+          textId={withoutNotesId}
+          pubkey={accountWithoutNotes}
+          onLinked={onAccountLinked}
+        />
       )}
 
       {/* Create button */}
@@ -378,6 +382,40 @@ export function ReviewAndCreate({
             )
           )}
         </div>
+      )}
+    </div>
+  );
+}
+
+function AccountWithoutNotes({
+  textId,
+  pubkey,
+  onLinked,
+}: {
+  textId: string;
+  pubkey: string;
+  onLinked?: () => void;
+}) {
+  const { t } = useTranslation();
+  const [linking, setLinking] = useState(false);
+  return (
+    <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+      <span id={textId} role="status">
+        {t("marketCreation.accountWithoutNotes")}
+      </span>{" "}
+      <button
+        type="button"
+        onClick={() => setLinking(true)}
+        className="font-medium underline hover:no-underline"
+      >
+        {t("linkAccount.action")}
+      </button>
+      {linking && (
+        <LinkAccountDialog
+          pubkey={pubkey}
+          onClose={() => setLinking(false)}
+          onLinked={() => onLinked?.()}
+        />
       )}
     </div>
   );
