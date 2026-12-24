@@ -1,4 +1,6 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { finalizeEvent, getPublicKey, type Event as NostrEvent } from "nostr-tools/pure";
+import type { NostrProfileIndexerStats } from "@bitcaster/client-sdk/primalProfileIndexer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { MarketCreationWizard } from "../MarketCreationWizard";
@@ -18,6 +20,17 @@ vi.mock("@/lib/identityOps", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/identityOps")>()),
   resolveCreatorPubkey: () => "subject-1",
 }));
+const queryBrowserProfileRelayFilters = vi.hoisted(() =>
+  vi.fn<(url: string, filters: unknown, onEvent: (event: NostrEvent) => void) => Promise<void>>(),
+);
+vi.mock("@/lib/browserProfileRelay", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/browserProfileRelay")>()),
+  queryBrowserProfileRelayFilters,
+}));
+const readPrimalProfileStats = vi.hoisted(() =>
+  vi.fn<(pubkey: string) => Promise<NostrProfileIndexerStats | null>>(),
+);
+vi.mock("@bitcaster/client-sdk/primalProfileIndexer", () => ({ readPrimalProfileStats }));
 vi.mock("@/stores/wallet", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/stores/wallet")>()),
   useBalance: () => 200_000_000,
@@ -439,5 +452,189 @@ describe("MarketCreationWizard outcome-step rendering", () => {
     act(() => vi.advanceTimersByTime(1));
     expect(screen.getByTestId("market-detail-page")).toBeInTheDocument();
     expect(executeBrowserMarketFundingDelivery).toHaveBeenCalledOnce();
+  });
+});
+
+describe("MarketCreationWizard account without notes", () => {
+  const WARNING = "Your Nostr account has no posts yet. Traders may not trust it.";
+  const key = new Uint8Array(32).fill(9);
+  const creator = getPublicKey(key);
+  const other = getPublicKey(new Uint8Array(32).fill(10));
+  const note = finalizeEvent({ kind: 1, created_at: 100, tags: [], content: "hello" }, key);
+  const relays = ["wss://one.example", "wss://two.example"];
+  const noNotes: NostrProfileIndexerStats = {
+    followersCount: 0,
+    followsCount: 0,
+    noteCount: 0,
+    replyCount: 0,
+    firstActivityAt: null,
+  };
+  const initialSettings = useSettingsStore.getState();
+
+  type Answer = "note" | "none" | "failure";
+  function answer(...answers: Answer[]) {
+    queryBrowserProfileRelayFilters.mockImplementation(async (url, _filters, onEvent) => {
+      const value = answers[relays.indexOf(url)];
+      if (value === "failure") throw new Error("down");
+      if (value === "note") onEvent(note);
+    });
+  }
+  /** Each relay read waits until the test settles it. */
+  function holdReads() {
+    const reads: Array<{ filters: unknown; finish: () => void }> = [];
+    queryBrowserProfileRelayFilters.mockImplementation(
+      (_url, filters) => new Promise((resolve) => reads.push({ filters, finish: () => resolve() })),
+    );
+    const finish = (pubkey: string) =>
+      act(async () => {
+        for (const read of reads) if (JSON.stringify(read.filters).includes(pubkey)) read.finish();
+      });
+    return { reads, finish };
+  }
+  async function settled(reads = relays.length) {
+    await waitFor(() => expect(queryBrowserProfileRelayFilters).toHaveBeenCalledTimes(reads));
+    await act(() => new Promise((resolve) => setTimeout(resolve)));
+  }
+
+  beforeEach(async () => {
+    await i18n.changeLanguage("en");
+    // A development build does not ask the indexer.
+    vi.stubEnv("PROD", true);
+    queryBrowserProfileRelayFilters.mockReset();
+    readPrimalProfileStats.mockReset().mockResolvedValue(noNotes);
+    answer("none", "none");
+    useSettingsStore.setState({
+      nostrSignerMode: "nsec",
+      nsecSecret: "nsec-test",
+      signerConnectionStatus: "connected",
+      signerPublicKey: creator,
+      profileIndexerEnabled: true,
+      relays: relays.map((url) => ({ url, connectionStatus: "disconnected" as const })),
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllEnvs();
+    useSettingsStore.setState(initialSettings, true);
+  });
+
+  it.each<[string, Answer[], NostrProfileIndexerStats | null, boolean]>([
+    ["no source has a note", ["none", "none"], noNotes, true],
+    ["no relay has a note and the indexer gives nothing", ["none", "none"], null, true],
+    ["one relay has a note", ["none", "note"], noNotes, false],
+    ["only the indexer has a note", ["none", "none"], { ...noNotes, noteCount: 1 }, false],
+    ["only the indexer has a reply", ["none", "none"], { ...noNotes, replyCount: 1 }, false],
+    ["no relay answers", ["failure", "failure"], noNotes, false],
+    ["a part answers and the indexer counts none", ["none", "failure"], noNotes, true],
+    ["a part answers and the indexer gives nothing", ["none", "failure"], null, false],
+    [
+      "a part answers and the indexer gives no reply count",
+      ["none", "failure"],
+      { ...noNotes, replyCount: null },
+      false,
+    ],
+    [
+      "a part answers and the indexer gives no note count",
+      ["none", "failure"],
+      { ...noNotes, noteCount: null },
+      false,
+    ],
+  ])("%s", async (_name, answers, indexer, warns) => {
+    answer(...answers);
+    readPrimalProfileStats.mockResolvedValue(indexer);
+    const props = makeProps("yesno");
+    render(<MarketCreationWizard {...props} />);
+    await settled();
+
+    expect(screen.queryAllByText(WARNING)).toHaveLength(warns ? 1 : 0);
+    const create = screen.getByRole("button", { name: "Create Market" });
+    expect(create).toHaveAccessibleDescription(warns ? WARNING : "");
+    fireEvent.click(create);
+    expect(props.onCreateMarket).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the warning in Japanese, directly above the button", async () => {
+    await i18n.changeLanguage("ja");
+    try {
+      render(<MarketCreationWizard {...makeProps("yesno")} />);
+      const warning = await screen.findByText(
+        "Nostrにまだ投稿がないため、トレーダーに信用されないかもしれません。",
+      );
+      expect(warning.nextElementSibling).toBe(
+        screen.getByRole("button", { name: "マーケットを作成" }),
+      );
+    } finally {
+      await i18n.changeLanguage("en");
+    }
+  });
+
+  it.each([
+    ["a relay has a note", () => answer("note", "none"), false],
+    ["the setting is off", () => useSettingsStore.setState({ profileIndexerEnabled: false }), true],
+    ["the build is for development", () => vi.stubEnv("PROD", false), true],
+  ])("does not ask the indexer when %s", async (_name, arrange, warns) => {
+    arrange();
+    render(<MarketCreationWizard {...makeProps("yesno")} />);
+    await settled();
+    expect(readPrimalProfileStats).not.toHaveBeenCalled();
+    expect(screen.queryAllByText(WARNING)).toHaveLength(warns ? 1 : 0);
+  });
+
+  it("reads one time when the wizard opens and has the answer at the review step", async () => {
+    const props = makeProps("yesno");
+    const first = { ...props, draft: { ...props.draft, currentStep: 1 as const } };
+    const { rerender } = render(<MarketCreationWizard {...first} />);
+    await settled();
+    expect(screen.queryByText(WARNING)).toBeNull();
+
+    rerender(<MarketCreationWizard {...props} />);
+    expect(screen.getByText(WARNING)).toBeVisible();
+    await settled();
+    expect(readPrimalProfileStats.mock.calls.map(([pubkey]) => pubkey)).toEqual([creator]);
+  });
+
+  it("removes the warning when the signer changes and drops the late answer for the old signer", async () => {
+    const { reads, finish } = holdReads();
+    render(<MarketCreationWizard {...makeProps("yesno")} />);
+    await waitFor(() => expect(reads).toHaveLength(2));
+    act(() => useSettingsStore.setState({ signerPublicKey: other }));
+    await waitFor(() => expect(reads).toHaveLength(4));
+    await finish(creator);
+    expect(screen.queryByText(WARNING)).toBeNull();
+
+    await finish(other);
+    expect(await screen.findByText(WARNING)).toBeVisible();
+    act(() => useSettingsStore.setState({ signerPublicKey: creator }));
+    expect(screen.queryByText(WARNING)).toBeNull();
+  });
+
+  it("does not delay the creation, and a late answer does not change its progress", async () => {
+    const { reads, finish } = holdReads();
+    const props = makeProps("yesno");
+    const { rerender } = render(<MarketCreationWizard {...props} />);
+    await waitFor(() => expect(reads).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: "Create Market" }));
+    expect(props.onCreateMarket).toHaveBeenCalledTimes(1);
+
+    rerender(<MarketCreationWizard {...props} isSubmitting />);
+    await finish(creator);
+    expect(screen.getByTestId("market-creation-progress")).toBeVisible();
+    expect(screen.queryByText(WARNING)).toBeNull();
+    expect(props.onCreateMarket).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["no signer", { signerConnectionStatus: "disconnected", signerPublicKey: null }],
+    ["a browser extension", { nostrSignerMode: "nip07", nsecSecret: null }],
+  ] as const)("reads nothing with %s", async (_name, signer) => {
+    useSettingsStore.setState(signer);
+    render(
+      <MemoryRouter>
+        <MarketCreationWizard {...makeProps("yesno")} />
+      </MemoryRouter>,
+    );
+    await settled(0);
+    expect(readPrimalProfileStats).not.toHaveBeenCalled();
+    expect(screen.queryByText(WARNING)).toBeNull();
   });
 });

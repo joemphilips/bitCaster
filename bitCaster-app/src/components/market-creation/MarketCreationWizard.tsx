@@ -4,6 +4,8 @@ import { useTranslation } from "react-i18next";
 import { nip19 } from "nostr-tools";
 import type { MarketCreationWizardProps, RetainedCreationOwner } from "@/types/market-creation";
 import { assertNever } from "@/lib/enumDiscipline";
+import { useAccountWithoutNotes } from "@/hooks/useAccountWithoutNotes";
+import { useConnectedSignerPubkey } from "@/hooks/useConnectedSignerPubkey";
 import { useSettingsStore } from "@/stores/settings";
 import { LoginLink } from "@/components/login/LoginLink";
 import { CreationProgress } from "./CreationProgress";
@@ -22,6 +24,9 @@ import { formatMarketSubunits } from "@bitcaster/client-sdk/marketUnits";
 export function MarketCreationWizard(props: MarketCreationWizardProps) {
   const { t } = useTranslation();
   const hasNsecOracleKey = useSettingsStore((s) => s.nostrSignerMode === "nsec" && !!s.nsecSecret);
+  const signerPubkey = useConnectedSignerPubkey();
+  // Read here and not in the review step, so the answer is ready when the user gets there.
+  const accountWithoutNotes = useAccountWithoutNotes(hasNsecOracleKey ? signerPubkey : null);
   const {
     draft,
     hasSavedDraft,
@@ -340,6 +345,7 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
             outcomes={draft.stepOutcomes}
             isSubmitting={isSubmitting || !!thumbnailPending}
             submitError={thumbnailError ?? submitError}
+            accountWithoutNotes={accountWithoutNotes}
             onDescriptionChange={onDescriptionChange}
             onCreateMarket={onCreateMarket}
           />

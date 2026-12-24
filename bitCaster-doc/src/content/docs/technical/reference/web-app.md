@@ -206,9 +206,14 @@ In the user menu, **My page** opens your profile. You can edit your Nostr profil
 Nostr Settings links to the same page. **Manage markets** opens the creator dashboard.
 If an older version saved only your Nostr key, the menu can show **No wallet yet**.
 
-On another user's page, **Contact on Nostr** is a NIP-21 `nostr:` link to their Nostr ID. A
-Nostr app on your device opens the profile. If no app opens it, copy the
-Nostr ID with the copy control beside the ID.
+On another user's page, **Contact on Nostr** opens a menu:
+
+- **View on the web** opens the profile on `njump.me` in a new tab. It needs no
+  Nostr app and no account. `njump.me` gets the Nostr ID and your IP address
+  only when you select this row.
+- **Open in a Nostr app** is a NIP-21 `nostr:` link. If your device has no
+  Nostr app, the browser can show an empty window.
+- **Copy Nostr ID** copies the ID. The copy control beside the ID does the same.
 
 An optional profile indexer, the Primal cache service, adds the follower
 count and the date when the indexer first saw activity for this key. The page
@@ -225,6 +230,14 @@ and the NIP-05 check directly. The relays, the indexer and
 these hosts see your IP address and the profile that you open. A long
 history and real followers help you judge the identity. They do not prove
 that a result is true.
+
+When you open the market creation page with a Nostr key in the browser, the app
+reads your own profile, follow list and latest notes from the selected relays.
+If the relays return no note, the app also asks the profile indexer, unless
+**Profile indexer** is off. The review step shows a warning if your account has
+no note. If no relay answers, there is no warning. If only some relays answer,
+the warning also needs a count of zero notes from the indexer. The warning does
+not stop the creation.
 
 ## Nostr profile pictures and relays
 

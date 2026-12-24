@@ -21,7 +21,10 @@ export const MIN_PLAUSIBLE_NOSTR_ACTIVITY_SECONDS = 1_577_836_800
 export interface NostrProfileIndexerStats {
   readonly followersCount: number | null
   readonly followsCount: number | null
+  /** Kind-1 notes without the replies. */
   readonly noteCount: number | null
+  /** Kind-1 notes that reply to another note. */
+  readonly replyCount: number | null
   /**
    * Unix seconds of Primal `time_joined`: the date when the indexer first saw
    * activity for this key. It does not prove the age of the key.
@@ -74,6 +77,7 @@ export function decodePrimalUserStats(
     followersCount: count(stats.followers_count),
     followsCount: count(stats.follows_count),
     noteCount: count(stats.note_count),
+    replyCount: count(stats.reply_count),
     firstActivityAt:
       joined !== null &&
       joined >= MIN_PLAUSIBLE_NOSTR_ACTIVITY_SECONDS &&

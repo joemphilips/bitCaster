@@ -26,6 +26,8 @@ interface ReviewAndCreateProps {
   outcomes: WizardStepOutcomes | null;
   isSubmitting: boolean;
   submitError: string | null;
+  /** The Nostr account of the creator, the oracle of this market, has no note. */
+  accountWithoutNotes?: boolean;
   onDescriptionChange?: (description: string) => void;
   onCreateMarket?: () => void;
 }
@@ -36,6 +38,7 @@ export function ReviewAndCreate({
   outcomes,
   isSubmitting,
   submitError,
+  accountWithoutNotes = false,
   onDescriptionChange,
   onCreateMarket,
 }: ReviewAndCreateProps) {
@@ -47,6 +50,7 @@ export function ReviewAndCreate({
   const descriptionCountId = useId();
   const descriptionErrorId = useId();
   const metadataErrorId = useId();
+  const withoutNotesId = useId();
   const [descriptionBlurred, setDescriptionBlurred] = useState(false);
   const text = inspectNewMarketCreationText({
     title: basicInfo?.title ?? "",
@@ -318,11 +322,25 @@ export function ReviewAndCreate({
         </div>
       </div>
 
+      {accountWithoutNotes && (
+        <p
+          id={withoutNotesId}
+          role="status"
+          className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300"
+        >
+          {t("marketCreation.accountWithoutNotes")}
+        </p>
+      )}
+
       {/* Create button */}
       <button
         onClick={() => onCreateMarket?.()}
         disabled={!canCreate}
-        aria-describedby={metadataError ? metadataErrorId : undefined}
+        aria-describedby={
+          [metadataError && metadataErrorId, accountWithoutNotes && withoutNotesId]
+            .filter(Boolean)
+            .join(" ") || undefined
+        }
         className={`w-full py-3.5 rounded-full font-semibold text-sm transition-colors flex items-center justify-center gap-2 ${
           canCreate
             ? "bg-green-600 hover:bg-green-700 text-white shadow-lg shadow-green-600/25"

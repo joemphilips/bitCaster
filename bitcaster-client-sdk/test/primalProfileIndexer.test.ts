@@ -113,6 +113,7 @@ test('reads follower, follow and note counts and the first activity time from us
     followersCount: 275_547,
     followsCount: 695,
     noteCount: 5_692,
+    replyCount: 8_016,
     firstActivityAt: 1_670_984_277,
   })
   assert.equal(socket.closed, true)
@@ -127,6 +128,7 @@ test('decoder keeps only non-negative safe integers and a plausible first activi
         followers_count: -1,
         follows_count: 1.5,
         note_count: '12',
+        reply_count: -1,
         time_joined: 1_000,
       }),
       pubkey,
@@ -140,12 +142,19 @@ test('decoder keeps only non-negative safe integers and a plausible first activi
         followers_count: 3,
         follows_count: null,
         note_count: 2 ** 60,
+        reply_count: null,
         time_joined: now + 7_200,
       }),
       pubkey,
       now,
     ),
-    { followersCount: 3, followsCount: null, noteCount: null, firstActivityAt: null },
+    {
+      followersCount: 3,
+      followsCount: null,
+      noteCount: null,
+      replyCount: null,
+      firstActivityAt: null,
+    },
   )
   for (const content of [
     statsContent({ pubkey: 'b'.repeat(64) }),

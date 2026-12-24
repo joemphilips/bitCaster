@@ -1,6 +1,6 @@
 import { storeBrowserAccount } from "@/test/secretWriterTabs";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nip19 } from "nostr-tools";
@@ -80,6 +80,7 @@ const stats: NostrProfileIndexerStats = {
   followersCount: 1234,
   followsCount: 2,
   noteCount: 3,
+  replyCount: 4,
   firstActivityAt: Date.UTC(2022, 11, 14) / 1000,
 };
 const market = {
@@ -434,18 +435,20 @@ describe("UserPage", () => {
     {
       language: "en",
       contact: "Contact on Nostr",
-      copy: "Copy Nostr ID",
+      rows: ["View on the web", "Open in a Nostr app", "Copy Nostr ID"],
+      copied: "Nostr ID copied.",
       region: "Markets created by this user",
     },
     {
       language: "ja",
       contact: "Nostrで連絡",
-      copy: "Nostr IDをコピー",
+      rows: ["ウェブで見る", "Nostrアプリで開く", "Nostr IDをコピー"],
+      copied: "Nostr IDをコピーしました。",
       region: "このユーザーが作成したマーケット",
     },
   ])(
-    "offers Contact on Nostr as a NIP-21 link and a copy control for the npub ($language)",
-    async ({ language, contact, copy, region }) => {
+    "offers three ways to contact the user, and a copy control beside the ID ($language)",
+    async ({ language, contact, rows, copied, region }) => {
       await i18n.changeLanguage(language);
       try {
         const user = userEvent.setup();
@@ -458,17 +461,80 @@ describe("UserPage", () => {
         renderPage();
 
         await screen.findByRole("heading", { name: "Frank" });
-        // A Nostr app opens the profile from the link. Without one, the user copies the npub.
-        expect(screen.getByRole("link", { name: contact })).toHaveAttribute(
-          "href",
-          `nostr:${npub}`,
-        );
-        await user.click(screen.getByRole("button", { name: copy }));
+        expect(document.querySelector('a[href*="njump.me"], a[href^="nostr:"]')).toBeNull();
+        const trigger = screen.getByRole("button", { name: contact });
+        await user.click(trigger);
+        const menu = screen.getByRole("group", { name: contact });
+        expect([...menu.children].map((row) => row.textContent)).toEqual(rows);
+        const [web, app, copy] = [...menu.children] as HTMLElement[];
+        expect(web).toHaveAttribute("href", `https://njump.me/${npub}`);
+        expect(web).toHaveAttribute("target", "_blank");
+        expect(web).toHaveAttribute("rel", "noopener noreferrer");
+        expect(app).toHaveAttribute("href", `nostr:${npub}`);
+        expect(app).not.toHaveAttribute("target");
+
+        await user.click(copy!);
         expect(writeText).toHaveBeenCalledWith(npub);
+        expect(await screen.findByText(copied)).toBeInTheDocument();
+        expect(menu).not.toBeInTheDocument();
+        expect(trigger).toHaveFocus();
+        // The control beside the ID stays when the menu is closed.
+        await user.click(screen.getByRole("button", { name: rows[2]! }));
+        expect(writeText).toHaveBeenCalledTimes(2);
         expect(screen.getByRole("region", { name: region })).toBeInTheDocument();
       } finally {
         await i18n.changeLanguage("en");
       }
+    },
+  );
+
+  it("opens the contact menu with the keyboard and returns the focus with Escape", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const trigger = screen.getByRole("button", { name: "Contact on Nostr" });
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    const menu = screen.getByRole("group", { name: "Contact on Nostr" });
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(trigger).toHaveAttribute("aria-controls", menu.id);
+    for (const row of [...menu.children]) {
+      await user.tab();
+      expect(row).toHaveFocus();
+    }
+    await user.keyboard("{Escape}");
+    expect(menu).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it.each([
+    ["a second click", (user: UserEvent, trigger: Element) => user.click(trigger)],
+    ["a click outside", (user: UserEvent) => user.click(screen.getByRole("heading", { level: 1 }))],
+    ["Tab after the last row", (user: UserEvent) => user.tab()],
+  ])("closes the contact menu on %s", async (_name, close) => {
+    const user = userEvent.setup();
+    renderPage();
+    const trigger = screen.getByRole("button", { name: "Contact on Nostr" });
+    await user.click(trigger);
+    const menu = screen.getByRole("group", { name: "Contact on Nostr" });
+    act(() => (menu.lastElementChild as HTMLElement).focus());
+    await close(user, trigger);
+    expect(menu).not.toBeInTheDocument();
+  });
+
+  it.each(["View on the web", "Open in a Nostr app"])(
+    "closes the contact menu after %s and returns the focus",
+    async (name) => {
+      const user = userEvent.setup();
+      renderPage();
+      const trigger = screen.getByRole("button", { name: "Contact on Nostr" });
+      await user.click(trigger);
+      const link = screen.getByRole("link", { name });
+      link.addEventListener("click", (event) => event.preventDefault());
+      await user.click(link);
+      expect(link).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
     },
   );
 
@@ -571,11 +637,8 @@ describe("UserPage", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText(/following$/)).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: shortNpub })).toBeInTheDocument();
-    // The link needs only the key, so it stays without a relay answer.
-    expect(screen.getByRole("link", { name: "Contact on Nostr" })).toHaveAttribute(
-      "href",
-      `nostr:${npub}`,
-    );
+    // The menu needs only the key, so it stays without a relay answer.
+    expect(screen.getByRole("button", { name: "Contact on Nostr" })).toBeVisible();
   });
 
   it("renders hostile profile and note content as inert text", async () => {
@@ -656,7 +719,7 @@ describe("UserPage follow", () => {
     logIn(VIEWER_KEY, viewer);
     renderPage();
 
-    expect(await screen.findByRole("link", { name: "Contact on Nostr" })).toBeVisible();
+    expect(await screen.findByRole("button", { name: "Contact on Nostr" })).toBeVisible();
     expect(screen.queryByTestId("nostr-profile-edit")).toBeNull();
     const follow = await screen.findByRole("button", { name: "Follow" });
     await waitFor(() => expect(follow).toBeEnabled());
@@ -694,7 +757,7 @@ describe("UserPage follow", () => {
       avatar,
     );
     await waitFor(() => expect(useFollowStore.getState().read).toBe("ready"));
-    expect(screen.queryByRole("link", { name: "Contact on Nostr" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Contact on Nostr" })).toBeNull();
     expect(screen.getByRole("button", { name: "Edit profile" })).toHaveClass("text-sm");
     expect(screen.getByRole("button", { name: "Refresh" })).toHaveClass("text-sm");
     expect(screen.getByRole("region", { name: "Your markets" })).toBeVisible();

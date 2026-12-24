@@ -1,7 +1,9 @@
 import {
   Component,
   useEffect,
+  useId,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -9,7 +11,16 @@ import {
 import { useTranslation } from "react-i18next";
 import { Link, useParams } from "react-router";
 import { nip19 } from "nostr-tools";
-import { BadgeCheck, Globe, MessageCircle, UserCheck, UserPlus } from "lucide-react";
+import {
+  AppWindow,
+  BadgeCheck,
+  ChevronDown,
+  Copy,
+  Globe,
+  MessageCircle,
+  UserCheck,
+  UserPlus,
+} from "lucide-react";
 import {
   parseNostrPublicKey,
   type NostrFollowCount,
@@ -18,6 +29,7 @@ import {
 } from "@bitcaster/client-sdk/nostrProfilePage";
 import type { NostrProfileIndexerStats } from "@bitcaster/client-sdk/primalProfileIndexer";
 import { CopyNpubButton } from "@/components/shared/CopyNpubButton";
+import { copyNpub } from "@/lib/copyNpub";
 import { usePublicCommentProfiles } from "@/lib/usePublicCommentProfiles";
 import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
 import { useAbortableLoad, type Loadable } from "@/hooks/useAbortableLoad";
@@ -371,17 +383,96 @@ function FollowButton({ pubkey }: { pubkey: string }) {
   );
 }
 
-/** A NIP-21 link: a Nostr app opens the profile. Without one, the user copies the npub. */
+const CONTACT_ROW_CLASSES =
+  "flex w-full items-center gap-2 px-4 py-3 text-left text-sm text-slate-700 hover:bg-slate-100 focus-visible:bg-slate-100 focus-visible:outline-none dark:text-slate-300 dark:hover:bg-slate-700 dark:focus-visible:bg-slate-700";
+
+/**
+ * A page cannot find out if a Nostr app is installed, so the user selects. The
+ * web page needs no app and no account. Nothing goes to it before the click.
+ */
 function ContactOnNostr({ npub }: { npub: string }) {
   const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const menuId = useId();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  // The selected row goes away, so the button gets the focus back.
+  const closeToTrigger = () => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeToTrigger();
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
   return (
-    <a
-      href={`nostr:${npub}`}
-      className={`${PROFILE_ACTION_CLASSES} border-slate-300 text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-800`}
+    <div
+      ref={rootRef}
+      className="relative"
+      onBlur={({ currentTarget, relatedTarget }) => {
+        if (relatedTarget && !currentTarget.contains(relatedTarget)) setOpen(false);
+      }}
     >
-      <MessageCircle aria-hidden="true" className="h-4 w-4" />
-      {t("userProfile.contactOnNostr")}
-    </a>
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onClick={() => setOpen(!open)}
+        className={`${PROFILE_ACTION_CLASSES} w-full border-slate-300 text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-800`}
+      >
+        <MessageCircle aria-hidden="true" className="h-4 w-4" />
+        {t("userProfile.contactOnNostr")}
+        <ChevronDown aria-hidden="true" className="h-4 w-4 text-slate-500" />
+      </button>
+      {open && (
+        <div
+          id={menuId}
+          role="group"
+          aria-label={t("userProfile.contactOnNostr")}
+          className="absolute right-0 top-full z-20 mt-2 w-56 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-800"
+        >
+          <a
+            href={`https://njump.me/${npub}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={closeToTrigger}
+            className={CONTACT_ROW_CLASSES}
+          >
+            <Globe aria-hidden="true" className="h-4 w-4 shrink-0" />
+            {t("userProfile.viewOnWeb")}
+          </a>
+          <a href={`nostr:${npub}`} onClick={closeToTrigger} className={CONTACT_ROW_CLASSES}>
+            <AppWindow aria-hidden="true" className="h-4 w-4 shrink-0" />
+            {t("userProfile.openInNostrApp")}
+          </a>
+          <button
+            type="button"
+            onClick={() => {
+              closeToTrigger();
+              void copyNpub(npub, t("userProfile.npubCopied"), t("userProfile.npubCopyFailed"));
+            }}
+            className={CONTACT_ROW_CLASSES}
+          >
+            <Copy aria-hidden="true" className="h-4 w-4 shrink-0" />
+            {t("userProfile.copyNpub")}
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 
