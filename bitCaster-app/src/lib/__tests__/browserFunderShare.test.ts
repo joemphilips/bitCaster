@@ -15,8 +15,9 @@ await vi.hoisted(async () => {
     CustomEvent: window.CustomEvent,
   });
 });
-import Dexie from "dexie";
-import { Wallet, Mint } from "@cashu/cashu-ts";
+import Dexie, { type Table } from "dexie";
+import { IDBFactory } from "fake-indexeddb";
+import { Wallet, Mint, type Proof } from "@cashu/cashu-ts";
 import { NDKPrivateKeySigner } from "@nostr-dev-kit/ndk";
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -36,7 +37,18 @@ import {
   scopeId,
   selectableHoldings,
 } from "@/test/seedRestoreFakeMint";
+import type { recoverKeysetCountersForMint } from "../cashu";
 import type { BitcasterDB } from "@/stores/proof-db";
+import {
+  SEQUENCE_KEYSET_IDS,
+  boundary,
+  checkFunderShareSequences,
+  runningTask,
+  storedPlan,
+  waitForLock,
+  type ShareWallet,
+  type ShareWorld,
+} from "../../../../bitcaster-client-sdk/test/support/funderShareSequences.ts";
 
 const conditionId = "a".repeat(64);
 const share = { conditionId, amountMsat: 6 };
@@ -53,20 +65,25 @@ const association = {
 const signer = new NDKPrivateKeySigner(
   browserAccountRecords()["bitcaster-settings"].state.nsecSecret!,
 );
+const otherSigner = new NDKPrivateKeySigner("22".repeat(32));
 const ndk = { signer };
 let wallet: Wallet;
+let walletOfPage = () => wallet;
 const state = {
   mnemonic: MNEMONIC,
   pairedPubkey: accountKey,
   activeMintUrl: "https://other.example",
   mints: [{ url: MINT_URL }],
-  getWalletForUnit: async () => wallet,
+  getWalletForUnit: async () => walletOfPage(),
 };
 vi.mock("@/lib/nostr", () => ({ getNdk: () => ndk }));
+const market = vi.hoisted(() => ({ DEFAULT_MINT_URL: "https://mint.example" }));
 vi.mock("@/stores/wallet", () => ({
-  DEFAULT_MINT_URL: "https://mint.example",
+  get DEFAULT_MINT_URL() {
+    return market.DEFAULT_MINT_URL;
+  },
   useWalletStore: { getState: () => state },
-  getWalletForMnemonicUnit: async () => wallet,
+  getWalletForMnemonicUnit: async () => walletOfPage(),
 }));
 vi.mock("@/lib/browserCtfRangeOrderSubmission", () => ({
   recoverBrowserCtfRangeOrders: async () => ({ recovered: 0, pending: [] }),
@@ -121,8 +138,15 @@ async function payment(conditionId: string, init: RequestInit) {
   });
 }
 
-async function openTab(mnemonic = MNEMONIC) {
+async function loadWallet() {
+  const loaded = new Wallet(new Mint(MINT_URL), { unit: "msat", bip39seed: SEED });
+  await loaded.loadMint();
+  return loaded;
+}
+
+async function openTab(mnemonic = MNEMONIC, start = async () => {}) {
   vi.resetModules();
+  await start();
   const profile = await import("../browserWalletProfile");
   profile.setActiveBrowserWalletProfile(mnemonic);
   const proofs = await import("@/stores/proof-db");
@@ -130,10 +154,14 @@ async function openTab(mnemonic = MNEMONIC) {
   connections.push(proofs.db);
   await proofs.db.open();
   const api = await import("../browserFunderShare");
+  const cashu = await import("../cashu");
   return {
     db: proofs.db,
     profile,
-    pay: (id = conditionId) => api.cashOutBrowserFunderShare(id, share.amountMsat),
+    pay: (id = conditionId, amountMsat = share.amountMsat) =>
+      api.cashOutBrowserFunderShare(id, amountMsat),
+    recover: async (...args: Parameters<typeof recoverKeysetCountersForMint>) =>
+      cashu.recoverKeysetCountersForMint(...args),
     read: async () => {
       const { accountSubject, activation, ...shares } = await api.readBrowserFunderShares();
       expect(accountSubject).toBe(state.pairedPubkey);
@@ -144,6 +172,11 @@ async function openTab(mnemonic = MNEMONIC) {
   };
 }
 let tab: Awaited<ReturnType<typeof openTab>>;
+function useAccount(account: NDKPrivateKeySigner) {
+  ndk.signer = account;
+  state.pairedPubkey = account.pubkey;
+  storeBrowserAccount({ pairedPubkey: account.pubkey });
+}
 async function reload() {
   db.close();
   tab = await openTab();
@@ -155,6 +188,7 @@ const open = () => db.proofOperations.where("state").equals("prepared").count();
 beforeEach(async () => {
   locks = installTestLockManager();
   mint = new FakeMint(keyset, []);
+  market.DEFAULT_MINT_URL = MINT_URL;
   ndk.signer = signer;
   Object.assign(state, {
     mnemonic: MNEMONIC,
@@ -169,8 +203,8 @@ beforeEach(async () => {
     const match = String(url).match(/\/markets\/([a-f0-9]+)\/funder-share\/payment$/);
     return match ? payment(match[1], init!) : mint.fetch(url, init);
   });
-  wallet = new Wallet(new Mint(MINT_URL), { unit: "msat", bip39seed: SEED });
-  await wallet.loadMint();
+  wallet = await loadWallet();
+  walletOfPage = () => wallet;
   tab = await openTab();
   db = tab.db;
   await db.walletCounterAssociations.put(association);
@@ -286,6 +320,21 @@ it("retains payment elsewhere without local credit or activity", async () => {
   expect(await cursor()).toBe(4);
   expect(await db.custodyProofs.count()).toBe(0);
   expect(await tab.read()).toEqual({ ...empty, settled: [conditionId] });
+});
+it("ends both plans of a payment elsewhere in one step", async () => {
+  answers.push(replace, "pending");
+  await tab.pay();
+  let writes = 0;
+  db.proofOperations.hook("updating", () => {
+    if (++writes === 2) throw new Error("stop");
+  });
+  answers.push("foreign");
+  await expect(tab.pay()).rejects.toThrow("stop");
+  await reload();
+  expect(await open()).toBe(2);
+  expect(await tab.pay()).toBe("paid-elsewhere");
+  expect(await open()).toBe(0);
+  expect(await db.custodyProofs.count()).toBe(0);
 });
 const refusals = ["not-final", "nothing-payable"].map((code) => "funder-share-" + code);
 const unfinished = { ...empty, unfinished: [share] };
@@ -408,20 +457,26 @@ it("keeps separate conditions on the same shared keyset cursor", async () => {
 it("isolates open and paid rows from another account or wallet", async () => {
   answers.push("pending");
   await tab.pay();
-  const other = new NDKPrivateKeySigner("22".repeat(32));
   for (const phase of ["open", "paid"]) {
     if (phase === "paid") await tab.pay();
-    ndk.signer = other;
-    state.pairedPubkey = other.pubkey;
-    storeBrowserAccount({ pairedPubkey: other.pubkey });
+    useAccount(otherSigner);
     expect(await tab.read()).toEqual(empty);
-    ndk.signer = signer;
-    state.pairedPubkey = accountKey;
+    useAccount(signer);
     state.mnemonic = "legal winner thank year wave sausage worth useful legal winner thank yellow";
     storeBrowserAccount({ mnemonic: state.mnemonic });
     expect(await (await openTab(state.mnemonic)).read()).toEqual(empty);
     state.mnemonic = MNEMONIC;
     storeBrowserAccount({});
+  }
+});
+it("isolates open and paid rows from another mint", async () => {
+  answers.push("pending");
+  for (const result of ["pending", "paid"]) {
+    expect(await tab.pay()).toBe(result);
+    market.DEFAULT_MINT_URL = state.activeMintUrl;
+    state.mints.push({ url: state.activeMintUrl });
+    expect(await tab.read()).toEqual(empty);
+    market.DEFAULT_MINT_URL = MINT_URL;
   }
 });
 it.each(["signer", "profile", "mint", "persisted account"])(
@@ -601,3 +656,148 @@ it("does not overwrite a competing reservation between snapshot and append", asy
   expect(await tab.pay()).toBe("paid");
   await credited(4);
 });
+
+it("asks for a payment with a keyset that is newer than the wallet of the page", async () => {
+  type Store = typeof import("@/stores/wallet");
+  let store!: Store;
+  tab = await openTab(MNEMONIC, async () => {
+    store = await vi.importActual<Store>("@/stores/wallet");
+  });
+  db = tab.db;
+  // The page keeps this wallet in the cache of the real store.
+  const cached = () => store.getWalletForMnemonicUnit(MINT_URL, "msat", MNEMONIC);
+  wallet = await cached();
+  const newer = regularKeyset(2);
+  mint = new FakeMint(newer, []);
+  mint.retired.push(keyset);
+  expect(await cached()).toBe(wallet);
+  answers.push("pending");
+  expect(await tab.pay()).toBe("pending");
+  expect(requests).toEqual([[expect.objectContaining({ id: newer.id }), expect.anything()]]);
+});
+
+/** What a transaction is for, from its tables. */
+function stepOf([first, ...others]: string[]) {
+  if (first === "custodyScopes") return others.length ? "close" : "lease";
+  if (first === "proofOperations") return others.length ? "append" : "close";
+  return "counter";
+}
+
+/** One browser with two tabs and its own database. Each page keeps its wallet until a reload. */
+async function sequenceBrowser(indexedDB: IDBFactory) {
+  const { dependencies } = Dexie;
+  const shared = dependencies.indexedDB;
+  dependencies.indexedDB = indexedDB;
+  const tabs = [await openTab(), await openTab()];
+  const reader = new Dexie(tabs[0].db.name);
+  dependencies.indexedDB = shared;
+  connections.push(reader as BitcasterDB);
+  await reader.open();
+  const rows = (table: string) => reader.table(table).toArray();
+  const tables = (args: unknown[]) =>
+    (args.slice(1, -1).flat() as Table[]).map((table) => table.name);
+  for (const { db } of tabs) {
+    const transaction = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>;
+    db.transaction = ((...args: unknown[]) =>
+      Dexie.currentTransaction
+        ? transaction(...args)
+        : boundary(stepOf(tables(args)), () => transaction(...args))) as typeof db.transaction;
+  }
+  const wallets: Wallet[] = [];
+  const browser: ShareWallet = {
+    async read() {
+      const plans = (await rows("proofOperations"))
+        .filter(({ kind }) => kind === "funder-share")
+        .sort((a, b) => a.metadata.attemptIndex - b.metadata.attemptIndex)
+        .map((row) => {
+          const isPaid = row.metadata.outcome === "paid";
+          return storedPlan(
+            row.metadata,
+            row.state === "prepared" ? "open" : isPaid ? "paid" : "ended",
+            row,
+          );
+        });
+      const cursors = await rows("walletCounterCursors");
+      const storedProof = ({ secret, amount, id, C }: Proof, row: unknown) => {
+        return { secret, amount: Number(amount), id, C, row };
+      };
+      const custody = (await rows("custodyProofs")).map((row) =>
+        storedProof(JSON.parse(new TextDecoder().decode(row.proofBody)), row),
+      );
+      const spendable = (await rows("proofs")).map((row) => storedProof(row, row));
+      const counters = Object.fromEntries(cursors.map((row) => [row.keysetId, row.next]));
+      return { plans, counters, proofs: [custody, spendable] };
+    },
+    async restart(tab) {
+      tabs[tab].db.close();
+      await tabs[tab].db.open();
+      wallets[tab] = await loadWallet();
+    },
+    async cashOut({ accountSubject, conditionId, amountMsat }, tab) {
+      if (accountSubject !== state.pairedPubkey)
+        useAccount(accountSubject === accountKey ? signer : otherSigner);
+      return tabs[tab].pay(conditionId, amountMsat);
+    },
+    async recover(tab) {
+      const completed: string[] = [];
+      for (const keysetId of SEQUENCE_KEYSET_IDS) {
+        const options = { unit: "msat", keysetId, force: true } as const;
+        const result = await tabs[tab].recover(MINT_URL, options);
+        if (result.complete) completed.push(keysetId);
+      }
+      return completed;
+    },
+  };
+  return {
+    wallets,
+    async start() {
+      await Promise.all(tabs[0].db.tables.map((table) => table.clear()));
+      // The recovery of a keyset that the mint makes later is a part of the cash-out.
+      const keysetId = SEQUENCE_KEYSET_IDS[0];
+      await tabs[0].db.walletCounterAssociations.put({ ...association, keysetId });
+      for (const tab of tabs.keys()) wallets[tab] = await loadWallet();
+      return browser;
+    },
+  };
+}
+
+it("keeps the rules of the store in random sequences", async () => {
+  let world: ShareWorld;
+  vi.stubGlobal("fetch", (...args: Parameters<typeof fetch>) => world.fetch(...args));
+  const request = locks.manager.request.bind(locks.manager) as (...args: unknown[]) => unknown;
+  vi.spyOn(locks.manager, "request").mockImplementation(((name: string, ...rest: unknown[]) => {
+    const action = rest.at(-1) as () => Promise<unknown>;
+    if (name.startsWith("bitcaster:funder-share:")) return action();
+    return waitForLock(
+      (granted) => request(runningTask()?.wallet + name, granted) as Promise<unknown>,
+      action,
+    );
+  }) as typeof locks.manager.request);
+  const browsers = [
+    await sequenceBrowser(new IDBFactory()),
+    await sequenceBrowser(new IDBFactory()),
+  ];
+  walletOfPage = () => {
+    const task = runningTask()!;
+    return browsers[task.wallet].wallets[task.tab];
+  };
+  await checkFunderShareSequences(
+    {
+      seed: SEED,
+      accounts: [accountKey, otherSigner.pubkey],
+      open(next, i) {
+        world = next;
+        return browsers[i].start();
+      },
+      conflicts: [
+        "Funder share plan changed",
+        "Open funder share plans changed",
+        "browser wallet counter snapshot changed",
+      ],
+      postpones: (plan, keysetId, isSigned) =>
+        plan.some((output) => output.id === keysetId && isSigned(output)),
+    },
+    [28, 31, 53, 57],
+  );
+  // A long run by hand needs this time.
+}, 1_800_000);

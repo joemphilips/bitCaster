@@ -1,18 +1,18 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { StatementSync } from 'node:sqlite'
+import { DatabaseSync, StatementSync } from 'node:sqlite'
 import test from 'node:test'
 import { bytesToHex } from '@noble/curves/utils.js'
 import {
+  Mint,
   OutputData,
   createBlindSignature,
   createDLEQProof,
   deriveKeysetId,
   pointFromHex,
-  type Mint,
   type SerializedBlindedMessage,
 } from '@cashu/cashu-ts'
 import {
@@ -22,12 +22,25 @@ import {
 import { createNativeLightningOps } from '../src/nativeLightningOps.ts'
 import { updateNativeConfig } from '../src/nativeConfig.ts'
 import { dispatch, type DispatchDependencies, type DaemonServerOptions } from '../src/server.ts'
-import { claimCustodyScopeLease } from '../src/profileFencing.ts'
+import {
+  CUSTODY_SCOPE_LEASE_DURATION_MS,
+  claimCustodyScopeLease,
+  type CustodyScopeFence,
+} from '../src/profileFencing.ts'
 import { readExactBoundCounter, reserveDaemonKeysetCounter } from '../src/state.ts'
 import { readActivityRows } from './nativeActivityTestHelpers.ts'
 import { readAvailableWalletProofs } from './support/availableWalletProofs.ts'
+import {
+  boundary,
+  checkFunderShareSequences,
+  type Share,
+  type ShareWorld,
+  storedPlan,
+} from '../../bitcaster-client-sdk/test/support/funderShareSequences.ts'
 import { createSeedRecoveryProfile } from './seedRecoveryTestSupport.ts'
+import { deriveDurableCustodyWalletId } from '@bitcaster-market/client-sdk/durableCustody'
 import { cashOutFunderShare } from '@bitcaster-market/client-sdk/funderShareCashOut'
+import { createSeedRecoveryScanPolicy } from '@bitcaster-market/client-sdk/seedRecoveryScanPolicy'
 import { createNativeFunderShareStore } from '../src/nativeFunderShareStore.ts'
 import {
   BitcasterEngineClient,
@@ -42,6 +55,7 @@ import {
   reconnectDaemonSigner,
   hasUnfinishedDaemonAccountWork,
 } from '../src/secrets.ts'
+import { DAEMON_PROFILE_DATABASE } from '../src/profileSchema.ts'
 import { createDaemonStateSqliteSession } from '../src/stateSqlite.ts'
 
 const MINT_URL = 'https://mint.example'
@@ -347,6 +361,20 @@ for (const winner of ['older', 'newer', 'foreign']) {
     assert.equal(f.sent[2], f.sent[1])
     assert.equal(await f.counter(), 2)
     assert.deepEqual((await operations()).result, [])
+    // The oldest plan has the result of a payment elsewhere.
+    const results = await f.session.read((db) =>
+      db
+        .prepare(
+          `SELECT CAST(substr(o.reservation_id, -16) AS INTEGER) AS plan
+           FROM custody_operations o JOIN custody_operation_artifact_links l USING (operation_id)
+           WHERE l.link_kind = 'result' AND l.artifact_id = 'artifact:' || operation_id || ':result'`,
+        )
+        .all(),
+    )
+    assert.deepEqual(
+      results.map(({ plan }) => plan),
+      [winner === 'newer' ? 1 : 0],
+    )
     const count = Number(winner !== 'foreign')
     assert.deepEqual(await f.counts(), { quotes: 0, operations: 2, active: 0, proofs: count })
     assert.equal((await readActivityRows(f.directory)).length, count)
@@ -400,6 +428,24 @@ for (const answer of ['funder-share-not-final', 'funder-share-nothing-payable'])
     assert.equal(await f.counter(), 1)
   })
 }
+
+test('a store loads no plan of another mint, and none after it lost its lease', async (t) => {
+  const f = await shareFixture(t, 'lost')
+  const store = createNativeFunderShareStore(f.session, f.fence)
+  const { conditionId, accountSubject, mintUrl, seed } = f.input
+  const walletId = deriveDurableCustodyWalletId(seed)
+  const scope = { walletId, conditionId, accountSubject, mintUrl }
+  const other = { ...scope, mintUrl: 'https://other.example' }
+  for (const state of ['open', 'paid']) {
+    await f.run()
+    const saved = await store.load(scope)
+    assert.equal(saved.state, state)
+    assert.equal(saved.plans?.length ?? 0, state === 'open' ? 1 : 0)
+    assert.deepEqual(await store.load(other), { state: 'open', plans: [] })
+  }
+  await f.restart()
+  await assert.rejects(store.load(scope), /stale or expired authority: owner changed/)
+})
 
 test('two concurrent retries of an open plan import once', async (t) => {
   const f = await shareFixture(t, 'in-flight')
@@ -807,4 +853,162 @@ test('actual startup and both hub reconnects leave a pending share alone', async
     assert.equal(await exit.promise, 0)
   }
   assert.equal(fetch.mock.callCount(), 0)
+})
+
+/** One daemon with its own profile. Two calls have the same lease, and a restart takes it over. */
+async function sequenceWallet(
+  t: test.TestContext,
+  world: ShareWorld,
+  root: string,
+  fence: CustodyScopeFence,
+) {
+  const directory = await mkdtemp(join(root, 'copy-'))
+  await cp(join(root, 'profile'), directory, { recursive: true })
+  let processes = 0
+  // The session keeps nothing, and it opens the database again for each transaction.
+  const session = createDaemonStateSqliteSession(directory)
+  const epoch = () =>
+    session.read((db) => db.prepare('SELECT fencing_epoch FROM custody_scope_state').get())
+  /** The store, with a boundary at each transaction. None works after another process has the lease. */
+  function storeWith(held: CustodyScopeFence) {
+    const parts = {
+      load: 'load',
+      readCounter: 'counter',
+      append: 'append',
+      close: 'close',
+    } as const
+    const methods = Object.entries(parts).map(([method, step]) => {
+      const run = (action) =>
+        boundary(step, async () => {
+          const isLost = (await epoch()).fencing_epoch !== held.fencingEpoch
+          const result = await action()
+          assert.ok(!isLost, 'the store works without its lease')
+          return result
+        })
+      const storage = {
+        read: (action) => run(() => session.read(action)),
+        transaction: (...args) => run(() => session.transaction(...args)),
+      }
+      return [method, createNativeFunderShareStore(storage, held)[method]]
+    })
+    return Object.fromEntries(methods)
+  }
+  async function restart() {
+    t.mock.timers.tick(CUSTODY_SCOPE_LEASE_DURATION_MS)
+    const incarnationId = `funder-share-process-${++processes}`
+    const { scopeId } = fence
+    fence = await claimCustodyScopeLease(session, {
+      scopeId,
+      incarnationId,
+      observedAtMs: Date.now(),
+    })
+  }
+  await restart()
+  return {
+    restart,
+    async read() {
+      const db = new DatabaseSync(join(directory, DAEMON_PROFILE_DATABASE), { readOnly: true })
+      try {
+        const rows = (sql: string) => db.prepare(sql).all()
+        const countersOf = (table: string) =>
+          Object.fromEntries(
+            rows('SELECT * FROM ' + table).map((r) => [r.keyset_id, r.next_counter]),
+          )
+        const counters = countersOf('custody_keyset_counters')
+        assert.deepEqual(countersOf('target_keyset_counters'), counters, 'the counters differ')
+        const states = { 'dispatch-intent': 'open', reconciled: 'paid', aborted: 'ended' }
+        const plans = rows(
+          `SELECT o.*, CAST(a.body AS TEXT) AS body FROM custody_operations o JOIN custody_artifacts a
+           ON a.artifact_id = 'artifact:' || o.operation_id || ':private'
+           WHERE o.retained_operation_key GLOB 'funder-share:*' ORDER BY o.reservation_id`,
+        ).map((row) =>
+          storedPlan(JSON.parse(row.body).operation.metadata, states[row.operation_state], row),
+        )
+        const bodies = (table: string) =>
+          rows('SELECT *, CAST(proof_body AS TEXT) AS body FROM ' + table).map((row) => {
+            const { secret, amount, id, C } = JSON.parse(row.body)
+            assert.deepEqual([row.keyset_id, row.amount], [id, Number(amount)])
+            return { secret, amount: Number(amount), id, C, row }
+          })
+        const columns = rows(
+          'SELECT secret, amount, keyset_id AS id, signature AS C FROM target_wallet_proofs',
+        ).map((row) => ({ ...row, row: null }))
+        const proofs = [bodies('custody_proofs'), bodies('target_wallet_proofs'), columns]
+        return { plans, counters, proofs }
+      } finally {
+        db.close()
+      }
+    },
+    async cashOut(share: Share) {
+      return cashOutFunderShare({
+        ...share,
+        seed: Buffer.from(WALLET_SEED_HEX, 'hex'),
+        mintUrl: MINT_URL,
+        mint: new Mint(MINT_URL),
+        store: storeWith(fence),
+        engine: new BitcasterEngineClient({
+          baseUrl: 'https://engine.example',
+          authorization: () => 'Nostr test',
+          fetchImpl: world.fetch,
+        }),
+      })
+    },
+    /** An offline recovery takes the lease over. A cash-out that still runs has it no more. */
+    async recover() {
+      t.mock.timers.tick(CUSTODY_SCOPE_LEASE_DURATION_MS)
+      process.env.BITCASTER_DAEMON_HOME = directory
+      try {
+        const { scannedRanges } = await runOfflineDaemonSeedRecovery({
+          recoveryId: `share-recovery-${++processes}`,
+          mintUrl: MINT_URL,
+          unit: 'msat',
+          walletSeedHexFile: join(root, 'seed.hex'),
+          disclosureAcknowledged: true,
+          scanPolicy: createSeedRecoveryScanPolicy({ gapLimit: 30 }),
+        })
+        return scannedRanges.map(({ keysetId }) => keysetId)
+      } catch (error) {
+        if (!/custody-operation-nonterminal/.test(String(error))) throw error
+        return []
+      } finally {
+        await restart()
+      }
+    },
+  }
+}
+
+test('random sequences keep the rules of the store', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  let world: ShareWorld
+  t.mock.method(globalThis, 'fetch', (...args: Parameters<typeof fetch>) => world.fetch(...args))
+  const { BITCASTER_DAEMON_HOME } = process.env
+  const root = await mkdtemp(join(tmpdir(), 'bitcaster-share-sequences-'))
+  await writeFile(join(root, 'seed.hex'), WALLET_SEED_HEX, { mode: 0o600 })
+  const { fence } = await createSeedRecoveryProfile({
+    directory: join(root, 'profile'),
+    walletSeedHex: WALLET_SEED_HEX,
+    nostrSecretKeyHex: NOSTR_SECRET_HEX,
+    incarnationId: 'funder-share-process-0',
+  })
+  t.after(() => {
+    process.env.BITCASTER_DAEMON_HOME = BITCASTER_DAEMON_HOME
+    return rm(root, { recursive: true })
+  })
+  await checkFunderShareSequences(
+    {
+      seed: Buffer.from(WALLET_SEED_HEX, 'hex'),
+      accounts: ['b'.repeat(64), 'd'.repeat(64)],
+      open: (next) => sequenceWallet(t, (world = next), root, fence),
+      conflicts: [
+        'Stale funder share plan',
+        'Stale funder share completion',
+        'daemon CTF preparation counter snapshot changed',
+        // Another process took the lease from a cash-out or from a recovery.
+        'custody unit of work has stale or expired authority: owner changed',
+        'custody scope fence is stale',
+      ],
+      postpones: () => true,
+    },
+    [5, 9, 28, 54, 71],
+  )
 })

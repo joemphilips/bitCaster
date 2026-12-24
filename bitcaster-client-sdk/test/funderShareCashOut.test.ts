@@ -5,13 +5,18 @@ import {
   createBlindSignature,
   createDLEQProof,
   deriveKeysetId,
+  Mint,
   OutputData,
   pointFromHex,
   type Proof,
 } from '@cashu/cashu-ts'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
-import { cashOutFunderShare, type FunderShareStore } from '../src/funderShareCashOut.ts'
+import {
+  cashOutFunderShare,
+  type FunderShareScope,
+  type FunderShareStore,
+} from '../src/funderShareCashOut.ts'
 import { BitcasterEngineClient, EngineFetchError } from '../src/engineClient.ts'
 import type { components } from '../src/generated/api.ts'
 import { deriveDurableCustodyWalletId } from '../src/durableCustody.ts'
@@ -27,6 +32,13 @@ import {
   verifyDurableWalletMintResult,
   type DurableFunderShareOperation,
 } from '../src/durableWalletOperation.ts'
+import {
+  boundary,
+  checkFunderShareSequences,
+  type Share,
+  type ShareWorld,
+  type StoredShares,
+} from './support/funderShareSequences.ts'
 
 type Output = components['schemas']['FunderShareBlindedOutput']
 const mintUrl = 'https://mint.example'
@@ -601,98 +613,85 @@ test('random answer sequences preserve durable dispatch and single exact credit'
   }
 })
 
-test('random orders of late commits, old answers and stops credit two clients of one seed', async () => {
-  const answers = [
-    'in-flight',
-    'pending',
-    'not-final',
-    'nothing-payable',
-    'fresh',
-    'rotate',
-    'busy',
-  ]
-  let state = 977
-  const random = (n: number) => {
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0
-    return (state >>> 8) % n
+/** The rules of the store, in memory. The clients run the same sequences on their real stores. */
+function memoryWallet(world: ShareWorld) {
+  const stored: StoredShares = { plans: [], counters: {}, proofs: [[]] }
+  const rows = ({ conditionId, accountSubject }: FunderShareScope) =>
+    stored.plans.filter((p) => p.conditionId === conditionId && p.accountSubject === accountSubject)
+  const store: FunderShareStore = {
+    load: (key) =>
+      boundary('load', async () => {
+        const plans = rows(key)
+        const state = plans.find((p) => p.state === 'paid')?.state ?? plans[0]?.state ?? 'open'
+        if (state !== 'open') return { state: state === 'paid' ? state : 'paid-elsewhere' }
+        return { state, plans: structuredClone(plans.map((p) => p.row)) }
+      }),
+    readCounter: (_, id) => boundary('counter', async () => stored.counters[id] ?? null),
+    append: (key, previousId, row, change) =>
+      boundary('append', async () => {
+        const plans = rows(key)
+        const isStale = plans.some((p) => p.state !== 'open')
+        if (isStale || (plans.at(-1)?.row.operationId ?? null) !== previousId) throw stale
+        if ((stored.counters[change.keysetId] ?? null) !== change.expectedNextCounter) throw stale
+        stored.counters[change.keysetId] = change.nextCounter
+        const { conditionId, accountSubject } = key
+        stored.plans.push({
+          conditionId,
+          accountSubject,
+          state: 'open',
+          outputs: messages(row),
+          row,
+        })
+      }),
+    close: (key, expected, result) =>
+      boundary('close', async () => {
+        const plans = rows(key).filter((p) => p.state === 'open')
+        if (
+          !plans.length ||
+          !isDeepStrictEqual(
+            plans.map((p) => p.row),
+            expected,
+          )
+        )
+          throw stale
+        for (const plan of plans) {
+          const isWinner = result.state === 'paid' && plan.row.operationId === result.operationId
+          plan.state = isWinner ? 'paid' : 'ended'
+        }
+        if (result.state !== 'paid') return
+        for (const { secret, amount, id, C } of result.proofs)
+          stored.proofs[0].push({ secret, amount: Number(amount), id, C, row: null })
+      }),
   }
-  const points = (outputs: Output[]) => outputs.map((o) => o.B_)
-  const seen = new Set<string>()
-  for (let i = 0; i < 30; i++) {
-    const order: string[] = []
-    const clients = [0, random(4)].map((cursor) => {
-      const f = fixture()
-      f.counters.set(first.id, cursor)
-      return f
-    })
-    const inFlight = () => clients.flatMap((f) => f.inFlight)
-    let winner: Output[] | undefined
-    const commit = (outputs: Output[]) => {
-      winner ??= outputs
-      for (const f of clients) f.commit(outputs)
-      order.push('commit')
-    }
-    const run = async (f: ReturnType<typeof fixture>, expected: string) => {
-      // Each run starts from the store alone, like a new process.
-      try {
-        const result = await f.run()
-        order.push(result)
-        assert.equal(result, expected, order.join(' '))
-      } catch (error) {
-        if (error instanceof assert.AssertionError) throw error
-        assert.match(String(error), /stopped/)
-        order.push('stopped')
-      }
-    }
-    for (let step = 0; step < 12; step++) {
-      if (inFlight().length > 0 && random(6) === 0) {
-        commit(inFlight()[random(inFlight().length)])
-        continue
-      }
-      const f = clients[random(2)]
-      const answer = answers[random(answers.length)]
-      order.push(answer)
-      if (random(4) === 0) f.stopAfter(1 + random(4))
-      f.answers.push(answer, answers[random(answers.length)])
-      await run(f, 'pending')
-      f.stopAfter(0)
-      f.answers.length = 0
-      assert.equal(f.imported.length, 0, order.join(' '))
-    }
-    if (!winner) {
-      clients[1].answers.push('in-flight')
-      await run(clients[1], 'pending')
-      commit(clients[1].inFlight.at(-1)!)
-    }
-    let credits = 0
-    for (const f of clients) {
-      if (f.requests.length === 0) {
-        f.answers.push('pending')
-        await run(f, 'pending')
-      }
-      const plans = f.plans.map((op) => points(messages(op)))
-      const own = plans.some((plan) => isDeepStrictEqual(plan, points(winner!)))
-      if (!own && plans.flat().some((B_) => points(winner!).includes(B_))) order.push('overlap')
-      const expected = own ? 'paid' : 'paid-elsewhere'
-      f.stopAfter(1 + random(3))
-      await run(f, expected)
-      f.stopAfter(0)
-      await run(f, expected)
-      await run(f, expected)
-      assert.deepEqual(
-        f.imported.map((p) => [p.id, p.amount.toNumber()]),
-        own ? winner!.map((o) => [o.id, o.amount]) : [],
-        order.join(' '),
-      )
-      // No two plans of one client share a counter.
-      assert.equal(new Set(f.saved).size, f.saved.length)
-      if (own) credits++
-    }
-    // The client whose request was paid has the credit. The other one has it only with the same plan.
-    assert.ok(credits >= 1, order.join(' '))
-    order.push(credits + ' credits')
-    for (const entry of order) seen.add(entry)
+  return {
+    read: async () => structuredClone(stored),
+    cashOut: (share: Share) =>
+      cashOutFunderShare({
+        ...share,
+        seed,
+        mintUrl,
+        store,
+        mint: new Mint(mintUrl),
+        engine: new BitcasterEngineClient({
+          baseUrl: 'https://engine.example',
+          authorization: () => 'Nostr test',
+          fetchImpl: world.fetch,
+        }),
+      }),
   }
-  const ends = ['commit', 'paid', 'paid-elsewhere', 'overlap', 'stopped', '1 credits', '2 credits']
-  assert.deepEqual([...seen].sort(), [...answers, ...ends].sort())
+}
+const stale = new Error('stale store')
+
+test('random sequences keep the rules of the store', async (t) => {
+  let world: ShareWorld
+  t.mock.method(globalThis, 'fetch', (...args: Parameters<typeof fetch>) => world.fetch(...args))
+  await checkFunderShareSequences(
+    {
+      seed,
+      accounts: [accountSubject, 'd'.repeat(64)],
+      open: async (next) => memoryWallet((world = next)),
+      conflicts: [stale.message],
+    },
+    [24, 44, 82],
+  )
 })
