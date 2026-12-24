@@ -25,7 +25,7 @@ Select the oracle in the header to open its profile page.
 The page lists markets this user created. If the search finds markets where this user is the oracle and the creator used a different key, it lists those too.
 You can also check the Nostr profile and recent notes when available.
 
-Opening a profile asks your Nostr relays about that key. An optional profile indexer run by Primal adds the follower count. To stop that extra request, turn off **Profile indexer** in the Nostr settings.
+Opening a profile asks your Nostr relays about that key. An optional profile indexer run by Primal adds the follower count. The page for a new market can also ask the indexer about your own key. To stop these extra requests, turn off **Profile indexer** in the Nostr settings.
 
 ## Our approach to the oracle problem
 

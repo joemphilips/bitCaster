@@ -384,7 +384,7 @@ function FollowButton({ pubkey }: { pubkey: string }) {
 }
 
 const CONTACT_ROW_CLASSES =
-  "flex w-full items-center gap-2 px-4 py-3 text-left text-sm text-slate-700 hover:bg-slate-100 focus-visible:bg-slate-100 focus-visible:outline-none dark:text-slate-300 dark:hover:bg-slate-700 dark:focus-visible:bg-slate-700";
+  "flex w-full items-center gap-2 px-4 py-3 text-left text-sm text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 dark:text-slate-300 dark:hover:bg-slate-700";
 
 /**
  * A page cannot find out if a Nostr app is installed, so the user selects. The
@@ -423,7 +423,9 @@ function ContactOnNostr({ npub }: { npub: string }) {
       ref={rootRef}
       className="relative"
       onBlur={({ currentTarget, relatedTarget }) => {
-        if (relatedTarget && !currentTarget.contains(relatedTarget)) setOpen(false);
+        if (!relatedTarget || currentTarget.contains(relatedTarget)) return;
+        // Safari gives the focus to an ancestor when the user presses the mouse on a row.
+        if (!relatedTarget.contains(currentTarget)) setOpen(false);
       }}
     >
       <button

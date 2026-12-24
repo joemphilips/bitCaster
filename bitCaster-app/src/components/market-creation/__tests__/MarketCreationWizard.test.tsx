@@ -28,7 +28,9 @@ vi.mock("@/lib/browserProfileRelay", async (importOriginal) => ({
   queryBrowserProfileRelayFilters,
 }));
 const readPrimalProfileStats = vi.hoisted(() =>
-  vi.fn<(pubkey: string) => Promise<NostrProfileIndexerStats | null>>(),
+  vi.fn<
+    (pubkey: string, options: { signal: AbortSignal }) => Promise<NostrProfileIndexerStats | null>
+  >(),
 );
 vi.mock("@bitcaster/client-sdk/primalProfileIndexer", () => ({ readPrimalProfileStats }));
 vi.mock("@/stores/wallet", async (importOriginal) => ({
@@ -520,7 +522,7 @@ describe("MarketCreationWizard account without notes", () => {
 
   it.each<[string, Answer[], NostrProfileIndexerStats | null, boolean]>([
     ["no source has a note", ["none", "none"], noNotes, true],
-    ["no relay has a note and the indexer gives nothing", ["none", "none"], null, true],
+    ["no relay has a note and the indexer gives nothing", ["none", "none"], null, false],
     ["one relay has a note", ["none", "note"], noNotes, false],
     ["only the indexer has a note", ["none", "none"], { ...noNotes, noteCount: 1 }, false],
     ["only the indexer has a reply", ["none", "none"], { ...noNotes, replyCount: 1 }, false],
@@ -571,6 +573,14 @@ describe("MarketCreationWizard account without notes", () => {
   it.each([
     ["a relay has a note", () => answer("note", "none"), false],
     ["the setting is off", () => useSettingsStore.setState({ profileIndexerEnabled: false }), true],
+    [
+      "the setting is off and a relay fails",
+      () => {
+        useSettingsStore.setState({ profileIndexerEnabled: false });
+        answer("none", "failure");
+      },
+      false,
+    ],
     ["the build is for development", () => vi.stubEnv("PROD", false), true],
   ])("does not ask the indexer when %s", async (_name, arrange, warns) => {
     arrange();
@@ -606,6 +616,43 @@ describe("MarketCreationWizard account without notes", () => {
     expect(await screen.findByText(WARNING)).toBeVisible();
     act(() => useSettingsStore.setState({ signerPublicKey: creator }));
     expect(screen.queryByText(WARNING)).toBeNull();
+  });
+
+  it.each([
+    ["relay selection", { relays: [{ url: relays[0]!, connectionStatus: "disconnected" }] }],
+    ["indexer setting", { profileIndexerEnabled: false }],
+  ] as const)("reads again after a change of the %s", async (_name, change) => {
+    const { reads } = holdReads();
+    render(<MarketCreationWizard {...makeProps("yesno")} />);
+    await waitFor(() => expect(reads).toHaveLength(2));
+    act(() => useSettingsStore.setState(change as Partial<typeof initialSettings>));
+    await waitFor(() => expect(reads.length).toBeGreaterThan(2));
+    await act(async () => reads.slice(0, 2).forEach((read) => read.finish()));
+    expect(screen.queryByText(WARNING)).toBeNull();
+    await act(async () => reads.slice(2).forEach((read) => read.finish()));
+    expect(await screen.findByText(WARNING)).toBeVisible();
+  });
+
+  it("does not ask the indexer after the wizard closes", async () => {
+    const { reads, finish } = holdReads();
+    const { unmount } = render(<MarketCreationWizard {...makeProps("yesno")} />);
+    await waitFor(() => expect(reads).toHaveLength(2));
+    unmount();
+    await finish(creator);
+    await settled();
+    // The SDK sends nothing with an aborted signal.
+    for (const [, { signal }] of readPrimalProfileStats.mock.calls)
+      expect(signal.aborted).toBe(true);
+  });
+
+  it("describes the button with the error of an earlier step and the warning", async () => {
+    const props = makeProps("yesno");
+    props.draft.stepBasicInfo!.title = "";
+    render(<MarketCreationWizard {...props} />);
+    expect(await screen.findByText(WARNING)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Create Market" })).toHaveAccessibleDescription(
+      `Enter a market title. ${WARNING}`,
+    );
   });
 
   it("does not delay the creation, and a late answer does not change its progress", async () => {

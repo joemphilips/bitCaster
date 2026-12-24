@@ -53,9 +53,9 @@ export function loadProfileIndexerStats(
  * or in the indexer is enough for false. The read rejects when no relay answers.
  *
  * An answer without a note is weak evidence, because some relays keep only
- * profiles. So when another relay fails, the indexer must also count no note.
- * The indexer is asked only when no relay returns a note. A development build
- * reads only the selected relays, as the signer profile read does.
+ * profiles. So the indexer must also count no note. It is asked only when no
+ * relay returns a note. When it is off, each relay must answer. A development
+ * build reads only the selected relays, as the signer profile read does.
  */
 export async function loadAccountWithoutNotes(
   pubkey: string,
@@ -75,13 +75,9 @@ export async function loadAccountWithoutNotes(
     Math.floor(Date.now() / 1000),
   );
   if (page.notes.length > 0) return false;
-  const stats = await loadProfileIndexerStats(
-    pubkey,
-    indexerEnabled && import.meta.env.PROD,
-    signal,
-  );
-  if (stats?.noteCount || stats?.replyCount) return false;
-  return unanswered === 0 || (stats?.noteCount === 0 && stats.replyCount === 0);
+  if (!indexerEnabled || !import.meta.env.PROD) return unanswered === 0;
+  const stats = await loadProfileIndexerStats(pubkey, true, signal);
+  return stats?.noteCount === 0 && stats.replyCount === 0;
 }
 
 /** The address domain sees the visitor's IP address, as an image host does. */

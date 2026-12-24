@@ -312,7 +312,7 @@ describe("UserPage", () => {
     expect(screen.queryByText(/followers?/)).not.toBeInTheDocument();
   });
 
-  it("reads each selected relay with one request for the profile, the follow list and the notes", async () => {
+  it("reads each selected relay with one request for the profile, the follow list, the notes and the links", async () => {
     serve(relays[0]!, [profileEvent({ name: "alice" }), followList, ...notes]);
     serve(relays[1]!, []);
     renderPage();
@@ -324,7 +324,7 @@ describe("UserPage", () => {
         url,
         filters.map((filter) => filter.kinds),
       ]),
-    ).toEqual(relays.map((url) => [url, [[0], [3], [1]]]));
+    ).toEqual(relays.map((url) => [url, [[0], [3], [1], [10011]]]));
   });
 
   it("reads every selected relay, not only the first three", async () => {
@@ -521,6 +521,16 @@ describe("UserPage", () => {
     act(() => (menu.lastElementChild as HTMLElement).focus());
     await close(user, trigger);
     expect(menu).not.toBeInTheDocument();
+  });
+
+  it("keeps the contact menu open when the focus goes to nothing or to an ancestor", async () => {
+    const user = userEvent.setup();
+    const { container } = renderPage();
+    const trigger = screen.getByRole("button", { name: "Contact on Nostr" });
+    await user.click(trigger);
+    // The window lost the focus, or Safari moved it on a mouse press.
+    for (const relatedTarget of [null, container]) fireEvent.blur(trigger, { relatedTarget });
+    expect(screen.getByRole("group", { name: "Contact on Nostr" })).toBeVisible();
   });
 
   it.each(["View on the web", "Open in a Nostr app"])(

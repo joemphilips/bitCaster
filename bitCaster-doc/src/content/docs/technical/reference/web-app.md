@@ -233,11 +233,11 @@ that a result is true.
 
 When you open the market creation page with a Nostr key in the browser, the app
 reads your own profile, follow list and latest notes from the selected relays.
-If the relays return no note, the app also asks the profile indexer, unless
-**Profile indexer** is off. The review step shows a warning if your account has
-no note. If no relay answers, there is no warning. If only some relays answer,
-the warning also needs a count of zero notes from the indexer. The warning does
-not stop the creation.
+If the relays return no note, the app also asks the profile indexer. The review
+step shows a warning if the indexer has no note either. If no relay answers, or
+if the indexer does not answer, there is no warning. If **Profile indexer** is
+off, the app does not ask the indexer, and the warning needs an answer from
+every selected relay. The warning does not stop the creation.
 
 ## Nostr profile pictures and relays
 
