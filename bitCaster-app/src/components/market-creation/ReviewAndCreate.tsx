@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import type { WizardStepBasicInfo, WizardStepOutcomes } from "@/types/market-creation";
 import { categoricalOutcomeColors, normalizeOutcomeColor } from "@/components/shared/OutcomeLabel";
 import { useId, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   inspectNewMarketCreationText,
   MAX_MARKET_DESCRIPTION_CHARACTERS,
@@ -54,6 +55,7 @@ export function ReviewAndCreate({
   const descriptionErrorId = useId();
   const metadataErrorId = useId();
   const withoutNotesId = useId();
+  const createId = useId();
   const [descriptionBlurred, setDescriptionBlurred] = useState(false);
   const text = inspectNewMarketCreationText({
     title: basicInfo?.title ?? "",
@@ -332,12 +334,17 @@ export function ReviewAndCreate({
         <AccountWithoutNotes
           textId={withoutNotesId}
           pubkey={accountWithoutNotes}
-          onLinked={onAccountLinked}
+          onLinked={() => {
+            // The control that had the focus goes away with the warning.
+            flushSync(() => onAccountLinked?.());
+            document.getElementById(canCreate ? createId : descriptionId)?.focus();
+          }}
         />
       )}
 
       {/* Create button */}
       <button
+        id={createId}
         onClick={() => onCreateMarket?.()}
         disabled={!canCreate}
         aria-describedby={
@@ -394,7 +401,7 @@ function AccountWithoutNotes({
 }: {
   textId: string;
   pubkey: string;
-  onLinked?: () => void;
+  onLinked: () => void;
 }) {
   const { t } = useTranslation();
   const [linking, setLinking] = useState(false);
@@ -411,11 +418,7 @@ function AccountWithoutNotes({
         {t("linkAccount.action")}
       </button>
       {linking && (
-        <LinkAccountDialog
-          pubkey={pubkey}
-          onClose={() => setLinking(false)}
-          onLinked={() => onLinked?.()}
-        />
+        <LinkAccountDialog pubkey={pubkey} onClose={() => setLinking(false)} onLinked={onLinked} />
       )}
     </div>
   );

@@ -245,11 +245,12 @@ function matches(claim: ExternalIdentityClaim, npub: string, value: unknown): bo
   }
 }
 
+/** Null means that the platform gave no usable answer. A 404 answer means that the post is gone. */
 export async function verifyExternalIdentity(
   claim: ExternalIdentityClaim,
   npub: string,
   options: Nip05VerificationOptions = {},
-): Promise<boolean> {
+): Promise<boolean | null> {
   const { signal, fetch = globalThis.fetch } = options
   signal?.throwIfAborted()
   const valid = claim && checked(claim.platform, claim.identity, claim.proof)
@@ -261,8 +262,10 @@ export async function verifyExternalIdentity(
     options.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>))
   const timer = setTimer(abort, options.timeoutMs ?? 4_000)
   signal?.addEventListener('abort', abort, { once: true })
+  let asked = false
   try {
     if (decode(npub).type !== 'npub') return false
+    asked = true
     const response = await awaitAbortable(
       fetch(apiUrl(valid), {
         signal: controller.signal,
@@ -275,7 +278,7 @@ export async function verifyExternalIdentity(
     )
     if (!response.ok || response.redirected) {
       void response.body?.cancel().catch(() => {})
-      return false
+      return response.status === 404 ? false : null
     }
     const body = await awaitAbortable(
       readAllocationBoundedJsonResponse(response, 65_536),
@@ -284,7 +287,7 @@ export async function verifyExternalIdentity(
     return matches(valid, npub, body)
   } catch {
     signal?.throwIfAborted()
-    return false
+    return asked ? null : false
   } finally {
     clearTimer(timer)
     signal?.removeEventListener('abort', abort)
@@ -316,8 +319,8 @@ export class ExternalIdentityError extends Error {
 }
 
 /**
- * An unchanged removal after a complete read needs no retry. After an incomplete read the
- * link can still exist. Confirm before replacing unseen links.
+ * An unchanged removal gives the list of the read, or null without a list. After a complete
+ * read it needs no retry. After an incomplete read the link can still exist. Confirm before replacing unseen links.
  * Two apps editing at the same time can still overwrite each other's changes.
  */
 export async function editExternalIdentities(
@@ -326,7 +329,7 @@ export async function editExternalIdentities(
   transport: ContactListTransport,
   edit: ExternalIdentityEdit,
 ): Promise<
-  | { incompleteRead: boolean; event: null; unchanged: true }
+  | { incompleteRead: boolean; event: Event | null; unchanged: true }
   | { incompleteRead: true; event: null; unchanged?: never }
   | { incompleteRead: boolean; event: Event; unchanged?: never }
 > {
@@ -405,7 +408,7 @@ export async function editExternalIdentities(
     if (position < 0) position = index
     return false
   })
-  if (edit.remove && position < 0) return { incompleteRead, event: null, unchanged: true }
+  if (edit.remove && position < 0) return { incompleteRead, event: base, unchanged: true }
   if ((incompleteDiscovery || (!base && incompleteRead)) && !edit.confirmIncompleteRead)
     return { incompleteRead: true, event: null }
   if (!edit.remove) {

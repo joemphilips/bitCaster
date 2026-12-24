@@ -8,8 +8,6 @@ import {
   type ExternalIdentityClaim,
 } from "@bitcaster/client-sdk/nostrExternalIdentity";
 import { externalPlatformName, saveExternalIdentity } from "@/lib/browserExternalIdentity";
-import { BrowserProfileError } from "@/lib/browserNostrProfile";
-import { assertNever } from "@/lib/enumDiscipline";
 import { withDefaultHttps } from "@/lib/url";
 import { useToastStore } from "@/stores/toast";
 import { NativeDialog } from "./NativeDialog";
@@ -31,7 +29,8 @@ interface LinkAccountDialogProps {
   /** The account that signs. The owner removes the dialog when the signer changes. */
   pubkey: string;
   onClose: () => void;
-  onLinked: (claim: ExternalIdentityClaim) => void;
+  /** Gets the published list. */
+  onLinked: (claims: readonly ExternalIdentityClaim[]) => void;
 }
 
 /** Link an X or GitHub account: publish a text there, then the link to it on Nostr (NIP-39). */
@@ -72,23 +71,13 @@ export function LinkAccountDialog({ pubkey, onClose, onLinked }: LinkAccountDial
     try {
       const options = { confirmIncompleteRead: incompleteRead };
       const { signal } = operation.current;
-      const status = await saveExternalIdentity(pubkey, claim, options, signal);
-      switch (status) {
-        case "saved":
-          useToastStore.getState().addToast({ type: "success", message: t("linkAccount.linked") });
-          return onLinked(claim);
-        case "incomplete-read":
-          return setIncompleteRead(true);
-        case "not-found":
-          return setError("linkAccount.notFound");
-        case "not-acknowledged":
-          return setError("settings.profileEditNotAcknowledged");
-        default:
-          return assertNever(status);
-      }
-    } catch (failure) {
-      const code = failure instanceof BrowserProfileError ? failure.code : "cache-unavailable";
-      setError(`settings.profileEditError.${code}`);
+      const result = await saveExternalIdentity(pubkey, claim, options, signal);
+      if (result === "incompleteRead") return setIncompleteRead(true);
+      if (typeof result === "string") return setError(`linkAccount.${result}`);
+      useToastStore.getState().addToast({ type: "success", message: t("linkAccount.linked") });
+      onLinked(result);
+    } catch {
+      setError("linkAccount.failed");
     } finally {
       setBusy(false);
     }

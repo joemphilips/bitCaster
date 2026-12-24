@@ -655,6 +655,8 @@
       "github": "This is not a link to a gist."
     },
     "notFound": "We could not find the text there. Check the link and try again.",
+    "noAnswer": "Could not check the post. Try again later.",
+    "failed": "Could not link the account. Try again.",
     "relayWarning": "Some relays did not answer. If you have linked accounts on another relay, linking replaces them.",
     "submit": "Link",
     "submitAnyway": "Link anyway",

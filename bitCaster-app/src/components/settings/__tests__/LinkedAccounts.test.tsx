@@ -27,6 +27,9 @@ const pubkey = getPublicKey(key);
 const text = `Verifying that I control the following Nostr public key: ${nip19.npubEncode(pubkey)}`;
 const relays = ["wss://one.example", "wss://two.example"];
 const NOT_FOUND = "We could not find the text there. Check the link and try again.";
+const NO_ANSWER = "Could not check the post. Try again later.";
+const FAILED = "Could not link the account. Try again.";
+const LOCK = `bitcaster:external-identities:${pubkey}`;
 const initialSettings = useSettingsStore.getState();
 let locks: ReturnType<typeof installTestLockManager>;
 let signer: NDKPrivateKeySigner;
@@ -77,9 +80,12 @@ function Accounts({ initial }: { initial: readonly ExternalIdentityClaim[] }) {
     </>
   );
 }
-async function open(platform: "X" | "GitHub" = "GitHub") {
+async function open(
+  platform: "X" | "GitHub" = "GitHub",
+  initial: readonly ExternalIdentityClaim[] = [],
+) {
   const user = userEvent.setup();
-  const view = render(<Accounts initial={[]} />);
+  const view = render(<Accounts initial={initial} />);
   await user.click(screen.getByRole("button", { name: "Link an account" }));
   await user.click(screen.getByRole("button", { name: platform }));
   const submit = (link: string) =>
@@ -139,7 +145,9 @@ describe("link an account", () => {
 
     expect(await screen.findByText("Account linked.")).toBeVisible();
     expect(screen.queryByRole("dialog")).toBeNull();
+    // The list on the relays can have an account that this page did not know.
     expect(screen.getByText("X: @alice")).toBeVisible();
+    expect(screen.getByText("GitHub: bob")).toBeVisible();
     const tags = [["i", "twitter:alice", id], other];
     expect(published()).toEqual(relays.map((url) => ({ url, tags })));
     expect(verifyEvent(relay.publishBrowserProfileRelay.mock.calls[0]![1])).toBe(true);
@@ -192,6 +200,76 @@ describe("link an account", () => {
     expect(fetchPost).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ["refuses", async () => new Response(null, { status: 403 })],
+    ["sends a web page", async () => new Response("<html></html>")],
+    ["cannot be reached", () => Promise.reject(new Error("down"))],
+  ])("does not blame the link when the platform %s", async (_name, answer) => {
+    const { submit } = await open();
+    fetchPost.mockImplementation(answer);
+    await submit(gistUrl(nextGist()));
+    expect(await screen.findByRole("alert")).toHaveTextContent(NO_ANSWER);
+    expect(signer.sign).not.toHaveBeenCalled();
+  });
+
+  it("asks the platform again for a post that passed before", async () => {
+    const { user, submit } = await open();
+    const link = gistUrl(nextGist());
+    await submit(link);
+    await screen.findByText("Account linked.");
+    fetchPost.mockResolvedValue(new Response(null, { status: 404 }));
+    await user.click(screen.getByRole("button", { name: "Link an account" }));
+    await user.click(screen.getByRole("button", { name: "GitHub" }));
+    await submit(link);
+    expect(await screen.findByRole("alert")).toHaveTextContent(NOT_FOUND);
+    expect(signer.sign).toHaveBeenCalledTimes(1);
+  });
+
+  it("replaces the post of an account that is already linked", async () => {
+    const [old, id] = [nextGist(), nextGist()];
+    serve([["i", "github:alice", old]], []);
+    const { submit } = await open("GitHub", [
+      { platform: "github", identity: "alice", proof: old },
+    ]);
+    await submit(gistUrl(id));
+    await screen.findByText("Account linked.");
+    expect(screen.getByRole("link", { name: "GitHub: alice" })).toHaveAttribute(
+      "href",
+      `https://gist.github.com/alice/${id}`,
+    );
+    expect(published()[0]!.tags).toEqual([["i", "github:alice", id]]);
+  });
+
+  it("starts nothing for a second submit, and Cancel still stops the first one", async () => {
+    const { user, submit } = await open();
+    fetchPost.mockImplementation(() => new Promise(() => {}));
+    await submit(gistUrl(nextGist()));
+    await user.type(screen.getByRole("textbox"), "x{Enter}");
+    await user.click(screen.getByRole("button", { name: "Link" }));
+    expect(fetchPost).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(fetchPost.mock.calls[0]![1].signal!.aborted).toBe(true);
+  });
+
+  it.each([true, false])("waits for the edit of another tab (cancelled: %s)", async (cancelled) => {
+    let release = () => {};
+    const other = locks.manager.request(LOCK, () => new Promise<void>((done) => (release = done)));
+    const { user, submit } = await open();
+    await submit(gistUrl(nextGist()));
+    await waitFor(() => expect(locks.manager.waiting(LOCK)).toBe(1));
+    expect(relay.queryBrowserProfileRelayFilters).not.toHaveBeenCalled();
+    if (cancelled) {
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(locks.manager.waiting(LOCK)).toBe(0);
+    }
+    await act(async () => {
+      release();
+      await other;
+    });
+    if (!cancelled) expect(await screen.findByText("Account linked.")).toBeVisible();
+    expect(signer.sign).toHaveBeenCalledTimes(cancelled ? 0 : 1);
+  });
+
   it("asks before it replaces links on a relay that did not answer, again for each link", async () => {
     serve([], null);
     const { user, submit } = await open();
@@ -205,20 +283,18 @@ describe("link an account", () => {
     expect(signer.sign).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Link anyway" }));
     expect(await screen.findByText("Account linked.")).toBeVisible();
-    expect(fetchPost).toHaveBeenCalledTimes(2);
+    expect(fetchPost).toHaveBeenCalledTimes(3);
   });
 
-  it.each<[string, () => void, RegExp, number]>([
+  it.each<[string, () => void, number]>([
     [
       "the user refuses the signature",
       () => vi.mocked(signer.sign).mockRejectedValue(new Error("no")),
-      /^Profile signing was refused/,
       0,
     ],
     [
       "the signer returns a wrong signature",
       () => vi.mocked(signer.sign).mockResolvedValue("0".repeat(128)),
-      /^Profile signing was refused/,
       0,
     ],
     [
@@ -227,29 +303,22 @@ describe("link an account", () => {
         relay.queryBrowserProfileRelayFilters.mockImplementation(async (_url, _filters, receive) =>
           receive({ kind: 10011, created_at: 5, id: "0", pubkey, tags: [], content: "", sig: "0" }),
         ),
-      /^Profile metadata is incomplete/,
       0,
     ],
-    ["no relay answers", () => serve(null, null), /^The profile read failed/, 0],
-    [
-      "no relay confirms",
-      () => relay.publishBrowserProfileRelay.mockResolvedValue("rejected"),
-      /^No relay confirmed the update/,
-      2,
-    ],
-    ["the browser has no locks", () => locks.restore(), /^This browser cannot safely/, 0],
+    ["no relay answers", () => serve(null, null), 0],
+    ["no relay confirms", () => relay.publishBrowserProfileRelay.mockResolvedValue("rejected"), 2],
+    ["the browser has no locks", () => locks.restore(), 0],
     [
       "the signer is another account",
       () => (getNdk().signer = new NDKPrivateKeySigner("0a".repeat(32))),
-      /^The signer or relay selection changed/,
       0,
     ],
-  ])("keeps the link and says so when %s", async (_name, arrange, message, sent) => {
+  ])("keeps the link and says so when %s", async (_name, arrange, sent) => {
     const { submit } = await open();
     arrange();
     const link = gistUrl(nextGist());
     await submit(link);
-    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    expect(await screen.findByRole("alert")).toHaveTextContent(FAILED);
     expect(screen.getByRole("textbox")).toHaveValue(link);
     expect(published()).toHaveLength(sent);
   });
@@ -298,8 +367,8 @@ describe("link an account", () => {
         if (step !== "publication") expect(published()).toEqual([]);
         if (name === "a replaced signer" && step === "publication") return;
         expect(useToastStore.getState().toasts).toEqual([]);
-        expect(screen.queryByRole("alert")?.textContent ?? "").toMatch(
-          name.endsWith("signer") ? /^The signer or relay selection changed/ : /^$/,
+        expect(screen.queryByRole("alert")?.textContent).toBe(
+          name.endsWith("signer") ? FAILED : undefined,
         );
       },
     );
@@ -329,21 +398,44 @@ describe("remove a linked account", () => {
     proof,
   ]);
 
-  it("publishes the list without the account and checks no post", async () => {
+  const unlink = (account: string) => screen.getByRole("button", { name: `Unlink ${account}` });
+
+  it("publishes the list without the account, checks no post, and moves the focus", async () => {
     serve(tags, tags);
     render(<Accounts initial={claims} />);
-    await userEvent.click(screen.getByRole("button", { name: "Unlink X: @alice" }));
+    await waitFor(() => expect(fetchPost).toHaveBeenCalledTimes(2));
+    await userEvent.click(unlink("X: @alice"));
     await waitFor(() => expect(screen.queryByText("X: @alice")).toBeNull());
-    expect(screen.getByText("GitHub: alice")).toBeVisible();
+    expect(unlink("GitHub: alice")).toHaveFocus();
     expect(published()[0]!.tags).toEqual([tags[1]]);
-    expect(fetchPost).not.toHaveBeenCalled();
+    expect(fetchPost).toHaveBeenCalledTimes(2);
+
+    serve([tags[1]!], []);
+    await userEvent.click(unlink("GitHub: alice"));
+    await waitFor(() => expect(screen.queryByText("GitHub: alice")).toBeNull());
+    expect(screen.getByRole("button", { name: "Link an account" })).toHaveFocus();
   });
 
-  it("removes an account that the relays no longer have, without a new list", async () => {
-    serve([tags[1]!], [tags[1]!]);
+  it("permits no second action during a removal", async () => {
+    serve(tags, tags);
+    let release = () => {};
+    relay.publishBrowserProfileRelay.mockImplementation(
+      () => new Promise((resolve) => (release = () => resolve("accepted"))),
+    );
+    render(<Accounts initial={claims} />);
+    await userEvent.click(unlink("X: @alice"));
+    for (const button of screen.getAllByRole("button")) expect(button).toBeDisabled();
+    await waitFor(() => expect(published()).toHaveLength(2));
+    release();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  });
+
+  it("shows the list of the relays when they no longer have the account", async () => {
+    serve([["i", "github:bob", "c".repeat(32)]], []);
     render(<Accounts initial={claims} />);
     await userEvent.click(screen.getByRole("button", { name: "Unlink X: @alice" }));
-    await waitFor(() => expect(screen.queryByText("X: @alice")).toBeNull());
+    expect(await screen.findByText("GitHub: bob")).toBeVisible();
+    expect(screen.queryByText(/alice/)).toBeNull();
     expect(published()).toEqual([]);
   });
 

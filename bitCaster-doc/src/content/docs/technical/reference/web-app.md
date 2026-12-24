@@ -205,13 +205,17 @@ this key.
 The page also shows the X, GitHub, Mastodon and Bluesky accounts that the user
 linked to this key (NIP-39). When the page opens, the browser looks for the
 user's Nostr ID in the post or gist behind each link, for at most 10 links. An
-account appears only when the ID is there. This shows that one person controls
-both accounts. It does not show that the person is honest.
+account appears only when the ID is there. After a check passes, the app does not
+repeat it until you close the tab. An account that appears shows that one person
+controls both accounts. It does not show that the person is honest.
 
 In the user menu, **My page** opens your profile. You can edit your Nostr profile there.
 To link an X or GitHub account, select **Link an account**, publish the text on that
 platform and paste the link. The app looks for the text before it asks for a signature.
 The link is public. If you unlink an account, the post stays on the platform.
+**My page** lists every account that you linked. The accounts with a check icon are
+the ones that other users see. A relay that does not answer does not stop a change if
+another relay returns your list: the new list then replaces the list on both relays.
 Nostr Settings links to the same page. **Manage markets** opens the creator dashboard.
 If an older version saved only your Nostr key, the menu can show **No wallet yet**.
 

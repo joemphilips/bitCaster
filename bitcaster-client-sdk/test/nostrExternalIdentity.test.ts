@@ -341,12 +341,15 @@ test('all platforms require a complete npub, including a valid checksum', async 
   assert.equal(fetch.mock.callCount(), 0)
 })
 
-test('refuses failed HTTP, redirects, excessive declared or streamed bytes and bad JSON', async () => {
+test('separates a missing post from an answer that cannot be used', async () => {
   const redirected = Object.defineProperty(Response.json(gist), 'redirected', { value: true })
+  assert.equal(await check(github, null), false)
   for (const response of [
     Response.json(gist, { status: 404 }),
+    ...[403, 429, 500].map((status) => Response.json(gist, { status })),
     redirected,
     new Response('{'),
+    new Response('<html>Rate limit</html>', { headers: { 'content-type': 'text/html' } }),
     Response.json(gist, { headers: { 'content-length': '65537' } }),
     Response.json({ ...gist, pad: 'x'.repeat(65536) }),
     null,
@@ -355,11 +358,12 @@ test('refuses failed HTTP, redirects, excessive declared or streamed bytes and b
       if (!response) throw new Error('offline')
       return response
     }
-    assert.equal(await verifyExternalIdentity(github, npub, { fetch }), false)
+    const gone = response?.status === 404
+    assert.equal(await verifyExternalIdentity(github, npub, { fetch }), gone ? false : null)
   }
 })
 
-test('timeout returns false and caller cancellation rejects even when fetch ignores abort', async () => {
+test('timeout gives no answer and caller cancellation rejects even when fetch ignores abort', async () => {
   for (const caller of [false, true]) {
     const controller = new AbortController()
     let fire!: () => void
@@ -388,7 +392,7 @@ test('timeout returns false and caller cancellation rejects even when fetch igno
       await assert.rejects(settled, { name: 'AbortError' })
     } else {
       fire()
-      assert.equal(await settled, false)
+      assert.equal(await settled, null)
     }
     assert.ok(observed.aborted && cleared)
   }
@@ -417,7 +421,7 @@ test('caller abort and timeout settle while the body waits', async () => {
     })
     const settled = Promise.race([result, new Promise<void>((resolve) => setImmediate(resolve))])
     if (caller) await assert.rejects(settled, { name: 'AbortError' })
-    else assert.equal(await settled, false)
+    else assert.equal(await settled, null)
   }
 })
 
@@ -660,7 +664,7 @@ test('add before the first i or replace at the first matching key regardless of 
   }
 })
 
-test('removing an absent account reports no change and never signs', async () => {
+test('removing an absent account gives the unchanged list and never signs', async () => {
   for (const lists of [[], [signed([tag(github)])]]) {
     const { transport, sent } = fixture({ [selected]: lists })
     const result = await editExternalIdentities(author, [selected], transport, {
@@ -669,7 +673,8 @@ test('removing an absent account reports no change and never signs', async () =>
       confirmIncompleteRead: true,
       sign: async () => assert.fail(),
     })
-    assert.deepEqual(result, { event: null, unchanged: true, incompleteRead: false })
+    const event = lists[0] ?? null
+    assert.deepEqual(result, { event, unchanged: true, incompleteRead: false })
     assert.deepEqual(sent, [])
   }
 })

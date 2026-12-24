@@ -137,7 +137,6 @@ export function DateTimePicker({
 
   // CSS variables scoped to the popover so react-day-picker's default styles blend with the dark theme.
   const popoverStyle: CSSProperties = {
-    ["--rdp-accent-color" as string]: "#2563eb",
     ["--rdp-accent-background-color" as string]: "#1e3a8a",
     ["--rdp-background-color" as string]: "#0f172a",
     ["--rdp-day-height" as string]: "40px",
@@ -173,6 +172,8 @@ export function DateTimePicker({
         >
           <DayPicker
             locale={i18n.resolvedLanguage === "ja" ? ja : undefined}
+            // The library sets its own blue on this element, so the wrapper cannot set it.
+            style={{ ["--rdp-accent-color" as string]: "#3b82f6" }}
             mode="single"
             selected={draftDate}
             onSelect={setDraftDate}

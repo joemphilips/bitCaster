@@ -2,7 +2,7 @@ import { storeBrowserAccount } from "@/test/secretWriterTabs";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { nip19 } from "nostr-tools";
 import { finalizeEvent, getPublicKey, type Event } from "nostr-tools/pure";
 import type { Filter } from "nostr-tools/filter";
@@ -736,24 +736,27 @@ describe("UserPage", () => {
       vi.stubGlobal("fetch", fetchPost);
       const asked = () =>
         fetchPost.mock.calls.filter(([url]) => String(url).startsWith("https://api.github.com/"));
-      return { asked };
+      return { asked, fetchPost };
     }
     const serveLinks = (...tags: string[][]) =>
       serve(relays[0]!, [profileEvent({ name: "alice" }), sign(10011, "", 60, tags)]);
     const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
 
     it("shows only an account that passes its check, and asks for a pass once in a tab", async () => {
-      const [good, bad] = [link("alice"), link("mallory")];
-      const { asked } = answer({ [good[2]!]: async () => gist("alice") });
-      serveLinks(good, bad);
+      const [good, bad, unknown] = [link("alice"), link("mallory"), link("carol")];
+      const { asked } = answer({
+        [good[2]!]: async () => gist("alice"),
+        [unknown[2]!]: async () => new Response(null, { status: 403 }),
+      });
+      serveLinks(good, bad, unknown);
       const visit = renderPage();
       const account = await screen.findByRole("link", { name: "GitHub: alice" });
       expect(account).toHaveAttribute("href", `https://gist.github.com/alice/${good[2]}`);
       expect(account).toHaveAttribute("target", "_blank");
       expect(account).toHaveAttribute("rel", "noopener noreferrer");
       await settle();
-      expect(screen.queryByText(/mallory/)).toBeNull();
-      expect(asked()).toHaveLength(2);
+      expect(screen.queryByText(/mallory|carol/)).toBeNull();
+      expect(asked()).toHaveLength(3);
       // Another read of the page keeps the accounts and asks nobody again.
       act(() =>
         useSettingsStore.setState({
@@ -762,7 +765,7 @@ describe("UserPage", () => {
       );
       await settle();
       expect(account).toBeVisible();
-      expect(asked()).toHaveLength(2);
+      expect(asked()).toHaveLength(3);
       visit.unmount();
 
       renderPage();
@@ -771,7 +774,9 @@ describe("UserPage", () => {
       expect(asked().map(([url]) => String(url).split("/").at(-1))).toEqual([
         good[2],
         bad[2],
+        unknown[2],
         bad[2],
+        unknown[2],
       ]);
     });
 
@@ -792,6 +797,26 @@ describe("UserPage", () => {
       expect(screen.queryByRole("link", { name: "GitHub: alice" })).toBeNull();
     });
 
+    it("checks the same post again for another account name and another platform", async () => {
+      // This number is a valid X post and a valid gist.
+      const proof = "12345678901234567890";
+      const { fetchPost } = answer({ [proof]: async () => gist("alice") });
+      serveLinks(["i", "github:alice", proof]);
+      const visit = renderPage();
+      expect(await screen.findByRole("link", { name: "GitHub: alice" })).toBeVisible();
+      visit.unmount();
+      fetchPost.mockClear();
+
+      serveLinks(["i", "github:bob", proof], ["i", "twitter:alice", proof]);
+      renderPage();
+      const hosts = () => fetchPost.mock.calls.map(([url]) => new URL(String(url)).host);
+      await waitFor(() =>
+        expect(hosts()).toEqual(expect.arrayContaining(["api.github.com", "publish.x.com"])),
+      );
+      await settle();
+      expect(screen.queryByRole("link", { name: /: @?(bob|alice)$/ })).toBeNull();
+    });
+
     it("stops an unfinished check when the visitor leaves", async () => {
       const slow = link("alice");
       const { asked } = answer({ [slow[2]!]: () => new Promise(() => {}) });
@@ -805,18 +830,51 @@ describe("UserPage", () => {
       expect(signal!.aborted).toBe(true);
     });
 
-    it("lists the own accounts, also one that does not pass, below the profile editor", async () => {
-      const bad = link("alice");
-      answer({});
-      serveLinks(bad);
+    it("lists each own account one time, with the icon only when it passes", async () => {
+      const [good, bad] = [link("alice"), link("bob")];
+      answer({ [good[2]!]: async () => gist("alice") });
+      serveLinks(good, bad);
       logIn("09".repeat(32), pubkey);
       renderPage();
-      expect(await screen.findByRole("button", { name: "Unlink GitHub: alice" })).toBeVisible();
+      expect(await screen.findByRole("button", { name: "Unlink GitHub: bob" })).toBeVisible();
       expect(screen.getByRole("button", { name: "Link an account" })).toBeVisible();
+      const icon = (name: string) =>
+        screen.getByRole("link", { name }).parentElement!.querySelector("svg");
+      await waitFor(() => expect(icon("GitHub: alice")).not.toBeNull());
       await settle();
-      expect(screen.queryByRole("link", { name: "GitHub: alice" })).toBeNull();
+      expect(icon("GitHub: bob")).toBeNull();
       act(() => useSettingsStore.setState({ signerConnectionStatus: "disconnected" }));
       expect(screen.queryByRole("button", { name: "Link an account" })).toBeNull();
+    });
+
+    it("does not bring a removed account back from a read that started before", async () => {
+      answer({});
+      serveLinks(link("alice"));
+      logIn("09".repeat(32), pubkey);
+      useSettingsStore.setState({ nostrSignerMode: "nip07" });
+      renderPage();
+      const unlink = await screen.findByRole("button", { name: "Unlink GitHub: alice" });
+
+      const serveNow = relayTransport.queryBrowserProfileRelayFilters.getMockImplementation()!;
+      let release = () => {};
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      relayTransport.queryBrowserProfileRelayFilters.mockImplementation(async (...read) => {
+        await gate;
+        await serveNow(...read);
+      });
+      onTestFinished(
+        () => void relayTransport.queryBrowserProfileRelayFilters.mockImplementation(serveNow),
+      );
+      // A saved profile starts a new read of the page.
+      const nostrProfile = { pubkey, name: "Alice" } as never;
+      act(() => useSettingsStore.setState({ nostrProfile }));
+      const header = screen.getByTestId("profile-header");
+      expect(header).toHaveAttribute("aria-busy", "true");
+      await userEvent.click(unlink);
+      await waitFor(() => expect(unlink).not.toBeInTheDocument());
+      release();
+      await waitFor(() => expect(header).toHaveAttribute("aria-busy", "false"));
+      expect(screen.queryByText("GitHub: alice")).toBeNull();
     });
   });
 

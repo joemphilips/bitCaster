@@ -701,6 +701,7 @@ describe("MarketCreationWizard account without notes", () => {
     ["names no key", async () => Response.json({}), true],
     ["cannot be checked now", async () => new Response(null, { status: 403 }), false],
     ["is on a platform that cannot be reached", () => Promise.reject(new Error("down")), false],
+    ["gets a web page", async () => new Response("<html></html>"), false],
   ])("with a link that %s", async (_name, check, warns) => {
     links = [["i", "github:alice", (++proofs).toString(16).padStart(32, "c")]];
     fetchPost.mockImplementation(check);
@@ -708,6 +709,21 @@ describe("MarketCreationWizard account without notes", () => {
     await waitFor(() => expect(fetchPost).toHaveBeenCalledTimes(1));
     await settled();
     expect(screen.queryAllByText(WARNING)).toHaveLength(warns ? 1 : 0);
+  });
+
+  it("shows no warning when one link of two passes", async () => {
+    links = ["alice", "gone"].map((name) => [
+      "i",
+      `github:${name}`,
+      name === "gone" ? "e".repeat(32) : "f".repeat(32),
+    ]);
+    fetchPost.mockImplementation(async (url) =>
+      url.endsWith("f") ? gist() : new Response(null, { status: 404 }),
+    );
+    render(<MarketCreationWizard {...makeProps("yesno")} />);
+    await waitFor(() => expect(fetchPost).toHaveBeenCalledTimes(2));
+    await settled();
+    expect(screen.queryByText(WARNING)).toBeNull();
   });
 
   it("checks no link of an account with a note", async () => {
@@ -722,9 +738,13 @@ describe("MarketCreationWizard account without notes", () => {
     const props = makeProps("yesno");
     const { rerender } = render(<MarketCreationWizard {...props} />);
     fireEvent.click(await screen.findByRole("button", { name: "Link X or GitHub" }));
+    const create = screen.getByRole("button", { name: "Create Market" });
+    // A browser refuses the focus behind an open dialog.
+    const dialogAtFocus = vi.fn(() => screen.queryByRole("dialog"));
+    create.addEventListener("focus", dialogAtFocus);
     const dialog = screen.getByRole("dialog", { name: "Link an account" });
     expect(dialog).toHaveTextContent(npubEncode(creator));
-    saveExternalIdentity.mockResolvedValue("saved");
+    saveExternalIdentity.mockResolvedValue([]);
     fireEvent.click(screen.getByRole("button", { name: "GitHub" }));
     const link = `https://gist.github.com/alice/${"d".repeat(32)}`;
     fireEvent.change(screen.getByLabelText("2. Paste the link to the gist"), {
@@ -733,6 +753,8 @@ describe("MarketCreationWizard account without notes", () => {
     fireEvent.click(screen.getByRole("button", { name: "Link" }));
 
     await waitFor(() => expect(screen.queryByText(WARNING)).toBeNull());
+    expect(create).toHaveFocus();
+    expect(dialogAtFocus).toHaveReturnedWith(null);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByRole("textbox")).toHaveValue("Resolution criteria");
     expect(props.onClose).not.toHaveBeenCalled();
@@ -742,6 +764,20 @@ describe("MarketCreationWizard account without notes", () => {
 
     act(() => useSettingsStore.setState({ signerPublicKey: other }));
     expect(await screen.findByText(WARNING)).toBeVisible();
+  });
+
+  it("moves the focus to the description when it is still empty", async () => {
+    const props = makeProps("yesno");
+    props.draft.stepReviewAndCreate!.description = "";
+    render(<MarketCreationWizard {...props} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Link X or GitHub" }));
+    saveExternalIdentity.mockResolvedValue([]);
+    fireEvent.change(screen.getByLabelText("2. Paste the link to the post"), {
+      target: { value: "https://x.com/alice/status/1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Link" }));
+    await waitFor(() => expect(screen.queryByText(WARNING)).toBeNull());
+    expect(screen.getByRole("textbox", { name: "Description" })).toHaveFocus();
   });
 
   it("closes the dialog when the signer changes", async () => {

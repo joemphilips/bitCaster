@@ -57,27 +57,21 @@ const passedChecks = new Set<string>();
 
 /**
  * Ask the platform if the post names this key. Null means that the platform
- * gave no answer. A pass stays for the life of the tab, because GitHub permits
- * 60 requests in an hour. A failure does not, so the person can correct the post.
+ * gave no answer. For the display, a pass stays for the life of the tab, because
+ * GitHub permits 60 requests in an hour. A failure does not, so the person can
+ * correct the post. A fresh check always asks.
  */
 export async function checkExternalIdentity(
   claim: ExternalIdentityClaim,
   pubkey: string,
   signal: AbortSignal,
+  fresh = false,
 ): Promise<boolean | null> {
   const key = JSON.stringify([claim.platform, claim.identity, claim.proof, pubkey]);
-  if (passedChecks.has(key)) return true;
-  let answered = false;
-  const passed = await verifyExternalIdentity(claim, npubEncode(pubkey), {
-    signal,
-    fetch: async (...request) => {
-      const response = await fetch(...request);
-      answered = response.ok || response.status === 404;
-      return response;
-    },
-  });
+  if (!fresh && passedChecks.has(key)) return true;
+  const passed = await verifyExternalIdentity(claim, npubEncode(pubkey), { signal });
   if (passed) passedChecks.add(key);
-  return passed || (answered ? false : null);
+  return passed;
 }
 
 /**
