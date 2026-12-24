@@ -1389,6 +1389,8 @@
     }
   },
   "notification": {
+    "depositDetected": "{{amount}}の送金を検出しました。承認待ちです。",
+    "depositBelowMinimum": "{{amount}}の送金は最低金額未満のため、入金に反映されません。",
     "depositReceived": "{{amount}}の入金を受け取りました",
     "empty": "通知はまだありません。",
     "close": "通知を閉じる",

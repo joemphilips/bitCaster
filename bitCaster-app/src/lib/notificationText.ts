@@ -12,16 +12,19 @@ export function notificationMarketName(n: Notification): string {
   return n.marketTitle ?? (parts ? parts.outcomeName : n.marketId);
 }
 
+function depositTextKey(kind: Notification["kind"]): string | null {
+  if (kind === "deposit_detected") return "notification.depositDetected";
+  if (kind === "deposit_below_minimum") return "notification.depositBelowMinimum";
+  return kind === "deposit_received" ? "notification.depositReceived" : null;
+}
+
 /**
  * Text of one notification in the active language. The bell and the order
  * toast use it, so the same event reads the same in both places.
  */
 export function formatNotificationText(n: Notification, t: Translate): string {
-  if (n.kind === "deposit_received") {
-    return t("notification.depositReceived", {
-      amount: formatAmount(n.filledAmountSubunits, "sat"),
-    });
-  }
+  const depositKey = depositTextKey(n.kind);
+  if (depositKey) return t(depositKey, { amount: formatAmount(n.filledAmountSubunits, "sat") });
   const market = notificationMarketName(n);
   // Order amounts are share face subunits. Order entries stored before the
   // denominator was kept all come from sat markets with D = 1,000.

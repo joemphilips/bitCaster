@@ -20,7 +20,6 @@ import {
   type DurableWalletOutputData,
 } from "@bitcaster/client-sdk/durableWalletOperation";
 import { COLLATERAL_UNIT_REGISTRY } from "@bitcaster/client-sdk/marketUnits";
-import type { MintPaymentLimits } from "@bitcaster/client-sdk/mintPaymentLimits";
 import { requireNut20QuoteKeyCounter } from "@bitcaster/client-sdk/nut20QuoteKey";
 import { sumProofs } from "@bitcaster/client-sdk/proofSelection";
 import type { ActivityDisplayItem } from "@/types/portfolio";
@@ -50,6 +49,12 @@ import {
 } from "@/lib/mintPaymentLimits";
 import { pinMintKeyset, requirePinnedMintKeyset } from "@/lib/browserMintKeysetPin";
 import { assertNever } from "@/lib/enumDiscipline";
+import {
+  claimDepositNotice,
+  endDepositWait,
+  markDepositWait,
+  waitingDeposits,
+} from "@/lib/onchainDepositMarks";
 import { normalizeUrl } from "@/lib/url";
 import { withWalletProfileLock } from "@/lib/walletProfileLock";
 import { readPersistedWalletSecrets } from "./persistedWalletSecrets";
@@ -315,10 +320,74 @@ export async function mintBrowserOnchainDeposit(
   const row = await context.database.onchainMintQuotes.get([context.scopeId, quoteRecordId]);
   if (row === undefined) throw new Error("on-chain deposit quote record is absent");
   const { mintUrl } = readQuoteRow(context.scopeId, row);
-  return withRefusalBackoff(runtime, mintUrl, quoteRecordId, async (deposit, limits) => ({
-    kind: "outcome",
-    outcome: await mintOnchainDeposit({ ...deposit, quoteRecordId, limits }),
-  }));
+  return withRefusalBackoff(runtime, mintUrl, quoteRecordId, async (deposit, settings) => {
+    const limits = settings?.limits ?? { state: "unsupported" as const };
+    const outcome = await mintOnchainDeposit({ ...deposit, quoteRecordId, limits });
+    showPayments(runtime, outcome, settings?.confirmations ?? null);
+    return { kind: "outcome", outcome };
+  });
+}
+
+/** The eligible payments that the mint did not credit. It credits the deepest payments first. */
+function uncreditedPayments(
+  payments: readonly OnchainPayment[],
+  amountPaid: string,
+  required: number | null,
+): OnchainPayment[] {
+  let credited = BigInt(amountPaid);
+  const uncredited: OnchainPayment[] = [];
+  for (const payment of [...payments].sort((a, b) => b.confirmations - a.confirmations)) {
+    if (!payment.eligible) continue;
+    credited -= BigInt(payment.amountMsat);
+    if (credited < 0n || (required !== null && payment.confirmations < required))
+      uncredited.push(payment);
+  }
+  return uncredited;
+}
+
+/**
+ * Tell the bell about each payment once, when a read first lists it, and keep the quote waiting
+ * while a payment has no credit. For display only: `amount_paid` alone decides what the wallet
+ * mints. The caller holds the deposit lock, so two tabs cannot show one payment twice.
+ */
+function showPayments(
+  runtime: BrowserOnchainDepositRuntime,
+  { quote, payments }: OnchainDepositMintOutcome,
+  required: number | null,
+): void {
+  const { quoteRecordId, amountPaid, amountIssued } = quote;
+  const uncredited = uncreditedPayments(payments ?? [], amountPaid, required);
+  try {
+    // The mint can answer after a logout. Then store and show nothing.
+    requireStoredProfile(runtime);
+    if (quote.mintState === "unknown") return endDepositWait(quoteRecordId);
+    // The mint must list the payments to end the wait: a missing list can hide a waiting payment.
+    const credited = amountPaid !== "0" && amountPaid === amountIssued;
+    if (uncredited.length > 0) markDepositWait(quoteRecordId, runtime.now());
+    else if (payments && credited) endDepositWait(quoteRecordId);
+    for (const payment of payments ?? []) {
+      const id = `deposit-detected:${quoteRecordId}:${payment.outpoint}`;
+      // One mark at a time: if a notice fails, the next read still shows the others.
+      if (!claimDepositNotice(id)) continue;
+      const waits =
+        uncredited.includes(payment) && (required === null || payment.confirmations < required);
+      // A credited payment, or one that has its confirmations, gets only the notice of the credit.
+      if (payment.eligible && !waits) continue;
+      useNotificationsStore.getState().add({
+        id,
+        kind: payment.eligible ? "deposit_detected" : "deposit_below_minimum",
+        orderId: "",
+        marketId: "",
+        filledAmountSubunits: payment.amountMsat,
+        remainingAmountSubunits: 0,
+        unit: "sat",
+        occurredAt: runtime.now(),
+        read: false,
+      });
+    }
+  } catch {
+    // A browser storage error in the bell must not hide the result of the read.
+  }
 }
 
 /**
@@ -336,9 +405,6 @@ export async function checkBrowserOnchainDeposits(
       quote = readQuoteRow(context.scopeId, row);
     } catch {
       // A record that does not decode names no mint. It keeps the seed handoff closed.
-      continue;
-    }
-    if (runtime.backoff.retryAt(context.scopeId, quote.quoteRecordId, runtime.now()) !== null) {
       continue;
     }
     byMint.set(quote.mintUrl, [...(byMint.get(quote.mintUrl) ?? []), quote]);
@@ -362,12 +428,18 @@ async function checkMintDeposits(
 ): Promise<bigint> {
   const { scopeId } = runtime.context;
   return withOnchainDepositLock(runtime, mintUrl, async () => {
+    // Another read can record a refusal while this check waits for the lock.
+    const due = quotes.filter(
+      ({ quoteRecordId }) =>
+        runtime.backoff.retryAt(scopeId, quoteRecordId, runtime.now()) === null,
+    );
+    if (due.length === 0) return 0n;
     const settings = await runtime.readSettings(mintUrl);
     // Without on-chain settings the mint takes no on-chain mint request. A later start asks again.
     if (settings === null) return 0n;
     const results = await checkOnchainDeposits({
       ...(await depositContext(runtime, mintUrl)),
-      quotes,
+      quotes: due,
       limits: settings.limits,
       batchSize: settings.batchSize,
     });
@@ -378,11 +450,13 @@ async function checkMintDeposits(
         case "checked":
           runtime.backoff.clear(scopeId, result.quoteRecordId);
           minted += BigInt(result.outcome.mintedMsat);
+          showPayments(runtime, result.outcome, settings.confirmations);
           break;
         case "error":
           if (isMintRefusal(result.error)) {
             refused = true;
             runtime.backoff.record(scopeId, result.quoteRecordId, runtime.now());
+            await keepRefusedWait(runtime, result.quoteRecordId);
           }
           break;
         default:
@@ -436,6 +510,27 @@ export async function restoreSignedOnchainMintOutputs(
 }
 
 /**
+ * After a refusal, a paid amount that is not minted waits, and a wait that did not end goes on. An
+ * old address starts no wait. The caller records the backoff first, so the retry is due in time.
+ */
+async function keepRefusedWait(
+  runtime: BrowserOnchainDepositRuntime,
+  quoteRecordId: string,
+): Promise<void> {
+  const { database, scopeId } = runtime.context;
+  try {
+    const row = await database.onchainMintQuotes.get([scopeId, quoteRecordId]);
+    requireStoredProfile(runtime);
+    const nowMs = runtime.now();
+    const owed = row !== undefined && row.quote.amountPaid !== row.quote.amountIssued;
+    if (owed || waitingDeposits(nowMs).includes(quoteRecordId))
+      markDepositWait(quoteRecordId, nowMs);
+  } catch {
+    // The wallet closed, or its storage failed. The refusal stays, and it must not hide a credit.
+  }
+}
+
+/**
  * Run one mint action for a quote record under the deposit lock. While the record waits for its
  * backoff, the action does not run. A refusal can come from limits that changed: forget them,
  * and wait before the next try.
@@ -444,7 +539,10 @@ async function withRefusalBackoff<T>(
   runtime: BrowserOnchainDepositRuntime,
   mintUrl: string,
   quoteRecordId: string,
-  action: (deposit: OnchainDepositContext, limits: MintPaymentLimits) => Promise<T>,
+  action: (
+    deposit: OnchainDepositContext,
+    settings: BrowserOnchainDepositSettings | null,
+  ) => Promise<T>,
 ): Promise<T | Refused> {
   const { scopeId } = runtime.context;
   return withOnchainDepositLock(runtime, mintUrl, async () => {
@@ -453,17 +551,16 @@ async function withRefusalBackoff<T>(
     const settings = await runtime.readSettings(mintUrl);
     const deposit = await depositContext(runtime, mintUrl);
     try {
-      const result = await action(deposit, settings?.limits ?? { state: "unsupported" });
+      const result = await action(deposit, settings);
       runtime.backoff.clear(scopeId, quoteRecordId);
       return result;
     } catch (error) {
       if (!isMintRefusal(error)) throw error;
       runtime.forgetSettings(mintUrl);
       const now = runtime.now();
-      return {
-        kind: "refused",
-        retryAtMs: now + runtime.backoff.record(scopeId, quoteRecordId, now),
-      };
+      const retryAtMs = now + runtime.backoff.record(scopeId, quoteRecordId, now);
+      await keepRefusedWait(runtime, quoteRecordId);
+      return { kind: "refused", retryAtMs };
     }
   });
 }

@@ -150,6 +150,7 @@ offers installation. The standalone app hides install guidance.
 
 Delivery can be late or fail. The bell checks for recent notices even without Web Push.
 It can still show saved `market_closed` notices. The app no longer adds them.
+The bell also shows each [detected on-chain payment](/technical/reference/payments/#deposit) and each credit. Web Push sends neither.
 
 The Web Push JSON payload must specify `kind` (`resolved` or `created`) and a `conditionId` of 64 lowercase hexadecimal digits.
 `noticeId` must equal `{conditionId}-{kind}`. Otherwise the app shows a generic notice.

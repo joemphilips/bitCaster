@@ -1401,6 +1401,8 @@
     }
   },
   "notification": {
+    "depositDetected": "Bitcoin deposit detected: {{amount}}. Waiting for confirmation.",
+    "depositBelowMinimum": "Bitcoin deposit below the minimum: {{amount}}. Not credited.",
     "depositReceived": "Deposit received: {{amount}}",
     "empty": "No notifications yet.",
     "close": "Close notifications",

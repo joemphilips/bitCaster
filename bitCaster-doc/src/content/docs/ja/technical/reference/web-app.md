@@ -122,6 +122,7 @@ iOS で Web Push を使うにはアプリのインストールが必要です。
 
 通知は遅れたり届かなかったりすることがあります。Web Push を使わなくても、ベルは最近の通知を確認します。
 保存済みの `market_closed` 通知は引き続き表示できます。アプリはこの通知を新たに追加しません。
+ベルには、[検出したオンチェーンの送金](/ja/technical/reference/payments/#入金)と残高への反映も表示します。どちらも Web Push では送りません。
 
 Web Push の JSON には `kind`（`resolved` または `created`）と、小文字の 16 進数 64 桁の `conditionId` が必要です。
 `noticeId` は `{conditionId}-{kind}` と一致する必要があります。条件を満たさない場合は一般的な通知を表示します。

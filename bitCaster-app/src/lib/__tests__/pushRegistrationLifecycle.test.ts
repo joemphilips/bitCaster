@@ -316,6 +316,8 @@ const steps = [
   "passkey-snapshots",
   "wallet",
   "order-failures",
+  "onchain-deposit-waits",
+  "onchain-deposit-notices",
 ];
 it.each(steps)("resumes on reload after deleting %s", async (step) => {
   storeBrowserAccount({});
