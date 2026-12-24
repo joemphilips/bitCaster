@@ -913,7 +913,7 @@ export interface paths {
     put?: never
     /**
      * Submit one authenticated durable Cashu delivery
-     * @description Stable Problem Details codes apply to the documented application branches. Route constraints, framework binding, authentication, rate limits, and Score-specific failures can use other bodies. A request failure does not prove that no value was received. Preserve the original delivery identity. An admitted delivery completes even if the client disconnects before the response; read its status later.
+     * @description Stable Problem Details codes apply to the documented application branches. Route constraints, framework binding, authentication, rate limits, and Score-specific failures can use other bodies. A request failure does not prove that no value was received. Preserve the original delivery identity. A disconnect of the client does not cancel an admitted delivery; read its status later. After market-funding-invalid-request, market-closed or market-funding-market-not-found, the engine holds no payment, and no later answer comes. Swap the proofs at the mint before you use them again.
      */
     post: operations['submitDurableCashuDelivery']
     delete?: never
@@ -3438,7 +3438,7 @@ export interface operations {
         }
         content?: never
       }
-      /** @description No payment is possible with this request. The response always has one of these application codes: `funder-share-not-final`, the share can still grow; `funder-share-nothing-payable`, the account has no payable amount in this market; `funder-share-new-outputs-required`, the mint signed one of the outputs before, or their keyset is inactive or expired. For the last code, send a request with new outputs. */
+      /** @description No payment is possible with this request. The response always has one of these application codes: `funder-share-not-final`, the share can still grow; `funder-share-nothing-payable`, the account has no payable amount in this market; `funder-share-new-outputs-required`, the mint signed one of the outputs before, their keyset is inactive or expired, or the engine cannot complete the payment with the present outputs. For the last code, send a request with new outputs. */
       409: {
         headers: {
           [name: string]: unknown
@@ -5432,7 +5432,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
-      /** @description The saved delivery was rejected. Application code: cashu-delivery-conflict. */
+      /** @description The saved delivery was rejected. Application codes: market-funding-rejected for market funding, cashu-delivery-conflict for Participation Score. market-funding-rejected is final: the market has its result, and the engine never sent this payment to the mint. */
       409: {
         headers: {
           [name: string]: unknown
@@ -5441,12 +5441,32 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
-      /** @description Delivery status rate limit exceeded. */
+      /** @description Delivery status rate limit exceeded. The response has the limitCode market-query-rate-window and no code. */
       429: {
         headers: {
           [name: string]: unknown
         }
-        content?: never
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
+      /** @description An unexpected failure. This response has no application code. Read the status again. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
+      /** @description The delivery state could not be read. Application code: cashu-delivery-state-unavailable. This response does not show that the delivery is absent. Read it again. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
       }
     }
   }
@@ -5475,7 +5495,7 @@ export interface operations {
           'application/json': components['schemas']['DurableCashuDeliveryStatus']
         }
       }
-      /** @description Invalid delivery or funding request. Application codes: cashu-delivery-invalid-request, market-funding-invalid-request. */
+      /** @description Invalid delivery or funding request. Application codes: cashu-delivery-invalid-request, market-funding-invalid-request. A new market funding needs a cashuB token of regular msat ecash from the mint of the engine. Each proof needs a valid NUT-12 DLEQ and a secret of 64 lowercase hexadecimal characters. A proof must have no witness and no P2PK blinding data, and its keyset must not be expired. The proofs are distinct, their sum is requestedAmount, and their input fee is below that sum. The complete swap request of the token (NUT-03) is at most 65,536 bytes; a token with many small proofs can be above this limit. The mint must report each proof as unspent. A spent proof, a pending proof or another mint gets this response. The engine then admits no delivery. */
       400: {
         headers: {
           [name: string]: unknown
@@ -5509,7 +5529,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
-      /** @description The delivery conflicts with saved state. Shared application code: cashu-delivery-conflict. Score-specific refusals can use another body. */
+      /** @description The delivery conflicts with saved state, or the engine rejected this market funding. Application codes: cashu-delivery-conflict, market-funding-rejected. market-funding-rejected is final: the market has its result, and the engine never sent this payment to the mint. Score-specific refusals can use another body. */
       409: {
         headers: {
           [name: string]: unknown
@@ -5518,14 +5538,23 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
-      /** @description Delivery submission rate limit exceeded. */
-      429: {
+      /** @description The body exceeds 65,536 bytes; the server refuses it with no body. */
+      413: {
         headers: {
           [name: string]: unknown
         }
         content?: never
       }
-      /** @description Delivery state could not be read after admission. Application code: cashu-delivery-state-unavailable. Check the original delivery before retrying. */
+      /** @description Delivery submission rate limit exceeded. The response has a limitCode and no code. The limitCode is deposit-request-rate-window or request-body-concurrency. */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
+      /** @description An unexpected failure, or a Participation Score delivery state that could not be read. This response has no application code. Check the original delivery before retrying. */
       500: {
         headers: {
           [name: string]: unknown
@@ -5534,7 +5563,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
-      /** @description The funding recipient is unavailable or its receipt could not be verified. Application codes: cashu-delivery-recipient-unavailable, cashu-delivery-invalid-receipt. Keep the original delivery for recovery. Score-specific failures can use another body. */
+      /** @description The funding recipient is unavailable or its receipt could not be verified. Application codes: cashu-delivery-recipient-unavailable, cashu-delivery-invalid-receipt. Keep the original delivery for recovery. After the market closed, cashu-delivery-recipient-unavailable also means that the payment is still open. Submit the same delivery again later. A payment that the mint never accepted can stay pending forever. After the market has its result, you can swap the same proofs at the mint. When this swap succeeds, the payment can never be credited. Score-specific failures can use another body. */
       502: {
         headers: {
           [name: string]: unknown
@@ -5543,7 +5572,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
-      /** @description Participation Score mint pre-admission is unavailable. */
+      /** @description The delivery state could not be read, or a new payment could not be checked. Application codes: cashu-delivery-state-unavailable, market-funding-check-unavailable. The engine can already hold the delivery. Keep the original delivery and submit it again. An unavailable Participation Score mint check gives this status without an application code. */
       503: {
         headers: {
           [name: string]: unknown

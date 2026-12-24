@@ -39,8 +39,13 @@ If the gross amount exceeds the cap, `market fund begin` returns `market-funding
 `result` contains `conditionId`, `requestedAmountMsat` and `botFundingCapMsat`.
 
 The check reserves no capacity. The server checks the net amount after
-receive fees together with existing commitments. If the server refuses a
-submitted payment, it stays pending. Resuming it skips the client cap check.
+receive fees together with existing commitments. If the bot cap stops a
+submitted payment, the payment stays pending until it ends as described in
+[Add funding](#add-funding). Resuming it skips the client cap check.
+
+If the engine refuses a payment before it admits it (`400`, `403 market-closed`
+or `404`), the engine holds no payment, and no later answer comes. The app, the
+CLI and the daemon keep such a payment as pending.
 
 ## Add funding
 
@@ -58,6 +63,15 @@ resumes the stored payment with the same token. Wait for the app to confirm
 completion before you make another funding payment. Do not make a
 second payment only because the first one is taking time. A second payment is
 a separate, non-refundable subsidy.
+
+A payment can still be pending when the market has its verified result. If the
+engine did not start to send it to the mint, the payment is rejected some time
+later, and the engine did not take its ecash. If the engine started to send it,
+the payment is credited when the mint shows that it accepted it. If the mint
+never accepted it, the payment stays pending. For what a client can do then, see
+[Market-funding delivery errors](/technical/protocol/atomic-swap/#market-funding-delivery-errors).
+The app, the CLI and the daemon do not end a rejected payment. They keep it as
+pending and do not take its ecash back.
 
 If recovery is incomplete or unavailable, that is different from insufficient
 balance. Funds that are already ready in this wallet can be used without

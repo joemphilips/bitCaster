@@ -324,8 +324,8 @@ notification failure does not replace that result with a submission error.
 `GET` on the same path reads its saved status. A failed request does not prove
 that no funds were received. Keep the original delivery ID, token, and immutable
 request for recovery. Do not create a replacement payment for an uncertain result.
-After the engine admits a delivery, it completes the delivery even if the client
-disconnects before the response. A later status read returns that result.
+A disconnect of the client does not cancel an admitted delivery. Read its status
+later.
 
 The following application errors use `application/problem+json`. Their `type`
 is `/errors/{code}`. Use the HTTP status and `code`, not the wording of `detail`.
@@ -334,14 +334,63 @@ is `/errors/{code}`. Use the HTTP status and `code`, not the wording of `detail`
 | --- | --- | --- |
 | 400 | `cashu-delivery-invalid-request` | Invalid delivery identity or metadata. |
 | 403 | `cashu-delivery-forbidden` | The authenticated subject cannot access this delivery. |
-| 409 | `cashu-delivery-conflict` | The request conflicts with saved state, or the delivery was rejected. |
-| 400 | `market-funding-invalid-request` | Invalid funding amount, unit, token structure, mint binding, or product binding. |
+| 409 | `cashu-delivery-conflict` | The request conflicts with saved state, or a Participation Score delivery was rejected. |
+| 409 | `market-funding-rejected` | The market has its result, and the engine never sent this payment to the mint. This answer is final. |
+| 400 | `market-funding-invalid-request` | Invalid funding amount, unit, mint binding, or product binding, or the token breaks a token rule below. |
 | 404 | `market-funding-market-not-found` | The funding market was not found. |
 | 403 | `market-closed` | The market is closed to new funding. |
-| 500 | `cashu-delivery-state-unavailable` | The delivery state could not be read after admission. |
-| 502 | `cashu-delivery-recipient-unavailable` | The recipient is unavailable. |
+| 503 | `market-funding-check-unavailable` | The engine cannot check a new payment now, or cannot tell if it admitted the payment. Submit the same delivery again. |
+| 503 | `cashu-delivery-state-unavailable` | The delivery state could not be read. This does not show that the delivery is absent. |
+| 502 | `cashu-delivery-recipient-unavailable` | The recipient is unavailable, or the payment is still open after the market closed. |
 | 502 | `cashu-delivery-invalid-receipt` | The recipient receipt could not be verified. |
 | 404 | `cashu-delivery-not-found` | The status handler could not find the delivery. |
+
+The engine checks the token of a new market funding before it admits the
+payment. These are the token rules:
+
+- It is a cashuB token of regular `msat` ecash from the mint of the engine.
+- Each proof has a valid NUT-12 DLEQ and a secret of 64 lowercase hexadecimal
+  characters.
+- No proof has a witness, P2PK blinding data, or an expired keyset.
+- The proofs are distinct. Their sum is the requested amount, and their input
+  fee is below that sum.
+- The complete swap request of the token (NUT-03) is at most 65,536 bytes. A
+  token with many small proofs can be above this limit.
+- The mint reports each proof as unspent (NUT-07).
+
+A token that breaks a rule gets `400`. After this answer, `403` with
+`market-closed` or `404` with `market-funding-market-not-found`, the engine
+holds no payment, and no later answer comes. Swap the proofs at the mint before
+you use them again.
+
+A payment stays `pending` until it has a result. After a `502` or a `503`, keep
+the original delivery and submit the same delivery again. Do not use its proofs
+for another purpose while it is pending. The only exception is the swap below,
+after the market has its result.
+
+After the market closes, the engine admits no new payment. An admitted payment
+can still be pending when the market has its verified result. One of these cases
+then applies:
+
+- If the engine did not start to send it to the mint, the payment is rejected
+  some time after the result. `POST` and `GET` then return `409` with
+  `market-funding-rejected`. The engine did not take the ecash. It can refuse
+  the same proofs for another payment or an order, so swap them at the mint
+  before you use them again.
+- If the engine started to send it to the mint, the payment is never rejected.
+  It becomes `credited` when the mint shows that it accepted the payment. If the
+  mint never accepted it, the payment stays `pending` forever.
+
+While the payment is open, `GET` returns `pending` and `POST` returns `502` in
+both cases. Submit the same delivery again later, or swap the same proofs at the
+mint:
+
+- If the swap succeeds, the payment can never be credited.
+- If the mint reports the proofs as spent and restores no output of your swap
+  (NUT-09), submit the same delivery again.
+- Any other answer, or no answer, proves nothing. Repeat the same swap request.
+
+Keep the original token until a swap is complete; the mint takes its input fee.
 
 Market closure does not itself invalidate an exact retry of a saved delivery. Successful
 responses retain the saved delivery status. A rejected status read returns `409`.
@@ -352,6 +401,8 @@ to every response with the same HTTP status.
 
 The SDK delivery methods discard error bodies because a recipient can echo a
 bearer token. They report status-only errors and do not retry automatically.
+If the client knows that the delivery ID belongs to this exact market funding, a
+`409` from the status method always means `market-funding-rejected`.
 Each SDK delivery request waits at most 30 seconds by default.
 The status method returns `null` for `404`. This SDK behavior is separate from
 the API's structured error format.
