@@ -5,6 +5,7 @@ import {
   createBlindSignature,
   createDLEQProof,
   deriveKeysetId,
+  hashToCurve,
   Mint,
   OutputData,
   pointFromHex,
@@ -19,7 +20,10 @@ import {
 } from '../src/funderShareCashOut.ts'
 import { BitcasterEngineClient, EngineFetchError } from '../src/engineClient.ts'
 import type { components } from '../src/generated/api.ts'
-import { deriveDurableCustodyWalletId } from '../src/durableCustody.ts'
+import {
+  deriveDurableCustodyArtifactFingerprint,
+  deriveDurableCustodyWalletId,
+} from '../src/durableCustody.ts'
 import { prepareDurableCustodyMintOperationAuthority } from '../src/durableCustodyMintResult.ts'
 import { durableCustodyProofOperationSemanticKind } from '../src/durableCustodyProofOperation.ts'
 import {
@@ -39,6 +43,7 @@ import {
   type ShareWorld,
   type StoredShares,
 } from './support/funderShareSequences.ts'
+import { checkChangedSamples } from './support/changedSample.ts'
 
 type Output = components['schemas']['FunderShareBlindedOutput']
 const mintUrl = 'https://mint.example'
@@ -88,7 +93,7 @@ function planAt(counter: number, id = first.id): Output[] {
   })
 }
 
-function fixture(...answers: string[]) {
+function fixture(...answers: (string | Response)[]) {
   const plans: DurableFunderShareOperation[] = []
   const counters = new Map<string, number>()
   /** Each counter of each plan that was ever stored. */
@@ -172,6 +177,7 @@ function fixture(...answers: string[]) {
       assert.deepEqual(sent, messages(plans.at(-1)!))
       requests.push(sent)
       const answer = answers.shift() ?? 'paid'
+      if (typeof answer !== 'string') return answer
       if (['lost', 'in-flight', 'pending'].includes(answer)) inFlight.push(sent)
       if (answer === 'lost') commit(sent)
       if (answer === 'lost' || answer === 'in-flight') throw new EngineFetchError('lost answer')
@@ -694,4 +700,241 @@ test('random sequences keep the rules of the store', async (t) => {
     },
     [24, 44, 82],
   )
+})
+
+const changedLimits = { floor: 0.5, limit: 256 * 1024 }
+type Fixture = ReturnType<typeof fixture>
+
+function parse(bytes: Buffer, fatal = true) {
+  try {
+    return JSON.parse(new TextDecoder('utf-8', { fatal }).decode(bytes))
+  } catch {
+    return undefined
+  }
+}
+
+/** The result, or undefined for a refusal. Its text must not show private material. */
+async function resultOf(f: Fixture, plans = f.plans) {
+  const secrets = plans.flatMap(({ preview }) =>
+    preview.plan.outputs.flatMap((o) => [o.secret, o.blindingFactor]),
+  )
+  try {
+    return await f.run()
+  } catch (error) {
+    if (!(error instanceof Error) || error instanceof assert.AssertionError) throw error
+    assert.ok(!secrets.some((secret) => String(error).includes(secret)))
+    return undefined
+  }
+}
+
+/** The wallet has exactly the proofs of this stored plan, and the keys of the mint signed them. */
+function assertCredit(f: Fixture, plan?: DurableFunderShareOperation) {
+  assert.equal(f.winner, plan?.operationId)
+  const outputs = (plan?.preview.plan.outputs ?? []).map((o) => OutputData.deserialize(o))
+  const text = new TextDecoder()
+  assert.deepEqual(
+    f.imported.map(({ id, amount, secret }) => [id, amount.toNumber(), secret]),
+    outputs.map((o) => [
+      o.blindedMessage.id,
+      Number(o.blindedMessage.amount),
+      text.decode(o.secret),
+    ]),
+  )
+  for (const { secret, C, id, amount } of f.imported) {
+    const key = secp256k1.Point.Fn.fromBytes(
+      privateKey(amount.toNumber() + (id === first.id ? 0 : 10)),
+    )
+    assert.equal(C, hashToCurve(new TextEncoder().encode(secret)).multiply(key).toHex(true))
+  }
+}
+
+test('a changed engine answer pays exactly one stored plan, or changes nothing', async (t) => {
+  const signatures = new Set<string>()
+  function answer(outputs: Output[]) {
+    const paid = outputs.map((output) => sign(output))
+    for (const output of paid) signatures.add(JSON.stringify(output))
+    return { conditionId, amountMsat: paid.reduce((sum, o) => sum + o.amount, 0), outputs: paid }
+  }
+  /** The true effect of the answer. A payment that is not one plan ends the plans without a credit. */
+  function effectOf(f: Fixture, bytes: Buffer) {
+    const value = bytes.length <= changedLimits.limit ? parse(bytes) : undefined
+    try {
+      if (status === 409) {
+        assert.ok(refusals.includes(value.code))
+        return { result: 'pending' }
+      }
+      const outputs: Output[] = value.outputs.map(({ amount, id, B_, C_, dleq: { e, s } }) => ({
+        ...{ amount, id, B_, C_ },
+        dleq: { e, s },
+      }))
+      const amountMsat = outputs.reduce((sum, o) => sum + o.amount, 0)
+      assert.deepEqual(value, { conditionId, amountMsat, outputs })
+      assert.ok(outputs.every((o) => signatures.has(JSON.stringify(o)) && o.id === outputs[0].id))
+      assert.ok(outputs.length > 0)
+      assert.equal(new Set(outputs.map((o) => o.B_)).size, outputs.length)
+      const facts = (all: Output[]) => all.map((o) => `${o.id} ${o.amount} ${o.B_}`).sort()
+      const paid = f.plans.find((op) => isDeepStrictEqual(facts(messages(op)), facts(outputs)))
+      return { result: paid ? 'paid' : 'paid-elsewhere', paid }
+    } catch {
+      return { result: undefined }
+    }
+  }
+  const refusals = ['nothing-payable', 'not-final', 'new-outputs-required'].map(
+    (code) => 'funder-share-' + code,
+  )
+  let status = 200
+  const [older, newer] = [planAt(0), planAt(2)]
+  const payments = [
+    newer,
+    older,
+    newer.map((o, i) => ({ ...o, amount: newer[1 - i].amount })),
+    newer.map((o) => ({ ...o, id: second.id })),
+    [newer[0], older[1]],
+    [newer[0]],
+  ].map(answer)
+  const report = await checkChangedSamples(
+    { examples: 9, cases: 12, ...changedLimits },
+    (random, seed) => {
+      const refused = refusals.map((code) => ({ status: 409, code, detail: 'No payment now.' }))
+      status = (seed < 9 ? seed < 6 : random(4)) ? 200 : 409
+      const answers: object[] = status === 200 ? payments : refused
+      const valid = answers[seed < 9 ? seed % 6 : random(answers.length)]
+      const other = answers[random(answers.length)]
+      const repair = (value: any) => {
+        value.amountMsat = value.outputs.reduce((sum: number, o: Output) => sum + o.amount, 0)
+      }
+      return { valid, other, repair }
+    },
+    async (bytes) => {
+      const f = fixture('fresh', 'pending')
+      assert.equal(await f.run(), 'pending')
+      const plans = structuredClone(f.plans)
+      const { result, paid } = effectOf(f, bytes)
+      const replaced = result === 'pending' && parse(bytes).code === refusals[2]
+      f.answers.push(new Response(bytes, { status }))
+      if (replaced) f.answers.push('pending')
+      assert.equal(await resultOf(f), result)
+      assertCredit(f, paid)
+      if (replaced) assert.equal(f.plans.pop()!.preview.plan.counterStart, 4)
+      assert.deepEqual(f.plans, result?.startsWith('paid') ? [] : plans)
+      return parse(bytes) !== undefined
+    },
+  )
+  t.diagnostic(report)
+})
+
+test('a changed keyset answer of the mint never changes a plan or a credit', async (t) => {
+  const entry = ({ keys: _, ...k }: typeof first, active: boolean) => ({ ...k, active })
+  const honest = {
+    keysets: { keysets: [entry(first, true), entry(second, false)] },
+    keys: { keysets: [{ ...first, active: true }] },
+  }
+  const donor = {
+    keysets: { keysets: [entry(second, true), entry(first, false)] },
+    keys: { keysets: [{ ...second, active: true }] },
+  }
+  // A new keyset, no active one, one of another unit, and a key that does not belong to the ID of its keyset.
+  const [{ keysets: rotated }, mixed] = [donor.keysets, { ...first.keys, 4: second.keys[4] }]
+  const examples: { part: keyof typeof honest; keysets: object[]; expected?: string }[] = [
+    { part: 'keysets', keysets: rotated, expected: 'pending' },
+    { part: 'keysets', keysets: [entry(first, false)] },
+    { part: 'keysets', keysets: [{ ...entry(first, true), unit: 'sat' }] },
+    { part: 'keys', keysets: [{ ...first, active: true, keys: mixed }] },
+  ]
+  let example: (typeof examples)[number] | undefined
+  let part: keyof typeof honest = 'keys'
+  let stored = false
+  let served: Buffer
+  t.mock.method(globalThis, 'fetch', async (url: unknown) => {
+    const asked = String(url).endsWith('/v1/keysets') ? 'keysets' : 'keys'
+    if (asked === part) return new Response(served)
+    return Response.json(String(url).endsWith(second.id) ? donor.keys : honest[asked])
+  })
+  const report = await checkChangedSamples(
+    // A few random cases find little here, so they are only for a long run.
+    { examples: 4, cases: 0, ...changedLimits },
+    (random, seed) => {
+      example = examples[seed]
+      part = example?.part ?? (random(2) ? 'keys' : 'keysets')
+      stored = example ? part === 'keys' : random(2) === 1
+      const valid = example ? { keysets: example.keysets } : honest[part]
+      return { valid, other: donor[part], repair: () => {} }
+    },
+    async (bytes) => {
+      served = bytes
+      const f = fixture('pending')
+      if (stored) assert.equal(await f.run(), 'pending')
+      const { getKeySets, getKeys } = f.mint
+      const mint = new Mint(mintUrl)
+      f.mint.getKeySets = () => mint.getKeySets()
+      f.mint.getKeys = (id) => mint.getKeys(id)
+      const plans = structuredClone(f.plans)
+      const result = await resultOf(f)
+      if (example) assert.equal(result, example.expected)
+      // The mint client reads bytes that are not UTF-8 as replacement characters.
+      const said = parse(bytes, false)
+      if (!result) {
+        assert.notEqual(bytes.toString(), JSON.stringify(honest[part]))
+        assert.deepEqual(f.plans, plans)
+        assert.equal(f.counters.size, plans.length)
+        assertCredit(f)
+      } else {
+        assert.equal(result, stored ? 'paid' : 'pending')
+        const { id } = f.requests[0][0]
+        if (part === 'keysets' && !stored)
+          assert.ok(said.keysets.some((k: any) => k.id === id && k.active === true))
+        else assert.equal(id, first.id)
+      }
+      Object.assign(f.mint, { getKeySets, getKeys })
+      // The next honest answers give the credit.
+      f.answers.splice(0, Infinity, ...(result || stored ? [] : ['pending']))
+      if (!result && !stored) assert.equal(await f.run(), 'pending')
+      const plan = plans[0] ?? f.plans[0]
+      assert.equal(await f.run(), 'paid')
+      assertCredit(f, plan)
+      return said !== undefined
+    },
+  )
+  t.diagnostic(report)
+})
+
+test('a changed stored plan is refused before a request', async (t) => {
+  /** The plan that this wallet makes for the same payment at this counter. */
+  async function planOf(counter: number) {
+    const wallet = fixture('pending')
+    wallet.counters.set(first.id, counter)
+    assert.equal(await wallet.run(), 'pending')
+    return wallet.plans[0]
+  }
+  const examples = await Promise.all([0, 1, 4].map(planOf))
+  const [valid, other] = examples
+  const f = fixture()
+  const report = await checkChangedSamples(
+    { examples: 3, cases: 60, ...changedLimits },
+    (_, seed) => ({
+      valid: examples[seed] ?? valid,
+      other,
+      repair: (value) => {
+        const artifact = { mintUrl: value.mintUrl, preview: value.preview }
+        value.operationId = 'funder-share:' + deriveDurableCustodyArtifactFingerprint(artifact)
+      },
+    }),
+    async (bytes) => {
+      const stored = parse(bytes)
+      if (stored === undefined) return false
+      f.plans.splice(0, Infinity, stored)
+      f.answers.splice(0, Infinity, 'pending')
+      const requests = f.requests.length
+      // A stored -0 is 0.
+      const plain = JSON.parse(JSON.stringify(stored))
+      const counter = plain?.preview?.plan?.counterStart
+      const accepted =
+        Number.isInteger(counter) &&
+        isDeepStrictEqual(await planOf(counter).catch(() => undefined), plain)
+      assert.equal(await resultOf(f, [valid]), accepted ? 'pending' : undefined)
+      assert.equal(f.requests.length, requests + Number(accepted))
+      return true
+    },
+  )
+  t.diagnostic(report)
 })
