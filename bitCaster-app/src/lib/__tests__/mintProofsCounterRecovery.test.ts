@@ -42,7 +42,7 @@ const mocks = vi.hoisted(() => {
     restore: vi.fn(),
     groupProofsByState: vi.fn(),
     mint: { getKeySets: vi.fn(), mintUrl: "https://mint.test" },
-    keyChain: { ensureKeysetKeys: vi.fn(async () => undefined) },
+    ensureOperableKeysets: vi.fn(async () => undefined),
     getKeyset: vi.fn(),
   };
   const getWallet = vi.fn(async () => wallet);

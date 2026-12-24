@@ -182,6 +182,8 @@ export class FakeMint {
    * restore must never read it (ADR-039, amendment 2026-11-09).
    */
   catalogue: readonly { conditionId: string; outcomes: readonly string[] }[] | null = null;
+  /** The regular keysets before a rotation. The mint still lists them, as inactive. */
+  readonly retired: FakeKeyset[] = [];
   /** The engine recovery index routes at the app origin. */
   readonly index = new RecoveryIndexFakeEngine(RECOVERY_INDEX_REALM, APP_ORIGIN);
   /** The engine cannot be reached: each recovery index request fails as a network error. */
@@ -300,7 +302,8 @@ export class FakeMint {
       return this.index.fetch(request instanceof Request ? request.url : String(request), init);
     }
     if (url.origin !== this.url) return this.#engine(url);
-    const allKeysets = [this.regular, ...this.conditional];
+    const regular = [this.regular, ...this.retired.map((old) => ({ ...old, active: false }))];
+    const allKeysets = [...regular, ...this.conditional];
     const parsed = () => JSON.parse(body || "{}") as Record<string, unknown>;
     if (method === "GET" && url.pathname === "/v1/info") {
       return json({
@@ -317,8 +320,9 @@ export class FakeMint {
       });
     }
     if (method === "GET" && url.pathname === "/v1/keysets") {
-      const { keys: _keys, ...listed } = keysResponse(this.regular);
-      return json({ keysets: [listed] });
+      return json({
+        keysets: regular.map((keyset) => ({ ...keysResponse(keyset), keys: undefined })),
+      });
     }
     if (method === "GET" && url.pathname === "/v1/keys") {
       return json({ keysets: [keysResponse(this.regular)] });

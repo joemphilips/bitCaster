@@ -90,7 +90,7 @@ let activeFixture: Awaited<ReturnType<typeof fixture>> | null = null;
 let activeDatabaseName: string | null = null;
 
 type TestWallet = {
-  readonly keyChain: { readonly ensureKeysetKeys: ReturnType<typeof vi.fn> };
+  readonly ensureOperableKeysets: ReturnType<typeof vi.fn>;
   readonly groupProofsByState: ReturnType<typeof vi.fn>;
   readonly getKeyset: ReturnType<typeof vi.fn>;
   readonly loadMint: ReturnType<typeof vi.fn>;
@@ -147,9 +147,7 @@ function makeWallet(): TestWallet {
         restoreEarlierOutputs(payload),
       ),
     },
-    keyChain: {
-      ensureKeysetKeys: vi.fn(async (id: string) => walletKeysets.get(id)),
-    },
+    ensureOperableKeysets: vi.fn(async () => undefined),
     loadMint: vi.fn(async () => undefined),
     getKeyset: vi.fn((id = REGULAR_KEYSET.id) => {
       const keyset = walletKeysets.get(id);

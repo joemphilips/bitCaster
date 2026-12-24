@@ -1758,7 +1758,7 @@ async function recoverKeysetCountersForMintCore(
           scanFrom === 0 || recoveredBefore || (pendingFrom !== null && scanFrom <= pendingFrom);
         // One pass asks about at most the SDK counter budget. A mint that
         // signs every queried output cannot hold the pass without end.
-        await wallet.keyChain.ensureKeysetKeys(keyset.id);
+        await wallet.ensureOperableKeysets([keyset.id]);
         const scan = await scanSeedCountersForAdmission({
           restore: (outputs) => wallet.mint.restore({ outputs }),
           seed,
@@ -2098,7 +2098,7 @@ export async function admitBrowserRecoveryIndexWindow(input: {
       outcomeCollection: authority.outcomeCollection,
     };
   }
-  await wallet.keyChain.ensureKeysetKeys(keysetId);
+  await wallet.ensureOperableKeysets([keysetId]);
   requireCapturedProfile();
   validateRecoveredProofs(wallet, url, unit, keysetId, input.proofs);
   const asset = counterRecoveryProofAsset(wallet, keysetId);
