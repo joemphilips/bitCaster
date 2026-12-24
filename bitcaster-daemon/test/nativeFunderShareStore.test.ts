@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { StatementSync } from 'node:sqlite'
@@ -35,6 +35,7 @@ import {
   type FunderSharePaymentRequest,
 } from '@bitcaster-market/client-sdk/engineClient'
 import { readDaemonRecoveryIndexLocalEntries } from '../src/daemonRecoveryIndex.ts'
+import { runOfflineDaemonSeedRecovery } from '../src/emergencySeedRecovery.ts'
 import { SeedRecoverySqliteStore } from '../src/seedRecoverySqlite.ts'
 import {
   disconnectDaemonSigner,
@@ -61,6 +62,29 @@ const unfinished = { ...share, mintUrl: MINT_URL }
 const list = { method: 'funder-shares.list' } as const
 const cashOut = { method: 'funder-shares.cash-out', params: { conditionId } } as const
 const paid = { ok: true, result: { ...share, state: 'paid' } }
+const pending = { ok: true, result: { ...share, state: 'pending' } }
+const elsewhere = { ok: true, result: { ...share, state: 'paid-elsewhere' } }
+
+/** The one output of the plan at this counter. */
+function planAt(counter: number, id = KEYSET_ID) {
+  const seed = Buffer.from(WALLET_SEED_HEX, 'hex')
+  const { blindedMessage, secret } = OutputData.createSingleDeterministicData(1, seed, counter, id)
+  return {
+    outputs: [{ amount: 1, id, B_: blindedMessage.B_ }],
+    secret: new TextDecoder().decode(secret),
+  }
+}
+
+function sign({ amount, id, B_ }: { amount: number; id: string; B_: string }) {
+  const key = mintDenominationPrivateKey(
+    id === KEYSET_ID ? first.root : second.root,
+    String(amount),
+  )
+  const point = pointFromHex(B_)
+  const { e, s } = createDLEQProof(point, key)
+  const C_ = createBlindSignature(point, key, id).C_.toHex(true)
+  return { amount, id, B_, C_, dleq: { e: bytesToHex(e), s: bytesToHex(s) } }
+}
 
 async function shareFixture(t: test.TestContext, ...answers: string[]) {
   const directory = await mkdtemp(join(tmpdir(), 'bitcaster-share-'))
@@ -82,10 +106,12 @@ async function shareFixture(t: test.TestContext, ...answers: string[]) {
   const keysets = () =>
     [first, second].map(({ id, keys, unit }) => ({ id, keys, unit, active: id === active.id }))
   const signed = new Set<string>()
+  let committed: FunderSharePaymentRequest['outputs'] | undefined
   const mint = {
     mintUrl: MINT_URL,
     getKeySets: async () => ({ keysets: keysets() }),
     getKeys: async (id: string) => ({ keysets: keysets().filter((k) => k.id === id) }),
+    // An honest mint. Its empty answer before a late commit must not end a plan.
     restore: async ({ outputs }: { outputs: SerializedBlindedMessage[] }) => ({
       outputs: outputs.filter((o) => signed.has(o.B_)),
     }),
@@ -116,25 +142,19 @@ async function shareFixture(t: test.TestContext, ...answers: string[]) {
         state = 'paid'
         throw new EngineFetchError('lost')
       }
+      if (answer === 'in-flight') throw new EngineFetchError('lost')
       if (answer === 'pending') return new Response(null, { status: 202 })
       if (answer === 'error') throw new Error('secret blindingFactor ' + output.B_)
       if (answer?.startsWith('funder-share-'))
         return Response.json({ code: answer }, { status: 409 })
-      const winner = answer === 'older' ? requests[0] : outputs
+      const winner = committed ?? (answer === 'older' ? requests[0] : outputs)
       return Response.json({
         conditionId,
         amountMsat: winner.reduce((sum, o) => sum + o.amount, 0),
         outputs: winner.map(({ amount, id, B_ }) => {
           if (answer === 'foreign')
             B_ = OutputData.createSingleData(amount, id, 'foreign', 8n).blindedMessage.B_
-          const key = mintDenominationPrivateKey(
-            id === KEYSET_ID ? first.root : second.root,
-            String(amount),
-          )
-          const point = pointFromHex(B_)
-          const { e, s } = createDLEQProof(point, key)
-          const C_ = createBlindSignature(point, key, id).C_.toHex(true)
-          return { amount, id, B_, C_, dleq: { e: bytesToHex(e), s: bytesToHex(s) } }
+          return sign({ amount, id, B_ })
         }),
       })
     },
@@ -191,7 +211,38 @@ async function shareFixture(t: test.TestContext, ...answers: string[]) {
     deps,
     run: () => dispatch(cashOut, deps),
     setState: (s: string) => (state = s),
+    /** The swap reaches the mint, long after the request. The engine then says that the share is paid. */
+    commit(outputs = requests.at(-1)!) {
+      committed = outputs
+      for (const o of outputs) signed.add(o.B_)
+      state = 'paid'
+    },
+    /** A new process takes the lease over. Only the database stays. */
+    async restart() {
+      const next = await claimCustodyScopeLease(directory, {
+        scopeId: fence.scopeId,
+        incarnationId: 'restarted-share-owner',
+        observedAtMs: Date.now(),
+      })
+      deps.getCustodyFence = () => next
+      return next
+    },
   }
+}
+
+async function assertOneCredit(f: Awaited<ReturnType<typeof shareFixture>>, counter: number) {
+  const proofs = await readAvailableWalletProofs(MINT_URL, {
+    kind: 'sats',
+    baseAsset: 'sat',
+    unit: 'msat',
+  })
+  assert.deepEqual(
+    proofs.map(({ proof }) => proof.secret),
+    [planAt(counter).secret],
+  )
+  assert.equal((await f.counts()).proofs, 1)
+  assert.equal((await readActivityRows(f.directory)).length, 1)
+  assert.deepEqual((await dispatch(list, f.deps)).result.unfinished, [])
 }
 
 test('simultaneous funder share calls import once and replay one payment', async (t) => {
@@ -210,7 +261,7 @@ test('simultaneous funder share calls import once and replay one payment', async
 
 test('lost funder share stays actionable through restart, startup recovery and signer reconnect', async (t) => {
   const f = await shareFixture(t, 'lost')
-  assert.deepEqual(await f.run(), { ok: true, result: { ...share, state: 'pending' } })
+  assert.deepEqual(await f.run(), pending)
   assert.equal(await hasUnfinishedDaemonAccountWork(), false)
   const scopeId = f.fence.scopeId
   assert.deepEqual(await f.session.read((db) => readDaemonRecoveryIndexLocalEntries(db, scopeId)), [
@@ -317,14 +368,55 @@ for (const winner of ['older', 'newer', 'foreign']) {
   })
 }
 
-test('not-payable leaves no credit and a later action burns a fresh counter', async (t) => {
-  const f = await shareFixture(t, 'funder-share-not-final')
-  assert.deepEqual(await f.run(), { ok: true, result: { ...share, state: 'not-payable' } })
-  assert.equal(await hasUnfinishedDaemonAccountWork(), false)
-  assert.equal((await f.counts()).proofs, 0)
-  assert.deepEqual(await f.run(), paid)
-  assert.notEqual(f.sent[0], f.sent[1])
-  assert.equal(await f.counter(), 2)
+for (const answer of ['funder-share-not-final', 'funder-share-nothing-payable']) {
+  test(
+    'a restart between each step keeps the plan whose swap commits after ' + answer,
+    async (t) => {
+      const f = await shareFixture(t, 'in-flight', answer)
+      for (let i = 0; i < 2; i++) {
+        assert.deepEqual(await f.run(), pending)
+        await f.restart()
+        assert.deepEqual((await dispatch(list, f.deps)).result.unfinished, [unfinished])
+      }
+      f.commit()
+      await f.restart()
+      assert.deepEqual(await f.run(), paid)
+      await f.restart()
+      assert.deepEqual(await f.run(), paid)
+      assert.deepEqual(f.requests, Array(3).fill(planAt(0).outputs))
+      assert.equal(await f.counter(), 1)
+      await assertOneCredit(f, 0)
+    },
+  )
+
+  test('a foreign payment after ' + answer + ' ends the plan without credit', async (t) => {
+    const f = await shareFixture(t, answer, 'foreign')
+    assert.deepEqual(await f.run(), pending)
+    assert.equal(await hasUnfinishedDaemonAccountWork(), false)
+    assert.deepEqual(await f.run(), elsewhere)
+    assert.deepEqual(await f.run(), elsewhere)
+    assert.equal(f.sent.length, 2)
+    assert.equal((await f.counts()).proofs, 0)
+    assert.equal(await f.counter(), 1)
+  })
+}
+
+test('two concurrent retries of an open plan import once', async (t) => {
+  const f = await shareFixture(t, 'in-flight')
+  const cash = () =>
+    cashOutFunderShare({ ...f.input, store: createNativeFunderShareStore(f.session, f.fence) })
+  assert.equal(await cash(), 'pending')
+  f.commit()
+  const results = await Promise.allSettled([cash(), cash()])
+  assert.equal(f.sent.length, 3)
+  // The second close finds no open plan, and it writes nothing.
+  assert.deepEqual(
+    results.map((r) => (r.status === 'fulfilled' ? r.value : r.reason.message)).sort(),
+    ['Stale funder share completion', 'paid'],
+  )
+  assert.equal(await cash(), 'paid')
+  assert.equal(await f.counter(), 1)
+  await assertOneCredit(f, 0)
 })
 
 test('share RPC validates scope, signer readiness and engine responses without private diagnostics', async (t) => {
@@ -439,9 +531,9 @@ test('stale counter, tail and open set refuse the entire share mutation', async 
   await assert.rejects(store.load(foreignWallet), /Foreign/)
   for (const other of [foreignAccount, foreignWallet]) {
     await assert.rejects(store.append(other, previous, plan, change, keys), /Foreign/)
-    await assert.rejects(store.close(other, [plan], { state: 'not-payable' }), /Foreign|Stale/)
+    await assert.rejects(store.close(other, [plan], { state: 'paid-elsewhere' }), /Foreign|Stale/)
   }
-  await assert.rejects(store.close(scope, [plan, plan], { state: 'not-payable' }), /Stale/)
+  await assert.rejects(store.close(scope, [plan, plan], { state: 'paid-elsewhere' }), /Stale/)
   assert.equal((await store.load(scope)).plans.length, 1)
   assert.equal(await f.counter(), 2)
 })
@@ -512,16 +604,10 @@ test('paid with no local plan is paid elsewhere without requesting payment', asy
 
 test('a signed plan survives refusal after a lost answer and pays on explicit retry', async (t) => {
   const f = await shareFixture(t, 'lost', 'funder-share-nothing-payable', 'funder-share-not-final')
-  const restore = t.mock.method(f.input.mint, 'restore')
   for (let i = 0; i < 3; i++) {
-    if (i === 2)
-      restore.mock.mockImplementationOnce(async () => {
-        throw new Error('offline')
-      })
-    assert.equal((await f.run()).result.state, 'pending')
+    assert.deepEqual(await f.run(), pending)
     assert.deepEqual((await dispatch(list, f.deps)).result.unfinished, [unfinished])
   }
-  assert.equal(restore.mock.callCount(), 2)
   assert.deepEqual(await f.run(), paid)
   assert.equal(await f.counter(), 1)
   assert.equal((await f.counts()).proofs, 1)
@@ -590,6 +676,67 @@ test('older multi-output plan wins after keyset rotation', async (t) => {
       .sort(),
   )
   assert.equal((await readActivityRows(f.directory)).length, 1)
+})
+
+test('a payment of the same seed that shares counters with the plan ends it, and a seed recovery finds the ecash', async (t) => {
+  const f = await shareFixture(t, 'pending')
+  const store = createNativeFunderShareStore(f.session, f.fence)
+  const run = () => cashOutFunderShare({ ...f.input, amountMsat: 7, store })
+  assert.equal(await run(), 'pending')
+  // The other client is one counter ahead.
+  const other = [4, 2, 1].map((amount, i) => {
+    const data = OutputData.createSingleDeterministicData(amount, f.input.seed, 1 + i, first.id)
+    return { amount, id: first.id, B_: data.blindedMessage.B_, secret: data.secret }
+  })
+  assert.equal(other[0].B_, f.requests[0][1].B_)
+  f.commit(other.map(({ secret, ...output }) => output))
+  assert.equal(await run(), 'paid-elsewhere')
+  assert.equal(await run(), 'paid-elsewhere')
+  assert.equal(f.sent.length, 2)
+  assert.equal((await f.counts()).proofs, 0)
+  assert.deepEqual((await dispatch(list, f.deps)).result.unfinished, [])
+
+  const mintAnswer = (path: string, body) => {
+    if (path === '/v1/info') return { nuts: {} }
+    if (path === '/v1/keysets')
+      return { keysets: [{ id: first.id, unit: 'msat', active: true, input_fee_ppk: 0 }] }
+    if (path.startsWith('/v1/keys'))
+      return { keysets: [{ id: first.id, unit: 'msat', keys: first.keys }] }
+    if (path === '/v1/checkstate')
+      return { states: body.Ys.map((Y) => ({ Y, state: 'UNSPENT', witness: null })) }
+    assert.equal(path, '/v1/restore')
+    const found = body.outputs.flatMap((output) => {
+      const paidOutput = other.find((o) => o.B_ === output.B_)
+      if (!paidOutput) return []
+      const { B_, ...signature } = sign(paidOutput)
+      return [{ output, signature }]
+    })
+    return { outputs: found.map((o) => o.output), signatures: found.map((o) => o.signature) }
+  }
+  t.mock.method(globalThis, 'fetch', async (url, init) =>
+    Response.json(mintAnswer(new URL(String(url)).pathname, init?.body && JSON.parse(init.body))),
+  )
+  const seedDirectory = await mkdtemp(join(tmpdir(), 'bitcaster-share-seed-'))
+  t.after(() => rm(seedDirectory, { recursive: true, force: true }))
+  const walletSeedHexFile = join(seedDirectory, 'seed.hex')
+  await writeFile(walletSeedHexFile, WALLET_SEED_HEX + '\n', { mode: 0o600 })
+  await runOfflineDaemonSeedRecovery({
+    recoveryId: 'share-recovery',
+    mintUrl: MINT_URL,
+    unit: 'msat',
+    walletSeedHexFile,
+    disclosureAcknowledged: true,
+  })
+  const proofs = await readAvailableWalletProofs(MINT_URL, {
+    kind: 'sats',
+    baseAsset: 'sat',
+    unit: 'msat',
+  })
+  assert.deepEqual(
+    proofs.map(({ proof }) => proof.secret).sort(),
+    other.map(({ secret }) => new TextDecoder().decode(secret)).sort(),
+  )
+  assert.ok((await f.counter()) >= 4)
 })
 
 test('actual startup and both hub reconnects leave a pending share alone', async (t) => {

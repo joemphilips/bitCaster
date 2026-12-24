@@ -340,7 +340,8 @@ export interface FunderSharesResult {
 export interface FunderSharePaymentResult {
   conditionId: string
   amountMsat: number
-  state: FunderShareCashOutResult
+  /** `not-payable`: the engine lists no payable amount, and this wallet has no plan. */
+  state: FunderShareCashOutResult | 'not-payable'
 }
 
 export interface OrderDraftParams {

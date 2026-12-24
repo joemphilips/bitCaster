@@ -913,7 +913,6 @@ describe("PortfolioPage position action dialogs", () => {
       ["pending", "The claim is not finished."],
       ["error", "The claim did not finish."],
       ["paid-elsewhere", null],
-      ["not-payable", null],
     ])("shows the present message for %s and no celebration", async (outcome, message) => {
       cashuMocks.cashOutFunderShare.mockImplementation(async () => {
         if (outcome === "error") throw new Error("private protocol material");

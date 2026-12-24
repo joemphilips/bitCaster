@@ -404,7 +404,6 @@ export function PortfolioPage() {
             showActionMessage(t("portfolio.claimPending"));
             break;
           case "paid-elsewhere":
-          case "not-payable":
             break;
           default:
             assertNever(result);

@@ -149,11 +149,16 @@ A client must obey these rules for a payment:
 2. After a lost response or a `202`, send the same outputs again.
 3. Make and store a new plan only after `funder-share-new-outputs-required`.
    An earlier request can still be the one that pays, so keep every plan until
-   the wallet has stored the ecash.
-4. Match each returned `B_` to the plan that made it, and verify each
-   signature before you store the ecash.
-5. After `funder-share-nothing-payable`, ask the mint for the signatures of each
-   stored plan (NUT-09). Drop the plans only if the mint signed no complete plan.
+   a payment ends them (rule 4).
+4. Verify each returned signature, and compare the outputs with your plans. If
+   they are exactly one stored plan, store the ecash and end all plans. If not,
+   the engine paid other outputs, even if some `B_` are in a plan. Then end all
+   plans without ecash. If those outputs come from the same seed, a seed recovery
+   finds the ecash.
+5. Keep the stored plans after `funder-share-not-final` or
+   `funder-share-nothing-payable`, even if the mint shows no signature for them.
+   An earlier request can still pay. Send the newest plan again later. Only a
+   verified payment ends the plans.
 
 ## Choose a budget
 

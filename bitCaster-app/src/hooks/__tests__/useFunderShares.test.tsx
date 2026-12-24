@@ -334,18 +334,17 @@ describe("useFunderShares", () => {
     },
   );
 
-  it.each(["pending", "not-payable"])("keeps the row and reads again after %s", async (outcome) => {
+  it("keeps the row and reads again after pending", async () => {
     mocks.read.mockResolvedValueOnce(page([own(A, "payable")]));
     const { result } = renderHook(() => useFunderShares());
     await waitFor(() => expect(result.current.shares).toHaveLength(1));
     mocks.read.mockResolvedValue(page([own(A, "accruing")]));
     mocks.cashOut.mockImplementation(async () => {
-      if (outcome === "pending")
-        mocks.local.mockImplementation(async () =>
-          storedShares({ unfinished: [{ conditionId: A, amountMsat: 5_000 }] }),
-        );
+      mocks.local.mockImplementation(async () =>
+        storedShares({ unfinished: [{ conditionId: A, amountMsat: 5_000 }] }),
+      );
       mocks.localChanged();
-      return outcome;
+      return "pending";
     });
 
     await act(async () => {
@@ -354,9 +353,7 @@ describe("useFunderShares", () => {
 
     expect(mocks.read).toHaveBeenCalledTimes(2);
     expect(summary(result.current.shares)).toEqual([
-      outcome === "pending"
-        ? { conditionId: A, status: "closed", amountMsat: 5_000, cashOutPending: true }
-        : { conditionId: A, status: "active", amountMsat: 5_000, cashOutPending: false },
+      { conditionId: A, status: "closed", amountMsat: 5_000, cashOutPending: true },
     ]);
   });
 

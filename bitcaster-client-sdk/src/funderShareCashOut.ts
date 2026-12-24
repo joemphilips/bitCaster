@@ -6,7 +6,6 @@ import {
   verifyDLEQProof,
   type MintKeys,
   type Proof,
-  type SerializedBlindedMessage,
 } from '@cashu/cashu-ts'
 import { hexToBytes } from '@noble/hashes/utils.js'
 import { requireValidCashuProofs } from './cashuProofAdmission.ts'
@@ -48,7 +47,7 @@ export interface FunderShareScope {
 
 type Completion =
   | { state: 'paid'; operationId: string; proofs: readonly Proof[] }
-  | { state: 'paid-elsewhere' | 'not-payable' }
+  | { state: 'paid-elsewhere' }
 export type FunderShareCashOutResult = Completion['state'] | 'pending'
 
 export interface FunderShareStore {
@@ -72,8 +71,7 @@ export interface FunderShareStore {
   ): Promise<void>
   /**
    * In one transaction check the exact open set, import only the winner's proofs with
-   * its derivation range, and close every attempt. Never return counters. A not-payable
-   * close allows a later user action once the market is final.
+   * its derivation range, and close every attempt. Never return counters.
    */
   close(
     scope: FunderShareScope,
@@ -91,9 +89,6 @@ export interface FunderShareCashOutInput {
   readonly store: FunderShareStore
   readonly mint: NonNullable<RedeemWallet['mint']> & {
     readonly mintUrl: string
-    restore(payload: { outputs: SerializedBlindedMessage[] }): Promise<{
-      outputs: readonly Pick<SerializedBlindedMessage, 'B_'>[]
-    }>
   }
   /** Bound to accountSubject. Report uncertain transport failures as EngineFetchError. */
   readonly engine: Pick<BitcasterEngineClient, 'requestFunderSharePayment'>
@@ -119,12 +114,12 @@ export async function cashOutFunderShare(
   if (snapshot.state === 'paid' || snapshot.state === 'paid-elsewhere') return snapshot.state
   const plans: DurableFunderShareOperation[] = []
   const verifiedKeys = new Map<string, MintKeys>()
-  const owners = new Map<string, DurableFunderShareOperation>()
+  const points = new Set<string>()
   function remember(op: DurableFunderShareOperation) {
     for (const { blindedMessage } of op.preview.plan.outputs) {
       const { B_ } = blindedMessage
-      if (owners.has(B_)) throw new Error('Overlapping funder share plans')
-      owners.set(B_, op)
+      if (points.has(B_)) throw new Error('Overlapping funder share plans')
+      points.add(B_)
     }
     plans.push(op)
   }
@@ -207,11 +202,9 @@ export async function cashOutFunderShare(
           continue
         case 'funder-share-not-final':
         case 'funder-share-nothing-payable':
-          // This answer is wrong when the mint paid a plan, for example after a
-          // change of the engine. A plan closes only when the mint denies it.
-          if ((await signedPlan(mint, plans)) !== false) return 'pending'
-          await store.close(scope, plans, { state: 'not-payable' })
-          return 'not-payable'
+          // The engine can answer from an old read while a request is on its way to the
+          // mint. Then the mint shows no signature either. Only a payment closes a plan.
+          return 'pending'
         default:
           throw error
       }
@@ -220,10 +213,9 @@ export async function cashOutFunderShare(
     if (result.state !== 'paid') throw new Error('Unexpected funder share payment result')
     const response = result.response
     assertFunderSharePayment(response, conditionId)
-    if (response.amountMsat !== amountMsat) throw new Error('Wrong funder share payment amount')
     const completion = await verifyPayment(
       response,
-      owners,
+      plans,
       async (id) => verifiedKeys.get(id) ?? getVerifiedRegularKeyset({ mint }, 'msat', id),
     )
     await store.close(scope, plans, completion)
@@ -231,35 +223,26 @@ export async function cashOutFunderShare(
   }
 }
 
-/** The mint signs all outputs of one swap or none. Null means that the mint gave no answer. */
-async function signedPlan(
-  mint: FunderShareCashOutInput['mint'],
-  plans: readonly DurableFunderShareOperation[],
-): Promise<boolean | null> {
-  const messages = plans.map(({ preview }) =>
-    preview.plan.outputs.map((output) => OutputData.deserialize(output).blindedMessage),
-  )
-  try {
-    const { outputs } = await mint.restore({ outputs: messages.flat() })
-    const signed = new Set(outputs.map(({ B_ }) => B_))
-    return messages.some((plan) => plan.every(({ B_ }) => signed.has(B_)))
-  } catch {
-    return null
-  }
-}
-
+/** Only a payment of exactly one stored plan gives a credit. */
 async function verifyPayment(
   { outputs }: FunderSharePaymentResponse,
-  owners: ReadonlyMap<string, DurableFunderShareOperation>,
+  plans: readonly DurableFunderShareOperation[],
   resolveKeys: (id: string) => Promise<MintKeys>,
 ): Promise<Completion> {
-  const winner = owners.get(outputs[0].B_)
-  if (outputs.some((o) => owners.get(o.B_) !== winner))
-    throw new Error('Mixed funder share outputs')
+  const [{ id }] = outputs
+  const keys = await resolveKeys(id)
+  const paid = new Map(outputs.map((output) => [output.B_, output]))
+  const winner = plans.find(
+    ({ preview: { plan } }) =>
+      plan.keysetId === id &&
+      plan.outputs.length === outputs.length &&
+      plan.outputs.every(
+        ({ blindedMessage: { B_, amount } }) => paid.get(B_)?.amount === Number(amount),
+      ),
+  )
   if (!winner) {
-    const keys = await resolveKeys(outputs[0].id)
-    // Foreign outputs have no local blinding factors. Verify their blind signatures
-    // before accepting the payment as terminal without credit.
+    // Another client of this seed can share some of the blinded messages with a stored plan.
+    // The engine pays an account once, so valid signatures end the plans without a credit.
     for (const { amount, B_, C_, dleq } of outputs) {
       const proof = { e: hexToBytes(dleq.e), s: hexToBytes(dleq.s) }
       if (
@@ -270,13 +253,9 @@ async function verifyPayment(
     return { state: 'paid-elsewhere' }
   }
   const { plan } = winner.preview
-  if (outputs.length !== plan.outputs.length || plan.keysetId !== outputs[0].id)
-    throw new Error('Funder share payment does not match its plan')
-  const keys = await resolveKeys(plan.keysetId)
-  const proofs = outputs.map((signature, i) => {
-    const output = OutputData.deserialize(plan.outputs[i])
-    if (output.blindedMessage.B_ !== signature.B_)
-      throw new Error('Funder share output order changed')
+  const proofs = plan.outputs.map((stored) => {
+    const output = OutputData.deserialize(stored)
+    const signature = paid.get(output.blindedMessage.B_)!
     // toProof verifies the required DLEQ and binds both denomination and keyset.
     return output.toProof({ ...signature, amount: Amount.from(signature.amount) }, keys)
   })

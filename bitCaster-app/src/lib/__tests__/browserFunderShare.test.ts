@@ -78,9 +78,24 @@ let locks: ReturnType<typeof installTestLockManager>;
 let db: BitcasterDB;
 const connections: BitcasterDB[] = [];
 const requests: Outputs[] = [];
+/** The outputs of the one payment of each market. */
+const payments = new Map<string, Outputs>();
 const answers: string[] = [];
 const onPayment = vi.fn();
 const headers: Headers[] = [];
+
+/** The mint signs the swap of a payment. This can also occur after the engine answered its request. */
+function commit(source: Outputs, id = conditionId, foreign = false) {
+  const outputs = source.map((output, i) => {
+    const counter = foreign
+      ? 10 + i
+      : Array.from({ length: 8 }, (_, n) => n).find((n) => blindedOutput(keyset, n) === output.B_)!;
+    mint.sign({ keyset, counter, amount: output.amount, state: "UNSPENT" });
+    return { ...output, B_: blindedOutput(keyset, counter) };
+  });
+  payments.set(id, outputs);
+  return outputs;
+}
 
 async function payment(conditionId: string, init: RequestInit) {
   const sent: Outputs = JSON.parse(String(init.body)).outputs;
@@ -90,17 +105,9 @@ async function payment(conditionId: string, init: RequestInit) {
   const answer = answers.shift();
   if (answer === "pending") return new Response(null, { status: 202 });
   if (answer?.startsWith("funder-share-")) return Response.json({ code: answer }, { status: 409 });
-  const source = answer === "older" ? requests[0] : sent;
-  const outputs = source.map((output, i) => {
-    const counter =
-      answer === "foreign"
-        ? 10 + i
-        : Array.from({ length: 8 }, (_, n) => n).find(
-            (n) => blindedOutput(keyset, n) === output.B_,
-          )!;
-    mint.sign({ keyset, counter, amount: output.amount, state: "UNSPENT" });
-    return { ...output, B_: blindedOutput(keyset, counter) };
-  });
+  const outputs =
+    payments.get(conditionId) ??
+    commit(answer === "older" ? requests[0] : sent, conditionId, answer === "foreign");
   if (answer === "lost") throw new TypeError("lost response");
   const result = await mint.fetch(MINT_URL + "/v1/restore", {
     method: "POST",
@@ -137,6 +144,11 @@ async function openTab(mnemonic = MNEMONIC) {
   };
 }
 let tab: Awaited<ReturnType<typeof openTab>>;
+async function reload() {
+  db.close();
+  tab = await openTab();
+  db = tab.db;
+}
 const cursor = async () => (await db.walletCounterCursors.get([scope, keyset.id]))?.next;
 const open = () => db.proofOperations.where("state").equals("prepared").count();
 
@@ -151,6 +163,7 @@ beforeEach(async () => {
   });
   storeBrowserAccount({});
   requests.length = headers.length = answers.length = 0;
+  payments.clear();
   onPayment.mockReset();
   vi.stubGlobal("fetch", async (url: RequestInfo | URL, init?: RequestInit) => {
     const match = String(url).match(/\/markets\/([a-f0-9]+)\/funder-share\/payment$/);
@@ -232,9 +245,7 @@ it("derives one stable Activity entry from each paid share", async () => {
     txId: null,
     lightningInvoice: null,
   });
-  db.close();
-  tab = await openTab();
-  db = tab.db;
+  await reload();
   await tab.pay();
   expect(await tab.activity()).toEqual([entry]);
 });
@@ -242,9 +253,7 @@ it("derives one stable Activity entry from each paid share", async () => {
 it("replays the exact plan after a lost answer and a reload", async () => {
   answers.push("lost");
   expect(await tab.pay()).toBe("pending");
-  db.close();
-  tab = await openTab();
-  db = tab.db;
+  await reload();
   expect(await tab.read()).toEqual({ ...empty, unfinished: [share] });
   expect(requests).toHaveLength(1);
   expect(await tab.pay()).toBe("paid");
@@ -278,19 +287,98 @@ it("retains payment elsewhere without local credit or activity", async () => {
   expect(await db.custodyProofs.count()).toBe(0);
   expect(await tab.read()).toEqual({ ...empty, settled: [conditionId] });
 });
-it.each(["not-final", "nothing-payable"])(
-  "closes %s and can pay later with new counters",
-  async (code) => {
-    answers.push("funder-share-" + code);
-    expect(await tab.pay()).toBe("not-payable");
-    expect(await tab.read()).toEqual(empty);
-    expect(await open()).toBe(0);
-    expect(await cursor()).toBe(2);
-    expect(await tab.pay()).toBe("paid");
-    await credited(2);
-    expect(await cursor()).toBe(4);
-  },
-);
+const refusals = ["not-final", "nothing-payable"].map((code) => "funder-share-" + code);
+const unfinished = { ...empty, unfinished: [share] };
+it.each(
+  refusals.flatMap((code) => [
+    { code, before: 1 },
+    { code, before: 2 },
+    { code, before: 3 },
+  ]),
+)("credits the swap that commits before answer $before of $code", async ({ code, before }) => {
+  answers.push(code, code);
+  onPayment.mockImplementation(() => {
+    if (requests.length === before) commit(requests[0]);
+  });
+  for (const attempt of [1, 2]) {
+    expect(await tab.pay()).toBe("pending");
+    expect(await tab.read()).toEqual(unfinished);
+    expect(await db.custodyProofs.count()).toBe(0);
+    expect(requests).toHaveLength(attempt);
+    await reload();
+  }
+  expect(await tab.pay()).toBe("paid");
+  await reload();
+  expect(await tab.pay()).toBe("paid");
+  expect(requests).toEqual([requests[0], requests[0], requests[0]]);
+  expect(await cursor()).toBe(2);
+  await credited();
+});
+it.each(refusals)("ends without credit after %s if another wallet was paid", async (code) => {
+  answers.push(code, "foreign");
+  expect(await tab.pay()).toBe("pending");
+  await reload();
+  expect(await tab.pay()).toBe("paid-elsewhere");
+  await reload();
+  expect(await tab.pay()).toBe("paid-elsewhere");
+  expect(requests).toHaveLength(2);
+  expect(await db.custodyProofs.count()).toBe(0);
+  expect(await tab.read()).toEqual({ ...empty, settled: [conditionId] });
+});
+
+it.each([
+  ["first", 0],
+  ["second", 1],
+])("credits the %s of two plans if its swap commits after a refusal", async (_, winner) => {
+  answers.push(replace, "pending", refusals[0]);
+  expect(await tab.pay()).toBe("pending");
+  await reload();
+  expect(await tab.pay()).toBe("pending");
+  expect(await open()).toBe(2);
+  commit(requests[winner]);
+  await reload();
+  expect(await tab.pay()).toBe("paid");
+  expect(requests.slice(2)).toEqual([requests[1], requests[1]]);
+  expect(await cursor()).toBe(4);
+  await credited(2 * winner);
+});
+it("imports a plan once if two retries end together", async () => {
+  answers.push(refusals[0]);
+  expect(await tab.pay()).toBe("pending");
+  // Without the lock of the click, only the database stops the second import.
+  const request = locks.manager.request.bind(locks.manager) as (...args: unknown[]) => unknown;
+  vi.spyOn(locks.manager, "request").mockImplementation(((name: string, ...rest: unknown[]) =>
+    name.startsWith("bitcaster:funder-share:")
+      ? (rest.at(-1) as () => unknown)()
+      : request(name, ...rest)) as typeof locks.manager.request);
+  const other = await openTab();
+  const results = await Promise.allSettled([tab.pay(), other.pay()]);
+  // The second close finds no open plan, and it writes nothing.
+  expect(
+    results.map((r) => (r.status === "fulfilled" ? r.value : r.reason.message)).sort(),
+  ).toEqual(["Open funder share plans changed", "paid"]);
+  expect(requests).toHaveLength(3);
+  expect(await other.pay()).toBe("paid");
+  await credited();
+});
+it("ends without credit if another client of the seed was paid with one of its counters", async () => {
+  answers.push("pending");
+  expect(await tab.pay()).toBe("pending");
+  const other = requests[0].map((o, i) => ({ ...o, B_: blindedOutput(keyset, 1 + i) }));
+  expect(other[0].B_).toBe(requests[0][1].B_);
+  commit(other);
+  expect(await tab.pay()).toBe("paid-elsewhere");
+  expect(await tab.read()).toEqual({ ...empty, settled: [conditionId] });
+  expect(await db.custodyProofs.count()).toBe(0);
+  // The plan does not hold the scan back any more, and the scan finds the ecash of the other client.
+  const { rescanBrowserRegularKeyset } = await import("../cashu");
+  await rescanBrowserRegularKeyset({ mintUrl: MINT_URL, keysetId: keyset.id, startCounter: 0 });
+  expect(await selectableHoldings(db)).toEqual([
+    regularHolding(keyset, 2),
+    regularHolding(keyset, 4),
+  ]);
+  expect(await cursor()).toBeGreaterThanOrEqual(3);
+}, 20000);
 it("serializes two independent tabs and a double click", async () => {
   const other = await openTab();
   expect(await Promise.all([tab.pay(), other.pay(), tab.pay()])).toEqual(["paid", "paid", "paid"]);

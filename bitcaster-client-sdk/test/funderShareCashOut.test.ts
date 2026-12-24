@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { isDeepStrictEqual } from 'node:util'
 import {
   createBlindSignature,
   createDLEQProof,
@@ -62,10 +63,27 @@ function messages(op: DurableFunderShareOperation): Output[] {
   }))
 }
 
+/** The request of a client of the same seed whose cursor stands at this counter. */
+function planAt(counter: number, id = first.id): Output[] {
+  return [4, 2].map((amount, i) => {
+    const { B_ } = OutputData.createSingleDeterministicData(
+      amount,
+      seed,
+      counter + i,
+      id,
+    ).blindedMessage
+    return { amount, id, B_ }
+  })
+}
+
 function fixture(...answers: string[]) {
   const plans: DurableFunderShareOperation[] = []
   const counters = new Map<string, number>()
+  /** Each counter of each plan that was ever stored. */
+  const saved: string[] = []
   const requests: Output[][] = []
+  /** Requests that the engine accepted. Each of them can still commit at the mint. */
+  const inFlight: Output[][] = []
   const imported: Proof[] = []
   let active = first
   let completed: 'paid' | 'paid-elsewhere' | undefined
@@ -98,6 +116,7 @@ function fixture(...answers: string[]) {
       assert.equal(counterStart, counters.get(keysetId) ?? 0)
       counters.set(keysetId, change.nextCounter)
       plans.push(structuredClone(op))
+      for (let i = 0; i < counterCount; i++) saved.push(`${keysetId}:${counterStart + i}`)
       checkpoint()
     },
     async close(key, expected, result) {
@@ -109,7 +128,7 @@ function fixture(...answers: string[]) {
         assert.ok(plans.some((op) => op.operationId === winner))
         imported.push(...result.proofs)
       }
-      if (result.state !== 'not-payable') completed = result.state
+      completed = result.state
       plans.length = 0
       checkpoint()
     },
@@ -119,12 +138,19 @@ function fixture(...answers: string[]) {
     mintUrl,
     getKeySets: async () => ({ keysets: keysets() }),
     getKeys: async (id?: string) => ({ keysets: keysets().filter((k) => k.id === id) }),
+    // An honest mint. Its empty answer before a late commit must not end a plan.
     restore: async ({ outputs }: { outputs: { B_: string }[] }) => ({
       outputs: outputs.filter(({ B_ }) => signed.has(B_)),
     }),
   }
   const signed = new Set<string>()
   let paid: Output[] | undefined
+  /** The swap of this or another client reaches the mint, at most once for the account. */
+  function commit(outputs: Output[]) {
+    if (paid) return
+    paid = outputs
+    for (const { B_ } of outputs) signed.add(B_)
+  }
   const engine = new BitcasterEngineClient({
     baseUrl: 'https://engine.example',
     authorization: () => 'Nostr test',
@@ -134,11 +160,9 @@ function fixture(...answers: string[]) {
       assert.deepEqual(sent, messages(plans.at(-1)!))
       requests.push(sent)
       const answer = answers.shift() ?? 'paid'
-      if (answer === 'lost') {
-        paid = sent
-        for (const { B_ } of sent) signed.add(B_)
-        throw new EngineFetchError('lost 200')
-      }
+      if (['lost', 'in-flight', 'pending'].includes(answer)) inFlight.push(sent)
+      if (answer === 'lost') commit(sent)
+      if (answer === 'lost' || answer === 'in-flight') throw new EngineFetchError('lost answer')
       if (answer === 'pending') return new Response(null, { status: 202 })
       if (answer === 'gateway') return new Response('Bad gateway', { status: 502 })
       if (answer === 'busy' || answer === 'limited')
@@ -152,7 +176,9 @@ function fixture(...answers: string[]) {
         return Response.json({ code: 'funder-share-' + suffix }, { status: 409 })
       }
       const source = paid ?? (answer === 'older' ? requests[0] : sent)
-      const outputs = source.map((o) => sign(o, answer === 'wrong-key'))
+      const outputs = source.map((o, i) =>
+        sign(o, answer === 'wrong-key' || answer === 'wrong-key-' + i),
+      )
       if (answer === 'partial') outputs.pop()
       if (answer === 'reverse') outputs.reverse()
       if (answer === 'duplicate') outputs[1] = outputs[0]
@@ -164,6 +190,9 @@ function fixture(...answers: string[]) {
         for (const [i, o] of source.entries())
           outputs[i] = sign({ ...o, amount: source[1 - i].amount })
       }
+      if (answer === 'other-keyset') for (const o of outputs) o.id = second.id
+      if (answer === 'unknown-keyset') for (const o of outputs) o.id = '01' + 'e'.repeat(64)
+      if (answer === 'two-keysets') outputs[1] = sign({ ...source[1], id: second.id })
       if (answer === 'missing') delete outputs[0].dleq
       if (answer.startsWith('foreign')) {
         for (const [i, o] of outputs.entries()) {
@@ -174,7 +203,7 @@ function fixture(...answers: string[]) {
       }
       return Response.json({
         conditionId: answer === 'condition' ? accountSubject : conditionId,
-        amountMsat: answer === 'amount' ? 7 : 6,
+        amountMsat: answer === 'amount' ? 7 : source.reduce((sum, o) => sum + o.amount, 0),
         outputs,
       })
     },
@@ -182,15 +211,18 @@ function fixture(...answers: string[]) {
   return {
     plans,
     counters,
+    answers,
+    saved,
     requests,
+    inFlight,
+    commit,
     imported,
     mint,
-    signed,
     get winner() {
       return winner
     },
     stopAfter(n: number) {
-      stop = n
+      stop = calls + n
     },
     run: (amountMsat = 6) =>
       cashOutFunderShare({
@@ -381,59 +413,136 @@ test('reject a foreign mint or inactive keyset before reserving or sending', asy
   assert.equal(f.counters.size, 0)
 })
 
-for (const answer of ['foreign', 'not-final', 'nothing-payable']) {
-  test(answer + ' closes without credit', async () => {
+for (const answer of ['foreign', 'foreign-mixed', 'mixed', 'wrong-id', 'wrong-denom']) {
+  test(answer + ' closes without credit, because it is not exactly one plan', async () => {
     const f = fixture('fresh', answer)
-    assert.equal(await f.run(), answer === 'foreign' ? 'paid-elsewhere' : 'not-payable')
+    assert.equal(await f.run(), 'paid-elsewhere')
+    assert.equal(await f.run(), 'paid-elsewhere')
+    assert.equal(f.requests.length, 2)
     assert.equal(f.plans.length, 0)
     assert.equal(f.imported.length, 0)
   })
 }
 
+test('two stored plans that share a counter are refused before a request', async () => {
+  const f = fixture('pending')
+  assert.equal(await f.run(), 'pending')
+  f.plans.push(structuredClone(f.plans[0]))
+  await assert.rejects(f.run(), /Overlapping funder share plans/)
+  assert.equal(f.requests.length, 1)
+})
+
+test('the outputs of one plan in another order are its payment', async () => {
+  const f = fixture('fresh', 'reverse')
+  assert.equal(await f.run(), 'paid')
+  assert.deepEqual(
+    f.imported.map((p) => p.amount.toNumber()),
+    [4, 2],
+  )
+})
+
+for (const [name, cursor, replaced, payment] of [
+  ['shares the last output of the plan', 0, false, 1],
+  ['shares the first output of the plan', 1, false, 0],
+  ['lies over two plans', 0, true, 1],
+] as const) {
+  test('a payment of the same seed that ' + name + ' ends only with valid signatures', async () => {
+    const f = fixture()
+    f.counters.set(first.id, cursor)
+    f.answers.push(...(replaced ? ['fresh', 'in-flight'] : ['in-flight']))
+    assert.equal(await f.run(), 'pending')
+    const plans = structuredClone(f.plans)
+    assert.equal(plans.length, replaced ? 2 : 1)
+    f.commit(planAt(payment))
+    for (const output of [0, 1]) {
+      f.answers.push('wrong-key-' + output)
+      await assert.rejects(f.run(), /Invalid foreign funder share DLEQ/)
+      assert.deepEqual(f.plans, plans)
+    }
+    assert.equal(await f.run(), 'paid-elsewhere')
+    assert.equal(f.plans.length, 0)
+    assert.equal(f.imported.length, 0)
+  })
+}
+
+test('a payment of another amount ends the plan only with valid signatures', async () => {
+  const f = fixture('in-flight')
+  assert.equal(await f.run(), 'pending')
+  const plans = structuredClone(f.plans)
+  f.commit([planAt(0)[0]])
+  f.answers.push('wrong-key')
+  await assert.rejects(f.run(), /Invalid foreign funder share DLEQ/)
+  assert.deepEqual(f.plans, plans)
+  assert.equal(await f.run(), 'paid-elsewhere')
+  assert.equal(f.plans.length, 0)
+  assert.equal(f.imported.length, 0)
+})
+
 for (const answer of ['not-final', 'nothing-payable']) {
-  test(answer + ' keeps a plan that the mint signed, and a later answer pays it', async () => {
-    const f = fixture('lost', answer, 'paid')
+  test(answer + ' keeps a plan whose swap commits after it', async () => {
+    const f = fixture('in-flight', answer)
     assert.equal(await f.run(), 'pending')
     assert.equal(await f.run(), 'pending')
     assert.equal(f.plans.length, 1)
+    f.commit(f.inFlight[0])
+    assert.equal(await f.run(), 'paid')
+    assert.equal(await f.run(), 'paid')
+    assert.deepEqual(f.requests, Array(3).fill(f.requests[0]))
+    assert.equal(f.imported.length, 2)
+    assert.equal(f.counters.get(first.id), 2)
+  })
+
+  test(answer + ' keeps a plan whose swap committed before it', async () => {
+    const f = fixture('lost', answer)
+    assert.equal(await f.run(), 'pending')
+    assert.equal(await f.run(), 'pending')
     assert.equal(await f.run(), 'paid')
     assert.equal(f.imported.length, 2)
   })
 
-  test(answer + ' keeps an older signed plan and an unknown mint state', async () => {
-    const f = fixture('fresh', 'pending', answer, answer, answer)
+  test(answer + ' as the first answer keeps the plan and its counters', async () => {
+    const f = fixture(answer, answer)
     assert.equal(await f.run(), 'pending')
-    for (const { B_ } of f.requests[0]) f.signed.add(B_)
     assert.equal(await f.run(), 'pending')
-    f.signed.clear()
-    const { restore } = f.mint
-    f.mint.restore = async () => {
-      throw new Error('mint offline')
-    }
+    assert.equal(f.plans.length, 1)
+    assert.equal(f.counters.get(first.id), 2)
+  })
+
+  test(answer + ' keeps each replaced plan, and the oldest one can still win', async () => {
+    const f = fixture('in-flight', 'rotate', answer, answer)
+    assert.equal(await f.run(), 'pending')
+    assert.equal(await f.run(), 'pending')
     assert.equal(await f.run(), 'pending')
     assert.equal(f.plans.length, 2)
-    // One signed output is not a swap: another use of the seed signed it.
-    f.mint.restore = restore
-    f.signed.add(f.requests[0][0].B_)
-    assert.equal(await f.run(), 'not-payable')
-    assert.equal(f.plans.length, 0)
+    const oldest = f.plans[0].operationId
+    f.commit(f.inFlight[0])
+    assert.equal(await f.run(), 'paid')
+    assert.equal(f.winner, oldest)
+    assert.equal(f.imported.length, 2)
+  })
+
+  test('a foreign payment after ' + answer + ' ends the plan without credit', async () => {
+    const f = fixture('in-flight', answer, 'foreign')
+    assert.equal(await f.run(), 'pending')
+    assert.equal(await f.run(), 'pending')
+    assert.equal(await f.run(), 'paid-elsewhere')
+    assert.equal(await f.run(), 'paid-elsewhere')
+    assert.equal(f.requests.length, 3)
     assert.equal(f.imported.length, 0)
   })
 }
 
 const invalid = [
   'partial',
-  'reverse',
-  'mixed',
   'duplicate',
   'condition',
   'amount',
-  'wrong-id',
-  'wrong-denom',
+  'other-keyset',
+  'unknown-keyset',
+  'two-keysets',
   'wrong-key',
   'missing',
   'foreign-bad',
-  'foreign-mixed',
   'unknown',
 ]
 for (const answer of invalid) {
@@ -490,4 +599,100 @@ test('random answer sequences preserve durable dispatch and single exact credit'
       assert.equal(new Set(f.imported.map((p) => p.secret)).size, f.imported.length)
     }
   }
+})
+
+test('random orders of late commits, old answers and stops credit two clients of one seed', async () => {
+  const answers = [
+    'in-flight',
+    'pending',
+    'not-final',
+    'nothing-payable',
+    'fresh',
+    'rotate',
+    'busy',
+  ]
+  let state = 977
+  const random = (n: number) => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+    return (state >>> 8) % n
+  }
+  const points = (outputs: Output[]) => outputs.map((o) => o.B_)
+  const seen = new Set<string>()
+  for (let i = 0; i < 30; i++) {
+    const order: string[] = []
+    const clients = [0, random(4)].map((cursor) => {
+      const f = fixture()
+      f.counters.set(first.id, cursor)
+      return f
+    })
+    const inFlight = () => clients.flatMap((f) => f.inFlight)
+    let winner: Output[] | undefined
+    const commit = (outputs: Output[]) => {
+      winner ??= outputs
+      for (const f of clients) f.commit(outputs)
+      order.push('commit')
+    }
+    const run = async (f: ReturnType<typeof fixture>, expected: string) => {
+      // Each run starts from the store alone, like a new process.
+      try {
+        const result = await f.run()
+        order.push(result)
+        assert.equal(result, expected, order.join(' '))
+      } catch (error) {
+        if (error instanceof assert.AssertionError) throw error
+        assert.match(String(error), /stopped/)
+        order.push('stopped')
+      }
+    }
+    for (let step = 0; step < 12; step++) {
+      if (inFlight().length > 0 && random(6) === 0) {
+        commit(inFlight()[random(inFlight().length)])
+        continue
+      }
+      const f = clients[random(2)]
+      const answer = answers[random(answers.length)]
+      order.push(answer)
+      if (random(4) === 0) f.stopAfter(1 + random(4))
+      f.answers.push(answer, answers[random(answers.length)])
+      await run(f, 'pending')
+      f.stopAfter(0)
+      f.answers.length = 0
+      assert.equal(f.imported.length, 0, order.join(' '))
+    }
+    if (!winner) {
+      clients[1].answers.push('in-flight')
+      await run(clients[1], 'pending')
+      commit(clients[1].inFlight.at(-1)!)
+    }
+    let credits = 0
+    for (const f of clients) {
+      if (f.requests.length === 0) {
+        f.answers.push('pending')
+        await run(f, 'pending')
+      }
+      const plans = f.plans.map((op) => points(messages(op)))
+      const own = plans.some((plan) => isDeepStrictEqual(plan, points(winner!)))
+      if (!own && plans.flat().some((B_) => points(winner!).includes(B_))) order.push('overlap')
+      const expected = own ? 'paid' : 'paid-elsewhere'
+      f.stopAfter(1 + random(3))
+      await run(f, expected)
+      f.stopAfter(0)
+      await run(f, expected)
+      await run(f, expected)
+      assert.deepEqual(
+        f.imported.map((p) => [p.id, p.amount.toNumber()]),
+        own ? winner!.map((o) => [o.id, o.amount]) : [],
+        order.join(' '),
+      )
+      // No two plans of one client share a counter.
+      assert.equal(new Set(f.saved).size, f.saved.length)
+      if (own) credits++
+    }
+    // The client whose request was paid has the credit. The other one has it only with the same plan.
+    assert.ok(credits >= 1, order.join(' '))
+    order.push(credits + ' credits')
+    for (const entry of order) seen.add(entry)
+  }
+  const ends = ['commit', 'paid', 'paid-elsewhere', 'overlap', 'stopped', '1 credits', '2 credits']
+  assert.deepEqual([...seen].sort(), [...answers, ...ends].sort())
 })
