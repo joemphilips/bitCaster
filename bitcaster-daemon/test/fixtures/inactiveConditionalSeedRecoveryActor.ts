@@ -645,6 +645,9 @@ async function recover(metadata: Metadata): Promise<void> {
     'at least one actually funded keyset must be observed on the later page',
   )
   stage = 'fresh-profile'
+  // Reuse compiled modules across the 26 separate CLI and daemon processes.
+  // The fixture removes this cache with its inputs. Keep it outside the profile.
+  process.env.NODE_COMPILE_CACHE = join(inputDirectory, 'node-compile-cache')
   await cli([
     'config',
     'set',
@@ -663,7 +666,13 @@ async function recover(metadata: Metadata): Promise<void> {
   ])
   await assertFreshProfile()
   const signer = await cli(['signer', 'show'])
-  await cli(['signer', 'disconnect', '--expected-revision', String(signer.revision)])
+  const disconnected = await cli([
+    'signer',
+    'disconnect',
+    '--expected-revision',
+    String(signer.revision),
+  ])
+  assert.equal(disconnected.enabled, false)
   const reset = await fetch(`${mintUrl}/fixture/reset`, {
     method: 'POST',
     signal: AbortSignal.timeout(10_000),
@@ -707,7 +716,12 @@ async function recover(metadata: Metadata): Promise<void> {
       'offline recovery must finish within invocation and time bounds',
     )
     stage = 'recovery-cli'
-    summary = await cli(args, Math.min(60_000, deadline - Date.now()))
+    try {
+      summary = await cli(args, Math.min(60_000, deadline - Date.now()))
+    } catch (error) {
+      if (Date.now() >= deadline) stage = 'recovery-active-limit'
+      throw error
+    }
     stage = 'recovery-summary'
   } while (summary.state === 'active')
   const recoveryElapsedMs = Date.now() - recoveryStartedAt

@@ -1193,17 +1193,17 @@ describe("useBrowserCtfRangeOrderRecovery — a new browser opens an existing se
       receivedAt: 1,
     } as StoredProofRow;
     await db.proofs.put(legacyRow);
-    expect(db.verno).toBe(23);
+    expect(db.verno).toBe(24);
 
     await runStartupPass();
 
     expect(await selectableHoldings()).toContainEqual(position(market.yes, 4));
-    expect(db.verno).toBe(23);
+    expect(db.verno).toBe(24);
     expect(await db.proofs.get("legacy-secret")).toEqual(legacyRow);
     const reopened = new BitcasterDB(db.name);
     try {
       await reopened.open();
-      expect(reopened.verno).toBe(23);
+      expect(reopened.verno).toBe(24);
     } finally {
       reopened.close();
     }

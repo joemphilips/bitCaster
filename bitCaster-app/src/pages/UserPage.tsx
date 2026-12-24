@@ -2,7 +2,7 @@ import { Component, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useParams } from "react-router";
 import { nip19 } from "nostr-tools";
-import { BadgeCheck, Globe } from "lucide-react";
+import { BadgeCheck, Globe, MessageCircle } from "lucide-react";
 import {
   parseNostrPublicKey,
   type NostrFollowCount,
@@ -11,6 +11,7 @@ import {
 } from "@bitcaster/client-sdk/nostrProfilePage";
 import type { NostrProfileIndexerStats } from "@bitcaster/client-sdk/primalProfileIndexer";
 import { CopyNpubButton } from "@/components/shared/CopyNpubButton";
+import { usePublicCommentProfiles } from "@/lib/usePublicCommentProfiles";
 import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
 import { useAbortableLoad, type Loadable } from "@/hooks/useAbortableLoad";
 import { assertNever } from "@/lib/enumDiscipline";
@@ -123,6 +124,7 @@ function ProfileHeader({
       ? page.value.metadata.metadata
       : null;
   // Single-line names have no invisible characters, so an empty name falls back to the key.
+  const picture = usePublicCommentProfiles([pubkey]).get(pubkey)?.avatar;
   const title = profile?.displayName || formatShortNpub(npub);
   // Without a banner image the page shows no banner area, so the picture does not overlap it.
   const [failedBanner, setFailedBanner] = useState<string | null>(null);
@@ -141,15 +143,16 @@ function ProfileHeader({
         />
       )}
       <div className="px-4 sm:px-6">
-        <div
-          className={`${banner ? "-mt-10" : "mt-6"} h-20 w-20 overflow-hidden rounded-full border-4 border-slate-50 bg-slate-200 dark:border-slate-950 dark:bg-slate-800`}
-        >
-          <ProfileImage
-            url={profile?.picture ?? null}
-            testId="profile-picture"
-            className="h-full w-full object-cover"
-            fallback={<DefaultProfileIcon pubkey={pubkey} alt="" className="h-full w-full" />}
-          />
+        <div className={`${banner ? "-mt-10" : "mt-6"} flex items-end justify-between gap-3`}>
+          <div className="h-20 w-20 shrink-0 overflow-hidden rounded-full border-4 border-slate-50 bg-slate-200 dark:border-slate-950 dark:bg-slate-800">
+            <DefaultProfileIcon
+              pubkey={pubkey}
+              picture={picture}
+              alt=""
+              className="h-full w-full"
+            />
+          </div>
+          <ContactOnNostr npub={npub} />
         </div>
         {/* Without a name the heading is the short Nostr ID, so its copy control sits beside it. */}
         <div className="mt-3 flex items-center gap-1">
@@ -186,33 +189,6 @@ function ProfileHeader({
         )}
       </div>
     </header>
-  );
-}
-
-/** The profile owner names the image hosts. Send those hosts no referrer. */
-function ProfileImage({
-  url,
-  testId,
-  className,
-  fallback,
-}: {
-  url: string | null;
-  testId: string;
-  className: string;
-  fallback: React.ReactNode;
-}) {
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  if (!url || failedUrl === url) return <>{fallback}</>;
-  return (
-    <img
-      src={url}
-      alt=""
-      data-testid={testId}
-      className={className}
-      referrerPolicy="no-referrer"
-      decoding="async"
-      onError={() => setFailedUrl(url)}
-    />
   );
 }
 
@@ -292,6 +268,20 @@ function ProfileReadState({ page }: { page: Loadable<NostrProfilePageSnapshot> }
   return message ? (
     <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">{message}</p>
   ) : null;
+}
+
+/** A NIP-21 link: a Nostr app opens the profile. Without one, the user copies the npub. */
+function ContactOnNostr({ npub }: { npub: string }) {
+  const { t } = useTranslation();
+  return (
+    <a
+      href={`nostr:${npub}`}
+      className="inline-flex shrink-0 items-center gap-2 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-800"
+    >
+      <MessageCircle aria-hidden="true" className="h-4 w-4" />
+      {t("userProfile.contactOnNostr")}
+    </a>
+  );
 }
 
 function NpubCopyButton({ npub }: { npub: string }) {

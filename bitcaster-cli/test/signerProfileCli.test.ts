@@ -61,7 +61,14 @@ async function fixture(relays = selectedRelays, served = profile) {
       const profile=${JSON.stringify(served)};
       const selected=${JSON.stringify(relays)};
       const mode=${JSON.stringify(mode)};
-      globalThis.fetch=()=>{throw Error('Profile command attempted HTTP I/O')};
+      let accepted, pushes=0;
+      globalThis.fetch=async(url, init)=>{
+        if(url!=='https://engine.example/api/v1/nostr-profiles'||init.method!=='POST'||init.body!==accepted)
+          process.exit(91);
+        pushes++;
+        return new Response(null,{status:204});
+      };
+      process.on('exit',()=>{if(pushes!==(accepted && mode==='found'?1:0))process.exitCode=92});
       globalThis.WebSocket=class {
         readyState=0; onopen=null; onclose=null; onerror=null; onmessage=null;
         constructor(url){
@@ -80,6 +87,7 @@ async function fixture(relays = selectedRelays, served = profile) {
                 await filesystem.rename(directory+'/nostr-profile-cache', directory+'/nostr-profile-cache-moved');
                 await filesystem.writeFile(directory+'/nostr-profile-cache','unavailable',{mode:0o600});
               }
+              if(mode!=='rejected')accepted=JSON.stringify(event);
               this.onmessage?.(new MessageEvent('message',{data:JSON.stringify(['OK',event.id,mode!=='rejected','private relay reason'])}));
             })();
             return;

@@ -4,28 +4,44 @@ import { formatAmount } from "@/lib/formatAmount";
 
 const formatSats = (sats: number) => formatAmount(Math.round(sats * 1_000), "sat");
 
+export function MintFeeRow({ inputFeeMsat }: { inputFeeMsat: number }) {
+  const { t } = useTranslation();
+  if (inputFeeMsat === 0) return null;
+  return (
+    <div className="flex items-center justify-between gap-4">
+      <span className="text-sm text-slate-400">{t("trade.mintFee")}</span>
+      <span className="font-mono text-sm text-white">{formatAmount(inputFeeMsat, "sat")}</span>
+    </div>
+  );
+}
+
 interface MeltConfirmationProps {
   amountSats: number;
   feeSats: number;
+  inputFeeMsat?: number;
   invoice: string;
   isPaying: boolean;
   /** The mint has not confirmed the result. The funds stay reserved. */
   pending?: boolean;
   onConfirm?: () => void;
   onClose?: () => void;
+  /** Pay the same amount on-chain. Given after a failed Lightning payment. */
+  onUseOnchain?: () => void;
 }
 
 export function MeltConfirmation({
   amountSats,
   feeSats,
+  inputFeeMsat = 0,
   invoice,
   isPaying,
   pending = false,
   onConfirm,
   onClose,
+  onUseOnchain,
 }: MeltConfirmationProps) {
   const { t } = useTranslation();
-  const total = amountSats + feeSats;
+  const total = Math.round(amountSats * 1000) + Math.round(feeSats * 1000) + inputFeeMsat;
 
   return (
     <div className="fixed inset-0 z-[70] bg-slate-900 flex flex-col">
@@ -64,11 +80,14 @@ export function MeltConfirmation({
               {t("deposit.upToAmount", { amount: formatSats(feeSats) })}
             </span>
           </div>
+          <MintFeeRow inputFeeMsat={inputFeeMsat} />
           <div className="border-t border-slate-700 pt-4 flex justify-between items-center">
             <span className="text-base font-semibold text-white">
               {t("deposit.totalEstimated")}
             </span>
-            <span className="text-base font-bold font-mono text-white">{formatSats(total)}</span>
+            <span className="text-base font-bold font-mono text-white">
+              {t("deposit.upToAmount", { amount: formatAmount(total, "sat") })}
+            </span>
           </div>
         </div>
 
@@ -87,6 +106,16 @@ export function MeltConfirmation({
 
         {/* Action button */}
         <div className="py-6">
+          {onUseOnchain !== undefined && (
+            <button
+              type="button"
+              onClick={onUseOnchain}
+              disabled={isPaying || pending}
+              className="mb-3 w-full rounded-xl border border-slate-600 py-4 text-base font-bold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {t("deposit.onchainWithdrawal.useOnchain")}
+            </button>
+          )}
           <button
             onClick={() => onConfirm?.()}
             disabled={isPaying || pending}

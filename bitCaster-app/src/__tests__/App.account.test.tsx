@@ -6,11 +6,23 @@ import { generateSecretKey } from "nostr-tools/pure";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import { browserWalletIdFromMnemonic } from "@/lib/browserWalletProfile";
+import { readPasskeyRecord } from "@/lib/browserPasskeyRecord";
+import { startPasskeyEnrollment } from "@/lib/browserPasskeyVault";
+import { createPasskeyTestBench, NSEC, setDevice } from "@/test/passkeyRestoreFixture";
+import { guardStoredNostrIdentity } from "@/lib/identityOps";
 import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { useLoginDialogStore } from "@/stores/loginDialog";
 import { useSettingsStore, type NostrIdentityState } from "@/stores/settings";
 import { useWalletStore } from "@/stores/wallet";
+import { until } from "@/test/secretWriterTabs";
+import { installTestLockManager } from "@/test/webLocks";
 import { ShellRoutes } from "../App";
+
+const passkeys = vi.hoisted(() => ({ runtime: null as unknown }));
+vi.mock("@/lib/browserPasskeyRuntime", () => ({ browserPasskeyRuntime: () => passkeys.runtime }));
+
+// The app entry installs the identity guard at start.
+guardStoredNostrIdentity();
 
 vi.mock("@/components/shell", async () => {
   const actual = await vi.importActual<typeof import("@/components/shell")>("@/components/shell");
@@ -68,12 +80,12 @@ const LOGGED_OUT: NostrIdentityState = {
   nsecSecret: null,
 };
 
-const DIALOG = "Your Nostr key is not backed up";
+const DIALOG = "Write down your Nostr key";
 const ORDERS_IN_PROGRESS = /orders are in progress/i;
 const UNBACKED_KEY_TEXT =
-  "Only this browser has this key. If you log out, you delete the key and lose this Nostr identity.";
+  "Logging out removes your Nostr key from this browser. This browser keeps the seed phrase and its paired public key.";
 const ORDERS_IN_PROGRESS_TEXT =
-  "Orders are in progress. They need this key to finish. Back up the key before you log out.";
+  "Orders are in progress. You need this key to finish them. This browser keeps the seed phrase and its paired public key.";
 
 type Layout = "desktop" | "mobile";
 
@@ -181,12 +193,20 @@ function addPendingOrder() {
   );
 }
 
+// A logout writes under the secret writer lock, so it completes after the click.
+async function loggedOut() {
+  await act(() => until(useSettingsStore, (state) => state.nostrSignerMode === "none"));
+}
+
 function finishPendingOrders() {
   act(() => usePendingTradesStore.setState({ byOrderId: {} }));
 }
 
+let locks: ReturnType<typeof installTestLockManager>;
+
 beforeEach(async () => {
   window.localStorage.clear();
+  locks = installTestLockManager();
   await i18n.changeLanguage("en");
   setIdentity(LOGGED_OUT);
   useWalletStore.setState({ mnemonic: WALLET_MNEMONIC, walletBackupState: "confirmed" });
@@ -195,6 +215,8 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  locks.restore();
+  passkeys.runtime = null;
   act(() => {
     setIdentity(LOGGED_OUT);
     useWalletStore.setState({ mnemonic: "", walletBackupState: "none" });
@@ -247,28 +269,33 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
     }
     fireEvent.click(screen.getByRole("button", { name: "Log out" }));
 
+    await loggedOut();
     expectIdentity(LOGGED_OUT);
     expect(screen.getByTestId("user-menu-name")).toHaveTextContent("Anon");
     openMenu(layout);
     expect(screen.getByRole("button", { name: "Log in" })).toBeInTheDocument();
   });
 
-  it.each(BACKED_UP_IDENTITIES)("logs out of %s at once and keeps the wallet", (_name, make) => {
-    setIdentity(make());
-    renderShell();
+  it.each(BACKED_UP_IDENTITIES)(
+    "logs out of %s at once and keeps the wallet",
+    async (_name, make) => {
+      setIdentity(make());
+      renderShell();
 
-    clickAccountItem(layout, "Log out");
+      clickAccountItem(layout, "Log out");
 
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expectIdentity(LOGGED_OUT);
-    expect(useWalletStore.getState().mnemonic).toBe(WALLET_MNEMONIC);
-    // The menu now offers log in.
-    openMenu(layout);
-    expect(screen.getByRole("button", { name: "Log in" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();
-  });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      await loggedOut();
+      expectIdentity(LOGGED_OUT);
+      expect(useWalletStore.getState().mnemonic).toBe(WALLET_MNEMONIC);
+      // The menu now offers log in.
+      openMenu(layout);
+      expect(screen.getByRole("button", { name: "Log in" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();
+    },
+  );
 
-  it("asks before it deletes a local key that has no backup", async () => {
+  it("offers backup and deletes the unbacked key only after the dangerous click", async () => {
     const identity = unbackedLocalKey();
     setIdentity(identity);
     renderShell();
@@ -294,14 +321,14 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
     expect(screen.getByTestId("settings-route")).toHaveTextContent(/^\/settings\?category=nostr$/);
     expectIdentity(identity);
 
-    // Log out in the dialog deletes the key and keeps the wallet.
     clickAccountItem(layout, "Log out");
+    const blocked = await screen.findByRole("dialog", { name: DIALOG });
+    expect(within(blocked).queryByRole("button", { name: "Log out" })).toBeNull();
+    expectIdentity(identity);
     fireEvent.click(
-      within(await screen.findByRole("dialog", { name: DIALOG })).getByRole("button", {
-        name: "Log out",
-      }),
+      within(blocked).getByRole("button", { name: "Log out without a backup (dangerous)" }),
     );
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await loggedOut();
     expectIdentity(LOGGED_OUT);
     expect(useWalletStore.getState().mnemonic).toBe(WALLET_MNEMONIC);
   });
@@ -326,7 +353,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
 
   it.each(BACKED_UP_IDENTITIES)(
     "logs out of %s at once while an order is in progress",
-    (_name, make) => {
+    async (_name, make) => {
       setIdentity(make());
       addPendingOrder();
       renderShell();
@@ -334,40 +361,27 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
       clickAccountItem(layout, "Log out");
 
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      await loggedOut();
       expectIdentity(LOGGED_OUT);
       expect(Object.keys(usePendingTradesStore.getState().byOrderId)).toEqual(["order-1"]);
     },
   );
 
-  it("checks orders again when the user confirms the logout", async () => {
+  it("still warns about the missing backup after the order finishes", async () => {
     const identity = unbackedLocalKey();
     setIdentity(identity);
+    addPendingOrder();
     renderShell();
-
     clickAccountItem(layout, "Log out");
     const dialog = await screen.findByRole("dialog", { name: DIALOG });
-    // An order starts while the dialog is open.
-    addPendingOrder();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Log out" }));
-
-    expect(await screen.findByText(ORDERS_IN_PROGRESS)).toBeInTheDocument();
-    expect(
-      within(screen.getByRole("dialog", { name: DIALOG })).queryByRole("button", {
-        name: "Log out",
-      }),
-    ).not.toBeInTheDocument();
-    expectIdentity(identity);
-
-    // After the order is terminal, the usual confirmation applies.
-    fireEvent.click(
-      within(screen.getByRole("dialog", { name: DIALOG })).getByRole("button", { name: "Close" }),
-    );
+    expect(within(dialog).getByText(ORDERS_IN_PROGRESS)).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     finishPendingOrders();
     clickAccountItem(layout, "Log out");
     const nextDialog = await screen.findByRole("dialog", { name: DIALOG });
-    expect(within(nextDialog).queryByText(ORDERS_IN_PROGRESS)).not.toBeInTheDocument();
-    fireEvent.click(within(nextDialog).getByRole("button", { name: "Log out" }));
-    await waitFor(() => expectIdentity(LOGGED_OUT));
+    expect(within(nextDialog).queryByText(ORDERS_IN_PROGRESS)).toBeNull();
+    expect(within(nextDialog).queryByRole("button", { name: "Log out" })).toBeNull();
+    expectIdentity(identity);
   });
 });
 
@@ -436,16 +450,6 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account state", (l
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
       expect(document.activeElement).toBe(control);
     }
-
-    control.blur();
-    clickAccountItem(layout, "Log out");
-    fireEvent.click(
-      within(await screen.findByRole("dialog", { name: DIALOG })).getByRole("button", {
-        name: "Log out",
-      }),
-    );
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(document.activeElement).toBe(control);
   });
 
   it("announces the text of each dialog variant", async () => {
@@ -529,6 +533,87 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s startup restore", 
   });
 });
 
+describe.each([
+  [
+    "en",
+    "Log out",
+    "Finish your passkey backup",
+    "Save backup",
+    "Cancel setup",
+    "This browser keeps the seed phrase and its paired public key.",
+    "Back up key",
+  ],
+  [
+    "ja",
+    "ログアウト",
+    "パスキーバックアップを完了してください",
+    "バックアップを保存",
+    "設定を中止",
+    "シードフレーズとペアの公開鍵はこのブラウザーに残ります。",
+    "鍵をバックアップ",
+  ],
+])("unfinished setup at logout in %s", (language, logout, title, save, cancel, wallet, backup) => {
+  function requestLogout() {
+    openMenu("desktop");
+    fireEvent.click(screen.getByRole("button", { name: logout }));
+  }
+
+  it.each(["finish", "cancel", "nip07"])(
+    "keeps the identity until explicit resolution (%s)",
+    async (path) => {
+      await i18n.changeLanguage(language);
+      const extension = path === "nip07";
+      const bench = createPasskeyTestBench((runtime) => {
+        passkeys.runtime = runtime;
+      });
+      const { fake } = bench.useProvider();
+      await setDevice({
+        mode: extension ? "nip07" : "nsec",
+        nsec: extension ? null : NSEC,
+        mnemonic: WALLET_MNEMONIC,
+      });
+      const identity = extension
+        ? BACKED_UP_IDENTITIES[0][1]()
+        : { ...unbackedLocalKey(), nsecSecret: NSEC };
+      setIdentity(identity);
+      if (extension)
+        useSettingsStore.getState().confirmNostrIdentity(useWalletStore.getState().pairedPubkey!);
+      await startPasskeyEnrollment();
+      renderShell();
+      requestLogout();
+      const dialog = await screen.findByRole("dialog", { name: title });
+      expect(dialog).toHaveTextContent(wallet);
+      expect(within(dialog).queryByRole("button", { name: /dangerous|危険/ })).toBeNull();
+      expect(within(dialog).queryByRole("button", { name: logout })).toBeNull();
+      expect(within(dialog).queryByRole("button", { name: backup })).toBeNull();
+      expectIdentity(identity);
+      fireEvent(dialog, new Event("cancel", { cancelable: true }));
+      expect(readPasskeyRecord().pending).not.toBeNull();
+      requestLogout();
+      const again = await screen.findByRole("dialog", { name: title });
+      fireEvent.click(
+        within(again).getByRole("button", { name: path === "cancel" ? cancel : save }),
+      );
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expectIdentity(identity);
+      expect(readPasskeyRecord().pending).toBeNull();
+      expect(fake.credentials.get).toHaveBeenCalledTimes(path === "cancel" ? 0 : 1);
+      requestLogout();
+      if (path !== "cancel") {
+        await loggedOut();
+        expectIdentity(LOGGED_OUT);
+        if (extension) expect(readPasskeyRecord().passkeys).toMatchObject([{ hasNsec: false }]);
+      } else {
+        const blocked = await screen.findByRole("dialog");
+        expect(within(blocked).getByRole("button", { name: backup })).toBeVisible();
+        expect(within(blocked).queryByRole("button", { name: logout })).toBeNull();
+        expectIdentity(identity);
+      }
+      expect(useWalletStore.getState().mnemonic).toBe(WALLET_MNEMONIC);
+    },
+  );
+});
+
 describe("ShellRoutes logout persistence", () => {
   it("keeps the logout after the settings store reloads from storage", async () => {
     setIdentity({
@@ -540,6 +625,7 @@ describe("ShellRoutes logout persistence", () => {
     renderShell();
 
     clickAccountItem("desktop", "Log out");
+    await loggedOut();
     const persisted = window.localStorage.getItem("bitcaster-settings");
     expect(persisted).not.toBeNull();
 
@@ -569,9 +655,10 @@ describe("ShellRoutes account item in Japanese", () => {
     fireEvent.click(screen.getByRole("button", { name: /ユーザー$/ }));
     fireEvent.click(screen.getByRole("button", { name: "ログアウト" }));
 
-    const dialog = await screen.findByRole("dialog", { name: "Nostr鍵のバックアップがありません" });
+    const dialog = await screen.findByRole("dialog", { name: "Nostr鍵を書き留めてください" });
     expect(within(dialog).getByRole("button", { name: "鍵をバックアップ" })).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "ログアウト" })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "ログアウト" })).toBeNull();
+    expect(dialog).toHaveTextContent("シードフレーズとペアの公開鍵はこのブラウザーに残ります。");
   });
 
   it("states the orders in progress in Japanese", async () => {
@@ -583,7 +670,7 @@ describe("ShellRoutes account item in Japanese", () => {
     fireEvent.click(screen.getByRole("button", { name: /ユーザー$/ }));
     fireEvent.click(screen.getByRole("button", { name: "ログアウト" }));
 
-    const dialog = await screen.findByRole("dialog", { name: "Nostr鍵のバックアップがありません" });
+    const dialog = await screen.findByRole("dialog", { name: "Nostr鍵を書き留めてください" });
     expect(within(dialog).getByText(/進行中の注文があります/)).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "鍵をバックアップ" })).toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: "ログアウト" })).not.toBeInTheDocument();

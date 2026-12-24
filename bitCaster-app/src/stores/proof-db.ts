@@ -1,5 +1,6 @@
 import Dexie, { type PromiseExtended, type Table } from "dexie";
 import type { DurableBolt11MintQuote } from "@bitcaster/client-sdk/durableBolt11MintQuote";
+import type { DurableOnchainMintQuote } from "@bitcaster/client-sdk/durableOnchainMintQuote";
 import {
   decodeDurableOutgoingCashuTransfer,
   type DurableOutgoingCashuTransfer,
@@ -212,6 +213,32 @@ export interface BrowserMintQuoteRow {
   recoveryState: "pending" | "completed";
   lastRecoveryAttemptAtMs: number;
   quote: DurableBolt11MintQuote;
+}
+
+/**
+ * One NUT-30 on-chain deposit quote. The row stays after the expiry, because
+ * the mint credits a later payment to its address.
+ */
+export interface BrowserOnchainMintQuoteRow {
+  scopeId: string;
+  quoteRecordId: string;
+  quote: DurableOnchainMintQuote;
+}
+
+/** The next NUT-20 quote key counter of one wallet. A counter is never given twice. */
+export interface BrowserNut20QuoteKeyCounterRow {
+  scopeId: string;
+  next: number;
+}
+
+/**
+ * The mint answered PENDING for this on-chain melt operation (custody
+ * operation ID). After it, recovery never sends the saved request again. A
+ * missing row reads as no PENDING answer.
+ */
+export interface BrowserWalletMeltPendingSeenRow {
+  scopeId: string;
+  operationId: string;
 }
 
 /** Local-only bearer authority. This table is deliberately not part of proof backup. */
@@ -499,6 +526,7 @@ export interface BrowserParticipationScoreDeliveryPointerRow {
 }
 
 export const DURABLE_BOLT11_MINT_QUOTE_OPERATION_METADATA_KEY = "durableBolt11MintQuoteRecordId";
+export const DURABLE_ONCHAIN_MINT_QUOTE_OPERATION_METADATA_KEY = "durableOnchainMintQuoteRecordId";
 
 export class BitcasterDB extends Dexie {
   #superseded = false;
@@ -529,6 +557,9 @@ export class BitcasterDB extends Dexie {
     [string, string, CashuProofUnit, string]
   >;
   mintQuotes!: Table<BrowserMintQuoteRow, [string, "bolt11", string]>;
+  onchainMintQuotes!: Table<BrowserOnchainMintQuoteRow, [string, string]>;
+  nut20QuoteKeyCounters!: Table<BrowserNut20QuoteKeyCounterRow, string>;
+  walletMeltPendingSeen!: Table<BrowserWalletMeltPendingSeenRow, [string, string]>;
   outgoingCashuTransfers!: Table<BrowserOutgoingCashuTransferRow, [string, string]>;
   marketFundingHeads!: Table<BrowserMarketFundingHeadRow, [string, string]>;
   outgoingCashuTransferAdmissions!: Table<
@@ -770,7 +801,18 @@ export class BitcasterDB extends Dexie {
     // cannot read those states, from opening this database. Every stored
     // record stays readable, and a release 4 record keeps its old-route recovery.
     this.version(23).stores({});
+    // Release 9: on-chain deposit quotes and the PENDING fact of on-chain
+    // melts (ADR-055). The forward-only version adds three tables and changes
+    // no stored row.
+    this.version(24).stores({
+      onchainMintQuotes: "&[scopeId+quoteRecordId]",
+      nut20QuoteKeyCounters: "&scopeId",
+      walletMeltPendingSeen: "&[scopeId+operationId]",
+    });
     this.mintQuotes = this.table("mintQuotes");
+    this.onchainMintQuotes = this.table("onchainMintQuotes");
+    this.nut20QuoteKeyCounters = this.table("nut20QuoteKeyCounters");
+    this.walletMeltPendingSeen = this.table("walletMeltPendingSeen");
     this.outgoingCashuTransfers = this.table("outgoingCashuTransfers");
     this.marketFundingHeads = this.table("marketFundingHeads");
     this.outgoingCashuTransferAdmissions = this.table("outgoingCashuTransferAdmissions");

@@ -73,6 +73,10 @@ export const DRY_RUN_MODES: Readonly<Record<string, DryRunMode>> = {
   'wallet positions': 'read-only',
   'wallet portfolio': 'read-only',
   'wallet assets': 'read-only',
+  'wallet onchain withdraw': 'supported',
+  'wallet onchain deposit': 'supported',
+  'wallet onchain recover': 'supported',
+  'wallet onchain show': 'read-only',
   'wallet invoice create': 'supported',
   'wallet invoice show': 'read-only',
   'wallet invoice hide': 'supported',
@@ -125,8 +129,6 @@ export const DRY_RUN_MODES: Readonly<Record<string, DryRunMode>> = {
   'signer show': 'read-only',
   'signer disconnect': 'supported',
   'signer connect': 'supported',
-  'signer import': 'supported',
-  'signer generate': 'supported',
   'signer export': 'supported',
   completion: 'read-only',
 }
@@ -241,10 +243,17 @@ export function unreadDryRunRefusal(argv: readonly string[], dryRun: boolean): s
   return 'bitcaster-cli did not read --dry-run as an option. Put --dry-run before any "--" and give it no value. Nothing was changed.'
 }
 
-/** Print one dry-run preview shape. Remove secret fields at every depth. */
-export function printDryRun(method: string, params: unknown = {}): void {
+/**
+ * Print one dry-run preview shape. Remove secret fields at every depth. A
+ * command can add named facts that its help states, after `params`.
+ */
+export function printDryRun(
+  method: string,
+  params: unknown = {},
+  facts: Readonly<Record<string, unknown>> = {},
+): void {
   process.stdout.write(
-    `${JSON.stringify({ dryRun: true, method, params: redact(params) }, null, 2)}\n`,
+    `${JSON.stringify({ dryRun: true, method, params: redact(params), ...(redact(facts) as object) }, null, 2)}\n`,
   )
 }
 

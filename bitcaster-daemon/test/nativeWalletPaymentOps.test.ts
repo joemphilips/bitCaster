@@ -74,6 +74,8 @@ const QUOTE_AMOUNT = 1_000
 const FEE_RESERVE = 23
 const INPUT_FEE = 1
 const TOTAL_DEBIT = QUOTE_AMOUNT + FEE_RESERVE + INPUT_FEE
+const ADDRESS = '1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2'
+const OUTPOINT = 'a'.repeat(64) + ':1'
 const INVOICE = 'lnbc-service-test-invoice'
 const QUOTE_ID = 'service-quote-1'
 const QUOTE_EXPIRY = 1_900_000_000
@@ -805,7 +807,28 @@ async function createFixture(
       expiry: QUOTE_EXPIRY,
       payment_preimage: null,
     }) satisfies MeltQuoteResponse
+  const chain = {
+    quote: QUOTE_ID,
+    amount: Amount.from(quoteAmount),
+    unit: 'msat',
+    expiry: QUOTE_EXPIRY,
+    state: 'UNPAID' as MeltQuoteResponse['state'],
+    request: ADDRESS,
+    selected_fee_index: null,
+    outpoint: null as string | null,
+    fee_options: [0, 7].map((fee_index) => ({
+      fee_index,
+      fee_reserve: Amount.from(FEE_RESERVE),
+      estimated_blocks: 3,
+    })),
+  }
+  const fees: unknown[] = []
   const wallet: NativeWalletPaymentWallet = {
+    async createMeltQuoteOnchain(address, amount) {
+      assert.equal(address, ADDRESS)
+      assert.equal(amount, QUOTE_AMOUNT)
+      return chain
+    },
     async loadMint() {
       calls.load += 1
     },
@@ -816,6 +839,10 @@ async function createFixture(
     },
     async checkMeltQuote(_method, quote) {
       calls.checkQuote += 1
+      if (_method === 'onchain') {
+        assert.equal(quote, QUOTE_ID)
+        return { ...chain, change: chain.state === 'PAID' ? [...signatures.values()] : [] }
+      }
       return quoteResponse(quote)
     },
     selectProofsToSend(proofs, amountToSend, includeFees) {
@@ -902,8 +929,11 @@ async function createFixture(
   const submitted: string[][] = []
   const draftPoints: string[][] = []
   const signatures = new Map<string, ReturnType<typeof signatureForOutput>>()
-  const makeOps = () =>
+  let rotated = false
+  const nextId = deriveKeysetId(KEYS, { unit: 'msat', versionByte: 1, input_fee_ppk: 2 })
+  const makeOps = (network: 'bitcoin' | 'regtest' = 'bitcoin') =>
     new NativeWalletPaymentOps({
+      network,
       profile,
       secrets,
       directory,
@@ -947,26 +977,29 @@ async function createFixture(
         })
         mint.getKeySets = async () => ({
           keysets: [
-            { id: keysetId, unit: 'msat', active: !noChange, input_fee_ppk: fee },
+            { id: keysetId, unit: 'msat', active: !noChange && !rotated, input_fee_ppk: fee },
+            ...(rotated ? [{ id: nextId, unit: 'msat', active: true, input_fee_ppk: 2 }] : []),
             ...(legacySelection
               ? [{ id: outputKeysetId, unit: 'msat', active: false, input_fee_ppk: 0 }]
               : []),
           ],
         })
-        mint.getKeys = async () => ({
+        mint.getKeys = async (id) => ({
           keysets: [
-            { id: keysetId, unit: 'msat', keys: KEYS },
+            { id: id ?? (rotated ? nextId : keysetId), unit: 'msat', keys: KEYS },
             ...(legacySelection ? [{ id: outputKeysetId, unit: 'msat', keys: KEYS }] : []),
           ],
         })
         mint.melt = async (_method, payload) => {
           calls.complete += 1
           if (noChange) return { ...quoteResponse(payload.quote, 'PAID'), change: [] }
+          if (_method === 'onchain') fees.push(payload.fee_index)
           submitted.push(payload.outputs!.map((output) => output.B_))
           if (failTransport) throw new Error('controlled mint transport failure')
           const blindedMessage = { ...payload.outputs![0]!, amount: Amount.from(0) }
           const signature = signatureForOutput({ blindedMessage }, 1024)
           signatures.set(blindedMessage.B_, signature)
+          if (_method === 'onchain') return { ...chain, state: 'PENDING' }
           return { ...quoteResponse(payload.quote, 'PAID'), change: [signature] }
         }
         let lastPreview: MeltPreview<MeltQuoteResponse> | undefined
@@ -986,6 +1019,7 @@ async function createFixture(
               undefined,
               source,
             )) as unknown as NativeWalletPaymentWallet
+        actual.createMeltQuoteOnchain = wallet.createMeltQuoteOnchain
         actual.createMeltQuoteBolt11 = wallet.createMeltQuoteBolt11
         actual.checkMeltQuote = wallet.checkMeltQuote
         const prepare = actual.prepareMelt.bind(actual)
@@ -1043,9 +1077,14 @@ async function createFixture(
     injectFault: (value: typeof fault) => {
       fault = value
     },
+    rotate: () => {
+      rotated = true
+    },
     draftPoints,
     signatures,
     submitted,
+    chain,
+    fees,
     failTransport: (value: boolean) => {
       failTransport = value
     },
@@ -1116,3 +1155,155 @@ function signatureForOutput(output: Pick<OutputData, 'blindedMessage'>, amount: 
     dleq: { e: bytesToHex(dleq.e), s: bytesToHex(dleq.s) },
   }
 }
+
+const withdrawal = { address: `bitcoin:${ADDRESS}?amount=0.00000001`, amountSat: 1 }
+
+test('on-chain quote checks network, amount, limits, destination and fee options', async (t) => {
+  const f = await createFixture(false, false, false, {
+    readMintInfo: async () => ({
+      nuts: {
+        5: { disabled: false, methods: [{ method: 'onchain', unit: 'msat', max_amount: 1000 }] },
+      },
+    }),
+  })
+  t.after(f.close)
+  const quote = (address: string, amountSat = 1) => f.ops.quoteOnchain({ address, amountSat })
+  await assert.rejects(
+    quote('bitcoin:mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn'),
+    /Address is not for bitcoin. Check --bitcoin-network./,
+  )
+  await assert.rejects(quote(withdrawal.address, 2), /amount-mismatch/)
+  await assert.rejects(quote(ADDRESS, 2), NativeMintPaymentAmountError)
+  const options = await quote(ADDRESS)
+  assert.equal(f.calls.select, 0)
+  const { consent } = await f.ops.quoteOnchain({
+    ...withdrawal,
+    feeIndex: 0,
+    quoteId: options.quoteId,
+  })
+  assert.ok(consent)
+  assert.equal(consent.feeIndex, 0)
+  f.chain.fee_options[0]!.fee_reserve = Amount.from(FEE_RESERVE + 1)
+  await assert.rejects(
+    f.ops.pay({ ...consent, approvedMaxDebitMsat: TOTAL_DEBIT }),
+    /quote changed/,
+  )
+  f.chain.request = 'other'
+  await assert.rejects(quote(ADDRESS), /does not match/)
+  f.chain.fee_options = []
+  await assert.rejects(quote(ADDRESS), /no fee options/)
+  assert.equal(await f.operationCount(), 0)
+})
+
+for (const paid of [true, false]) {
+  test(`on-chain restart uses saved fee and ${paid ? 'applies change' : 'releases once'}`, async (t) => {
+    const f = await createFixture(true)
+    t.after(f.close)
+    const { consent, feeOptions } = await f.ops.quoteOnchain({ ...withdrawal, feeIndex: 7 })
+    assert.deepEqual(
+      feeOptions.map((o) => o.feeIndex),
+      [0, 7],
+    )
+    assert.ok(consent)
+    assert.equal(consent.feeReserveMsat, FEE_RESERVE)
+    assert.equal(await f.operationCount(), 0)
+    const approval = { ...consent, approvedMaxDebitMsat: TOTAL_DEBIT }
+    f.failTransport(true)
+    assert.equal((await f.ops.pay(approval)).state, 'pending')
+    await assert.rejects(f.makeOps().pay({ ...approval, feeIndex: 0 }), /conflicts/)
+    f.failTransport(false)
+    const recover = () => f.makeOps().recoverActivePage({ cursor: null })
+    if (paid) {
+      const page = await recover()
+      assert.equal(page.outcomes[0]?.outcome, 'confirming')
+      assert.equal((await f.ops.status(consent))?.state, 'pending')
+      f.chain.state = 'PAID'
+      f.chain.outpoint = OUTPOINT
+      await recover()
+      const status = await f.makeOps().status(consent)
+      assert.equal(status?.outpoint, OUTPOINT)
+      assert.equal(status?.resultState, 'applied')
+      assert.equal((await f.ops.pay(approval)).changeCount, 1)
+    } else {
+      await Promise.all([recover(), recover()])
+      assert.equal((await f.ops.status(consent))?.operationState, 'aborted')
+      assert.deepEqual(await f.availableSecrets(), ['melt-input'])
+    }
+    assert.deepEqual((await recover()).outcomes, [])
+    assert.deepEqual(f.fees, [7, 7])
+    assert.deepEqual(f.submitted[0], f.submitted[1])
+  })
+}
+
+for (const scenario of [
+  'zero change',
+  'missing change',
+  'rotation after PENDING',
+  'inactive input',
+]) {
+  test(`on-chain restart recovers PAID with ${scenario}`, async (t) => {
+    const f = await createFixture(true)
+    t.after(f.close)
+    if (scenario === 'inactive input') f.rotate()
+    if (scenario === 'zero change') f.chain.fee_options[1]!.fee_reserve = Amount.from(1047)
+    const { consent } = await f.ops.quoteOnchain({ ...withdrawal, feeIndex: 7 })
+    assert.ok(consent)
+    const approval = { ...consent, approvedMaxDebitMsat: consent.totalWalletDebitMsat }
+    assert.equal((await f.ops.pay(approval)).state, 'pending')
+    assert.ok(f.submitted[0]!.length)
+    if (scenario === 'rotation after PENDING') f.rotate()
+    if (scenario === 'zero change') f.signatures.clear()
+    f.chain.state = 'PAID'
+    if (scenario === 'missing change') {
+      const [signature] = f.signatures.entries()
+      f.signatures.clear()
+      const page = await f.makeOps().recoverActivePage({ cursor: null })
+      assert.equal(page.outcomes[0]?.outcome, 'pending')
+      assert.equal((await f.ops.status(consent))?.resultState, 'none')
+      f.signatures.set(...signature!)
+    }
+    const page = await f.makeOps('regtest').recoverActivePage({ cursor: null })
+    assert.equal(page.outcomes[0]?.outcome, 'recovered')
+    assert.equal((await f.makeOps().status(consent))?.resultState, 'applied')
+    assert.equal((await f.availableSecrets()).length, scenario === 'zero change' ? 0 : 1)
+    if (scenario === 'missing change') {
+      const asset = { kind: 'sats', baseAsset: 'sat', unit: 'msat' } as const
+      const [row] = await readAvailableWalletProofs(MINT_URL, asset)
+      assert.equal(row?.proof.amount.toString(), '1024')
+    }
+    assert.deepEqual(f.fees, [7])
+  })
+}
+
+test('recovery refuses an undispatched withdrawal on another network', async (t) => {
+  const f = await createFixture(true)
+  t.after(f.close)
+  const { consent } = await f.ops.quoteOnchain({ ...withdrawal, feeIndex: 7 })
+  assert.ok(consent)
+  const fence = f.fence
+  f.injectFault((phase) => {
+    if (phase === 'after-commit') f.setFence({ ...fence, scopeId: 'foreign' })
+  })
+  await assert.rejects(
+    f.ops.pay({ ...consent, approvedMaxDebitMsat: TOTAL_DEBIT }),
+    /fence changed/,
+  )
+  f.setFence(fence)
+  assert.equal((await f.ops.status(consent))?.operationState, 'dispatch-intent')
+  const page = await f.makeOps('regtest').recoverActivePage({ cursor: null })
+  assert.equal(page.outcomes[0]?.error, 'Address is not for regtest. Check --bitcoin-network.')
+  assert.deepEqual(f.fees, [])
+})
+
+test('unaffordable fee index keeps the cheaper option available', async (t) => {
+  const f = await createFixture(true)
+  t.after(f.close)
+  f.chain.fee_options[0]!.fee_reserve = Amount.from(2000)
+  const { feeOptions } = await f.ops.quoteOnchain(withdrawal)
+  assert.deepEqual(
+    feeOptions.map((o) => o.feeReserveMsat),
+    [2000, 23],
+  )
+  await assert.rejects(f.ops.quoteOnchain({ ...withdrawal, feeIndex: 0 }), { feeOptions })
+  assert.equal(await f.operationCount(), 0)
+})

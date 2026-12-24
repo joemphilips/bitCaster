@@ -4,6 +4,8 @@ import { useTranslation } from "react-i18next";
 
 interface NumpadProps {
   onPress?: (key: string) => void;
+  /** False for a whole-sat amount: the pad has no decimal key. */
+  decimal?: boolean;
 }
 
 const KEYS = [
@@ -12,6 +14,7 @@ const KEYS = [
   ["7", "8", "9"],
   [".", "0", "backspace"],
 ];
+const WHOLE_KEYS = KEYS.flat().map((key) => (key === "." ? "" : key));
 
 /** True when the event belongs to a text field, which keeps its own keys. */
 function isTextEntry(target: EventTarget | null): boolean {
@@ -24,7 +27,7 @@ function isTextEntry(target: EventTarget | null): boolean {
 /** A pasted amount: digits with optional thousands separators and one decimal point. */
 const PASTED_AMOUNT = /^[\d,]*\.?\d*$/;
 
-export function Numpad({ onPress }: NumpadProps) {
+export function Numpad({ onPress, decimal = true }: NumpadProps) {
   const { t } = useTranslation();
 
   // A desktop keyboard types and pastes the same keys as the numpad.
@@ -33,14 +36,14 @@ export function Numpad({ onPress }: NumpadProps) {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey || isTextEntry(event.target)) return;
       const key = event.key === "Backspace" ? "backspace" : event.key;
-      if (key !== "backspace" && key !== "." && !/^\d$/.test(key)) return;
+      if (key !== "backspace" && (key !== "." || !decimal) && !/^\d$/.test(key)) return;
       event.preventDefault();
       onPress(key);
     };
     const onPaste = (event: ClipboardEvent) => {
       if (isTextEntry(event.target)) return;
       const text = (event.clipboardData?.getData("text") ?? "").trim();
-      if (text === "" || !PASTED_AMOUNT.test(text)) return;
+      if (text === "" || !PASTED_AMOUNT.test(text) || (!decimal && text.includes("."))) return;
       event.preventDefault();
       for (const key of text.replaceAll(",", "")) onPress(key);
     };
@@ -50,11 +53,11 @@ export function Numpad({ onPress }: NumpadProps) {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("paste", onPaste);
     };
-  }, [onPress]);
+  }, [decimal, onPress]);
 
   return (
     <div className="grid grid-cols-3 gap-1 px-8">
-      {KEYS.flat().map((key, i) => {
+      {(decimal ? KEYS.flat() : WHOLE_KEYS).map((key, i) => {
         if (key === "") {
           return <div key={i} />;
         }

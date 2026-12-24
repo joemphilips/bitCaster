@@ -7,6 +7,7 @@ import { finalizeEvent, getPublicKey, type Event } from "nostr-tools/pure";
 import type { Filter } from "nostr-tools/filter";
 import type { NostrProfileIndexerStats } from "@bitcaster/client-sdk/primalProfileIndexer";
 import { UserPage } from "../UserPage";
+import i18n from "@/i18n";
 import { ToastContainer } from "@/components/ui/Toast";
 import { useSettingsStore } from "@/stores/settings";
 import { useToastStore } from "@/stores/toast";
@@ -39,6 +40,8 @@ vi.mock("@bitcaster/client-sdk/nip05Verification", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@bitcaster/client-sdk/nip05Verification")>()),
   verifyNip05Address,
 }));
+const fetchPublicNostrProfile = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/nostr", () => ({ fetchPublicNostrProfile }));
 const getMarkets = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/markets", () => ({
   getMarkets,
@@ -97,6 +100,7 @@ function renderPage(route = `/user/${npub}`) {
 }
 
 beforeEach(() => {
+  fetchPublicNostrProfile.mockResolvedValue(null);
   relayBehavior.clear();
   useToastStore.setState({ toasts: [] });
   useSettingsStore.setState({
@@ -122,6 +126,8 @@ describe("UserPage", () => {
     const user = userEvent.setup();
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const avatar = `/api/v1/nostr-profiles/${pubkey}/picture?v=xyz`;
+    fetchPublicNostrProfile.mockResolvedValue({ pubkey, avatar });
     const metadata = profileEvent({
       name: "alice",
       display_name: "Alice Oracle",
@@ -140,6 +146,7 @@ describe("UserPage", () => {
     const banner = screen.getByTestId("profile-banner");
     expect(banner).toHaveAttribute("src", "https://img.example/banner.jpg");
     expect(banner).toHaveAttribute("referrerpolicy", "no-referrer");
+    expect(screen.getByTestId("profile-picture")).toHaveAttribute("src", avatar);
     expect(screen.getByTestId("profile-picture")).toHaveAttribute("referrerpolicy", "no-referrer");
     const website = screen.getByRole("link", { name: "alice.example" });
     expect(website).toHaveAttribute("href", "https://alice.example/");
@@ -161,7 +168,7 @@ describe("UserPage", () => {
         expect.stringContaining("older note"),
       ]),
     );
-    const markets = screen.getByRole("region", { name: "Markets created by this key" });
+    const markets = screen.getByRole("region", { name: "Markets created by this user" });
     expect(
       await within(markets).findByRole("link", { name: /Will the oracle publish\?/ }),
     ).toHaveAttribute("href", `/markets/${market.id}`);
@@ -195,7 +202,7 @@ describe("UserPage", () => {
     serve(relays[0]!, [profileEvent({ name: "alice" })]);
     renderPage();
 
-    const markets = screen.getByRole("region", { name: "Markets created by this key" });
+    const markets = screen.getByRole("region", { name: "Markets created by this user" });
     const label = async (name: string) =>
       (await within(markets).findByRole("link", { name: new RegExp(name) })).textContent;
     expect(await label("Will the oracle publish")).toContain("Active");
@@ -348,6 +355,48 @@ describe("UserPage", () => {
     expect(copy.parentElement).toContainElement(screen.getByText(shortNpub));
   });
 
+  it.each([
+    {
+      language: "en",
+      contact: "Contact on Nostr",
+      copy: "Copy Nostr ID",
+      region: "Markets created by this user",
+    },
+    {
+      language: "ja",
+      contact: "Nostrで連絡",
+      copy: "Nostr IDをコピー",
+      region: "このユーザーが作成したマーケット",
+    },
+  ])(
+    "offers Contact on Nostr as a NIP-21 link and a copy control for the npub ($language)",
+    async ({ language, contact, copy, region }) => {
+      await i18n.changeLanguage(language);
+      try {
+        const user = userEvent.setup();
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: { writeText },
+        });
+        serve(relays[0]!, [profileEvent({ display_name: "Frank" })]);
+        renderPage();
+
+        await screen.findByRole("heading", { name: "Frank" });
+        // A Nostr app opens the profile from the link. Without one, the user copies the npub.
+        expect(screen.getByRole("link", { name: contact })).toHaveAttribute(
+          "href",
+          `nostr:${npub}`,
+        );
+        await user.click(screen.getByRole("button", { name: copy }));
+        expect(writeText).toHaveBeenCalledWith(npub);
+        expect(screen.getByRole("region", { name: region })).toBeInTheDocument();
+      } finally {
+        await i18n.changeLanguage("en");
+      }
+    },
+  );
+
   it("shows no banner placeholder without a banner and lists created markets before notes", async () => {
     serve(relays[0]!, [profileEvent({ display_name: "Carol" }), ...notes]);
     const { container } = renderPage();
@@ -355,7 +404,7 @@ describe("UserPage", () => {
     expect(await screen.findByRole("heading", { name: "Carol" })).toBeInTheDocument();
     expect(screen.queryByTestId("profile-banner")).not.toBeInTheDocument();
     expect(container.querySelector("header .bg-gradient-to-br")).toBeNull();
-    const markets = screen.getByRole("region", { name: "Markets created by this key" });
+    const markets = screen.getByRole("region", { name: "Markets created by this user" });
     const notesRegion = screen.getByRole("region", { name: "Notes" });
     expect(markets.compareDocumentPosition(notesRegion) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
@@ -379,7 +428,7 @@ describe("UserPage", () => {
     },
   );
 
-  it("shows a data image picture as an image source and no data banner", async () => {
+  it("ignores the relay picture and a data banner", async () => {
     const picture =
       "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E";
     serve(relays[0]!, [
@@ -392,7 +441,7 @@ describe("UserPage", () => {
     const { container } = renderPage();
 
     expect(await screen.findByRole("heading", { name: "alice" })).toBeInTheDocument();
-    expect(screen.getByTestId("profile-picture")).toHaveAttribute("src", picture);
+    expect(screen.queryByTestId("profile-picture")).toBeNull();
     expect(screen.queryByTestId("profile-banner")).not.toBeInTheDocument();
     expect(container.querySelector("object, iframe, embed")).toBeNull();
   });
@@ -447,6 +496,11 @@ describe("UserPage", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText(/following$/)).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: shortNpub })).toBeInTheDocument();
+    // The link needs only the key, so it stays without a relay answer.
+    expect(screen.getByRole("link", { name: "Contact on Nostr" })).toHaveAttribute(
+      "href",
+      `nostr:${npub}`,
+    );
   });
 
   it("renders hostile profile and note content as inert text", async () => {

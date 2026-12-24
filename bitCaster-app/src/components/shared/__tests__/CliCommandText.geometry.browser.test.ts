@@ -6,7 +6,6 @@ import { page } from "vitest/browser";
 import "@/index.css";
 import i18n from "@/i18n";
 import { SeedRestoreResult } from "../SeedRestoreResult";
-import { WalletSetupModal } from "../WalletSetupModal";
 
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
@@ -58,33 +57,5 @@ it.each([
     const directory = import.meta.env.VITE_UI_REVIEW_DIR;
     if (directory)
       await page.screenshot({ path: `${directory}/restore-result-${language}-${width}.png` });
-  },
-);
-
-it.each([
-  { language: "en", width: 320 },
-  { language: "ja", width: 320 },
-  { language: "en", width: 390 },
-])(
-  "keeps the counter gap command unbroken in $language at $width pixels",
-  async ({ language, width }) => {
-    await page.viewport(width, 844);
-    await i18n.changeLanguage(language);
-    renderAt(
-      createElement(WalletSetupModal, {
-        mode: "replace",
-        warning: { code: "counter-gap", command: "bitcaster wallet recover-seed --gap-limit 401" },
-        confirmWarning: true,
-        onClose: () => {},
-        onCreateNew: () => {},
-        onImportSeed: () => {},
-      }),
-    );
-
-    await expect.poll(() => document.querySelector("dialog [role='alert']")).not.toBeNull();
-    expectCommandsUnbroken(document.querySelector("dialog")!, 1, width);
-    const directory = import.meta.env.VITE_UI_REVIEW_DIR;
-    if (directory)
-      await page.screenshot({ path: `${directory}/counter-gap-${language}-${width}.png` });
   },
 );

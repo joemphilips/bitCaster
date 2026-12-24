@@ -1,8 +1,35 @@
+import { passkeyDeviceSecrets, passkeySaveState } from "./browserPasskeyVault";
+import { readPasskeyRecord } from "./browserPasskeyRecord";
+import type { NostrIdentityState } from "@/stores/settings";
 import { browserWalletScopeIdFromMnemonic } from "@/lib/browserWalletProfile";
 import { hasActiveCtfRangePreparation } from "@/stores/ctf-range-order-db";
 import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { db, type BitcasterDB } from "@/stores/proof-db";
 import { useWalletStore } from "@/stores/wallet";
+
+export function nostrLogoutNeedsBackupConfirmation(
+  identity: NostrIdentityState,
+  record = readPasskeyRecord(),
+  change: IdentityChange = "logout",
+): boolean {
+  if (identity.nostrSignerMode !== "nsec" || identity.signerBackupState === "confirmed")
+    return false;
+  if (change === "dangerous") return false;
+  if (!record.passkeys.length) return true;
+  const device = passkeyDeviceSecrets({
+    ...identity,
+    mnemonic: useWalletStore.getState().mnemonic,
+  });
+  return passkeySaveState(record, device, "nostr-key") !== "saved";
+}
+
+export type IdentityChange = "logout" | "dangerous";
+
+export function nostrLogoutBlock(identity: NostrIdentityState, change: IdentityChange = "logout") {
+  const record = readPasskeyRecord();
+  if (record.pending) return "passkey";
+  return nostrLogoutNeedsBackupConfirmation(identity, record, change) ? "key" : null;
+}
 
 /**
  * Order status reads and settlement need the Nostr signer. Read only local

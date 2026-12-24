@@ -110,6 +110,7 @@ environment variable, and a global option:
 | -------------------------------------- | ---------------------------------------------------- | -------------------------------------------- | ----------------------------------------------------------------------------- | ----------------------- |
 | `engineUrl`                            | `BITCASTER_ENGINE_URL`                               | `--engine-url`                               | https or loopback http URL                                                    | `http://localhost:5000` |
 | `mintUrl`                              | `BITCASTER_MINT_URL`                                 | `--mint-url`                                 | https or loopback http URL                                                    | `http://localhost:8085` |
+| `bitcoinNetwork`                       | `BITCASTER_BITCOIN_NETWORK`                          | `--bitcoin-network`                          | `bitcoin`, `testnet`, `signet`, or `regtest`                                  | `bitcoin`               |
 | `assetMonitoringEnabled`               | `BITCASTER_ASSET_MONITORING_ENABLED`                 | `--asset-monitoring-enabled`                 | `true` or `false`                                                             | `false`                 |
 | `autoRetireResolvedConditionInventory` | `BITCASTER_AUTO_RETIRE_RESOLVED_CONDITION_INVENTORY` | `--auto-retire-resolved-condition-inventory` | `true` or `false`                                                             | `true`                  |
 | `recoveryIndexRealm`                   | `BITCASTER_RECOVERY_INDEX_REALM`                     | `--recovery-index-realm`                     | `bitcaster-production`, `bitcaster-staging`, `bitcaster-local`, or `disabled` | `bitcaster-production`  |
@@ -203,19 +204,17 @@ Use public status to get its current revision:
 
 ```bash
 bitcaster-cli signer show
-bitcaster-cli signer import --key-file ./nostr-key.txt --expected-revision <revision>
+bitcaster-cli signer disconnect --expected-revision <revision>
+bitcaster-cli signer connect --expected-revision <revision>
 bitcaster-cli signer export --output-file ./new-nostr-backup.txt
 bitcaster-cli signer profile
 ```
 
-Import accepts private hex, `nsec`, or `ncryptsec` from an owner-only regular file.
-For `ncryptsec`, use a separate `--key-passphrase-file` for its decryption password.
 Do not put private keys or passwords in command arguments.
 Export writes private `nsec` to a new owner-only file. It never overwrites a file.
 Normal output contains public status, not the private key.
-Stop the daemon before import, generation, connect, or disconnect.
-These changes require the revision from `signer show` and can refuse unfinished work.
-They do not replace the wallet seed.
+Stop the daemon before you connect or disconnect the signer. Use the revision from `signer show`.
+Each profile keeps one signer and one wallet seed. Use a different `--datadir` for another account.
 
 `signer show` works offline. With no edit flags, `signer profile` refreshes public
 metadata from the selected signer's configured relays. It does not return a cached profile.
@@ -246,7 +245,6 @@ Profile-edit `--dry-run` validates the supplied fields without network access,
 secret unlock, or publication.
 
 `--dry-run` prints the intended signer action without changing the signer or exporting a key.
-Import dry-run still reads and validates the private input files.
 
 ### Save mint and relay settings
 
@@ -510,6 +508,60 @@ A `type: "complete"` line marks the end of a stream, not a completed payment.
 Watch output excludes proof secrets, but it can contain private wallet metadata.
 Protect saved output as you protect other wallet records.
 
+### Deposit bitcoin on-chain
+
+Set `--bitcoin-network` to the network of the mint. The daemon rejects an
+address for a different network. Use the same setting for all commands.
+
+```bash
+bitcaster wallet onchain deposit --amount <sat>
+bitcaster wallet onchain show <quoteRecordId>
+```
+
+`deposit` checks the amount in whole sats against the mint limits.
+It returns an `address` and does not send bitcoin.
+Save `quoteRecordId` and `quoteId`. Send bitcoin to the address before `expiryUnixSeconds`, if set.
+See [on-chain payments](/technical/reference/payments/#on-chain-payments) for confirmation and credit.
+
+Keep the daemon running to check the quote.
+`show` reads the local record by `quoteRecordId`. It does not contact the mint.
+`amountPaid` and `amountIssued` are in msat. A `status` of `issued` means that
+the mint issued ecash for the full recorded payment.
+`pending` means that the deposit is incomplete. An unpaid quote can show
+`unpaid` or `expired`. If the mint does not recognize the quote, the status is `unknown`.
+
+To check the mint and request any remaining ecash, use the mint's `quoteId`.
+
+```bash
+bitcaster wallet onchain recover --quote <quoteId> [--counter-start <n>]
+```
+
+If the local record is missing, the daemon searches up to 1,000 NUT-20 quote
+keys from the same wallet seed. `--counter-start` sets the first counter (default `0`).
+If counters 0 to 999 give no match, try `--counter-start 1000`.
+
+### Withdraw bitcoin on-chain
+
+```bash
+bitcaster wallet onchain withdraw --address <address or BIP21> --amount <sat> [--fee <index>]
+bitcaster wallet pay status <operationId>
+```
+
+Use a Bitcoin address or a BIP21 `bitcoin:` URI. The daemon rejects an address that does not match `--bitcoin-network`.
+Specify a positive amount in whole sats. If the URI includes an amount, the two amounts must match.
+
+If the mint offers only one fee option, the CLI selects it automatically.
+If the mint offers more than one option, you must specify `--fee`.
+If you omit `--fee` in this case, the CLI writes `result.feeOptions` to `stdout` and stops before payment.
+Run `withdraw` again with one of the listed `feeIndex` values for `--fee`.
+Before payment, the CLI writes `feeOptions`, `feeIndex`, `feeReserveMsat`, `totalWalletDebitMsat`, and `operationId` to `stderr`.
+
+Save `operationId`. Use `wallet pay status` to read the local record.
+While `state` is `pending`, the wallet keeps the ecash in reserve. Do not repeat the withdrawal.
+After a restart, the daemon checks the same melt quote automatically.
+After broadcast, the status can include `outpoint`. It gives the transaction ID and the output index (`txid:vout`).
+Only `paid` confirms payment. If `state` is `unpaid`, the wallet releases the ecash.
+
 ### Receive payment requests
 
 Use `wallet request create` to save an amountless msat request for the configured mint.
@@ -770,6 +822,21 @@ fields and for the chat operations.
 An oracle resolution explanation is separate from paid trade comments.
 It does not supply a confirmed fill coordinate. See
 [reporting results](/technical/reference/resolution/).
+
+### Public Nostr profiles
+
+These operations need no authentication. Treat profile data as untrusted.
+For 429 or 503, wait for `Retry-After` before you retry.
+
+- `GET /api/v1/nostr-profiles?pubkeys=…` (`getNostrProfiles`) takes 1 to 50 comma-separated keys.
+  Use 64 lowercase hex characters per key. The `profiles` array keeps request order.
+  Each entry has `pubkey`, `name` and `picture`. Clean the name before display.
+  Use a short npub and a default icon for null fields.
+- `GET /api/v1/nostr-profiles/{pubkey}/picture?v=…` (`getNostrProfilePicture`) returns WebP up to 256 × 256 px.
+  Use the returned `picture` URL unchanged as an image. Keep the icon on failure.
+- `POST /api/v1/nostr-profiles` (`pushNostrProfile`) can shorten the 30-minute update delay.
+  After relay acceptance, send the signed kind-0 event in NIP-01 JSON (at most 128 KiB).
+  Each valid event gets 204. Only a newer event replaces the current one.
 
 ### Market subscriptions
 

@@ -1,4 +1,4 @@
-import { Zap } from "lucide-react";
+import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import type { MarketBaseAsset } from "@/types/market-creation";
 import { formatMarketSubunits } from "@bitcaster/client-sdk/marketUnits";
@@ -20,6 +20,8 @@ export function RegistrationFeeConfirmationModal({
   onConfirm,
 }: RegistrationFeeConfirmationModalProps) {
   const { t } = useTranslation();
+  const feeLabelId = useId();
+  const balanceLabelId = useId();
   const feeAmount = formatMarketSubunits(feeSubunits, baseAsset);
   const balanceAmount = formatMarketSubunits(balanceSubunits, baseAsset);
 
@@ -33,25 +35,35 @@ export function RegistrationFeeConfirmationModal({
             if (event.target === event.currentTarget) dismiss();
           }}
         >
-          <div className="relative mx-4 max-w-sm rounded-2xl border border-slate-200 bg-white p-6 text-center dark:border-slate-700 dark:bg-slate-800">
-            <div className="w-16 h-16 rounded-full bg-amber-100 dark:bg-amber-900/30 flex items-center justify-center mx-auto mb-4">
-              <Zap className="w-8 h-8 text-[#f7931a]" />
-            </div>
-
-            <h2 className="text-xl font-bold text-slate-900 dark:text-white mb-2">
+          <div className="relative mx-4 w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-700 dark:bg-slate-800">
+            <h2 className="mb-4 text-lg font-bold text-slate-900 dark:text-white">
               {t("marketCreation.registrationFeeTitle")}
             </h2>
 
-            <p className="text-slate-500 dark:text-slate-400 text-sm mb-1">
-              {t("marketCreation.registrationFeeDescription", {
-                amount: feeAmount,
-              })}
-            </p>
-            <p className="text-slate-500 dark:text-slate-400 text-sm mb-6">
-              {t("marketCreation.registrationFeeBalancePrefix")}{" "}
-              <span className="font-mono text-slate-700 dark:text-slate-200">{balanceAmount}</span>{" "}
-              {t("marketCreation.registrationFeeBalanceSuffix")}
-            </p>
+            <dl className="mb-6 space-y-2 text-sm">
+              <div className="flex items-baseline justify-between gap-4">
+                <dt id={feeLabelId} className="text-slate-500 dark:text-slate-400">
+                  {t("marketCreation.registrationFeeAmount")}
+                </dt>
+                <dd
+                  aria-labelledby={feeLabelId}
+                  className="font-mono text-base font-semibold text-slate-900 dark:text-white"
+                >
+                  {feeAmount}
+                </dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-4">
+                <dt id={balanceLabelId} className="text-slate-500 dark:text-slate-400">
+                  {t("marketCreation.registrationFeeBalance")}
+                </dt>
+                <dd
+                  aria-labelledby={balanceLabelId}
+                  className="font-mono text-slate-700 dark:text-slate-200"
+                >
+                  {balanceAmount}
+                </dd>
+              </div>
+            </dl>
 
             <div className="flex gap-3">
               <button

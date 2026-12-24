@@ -16,10 +16,11 @@
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
   </PropertyGroup>
 
-  <!-- Embed OpenAPI + AsyncAPI specs in the NuGet package -->
+  <!-- Embed the OpenAPI and AsyncAPI specs and the trade note vectors that the OpenAPI spec cites -->
   <ItemGroup>
     <None Include="specs\openapi.yaml" Pack="true" PackagePath="specs\" />
     <None Include="specs\asyncapi.yaml" Pack="true" PackagePath="specs\" />
+    <None Include="specs\trade-note-vectors.json" Pack="true" PackagePath="specs\" />
   </ItemGroup>
 
   <!-- Generate C# DTOs from OpenAPI spec before compile -->

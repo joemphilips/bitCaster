@@ -286,7 +286,7 @@ export function MarketDetail({
                 fills the rest. A short viewport scrolls the column. */}
             <div
               data-testid="market-side-column"
-              className="space-y-6 lg:sticky lg:top-[calc(var(--shell-header-height,4rem)+1.5rem)] lg:flex lg:h-[calc(100dvh-var(--shell-header-height,4rem)-3rem)] lg:flex-col lg:overflow-y-auto lg:overscroll-y-contain"
+              className="app-scrollbar space-y-6 lg:sticky lg:top-[calc(var(--shell-header-height,4rem)+1.5rem)] lg:flex lg:h-[calc(100dvh-var(--shell-header-height,4rem)-3rem)] lg:flex-col lg:overflow-y-auto lg:overscroll-y-contain"
             >
               {/* The focusable region lets a keyboard scroll the desktop
                   column. The column clips an outer outline, so the outline is

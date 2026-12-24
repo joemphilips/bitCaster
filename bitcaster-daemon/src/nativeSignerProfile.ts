@@ -12,6 +12,7 @@ import {
   type NostrProfileQuery,
   type NostrProfileReadResult,
 } from '@bitcaster-market/client-sdk'
+import { pushNostrProfile } from '@bitcaster-market/client-sdk/publicNostrProfileCache'
 import { finalizeEvent, type Event as NostrEvent, type EventTemplate } from 'nostr-tools/pure'
 import { NativeNostrRelay, type NativeNostrRelayOptions } from './nativeNostrRelay.ts'
 import { readNativeConfig } from './nativeConfig.ts'
@@ -97,6 +98,7 @@ export interface NativeSignerProfileEditOptions extends Pick<
   NativeNostrRelayOptions,
   'websocketImplementation' | 'signal' | 'connectTimeoutMs' | 'publishTimeoutMs'
 > {
+  readonly engineUrl?: string
   readonly nowSeconds?: () => number
   readonly withSession?: typeof withNativeProfileEditSession
   readonly sign?: (event: EventTemplate) => Promise<unknown>
@@ -203,7 +205,10 @@ async function editProfileInSession(
     options,
     assertCurrent,
   )
-  return finishProfileSave(selection, session, event, delivery)
+  const result = await finishProfileSave(selection, session, event, delivery)
+  if (result.status === 'saved' && options.engineUrl)
+    await pushNostrProfile(event, options.engineUrl)
+  return result
 }
 
 async function finishProfileSave(

@@ -21,9 +21,10 @@ backup needs no sign-in.
 
 ## Backup dialogs
 
-When the app generates a Nostr key, it shows one backup dialog with the key
-(`nsec`). When the app creates a wallet, it shows one backup dialog with the
-recovery phrase. When one action creates both, the key dialog comes first.
+When you create an account in a browser without a wallet, the app creates
+the Nostr key and the wallet seed together. It shows **Save your Nostr key**
+first, then **Save your seed phrase**. If you already have a wallet, the app
+keeps its seed.
 Each dialog has a copy control, **I saved it**, and **Later**. **I saved it**
 sets the backup state of that secret to confirmed, as the confirmation in
 Settings does. **Later**, or a close of the dialog, keeps the "needs backup"
@@ -43,11 +44,121 @@ confirmed.
 Your Nostr private key (`nsec`) is separate from your wallet recovery phrase.
 The phrase does not restore this key.
 
-For an imported key, keep your original backup. Settings does not show backup
-controls for imported keys.
+Keep the original backup of an imported key. You can also save an imported
+`nsec` with a passkey.
 
 If you use a NIP-07 external signer, back up the key in that signer.
 bitCaster cannot display its private key.
+
+## Passkey backup
+
+Keep your recovery phrase (seed phrase in the app) and Nostr private key
+in writing. The automatic wallet backup lists keysets. A passkey backup
+is optional. Each passkey protects one complete backup with its own encryption
+key. Sign in before you make a backup. Each backup contains the phrase and the paired Nostr public key.
+It includes the private key only for a local signer. A NIP-07 extension keeps its private key.
+
+The app encrypts the copy before it sends it to bitCaster. Your passkey
+opens the copy. bitCaster cannot read it, but can lose it.
+The passkey does not lock the app. The browser keeps the local secrets
+in plain text. It discards the encryption key after each action.
+A person who controls your passkey account or your unlocked device can
+restore the copy and spend your funds.
+
+### Save a backup
+
+You need a wallet, user verification, and the WebAuthn `prf` extension.
+Select **Also save with passkey** in either backup dialog.
+You can also select **Back up with passkey** under Cashu or Nostr in Settings.
+Normally, the app creates the passkey and saves the backup in one step.
+It reads the backup, decrypts it, and checks the contents before it shows
+**Saved with passkey**. This does not confirm your written backup.
+
+If setup is incomplete, the app shows **Finish your passkey backup**.
+If the app has not saved the backup, select **Save backup** and use the
+same passkey. If the app could not verify the backup, select **Check again**.
+The app checks for an existing copy before it tries to save again.
+
+Setup stays incomplete after a reload. You cannot log out or remove the account
+until you finish setup or select **Cancel setup**. If a warning appears,
+select **Cancel setup** again to stop. This does not delete an existing backup.
+
+### Manage passkeys
+
+In Settings, **Passkeys** lists only the passkeys that this browser recorded
+for the current account. For a device-bound passkey, the app shows
+**This passkey works only on this device**.
+
+Select **Test restore** and use a passkey. The app decrypts the backup.
+It checks that the recovery phrase and any local Nostr key match the current account.
+The test shows the result and changes nothing.
+
+Select **Back up with passkey** to make a separate backup with another passkey.
+To delete only one backup, select **Remove** and use the matching passkey.
+Do this before you delete the passkey from your provider.
+
+### Restore with a passkey
+
+In a new browser, select **Restore with passkey** in the
+[login dialog](/technical/reference/web-app/#log-in) or during wallet setup.
+Use the passkey for that backup. On another device, you can use a passkey
+that your provider synchronized to that device. Check the creation time
+and wallet ID in the preview. Check the short public key (`npub`). Select **Restore** only if the
+details agree with your records.
+
+The app restores only missing secrets. If a key or phrase in the backup
+differs from its value on the device, the app refuses the entire restore.
+The paired public key and any active signer must match the backup, including for NIP-07.
+
+When the app restores the phrase, it starts the same
+[wallet recovery](#open-your-wallet-in-a-new-browser) as when you enter
+the phrase yourself. The app also checks the automatic wallet backup.
+Each secret that the app restores with a passkey gets the "needs backup"
+state without a new backup dialog.
+
+If you cannot use the passkey, select **Import Existing Wallet** during
+wallet setup. Enter your written phrase and select **Restore Wallet**.
+The app marks the phrase as confirmed. Use your separate key backup for Nostr.
+
+### Passkey messages
+
+The code below a failure message identifies the action and the type of failure.
+**Cancel setup** uses the action `discard`.
+The code can end with the name of a browser error.
+
+For example, `PK-restore-no-backup` means that the app found no backup
+for this passkey. Check that you chose the correct passkey.
+
+| Part of the code                   | Message                                                                                            |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `no-backup`                        | No bitCaster backup for this passkey.                                                              |
+| `invalid-snapshot`                 | This backup is not available. Use your written seed phrase and key.                                |
+| `snapshot-version`                 | The backup version does not match the stored version.                                              |
+| `unverified`                       | We could not verify your backup.                                                                   |
+| `test-device-secret`               | This backup does not match your current account.                                                   |
+| `restore-device-secret`            | This device has another key or seed phrase. Use a new browser profile.                             |
+| `closed`                           | The passkey prompt closed.                                                                         |
+| `confirm-closed` (additional help) | Try again or cancel setup and use another provider.                                                |
+| `already-saved`                    | This passkey provider already holds a bitCaster passkey for this account. Choose another provider. |
+| `not-supported`                    | Passkeys are not available in this browser.                                                        |
+| `no-prf`                           | This passkey provider cannot protect a backup. Use another provider.                               |
+| `no-uv`                            | This passkey did not verify you.                                                                   |
+| `confirm-other-credential`         | Use the passkey that you just made.                                                                |
+| `remove-other-credential`          | Use the passkey that you want to remove.                                                           |
+| `configuration`                    | Passkeys do not work on this address.                                                              |
+| `provider-error`                   | The passkey provider failed.                                                                       |
+| `changed`                          | Your key or wallet changed. Try again.                                                             |
+| `conflict`                         | Your backup changed on another device. Try again.                                                  |
+| `limit`                            | Try again after _time_.                                                                            |
+| `limit`                            | Try again later.                                                                                   |
+| `clock`                            | Check the clock of this device.                                                                    |
+| `unauthenticated`                  | The backup server refused this request.                                                            |
+| `network`                          | No connection. Try again.                                                                          |
+| `engine`                           | The backup server failed. Try again later.                                                         |
+| `internal`                         | Something went wrong.                                                                              |
+| `internal`                         | This browser cannot safely lock your key and wallet. Use a browser that supports locking.          |
+| `internal`                         | Another tab is changing your key or wallet. Try again.                                             |
+| `internal`                         | This browser cannot store your key and wallet. Allow site storage, then reload.                    |
 
 ## What you must keep
 
@@ -100,8 +211,7 @@ After an error, the recovery waits and then tries again. If the recovery fails
 again and again, the row shows **Wallet recovery failed.** and **Retry**. If
 the app cannot read the wallet data in this browser, the row shows **Wallet
 data could not be read.** and **Reload**. If the wallet does not open, the row
-shows **The wallet is not open.**, **Reload**, and a link to **Replace Wallet**
-in Cashu Settings. There you can enter the recovery phrase of the wallet.
+shows **The wallet is not open.** and **Reload**.
 
 A browser starts at most 4 such restores in 24 hours. When it reaches this
 limit, the next restore waits until the oldest of the 4 is 24 hours old.
@@ -259,17 +369,11 @@ tokens with unit `sat`.
 Counter-zero discovery is only a selection step. It selects non-expired CTF
 keysets before a full recovery. It is not full recovery by itself.
 
-## Multiple wallets
+## One account per browser profile
 
-Each recovery phrase has its own wallet and its own backup. The backup belongs
-to the phrase, not to a Nostr ID. Funds never move between wallets. The web app
-shows only the wallet of the phrase that is open:
-
-- entering a new recovery phrase starts a new, empty wallet;
-- entering a previously used recovery phrase opens that wallet and restores
-  it from the mint.
-
-Keep every phrase for a wallet that you may want to open again.
+The first Nostr key and wallet seed form a pair. If you lose the key, restore the phrase in a new browser profile.
+The next key pairs with that seed. It cannot recover the old Nostr identity.
+On a new empty wallet, **Restore Wallet** accepts a phrase only if the browser generated the seed and never reserved a counter or saved a snapshot.
 
 ## Use the same wallet in another browser
 
@@ -278,22 +382,6 @@ run background work. The backup does not keep the outputs of two browsers in
 step. The app checks each order with the mint before it submits the order, so
 a move to another browser does not lose funds.
 
-**Replace Wallet** in Cashu Settings reads the backup again first. It uploads
-the keysets that the backup does not list yet. It replaces the wallet only when
-the matching engine confirms a backup that lists every keyset of the wallet, or
-when the matching engine refuses to store a larger backup. In that case, the
-app shows that the backup of the current wallet is incomplete before it replaces
-the wallet. Select **Replace Anyway** to continue, or close the dialog to keep
-the current wallet. To restore that wallet fully later, use
-`bitcaster wallet recover-seed --all-conditions`. While the matching engine is
-unavailable, the app keeps the current wallet. Try again later.
-
-**Replace Wallet** also checks the outputs that this browser signed. When one
-keyset has a run of 300 or more unused outputs before a later output, a restore
-in another browser can miss the later funds. The app then shows the CLI command
-`bitcaster wallet recover-seed --gap-limit <n>` with a gap that passes the run.
-Select **Replace Anyway** to continue.
-
 When this browser reads the wallet backup and finds a keyset that another
 browser listed and that this browser never used, it restores that keyset.
 
@@ -301,19 +389,18 @@ Removing a resolved losing position is local to this browser. A later restore
 of the wallet in another browser can show the position again. It has no value,
 and you can remove it again.
 
-## Replace a wallet or add a CLI profile
+## Remove an account
 
-To use another wallet, open the wallet section in Settings and import its
-recovery phrase. This replaces the active wallet; it does not add a second
-named profile. First, back up the current recovery phrase in Seed Backup.
-Replacement waits until no order, refund, send, deposit, or withdrawal is
-unfinished. It also waits until the matching engine confirms the wallet
-backup. To use the old wallet again, restore it from its recovery phrase.
-Local records that the mint cannot restore, such as completed order history,
-do not come back. Your Nostr account does not change. Activity stays
-associated with the wallet that performed it.
+Finish all orders, payments and passkey setup. In Settings, select **Remove account from this browser**.
+This deletes the local key, seed, wallet data and passkey records. Remote backups remain.
+If either local secret has no written copy or verified passkey backup, removal requires explicit confirmation.
+You can lose access to your funds.
 
-The native CLI uses separate wallet profiles instead of replacing one in place.
+If the app cannot verify the recovery index, try again later.
+If the index cannot grow or a counter gap can hide funds, save the CLI recovery command in the warning.
+
+## CLI profiles
+
 Select a profile with `--datadir`. Import seed and signer files only into a fresh
 profile. Keep the old profile while it has funds or unfinished work.
 Initialization imports keys; it does not recover funds.

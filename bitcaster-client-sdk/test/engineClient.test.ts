@@ -1919,6 +1919,39 @@ test('BitcasterEngineClient authenticates and strictly validates settlement poli
   ])
 })
 
+test('BitcasterEngineClient reads the trade note policy and refuses a malformed policy', async () => {
+  const bodies: unknown[] = [
+    { enabled: true, relays: ['wss://relay.example', 'ws://localhost:7000'] },
+    { enabled: false, relays: [] },
+    { enabled: true, relays: ['https://relay.example'] },
+    { enabled: false, relays: ['wss://relay.example'] },
+    { enabled: true, relays: Array.from({ length: 9 }, (_, index) => `wss://r${index}.example`) },
+    { enabled: 'true', relays: [] },
+    { enabled: true, relays: [], extra: 1 },
+  ]
+  const urls: string[] = []
+  const client = new BitcasterEngineClient({
+    baseUrl: 'https://engine.example',
+    fetchImpl: async (input, init) => {
+      urls.push(String(input))
+      assert.equal(init?.method, undefined)
+      return Response.json(bodies.shift())
+    },
+  })
+
+  assert.deepEqual(await client.getTradeNotePolicy(), {
+    enabled: true,
+    relays: ['wss://relay.example', 'ws://localhost:7000'],
+  })
+  assert.deepEqual(await client.getTradeNotePolicy(), { enabled: false, relays: [] })
+  for (let index = 0; index < 5; index += 1)
+    await assert.rejects(() => client.getTradeNotePolicy(), /trade note policy is malformed/)
+  assert.deepEqual(
+    urls,
+    Array.from({ length: 7 }, () => 'https://engine.example/api/v1/trade-notes/policy'),
+  )
+})
+
 test('capability problems of the order request retain machine codes through HTTP parsing', async () => {
   for (const [status, suffix] of [
     [400, 'invalid-request'],

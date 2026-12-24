@@ -41,6 +41,7 @@ const READ_DAEMON_METHODS = new Set([
   'wallet.portfolio',
   'wallet.assets',
   'wallet.backup.status',
+  'wallet.onchain.show',
   'wallet.invoice.show',
   'wallet.pay.status',
   'wallet.operations',
@@ -83,7 +84,6 @@ interface Files {
   readonly scoreQuote: string
   readonly removalPreview: string
   readonly seed: string
-  readonly signerKey: string
   readonly exportTarget: string
 }
 
@@ -235,7 +235,6 @@ async function writeInputFiles(root: string): Promise<Files> {
       JSON.stringify({ ok: true, result: { version: 1, targets: [{}], batchDigest: RECORD_ID } }),
     ),
     seed: await write('wallet-seed.hex', `${SEED_HEX}\n`),
-    signerKey: await write('nostr-key.txt', `${SIGNER_KEY_HEX}\n`),
     exportTarget: join(root, 'exported-nsec.txt'),
   }
 }
@@ -385,6 +384,18 @@ const SUPPORTED: Record<string, { args: Args; method: string }> = {
     args: (files) => ['wallet', 'backup', 'delete', '--wallet-seed-hex-file', files.seed],
     method: 'wallet.backup.delete',
   },
+  'wallet onchain withdraw': {
+    args: () => ['wallet', 'onchain', 'withdraw', '--address', 'destination', '--amount', '25'],
+    method: 'wallet.onchain.quote',
+  },
+  'wallet onchain deposit': {
+    args: () => ['wallet', 'onchain', 'deposit', '--amount', '25'],
+    method: 'wallet.onchain.deposit',
+  },
+  'wallet onchain recover': {
+    args: () => ['wallet', 'onchain', 'recover', '--quote', 'id'],
+    method: 'wallet.onchain.recover',
+  },
   'wallet invoice create': {
     args: () => ['wallet', 'invoice', 'create', '--amount-msat', '1000'],
     method: 'wallet.invoice.create',
@@ -495,21 +506,6 @@ const SUPPORTED: Record<string, { args: Args; method: string }> = {
     args: () => ['signer', 'connect', '--expected-revision', '0'],
     method: 'signer.connect',
   },
-  'signer import': {
-    args: (files) => [
-      'signer',
-      'import',
-      '--key-file',
-      files.signerKey,
-      '--expected-revision',
-      '0',
-    ],
-    method: 'signer.import',
-  },
-  'signer generate': {
-    args: () => ['signer', 'generate', '--expected-revision', '0'],
-    method: 'signer.generate',
-  },
   'signer export': {
     args: (files) => ['signer', 'export', '--output-file', files.exportTarget],
     method: 'signer.export',
@@ -543,6 +539,7 @@ const READ_ONLY: Record<string, Args> = {
   'wallet portfolio': () => ['wallet', 'portfolio'],
   'wallet assets': () => ['wallet', 'assets'],
   'wallet backup status': () => ['wallet', 'backup', 'status'],
+  'wallet onchain show': () => ['wallet', 'onchain', 'show', RECORD_ID],
   'wallet invoice show': () => ['wallet', 'invoice', 'show', RECORD_ID],
   'wallet pay status': () => ['wallet', 'pay', 'status', `wallet-melt:${RECORD_ID}`],
   'wallet operations': () => ['wallet', 'operations'],

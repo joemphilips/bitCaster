@@ -106,7 +106,7 @@ import {
   type BrowserCtfRangeEngine,
   type BrowserCtfRangeOrderCoordinatorDependencies,
 } from "../browserCtfRangeOrderCoordinator";
-import { BrowserSeedHandoffRefusal, handoffBrowserSeed } from "../browserSeedHandoff";
+import { hasPendingWalletWork } from "../browserRecoveryIndex";
 import {
   BROWSER_CTF_RANGE_RECOVERY_REFUSAL_LIMIT,
   BrowserCtfRangeRecoverySchedule,
@@ -2473,6 +2473,57 @@ describe("browser CTF range order coordinator", () => {
     },
   );
 
+  it("sends the signed pair once and never replaces a rejected note with a plain comment", async () => {
+    const database = createDatabase();
+    const preparation = persistedPreparation("range-note-refusal");
+    const event = {
+      id: "11".repeat(32),
+      pubkey: "22".repeat(32),
+      createdAt: 20,
+      sig: "33".repeat(64),
+    };
+    const orderComment = {
+      comment: null,
+      nostrNote: {
+        ...event,
+        kind: 1 as const,
+        tags: [
+          ["r", "https://example.test"],
+          ["t", "bitcaster"],
+        ],
+        content: "Reason",
+      },
+      nostrNoteDeletion: {
+        ...event,
+        id: "44".repeat(32),
+        kind: 5 as const,
+        tags: [
+          ["e", event.id],
+          ["k", "1"],
+        ],
+        content: "",
+      },
+    };
+    const engine = engineMock({
+      onSubmit: async (request) => {
+        expect(request).toMatchObject(orderComment);
+        throw new EngineClientError(400, "refused", "order-invalid-note");
+      },
+    });
+    const coordinator = createCoordinator(database, sourceWallet(), engine);
+    await expect(
+      coordinator.prepareAndSubmit({
+        seed: SEED,
+        preparation,
+        orderComment,
+        candidates: [sourceProof(preparation.offerKeyset.id)],
+      }),
+    ).rejects.toMatchObject({ code: "order-invalid-note" });
+    await coordinator.recoverPage({ seed: SEED, limit: 8 });
+    expect(engine.submitCalls).toBe(1);
+    expect(engine.lookupCalls).toBe(0);
+  });
+
   it("refunds a definitively refused order request after expiry", async () => {
     const database = createRefundDatabase();
     const preparation = persistedPreparation("range-capability-policy-refusal-expiry");
@@ -3719,7 +3770,7 @@ describe("browser CTF range order coordinator", () => {
       expect(
         (await custody.readOperation(walletScope(), outerOperationId))?.operation.result.state,
       ).toBe("none");
-      expect(await seedHandoffRefusal(database)).toBe("active-wallet-work");
+      expect(await removalRefusal(database)).toBe("active-wallet-work");
 
       now += 60 * 60 * 1_000;
       const recovered = await coordinator.recoverPage({ seed: SEED, limit: 8 });
@@ -3744,7 +3795,7 @@ describe("browser CTF range order coordinator", () => {
         lastError: "range settlement spent the refund inputs",
       });
       expect((await database.proofOperations.get(refundId))?.resultProofs).toBeUndefined();
-      expect(await seedHandoffRefusal(database)).toBe("passed-wallet-work-checks");
+      expect(await removalRefusal(database)).toBe("passed-wallet-work-checks");
     },
   );
 
@@ -6416,40 +6467,11 @@ function refundableRecovery(preparation: PersistedCtfRangeOrderPreparation) {
   };
 }
 
-/**
- * Run the seed handoff checks up to the commit point. Return the refusal code,
- * or "passed-wallet-work-checks" when every check before the commit point passes.
- */
-async function seedHandoffRefusal(database: BitcasterDB): Promise<string> {
-  const passed = new Error("passed-wallet-work-checks");
-  try {
-    await handoffBrowserSeed({
-      database,
-      scopeId: walletScopeId(),
-      isCurrentProfile: () => true,
-      currentSeedBackupConfirmed: true,
-      acceptPartialBackup: true,
-      acceptCounterGap: true,
-      prepareRecoveryIndex: async () => ({ kind: "growing-write-refused" }),
-      assertNoPendingOrders: () => {
-        throw passed;
-      },
-      lockManager: {
-        request: async (_name: string, _options: unknown, callback: () => Promise<unknown>) =>
-          callback(),
-      } as never,
-      invalidateOldProfile: () => undefined,
-      activateNewProfile: async () => undefined,
-      restoreOldProfile: async () => undefined,
-    });
-  } catch (error) {
-    if (error === passed) return passed.message;
-    if (error instanceof BrowserSeedHandoffRefusal) return error.code;
-    throw error;
-  }
-  throw new Error("seed handoff passed its commit point");
+async function removalRefusal(database: BitcasterDB) {
+  return (await hasPendingWalletWork(database, walletScopeId()))
+    ? "active-wallet-work"
+    : "passed-wallet-work-checks";
 }
-
 function confirmedRangeRecovery(
   operation: DurableCtfRangeOperation,
   preparation: PersistedCtfRangeOrderPreparation,

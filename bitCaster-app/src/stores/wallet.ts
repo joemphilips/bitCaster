@@ -13,21 +13,28 @@ import { useLiveQuery } from "dexie-react-hooks";
 import * as bip39 from "@/lib/bip39";
 import {
   activeBrowserWalletScopeId,
-  browserWalletIdFromMnemonic,
   browserWalletScopeIdFromMnemonic,
   setActiveBrowserWalletProfile,
   browserWalletDatabaseName,
 } from "@/lib/browserWalletProfile";
 import { normalizeUrl } from "@/lib/url";
-import { WALLET_STORAGE_KEY } from "@/lib/persistedWalletSecrets";
+import { WALLET_STORAGE_KEY, readPersistedWalletSecrets } from "@/lib/persistedWalletSecrets";
+import {
+  SecretWriterLockError,
+  guardStoredSecrets,
+  holdsSecretWriterLock,
+  loadStoredSecrets,
+  secretsChangedMessage,
+  syncStoredSecrets,
+  withSecretWriterLock,
+} from "@/lib/secretWriterLock";
 import { requestBrowserWalletStoragePersistence } from "@/lib/browserWalletStoragePersistence";
 import i18n from "@/i18n";
-import {
-  RECOVERY_INDEX_CLI_ALL_CONDITIONS_COMMAND,
-  recoveryIndexCliGapCommand,
-} from "@bitcaster/client-sdk/recoveryIndexRestore";
-import { BrowserSeedHandoffRefusal, handoffBrowserSeed } from "@/lib/browserSeedHandoff";
-import { prepareBrowserRecoveryIndexHandoff } from "@/lib/browserRecoveryIndex";
+import { readPasskeyRecord } from "@/lib/browserPasskeyRecord";
+import { useSettingsStore } from "./settings";
+import { resolveNsecIdentity } from "@/lib/nsecIdentity";
+import { withWalletProfileLock } from "@/lib/walletProfileLock";
+import { hasPendingWalletWork } from "@/lib/browserRecoveryIndex";
 import {
   activateBrowserWalletDatabase,
   db,
@@ -36,7 +43,12 @@ import {
   type BitcasterDB,
 } from "./proof-db";
 import { createActiveBrowserWalletCounterSource } from "./browser-wallet-counter-db";
-import { recordEnteredBrowserSeed, recordGeneratedBrowserSeed } from "./seed-restore-db";
+import {
+  deleteSeedRestoreDatabase,
+  isBrowserSeedGeneratedHere,
+  recordEnteredBrowserSeed,
+  recordGeneratedBrowserSeed,
+} from "./seed-restore-db";
 import type { MintConnectionTestStatus } from "@/types/wallet";
 import { amountToNumber } from "@bitcaster/client-sdk/proofSelection";
 import { selectWalletProofs } from "@bitcaster/client-sdk/walletProofSelection";
@@ -62,16 +74,10 @@ export interface StoredMint {
   info?: Record<string, unknown>;
 }
 
-/**
- * A replacement warning that the user can accept. The dialog translates it
- * and shows its CLI command as code.
- */
-export interface WalletReplacementWarning {
-  readonly code: Extract<BrowserSeedHandoffRefusal["code"], "backup-partial" | "counter-gap">;
-  readonly command: string;
-}
-
 interface WalletState {
+  pairedPubkey: string | null;
+  snapshotAttempted: boolean;
+  removed: boolean;
   mnemonic: string;
   setupComplete: boolean;
   walletBackupState: SecretBackupState;
@@ -84,25 +90,12 @@ interface WalletState {
   activeMintUrl: string;
   mintConnectionStatuses: Record<string, MintConnectionTestStatus>;
 
-  generateMnemonic: () => void;
+  generateMnemonic: (options?: { setupComplete: boolean; passkeyMnemonic?: string }) => void;
+  registerDefaultMint: () => Promise<void>;
   ensureImplicitWallet: () => Promise<void>;
   markWalletBackupConfirmed: () => void;
   recordWalletBackupDialogShown: (scopeId: string) => void;
-  /**
-   * Open the wallet of a seed phrase. A replacement whose current wallet has a
-   * partial backup returns a `backup-partial` warning, and one whose GUI
-   * restore can miss funds after a long run of unused counters returns a
-   * `counter-gap` warning. The user then accepts the warning, and a later call
-   * with `acceptPartialBackup` or `acceptCounterGap` continues.
-   */
-  recoverFromMnemonic: (
-    words: string[],
-    options?: { readonly acceptPartialBackup?: boolean; readonly acceptCounterGap?: boolean },
-  ) => Promise<{
-    valid: boolean;
-    error?: string;
-    warning?: WalletReplacementWarning;
-  }>;
+  recoverFromMnemonic: (words: string[]) => Promise<{ valid: boolean; error?: string }>;
   testMintConnection: (url: string) => Promise<MintConnectionTestStatus>;
   /**
    * Internal walletOps primitive. Registers a mint and SETS it as active.
@@ -200,50 +193,43 @@ function requestWalletStoragePersistence(mnemonic: string): void {
   if (scopeId !== null) requestBrowserWalletStoragePersistence(scopeId);
 }
 
-class WalletReplacementRefusal extends Error {
-  constructor(readonly code: "pending-orders" | "unscoped-pending-orders") {
-    super(code);
-    this.name = "WalletReplacementRefusal";
-  }
+export function hasPendingOrders() {
+  const stored = JSON.parse(
+    localStorage.getItem(usePendingTradesStore.persist.getOptions().name!) ?? "null",
+  );
+  return (
+    Object.keys(usePendingTradesStore.getState().byOrderId).length ||
+    Object.keys(stored?.state?.byOrderId ?? {}).length
+  );
 }
 
-const WALLET_REPLACEMENT_REFUSAL_I18N_KEYS: Record<
-  | WalletReplacementRefusal["code"]
-  | Exclude<BrowserSeedHandoffRefusal["code"], WalletReplacementWarning["code"]>,
-  string
-> = {
-  "pending-orders": "wallet.replaceBlockedPendingOrders",
-  "unscoped-pending-orders": "wallet.replaceBlockedUnscopedOrders",
-  "active-wallet-work": "wallet.replaceBlockedActiveWork",
-  "backup-not-current": "wallet.replaceBlockedBackup",
-  "browser-lock-unavailable": "wallet.replaceBlockedBrowserLock",
-  "seed-backup-unconfirmed": "wallet.replaceBlockedSeedBackup",
-};
+function deviceKey() {
+  const state = useSettingsStore.getState();
+  const stored = JSON.parse(
+    localStorage.getItem(useSettingsStore.persist.getOptions().name!) ?? "null",
+  )?.state;
+  if (
+    (stored?.nostrSignerMode ?? "none") !== state.nostrSignerMode ||
+    (stored?.nsecSecret ?? null) !== state.nsecSecret
+  )
+    throw new SecretWriterLockError(secretsChangedMessage());
+  return resolveNsecIdentity(state.nsecSecret)?.publicKey ?? state.signerPublicKey;
+}
 
-/** The refusal result: a warning that the user can accept, or an error. */
-function walletReplacementRefusalResult(
-  error: unknown,
-): { valid: false; error: string } | { valid: false; warning: WalletReplacementWarning } {
-  if (error instanceof BrowserSeedHandoffRefusal) {
-    switch (error.code) {
-      case "backup-partial":
-        return {
-          valid: false,
-          warning: { code: error.code, command: RECOVERY_INDEX_CLI_ALL_CONDITIONS_COMMAND },
-        };
-      case "counter-gap":
-        return {
-          valid: false,
-          warning: { code: error.code, command: recoveryIndexCliGapCommand(error.cliGapLimit!) },
-        };
-      default:
-        return { valid: false, error: i18n.t(WALLET_REPLACEMENT_REFUSAL_I18N_KEYS[error.code]) };
-    }
-  }
-  if (error instanceof WalletReplacementRefusal) {
-    return { valid: false, error: i18n.t(WALLET_REPLACEMENT_REFUSAL_I18N_KEYS[error.code]) };
-  }
-  return { valid: false, error: i18n.t("wallet.replaceBlockedSafetyChecks") };
+export async function unusedGeneratedSeed(mnemonic: string) {
+  const scope = storedSeedScopeId(mnemonic);
+  const record = readPasskeyRecord();
+  return (
+    !!scope &&
+    !record.pending &&
+    !record.passkeys.length &&
+    !useWalletStore.getState().snapshotAttempted &&
+    activeBrowserWalletScopeId() === scope &&
+    db.name === browserWalletDatabaseName(scope) &&
+    (await isBrowserSeedGeneratedHere(scope)) &&
+    !(await db.walletCounterCursors.count()) &&
+    !(await db.nut20QuoteKeyCounters.get(scope))
+  );
 }
 
 /**
@@ -254,6 +240,137 @@ function walletReplacementRefusalResult(
 function recordBrowserSeedEntry(mnemonic: string): void {
   const scopeId = browserWalletScopeIdFromMnemonic(mnemonic);
   if (scopeId !== null) void recordEnteredBrowserSeed(scopeId).catch(() => undefined);
+}
+
+/**
+ * Store an entered seed on a device with no seed, and start the seed restore
+ * for it (ADR-039). The caller holds the secret writer lock.
+ */
+function enterSeed(
+  mnemonic: string,
+  seedState: Pick<WalletState, "walletBackupState" | "pairedPubkey"> &
+    Partial<Pick<WalletState, "walletBackupDialogShownScopeId" | "snapshotAttempted">>,
+): void {
+  const previousSeedState = useWalletStore.getState();
+  try {
+    useWalletStore.setState({
+      mnemonic,
+      removed: false,
+      snapshotAttempted: false,
+      walletBackupDialogShownScopeId: null,
+      ...seedState,
+    });
+  } catch (error) {
+    try {
+      useWalletStore.setState(previousSeedState);
+    } catch {
+      // Zustand resets memory before the synchronous rollback storage write.
+    }
+    throw error;
+  }
+  recordBrowserSeedEntry(mnemonic);
+  activateWalletProfile(mnemonic);
+  requestWalletStoragePersistence(mnemonic);
+}
+
+/**
+ * Store the seed of a passkey vault on a device with no seed (ADR-017
+ * "Restore with passkey"). The caller holds the secret writer lock, and it
+ * checked in the same task that this tab and storage hold no seed. It is a
+ * seed entry, so the seed restore and the index restore run as after a typed
+ * phrase. The seed needs a written backup, and it gets no backup dialog.
+ */
+export function enterPasskeySeed(mnemonic: string, pairedPubkey: string): void {
+  if (!holdsSecretWriterLock()) throw new Error("A seed write needs the secret writer lock.");
+  const scopeId = storedSeedScopeId(mnemonic);
+  if (scopeId === null) throw new Error("The passkey vault seed is invalid.");
+  if (
+    useWalletStore.getState().mnemonic.trim() !== "" ||
+    readPersistedWalletSecrets(localStorage).seedWords !== null
+  ) {
+    throw new Error("A passkey restore never replaces a seed.");
+  }
+  _walletCache = new Map();
+  enterSeed(mnemonic, {
+    pairedPubkey,
+    snapshotAttempted: true,
+    walletBackupState: "needs_backup",
+    walletBackupDialogShownScopeId: scopeId,
+  });
+}
+
+function walletSecrets(state: WalletState): string {
+  if (!state.mnemonic && !state.removed) return "";
+  const { mnemonic, pairedPubkey, snapshotAttempted, removed } = state;
+  return JSON.stringify([mnemonic, pairedPubkey, snapshotAttempted, removed]);
+}
+
+/**
+ * Whether storage lost the seed of this tab, for example by a clear of the
+ * site data, or by a write of a stale tab that read storage just before this
+ * seed was stored. The seed of this tab can then be its only copy.
+ */
+function storageLostSeed(): boolean {
+  return (
+    useWalletStore.getState().mnemonic !== "" &&
+    readPersistedWalletSecrets(localStorage).seedWords === null
+  );
+}
+
+/**
+ * Load the seed that storage holds into this tab, after a change by another
+ * tab. Storage without a seed does not unload the seed of this tab. This tab
+ * stores its seed again.
+ */
+async function reloadStoredSeed(): Promise<void> {
+  if (
+    storageLostSeed() &&
+    !JSON.parse(localStorage.getItem(WALLET_STORAGE_KEY) ?? "null")?.state?.removed
+  ) {
+    // A refused lock leaves the seed in this tab. The next seed writer stores it.
+    await withSecretWriterLock(syncStoredSeed).catch(() => undefined);
+    return;
+  }
+  if ((await loadStoredSecrets(useWalletStore, walletSecrets)) === "changed") {
+    _walletCache = new Map();
+  }
+}
+
+/**
+ * Under the writer lock, open a wallet another tab created first, or
+ * persist this tab's seed again if storage lost it.
+ */
+export async function syncStoredSeed(): Promise<void> {
+  if (!holdsSecretWriterLock()) throw new Error("A seed write needs the secret writer lock.");
+  if ((await syncStoredSecrets(useWalletStore, walletSecrets)) === "changed") {
+    _walletCache = new Map();
+  } else if (storageLostSeed()) {
+    // Zustand writes the whole persisted state at each change.
+    useWalletStore.setState({});
+  }
+}
+
+/**
+ * Run one entry of a typed phrase under the secret writer lock. The user
+ * typed the phrase for `shown`, the seed that this tab showed. An entry that
+ * finds another stored seed opens it and writes nothing.
+ */
+async function withSeedEntryLock<T>(
+  shown: string,
+  entry: () => Promise<T>,
+): Promise<T | { valid: false; error: string }> {
+  try {
+    return await withSecretWriterLock(async () => {
+      if ((await syncStoredSecrets(useWalletStore, walletSecrets, shown)) === "current") {
+        return entry();
+      }
+      _walletCache = new Map();
+      return { valid: false as const, error: secretsChangedMessage() };
+    });
+  } catch (error) {
+    if (error instanceof SecretWriterLockError) return { valid: false, error: error.message };
+    throw error;
+  }
 }
 
 /** Create a counter source that stays bound to one active wallet profile. */
@@ -303,6 +420,9 @@ export const useWalletStore = create<WalletState>()(
   persist(
     (set, get) => ({
       mnemonic: "",
+      pairedPubkey: null,
+      snapshotAttempted: false,
+      removed: false,
       setupComplete: false,
       walletBackupState: "none",
       walletBackupDialogShownScopeId: null,
@@ -310,23 +430,35 @@ export const useWalletStore = create<WalletState>()(
       activeMintUrl: DEFAULT_MINT_URL,
       mintConnectionStatuses: {},
 
-      generateMnemonic: () => {
+      generateMnemonic: (options) => {
         const previousWallet = get();
         if (previousWallet.mnemonic) {
-          throw new Error("Seed switching uses recoverFromMnemonic.");
+          throw new Error("This device already has a seed.");
         }
-        const words = bip39.generate();
-        const mnemonic = words.join(" ");
+        const mnemonic = options?.passkeyMnemonic ?? bip39.generate().join(" ");
 
         try {
-          set({ mnemonic, walletBackupState: "needs_backup" });
+          set({
+            mnemonic,
+            pairedPubkey: deviceKey(),
+            removed: false,
+            walletBackupState: "needs_backup",
+            walletBackupDialogShownScopeId: options?.passkeyMnemonic
+              ? storedSeedScopeId(mnemonic)
+              : null,
+            setupComplete: options?.setupComplete ?? previousWallet.setupComplete,
+          });
         } catch (error) {
           // Zustand updates memory before localStorage. Restore only the seed
           // fields so a failed initial write leaves creation retryable.
           try {
             set({
               mnemonic: previousWallet.mnemonic,
+              pairedPubkey: previousWallet.pairedPubkey,
+              removed: previousWallet.removed,
+              setupComplete: previousWallet.setupComplete,
               walletBackupState: previousWallet.walletBackupState,
+              walletBackupDialogShownScopeId: previousWallet.walletBackupDialogShownScopeId,
             });
           } catch {
             // The rollback setter changes memory before its storage attempt.
@@ -342,19 +474,20 @@ export const useWalletStore = create<WalletState>()(
         if (generatedScopeId !== null) {
           void recordGeneratedBrowserSeed(generatedScopeId).catch(() => undefined);
         }
+        useToastStore.getState().addToast({ type: "success", message: i18n.t("wallet.created") });
       },
 
       ensureImplicitWallet: async () => {
-        if (!get().mnemonic) {
-          get().generateMnemonic();
-          useToastStore.getState().addToast({
-            type: "success",
-            message: i18n.t("wallet.created"),
-          });
-        } else if (get().walletBackupState === "none") {
-          set({ walletBackupState: "needs_backup" });
-        }
+        await withSecretWriterLock(async () => {
+          await syncStoredSeed();
+          if (!get().mnemonic) get().generateMnemonic();
+          else if (get().walletBackupState === "none") set({ walletBackupState: "needs_backup" });
+        });
+        await get().registerDefaultMint();
+        set({ setupComplete: true });
+      },
 
+      registerDefaultMint: async () => {
         const { mints } = get();
         if (!mints.some((m) => m.url === DEFAULT_MINT_URL)) {
           try {
@@ -367,96 +500,56 @@ export const useWalletStore = create<WalletState>()(
             /* retry on next app load */
           }
         }
-        set({ setupComplete: true });
       },
 
       markWalletBackupConfirmed: () => set({ walletBackupState: "confirmed" }),
 
       recordWalletBackupDialogShown: (scopeId) => set({ walletBackupDialogShownScopeId: scopeId }),
 
-      recoverFromMnemonic: async (words, options) => {
+      recoverFromMnemonic: async (words) => {
         if (words.length !== 12 && words.length !== 24) {
           return { valid: false, error: i18n.t("wallet.seedphraseWordCountError") };
         }
         if (!bip39.validate(words)) {
           return { valid: false, error: "Invalid seed phrase" };
         }
-        _walletCache = new Map();
-        const mnemonic = words.join(" ");
-        const currentMnemonic = get().mnemonic.trim();
-        if (currentMnemonic === mnemonic) {
-          set({ walletBackupState: "confirmed" });
-          requestWalletStoragePersistence(mnemonic);
-          return { valid: true };
-        }
-        if (currentMnemonic) {
-          const previousWalletBackupState = get().walletBackupState;
-          const oldScopeId = browserWalletScopeIdFromMnemonic(currentMnemonic);
-          if (oldScopeId === null) {
-            return { valid: false, error: "The wallet profile is unavailable." };
+        return withSeedEntryLock(walletSecrets(get()), async () => {
+          _walletCache = new Map();
+          const mnemonic = words.join(" ");
+          const currentMnemonic = get().mnemonic.trim();
+          if (currentMnemonic === mnemonic) {
+            set({ walletBackupState: "confirmed" });
+            requestWalletStoragePersistence(mnemonic);
+            return { valid: true };
           }
-          const oldDatabase = db;
-          const oldWalletId = browserWalletIdFromMnemonic(currentMnemonic);
-          if (oldWalletId === null) {
-            return { valid: false, error: i18n.t("wallet.replaceBlockedSafetyChecks") };
-          }
-          try {
-            await handoffBrowserSeed({
-              database: oldDatabase,
-              scopeId: oldScopeId,
-              currentSeedBackupConfirmed: previousWalletBackupState === "confirmed",
-              acceptPartialBackup: options?.acceptPartialBackup === true,
-              acceptCounterGap: options?.acceptCounterGap === true,
-              prepareRecoveryIndex: () => prepareBrowserRecoveryIndexHandoff(oldScopeId),
-              isCurrentProfile: () => activeBrowserWalletScopeId() === oldScopeId,
-              assertNoPendingOrders: () => {
-                const pendingTrades = usePendingTradesStore.getState();
-                if (pendingTrades.hasUnscopedPending()) {
-                  throw new WalletReplacementRefusal("unscoped-pending-orders");
-                }
-                if (pendingTrades.hasPendingForWallet(oldWalletId)) {
-                  throw new WalletReplacementRefusal("pending-orders");
-                }
-              },
-              invalidateOldProfile: () => setActiveBrowserWalletProfile(""),
-              activateNewProfile: async () => {
-                recordBrowserSeedEntry(mnemonic);
-                activateWalletProfile(mnemonic);
-                set({ mnemonic, walletBackupState: "confirmed" });
-              },
-              restoreOldProfile: async () => {
-                activateWalletProfile(currentMnemonic);
-                try {
-                  set({ mnemonic: currentMnemonic, walletBackupState: previousWalletBackupState });
-                } catch {
-                  // Zustand restores in-memory state before its synchronous storage write.
-                }
-              },
+          if (currentMnemonic) {
+            if (readPasskeyRecord().pending) {
+              return { valid: false, error: i18n.t("passkey.finish") };
+            }
+            const scope = storedSeedScopeId(currentMnemonic);
+            const database = db;
+            const refused = { valid: false, error: i18n.t("wallet.usedSeed") };
+            if (!scope) return refused;
+            return withWalletProfileLock(scope, async () => {
+              if (
+                !(await unusedGeneratedSeed(currentMnemonic)) ||
+                (await hasPendingWalletWork(database, scope)) ||
+                hasPendingOrders() ||
+                get().mnemonic !== currentMnemonic
+              )
+                return refused;
+              enterSeed(mnemonic, {
+                walletBackupState: "confirmed",
+                pairedPubkey: get().pairedPubkey ?? deviceKey(),
+              });
+              await deleteSeedRestoreDatabase(scope);
+              await database.delete();
+              return { valid: true };
             });
-          } catch (error) {
-            return walletReplacementRefusalResult(error);
           }
-          requestWalletStoragePersistence(mnemonic);
+          enterSeed(mnemonic, { walletBackupState: "confirmed", pairedPubkey: deviceKey() });
           return { valid: true };
-        }
-        const previousSeedState = {
-          mnemonic: get().mnemonic,
-          walletBackupState: get().walletBackupState,
-        };
-        try {
-          set({ mnemonic, walletBackupState: "confirmed" });
-        } catch (error) {
-          try {
-            set(previousSeedState);
-          } catch {
-            // Zustand resets memory before the synchronous rollback storage write.
-          }
-          throw error;
-        }
-        recordBrowserSeedEntry(mnemonic);
-        activateWalletProfile(mnemonic);
-        requestWalletStoragePersistence(mnemonic);
-        return { valid: true };
+        });
       },
 
       testMintConnection: async (url: string): Promise<MintConnectionTestStatus> => {
@@ -551,7 +644,12 @@ export const useWalletStore = create<WalletState>()(
       // version: a rollback to that build must still read this state.
       merge: (persisted, current) => {
         if (typeof persisted !== "object" || persisted === null) return current;
-        const stored = persisted as Partial<WalletState>;
+        const stored = {
+          pairedPubkey: null,
+          snapshotAttempted: false,
+          removed: false,
+          ...persisted,
+        } as Partial<WalletState>;
         if ("walletBackupDialogShownScopeId" in stored) return { ...current, ...stored };
         const scopeId =
           stored.walletBackupState === "confirmed" ? storedSeedScopeId(stored.mnemonic) : null;
@@ -559,6 +657,9 @@ export const useWalletStore = create<WalletState>()(
       },
       partialize: (state) => ({
         mnemonic: state.mnemonic,
+        pairedPubkey: state.pairedPubkey,
+        snapshotAttempted: state.snapshotAttempted,
+        removed: state.removed,
         setupComplete: state.setupComplete,
         walletBackupState: state.walletBackupState,
         walletBackupDialogShownScopeId: state.walletBackupDialogShownScopeId,
@@ -575,6 +676,20 @@ export const useWalletStore = create<WalletState>()(
     },
   ),
 );
+
+guardStoredSecrets(useWalletStore, {
+  secretsOf: walletSecrets,
+  fields: [
+    "mnemonic",
+    "walletBackupState",
+    "pairedPubkey",
+    "snapshotAttempted",
+    "removed",
+    "walletBackupDialogShownScopeId",
+    "setupComplete",
+  ],
+  reload: () => void reloadStoredSeed(),
+});
 
 /** Build private outputs without reading or changing the active wallet cache. */
 export async function createUncachedWalletForMnemonicUnit(input: {

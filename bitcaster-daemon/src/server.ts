@@ -61,6 +61,7 @@ import {
   type SettlementCapabilityAdmissionPolicyResponse,
   type SettlementCapabilityResponse,
   type SettlementCapabilityResultResponse,
+  type SubmitOrderComment,
   type SubmitOrderRequest,
   type SubmitOrderResponse,
 } from '@bitcaster-market/client-sdk/engineClient'
@@ -78,6 +79,7 @@ import {
   createMarketViaEngine,
   conditionIdFromMarketId,
   isKind89NostrEvent,
+  NUT20_QUOTE_KEY_COUNTER_MAX,
   parseMarketOutcomes,
   validateMarketCreateEngineUrl,
   type CreateMarketOutcome,
@@ -104,6 +106,14 @@ import {
   type CtfRangeOrderFeeFacts,
 } from '@bitcaster-market/client-sdk/ctfRangeOrderFeeComposition'
 import { createTradeCommentTemplate } from '@bitcaster-market/client-sdk/tradeComment'
+import {
+  isTradeNoteLanguage,
+  planTradeNote,
+  type TradeNoteLanguage,
+  type TradeNotePlan,
+  type TradeNotePolicyResponse,
+  type TradeNoteSkipReason,
+} from '@bitcaster-market/client-sdk/tradeNote'
 import type {
   PreviewFokOrderRequest,
   PreviewFokOrderResponse,
@@ -120,11 +130,11 @@ import {
   parseMarketDivisibility,
   type MarketBaseAsset,
 } from '@bitcaster-market/client-sdk/marketUnits'
-import { signNativeTradeComment } from './nostrAuth.ts'
+import { signNativeTradeComment, signNativeTradeNote } from './nostrAuth.ts'
 import { CompleteSetSplitRefusedError, splitWalletCompleteSet } from './completeSetConversion.ts'
 import { composeStartupCustodyRecovery, outgoingCashuRecoveryStatus } from './startupRecovery.ts'
 import type { ManualCustodyRecoveryStatus } from './startupRecovery.ts'
-import type { NativeLightningOps } from './nativeLightningOps.ts'
+import { OnchainDepositError, type NativeLightningOps } from './nativeLightningOps.ts'
 import type { DaemonRecoveryIndexStatus } from './daemonRecoveryIndex.ts'
 import {
   NativeMintPaymentAmountError,
@@ -144,7 +154,7 @@ import type {
   SubmitOrderParams,
   WalletPaymentQuote,
 } from './protocol.ts'
-import type { NativeWalletPaymentOps } from './nativeWalletPaymentOps.ts'
+import { WithdrawalError, type NativeWalletPaymentOps } from './nativeWalletPaymentOps.ts'
 import type { NativeWalletPaymentRecoveryScan } from './nativeWalletPaymentRecovery.ts'
 import {
   isMissingDaemonProfileError,
@@ -154,7 +164,12 @@ import {
 } from './profile.ts'
 import { readDaemonConditionalKeysetExpiryWarnings } from './conditionalKeysetExpiryWarnings.ts'
 import { bearerToken, readRpcToken, rpcSocketPath, tokenMatches } from './rpcAuth.ts'
-import { readSecrets, readSelectedDaemonSigner, hasUnfinishedDaemonAccountWork } from './secrets.ts'
+import {
+  readSecrets,
+  readSelectedDaemonSigner,
+  hasUnfinishedDaemonAccountWork,
+  type DaemonSecrets,
+} from './secrets.ts'
 import {
   CustodyRepairRequiredError,
   ensureState,
@@ -293,6 +308,7 @@ export interface EngineClientLike {
     clientOrderId: string,
   ): Promise<OrderLookupResponse | null>
   getSettlementCapabilityAdmissionPolicy?(): Promise<SettlementCapabilityAdmissionPolicyResponse>
+  getTradeNotePolicy?(): Promise<TradeNotePolicyResponse>
   getSettlementCapabilityResultByOperation?(
     operationId: string,
   ): Promise<SettlementCapabilityResultResponse | null>
@@ -403,7 +419,10 @@ export interface DispatchDependencies extends WalletOpsDependencies {
     quote: typeof quoteParticipationScoreCashu
     deliver: typeof deliverParticipationScoreCashu
   }
-  nativeWalletPaymentOps?: Pick<NativeWalletPaymentOps, 'quote' | 'pay' | 'status'> & {
+  nativeWalletPaymentOps?: Pick<
+    NativeWalletPaymentOps,
+    'quote' | 'quoteOnchain' | 'pay' | 'status'
+  > & {
     recoverPage(): Promise<NativeWalletPaymentRecoveryScan>
   }
   prepareSettlementCapability?: PrepareSettlementCapability
@@ -1026,10 +1045,14 @@ async function dispatchCommand(
       return dispatchWalletPortfolio(command.params, deps)
     case 'wallet.assets':
       return dispatchWalletAssets(command.params, deps)
+    case 'wallet.onchain.quote':
     case 'wallet.pay.quote':
     case 'wallet.pay.execute':
     case 'wallet.pay.status':
       return dispatchNativeWalletPayment(command, deps)
+    case 'wallet.onchain.deposit':
+    case 'wallet.onchain.recover':
+    case 'wallet.onchain.show':
     case 'wallet.invoice.create':
     case 'wallet.invoice.show':
     case 'wallet.invoice.hide':
@@ -2161,6 +2184,15 @@ async function dispatchProtectedOrderSubmit(
       return { ok: false, error: 'Order comment is invalid' }
     }
   }
+  const note = (params as { nostrNote?: unknown }).nostrNote
+  if (note !== undefined && (comment === undefined || !isOrderNoteRequest(note))) {
+    return { ok: false, error: 'Order note is invalid' }
+  }
+  // Read the policy and the title before funds work; sign only after it, close to the request.
+  const notePlan =
+    note === undefined
+      ? undefined
+      : await planDaemonTradeNote(client, request, conditionId, comment as OrderComment, note)
   if (!deps.prepareSettlementCapability) {
     return { ok: false, error: 'daemon settlement capability coordinator is unavailable' }
   }
@@ -2252,19 +2284,14 @@ async function dispatchProtectedOrderSubmit(
     inFlightOrderSubmissions -= 1
   }
   let submitted: SubmitOrderResponse
+  let signedComment: Awaited<ReturnType<typeof signOrderComment>>
   try {
-    const signedComment =
-      comment === undefined
-        ? null
-        : signNativeTradeComment(
-            { privateKeyHex: secrets.nostrSecretKeyHex },
-            {
-              conditionId,
-              content: (comment as { content: string }).content,
-              marketUrl: (comment as { marketUrl: string }).marketUrl,
-              createdAt: Math.floor(Date.now() / 1_000),
-            },
-          )
+    signedComment = await signOrderComment(
+      secrets,
+      conditionId,
+      comment as OrderComment | undefined,
+      notePlan,
+    )
     submitted = await measureOrderPhase(
       deps.observeOrderTimeline,
       'order-submit',
@@ -2278,7 +2305,7 @@ async function dispatchProtectedOrderSubmit(
           request.marketId,
           {
             settlementCapabilityAdmission: prepared.admission,
-            comment: signedComment,
+            ...signedComment.fields,
           },
           {
             signal: deps.orderSubmissionSignal,
@@ -2370,6 +2397,7 @@ async function dispatchProtectedOrderSubmit(
         settlementCapability,
         operationId,
         consolidation: prepared.consolidation,
+        ...(signedComment.nostrNote === undefined ? {} : { nostrNote: signedComment.nostrNote }),
       },
     }
   } catch {
@@ -2381,6 +2409,78 @@ async function dispatchProtectedOrderSubmit(
       operationId,
       orderId,
     }
+  }
+}
+
+type OrderComment = NonNullable<SubmitOrderParams['comment']>
+
+/** The result states the note ID, or why the order sent a plain comment. */
+type OrderNoteResult = { noteId: string } | { noteId: null; reason: TradeNoteSkipReason }
+
+function isOrderNoteRequest(value: unknown): value is { language: TradeNoteLanguage } {
+  return (
+    isRpcRecord(value) && Object.keys(value).length === 1 && isTradeNoteLanguage(value.language)
+  )
+}
+
+function planDaemonTradeNote(
+  client: EngineClientLike,
+  request: ProtectedOrderConsentRequest,
+  conditionId: string,
+  comment: OrderComment,
+  note: { language: TradeNoteLanguage },
+): Promise<TradeNotePlan> {
+  const unavailable = () => Promise.reject(new Error('engine client cannot read the note inputs'))
+  return planTradeNote(
+    {
+      getTradeNotePolicy: () => client.getTradeNotePolicy?.() ?? unavailable(),
+      getMarket: (id) => client.getMarket?.(id) ?? unavailable(),
+    },
+    {
+      language: note.language,
+      conditionId,
+      marketUrl: comment.marketUrl,
+      comment: comment.content,
+      side: request.side,
+      outcomeId: request.outcomeId,
+      tokenSide: request.tokenSide,
+      maxQuotePaymentSubunits: request.maxQuotePaymentSubunits,
+      minQuotePaymentSubunits: request.minQuotePaymentSubunits,
+    },
+  )
+}
+
+async function signOrderComment(
+  secrets: Pick<DaemonSecrets, 'nostrSecretKeyHex' | 'nostrPublicKeyHex'>,
+  conditionId: string,
+  comment: OrderComment | undefined,
+  notePlan: TradeNotePlan | undefined,
+): Promise<{ fields: SubmitOrderComment; nostrNote?: OrderNoteResult }> {
+  if (comment === undefined) return { fields: { comment: null } }
+  const identity = { privateKeyHex: secrets.nostrSecretKeyHex }
+  const createdAt = Math.floor(Date.now() / 1_000)
+  switch (notePlan?.kind) {
+    case 'note': {
+      // The NIP-98 identity of the order request must also sign the note.
+      const pair = await signNativeTradeNote(identity, secrets.nostrPublicKeyHex, {
+        ...notePlan.input,
+        createdAt,
+      })
+      return { fields: { comment: null, ...pair }, nostrNote: { noteId: pair.nostrNote.id } }
+    }
+    case 'comment':
+    case undefined:
+      return {
+        fields: {
+          comment: signNativeTradeComment(identity, {
+            conditionId,
+            content: comment.content,
+            marketUrl: comment.marketUrl,
+            createdAt,
+          }),
+        },
+        ...(notePlan === undefined ? {} : { nostrNote: { noteId: null, reason: notePlan.reason } }),
+      }
   }
 }
 
@@ -2476,8 +2576,10 @@ function requiresReadyCustody(method: DaemonCommand['method']): boolean {
     method === 'wallet.receive' ||
     method === 'wallet.request.create' ||
     method === 'wallet.send' ||
+    method === 'wallet.onchain.quote' ||
     method === 'wallet.pay.quote' ||
     method === 'wallet.pay.execute' ||
+    method === 'wallet.onchain.deposit' ||
     method === 'wallet.invoice.create' ||
     method === 'wallet.invoice.replace' ||
     method === 'wallet.splitCompleteSet' ||
@@ -2582,6 +2684,9 @@ type NativeLightningInvoiceCommand = Extract<
   DaemonCommand,
   {
     method:
+      | 'wallet.onchain.deposit'
+      | 'wallet.onchain.show'
+      | 'wallet.onchain.recover'
       | 'wallet.invoice.create'
       | 'wallet.invoice.show'
       | 'wallet.invoice.hide'
@@ -2594,6 +2699,8 @@ async function dispatchNativeLightningInvoice(
   deps: DispatchDependencies,
 ): Promise<DaemonResponse> {
   if (!isValidNativeLightningInvoiceParams(command.method, command.params as unknown)) {
+    if (command.method.startsWith('wallet.onchain.'))
+      return { ok: false, error: 'Invalid on-chain deposit request' }
     return invalidNativeLightningInvoiceRequest()
   }
 
@@ -2605,6 +2712,21 @@ async function dispatchNativeLightningInvoice(
 
   try {
     switch (command.method) {
+      case 'wallet.onchain.show':
+      case 'wallet.onchain.deposit':
+      case 'wallet.onchain.recover': {
+        if (!ops.onchain) throw new Error('Unavailable')
+        if (command.method === 'wallet.onchain.show') {
+          const result = await ops.onchain.show(command.params.quoteRecordId)
+          return result ? { ok: true, result } : { ok: false, error: 'Deposit not found' }
+        }
+        const result =
+          command.method === 'wallet.onchain.deposit'
+            ? await ops.onchain.deposit(command.params.amountSat)
+            : await ops.onchain.recover(command.params.quoteId, command.params.counterStart)
+        deps.triggerCustodyRecovery?.()
+        return { ok: true, result }
+      }
       case 'wallet.invoice.create': {
         const invoice = await ops.createInvoice(command.params.amountMsat)
         deps.triggerCustodyRecovery?.()
@@ -2629,6 +2751,9 @@ async function dispatchNativeLightningInvoice(
     }
   } catch (error) {
     if (error instanceof NativeMintPaymentAmountError) return nativeMintPaymentAmountFailure(error)
+    if (error instanceof OnchainDepositError) return { ok: false, error: error.message }
+    if (command.method.startsWith('wallet.onchain.'))
+      return { ok: false, error: 'On-chain deposit failed. Check the saved quote before retrying.' }
     return {
       ok: false,
       code: 'invoice-operation-failed',
@@ -2643,8 +2768,21 @@ function isValidNativeLightningInvoiceParams(
 ): boolean {
   if (!isRpcRecord(value)) return false
   switch (method) {
+    case 'wallet.onchain.deposit':
+      return isPositiveSafeMsat(value.amountSat) && Number.isSafeInteger(value.amountSat * 1000)
+    case 'wallet.onchain.recover':
+      const { counterStart: start = 0 } = value
+      return (
+        typeof value.quoteId === 'string' &&
+        !!value.quoteId.trim() &&
+        typeof start === 'number' &&
+        Number.isInteger(start) &&
+        start >= 0 &&
+        start <= NUT20_QUOTE_KEY_COUNTER_MAX
+      )
     case 'wallet.invoice.create':
       return isPositiveSafeMsat(value.amountMsat)
+    case 'wallet.onchain.show':
     case 'wallet.invoice.show':
     case 'wallet.invoice.hide':
       return isNativeInvoiceRecordId(value.quoteRecordId)
@@ -2668,7 +2806,9 @@ function isNativeInvoiceRecordId(value: unknown): value is string {
 
 type NativeWalletPaymentCommand = Extract<
   DaemonCommand,
-  { method: 'wallet.pay.quote' | 'wallet.pay.execute' | 'wallet.pay.status' }
+  {
+    method: 'wallet.onchain.quote' | 'wallet.pay.quote' | 'wallet.pay.execute' | 'wallet.pay.status'
+  }
 >
 
 async function dispatchNativeWalletPayment(
@@ -2686,6 +2826,23 @@ async function dispatchNativeWalletPayment(
     ) {
       return invalidNativeWalletPaymentRequest()
     }
+  } else if (command.method === 'wallet.onchain.quote') {
+    const { address, amountSat, feeIndex, quoteId } = command.params
+    if (
+      typeof address !== 'string' ||
+      !address.trim() ||
+      address.length > 10000 ||
+      !isPositiveSafeMsat(amountSat) ||
+      !Number.isSafeInteger(amountSat * 1000) ||
+      (quoteId !== undefined &&
+        (typeof quoteId !== 'string' ||
+          !quoteId ||
+          quoteId.length > 2048 ||
+          feeIndex === undefined)) ||
+      (feeIndex !== undefined &&
+        (!Number.isInteger(feeIndex) || feeIndex < 0 || feeIndex > 0xffff_ffff))
+    )
+      return invalidNativeWalletPaymentRequest()
   } else if (command.method === 'wallet.pay.execute') {
     if (!isWalletPaymentQuote(params.consent)) return invalidNativeWalletPaymentRequest()
   } else if (!isWalletPaymentOperationId(params.operationId)) {
@@ -2701,10 +2858,19 @@ async function dispatchNativeWalletPayment(
   }
 
   switch (command.method) {
+    case 'wallet.onchain.quote':
     case 'wallet.pay.quote':
       try {
+        if (command.method === 'wallet.onchain.quote')
+          return { ok: true, result: await ops.quoteOnchain(command.params) }
         return { ok: true, result: await ops.quote({ invoice: params.invoice as string }) }
       } catch (error) {
+        if (error instanceof WithdrawalError)
+          return {
+            ok: false,
+            error: error.message,
+            ...(error.feeOptions && { result: { feeOptions: error.feeOptions } }),
+          }
         if (error instanceof NativeMintPaymentAmountError) {
           return nativeMintPaymentAmountFailure(error)
         }
@@ -2713,7 +2879,10 @@ async function dispatchNativeWalletPayment(
         return {
           ok: false,
           code: 'wallet-payment-quote-unavailable',
-          error: 'Invoice payment quote is unavailable; no payment was started',
+          error:
+            command.method === 'wallet.onchain.quote'
+              ? 'Withdrawal quote unavailable. No payment was started.'
+              : 'Invoice payment quote is unavailable; no payment was started',
         }
       }
     case 'wallet.pay.execute': {
@@ -2727,6 +2896,8 @@ async function dispatchNativeWalletPayment(
           ? nativeMintPaymentLimitReachedFailure(result)
           : { ok: true, result }
       } catch (error) {
+        if (error instanceof NativeMintPaymentAmountError)
+          return nativeMintPaymentAmountFailure(error)
         const repair = walletRefusalResponse(error, USE_SMALLER_AMOUNT)
         if (repair !== null) return repair
         return {
@@ -3794,6 +3965,7 @@ function requiresApplicationSigner(method: DaemonCommand['method']): boolean {
     case 'wallet.positions':
     case 'wallet.portfolio':
     case 'wallet.assets':
+    case 'wallet.onchain.quote':
     case 'wallet.pay.quote':
     case 'wallet.pay.execute':
     case 'wallet.pay.status':
@@ -3803,6 +3975,9 @@ function requiresApplicationSigner(method: DaemonCommand['method']): boolean {
     case 'wallet.request.list':
     case 'wallet.request.recover':
     case 'wallet.send':
+    case 'wallet.onchain.deposit':
+    case 'wallet.onchain.recover':
+    case 'wallet.onchain.show':
     case 'wallet.invoice.create':
     case 'wallet.invoice.show':
     case 'wallet.invoice.hide':

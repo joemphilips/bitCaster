@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,9 +8,10 @@ import { useWalletStore } from "@/stores/wallet";
 import type { Fund, PortfolioHoldingsReads, Position } from "@/types/portfolio";
 import { WalletRestoreNotice } from "../WalletRestoreNotice";
 
-const navigate = vi.hoisted(() => vi.fn());
-vi.mock("react-router", () => ({ useNavigate: () => navigate }));
-
+vi.mock("@/stores/wallet", async (original) => ({
+  ...(await original<typeof import("@/stores/wallet")>()),
+  unusedGeneratedSeed: async () => true,
+}));
 // A user can meet a new empty wallet after an address change (release 7 D5).
 const NOTICE = "Used bitCaster at another web address? Restore your wallet with its seed phrase.";
 const tag = { activation: { scopeId: "scope", epoch: 1 }, mintSetTag: "[]" };
@@ -29,7 +31,6 @@ function renderNotice(status = completed, reads = holdings()) {
 }
 
 beforeEach(() => {
-  navigate.mockReset();
   // The browser generated this wallet, and the user did not confirm its seed backup.
   useWalletStore.setState({ walletBackupState: "needs_backup" });
 });
@@ -42,25 +43,25 @@ afterEach(() => {
 });
 
 describe("WalletRestoreNotice", () => {
-  it("shows one notice with the restore action on a new empty wallet", () => {
+  it("shows one notice with the restore action on a new empty wallet", async () => {
     renderNotice();
 
-    expect(screen.getByRole("note")).toHaveTextContent(NOTICE);
+    expect(await screen.findByRole("note")).toHaveTextContent(NOTICE);
     expect(screen.getByRole("button", { name: "Restore Wallet" })).toBeInTheDocument();
   });
 
-  it("opens the seed restore in the wallet settings", async () => {
+  it("opens the seed restore in the wallet dialog", async () => {
     renderNotice();
 
-    await userEvent.click(screen.getByRole("button", { name: "Restore Wallet" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Restore Wallet" }));
 
-    expect(navigate).toHaveBeenCalledWith("/settings?category=cashu");
+    expect(screen.getByLabelText("Seed word 1")).toBeVisible();
   });
 
   it("stays closed in this browser after the user dismisses it", async () => {
     const { unmount } = renderNotice();
 
-    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
 
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
     const saved = localStorage.getItem("bitcaster-settings")!;

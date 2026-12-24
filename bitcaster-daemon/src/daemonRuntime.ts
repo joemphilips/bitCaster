@@ -47,7 +47,7 @@ async function upgradeProfileUnderRunLock(
   } catch {
     return
   }
-  const lock = await acquireDaemonRunLock()
+  const lock = await acquireDaemonRunLock(true)
   try {
     const { upgradeDaemonProfileSchema } = await import('./profileSchemaUpgrade.ts')
     await upgradeDaemonProfileSchema(profileDir())
@@ -162,12 +162,14 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
     return fence
   }
   const nativeLightningOps = createNativeLightningOps({
+    network: nativeConfig.daemon.bitcoinNetwork,
     directory: profileDir(),
     mintUrl: profile.mintUrl,
     walletSeedHex: secrets.walletSeedHex,
     getCustodyFence: currentFence,
   })
   const nativeWalletPaymentService = new NativeWalletPaymentOps({
+    network: nativeConfig.daemon.bitcoinNetwork,
     profile,
     secrets,
     getFence: currentFence,
@@ -178,6 +180,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
     nativeWalletPaymentService.recoverActivePage(input),
   )
   const nativeWalletPaymentOps = {
+    quoteOnchain: nativeWalletPaymentService.quoteOnchain.bind(nativeWalletPaymentService),
     quote: (input: { readonly invoice: string }) => nativeWalletPaymentService.quote(input),
     pay: async (input: NativeWalletPaymentApproval) => {
       try {

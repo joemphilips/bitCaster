@@ -54,8 +54,31 @@ wallet data in this browser and tells you to log in to see the values.
 
 **Log in** in the user menu opens the login dialog. When you are not logged
 in, Nostr Settings shows **You are not logged in to Nostr.** and a **Log in**
-button. That button opens the same dialog. In the dialog, log in with a
-browser extension or a Nostr private key, or create a new account.
+button. That button opens the same dialog.
+If the dialog shows **Continue with Nostr**, select it to use a browser
+extension or a Nostr private key.
+
+Select **Create account** and choose a backup method. The app creates a
+Nostr private key. It creates a seed only if this browser has no wallet.
+
+- **Create account with passkey** saves an encrypted copy of the key and
+  recovery phrase without showing them. If the save is incomplete, try
+  again or manage the same key and phrase yourself.
+- **Manage my keys myself** shows the key step first. The phrase step
+  follows even if you select **Later**. You can copy each secret while
+  it is hidden. Select **Show** to read it. This is the only method if
+  the browser reports no passkey or PRF support.
+
+To open an existing [passkey backup](/technical/reference/wallet-recovery/#restore-with-a-passkey),
+select **Restore with passkey**, then **Use passkey**. For an extension backup, connect the same public key.
+
+You cannot log out while passkey setup is incomplete. Finish the backup
+or select **Cancel setup**. Then select **Log out** again.
+If you have no written key or verified passkey backup, select **Back up key**.
+**Log out without a backup (dangerous)** removes the local key.
+Logout keeps the seed phrase and its paired public key in this browser profile.
+Only that key can log in. If the extension selects another key, the app signs you out.
+Use a different browser profile for another account.
 
 With a browser extension, you can trade and chat, but you cannot create
 markets yet. Market creation needs a Nostr private key in this browser,
@@ -64,8 +87,12 @@ because that key signs the market result. The **?** beside
 
 ## Trade comments
 
-Trade comments are optional and public inside bitCaster. A comment is shown only after the attached order produces a settled trade, so the comment feed is limited to verified traders for that market. P20 comments are not published to public Nostr relays.
-A comment above 280 characters shows an error and blocks the order.
+You can add a comment to a FOK order. The app removes spaces at each end.
+The limit is 280 UTF-16 code units. A longer comment blocks the order.
+After a confirmed fill, the comment is public in bitCaster.
+By default, the app also prepares a [super chat note](/technical/protocol/atomic-swap/#super-chat-notes)
+in the app language. A browser extension can ask for two signatures.
+The setting at the time of signature applies to that order.
 A public comment also appears in the market chat as a super chat, with the
 trade amount of its order. **Top traders' comments** lists the comments by
 that amount, the largest first. The chat is directly below **Trade**. See
@@ -74,11 +101,15 @@ that amount, the largest first. The chat is directly below **Trade**. See
 ## Oracle profile pages
 
 Select the oracle in the market header to open its profile page. The page
-shows what the selected Nostr relays return for this key: the banner, the
-picture, the name, the description, and the follow count. Then it lists the
-markets created by this key, and after them the latest notes. A NIP-05
+gets the banner, name, description and follow count from the selected
+Nostr relays. It gets the picture from bitCaster. Then it lists the
+markets created by this user, and after them the latest notes. A NIP-05
 address appears only when its domain confirms that the address belongs to
 this key.
+
+**Contact on Nostr** is a NIP-21 `nostr:` link to the npub of the user. A
+Nostr app on your device opens the profile. If no app opens it, copy the
+Nostr ID with the copy control beside the ID.
 
 An optional profile indexer, the Primal cache service, adds the follower
 count and the date when the indexer first saw activity for this key. The page
@@ -90,15 +121,19 @@ Settings.
 The selected relays also receive the key of each profile that you open.
 The bitCaster engine also receives the key to list the markets created by it.
 Primal runs one of the default relays. On this page, the setting stops only
-the indexer request, not the relay requests. The browser loads the images and the NIP-05
-check from the hosts that the profile names. It contacts no host for a PNG,
-JPEG, GIF, WebP, or SVG picture that the profile embeds as a `data:` URI. The
-page does not show other `data:` content. The relays, the indexer and
+the indexer request. The browser contacts the hosts for the banner
+and the NIP-05 check directly. The relays, the indexer and
 these hosts see your IP address and the profile that you open. A long
 history and real followers help you judge the identity. They do not prove
 that a result is true.
 
 ## Nostr profile pictures and relays
+
+bitCaster supplies names and pictures for comments, chat, charts and market headers.
+The relay selection and **Profile indexer** do not affect these requests.
+bitCaster sees your IP address and the requested keys. The browser does not
+contact picture hosts or relays for these requests. If a picture fails, the
+default icon stays visible. A short npub replaces a missing name.
 
 Choose **Choose image**, or drop one image into the picture area. JPEG, PNG, and
 WebP files can contain up to 5 MiB and 16 million pixels. The browser reduces each
@@ -106,7 +141,7 @@ side to at most 1024 pixels and re-encodes the image without its original metada
 The upload goes to the public nostr.build service with your Nostr signer.
 Uploading does not publish the profile. Choose **Save profile** to publish its URL.
 You can still enter an existing HTTPS image URL instead.
-The card also shows a PNG, JPEG, GIF, WebP, or SVG picture that the profile
+Your profile card also shows a PNG, JPEG, GIF, WebP, or SVG picture that the profile
 embeds as a `data:` URI. Other `data:` content does not appear.
 
 The card, the editor, and **Save profile** read your profile from the selected
@@ -123,7 +158,8 @@ If publication succeeds but local retention fails, the app reports both facts.
 After a successful durable save, this client preserves that metadata when a
 later relay reply is older. This does not prevent concurrent edits on other devices.
 Profile names and NIP-05 address claims are not proof of identity.
-The app publishes the profile only to your saved relays. An empty relay list is an
+The app publishes to your saved relays. After a save, the app and CLI also
+send the signed profile to bitCaster. An empty relay list is an
 explicit opt-out from Nostr relay traffic: the app then reads no index relay and no
 relay list, and it uses no fallback relays.
 Liked markets and other preferences are not a backup of wallet funds.

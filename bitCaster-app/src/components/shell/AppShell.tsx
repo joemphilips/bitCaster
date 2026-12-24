@@ -79,8 +79,8 @@ export function AppShell({
           <div className="flex items-center justify-between h-16 gap-4">
             {/* Logo */}
             <button onClick={() => onNavigate?.("/")} className="flex-shrink-0">
-              <h1 className="text-xl md:text-2xl text-blue-600 dark:text-blue-400 flex items-center">
-                <BitCasterLogo className="h-7 md:h-8 w-auto" />
+              <h1 className="flex items-center text-slate-900 dark:text-white">
+                <BitCasterLogo className="h-9 w-auto" />
               </h1>
             </button>
 
@@ -114,8 +114,8 @@ export function AppShell({
       <header className="sticky top-0 z-50 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 md:hidden">
         <div className="px-4 h-14 flex items-center justify-center">
           <button onClick={() => onNavigate?.("/")} className="flex-shrink-0">
-            <h1 className="text-xl text-blue-600 dark:text-blue-400 flex items-center">
-              <BitCasterLogo className="h-6 w-auto" />
+            <h1 className="flex items-center text-slate-900 dark:text-white">
+              <BitCasterLogo className="h-8 w-auto" />
             </h1>
           </button>
         </div>

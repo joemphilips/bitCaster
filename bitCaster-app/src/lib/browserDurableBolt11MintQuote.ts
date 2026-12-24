@@ -43,6 +43,7 @@ import {
   type BrowserMintQuoteRow,
   type StoredOutputData,
 } from "@/stores/proof-db";
+import { pinMintKeyset, requirePinnedMintKeyset } from "@/lib/browserMintKeysetPin";
 import { normalizeUrl } from "@/lib/url";
 import { withWalletProfileLock } from "@/lib/walletProfileLock";
 import {
@@ -139,22 +140,7 @@ export async function createBrowserDurableBolt11MintQuote(
       const mintQuote = await wallet.createMintQuote(amount);
       context.requireCapturedProfile();
       const quote = quoteFromMintResponse(mintUrl, unit, amount, mintQuote);
-      const selected = wallet.getKeyset();
-      if (
-        !selected ||
-        !/^01[0-9a-f]{64}$/.test(selected.id) ||
-        selected.unit !== unit ||
-        selected.conditional !== undefined ||
-        selected.verify() !== true
-      )
-        throw new Error("BOLT11 mint output keyset is invalid");
-      const pinned = {
-        id: selected.id,
-        unit: selected.unit,
-        fee: selected.fee,
-        expiry: selected.expiry,
-        keys: { ...selected.keys },
-      };
+      const pinned = pinMintKeyset(wallet, unit, "BOLT11 mint");
       const counters = new BrowserWalletCounterDexieStore({
         database: context.database,
         scopeId: context.scopeId,
@@ -176,18 +162,7 @@ export async function createBrowserDurableBolt11MintQuote(
           requireCapturedProfile: context.requireCapturedProfile,
           counterSource: transcript.counterSource,
         });
-        const keyset = draftWallet.getKeyset(pinned.id);
-        if (
-          keyset.id !== pinned.id ||
-          keyset.unit !== pinned.unit ||
-          keyset.fee !== pinned.fee ||
-          keyset.expiry !== pinned.expiry ||
-          keyset.conditional !== undefined ||
-          keyset.verify() !== true ||
-          JSON.stringify(Object.entries(keyset.keys).sort()) !==
-            JSON.stringify(Object.entries(pinned.keys).sort())
-        )
-          throw new Error("BOLT11 mint pinned keyset changed");
+        requirePinnedMintKeyset(draftWallet, pinned, "BOLT11 mint");
         const prepared = await prepareExactMintOperation({
           context,
           wallet: draftWallet,

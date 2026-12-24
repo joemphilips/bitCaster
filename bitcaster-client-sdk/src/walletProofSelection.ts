@@ -4,6 +4,22 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { utf8ToBytes } from '@noble/hashes/utils.js'
 import { NEW_WALLET_OPERATION_INPUT_LIMIT } from './walletOperationSize.ts'
 
+/** Preview and execute with the same selection and rounded NUT-02 fee. */
+export function selectMeltInputs(
+  wallet: {
+    selectProofsToSend(proofs: Proof[], target: Amount, includeFees: boolean): { send: Proof[] }
+    getFeesForProofs(proofs: Proof[]): Amount
+  },
+  proofs: Proof[],
+  amount: Amount,
+  reserve: Amount,
+) {
+  const { send } = wallet.selectProofsToSend(proofs, amount.add(reserve), true)
+  return send.length
+    ? { selected: send, inputFeeMsat: wallet.getFeesForProofs(send).toNumber() }
+    : null
+}
+
 type KeyChainReader = Parameters<SelectProofs>[2]
 
 interface Candidate {

@@ -335,7 +335,7 @@ export function recoveryIndexCliGapCommand(gapLimit: number): string {
 }
 
 /**
- * The seed-handoff check of one local keyset (ADR-034 "Seed handoff"): the
+ * The account-removal check of one local keyset (ADR-034 "Account removal"): the
  * longest run of unsigned counters before a later signed output. A run of at
  * least `gapLimit` hides the later outputs from a GUI restore. The warning
  * names a CLI gap that passes the run.

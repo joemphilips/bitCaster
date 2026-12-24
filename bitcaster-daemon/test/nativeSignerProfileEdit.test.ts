@@ -9,7 +9,11 @@ import { editNativeSignerProfile } from '../src/nativeSignerProfile.ts'
 import { withNativeProfileEditSession } from '../src/nativeProfileCache.ts'
 import { bootstrapFreshDaemonProfile } from '../src/profileBootstrap.ts'
 import { updateNativeConfig } from '../src/nativeConfig.ts'
-import { readSelectedDaemonSigner, replaceDaemonSigner } from '../src/secrets.ts'
+import {
+  readSelectedDaemonSigner,
+  disconnectDaemonSigner,
+  reconnectDaemonSigner,
+} from '../src/secrets.ts'
 import { acquireDaemonRunLock } from '../src/runLock.ts'
 
 const key = new Uint8Array(32).fill(1)
@@ -295,7 +299,7 @@ test('relay configuration changes after connection prevent the EVENT send', asyn
   }
 })
 
-test('A/B/A signer changes during read invalidate the captured revision', async () => {
+test('Disconnect and reconnect during read invalidate the captured revision', async () => {
   const close = await fixture()
   try {
     let changed = false
@@ -303,8 +307,8 @@ test('A/B/A signer changes during read invalidate the captured revision', async 
       beforeEose: async () => {
         if (changed) return
         changed = true
-        await replaceDaemonSigner({ expectedRevision: 0, nostrSecretKeyHex: '04'.repeat(32) })
-        await replaceDaemonSigner({ expectedRevision: 1, nostrSecretKeyHex: '01'.repeat(32) })
+        await disconnectDaemonSigner(0)
+        await reconnectDaemonSigner(1)
       },
     })
     await assert.rejects(editNativeSignerProfile({ name: 'Draft' }, io), /settings changed/)
@@ -320,8 +324,7 @@ test('ACK after identity changes retains the exact original event and fences lat
   try {
     const io = transport({
       onPublish: async (_, url) => {
-        if (url === relays[0])
-          await replaceDaemonSigner({ expectedRevision: 0, nostrSecretKeyHex: '04'.repeat(32) })
+        if (url === relays[0]) await disconnectDaemonSigner(0)
       },
     })
     const result = await editNativeSignerProfile(

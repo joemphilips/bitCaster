@@ -7,6 +7,7 @@ import { WalletOperationTooLargeError } from "@bitcaster/client-sdk/walletOperat
 
 /** Every fixed user message that wallet code can raise. */
 export type WalletUserMessageKey =
+  | "trade.feeConsentRequired"
   | "wallet.unavailable"
   | "wallet.clipboardDenied"
   | "wallet.withdrawalBalanceInsufficient"
@@ -14,6 +15,7 @@ export type WalletUserMessageKey =
   | "wallet.previousTokenPending"
   | "wallet.previousSendUnfinished"
   | "deposit.tooManyProofsAmount"
+  | "deposit.onchainWithdrawal.feeChanged"
   | "mintLimits.withdrawal.refused";
 
 /** A wallet refusal with a fixed, translated user message. */

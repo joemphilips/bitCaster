@@ -491,18 +491,9 @@ describe("fetchPublicNostrProfile", () => {
   beforeEach(async () => {
     vi.resetModules();
     metadata = {};
-    mocks.settingsState.relays = [{ url: "wss://profile.example" }];
-    const transport = await import("../browserProfileRelay");
     query = vi
-      .spyOn(transport, "queryBrowserProfileRelay")
-      .mockImplementation(async (_url, _filter, receive) => {
-        receive(
-          finalizeEvent(
-            { kind: 0, created_at: 1, tags: [], content: JSON.stringify(metadata) },
-            key,
-          ),
-        );
-      });
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => Response.json({ profiles: [{ pubkey, ...metadata }] }));
     nostrModule = await import("../nostr");
   });
   afterEach(() => query.mockRestore());
@@ -517,6 +508,7 @@ describe("fetchPublicNostrProfile", () => {
       });
       await nostrModule.fetchPublicNostrProfile(pubkey);
       expect(query).toHaveBeenCalledTimes(1);
+      expect(query.mock.calls[0][0]).toBe(`/api/v1/nostr-profiles?pubkeys=${pubkey}`);
     },
   );
   it.each([123, {}, [], null, undefined, true, "  "])(
@@ -525,16 +517,19 @@ describe("fetchPublicNostrProfile", () => {
       metadata = { displayName: malformed, name: malformed };
       expect(await nostrModule.fetchPublicNostrProfile(pubkey)).toEqual({
         pubkey,
-        displayName: pubkey.slice(0, 8),
+        displayName: "",
         avatar: "",
       });
     },
   );
+  it("leaves the fallback on network failure", async () => {
+    query.mockRejectedValueOnce(new Error("offline"));
+    expect(await nostrModule.fetchPublicNostrProfile(pubkey)).toBeNull();
+  });
   it("preserves the preferred name and avatar", async () => {
     metadata = {
-      display_name: "  <Public author>  ",
-      name: "Secondary",
-      picture: "  https://example.com/avatar.png  ",
+      name: "  <Public\u200b author>  ",
+      picture: "https://example.com/avatar.png",
     };
     expect(await nostrModule.fetchPublicNostrProfile(pubkey)).toEqual({
       pubkey,

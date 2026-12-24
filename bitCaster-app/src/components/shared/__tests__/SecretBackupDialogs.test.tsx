@@ -7,13 +7,18 @@ import i18n from "@/i18n";
 import {
   createGeneratedNostrIdentity,
   createImplicitWalletAndNostrIdentity,
+  guardStoredNostrIdentity,
   nostrLogoutNeedsBackupConfirmation,
   userConnectNsecIdentity,
 } from "@/lib/identityOps";
 import { WALLET_STORAGE_KEY } from "@/lib/persistedWalletSecrets";
 import { useSettingsStore } from "@/stores/settings";
+import { installTestLockManager } from "@/test/webLocks";
 import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { SecretBackupDialogs } from "../SecretBackupDialogs";
+
+// The app entry installs the identity guard at start.
+guardStoredNostrIdentity();
 
 // Mock only relay I/O. The identity and wallet operations stay real.
 vi.mock("@/lib/nostr", async () => {
@@ -96,6 +101,8 @@ function writeStores() {
 
 function resetStores() {
   useSettingsStore.setState({
+    signerConnectionStatus: "disconnected",
+    signerPublicKey: null,
     nostrSignerMode: "none",
     signerSource: "none",
     signerBackupState: "none",
@@ -105,6 +112,7 @@ function resetStores() {
   });
   useWalletStore.setState({
     mnemonic: "",
+    pairedPubkey: null,
     walletBackupState: "none",
     walletBackupDialogShownScopeId: null,
     // A registered default mint keeps wallet creation off the network.
@@ -113,15 +121,18 @@ function resetStores() {
   });
 }
 
+let locks: ReturnType<typeof installTestLockManager>;
+
 beforeEach(async () => {
   localStorage.clear();
+  locks = installTestLockManager();
   resetStores();
   await i18n.changeLanguage("en");
 });
 
 afterEach(() => {
   vi.useRealTimers();
-  Reflect.deleteProperty(navigator, "locks");
+  locks.restore();
   Reflect.deleteProperty(navigator, "clipboard");
 });
 
@@ -135,7 +146,12 @@ describe("SecretBackupDialogs", () => {
       });
 
       const nsec = useSettingsStore.getState().nsecSecret!;
+      expect(dialog(KEY_DIALOG)?.textContent?.includes(nsec)).toBe(false);
+      expect(screen.getByText("nsec1••••••••••••")).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "Show" }));
       expect(dialog(KEY_DIALOG)?.textContent?.includes(nsec)).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+      expect(dialog(KEY_DIALOG)?.textContent?.includes(nsec)).toBe(false);
       answer(KEY_DIALOG, action);
 
       expect(dialog(KEY_DIALOG)).toBeNull();
@@ -161,26 +177,28 @@ describe("SecretBackupDialogs", () => {
     expect(nostrLogoutNeedsBackupConfirmation(useSettingsStore.getState())).toBe(false);
   });
 
-  it("shows a created seed phrase once, and Later keeps the seed handoff gate closed", async () => {
+  it("shows a created seed phrase once", async () => {
     render(<SecretBackupDialogs />);
     await act(async () => {
       await useWalletStore.getState().ensureImplicitWallet();
     });
 
     const words = useWalletStore.getState().mnemonic.split(" ");
+    expect(screen.getByText("••••••••••••")).toBeVisible();
+    expect(screen.queryByTestId("seed-word")).toBeNull();
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+    act(() => vi.advanceTimersByTime(14_999));
     expect(screen.getAllByTestId("seed-word").map((word) => word.textContent)).toEqual(words);
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.queryAllByTestId("seed-word")).toHaveLength(0);
+    vi.useRealTimers();
     answer(SEED_DIALOG, "Later");
 
     expect(dialog(SEED_DIALOG)).toBeNull();
     expect(useWalletStore.getState().walletBackupState).toBe("needs_backup");
     await reload();
     expect(dialog(SEED_DIALOG)).toBeNull();
-
-    // The handoff refuses to replace a seed without a confirmed backup.
-    Object.defineProperty(navigator, "locks", { configurable: true, value: { request: vi.fn() } });
-    const result = await useWalletStore.getState().recoverFromMnemonic(RESTORED_WORDS);
-    expect(result).toEqual({ valid: false, error: i18n.t("wallet.replaceBlockedSeedBackup") });
-    expect(useWalletStore.getState().mnemonic.split(" ")).toEqual(words);
   });
 
   it("confirms the wallet backup when the user saved the created seed phrase", async () => {
@@ -206,6 +224,24 @@ describe("SecretBackupDialogs", () => {
     answer(SEED_DIALOG, "Later");
 
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("offers a masked copy of the existing phrase after 後で", async () => {
+    await i18n.changeLanguage("ja");
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    useWalletStore.setState({ mnemonic: RESTORED_WORDS.join(" "), walletBackupState: "confirmed" });
+    await createGeneratedNostrIdentity();
+    render(<SecretBackupDialogs />);
+    fireEvent.click(screen.getByRole("button", { name: "後で" }));
+    fireEvent.click(screen.getByRole("button", { name: "シードフレーズをコピー" }));
+    expect(await screen.findByRole("button", { name: "コピー済み" })).toBeVisible();
+    expect(writeText).toHaveBeenCalledWith(RESTORED_WORDS.join(" "));
+    expect(screen.queryByTestId("seed-word")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "表示" }));
+    expect(screen.getAllByTestId("seed-word")).toHaveLength(12);
+    fireEvent.click(screen.getByRole("button", { name: "非表示" }));
+    expect(screen.queryByTestId("seed-word")).toBeNull();
   });
 
   it("shows a dialog again after a reload that came before any answer", async () => {
@@ -256,6 +292,9 @@ describe("SecretBackupDialogs", () => {
 
       expect(writeText).toHaveBeenCalledWith(useSettingsStore.getState().nsecSecret);
       expect(screen.getByRole("button", { name: label })).toBeDefined();
+      expect(screen.queryByTestId("generated-nsec-value")).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      expect(screen.getByRole("button", { name: "Copy nsec" })).toBeVisible();
     },
   );
 });
@@ -296,9 +335,11 @@ describe("state that a build before the backup dialog stored", () => {
 
     expect(localStorage.getItem("bitcaster-settings")).toBe(settings);
     expect(localStorage.getItem(WALLET_STORAGE_KEY)).toBe(wallet);
-    expect(dialog(KEY_DIALOG)?.textContent?.includes(SETTINGS.nsecSecret)).toBe(true);
+    expect(dialog(KEY_DIALOG)?.textContent?.includes(SETTINGS.nsecSecret)).toBe(false);
     expect(dialog(SEED_DIALOG)).toBeNull();
     answer(KEY_DIALOG, "Later");
+    expect(screen.queryByTestId("seed-word")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
     expect(screen.getAllByTestId("seed-word").map((word) => word.textContent)).toEqual(
       RESTORED_WORDS,
     );
@@ -330,12 +371,6 @@ describe("state that a build before the backup dialog stored", () => {
       useWalletStore.setState({ walletBackupState: "needs_backup" });
     });
     expect(screen.queryByRole("dialog")).toBeNull();
-
-    // A key that this build creates gets its dialog.
-    await act(async () => {
-      await createGeneratedNostrIdentity();
-    });
-    expect(dialog(KEY_DIALOG)).not.toBeNull();
   });
 
   it.each(["not a seed phrase", Array(12).fill("abandon").join(" "), 42])(

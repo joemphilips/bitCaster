@@ -10,6 +10,7 @@ import {
   MINT_AMOUNT_OUTSIDE_LIMIT_ERROR_CODE,
   mintPaymentMaximumMsat,
   parseMintPaymentLimits,
+  parseOnchainDepositConfirmations,
   type MintPaymentSelection,
 } from '../src/mintPaymentLimits.ts'
 import { readPublicMintInfo } from '../src/mintMetadata.ts'
@@ -291,6 +292,61 @@ test('English rejection text states the limit and the next action', () => {
     describeMintPaymentAmountRejection('withdrawal', { kind: 'refused' }),
     'This mint does not accept this withdrawal amount.',
   )
+  assert.equal(
+    describeMintPaymentAmountRejection('deposit', { kind: 'not-accepted' }, 'onchain'),
+    'This mint does not accept on-chain deposits.',
+  )
+  assert.equal(
+    describeMintPaymentAmountRejection('withdrawal', { kind: 'not-accepted' }, 'onchain'),
+    'This mint does not accept on-chain withdrawals.',
+  )
+})
+
+/** The NUT-04 on-chain entry of the release 9 mint (ADR-055): msat route, limits in msat. */
+function onchainInfo(options: unknown = { confirmations: 3 }): Record<string, unknown> {
+  return infoWithDeposit([
+    { method: 'bolt11', unit: 'msat', min_amount: 1_000, max_amount: 200_000_000 },
+    {
+      method: 'onchain',
+      unit: 'msat',
+      min_amount: 20_000_000,
+      max_amount: 5_000_000_000,
+      options,
+    },
+  ])
+}
+
+const ONCHAIN_DEPOSIT_MSAT: MintPaymentSelection = {
+  direction: 'deposit',
+  method: 'onchain',
+  unit: 'msat',
+}
+
+test('on-chain deposit limits come from the onchain entry, not from bolt11', () => {
+  const limits = parseMintPaymentLimits(onchainInfo(), ONCHAIN_DEPOSIT_MSAT)
+  assert.deepEqual(limits, { state: 'enabled', minSat: 20_000, maxSat: 5_000_000 })
+  assert.equal(checkMintPaymentAmount(limits, 19_999_999).kind, 'below-minimum')
+  assert.equal(checkMintPaymentAmount(limits, 5_000_000_000).kind, 'within-limits')
+  assert.deepEqual(parseMintPaymentLimits(productionInfo(), ONCHAIN_DEPOSIT_MSAT), {
+    state: 'unsupported',
+  })
+})
+
+test('the on-chain confirmation count comes from the NUT-04 onchain options', () => {
+  assert.equal(parseOnchainDepositConfirmations(onchainInfo(), 'msat'), 3)
+  assert.equal(parseOnchainDepositConfirmations(onchainInfo({}), 'msat'), null)
+  assert.equal(parseOnchainDepositConfirmations(onchainInfo(null), 'msat'), null)
+  const withoutOptions = infoWithDeposit([
+    { method: 'onchain', unit: 'msat', min_amount: 20_000_000, max_amount: 5_000_000_000 },
+  ])
+  assert.equal(parseOnchainDepositConfirmations(withoutOptions, 'msat'), null)
+  assert.equal(parseOnchainDepositConfirmations(productionInfo(), 'msat'), null)
+  for (const confirmations of [0, -1, 1.5, '3']) {
+    assert.throws(
+      () => parseOnchainDepositConfirmations(onchainInfo({ confirmations }), 'msat'),
+      /confirmations is not a positive integer/,
+    )
+  }
 })
 
 test('BOLT11 invoice amounts are read from the human-readable part', () => {

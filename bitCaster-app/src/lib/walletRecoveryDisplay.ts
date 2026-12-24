@@ -12,9 +12,6 @@ import {
  * SDK rule decides when an empty holdings list is final.
  */
 
-/** The Settings section that holds "Replace Wallet", which takes a seed phrase. */
-export const SEED_RESTORE_SETTINGS_HREF = "/settings?category=cashu";
-
 /** The text group of a pending recovery. */
 export type WalletRecoveryPendingText = "recovering" | "waitingForMint" | "resumesAt";
 
@@ -24,8 +21,6 @@ export type WalletRecoveryAction =
   | "retry"
   /** Reload the page. */
   | "reload"
-  /** Reload the page, or replace the wallet with its seed phrase in Settings. */
-  | "reload-or-restore"
   /** Show nothing: the visitor has no wallet, and the page shows its wallet setup. */
   | "none";
 
@@ -106,7 +101,7 @@ function unavailableAction(
     case "read-failed":
       return "reload";
     case "profile-unavailable":
-      return profileExpected ? "reload-or-restore" : "none";
+      return profileExpected ? "reload" : "none";
     default:
       throw new Error(`unknown wallet recovery unavailable reason: ${JSON.stringify(reason)}`);
   }

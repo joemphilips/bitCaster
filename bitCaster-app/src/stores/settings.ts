@@ -1,4 +1,4 @@
-import { create } from "zustand";
+import { create, type StateCreator } from "zustand";
 import { persist } from "zustand/middleware";
 import type {
   SettingsCategory,
@@ -17,6 +17,22 @@ import { defaultRelayConfigs, normalizeRelayConfigs } from "@/lib/relayDefaults"
 import { RETIRED_PUBLIC_NOSTR_RELAYS } from "@bitcaster/client-sdk/nostrRelays";
 
 const DEFAULT_RELAYS: RelayConfig[] = defaultRelayConfigs();
+const SETTINGS_KEY = "bitcaster-settings";
+
+// Zustand persists the whole store synchronously, even for unrelated changes.
+// Only the preference setter may replace another tab's choice.
+let tradeNotesWrite: boolean | undefined;
+
+export function storedTradeNotesEnabled(): boolean {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "null");
+    const enabled = saved?.state?.tradeNotesEnabled;
+    return enabled === undefined || enabled === true;
+  } catch {
+    // Do not sign a public note when the preference cannot be read.
+    return false;
+  }
+}
 
 export interface NostrIdentityState {
   nostrSignerMode: NostrSignerMode;
@@ -60,6 +76,7 @@ interface SettingsStoreState {
    * profiles the user opens. The default is on; the user can turn it off.
    */
   profileIndexerEnabled: boolean;
+  tradeNotesEnabled: boolean;
 
   /**
    * The user closed the restore notice of a new empty wallet. The value
@@ -91,13 +108,11 @@ interface SettingsStoreState {
   setSignerConnectionStatus: (status: "disconnected" | "connecting" | "connected") => void;
   commitNostrIdentity: (identity: NostrIdentityState, publicKey: string | null) => void;
   confirmNostrIdentity: (publicKey: string) => void;
-  setSignerMode: (mode: NostrSignerMode) => void;
-  setSignerSource: (source: NostrSignerSource) => void;
   setSignerBackupState: (state: SecretBackupState) => void;
   setProfile: (profile: NostrProfile | null, status: NostrProfileFetchStatus) => void;
-  setNsecSecret: (nsec: string | null) => void;
   setLikedMarketCloseNotifications: (enabled: boolean) => void;
   setProfileIndexerEnabled: (enabled: boolean) => void;
+  setTradeNotesEnabled: (enabled: boolean) => void;
   dismissWalletRestoreNotice: () => void;
   recordSignerBackupDialogShown: (publicKey: string) => void;
   addRelay: (url: string) => void;
@@ -122,7 +137,22 @@ export function applyTheme(theme: ThemeOption) {
   }
 }
 
-export const useSettingsStore = create<SettingsStoreState>()(
+function createSettingsStore<P>(
+  initialize: StateCreator<SettingsStoreState, [], [["zustand/persist", P]]>,
+) {
+  // Wallet hydration can invalidate a signer while this tab holds the writer lock
+  // and still has stale settings. Use Zustand's setter before persist wraps it.
+  let clearSignerSession!: () => void;
+  const withSession: typeof initialize = (set, get, api) => {
+    clearSignerSession = () =>
+      set({ signerConnectionStatus: "disconnected", signerPublicKey: null, nostrProfile: null });
+    return initialize(set, get, api);
+  };
+  const useSettingsStore = create<SettingsStoreState>()(withSession);
+  return { useSettingsStore, clearSignerSession };
+}
+
+export const { useSettingsStore, clearSignerSession } = createSettingsStore(
   persist(
     (set) => ({
       activeCategory: "general" as SettingsCategory,
@@ -138,6 +168,7 @@ export const useSettingsStore = create<SettingsStoreState>()(
       nsecSecret: null,
       likedMarketCloseNotifications: false,
       profileIndexerEnabled: true,
+      tradeNotesEnabled: true,
       walletRestoreNoticeDismissed: false,
       signerBackupDialogShownPubkey: null,
 
@@ -172,40 +203,23 @@ export const useSettingsStore = create<SettingsStoreState>()(
           nostrProfile: null,
           nostrProfileFetchStatus: "idle",
         }),
-      setSignerMode: (mode) =>
-        set((s) => ({
-          nostrSignerMode: mode,
-          signerSource:
-            mode === "none"
-              ? "none"
-              : mode === "nip07"
-                ? "nip07"
-                : s.signerSource === "implicit-generated"
-                  ? "implicit-generated"
-                  : "user-nsec",
-          signerBackupState:
-            mode === "none"
-              ? "none"
-              : mode === "nip07"
-                ? "confirmed"
-                : s.signerSource === "implicit-generated"
-                  ? s.signerBackupState
-                  : "confirmed",
-          // Any mode other than 'nsec' must not carry a stray secret in
-          // localStorage — switching to NIP-07 or disconnecting should wipe it.
-          nsecSecret: mode === "nsec" ? s.nsecSecret : null,
-        })),
-      setSignerSource: (source) => set({ signerSource: source }),
       setSignerBackupState: (state) => set({ signerBackupState: state }),
       setProfile: (profile, status) =>
         set({
           nostrProfile: profile ? { ...profile, nip05verified: false } : null,
           nostrProfileFetchStatus: status,
         }),
-      setNsecSecret: (nsec) => set({ nsecSecret: nsec }),
       setLikedMarketCloseNotifications: (enabled) =>
         set({ likedMarketCloseNotifications: enabled }),
       setProfileIndexerEnabled: (enabled) => set({ profileIndexerEnabled: enabled }),
+      setTradeNotesEnabled: (tradeNotesEnabled) => {
+        tradeNotesWrite = tradeNotesEnabled;
+        try {
+          set({ tradeNotesEnabled });
+        } finally {
+          tradeNotesWrite = undefined;
+        }
+      },
       dismissWalletRestoreNotice: () => set({ walletRestoreNoticeDismissed: true }),
       recordSignerBackupDialogShown: (publicKey) =>
         set({ signerBackupDialogShownPubkey: publicKey }),
@@ -222,7 +236,7 @@ export const useSettingsStore = create<SettingsStoreState>()(
       removeRelay: (url) => set((s) => ({ relays: s.relays.filter((r) => r.url !== url) })),
     }),
     {
-      name: "bitcaster-settings",
+      name: SETTINGS_KEY,
       // A build before the backup dialog stores no dialog flag. A confirmed key
       // gets no dialog; another key gets it once at this load. Keep the storage
       // version: a rollback to that build must still read this state.
@@ -251,6 +265,7 @@ export const useSettingsStore = create<SettingsStoreState>()(
         nsecSecret: state.nsecSecret,
         likedMarketCloseNotifications: state.likedMarketCloseNotifications,
         profileIndexerEnabled: state.profileIndexerEnabled,
+        tradeNotesEnabled: tradeNotesWrite ?? storedTradeNotesEnabled(),
         walletRestoreNoticeDismissed: state.walletRestoreNoticeDismissed,
         signerBackupDialogShownPubkey: state.signerBackupDialogShownPubkey,
       }),

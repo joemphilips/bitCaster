@@ -15,6 +15,7 @@ interface HelpTipProps {
   /** The short explanation. Keep it to plain text; the explanation is a tooltip. */
   content: ReactNode;
   testId?: string;
+  alwaysBelow?: boolean;
 }
 
 // Focus opens the explanation only when the user moves focus with Tab. A
@@ -54,7 +55,7 @@ const VIEWPORT_MARGIN_PX = 8;
  * scrolling panel does not clip it. It stays inside the button's DOM subtree, so it also shows above a modal
  * dialog in the browser top layer.
  */
-export function HelpTip({ label, content, testId }: HelpTipProps) {
+export function HelpTip({ label, content, testId, alwaysBelow }: HelpTipProps) {
   const tipId = useId();
   const wrapperRef = useRef<HTMLSpanElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -80,8 +81,9 @@ export function HelpTip({ label, content, testId }: HelpTipProps) {
   const place = useCallback(() => {
     const button = buttonRef.current;
     if (button === null) return;
-    setPosition(tipPosition(button.getBoundingClientRect(), window.innerWidth, window.innerHeight));
-  }, []);
+    const rect = button.getBoundingClientRect();
+    setPosition(tipPosition(rect, window.innerWidth, window.innerHeight, alwaysBelow));
+  }, [alwaysBelow]);
 
   useLayoutEffect(() => {
     if (open) place();
@@ -180,6 +182,7 @@ export function tipPosition(
   trigger: Pick<DOMRect, "left" | "top" | "bottom" | "width">,
   viewportWidth: number,
   viewportHeight: number,
+  alwaysBelow = false,
 ): CSSProperties {
   const width = Math.max(0, Math.min(TIP_WIDTH_PX, viewportWidth - 2 * VIEWPORT_MARGIN_PX));
   const centered = trigger.left + trigger.width / 2 - width / 2;
@@ -188,7 +191,7 @@ export function tipPosition(
     Math.max(VIEWPORT_MARGIN_PX, viewportWidth - VIEWPORT_MARGIN_PX - width),
   );
   // No gap: the button's hit area already extends past its visible "?".
-  return trigger.top > viewportHeight / 2
+  return !alwaysBelow && trigger.top > viewportHeight / 2
     ? { left, width, bottom: viewportHeight - trigger.top }
     : { left, width, top: trigger.bottom };
 }

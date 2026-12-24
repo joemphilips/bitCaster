@@ -767,7 +767,7 @@ describe("the wallet recovery status row", () => {
     expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   });
 
-  it("offers Reload and Replace Wallet in Settings without an active wallet profile", () => {
+  it("offers Reload without an active wallet profile", () => {
     restore.status = NO_PROFILE;
 
     render(<Portfolio {...portfolioProps()} />);
@@ -775,10 +775,6 @@ describe("the wallet recovery status row", () => {
     const alert = within(statusRow()).getByRole("alert");
     expect(alert).toHaveTextContent("The wallet is not open.");
     expect(within(alert).getByRole("button", { name: "Reload" })).toBeInTheDocument();
-    expect(within(alert).getByRole("link", { name: "Replace Wallet" })).toHaveAttribute(
-      "href",
-      "/settings?category=cashu",
-    );
   });
 
   it("does not repeat a local read failure in the monitoring notice", () => {
