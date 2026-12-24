@@ -238,7 +238,8 @@ const creatorPubkey = "0123456789abcdef0123456789abcdef0123456789abcdef012345678
 
 describe("mapCatalogueEntryToMarket", () => {
   it("maps a 2-outcome YES/NO entry to a yesno market", () => {
-    const market = mapCatalogueEntryToMarket(yesNoEntry);
+    const market = mapCatalogueEntryToMarket({ ...yesNoEntry, creatorPubkey });
+    expect(market.creatorPubkey).toBe(creatorPubkey);
 
     expect(market.id).toBe("abc123");
     expect(market.title).toBe("Will BTC hit 100K?");
@@ -644,6 +645,16 @@ describe("getMarkets (engine catalogue proxy wiring)", () => {
     await getMarkets({ creatorPubkey: "ab".repeat(32), state: "All" });
     expect(lastCallUrl()).toContain(`creator_pubkey=${"ab".repeat(32)}`);
     expect(lastCallUrl()).toContain("state=All");
+  });
+
+  it("requests only the oracle's markets and rejects unrelated results from older servers", async () => {
+    const oraclePubkey = "cd".repeat(32);
+    const result = await getMarkets({ oraclePubkey, state: "All" });
+    expect(lastCallUrl()).toContain(`oracle_pubkey=${oraclePubkey}`);
+    expect(lastCallUrl()).not.toContain("creator_pubkey");
+    expect(result.markets).toHaveLength(0);
+    fetchMock.mockResolvedValueOnce(makeResponse({ ...yesNoEntry, oraclePubkey }));
+    expect((await getMarkets({ oraclePubkey })).markets).toHaveLength(1);
   });
 
   it("forwards normalized search text as ?search=", async () => {

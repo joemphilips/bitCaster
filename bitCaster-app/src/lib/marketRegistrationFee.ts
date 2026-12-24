@@ -1,5 +1,5 @@
 import type { ProofState } from "@cashu/cashu-ts";
-import { amountToNumber } from "@bitcaster/client-sdk/proofSelection";
+import { sumProofs } from "@bitcaster/client-sdk/proofSelection";
 import {
   registrationFeeForPolicy,
   requiredMarketCreationOutcomeCollections,
@@ -13,10 +13,12 @@ import { hydrateDurableWalletProof } from "@bitcaster/client-sdk/durableWalletOp
 import type { DurableWalletProofDerivationLocator } from "@bitcaster/client-sdk/durableWalletProofDerivationLocator";
 import type { DurableOutgoingCashuTransfer } from "@bitcaster/client-sdk/durableOutgoingCashuTransfer";
 import {
+  CTF_COLLATERAL_UNIT,
   defaultCollateralUnit,
   formatMarketSubunits,
   parseCashuProofUnit,
   type CashuProofUnit,
+  type CtfCollateralUnit,
 } from "@bitcaster/client-sdk/marketUnits";
 import {
   classifyBrowserDurableOutgoingBearerTransfer,
@@ -119,22 +121,22 @@ export async function prepareConditionRegistrationFee(input: {
     );
   }
 
-  const feeUnit = requireCashuProofUnit(registrationFeeUnit(input.request));
-  const transferId = await deriveConditionRegistrationFeeOperationRef(
+  const feeUnit = registrationFeeProofUnit(input.request);
+  const operationRef = await deriveConditionRegistrationFeeOperationRef(
     input.request,
     input.requiredFeeSubunits,
   );
-  if (input.operationRef !== undefined && input.operationRef !== transferId)
+  if (input.operationRef !== undefined && input.operationRef !== operationRef)
     throw new Error("Condition registration fee operation conflicts with the retained creation.");
   const context = captureBrowserMintPersistenceContext();
-  const terminal = await readBrowserDurableOutgoingCashuTransfer({
-    transferId,
+  const { transferId, transfer: terminal } = await currentRegistrationFeeTransfer(
+    operationRef,
     context,
-  });
+  );
   if (terminal?.deliveryState === "bearer-spent") {
     assertTerminalRegistrationFeeTransfer({
       transfer: terminal,
-      transferId,
+      transferId: operationRef,
       mintUrl: input.mintUrl,
       unit: feeUnit,
       amount: input.requiredFeeSubunits,
@@ -204,6 +206,9 @@ export async function prepareConditionRegistrationFee(input: {
     context,
   });
   context.requireCapturedProfile();
+  // ADR-036: the mint refused the fee transfer, and its inputs are free again. A retry pays with
+  // the next transfer of this creation.
+  if (transfer.deliveryState === "refused") throw new Error(i18n.t("wallet.usedInAnotherBrowser"));
   return { kind: "prepared", transfer, wallet, context };
 }
 
@@ -226,7 +231,7 @@ export async function deliverPreparedConditionRegistrationFee(
           input.requiredFeeSubunits,
         ),
         mintUrl: input.mintUrl,
-        unit: requireCashuProofUnit(registrationFeeUnit(input.request)),
+        unit: registrationFeeProofUnit(input.request),
         amount: input.requiredFeeSubunits,
       });
       prepared.context.requireCapturedProfile();
@@ -239,7 +244,7 @@ export async function deliverPreparedConditionRegistrationFee(
           input.requiredFeeSubunits,
         ),
         mintUrl: input.mintUrl,
-        unit: requireCashuProofUnit(registrationFeeUnit(input.request)),
+        unit: registrationFeeProofUnit(input.request),
         amount: input.requiredFeeSubunits,
       });
       prepared.context.requireCapturedProfile();
@@ -266,13 +271,10 @@ export async function confirmConditionRegistrationFee(input: {
   if (expected !== input.operationRef)
     throw new Error("Condition registration fee operation conflicts with the retained creation.");
   const context = captureBrowserMintPersistenceContext();
-  const transfer = await readBrowserDurableOutgoingCashuTransfer({
-    transferId: expected,
-    context,
-  });
+  const { transfer } = await currentRegistrationFeeTransfer(expected, context);
   context.requireCapturedProfile();
   if (transfer === null) return;
-  const unit = requireCashuProofUnit(registrationFeeUnit(input.request));
+  const unit = registrationFeeProofUnit(input.request);
   assertTerminalRegistrationFeeTransfer({
     transfer,
     transferId: expected,
@@ -294,8 +296,10 @@ function assertTerminalRegistrationFeeTransfer(input: {
   readonly unit: CashuProofUnit;
   readonly amount: number;
 }): void {
+  const attempt = input.transfer.transferId.slice(input.transferId.length);
   if (
-    input.transfer.transferId !== input.transferId ||
+    !input.transfer.transferId.startsWith(input.transferId) ||
+    !(attempt === "" || /^:attempt-[1-9][0-9]*$/.test(attempt)) ||
     input.transfer.mintUrl !== input.mintUrl ||
     input.transfer.unit !== input.unit ||
     input.transfer.requestedAmount !== String(input.amount) ||
@@ -439,10 +443,6 @@ function insufficientRegistrationFeeError(requiredAmount: number, unit: CashuPro
   );
 }
 
-function sumProofs(proofs: readonly StoredProof[]): number {
-  return proofs.reduce((total, proof) => total + amountToNumber(proof.amount), 0);
-}
-
 function normalizeProofStates(states: readonly ProofState[]) {
   return states.map(({ Y, state }) => ({
     Y,
@@ -453,6 +453,14 @@ function normalizeProofStates(states: readonly ProofState[]) {
 function requireCashuProofUnit(value: string | null | undefined): CashuProofUnit {
   const unit = parseCashuProofUnit(value);
   if (!unit) throw new Error(`Unsupported Cashu proof unit '${value ?? ""}'`);
+  return unit;
+}
+
+/** The bearer reclaim accepts only msat. A fee token in another unit could not be reclaimed. */
+function registrationFeeProofUnit(request: ConditionRegistrationRequest): CtfCollateralUnit {
+  const unit = registrationFeeUnit(request);
+  if (unit !== CTF_COLLATERAL_UNIT)
+    throw new Error(`Condition registration fee unit '${unit}' is not msat.`);
   return unit;
 }
 
@@ -469,6 +477,21 @@ export async function deriveConditionRegistrationFeeOperationRef(
   );
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return `ctf-condition-registration:${bytesToHex(new Uint8Array(digest))}`;
+}
+
+/**
+ * The first fee transfer of a creation that the mint did not refuse, or the next transfer id.
+ * A refused transfer holds no token (ADR-036), so a retry needs a new transfer.
+ */
+async function currentRegistrationFeeTransfer(
+  operationRef: string,
+  context: RegistrationFeeContext,
+): Promise<{ transferId: string; transfer: DurableOutgoingCashuTransfer | null }> {
+  for (let attempt = 0; ; attempt += 1) {
+    const transferId = attempt === 0 ? operationRef : `${operationRef}:attempt-${attempt}`;
+    const transfer = await readBrowserDurableOutgoingCashuTransfer({ transferId, context });
+    if (transfer?.deliveryState !== "refused") return { transferId, transfer };
+  }
 }
 
 function stableRegistrationRequest(

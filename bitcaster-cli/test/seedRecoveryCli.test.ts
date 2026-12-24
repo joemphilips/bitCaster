@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { chmod, mkdtemp, open, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, open, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import { seedRecoveryMnemonicBytes } from '@bitcaster-market/client-sdk/seedRecoveryMnemonic'
-import { bootstrapFreshDaemonProfile } from '../../bitcaster-daemon/src/profileBootstrap.ts'
+import {
+  bootstrapFreshDaemonProfile,
+  readBootstrappedProfileSecrets,
+} from '../../bitcaster-daemon/src/profileBootstrap.ts'
 import test from 'node:test'
+import { nsecEncode } from 'nostr-tools/nip19'
+import { encrypt } from 'nostr-tools/nip49'
 
 test('recover-seed accepts only acknowledged owner-private seed-file input', async () => {
   const home = await mkdtemp(join(tmpdir(), 'bitcaster-cli-recovery-'))
@@ -416,6 +421,28 @@ test('real CLI forwards condition and gap to the daemon capability-gated transpo
   }
 })
 
+test('failed daemon init preserves one JSON object and sends other output to stderr', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'cli-daemon-report-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const report = { ok: true, code: 'init-refused', error: 'Init failed.', info: 7 }
+  for (const text of [JSON.stringify(report), 'unfinished {', '[]', '{}\n{}']) {
+    const mock = `if (process.argv[1].endsWith('main.js')) {
+      await new Promise(resolve => process.stdout.write(${JSON.stringify(text)}, resolve))
+      process.exit(1)
+    }`
+    const result = await runCli(home, ['daemon', 'init'], {
+      NODE_OPTIONS: '--import=data:text/javascript,' + encodeURIComponent(mock),
+    })
+    assert.equal(result.code, 1)
+    if (text === JSON.stringify(report))
+      assert.deepEqual(JSON.parse(result.stdout), { ...report, ok: false })
+    else {
+      assert.equal(JSON.parse(result.stdout).code, 'cli-error')
+      assert.ok(result.stderr.includes(text))
+    }
+  }
+})
+
 test('real CLI all-conditions recovery reports a failed market and exits nonzero', async () => {
   const root = await mkdtemp(join(tmpdir(), 'bitcaster-cli-all-conditions-'))
   const conditionId = 'cd'.repeat(32)
@@ -467,7 +494,9 @@ test('real CLI all-conditions recovery reports a failed market and exits nonzero
       root,
     )
     assert.notEqual(result.code, 0, result.stderr)
-    assert.match(result.stdout, /"failed":\s*1/, result.stderr)
+    const report = JSON.parse(result.stdout)
+    assert.deepEqual([report.ok, report.code, report.failed], [false, 'cli-error', 1])
+    assert.ok(report.error)
     assert.match(result.stdout, /"stage":\s*"listing"/)
     assert.doesNotMatch(result.stdout + result.stderr, /0707070707070707/)
   } finally {
@@ -491,6 +520,136 @@ async function recoveryCli(home: string, seedPath: string, dryRun = true) {
     '--acknowledge-seed-disclosure',
   ])
 }
+
+test('daemon init imports Nostr key files without printing secrets', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'cli-key-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const seed = join(root, 'seed')
+  const key = join(root, 'key')
+  const password = join(root, 'password')
+  await writeFile(seed, 'ab'.repeat(64), { mode: 0o600 })
+  const hex = '11'.repeat(32)
+  const bytes = Buffer.from(hex, 'hex')
+  const nsec = nsecEncode(bytes)
+  const right = ' test passphrase '
+  const encrypted = encrypt(bytes, right, 1)
+  const invalid = 'Private Nostr key is invalid or could not be decrypted.'
+  const pairing = '--nostr-secret-key-passphrase-file'
+  let profile = 0
+  for (const [input, pass, error] of [
+    [hex, '', ''],
+    [nsec, '', ''],
+    [encrypted, right, ''],
+    [encrypted, '', pairing],
+    [nsec, right, pairing],
+    [hex, right, pairing],
+    [encrypted, 'wrong passphrase', invalid],
+    ['nsec1invalidkey', '', invalid],
+  ] as const) {
+    const home = join(root, `profile-${++profile}`)
+    await writeFile(key, input + '\n', { mode: 0o600 })
+    const args = ['daemon', 'init', '--wallet-seed-hex-file', seed, '--nostr-secret-key-file', key]
+    if (pass) {
+      await writeFile(password, pass + '\r\n', { mode: 0o600 })
+      args.push(pairing, password)
+    }
+    const result = await runCli(home, args, {}, root)
+    for (const secret of [input, hex, nsec, pass.trim()].filter(Boolean))
+      assert.ok(!(result.stdout + result.stderr).includes(secret))
+    assert.equal(result.code === 0, !error)
+    if (error) {
+      assert.equal(JSON.parse(result.stdout).error, 'Command failed.')
+      assert.ok(result.stderr.includes(error))
+      assert.ok(!existsSync(home))
+    } else {
+      assert.ok((await readBootstrappedProfileSecrets(home)).nostrSecretKeyHex === hex)
+    }
+  }
+})
+
+test('daemon init restores a wallet seed from a recovery phrase file', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'bitcaster-cli-phrase-init-'))
+  try {
+    const home = join(root, 'profile')
+    const phrasePath = join(root, 'phrase.txt')
+    const nostrPath = join(root, 'nostr.hex')
+    // A published BIP-39 vector, never a real phrase.
+    await writeFile(phrasePath, `${'abandon '.repeat(11)}about\n`, { mode: 0o600 })
+    await writeFile(nostrPath, '01'.padStart(64, '0'), { mode: 0o600 })
+    const args = ['--recovery-phrase-file', phrasePath, '--nostr-secret-key-file', nostrPath]
+    const result = await runCli(home, ['daemon', 'init', ...args], {}, root)
+    assert.equal(result.code, 0, result.stderr)
+    assert.match(result.stdout, /wallet recover-seed --recovery-phrase-file <path>/)
+    const secrets = await readBootstrappedProfileSecrets(home)
+    assert.equal(
+      secrets.walletSeedHex,
+      '5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4',
+    )
+    assert.equal(secrets.nostrSecretKeyHex, '01'.padStart(64, '0'))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('daemon init writes a new recovery phrase file and never prints the phrase', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'bitcaster-cli-new-phrase-'))
+  try {
+    const home = join(root, 'profile')
+    const path = join(root, 'phrase.txt')
+    const result = await runCli(
+      home,
+      ['daemon', 'init', '--new-recovery-phrase-file', path],
+      {},
+      root,
+    )
+    assert.equal(result.code, 0, result.stderr)
+    const phrase = (await readFile(path, 'utf8')).trim()
+    assert.ok(result.stdout.includes(`Recovery phrase file: ${path}\n`))
+    assert.match(result.stdout, /Write the recovery phrase on paper\. Then delete the file\./)
+    assert.ok(!`${result.stdout}${result.stderr}`.includes(phrase), 'the output holds no phrase')
+    assert.equal(
+      (await readBootstrappedProfileSecrets(home)).walletSeedHex,
+      Buffer.from(seedRecoveryMnemonicBytes(phrase)).toString('hex'),
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('daemon init refuses repeated or two seed sources and --dry-run before it creates a phrase file', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'bitcaster-cli-phrase-usage-'))
+  try {
+    const home = join(root, 'profile')
+    const path = join(root, 'phrase.txt')
+    const seed = ['--wallet-seed-hex-file', join(root, 'seed.hex')]
+    const restore = ['--recovery-phrase-file', join(root, 'old.txt')]
+    const create = ['--new-recovery-phrase-file', path]
+    for (const sources of [
+      [...seed, ...restore],
+      [...seed, ...create],
+      [...restore, ...create],
+    ]) {
+      const result = await runCli(home, ['daemon', 'init', ...sources], {}, root)
+      assert.equal(result.code, 2)
+      assert.match(result.stdout, /cannot be used with option/)
+    }
+    for (const sources of [
+      [...restore, ...restore],
+      [...create, ...create],
+    ]) {
+      const result = await runCli(home, ['daemon', 'init', ...sources], {}, root)
+      assert.equal(result.code, 2)
+      assert.match(result.stdout, /Give this option only once/)
+    }
+    const dryRun = await runCli(home, ['--dry-run', 'daemon', 'init', ...create], {}, root)
+    assert.equal(dryRun.code, 2)
+    assert.match(dryRun.stderr, /daemon init refuses --dry-run/)
+    await assert.rejects(stat(path), { code: 'ENOENT' })
+    await assert.rejects(stat(home), { code: 'ENOENT' })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 async function runCli(
   home: string,

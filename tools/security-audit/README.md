@@ -123,7 +123,6 @@ before publication. These tests do not scan the project's history. The passkey
 vault regression copies one reviewed blob from that history, so it needs a full
 clone.
 
-
 ## Exact historical finding dispositions
 
 The default scan has no dispositions. A workflow can pass one explicit
@@ -250,3 +249,36 @@ The source locations are the constants `PASSKEY_PRF_DOMAIN`
 (`bitcaster/passkey/v3`). The scanner matches `KEY` in the constant name. The
 values are protocol strings, not credentials. A later change of
 `passkeyVault.ts` makes a new blob, and the check reports the constant again.
+
+### Release 10 fixture dispositions
+
+The release 10 pull request secret-check run `50107027821` found six
+candidates. All use the rule `generic-api-key`. They are three locations in
+blob `5641a7460d15f4eb3a356194ef1ee57e3e7c24d8` of
+`bitcaster-daemon/test/init.test.ts`. The scan reports each location in
+two commits: `66c86f6a` ("Create or restore a CLI wallet from a BIP-39
+recovery phrase (U16)") and the pull request merge.
+
+| Line | Columns | Value                         |
+| ---- | ------- | ----------------------------- |
+| 45   | 8-96    | `NUT13_V2_KEYSET_ID`          |
+| 48   | 6-79    | `secret` of the first output  |
+| 52   | 6-79    | `secret` of the second output |
+
+The test checks the wallet secrets that a Cashu wallet derives from the
+example phrase of NUT-13. The NUT-13 test vectors (`tests/13-tests.md` of
+the NUTs repository) publish this phrase, the keyset ID and both secrets. The
+review compared each value with that file and found them equal. They are
+public test vectors, not live wallet secrets.
+
+Run `51018316436` found five more candidates with the same rule:
+
+- Commit `979a0bb8` added one line to `bitcaster-daemon/test/init.test.ts`
+  (blob `62cfc9485e4a1a07f690be27d98bccf10480f70f`). The three values moved
+  to lines 46, 49 and 53. The review compared each line with the reviewed blob
+  and found them equal.
+- Line 17 of `bitCaster-app/src/lib/__tests__/browserAccountState.test.ts`
+  (blob `9018bcc91821adce4ed9cca392128d7830c1d8d3`) is `otherKey`. The
+  review derived the public key of the test private key 2 and found it equal.
+  It is a public value. The scan reports it in commit `ce2548b2` and in the
+  pull request merge.

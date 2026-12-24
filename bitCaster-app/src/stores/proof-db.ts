@@ -1,6 +1,7 @@
 import Dexie, { type PromiseExtended, type Table } from "dexie";
 import type { DurableBolt11MintQuote } from "@bitcaster/client-sdk/durableBolt11MintQuote";
 import type { DurableOnchainMintQuote } from "@bitcaster/client-sdk/durableOnchainMintQuote";
+import type { DurableWalletMeltUnpaidReason } from "@bitcaster/client-sdk/durableWalletMelt";
 import {
   decodeDurableOutgoingCashuTransfer,
   type DurableOutgoingCashuTransfer,
@@ -241,6 +242,17 @@ export interface BrowserWalletMeltPendingSeenRow {
   operationId: string;
 }
 
+/**
+ * The final mint failure answer to the saved request of this melt operation
+ * (custody operation ID). After it, recovery never sends the request again.
+ * A missing row reads as no answer.
+ */
+export interface BrowserWalletMeltFailureAnswerRow {
+  scopeId: string;
+  operationId: string;
+  unpaidReason: DurableWalletMeltUnpaidReason;
+}
+
 /** Local-only bearer authority. This table is deliberately not part of proof backup. */
 export interface BrowserOutgoingCashuTransferRow {
   scopeId: string;
@@ -469,6 +481,7 @@ function browserOutgoingMintRecoveryState(
     case "bearer-partial":
     case "reclaim-prepared":
     case "reclaimed":
+    case "refused":
       return "complete";
     default:
       return assertNever(transfer.deliveryState);
@@ -487,6 +500,7 @@ function browserOutgoingLocalAuthorityState(
     case "recipient-acknowledged":
     case "bearer-spent":
     case "reclaimed":
+    case "refused":
       return "terminal";
     default:
       return assertNever(transfer.deliveryState);
@@ -560,6 +574,7 @@ export class BitcasterDB extends Dexie {
   onchainMintQuotes!: Table<BrowserOnchainMintQuoteRow, [string, string]>;
   nut20QuoteKeyCounters!: Table<BrowserNut20QuoteKeyCounterRow, string>;
   walletMeltPendingSeen!: Table<BrowserWalletMeltPendingSeenRow, [string, string]>;
+  walletMeltFailureAnswers!: Table<BrowserWalletMeltFailureAnswerRow, [string, string]>;
   outgoingCashuTransfers!: Table<BrowserOutgoingCashuTransferRow, [string, string]>;
   marketFundingHeads!: Table<BrowserMarketFundingHeadRow, [string, string]>;
   outgoingCashuTransferAdmissions!: Table<
@@ -809,10 +824,16 @@ export class BitcasterDB extends Dexie {
       nut20QuoteKeyCounters: "&scopeId",
       walletMeltPendingSeen: "&[scopeId+operationId]",
     });
+    // Release 10: the final failure answer of a wallet melt. The forward-only
+    // version adds one table and changes no stored row.
+    this.version(25).stores({
+      walletMeltFailureAnswers: "&[scopeId+operationId]",
+    });
     this.mintQuotes = this.table("mintQuotes");
     this.onchainMintQuotes = this.table("onchainMintQuotes");
     this.nut20QuoteKeyCounters = this.table("nut20QuoteKeyCounters");
     this.walletMeltPendingSeen = this.table("walletMeltPendingSeen");
+    this.walletMeltFailureAnswers = this.table("walletMeltFailureAnswers");
     this.outgoingCashuTransfers = this.table("outgoingCashuTransfers");
     this.marketFundingHeads = this.table("marketFundingHeads");
     this.outgoingCashuTransferAdmissions = this.table("outgoingCashuTransferAdmissions");

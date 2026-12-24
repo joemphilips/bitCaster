@@ -77,6 +77,52 @@ export function dropPasskeyBackup(): void {
   notify();
 }
 
+/** Each reservation has its own key, so that a tab removes only its own reservation. */
+const ENROLLMENT_RESERVATION_PREFIX = "bitcaster-passkey-enrollment:";
+/**
+ * Longer than the 10-minute maximum that WebAuthn recommends for a ceremony,
+ * plus the writes after it. A tab that stops without a release, for example
+ * in a crash, blocks new passkeys for at most this time.
+ */
+const ENROLLMENT_RESERVATION_MS = 15 * 60_000;
+
+export interface PasskeyEnrollmentReservation {
+  /** Aborts when the page goes away. Then the enrollment must record nothing. */
+  readonly signal: AbortSignal;
+  release(): void;
+}
+
+/**
+ * Reserve passkey creation for this tab, or give null when another tab holds
+ * an unexpired reservation. Two `create()` calls for one account handle
+ * replace each other's passkey at the provider, so only one tab may create at
+ * a time. The click task cannot wait for a Web Lock before `create()`
+ * (ADR-058 decision 7), so synchronous localStorage entries hold the
+ * reservations. Leaving the page releases the reservation and aborts it,
+ * because another tab can then replace this passkey.
+ */
+export function reservePasskeyEnrollment(nowMs: number): PasskeyEnrollmentReservation | null {
+  const storage = globalThis.localStorage;
+  const keys = Array.from({ length: storage.length }, (_, index) => storage.key(index)).filter(
+    (key): key is string => key?.startsWith(ENROLLMENT_RESERVATION_PREFIX) ?? false,
+  );
+  if (keys.some((key) => Number(storage.getItem(key)) > nowMs)) return null;
+  for (const key of keys) storage.removeItem(key);
+  const key = `${ENROLLMENT_RESERVATION_PREFIX}${crypto.randomUUID()}`;
+  storage.setItem(key, String(nowMs + ENROLLMENT_RESERVATION_MS));
+  const controller = new AbortController();
+  const release = () => {
+    globalThis.removeEventListener?.("pagehide", leave);
+    storage.removeItem(key);
+  };
+  const leave = () => {
+    controller.abort();
+    release();
+  };
+  globalThis.addEventListener?.("pagehide", leave);
+  return { signal: controller.signal, release };
+}
+
 /** Drop obsolete records without reading any legacy key. */
 export function removeReleaseEightPasskeyList(): void {
   try {

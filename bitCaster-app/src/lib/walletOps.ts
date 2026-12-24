@@ -1,4 +1,4 @@
-import { PaymentRequest, type Proof } from "@cashu/cashu-ts";
+import type { PaymentRequest, Proof } from "@cashu/cashu-ts";
 import {
   createAmountlessCashuPaymentRequest,
   normalizePaymentRequestMintUrl,
@@ -40,11 +40,6 @@ export interface IngressReceiveCashuTokenResult extends IngressMintRegistrationR
   baseAsset: MarketBaseAsset;
   unit: CashuProofUnit;
   proofs: Proof[];
-}
-
-export interface DecodedWalletPaymentRequest {
-  request: PaymentRequest;
-  source: WalletIngressSource;
 }
 
 export interface CreatedWalletPaymentRequest {
@@ -175,7 +170,7 @@ export async function ingressReceiveCashuToken(
   };
 }
 
-function isLocalDevelopmentOrigin(): boolean {
+export function isLocalDevelopmentOrigin(): boolean {
   return (
     import.meta.env.DEV ||
     window.location.hostname === "localhost" ||
@@ -196,16 +191,6 @@ function sumProofSubunits(proofs: Proof[], unit: CashuProofUnit): number {
     }
   }
   return total;
-}
-
-export async function ingressDecodePaymentRequest(
-  text: string,
-  source: WalletIngressSource,
-): Promise<DecodedWalletPaymentRequest> {
-  return {
-    request: PaymentRequest.fromEncodedRequest(text),
-    source,
-  };
 }
 
 export function userCreatePaymentRequest(mintUrl: string): CreatedWalletPaymentRequest {

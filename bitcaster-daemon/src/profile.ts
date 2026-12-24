@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { DAEMON_PROFILE_DATABASE, validateDaemonProfileSchema } from './profileSchema.ts'
 import { getFinalProfileSchemaManifest } from './profileSchemaManifest.ts'
 import { withProfileStorageAccess } from './profileAccess.ts'
-import { dataDir } from './dataDir.ts'
+import { profileDir } from './dataDir.ts'
 import { normalizeEndpointUrl } from './endpoint.ts'
 import { activeNativeConfig, defaultNativeConfig, type NativeConfig } from './nativeConfig.ts'
 
@@ -18,9 +18,7 @@ export interface DaemonProfile {
   initializedAt: string
 }
 
-export function profileDir(): string {
-  return dataDir()
-}
+export { profileDir }
 
 export function profileDatabasePath(): string {
   return join(profileDir(), DAEMON_PROFILE_DATABASE)

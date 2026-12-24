@@ -1,3 +1,4 @@
+import i18n from "@/i18n";
 import {
   createSpeculativeCounterTranscript,
   type SpeculativeCounterTranscript,
@@ -40,6 +41,7 @@ import {
   deriveDurableCustodyOperationId,
   deriveDurableCustodyProofId,
   type DurableCustodyOwnerAuthorization,
+  type DurableCustodyArtifactRow,
   type DurableCustodyRecord,
   type DurableCustodyScope,
 } from "@bitcaster/client-sdk/durableCustody";
@@ -186,16 +188,22 @@ import {
   type SubmitOrderOptions,
   type OrderQuotesRefreshingProgress,
 } from "@bitcaster/client-sdk/engineClient";
-import { decodeSubmitOrderResponse } from "@bitcaster/client-sdk/engineClient";
+import {
+  decodeSubmitOrderResponse,
+  publicOrderBlocksRefund,
+  publicOrderCanStillSettle,
+} from "@bitcaster/client-sdk/engineClient";
 import type { WalletId } from "@bitcaster/client-sdk/durableCustody";
 import {
   sameCtfRangeOrderPreparationIdentity,
   type CtfRangeOrderPreparationPageCursor,
+  type CtfRangeOrderPreparationRecord,
 } from "@bitcaster/client-sdk/ctfRangeOrderJournal";
 import { amountToNumber } from "@bitcaster/client-sdk/proofSelection";
 import { withWalletProfileLock } from "./walletProfileLock";
 import type { BrowserCtfRangeRecoverySchedule } from "./browserCtfRangeRecoverySchedule";
 import { BrowserDurableCustodyAdapter } from "../stores/durable-custody-db";
+import { browserRangeCustodyOperationId } from "./browserRangeCustodyIdentity";
 import { decodeBrowserProofBackupAuthorityTableRow } from "../stores/browser-proof-backup-authority";
 import {
   browserCustodyOperationId,
@@ -616,7 +624,7 @@ export class BrowserCtfRangeOrderError extends Error {
 }
 
 const REFUSED_SOURCE_RELEASED_MESSAGE =
-  "The mint refused this order. No order was submitted. The reserved funds, less any consolidation fee already paid, are available again.";
+  "The mint refused this order. No order was submitted. The reserved funds, less any mint fee already paid, are available again.";
 
 /**
  * ADR-037 gives GUI immediate-order authorizations a short default lifetime.
@@ -3270,22 +3278,7 @@ export class BrowserCtfRangeOrderCoordinator {
     if (status.orderId !== capability.orderId || status.marketId !== journalRecord.orderRouteId) {
       return true;
     }
-    if (status.activeSettlementGroup !== null) return true;
-    switch (status.status) {
-      case "resting":
-      case "matched":
-      case "partially_filled":
-      case "filled":
-        return true;
-      case "cancelled":
-      case "expired":
-      case "evicted_capacity":
-      case "rejected_capacity":
-      case "failed":
-        return false;
-      default:
-        return assertNever(status.status);
-    }
+    return publicOrderCanStillSettle(status);
   }
 
   async #discoverBoundOrder(
@@ -3731,12 +3724,7 @@ export class BrowserCtfRangeOrderCoordinator {
     ) {
       throw rangeError("recovery-pending");
     }
-    switch (status.status) {
-      case "resting":
-      case "matched":
-      case "partially_filled":
-        throw rangeError("recovery-pending");
-    }
+    if (publicOrderBlocksRefund(status)) throw rangeError("recovery-pending");
   }
 
   async #commitOuterRefund(
@@ -3998,15 +3986,8 @@ export class BrowserCtfRangeOrderCoordinator {
 
   async #readExactResultArtifact(scope: DurableCustodyScope, record: DurableCustodyRecord) {
     const snapshot = await this.#custody.readOperationSnapshot(scope, record.operation.operationId);
-    const reference = record.operation.result.exactResult;
-    if (snapshot === null || reference === null) {
-      throw new Error("browser range result artifact is missing");
-    }
-    const row = snapshot.artifacts.find(
-      ({ reference: candidate }) => candidate.artifactId === reference.artifactId,
-    );
-    if (row === undefined) throw new Error("browser range result artifact is missing");
-    return row.artifact;
+    if (snapshot === null) throw new Error("browser range result artifact is missing");
+    return exactResultArtifact(record, snapshot.artifacts);
   }
 
   async #terminalizeRecoveredJournal(
@@ -4031,9 +4012,7 @@ export class BrowserCtfRangeOrderCoordinator {
     operation: DurableCtfRangeOperation,
     result: DurableCtfRangeRecoveredResult,
   ): void {
-    const request = decodeCtfRangeOrderPreparationFromRecord(journalRecord).request;
-    requireFokRequest(request);
-    if (deriveDurableCtfRangeSettledFaceAmount(operation, result) !== request.amountSubunits) {
+    if (!settlesExactFokRequest(journalRecord, operation, result)) {
       throw rangeError("recovery-pending");
     }
   }
@@ -4285,6 +4264,54 @@ export class BrowserCtfRangeOrderCoordinator {
       this.#database.custodyActiveWork,
     ] as const;
   }
+}
+
+function settlesExactFokRequest(
+  journalRecord: CtfRangeOrderPreparationRecord,
+  operation: DurableCtfRangeOperation,
+  result: DurableCtfRangeRecoveredResult,
+): boolean {
+  const request = decodeCtfRangeOrderPreparationFromRecord(journalRecord).request;
+  requireFokRequest(request);
+  return deriveDurableCtfRangeSettledFaceAmount(operation, result) === request.amountSubunits;
+}
+
+function exactResultArtifact(
+  record: DurableCustodyRecord,
+  artifacts: readonly DurableCustodyArtifactRow[],
+) {
+  const reference = record.operation.result.exactResult;
+  const row =
+    reference &&
+    artifacts.find((candidate) => candidate.reference.artifactId === reference.artifactId);
+  if (!row) throw new Error("browser range result artifact is missing");
+  return row.artifact;
+}
+
+/**
+ * Whether the wallet applied a range result that settles the exact FOK amount
+ * of the journal. Then only the engine acknowledgement waits, and account
+ * removal can continue (ADR-034). A partial result stays unresolved.
+ */
+export async function isExactlySettledCtfRangeJournal(
+  journal: CtfRangeOrderPreparationRecord,
+  database: BitcasterDB = db,
+): Promise<boolean> {
+  const snapshot = await new BrowserDurableCustodyAdapter(database).readOperationSnapshot(
+    { scopeId: journal.scopeId },
+    browserRangeCustodyOperationId(journal.scopeId, journal.rangeOperationId),
+  );
+  if (snapshot?.record.operation.result.state !== "applied") return false;
+  const operation = browserRangeOperationFromSnapshot(snapshot.record, snapshot.artifacts);
+  const result = recoverDurableCtfRangeVerifiedResultArtifact({
+    record: snapshot.record,
+    operation,
+    exactResult: exactResultArtifact(snapshot.record, snapshot.artifacts),
+    resolveKeyset: createCtfRangeOrderPreparationKeysetResolver(
+      decodeCtfRangeOrderPreparationFromRecord(journal),
+    ),
+  });
+  return settlesExactFokRequest(journal, operation, result);
 }
 
 /** The reason that a settlement result records on the refund that it retires. */
@@ -4596,10 +4623,8 @@ export function browserCtfRangeOrderErrorMessage(code: BrowserCtfRangeOrderError
   const messages: Record<BrowserCtfRangeOrderErrorCode, string> = {
     "invalid-order-type": "The browser supports only FOK range orders.",
     "insufficient-funds": "The wallet has insufficient selectable funds for this order.",
-    "score-top-up-required":
-      "Participation Score top-up is required before this order can be submitted.",
-    "score-top-up-cancelled":
-      "Participation Score top-up was cancelled. The order was not submitted.",
+    "score-top-up-required": i18n.t("walletRecovery.errors.score-top-up-required"),
+    "score-top-up-cancelled": i18n.t("walletRecovery.errors.score-top-up-cancelled"),
     "asset-recovery-failed": "The wallet could not recover the exact funds for this order.",
     "source-preparation-failed": "The wallet could not prepare the range authorization.",
     "mint-source-uncertain": "The mint result is uncertain. Funds recovery is pending.",
@@ -4614,8 +4639,9 @@ export function browserCtfRangeOrderErrorMessage(code: BrowserCtfRangeOrderError
     "settlement-capability-invalid-artifact": "The engine rejected the capability artifact.",
     "settlement-capability-policy-rejected":
       "The engine rejected the capability because it does not meet admission policy.",
-    "settlement-capability-score-required":
-      "The engine requires more Participation Score for this capability.",
+    "settlement-capability-score-required": i18n.t(
+      "walletRecovery.errors.settlement-capability-score-required",
+    ),
     "settlement-capability-not-found": "The engine could not find the capability request.",
     "settlement-capability-conflict": "The capability request conflicts with an earlier request.",
     "settlement-capability-market-unavailable": "The market is not available for this capability.",

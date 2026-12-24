@@ -225,6 +225,20 @@ describe("registerConditionWithFee", () => {
     expect(mocks.registerCondition).not.toHaveBeenCalled();
   });
 
+  it("refuses a fee in a unit other than msat before it reads or sends funds", async () => {
+    // The bearer reclaim of a fee token accepts only msat.
+    await expect(
+      prepareConditionRegistrationFee({
+        mintUrl: "https://mint.example.test",
+        requiredFeeSubunits: 3,
+        request: { ...request, collateral: "sat" },
+      }),
+    ).rejects.toThrow("Condition registration fee unit 'sat' is not msat.");
+    expect(mocks.readOutgoing).not.toHaveBeenCalled();
+    expect(mocks.getWalletForUnit).not.toHaveBeenCalled();
+    expect(mocks.executeOutgoing).not.toHaveBeenCalled();
+  });
+
   it("charges one-vs-rest registration fees for every generated collection", () => {
     expect(
       registrationFeeForPolicy(
@@ -442,6 +456,38 @@ describe("registerConditionWithFee", () => {
     expect(mocks.registerCondition.mock.calls).toHaveLength(2);
     expect(mocks.registerCondition.mock.calls[1]![0]).toEqual(request);
     expect(mocks.classifyBearer).toHaveBeenCalledOnce();
+  });
+
+  it("pays the fee with a new transfer after the mint refused the first one (ADR-036)", async () => {
+    const operationRef = await deriveConditionRegistrationFeeOperationRef(request, 3);
+    const input = { mintUrl: "https://mint.example.test", request, requiredFeeSubunits: 3 };
+    const stored = new Map<string, unknown>();
+    mocks.readOutgoing.mockImplementation(async ({ transferId }) => stored.get(transferId) ?? null);
+    mocks.executeOutgoing.mockImplementationOnce(async ({ transfer: requested }) => {
+      const refused = transfer({ transferId: requested.transferId, deliveryState: "refused" });
+      stored.set(requested.transferId, { ...refused, token: null });
+      return stored.get(requested.transferId);
+    });
+
+    // The refused transfer holds no token, and its inputs are back in the wallet.
+    await expect(prepareConditionRegistrationFee({ ...input, operationRef })).rejects.toThrow(
+      i18n.t("wallet.usedInAnotherBrowser"),
+    );
+    const retried = await prepareConditionRegistrationFee({ ...input, operationRef });
+    const [first, second] = mocks.executeOutgoing.mock.calls.map(([call]) => call.transfer);
+    expect(first.transferId).toBe(operationRef);
+    expect(second.transferId).not.toBe(operationRef);
+    await expect(deliverPreparedConditionRegistrationFee(retried, input)).resolves.toMatchObject({
+      condition_id: "cond-1",
+    });
+    // Reconciliation reads the new transfer, not the refused one.
+    stored.set(
+      second.transferId,
+      transfer({ transferId: second.transferId, deliveryState: "bearer-spent" }),
+    );
+    mocks.classifyBearer.mockClear();
+    await confirmConditionRegistrationFee({ ...input, operationRef });
+    expect(mocks.classifyBearer).not.toHaveBeenCalled();
   });
 
   it("retries a persisted terminal registration without constructing a mint wallet", async () => {

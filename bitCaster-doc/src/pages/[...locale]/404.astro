@@ -1,0 +1,23 @@
+---
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro'
+
+export function getStaticPaths() {
+  return [{ params: { locale: undefined } }, { params: { locale: 'ja' } }]
+}
+
+const ja = Astro.params.locale === 'ja'
+---
+
+<StarlightPage frontmatter={{ title: '404', template: 'splash' }}>
+  {
+    ja ? (
+      <p>
+        ページが見つかりません。<a href="/ja/">ドキュメントのトップページへ</a>
+      </p>
+    ) : (
+      <p>
+        Page not found. <a href="/">Go to the documentation home page.</a>
+      </p>
+    )
+  }
+</StarlightPage>

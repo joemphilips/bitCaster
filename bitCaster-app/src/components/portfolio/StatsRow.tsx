@@ -20,14 +20,16 @@ function StatCard({
   label,
   value,
   loading,
+  className = "",
 }: {
   label: string;
   value: ReactNode;
   loading?: boolean;
+  className?: string;
 }) {
   const { t } = useTranslation();
   return (
-    <div className="flex-1 text-center py-3">
+    <div className={`flex-1 text-center py-3 border-slate-200 dark:border-slate-700 ${className}`}>
       <div className="flex items-center justify-center gap-2 text-lg font-bold font-mono text-slate-900 dark:text-white">
         {value}
         {loading && (
@@ -45,12 +47,12 @@ function StatCard({
 
 function formatTotals(
   totals: AmountByUnit[] | undefined,
-  fallbackSats: number,
+  fallbackMsat: number,
   known: boolean | undefined,
 ): ReactNode {
   if (known === false) return "—";
   const values = totals?.filter((entry) => entry.amount !== 0) ?? [];
-  if (values.length === 0) return <InlineAmount amountSubunits={fallbackSats} baseAsset="sat" />;
+  if (values.length === 0) return <InlineAmount amountSubunits={fallbackMsat} baseAsset="sat" />;
   return (
     <>
       {values.map((entry, index) => (
@@ -63,8 +65,8 @@ function formatTotals(
   );
 }
 
-function totalsAreZero(totals: AmountByUnit[] | undefined, fallbackSats: number): boolean {
-  return fallbackSats === 0 && !(totals ?? []).some((entry) => entry.amount !== 0);
+function totalsAreZero(totals: AmountByUnit[] | undefined, fallbackMsat: number): boolean {
+  return fallbackMsat === 0 && !(totals ?? []).some((entry) => entry.amount !== 0);
 }
 
 /**
@@ -78,7 +80,7 @@ export function shownTotalValueKnown(
   zeroUnknown: boolean,
 ): boolean | undefined {
   if (positionsRestoring) return false;
-  if (zeroUnknown && totalsAreZero(stats.totalValueByUnit, stats.totalValueSats)) return false;
+  if (zeroUnknown && totalsAreZero(stats.totalValueByUnit, stats.totalValueMsat)) return false;
   return stats.totalValueKnown;
 }
 
@@ -91,30 +93,32 @@ export function StatsRow({
   // Show a zero that is not final as unknown. A value above zero is already
   // restored, so it stays.
   const positionsValueKnown =
-    zeroUnknown && totalsAreZero(stats.positionsValueByUnit, stats.positionsValueSats)
+    zeroUnknown && totalsAreZero(stats.positionsValueByUnit, stats.positionsValueMsat)
       ? false
       : stats.positionsValueKnown;
   return (
-    <div className="flex items-stretch divide-x divide-slate-200 dark:divide-slate-700 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
+    <div className="grid grid-cols-2 sm:grid-cols-3 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
       <StatCard
         label={t("portfolio.totalValue")}
         loading={stats.totalValueLoading}
         value={formatTotals(
           stats.totalValueByUnit,
-          stats.totalValueSats,
+          stats.totalValueMsat,
           shownTotalValueKnown(stats, positionsRestoring, zeroUnknown),
         )}
       />
       <StatCard
+        className="border-l"
         label={t("portfolio.positionsValue")}
         loading={stats.positionsValueLoading}
         value={formatTotals(
           stats.positionsValueByUnit,
-          stats.positionsValueSats,
+          stats.positionsValueMsat,
           positionsValueKnown,
         )}
       />
       <StatCard
+        className="col-span-2 border-t sm:col-span-1 sm:border-t-0 sm:border-l"
         label={t("portfolio.predictions")}
         value={
           zeroUnknown && stats.predictionsCount === 0 ? "—" : stats.predictionsCount.toString()

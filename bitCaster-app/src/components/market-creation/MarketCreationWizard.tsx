@@ -4,9 +4,9 @@ import { useTranslation } from "react-i18next";
 import { nip19 } from "nostr-tools";
 import type { MarketCreationWizardProps, RetainedCreationOwner } from "@/types/market-creation";
 import { assertNever } from "@/lib/enumDiscipline";
-import { createGeneratedNostrIdentity } from "@/lib/identityOps";
 import { useSettingsStore } from "@/stores/settings";
 import { LoginLink } from "@/components/login/LoginLink";
+import { CreationProgress } from "./CreationProgress";
 import { StepIndicator } from "./StepIndicator";
 import { GetStarted } from "./GetStarted";
 import { BasicInfo } from "./BasicInfo";
@@ -25,7 +25,7 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
   const {
     draft,
     hasSavedDraft,
-    categoryTags,
+    creationStep = "sign",
     isSubmitting,
     submitError,
     registrationFeePrompt,
@@ -187,10 +187,14 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
           data-testid="market-creation-progress"
           className="flex-1 flex items-center justify-center p-8"
         >
-          <Loader2 aria-hidden="true" className="h-8 w-8 animate-spin text-blue-500" />
-          <span className="sr-only">
-            {t(isSubmitting ? "marketCreation.creatingMarket" : "common.loading")}
-          </span>
+          {isSubmitting ? (
+            <CreationProgress step={creationStep} />
+          ) : (
+            <>
+              <Loader2 aria-hidden="true" className="h-8 w-8 animate-spin text-blue-500" />
+              <span className="sr-only">{t("common.loading")}</span>
+            </>
+          )}
         </div>
         {feeOverlays}
       </div>
@@ -296,7 +300,6 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
         {currentStep === 2 && draft.stepBasicInfo && (
           <BasicInfo
             data={draft.stepBasicInfo}
-            categoryTags={categoryTags}
             onTitleChange={onTitleChange}
             onCategoryTagsChange={onCategoryTagsChange}
             onClosingDateChange={onClosingDateChange}
@@ -353,74 +356,21 @@ function NostrKeyRequired() {
   // identity that owns this wallet's backup, and the backup then blocks the
   // fee payment. Only the nsec of the extension's identity is offered.
   const extensionConnected = useSettingsStore((s) => s.nostrSignerMode === "nip07");
-  const [isCreating, setIsCreating] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const handleCreate = async () => {
-    if (isCreating) return;
-    setIsCreating(true);
-    setError(null);
-    const result = await createGeneratedNostrIdentity();
-    if (!result.ok) {
-      setError(result.error ?? t("marketCreation.nostrKeyCreateFailed"));
-    }
-    setIsCreating(false);
-  };
-
+  const label = extensionConnected
+    ? "marketCreation.registerNsecDirectly"
+    : "marketCreation.registerOwnNostrKey";
   return (
     <div className="w-full max-w-xl">
       <div className="mb-6 inline-flex h-12 w-12 items-center justify-center rounded-full bg-blue-500/10 text-blue-400">
         <KeyRound className="h-5 w-5" strokeWidth={1.75} />
       </div>
-      <h2 className="text-xl sm:text-2xl font-bold text-white mb-2">
+      <h2 className="text-xl sm:text-2xl font-bold text-white mb-6">
         {t("marketCreation.mustRegisterNostrKey")}
       </h2>
-      <p className="text-sm text-slate-400 mb-6">
-        {t("marketCreation.nsecRequired")}
-        {extensionConnected && t("marketCreation.nip07Warning")}
-      </p>
-      <div className="rounded-xl border border-blue-500/20 bg-blue-500/10 p-4 mb-6">
-        <p className="text-sm text-blue-100">
-          {t(
-            extensionConnected
-              ? "marketCreation.registerExtensionNsec"
-              : "marketCreation.preferExistingNostrKey",
-          )}
-        </p>
-      </div>
 
-      {extensionConnected ? (
-        <LoginLink className="block w-full rounded-full bg-blue-600 px-4 py-3 text-center text-sm font-semibold text-white shadow-lg shadow-blue-600/25 transition-colors hover:bg-blue-700">
-          {t("marketCreation.registerNsecDirectly")}
-        </LoginLink>
-      ) : (
-        <div className="flex flex-col gap-3">
-          <LoginLink className="w-full rounded-full bg-blue-600 px-4 py-3 text-center text-sm font-semibold text-white shadow-lg shadow-blue-600/25 transition-colors hover:bg-blue-700">
-            {t("marketCreation.registerOwnNostrKey")}
-          </LoginLink>
-          <button
-            type="button"
-            onClick={handleCreate}
-            disabled={isCreating}
-            className="w-full rounded-full border border-slate-700 bg-slate-900 px-4 py-3 text-sm font-semibold text-slate-100 transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:text-slate-500"
-          >
-            {isCreating ? (
-              <span className="inline-flex items-center justify-center gap-2">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                {t("marketCreation.creatingNostrKey")}
-              </span>
-            ) : (
-              t("marketCreation.createNostrKey")
-            )}
-          </button>
-        </div>
-      )}
-
-      {error && (
-        <div role="alert" className="mt-4 rounded-xl border border-red-500/20 bg-red-500/10 p-4">
-          <p className="text-sm text-red-400">{error}</p>
-        </div>
-      )}
+      <LoginLink className="block w-full rounded-full bg-blue-600 px-4 py-3 text-center text-sm font-semibold text-white shadow-lg shadow-blue-600/25 transition-colors hover:bg-blue-700">
+        {t(label)}
+      </LoginLink>
     </div>
   );
 }

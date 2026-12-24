@@ -42,12 +42,14 @@ it("keeps another tab's note opt-out before the storage event and shows it after
   const other = await openTab();
   other.settings.getState().setTradeNotesEnabled(false);
   first.settings.getState().setLanguage("ja");
+  await locks.manager.request("bitcaster-secret-writer", async () => {});
   expect(stored("bitcaster-settings").tradeNotesEnabled).toBe(false);
 
   window.dispatchEvent(new StorageEvent("storage", { key: "bitcaster-settings" }));
   await vi.waitFor(() => expect(first.settings.getState().tradeNotesEnabled).toBe(false));
 
   other.settings.getState().setTradeNotesEnabled(true);
+  await locks.manager.request("bitcaster-secret-writer", async () => {});
   window.dispatchEvent(new StorageEvent("storage", { key: "bitcaster-settings" }));
   await vi.waitFor(() => expect(first.settings.getState().tradeNotesEnabled).toBe(true));
 });
@@ -55,7 +57,6 @@ it("keeps another tab's note opt-out before the storage event and shows it after
 it("an idle tab loads the key and the seed that another tab stored", async () => {
   const first = await openTab();
   const idle = await openTab();
-  await first.wallet.getState().ensureImplicitWallet();
   expect(await first.identity.createGeneratedNostrIdentity()).toEqual({ ok: true });
   const seed = stored("bitcaster-wallet").mnemonic;
   const key = stored("bitcaster-settings").nsecSecret;

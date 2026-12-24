@@ -2,8 +2,13 @@ import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nip19 } from "nostr-tools";
 import { generateSecretKey } from "nostr-tools/pure";
+import { NDKPrivateKeySigner } from "@nostr-dev-kit/ndk";
+import { MemoryRouter } from "react-router";
+import { useSettingsStore } from "@/stores/settings";
 import { Settings } from "../Settings";
 import i18n from "@/i18n";
+import { getNdk } from "@/lib/nostr";
+import { useToastStore } from "@/stores/toast";
 import type { SettingsState } from "@/types/settings";
 
 function settingsState(overrides: Partial<SettingsState["nostr"]> = {}): SettingsState {
@@ -13,7 +18,6 @@ function settingsState(overrides: Partial<SettingsState["nostr"]> = {}): Setting
       language: "en",
       theme: "dark",
       appVersion: "test",
-      likedMarketCloseNotifications: false,
     },
     cashu: {
       mints: [],
@@ -48,12 +52,22 @@ describe("Settings Nostr connection", () => {
     expect(login).toHaveBeenCalledOnce();
   });
 
+  it("offers to reconnect the account of this browser", () => {
+    const login = vi.fn();
+    render(
+      <Settings activeCategory="nostr" settings={settingsState()} onLogin={login} reconnect />,
+    );
+    expect(screen.queryByRole("button", { name: "Log in" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+    expect(login).toHaveBeenCalledOnce();
+  });
+
   it("does not present a cached extension identity as connected during rehydration", () => {
     const disconnect = vi.fn();
     render(
       <Settings
         activeCategory="nostr"
-        onDisconnectNostr={disconnect}
+        onCancelExtension={disconnect}
         settings={settingsState({
           signerMode: "nip07",
           connectionStatus: "connecting",
@@ -260,34 +274,53 @@ describe("Settings wallet seed backup visibility", () => {
     expect(screen.queryByRole("button", { name: /replace wallet/i })).not.toBeInTheDocument();
   });
 
-  it("confirms the wallet backup only with Done after the seed is shown", () => {
-    const onConfirmWalletBackup = vi.fn();
-    render(
-      <Settings
-        activeCategory="cashu"
-        settings={settingsState()}
-        seedPhrase={walletSeedPhrase}
-        walletBackupState="needs_backup"
-        onConfirmWalletBackup={onConfirmWalletBackup}
-      />,
-    );
+  it.each([
+    ["cashu", /view seed phrase/i, "Wallet seed phrase backup"],
+    ["nostr", /view nsec/i, "Nostr private-key backup"],
+  ] as const)(
+    "confirms the written backup in %s only with I wrote it down",
+    (category, view, title) => {
+      const onConfirmWalletBackup = vi.fn();
+      const onConfirmSignerBackup = vi.fn();
+      render(
+        <Settings
+          activeCategory={category}
+          settings={settingsState({
+            signerMode: "nsec",
+            signerSource: "implicit-generated",
+            signerBackupState: "needs_backup",
+            canRevealLocalNsec: true,
+          })}
+          seedPhrase={walletSeedPhrase}
+          walletBackupState="needs_backup"
+          localNsecSecret="nsec-test-placeholder"
+          onConfirmWalletBackup={onConfirmWalletBackup}
+          onConfirmSignerBackup={onConfirmSignerBackup}
+        />,
+      );
 
-    fireEvent.click(screen.getByRole("button", { name: /view seed phrase/i }));
+      fireEvent.click(screen.getByRole("button", { name: view }));
+      expect(screen.getByRole("heading", { name: title })).toBeVisible();
+      // The user cannot have written down a secret that was never shown or copied.
+      expect(screen.getByRole("button", { name: "I wrote it down" })).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "Show" }));
+      if (category === "cashu") {
+        expect(screen.getAllByText("abandon", { selector: "span" })).toHaveLength(11);
+        expect(screen.getByText("about", { selector: "span" })).toBeInTheDocument();
+      }
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(screen.queryByRole("heading", { name: title })).not.toBeInTheDocument();
+      expect(onConfirmWalletBackup).not.toHaveBeenCalled();
+      expect(onConfirmSignerBackup).not.toHaveBeenCalled();
 
-    expect(screen.getByRole("heading", { name: "Wallet seed phrase backup" })).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(onConfirmWalletBackup).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: /view seed phrase/i }));
-    fireEvent.click(screen.getByRole("button", { name: "Show" }));
-
-    expect(onConfirmWalletBackup).not.toHaveBeenCalled();
-    expect(screen.getAllByText("abandon", { selector: "span" })).toHaveLength(11);
-    expect(screen.getByText("about", { selector: "span" })).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    expect(onConfirmWalletBackup).toHaveBeenCalledOnce();
-  });
+      fireEvent.click(screen.getByRole("button", { name: view }));
+      fireEvent.click(screen.getByRole("button", { name: "Show" }));
+      fireEvent.click(screen.getByRole("button", { name: "I wrote it down" }));
+      expect(screen.queryByRole("heading", { name: title })).not.toBeInTheDocument();
+      expect(onConfirmWalletBackup).toHaveBeenCalledTimes(category === "cashu" ? 1 : 0);
+      expect(onConfirmSignerBackup).toHaveBeenCalledTimes(category === "nostr" ? 1 : 0);
+    },
+  );
 
   it("hides the open seed modal when the wallet disappears", () => {
     const { rerender } = render(
@@ -307,56 +340,75 @@ describe("Settings wallet seed backup visibility", () => {
   });
 });
 
-describe("Settings liked-market close notifications opt-in (P22 Link G)", () => {
-  // jsdom has no Notification API by default; stub one so the toggle is not
-  // disabled as "unsupported".
+describe("Settings automatic bookmark (ADR-059 decision 8)", () => {
+  const changes: Array<{ method: string; path: string; body: unknown; signed: boolean }> = [];
   beforeEach(() => {
-    const ctor = vi.fn() as unknown as typeof Notification;
-    (ctor as unknown as { permission: NotificationPermission }).permission = "default";
-    vi.stubGlobal("Notification", ctor);
+    changes.length = 0;
+    useToastStore.setState({ toasts: [] });
+    getNdk().signer = new NDKPrivateKeySigner("11".repeat(32));
+    // The engine account settings resource of the REST contract.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+        const { pathname } = new URL(String(input));
+        if (pathname === "/api/v1/account/settings" && (init.method ?? "GET") === "GET")
+          return Response.json({
+            autoBookmark: false,
+            resolutionNotices: true,
+            creationNotices: true,
+          });
+        changes.push({
+          method: init.method ?? "GET",
+          path: pathname,
+          body: JSON.parse(String(init.body)),
+          signed: new Headers(init.headers).get("authorization")?.startsWith("Nostr ") ?? false,
+        });
+        return new Response(null, { status: 204 });
+      }),
+    );
   });
   afterEach(() => {
+    getNdk().signer = undefined;
     vi.unstubAllGlobals();
   });
 
-  function generalSettings(likedMarketCloseNotifications: boolean): SettingsState {
-    const base = settingsState();
-    return {
-      ...base,
-      general: { ...base.general, likedMarketCloseNotifications },
-    };
-  }
-
-  it("reflects the opt-in OFF state on the toggle switch", () => {
-    render(<Settings activeCategory="general" settings={generalSettings(false)} />);
-    const toggle = screen.getByRole("switch", {
-      name: /notify when a liked market closes/i,
-    });
+  it("shows the account value after login and changes it on the engine", async () => {
+    render(<Settings activeCategory="general" settings={settingsState({ signerMode: "nsec" })} />);
+    const toggle = await screen.findByRole("switch", { name: "Bookmark markets I trade in" });
+    await waitFor(() => expect(toggle).toBeEnabled());
     expect(toggle).toHaveAttribute("aria-checked", "false");
+
+    fireEvent.click(toggle);
+
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "true"));
+    expect(changes).toEqual([
+      {
+        method: "PUT",
+        path: "/api/v1/account/settings/autoBookmark",
+        body: { enabled: true },
+        signed: true,
+      },
+    ]);
   });
 
-  it("reflects the opt-in ON state on the toggle switch", () => {
-    render(<Settings activeCategory="general" settings={generalSettings(true)} />);
-    const toggle = screen.getByRole("switch", {
-      name: /notify when a liked market closes/i,
-    });
-    expect(toggle).toHaveAttribute("aria-checked", "true");
-  });
-
-  it("invokes the change handler when toggled — the handler gates the SW permission request", async () => {
-    const calls: boolean[] = [];
-    render(
-      <Settings
-        activeCategory="general"
-        settings={generalSettings(false)}
-        onLikedMarketCloseNotificationsChange={(enabled) => {
-          calls.push(enabled);
-          return true;
-        }}
-      />,
+  it("shows no switch and names the failure when the engine read fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 503 })),
     );
-    fireEvent.click(screen.getByRole("switch", { name: /notify when a liked market closes/i }));
-    await waitFor(() => expect(calls).toEqual([true]));
+    render(<Settings activeCategory="general" settings={settingsState({ signerMode: "nsec" })} />);
+
+    await waitFor(() =>
+      expect(useToastStore.getState().toasts.map(({ message }) => message)).toEqual([
+        "Could not load the setting.",
+      ]),
+    );
+    expect(screen.queryByRole("switch", { name: "Bookmark markets I trade in" })).toBeNull();
+  });
+
+  it("has no switch without login", () => {
+    render(<Settings activeCategory="general" settings={settingsState()} />);
+    expect(screen.queryByRole("switch", { name: "Bookmark markets I trade in" })).toBeNull();
   });
 });
 
@@ -387,41 +439,36 @@ describe("Settings wallet setup entry", () => {
   });
 });
 
-describe("Settings deferred profile editing", () => {
-  it("loads canonical fields only after Edit is selected", async () => {
-    const load = vi.fn().mockResolvedValue({
-      publicKey: "01".repeat(32),
-      fields: { name: "Canonical", about: "Description", picture: "" },
-    });
-    const save = vi.fn();
-    const settings = settingsState({ signerMode: "nip07", signerSource: "nip07" });
-    const view = render(
-      <Settings
-        activeCategory="general"
-        settings={settings}
-        onLoadNostrProfileEdit={load}
-        onSaveNostrProfileEdit={save}
-      />,
-    );
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(load).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("nostr-profile-editor")).not.toBeInTheDocument();
-    view.rerender(
-      <Settings
-        activeCategory="nostr"
-        settings={settings}
-        onLoadNostrProfileEdit={load}
-        onSaveNostrProfileEdit={save}
-      />,
-    );
-    expect(load).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    await waitFor(() => expect(screen.getByTestId("nostr-profile-name")).toHaveValue("Canonical"));
-    expect(load).toHaveBeenCalledOnce();
-    expect(save).not.toHaveBeenCalled();
-  });
+it("opens the seed backup from logout without a local Nostr key", () => {
+  render(
+    <Settings
+      activeCategory="cashu"
+      settings={settingsState({ signerMode: "nip07" })}
+      seedPhrase="abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+      seedBackupRequest="request"
+    />,
+  );
+  expect(screen.getByRole("dialog", { name: "Wallet seed phrase backup" })).toBeVisible();
+});
+
+afterEach(() => {
+  useSettingsStore.setState({ signerConnectionStatus: "disconnected", signerPublicKey: null });
+});
+
+it("links to the own page without an editor", () => {
+  const key = "01".repeat(32);
+  useSettingsStore.setState({ signerConnectionStatus: "connected", signerPublicKey: key });
+  render(
+    <MemoryRouter>
+      <Settings activeCategory="nostr" settings={settingsState({ signerMode: "nip07" })} />
+    </MemoryRouter>,
+  );
+  expect(screen.getByTestId("identity-profile")).toHaveClass("pt-4");
+  expect(screen.getByRole("link", { name: "My page" })).toHaveAttribute(
+    "href",
+    `/user/${nip19.npubEncode(key)}`,
+  );
+  expect(screen.queryByTestId("nostr-profile-edit")).toBeNull();
 });
 
 describe("Settings language", () => {
@@ -529,7 +576,7 @@ describe("Settings profile indexer", () => {
     expect(toggle).toHaveAttribute("aria-checked", "true");
     // One sentence states the feature. The user guide states what the indexer and relays see.
     expect(toggle).toHaveAccessibleDescription(
-      "Profile pages show follower counts and the first activity date from the Primal indexer, and your profile also comes from an index relay.",
+      "Loads follower counts, first activity dates, and your profile from Primal and an index relay.",
     );
     expect(screen.getByRole("link", { name: "What the indexer sees" })).toHaveAttribute(
       "href",

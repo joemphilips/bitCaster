@@ -19,7 +19,41 @@ The catalogue exposes lifetime/display metrics for market cards and discovery pa
 
 The response also includes `volume24hSubunits` and `volume30dSubunits` for rolling-volume views and sorting. Use `volumeLifetimeSubunits`, `ammBotBudgetSubunits`, and `traderCount` to show Volume, Total funding, and Traders. `liquiditySubunits` summarizes resting orders. Do not label it as Total funding.
 
-Each entry also has a nullable `creatorPubkey` and a nullable `oraclePubkey`. `creatorPubkey` is the Nostr key that registered the market. `oraclePubkey` is the x-only public key that signed the oracle announcement that the market uses. Only that key can attest the outcome. The two keys can be different. The market page shows `oraclePubkey` as the oracle, and the oracle link opens the profile page of that key.
+Each entry includes `creatorPubkey` and `oraclePubkey`. Either field can be null.
+`creatorPubkey` is the Nostr public key of the market creator.
+`oraclePubkey` is the x-only public key that verifies the signature on the oracle announcement.
+The two keys can differ. The oracle link opens the profile for `oraclePubkey`.
+
+Use the optional `oracle_pubkey` query parameter to select markets with a matching `oraclePubkey`.
+Use `creator_pubkey` to select markets with a matching `creatorPubkey`.
+Specify each key as 64 lowercase hexadecimal characters.
+If you supply both parameters, the catalogue returns only markets that match both filters.
+
+## Market tags
+
+Tags are free text. To create a market, trim each tag and apply Unicode NFKC.
+Convert it to invariant lowercase. Apply NFKC again. Replace each run of whitespace with one space.
+Use 1 to 32 Unicode code points. Exclude control characters, noncharacters and lone surrogates.
+Merge duplicates and keep at most five distinct tags.
+On retry, send the original signed `categoryTags` unchanged.
+Registration indexes the first five distinct valid tags. It skips invalid tags.
+The catalogue normalizes both stored tags and `tag` filters for matching.
+An invalid filter returns `400`.
+
+`GET /api/v1/market-tags` returns a public JSON array such as
+`[{"tag":"new york","marketCount":4}]`. Each listed market counts once per tag.
+The optional `state` defaults to `Open`. Use `All` to include closed markets.
+Neither value includes unlisted markets.
+The markets page tag bar uses `Open`. Market creation uses `All` for tag suggestions.
+Results sort by decreasing count, then by tag in ordinal order.
+The optional `prefix` matches the start of a tag after normalization.
+The optional `limit` accepts 1 to 50 and defaults to 20.
+Invalid parameters return `400`. The public catalogue rate limit applies.
+Counts can be up to 60 seconds old.
+
+Use `bitcaster-cli market tags --state All --prefix "new"` to search both states.
+Omit `--prefix` for the most used tags. Repeat `--tag "new york"` with different
+values on `market create` to set multiple tags.
 
 ## Registration lookup for creation recovery
 
@@ -75,6 +109,7 @@ no confirmed trade existed at that read. If a market on the page has no earlier
 value, the request returns HTTP `503` with the problem type
 `/errors/market-latest-trades-unavailable`. A request with `ids` returns that
 response instead of earlier values. Retry the request later.
+The app automatically retries HTTP `503` responses with type `/errors/market-latest-trades-unavailable` or `/errors/market-catalogue-unavailable`.
 
 Price-history points expose `volumeSubunits` and `eventOrder`.
 The opaque `eventOrder` value identifies canonical trade order.

@@ -96,6 +96,52 @@ beforeEach(() => {
 });
 
 describe("comment refresh observations", () => {
+  it("cancels a pending read and reads once at the last notified comment order", async () => {
+    vi.useFakeTimers();
+    const onComments = vi.fn();
+    const onCommentsStatus = vi.fn();
+    const view = renderHook(() =>
+      useMarketDetailSnapshots({
+        market,
+        timeframe: "7d",
+        onHistory: vi.fn(),
+        onComments,
+        onCommentsStatus,
+        onInvalidateHistory: vi.fn(),
+      }),
+    );
+    try {
+      await act(async () => {});
+      const changed = vi.mocked(onMarketCommentsChanged).mock.calls[0][1];
+      const notice = (eventOrder: string) => changed({ conditionId: market.id, eventOrder });
+      vi.mocked(fetchMarketComments).mockImplementationOnce(
+        (_, { signal } = {}) =>
+          new Promise((_, reject) => {
+            signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+          }),
+      );
+      await act(async () => notice("first"));
+      const pending = vi.mocked(fetchMarketComments).mock.calls[1][1]!.signal!;
+      await act(async () => notice("first"));
+      expect(pending.aborted).toBe(false);
+      await act(async () => {
+        notice("second");
+        notice("last");
+        notice("last");
+      });
+      expect(pending.aborted).toBe(true);
+      expect(fetchMarketComments).toHaveBeenCalledTimes(3);
+      const latest = vi.mocked(fetchMarketComments).mock.calls[2][1];
+      expect(latest).toMatchObject({ minimumEventOrder: "last", refresh: true });
+      expect(latest?.signal?.aborted).toBe(false);
+      expect(onComments).toHaveBeenCalledTimes(2);
+      expect(onCommentsStatus).not.toHaveBeenCalledWith("unavailable");
+      expect(onCommentsStatus).toHaveBeenLastCalledWith("ready");
+    } finally {
+      view.unmount();
+    }
+  });
+
   it("reports an unavailable comment read and its recovery", async () => {
     const onComments = vi.fn();
     const onCommentsStatus = vi.fn();

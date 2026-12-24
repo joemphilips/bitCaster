@@ -1,6 +1,7 @@
 // @vitest-environment node
 import "fake-indexeddb/auto";
 import Dexie from "dexie";
+import { useNotificationsStore } from "@/stores/notifications";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createEphemeralCounterSource,
@@ -23,31 +24,37 @@ import { toSeed } from "@/lib/bip39";
 import {
   browserWalletDatabaseName,
   browserWalletScopeIdFromMnemonic,
+  setActiveBrowserWalletProfile,
 } from "@/lib/browserWalletProfile";
 import {
+  activateBrowserWalletDatabase,
   BitcasterDB,
+  db,
   DURABLE_ONCHAIN_MINT_QUOTE_OPERATION_METADATA_KEY,
   getCanonicalSelectableProofs,
   getProofOperations,
 } from "@/stores/proof-db";
+import { browserAccountRecords } from "@/test/secretWriterTabs";
 import { removalWorkCheck } from "@/test/seedHandoff";
 import { createTestLockManager, installTestLockManager } from "@/test/webLocks";
 
 const MNEMONIC =
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
+const getWalletForUnit = vi.fn();
 vi.mock("@/stores/wallet", () => ({
   getWalletForMnemonicUnit: vi.fn(),
   createUncachedWalletForMnemonicUnit: vi.fn(),
-  useWalletStore: { getState: () => ({ mnemonic: MNEMONIC, activeMintUrl: "" }) },
+  useWalletStore: { getState: () => ({ mnemonic: MNEMONIC, activeMintUrl: "", getWalletForUnit }) },
 }));
 
 import {
+  browserOnchainDepositController,
   BrowserOnchainRefusalBackoff,
   checkBrowserOnchainDeposits,
   mintBrowserOnchainDeposit,
   openBrowserOnchainDeposit,
-  recoverBrowserOnchainDeposit,
+  readOnchainDeposits,
   restoreSignedOnchainMintOutputs,
   type BrowserOnchainDepositRuntime,
   type BrowserOnchainDepositSettings,
@@ -76,14 +83,16 @@ let locks: ReturnType<typeof installTestLockManager>;
 const databases: BitcasterDB[] = [];
 
 beforeEach(() => {
+  const records = browserAccountRecords({ mnemonic: MNEMONIC }, MINT_URL);
   vi.stubGlobal("localStorage", {
-    getItem: (name: string) =>
-      name === "bitcaster-wallet" ? JSON.stringify({ state: { mnemonic: MNEMONIC } }) : null,
+    getItem: (name: keyof typeof records) => JSON.stringify(records[name]) ?? null,
   });
   locks = installTestLockManager(createTestLockManager());
 });
 
 afterEach(async () => {
+  useNotificationsStore.setState(useNotificationsStore.getInitialState());
+  useNotificationsStore.persist?.clearStorage();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   locks.restore();
@@ -92,6 +101,17 @@ afterEach(async () => {
 });
 
 describe("on-chain deposit address", { timeout: FUNDS_TEST_TIMEOUT_MS }, () => {
+  it("does not reserve a quote key or request an address before counter recovery", async () => {
+    const h = await harness();
+    await h.database.walletCounterAssociations.clear();
+    const request = vi.spyOn(h.wallet, "createMintQuoteOnchain");
+    await expect(openBrowserOnchainDeposit(MINT_URL, h.runtime)).rejects.toMatchObject({
+      code: "recovery_incomplete",
+    });
+    expect(request).not.toHaveBeenCalled();
+    expect(await h.database.nut20QuoteKeyCounters.count()).toBe(0);
+  });
+
   it("locks both quote writes and refuses a late address after another tab removed the wallet", async () => {
     const h = await harness();
     const held: boolean[] = [];
@@ -130,6 +150,7 @@ describe("on-chain deposit address", { timeout: FUNDS_TEST_TIMEOUT_MS }, () => {
     expect(row?.quote.quoteKeyCounter).toBe(0);
     expect(row?.quote.quotePubkey).toBe(deriveNut20QuoteKey(SEED, 0).pubkey);
     expect(first).toEqual({
+      issuedAtOpen: "0",
       quoteRecordId: row!.quoteRecordId,
       quoteId: "quote-1",
       address: "bcrt1qfakeaddress1",
@@ -197,6 +218,75 @@ describe("on-chain deposit mint", { timeout: FUNDS_TEST_TIMEOUT_MS }, () => {
     const again = await mintBrowserOnchainDeposit(address.quoteRecordId, h.runtime);
     expect(again).toMatchObject({ kind: "outcome", outcome: { mintedMsat: "0" } });
     expect(h.fake.calls.mintRequests).toBe(3);
+    const rows = await readOnchainDeposits(h.database, "a".repeat(64));
+    expect(new Set(rows.map((row) => row.id)).size).toBe(3);
+    expect(rows.map((row) => row.amountSubunits)).toEqual([4000, 4000, 4000]);
+  });
+
+  it("mints on the open address after rotation, including recovery of the new counter", async () => {
+    const h = await harness();
+    const address = await openBrowserOnchainDeposit(MINT_URL, h.runtime);
+    setActiveBrowserWalletProfile(MNEMONIC);
+    activateBrowserWalletDatabase(SCOPE);
+    getWalletForUnit.mockResolvedValue(h.wallet);
+    try {
+      await h.database.walletCounterAssociations.delete([
+        SCOPE,
+        MINT_URL,
+        "msat",
+        FAKE_ONCHAIN_SECOND_KEYSET_ID,
+      ]);
+      h.fake.deactivateKeyset();
+      h.fake.pay(address.quoteId, 3_000n);
+      await expect(
+        mintBrowserOnchainDeposit(address.quoteRecordId, h.runtime),
+      ).resolves.toMatchObject({
+        kind: "outcome",
+        outcome: { kind: "settled", mintedMsat: "3000" },
+      });
+      expect(h.wallet.getKeyset().id).toBe(FAKE_ONCHAIN_SECOND_KEYSET_ID);
+      expect(await custodyMsat(h.database)).toBe(3_000);
+      expect(h.fake.calls.mintRequests).toBe(1);
+    } finally {
+      db.close();
+      setActiveBrowserWalletProfile("");
+    }
+  });
+
+  it("decodes a watched and resumed quote and rejects a corrupt record", async () => {
+    const h = await harness();
+    const address = await openBrowserOnchainDeposit(MINT_URL, h.runtime);
+    const { quoteRecordId, issuedAtOpen } = address;
+    const pending = { quoteRecordId, issuedAtOpen };
+    activateBrowserWalletDatabase(SCOPE);
+    await db.open();
+    const { resume, watchQuote } = browserOnchainDepositController;
+    const next = vi.fn();
+    const stop = watchQuote(SCOPE, quoteRecordId, next);
+    try {
+      await vi.waitFor(() =>
+        expect(next).toHaveBeenCalledWith({ amountPaid: "0", amountIssued: "0", active: false }),
+      );
+      expect(await resume(SCOPE, MINT_URL, pending)).toBeNull();
+      h.fake.pay(address.quoteId, 3_000n);
+      await checkBrowserOnchainDeposits(h.runtime);
+      await vi.waitFor(() =>
+        expect(next).toHaveBeenCalledWith({
+          amountPaid: "3000",
+          amountIssued: "3000",
+          active: false,
+        }),
+      );
+      expect(await resume(SCOPE, MINT_URL, pending)).toEqual(address);
+      await h.database.onchainMintQuotes.update([SCOPE, quoteRecordId], {
+        "quote.amountIssued": "4000",
+      });
+      await vi.waitFor(() => expect(next).toHaveBeenLastCalledWith(null));
+      await expect(resume(SCOPE, MINT_URL, pending)).rejects.toThrow();
+    } finally {
+      stop();
+      db.close();
+    }
   });
 
   it("keeps a refused part active when the restore answer is malformed", async () => {
@@ -266,9 +356,12 @@ describe("on-chain deposit mint", { timeout: FUNDS_TEST_TIMEOUT_MS }, () => {
       /response was lost/,
     );
     expect(await custodyMsat(h.database)).toBe(0);
+    expect(await readOnchainDeposits(h.database, "a".repeat(64))).toEqual([]);
     expect(await handoffAt(h.database, AFTER_CONFIRMATION_GRACE_MS)).toBe("active-wallet-work");
 
     // The mint refuses the replay of an issued quote. The restore port gives its signatures.
+    h.database.close();
+    await h.database.open();
     const finished = await mintBrowserOnchainDeposit(address.quoteRecordId, h.runtime);
     expect(finished).toMatchObject({
       kind: "outcome",
@@ -281,6 +374,9 @@ describe("on-chain deposit mint", { timeout: FUNDS_TEST_TIMEOUT_MS }, () => {
     expect(again).toMatchObject({ kind: "outcome", outcome: { mintedMsat: "0" } });
     expect(await custodyMsat(h.database)).toBe(3_000);
     expect(h.fake.calls.mintRequests).toBe(2);
+    expect(await readOnchainDeposits(h.database, "a".repeat(64))).toMatchObject([
+      { type: "deposit", onchain: true, status: "completed", amountSubunits: 3_000 },
+    ]);
   });
 
   it("settles a stored mint result whose quote record still binds the operation, with no second credit", async () => {
@@ -340,6 +436,43 @@ describe("on-chain deposit mint", { timeout: FUNDS_TEST_TIMEOUT_MS }, () => {
 });
 
 describe("on-chain deposit start check", { timeout: FUNDS_TEST_TIMEOUT_MS }, () => {
+  it("keeps one wallet notice per increase across the start check and the view", async () => {
+    const h = await harness();
+    const bell = useNotificationsStore.getState;
+    const address = await openBrowserOnchainDeposit(MINT_URL, h.runtime);
+    h.fake.pay(address.quoteId, 3_000n);
+    const database = new BitcasterDB(browserWalletDatabaseName(SCOPE));
+    databases.push(database);
+    await database.open();
+    const tab = { ...h.runtime, context: { ...h.runtime.context, database } };
+    // Both writers must reach the same deposit lock before either can issue.
+    const name = `bitcaster:onchain-deposit:${SCOPE}:${MINT_URL}`;
+    const { start, view } = await locks.manager.request(name, async () => {
+      const first = locks.manager.nextRequest(name);
+      const start = checkBrowserOnchainDeposits(h.runtime);
+      await first;
+      const second = locks.manager.nextRequest(name);
+      const view = mintBrowserOnchainDeposit(address.quoteRecordId, tab);
+      await second;
+      return { start, view };
+    });
+    const [summary, result] = await Promise.all([start, view]);
+    expect(summary.mintedMsat).toBe("3000");
+    expect(result).toMatchObject({ kind: "outcome", outcome: { mintedMsat: "0" } });
+    expect(h.fake.calls.mintRequests).toBe(1);
+    expect(bell().items).toMatchObject([
+      {
+        id: `deposit:${address.quoteRecordId}:3000`,
+        kind: "deposit_received",
+        filledAmountSubunits: 3000,
+      },
+    ]);
+    h.fake.pay(address.quoteId, 2_000n);
+    await mintBrowserOnchainDeposit(address.quoteRecordId, h.runtime);
+    bell().clearAccountNotices();
+    expect(bell().items.map((item) => item.filledAmountSubunits)).toEqual([2000, 3000]);
+  });
+
   it("mints a paid deposit beside a record that the mint does not know", async () => {
     const h = await harness();
     const stale = await openBrowserOnchainDeposit(MINT_URL, h.runtime);
@@ -376,40 +509,6 @@ describe("on-chain deposit start check", { timeout: FUNDS_TEST_TIMEOUT_MS }, () 
 
     expect(await checkBrowserOnchainDeposits(h.runtime)).toEqual({ mintedMsat: "0" });
     expect(h.fake.calls.mintRequests).toBe(2);
-  });
-});
-
-describe("on-chain deposit recovery by quote ID", { timeout: FUNDS_TEST_TIMEOUT_MS }, () => {
-  it("recovers a deposit after the record is lost, and never gives its key counter again", async () => {
-    const h = await harness();
-    await openBrowserOnchainDeposit(MINT_URL, h.runtime);
-    h.clock.nowMs += 13 * HOUR_MS;
-    const address = await openBrowserOnchainDeposit(MINT_URL, h.runtime);
-    h.fake.pay(address.quoteId, 3_000n);
-    // A new browser has neither the quote records nor the key counter.
-    await h.database.onchainMintQuotes.clear();
-    await h.database.nut20QuoteKeyCounters.clear();
-
-    const result = await recoverBrowserOnchainDeposit(
-      { mintUrl: MINT_URL, quoteId: ` ${address.quoteId} ` },
-      h.runtime,
-    );
-
-    expect(result).toMatchObject({
-      kind: "recovered",
-      outcome: { kind: "settled", mintedMsat: "3000" },
-    });
-    const row = await h.database.onchainMintQuotes.get([SCOPE, address.quoteRecordId]);
-    expect(row?.quote).toMatchObject({ address: address.address, quoteKeyCounter: 1 });
-    expect(await custodyMsat(h.database)).toBe(3_000);
-    expect(await h.database.nut20QuoteKeyCounters.get(SCOPE)).toEqual({ scopeId: SCOPE, next: 2 });
-    const later = await openBrowserOnchainDeposit(MINT_URL, h.runtime);
-    expect(
-      (await h.database.onchainMintQuotes.get([SCOPE, later.quoteRecordId]))?.quote.quoteKeyCounter,
-    ).toBe(2);
-    expect(
-      await recoverBrowserOnchainDeposit({ mintUrl: MINT_URL, quoteId: "quote-9" }, h.runtime),
-    ).toEqual({ kind: "unknown-at-mint" });
   });
 });
 

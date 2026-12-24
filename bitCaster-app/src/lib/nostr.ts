@@ -87,6 +87,12 @@ async function authorizeAndInstall(
   attempt.requireCurrent();
   const sign = signer.sign;
   signer.sign = async (event) => {
+    try {
+      requirePersistedSignerPair(user.pubkey);
+    } catch (error) {
+      if (_ndk?.signer === signer) disconnectChangedSigner();
+      throw error;
+    }
     // NDK's NIP-07 signer returns only the signature, dropping the signed event's pubkey.
     const signed = nsec === null ? await window.nostr?.signEvent(event) : null;
     if (nsec === null && !signed) throw new Error("Failed to sign event");
@@ -181,6 +187,8 @@ export interface RelayOperationOptions {
  * leaves time for a publish acknowledgement inside the 8 s oracle relay limit.
  */
 export const RELAY_CONNECT_TIMEOUT_MS = 4_000;
+// Stop before NDK fetchEvent's 10-second fallback can return a partial result.
+export const RELAY_SYNC_READ_TIMEOUT_MS = 9_000;
 
 export interface TemporaryRelayConnection {
   /** True only when every requested relay connected before the action started. */
@@ -200,6 +208,7 @@ export async function withTemporaryRelayNdk<T>(
   options: RelayOperationOptions,
   signer: NDKSigner | undefined,
   action: (ndk: NDK, connection: TemporaryRelayConnection) => Promise<T>,
+  connectTimeoutMs = RELAY_CONNECT_TIMEOUT_MS,
 ): Promise<T | undefined> {
   const relays = selectNostrRelayUrls(options.relays, selectedRelayUrls());
   if (relays.length === 0) return undefined;
@@ -220,7 +229,7 @@ export async function withTemporaryRelayNdk<T>(
   signal.addEventListener("abort", dispose, { once: true });
   try {
     signal.throwIfAborted();
-    await awaitAbortable(ndk.connect(RELAY_CONNECT_TIMEOUT_MS), signal);
+    await awaitAbortable(ndk.connect(connectTimeoutMs), signal);
     signal.throwIfAborted();
     // NDK sends an author read only to connected relays. The pool holds one
     // relay for each requested URL unless NDK refused one.
@@ -237,22 +246,45 @@ export async function withTemporaryRelayNdk<T>(
   }
 }
 
-/**
- * Read one record for state synchronization. A null result means absence only
- * when every requested relay connected. Otherwise the read rejects with
- * {@link IncompleteRelayReadError}, so a caller cannot seed or publish from it.
- */
-export async function fetchTemporaryRelayRecord<T>(
+/** Require every relay before merging. Apply the newest event last, regardless of arrival order. */
+export async function fetchTemporaryRelayRecords(
   options: RelayOperationOptions,
-  read: (ndk: NDK) => Promise<T | null>,
-): Promise<T | null> {
-  return (
-    (await withTemporaryRelayNdk(options, undefined, async (ndk, connection) => {
-      const record = await read(ndk);
-      if (record === null && !connection.complete) throw new IncompleteRelayReadError();
-      return record;
-    })) ?? null
-  );
+  filter: NDKFilter,
+): Promise<NDKEvent[]> {
+  const relays = selectNostrRelayUrls(options.relays, selectedRelayUrls());
+  if (!relays.length) return [];
+  const controller = new AbortController();
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, controller.signal])
+    : controller.signal;
+  const timer = setTimeout(() => controller.abort(), RELAY_SYNC_READ_TIMEOUT_MS);
+  try {
+    const events = await Promise.all(
+      relays.map((relay) =>
+        withTemporaryRelayNdk(
+          { relays: [relay], signal },
+          undefined,
+          async (ndk, connection) => {
+            if (!connection.complete) throw new IncompleteRelayReadError();
+            return ndk.fetchEvent(filter);
+          },
+          RELAY_SYNC_READ_TIMEOUT_MS,
+        ),
+      ),
+    );
+    const unique = new Map(
+      events.filter((event) => event != null).map((event) => [event.id, event]),
+    );
+    return [...unique.values()].sort(
+      (a, b) => a.created_at! - b.created_at! || b.id.localeCompare(a.id),
+    );
+  } catch (error) {
+    if (controller.signal.aborted) throw new IncompleteRelayReadError();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
 }
 
 export function getNdk(): NDK {

@@ -13,6 +13,7 @@ const profile = {
 afterEach(() => {
   useSettingsStore.getState().setProfile(null, "idle");
   localStorage.removeItem("bitcaster-settings");
+  localStorage.removeItem("bitcaster-cache");
 });
 
 describe("Nostr profile verification claims", () => {

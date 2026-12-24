@@ -27,6 +27,7 @@ import {
   orderFailureNoticeKey,
   recordOrderFailureNotice,
   useOrderFailureNotices,
+  type FailedStep,
   type OrderFailureReason,
 } from "@/stores/orderFailureNotices";
 import {
@@ -40,6 +41,8 @@ export const SETTLEMENT_COMPLETION_NOTICE_MS = 4_000;
 export interface SettlementProgressEntry {
   operationId: string;
   marketId: string;
+  side: "Buy" | "Sell";
+  tokenSide: "Outcome" | "Complement";
   lifecycleState: CtfRangeOrderPreparationLifecycle;
   orderId: string | null;
 }
@@ -58,18 +61,12 @@ export interface SettlementObservation {
   unavailable: boolean;
 }
 
-/**
- * How the panel shows one active journal entry. `failed` is a final failure
- * with a notice and its first known reason. `refusal` is a local refusal: its
- * wallet alert shows an engine refusal; otherwise the user stopped it, and
- * the entry shows `message` until the refund. `progress` shows `message`. A
- * `final` entry ended without a trade: only its refund is still active, so it
- * has no status to refresh.
- */
+export type TradeStep = "prepare" | "match" | "settle" | "receive";
+export type StepCondition = "normal" | "slow" | "unknown" | "signIn";
 export type SettlementEntryDisplay =
-  | { readonly kind: "failed"; readonly reason: OrderFailureReason }
-  | { readonly kind: "refusal"; readonly message: string }
-  | { readonly kind: "progress"; readonly message: string; readonly final: boolean };
+  | { readonly kind: "failed"; readonly reason: OrderFailureReason; readonly step: FailedStep }
+  | { readonly kind: "refusal" }
+  | { readonly kind: "progress"; readonly step: TradeStep; readonly condition: StepCondition };
 
 /** Read-only, visible-page observations. The durable journal owns membership. */
 export function useSettlementProgress(
@@ -138,6 +135,9 @@ export function useSettlementProgress(
         marketId: entry.marketId,
         marketTitle: knownMarketTitle(orderId, entry.marketId),
         reason: failure.reason,
+        failedStep: "settle",
+        side: entry.side,
+        tokenSide: entry.tokenSide,
       });
     };
     const run = async () => {
@@ -208,18 +208,20 @@ export function useSettlementProgress(
   }, [entries, enabled, scopeId, walletId, signerRevision]);
 
   // A final failure keeps its notice after the journal operation ends. Record
-  // it before paint, so the order never shows under the in-progress heading.
-  // A recorded notice is never recorded again, so no read rewrites storage.
+  // it before paint, so the order never shows as a trade in progress.
+  // Fill the missing details of a legacy notice only once.
   useLayoutEffect(() => {
     const { notices } = useOrderFailureNotices.getState();
     for (const entry of entries) {
-      const reason = failureReason(
-        settlementEntryDisplay(entry.lifecycleState, observations[entry.operationId], enabled),
+      const display = settlementEntryDisplay(
+        entry.lifecycleState,
+        observations[entry.operationId],
+        enabled,
       );
       if (
-        reason === null ||
+        display.kind !== "failed" ||
         entry.orderId === null ||
-        notices[orderFailureNoticeKey(scopeId, entry.operationId)] !== undefined
+        notices[orderFailureNoticeKey(scopeId, entry.operationId)]?.failedStep != null
       )
         continue;
       void recordOrderFailureNotice({
@@ -228,7 +230,10 @@ export function useSettlementProgress(
         orderId: entry.orderId,
         marketId: entry.marketId,
         marketTitle: knownMarketTitle(entry.orderId, entry.marketId),
-        reason,
+        reason: display.reason,
+        failedStep: display.step,
+        side: entry.side,
+        tokenSide: entry.tokenSide,
       });
     }
   }, [entries, observations, enabled, scopeId]);
@@ -354,25 +359,8 @@ function mergeRead(
   };
 }
 
-const FAILED: SettlementEntryDisplay = { kind: "failed", reason: "Unspecified" };
-/** The engine cancels a public FOK only when it cannot fill within the consented total. */
-const FOK_CANCELLED: SettlementEntryDisplay = { kind: "failed", reason: "FokCancelled" };
-
-function progress(message: string, final = false): SettlementEntryDisplay {
-  return { kind: "progress", message, final };
-}
-
-/** Only a final failure of an engine order gets a failure notice. */
-function failureReason(display: SettlementEntryDisplay): OrderFailureReason | null {
-  switch (display.kind) {
-    case "failed":
-      return display.reason;
-    case "refusal":
-    case "progress":
-      return null;
-    default:
-      return assertNever(display);
-  }
+function progress(step: TradeStep, condition: StepCondition = "normal"): SettlementEntryDisplay {
+  return { kind: "progress", step, condition };
 }
 
 /**
@@ -387,23 +375,26 @@ export function settlementEntryDisplay(
 ): SettlementEntryDisplay {
   switch (lifecycleState) {
     case "prepared":
-      return progress("prepared");
+      return progress("prepare");
     case "order-requested":
-      return progress("orderRequested");
     case "capability-requested":
-      return progress("capabilityRequested");
     case "capability-bound":
-      return progress("capabilityBound");
+      return progress("match");
     case "terminal":
-      return progress("terminal");
+      return progress("receive");
     case "order-request-rejected":
     case "submission-rejected":
-      return { kind: "refusal", message: "endedWithoutTrade" };
+      return { kind: "refusal" };
     case "order-submitted":
-      if (!canReadStatus) return progress("authenticationRequired");
-      if (observation?.group) return groupDisplay(observation.group.status);
-      if (observation?.orderStatus) return orderStatusDisplay(observation.orderStatus);
-      return progress(observation?.unavailable ? "unavailable" : "orderSubmitted");
+      if (!canReadStatus) return progress("settle", "signIn");
+      const display = observation?.group
+        ? groupDisplay(observation.group.status)
+        : observation?.orderStatus
+          ? orderStatusDisplay(observation.orderStatus)
+          : progress("settle");
+      return observation?.unavailable && display.kind === "progress"
+        ? progress(display.step, "unknown")
+        : display;
     default:
       return assertNever(lifecycleState);
   }
@@ -414,14 +405,16 @@ function groupDisplay(status: SettlementGroupStatus): SettlementEntryDisplay {
   switch (status) {
     case "Prepared":
     case "SubmissionPending":
+      return progress("settle");
     case "Reconciling":
+      return progress("settle", "slow");
     case "Confirmed":
-      return progress(status);
+      return progress("receive");
     case "DefinitivelyRejected":
     case "Refundable":
     case "ExpiredBeforeSubmission":
     case "RejectedBeforeSubmission":
-      return FAILED;
+      return { kind: "failed", step: "settle", reason: "Unspecified" };
     default:
       return assertNever(status);
   }
@@ -439,14 +432,14 @@ function orderStatusDisplay(status: OrderLifecycleStatus): SettlementEntryDispla
     case "rejected_capacity":
     case "evicted_capacity":
     case "expired":
-      return FAILED;
+      return { kind: "failed", step: "match", reason: "Unspecified" };
     case "cancelled":
-      return FOK_CANCELLED;
+      return { kind: "failed", step: "match", reason: "FokCancelled" };
     case "resting":
     case "matched":
     case "partially_filled":
     case "filled":
-      return progress("orderSubmitted");
+      return progress("settle");
     default:
       return assertNever(status);
   }

@@ -140,10 +140,10 @@ describe("CommentSection", () => {
 
     const [soldNo, boughtYes] = screen.getAllByTestId("top-comment");
     // The left bar takes the outcome color, and the tint grows with the amount tier.
-    expect(soldNo).toHaveStyle({ borderLeftColor: "#EF4444", backgroundColor: "#EF44446B" });
+    expect(soldNo).toHaveStyle({ borderLeftColor: "#EF4444", "--chat-tint": "#EF44446B" });
     expect(soldNo).toHaveAttribute("data-super-chat-tier", "4");
     expect(within(soldNo).getByTestId("super-chat-direction")).toHaveTextContent(/^Sold NO$/);
-    expect(boughtYes).toHaveStyle({ borderLeftColor: "#10B981", backgroundColor: "#10B98129" });
+    expect(boughtYes).toHaveStyle({ borderLeftColor: "#10B981", "--chat-tint": "#10B98129" });
     expect(within(boughtYes).getByTestId("super-chat-direction")).toHaveTextContent(/^Bought YES$/);
     cleanup();
 
@@ -393,7 +393,7 @@ describe("CommentSection author identity", () => {
       screen.getByRole("button", { name: "Copy Trader's Nostr ID" }),
     );
     // The avatar repeats the name link for pointer users only.
-    const avatar = screen.getByRole("img", { name: "Trader", hidden: true });
+    const avatar = screen.getByTestId("profile-placeholder");
     const avatarLink = avatar.closest("a");
     expect(avatarLink).toHaveAttribute("href", `/user/${authorNpub}`);
     expect(avatarLink).toHaveAttribute("tabindex", "-1");
@@ -401,10 +401,24 @@ describe("CommentSection author identity", () => {
     expect(screen.getAllByRole("link")).toEqual([nameLink]);
   });
 
-  it("links the key's default icon when the author has no picture", () => {
+  it("links the key's default icon when the author has no picture", async () => {
+    fetchProfile.mockResolvedValue(null);
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(private callback: IntersectionObserverCallback) {}
+        observe() {
+          this.callback(
+            [{ isIntersecting: true } as IntersectionObserverEntry],
+            this as unknown as IntersectionObserver,
+          );
+        }
+        disconnect() {}
+      },
+    );
     renderComments(<CommentSection comments={[authorComment(authorHex)]} />);
 
-    const icon = screen.getByRole("img", { name: "Trader", hidden: true });
+    const icon = await screen.findByTestId("default-profile-icon");
     expect(icon).toHaveAttribute("src", defaultProfileIconSource(authorHex));
     expect(icon.closest("a")).toHaveAttribute("href", `/user/${authorNpub}`);
   });
@@ -419,10 +433,7 @@ describe("CommentSection author identity", () => {
     );
 
     expect(screen.queryByTestId("profile-picture")).toBeNull();
-    expect(screen.getByRole("img", { name: "Trader", hidden: true })).toHaveAttribute(
-      "src",
-      defaultProfileIconSource(authorHex),
-    );
+    expect(screen.getByTestId("profile-placeholder")).toBeInTheDocument();
   });
 
   it("copies the author's npub and reports success after the write completes", async () => {

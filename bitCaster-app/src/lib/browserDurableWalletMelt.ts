@@ -18,9 +18,11 @@ import {
   type MeltQuoteResponse,
   type OutputDataLike,
   type Proof,
+  type ProofState,
   type SerializedBlindedSignature,
 } from "@cashu/cashu-ts";
 import {
+  decodeDurableWalletMeltFailureAnswer,
   DurableWalletMeltForeignQuoteError,
   DurableWalletMeltUnsettledError,
   runDurableWalletMeltOperation,
@@ -68,6 +70,7 @@ import {
 import { assertNewWalletOperationFits } from "@bitcaster/client-sdk/walletOperationSize";
 import { localizedWalletOperationRefusal } from "./walletOperationRefusal";
 import { recordLightningWithdrawalActivity } from "./withdrawalActivity";
+import type { ActivityDisplayItem, ActivityStatus } from "@/types/portfolio";
 import { WalletUserError } from "./walletOperationError";
 import { db, type BitcasterDB, type StoredProof } from "../stores/proof-db";
 
@@ -140,6 +143,7 @@ export interface BrowserDurableWalletMeltWallet {
     outputData: OutputDataLike[],
     changeSigs: SerializedBlindedSignature[],
   ): Proof[];
+  checkProofsStates(proofs: Array<Pick<Proof, "id" | "secret">>): Promise<readonly ProofState[]>;
   getKeyset(keysetId?: string): {
     id: string;
     unit: string;
@@ -395,6 +399,58 @@ export async function hasBrowserWalletMeltInProgress(
     )
     .first();
   return inProgress !== undefined;
+}
+
+const withdrawalStatus = {
+  "dispatch-intent": "pending",
+  "transport-attempted": "pending",
+  reconciled: "completed",
+  aborted: "Failed",
+} as const satisfies Record<DurableCustodyRecord["operation"]["state"], ActivityStatus>;
+
+/** Read the saved quote amount, excluding reserved fees and change. */
+export async function readOnchainWithdrawals(
+  database: BitcasterDB,
+  scopeId: string,
+): Promise<ActivityDisplayItem[]> {
+  const rows = await database.custodyOperations
+    .where("[scopeId+operationId]")
+    .between([scopeId, Dexie.minKey], [scopeId, Dexie.maxKey])
+    .filter(({ record }) => record?.operation?.exactRequest?.path === "/v1/melt/onchain")
+    .toArray();
+  const authorities = await database.custodyArtifacts.bulkGet(
+    rows.map(({ operationId, record }) => [
+      scopeId,
+      operationId,
+      record.operation.privateMaterial.exactPrivateMaterial.artifactId,
+    ]),
+  );
+  const items: ActivityDisplayItem[] = [];
+  rows.forEach(({ record }, index) => {
+    const authority = authorities[index];
+    if (!authority || record.scope.scopeKind !== "wallet" || record.scope.scopeId !== scopeId)
+      return;
+    try {
+      const melt = meltOperationFromSnapshot(record, [authority]);
+      if (melt.preview.method !== "onchain") return;
+      items.push({
+        id: `onchain-withdrawal:${melt.operationId}`,
+        walletId: record.scope.walletId,
+        type: "withdrawal",
+        onchain: true,
+        amountSubunits: Number(melt.preview.quote.amount),
+        baseAsset: "sat",
+        // The melt journal has no timestamp.
+        date: "",
+        status: withdrawalStatus[record.operation.state],
+        txId: null,
+        lightningInvoice: null,
+      });
+    } catch {
+      // A damaged authority must not hide other payments.
+    }
+  });
+  return items;
 }
 
 /** The next recovery pass after a melt without a final result. */
@@ -841,10 +897,17 @@ async function runMeltProtocolWithSnapshot(
     );
     input.input.context.requireCapturedProfile();
   };
+  // The caller holds the wallet profile lock, so no other runner changes the
+  // melt facts now.
+  const database = input.input.context.database ?? db;
+  const fact = { scopeId: scope.scopeId, operationId: snapshot.record.operation.operationId };
+  const answer = await database.walletMeltFailureAnswers.get([fact.scopeId, fact.operationId]);
   const run: DurableWalletMeltExecutionInput = {
     mode,
     operation,
     resultState: snapshot.record.operation.result.state,
+    failureAnswer:
+      answer === undefined ? null : decodeDurableWalletMeltFailureAnswer(answer.unpaidReason),
     ...(input.input.onPending === undefined
       ? {}
       : { statusWatch: { onPending: input.input.onPending } }),
@@ -862,6 +925,10 @@ async function runMeltProtocolWithSnapshot(
       ensureOperableKeysets: input.input.wallet.ensureOperableKeysets?.bind(input.input.wallet),
       createMeltChangeProofs: (outputData, signatures) =>
         input.input.wallet.createMeltChangeProofs(outputData, signatures),
+      checkProofsStates: async (proofs) => {
+        await requireOwnedOperation();
+        return input.input.wallet.checkProofsStates(proofs);
+      },
     },
     store: {
       readAppliedResult: async () =>
@@ -891,8 +958,21 @@ async function runMeltProtocolWithSnapshot(
           operation,
           change,
         }).then(({ change: proofs }) => proofs),
-      releaseUnpaidReservation: () =>
-        releaseUnpaidMelt({ scope, adapter, owner, now, record: snapshot.record }),
+      releaseUnpaidReservation: (spentInputs) =>
+        releaseUnpaidMelt({
+          scope,
+          adapter,
+          owner,
+          now,
+          record: snapshot.record,
+          database,
+          mintUrl: operation.mintUrl,
+          spentInputs,
+        }),
+      recordFailureAnswer: async (unpaidReason) => {
+        input.input.context.requireCapturedProfile();
+        await database.walletMeltFailureAnswers.put({ ...fact, unpaidReason });
+      },
     },
   };
   switch (operation.preview.method) {
@@ -910,11 +990,8 @@ async function runMeltProtocolWithSnapshot(
       return { state: "paid", change: result.proofs };
     }
     case "onchain": {
-      // The caller holds the wallet profile lock, so no other runner changes the fact now.
-      const database = input.input.context.database ?? db;
-      const seen = { scopeId: scope.scopeId, operationId: snapshot.record.operation.operationId };
       const pendingSeen =
-        (await database.walletMeltPendingSeen.get([seen.scopeId, seen.operationId])) !== undefined;
+        (await database.walletMeltPendingSeen.get([fact.scopeId, fact.operationId])) !== undefined;
       const result = await runDurableWalletOnchainMeltOperation({
         ...run,
         pendingSeen,
@@ -922,7 +999,7 @@ async function runMeltProtocolWithSnapshot(
           ...run.store,
           recordPendingSeen: async () => {
             input.input.context.requireCapturedProfile();
-            await database.walletMeltPendingSeen.put(seen);
+            await database.walletMeltPendingSeen.put(fact);
           },
         },
       });
@@ -1301,35 +1378,73 @@ async function meltPredecessorRowsForRevision(
   );
 }
 
+/** Release the reservation, and retire the inputs that NUT-07 read SPENT, in one commit. */
 async function releaseUnpaidMelt(input: {
   scope: ReturnType<typeof browserWalletScope>;
   adapter: BrowserDurableCustodyAdapter;
   owner: DurableCustodyOwnerAuthorization;
   now: () => number;
   record: DurableCustodyRecord;
+  database: BitcasterDB;
+  mintUrl: string;
+  spentInputs: readonly Proof[];
 }): Promise<void> {
   const authorization = ownerAt(input.owner, input.now());
-  await input.adapter.transact(
-    {
-      scope: input.scope,
-      owner: authorization,
-      operationRows: [
+  const { operationId } = input.record.operation;
+  const { database } = input;
+  await database.transaction(
+    "rw",
+    [
+      database.custodyScopes,
+      database.custodyOperations,
+      database.custodyArtifacts,
+      database.custodyProofs,
+      database.custodyReservations,
+      database.custodyActiveWork,
+      database.custodyProofBackupAuthorities,
+      database.custodyConditionalKeysets,
+      database.proofs,
+    ],
+    async (tx) => {
+      await input.adapter.transactInCurrentTransaction(
+        tx,
         {
-          operationId: input.record.operation.operationId,
-          expectedRevision: input.record.revision,
+          scope: input.scope,
+          owner: authorization,
+          operationRows: [{ operationId, expectedRevision: input.record.revision }],
         },
-      ],
+        (transaction) =>
+          transaction.transitionOperation({
+            operationId,
+            expectedRevision: input.record.revision,
+            transition: {
+              kind: "release-unspent-reservation",
+              authorization,
+              expectedRevision: input.record.revision,
+            },
+          }),
+        {
+          legacyProofCache: {
+            spentSecrets: input.spentInputs.map(({ secret }) => secret),
+            freshProofs: [],
+          },
+        },
+      );
+      await input.adapter.retireReleasedMintSpentInputsInCurrentTransaction(tx, {
+        scopeId: input.scope.scopeId,
+        operationId,
+        proofIds: input.spentInputs.map((proof) =>
+          deriveDurableCustodyProofId({
+            scopeId: input.scope.scopeId,
+            normalizedMint: input.mintUrl,
+            unit: "msat",
+            keysetId: proof.id,
+            secret: proof.secret,
+          }),
+        ),
+        observedAtMs: authorization.observedAtMs,
+      });
     },
-    (transaction) =>
-      transaction.transitionOperation({
-        operationId: input.record.operation.operationId,
-        expectedRevision: input.record.revision,
-        transition: {
-          kind: "release-unspent-reservation",
-          authorization,
-          expectedRevision: input.record.revision,
-        },
-      }),
   );
 }
 

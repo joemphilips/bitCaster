@@ -77,6 +77,31 @@ export interface DurableCustodyVerifiedMintProof {
   readonly dleqState: 'not-present' | 'verified'
 }
 
+/**
+ * A paid melt returned less change than its approved debit leaves. Only an
+ * overcharging mint causes this. The verifier refuses the result, so the
+ * melt stays unsettled, its inputs stay reserved, and its record keeps the
+ * evidence: the inputs, the approval and the blank outputs. Recovery reads the
+ * paid quote and its change from the mint again. Amounts are in the unit of
+ * the melt.
+ */
+export class DurableCustodyMeltUnderpaymentError extends Error {
+  readonly inputAmount: number
+  /** The quote amount, the fee reserve and the input fee. */
+  readonly approvedDebit: number
+  readonly returnedChange: number
+
+  constructor(inputAmount: number, approvedDebit: number, returnedChange: number) {
+    super(
+      `custody melt change ${returnedChange} is less than the ${inputAmount - approvedDebit} that the approved debit leaves`,
+    )
+    this.name = 'DurableCustodyMeltUnderpaymentError'
+    this.inputAmount = inputAmount
+    this.approvedDebit = approvedDebit
+    this.returnedChange = returnedChange
+  }
+}
+
 const verifiedMintResultBrand: unique symbol = Symbol('verified custody mint result')
 const authenticatedTerminalMintRejectionBrand: unique symbol = Symbol(
   'authenticated terminal custody mint rejection',
@@ -137,8 +162,19 @@ export function prepareDurableCustodyVerifiedMintResult(input: {
   readonly exactAuthority: DurableCustodyExactArtifact
   readonly result: Readonly<Record<string, readonly Proof[]>>
 }): DurableCustodyVerifiedMintResult {
+  return verifiedMintResult(input, false)
+}
+
+function verifiedMintResult(
+  input: {
+    readonly record: DurableCustodyRecord
+    readonly exactAuthority: DurableCustodyExactArtifact
+    readonly result: Readonly<Record<string, readonly Proof[]>>
+  },
+  staged: boolean,
+): DurableCustodyVerifiedMintResult {
   const authority = assertDurableCustodyMintOperationAuthority(input.record, input.exactAuthority)
-  const proofs = verifyAndMapMintProofs(input.record, authority, input.result)
+  const proofs = verifyAndMapMintProofs(input.record, authority, input.result, staged)
   const exactResult = prepareDurableCustodyExactArtifact(canonicalResult(input.result))
   return {
     [verifiedMintResultBrand]: true,
@@ -389,11 +425,10 @@ export function readDurableCustodyVerifiedMintResult(input: {
   if (reference === null) throw new Error('custody mint result authority is absent')
   assertDurableCustodyArtifactMatchesReference(reference, input.exactResult)
   const result = decodeResult(input.exactResult.artifact)
-  const prepared = prepareDurableCustodyVerifiedMintResult({
-    record: input.record,
-    exactAuthority: input.exactAuthority,
-    result,
-  })
+  const prepared = verifiedMintResult(
+    { record: input.record, exactAuthority: input.exactAuthority, result },
+    true,
+  )
   const selected = input.record.operation.proofStorage.lineage.selectedSuccessorProofIds
   if (
     input.record.operation.result.resultFingerprint !== prepared.resultFingerprint ||
@@ -439,6 +474,7 @@ function verifyAndMapMintProofs(
   record: DurableCustodyRecord,
   authority: DurableCustodyMintOperationAuthority,
   result: Readonly<Record<string, readonly Proof[]>>,
+  staged: boolean,
 ): DurableCustodyVerifiedMintProof[] {
   assertExactGroups(authority.operation.outputs, result)
   const walletMeltTransition =
@@ -449,20 +485,6 @@ function verifyAndMapMintProofs(
         )
       : null
   if (walletMeltTransition !== null) {
-    if (record.operation.verification.hasOutputs && Object.values(result).every((p) => !p.length)) {
-      const { inputs } = authority.operation
-      const approval = authority.applicationAuthority
-      if (!isRecord(approval)) throw new Error('custody melt fee reserve is missing')
-      const amount = safeInteger(approval.quoteAmountMsat, 'melt amount')
-      const reserve = safeInteger(approval.feeReserveMsat, 'melt fee reserve')
-      const fees = Object.fromEntries(
-        authority.keysets.map(({ id, inputFeePpk }) => [id, inputFeePpk]),
-      )
-      const inputFee = computeInputFeeSubunitsForProofs(inputs, fees)
-      if (sumProofs(inputs) - amount - inputFee > reserve) {
-        throw new Error('custody melt is missing required change')
-      }
-    }
     assertDurableWalletProofResultMatchesPlan(
       walletMeltTransition,
       authority.operation.outputs,
@@ -487,6 +509,13 @@ function verifyAndMapMintProofs(
     mapped.map(({ proof }) => proof),
     (id) => keysets.get(id)!,
   )
+  const change = mapped.map(({ proof }) => proof)
+  // A staged result passed the change rule of the version that staged it.
+  // Earlier versions refused only empty change, so a staged result keeps that
+  // rule, and its recovery can finish.
+  if (walletMeltTransition !== null && (!staged || change.length === 0)) {
+    assertMeltChangeCoversApprovedDebit(record, authority, change, staged)
+  }
   const byId = new Map(mapped.map((proof) => [proof.material.proofId, proof]))
   if (byId.size !== mapped.length) throw new Error('custody mint result proof set is duplicated')
   const selectedProofs =
@@ -498,6 +527,40 @@ function verifyAndMapMintProofs(
           return proof
         })
   return selectedProofs
+}
+
+/**
+ * The approved debit is the quote amount, the fee reserve and the input fee.
+ * Verified change for planned blank outputs must return the rest of the input
+ * value. A new melt with no planned blank outputs gets the same check. A melt
+ * saved before its approval was recorded keeps the earlier rule: it refuses
+ * only empty change. A staged melt with no planned blank outputs keeps the
+ * earlier exemption.
+ */
+function assertMeltChangeCoversApprovedDebit(
+  record: DurableCustodyRecord,
+  authority: DurableCustodyMintOperationAuthority,
+  change: readonly Proof[],
+  staged: boolean,
+): void {
+  const { hasOutputs } = record.operation.verification
+  const approval = authority.applicationAuthority
+  if (!isRecord(approval)) {
+    if (hasOutputs && change.length === 0) throw new Error('custody melt fee reserve is missing')
+    return
+  }
+  if (staged && !hasOutputs) return
+  const { inputs } = authority.operation
+  const fees = Object.fromEntries(authority.keysets.map(({ id, inputFeePpk }) => [id, inputFeePpk]))
+  const approvedDebit =
+    safeInteger(approval.quoteAmountMsat, 'melt amount') +
+    safeInteger(approval.feeReserveMsat, 'melt fee reserve') +
+    computeInputFeeSubunitsForProofs(inputs, fees)
+  const inputAmount = sumProofs(inputs)
+  const returnedChange = sumProofs(change)
+  if (returnedChange < inputAmount - approvedDebit) {
+    throw new DurableCustodyMeltUnderpaymentError(inputAmount, approvedDebit, returnedChange)
+  }
 }
 
 function mapMintProof(

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createEphemeralCounterSource, type Proof, type Wallet } from '@cashu/cashu-ts'
+import {
+  createEphemeralCounterSource,
+  Mint,
+  MintOperationError,
+  type Proof,
+  type Wallet,
+} from '@cashu/cashu-ts'
 import {
   bindDurableOnchainMintQuoteOperation,
   deriveDurableOnchainMintOperationId,
@@ -64,6 +70,91 @@ test('opening a deposit reuses an unpaid quote with at least 12 hours left', asy
   assert.notEqual((await harness.open([corrupt])).quoteId, first.quoteId)
   const late = await harness.open([first], first.expiryUnixSeconds! - 12 * 60 * 60 + 1)
   assert.notEqual(late.quoteId, first.quoteId)
+})
+
+test('detected payments are transient and cannot authorize a mint', async () => {
+  const h = await depositHarness()
+  const payment = {
+    outpoint: 'a'.repeat(64) + ':10',
+    amount: 3000,
+    confirmations: 0,
+    eligible: true,
+  }
+  const expected = {
+    outpoint: payment.outpoint,
+    amountMsat: 3000,
+    confirmations: 0,
+    eligible: true,
+  }
+  const create = h.wallet.createMintQuoteOnchain
+  h.wallet.createMintQuoteOnchain = async (key) => ({ ...(await create(key)), payments: [payment] })
+  let initial: unknown
+  const quote = await openOnchainDeposit({
+    seed: SEED,
+    nowUnixSeconds: NOW,
+    quotes: [],
+    wallet: h.wallet,
+    store: h.store,
+    onPayments: (value) => {
+      initial = value
+    },
+  })
+  assert.deepEqual(initial, [expected])
+  assert.equal('payments' in quote, false)
+  const response = await h.wallet.checkMintQuoteOnchain(quote.quoteId)
+  const read = async (payments: unknown) => {
+    h.wallet.checkMintQuoteOnchain = async () => ({ ...(response as object), payments })
+    const result = await h.mintDeposit(quote)
+    assert.equal(result.mintedMsat, '0')
+    assert.equal(result.quote.amountPaid, '0')
+    return result.payments
+  }
+  assert.deepEqual(await read([payment]), [expected])
+  assert.deepEqual(await read([{ ...payment, eligible: false, confirmations: 3 }]), [
+    { ...expected, eligible: false, confirmations: 3 },
+  ])
+  assert.deepEqual(await read([]), [])
+  const outputs = Array.from({ length: 51 }, (_, index) => ({
+    ...payment,
+    outpoint: 'a'.repeat(64) + ':' + index,
+  }))
+  assert.equal((await read(outputs.slice(0, 50)))?.length, 50)
+  assert.equal(await read([payment, { ...payment, amount: 4000 }]), undefined)
+  for (const invalid of [
+    null,
+    undefined,
+    {},
+    outputs,
+    [null],
+    ...[
+      { outpoint: 'A'.repeat(64) + ':0' },
+      { outpoint: 'a'.repeat(64) + ':-1' },
+      { amount: -1 },
+      { amount: 1.5 },
+      { amount: 2 ** 53 },
+      { amount: '3000' },
+      { confirmations: -1 },
+      { confirmations: 1.5 },
+      { confirmations: 2 ** 32 },
+      { eligible: 1 },
+    ].map((fields) => [payment, { ...outputs[0], ...fields }]),
+  ])
+    assert.equal(await read(invalid), undefined)
+  assert.deepEqual(h.store.mintedPartsMsat(), [])
+})
+
+test('a malformed payment list cannot block a credit', async () => {
+  const h = await depositHarness()
+  const quote = await h.open([])
+  const read = h.wallet.checkMintQuoteOnchain
+  h.wallet.checkMintQuoteOnchain = async (id) => ({
+    ...((await read(id)) as object),
+    payments: [null],
+  })
+  h.mint.pay(quote.quoteId, 3_000n)
+  const result = await h.mintDeposit(quote)
+  assert.equal(result.payments, undefined)
+  assert.equal(result.mintedMsat, '3000')
 })
 
 test('a paid deposit mints in signed parts inside the mint limits', async () => {
@@ -240,13 +331,131 @@ test('an unsent part refused after another holder minted is abandoned, and a lat
   assert.equal(proofTotal(harness.store.proofs), 2_000n)
 })
 
-for (const missing of [true, false]) {
-  test(`restore rejects a ${missing ? 'missing' : 'non-callable'} _request`, async () => {
-    const { store } = await depositHarness()
-    const { mint } = store.cashuWallet!
-    if (missing) Reflect.deleteProperty(mint, '_request')
-    else Reflect.set(mint, '_request', {})
-    await assert.rejects(confirmedRestore(mint, { outputs: [] }))
+test('restore uses only the public request status and requires HTTP 200 on that call', async () => {
+  const statuses = [200, 503, undefined]
+  const mint = new Mint(FAKE_ONCHAIN_MINT_URL, {
+    customRequest: async (args) => {
+      const status = statuses.shift()
+      if (status !== undefined)
+        args.onResponseMeta?.({ endpoint: args.endpoint, status, headers: new Headers() })
+      return { outputs: [], signatures: [] } as never
+    },
+  })
+  const port = new Proxy(mint, {
+    get(target, key) {
+      if (key === 'restore') return target.restore.bind(target)
+      if (key === 'requestWithStatus') return target.requestWithStatus
+      throw new Error('Unexpected mint access')
+    },
+  })
+  await confirmedRestore(port, { outputs: [] })
+  await assert.rejects(confirmedRestore(port, { outputs: [] }), /Unconfirmed/)
+  await assert.rejects(confirmedRestore(port, { outputs: [] }), /Unconfirmed/)
+})
+
+for (const evidence of ['unsigned', 'issued', 'unknown', 'foreign', 'offline'] as const) {
+  test(`11003 checks the bound quote and exact outputs before replanning: ${evidence}`, async () => {
+    const harness = await depositHarness({
+      restore: async (wallet, input) => {
+        if (evidence === 'offline') throw new Error('restore offline')
+        return restoreSignedOnchainMintOutputs(wallet, input)
+      },
+    })
+    const { wallet, store, mint } = harness
+    const quote = await harness.open([])
+    mint.pay(quote.quoteId, 3_000n)
+    const send = wallet.completeMint
+    wallet.completeMint = async () => {
+      wallet.completeMint = send
+      if (evidence === 'issued') mint.mintByOtherHolder(quote.quoteId, 1_000n)
+      if (evidence === 'unknown') mint.forget(quote.quoteId)
+      if (evidence === 'foreign') wallet.checkMintQuoteOnchain = async () => ({ quote: 'other' })
+      throw new MintOperationError(11003, 'Blinded message already signed or pending')
+    }
+    const result = await harness.mintDeposit(quote)
+    if (evidence === 'unsigned') {
+      assert.equal(result.mintedMsat, '3000')
+      assert.equal(store.operations.size, 2)
+      const [old, fresh] = [...store.operations.values()]
+      const used = new Set(old!.operation.preview.payload.outputs.map((o) => o.B_))
+      assert.ok(fresh!.operation.preview.payload.outputs.every((o) => !used.has(o.B_)))
+    } else {
+      assert.equal(result.kind, 'pending')
+      assert.equal(store.operations.size, 1)
+      assert.equal(
+        result.quote.activeMintOperation?.operationId,
+        deriveDurableOnchainMintOperationId(quote, 0),
+      )
+      assert.equal(store.proofs.length, 0)
+    }
+  })
+}
+
+for (const [conflict, issued] of [
+  ['same', 0],
+  ['partial', 0],
+  ['partial', 3000],
+  ['amount', 0],
+  ['amount', 3000],
+  ['signature', 0],
+] as const) {
+  test(`11003 with ${conflict} outputs and ${issued} issued`, () => checkConflict(conflict, issued))
+}
+
+async function checkConflict(conflict: string, issued: number) {
+  const first = await depositHarness()
+  const quote = await first.open([])
+  first.mint.pay(quote.quoteId, BigInt(3000 + issued))
+  await bindUnsentPart(first, quote, 3_000)
+  first.mint.mintByOtherHolder(quote.quoteId, BigInt(issued))
+  const other = await depositHarness({ mint: first.mint })
+  const second = await other.open([])
+  const amount = conflict === 'amount' || conflict === 'signature' ? 2996n : 3000n
+  first.mint.pay(second.quoteId, amount)
+  assert.equal((await other.mintDeposit(second)).mintedMsat, String(amount))
+  const mint = first.store.cashuWallet!.mint
+  const restore = mint.restore.bind(mint)
+  mint.restore = async (...args) => {
+    const { outputs, signatures } = await restore(...args)
+    if (conflict === 'partial')
+      return { outputs: outputs.slice(1), signatures: signatures.slice(1) }
+    if (conflict === 'amount')
+      return {
+        outputs: outputs.map((o, i) => ({ ...o, amount: signatures[i]!.amount })),
+        signatures,
+      }
+    return { outputs, signatures }
+  }
+
+  assert.equal((await first.mintDeposit(quote)).kind, issued ? 'pending' : 'settled')
+  assert.deepEqual(first.mint.calls.refusals, [11003])
+  assert.equal(first.store.operations.size, issued ? 1 : 2)
+  assert.equal(proofTotal(first.store.proofs), issued ? 0n : 3000n)
+  const foreign = new Set(other.store.proofs.map((p) => p.secret))
+  assert.ok(first.store.proofs.every((p) => !foreign.has(p.secret)))
+}
+
+for (const evidence of ['partial', 'empty', 'substituted']) {
+  test(`11003 keeps the issued part bound across retries with ${evidence} restore`, async () => {
+    const harness = await depositHarness({
+      restore: async (wallet, input) => {
+        if (evidence === 'empty') return []
+        const proofs = await restoreExactFakeOutputs(wallet, input)
+        if (evidence === 'partial') return proofs.slice(1)
+        return proofs.map((proof) => ({ ...proof, secret: 'foreign' }))
+      },
+    })
+    const quote = await harness.open([])
+    harness.mint.pay(quote.quoteId, 6_000n)
+    harness.mint.control.loseNextMintResponse = true
+    await assert.rejects(harness.mintDeposit(quote), /response was lost/)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.equal((await harness.mintDeposit(quote)).kind, 'pending')
+      assert.equal(harness.store.operations.size, 1)
+      assert.equal(harness.store.proofs.length, 0)
+    }
+    const restarted = await depositHarness({ mint: harness.mint, store: harness.store })
+    assert.equal((await restarted.mintDeposit(quote)).mintedMsat, '6000')
   })
 }
 
@@ -305,6 +514,29 @@ test('a partly signed operation fails closed and stays active', async () => {
 
   assert.equal(harness.store.proofs.length, 0)
   assert.equal(harness.store.quotes.get(quote.quoteRecordId)!.activeMintOperation?.amount, '3000')
+})
+
+test('a found bound quote resumes startup recovery without changing its baseline', async () => {
+  const h = await depositHarness()
+  const quote = await h.open([])
+  h.mint.pay(quote.quoteId, 3_000n)
+  await bindUnsentPart(h, quote, 3_000)
+  const read = h.wallet.checkMintQuoteOnchain
+  h.wallet.checkMintQuoteOnchain = async () => {
+    throw new MintOperationError(50000, 'Unknown quote')
+  }
+  const unknown = (await h.mintDeposit(quote)).quote
+  assert.equal(unknown.mintState, 'unknown')
+  h.wallet.checkMintQuoteOnchain = read
+  h.mint.pay(quote.quoteId, 1_000n)
+  h.mint.mintByOtherHolder(quote.quoteId, 1_000n)
+  h.mint.control.failNextMint = true
+  assert.equal((await h.mintDeposit(quote)).kind, 'pending')
+
+  const saved = h.store.quotes.get(quote.quoteRecordId)!
+  assert.deepEqual(saved, { ...unknown, mintState: 'known', revision: unknown.revision + 1 })
+  const [result] = await h.check([saved])
+  assert.equal(result?.kind === 'checked' && result.outcome.mintedMsat, '3000')
 })
 
 test('the start check reads an unknown record alone and mints the paid deposit beside it', async () => {

@@ -74,11 +74,9 @@ vi.mock("../nostr", async () => {
       _signer: unknown,
       action: (ndk: InstanceType<typeof NDK>) => Promise<unknown>,
     ) => action(relayNdk()),
-    // Every selected relay connected, so the read result is authoritative.
-    fetchTemporaryRelayRecord: async (
-      _options: unknown,
-      read: (ndk: InstanceType<typeof NDK>) => Promise<unknown>,
-    ) => read(relayNdk()),
+    fetchTemporaryRelayRecords: async (_options: unknown, filter: unknown) => [
+      await fetchAnnouncement(filter),
+    ],
   };
 });
 

@@ -2,7 +2,6 @@ import {
   BrowserParticipationScoreAssetUnavailableError,
   BrowserParticipationScoreInsufficientBalanceError,
   executeBrowserParticipationScoreDelivery,
-  readBrowserParticipationScorePayableScore,
   reconcileBrowserParticipationScoreDeliveryIfPresent,
   type BrowserParticipationScoreRecoveryStatus,
 } from "@/lib/browserParticipationScoreDelivery";
@@ -14,11 +13,27 @@ import {
 import { captureBrowserMintPersistenceContext } from "@/lib/cashu";
 import { resolveCreatorPubkey } from "@/lib/identityOps";
 import { getParticipationScore, type ParticipationScoreResponse } from "@/lib/markets";
+import { requirePersistedSignerPair } from "@/lib/persistedWalletSecrets";
+import i18n from "@/i18n";
 import { useSettingsStore } from "@/stores/settings";
 import {
+  bindParticipationScoreTopUp,
   planExactParticipationScoreTopUp,
-  planParticipationScoreTopUpFromWallet,
+  planParticipationScoreTopUp,
 } from "@bitcaster/client-sdk/participationScore";
+
+export class TradingFeePaymentError extends Error {
+  constructor(
+    key:
+      | "feePaymentPending"
+      | "feeUpdatePending"
+      | "feePaymentUnknown"
+      | "selectActiveMintBeforeSubmit",
+    options?: ErrorOptions,
+  ) {
+    super(i18n.t(`trade.${key}`), options);
+  }
+}
 
 export interface ParticipationScorePaymentResult {
   paymentId: string;
@@ -56,15 +71,12 @@ interface PaymentTarget {
 
 function paymentTarget(mintUrl: string): PaymentTarget {
   if (!mintUrl) {
-    throw new Error("Select an active mint before paying Participation Score.");
+    throw new TradingFeePaymentError("selectActiveMintBeforeSubmit");
   }
   const settings = useSettingsStore.getState();
-  const accountSubject = resolveCreatorPubkey({
-    nostrSignerMode: settings.nostrSignerMode,
-    nsecSecret: settings.nsecSecret,
-    nostrProfilePubkey: settings.nostrProfile?.pubkey,
-  });
+  const accountSubject = resolveCreatorPubkey(settings);
   if (!accountSubject) throw new Error("The active wallet identity is unavailable.");
+  requirePersistedSignerPair(accountSubject);
   return { mintUrl, accountSubject, context: captureBrowserMintPersistenceContext() };
 }
 
@@ -89,7 +101,7 @@ async function reconcileStoredPayment(
       mintUrl,
     });
     if (current !== null && current.progress !== "credited") {
-      throw new Error("Participation Score delivery is pending authoritative credit.");
+      throw new TradingFeePaymentError("feePaymentPending");
     }
     if (current?.progress === "credited") {
       creditedPointer = pointer;
@@ -98,7 +110,7 @@ async function reconcileStoredPayment(
   const score = await getParticipationScore();
   if (creditedPointer !== null) {
     if (score.purchasedTotal <= creditedPointer.purchaseEpoch) {
-      throw new Error("Participation Score credit is waiting for authoritative projection.");
+      throw new TradingFeePaymentError("feeUpdatePending");
     }
     await clearBrowserParticipationScoreDeliveryPointer({
       pointer: creditedPointer,
@@ -121,11 +133,20 @@ export async function reconcileParticipationScorePayment(input: {
   return (await reconcileStoredPayment(paymentTarget(input.mintUrl))).credited;
 }
 
+/** Reconcile a prior delivery without selecting proofs or starting a payment. */
+export async function readReconciledParticipationScore(
+  mintUrl: string,
+): Promise<ParticipationScoreResponse> {
+  return (await reconcileStoredPayment(paymentTarget(mintUrl))).score;
+}
+
 export async function ensureParticipationScoreForNextMatch(input: {
   mintUrl: string;
   paymentId?: string;
   requiredScore: number;
-  /** Buy only the shortfall, with no buffer, and at most this many Score units. */
+  /** In-memory limit from the confirmed order preview. */
+  reviewedPurchaseScore?: number;
+  /** Buy only the shortfall, and at most this many Score units. */
   exactMaxScore?: number;
   /** Checked before any funds operation starts. A started payment is never abandoned. */
   signal?: AbortSignal;
@@ -136,23 +157,20 @@ export async function ensureParticipationScoreForNextMatch(input: {
   const target = paymentTarget(input.mintUrl);
   const { accountSubject, context } = target;
   const { score } = await reconcileStoredPayment(target);
-  // The order reserved its source proofs before this preflight, so the
-  // payable Score excludes the order's own funds.
   const plan =
     input.exactMaxScore === undefined
-      ? await planParticipationScoreTopUpFromWallet(score, input.requiredScore, () =>
-          readBrowserParticipationScorePayableScore(input.mintUrl),
+      ? bindParticipationScoreTopUp(
+          planParticipationScoreTopUp(score, input.requiredScore),
+          input.reviewedPurchaseScore,
         )
       : planExactParticipationScoreTopUp(score, input.requiredScore, input.exactMaxScore);
   if (plan.kind === "disabled") return { kind: "disabled", score };
   if (plan.kind === "sufficient") return { kind: "sufficient", score };
-  // The wallet must pay the shortfall, or the smaller exact purchase.
-  const requiredSats = Math.min(plan.deficitScore, plan.topUpScore);
+  const requiredSats = plan.topUpScore;
   input.signal?.throwIfAborted();
   input.onPaymentStart?.();
-  const candidatePaymentId = input.paymentId ?? crypto.randomUUID();
   const claimed = await claimBrowserParticipationScoreDeliveryPointer({
-    deliveryId: candidatePaymentId,
+    deliveryId: input.paymentId ?? crypto.randomUUID(),
     purchaseEpoch: score.purchasedTotal,
     accountSubject,
     mintUrl: input.mintUrl,
@@ -163,14 +181,14 @@ export async function ensureParticipationScoreForNextMatch(input: {
       deliveryId: claimed.deliveryId,
       accountSubject,
       mintUrl: input.mintUrl,
-      requestedAmount: (BigInt(plan.topUpScore) * 1_000n).toString(),
+      requestedAmount: (BigInt(requiredSats) * 1_000n).toString(),
     });
     if (delivery.progress !== "credited") {
-      throw new Error("Participation Score delivery is pending authoritative credit.");
+      throw new TradingFeePaymentError("feePaymentPending");
     }
     const result = delivery.delivery?.result;
     if (result === null || result === undefined || result.businessEventAt === undefined) {
-      throw new Error("Participation Score delivery lacks authoritative credit evidence.");
+      throw new TradingFeePaymentError("feePaymentUnknown");
     }
     return {
       kind: "paid",

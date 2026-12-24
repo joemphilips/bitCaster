@@ -1,3 +1,4 @@
+import { outcomeDisplayName } from "@/lib/outcomeTerms";
 import { Heart, Share2, Clock, CheckCircle2, TrendingUp, Droplet, Landmark } from "lucide-react";
 import { nip19 } from "nostr-tools";
 import { useEffect, useState } from "react";
@@ -14,7 +15,8 @@ import { CopyNpubButton } from "@/components/shared/CopyNpubButton";
 import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
 import { InlineAmount } from "@/components/shared/InlineAmount";
 import { MetricExplanation } from "@/components/shared/MetricExplanation";
-import { fetchPublicNostrProfile, type PublicNostrProfile } from "@/lib/nostr";
+import { useAbortableLoad } from "@/hooks/useAbortableLoad";
+import { fetchPublicNostrProfile } from "@/lib/nostr";
 import { getMintIconUrl } from "@/lib/mints";
 import { MARKET_RESOLUTION_LABEL_KEYS, marketResolutionState } from "@/lib/marketResolution";
 import { useBookmarkStore } from "@/stores/bookmarks";
@@ -80,12 +82,14 @@ export function MarketHeader({ market, onShare }: MarketHeaderProps) {
     new Date(market.closingDate).getTime() - now.getTime() < 7 * 24 * 60 * 60 * 1000;
   const isBookmarked = useBookmarkStore((s) => s.markets.includes(market.id));
   const toggleBookmark = useBookmarkStore((s) => s.toggle);
-  // The oracle card shows the announcement signer. Only that key can attest
-  // the outcome, and it can differ from the market creator.
+  // The creator may differ from the announcement signer and cannot fill in for a missing key.
   const oracleHex = market.oraclePubkey ? parseNostrPublicKey(market.oraclePubkey) : null;
   const oracleNpub = oracleHex ? nip19.npubEncode(oracleHex) : null;
-  const [profile, setOracleProfile] = useState<PublicNostrProfile | null>(null);
-  const oracleProfile = profile?.pubkey === oracleHex ? profile : null;
+  const profile = useAbortableLoad(oracleHex ?? "", async (signal) =>
+    oracleHex ? fetchPublicNostrProfile(oracleHex, signal) : null,
+  );
+  const oracleProfile =
+    profile.status === "ready" && profile.value?.pubkey === oracleHex ? profile.value : null;
   // An empty sanitized name has no visible character, so the label falls back to the key.
   const oracleName = sanitizeNostrDisplayText(
     oracleProfile?.displayName,
@@ -104,19 +108,6 @@ export function MarketHeader({ market, onShare }: MarketHeaderProps) {
     : "Unknown";
 
   useEffect(() => {
-    let cancelled = false;
-    setOracleProfile(null);
-    if (!oracleHex) return;
-    fetchPublicNostrProfile(oracleHex).then((profile) => {
-      if (cancelled) return;
-      setOracleProfile(profile);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [oracleHex]);
-
-  useEffect(() => {
     if (!market.closingDate || isClosed) return;
     setNow(new Date());
     const intervalId = window.setInterval(() => setNow(new Date()), 30_000);
@@ -128,6 +119,7 @@ export function MarketHeader({ market, onShare }: MarketHeaderProps) {
       {oracleHex ? (
         <DefaultProfileIcon
           pubkey={oracleHex}
+          loading={profile.status === "loading"}
           picture={oracleProfile?.avatar}
           alt={oracleLabel}
           className="w-10 h-10 rounded-full"
@@ -137,18 +129,21 @@ export function MarketHeader({ market, onShare }: MarketHeaderProps) {
           {oracleLabel.charAt(0).toUpperCase()}
         </div>
       )}
-      <div className="min-w-0 flex-1">
-        <p
-          className={`truncate text-sm font-medium ${market.imageUrl ? "text-white" : "text-slate-900 dark:text-white"}`}
-        >
-          {t("market.oracle")}
-        </p>
+      <div
+        className={`min-w-0 flex-1 ${market.imageUrl ? "text-white" : "text-slate-900 dark:text-white"}`}
+      >
+        <p className="truncate text-sm font-medium">{t("market.oracle")}</p>
         {/* A name is text. Only the Nostr ID fallback is an identifier in monospace. */}
         <p
           className={`truncate text-xs ${!oracleName ? "font-mono" : ""} ${market.imageUrl ? "text-slate-400" : "text-slate-500 dark:text-slate-400"}`}
         >
           {oracleLabel}
         </p>
+        {!oracleHex ? (
+          <p className="text-xs">{t("market.oracleSignatureUnavailable")}</p>
+        ) : profile.status !== "loading" && !oracleName && !oracleProfile?.avatar ? (
+          <p className="text-xs">{t("market.unknownInNostr")}</p>
+        ) : null}
       </div>
     </>
   );
@@ -211,7 +206,7 @@ export function MarketHeader({ market, onShare }: MarketHeaderProps) {
                     {t("market.finalOutcome")}
                   </p>
                   <p className="text-2xl font-black leading-tight text-emerald-400">
-                    {market.resolution.finalOutcome}
+                    {outcomeDisplayName(market.resolution.finalOutcome)}
                   </p>
                 </div>
               )}
@@ -342,7 +337,7 @@ export function MarketHeader({ market, onShare }: MarketHeaderProps) {
             </span>
           </MetricExplanation>
           <button
-            onClick={() => toggleBookmark(market.id)}
+            onClick={() => void toggleBookmark(market.id)}
             className={`flex items-center cursor-pointer transition-colors ${isBookmarked ? "text-rose-500" : market.imageUrl ? "text-slate-300 hover:text-rose-500" : "text-slate-600 dark:text-slate-400 hover:text-rose-500"}`}
             title={isBookmarked ? t("market.removeBookmark") : t("market.bookmark")}
             aria-pressed={isBookmarked}

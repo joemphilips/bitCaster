@@ -19,7 +19,7 @@ vi.mock("../usePortfolioState", async () => {
         selectedTimeRange: "ALL",
         profile: { displayName: "Deep link wallet", avatarUrl: null, bio: "" },
         plChartData: { "1D": [], "1W": [], "1M": [], ALL: [] },
-        stats: { positionsValueSats: 0, totalValueSats: 0, predictionsCount: 0 },
+        stats: { positionsValueMsat: 0, totalValueMsat: 0, predictionsCount: 0 },
         positions: controlled.positions,
         funds: [],
         holdings: { funds: { kind: "unhydrated" }, positions: { kind: "unhydrated" } },
@@ -71,13 +71,11 @@ vi.mock("@/lib/browserWalletProfile", () => {
     isActiveBrowserWalletId: vi.fn(),
   };
 });
-vi.mock("@/lib/identityOps", () => ({ createImplicitWalletAndNostrIdentity: vi.fn() }));
 vi.mock("@/lib/browserPortfolioClaim", () => ({ claimPortfolioPosition: vi.fn() }));
 vi.mock("@/lib/browserPortfolioRemove", () => ({ removePortfolioPosition: vi.fn() }));
 vi.mock("@/components/deposit-withdraw/DepositWithdrawOverlay", () => ({
   DepositWithdrawOverlay: () => null,
 }));
-vi.mock("@/components/shared/WalletSetupModal", () => ({ WalletSetupModal: () => null }));
 
 import { PortfolioPage } from "../PortfolioPage";
 import { useLoginDialogStore } from "@/stores/loginDialog";
@@ -92,7 +90,7 @@ function position(outcome: string, status: Position["status"], title: string): P
     outcomeId: outcome,
     outcomeLabel: outcome,
     baseAsset: "sat",
-    currentValueSats: 0,
+    currentValueMsat: 0,
     valueKnown: status === "closed",
     status,
     isWinner: status === "closed" && outcome === "YES",
@@ -150,7 +148,7 @@ afterEach(() => {
 });
 
 function wonRow(): HTMLElement {
-  return screen.getByText("Won market").closest<HTMLElement>("[role='button']")!;
+  return screen.getByText("Won market").closest<HTMLElement>("[aria-busy]")!;
 }
 
 describe("Portfolio position deep link", () => {

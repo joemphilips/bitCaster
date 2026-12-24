@@ -1,34 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { activeBrowserWalletScopeId } from "@/lib/browserWalletProfile";
 import { useTranslation } from "react-i18next";
 import {
-  captureBrowserOnchainDepositRuntime,
-  mintBrowserOnchainDeposit,
-  openBrowserOnchainDeposit,
-  recoverBrowserOnchainDeposit,
+  browserOnchainDepositController,
+  type OnchainDepositController,
+  type OnchainDepositReference,
+  type OnchainQuoteProgress,
   type BrowserOnchainDepositAddress,
   type BrowserOnchainMintResult,
-  type BrowserOnchainRecoveryResult,
 } from "@/lib/browserOnchainDeposit";
-import {
-  readBrowserOnchainDepositSettings,
-  type BrowserOnchainDepositSettings,
-} from "@/lib/mintPaymentLimits";
+import type { BrowserOnchainDepositSettings } from "@/lib/mintPaymentLimits";
 import { assertNever } from "@/lib/enumDiscipline";
-import { walletOperationErrorMessage } from "@/lib/walletOperationError";
-import type { OnchainDepositMintOutcome } from "@bitcaster/client-sdk/onchainDeposit";
+import { walletOperationIssue, type WalletOperationWait } from "@/lib/walletOperationError";
+import type {
+  OnchainDepositMintOutcome,
+  OnchainPayment,
+} from "@bitcaster/client-sdk/onchainDeposit";
 
 /** A shown address reads its quote at this interval. */
-export const ONCHAIN_DEPOSIT_POLL_INTERVAL_MS = 30_000;
+export const ONCHAIN_DEPOSIT_POLL_INTERVAL_MS = 5_000;
 
 export type DepositMethod = "lightning" | "onchain";
-
-/** The wallet calls of the on-chain deposit view. Tests give a fake. */
-export interface OnchainDepositController {
-  readSettings(mintUrl: string): Promise<BrowserOnchainDepositSettings | null>;
-  open(mintUrl: string): Promise<BrowserOnchainDepositAddress>;
-  mint(quoteRecordId: string): Promise<BrowserOnchainMintResult>;
-  recover(input: { mintUrl: string; quoteId: string }): Promise<BrowserOnchainRecoveryResult>;
-}
 
 export interface OnchainDepositClock {
   now(): number;
@@ -36,13 +28,8 @@ export interface OnchainDepositClock {
   clearTimeout(handle: unknown): void;
 }
 
-const browserController: OnchainDepositController = {
-  readSettings: (mintUrl) => readBrowserOnchainDepositSettings(mintUrl),
-  open: (mintUrl) => openBrowserOnchainDeposit(mintUrl, captureBrowserOnchainDepositRuntime()),
-  mint: (quoteRecordId) =>
-    mintBrowserOnchainDeposit(quoteRecordId, captureBrowserOnchainDepositRuntime()),
-  recover: (input) => recoverBrowserOnchainDeposit(input, captureBrowserOnchainDepositRuntime()),
-};
+// The SDK only reuses unpaid quotes. Remember a dismissed address until its credit is shown.
+const pendingAddresses = new Map<string, OnchainDepositReference>();
 
 const systemClock: OnchainDepositClock = {
   now: () => Date.now(),
@@ -52,29 +39,27 @@ const systemClock: OnchainDepositClock = {
 
 /**
  * - `opening`: the wallet stores the quote record and gets the address.
- * - `waiting`: the address shows, and the wallet reads the quote.
+ * - `waiting`: the wallet reads the quote. The first credit hides the address.
  * - `expired`: the address is hidden. The wallet still reads the quote.
  * - `unknown-at-mint`: the mint does not know the quote. The address is hidden.
  * - `error`: no address. `message` tells why.
  */
-export type OnchainDepositStatus = "opening" | "waiting" | "expired" | "unknown-at-mint" | "error";
+export type OnchainDepositStatus =
+  | "opening"
+  | "waiting"
+  | "expired"
+  | "unknown-at-mint"
+  | WalletOperationWait["kind"]
+  | "error";
 
 /** A short message under the address about the last quote read. */
 export type OnchainDepositNotice = "pending" | "blocked" | "refused" | "retrying";
 
-export interface OnchainDepositRecovery {
-  readonly open: boolean;
-  readonly quoteId: string;
-  readonly running: boolean;
-  readonly message: string | null;
-  onOpen(): void;
-  onQuoteIdChange(value: string): void;
-  onSubmit(): void;
-}
-
 export interface OnchainDepositView {
   readonly method: DepositMethod;
   onMethodChange(method: DepositMethod): void;
+  readonly payments?: readonly OnchainPayment[];
+  readonly creditedMsat: number;
   readonly minimumSat: number | null;
   readonly confirmations: number | null;
   readonly status: OnchainDepositStatus;
@@ -85,10 +70,11 @@ export interface OnchainDepositView {
   readonly notice: OnchainDepositNotice | null;
   readonly message: string | null;
   onNewAddress(): void;
-  readonly recovery: OnchainDepositRecovery;
 }
 
 interface Session {
+  readonly payments?: readonly OnchainPayment[];
+  readonly progress?: OnchainQuoteProgress;
   readonly mintUrl: string;
   readonly status: OnchainDepositStatus;
   readonly address: BrowserOnchainDepositAddress | null;
@@ -100,7 +86,8 @@ interface Session {
 /**
  * The on-chain method of the deposit view. Returns null when the mint does not
  * advertise an enabled NUT-04 `onchain` / `msat` method: the view is then the
- * Lightning view alone. `onMinted` gets each msat amount that the wallet minted.
+ * Lightning view alone. The quote records the cumulative issued amount.
+ * `onMinted` gets its increase since opening, once all paid parts have issued.
  */
 export function useOnchainDeposit(input: {
   readonly mintUrl: string | null;
@@ -111,7 +98,7 @@ export function useOnchainDeposit(input: {
 }): OnchainDepositView | null {
   const { t } = useTranslation();
   const { mintUrl, onMinted } = input;
-  const controller = input.controller ?? browserController;
+  const controller = input.controller ?? browserOnchainDepositController;
   const clock = input.clock ?? systemClock;
   const [settings, setSettings] = useState<{
     mintUrl: string;
@@ -121,24 +108,19 @@ export function useOnchainDeposit(input: {
   const [session, setSession] = useState<Session | null>(null);
   const [nowMs, setNowMs] = useState(() => clock.now());
   const [pollTick, setPollTick] = useState(0);
-  const [recovery, setRecovery] = useState({
-    open: false,
-    quoteId: "",
-    running: false,
-    message: null as string | null,
-  });
   const openGeneration = useRef(0);
   const currentQuote = useRef<string | null>(null);
   const polling = useRef(false);
+  const retryDelay = useRef(ONCHAIN_DEPOSIT_POLL_INTERVAL_MS);
   const onMintedRef = useRef(onMinted);
   onMintedRef.current = onMinted;
 
   const available = mintUrl !== null && settings?.mintUrl === mintUrl ? settings.value : null;
+  const scopeId = activeBrowserWalletScopeId();
   const activeMethod: DepositMethod = available === null || input.chooser ? "lightning" : method;
 
   useEffect(() => {
     setSettings(null);
-    setRecovery({ open: false, quoteId: "", running: false, message: null });
     if (mintUrl === null) return;
     let current = true;
     void controller.readSettings(mintUrl).then(
@@ -155,9 +137,10 @@ export function useOnchainDeposit(input: {
   }, [controller, mintUrl]);
 
   const openAddress = useCallback(
-    (target: string) => {
+    (target: string, resume = false) => {
       const generation = ++openGeneration.current;
       currentQuote.current = null;
+      retryDelay.current = ONCHAIN_DEPOSIT_POLL_INTERVAL_MS;
       setSession({
         mintUrl: target,
         status: "opening",
@@ -166,16 +149,30 @@ export function useOnchainDeposit(input: {
         message: null,
         retryAtMs: null,
       });
-      controller.open(target).then(
+      const key = JSON.stringify([scopeId, target]);
+      const open = async () => {
+        const pending = pendingAddresses.get(key);
+        if (resume && scopeId && pending) {
+          const saved = await controller.resume(scopeId, target, pending);
+          if (saved) return saved;
+        }
+        return controller.open(target);
+      };
+      open().then(
         (address) => {
           if (openGeneration.current !== generation) return;
           const now = clock.now();
           currentQuote.current = address.quoteRecordId;
+          if (scopeId) {
+            const { quoteRecordId, issuedAtOpen } = address;
+            pendingAddresses.set(key, { quoteRecordId, issuedAtOpen });
+          }
           setNowMs(now);
           setSession({
             mintUrl: target,
             status: isExpired(address, now) ? "expired" : "waiting",
             address,
+            payments: address.payments,
             notice: null,
             message: null,
             retryAtMs: null,
@@ -183,18 +180,19 @@ export function useOnchainDeposit(input: {
         },
         (error: unknown) => {
           if (openGeneration.current !== generation) return;
+          const issue = walletOperationIssue(error, t);
           setSession({
             mintUrl: target,
-            status: "error",
+            status: typeof issue === "string" ? "error" : issue.kind,
             address: null,
             notice: null,
-            message: walletOperationErrorMessage(error, t),
+            message: typeof issue === "string" ? issue : t(issue.key),
             retryAtMs: null,
           });
         },
       );
     },
-    [clock, controller, t],
+    [clock, controller, scopeId, t],
   );
 
   // Leave the view, or change the mint: the old address stops. Its record stays.
@@ -208,13 +206,14 @@ export function useOnchainDeposit(input: {
 
   useEffect(() => {
     if (mintUrl === null || available === null || activeMethod !== "onchain") return;
-    if (session === null) openAddress(mintUrl);
+    if (session === null) openAddress(mintUrl, true);
   }, [activeMethod, available, mintUrl, openAddress, session]);
 
   const applyMintResult = useCallback(
     (quoteRecordId: string, result: BrowserOnchainMintResult) => {
       if (currentQuote.current !== quoteRecordId) return;
       setNowMs(clock.now());
+      retryDelay.current = ONCHAIN_DEPOSIT_POLL_INTERVAL_MS;
       switch (result.kind) {
         case "refused":
           setSession((previous) =>
@@ -228,17 +227,18 @@ export function useOnchainDeposit(input: {
         default:
           assertNever(result);
       }
-      const minted = Number(result.outcome.mintedMsat);
-      if (minted > 0) {
-        onMintedRef.current(minted);
-        return;
-      }
       setSession((previous) => {
         if (previous === null) return null;
         const notice = outcomeNotice(result.outcome);
         return result.outcome.kind === "unknown-at-mint"
-          ? { ...previous, status: "unknown-at-mint", notice: null, retryAtMs: null }
-          : { ...previous, notice, retryAtMs: null };
+          ? {
+              ...previous,
+              status: "unknown-at-mint",
+              payments: undefined,
+              notice: null,
+              retryAtMs: null,
+            }
+          : { ...previous, payments: result.outcome.payments, notice, retryAtMs: null };
       });
     },
     [clock],
@@ -246,16 +246,54 @@ export function useOnchainDeposit(input: {
 
   // Read the quote of the shown address, also after its expiry: the mint credits a late payment.
   const quoteRecordId = session?.address?.quoteRecordId ?? null;
+  const observing = activeMethod === "onchain" && session?.mintUrl === mintUrl;
+  const address = session?.address;
+  useEffect(() => {
+    if (!observing || !scopeId || !address) return;
+    return controller.watchQuote(scopeId, address.quoteRecordId, (progress) => {
+      setSession((previous) => {
+        if (previous?.address !== address) return previous;
+        return progress
+          ? { ...previous, progress }
+          : { ...previous, status: "error", address: null, message: null };
+      });
+    });
+  }, [address, controller, observing, scopeId]);
+
+  const progress = session?.progress;
+  const credited =
+    address && progress ? Number(BigInt(progress.amountIssued) - BigInt(address.issuedAtOpen)) : 0;
+  const complete =
+    Number.isSafeInteger(credited) &&
+    credited > 0 &&
+    progress?.active === false &&
+    progress.amountIssued === progress.amountPaid;
+  useEffect(() => {
+    if (!observing || !complete || !quoteRecordId || currentQuote.current !== quoteRecordId) return;
+    currentQuote.current = null;
+    const key = JSON.stringify([scopeId, mintUrl]);
+    if (pendingAddresses.get(key)?.quoteRecordId === quoteRecordId) pendingAddresses.delete(key);
+    onMintedRef.current(credited);
+  }, [complete, credited, mintUrl, observing, quoteRecordId, scopeId]);
+
   const readsQuote =
-    activeMethod === "onchain" &&
+    observing &&
+    !complete &&
     quoteRecordId !== null &&
     session !== null &&
     readsQuoteIn(session.status);
   const retryAtMs = session?.retryAtMs ?? null;
   useEffect(() => {
     if (!readsQuote || quoteRecordId === null || polling.current) return;
-    const delay = Math.max(ONCHAIN_DEPOSIT_POLL_INTERVAL_MS, (retryAtMs ?? 0) - clock.now());
-    const handle = clock.setTimeout(() => {
+    let handle: unknown;
+    const schedule = () => {
+      if (handle !== undefined) clock.clearTimeout(handle);
+      if (document.visibilityState === "hidden" || polling.current) return;
+      const delay = Math.max(retryDelay.current, (retryAtMs ?? 0) - clock.now());
+      handle = clock.setTimeout(poll, delay);
+    };
+    const poll = () => {
+      if (document.visibilityState === "hidden") return;
       polling.current = true;
       controller
         .mint(quoteRecordId)
@@ -263,6 +301,7 @@ export function useOnchainDeposit(input: {
           (result) => applyMintResult(quoteRecordId, result),
           () => {
             if (currentQuote.current !== quoteRecordId) return;
+            retryDelay.current = Math.min(60_000, retryDelay.current * 2);
             setNowMs(clock.now());
             setSession((previous) =>
               previous === null ? null : { ...previous, notice: "retrying" },
@@ -273,8 +312,13 @@ export function useOnchainDeposit(input: {
           polling.current = false;
           setPollTick((tick) => tick + 1);
         });
-    }, delay);
-    return () => clock.clearTimeout(handle);
+    };
+    schedule();
+    document.addEventListener("visibilitychange", schedule);
+    return () => {
+      document.removeEventListener("visibilitychange", schedule);
+      if (handle !== undefined) clock.clearTimeout(handle);
+    };
   }, [applyMintResult, clock, controller, pollTick, quoteRecordId, readsQuote, retryAtMs]);
 
   // Hide the address at its expiry.
@@ -294,55 +338,27 @@ export function useOnchainDeposit(input: {
     return () => clock.clearTimeout(handle);
   }, [clock, expiresAtMs, shown]);
 
-  const submitRecovery = useCallback(() => {
-    if (mintUrl === null || recovery.running || recovery.quoteId.trim() === "") return;
-    const target = mintUrl;
-    setRecovery((previous) => ({ ...previous, running: true, message: null }));
-    controller.recover({ mintUrl: target, quoteId: recovery.quoteId }).then(
-      (result) => {
-        const minted = result.kind === "recovered" ? Number(result.outcome.mintedMsat) : 0;
-        if (minted > 0) {
-          setRecovery((previous) => ({ ...previous, running: false }));
-          onMintedRef.current(minted);
-          return;
-        }
-        setRecovery((previous) => ({
-          ...previous,
-          running: false,
-          message: t(recoveryMessageKey(result)),
-        }));
-      },
-      (error: unknown) => {
-        setRecovery((previous) => ({
-          ...previous,
-          running: false,
-          message: walletOperationErrorMessage(error, t),
-        }));
-      },
-    );
-  }, [controller, mintUrl, recovery.quoteId, recovery.running, t]);
-
   if (mintUrl === null || available === null) return null;
-  const visible = session?.mintUrl === mintUrl ? session : null;
+  // Do not flash a payable address before the first read of a resumed quote.
+  const visible = session?.mintUrl === mintUrl && (!quoteRecordId || progress) ? session : null;
+  const issuing = progress && progress.amountPaid !== progress.amountIssued;
   return {
     method: activeMethod,
+    payments: visible?.payments,
     onMethodChange: setMethod,
+    creditedMsat: visible && !complete ? credited : 0,
     minimumSat: available.limits.minSat,
     confirmations: available.confirmations,
     status: visible?.status ?? "opening",
-    address: visible?.status === "waiting" ? (visible.address?.address ?? null) : null,
+    address:
+      visible?.status === "waiting" && credited === 0 && !issuing
+        ? (visible.address?.address ?? null)
+        : null,
     expiresAtMs: visible?.status === "waiting" ? expiresAtMs : null,
     nowMs,
-    notice: visible?.notice ?? null,
+    notice: visible?.notice ?? ((issuing || credited > 0) && !complete ? "pending" : null),
     message: visible?.message ?? null,
     onNewAddress: () => openAddress(mintUrl),
-    recovery: {
-      ...recovery,
-      onOpen: () => setRecovery((previous) => ({ ...previous, open: true })),
-      onQuoteIdChange: (value) =>
-        setRecovery((previous) => ({ ...previous, quoteId: value, message: null })),
-      onSubmit: submitRecovery,
-    },
   };
 }
 
@@ -354,6 +370,8 @@ function readsQuoteIn(status: OnchainDepositStatus): boolean {
       return true;
     case "opening":
     case "unknown-at-mint":
+    case "recovery":
+    case "contention":
     case "error":
       return false;
     default:
@@ -372,32 +390,6 @@ function outcomeNotice(outcome: OnchainDepositMintOutcome): OnchainDepositNotice
       return "blocked";
     default:
       return assertNever(outcome);
-  }
-}
-
-function recoveryMessageKey(result: BrowserOnchainRecoveryResult): string {
-  switch (result.kind) {
-    case "recovered":
-      switch (result.outcome.kind) {
-        case "settled":
-          return "deposit.onchainDeposit.recoverNothing";
-        case "pending":
-          return "deposit.onchainDeposit.pending";
-        case "blocked":
-          return "deposit.onchainDeposit.blocked";
-        case "unknown-at-mint":
-          return "deposit.onchainDeposit.recoverUnknown";
-        default:
-          return assertNever(result.outcome);
-      }
-    case "unknown-at-mint":
-      return "deposit.onchainDeposit.recoverUnknown";
-    case "key-not-found":
-      return "deposit.onchainDeposit.recoverForeign";
-    case "refused":
-      return "deposit.onchainDeposit.refused";
-    default:
-      return assertNever(result);
   }
 }
 

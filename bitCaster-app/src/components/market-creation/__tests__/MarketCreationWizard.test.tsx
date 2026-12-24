@@ -67,7 +67,6 @@ function makeProps(outcomeType: "yesno" | "categorical"): MarketCreationWizardPr
   return {
     draft: makeDraft(outcomeType),
     hasSavedDraft: false,
-    categoryTags: [],
     isSubmitting: false,
     submitError: null,
     registrationFeePrompt: null,
@@ -254,14 +253,11 @@ describe("MarketCreationWizard outcome-step rendering", () => {
     // The login dialog of the app shell takes the private key.
     fireEvent.click(link);
     expect(useLoginDialogStore.getState().isOpen).toBe(true);
-    expect(screen.getByText(i18n.t("marketCreation.registerExtensionNsec"))).toBeInTheDocument();
     expect(screen.getAllByRole("link")).toHaveLength(1);
-    expect(
-      screen.queryByRole("button", { name: i18n.t("marketCreation.createNostrKey") }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Create Nostr key" })).toBeNull();
   });
 
-  it("offers key registration and key creation without a Nostr ID", () => {
+  it("opens the account dialog without a Nostr ID", () => {
     useSettingsStore.setState({ nostrSignerMode: "none", nsecSecret: null });
     render(
       <MemoryRouter>
@@ -275,12 +271,32 @@ describe("MarketCreationWizard outcome-step rendering", () => {
     fireEvent.click(link);
     expect(useLoginDialogStore.getState().isOpen).toBe(true);
     expect(
-      screen.getByRole("button", { name: i18n.t("marketCreation.createNostrKey") }),
-    ).toBeEnabled();
-    expect(
       screen.queryByRole("link", { name: i18n.t("marketCreation.registerNsecDirectly") }),
     ).not.toBeInTheDocument();
   });
+
+  it.each([
+    ["sign", "Sign", "署名する"],
+    ["fee", "Pay the fee", "手数料を支払う"],
+    ["announcement", "Publish the announcement", "告知を公開する"],
+    ["mint", "Register with the mint", "ミントに登録する"],
+    ["engine", "List the market", "マーケットを掲載する"],
+  ] as const)(
+    "shows the current market creation step and completed steps in English and Japanese at %s",
+    async (step, en, ja) => {
+      render(<MarketCreationWizard {...makeProps("yesno")} isSubmitting creationStep={step} />);
+      const items = screen.getAllByRole("listitem");
+      expect(items).toHaveLength(5);
+      const current = items.findIndex((item) => item.getAttribute("aria-current") === "step");
+      expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", String(current + 1));
+      expect(items[current]).toHaveTextContent(en);
+      await act(() => i18n.changeLanguage("ja"));
+      expect(items[current]).toHaveTextContent(ja);
+      expect(screen.queryAllByLabelText(i18n.t("marketCreation.completedStep"))).toHaveLength(
+        current,
+      );
+    },
+  );
 
   it("shows progress instead of recovery while the saved creation is loading", () => {
     render(
@@ -344,9 +360,9 @@ describe("MarketCreationWizard outcome-step rendering", () => {
     render(<MarketCreationWizard {...makeProps("yesno")} />);
 
     expect(screen.getByRole("heading", { name: "Review & Create" })).toBeInTheDocument();
-    expect(screen.getByText("Yes / No")).toBeInTheDocument();
-    expect(screen.getByText("Yes")).toBeInTheDocument();
-    expect(screen.getByText("No")).toBeInTheDocument();
+    expect(screen.getByText("YES / NO")).toBeInTheDocument();
+    expect(screen.getByText("YES")).toBeInTheDocument();
+    expect(screen.getByText("NO")).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Define Outcomes" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add Outcome" })).not.toBeInTheDocument();
     expect(screen.queryByText("Automatic")).not.toBeInTheDocument();

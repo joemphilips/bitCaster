@@ -1,11 +1,10 @@
+import { outcomeDisplayName } from "@/lib/outcomeTerms";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Loader2 } from "lucide-react";
 import type { MarketDetailProps, TradeTab } from "@/types/market-detail";
 import { useMarketState } from "@/hooks/useMarketState";
 import { MarketHeader } from "./MarketHeader";
 import { TradingPanel } from "./TradingPanel";
-import { tradeFeasibilityMessageKey } from "./tradeFeasibilityMessage";
 import { PriceChart } from "./PriceChart";
 import { OrderBookSection } from "./OrderBookSection";
 import { ResolutionInfo } from "./ResolutionInfo";
@@ -16,7 +15,6 @@ import { canonicalizeOutcomeSet } from "@/lib/outcomeSets";
 import { marketResolutionState } from "@/lib/marketResolution";
 import { deriveExecutableOrderBook } from "./orderBookViewModel";
 import { formatPricePercentage } from "@bitcaster/client-sdk/marketUnits";
-import { TRADE_COMMENT_MAX_LENGTH } from "@bitcaster/client-sdk/tradeComment";
 
 function formatNumericPrice(value: number, unit: string, precision: number): string {
   const safePrecision = Number.isFinite(precision)
@@ -51,7 +49,9 @@ function computeCurrentDisplay(
   }
 
   if (isResolved && market.resolution.finalOutcome) {
-    return t("marketStatus.resolvedOutcome", { outcome: market.resolution.finalOutcome });
+    return t("marketStatus.resolvedOutcome", {
+      outcome: outcomeDisplayName(market.resolution.finalOutcome),
+    });
   }
 
   const historyPending =
@@ -125,6 +125,7 @@ export function MarketDetail({
   onTradeTabRequestApplied,
   sellHoldings,
   walletReady = true,
+  signerConnecting,
   onWalletRequired,
   onTopUpRequired,
   onFundingCredited,
@@ -158,13 +159,6 @@ export function MarketDetail({
       : market.type === "yesno"
         ? yesNoOutcomes(market)
         : undefined;
-  const backingBlocked = walletReady && tradeFeasibility?.canBack === false;
-  const backingBlockReason =
-    tradeFeasibility?.reason ?? (tradeSide === "Sell" ? "outcome-tokens" : "funds");
-  const buyNeedsTopUp = backingBlocked && backingBlockReason === "funds";
-  // Same rule as the trading panel: the order carries the trimmed comment, and
-  // the panel shows the error next to the field.
-  const tradeCommentTooLong = (tradeComment ?? "").trim().length > TRADE_COMMENT_MAX_LENGTH;
 
   // Get outcome-specific data for categorical markets
   const outcomePriceHistories =
@@ -187,18 +181,6 @@ export function MarketDetail({
   const marketState = useMarketState(market.state);
   const isEffectivelyClosed = marketState === "Closed";
   const isTradingDisabled = isEffectivelyClosed;
-  const showMobileTradeBar =
-    !isTradingDisabled &&
-    (!isFullyEmptyBook || tradeSelection !== null) &&
-    activeTradeTab !== "Liquidity";
-  const previewNeedsAttention =
-    !!tradeSelection &&
-    tradeAmount > 0 &&
-    !(
-      tradePreview?.status === "ready" &&
-      tradePreview.response?.fullFillAvailable === true &&
-      feeConsentCurrent
-    );
   const handleTradeTabChange = (tab: TradeTab) => {
     setLocalTradeTab(tab);
     onTradeTabChange?.(tab);
@@ -237,6 +219,7 @@ export function MarketDetail({
       onTradeTabChange={handleTradeTabChange}
       sellHoldings={sellHoldings}
       walletReady={walletReady}
+      signerConnecting={signerConnecting}
       onWalletRequired={onWalletRequired}
       onTopUpRequired={onTopUpRequired}
       onFundingCredited={onFundingCredited}
@@ -246,7 +229,7 @@ export function MarketDetail({
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-[calc(9rem+env(safe-area-inset-bottom))] dark:bg-slate-900 lg:pb-0">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-900">
       {/* Desktop Layout: keep the panel out of the main content flow so its
           height does not stretch the gap between the header and chart. */}
       <div className="max-w-7xl mx-auto">
@@ -416,138 +399,6 @@ export function MarketDetail({
           </div>
         </div>
       </div>
-
-      {/* Mobile: Sticky Bottom Trade Bar (only for open markets) */}
-      {showMobileTradeBar && (
-        <div
-          data-testid="mobile-trade-bar"
-          className="fixed left-0 right-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-40 border-t border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-800 lg:hidden"
-        >
-          {tradeSelection && quoteRefreshWait ? (
-            <div className="flex items-center gap-3">
-              <div className="min-w-0 flex-1">
-                <p className="break-words text-xs text-slate-500 dark:text-slate-400">
-                  {tradeSelection.side.toUpperCase()}
-                  {tradeSelection.outcomeId && ` - ${tradeSelection.outcomeId}`}
-                </p>
-                <div
-                  role="status"
-                  className="mt-1 flex items-start gap-2 text-sm text-slate-900 dark:text-white"
-                >
-                  <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin" />
-                  <p>
-                    {t(
-                      quoteRefreshWait === "waiting"
-                        ? "trade.waitingForQuotes"
-                        : "trade.stoppingQuoteWait",
-                    )}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={onCancelQuoteRefresh}
-                disabled={quoteRefreshWait === "stopping"}
-                className="shrink-0 whitespace-nowrap px-3 py-2 text-sm font-medium text-slate-600 hover:text-slate-900 disabled:opacity-50 dark:text-slate-400 dark:hover:text-white"
-              >
-                {t("trade.stopWaiting")}
-              </button>
-            </div>
-          ) : tradeSelection ? (
-            <div className="flex items-center gap-3">
-              <div className="flex-1">
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {tradeSelection.side.toUpperCase()}
-                  {tradeSelection.outcomeId && ` - ${tradeSelection.outcomeId}`}
-                </p>
-                <p className="text-sm font-medium text-slate-900 dark:text-white">
-                  {tradePreview?.response?.fullFillAvailable === false ||
-                  (tradeCapacityPreview?.status === "ready" &&
-                    tradeCapacityPreview.response?.status === "ready" &&
-                    tradeCapacityPreview.response.maxFaceAmountSubunits === 0)
-                    ? t("trade.previewNotFillable")
-                    : previewNeedsAttention
-                      ? t("trade.previewLoading")
-                      : tradeAmount > 0
-                        ? t("trade.shareCount", {
-                            count: tradeAmount,
-                            formattedCount: tradeAmount.toLocaleString(),
-                          })
-                        : t("trade.enterAmount")}
-                </p>
-              </div>
-              <button
-                onClick={onTradeClear}
-                disabled={isTradeSubmitting}
-                className="px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-              >
-                {t("common.cancel")}
-              </button>
-              <button
-                onClick={() => {
-                  if (tradeCommentTooLong) return;
-                  if (!walletReady) {
-                    onWalletRequired?.();
-                    return;
-                  }
-                  if (buyNeedsTopUp) {
-                    onTopUpRequired?.();
-                    return;
-                  }
-                  onTradeConfirm?.();
-                }}
-                disabled={
-                  isTradeSubmitting ||
-                  tradeCommentTooLong ||
-                  (buyNeedsTopUp ? !onTopUpRequired : backingBlocked) ||
-                  (walletReady && !buyNeedsTopUp && previewNeedsAttention) ||
-                  (walletReady && (!tradeAmount || tradeAmount <= 0))
-                }
-                title={
-                  backingBlocked && !buyNeedsTopUp
-                    ? (tradeFeasibility.message ??
-                      t(tradeFeasibilityMessageKey(backingBlockReason)))
-                    : undefined
-                }
-                className={`px-6 py-2 rounded-xl font-semibold transition-colors disabled:cursor-not-allowed ${
-                  !walletReady
-                    ? "bg-[#f7931a] hover:bg-[#e8850f] text-white"
-                    : "bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 dark:disabled:bg-slate-700 text-white"
-                }`}
-              >
-                <span className="inline-flex items-center justify-center gap-2">
-                  {isTradeSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
-                  {isTradeSubmitting
-                    ? t("trade.submittingOrder")
-                    : walletReady
-                      ? buyNeedsTopUp
-                        ? t("trade.topUpWallet")
-                        : t("market.confirm")
-                      : t("wallet.startTrading")}
-                </span>
-              </button>
-            </div>
-          ) : (
-            <button
-              onClick={() => {
-                if (!walletReady) {
-                  onWalletRequired?.();
-                  return;
-                }
-                const panel = document.querySelector("[data-trading-panel]");
-                panel?.scrollIntoView({ behavior: "smooth" });
-              }}
-              className={`w-full py-3 rounded-xl font-semibold transition-colors ${
-                !walletReady
-                  ? "bg-[#f7931a] hover:bg-[#e8850f] text-white"
-                  : "bg-blue-600 hover:bg-blue-700 text-white"
-              }`}
-            >
-              {walletReady ? t("trade.title") : t("wallet.startTrading")}
-            </button>
-          )}
-        </div>
-      )}
     </div>
   );
 }

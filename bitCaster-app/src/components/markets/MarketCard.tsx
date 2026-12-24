@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { getMarketThumbnail } from "@/lib/markets";
 import { useBookmarkStore } from "@/stores/bookmarks";
 import { assertNever } from "@/lib/enumDiscipline";
+import { OUTCOME_TERM, outcomeDisplayName } from "@/lib/outcomeTerms";
 import { marketResolutionState } from "@/lib/marketResolution";
 import { formatPricePercentage } from "@bitcaster/client-sdk/marketUnits";
 import { InlineAmount } from "@/components/shared/InlineAmount";
@@ -15,6 +16,7 @@ import type {
   CategoricalMarket,
   Outcome,
   ProductMarketDivisibility,
+  ViewMarket,
 } from "@/types/market";
 
 interface SecondaryMarketInfo {
@@ -25,7 +27,7 @@ interface SecondaryMarketInfo {
 interface MarketCardProps {
   market: Market;
   secondaryMarketInfos?: SecondaryMarketInfo[];
-  onViewMarket?: (marketId: string) => void;
+  onViewMarket?: ViewMarket;
   onViewSecondaryMarket?: (baseMarketId: string, secondaryMarketId: string) => void;
   walletReady?: boolean;
 }
@@ -67,14 +69,12 @@ function CategoricalOutcomes({
   outcomes,
   divisibility,
   priceAuthorityUnavailable,
-  onYesClick,
-  onNoClick,
+  onSideClick,
 }: {
   outcomes: Outcome[];
   divisibility: ProductMarketDivisibility;
   priceAuthorityUnavailable: boolean;
-  onYesClick: (outcomeId: string, label: string) => void;
-  onNoClick: (outcomeId: string, label: string) => void;
+  onSideClick: (side: "yes" | "no", outcomeId: string) => void;
 }) {
   const { t } = useTranslation();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -153,20 +153,20 @@ function CategoricalOutcomes({
               <button
                 onClick={(e) => {
                   e.stopPropagation();
-                  onYesClick(outcome.id, outcome.label);
+                  onSideClick("yes", outcome.id);
                 }}
                 className="flex-1 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 rounded text-emerald-600 dark:text-emerald-400 font-bold text-xs transition-all hover:scale-[1.02] active:scale-[0.98]"
               >
-                Yes
+                {OUTCOME_TERM.yes}
               </button>
               <button
                 onClick={(e) => {
                   e.stopPropagation();
-                  onNoClick(outcome.id, outcome.label);
+                  onSideClick("no", outcome.id);
                 }}
                 className="flex-1 py-1.5 bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 rounded text-rose-600 dark:text-rose-400 font-bold text-xs transition-all hover:scale-[1.02] active:scale-[0.98]"
               >
-                No
+                {OUTCOME_TERM.no}
               </button>
             </div>
           </div>
@@ -230,14 +230,6 @@ function SecondaryMarketsExpander({
   );
 }
 
-function normalizeResolvedOutcome(outcome: string | undefined): string | undefined {
-  const trimmed = outcome?.trim();
-  if (!trimmed) return undefined;
-  if (trimmed.toLowerCase() === "yes") return "YES";
-  if (trimmed.toLowerCase() === "no") return "NO";
-  return trimmed;
-}
-
 function formatNullablePrice(price: number | null, divisibility: number): string {
   return price == null ? "—" : formatPricePercentage(price, divisibility);
 }
@@ -267,11 +259,11 @@ export function MarketCard({
     onViewMarket(market.id);
   };
 
-  const handleBuyClick = (e: React.MouseEvent) => {
+  const handleSideClick = (side: "yes" | "no") => (e: React.MouseEvent) => {
     e.stopPropagation();
     // No local wallet gate here: the detail-page trade flow lazily creates
     // origin-local wallet material and prompts for backup before funding.
-    onViewMarket?.(market.id);
+    onViewMarket?.(market.id, { side });
   };
 
   const handleToggleSecondary = (e: React.MouseEvent) => {
@@ -286,7 +278,7 @@ export function MarketCard({
 
   const handleBookmark = (e: React.MouseEvent) => {
     e.stopPropagation();
-    toggleBookmark(market.id);
+    void toggleBookmark(market.id);
   };
 
   const renderAwaitingResolutionView = () => (
@@ -298,7 +290,7 @@ export function MarketCard({
   );
 
   const renderResolvedView = () => {
-    const resolvedOutcome = normalizeResolvedOutcome(market.finalOutcome) ?? "";
+    const resolvedOutcome = outcomeDisplayName(market.finalOutcome?.trim() ?? "");
     const matchedCategoricalOutcome =
       market.type === "categorical"
         ? market.outcomes.find((outcome) => outcome.label === market.finalOutcome?.trim())
@@ -374,16 +366,16 @@ export function MarketCard({
 
           <div className="grid grid-cols-2 gap-2 flex-shrink-0">
             <button
-              onClick={handleBuyClick}
+              onClick={handleSideClick("yes")}
               className="py-2.5 bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-600 text-white rounded-lg font-semibold text-sm transition-all transform hover:scale-[1.02] active:scale-[0.98] shadow-md"
             >
-              {t("trade.buyYes")}
+              {t("trade.buySide", { side: OUTCOME_TERM.yes })}
             </button>
             <button
-              onClick={handleBuyClick}
+              onClick={handleSideClick("no")}
               className="py-2.5 bg-rose-600 hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-600 text-white rounded-lg font-semibold text-sm transition-all transform hover:scale-[1.02] active:scale-[0.98] shadow-md"
             >
-              {t("trade.buyNo")}
+              {t("trade.buySide", { side: OUTCOME_TERM.no })}
             </button>
           </div>
         </div>
@@ -395,8 +387,7 @@ export function MarketCard({
           outcomes={categoricalMarket.outcomes}
           divisibility={categoricalMarket.divisibility}
           priceAuthorityUnavailable={categoricalMarket.latestConfirmedTradesValid === false}
-          onYesClick={() => onViewMarket?.(market.id)}
-          onNoClick={() => onViewMarket?.(market.id)}
+          onSideClick={(side, outcomeId) => onViewMarket?.(market.id, { side, outcomeId })}
         />
       );
     }
@@ -476,7 +467,7 @@ export function MarketCard({
             className={`flex items-center cursor-pointer transition-colors ${
               isBookmarked ? "text-rose-500" : "hover:text-rose-500"
             }`}
-            title={isBookmarked ? "Remove bookmark" : "Bookmark"}
+            title={isBookmarked ? t("market.removeBookmark") : t("market.bookmark")}
             aria-pressed={isBookmarked}
           >
             <Heart className="w-3.5 h-3.5" fill={isBookmarked ? "currentColor" : "none"} />

@@ -20,7 +20,6 @@ import {
   AlertTriangle,
   Fingerprint,
 } from "lucide-react";
-import { getNotificationPermission } from "@/lib/webNotifications";
 import { getRelayUrlValidationError } from "@/lib/walletOps";
 import { safeHostname } from "@/lib/url";
 import { AddMintForm } from "@/components/shared/AddMintForm";
@@ -28,9 +27,10 @@ import { SecretBackupDialog } from "@/components/shared/SecretBackupDialogs";
 import { MintRemovalPanel, useMintRemoval } from "@/components/shared/MintRemoval";
 import { PasskeySaveButton, PasskeySetup } from "@/components/shared/PasskeySaveButton";
 import { usePasskeyAction, usePasskeyCard } from "@/hooks/usePasskeyBackup";
-import { NostrProfilePanel } from "./NostrProfilePanel";
+import { IdentityProfile } from "@/components/shared/IdentityProfile";
 import { PasskeySettings } from "./PasskeySettings";
 import { PrimaryGradientButton } from "@/components/shared/PrimaryGradientButton";
+import { AccountSettings } from "./AccountSettings";
 
 //─── Segmented Control ──────────────────────────────────────────────────────
 
@@ -125,23 +125,21 @@ export function Settings({
   walletBackupState,
   localNsecSecret,
   keyBackupRequest,
+  seedBackupRequest,
   onCategoryToggle,
   onThemeChange,
-  onLikedMarketCloseNotificationsChange,
   onAddMint,
   onRemoveMint,
   onCreateWallet,
   onMintClick,
   onLogin,
+  reconnect = false,
   onConfirmSignerBackup,
   onConfirmWalletBackup,
   onDisconnectNostr,
   onCancelExtension,
   onTradeNotesChange,
   onProfileIndexerChange,
-  onRetryNostrProfile,
-  onLoadNostrProfileEdit,
-  onSaveNostrProfileEdit,
   onAddRelay,
   onRemoveRelay,
 }: SettingsProps) {
@@ -159,7 +157,6 @@ export function Settings({
   const [backup, setBackup] = useState<"seed" | "nostr-key" | null>(null);
   const [showAddRelay, setShowAddRelay] = useState(false);
   const [newRelayUrl, setNewRelayUrl] = useState("");
-  const [isRetryingProfile, setIsRetryingProfile] = useState(false);
   const signerConnected = nostr.connectionStatus === "connected";
   const connectionPending = nostr.connectionStatus === "connecting";
 
@@ -169,37 +166,16 @@ export function Settings({
     }
   }, [keyBackupRequest, nostr.canRevealLocalNsec, nostr.signerBackupState]);
 
-  /**
-   * Manual retry for the Nostr profile fetch. Even after the persist-
-   * hydration fix in `App.tsx`, a pubkey may have no kind:0 yet on the
-   * connected relays, or the relays themselves may have been added after
-   * the initial rehydrate. The button gives the user an explicit way to
-   * trigger another fetch without a full reload.
-   */
-  const handleRetryProfile = async () => {
-    setIsRetryingProfile(true);
-    try {
-      await onRetryNostrProfile?.();
-    } finally {
-      setIsRetryingProfile(false);
-    }
-  };
+  useEffect(() => {
+    if (seedBackupRequest && seedPhrase) setBackup("seed");
+  }, [seedBackupRequest, seedPhrase]);
 
   const hasWallet = Boolean(seedPhrase?.trim());
   const backupSecret =
     backup === "seed" ? seedPhrase : nostr.canRevealLocalNsec ? localNsecSecret : null;
   useEffect(() => {
-    if (!backupSecret) setBackup(null);
-  }, [backupSecret]);
-
-  const [notificationPermission, setNotificationPermission] = useState(getNotificationPermission());
-
-  const handleToggleLikedMarketCloseNotifications = async () => {
-    const next = !general.likedMarketCloseNotifications;
-    await onLikedMarketCloseNotificationsChange?.(next);
-    // Permission may have changed as a side-effect of enabling.
-    setNotificationPermission(getNotificationPermission());
-  };
+    if (backup && !backupSecret) setBackup(null);
+  }, [backup, backupSecret]);
 
   const relayError = getRelayUrlValidationError(newRelayUrl);
 
@@ -219,7 +195,7 @@ export function Settings({
       </p>
       <button
         type="button"
-        onClick={() => (onCancelExtension ?? onDisconnectNostr)?.()}
+        onClick={onCancelExtension}
         className="rounded-lg px-3 py-2 font-medium hover:bg-slate-100 dark:hover:bg-slate-700"
       >
         {t("common.cancel")}
@@ -268,50 +244,7 @@ export function Settings({
           />
         </div>
 
-        {/* Notifications (P22 Link G) */}
-        <div>
-          <h3 className="text-sm font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2">
-            {t("settings.notifications")}
-          </h3>
-          <div className="flex items-start justify-between gap-4">
-            <div className="min-w-0">
-              <p className="text-sm font-medium text-slate-900 dark:text-white">
-                {t("settings.likedMarketCloseNotifications")}
-              </p>
-              <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
-                {t("settings.likedMarketCloseNotificationsDesc")}
-              </p>
-              {notificationPermission === "denied" && (
-                <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
-                  {t("settings.notificationsBlocked")}
-                </p>
-              )}
-              {notificationPermission === "unsupported" && (
-                <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
-                  {t("settings.notificationsUnsupported")}
-                </p>
-              )}
-            </div>
-            <button
-              role="switch"
-              aria-checked={general.likedMarketCloseNotifications}
-              aria-label={t("settings.likedMarketCloseNotifications")}
-              disabled={notificationPermission === "unsupported"}
-              onClick={handleToggleLikedMarketCloseNotifications}
-              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
-                general.likedMarketCloseNotifications
-                  ? "bg-blue-600"
-                  : "bg-slate-300 dark:bg-slate-600"
-              }`}
-            >
-              <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                  general.likedMarketCloseNotifications ? "translate-x-6" : "translate-x-1"
-                }`}
-              />
-            </button>
-          </div>
-        </div>
+        {signerConnected && <AccountSettings />}
 
         {/* About */}
         <div>
@@ -518,7 +451,7 @@ export function Settings({
               onClick={onLogin}
               className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-700"
             >
-              {t("nav.login")}
+              {t(reconnect ? "login.reconnect" : "nav.login")}
             </button>
           </div>
         )}
@@ -528,14 +461,13 @@ export function Settings({
         {/* Profile Preview */}
         {signerConnected && (
           <div>
-            <NostrProfilePanel
-              key={nostr.profileEditorKey ?? nostr.signerMode}
-              profile={nostr.profile}
+            <IdentityProfile
+              compact
+              profile={{
+                displayName: nostr.profile?.displayName ?? "",
+                avatarUrl: nostr.profile?.avatar ?? null,
+              }}
               status={nostr.profileFetchStatus}
-              retry={handleRetryProfile}
-              retrying={isRetryingProfile}
-              load={onLoadNostrProfileEdit}
-              save={onSaveNostrProfileEdit}
             />
             <div className="mt-3 flex items-center gap-3">
               <button

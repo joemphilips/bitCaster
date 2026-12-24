@@ -14,7 +14,7 @@ const TIME_RANGE_LABELS: Record<PLTimeSelector, string> = {
 interface PLChartProps {
   chartData: PLChartData;
   selectedTimeRange: PLTimeSelector;
-  totalValueSats?: number;
+  totalValueMsat?: number;
   totalValueKnown?: boolean;
   totalValueLoading?: boolean;
   /** The selected range's history is loading. */
@@ -25,7 +25,7 @@ interface PLChartProps {
 export function PLChart({
   chartData,
   selectedTimeRange,
-  totalValueSats,
+  totalValueMsat,
   totalValueKnown,
   totalValueLoading,
   loading = false,
@@ -73,9 +73,9 @@ export function PLChart({
         )}
         {totalValueKnown === false ? (
           <div className="text-2xl font-bold text-amber-600 dark:text-amber-300">—</div>
-        ) : totalValueSats != null ? (
+        ) : totalValueMsat != null ? (
           <div className="text-2xl font-bold font-mono text-slate-900 dark:text-white">
-            <InlineAmount amountSubunits={totalValueSats} baseAsset="sat" />
+            <InlineAmount amountSubunits={totalValueMsat} baseAsset="sat" />
           </div>
         ) : (
           <div className="text-2xl font-bold font-mono text-slate-900 dark:text-white">

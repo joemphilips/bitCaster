@@ -36,10 +36,15 @@ export function commentTradeOutcome(
     const color = complement ? NEUTRAL_OUTCOME_COLOR : normalizeOutcomeColor(found.color);
     return { outcome: found.label, complement, color };
   }
-  const primitive = author.outcomeId.toLowerCase();
+  const outcome = binaryTradeOutcome(author.outcomeId, complement);
+  if (outcome === null) return null;
+  return { outcome, complement: false, color: outcome === "YES" ? YES_COLOR : NO_COLOR };
+}
+
+export function binaryTradeOutcome(outcomeId: string, complement: boolean): "YES" | "NO" | null {
+  const primitive = outcomeId.toLowerCase();
   if (primitive !== "yes" && primitive !== "no") return null;
-  const yes = (primitive === "yes") !== complement;
-  return { outcome: yes ? "YES" : "NO", complement: false, color: yes ? YES_COLOR : NO_COLOR };
+  return (primitive === "yes") !== complement ? "YES" : "NO";
 }
 
 /** Format the linked fill's exact share ratio, without rounding unsafe decimal totals. */

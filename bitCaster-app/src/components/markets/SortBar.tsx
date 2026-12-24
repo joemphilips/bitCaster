@@ -36,7 +36,9 @@ export function SortBar({ active, onSortChange }: SortBarProps) {
       role="tablist"
       aria-label={t("sort.label")}
       data-testid="market-sort-bar"
-      className="flex items-center gap-2 overflow-x-auto overflow-y-hidden shrink-0 scrollbar-hide"
+      // The scroll container clips its content. The padding holds the enlarged
+      // active or hovered pill; the negative margin keeps the pills in place.
+      className="-m-1 flex items-center gap-2 overflow-x-auto overflow-y-hidden p-1 shrink-0 scrollbar-hide"
       style={{ scrollbarWidth: "none", msOverflowStyle: "none" }}
     >
       {SORT_OPTIONS.map(({ value, labelKey, Icon }) => (
@@ -70,7 +72,7 @@ function SortPill({ isActive, value, label, Icon, onClick }: SortPillProps) {
       onClick={onClick}
       className={`flex items-center gap-1.5 px-4 py-2 rounded-full font-bold text-sm transition-all transform hover:scale-105 whitespace-nowrap ${
         isActive
-          ? "bg-amber-500 dark:bg-amber-400 text-white shadow-lg scale-105"
+          ? "bg-amber-500 dark:bg-amber-400 text-white shadow scale-105"
           : "bg-amber-100 dark:bg-amber-900/30 text-amber-900 dark:text-amber-300 hover:bg-amber-200 dark:hover:bg-amber-800/40"
       }`}
     >

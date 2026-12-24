@@ -56,6 +56,7 @@ import {
 import {
   ctfRangeSourceMode,
   ctfRangeSourceKeepDerivationLocators,
+  planCtfRangeSourceConsolidation,
   prepareCtfRangeSourceOperation,
   validateCtfRangeSourceCompletionOperation,
 } from '../src/ctfRangeSourceOperation.ts'
@@ -1845,3 +1846,100 @@ test('preparation intent matches independent Python canonical JSON and SHA256 ve
     '5e33c8436d525018de354f9c9c01a02effa9f76b5eff30efa5a187f45df81d9d',
   )
 })
+
+// A one-share Sell authorizes 1,000 msat in 6 outputs: 512 + 256 + 128 + 64 + 32 + 8. Each input
+// costs 100 ppk, and one request spends at most 64 inputs.
+test('derives the consolidation fee and the final source fee from one plan', () => {
+  const preparation = persistedPreparation('one-plan-sell', 'Sell')
+  // 90 proofs of 12 msat need 85 inputs. One round spends 64 of them for a 7 msat fee and makes
+  // 761 msat in 7 proofs. The source then spends 512 + 128 + 64 + 32 + 16 and 21 proofs of
+  // 12 msat: 26 inputs for a 3 msat fee.
+  const plan = planCtfRangeSourceConsolidation({
+    preparation,
+    inventory: [{ amount: '12', count: 90 }],
+    maxRounds: 256,
+    maxOutputs: 64,
+  })
+
+  assert.equal(plan.kind, 'ready')
+  if (plan.kind !== 'ready') return
+  assert.equal(plan.consolidationRounds.length, 1)
+  assert.equal(plan.consolidationFee, '7')
+  assert.equal(plan.sourceFee, '3')
+  // The source bind plans from the proofs that the round leaves. Its fee is the planned fee.
+  const left = executeConsolidationRounds(
+    Array.from({ length: 90 }, (_, index) => offeredProof(preparation, 12, `held-${index}`)),
+    plan.consolidationRounds,
+    preparation,
+  )
+  const source = planCtfRangeCapabilitySource({
+    side: 'Sell',
+    authorizationAmounts: planPersistedCtfRangeOrderAuthorization(preparation).authorizationAmounts,
+    offeredKeyset: preparation.offerKeyset,
+    collateralKeyset: preparation.receiveKeyset,
+    complementKeyset: preparation.complementKeyset,
+    offeredCandidates: left,
+    collateralCandidates: [],
+    maxInputs: preparation.maxInputs,
+    maxOutputs: 64,
+  })
+  assert.equal(source.kind, 'same-keyset-swap')
+  if (source.kind !== 'same-keyset-swap') return
+  assert.equal(String(source.inputFee), plan.sourceFee)
+  assert.equal(source.inputs.length, 26)
+})
+
+test('refuses a plan that the mint output limit stops before its first round', () => {
+  const preparation = persistedPreparation('one-plan-output-limit', 'Sell')
+  // 113 proofs of 9 msat. One round spends 64 of them and makes 569 msat in 5 outputs. The
+  // source then spends 53 inputs (1,009 msat, fee 6) and keeps 3 msat in 2 outputs, so it needs
+  // 6 + 2 = 8 outputs.
+  const plan = (maxOutputs: number) =>
+    planCtfRangeSourceConsolidation({
+      preparation,
+      inventory: [{ amount: '9', count: 113 }],
+      maxRounds: 256,
+      maxOutputs,
+    })
+
+  const ready = plan(8)
+  assert.equal(ready.kind, 'ready')
+  assert.equal(ready.consolidationRounds[0]?.outputs.length, 5)
+  // The round fits 7 outputs, but the final source does not.
+  assert.deepEqual(plan(7), {
+    kind: 'output-limit',
+    consolidationRounds: ready.consolidationRounds,
+  })
+  // A round that needs more outputs than one request holds is refused as well.
+  assert.equal(plan(4).kind, 'output-limit')
+})
+
+function offeredProof(
+  preparation: ReturnType<typeof persistedPreparation>,
+  amount: number,
+  secret: string,
+): Proof {
+  return { id: preparation.offerKeyset.id, amount: Amount.from(amount), secret, C: `C-${secret}` }
+}
+
+/** Spend the round inputs by amount and add proofs for the round outputs. */
+function executeConsolidationRounds(
+  proofs: readonly Proof[],
+  rounds: readonly { readonly inputs: readonly string[]; readonly outputs: readonly string[] }[],
+  preparation: ReturnType<typeof persistedPreparation>,
+): Proof[] {
+  let held = [...proofs]
+  rounds.forEach((round, roundIndex) => {
+    for (const amount of round.inputs) {
+      const index = held.findIndex((proof) => String(proof.amount) === amount)
+      assert.notEqual(index, -1, `round ${roundIndex} input ${amount} is not held`)
+      held = [...held.slice(0, index), ...held.slice(index + 1)]
+    }
+    held.push(
+      ...round.outputs.map((amount, index) =>
+        offeredProof(preparation, Number(amount), `round-${roundIndex}-${index}`),
+      ),
+    )
+  })
+  return held
+}

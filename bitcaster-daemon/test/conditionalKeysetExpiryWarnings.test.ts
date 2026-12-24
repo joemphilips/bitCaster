@@ -21,6 +21,8 @@ import { bootstrapFreshDaemonProfile } from '../src/profileBootstrap.ts'
 import { claimCustodyScopeLease } from '../src/profileFencing.ts'
 import { withDaemonStateSqliteTransaction } from '../src/stateSqlite.ts'
 import { emptyDaemonState, writeState } from '../src/state.ts'
+import { predecessorProfile } from './support/predecessorProfile.ts'
+import { upgradeDaemonProfileSchema } from '../src/profileSchemaUpgrade.ts'
 import { dispatch } from '../src/server.ts'
 import type { DatabaseSync } from 'node:sqlite'
 
@@ -66,7 +68,6 @@ test('a held conditional keyset with a final expiry within 7 days gives one warn
   const f = await fixture()
   try {
     for (const keyset of [SOON, LATER, NEVER]) await f.importProof(keyset)
-    // The import writer stores the NUT-02 seconds in the millisecond column.
     assert.deepEqual(
       await f.query((db) =>
         db
@@ -77,7 +78,7 @@ test('a held conditional keyset with a final expiry within 7 days gives one warn
           .all()
           .map((row) => row.expiryMs),
       ),
-      [SOON.finalExpiry, LATER.finalExpiry],
+      [SOON.finalExpiry! * 1000, LATER.finalExpiry! * 1000],
     )
     const expected = [
       {
@@ -91,7 +92,7 @@ test('a held conditional keyset with a final expiry within 7 days gives one warn
       { method: 'health' },
       { method: 'daemon.status' },
       { method: 'wallet.balance' },
-      { method: 'wallet.positions' },
+      { method: 'wallet.positions', params: { offline: true } },
       { method: 'wallet.portfolio', params: {} },
       // A refused order still carries the warning.
       { method: 'order.submit', params: { timeInForce: 'FOK' } },
@@ -152,7 +153,7 @@ test('the warning starts less than 7 days before the final expiry and stays afte
   }
 })
 
-test('the reader reads seconds only for rows of the import writer', async () => {
+test('the version 19 upgrade converts import seconds once and the import still resumes', async () => {
   const { readConditionalKeysetExpiryWarnings } =
     await import('../src/conditionalKeysetExpiryWarnings.ts')
   const f = await fixture()
@@ -163,17 +164,28 @@ test('the reader reads seconds only for rows of the import writer', async () => 
         readConditionalKeysetExpiryWarnings(db, Date.now()).map((w) => w.finalExpiryAt),
       )
     const at = (ms: number) => new Date(ms).toISOString()
-    // An old-style import row holds seconds.
-    assert.deepEqual(await read(), [at(SOON.finalExpiry! * 1_000)])
-    // An import row that holds milliseconds is read as milliseconds.
     await f.query((db) =>
       db
         .prepare(
-          `UPDATE custody_operations SET keyset_expiry_ms = keyset_expiry_ms * 1000
-           WHERE retained_operation_key GLOB 'completed-proof-import:*'`,
+          "UPDATE custody_operations SET keyset_expiry_ms = ? WHERE retained_operation_key GLOB 'completed-proof-import:*'",
         )
-        .run(),
+        .run(SOON.finalExpiry),
     )
+    predecessorProfile(f.directory, 19)
+    assert.equal(await upgradeDaemonProfileSchema(f.directory), 'upgraded')
+    assert.equal(await upgradeDaemonProfileSchema(f.directory), 'current')
+    assert.equal(
+      await f.query(
+        (db) =>
+          db
+            .prepare(
+              "SELECT keyset_expiry_ms FROM custody_operations WHERE retained_operation_key GLOB 'completed-proof-import:*'",
+            )
+            .get()?.keyset_expiry_ms,
+      ),
+      SOON.finalExpiry! * 1000,
+    )
+    await f.importProof(SOON)
     assert.deepEqual(await read(), [at(SOON.finalExpiry! * 1_000)])
 
     // Another writer stores milliseconds. Its row is never read as seconds.
@@ -255,6 +267,7 @@ async function fixture() {
     observedAtMs: Date.now(),
   })
   return {
+    directory,
     scopeId: profile.walletScopeId,
     importProof: (keyset: FixtureKeyset) =>
       new DurableWalletProofImportCoordinator(directory, () => fence, Date.now).importOutcomeProofs(

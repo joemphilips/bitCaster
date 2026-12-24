@@ -1,7 +1,12 @@
+import "fake-indexeddb/auto";
+import { useLoginDialogStore } from "@/stores/loginDialog";
+import { activateBrowserWalletDatabase, db } from "@/stores/proof-db";
+import { storeBrowserAccount, legacyWalletOnly, incompleteAccounts } from "@/test/secretWriterTabs";
 import { renderHook, act } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { useDepositWithdrawState } from "../useDepositWithdrawState";
-import { useWalletStore } from "@/stores/wallet";
+import { openStoredWallet, useWalletStore } from "@/stores/wallet";
+import { BrowserWalletCounterError } from "@/stores/browser-wallet-counter-db";
 import { installTestLockManager } from "@/test/webLocks";
 import { useActivityLogStore } from "@/stores/activity-log";
 import { usePaymentRequestInbox } from "@/stores/paymentRequestInbox";
@@ -11,7 +16,22 @@ import {
   browserWalletIdFromMnemonic,
   setActiveBrowserWalletProfile,
 } from "@/lib/browserWalletProfile";
-import { MintOperationError, NetworkError } from "@cashu/cashu-ts";
+import {
+  encodeNip17PaymentRequestNprofile,
+  decryptNip17PaymentRequestMessage,
+} from "@bitcaster/client-sdk/nip17PaymentRequest";
+import {
+  createAmountlessCashuPaymentRequest,
+  derivePaymentRequestReceiveKeyPair,
+} from "@bitcaster/client-sdk/paymentRequest";
+import { WalletUserError } from "@/lib/walletOperationError";
+import {
+  Amount,
+  getEncodedTokenV4,
+  PaymentRequest,
+  MintOperationError,
+  NetworkError,
+} from "@cashu/cashu-ts";
 import type { MintPaymentLimits } from "@bitcaster/client-sdk/mintPaymentLimits";
 import {
   DurableWalletMeltForeignQuoteError,
@@ -55,6 +75,7 @@ vi.mock("@/lib/browserDurableBolt11MintQuote", () => ({
 }));
 
 vi.mock("@/lib/walletOps", () => ({
+  isLocalDevelopmentOrigin: () => true,
   ingressReceiveCashuToken: vi.fn().mockResolvedValue({
     added: false,
     mintUrl: "http://localhost:8085",
@@ -99,25 +120,6 @@ vi.mock("@bitcaster/client-sdk/outgoingCashuActivity", () => ({
   }),
 }));
 
-// Mock proof-db
-vi.mock("@/stores/proof-db", () => ({
-  db: {
-    proofs: {
-      toArray: vi.fn().mockResolvedValue([]),
-      where: vi.fn().mockReturnThis(),
-      equals: vi.fn().mockReturnThis(),
-    },
-  },
-  getCanonicalSelectableProofs: vi
-    .fn()
-    .mockResolvedValue([
-      { secret: "s1", amount: 100, mintUrl: "http://localhost:8085", id: "id1", C: "C1" },
-    ]),
-  isCtfProof: vi.fn().mockReturnValue(false),
-  addProofs: vi.fn().mockResolvedValue(undefined),
-  removeProofs: vi.fn().mockResolvedValue(undefined),
-}));
-
 // Mock dexie-react-hooks — useLiveQuery returns balances keyed by mint URL
 vi.mock("dexie-react-hooks", () => ({
   useLiveQuery: vi.fn().mockReturnValue({ "http://localhost:8085": 5000 }),
@@ -136,8 +138,8 @@ vi.mock("@/lib/nip17", () => ({
 
 let locks: ReturnType<typeof installTestLockManager>;
 
-beforeEach(() => {
-  // A deposit creates the local wallet under the secret writer lock.
+beforeEach(async () => {
+  useLoginDialogStore.getState().closeLogin();
   locks = installTestLockManager();
   // Limits that never load leave the mint to enforce them, as in production.
   readBrowserMintPaymentLimits.mockReset();
@@ -158,15 +160,18 @@ beforeEach(() => {
   resumeBrowserBearerWithdrawal.mockResolvedValue(null);
   reclaimBrowserBearerWithdrawal.mockReset();
   useActivityLogStore.getState().clear();
+  const mnemonic = "abandon ".repeat(11) + "about";
+  activateBrowserWalletDatabase(browserWalletScopeIdFromMnemonic(mnemonic)!);
+  storeBrowserAccount(legacyWalletOnly(mnemonic));
   useWalletStore.setState({
-    mnemonic:
-      "test words here abandon abandon abandon abandon abandon abandon abandon abandon abandon",
+    mnemonic,
     setupComplete: true,
     mints: [{ url: "http://localhost:8085", info: { name: "Test Mint" } }],
     activeMintUrl: "http://localhost:8085",
     mintConnectionStatuses: {},
   });
   setActiveBrowserWalletProfile(useWalletStore.getState().mnemonic);
+  await openStoredWallet();
   useToastStore.setState({ toasts: [] });
 });
 
@@ -176,6 +181,99 @@ afterEach(() => {
 
 describe("useDepositWithdrawState", () => {
   const onDismiss = vi.fn();
+
+  it.each(["visitor", "signer only"])("opens login and stops deposit for %s", async (state) => {
+    await locks.manager.request("bitcaster-secret-writer", async () => {});
+    storeBrowserAccount(incompleteAccounts[state === "visitor" ? 0 : 2][1]);
+    await useWalletStore.persist.rehydrate();
+    const { ingressReceiveCashuToken } = await import("@/lib/walletOps");
+    vi.mocked(ingressReceiveCashuToken).mockClear();
+    const before = JSON.stringify(localStorage);
+    const writes = vi.spyOn(Storage.prototype, "setItem");
+    const { result } = renderHook(() => useDepositWithdrawState("deposit", onDismiss));
+    act(() => result.current.onNumpadPress("1"));
+    await act(async () => result.current.onCreateInvoice());
+    expect(useLoginDialogStore.getState().isOpen).toBe(true);
+    useLoginDialogStore.getState().closeLogin();
+    await act(async () => result.current.onReceiveEcashText("cashuB-token"));
+    expect(useLoginDialogStore.getState().isOpen).toBe(true);
+    expect(writes).not.toHaveBeenCalled();
+    writes.mockRestore();
+    expect(JSON.stringify(localStorage) === before).toBe(true);
+    expect(readBrowserMintPaymentLimits).not.toHaveBeenCalled();
+    await act(async () => {
+      storeBrowserAccount({});
+      await useWalletStore.persist.rehydrate();
+      useLoginDialogStore.getState().closeLogin();
+    });
+    expect(createBrowserDurableBolt11MintQuote).not.toHaveBeenCalled();
+    expect(ingressReceiveCashuToken).not.toHaveBeenCalled();
+    await act(async () => result.current.onCreateInvoice());
+    expect(createBrowserDurableBolt11MintQuote).toHaveBeenCalledOnce();
+  });
+
+  it.each(["bad seed", "inactive profile", "closed database", "changed seed"])(
+    "refuses deposit before mint I/O for %s",
+    async (state) => {
+      if (state === "bad seed") {
+        storeBrowserAccount(legacyWalletOnly("abandon ".repeat(12).trim()));
+        await useWalletStore.persist.rehydrate();
+      }
+      if (state === "inactive profile") setActiveBrowserWalletProfile("");
+      if (state === "closed database") db.close();
+      if (state === "changed seed")
+        storeBrowserAccount(
+          legacyWalletOnly(
+            "legal winner thank year wave sausage worth useful legal winner thank yellow",
+          ),
+        );
+      const { result } = renderHook(() => useDepositWithdrawState("deposit", onDismiss));
+      act(() => result.current.onNumpadPress("1"));
+      await act(async () => result.current.onCreateInvoice());
+      expect(result.current.error).toBe("The active wallet is unavailable.");
+      expect(useLoginDialogStore.getState().isOpen).toBe(false);
+      expect(readBrowserMintPaymentLimits).not.toHaveBeenCalled();
+      expect(createBrowserDurableBolt11MintQuote).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["visitor", "signer only", "closed database"])(
+    "blocks withdrawal for %s",
+    async (state) => {
+      if (state === "closed database") db.close();
+      else storeBrowserAccount(incompleteAccounts[state === "visitor" ? 0 : 2][1]);
+      const cashu = await import("@/lib/cashu");
+      vi.mocked(cashu.createMeltQuote).mockClear();
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => result.current.onSelectMethod("lightning"));
+      await act(async () => result.current.onLightningInputChange(INVOICE_10_SAT));
+      await act(async () => result.current.onContinueLightning());
+      expect(result.current.error).toBe("The active wallet is unavailable.");
+      expect(readBrowserMintPaymentLimits).not.toHaveBeenCalled();
+      expect(cashu.createMeltQuote).not.toHaveBeenCalled();
+      expect(useLoginDialogStore.getState().isOpen).toBe(false);
+    },
+  );
+
+  it.each(["fresh", "auto-closed"])(
+    "opens a %s database before requesting a quote",
+    async (state) => {
+      if (state === "fresh") {
+        storeBrowserAccount(legacyWalletOnly("zoo ".repeat(11) + "wrong"));
+        await useWalletStore.persist.rehydrate();
+      } else db.close({ disableAutoOpen: false });
+      const { result } = renderHook(() => useDepositWithdrawState("deposit", onDismiss));
+      act(() => result.current.onNumpadPress("1"));
+      expect(db.isOpen()).toBe(false);
+      expect(readBrowserMintPaymentLimits).toHaveBeenCalled();
+      createBrowserDurableBolt11MintQuote.mockImplementationOnce(() => {
+        expect(db.isOpen()).toBe(true);
+        return durableQuote();
+      });
+      await act(async () => result.current.onCreateInvoice());
+      expect(result.current.currentView).toBe("invoice-display");
+    },
+  );
 
   describe("initial state", () => {
     it("starts with chooser view for deposit mode", () => {
@@ -430,6 +528,21 @@ describe("useDepositWithdrawState", () => {
   });
 
   describe("onCreateInvoice — durable BOLT11 authority", () => {
+    it("shows incomplete recovery without a failed invoice or automatic retry", async () => {
+      createBrowserDurableBolt11MintQuote.mockRejectedValueOnce(
+        new BrowserWalletCounterError("recovery_incomplete", "counter not ready"),
+      );
+      const { result } = renderHook(() => useDepositWithdrawState("deposit", vi.fn()));
+      act(() => result.current.onSelectMethod("lightning"));
+      act(() => result.current.onNumpadPress("1"));
+      await act(async () => result.current.onCreateInvoice());
+      expect(result.current.walletWait?.kind).toBe("recovery");
+      expect(result.current.error).toBeNull();
+      expect(result.current.invoiceStatus).toBe("pending");
+      expect(createBrowserDurableBolt11MintQuote).toHaveBeenCalledOnce();
+      expect(subscribeActiveBrowserDurableBolt11MintQuote).not.toHaveBeenCalled();
+    });
+
     it("sets an invoice only after the coordinator commits it and suppresses rapid double-fire", async () => {
       let resolveQuote: (value: ReturnType<typeof durableQuote>) => void;
       createBrowserDurableBolt11MintQuote.mockImplementationOnce(
@@ -457,7 +570,8 @@ describe("useDepositWithdrawState", () => {
       expect(subscribeActiveBrowserDurableBolt11MintQuote).toHaveBeenCalledOnce();
     });
 
-    it("shows deposit success after the coordinator reports admitted PAID and writes no second activity", async () => {
+    it.each(["wallet only", "account"])("deposits once for %s", async (state) => {
+      if (state === "account") storeBrowserAccount({});
       const { result } = renderHook(() => useDepositWithdrawState("deposit", vi.fn()));
       act(() => result.current.onSelectMethod("lightning"));
       act(() => result.current.onNumpadPress("1"));
@@ -792,6 +906,30 @@ describe("useDepositWithdrawState", () => {
         "This is not a valid Lightning invoice.",
         "on leave",
       ],
+      [
+        "an invoice without a payment secret",
+        INVOICE_10_SAT_WITHOUT_SECRET,
+        "This is not a valid Lightning invoice.",
+        "on leave",
+      ],
+      [
+        "an amount that is not a whole msat",
+        INVOICE_FRACTIONAL_MSAT,
+        "This is not a valid Lightning invoice.",
+        "on leave",
+      ],
+      [
+        "an invoice in mixed case",
+        `LNBC100N${INVOICE_10_SAT.slice("lnbc100n".length)}`,
+        "This is not a valid Lightning invoice.",
+        "on leave",
+      ],
+      [
+        "a BIP21 URI with a required parameter",
+        `bitcoin:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq?req-pop=x&lightning=${INVOICE_10_SAT}`,
+        "Enter a Lightning invoice, Lightning address, or LNURL.",
+        "on leave",
+      ],
     ])("explains typed text that cannot be paid: %s", async (_label, text, message, shown) => {
       const cashu = await import("@/lib/cashu");
       vi.mocked(cashu.createMeltQuote).mockClear();
@@ -976,6 +1114,148 @@ describe("useDepositWithdrawState", () => {
     });
   });
 
+  describe("pay a Cashu request", () => {
+    const mintUrl = "http://localhost:8085";
+    const receiver = derivePaymentRequestReceiveKeyPair(new Uint8Array(64).fill(2));
+    const keysetId = "01" + "11".repeat(32);
+    const encoded = createAmountlessCashuPaymentRequest({
+      id: "private-request",
+      mintUrl,
+      nprofile: encodeNip17PaymentRequestNprofile(receiver.publicKey, ["wss://relay.example"]),
+    }).encoded;
+    afterEach(() => vi.unstubAllGlobals());
+    it("scans an amountless request, resets stale input, sends once and records pending Activity without displaying a token", async () => {
+      const token = getEncodedTokenV4({
+        mint: mintUrl,
+        unit: "msat",
+        proofs: [
+          {
+            id: keysetId,
+            C: "02" + "22".repeat(32),
+            amount: Amount.from(50000),
+            secret: "private-proof",
+          },
+        ],
+      });
+      executeBrowserBearerWithdrawal.mockResolvedValueOnce({
+        ...bearerTransfer(),
+        token: { encodedToken: token, proofs: [{ id: keysetId }] },
+      });
+      const publish = vi.fn();
+      vi.stubGlobal(
+        "WebSocket",
+        class {
+          onopen?: () => void;
+          onmessage?: (message: { data: string }) => void;
+          constructor() {
+            queueMicrotask(() => this.onopen?.());
+          }
+          send(frame: string) {
+            const dm = decryptNip17PaymentRequestMessage({
+              wrap: JSON.parse(frame)[1],
+              privateKey: receiver.privateKey,
+            });
+            publish(JSON.parse(dm!.content).proofs[0].id);
+            this.onmessage?.({ data: JSON.stringify(["OK", JSON.parse(frame)[1].id, true, ""]) });
+          }
+          close() {}
+        },
+      );
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => {
+        result.current.onSelectMethod("ecash");
+        result.current.onNumpadPress("9");
+      });
+      await act(async () => result.current.onScanResult(encoded));
+      expect(result.current.requestPayment?.amountMsat).toBe(0);
+      await act(async () => result.current.onSendEcash());
+      expect(executeBrowserBearerWithdrawal).not.toHaveBeenCalled();
+      act(() => {
+        result.current.onNumpadPress("5");
+        result.current.onNumpadPress("0");
+      });
+      expect(result.current.requestPayment?.amountMsat).toBe(50000);
+      await act(async () => {
+        await Promise.all([result.current.onSendEcash(), result.current.onSendEcash()]);
+      });
+      expect(executeBrowserBearerWithdrawal).toHaveBeenCalledExactlyOnceWith({
+        mintUrl,
+        amountMsat: 50000,
+      });
+      expect(publish).toHaveBeenCalledWith(keysetId);
+      expect(result.current.requestPayment?.published).toBe(true);
+      expect(result.current.ecashToken).toBeNull();
+      expect(useActivityLogStore.getState().items).toEqual([
+        expect.objectContaining({ type: "withdrawal", amountSubunits: 50000, status: "pending" }),
+      ]);
+    });
+    it("pastes a fixed request and surfaces the existing F3 refusal without publishing", async () => {
+      const request = PaymentRequest.fromEncodedRequest(encoded);
+      request.amount = Amount.from(1001);
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { readText: async () => request.toEncodedRequest() },
+      });
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => result.current.onSelectMethod("ecash"));
+      await act(async () => result.current.onPaste());
+      expect(result.current.requestPayment).toMatchObject({
+        amountMsat: 1001,
+        mintUrl,
+        fixed: true,
+      });
+      expect(executeBrowserBearerWithdrawal).not.toHaveBeenCalled();
+      executeBrowserBearerWithdrawal.mockRejectedValueOnce(
+        new WalletUserError("wallet.usedInAnotherBrowser"),
+      );
+      await act(async () => result.current.onSendEcash());
+      expect(executeBrowserBearerWithdrawal).toHaveBeenCalledExactlyOnceWith({
+        mintUrl,
+        amountMsat: 1001,
+      });
+      expect(result.current.error).toMatch(/another browser|usedInAnotherBrowser/i);
+      expect(result.current.ecashToken).toBeNull();
+    });
+    it("returns to the existing pending token instead of paying with it", async () => {
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => result.current.onSelectMethod("ecash"));
+      await act(async () => result.current.onScanResult(encoded));
+      act(() => result.current.onNumpadPress("1"));
+      resumeBrowserBearerWithdrawal.mockResolvedValueOnce(bearerTransfer());
+      executeBrowserBearerWithdrawal.mockRejectedValueOnce(
+        new WalletUserError("wallet.previousTokenPending"),
+      );
+      await act(async () => result.current.onSendEcash());
+      expect(result.current.requestPayment).toBeNull();
+      expect(result.current.amountSats).toBe(0);
+      expect(result.current.bearerWithdrawal?.deliveryState).toBe("delivery-pending");
+      expect(result.current.ecashToken).toBeNull();
+    });
+
+    it("blocks a second payment after an uncertain delivery", async () => {
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      await act(async () => result.current.onScanResult(encoded));
+      act(() => result.current.onNumpadPress("1"));
+      // The reduced fixture has an unreadable encoded token after admission.
+      await act(async () => result.current.onSendEcash());
+      expect(result.current.error).toMatch(/delivery unconfirmed/i);
+      expect(result.current.error).not.toMatch(/cashuA|private-request/);
+      await act(async () => result.current.onSendEcash());
+      expect(executeBrowserBearerWithdrawal).toHaveBeenCalledOnce();
+      expect(useActivityLogStore.getState().items[0]?.status).toBe("pending");
+    });
+
+    it("refuses a different mint before any withdrawal", async () => {
+      const request = PaymentRequest.fromEncodedRequest(encoded);
+      request.mints = ["https://foreign.example"];
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      await act(async () => result.current.onScanResult(request.toEncodedRequest()));
+      expect(result.current.error).toMatch(/mint/i);
+      expect(result.current.requestPayment).toBeNull();
+      expect(executeBrowserBearerWithdrawal).not.toHaveBeenCalled();
+    });
+  });
+
   describe("msat withdrawal with sats display", () => {
     it.each([
       ["50", 50_000],
@@ -1054,6 +1334,25 @@ describe("useDepositWithdrawState", () => {
 
       expect(executeBrowserBearerWithdrawal).toHaveBeenCalledOnce();
       expect(result.current.currentView).toBe("token-display");
+    });
+
+    it("keeps Activity persistence errors private", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const record = vi
+        .spyOn(useActivityLogStore.getState(), "recordWithdrawal")
+        .mockImplementationOnce(() => {
+          throw new Error("private-marker");
+        });
+      try {
+        const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+        act(() => result.current.onNumpadPress("5"));
+        await act(async () => result.current.onSendEcash());
+        expect(record).toHaveBeenCalledOnce();
+        expect(warn.mock.calls.some((call) => call.length > 1)).toBe(false);
+      } finally {
+        warn.mockRestore();
+        record.mockRestore();
+      }
     });
 
     it("records one Activity row for a sent token and updates it when spent", async () => {
@@ -1162,7 +1461,7 @@ describe("useDepositWithdrawState", () => {
       await act(async () => result.current.onSendEcash());
       await act(async () => undefined);
 
-      expect(result.current.error).toMatch(/^An earlier token from this mint/);
+      expect(result.current.error).toMatch(/^An earlier token is not redeemed yet/);
       expect(result.current.bearerWithdrawal?.transferId).toBe("bearer-withdrawal:test");
     });
 
@@ -1213,6 +1512,9 @@ describe("useDepositWithdrawState", () => {
       "shows melt success only for confirmed payment: %s",
       async (outcome, expectedError) => {
         const proofDb = await import("@/stores/proof-db");
+        vi.spyOn(proofDb, "getCanonicalSelectableProofs");
+        vi.spyOn(proofDb, "addProofs");
+        vi.spyOn(proofDb, "removeProofs");
         const cashu = await import("@/lib/cashu");
         vi.mocked(cashu.createMeltQuote).mockResolvedValueOnce({
           quote: "q1",
@@ -1421,13 +1723,20 @@ const ADDRESS_INVOICE_2000_SAT =
 const SIGNET_ADDRESS_INVOICE_2000_SAT =
   "lntbs20u1qqqqqqphp562gxtw9zjapczwx2kq0aykj7qdgqn3zwrpvkytv7y4ma9uughh7s88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888slkjsh";
 
-// Invoices with a valid checksum, a timestamp, no tagged fields, and filler signature words.
+// Invoices with a valid checksum, a timestamp, zero `p`, `s` and `d` fields, and filler
+// signature words.
 const INVOICE_10_SAT =
-  "lnbc100n1qqqqqqp8888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888830yhrt";
+  "lnbc100n1qqqqqqppp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdqpq888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888885px2tc";
 const INVOICE_200000_SAT =
-  "lnbc2m1qqqqqqp88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888d284t4";
+  "lnbc2m1qqqqqqppp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdqpq88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888vyze2w";
 const SIGNET_INVOICE_10_SAT =
-  "lntbs100n1qqqqqqp88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888vy29dn";
+  "lntbs100n1qqqqqqppp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdqpq88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888dqnrah";
+// The 10 sat invoice without its `s` field, as BOLT11 invoices were before the payment secret.
+const INVOICE_10_SAT_WITHOUT_SECRET =
+  "lnbc100n1qqqqqqppp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdqpq88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888m7sw69";
+// 2.5 msat: one pico-bitcoin is 0.1 msat, so 25p is not a whole msat.
+const INVOICE_FRACTIONAL_MSAT =
+  "lnbc25p1qqqqqqppp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdqpq8888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888872ynag";
 
 describe("useDepositWithdrawState Lightning address", () => {
   const fetchMock = vi.fn<typeof fetch>();
@@ -1728,7 +2037,8 @@ describe("useDepositWithdrawState melt result", () => {
     expect(result.current.error).toBe("The mint did not respond. Nothing was paid. Try again.");
   });
 
-  it("finishes a paid payment", async () => {
+  it.each(["wallet only", "account"])("finishes a paid withdrawal for %s", async (state) => {
+    if (state === "account") storeBrowserAccount({});
     const { result } = await confirmMelt(async () => ({ paid: true, change: [] }));
     expect(result.current.currentView).toBe("success");
     expect(result.current.successAmountMsat).toBe(2_000_000);
@@ -1810,7 +2120,7 @@ describe("useDepositWithdrawState on-chain withdrawal", () => {
     expect(result.current.onUseOnchain).toBeNull();
   });
 
-  it("points a typed Bitcoin address to the On-chain tab when the mint pays on-chain", async () => {
+  it("points a typed Bitcoin address to the On-chain method when the mint pays on-chain", async () => {
     serveOnchainLimits(ONCHAIN_LIMITS);
     const { result } = await openLightningForm();
     await act(async () => result.current.onLightningInputChange(ADDRESS));
@@ -1826,7 +2136,9 @@ describe("useDepositWithdrawState on-chain withdrawal", () => {
   it("forgets the on-chain form when the user leaves the withdrawal method", async () => {
     serveOnchainLimits(ONCHAIN_LIMITS);
     const { result } = await openLightningForm();
-    act(() => result.current.onchainWithdrawal!.onMethodChange("onchain"));
+    act(() => result.current.onBack());
+    act(() => result.current.onSelectMethod("onchain"));
+    expect(result.current.onchainWithdrawal?.method).toBe("onchain");
     act(() => result.current.onchainWithdrawal!.onAddressChange(ADDRESS));
     act(() => result.current.onchainWithdrawal!.onNumpadPress("5"));
     expect(result.current.onchainWithdrawal?.amountSats).toBe(5);

@@ -56,6 +56,23 @@ async function upgradeProfileUnderRunLock(
   }
 }
 
+export async function startOrderHubWhenReady(
+  orderHub: import('./orderHubConnection.ts').SignalROrderLifecycleConnection,
+  state: Pick<typeof import('./state.ts'), 'ensureState' | 'listLocalOrders'>,
+) {
+  try {
+    const snapshot = await state.ensureState('recovery')
+    for (const order of await state.listLocalOrders()) {
+      await orderHub.trackOrder(order.marketId, order.orderId)
+    }
+    await orderHub.start()
+    return snapshot
+  } catch (error) {
+    orderHub.startFailed = true
+    throw error
+  }
+}
+
 export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Promise<void> {
   const observeOrderTimeline = createOrderTimelineStderrSink(process.stderr)
   const settingOverrides = options.settingOverrides ?? {}
@@ -336,6 +353,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
   marketWatch = createMarketWatch({ hub: marketHub, engine: engineClient })
   const likedMarketWatch = createLikedMarketWatch({
     marketWatch,
+    readBookmarks: (signal) => engineClient.listAccountBookmarks(signal),
     assertCanWatch: () => {
       if (!signerEnabled) throw new Error('Application signer is disconnected.')
     },
@@ -619,15 +637,11 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
         `retirementPending=${pendingRetirements.length > 0}\n`,
     )
     let orderHubStarted = false
-    const startOrderHubWhenReady = async () => {
+    const startHubsWhenReady = async () => {
       if (!signerEnabled || !readiness.isReady() || orderHubStarted) return
       orderHubStarted = true
       try {
-        const state = await ensureState()
-        for (const order of await listLocalOrders()) {
-          await orderHub.trackOrder(order.marketId, order.orderId)
-        }
-        await orderHub.start()
+        const state = await startOrderHubWhenReady(orderHub, { ensureState, listLocalOrders })
         if (automaticRetirement && marketHub) {
           await trackManagedConditionMarkets(marketHub, state)
           await marketHub.start()
@@ -642,7 +656,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
         const message = err instanceof Error ? err.message : String(err)
         process.stderr.write(`asset-monitoring startup failed: ${message}\n`)
       })
-      void startOrderHubWhenReady().catch((err: unknown) => {
+      void startHubsWhenReady().catch((err: unknown) => {
         const message = err instanceof Error ? err.message : String(err)
         process.stderr.write(`bitcaster-daemon order lifecycle start failed: ${message}\n`)
       })
@@ -714,7 +728,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
     // The watch is only an optional hint, so a slow engine does not delay the scan.
     const refreshManagedConditionMarkets = () => {
       if (!automaticRetirement || !orderHubStarted) return
-      void ensureState()
+      void ensureState('recovery')
         .then((state) => trackManagedConditionMarkets(marketHub, state))
         .catch((error: unknown) => {
           process.stderr.write(`Condition market watch failed: ${boundedErrorText(error)}\n`)
@@ -815,7 +829,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
       launchSettingDigests: nativeSettingOverrideDigests(settingOverrides),
       trackOwnedOrder: async (marketId, orderId) => {
         await orderHub.trackOrder(marketId, orderId)
-        await startOrderHubWhenReady()
+        await startHubsWhenReady()
       },
       prepareSettlementCapability: (input, client, beforeCreateCapability, consentedFeeFacts) =>
         rangeOrderCoordinator.prepare(input, client, beforeCreateCapability, consentedFeeFacts),
@@ -828,6 +842,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
       triggerCustodyRecovery: () => nonRetirementRecoveryLoop?.trigger(),
       getCustodyFence: currentFence,
       isCustodyReady: () => readiness.isReady(),
+      orderHubStartFailed: () => orderHub.startFailed,
       markCustodyReady,
       onManualCustodyRecoveryStatus: (status) => {
         readiness.updateManualRecovery(status)
@@ -869,7 +884,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
       await closeServer(server)
       throw error
     }
-    void startOrderHubWhenReady().catch((err: unknown) => {
+    void startHubsWhenReady().catch((err: unknown) => {
       const message = err instanceof Error ? err.message : String(err)
       process.stderr.write(
         `bitcaster-daemon order lifecycle start failed; RPC will remain available: ${message}\n`,

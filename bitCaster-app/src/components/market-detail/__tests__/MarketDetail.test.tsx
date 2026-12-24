@@ -1,11 +1,7 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MarketDetail } from "../MarketDetail";
-import type {
-  FokOrderPreviewState,
-  MarketDetail as MarketDetailType,
-  TradeFeeFacts,
-} from "@/types/market-detail";
+import type { MarketDetail as MarketDetailType } from "@/types/market-detail";
 
 vi.mock("../MarketHeader", () => ({
   MarketHeader: () => <div data-testid="market-header-mock" />,
@@ -129,158 +125,7 @@ function makeMarket(overrides: Partial<MarketDetailType> = {}): MarketDetailType
   } as MarketDetailType;
 }
 
-type PreviewResponse = NonNullable<FokOrderPreviewState["response"]>;
-
-function readyPreview(response: Partial<PreviewResponse> = {}): FokOrderPreviewState {
-  return {
-    status: "ready",
-    requestKey: "preview-request",
-    response: {
-      fullFillAvailable: true,
-      reason: "fillable",
-      previewRevision: "preview-revision",
-      quotePaymentSubunits: 15_000,
-      averagePrice: 300,
-      worstPrice: 320,
-      currentLatestTradePrice: 280,
-      projectedFinalPrice: 310,
-      priceDenominator: 1_000,
-      subsidyMayHelp: false,
-      ...response,
-    },
-    error: null,
-    retryAfterSeconds: null,
-    refresh: vi.fn(),
-  };
-}
-
-function nonfillablePreview(): FokOrderPreviewState {
-  return readyPreview({
-    fullFillAvailable: false,
-    reason: "insufficient_liquidity",
-    previewRevision: null,
-    quotePaymentSubunits: null,
-    averagePrice: null,
-    worstPrice: null,
-    currentLatestTradePrice: null,
-    projectedFinalPrice: null,
-    priceDenominator: null,
-    subsidyMayHelp: false,
-  });
-}
-
-function feeFacts(): TradeFeeFacts {
-  return {
-    settlementInputFeeSubunits: "1000",
-    sourcePreparationFeeSubunits: "2000",
-    consolidationFeeSubunits: "3000",
-    settlementAsset: { kind: "regular", unit: "msat" },
-    sourcePreparationAsset: { kind: "regular", unit: "msat" },
-    consolidationAsset: { kind: "regular", unit: "msat" },
-    sourceMode: "wallet-send",
-  };
-}
-
 describe("MarketDetail", () => {
-  it("keeps mobile wait and Stop through an empty snapshot", () => {
-    const stop = vi.fn();
-    const props = {
-      chartTimeframe: "7d" as const,
-      tradeSelection: { side: "yes" as const },
-      tradeAmount: 5,
-      tradePreview: null,
-      tradeSide: "Buy" as const,
-      isTradeSubmitting: true,
-      quoteRefreshWait: "waiting" as const,
-      onCancelQuoteRefresh: stop,
-    };
-    const { rerender } = render(<MarketDetail {...props} market={makeMarket()} />);
-    const bar = screen.getByTestId("mobile-trade-bar");
-    rerender(
-      <MarketDetail
-        {...props}
-        market={makeMarket({
-          orderBook: { bids: [], asks: [], spread: 0 },
-          outcomeOrderBooks: {
-            Yes: { bids: [], asks: [], spread: 0 },
-            No: { bids: [], asks: [], spread: 0 },
-          },
-        })}
-        isFullyEmptyBook
-      />,
-    );
-    expect(screen.getByTestId("mobile-trade-bar")).toBe(bar);
-    expect(bar).toHaveTextContent("Waiting for the order book");
-    fireEvent.click(within(bar).getByRole("button", { name: "Stop waiting" }));
-    expect(stop).toHaveBeenCalledTimes(1);
-    rerender(
-      <MarketDetail
-        {...props}
-        market={makeMarket()}
-        isFullyEmptyBook
-        quoteRefreshWait="stopping"
-      />,
-    );
-    expect(within(bar).getByRole("button", { name: "Stop waiting" })).toBeDisabled();
-  });
-
-  it.each([
-    ["a ready wallet", true],
-    ["no wallet", false],
-  ])("disables mobile Confirm while the trimmed comment is too long with %s", (_, walletReady) => {
-    const onTradeConfirm = vi.fn();
-    const onWalletRequired = vi.fn();
-    const props = {
-      market: makeMarket(),
-      chartTimeframe: "7d" as const,
-      tradeSelection: { side: "yes" as const },
-      tradeAmount: 5,
-      tradeSide: "Buy" as const,
-      tradePreview: readyPreview(),
-      tradeFeeFacts: feeFacts(),
-      feeConsentCurrent: true,
-      walletReady,
-      onTradeConfirm,
-      onWalletRequired,
-    };
-    const { rerender } = render(<MarketDetail {...props} tradeComment={` ${"x".repeat(281)} `} />);
-    const bar = screen.getByTestId("mobile-trade-bar");
-    const confirm = within(bar).getByRole("button", {
-      name: walletReady ? "Confirm" : "Start Trading",
-    });
-
-    expect(confirm).toBeDisabled();
-    fireEvent.click(confirm);
-    expect(onTradeConfirm).not.toHaveBeenCalled();
-    expect(onWalletRequired).not.toHaveBeenCalled();
-
-    // Surrounding spaces are not submitted, so they do not count toward the limit.
-    rerender(<MarketDetail {...props} tradeComment={` ${"x".repeat(280)} `} />);
-    expect(confirm).toBeEnabled();
-  });
-
-  it("preserves mobile selected controls but requires a current preview after empty updates", () => {
-    const props = {
-      market: makeMarket(),
-      chartTimeframe: "7d" as const,
-      tradeSelection: { side: "yes" as const },
-      tradeAmount: 5,
-      tradeSide: "Buy" as const,
-      tradeFeeFacts: feeFacts(),
-      feeConsentCurrent: true,
-    };
-    const { rerender } = render(<MarketDetail {...props} tradePreview={readyPreview()} />);
-    const bar = screen.getByTestId("mobile-trade-bar");
-    expect(within(bar).getByRole("button", { name: "Confirm" })).toBeEnabled();
-    rerender(<MarketDetail {...props} isFullyEmptyBook tradePreview={null} />);
-    expect(screen.getByTestId("mobile-trade-bar")).toBe(bar);
-    expect(within(bar).getByRole("button", { name: "Confirm" })).toBeDisabled();
-    rerender(
-      <MarketDetail {...props} isFullyEmptyBook tradeSelection={null} tradePreview={null} />,
-    );
-    expect(screen.queryByTestId("mobile-trade-bar")).not.toBeInTheDocument();
-  });
-
   it("mounts exactly one responsive trading panel", () => {
     tradingPanelMock.mockClear();
     render(
@@ -608,7 +453,7 @@ describe("MarketDetail", () => {
 
   it.each([
     ["without an outcome", undefined, "5.0%"],
-    ["with a known outcome", "Yes", "Resolved: Yes"],
+    ["with a known outcome", "Yes", "Resolved: YES"],
   ])(
     "shows a closed market %s as resolved only when the outcome is known",
     (_case, finalOutcome, display) => {
@@ -929,84 +774,6 @@ describe("MarketDetail", () => {
       }),
       undefined,
     );
-  });
-
-  it("disables the mobile sticky confirm without executable FOK liquidity", () => {
-    render(
-      <MarketDetail
-        market={makeMarket()}
-        chartTimeframe="7d"
-        tradeSelection={{ side: "yes" }}
-        tradeAmount={1}
-        tradePreview={nonfillablePreview()}
-        tradeFeeFacts={feeFacts()}
-        feeConsentCurrent
-        tradeSide="Buy"
-      />,
-    );
-
-    expect(
-      screen.getByText("This order cannot be filled at the requested terms."),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
-  });
-
-  it.each([
-    [1, "1 share"],
-    [2, "2 shares"],
-  ] as const)(
-    "localizes the mobile confirmation share count for %s",
-    (tradeAmount, expectedLabel) => {
-      render(
-        <MarketDetail
-          market={makeMarket()}
-          chartTimeframe="7d"
-          tradeSelection={{ side: "yes" }}
-          tradeAmount={tradeAmount}
-          tradePreview={readyPreview()}
-          tradeFeeFacts={feeFacts()}
-          feeConsentCurrent
-          tradeSide="Buy"
-        />,
-      );
-
-      expect(screen.getByText(expectedLabel)).toBeInTheDocument();
-    },
-  );
-
-  it("keeps the mobile sticky confirm for categorical NO complement liquidity", () => {
-    const categoricalMarket = makeMarket({
-      type: "categorical",
-      outcomes: [
-        { id: "outcome-0", label: "Alice", odds: null },
-        { id: "outcome-1", label: "Bob", odds: null },
-        { id: "outcome-2", label: "Carol", odds: null },
-      ],
-      outcomePriceHistories: {},
-      orderBook: { bids: [], asks: [], spread: 0 },
-      outcomeOrderBooks: {
-        Alice: {
-          bids: [{ price: 300, amount: 1_000, total: 1_000 }],
-          asks: [],
-          spread: 0,
-        },
-      },
-    } as unknown as Partial<MarketDetailType>);
-
-    render(
-      <MarketDetail
-        market={categoricalMarket}
-        chartTimeframe="7d"
-        tradeSelection={{ side: "no", outcomeId: "outcome-0" }}
-        tradeAmount={1}
-        tradePreview={readyPreview()}
-        tradeFeeFacts={feeFacts()}
-        feeConsentCurrent
-        tradeSide="Buy"
-      />,
-    );
-
-    expect(screen.getByRole("button", { name: "Confirm" })).toBeEnabled();
   });
 });
 

@@ -1,0 +1,18 @@
+[
+  { "input": "  ＦＯＯ\u3000  BÄR ", "expected": "foo bär" },
+  { "input": "İ I ß ẞ K ΟΣ ς", "expected": "İ i ß ß k οσ ς" },
+  { "input": "\ta\t \u0085\u00a0b\u0085", "expected": "a b" },
+  { "input": "J\u030c W\u030a", "expected": "ǰ ẘ" },
+  { "input": "x", "expected": "x" },
+  { "input": "1234567890123456789012345678901🚀", "expected": "1234567890123456789012345678901🚀" },
+  { "input": "1234567890123456789012345678901🚀x", "expected": null },
+  { "input": "", "expected": null },
+  { "input": "  ", "expected": null },
+  { "input": "a\u0001b", "expected": null },
+  { "input": "\ufffe", "expected": null },
+  { "input": "\ufdd0", "expected": null },
+  { "input": "\ufdef", "expected": null },
+  { "input": "\ud83f\udfff", "expected": null },
+  { "utf16": 55296, "expected": null },
+  { "utf16": 56320, "expected": null }
+]

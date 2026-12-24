@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -345,6 +345,34 @@ test('the CLI starts the daemon with its environment and option settings and nam
   }
 })
 
+test('two concurrent CLI auto-starts share one daemon for a fresh profile', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'bitcaster-cli-race-'))
+  const cli = (...args: string[]) => runCli(home, args, { BITCASTER_TEST_DAEMON_URL: undefined })
+  const daemons = () =>
+    execFileSync('ps', ['-axww', '-o', 'pid=,args='], { encoding: 'utf8' })
+      .split('\n')
+      .filter((line) => line.includes(` --datadir=${home} run`))
+      .map((line) => parseInt(line, 10))
+  try {
+    const init = await cli('daemon', 'init')
+    assert.equal(init.code, 0, init.stderr)
+    const results = await Promise.all([cli('health'), cli('health')])
+    for (const result of results) {
+      assert.equal(result.code, 0, result.stderr)
+      assert.equal(JSON.parse(result.stdout).ok, true)
+    }
+    const { pid } = JSON.parse(await readFile(join(home, 'daemon-autostart.pid'), 'utf8'))
+    assert.deepEqual(daemons(), [pid])
+  } finally {
+    const stopped = await cli('daemon', 'stop')
+    const remaining = daemons()
+    for (const pid of remaining) process.kill(pid, 'SIGTERM')
+    await rm(home, { recursive: true, force: true })
+    assert.equal(stopped.code, 0, stopped.stderr)
+    assert.deepEqual(remaining, [])
+  }
+})
+
 test('the wait for a started daemon treats a daemon with other settings as not ready', async (t) => {
   await inProcessDataDir()
   const rpc = await import('../src/rpc.ts')
@@ -374,8 +402,8 @@ test('the wait for a started daemon treats a daemon with other settings as not r
   }
   try {
     // A persistent mismatch ends the wait with a clear error, not a success.
-    // The first answer uses up the 10-second deadline.
-    elapsedMs = 10_000
+    // The first answer uses the entire startup timeout.
+    elapsedMs = rpc.DAEMON_STARTUP_TIMEOUT_MS
     await assert.rejects(rpc.waitForDaemon(), {
       message:
         'a bitcaster-daemon with other environment or option settings answers at http://daemon.test/rpc: ' +
@@ -454,11 +482,11 @@ async function getJson(
   return JSON.parse(result.stdout)
 }
 
-/** Run the CLI; `home` null omits `--datadir`. No daemon starts: the RPC URL is unreachable. */
+/** Run the CLI with an unreachable test RPC URL unless the test explicitly clears it. */
 async function runCli(
   home: string | null,
   args: readonly string[],
-  extraEnv: Record<string, string> = {},
+  extraEnv: NodeJS.ProcessEnv = {},
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const scratch = await mkdtemp(join(tmpdir(), 'bitcaster-cli-layers-out-'))
   const childEnv: NodeJS.ProcessEnv = {

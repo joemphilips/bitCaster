@@ -4,7 +4,8 @@ import { useTranslation } from "react-i18next";
 import { MarketDiscovery } from "@/components/markets";
 import { getMarkets, filterMarkets } from "@/lib/markets";
 import { DEFAULT_MARKET_SORT, type MarketSort } from "@/hooks/useMarketSort";
-import type { Market, MarketType, VolumeRange, FilterState, CategoryTag } from "@/types/market";
+import { useMarketTags } from "@/hooks/useMarketTags";
+import type { FilterState, Market, MarketType, ViewMarket, VolumeRange } from "@/types/market";
 
 export function MarketsPage() {
   const { t } = useTranslation();
@@ -33,57 +34,46 @@ export function MarketsPage() {
   // Sort dimension is hoisted into the engine query (`?sort=`); the page now
   // owns only the active selection, not the client-side ordering.
   const [sort, setSort] = useState<MarketSort>(DEFAULT_MARKET_SORT);
-  const requestGeneration = useRef(0);
+  const request = useRef<AbortController | null>(null);
 
   const loadMarkets = useCallback(() => {
-    const generation = ++requestGeneration.current;
+    request.current?.abort();
+    request.current = new AbortController();
+    const { signal } = request.current;
     setLoading(true);
     setError(null);
     setNextCursor(null);
     setLoadingMore(false);
     const tags = selectedTags.length > 0 ? selectedTags : undefined;
     getMarkets({
+      signal,
       sort,
       tags,
       search: searchQuery || undefined,
       state: filter.includeClosed ? "All" : "Open",
     })
       .then((result) => {
-        if (generation !== requestGeneration.current) return;
+        if (signal.aborted) return;
         setMarkets(result.markets);
         setNextCursor(result.nextCursor);
         setLastSuccessfulRefreshAt(result.lastSuccessfulRefreshAt ?? null);
       })
       .catch(() => {
-        if (generation !== requestGeneration.current) return;
+        if (signal.aborted) return;
         setError("market.catalogueLoadFailed");
       })
       .finally(() => {
-        if (generation !== requestGeneration.current) return;
+        if (signal.aborted) return;
         setLoading(false);
       });
   }, [sort, selectedTags, searchQuery, filter.includeClosed]);
 
   useEffect(() => {
     loadMarkets();
+    return () => request.current?.abort();
   }, [loadMarkets]);
 
-  const derivedCategoryTags = useMemo<CategoryTag[]>(() => {
-    const counts = new Map<string, number>();
-    for (const m of markets) {
-      for (const tagId of m.categoryTags) {
-        counts.set(tagId, (counts.get(tagId) ?? 0) + 1);
-      }
-    }
-    for (const id of selectedTags) {
-      if (!counts.has(id)) counts.set(id, 0);
-    }
-    return Array.from(counts.entries()).map(([id, count]) => ({
-      id,
-      label: id,
-      marketCount: count,
-    }));
-  }, [markets, selectedTags]);
+  const categoryTags = useMarketTags("");
 
   // Market-type / volume / closing-date filters stay client-side. Search and
   // tag selection are pushed up to the API call, so we strip them from the
@@ -141,19 +131,20 @@ export function MarketsPage() {
     setFilter((prev) => ({ ...prev, includeClosed }));
   }, []);
 
-  const handleViewMarket = useCallback(
-    (marketId: string) => {
-      navigate(`/markets/${marketId}`);
+  const handleViewMarket = useCallback<ViewMarket>(
+    (marketId, selection) => {
+      navigate(`/markets/${marketId}`, { state: selection && { tradeSelection: selection } });
     },
     [navigate],
   );
 
   const handleLoadMore = useCallback(() => {
-    if (!nextCursor || loadingMore) return;
-    const generation = requestGeneration.current;
+    const signal = request.current?.signal;
+    if (!nextCursor || loadingMore || !signal || signal.aborted) return;
     setLoadingMore(true);
     const tags = selectedTags.length > 0 ? selectedTags : undefined;
     getMarkets({
+      signal,
       sort,
       tags,
       search: searchQuery || undefined,
@@ -161,17 +152,16 @@ export function MarketsPage() {
       cursor: nextCursor,
     })
       .then((result) => {
-        if (generation !== requestGeneration.current) return;
+        if (signal.aborted) return;
         setMarkets((prev) => [...prev, ...result.markets]);
         setNextCursor(result.nextCursor);
       })
       .catch(() => {
-        if (generation !== requestGeneration.current) return;
         // Pagination failure is non-fatal — leave the existing list in place
         // and surface nothing rather than blow up the page.
       })
       .finally(() => {
-        if (generation !== requestGeneration.current) return;
+        if (signal.aborted) return;
         setLoadingMore(false);
       });
   }, [nextCursor, loadingMore, sort, selectedTags, searchQuery, filter.includeClosed]);
@@ -209,7 +199,7 @@ export function MarketsPage() {
 
   return (
     <MarketDiscovery
-      categoryTags={derivedCategoryTags}
+      categoryTags={categoryTags}
       markets={filteredMarkets}
       selectedTags={selectedTags}
       sort={sort}

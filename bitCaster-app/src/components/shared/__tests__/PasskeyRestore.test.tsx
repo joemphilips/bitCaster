@@ -1,3 +1,4 @@
+import { legacySignerOnly } from "@/test/secretWriterTabs";
 import "fake-indexeddb/auto";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
@@ -36,7 +37,6 @@ import {
 } from "@/test/passkeyRestoreFixture";
 import { installTestLockManager } from "@/test/webLocks";
 import { PasskeyRestore } from "../PasskeyRestore";
-import { WalletSetupModal } from "../WalletSetupModal";
 
 const harness = vi.hoisted(() => ({ runtime: null as unknown }));
 vi.mock("@/lib/browserPasskeyRuntime", () => ({ browserPasskeyRuntime: () => harness.runtime }));
@@ -353,7 +353,7 @@ describe("Restore with passkey in the login dialog", () => {
 
   it("closes without login after a seed restore with a disconnected NIP-07 mode", async () => {
     await saveSnapshot({ mode: "nip07", mnemonic: SEED_1 });
-    await newDevice({ mode: "nip07" });
+    await newDevice(legacySignerOnly(null));
     setExtension(async () => PUBLIC_KEY);
     const { onClose, onLoggedIn } = renderLogin();
     await restoreInDialog();
@@ -364,7 +364,9 @@ describe("Restore with passkey in the login dialog", () => {
 
   it.each(["timeout", "unmount"])("stops waiting for the extension on %s", async (stop) => {
     await saveSnapshot({ nsec: NSEC, mnemonic: SEED_2 });
-    await newDevice({ mode: "nip07" });
+    await newDevice(legacySignerOnly(null));
+    // The extension gave the snapshot key at this page load.
+    useSettingsStore.getState().confirmNostrIdentity(PUBLIC_KEY);
     let answer!: (key: string) => void;
     setExtension(() => new Promise<string>((resolve) => (answer = resolve)));
     const take = vi.spyOn(PendingPasskeyRestore.prototype, "take");
@@ -421,16 +423,18 @@ describe("Restore with passkey in the login dialog", () => {
 describe("Restore with passkey in the wallet chooser", () => {
   function renderChooser() {
     const onClose = vi.fn();
-    render(<WalletSetupModal onClose={onClose} onCreateNew={vi.fn()} onImportSeed={vi.fn()} />);
+    render(<LoginModal onClose={onClose} onLoggedIn={vi.fn()} />);
     return { onClose };
   }
 
   it("restores the seed of a snapshot in setup mode and closes", async () => {
     await saveSnapshot({ mode: "nip07", mnemonic: SEED_1 });
-    await newDevice();
+    await newDevice(legacySignerOnly(null));
+    setExtension(async () => PUBLIC_KEY);
     const { onClose } = renderChooser();
 
     fireEvent.click(await start());
+    fireEvent.click(screen.getByText("Use passkey"));
     fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
 
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
@@ -442,6 +446,7 @@ describe("Restore with passkey in the wallet chooser", () => {
 
   it("offers no passkey restore without passkeys", async () => {
     harness.runtime = { ...(harness.runtime as PasskeyRuntime), offer: Promise.resolve(false) };
+    await newDevice(legacySignerOnly(null));
     renderChooser();
     await screen.findByRole("button", { name: "Create New Wallet" });
     await act(async () => (harness.runtime as PasskeyRuntime).offer);

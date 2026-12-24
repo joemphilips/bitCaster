@@ -2,29 +2,37 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { useSettingsStore } from "@/stores/settings";
 import { useToastStore } from "@/stores/toast";
-import { disconnectNostrIdentity } from "@/lib/identityOps";
-import { hasLocalOrdersInProgress, nostrLogoutBlock } from "@/lib/nostrLogoutGuard";
+import { prepareAccountRemoval, type RemovalWarning } from "@/lib/identityOps";
+import { readPasskeyRecord } from "@/lib/browserPasskeyRecord";
+import { SecretWriterLockError } from "@/lib/secretWriterLock";
+import { PasskeyActionError } from "@/lib/browserPasskey";
+import i18n from "@/i18n";
 
 /** The Settings section that connects, backs up, and removes the Nostr identity. */
 export const NOSTR_SETTINGS_PATH = "/settings?category=nostr";
 
 /**
- * Open the Nostr card of Settings. The deep link opens the card only when
+ * Open the backup section of Settings. The deep link opens the card only when
  * the URL changes, so open it in the store first.
  */
-export function useOpenNostrSettings(): () => void {
+function useOpenBackupSettings() {
   const navigate = useNavigate();
-  return useCallback(() => {
-    useSettingsStore.getState().openCategory("nostr");
-    navigate(NOSTR_SETTINGS_PATH, { state: { openKeyBackup: true } });
-  }, [navigate]);
+  return useCallback(
+    (seed: boolean) => {
+      useSettingsStore.getState().openCategory(seed ? "cashu" : "nostr");
+      if (seed) return navigate("/settings?category=cashu", { state: { openSeedBackup: true } });
+      navigate(NOSTR_SETTINGS_PATH, { state: { openKeyBackup: true } });
+    },
+    [navigate],
+  );
 }
 
 export interface NostrLogoutConfirmation {
   setup: boolean;
-  ordersInProgress: boolean;
+  warning?: RemovalWarning;
+  busy: boolean;
   onBackUp: () => void;
-  onDangerousLogout?: () => void;
+  onConfirm?: () => void;
   onDismiss: () => void;
 }
 
@@ -32,30 +40,26 @@ function focusedElement(): HTMLElement | null {
   return document.activeElement instanceof HTMLElement ? document.activeElement : null;
 }
 
-function disconnect(change: "logout" | "dangerous") {
-  void disconnectNostrIdentity(change).then(({ error }) => {
-    if (error) useToastStore.getState().addToast({ type: "error", message: error });
-  });
-}
-
-/** Only an explicit logout can discard an unbacked key. */
 export function useNostrLogout(): {
   /** Focus returns to `returnFocusTo`, or to the focused control, after a dialog. */
   requestLogout: (returnFocusTo?: HTMLElement | null) => void;
   confirmation: NostrLogoutConfirmation | null;
 } {
-  const openNostrSettings = useOpenNostrSettings();
+  const openBackupSettings = useOpenBackupSettings();
   const [dialog, setDialog] = useState<Omit<
     NostrLogoutConfirmation,
-    "onBackUp" | "onDismiss"
+    "onBackUp" | "onDismiss" | "busy"
   > | null>(null);
+  const [busy, setBusy] = useState(false);
   // Only the latest local read can open or change the dialog.
-  const readGeneration = useRef(0);
+  const check = useRef<AbortController | null>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const dialogWasOpen = useRef(false);
 
   const finish = useCallback(() => {
-    readGeneration.current += 1;
+    check.current?.abort();
+    check.current = null;
+    setBusy(false);
     setDialog(null);
   }, []);
 
@@ -79,26 +83,40 @@ export function useNostrLogout(): {
     async (returnFocusTo?: HTMLElement | null) => {
       finish();
       returnFocus.current = returnFocusTo ?? focusedElement();
-      const generation = ++readGeneration.current;
-      const identity = useSettingsStore.getState();
-      const block = nostrLogoutBlock(identity);
-      if (!block) return disconnect("logout");
-      const ordersInProgress = block === "key" && (await hasLocalOrdersInProgress());
-      if (generation === readGeneration.current) {
-        setDialog({
-          setup: block === "passkey",
-          ordersInProgress,
-          onDangerousLogout:
-            block === "key"
-              ? () => {
-                  finish();
-                  // Consent applies only to the key that caused this warning.
-                  if (useSettingsStore.getState().nsecSecret === identity.nsecSecret)
-                    disconnect("dangerous");
-                }
-              : undefined,
-        });
+      if (readPasskeyRecord().pending) return setDialog({ setup: true });
+      setDialog({ setup: false });
+      const controller = new AbortController();
+      check.current = controller;
+      const run = prepareAccountRemoval(controller.signal);
+      async function logout(accepted?: RemovalWarning) {
+        setBusy(true);
+        try {
+          const warning = await run(accepted);
+          if (controller.signal.aborted) return;
+          if (!warning) {
+            finish();
+            return window.location.replace("/");
+          }
+          setDialog({ setup: false, warning, onConfirm: () => logout(warning) });
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          finish();
+          useToastStore.getState().addToast({
+            type: "error",
+            message:
+              error instanceof SecretWriterLockError
+                ? error.message
+                : i18n.t(
+                    error instanceof PasskeyActionError && error.kind === "changed"
+                      ? "auth.secretsChanged"
+                      : "login.interrupted",
+                  ),
+          });
+        } finally {
+          if (!controller.signal.aborted) setBusy(false);
+        }
       }
+      await logout();
     },
     [finish],
   );
@@ -106,9 +124,10 @@ export function useNostrLogout(): {
   const confirmation: NostrLogoutConfirmation | null = dialog
     ? {
         ...dialog,
+        busy,
         onBackUp: () => {
           finish();
-          openNostrSettings();
+          openBackupSettings(dialog.warning?.missing === "seed");
         },
         onDismiss: () => finish(),
       }

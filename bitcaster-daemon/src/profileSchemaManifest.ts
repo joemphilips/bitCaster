@@ -15,11 +15,13 @@ import {
 export const FINAL_PROFILE_APPLICATION_ID = 0x4243444d
 // The unit reset intentionally refuses every pre-release profile authority.
 // Version 17 (release 5b) adds the one-step order journal states. A version 16
-// profile upgrades forward only (profileSchemaUpgrade.ts).
-export const FINAL_PROFILE_SCHEMA_VERSION = 19
+// profile upgrades forward only (profileSchemaUpgrade.ts). Version 20
+// (release 10) adds the outgoing transfer state `refused` (ADR-036) and the
+// final failure answer of a wallet melt.
+export const FINAL_PROFILE_SCHEMA_VERSION = 20
 export const FINAL_PROFILE_SCHEMA_NAME = 'bitcaster-daemon-profile'
 export const FINAL_PROFILE_SCHEMA_MANIFEST_DIGEST =
-  '890c5925f3e01e5dcf66d27e81ccf29f3ebc47e9f4ec2cf397dd8c31e93dd094'
+  'd00ac1a4d8c9c0b7d4af66b67d2800679be6f54b1c4bb9ce6914f815a0534659'
 
 const artifactBytesMax = 16 * 1_024 * 1_024
 const recordBytesMax = 64 * 1_024
@@ -54,6 +56,14 @@ export const ONCHAIN_SCHEMA = [
 export const MELT_SCHEMA = [
   'ALTER TABLE custody_operations ADD COLUMN melt_pending_seen INTEGER NOT NULL DEFAULT 0 CHECK (melt_pending_seen IN (0, 1))',
   'ALTER TABLE custody_operations ADD COLUMN melt_outpoint TEXT',
+]
+
+/** Version 20: the final mint failure answer to the saved melt request. NULL: no answer. */
+export const MELT_FAILURE_ANSWER_SCHEMA = [
+  `ALTER TABLE custody_operations ADD COLUMN melt_failure_answer TEXT CHECK (
+    melt_failure_answer IS NULL
+    OR melt_failure_answer IN ('payment-failed', 'mint-limit', 'mint-refused')
+  )`,
 ]
 
 export const FINAL_PROFILE_SCHEMA_SQL = [
@@ -814,6 +824,7 @@ export const FINAL_PROFILE_SCHEMA_SQL = [
     )
   ) STRICT`,
   ...MELT_SCHEMA,
+  ...MELT_FAILURE_ANSWER_SCHEMA,
   `CREATE TABLE custody_operation_inputs (
     scope_id TEXT NOT NULL,
     operation_id TEXT NOT NULL,
@@ -1217,7 +1228,7 @@ export const FINAL_PROFILE_SCHEMA_SQL = [
     ),
     delivery_state TEXT NOT NULL CHECK (delivery_state IN (
       'prepared', 'delivery-pending', 'recipient-acknowledged', 'bearer-spent',
-      'bearer-partial', 'reclaim-prepared', 'reclaimed'
+      'bearer-partial', 'reclaim-prepared', 'reclaimed', 'refused'
     )),
     delivery_policy TEXT NOT NULL CHECK (delivery_policy IN (
       'durable-recipient-ack', 'bearer-spend-classification'
@@ -1258,7 +1269,7 @@ export const FINAL_PROFILE_SCHEMA_SQL = [
     CHECK (
       (delivery_state IN ('prepared', 'delivery-pending', 'bearer-partial', 'reclaim-prepared')
         AND due_at_ms >= 0)
-      OR delivery_state IN ('recipient-acknowledged', 'bearer-spent', 'reclaimed')
+      OR delivery_state IN ('recipient-acknowledged', 'bearer-spent', 'reclaimed', 'refused')
     ),
     CHECK (
       (delivery_policy = 'durable-recipient-ack'
@@ -1269,7 +1280,7 @@ export const FINAL_PROFILE_SCHEMA_SQL = [
         AND recipient_binding IS NULL
         AND delivery_state IN (
           'prepared', 'delivery-pending', 'bearer-spent', 'bearer-partial',
-          'reclaim-prepared', 'reclaimed'
+          'reclaim-prepared', 'reclaimed', 'refused'
         )
       )
     ),

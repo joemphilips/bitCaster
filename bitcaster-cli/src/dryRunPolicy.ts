@@ -13,14 +13,15 @@ export type DryRunMode = 'read-only' | 'supported' | 'refused'
 /**
  * One declaration for each command that has an action. An agent can rely on
  * `--dry-run`, so the CLI refuses to start when a command has no declaration.
- * A `supported` command must check the flag before any daemon call, payment,
- * relay or engine write, or saved-state change.
+ * A supported preview can read the running daemon, mint or engine.
+ * Check the flag before any payment, write or daemon start.
  */
 export const DRY_RUN_MODES: Readonly<Record<string, DryRunMode>> = {
   health: 'read-only',
   market: 'read-only',
   'market watch': 'supported',
   'market list': 'read-only',
+  'market tags': 'read-only',
   'market show': 'read-only',
   'market comments': 'read-only',
   'market chat read': 'read-only',
@@ -50,9 +51,15 @@ export const DRY_RUN_MODES: Readonly<Record<string, DryRunMode>> = {
   'market announcement-republish': 'supported',
   'market resolution-status': 'read-only',
   'market close': 'supported',
-  'market liked': 'supported',
+  'market liked': 'read-only',
   'market like': 'supported',
   'market unlike': 'supported',
+  'account settings': 'read-only',
+  'account settings set': 'supported',
+  'account follows': 'read-only',
+  'account follow': 'supported',
+  'account unfollow': 'supported',
+  'account notices': 'read-only',
   'mint info': 'read-only',
   'mint list': 'read-only',
   'mint add': 'supported',
@@ -61,6 +68,7 @@ export const DRY_RUN_MODES: Readonly<Record<string, DryRunMode>> = {
   'relay list': 'read-only',
   'relay add': 'supported',
   'relay remove': 'supported',
+  'wallet request pay': 'supported',
   'wallet request create': 'supported',
   'wallet request status': 'supported',
   'wallet request recover': 'supported',

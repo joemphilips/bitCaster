@@ -268,6 +268,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/nostr-media": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload one public profile picture
+         * @description Send at most 5 MiB of PNG, JPEG or WebP bytes. The file signature determines the type. Sign the NIP-98 payload and the BUD-02 event with the same account key. The server selects the Blossom server. Use the returned URL as the picture in a signed kind-0 event.
+         */
+        post: operations["uploadNostrMedia"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/nostr-profiles": {
         parameters: {
             query?: never;
@@ -612,6 +632,230 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/account/bookmarks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the bookmarked markets of the account, newest first (at most 1,000) */
+        get: operations["listAccountBookmarks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/account/bookmarks/{conditionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Bookmark one registered market
+         * @description The request has an empty body. A market that is a bookmark changes nothing.
+         */
+        put: operations["addAccountBookmark"];
+        post?: never;
+        /** Remove one bookmark */
+        delete: operations["removeAccountBookmark"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/account/bookmarks/{conditionId}/automatic": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Bookmark the market of an accepted order
+         * @description The client sends this after each order that the server accepts. The request has an empty body. The server adds the bookmark only while the account setting `autoBookmark` is on. A removed bookmark thus comes back at the next accepted order in its market. A market that is a bookmark changes nothing. A failed request does not change the order.
+         */
+        put: operations["addAutomaticAccountBookmark"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/account/bookmark-backfill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Bookmark the held markets once
+         * @description The client sends the markets of its wallet positions, newest position first. The server adds a bookmark for each registered market that is not a bookmark and that the account did not remove, in that order, until the list holds 1,000 bookmarks. It records in the same change that the backfill ran. When the backfill ran before, or while the account setting `autoBookmark` is off, it changes nothing.
+         */
+        post: operations["backfillAccountBookmarks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/account/follows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the last imported Nostr contact list
+         * @description Both event fields are null before the first import.
+         */
+        get: operations["listAccountFollows"];
+        /**
+         * Import the signed Nostr contact list of the signer
+         * @description Send a kind 3 event of at most 512 KiB. A timestamp more than 10 minutes ahead returns 400 with code account-contact-list-future. Only a newer event replaces the copy. The lowest ID wins a timestamp tie. Only distinct valid p keys other than the signer count toward the limit.
+         */
+        put: operations["importAccountFollows"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/account/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the account settings */
+        get: operations["getAccountSettings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/account/settings/{setting}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Turn one account setting on or off
+         * @description The change applies only when its NIP-98 `created_at` is newer than that of the last applied change of the same setting.
+         */
+        put: operations["changeAccountSetting"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/account/push-registrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the active push registrations of the account, oldest first */
+        get: operations["listPushRegistrations"];
+        put?: never;
+        /**
+         * Register the push subscription of this browser
+         * @description The endpoint must be the canonical https URL (port 443, no user information) of a supported push service. A registration ends the earlier registration of its endpoint, also of another account (a shared browser), and the registration that `replacesRegistrationId` names. An account has at most 10 active registrations; an eleventh ends the oldest. An active registration of this account with the same endpoint and keys changes nothing and is returned. The change applies only when its NIP-98 `created_at` is newer than that of the last applied change of the endpoint and of each registration of this account that it ends.
+         */
+        post: operations["registerPush"];
+        /**
+         * End the push registrations of the account on all browsers
+         * @description Ends each active registration that is older than the NIP-98 `created_at` of this request. A later registration stays active.
+         */
+        delete: operations["endAllPushRegistrations"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/account/push-registrations/{registrationId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * End one push registration of the account
+         * @description An ID that names no active registration of the account changes nothing.
+         */
+        delete: operations["endPushRegistration"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/account/notices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the recent notices of the account
+         * @description Returns the notices of the last 30 days for the current bookmarks, follows and notice settings of the account, newest first, at most 100, with no paging. Older or excess notices are lost. Read again when the app starts and when it becomes visible.
+         */
+        get: operations["getAccountNotices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/web-push/vapid-public-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the VAPID public key (RFC 8292) of the server
+         * @description Use the key as the `applicationServerKey` of a push subscription. When it differs from the key of the browser subscription, subscribe again and register the new subscription.
+         */
+        get: operations["getVapidPublicKey"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cashu-deliveries/{deliveryId}": {
         parameters: {
             query?: never;
@@ -621,7 +865,7 @@ export interface paths {
         };
         /**
          * Read one authenticated durable Cashu delivery status
-         * @description Stable Problem Details codes apply to the documented application branches. Route constraints, framework binding, authentication, rate limits, and Score-specific failures can use other bodies. A request failure does not prove that no value was received. Preserve the original delivery identity.
+         * @description After a market funding credit, the engine requests a refresh for the delivery owner with ResyncRequired on the authenticated order hub. Read the pending delivery once on connection, reconnection or refresh. Only a matching credited status confirms completion. Stable Problem Details codes apply to the documented application branches. Route constraints, framework binding, authentication, rate limits, and Score-specific failures can use other bodies. A request failure does not prove that no value was received. Preserve the original delivery identity.
          */
         get: operations["getDurableCashuDeliveryStatus"];
         put?: never;
@@ -648,6 +892,26 @@ export interface paths {
          * @description Returns every market whose creator (authenticated via NIP-98 at registration time) matches the supplied pubkey, along with aggregated volume data so the creator dashboard can render totals without additional round-trips.
          */
         get: operations["listCreatorMarkets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/market-tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List tags by descending market count
+         * @description Counts each listed market in the selected state once per canonical tag. Ties sort by tag in ordinal order. The list can be up to 60 seconds old.
+         */
+        get: operations["getMarketTags"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1444,7 +1708,7 @@ export interface components {
          */
         OrderLifecycleStatus: "resting" | "matched" | "partially_filled" | "filled" | "cancelled" | "expired" | "evicted_capacity" | "rejected_capacity" | "failed";
         /**
-         * @description Public atomic settlement-group lifecycle. `Prepared` is the bounded coalescing state. `SubmissionPending` means the group is frozen and its exact request authority was durably committed before mint I/O. `RejectedBeforeSubmission` means this group stopped before committing a mint request for a reason other than authorization expiry. `ExpiredBeforeSubmission` means authorization expired before submission. Neither status confirms wallet recovery or authorizes a refund.
+         * @description Public atomic settlement-group lifecycle. `Prepared` means the group contains the fills from one admission and is ready to freeze. `SubmissionPending` means the group is frozen and its exact request authority was durably committed before mint I/O. `RejectedBeforeSubmission` means this group stopped before committing a mint request for a reason other than authorization expiry. `ExpiredBeforeSubmission` means authorization expired before submission. Neither status confirms wallet recovery or authorizes a refund.
          * @enum {string}
          */
         SettlementGroupStatus: "Prepared" | "SubmissionPending" | "Reconciling" | "Confirmed" | "DefinitivelyRejected" | "Refundable" | "ExpiredBeforeSubmission" | "RejectedBeforeSubmission";
@@ -1680,6 +1944,23 @@ export interface components {
             name: string | null;
             /** @description The URL of getNostrProfilePicture for the key, with a picture version `v`. Show it only as an image, and show a default icon when it fails to load. Null when the profile has no accepted picture source. The source is the first of `picture` and `image` that is a string with a character other than white space. An accepted source is an `https` URL of at most 2,048 characters on port 443, with a DNS host name and no user information, or a base64 `data:` URI of a PNG, JPEG, GIF, or WebP image of at most 65,536 characters. */
             picture: string | null;
+        };
+        NostrMediaDescriptor: {
+            /** @description HTTPS content URL without user information, query or fragment. The path is /<sha256> or /<sha256>.<ext> with png, jpg, jpeg or webp for the image type. */
+            url: string;
+            sha256: string;
+            /**
+             * Format: int32
+             * @description Image size in bytes.
+             */
+            size: number;
+            /** @description Image media type. */
+            type: string;
+            /**
+             * Format: int64
+             * @description Unix time in seconds.
+             */
+            uploaded: number;
         };
         /** @description A signed Nostr kind-0 event in NIP-01 form, as the client publishes it. The server ignores other members. */
         NostrProfileEvent: {
@@ -1919,10 +2200,19 @@ export interface components {
             outcomeType?: "yesno" | "categorical" | "numeric";
             /** @description Required immutable product base asset. Must be exact `sat`. */
             baseAsset: components["schemas"]["BaseAsset"];
-            /** @description Optional category tags for the market. */
+            /** @description For new creations, trim, apply NFKC, lowercase invariantly, apply NFKC again and collapse whitespace runs to one space. Use 1 to 32 Unicode code points per tag. Exclude controls, noncharacters and lone surrogates. Merge duplicates and use at most five tags. Replay signed values unchanged. Registration indexes the first five distinct valid tags and skips invalid tags. */
             categoryTags?: string[];
             /** @description Hex-encoded DLC oracle announcement TLV registered with the mint for this condition. The engine persists its oracle pubkey, DLC event id, and maturity time so direct oracle attestations can close the market. */
             oracleAnnouncementHex?: string | null;
+        };
+        /**
+         * @default Open
+         * @enum {string}
+         */
+        MarketTagState: "Open" | "All";
+        MarketTagCount: {
+            tag: string;
+            marketCount: number;
         };
         CreateMarketResponse: {
             /** @description The condition ID this market was registered for. */
@@ -2066,6 +2356,92 @@ export interface components {
          * @enum {string}
          */
         MarketCommentsSort: "recent" | "top";
+        AccountBookmarksResponse: {
+            conditionIds: string[];
+        };
+        AccountBookmarkBackfillRequest: {
+            /** @description The markets of the wallet positions, newest position first. */
+            conditionIds: string[];
+        };
+        AccountFollowsResponse: {
+            pubkeys: string[];
+            /** Format: int64 */
+            createdAt: number | null;
+            eventId: string | null;
+        };
+        NostrContactList: {
+            id: string;
+            pubkey: string;
+            /** Format: int64 */
+            created_at: number;
+            /** @enum {integer} */
+            kind: 3;
+            tags: string[][];
+            content: string;
+            sig: string;
+        };
+        /**
+         * @description `autoBookmark`: "Bookmark markets I trade in". `resolutionNotices`: the verified resolution of a bookmarked market. `creationNotices`: a new market of a followed creator.
+         * @enum {string}
+         */
+        AccountSettingName: "autoBookmark" | "resolutionNotices" | "creationNotices";
+        /** @description Each setting is on until the account turns it off. It applies to every browser of the account. */
+        AccountSettings: {
+            autoBookmark: boolean;
+            resolutionNotices: boolean;
+            creationNotices: boolean;
+        };
+        ChangeAccountSettingRequest: {
+            enabled: boolean;
+        };
+        /** @description The values of the browser `PushSubscription`. They are sensitive account data. */
+        PushRegistrationRequest: {
+            endpoint: string;
+            /** @description Unpadded base64url of the uncompressed P-256 public key. */
+            p256dh: string;
+            /** @description Unpadded base64url of the 16-byte authentication secret. */
+            auth: string;
+            /**
+             * Format: uuid
+             * @description An earlier registration of this account that this registration replaces.
+             */
+            replacesRegistrationId?: string;
+        };
+        PushRegistration: {
+            /** Format: uuid */
+            registrationId: string;
+            pushServiceHost: string;
+            /**
+             * Format: date-time
+             * @description The NIP-98 `created_at` of the request that recorded the registration.
+             */
+            registeredAt: string;
+        };
+        PushRegistrationsResponse: {
+            registrations: components["schemas"]["PushRegistration"][];
+        };
+        /**
+         * @description `resolved`: the verified resolution of a bookmarked market. `created`: a new market of a followed creator.
+         * @enum {string}
+         */
+        AccountNoticeKind: "resolved" | "created";
+        AccountNotice: {
+            /** @description `{conditionId}-resolved` or `{conditionId}-created`. A push of the same notice has the same identity. */
+            noticeId: string;
+            kind: components["schemas"]["AccountNoticeKind"];
+            conditionId: string;
+            /** @description The creator of a `created` notice. Null for a `resolved` notice. */
+            creatorPubkey?: string | null;
+            /** Format: date-time */
+            occurredAt: string;
+        };
+        AccountNoticesResponse: {
+            notices: components["schemas"]["AccountNotice"][];
+        };
+        VapidPublicKeyResponse: {
+            /** @description Unpadded base64url of the uncompressed P-256 public key. */
+            publicKey: string;
+        };
         /** @description An account subject. With NIP-98 authentication, it is the signer public key as 64 lowercase hexadecimal characters. */
         AccountSubject: string;
         /** @description Plain text of 1 to 280 Unicode code points. It has at least one character that is not white space and no control character, such as a line break. The server stores it as sent. Show it as plain text, with no markup and no link preview. */
@@ -2257,7 +2633,7 @@ export interface components {
             thumbnailUrl?: string | null;
             /** @description Creator's Nostr pubkey (64-char lowercase hex), captured at registration time via NIP-98. Null on legacy markets that predate creator tracking. */
             creatorPubkey?: string | null;
-            /** @description X-only public key (64-char lowercase hex) that signed the oracle announcement selected at registration. Only this key can attest the outcome. It can differ from creatorPubkey. Null when the market has no recorded announcement signer. */
+            /** @description X-only public key (64-char lowercase hex) that signed the oracle announcement selected at registration. It can differ from creatorPubkey. A valid attestation for this announcement shows which outcome the key signed. It does not prove the outcome is correct. Null when the signer is unknown. In that case the catalogue does not identify the attestation key. */
             oraclePubkey?: string | null;
             /**
              * Format: date-time
@@ -2301,6 +2677,8 @@ export interface components {
              * @description Total confirmed post-creation funding assigned to the LMSR bot, denominated in product collateral subunits (msat). It can increase after additional accepted funding payments. It is operator-owned and non-withdrawable. It is not a depositor position, live residual, or order-book depth.
              */
             ammBotBudgetSubunits: number;
+            /** @description Configured bot funding cap in msat as a decimal integer. For a new payment, compare the requested gross amount before receive fees. The server checks the net amount with existing commitments. This value does not reserve or report remaining capacity. */
+            botFundingCapMsat?: string | null;
             /** @description Exact durable event order that produced `ammBotBudgetSubunits`. Null before the first confirmed funding receipt. Clients use this value to reject an older catalogue total after a live funding notification. */
             fundingRevision: string | null;
             /**
@@ -2390,6 +2768,69 @@ export interface components {
         };
     };
     responses: {
+        /** @description Portfolio and history reads share these limits. A limitCode of asset-monitoring-history-rate-window means the caller reached the request limit. A limitCode of asset-monitoring-history-concurrency means too many reads are active. Retry after the number of seconds in Retry-After. */
+        AssetMonitoringHistoryRateLimited: {
+            headers: {
+                "Retry-After"?: number;
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetails"];
+            };
+        };
+        /** @description Missing or invalid NIP-98 authentication. Account changes use the signed `created_at`. */
+        AccountUnauthenticated: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content?: never;
+        };
+        /** @description A rate limit refused the request. Each attempt counts, also a refused attempt. Send again after `Retry-After`. */
+        AccountRateLimited: {
+            headers: {
+                "Retry-After"?: number;
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetails"];
+            };
+        };
+        /** @description account-invalid-request. A path value or the body is not valid. Nothing changes. */
+        AccountInvalidRequest: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetails"];
+            };
+        };
+        /** @description account-list-full. The list holds 1,000 bookmarks or more than 5,000 follows. Nothing changes. */
+        AccountListFull: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetails"];
+            };
+        };
+        /** @description account-stale-change. The NIP-98 `created_at` is not newer than that of the last applied change of the same target, so a replay or a late retry changes nothing. `created_at` has a resolution of one second. */
+        AccountStaleChange: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetails"];
+            };
+        };
+        /** @description account-notices-unavailable or web-push-unavailable. The server cannot serve the resource now, or it has no VAPID key and sends no push. */
+        AccountUnavailable: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemDetails"];
+            };
+        };
         /** @description The caller address sent more requests of this operation than its limit. Send again after `Retry-After`. */
         NostrProfileRateLimited: {
             headers: {
@@ -3135,6 +3576,86 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TradeNotePolicyResponse"];
+                };
+            };
+        };
+    };
+    uploadNostrMedia: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Nostr followed by a space and the base64url-encoded signed event JSON. Use kind 24242, one t tag with upload, one x tag with the lowercase SHA-256 hex of the body and one expiration tag with a future Unix time in seconds at most one hour ahead. */
+                "X-Blossom-Authorization": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "image/png": string;
+                "image/jpeg": string;
+                "image/webp": string;
+            };
+        };
+        responses: {
+            /** @description The public image descriptor. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NostrMediaDescriptor"];
+                };
+            };
+            /** @description invalid-nostr-media. The file signature is missing or unsupported. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description NIP-98 authentication failed. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description nostr-media-unauthorized. The upload authorization is missing or invalid. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The body exceeds 5 MiB. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The account (10 per hour) or caller address reached its limit, or service capacity was exhausted (nostr-media-rate-limited). */
+            429: {
+                headers: {
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description nostr-media-upstream-failed. The upload failed or the descriptor was invalid. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
         };
@@ -4124,6 +4645,415 @@ export interface operations {
             };
         };
     };
+    listAccountBookmarks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The bookmarks of the account */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountBookmarksResponse"];
+                };
+            };
+            401: components["responses"]["AccountUnauthenticated"];
+            429: components["responses"]["AccountRateLimited"];
+        };
+    };
+    addAccountBookmark: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The condition identifier (hex string derived from the oracle announcement). */
+                conditionId: components["parameters"]["ConditionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The market is a bookmark of the account. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["AccountInvalidRequest"];
+            401: components["responses"]["AccountUnauthenticated"];
+            /** @description account-market-not-found. No market is registered for the condition. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            409: components["responses"]["AccountListFull"];
+            429: components["responses"]["AccountRateLimited"];
+        };
+    };
+    removeAccountBookmark: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The condition identifier (hex string derived from the oracle announcement). */
+                conditionId: components["parameters"]["ConditionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The market is not a bookmark of the account. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["AccountInvalidRequest"];
+            401: components["responses"]["AccountUnauthenticated"];
+            429: components["responses"]["AccountRateLimited"];
+        };
+    };
+    addAutomaticAccountBookmark: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The condition identifier (hex string derived from the oracle announcement). */
+                conditionId: components["parameters"]["ConditionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The market is a bookmark of the account, or the setting is off. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["AccountInvalidRequest"];
+            401: components["responses"]["AccountUnauthenticated"];
+            /** @description account-market-not-found. No market is registered for the condition. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            409: components["responses"]["AccountListFull"];
+            429: components["responses"]["AccountRateLimited"];
+        };
+    };
+    backfillAccountBookmarks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountBookmarkBackfillRequest"];
+            };
+        };
+        responses: {
+            /** @description The backfill ran now or before, or the setting is off. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["AccountInvalidRequest"];
+            401: components["responses"]["AccountUnauthenticated"];
+            /** @description The body exceeds 139,264 bytes. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            429: components["responses"]["AccountRateLimited"];
+        };
+    };
+    listAccountFollows: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The follows of the account */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountFollowsResponse"];
+                };
+            };
+            401: components["responses"]["AccountUnauthenticated"];
+            429: components["responses"]["AccountRateLimited"];
+        };
+    };
+    importAccountFollows: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    contactList: components["schemas"]["NostrContactList"];
+                };
+            };
+        };
+        responses: {
+            /** @description The follows of the account */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountFollowsResponse"];
+                };
+            };
+            /** @description account-invalid-request or account-contact-list-future. Nothing changes. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            401: components["responses"]["AccountUnauthenticated"];
+            409: components["responses"]["AccountListFull"];
+            429: components["responses"]["AccountRateLimited"];
+        };
+    };
+    getAccountSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The account settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountSettings"];
+                };
+            };
+            401: components["responses"]["AccountUnauthenticated"];
+            429: components["responses"]["AccountRateLimited"];
+        };
+    };
+    changeAccountSetting: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                setting: components["schemas"]["AccountSettingName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeAccountSettingRequest"];
+            };
+        };
+        responses: {
+            /** @description The setting has the requested value. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["AccountInvalidRequest"];
+            401: components["responses"]["AccountUnauthenticated"];
+            409: components["responses"]["AccountStaleChange"];
+            /** @description The body exceeds 4,096 bytes. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            429: components["responses"]["AccountRateLimited"];
+        };
+    };
+    listPushRegistrations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The active registrations of the account */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushRegistrationsResponse"];
+                };
+            };
+            401: components["responses"]["AccountUnauthenticated"];
+            429: components["responses"]["AccountRateLimited"];
+        };
+    };
+    registerPush: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PushRegistrationRequest"];
+            };
+        };
+        responses: {
+            /** @description The active registration of the endpoint */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushRegistration"];
+                };
+            };
+            400: components["responses"]["AccountInvalidRequest"];
+            401: components["responses"]["AccountUnauthenticated"];
+            409: components["responses"]["AccountStaleChange"];
+            /** @description The body exceeds 4,096 bytes. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            429: components["responses"]["AccountRateLimited"];
+        };
+    };
+    endAllPushRegistrations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The older registrations ended. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["AccountUnauthenticated"];
+            429: components["responses"]["AccountRateLimited"];
+        };
+    };
+    endPushRegistration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                registrationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The registration is not active. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["AccountInvalidRequest"];
+            401: components["responses"]["AccountUnauthenticated"];
+            409: components["responses"]["AccountStaleChange"];
+            429: components["responses"]["AccountRateLimited"];
+        };
+    };
+    getAccountNotices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The recent notices of the account */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountNoticesResponse"];
+                };
+            };
+            401: components["responses"]["AccountUnauthenticated"];
+            429: components["responses"]["AccountRateLimited"];
+            503: components["responses"]["AccountUnavailable"];
+        };
+    };
+    getVapidPublicKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The VAPID public key */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VapidPublicKeyResponse"];
+                };
+            };
+            429: components["responses"]["AccountRateLimited"];
+            503: components["responses"]["AccountUnavailable"];
+        };
+    };
     getDurableCashuDeliveryStatus: {
         parameters: {
             query?: never;
@@ -4315,18 +5245,74 @@ export interface operations {
             };
         };
     };
+    getMarketTags: {
+        parameters: {
+            query?: {
+                /** @description Use All to include closed markets as well as open markets. */
+                state?: components["schemas"]["MarketTagState"];
+                /** @description Match the start of a tag after tag normalization. */
+                prefix?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching tags */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketTagCount"][];
+                };
+            };
+            /** @description Invalid state, limit or prefix */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Too many requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Catalogue unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Catalogue request timed out */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     queryMarkets: {
         parameters: {
             query?: {
-                /** @description Repeatable category tag filter (e.g. `?tag=politics&tag=tech`). A market matches when at least one of its category tags matches at least one supplied tag (OR semantics across the supplied tags). */
+                /** @description Repeatable tag filter (e.g. `?tag=politics&tag=tech`). The server normalizes both sides. Invalid query tags return 400. A market matches when at least one of its category tags matches at least one supplied tag (OR semantics across the supplied tags). */
                 tag?: string[];
                 /** @description State filter against the matching engine's lifecycle state. Default is `Open`. Use `All` to include both Open and Closed markets in a single response. The match is case-insensitive on the wire (`open` works the same as `Open`). */
                 state?: "Open" | "Closed" | "All";
                 /** @description Restrict the result to markets whose creator pubkey matches. 64-character lowercase hex Nostr pubkey. Different from `/api/v1/creators/{pubkey}/markets` — that endpoint returns the creator-dashboard volume rollup; this filter returns the full catalogue response. */
                 creator_pubkey?: string;
+                /** @description Return only markets whose recorded announcement signer matches this key. If you also supply `creator_pubkey`, both filters apply. */
+                oracle_pubkey?: string;
                 /** @description Comma-separated list of conditionIds to bulk-fetch (e.g. `?ids=abc,def,123`). Returns only the named markets that match the other filters. Capped at 100 ids per request — exceeding the cap is a 400. */
                 ids?: string;
-                /** @description Full-text market search query. When present, results are ordered by relevance. The active `tag`, `state`, `creator_pubkey`, and `ids` filters also constrain the search. Capped at 200 normalized characters. */
+                /** @description Full-text market search query. When present, results are ordered by relevance. The active `tag`, `state`, `creator_pubkey`, `oracle_pubkey`, and `ids` filters also constrain the search. Capped at 200 normalized characters. */
                 search?: string;
                 /** @description Sort dimension. `Trending` orders by 24h trading volume descending; `Popular` orders by 30d trading volume descending; `New` orders by RegisterMarket timestamp descending. Ties on the sort dimension break by `conditionId` ascending so paginated streams remain deterministic. */
                 sort?: "Trending" | "Popular" | "New";
@@ -4350,7 +5336,7 @@ export interface operations {
                     "application/json": components["schemas"]["MarketCatalogueResponse"];
                 };
             };
-            /** @description Invalid query parameters — typo'd `state`/`sort` value, malformed `creator_pubkey`, `ids` over the 100-cap, `page_size` outside `[1, 50]`, or a tampered/malformed `cursor`. */
+            /** @description Invalid query parameters — typo'd `state`/`sort` value, malformed `creator_pubkey` or `oracle_pubkey`, `ids` over the 100-cap, `page_size` outside `[1, 50]`, or a tampered/malformed `cursor`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4614,6 +5600,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["AssetMonitoringHistoryRateLimited"];
             /** @description The active event-store provider has no bounded monitoring reader. */
             503: {
                 headers: {
@@ -4667,13 +5654,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Authenticated history-read rate limit exceeded. */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
+            429: components["responses"]["AssetMonitoringHistoryRateLimited"];
             /** @description The active event-store provider has no bounded monitoring reader. */
             503: {
                 headers: {

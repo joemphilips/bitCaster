@@ -1,4 +1,14 @@
 import { safeNostrDataImageUrl } from "@bitcaster/client-sdk/nostrProfilePage";
+import { useSettingsStore } from "@/stores/settings";
+
+/** A refresh keeps the cached avatar only for the same signer. */
+export function useOwnAvatarLoading(pubkey: string | null, loading?: boolean) {
+  return useSettingsStore((s) => {
+    const status = s.nostrProfileFetchStatus;
+    const pending = loading ?? (status === "fetching" || status === "idle");
+    return pending && (!pubkey || s.nostrProfile?.pubkey !== pubkey);
+  });
+}
 
 /**
  * The image URL of the user's own profile, or undefined.

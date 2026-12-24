@@ -6,13 +6,17 @@ import {
 } from "@bitcaster/client-sdk/durableOnchainMintQuote";
 import { decodeDurableWalletProofDerivationLocator } from "@bitcaster/client-sdk/durableWalletProofDerivationLocator";
 import { seedCounterGapWarning } from "@bitcaster/client-sdk/recoveryIndexRestore";
-import { hasActiveCtfRangePreparation } from "../stores/ctf-range-order-db";
+import {
+  pageActiveCtfRangePreparations,
+  readActiveCtfRangePreparationByClientOrderId,
+} from "../stores/ctf-range-order-db";
 import {
   DURABLE_BOLT11_MINT_QUOTE_OPERATION_METADATA_KEY,
   DURABLE_ONCHAIN_MINT_QUOTE_OPERATION_METADATA_KEY,
   type ProofOperationRecord,
 } from "../stores/proof-db";
 import { deriveRootCtfOutcomeCollectionId } from "@bitcaster/client-sdk/durableCtfRangeOperation";
+import type { DurableCustodyScope } from "@bitcaster/client-sdk/durableCustody";
 import {
   deriveRecoveryIndexKeys,
   unlistedRecoveryIndexEntries,
@@ -45,6 +49,10 @@ import { canonicalizeMintIdentityUrl } from "@bitcaster/client-sdk/tokenImportVa
 import { BROWSER_WALLET_COUNTER_SNAPSHOT_MAX } from "../stores/browser-wallet-counter-db";
 import { decodeBrowserCustodyConditionalKeysetRow } from "../stores/durable-custody-types";
 import type { BitcasterDB } from "../stores/proof-db";
+import type { PendingTrade } from "../stores/pendingTrades";
+import { readBrowserTradeRecoveryObservation } from "./browserTradeRecoveryObservation";
+import { isExactlySettledCtfRangeJournal } from "./browserCtfRangeOrderCoordinator";
+import type { CtfRangeOrderPreparationPageCursor } from "@bitcaster/client-sdk/ctfRangeOrderJournal";
 
 /**
  * The browser client of the recovery index (ADR-051, ADR-034 recovery index
@@ -575,7 +583,7 @@ export async function hasPendingWalletWork(
       .between([scopeId, TEXT_KEY_MIN], [scopeId, TEXT_KEY_MAX])
       .first(),
     hasUnownedPreparedOperation(database, scopeId),
-    hasActiveCtfRangePreparation(scopeId, database),
+    hasUnsettledCtfRangePreparation(database, scopeId),
     database.outgoingCashuTransfers
       .where("[scopeId+localAuthorityState+transferId]")
       .between([scopeId, "nonterminal", TEXT_KEY_MIN], [scopeId, "nonterminal", TEXT_KEY_MAX])
@@ -599,6 +607,56 @@ export async function hasPendingWalletWork(
       .first(),
   ]);
   return pending.some(Boolean);
+}
+
+/** An active range journal blocks removal until the wallet applies its exact settlement (ADR-034). */
+async function hasUnsettledCtfRangePreparation(
+  database: BitcasterDB,
+  scopeId: string,
+): Promise<boolean> {
+  return database.transaction(
+    "r",
+    [database.ctfRangePreparations, database.custodyOperations, database.custodyArtifacts],
+    async () => {
+      let after: CtfRangeOrderPreparationPageCursor | null = null;
+      do {
+        const page = await pageActiveCtfRangePreparations(
+          { scopeId, limit: 64, ...(after === null ? {} : { after }) },
+          database,
+        );
+        for (const journal of page.preparations) {
+          if (!(await isExactlySettledCtfRangeJournal(journal, database))) return true;
+        }
+        after = page.nextCursor;
+      } while (after !== null);
+      return false;
+    },
+  );
+}
+
+/**
+ * Whether a pending order can still move funds. An order whose exact range
+ * settlement the wallet applied waits only for the engine acknowledgement
+ * (ADR-034). Every other order blocks, also an order of another wallet.
+ */
+export async function hasFundsMovingOrder(
+  database: BitcasterDB,
+  scope: Extract<DurableCustodyScope, { scopeKind: "wallet" }>,
+  orders: readonly Pick<PendingTrade, "walletId" | "marketId" | "orderId" | "clientOrderId">[],
+): Promise<boolean> {
+  for (const order of orders) {
+    // The observation checks that the order is the order of its active journal.
+    const observed = await readBrowserTradeRecoveryObservation(scope, order, database);
+    const journal =
+      observed?.resultState === "applied" &&
+      (await readActiveCtfRangePreparationByClientOrderId(
+        scope.scopeId,
+        order.clientOrderId!,
+        database,
+      ));
+    if (!journal || !(await isExactlySettledCtfRangeJournal(journal, database))) return true;
+  }
+  return false;
 }
 
 /** Let the owning quote decide. Ended quotes can leave their mint operation prepared. */

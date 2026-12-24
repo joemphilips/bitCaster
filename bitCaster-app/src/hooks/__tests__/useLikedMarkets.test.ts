@@ -99,9 +99,8 @@ describe("useLikedMarkets", () => {
 
   it("deduplicates bookmark IDs (T5.1.d)", async () => {
     mockGetMarkets.mockResolvedValue(makeResult([makeMarket("a")]));
-    // Inject a duplicate via setState even though `toggle` would not — the
-    // hook must defend against arbitrary store snapshots so a stale Nostr
-    // sync that landed two of the same e-tag does not render twice.
+    // Inject a duplicate via setState even though the store would not — the
+    // hook must defend against arbitrary store snapshots.
     useBookmarkStore.setState({ markets: ["a", "a"] });
 
     const { result } = renderHook(() => useLikedMarkets());
@@ -166,9 +165,7 @@ describe("useLikedMarkets", () => {
     expect(result.current.markets).toEqual([]);
     expect(mockGetMarkets).not.toHaveBeenCalled();
 
-    act(() => {
-      useBookmarkStore.getState().toggle("b");
-    });
+    act(() => useBookmarkStore.setState({ markets: ["b"] }));
     await waitFor(() => {
       expect(result.current.markets.map((m) => m.id)).toEqual(["b"]);
     });

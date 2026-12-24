@@ -1,3 +1,4 @@
+import { outcomeDisplayName } from "@/lib/outcomeTerms";
 import { Info } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -103,7 +104,7 @@ export function ResolutionInfo({ resolution, outcomes }: ResolutionInfoProps) {
             />
           ) : (
             <p className="text-lg font-bold text-emerald-700 dark:text-emerald-300">
-              {resolution.finalOutcome}
+              {outcomeDisplayName(resolution.finalOutcome)}
             </p>
           )}
         </div>

@@ -305,6 +305,23 @@ test('source and consolidation links are exact, idempotent, and ordered', (t) =>
   )
 })
 
+test('recovery reads a newer preparation row with an extra column', (t) => {
+  const database = createDatabase()
+  t.after(() => database.close())
+  const input = preparationInput('range-a', 'source-a', 'client-a', 10)
+  const original = insertRangePreparation(database, input)
+  database.exec(`
+    ALTER TABLE daemon_ctf_range_preparations ADD COLUMN future_metadata TEXT;
+    UPDATE daemon_ctf_range_preparations SET future_metadata = 'opaque';
+  `)
+
+  const page = pageActiveRangePreparations(database, { scopeId: SCOPE_ID, limit: 10 })
+  assert.equal(page.preparations.length, 1)
+  assert.equal(page.preparations[0].clientOrderId, original.clientOrderId)
+  assert.equal(page.preparations[0].revision, original.revision)
+  assert.ok(Buffer.from(page.preparations[0].preparationBytes).equals(original.preparationBytes))
+})
+
 test('active recovery pages use lifecycle and retain submitted orders until terminal', (t) => {
   const database = createDatabase()
   t.after(() => database.close())

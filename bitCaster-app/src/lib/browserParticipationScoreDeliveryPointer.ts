@@ -43,17 +43,17 @@ export async function claimBrowserParticipationScoreDeliveryPointer(input: {
   const deliveryId = requireUuid(input.deliveryId);
   const purchaseEpoch = requireEpoch(input.purchaseEpoch);
   const database = input.context.database ?? db;
+  const pointers = database.participationScoreDeliveryPointers;
   return withWalletProfileLock(
     scope.scopeId,
     () =>
-      database.transaction("rw", database.participationScoreDeliveryPointers, async () => {
+      database.transaction("rw", [pointers, database.outgoingCashuTransfers], async () => {
         input.context.requireCapturedProfile();
         const key: [string, string, string] = [scope.scopeId, mintUrl, accountSubject];
         const current = await database.participationScoreDeliveryPointers.get(key);
         input.context.requireCapturedProfile();
-        if (current !== undefined) {
+        if (current !== undefined)
           return decodePointer(current, scope.scopeId, mintUrl, accountSubject);
-        }
         const row: BrowserParticipationScoreDeliveryPointerRow = {
           scopeId: scope.scopeId,
           mintUrl,

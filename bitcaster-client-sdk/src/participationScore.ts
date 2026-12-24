@@ -23,18 +23,8 @@ export const CURRENT_SETTLEMENT_CAPABILITY_TARIFF_RULE_ID: SettlementCapabilityT
  */
 export const SETTLEMENT_CAPABILITY_V2_TARIFF_DIVISOR = 10
 
-/**
- * Score units that one top-up buys, so later trades can skip a delivery. One
- * Score unit costs 1 sat. The operator owns this value.
- */
-export const PARTICIPATION_SCORE_TOP_UP_BUFFER = 20
-
-/**
- * The buffer applies only when the wallet keeps at least this much Score after
- * the order's own funds. A smaller wallet buys only the shortfall and keeps its
- * funds for trades.
- */
-export const PARTICIPATION_SCORE_TOP_UP_BUFFER_MINIMUM_SPARE = 200
+/** One purchase fills the balance to this Score, enough for about 10 orders. */
+export const PARTICIPATION_SCORE_TARGET_BALANCE = 20
 
 export interface SettlementCapabilityScoreWorkFacts {
   inputCount: number
@@ -53,63 +43,51 @@ export type ParticipationScoreTopUpPlan =
 
 /**
  * Plan the Score purchase before capability admission. `deficitScore` is the
- * true shortfall for this trade. `topUpScore` is the amount to buy.
- *
- * `availableScore` is the whole Score that the wallet can pay after the
- * order's own funds are set aside. The plan buys the buffer only when that is
- * at least `PARTICIPATION_SCORE_TOP_UP_BUFFER_MINIMUM_SPARE`. Without it, the
- * plan buys only the shortfall.
+ * true shortfall for this trade. `topUpScore` is the amount to buy: it fills
+ * the balance to the target, or covers a larger shortfall.
  */
 export function planParticipationScoreTopUp(
   score: ParticipationScoreLike,
   requiredScore: number,
-  availableScore?: number,
 ): ParticipationScoreTopUpPlan {
   if (!score.enabled) return { kind: 'disabled' }
 
   validateRequiredScore(requiredScore)
-  if (availableScore !== undefined) validateAvailableScore(availableScore)
   if (score.balance >= requiredScore) {
     return { kind: 'sufficient', requiredScore }
   }
 
   const deficitScore = requiredScore - score.balance
-  const bufferScore =
-    availableScore !== undefined &&
-    availableScore >= PARTICIPATION_SCORE_TOP_UP_BUFFER_MINIMUM_SPARE
-      ? PARTICIPATION_SCORE_TOP_UP_BUFFER
-      : 0
   return {
     kind: 'needs-top-up',
     requiredScore,
     deficitScore,
-    topUpScore: Math.max(deficitScore, bufferScore),
+    topUpScore: Math.max(deficitScore, PARTICIPATION_SCORE_TARGET_BALANCE - score.balance),
   }
 }
 
-/**
- * Read the payable Score only when this trade has a shortfall, then plan the
- * buffered top-up. A sufficient or disabled Score needs no wallet read.
- */
-export async function planParticipationScoreTopUpFromWallet(
-  score: ParticipationScoreLike,
-  requiredScore: number,
-  readAvailableScore: () => Promise<number>,
-): Promise<ParticipationScoreTopUpPlan> {
-  const shortfall = planParticipationScoreTopUp(score, requiredScore)
-  switch (shortfall.kind) {
-    case 'disabled':
-    case 'sufficient':
-      return shortfall
-    case 'needs-top-up':
-      return planParticipationScoreTopUp(score, requiredScore, await readAvailableScore())
-    default:
-      return assertNever(shortfall)
+export class ParticipationScoreConsentChangedError extends Error {
+  constructor() {
+    super('The Participation Score shortfall exceeds the reviewed purchase.')
+    this.name = 'ParticipationScoreConsentChangedError'
   }
 }
 
+/** A fresh confirmation caps the purchase. Recovery has no reviewed amount. */
+export function bindParticipationScoreTopUp(
+  plan: ParticipationScoreTopUpPlan,
+  reviewedPurchaseScore?: number,
+): ParticipationScoreTopUpPlan {
+  if (plan.kind !== 'needs-top-up') return plan
+  const limit = reviewedPurchaseScore ?? plan.deficitScore
+  if (!Number.isSafeInteger(limit) || limit < plan.deficitScore) {
+    throw new ParticipationScoreConsentChangedError()
+  }
+  return { ...plan, topUpScore: Math.min(plan.topUpScore, limit) }
+}
+
 /**
- * Plan an exact purchase: the shortfall only, with no buffer, and never more
+ * Plan an exact purchase: the shortfall only, not the target, and never more
  * than `maxTopUpScore`. Market chat uses it with the shortfall that its 402
  * refusal reported, so Score spent after the refusal is not bought again.
  */
@@ -167,21 +145,9 @@ export function calculateSettlementCapabilityV2Tariff(
   )
 }
 
-function assertNever(value: never): never {
-  throw new Error(
-    `unsupported Participation Score plan: ${String((value as { kind?: unknown }).kind)}`,
-  )
-}
-
 function validateRequiredScore(value: number): void {
   if (!Number.isSafeInteger(value) || value <= 0) {
     throw new Error('Settlement capability tariff is invalid.')
-  }
-}
-
-function validateAvailableScore(value: number): void {
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new Error('Participation Score payable Score is invalid.')
   }
 }
 

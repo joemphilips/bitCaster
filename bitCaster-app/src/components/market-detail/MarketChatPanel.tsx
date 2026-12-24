@@ -40,6 +40,7 @@ import { ChatLog } from "./ChatLog";
 import { CommentAuthor } from "./CommentAuthor";
 import type { SuperChatOutcomes } from "./commentTradePresentation";
 import {
+  SUPER_CHAT_ROW,
   SuperChatAmount,
   SuperChatDirectionBadge,
   superChatLook,
@@ -60,7 +61,7 @@ interface MarketChatPanelProps {
   /** Recent comments with a confirmed fill. */
   superChats: readonly Comment[];
   outcomes: SuperChatOutcomes;
-  walletReady: boolean;
+  walletReady: () => boolean;
   /** Opens the wallet chooser. A rejection carries a message for the user. */
   onWalletRequired: () => Promise<void> | void;
 }
@@ -319,7 +320,7 @@ export function MarketChatPanel({
     setSending(true);
     setSendError(null);
     try {
-      if (!walletReady) {
+      if (!walletReady()) {
         try {
           await onWalletRequired();
         } catch (error) {
@@ -435,9 +436,9 @@ export function MarketChatPanel({
             aria-invalid={textError ? "true" : "false"}
             aria-describedby={textError ? errorId : undefined}
             // Focus scrolls the input, not the form, into view. The margin keeps
-            // it above the phone's fixed trade bar and navigation, which are
-            // about 9rem tall (see MarketDetail), with a small gap.
-            className={`min-w-0 flex-1 scroll-mb-[calc(10rem+env(safe-area-inset-bottom))] rounded-lg border lg:scroll-mb-0 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-slate-900 dark:text-white dark:placeholder:text-slate-500 ${
+            // it above the phone's fixed navigation, which is 4rem tall, with a
+            // small gap.
+            className={`min-w-0 flex-1 scroll-mb-[calc(5rem+env(safe-area-inset-bottom))] rounded-lg border md:scroll-mb-0 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-slate-900 dark:text-white dark:placeholder:text-slate-500 ${
               textError ? "border-red-400" : "border-slate-200 dark:border-slate-700"
             }`}
           />
@@ -494,7 +495,7 @@ function SuperChatRow({
     <div
       data-testid="market-chat-super-chat"
       data-super-chat-tier={look.tier ?? undefined}
-      className="rounded-lg border-l-4 px-2 py-1.5"
+      className={`${SUPER_CHAT_ROW} px-2 py-1.5`}
       style={superChatStyle(look)}
     >
       <CommentAuthor

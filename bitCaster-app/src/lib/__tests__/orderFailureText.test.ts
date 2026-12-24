@@ -1,9 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { render } from "@testing-library/react";
+import { RefundLine } from "@/components/shell/TradeSteps";
+import type { OrderFailureFunds } from "@/stores/orderFailureNotices";
 import i18n from "@/i18n";
 import type { CtfRangeOrderLock } from "../ctfRangeOrderFunds";
-import { fundsSentence } from "../orderFailureText";
 
-const t = (key: string, options?: Record<string, unknown>) => i18n.t(key, options);
+function refund(funds: OrderFailureFunds, lock: CtfRangeOrderLock | null = null) {
+  const view = render(createElement(RefundLine, { funds, lock }));
+  const text = view.container.firstChild?.textContent ?? null;
+  view.unmount();
+  return text;
+}
 
 function lock(unlockAtMs: number): CtfRangeOrderLock {
   return {
@@ -21,7 +29,7 @@ function lock(unlockAtMs: number): CtfRangeOrderLock {
   };
 }
 
-describe("funds sentence of a pending refund", () => {
+describe("refund line", () => {
   beforeEach(async () => {
     // Local times on one day, so the line shows the time alone in any time zone.
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -32,6 +40,20 @@ describe("funds sentence of a pending refund", () => {
     vi.useRealTimers();
   });
 
+  it("names shares and only claims a refund when known", async () => {
+    expect(refund("pending")).toBe("Refund pending less fees, after the order expires");
+    expect(refund("refunded")).toBe("Refunded, less fees");
+    expect(refund("ended")).toBeNull();
+    expect(refund("settled")).toBeNull();
+    await i18n.changeLanguage("ja");
+    const sell = {
+      ...lock(new Date(2026, 10, 19, 14, 5).getTime()),
+      side: "Sell" as const,
+      lockedSubunits: 25000,
+    };
+    expect(refund("pending", sell)).toBe("返金待ち 25 枚 − 手数料 · 14:05 以降");
+  });
+
   // The clock time has no seconds. A time that is too early would promise the
   // funds before the refund can start.
   it.each([
@@ -39,8 +61,8 @@ describe("funds sentence of a pending refund", () => {
     ["the end of a minute", new Date(2026, 10, 19, 14, 4, 59, 999)],
     ["an exact minute", new Date(2026, 10, 19, 14, 5, 0)],
   ])("rounds a lock end at %s up to the next minute", (_case, unlockAt) => {
-    expect(fundsSentence(t, "pending", { lock: lock(unlockAt.getTime()), locale: "en" })).toMatch(
-      /^1,250 sats are locked until 2:05\sPM\. Then they return to this wallet, less preparation and refund fees\.$/u,
+    expect(refund("pending", lock(unlockAt.getTime()))).toMatch(
+      /^Refund pending 1,250 sats less fees, after 2:05\sPM$/u,
     );
   });
 });

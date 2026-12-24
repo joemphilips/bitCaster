@@ -1,3 +1,6 @@
+import { readBrowserAccountState } from "@/lib/browserAccountState";
+import { hasInstalledNostrSigner } from "@/lib/nostr";
+import { useSettingsStore } from "./settings";
 import { create } from "zustand";
 
 interface LoginDialogState {
@@ -15,3 +18,16 @@ export const useLoginDialogStore = create<LoginDialogState>()((set) => ({
   openLogin: () => set({ isOpen: true }),
   closeLogin: () => set({ isOpen: false }),
 }));
+
+export function accountReady(requireOracle = false) {
+  const account = readBrowserAccountState(localStorage);
+  const signer = useSettingsStore.getState();
+  return (
+    account.kind === "account" &&
+    account.signerSource !== "none" &&
+    signer.signerConnectionStatus === "connected" &&
+    signer.signerPublicKey === account.publicKey &&
+    hasInstalledNostrSigner() &&
+    (!requireOracle || (account.signerSource !== "nip07" && !!signer.nsecSecret))
+  );
+}

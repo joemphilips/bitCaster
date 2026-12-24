@@ -1,5 +1,5 @@
 import { create, type StateCreator } from "zustand";
-import { persist } from "zustand/middleware";
+import { persistWithCache } from "./storeCache";
 import type {
   SettingsCategory,
   BaseCurrency,
@@ -62,20 +62,13 @@ interface SettingsStoreState {
   nsecSecret: string | null;
 
   /**
-   * Opt-in for client-side Web Notifications when a bookmarked ("liked")
-   * market closes (P22 Link G). Purely local — there is no server-stored push
-   * subscription (that would leak the private bookmark set and require the
-   * engine to hold authoritative per-user state — P08). When enabled, the app
-   * fires an in-browser `Notification` on a detected open→closed transition.
-   */
-  likedMarketCloseNotifications: boolean;
-
-  /**
    * Profile pages read follower counts and the first activity date from an
    * optional indexer (ADR-028 amendment 2026-11-02). The indexer sees which
    * profiles the user opens. The default is on; the user can turn it off.
    */
   profileIndexerEnabled: boolean;
+  /** Retain the release 8 preference for rollback. */
+  likedMarketCloseNotifications?: boolean;
   tradeNotesEnabled: boolean;
 
   /**
@@ -110,7 +103,6 @@ interface SettingsStoreState {
   confirmNostrIdentity: (publicKey: string) => void;
   setSignerBackupState: (state: SecretBackupState) => void;
   setProfile: (profile: NostrProfile | null, status: NostrProfileFetchStatus) => void;
-  setLikedMarketCloseNotifications: (enabled: boolean) => void;
   setProfileIndexerEnabled: (enabled: boolean) => void;
   setTradeNotesEnabled: (enabled: boolean) => void;
   dismissWalletRestoreNotice: () => void;
@@ -153,7 +145,7 @@ function createSettingsStore<P>(
 }
 
 export const { useSettingsStore, clearSignerSession } = createSettingsStore(
-  persist(
+  persistWithCache(
     (set) => ({
       activeCategory: "general" as SettingsCategory,
       baseCurrency: "BTC",
@@ -166,7 +158,6 @@ export const { useSettingsStore, clearSignerSession } = createSettingsStore(
       nostrProfileFetchStatus: "idle",
       relays: DEFAULT_RELAYS,
       nsecSecret: null,
-      likedMarketCloseNotifications: false,
       profileIndexerEnabled: true,
       tradeNotesEnabled: true,
       walletRestoreNoticeDismissed: false,
@@ -198,8 +189,7 @@ export const { useSettingsStore, clearSignerSession } = createSettingsStore(
         set({
           ...identity,
           signerPublicKey,
-          signerConnectionStatus:
-            identity.nostrSignerMode === "none" ? "disconnected" : "connected",
+          signerConnectionStatus: signerPublicKey ? "connected" : "disconnected",
           nostrProfile: null,
           nostrProfileFetchStatus: "idle",
         }),
@@ -209,8 +199,6 @@ export const { useSettingsStore, clearSignerSession } = createSettingsStore(
           nostrProfile: profile ? { ...profile, nip05verified: false } : null,
           nostrProfileFetchStatus: status,
         }),
-      setLikedMarketCloseNotifications: (enabled) =>
-        set({ likedMarketCloseNotifications: enabled }),
       setProfileIndexerEnabled: (enabled) => set({ profileIndexerEnabled: enabled }),
       setTradeNotesEnabled: (tradeNotesEnabled) => {
         tradeNotesWrite = tradeNotesEnabled;
@@ -237,6 +225,8 @@ export const { useSettingsStore, clearSignerSession } = createSettingsStore(
     }),
     {
       name: SETTINGS_KEY,
+      cacheFields: ["nostrProfile", "nostrProfileFetchStatus"],
+      sessionFields: ["signerConnectionStatus", "signerPublicKey"],
       // A build before the backup dialog stores no dialog flag. A confirmed key
       // gets no dialog; another key gets it once at this load. Keep the storage
       // version: a rollback to that build must still read this state.
@@ -258,12 +248,10 @@ export const { useSettingsStore, clearSignerSession } = createSettingsStore(
         signerSource: state.signerSource,
         signerBackupState: state.signerBackupState,
         relays: state.relays,
-        nostrProfile: state.nostrProfile,
-        nostrProfileFetchStatus: state.nostrProfileFetchStatus,
+        likedMarketCloseNotifications: state.likedMarketCloseNotifications,
         // Persist the decrypted nsec so the NDK signer can be rehydrated on
         // reload. Same localStorage surface as the BIP-39 mnemonic.
         nsecSecret: state.nsecSecret,
-        likedMarketCloseNotifications: state.likedMarketCloseNotifications,
         profileIndexerEnabled: state.profileIndexerEnabled,
         tradeNotesEnabled: tradeNotesWrite ?? storedTradeNotesEnabled(),
         walletRestoreNoticeDismissed: state.walletRestoreNoticeDismissed,

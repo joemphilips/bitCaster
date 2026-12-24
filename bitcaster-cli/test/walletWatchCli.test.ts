@@ -147,7 +147,7 @@ test('actual wallet watch reports a terminal failure with exit 1 and one redacte
         .trim()
         .split('\n')
         .map((line) => JSON.parse(line)),
-      [{ type: 'error', code: 'watch-failed', error: 'daemon watch failed' }],
+      [{ ok: false, type: 'error', code: 'watch-failed', error: 'daemon watch failed' }],
     )
     assert.equal(result.stderr, '')
     assert.equal(result.stdout.includes('fixture-private-details'), false)
@@ -188,7 +188,7 @@ test('actual wallet watch applies the existing frame bound before printing snaps
   await assert.rejects(run(['wallet', 'watch'], 'oversize'), (error: unknown) => {
     const result = error as { code: number; stdout: string; stderr: string }
     assert.equal(result.code, 1)
-    assert.equal(result.stdout, '')
+    assert.equal(JSON.parse(result.stdout).code, 'cli-error')
     assert.match(result.stderr, /byte limit/)
     return true
   })

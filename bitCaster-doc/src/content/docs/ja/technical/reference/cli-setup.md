@@ -14,14 +14,15 @@ CLI は JSON を出力するため、エージェントは各結果を読み取�
 ## エージェントにできること
 
 CLI は、スクリプトや取引用 AI エージェントのためのアプリケーションインターフェースです。
-CLI は Web アプリの操作を提供します。
 利用できるコマンドとオプションは、エージェントに `bitcaster-cli --help` と `bitcaster-cli <command> --help` を実行させて確認してください。
-コマンドグループには `market`、`order`、`wallet`、`score`、`mint`、`relay`、`signer`、`config`、`daemon` があります。
+コマンドグループには `account`、`market`、`order`、`wallet`、`score`、`mint`、`relay`、`signer`、`config`、`daemon` があります。
 
 CLI は、時間のかかるウォレット処理を `bitcaster-daemon` に任せます。
 daemon は、ウォレットと保存された処理を保持するローカルプロセスです。
 コマンドが daemon を必要とするとき、CLI が daemon を起動します。
 注文、支払い、マーケット作成が進行中の間は、daemon を動かしたままにしてください。
+CLI は設定が一致するデーモンの応答を最大 60 秒待ちます。
+`bitcaster-cli health` の `result.state` を確認してください。`"ok": true` でも `order-hub-start-failed` は注文ハブの起動失敗を示します。
 
 ## CLI を準備する
 
@@ -85,12 +86,42 @@ bitCaster のエンジン URL とミント URL を設定してください。
 
 ```bash
 bitcaster-cli config set --engine-url https://api.bitcaster.market --trust-engine-url --mint-url https://mint.bitcaster.cash
-bitcaster-cli daemon init
+bitcaster-cli daemon init --new-recovery-phrase-file ./recovery-phrase.txt
+```
+
+`daemon init` は、ウォレットシードと Nostr 鍵を `~/.bitcaster` に保存します。
+エージェントのウォレットを他の CLI ウォレットと分けるには、すべてのコマンドに `--datadir <path>` を付けるか、`BITCASTER_DATADIR` を設定してください。
+`daemon init` がウォレットシードを得る方法を選んでください。この選択は後から変更できません。
+
+- `--new-recovery-phrase-file <path>` は、12 語の復元フレーズを持つ新しいシードを作成します。
+  `daemon init` は、自分だけが読める新しいファイルにフレーズを書き込みます。フレーズは表示しません。
+  パスは存在しないものとし、データディレクトリの外にする必要があります。
+  そうでない場合、`daemon init` は何も変更せずに停止します。
+  `daemon init` がファイルを書き込んで確認できない場合、ファイルの削除を試みて停止します。
+  ファイルが残っている可能性があるかどうかは、メッセージに表示されます。
+  ファイルを書き込んだ後に `daemon init` が失敗した場合、ファイルは残ります。
+- `--recovery-phrase-file <path>` は、英語の BIP-39 フレーズからシードを復元します。
+  フレーズは、自分だけが読めるファイルに入れてください。
+  `daemon init` は、ミントがそのシードに発行した資金を復元する `wallet recover-seed` コマンドを表示します。
+  支払い済みで ecash の発行を待っているオンチェーン入金には、その quote ID も必要です。
+  [オンチェーンで bitcoin を入金する](/ja/technical/#オンチェーンで-bitcoin-を入金する)を参照してください。
+- シードのオプションを指定しない場合、`daemon init` はランダムなシードを作成します。
+  このシードには復元フレーズがなく、後からフレーズを追加することもできません。
+
+フレーズには Nostr 鍵が含まれないため、`daemon init` は新しい Nostr 鍵を作成します。手持ちの Nostr 鍵を使うには、`--nostr-secret-key-file <path>` も指定してください。
+このファイルには、鍵を `nsec`、64 文字の 16 進数、または NIP-49 の `ncryptsec` で入れます。
+`ncryptsec` の場合は、パスフレーズを入れた `--nostr-secret-key-passphrase-file <path>` も指定してください。
+どちらのファイルも、自分だけが読めるようにしてください。
+各オプションは 1 回だけ指定してください。
+`--wallet-seed-hex-file`、`--recovery-phrase-file`、`--new-recovery-phrase-file` は、どれか 1 つだけを指定してください。
+
+資金を入れる前に、新しいフレーズを紙に書き写してください。紙とファイルを 1 語ずつ比べてください。
+その後、ファイルを削除してから、資金を入れます。
+
+```bash
 bitcaster-cli wallet invoice create --amount-msat 25000
 ```
 
-`daemon init` は、新しいウォレットシードと Nostr 鍵を `~/.bitcaster` に作成します。
-エージェントのウォレットを他の CLI ウォレットと分けるには、すべてのコマンドに `--datadir <path>` を付けるか、`BITCASTER_DATADIR` を設定してください。
 Lightning インボイスは別のウォレットから支払います。
 その後、`bitcaster-cli wallet invoice show <quote-record-id>` と `bitcaster-cli wallet balance` で確認します。
 金額の単位は msat です。1,000 msat が 1 sat です。
@@ -115,6 +146,12 @@ bitcaster-cli order submit --market <condition-id>-Yes --outcome Yes \
 bitcaster-cli order wait <condition-id>-Yes <order-id>
 bitcaster-cli wallet positions
 ```
+
+`wallet positions` は資産監視が有効な場合にのみ、保有するポジションの条件 ID をエンジンに送信します。
+既定の `assetMonitoringEnabled=false` の場合や `--offline` を指定した場合は、問い合わせずに `market: null` を返します。
+マーケットを取得できない場合も `market: null` になります。それ以外の場合は `market.closed` と `market.result` を確認してください。
+結果は `active`、`pending`（取引終了後の結果判定待ち）、`winner`、`loser` のいずれかです。
+`market.claimableAmountMsat` は当たりの受取可能額を msat 単位の整数で示します。それ以外の結果では 0 です。
 
 マーケット ID の形式は `<condition-id>-<outcome>` です。
 通常のマーケットでは、`--amount-msat 1000` がシェア 1 枚です。
@@ -147,10 +184,21 @@ bitcaster-cli market create --creation-id <id> \
 
 出力は初期設定で JSON です。`--json` で明示的に指定することもできます。
 daemon の結果は `{ "ok": true, "result": ... }` の形式です。
-失敗した結果は `"ok": false` と `error` のテキストを持ち、終了コードは 1 です。
-使い方の誤りは終了コード 2、検証エラーは終了コード 3 で終了します。警告と進捗メッセージは標準エラー出力に出ます。
+失敗すると、CLI は `"ok": false`、`code`、`error` を含む JSON を標準出力に書き込みます。通常の終了コードは 1 です。
+`engine-unreachable` はリクエストの失敗、`engine-deadline` はタイムアウトまたは中断を示します。
+`engine-response-invalid` は応答を解読できなかったことを示します。固有のコードがない場合は `cli-error` を使います。
+使い方の誤り（`cli-usage`）では終了コード 2、入力の検証エラー（`cli-input`）では終了コード 3 で終了します。警告と進捗メッセージは標準エラー出力に出ます。
+資金を扱うコマンドに余分な位置引数があると、CLI は実行前に `cli-usage` を返し、終了コード 2 で終了します。
 `market watch`、`market chat follow`、`wallet watch` は、1 行に 1 つの JSON オブジェクトを出力します。
 `daemon init` など一部の準備用コマンドは、プレーンテキストを出力します。
+
+`order-submission-unconfirmed` の場合、注文リクエストがエンジンに届いた可能性があるため、注文を再送しないでください。
+注文送信のストリームが途切れた場合も、このコードが返ることがあります。
+Ctrl+C で待機を中止すると、CLI は同じコードを返し、終了コード 130 で終了します。
+回復時に daemon は注文の照会だけを行い、注文が見つかると `order list` に表示します。
+
+`order-preparation-incomplete` は、daemon が注文を送信しなかったことを示します。
+回復時に daemon は予約した資金を返します。
 
 結果は `warnings` 配列を含むこともあります。
 コード `conditional-keyset-final-expiry-soon` は、保有するポジションのミントのキーセットが
@@ -186,12 +234,22 @@ daemon はそれらの出力を返金として使いません。
 
 ## コマンドが使えない資金
 
+カストディの回復中、`score buy` は `custody-recovery-pending` を返します。
+元の見積もりファイルを指定して `score status --fee-consent-file <file>` で配送状況を確認できます。
+このコマンドは支払いを開始しません。
+
 daemon は、使える各 proof のカストディ記録を保持します。
 この記録のない proof も `wallet balance` には含まれますが、どのコマンドもその proof を使いません。
 そのような proof でしかコマンドを完了できない場合、コマンドは何も実行せずにコード `custody-repair-required` で停止します。
 `error` のテキストは、利用可能な資金の一部をカストディが記録しておらず、このコマンドではその資金を使えないことを示します。
 このコードで停止することがあるコマンドは、`wallet send`、`wallet pay quote`、`wallet pay execute`、`market fund`、`score buy`、`order submit` の Score 補充、`wallet split`、`wallet consolidate` です。
 記録のある proof で支払えるコマンドは停止しません。
+
+新規の ecash 送金とミント経由の支払いで使える入力プルーフは最大 128 個です。
+カストディ記録の推定サイズも 64 KiB 以内である必要があります。
+`wallet-operation-too-large` の場合、ウォレットは何も送信していません。
+金額を減らしてください。金額が固定なら、先にプルーフをまとめてください。
+残高の一部を ecash で自分に送り、同じウォレットで受け取ってください。
 
 ## ポジションを分割・統合する
 
@@ -222,6 +280,31 @@ daemon は、使える各 proof のカストディ記録を保持します。
 その後、daemon はミントで各入力の状態を読みます。
 すべての入力が未使用であれば、daemon は資金を解放し、その資金をもう一度使えます。
 それ以外の場合、資金は予約されたままです。
+
+結果が未確定のマーケットには `bitcaster-cli wallet consolidate <market-id> --strategy <strategy>` を使います。
+マーケット ID の代わりに `--all` を指定すると、ウォレット残高にある各マーケット ID を確認します。
+`--dry-run --all` では、CLI は条件ごとに 1 件の計画を表示します。
+
+- `merge` は、1 つを除くすべてのアウトカムの単独ポジションを、同額ずつ 1 つの集合にまとめます。
+  入力手数料は通常の資金で支払います。
+- `sweep` は、それぞれ 1 つのアウトカムを除く集合を 2 つ以上使います。
+  すべての結果に共通する金額から手数料を引き、通常の資金として返します。残りはポジションとして保持します。
+- `reclaim` は既定の方法です。マーケットのすべてのポジションを使い、共通する金額から手数料を引いた分を回収します。
+  通常の資金は使いません。
+
+CLI はマーケット ID ごとに JSON 応答を 1 件出力します。`ok` を確認してください。拒否時の応答には `code` と `error` があります。
+終了コードが 0 でも、各応答を確認してください。
+`ctf-consolidation-no-gain` では、`"ok": false` でも終了コードが 0 になることがあります。
+`--all` の場合は `market-not-pending` も同様です。
+条件に合う入力がない場合、`result.status` は `skipped` です。`result.reason` を確認してください。
+
+daemon が稼働中に `bitcaster-cli --dry-run wallet consolidate <market-id>` を使います。
+daemon はミントの情報を読みます。資金を予約せず、変換要求も送りません。
+変換計画の `result.inputAmountsMsat` と `result.outputAmountsMsat` は、集合ごとの金額を示します。
+`*` は通常の資金です。`result.convertFeeMsat` は手数料を示します。
+`result.collateralReturnedMsat` は戻ってくる通常の資金の額を示します。
+`result.firstPageOnly` が `true` の場合、金額は最初の変換の分だけです。
+後続の変換に失敗しても `ok` は `true` のままです。完了した変換は `result` で、失敗の内容は `error` で確認してください。
 
 `wallet consolidate-proofs` はなくなりました。
 `order fee-preview` と `order submit` の `--consolidate-proofs` オプションは別の機能です。

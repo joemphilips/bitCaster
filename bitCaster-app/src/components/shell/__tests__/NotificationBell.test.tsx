@@ -9,6 +9,7 @@ import { formatClockTime } from "@/lib/format";
 import i18n from "@/i18n";
 import en from "@/i18n/locales/en.json";
 import ja from "@/i18n/locales/ja.json";
+import release9Notifications from "./fixtures/release9-notifications.json";
 
 // The journal read is browser storage I/O; the panel tests read a real journal.
 const mocks = vi.hoisted(() => ({
@@ -87,6 +88,18 @@ describe("NotificationBell market_closed", () => {
     expect(navigated).toBe(`/markets/${COND}`);
   });
 
+  it("reads a stored release 9 notice from browser storage and opens its market", async () => {
+    // ADR-059 decision 5: the app adds no new market_closed notice, but it keeps showing the stored ones.
+    localStorage.setItem("bitcaster-notifications", JSON.stringify(release9Notifications));
+    await useNotificationsStore.persist.rehydrate();
+    let navigated: string | null = null;
+
+    openBell((href) => (navigated = href));
+    fireEvent.click(screen.getByText("Market closed: Will it snow in Tokyo on Christmas?"));
+
+    expect(navigated).toBe(`/markets/${"c".repeat(64)}`);
+  });
+
   it("opens an old bare-ID entry on the market page without showing the raw ID", () => {
     useNotificationsStore.getState().add(persistedBareMarketClosed());
     let navigated: string | null = null;
@@ -152,6 +165,23 @@ describe("NotificationBell result icons", () => {
   });
 });
 
+describe("NotificationBell panel", () => {
+  it.each(["desktop", "mobile"] as const)(
+    "closes the %s panel with Escape and returns focus to the bell",
+    (variant) => {
+      render(<NotificationBell variant={variant} />);
+      const bell = screen.getByRole("button", { name: i18n.t("nav.notifications") });
+      fireEvent.click(bell);
+      expect(screen.getByText(en.notification.empty)).toBeInTheDocument();
+
+      fireEvent.keyDown(document, { key: "Escape" });
+
+      expect(screen.queryByText(en.notification.empty)).not.toBeInTheDocument();
+      expect(bell).toHaveFocus();
+    },
+  );
+});
+
 describe("NotificationBell language", () => {
   it("names the panel controls and the entry age in Japanese", async () => {
     await i18n.changeLanguage("ja");
@@ -188,19 +218,19 @@ describe("NotificationBell order failures", () => {
       "en",
       "OwnOutputReused",
       "pending",
-      [en.settlementProgress.OwnOutputReused, en.settlementProgress.fundsPending],
+      [en.settlementProgress.OwnOutputReused, "Refund pending less fees, after the order expires"],
     ],
     [
       "ja",
       "GroupOutputReused",
       "refunded",
-      [ja.settlementProgress.GroupOutputReused, ja.settlementProgress.fundsReturned],
+      [ja.settlementProgress.GroupOutputReused, ja.settlementProgress.refunded],
     ],
   ] as const)(
     "shows the recorded failure reason in the %s Failed notification, also after dismissal (%s, funds %s)",
     async (language, reason, funds, lines) => {
       await i18n.changeLanguage(language);
-      useNotificationsStore.getState().add(orderNotice("Matched", 1_000, 0));
+      useNotificationsStore.getState().add(orderNotice("Filled", 1_000, 0));
       useNotificationsStore
         .getState()
         .add({ ...orderNotice("Failed", 0, 1_000), id: "order-1-failed" });
@@ -216,7 +246,7 @@ describe("NotificationBell order failures", () => {
         useOrderFailureNotices
           .getState()
           .settleFunds({ [orderFailureNoticeKey("scope-1", "operation-1")]: funds });
-      useOrderFailureNotices.getState().dismiss("scope-1", "operation-1");
+      useOrderFailureNotices.getState().dismiss("scope-1", ["operation-1"]);
 
       openBell();
 
@@ -226,8 +256,8 @@ describe("NotificationBell order failures", () => {
       expect(failed).toBeDefined();
       // Only the Failed entry of the order carries the reason.
       for (const line of lines) {
-        expect(within(failed!).getByText(line)).toBeVisible();
-        expect(screen.getAllByText(line)).toHaveLength(1);
+        expect(failed).toHaveTextContent(line);
+        expect(entries.filter((entry) => entry.textContent?.includes(line))).toHaveLength(1);
       }
     },
   );
@@ -252,7 +282,7 @@ describe("NotificationBell order failures", () => {
 
     const entry = screen.getByRole("listitem");
     expect(entry).toHaveTextContent(`Trade failed on “${TITLE}”`);
-    expect(entry).not.toHaveTextContent(/Your funds|were returned/);
+    expect(entry).not.toHaveTextContent(/Refund pending|Refunded/);
   });
 
   describe("an engine-cancelled FOK", () => {
@@ -271,7 +301,7 @@ describe("NotificationBell order failures", () => {
       unlockAtMs,
       retry,
     };
-    const lockedSats = en.settlementProgress.fundsLockedSats
+    const lockedSats = "Refund pending {{amount}} less fees, after {{time}}"
       .replace("{{amount}}", "1.025 sats")
       .replace("{{time}}", formatClockTime(unlockAtMs, Date.now(), "en"));
     const retryName = en.settlementProgress.retryTrade.replace("{{market}}", TITLE);
@@ -297,7 +327,7 @@ describe("NotificationBell order failures", () => {
       const entry = screen.getByRole("listitem");
       expect(entry).toHaveTextContent(`Trade failed on “${TITLE}”`);
       expect(within(entry).getByText(en.settlementProgress.FokCancelled)).toBeVisible();
-      expect(within(entry).getByText(lockedSats)).toBeVisible();
+      expect(entry).toHaveTextContent(lockedSats);
       expect(within(entry).getByRole("button", { name: retryName })).toBeVisible();
     });
 
@@ -333,7 +363,7 @@ describe("NotificationBell order failures", () => {
         openBell();
 
         const entry = screen.getByRole("listitem");
-        expect(within(entry).getByText(lockedSats)).toBeVisible();
+        expect(entry).toHaveTextContent(lockedSats);
         expect(within(entry).getByRole("button", { name: retryName })).toBeVisible();
       },
     );
@@ -354,7 +384,7 @@ describe("NotificationBell order failures", () => {
 
       const entry = screen.getByRole("listitem");
       expect(within(entry).getByText(en.settlementProgress.OwnOutputReused)).toBeVisible();
-      expect(within(entry).getByText(lockedSats)).toBeVisible();
+      expect(entry).toHaveTextContent(lockedSats);
       expect(within(entry).queryByRole("button", { name: retryName })).toBeNull();
     });
 
@@ -366,7 +396,7 @@ describe("NotificationBell order failures", () => {
       openBell();
 
       const entry = screen.getByRole("listitem");
-      expect(within(entry).getByText(en.settlementProgress.fundsReturned)).toBeVisible();
+      expect(within(entry).getByText(en.settlementProgress.refunded)).toBeVisible();
       expect(within(entry).queryByRole("button", { name: retryName })).toBeNull();
     });
   });
@@ -434,44 +464,30 @@ function orderNotice(
 describe("NotificationBell order notices", () => {
   it("counts shares, not sats, and names the market", () => {
     useNotificationsStore.getState().add(orderNotice("accepted", 0, 1_000_000));
-    useNotificationsStore.getState().add(orderNotice("Matched", 1_000_000, 0));
-    useNotificationsStore.getState().add(orderNotice("partially_filled", 400_000, 600_000));
-    useNotificationsStore.getState().add(orderNotice("Filled", 1_000, 0));
+    useNotificationsStore.getState().add(orderNotice("Filled", 1_000_000, 0));
 
     openBell();
 
     expect(screen.getByText(`Order accepted on “${TITLE}”`)).toBeInTheDocument();
-    expect(
-      screen.getByText(`Order matched: 1,000 shares reserved on “${TITLE}”`),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(`Partial fill: 400 shares filled on “${TITLE}”, 600 shares remaining`),
-    ).toBeInTheDocument();
-    expect(screen.getByText(`Order filled: 1 share on “${TITLE}”`)).toBeInTheDocument();
+    expect(screen.getByText(`Order completed: 1,000 shares on “${TITLE}”`)).toBeInTheDocument();
     expect(screen.queryByText(/sats|on Yes/)).not.toBeInTheDocument();
   });
 
   it("shows the Japanese order text with the market title and share count", async () => {
     await i18n.changeLanguage("ja");
-    useNotificationsStore.getState().add(orderNotice("Matched", 1_000_000, 0));
-    useNotificationsStore.getState().add(orderNotice("partially_filled", 400_000, 600_000));
+    useNotificationsStore.getState().add(orderNotice("Filled", 1_000_000, 0));
     useNotificationsStore.getState().add(orderNotice("cancelled", 0, 1_000));
 
     openBell();
 
-    expect(
-      screen.getByText(`注文がマッチしました: 「${TITLE}」で 1,000 枚を予約済み`),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(`一部約定: 「${TITLE}」で 400 枚が約定、残り 600 枚`),
-    ).toBeInTheDocument();
+    expect(screen.getByText(`「${TITLE}」の注文が完了しました: 1,000 枚`)).toBeInTheDocument();
     expect(screen.getByText(`「${TITLE}」の取引が失敗しました`)).toBeInTheDocument();
   });
 
   // ADR-049: entries persisted before release 4 have no title and no denominator.
   it.each([
-    ["en", "Order filled: 250 shares on “Yes”"],
-    ["ja", "注文が約定しました: 「Yes」で 250 枚"],
+    ["en", "Order completed: 250 shares on “Yes”"],
+    ["ja", "「Yes」の注文が完了しました: 250 枚"],
   ])("reads an order entry stored before titles were kept in %s", async (language, text) => {
     await i18n.changeLanguage(language);
     useNotificationsStore.getState().add({

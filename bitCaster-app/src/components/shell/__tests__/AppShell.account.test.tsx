@@ -14,8 +14,8 @@ afterEach(async () => {
 });
 
 const LABELS = {
-  en: { login: "Log in", logout: "Log out", user: "User" },
-  ja: { login: "ログイン", logout: "ログアウト", user: "ユーザー" },
+  en: { login: "Log in", logout: "Log out", user: "User", docs: "Docs" },
+  ja: { login: "ログイン", logout: "ログアウト", user: "ユーザー", docs: "ドキュメント" },
 } as const;
 
 type Layout = "desktop" | "mobile";
@@ -85,5 +85,20 @@ describe.each([
     expect(onLogin).not.toHaveBeenCalled();
     expect(onNavigate).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: labels.logout })).not.toBeInTheDocument();
+  });
+
+  it("opens the docs in a new tab and closes the menu", async () => {
+    await i18n.changeLanguage(language);
+    const { onNavigate } = renderShell(true);
+    openMenu(layout, language);
+
+    const docs = screen.getByRole("link", { name: labels.docs });
+    expect(docs).toHaveAttribute("href", "https://bitcasterdoc.com/");
+    expect(docs).toHaveAttribute("target", "_blank");
+    expect(docs.getAttribute("rel")?.split(" ").sort()).toEqual(["noopener", "noreferrer"]);
+    fireEvent.click(docs);
+
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(screen.queryByRole("link", { name: labels.docs })).not.toBeInTheDocument();
   });
 });

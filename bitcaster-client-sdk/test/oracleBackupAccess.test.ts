@@ -233,6 +233,28 @@ test('unrelated authenticated NIP-78 records do not prevent automatic oracle rec
   assert.equal(f.validations() - before, 1)
 })
 
+test('discovery skips a future record kind beside a backup in the same timestamp bucket', async () => {
+  const f = fixture()
+  const backup = await f.event(20)
+  const future = finalizeEvent(
+    { kind: 30078, created_at: 20, tags: [['d', 'bitcaster:future-record']], content: 'opaque' },
+    oracleTestKey,
+  )
+  const before = f.validations()
+  const page = await listOracleBackups({
+    ...input(f),
+    queryRelay: async () => ({ events: [future, backup], complete: true }),
+  })
+
+  assert.deepEqual(
+    page.descriptors.map((entry) => entry.backupEventId),
+    [backup.id],
+  )
+  assert.deepEqual(page.partialReasons, ['relay-dependent-history'])
+  assert.equal(page.cursor?.until, 19)
+  assert.equal(f.validations() - before, 1)
+})
+
 test('unrelated-only NIP-78 page advances to older oracle history without authority validation', async () => {
   const f = fixture()
   const unrelated = finalizeEvent(

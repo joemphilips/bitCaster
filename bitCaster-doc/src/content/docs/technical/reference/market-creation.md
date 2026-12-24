@@ -9,9 +9,9 @@ sidebar:
 ## Oracle key and outcome names
 
 The oracle signs with a Nostr private key (nsec) that the browser keeps.
-Without one, the wizard asks you to register your nsec or create a new key.
+Without one, use the account dialog to log in or create an account.
 If you logged in with a NIP-07 extension, the wizard shows only
-**Register nsec directly**. It opens the login dialog. Enter the nsec of the
+**Register nsec directly**. It opens the account dialog. Enter the nsec of the
 identity that your extension uses.
 
 Before registration payment, the browser checks the complete private oracle
@@ -25,7 +25,7 @@ outcome-entry step. For a categorical market, enter the outcome names.
 Use 1–191 ASCII letters or digits per name, with no spaces or symbols.
 Each name must differ from the others in more
 than letter case: "Red" and "red" are the same outcome.
-If a payment needs a wallet, choose Create wallet or Restore wallet.
+If you have only a key, choose **Restore Wallet** or **Create New Wallet**.
 Setup and cancellation preserve your draft. Setup does not submit the market
 or pay its fee. Continue only after you review the next action.
 
@@ -37,7 +37,7 @@ value with a leading `#`. Omit it for automatic assignment. See the
 
 New markets accept titles up to **100 characters / 400 UTF-8 bytes** and
 descriptions up to **1,024 characters / 1,024 UTF-8 bytes**. Both limits apply.
-The form shows the current character and byte counts while you type.
+The form shows one counter for the limit you are closer to reaching.
 If a field exceeds its limit, the form keeps your text, explains the limit,
 and disables the next action until you shorten it. Titles are not silently truncated.
 
@@ -45,9 +45,21 @@ Characters are counted as Unicode code points. Japanese and Chinese text usually
 uses three UTF-8 bytes per character; many emoji use four. An emoji made from
 multiple code points can count as more than one character.
 
-The title, description, and categories also share a **4,096-byte** limit on
+Tags are free text. New markets accept up to five distinct tags after normalization.
+The form suggests `politics`, `sports`, `crypto`, `tech`, `entertainment`, `science` and `finance` by default.
+It matches prefixes of these IDs and their Japanese aliases. For example, `FIna` and `金融` both suggest `finance`.
+Other matching tags from listed open and closed markets follow with their counts.
+The form omits selected tags and duplicates. If the lookup fails, the defaults stay available.
+Use the arrow keys to highlight a suggestion. Enter adds the highlighted ID or, if none is highlighted, the typed text.
+Escape closes the list. Next adds any valid text left in the field.
+Each tag must contain 1 to 32 Unicode code points. See the [tag rules](../../protocol/market-catalogue/#market-tags).
+The progress view shows completed, current and remaining steps.
+The steps are preparation and signing, the fee, announcement publication, mint registration and engine registration.
+When you resume creation, the view shows the current step.
+
+The title, description, and tags also share a **4,096-byte** limit on
 their serialized mint metadata. JSON escaping contributes to this size.
-If the combined data is too large, shorten the text or remove categories.
+If the combined data is too large, shorten the text or remove tags.
 These checks run before fee confirmation, signing, and registration.
 The client also checks that the eventual complete resolution record, including
 its explanation and configured destinations, will fit within the backup limit
@@ -155,7 +167,7 @@ oracle records. It also retries when relay settings change or connectivity
 returns. Discovery uses bounded pages. Recovery never selects or publishes
 an outcome automatically.
 
-Open Creator to see restored oracle records in the normal market list.
+Open **Manage markets** to see restored oracle records in the normal market list.
 Use the row's Close market action to choose an outcome. Confirm the choice
 before publication. A saved outcome is delivered automatically.
 See [Resolution](/technical/reference/resolution/).
@@ -172,7 +184,7 @@ the matching local Nostr key.
 Discovery depends on relay retention. A page or an empty result does not
 prove that all backups were found. Configure another relay for automatic recovery,
 or use the CLI commands below with the exact backup event ID and source relay URL.
-Manual discovery and exact restore are CLI operations. Creator has no manual
+Manual discovery and exact restore are CLI operations. **Manage markets** has no manual
 recovery panel. CLI exact restore also works without configured discovery relays.
 
 The market row shows incomplete restoration. It shows backup delivery only when you must act, as described above.

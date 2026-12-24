@@ -103,7 +103,7 @@ describe("buildTradeTicket", () => {
       buildTradeTicket({
         market,
         selection: { side: "yes" },
-        amountSats: 500,
+        amountSubunits: 500,
         side: "Buy",
         orderType: "limit",
         limitPrice: 500,
@@ -264,11 +264,11 @@ describe("buildTradeTicket", () => {
 
   it("sends protocol face amountSubunits, not the derived display cost", () => {
     const displayShares = 10;
-    const faceAmountSats = displaySharesToFaceSubunits(displayShares, "sat", 1_000);
+    const faceAmountMsat = displaySharesToFaceSubunits(displayShares, "sat", 1_000);
     const ticket = buildTradeTicket({
       market,
       selection: { side: "yes" },
-      amountSats: faceAmountSats,
+      amountSubunits: faceAmountMsat,
       side: "Buy",
       orderType: "limit",
       limitPrice: 400,
@@ -284,7 +284,7 @@ describe("buildTradeTicket", () => {
       divisibility: 1_000,
     });
 
-    expect(ticket.request.amountSubunits).toBe(faceAmountSats);
+    expect(ticket.request.amountSubunits).toBe(faceAmountMsat);
     // The cost preview is strictly smaller here (price 400 < 1000) and is the
     // thing we must NOT put on the wire.
     expect(preview.totalCost).not.toBe(ticket.request.amountSubunits);
@@ -299,7 +299,7 @@ describe("buildTradeTicket", () => {
     const ticket = buildTradeTicket({
       market: { ...market, divisibility },
       selection: { side: "yes" },
-      amountSats: displaySharesToFaceSubunits(displayShares, "sat", divisibility),
+      amountSubunits: displaySharesToFaceSubunits(displayShares, "sat", divisibility),
       side: "Buy",
       orderType: "limit",
       limitPrice: 300,
@@ -315,7 +315,7 @@ describe("buildTradeTicket", () => {
     const ticket = buildTradeTicket({
       market,
       selection: { side: "yes" },
-      amountSats: shares,
+      amountSubunits: shares,
       side: "Buy",
       orderType: "market",
       limitPrice: 500,

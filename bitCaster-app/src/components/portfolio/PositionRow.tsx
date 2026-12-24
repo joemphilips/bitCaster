@@ -1,4 +1,5 @@
-import { useEffect, useRef, type KeyboardEvent } from "react";
+import { outcomeDisplayName } from "@/lib/outcomeTerms";
+import { useEffect, useRef } from "react";
 import { Loader2, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { Position } from "@/types/portfolio";
@@ -32,12 +33,12 @@ const activeSideColors: Record<Position["side"], string> = {
 
 function fallbackPositionLabel(position: Position, sideLabel: string): string {
   const explicit = position.outcomeLabel?.trim();
-  if (explicit) return explicit;
+  if (explicit) return outcomeDisplayName(explicit);
   const outcomeId = position.outcomeId?.trim();
   if (outcomeId) {
     return outcomeId
       .split("|")
-      .map((part) => part.trim())
+      .map((part) => outcomeDisplayName(part.trim()))
       .filter(Boolean)
       .join(" or ");
   }
@@ -97,12 +98,16 @@ export function PositionRow({
     ? t("portfolio.discardLostPositionUntitled")
     : t("portfolio.discardLostPosition", { title: position.marketTitle });
   const handleView = () => onView?.(position.id);
-  const handleViewKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.target !== event.currentTarget) return;
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    handleView();
-  };
+  const titleClassName =
+    "block text-left text-sm font-medium text-slate-900 dark:text-white break-words sm:truncate";
+  const title = marketLoading ? (
+    <>
+      <span aria-hidden="true" className={`my-0.5 w-48 ${PLACEHOLDER_CLASSES}`} />
+      <span className="sr-only">{t("common.loading")}</span>
+    </>
+  ) : (
+    position.marketTitle
+  );
 
   const handleDiscard = (event: { stopPropagation: () => void }) => {
     event.stopPropagation();
@@ -110,14 +115,15 @@ export function PositionRow({
   };
 
   return (
+    // The row is no control: it holds the action buttons. A click on the row
+    // opens the position, as its title button does for the keyboard. A
+    // Portfolio link focuses the row of its anchor, outside the tab order.
     <div
       id={anchorId}
-      role={onView ? "button" : undefined}
-      tabIndex={onView ? 0 : undefined}
+      tabIndex={anchorId === undefined ? undefined : -1}
       onClick={handleView}
-      onKeyDown={onView ? handleViewKeyDown : undefined}
       aria-busy={action !== undefined || marketLoading}
-      className="w-full flex flex-col gap-3 p-3 rounded-lg transition-colors text-left sm:flex-row sm:items-center hover:bg-slate-50 dark:hover:bg-slate-700/50 focus:outline-none focus:ring-2 focus:ring-blue-500"
+      className={`w-full flex flex-col gap-3 p-3 rounded-lg transition-colors text-left sm:flex-row sm:items-center hover:bg-slate-50 dark:hover:bg-slate-700/50 focus:outline-none focus:ring-2 focus:ring-blue-500 ${onView ? "cursor-pointer" : ""}`}
     >
       <div className="flex min-w-0 items-start gap-3 sm:contents">
         {/* Market Image */}
@@ -134,16 +140,17 @@ export function PositionRow({
 
         {/* Market Info */}
         <div className="flex-1 min-w-0">
-          <p className="text-sm font-medium text-slate-900 dark:text-white break-words sm:truncate">
-            {marketLoading ? (
-              <>
-                <span aria-hidden="true" className={`my-0.5 w-48 ${PLACEHOLDER_CLASSES}`} />
-                <span className="sr-only">{t("common.loading")}</span>
-              </>
-            ) : (
-              position.marketTitle
-            )}
-          </p>
+          {onView ? (
+            // The click goes up to the row, which opens the position.
+            <button
+              type="button"
+              className={`${titleClassName} w-fit max-w-full cursor-pointer rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500`}
+            >
+              {title}
+            </button>
+          ) : (
+            <p className={titleClassName}>{title}</p>
+          )}
           <div className="flex flex-wrap items-center gap-2 mt-0.5">
             {isWinner ? (
               <span className="text-xs font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
@@ -233,7 +240,7 @@ export function PositionRow({
             </div>
           ) : (
             <div className="text-sm font-mono font-medium text-slate-900 dark:text-white">
-              <InlineAmount amountSubunits={position.currentValueSats} baseAsset={baseAsset} />
+              <InlineAmount amountSubunits={position.currentValueMsat} baseAsset={baseAsset} />
             </div>
           )}
         </div>

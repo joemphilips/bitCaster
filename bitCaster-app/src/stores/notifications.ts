@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { MarketBaseAsset } from "@bitcaster/client-sdk/marketUnits";
+import { assertNever } from "@/lib/enumDiscipline";
 import type { ProductMarketDivisibility } from "@/types/market";
 
 /**
@@ -12,29 +13,60 @@ import type { ProductMarketDivisibility } from "@/types/market";
 const MAX_NOTIFICATIONS = 100;
 
 /**
- * Mirrors the engine's terminal / partial order statuses so the bell can
- * render without translating between a separate vocabulary. `resting` never
- * produces a notification, so it's excluded here.
+ * Mirrors the engine's final order statuses so the bell can render without
+ * translating between a separate vocabulary. The other statuses never produce
+ * a notification.
  *
+ * `deposit_received` reports each increase in the cumulative issued amount
+ * of one on-chain deposit quote. It belongs to the wallet.
  * `market_closed` is not an order status. It is a market-lifecycle event the
  * client detects for the user's bookmarked ("liked") markets (P22 Link G).
  * `position_won` and `position_lost` report the verified result of a market in
  * which a wallet holds outcome tokens, once for each wallet and condition.
- * These kinds carry no order fields.
+ * `market_resolved` and `market_created` come from the catch-up read of the
+ * account (ADR-059 decision 7): a bookmarked market resolved, or a followed
+ * user created a market. These kinds carry no order fields.
  */
 export type NotificationKind =
   | "accepted"
-  | "Matched"
   | "Filled"
-  | "partially_filled"
   | "cancelled"
   | "expired"
   | "evicted_capacity"
   | "rejected_capacity"
   | "Failed"
   | "market_closed"
+  | "deposit_received"
   | "position_won"
-  | "position_lost";
+  | "position_lost"
+  | "market_resolved"
+  | "market_created";
+
+/**
+ * The notices of the logged-in account, not of the wallet. Logout clears them
+ * (ADR-059 decision 4). A `market_closed` notice came from a bookmark.
+ */
+export function isAccountNotification(kind: NotificationKind): boolean {
+  switch (kind) {
+    case "market_closed":
+    case "market_resolved":
+    case "market_created":
+      return true;
+    case "accepted":
+    case "Filled":
+    case "cancelled":
+    case "expired":
+    case "evicted_capacity":
+    case "rejected_capacity":
+    case "Failed":
+    case "deposit_received":
+    case "position_won":
+    case "position_lost":
+      return false;
+    default:
+      return assertNever(kind);
+  }
+}
 
 export interface Notification {
   /**
@@ -43,8 +75,10 @@ export interface Notification {
    * duplicate bell entries. Format:
    *
    *   filled / cancelled / failed → `{orderId}-{status}` (terminal, one per order)
-   *   matched / partially_filled → `{orderId}-{status}-{remainingAmountSubunits}`
+   *   deposit_received → `deposit:{quoteRecordId}:{amountIssued}`
    *   market_closed      → `{conditionId}-market_closed` (one per liked market)
+   *   market_resolved / market_created → the engine notice identity
+   *     `{conditionId}-resolved` or `{conditionId}-created`
    *   position_won / position_lost → `{conditionId}-position_result-{walletScopeId}`
    *     (one per wallet and condition)
    */
@@ -57,7 +91,7 @@ export interface Notification {
   orderId: string;
   /**
    * `{conditionId}-{outcomeName}` for order and position kinds. The bare
-   * condition ID for `market_closed`.
+   * condition ID for the market kinds.
    */
   marketId: string;
   /** Absolute market subunits filled at the moment this notification was generated. */
@@ -86,18 +120,44 @@ export interface Notification {
    */
   marketTitle?: string;
 
-  // ── market_closed, position_won and position_lost ────────────────────────
-  /** Condition the closed market belongs to. */
+  // ── market and position kinds ────────────────────────────────────────────
+  /** Condition the market belongs to. */
   conditionId?: string;
+  /** The shown name of the creator (ADR-057) of a market_created entry. Absent when the name was unknown. */
+  creatorName?: string;
   /** Unix ms the market was observed closed. */
   closedAt?: number;
 }
 
+/** Kinds that earlier versions stored and the bell does not show. */
+const RETIRED_KINDS: ReadonlySet<string> = new Set(["Matched", "partially_filled"]);
+
 interface NotificationState {
   items: Notification[];
+  /**
+   * The account and the notice identities of its last catch-up read. A notice
+   * that the bell showed once does not come back after "Clear all".
+   */
+  accountNotices: { subject: string; ids: string[] } | null;
   add: (n: Notification) => void;
+  /** Adds the notices of a catch-up read that the bell did not show before, by time. */
+  addAccountNotices: (subject: string, notices: Notification[]) => void;
+  /** Removes the account notices and their record. Wallet notices stay. */
+  clearAccountNotices: () => void;
   markAllRead: () => void;
   clear: () => void;
+}
+
+/** The identities of a catch-up read that the bell did not show before. */
+export function newAccountNoticeIds(
+  state: Pick<NotificationState, "items" | "accountNotices">,
+  subject: string,
+  ids: readonly string[],
+): string[] {
+  const shown = new Set(state.items.map((n) => n.id));
+  if (state.accountNotices?.subject === subject)
+    for (const id of state.accountNotices.ids) shown.add(id);
+  return ids.filter((id) => !shown.has(id));
 }
 
 /**
@@ -111,6 +171,7 @@ export const useNotificationsStore = create<NotificationState>()(
   persist(
     (set) => ({
       items: [],
+      accountNotices: null,
       add: (n) => {
         set((s) => {
           if (s.items.some((x) => x.id === n.id)) return s;
@@ -119,6 +180,22 @@ export const useNotificationsStore = create<NotificationState>()(
           return { items: next };
         });
       },
+      addAccountNotices: (subject, notices) => {
+        set((s) => {
+          const ids = notices.map((n) => n.id);
+          const added = new Set(newAccountNoticeIds(s, subject, ids));
+          // A catch-up notice can be older than a wallet notice, so the oldest falls off first.
+          const items = [...notices.filter((n) => added.has(n.id)), ...s.items]
+            .sort((a, b) => b.occurredAt - a.occurredAt)
+            .slice(0, MAX_NOTIFICATIONS);
+          return { items, accountNotices: { subject, ids } };
+        });
+      },
+      clearAccountNotices: () =>
+        set((s) => ({
+          items: s.items.filter((n) => !isAccountNotification(n.kind)),
+          accountNotices: null,
+        })),
       markAllRead: () => {
         set((s) => {
           if (s.items.every((n) => n.read)) return s;
@@ -127,6 +204,24 @@ export const useNotificationsStore = create<NotificationState>()(
       },
       clear: () => set({ items: [] }),
     }),
-    { name: "bitcaster-notifications" },
+    {
+      name: "bitcaster-notifications",
+      // Rehydration after removal must also discard the old in-memory notices.
+      merge: (stored, current) => {
+        const saved = stored as Partial<NotificationState> | undefined;
+        return {
+          ...current,
+          accountNotices: saved?.accountNotices ?? null,
+          items: (saved?.items ?? []).filter((n) => !RETIRED_KINDS.has(n.kind)),
+        };
+      },
+    },
   ),
 );
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== null && event.key !== useNotificationsStore.persist.getOptions().name) return;
+    void useNotificationsStore.persist.rehydrate();
+  });
+}

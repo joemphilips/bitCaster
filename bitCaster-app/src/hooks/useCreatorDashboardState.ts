@@ -9,6 +9,7 @@ import {
 import { resolveCreatorPubkey } from "@/lib/identityOps";
 import { useCreatorMarketsStore, type StoredCreatorMarket } from "@/stores/creatorMarkets";
 import { useSettingsStore } from "@/stores/settings";
+import { useWalletStore } from "@/stores/wallet";
 import { assertNever } from "@/lib/enumDiscipline";
 import type {
   CreatedMarket,
@@ -126,9 +127,6 @@ function emptyStats(): DashboardStats {
     resolvedMarketsCount: 0,
     refundedMarketsCount: 0,
     totalVolumeSubunits: 0,
-    totalFeesEarnedSats: 0,
-    totalFeesClaimedSats: 0,
-    totalFeesUnclaimedSats: 0,
   };
 }
 
@@ -170,21 +168,14 @@ function mergeEngineSnapshot(
  * engine state and volume. It does not fetch without a creator identity.
  */
 export function useCreatorDashboardState(): UseCreatorDashboardStateResult {
-  const nostrSignerMode = useSettingsStore((s) => s.nostrSignerMode);
-  const nsecSecret = useSettingsStore((s) => s.nsecSecret);
-  const nostrProfilePubkey = useSettingsStore((s) => s.nostrProfile?.pubkey ?? null);
+  const signerPubkey = useSettingsStore(resolveCreatorPubkey);
+  const disconnectedExtension = useSettingsStore(
+    (s) => s.nostrSignerMode === "nip07" && s.signerConnectionStatus !== "connected",
+  );
+  const pairedPubkey = useWalletStore((s) => s.pairedPubkey);
+  const pubkey = disconnectedExtension ? pairedPubkey : signerPubkey;
   const storedMarkets = useCreatorMarketsStore((s) => s.markets);
   const importedOracles = useCreatorMarketsStore((s) => s.importedOracles);
-
-  const pubkey = useMemo(
-    () =>
-      resolveCreatorPubkey({
-        nostrSignerMode,
-        nsecSecret,
-        nostrProfilePubkey,
-      }),
-    [nostrSignerMode, nsecSecret, nostrProfilePubkey],
-  );
 
   const [backend, setBackend] = useState<CreatorEngineSnapshot>({
     pubkey: null,
@@ -338,7 +329,6 @@ export function useCreatorDashboardState(): UseCreatorDashboardStateResult {
           assertNever(market.status);
       }
       base.totalVolumeSubunits += market.volume;
-      base.totalFeesEarnedSats += market.creatorFeesEarned;
     }
     return base;
   }, [paidMarkets]);

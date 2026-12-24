@@ -16,6 +16,7 @@ import type {
   ParticipationScoreOrderCost,
 } from "@/types/market-detail";
 import type { UseFokOrderCapacityPreviewResult } from "@/hooks/useFokOrderCapacityPreview";
+import { discoveryLimitPrice, fokMinimumHintShares } from "@bitcaster/client-sdk/fokOrderPreview";
 import { useTranslation } from "react-i18next";
 import {
   conditionalShareWinningPayoutSubunits,
@@ -31,6 +32,7 @@ import {
   summarizeCtfRangeOrderFees,
   regularCtfRangeOrderFeeTotal,
 } from "@bitcaster/client-sdk/ctfRangeOrderFeeComposition";
+import { OUTCOME_TERM } from "@/lib/outcomeTerms";
 import { TRADE_COMMENT_MAX_LENGTH } from "@bitcaster/client-sdk/tradeComment";
 import { DepositStep } from "@/components/market-creation/DepositStep";
 import { OutcomeLabel } from "@/components/shared/OutcomeLabel";
@@ -102,6 +104,7 @@ interface TradingPanelProps {
   tradeTab?: TradeTab;
   onTradeTabChange?: (tab: TradeTab) => void;
   walletReady?: boolean;
+  signerConnecting?: boolean;
   onWalletRequired?: (comment?: string) => void;
   onTopUpRequired?: (comment?: string) => void;
   onFundingCredited?: () => void;
@@ -307,7 +310,7 @@ function YesNoOutcomes({
     <div className="grid grid-cols-2 gap-3">
       <button
         data-testid="trade-outcome-yes"
-        aria-label={isSell ? t("trade.sellYes") : t("common.yes")}
+        aria-label={isSell ? t("trade.sellSide", { side: OUTCOME_TERM.yes }) : OUTCOME_TERM.yes}
         aria-describedby={isSell ? "trade-outcome-yes-availability" : undefined}
         disabled={disabled || (isSell && yesAvailability.status !== "available")}
         onClick={() => onTradeSelect?.({ side: "yes" })}
@@ -318,7 +321,7 @@ function YesNoOutcomes({
         }`}
       >
         <div className="text-xs font-medium text-emerald-600 dark:text-emerald-400 uppercase tracking-wider mb-1">
-          {isSell ? t("trade.sellYes") : t("common.yes")}
+          {isSell ? t("trade.sellSide", { side: OUTCOME_TERM.yes }) : OUTCOME_TERM.yes}
         </div>
         <div className="text-2xl font-bold text-slate-900 dark:text-white">
           {formatNullablePrice(
@@ -342,7 +345,7 @@ function YesNoOutcomes({
 
       <button
         data-testid="trade-outcome-no"
-        aria-label={isSell ? t("trade.sellNo") : t("common.no")}
+        aria-label={isSell ? t("trade.sellSide", { side: OUTCOME_TERM.no }) : OUTCOME_TERM.no}
         aria-describedby={isSell ? "trade-outcome-no-availability" : undefined}
         disabled={disabled || (isSell && noAvailability.status !== "available")}
         onClick={() => onTradeSelect?.({ side: "no" })}
@@ -353,7 +356,7 @@ function YesNoOutcomes({
         }`}
       >
         <div className="text-xs font-medium text-red-600 dark:text-red-400 uppercase tracking-wider mb-1">
-          {isSell ? t("trade.sellNo") : t("common.no")}
+          {isSell ? t("trade.sellSide", { side: OUTCOME_TERM.no }) : OUTCOME_TERM.no}
         </div>
         <div className="text-2xl font-bold text-slate-900 dark:text-white">
           {formatNullablePrice(
@@ -448,7 +451,9 @@ function CategoricalOutcomes({
             <div className="grid grid-cols-2 gap-2">
               <button
                 data-testid={`buy-yes-${outcome.label}`}
-                aria-label={isSell ? t("trade.sellYes") : t("trade.buyYes")}
+                aria-label={
+                  isSell ? t("trade.sellSide", { side: OUTCOME_TERM.yes }) : OUTCOME_TERM.yes
+                }
                 aria-describedby={isSell ? `sell-holding-yes-${outcomeIndex}` : undefined}
                 disabled={disabled || (isSell && yesAvailability.status !== "available")}
                 onClick={() => onTradeSelect?.(yesSelection)}
@@ -458,7 +463,9 @@ function CategoricalOutcomes({
                     : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20"
                 }`}
               >
-                <span>{isSell ? t("trade.sellYes") : t("trade.buyYes")}</span>
+                <span>
+                  {isSell ? t("trade.sellSide", { side: OUTCOME_TERM.yes }) : OUTCOME_TERM.yes}
+                </span>
                 {isSell && (
                   <span
                     id={`sell-holding-yes-${outcomeIndex}`}
@@ -471,7 +478,9 @@ function CategoricalOutcomes({
               </button>
               <button
                 data-testid={`buy-no-${outcome.label}`}
-                aria-label={isSell ? t("trade.sellNo") : t("trade.buyNo")}
+                aria-label={
+                  isSell ? t("trade.sellSide", { side: OUTCOME_TERM.no }) : OUTCOME_TERM.no
+                }
                 aria-describedby={isSell ? `sell-holding-no-${outcomeIndex}` : undefined}
                 disabled={disabled || (isSell && noAvailability.status !== "available")}
                 onClick={() => onTradeSelect?.(noSelection)}
@@ -481,7 +490,9 @@ function CategoricalOutcomes({
                     : "bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/20"
                 }`}
               >
-                <span>{isSell ? t("trade.sellNo") : t("trade.buyNo")}</span>
+                <span>
+                  {isSell ? t("trade.sellSide", { side: OUTCOME_TERM.no }) : OUTCOME_TERM.no}
+                </span>
                 {isSell && (
                   <span
                     id={`sell-holding-no-${outcomeIndex}`}
@@ -554,12 +565,14 @@ function displayedSelectedTokenPrice(
 function TradeFeeBreakdown({
   feeFacts,
   divisibility,
+  firstTradeFee = 0n,
   testIdPrefix = "trade",
   open,
   onOpenChange,
 }: {
   feeFacts: TradeFeeFacts;
   divisibility: number;
+  firstTradeFee?: bigint;
   testIdPrefix?: string;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -567,26 +580,13 @@ function TradeFeeBreakdown({
   const { t } = useTranslation();
   const feeTotals = summarizeCtfRangeOrderFees(feeFacts);
   const conditionalLabel = t("trade.conditionalShares");
-  const stages = [
-    [
-      "settlement-input-fee",
-      "trade.settlementInputFee",
-      feeFacts.settlementInputFeeSubunits,
-      feeFacts.settlementAsset,
-    ],
-    [
-      "source-preparation-fee",
-      "trade.sourcePreparationFee",
-      feeFacts.sourcePreparationFeeSubunits,
-      feeFacts.sourcePreparationAsset,
-    ],
-    [
-      "consolidation-fee",
-      "trade.consolidationFee",
-      feeFacts.consolidationFeeSubunits,
-      feeFacts.consolidationAsset,
-    ],
-  ] as const;
+  const summary = feeTotals.map(({ asset, amountSubunits }) => ({
+    asset,
+    amountSubunits: asset.kind === "regular" ? amountSubunits + firstTradeFee : amountSubunits,
+  }));
+  if (firstTradeFee > 0n && !summary.some(({ asset }) => asset.kind === "regular")) {
+    summary.push({ asset: { kind: "regular", unit: "msat" }, amountSubunits: firstTradeFee });
+  }
   return (
     <details
       data-testid={`${testIdPrefix}-fee-breakdown`}
@@ -596,7 +596,7 @@ function TradeFeeBreakdown({
     >
       <summary data-testid={`${testIdPrefix}-fee-summary`} className="cursor-pointer break-words">
         {t("trade.fees")}:{" "}
-        {feeTotals.map((fee, index) => (
+        {summary.map((fee, index) => (
           <React.Fragment key={index}>
             {index > 0 && "; "}
             <span
@@ -611,17 +611,26 @@ function TradeFeeBreakdown({
           </React.Fragment>
         ))}
       </summary>
-      {stages.map(([testId, label, value, asset]) => (
-        <div key={testId} className="mt-2 flex justify-between gap-2 text-sm">
-          <span className="text-slate-500 dark:text-slate-400">{t(label)}</span>
+      {feeTotals.map(({ asset, amountSubunits }, index) => (
+        <div key={index} className="mt-2 flex justify-between gap-2 text-sm">
+          <span className="text-slate-500 dark:text-slate-400">{t("trade.mintFee")}</span>
           <span
-            data-testid={`${testIdPrefix}-${testId}`}
+            data-testid={`${testIdPrefix}-mint-fee${asset.kind === "regular" ? "" : `-${asset.outcomeCollection}`}`}
             className="min-w-0 break-words text-right text-slate-600 dark:text-slate-300"
           >
-            {formatFeeAmount(value, asset, divisibility, conditionalLabel)}
+            {formatFeeAmount(amountSubunits, asset, divisibility, conditionalLabel)}
           </span>
         </div>
       ))}
+      {firstTradeFee > 0n && (
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
+            {t("participationScore.name")}
+            <ParticipationScoreHelp testId="trade-first-trade-fee-help" />
+          </span>
+          <span data-testid="trade-first-trade-fee">{formatMsatSubunits(firstTradeFee)}</span>
+        </div>
+      )}
     </details>
   );
 }
@@ -685,6 +694,7 @@ function FokOrderPreviewSection({
 }) {
   const { t } = useTranslation();
   const [feesOpen, setFeesOpen] = useState(false);
+  const firstTradeFee = BigInt(participationScore?.purchaseScore ?? 0) * 1_000n;
   if (preview == null || preview.status === "idle") {
     const message = discoveryMessage(capacityPreview, isSell);
     return message === null ? null : (
@@ -747,29 +757,28 @@ function FokOrderPreviewSection({
             capacityResponse.priceDenominator ?? response.priceDenominator ?? divisibility,
         }
       : null;
-  // The capacity read of the same snapshot can fill more than this request, so
-  // a maker minimum refuses this smaller order.
-  const belowMinimum =
-    response.reason === "insufficient_liquidity" &&
-    response.previewRevision !== null &&
-    capacityResponse?.status === "ready" &&
-    capacityResponse.previewRevision === response.previewRevision &&
-    capacityResponse.maxFaceAmountSubunits !== null &&
-    deliveredFaceAmountSubunits < capacityResponse.maxFaceAmountSubunits;
   if (!response.fullFillAvailable) {
+    const hintShares = fokMinimumHintShares(
+      {
+        faceAmountSubunits: deliveredFaceAmountSubunits,
+        price: discoveryLimitPrice(isSell ? "Sell" : "Buy", divisibility),
+      },
+      response,
+      response.priceDenominator === divisibility ? capacityResponse : null,
+    );
     return (
       <div
         data-testid="fok-preview-nonfillable"
-        className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300"
+        className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300"
       >
         <p>
-          {belowMinimum
+          {hintShares !== null
             ? t("trade.previewReason.belowMinimum")
             : t(previewReasonKey(response.reason, isSell), {
                 defaultValue: t("trade.previewNotFillable"),
               })}
         </p>
-        {!belowMinimum && <p className="mt-2 text-xs">{t("trade.previewSnapshot")}</p>}
+        <p className="mt-2 text-xs">{t("trade.previewSnapshot")}</p>
         {priceLimitFacts !== null && (
           <div data-testid="fok-preview-price-limit-details" className="mt-2 space-y-1">
             <p data-testid="fok-preview-current-executable-price">
@@ -790,23 +799,21 @@ function FokOrderPreviewSection({
           </div>
         )}
         {!suppressFundingHint &&
-          !belowMinimum &&
+          hintShares === null &&
           response.reason === "insufficient_liquidity" &&
           response.subsidyMayHelp === true && (
             <p data-testid="fok-preview-subsidy" className="mt-2">
               {t("trade.previewSubsidyMayHelp")}
             </p>
           )}
-        {!belowMinimum && (
-          <button
-            type="button"
-            data-testid="fok-preview-response-retry"
-            className="mt-3 underline"
-            onClick={preview.refresh}
-          >
-            {t("trade.refreshQuote")}
-          </button>
-        )}
+        <button
+          type="button"
+          data-testid="fok-preview-response-retry"
+          className="mt-3 underline"
+          onClick={preview.refresh}
+        >
+          {t("trade.refreshQuote")}
+        </button>
       </div>
     );
   }
@@ -817,7 +824,7 @@ function FokOrderPreviewSection({
     previewDenominator,
     isComplement,
   );
-  const cashFees = feeFacts == null ? null : regularCtfRangeOrderFeeTotal(feeFacts);
+  const cashFees = feeFacts == null ? null : regularCtfRangeOrderFeeTotal(feeFacts) + firstTradeFee;
   const quotePayment = response.quotePaymentSubunits;
   const buyTotal =
     !isSell && quotePayment != null && cashFees != null ? BigInt(quotePayment) + cashFees : null;
@@ -852,18 +859,10 @@ function FokOrderPreviewSection({
             : formatPricePercentage(projectedSelectedTokenPrice, previewDenominator)}
         </span>
       </div>
-      <p className="text-xs text-slate-500 dark:text-slate-400">
-        {t("trade.newProbabilityEstimate")}
-      </p>
       {winningPayout != null && (
-        <div className="text-sm">
-          <div className="flex justify-between gap-2">
-            <span>{t("trade.payoutIfYouWin")}</span>
-            <span data-testid="trade-winning-payout">{formatMsatSubunits(winningPayout)}</span>
-          </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {t("trade.redemptionFeeNotice")}
-          </p>
+        <div className="flex justify-between gap-2 text-sm">
+          <span>{t("trade.payoutIfYouWin")}</span>
+          <span data-testid="trade-winning-payout">{formatMsatSubunits(winningPayout)}</span>
         </div>
       )}
       <div className="border-t border-slate-200 pt-2 dark:border-slate-700">
@@ -874,7 +873,7 @@ function FokOrderPreviewSection({
           <span
             data-testid="trade-quote-payment"
             data-quote-payment-subunits={response.quotePaymentSubunits ?? undefined}
-            className="shrink-0 whitespace-nowrap font-bold text-blue-600 dark:text-blue-400"
+            className={`shrink-0 whitespace-nowrap ${buyTotal != null ? "text-slate-900 dark:text-white" : "font-bold text-blue-600 dark:text-blue-400"}`}
           >
             {response.quotePaymentSubunits == null
               ? "—"
@@ -894,6 +893,7 @@ function FokOrderPreviewSection({
             <TradeFeeBreakdown
               feeFacts={feeFacts}
               divisibility={divisibility}
+              firstTradeFee={firstTradeFee}
               open={feesOpen}
               onOpenChange={setFeesOpen}
             />
@@ -920,36 +920,6 @@ function FokOrderPreviewSection({
                   {formatMsatSubunits(sellNetProceeds)}
                 </span>
               </div>
-            )}
-            {participationScore != null && (
-              // Score is paid apart from the trade, so the totals above exclude both lines.
-              <>
-                <div
-                  data-testid="trade-participation-score"
-                  className="mt-2 flex items-center justify-between gap-2 text-sm"
-                >
-                  <span className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
-                    {t("participationScore.name")}
-                    <ParticipationScoreHelp testId="trade-participation-score-help" />
-                  </span>
-                  <span className="shrink-0 whitespace-nowrap text-slate-600 dark:text-slate-300">
-                    {formatMsatSubunits(BigInt(participationScore.chargeScore) * 1_000n)}
-                  </span>
-                </div>
-                {participationScore.purchaseScore != null && (
-                  <div
-                    data-testid="trade-participation-score-purchase"
-                    className="mt-1 flex items-start justify-between gap-2 text-sm"
-                  >
-                    <span className="text-slate-500 dark:text-slate-400">
-                      {t("participationScore.purchaseAtConfirm")}
-                    </span>
-                    <span className="shrink-0 whitespace-nowrap font-medium text-amber-700 dark:text-amber-300">
-                      +{formatMsatSubunits(BigInt(participationScore.purchaseScore) * 1_000n)}
-                    </span>
-                  </div>
-                )}
-              </>
             )}
             {!feeConsentCurrent && (
               <p
@@ -1005,6 +975,7 @@ export function TradingPanel({
   tradeTab: controlledTradeTab,
   onTradeTabChange,
   walletReady = true,
+  signerConnecting,
   onWalletRequired,
   onTopUpRequired,
   onFundingCredited,
@@ -1017,6 +988,7 @@ export function TradingPanel({
   const commentFieldId = useId();
   const commentErrorId = useId();
   const noteStatusId = useId();
+  const [showNoteStatus, setShowNoteStatus] = useState(false);
   const tradeNotesEnabled = useSettingsStore((s) => s.tradeNotesEnabled);
   const noteStatus = t(tradeNotesEnabled ? "trade.publicNotesOn" : "trade.publicNotesOff");
   // The order carries the trimmed comment, so the limit applies to the trimmed text.
@@ -1148,6 +1120,7 @@ export function TradingPanel({
     const sideLabel = tradeSelection?.side.toUpperCase() ?? "";
     const amountLabel = shareCountLabel(tradeAmount);
     if (isTradeSubmitting) return t("trade.submittingOrder");
+    if (signerConnecting) return t("settings.nostrConnecting");
     if (!walletReady) return t("wallet.startTrading");
     if (!tradeAmount || tradeAmount <= 0) return t("trade.enterAmount");
     if (isSell && selectedSellAvailability?.status === "restoring") {
@@ -1556,13 +1529,26 @@ export function TradingPanel({
           <div className="mb-4">
             <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
               <label htmlFor={commentFieldId}>{t("trade.comment")}</label>
-              <span id={noteStatusId} role="img" aria-label={noteStatus} title={noteStatus}>
+              <button
+                type="button"
+                id={noteStatusId}
+                aria-label={noteStatus}
+                title={noteStatus}
+                aria-expanded={showNoteStatus}
+                onClick={() => setShowNoteStatus((shown) => !shown)}
+                onBlur={() => setShowNoteStatus(false)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") setShowNoteStatus(false);
+                }}
+                className="-my-1.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
+              >
                 {tradeNotesEnabled ? (
                   <Globe size={14} className="text-blue-600 dark:text-blue-400" />
                 ) : (
                   <GlobeOff size={14} />
                 )}
-              </span>
+              </button>
+              {showNoteStatus && <span>{noteStatus}</span>}
             </div>
             <textarea
               id={commentFieldId}
@@ -1596,44 +1582,47 @@ export function TradingPanel({
             )}
           </div>
 
-          {/* Confirm Button */}
-          <button
-            data-testid="trade-confirm"
-            onClick={() => {
-              if (tradingDisabled || commentTooLong) return;
-              if (!walletReady) {
-                onWalletRequired?.(tradeComment.trim() || undefined);
-                return;
-              }
-              if (buyNeedsTopUp) {
+          {/* The desktop column scrolls in a short window, so the button stays in view. */}
+          <div className="lg:sticky lg:bottom-0 lg:-mx-5 lg:-mb-5 lg:rounded-b-2xl lg:bg-white lg:px-5 lg:pb-5 lg:pt-3 lg:dark:bg-slate-800">
+            <button
+              data-testid="trade-confirm"
+              onClick={() => {
+                if (tradingDisabled || commentTooLong) return;
+                if (!walletReady) {
+                  onWalletRequired?.(tradeComment.trim() || undefined);
+                  return;
+                }
+                if (buyNeedsTopUp) {
+                  const comment = tradeComment.trim();
+                  onTopUpRequired?.(comment || undefined);
+                  return;
+                }
                 const comment = tradeComment.trim();
-                onTopUpRequired?.(comment || undefined);
-                return;
+                onTradeConfirm?.(comment || undefined);
+              }}
+              disabled={
+                isTradeSubmitting ||
+                signerConnecting ||
+                tradingDisabled ||
+                commentTooLong ||
+                selectedSellAmountUnavailable ||
+                (buyNeedsTopUp ? !onTopUpRequired : backingBlocked) ||
+                (walletReady && !buyNeedsTopUp && previewNeedsAttention) ||
+                (walletReady && (!tradeAmount || tradeAmount <= 0))
               }
-              const comment = tradeComment.trim();
-              onTradeConfirm?.(comment || undefined);
-            }}
-            disabled={
-              isTradeSubmitting ||
-              tradingDisabled ||
-              commentTooLong ||
-              selectedSellAmountUnavailable ||
-              (buyNeedsTopUp ? !onTopUpRequired : backingBlocked) ||
-              (walletReady && !buyNeedsTopUp && previewNeedsAttention) ||
-              (walletReady && (!tradeAmount || tradeAmount <= 0))
-            }
-            title={backingBlocked && !buyNeedsTopUp ? backingBlockMessage : undefined}
-            className={`w-full py-3 rounded-xl font-semibold transition-colors disabled:cursor-not-allowed ${
-              !walletReady
-                ? "bg-[#f7931a] hover:bg-[#e8850f] text-white"
-                : "bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 dark:disabled:bg-slate-700 text-white"
-            }`}
-          >
-            <span className="inline-flex items-center justify-center gap-2">
-              {isTradeSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
-              {getConfirmText()}
-            </span>
-          </button>
+              title={backingBlocked && !buyNeedsTopUp ? backingBlockMessage : undefined}
+              className={`w-full py-3 rounded-xl font-semibold transition-colors disabled:cursor-not-allowed ${
+                !walletReady
+                  ? "bg-[#f7931a] hover:bg-[#e8850f] text-white"
+                  : "bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 dark:disabled:bg-slate-700 text-white"
+              }`}
+            >
+              <span className="inline-flex items-center justify-center gap-2">
+                {isTradeSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                {getConfirmText()}
+              </span>
+            </button>
+          </div>
         </div>
       )}
     </div>

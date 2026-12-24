@@ -181,6 +181,11 @@ describe("DurableWalletErrors", () => {
       const [titled, untitled, fundsAlert] = screen.getAllByRole("alert");
       expect(titled).toHaveTextContent("Order on “Will Alice win the cup?”");
       expect(titled).not.toHaveTextContent(/Operation/);
+      // The failure list and the progress list name the order in the same style and place.
+      const line = within(titled).getByText("Order on “Will Alice win the cup?”");
+      expect(line).toHaveClass("text-xs", "font-medium", "break-words");
+      expect(line).not.toHaveClass("opacity-75");
+      expect(line.previousElementSibling).toHaveTextContent(en.walletRecovery.orderFailure);
       // Without a stored title, the alert names the outcome.
       expect(untitled).toHaveTextContent("Order on “Beta”");
       expect(untitled).not.toHaveTextContent(/Operation/);
@@ -211,18 +216,18 @@ describe("DurableWalletErrors", () => {
     "score-top-up-required",
     "score-top-up-cancelled",
     "settlement-capability-score-required",
-  ])("puts the Participation Score help next to the %s alert", (code) => {
+  ])("puts the first-trade fee help next to the %s alert", (code) => {
     const original = mocks.page;
     mocks.page = { ...original, messages: [{ ...original.messages[0]!, code, kind: "order" }] };
     try {
       render(<DurableWalletErrors />);
 
       const alert = screen.getByRole("alert");
-      expect(alert).toHaveTextContent("Participation Score");
+      expect(alert).toHaveTextContent("first-trade fee");
       expect(
-        within(alert).getByRole("button", { name: "About Participation Score" }),
+        within(alert).getByRole("button", { name: "About the first-trade fee" }),
       ).toHaveAccessibleDescription(
-        "An anti-spam fee. bitCaster charges a few sats of Score when your order uses the order book. It is not refundable.",
+        "An anti-spam fee. You usually pay it only on your first trade. See the technical docs.",
       );
     } finally {
       mocks.page = original;
@@ -272,7 +277,7 @@ describe("DurableWalletErrors", () => {
       const alert = screen.getByRole("alert");
       expect(alert).toHaveTextContent(en.walletRecovery.orderFailure);
       expect(alert).toHaveTextContent(
-        "The mint refused this order. No order was submitted. The reserved funds, less any consolidation fee already paid, are available again.",
+        "The mint refused this order. No order was submitted. The reserved funds, less any mint fee already paid, are available again.",
       );
       expect(alert).toHaveTextContent("Mint code: 11008");
     } finally {
@@ -307,10 +312,10 @@ describe("DurableWalletErrors", () => {
     }
   });
 
-  it("shows no Participation Score help on another alert", () => {
+  it("shows no first-trade fee help on another alert", () => {
     render(<DurableWalletErrors />);
 
-    expect(screen.queryByRole("button", { name: "About Participation Score" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "About the first-trade fee" })).toBeNull();
   });
 
   // An empty row in the stack would add one more uneven gap.

@@ -8,6 +8,7 @@ import {
   SETTLEMENT_CAPABILITY_INPUTS_MAX,
   SETTLEMENT_CAPABILITY_MANIFEST_ENTRIES_MAX,
 } from './settlementCapabilityArtifact.ts'
+import { assertNewWalletOperationFits } from './walletOperationSize.ts'
 
 export interface CtfRangeOrderAuthorizationPlan {
   inputAmount: string
@@ -80,6 +81,27 @@ export function planCtfRangeOrderAuthorization(input: {
     },
     policy,
   }
+}
+
+/**
+ * Refuse a range order whose authorization record cannot hold its result. That record is saved
+ * after the source swap, so a refusal there comes after an effect. Call this before the source
+ * bind. The record spends one proof for each authorization amount and plans one output for each
+ * manifest entry.
+ */
+export function assertCtfRangeOrderRecordFits(input: {
+  readonly operationId: string
+  readonly offerKeysetId: string
+  readonly plan: {
+    readonly authorizationAmounts: readonly string[]
+    readonly manifest: { readonly entryCount: number }
+  }
+}): void {
+  assertNewWalletOperationFits(
+    input.plan.authorizationAmounts.map(() => ({ id: input.offerKeysetId })),
+    input.plan.manifest.entryCount,
+    input.operationId,
+  )
 }
 
 type CtfRangeOrderSide = 'Buy' | 'Sell'

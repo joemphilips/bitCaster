@@ -32,6 +32,8 @@ import {
   isMintUnavailableError,
   readClipboardText,
   walletOperationErrorMessage,
+  walletOperationWait,
+  type WalletOperationWait,
 } from "@/lib/walletOperationError";
 
 /** A pending withdrawal reads its quote at this interval while the view shows. */
@@ -103,7 +105,7 @@ export interface OnchainWithdrawalConfirmation {
   readonly feeReserveMsat: number;
   /** `txid:vout` once the mint broadcasts the transaction. */
   readonly outpoint: string | null;
-  readonly message: string | null;
+  readonly message: string | WalletOperationWait | null;
   onFeeIndexChange(feeIndex: number): void;
   onConfirm(): void;
   onBack(): void;
@@ -142,7 +144,7 @@ interface Confirmation {
   readonly feeIndex: number;
   readonly stage: OnchainWithdrawalStage;
   readonly outpoint: string | null;
-  readonly message: string | null;
+  readonly message: string | WalletOperationWait | null;
 }
 
 /**
@@ -348,10 +350,9 @@ export function useOnchainWithdrawal(input: {
             );
             return;
           }
+          const message = walletOperationWait(error) ?? withdrawalErrorMessage(error, t);
           setConfirmation((previous) =>
-            previous === null
-              ? null
-              : { ...previous, stage: "confirm", message: withdrawalErrorMessage(error, t) },
+            previous === null ? null : { ...previous, stage: "confirm", message },
           );
         },
       );

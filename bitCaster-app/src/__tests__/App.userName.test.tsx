@@ -51,6 +51,7 @@ function renderShell() {
 afterEach(() => {
   Object.assign(settingsState, {
     nostrProfile: null,
+    nostrProfileFetchStatus: "not-found",
     signerConnectionStatus: "disconnected",
     signerPublicKey: null,
   });
@@ -89,6 +90,33 @@ describe("ShellRoutes own profile name", () => {
     } finally {
       await i18n.changeLanguage("en");
     }
+  });
+
+  it.each([true, false])(
+    "keeps the cached picture on refresh only for the same key (%s)",
+    (same) => {
+      const avatar = "https://img.example/cached.png";
+      Object.assign(settingsState, {
+        signerConnectionStatus: "connected",
+        signerPublicKey: "c".repeat(64),
+        nostrProfile: { pubkey: (same ? "c" : "d").repeat(64), displayName: "Me", avatar },
+        nostrProfileFetchStatus: "fetching",
+      });
+      const { container } = renderShell();
+      expect(container.querySelectorAll(`img[src="${avatar}"]`)).toHaveLength(same ? 2 : 0);
+      expect(screen.queryAllByTestId("profile-placeholder")).toHaveLength(same ? 0 : 2);
+    },
+  );
+
+  it("shows neutral placeholders while the connected profile loads", () => {
+    Object.assign(settingsState, {
+      signerConnectionStatus: "connected",
+      signerPublicKey: "c".repeat(64),
+      nostrProfileFetchStatus: "fetching",
+    });
+    renderShell();
+    expect(screen.getAllByTestId("profile-placeholder")).toHaveLength(2);
+    expect(screen.queryByTestId("default-profile-icon")).toBeNull();
   });
 
   it("shows the connected key's default icon in every own avatar without a picture", () => {

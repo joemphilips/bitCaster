@@ -13,15 +13,16 @@ you add funds.
 
 ## What the agent can do
 
-The CLI is an application interface for scripts and trading AI agents. It provides the operations of
-the web app. Tell the agent to run
+The CLI is an application interface for scripts and trading AI agents. Tell the agent to run
 `bitcaster-cli --help` and `bitcaster-cli <command> --help` to find the available commands and
-options. The command groups include `market`, `order`, `wallet`, `score`, `mint`, `relay`, `signer`,
+options. The command groups include `account`, `market`, `order`, `wallet`, `score`, `mint`, `relay`, `signer`,
 `config`, and `daemon`.
 
 The CLI sends long-running wallet work to `bitcaster-daemon`. The daemon is a local process that
 holds the wallet and its saved operations. The CLI starts the daemon when a command needs it. Keep
 the daemon running while an order, a payment, or a market creation is in progress.
+The CLI waits up to 60 seconds for the daemon to answer with matching settings.
+Check `result.state` in `bitcaster-cli health`. Even with `"ok": true`, `order-hub-start-failed` means the order hub failed to start.
 
 ## Set up the CLI
 
@@ -84,14 +85,44 @@ and without a terminal the CLI cannot ask you. Then create the wallet profile:
 
 ```bash
 bitcaster-cli config set --engine-url https://api.bitcaster.market --trust-engine-url --mint-url https://mint.bitcaster.cash
-bitcaster-cli daemon init
+bitcaster-cli daemon init --new-recovery-phrase-file ./recovery-phrase.txt
+```
+
+`daemon init` saves the wallet seed and a Nostr key in `~/.bitcaster`. To keep the agent's wallet
+apart from other CLI wallets, add `--datadir <path>` to every command, or set
+`BITCASTER_DATADIR`. Choose how `daemon init` gets the wallet seed. You cannot change this choice
+later.
+
+- `--new-recovery-phrase-file <path>` creates a new seed with a 12-word recovery phrase.
+  `daemon init` writes the phrase to this new file, which only you can read. It does not print the
+  phrase. The path must not exist, and it must be outside the data directory. Otherwise,
+  `daemon init` stops and changes nothing. If `daemon init` cannot write and check the file, it
+  tries to remove the file and stops. Its message tells you if the file can still exist. If
+  `daemon init` fails after it writes the file, it keeps the file.
+- `--recovery-phrase-file <path>` restores a seed from its English BIP-39 phrase. Put the phrase in
+  a file that only you can read. `daemon init` then prints the `wallet recover-seed` command that
+  restores the funds that the mint issued to the seed. A paid on-chain deposit that waits for ecash
+  also needs its quote ID. See [Deposit bitcoin on-chain](/technical/#deposit-bitcoin-on-chain).
+- Without a seed option, `daemon init` creates a random seed. This seed has no recovery phrase, and
+  you cannot add a phrase later.
+
+The phrase does not contain the Nostr key, so `daemon init` creates a new Nostr key. To use a Nostr
+key that you have, also give `--nostr-secret-key-file <path>`. The file holds the key as `nsec`,
+64-character hex or NIP-49 `ncryptsec`. For an `ncryptsec`, also give
+`--nostr-secret-key-passphrase-file <path>` with its passphrase. Make each file readable only by you.
+Give each option only once. Give only one of `--wallet-seed-hex-file`, `--recovery-phrase-file`, and
+`--new-recovery-phrase-file`.
+
+Before you add funds, write the new phrase on paper. Compare the paper with the file, word by word.
+Then delete the file. Then add funds:
+
+```bash
 bitcaster-cli wallet invoice create --amount-msat 25000
 ```
 
-`daemon init` creates a new wallet seed and Nostr key in `~/.bitcaster`. To keep the agent's wallet
-apart from other CLI wallets, add `--datadir <path>` to every command, or set `BITCASTER_DATADIR`. Pay the Lightning invoice
-from another wallet. Then check it with `bitcaster-cli wallet invoice show <quote-record-id>` and
-`bitcaster-cli wallet balance`. Amounts use msat: 1,000 msat is 1 sat.
+Pay the Lightning invoice from another wallet. Then check it with
+`bitcaster-cli wallet invoice show <quote-record-id>` and `bitcaster-cli wallet balance`. Amounts use
+msat: 1,000 msat is 1 sat.
 
 ## Example session
 
@@ -113,6 +144,12 @@ bitcaster-cli order submit --market <condition-id>-Yes --outcome Yes \
 bitcaster-cli order wait <condition-id>-Yes <order-id>
 bitcaster-cli wallet positions
 ```
+
+`wallet positions` sends held condition IDs to the engine only when asset monitoring is on.
+With the default `assetMonitoringEnabled=false` or `--offline`, it skips the query and returns `market: null`.
+An unavailable market also gives `market: null`. Otherwise, check `market.closed` and `market.result`.
+The result is `active`, `pending` (closed without a result), `winner` or `loser`.
+`market.claimableAmountMsat` is the winning amount in whole msat. It is zero for other results.
 
 A market id has the form `<condition-id>-<outcome>`. In an ordinary market, `--amount-msat 1000` is
 one share. `--price` sets a limit. Omit it to use the Auto limit of the server. Save the
@@ -140,10 +177,23 @@ refuses. Run that first creation yourself, or add `--trust-engine-url` after you
 ## Read the JSON output
 
 JSON is the default output, and `--json` selects it explicitly. Daemon results have the form
-`{ "ok": true, "result": ... }`. A failed result has `"ok": false` and an `error` text, and the exit
-code is 1. A usage error exits with code 2. A validation error exits with code 3. Warnings and
-progress messages go to standard error. `market watch`, `market chat follow`, and `wallet watch`
+`{ "ok": true, "result": ... }`. On failure, the CLI writes a JSON object to standard output.
+It contains `"ok": false`, `code`, and `error`.
+`engine-unreachable` means the request failed. `engine-deadline` means it timed out or stopped.
+`engine-response-invalid` means the CLI could not decode the response. Other failures without a
+specific code use `cli-error`. The usual exit code is 1. A usage error (`cli-usage`) exits with code 2.
+A validation error (`cli-input`) exits with code 3. Warnings and progress messages go to standard error.
+If a funds command has extra positional arguments, the CLI stops before execution with `cli-usage` and exit code 2.
+`market watch`, `market chat follow`, and `wallet watch`
 print one JSON object on each line. A few setup commands, such as `daemon init`, print plain text.
+
+`order-submission-unconfirmed` means the request may have reached the engine, so do not resend the order.
+An interrupted submission stream can produce this code.
+If you stop waiting with Ctrl+C, the CLI reports the same code and exits with code 130.
+During recovery, the daemon only reads the order, and `order list` shows it when the daemon finds it.
+
+`order-preparation-incomplete` means the daemon did not send the order.
+During recovery, the daemon returns the reserved funds.
 
 A result can also contain a `warnings` array. The code `conditional-keyset-final-expiry-soon` means
 that a position in the wallet reaches the final expiry of its mint keyset in less than 7 days, or is
@@ -179,6 +229,10 @@ refusal shows "mint request was refused (mint code 11001)", with the code and a 
 
 ## Funds that a command cannot spend
 
+During custody recovery, `score buy` returns `custody-recovery-pending`.
+Use `score status --fee-consent-file <file>` with the original quote to check the delivery.
+This command reads the status without starting a payment.
+
 The daemon keeps a custody record of each proof that it can spend. A proof without this record
 still counts in `wallet balance`, but no command spends it. When only such proofs could complete a
 command, the command stops before any effect with the code `custody-repair-required`. The `error`
@@ -186,6 +240,12 @@ text states that custody does not record some available funds and that this comm
 them. These commands can stop with this code: `wallet send`, `wallet pay quote`,
 `wallet pay execute`, `market fund`, `score buy`, the Score top-up of `order submit`, `wallet split`,
 and `wallet consolidate`. A command that the recorded proofs can pay does not stop.
+
+New ecash sends and payments through the mint can use at most 128 input proofs.
+The estimated custody record must also fit in 64 KiB.
+`wallet-operation-too-large` means the wallet sent nothing.
+Use a smaller amount. For a fixed amount, combine proofs first.
+Send part of your balance as ecash to yourself. Receive it in the same wallet.
 
 ## Split and consolidate positions
 
@@ -218,6 +278,31 @@ The mint can record the result after this check. Then the mint refuses the conve
 the consolidation stops with the code `market-not-pending`. The daemon then reads the state of each
 input at the mint. When each input is unspent, the daemon releases the funds, and you can use them
 again. Otherwise the funds stay reserved.
+
+Use `bitcaster-cli wallet consolidate <market-id> --strategy <strategy>` for a pending market.
+Use `--all` in place of the market ID to check each market ID in the wallet balance.
+With `--dry-run --all`, the CLI shows one plan per condition.
+
+- `merge` combines equal amounts of all single outcomes except one into one collection.
+  Regular funds pay the input fee.
+- `sweep` uses two or more collections that each exclude one outcome.
+  It returns the common value as regular funds after the fee. It keeps the remaining value in positions.
+- `reclaim` is the default. It uses all positions in the market to recover the common value after the fee.
+  It spends no regular funds.
+
+The CLI prints one JSON response per market ID. Check `ok`. A refusal includes `code` and `error`.
+Check each response even if the exit code is 0.
+`ctf-consolidation-no-gain` can return `"ok": false` with exit code 0.
+With `--all`, the same applies to `market-not-pending`.
+If no inputs match, `result.status` is `skipped`. Check `result.reason`.
+
+Use `bitcaster-cli --dry-run wallet consolidate <market-id>` with a running daemon.
+The daemon reads the mint. It reserves no funds and sends no conversion request.
+For a plan, `result.inputAmountsMsat` and `result.outputAmountsMsat` give amounts by collection.
+`*` means regular funds. `result.convertFeeMsat` gives the fee.
+`result.collateralReturnedMsat` gives the regular funds you get back.
+If `result.firstPageOnly` is `true`, the amounts cover only the first conversion.
+If a later conversion fails, `ok` stays `true`. Check `result` for completed conversions and `error` for the failure.
 
 `wallet consolidate-proofs` no longer exists. The option `--consolidate-proofs` of
 `order fee-preview` and `order submit` is a different feature.

@@ -40,7 +40,7 @@ const MINT = {
   id: "https://mint.example",
   name: "Mint A",
   url: "https://mint.example",
-  balanceSats: 0,
+  balanceMsat: 0,
 };
 const START_MS = 1_800_000_000_000;
 const POLL_MS = 30_000;
@@ -81,8 +81,8 @@ describe("on-chain withdrawal view", () => {
   it("checks the address as the user types", async () => {
     const h = harness();
     await h.selectOnchain();
-    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Withdrawal");
-    expect(screen.getByRole("tab", { name: "On-chain" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Withdraw on-chain");
+    expect(screen.queryByRole("tablist")).toBeNull();
 
     h.typeAddress("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx");
     expect(h.addressError()).toBe("This address is for another Bitcoin network.");
@@ -120,10 +120,11 @@ describe("on-chain withdrawal view", () => {
     const h = harness();
     await h.selectOnchain();
     h.press("20001");
+    const address = h.addressField();
     const partial = `bitcoin:${ADDRESS}?amount=0.0002000`;
     for (const uri of [partial + "1", partial + "%31"]) {
       for (let i = 1; i <= uri.length; i++) {
-        h.typeAddress(uri.slice(0, i));
+        fireEvent.change(address, { target: { value: uri.slice(0, i) } });
         expect(h.addressError()).toBeNull();
         expect(h.amountError()).toBeNull();
       }
@@ -399,6 +400,15 @@ describe("on-chain withdrawal view", () => {
     expect(h.onPaid).toHaveBeenCalledWith(AMOUNT_MSAT);
   });
 
+  it("shows tab contention without retrying the payment", async () => {
+    const h = harness();
+    await h.confirm();
+    await h.rejectWithdraw(new Error("custody scope is already owned"));
+    expect(screen.getByRole("status")).toHaveTextContent("Another tab");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(h.calls.withdraw).toHaveLength(1);
+  });
+
   it("keeps the confirmation and states the error when the withdrawal does not start", async () => {
     const h = harness();
     await h.confirm();
@@ -470,8 +480,10 @@ function harness(input: { limits?: unknown } = {}) {
     },
   };
   const onPaid = vi.fn();
+  let selectOnchain: () => void;
   function Harness() {
     const onchain = useOnchainWithdrawal({ mintUrl: MINT.url, onPaid, controller, clock });
+    selectOnchain = () => onchain!.onMethodChange("onchain");
     if (onchain?.confirmation) {
       return <OnchainMeltConfirmation confirmation={onchain.confirmation} />;
     }
@@ -499,7 +511,7 @@ function harness(input: { limits?: unknown } = {}) {
       }),
     selectOnchain: async () => {
       await settle();
-      fireEvent.click(screen.getByRole("tab", { name: "On-chain" }));
+      act(selectOnchain);
     },
     addressField: () => screen.getByRole("textbox", { name: "Bitcoin address" }),
     typeAddress: (value: string) => fireEvent.change(h.addressField(), { target: { value } }),

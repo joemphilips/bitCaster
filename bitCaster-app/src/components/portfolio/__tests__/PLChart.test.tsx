@@ -15,7 +15,7 @@ describe("PLChart", () => {
   it("names the time ranges in Japanese", async () => {
     await i18n.changeLanguage("ja");
     try {
-      render(<PLChart chartData={chartData} selectedTimeRange="ALL" totalValueSats={0} />);
+      render(<PLChart chartData={chartData} selectedTimeRange="ALL" totalValueMsat={0} />);
       for (const name of ["1日", "1週間", "1か月", "全期間"])
         expect(screen.getByRole("button", { name })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "全期間" })).toHaveAttribute(
@@ -34,7 +34,7 @@ describe("PLChart", () => {
   ])("states an empty range in %s", async (language, text) => {
     await i18n.changeLanguage(language);
     try {
-      render(<PLChart chartData={chartData} selectedTimeRange="1W" totalValueSats={0} />);
+      render(<PLChart chartData={chartData} selectedTimeRange="1W" totalValueMsat={0} />);
       expect(screen.getByText(text)).toBeInTheDocument();
     } finally {
       await i18n.changeLanguage("en");
@@ -46,7 +46,7 @@ describe("PLChart", () => {
       <PLChart
         chartData={chartData}
         selectedTimeRange="ALL"
-        totalValueSats={0}
+        totalValueMsat={0}
         totalValueKnown={false}
       />,
     );
@@ -69,7 +69,7 @@ describe("PLChart", () => {
           ALL: [],
         }}
         selectedTimeRange="1D"
-        totalValueSats={1_500}
+        totalValueMsat={1_500}
         totalValueKnown
       />,
     );
@@ -87,7 +87,7 @@ describe("PLChart", () => {
       <PLChart
         chartData={chartData}
         selectedTimeRange="1W"
-        totalValueSats={1_000}
+        totalValueMsat={1_000}
         totalValueKnown
         loading
       />,

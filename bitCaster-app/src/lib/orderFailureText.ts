@@ -25,18 +25,31 @@ const NO_LOCK: FundsLockText = { lock: null, locale: "en" };
  * the journal gives them. A journal that ended without a refund gets no funds
  * claim. Nothing shows a settled order as a failure.
  */
-export function fundsSentence(
+export function refundText(
   t: Translate,
   funds: OrderFailureFunds,
-  { lock, locale }: FundsLockText = NO_LOCK,
-): string | null {
+  { lock, locale }: FundsLockText,
+) {
   switch (funds) {
     case "pending":
       return lock === null
-        ? t("settlementProgress.fundsPending")
-        : lockedFundsSentence(t, lock, locale);
+        ? {
+            i18nKey: "settlementProgress.refundPendingNoLock",
+            walletKey: "settlementProgress.fundsPending",
+          }
+        : {
+            i18nKey: "settlementProgress.refundPending",
+            walletKey:
+              lock.side === "Buy"
+                ? "settlementProgress.fundsLockedSats"
+                : "settlementProgress.fundsLockedShares",
+            values: lockedFundsValues(t, lock, locale),
+          };
     case "refunded":
-      return t("settlementProgress.fundsReturned");
+      return {
+        i18nKey: "settlementProgress.refunded",
+        walletKey: "settlementProgress.fundsReturned",
+      };
     case "ended":
     case "settled":
       return null;
@@ -52,10 +65,10 @@ export function withFundsSentence(
   funds: OrderFailureFunds,
   lock: FundsLockText = NO_LOCK,
 ): string {
-  const sentence = fundsSentence(t, funds, lock);
-  return sentence === null
+  const line = refundText(t, funds, lock);
+  return line === null
     ? reason
-    : t("settlementProgress.withFunds", { reason, funds: sentence });
+    : t("settlementProgress.withFunds", { reason, funds: t(line.walletKey, line.values) });
 }
 
 /** The reason line of a failure notice, or null when the cause is not known. */
@@ -71,25 +84,25 @@ const MINUTE_MS = 60_000;
  * The clock time shows no seconds, so it rounds the lock end up to the next
  * minute. A time that is too early would promise the funds before the refund.
  */
-function lockedFundsSentence(t: Translate, lock: CtfRangeOrderLock, locale: string): string {
+function lockedFundsValues(t: Translate, lock: CtfRangeOrderLock, locale: string) {
   const endsAtMs = Math.ceil(lock.unlockAtMs / MINUTE_MS) * MINUTE_MS;
   const time = formatClockTime(endsAtMs, Date.now(), locale);
   switch (lock.side) {
     case "Buy":
-      return t("settlementProgress.fundsLockedSats", {
+      return {
         amount: formatMarketSubunits(lock.lockedSubunits, "sat"),
         time,
-      });
+      };
     case "Sell": {
       const shares = lock.lockedSubunits / lock.divisibility;
-      return t("settlementProgress.fundsLockedShares", {
+      return {
         count: shares,
         amount: t("trade.shareCount", {
           count: shares,
           formattedCount: shares.toLocaleString(locale, { maximumFractionDigits: 6 }),
         }),
         time,
-      });
+      };
     }
     default:
       return assertNever(lock.side);

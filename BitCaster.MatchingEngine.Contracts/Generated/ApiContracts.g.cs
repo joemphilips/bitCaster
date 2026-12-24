@@ -1541,7 +1541,7 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     /// <summary>
-    /// Public atomic settlement-group lifecycle. `Prepared` is the bounded coalescing state. `SubmissionPending` means the group is frozen and its exact request authority was durably committed before mint I/O. `RejectedBeforeSubmission` means this group stopped before committing a mint request for a reason other than authorization expiry. `ExpiredBeforeSubmission` means authorization expired before submission. Neither status confirms wallet recovery or authorizes a refund.
+    /// Public atomic settlement-group lifecycle. `Prepared` means the group contains the fills from one admission and is ready to freeze. `SubmissionPending` means the group is frozen and its exact request authority was durably committed before mint I/O. `RejectedBeforeSubmission` means this group stopped before committing a mint request for a reason other than authorization expiry. `ExpiredBeforeSubmission` means authorization expired before submission. Neither status confirms wallet recovery or authorizes a refund.
     /// <br/>
     /// </summary>
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
@@ -2346,6 +2346,48 @@ namespace BitCaster.MatchingEngine.Contracts
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("picture")]
         public string? Picture { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NostrMediaDescriptor
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NostrMediaDescriptor(string @sha256, int @size, string @type, long @uploaded, string @url)
+        {
+            this.Url = @url;
+            this.Sha256 = @sha256;
+            this.Size = @size;
+            this.Type = @type;
+            this.Uploaded = @uploaded;
+        }
+
+        /// <summary>
+        /// HTTPS content URL without user information, query or fragment. The path is /&lt;sha256&gt; or /&lt;sha256&gt;.&lt;ext&gt; with png, jpg, jpeg or webp for the image type.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("url")]
+        public string Url { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("sha256")]
+        public string Sha256 { get; }
+
+        /// <summary>
+        /// Image size in bytes.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("size")]
+        public int Size { get; }
+
+        /// <summary>
+        /// Image media type.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("type")]
+        public string Type { get; }
+
+        /// <summary>
+        /// Unix time in seconds.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("uploaded")]
+        public long Uploaded { get; }
 
     }
 
@@ -3207,7 +3249,8 @@ namespace BitCaster.MatchingEngine.Contracts
         public BaseAsset BaseAsset { get; }
 
         /// <summary>
-        /// Optional category tags for the market.
+        /// For new creations, trim, apply NFKC, lowercase invariantly, apply NFKC again and collapse whitespace runs to one space. Use 1 to 32 Unicode code points per tag. Exclude controls, noncharacters and lone surrogates. Merge duplicates and use at most five tags. Replay signed values unchanged. Registration indexes the first five distinct valid tags and skips invalid tags.
+        /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("categoryTags")]
         public System.Collections.Generic.List<string>? CategoryTags { get; }
@@ -3218,6 +3261,45 @@ namespace BitCaster.MatchingEngine.Contracts
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("oracleAnnouncementHex")]
         public string? OracleAnnouncementHex { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum MarketTagState
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"Open")]
+        Open = 0,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"All")]
+        All = 1,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class MarketTagCount
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public MarketTagCount(int @marketCount, string @tag)
+        {
+            this.Tag = @tag;
+            this.MarketCount = @marketCount;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("tag")]
+        public string Tag { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("marketCount")]
+        public int MarketCount { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
 
     }
 
@@ -3691,6 +3773,325 @@ namespace BitCaster.MatchingEngine.Contracts
 
         [System.Runtime.Serialization.EnumMember(Value = @"top")]
         Top = 1,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class AccountBookmarksResponse
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public AccountBookmarksResponse(System.Collections.Generic.List<string> @conditionIds)
+        {
+            this.ConditionIds = @conditionIds;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("conditionIds")]
+        public System.Collections.Generic.List<string> ConditionIds { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class AccountBookmarkBackfillRequest
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public AccountBookmarkBackfillRequest(System.Collections.Generic.List<string> @conditionIds)
+        {
+            this.ConditionIds = @conditionIds;
+        }
+
+        /// <summary>
+        /// The markets of the wallet positions, newest position first.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("conditionIds")]
+        public System.Collections.Generic.List<string> ConditionIds { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class AccountFollowsResponse
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public AccountFollowsResponse(long? @createdAt, string? @eventId, System.Collections.Generic.List<string> @pubkeys)
+        {
+            this.Pubkeys = @pubkeys;
+            this.CreatedAt = @createdAt;
+            this.EventId = @eventId;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("pubkeys")]
+        public System.Collections.Generic.List<string> Pubkeys { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("createdAt")]
+        public long? CreatedAt { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("eventId")]
+        public string? EventId { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NostrContactList
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NostrContactList(string @content, long @created_at, string @id, NostrContactListKind @kind, string @pubkey, string @sig, System.Collections.Generic.List<System.Collections.Generic.List<string>> @tags)
+        {
+            this.Id = @id;
+            this.Pubkey = @pubkey;
+            this.Created_at = @created_at;
+            this.Kind = @kind;
+            this.Tags = @tags;
+            this.Content = @content;
+            this.Sig = @sig;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("id")]
+        public string Id { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("pubkey")]
+        public string Pubkey { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("created_at")]
+        public long Created_at { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("kind")]
+        public NostrContactListKind Kind { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("tags")]
+        public System.Collections.Generic.List<System.Collections.Generic.List<string>> Tags { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("content")]
+        public string Content { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("sig")]
+        public string Sig { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    /// <summary>
+    /// `autoBookmark`: "Bookmark markets I trade in". `resolutionNotices`: the verified resolution of a bookmarked market. `creationNotices`: a new market of a followed creator.
+    /// <br/>
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum AccountSettingName
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"autoBookmark")]
+        AutoBookmark = 0,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"resolutionNotices")]
+        ResolutionNotices = 1,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"creationNotices")]
+        CreationNotices = 2,
+
+    }
+
+    /// <summary>
+    /// Each setting is on until the account turns it off. It applies to every browser of the account.
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class AccountSettings
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public AccountSettings(bool @autoBookmark, bool @creationNotices, bool @resolutionNotices)
+        {
+            this.AutoBookmark = @autoBookmark;
+            this.ResolutionNotices = @resolutionNotices;
+            this.CreationNotices = @creationNotices;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("autoBookmark")]
+        public bool AutoBookmark { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("resolutionNotices")]
+        public bool ResolutionNotices { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("creationNotices")]
+        public bool CreationNotices { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class ChangeAccountSettingRequest
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public ChangeAccountSettingRequest(bool @enabled)
+        {
+            this.Enabled = @enabled;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("enabled")]
+        public bool Enabled { get; }
+
+    }
+
+    /// <summary>
+    /// The values of the browser `PushSubscription`. They are sensitive account data.
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class PushRegistrationRequest
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public PushRegistrationRequest(string @auth, string @endpoint, string @p256dh, System.Guid? @replacesRegistrationId)
+        {
+            this.Endpoint = @endpoint;
+            this.P256dh = @p256dh;
+            this.Auth = @auth;
+            this.ReplacesRegistrationId = @replacesRegistrationId;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("endpoint")]
+        public string Endpoint { get; }
+
+        /// <summary>
+        /// Unpadded base64url of the uncompressed P-256 public key.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("p256dh")]
+        public string P256dh { get; }
+
+        /// <summary>
+        /// Unpadded base64url of the 16-byte authentication secret.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("auth")]
+        public string Auth { get; }
+
+        /// <summary>
+        /// An earlier registration of this account that this registration replaces.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("replacesRegistrationId")]
+        public System.Guid? ReplacesRegistrationId { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class PushRegistration
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public PushRegistration(string @pushServiceHost, System.DateTimeOffset @registeredAt, System.Guid @registrationId)
+        {
+            this.RegistrationId = @registrationId;
+            this.PushServiceHost = @pushServiceHost;
+            this.RegisteredAt = @registeredAt;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("registrationId")]
+        public System.Guid RegistrationId { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("pushServiceHost")]
+        public string PushServiceHost { get; }
+
+        /// <summary>
+        /// The NIP-98 `created_at` of the request that recorded the registration.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("registeredAt")]
+        public System.DateTimeOffset RegisteredAt { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class PushRegistrationsResponse
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public PushRegistrationsResponse(System.Collections.Generic.List<PushRegistration> @registrations)
+        {
+            this.Registrations = @registrations;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("registrations")]
+        public System.Collections.Generic.List<PushRegistration> Registrations { get; }
+
+    }
+
+    /// <summary>
+    /// `resolved`: the verified resolution of a bookmarked market. `created`: a new market of a followed creator.
+    /// <br/>
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum AccountNoticeKind
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"resolved")]
+        Resolved = 0,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"created")]
+        Created = 1,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class AccountNotice
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public AccountNotice(string @conditionId, string? @creatorPubkey, AccountNoticeKind @kind, string @noticeId, System.DateTimeOffset @occurredAt)
+        {
+            this.NoticeId = @noticeId;
+            this.Kind = @kind;
+            this.ConditionId = @conditionId;
+            this.CreatorPubkey = @creatorPubkey;
+            this.OccurredAt = @occurredAt;
+        }
+
+        /// <summary>
+        /// `{conditionId}-resolved` or `{conditionId}-created`. A push of the same notice has the same identity.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("noticeId")]
+        public string NoticeId { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("kind")]
+        [System.Text.Json.Serialization.JsonConverter(typeof(BitCaster.MatchingEngine.Contracts.Json.OpenApiJsonStringEnumConverter<AccountNoticeKind>))]
+        public AccountNoticeKind Kind { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("conditionId")]
+        public string ConditionId { get; }
+
+        /// <summary>
+        /// The creator of a `created` notice. Null for a `resolved` notice.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("creatorPubkey")]
+        public string? CreatorPubkey { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("occurredAt")]
+        public System.DateTimeOffset OccurredAt { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class AccountNoticesResponse
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public AccountNoticesResponse(System.Collections.Generic.List<AccountNotice> @notices)
+        {
+            this.Notices = @notices;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("notices")]
+        public System.Collections.Generic.List<AccountNotice> Notices { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class VapidPublicKeyResponse
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public VapidPublicKeyResponse(string @publicKey)
+        {
+            this.PublicKey = @publicKey;
+        }
+
+        /// <summary>
+        /// Unpadded base64url of the uncompressed P-256 public key.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("publicKey")]
+        public string PublicKey { get; }
 
     }
 
@@ -4202,7 +4603,7 @@ namespace BitCaster.MatchingEngine.Contracts
     public partial class MarketCatalogueEntry
     {
         [System.Text.Json.Serialization.JsonConstructor]
-        public MarketCatalogueEntry(long @ammBotBudgetSubunits, BaseAsset @baseAsset, System.Collections.Generic.List<string> @categoryTags, System.DateTimeOffset? @closedAt, string @conditionId, System.DateTimeOffset @createdAt, string? @creatorPubkey, System.DateTimeOffset? @deadline, string? @description, MarketCatalogueEntryDivisibility @divisibility, string? @finalOutcome, string? @fundingRevision, System.DateTimeOffset @lastSuccessfulRefreshAt, System.Collections.Generic.List<LatestConfirmedTrade> @latestConfirmedTrades, long @liquiditySubunits, string? @oraclePubkey, System.Collections.Generic.List<MarketOutcomeDetails>? @outcomeDetails, System.Collections.Generic.List<string> @outcomes, MarketCatalogueEntryState @state, string? @thumbnailUrl, string? @title, long @volume24hSubunits, long @volume30dSubunits, long @volumeLifetimeSubunits)
+        public MarketCatalogueEntry(long @ammBotBudgetSubunits, BaseAsset @baseAsset, string? @botFundingCapMsat, System.Collections.Generic.List<string> @categoryTags, System.DateTimeOffset? @closedAt, string @conditionId, System.DateTimeOffset @createdAt, string? @creatorPubkey, System.DateTimeOffset? @deadline, string? @description, MarketCatalogueEntryDivisibility @divisibility, string? @finalOutcome, string? @fundingRevision, System.DateTimeOffset @lastSuccessfulRefreshAt, System.Collections.Generic.List<LatestConfirmedTrade> @latestConfirmedTrades, long @liquiditySubunits, string? @oraclePubkey, System.Collections.Generic.List<MarketOutcomeDetails>? @outcomeDetails, System.Collections.Generic.List<string> @outcomes, MarketCatalogueEntryState @state, string? @thumbnailUrl, string? @title, long @volume24hSubunits, long @volume30dSubunits, long @volumeLifetimeSubunits)
         {
             this.ConditionId = @conditionId;
             this.Outcomes = @outcomes;
@@ -4221,6 +4622,7 @@ namespace BitCaster.MatchingEngine.Contracts
             this.Volume30dSubunits = @volume30dSubunits;
             this.LiquiditySubunits = @liquiditySubunits;
             this.AmmBotBudgetSubunits = @ammBotBudgetSubunits;
+            this.BotFundingCapMsat = @botFundingCapMsat;
             this.FundingRevision = @fundingRevision;
             this.VolumeLifetimeSubunits = @volumeLifetimeSubunits;
             this.BaseAsset = @baseAsset;
@@ -4280,7 +4682,7 @@ namespace BitCaster.MatchingEngine.Contracts
         public string? CreatorPubkey { get; }
 
         /// <summary>
-        /// X-only public key (64-char lowercase hex) that signed the oracle announcement selected at registration. Only this key can attest the outcome. It can differ from creatorPubkey. Null when the market has no recorded announcement signer.
+        /// X-only public key (64-char lowercase hex) that signed the oracle announcement selected at registration. It can differ from creatorPubkey. A valid attestation for this announcement shows which outcome the key signed. It does not prove the outcome is correct. Null when the signer is unknown. In that case the catalogue does not identify the attestation key.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("oraclePubkey")]
@@ -4349,6 +4751,13 @@ namespace BitCaster.MatchingEngine.Contracts
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("ammBotBudgetSubunits")]
         public long AmmBotBudgetSubunits { get; }
+
+        /// <summary>
+        /// Configured bot funding cap in msat as a decimal integer. For a new payment, compare the requested gross amount before receive fees. The server checks the net amount with existing commitments. This value does not reserve or report remaining capacity.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("botFundingCapMsat")]
+        public string? BotFundingCapMsat { get; }
 
         /// <summary>
         /// Exact durable event order that produced `ammBotBudgetSubunits`. Null before the first confirmed funding receipt. Clients use this value to reject an older catalogue total after a live funding notification.
@@ -4620,6 +5029,20 @@ namespace BitCaster.MatchingEngine.Contracts
 
         [System.Runtime.Serialization.EnumMember(Value = @"all")]
         All = 4,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class Body
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public Body(NostrContactList @contactList)
+        {
+            this.ContactList = @contactList;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("contactList")]
+        public NostrContactList ContactList { get; }
 
     }
 
@@ -4974,6 +5397,14 @@ namespace BitCaster.MatchingEngine.Contracts
 
         [System.Runtime.Serialization.EnumMember(Value = @"all")]
         All = 4,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum NostrContactListKind
+    {
+
+        _3 = 3,
 
     }
 

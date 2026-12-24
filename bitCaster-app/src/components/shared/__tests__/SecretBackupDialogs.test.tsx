@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import {
   createGeneratedNostrIdentity,
-  createImplicitWalletAndNostrIdentity,
   guardStoredNostrIdentity,
   nostrLogoutNeedsBackupConfirmation,
   userConnectNsecIdentity,
@@ -63,6 +62,7 @@ function answer(name: string, action: "I saved it" | "Later" | "Escape") {
 
 /** Model a reload: clear the memory state, then read both stores from storage. */
 async function reload() {
+  await locks.manager.request("bitcaster-secret-writer", async () => {});
   const settings = localStorage.getItem("bitcaster-settings") ?? "";
   const wallet = localStorage.getItem(WALLET_STORAGE_KEY) ?? "";
   cleanup();
@@ -180,8 +180,9 @@ describe("SecretBackupDialogs", () => {
   it("shows a created seed phrase once", async () => {
     render(<SecretBackupDialogs />);
     await act(async () => {
-      await useWalletStore.getState().ensureImplicitWallet();
+      await createGeneratedNostrIdentity();
     });
+    answer(KEY_DIALOG, "Later");
 
     const words = useWalletStore.getState().mnemonic.split(" ");
     expect(screen.getByText("••••••••••••")).toBeVisible();
@@ -204,8 +205,9 @@ describe("SecretBackupDialogs", () => {
   it("confirms the wallet backup when the user saved the created seed phrase", async () => {
     render(<SecretBackupDialogs />);
     await act(async () => {
-      await useWalletStore.getState().ensureImplicitWallet();
+      await createGeneratedNostrIdentity();
     });
+    answer(KEY_DIALOG, "Later");
 
     answer(SEED_DIALOG, "I saved it");
 
@@ -216,7 +218,7 @@ describe("SecretBackupDialogs", () => {
   it("shows the key and then the seed phrase when one action creates both", async () => {
     render(<SecretBackupDialogs />);
     await act(async () => {
-      expect((await createImplicitWalletAndNostrIdentity()).ok).toBe(true);
+      expect((await createGeneratedNostrIdentity()).ok).toBe(true);
     });
 
     expect(dialog(SEED_DIALOG)).toBeNull();
@@ -230,7 +232,7 @@ describe("SecretBackupDialogs", () => {
     await i18n.changeLanguage("ja");
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
-    useWalletStore.setState({ mnemonic: RESTORED_WORDS.join(" "), walletBackupState: "confirmed" });
+    await useWalletStore.getState().recoverFromMnemonic(RESTORED_WORDS);
     await createGeneratedNostrIdentity();
     render(<SecretBackupDialogs />);
     fireEvent.click(screen.getByRole("button", { name: "後で" }));

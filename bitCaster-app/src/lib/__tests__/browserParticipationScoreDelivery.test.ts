@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useActivityLogStore } from "@/stores/activity-log";
+import { deriveDurableCustodyWalletId } from "@bitcaster/client-sdk/durableCustody";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import {
@@ -8,7 +10,6 @@ import {
 import { createParticipationScoreDeliveryMetadata } from "@bitcaster/client-sdk/participationScoreDelivery";
 import {
   executeBrowserParticipationScoreDelivery,
-  readBrowserParticipationScorePayableScore,
   reconcileBrowserParticipationScoreDelivery,
 } from "../browserParticipationScoreDelivery";
 
@@ -95,6 +96,7 @@ const TOKEN_SHA256 = bytesToHex(sha256(new TextEncoder().encode(TOKEN)));
 
 describe("browser Participation Score delivery", () => {
   beforeEach(() => {
+    useActivityLogStore.getState().clear();
     acknowledgeBrowserDurableOutgoingCashuRecipient.mockReset();
     acknowledgeBrowserDurableOutgoingCashuRecipient.mockImplementation(
       async ({ transfer }) => transfer,
@@ -262,61 +264,6 @@ describe("browser Participation Score delivery", () => {
     expect(submitDurableCashuDelivery).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { name: "a fee below one sat", proofsMsat: ["300000", "200500"], feeMsat: 2, expected: 500 },
-    {
-      name: "a fee that crosses a sat",
-      proofsMsat: ["300000", "200000"],
-      feeMsat: 2,
-      expected: 499,
-    },
-    { name: "an empty wallet", proofsMsat: [], feeMsat: 0, expected: 0 },
-    { name: "a fee above the balance", proofsMsat: ["1"], feeMsat: 2, expected: 0 },
-  ])(
-    "reports whole payable Score after the input fee of every candidate for $name",
-    async ({ proofsMsat, feeMsat, expected }) => {
-      const requireCapturedProfile = vi.fn();
-      captureBrowserMintPersistenceContext.mockReturnValue({
-        activeMintUrl: input.mintUrl,
-        scopeId: "test-scope",
-        seed: new Uint8Array(64),
-        requireCapturedProfile,
-      });
-      const proofs = proofsMsat.map((amount) => ({ id: ACTIVE_KEYSET_ID, amount }));
-      const getFeesForProofs = vi.fn(() => feeMsat);
-      getWalletForUnit.mockResolvedValue({ getFeesForProofs });
-      getBoundedCanonicalRegularProofs.mockResolvedValue(proofs);
-
-      await expect(readBrowserParticipationScorePayableScore(input.mintUrl)).resolves.toBe(
-        expected,
-      );
-      expect(getWalletForUnit).toHaveBeenCalledWith(input.mintUrl, "msat");
-      expect(getBoundedCanonicalRegularProofs).toHaveBeenCalledWith(input.mintUrl, {
-        scopeId: "test-scope",
-        unit: "msat",
-      });
-      expect(getFeesForProofs).toHaveBeenCalledWith(proofs);
-      expect(requireCapturedProfile).toHaveBeenCalled();
-    },
-  );
-
-  it("reports no payable Score when the wallet lacks a candidate keyset fee", async () => {
-    captureBrowserMintPersistenceContext.mockReturnValue({
-      activeMintUrl: input.mintUrl,
-      scopeId: "test-scope",
-      seed: new Uint8Array(64),
-      requireCapturedProfile: vi.fn(),
-    });
-    getWalletForUnit.mockResolvedValue({
-      getFeesForProofs: () => {
-        throw new Error("Could not get fee. No keyset found for keyset id");
-      },
-    });
-    getBoundedCanonicalRegularProofs.mockResolvedValue([{ id: OLD_KEYSET_ID, amount: "900000" }]);
-
-    await expect(readBrowserParticipationScorePayableScore(input.mintUrl)).resolves.toBe(0);
-  });
-
   it("reloads an acknowledged received transfer to credited without mint recovery", async () => {
     captureBrowserMintPersistenceContext.mockReturnValue({
       activeMintUrl: input.mintUrl,
@@ -328,8 +275,30 @@ describe("browser Participation Score delivery", () => {
       .mockResolvedValueOnce(status("received"))
       .mockResolvedValueOnce(status("credited"));
 
+    const store = useActivityLogStore;
     const received = await executeBrowserParticipationScoreDelivery(input);
+    expect(store.getState().items).toEqual([]);
     const credited = await executeBrowserParticipationScoreDelivery(input);
+    const row = {
+      id: `score:${input.deliveryId}`,
+      walletId: deriveDurableCustodyWalletId(context().seed),
+      type: "score_purchase",
+      amountSubunits: 21000,
+      baseAsset: "sat",
+      date: "2026-08-11T00:01:00.000Z",
+      status: "completed",
+      txId: null,
+      lightningInvoice: null,
+    };
+    expect(store.getState().items).toEqual([row]);
+    const saved = localStorage.getItem("bitcaster-activity-log")!;
+    store.getState().clear();
+    localStorage.setItem("bitcaster-activity-log", saved);
+    await store.persist.rehydrate();
+    expect(store.getState().items).toEqual([row]);
+    getDurableCashuDeliveryStatus.mockResolvedValueOnce(status("credited"));
+    await executeBrowserParticipationScoreDelivery(input);
+    expect(store.getState().items).toEqual([row]);
 
     expect(received.progress).toBe("received");
     expect(credited.progress).toBe("credited");

@@ -8,6 +8,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
+import { readBrowserAccountState } from "@/lib/browserAccountState";
 import {
   activeBrowserWalletScopeId,
   browserWalletIdFromMnemonic,
@@ -24,8 +25,9 @@ import { useParams, useNavigate, useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
 import { normalizeUrl } from "@/lib/url";
 import { MarketDetail } from "@/components/market-detail";
+import { rememberMarketTitle } from "@/hooks/useMarketTitles";
 import { InsufficientBalanceModal } from "@/components/shared/InsufficientBalanceModal";
-import { LoginModal } from "@/components/login/LoginModal";
+import { accountReady, useLoginDialogStore } from "@/stores/loginDialog";
 import { TopUpOverlay } from "@/components/market-detail/TopUpOverlay";
 import { MarketChatPanel } from "@/components/market-detail/MarketChatPanel";
 import { superChatOutcomes } from "@/components/market-detail/commentTradePresentation";
@@ -54,9 +56,10 @@ import { buildTradeTicket } from "@/lib/tradeTicket";
 import { hasExecutableLiquidity } from "@/components/market-detail/orderBookViewModel";
 import { buildProtectedTradeTicket, type TradeTicket } from "@bitcaster/client-sdk/tradeTicket";
 import { displaySharesToFaceSubunits, faceSubunitsToDisplayShares } from "@/lib/tradeCostPreview";
-import { tradeSelectionForRetry } from "@/lib/tradeRetrySelection";
+import { tradeSelectionForCard, tradeSelectionForRetry } from "@/lib/tradeRetrySelection";
+import type { MarketCardSelection } from "@/types/market";
 import { assertNever } from "@/lib/enumDiscipline";
-import { addOrderSubmitNotifications } from "@/lib/orderNotifications";
+import { addOrderAcceptedNotification } from "@/lib/orderNotifications";
 import {
   outcomeLabels,
   outcomeSetIdsForMarketBooks,
@@ -73,6 +76,7 @@ import {
   leaveMarket,
   onMarketFundingUpdated,
   onConfirmedTradeRecorded,
+  onMarketHubReconnected,
   onMarketRejoined,
   onMarketResyncRequired,
   onOrderCancelled,
@@ -84,9 +88,10 @@ import {
 } from "@/lib/marketHub";
 import { createDisplayResyncRepair } from "@bitcaster/client-sdk/displayResync";
 import { BitcasterEngineClient } from "@bitcaster/client-sdk/engineClient";
-import type {
-  PreviewFokOrderCapacityRequest,
-  PreviewFokOrderRequest,
+import {
+  discoveryLimitPrice,
+  type PreviewFokOrderCapacityRequest,
+  type PreviewFokOrderRequest,
 } from "@bitcaster/client-sdk/fokOrderPreview";
 import { debounce } from "@/lib/debounce";
 import { refreshOrderBook } from "@/lib/orderBookRefresh";
@@ -99,7 +104,6 @@ import {
 } from "@/stores/orderSettlementObservations";
 import { useNotificationsStore } from "@/stores/notifications";
 import { takeTradeRetryRequest, useTradeRetryRequest } from "@/stores/tradeRetryRequest";
-import { createImplicitWalletAndNostrIdentity } from "@/lib/identityOps";
 import {
   cashuAmountToMarketSubunits,
   formatMarketSubunits,
@@ -110,14 +114,17 @@ import {
   BrowserCtfRangeScoreTopUpCancelledError,
   BrowserCtfRangeScoreTopUpRequiredError,
   previewBrowserCtfRangeOrderFees,
+  estimateBrowserCtfRangeOrderFees,
   previewBrowserCtfRangeOrderScore,
   submitBrowserCtfRangeOrder,
   type BrowserCtfRangeOrderScorePreview,
 } from "@/lib/browserCtfRangeOrderSubmission";
 import {
+  ParticipationScoreConsentChangedError,
   planParticipationScoreTopUp,
   type ParticipationScoreLike,
 } from "@bitcaster/client-sdk/participationScore";
+import { regularCtfRangeOrderFeeTotal } from "@bitcaster/client-sdk/ctfRangeOrderFeeComposition";
 import { BrowserCtfRangeOrderError } from "@/lib/browserCtfRangeOrderCoordinator";
 import { retryBrowserCtfRangeOrderRecovery } from "@/lib/browserCtfRangeRecoveryRetry";
 import type { BrowserCtfRangeOrderFeePreview } from "@/lib/browserCtfRangeOrderSubmission";
@@ -150,7 +157,7 @@ function participationScoreOrderCostFor(
   preview: BrowserCtfRangeOrderScorePreview,
 ): ParticipationScoreOrderCost | null {
   if (score === null) return null;
-  const plan = planParticipationScoreTopUp(score, preview.requiredScore, preview.availableScore);
+  const plan = planParticipationScoreTopUp(score, preview.requiredScore);
   switch (plan.kind) {
     case "disabled":
       return null;
@@ -201,6 +208,9 @@ export interface PendingTopUpOrderIntent {
   protectedTicket: TradeTicket | null;
   previewIdentityKey: string | null;
   inputGeneration?: number;
+  reviewedPurchaseScore?: number;
+  /** The Buy fees that the user saw before the top-up. The order can cost at most this. */
+  reviewedFeeMsat?: number;
 }
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
@@ -305,6 +315,8 @@ export function buildPendingTopUpOrderIntent(input: {
   protectedTicket?: TradeTicket | null;
   previewIdentityKey?: string | null;
   inputGeneration?: number;
+  reviewedPurchaseScore?: number;
+  reviewedFeeMsat?: number;
 }): PendingTopUpOrderIntent | null {
   if (!input.market || !input.tradeSelection || input.tradeAmount <= 0) return null;
   if (!Number.isFinite(input.required) || input.required < 0) return null;
@@ -319,6 +331,8 @@ export function buildPendingTopUpOrderIntent(input: {
     protectedTicket: input.protectedTicket ?? null,
     previewIdentityKey: input.previewIdentityKey ?? null,
     inputGeneration: input.inputGeneration,
+    reviewedPurchaseScore: input.reviewedPurchaseScore,
+    reviewedFeeMsat: input.reviewedFeeMsat,
   };
 }
 
@@ -363,17 +377,6 @@ export function resolveTradeOrderBooks(
     selectedBook: bookFor(outcomeSets.selectedOutcomeSetId),
     complementBook: bookFor(outcomeSets.complementOutcomeSetId),
   };
-}
-
-function discoveryLimitPrice(side: TradeSide, divisibility: number): number {
-  switch (side) {
-    case "Buy":
-      return divisibility - 1;
-    case "Sell":
-      return 1;
-    default:
-      return assertNever(side);
-  }
 }
 
 function acceptedQuotePaymentFits(ticket: TradeTicket, payment: number | null): boolean {
@@ -428,8 +431,16 @@ async function fetchMarketOrderBooks(
   requireAll = false,
   signal?: AbortSignal,
   retryRefreshing = true,
+  selection?: TradeSelection,
 ): Promise<MarketOrderBooksLoad> {
-  const outcomeSetIds = outcomeSetIdsForMarketBooks(detail);
+  const routes = outcomeSetIdsForMarketBooks(detail);
+  // Composite complements share their primitive's public route.
+  const pair = selection && resolveOutcomeSets(detail, selection);
+  const outcomeSetIds = selection
+    ? routes.filter(
+        (id) => id === pair?.selectedOutcomeSetId || id === pair?.complementOutcomeSetId,
+      )
+    : routes;
   if (outcomeSetIds.length === 0) {
     return {
       orderBook: detail.orderBook,
@@ -470,7 +481,7 @@ async function fetchMarketOrderBooks(
       ...(detail.outcomeOrderBooks ?? {}),
       ...Object.fromEntries(entries),
     };
-    const defaultOrderBook = outcomeOrderBooks[outcomeSetIds[0]] ?? detail.orderBook;
+    const defaultOrderBook = outcomeOrderBooks[routes[0]] ?? detail.orderBook;
     return {
       orderBook: defaultOrderBook,
       outcomeOrderBooks,
@@ -1336,7 +1347,6 @@ export function MarketDetailPage() {
   const invalidatePreviewForMarket = useCallback(() => {
     setPreviewMarketRevision((revision) => revision + 1);
   }, []);
-  const setupComplete = useWalletStore((s) => s.setupComplete);
   const activeMintUrl = useWalletStore((s) => s.activeMintUrl);
   const walletMnemonic = useWalletStore((s) => s.mnemonic);
   const signerRevision = useSyncExternalStore(
@@ -1475,12 +1485,13 @@ export function MarketDetailPage() {
   const [rangeFeePreview, setRangeFeePreview] = useState<{
     key: string;
     feeFacts: BrowserCtfRangeOrderFeePreview;
+    // Undefined while pending, null when the Score preview failed.
+    scorePreview?: BrowserCtfRangeOrderScorePreview | null;
+    /** The sats that a Buy can spend. Null when the wallet could not read them. */
+    balanceMsat?: number | null;
   } | null>(null);
   const [feeFactsRefreshGeneration, setFeeFactsRefreshGeneration] = useState(0);
-  const [rangeScorePreview, setRangeScorePreview] = useState<
-    ({ key: string } & BrowserCtfRangeOrderScorePreview) | null
-  >(null);
-  const [participationScore, setParticipationScore] = useState<ParticipationScoreLike | null>(null);
+  const [participationScore, setParticipationScore] = useState<ParticipationScoreLike | null>();
   // Each order attempt can buy or consume Score, so it starts a new Score read.
   const [participationScoreGeneration, setParticipationScoreGeneration] = useState(0);
   const tradeSubmitInFlightRef = useRef(false);
@@ -1492,18 +1503,28 @@ export function MarketDetailPage() {
   const [topUpStage, setTopUpStage] = useState<TopUpStage>("closed");
   const [topUpReason, setTopUpReason] = useState<TopUpReason | null>(null);
   const [balanceAtCheck, setBalanceAtCheck] = useState<number | null>(0);
-  const [showLogin, setShowLogin] = useState(false);
+  const { openLogin } = useLoginDialogStore.getState();
   const [pendingTopUpComment, setPendingTopUpComment] = useState<string | undefined>();
   const [pendingTopUpIntent, setPendingTopUpIntent] = useState<PendingTopUpOrderIntent | null>(
     null,
   );
-  const walletReady = setupComplete && nostrSignerMode !== "none";
+  const connection = useSettingsStore((s) => s.signerConnectionStatus);
+  const signerPublicKey = useSettingsStore((s) => s.signerPublicKey);
+  const pairedPubkey = useWalletStore((s) => s.pairedPubkey);
+  const { walletReady, signerConnecting } = useMemo(
+    () => ({
+      walletReady: accountReady(),
+      signerConnecting:
+        connection === "connecting" && readBrowserAccountState(localStorage).kind === "account",
+    }),
+    [connection, signerPublicKey, signerRevision, walletMnemonic, pairedPubkey],
+  );
 
   // Read Score only while the user drafts a trade, as the signed fee preview
-  // does. Display only: the submission reads Score again before it buys any.
+  // does. The displayed purchase limits what the submission can buy.
   const tradeDraftActive = tradeSelection !== null && tradeAmount > 0;
   useEffect(() => {
-    setParticipationScore(null);
+    setParticipationScore(undefined);
     if (!walletReady || !tradeDraftActive) return;
     let cancelled = false;
     void (async () => {
@@ -1511,7 +1532,7 @@ export function MarketDetailPage() {
         const score = await getParticipationScore();
         if (!cancelled) setParticipationScore({ enabled: score.enabled, balance: score.balance });
       } catch {
-        // Without a current balance the trade panel shows no Score amount.
+        if (!cancelled) setParticipationScore(null);
       }
     })();
     return () => {
@@ -1628,6 +1649,7 @@ export function MarketDetailPage() {
         showLoading?: boolean;
         singleFlight?: boolean;
         requireAllBooks?: boolean;
+        refreshBooks?: "all" | TradeSelection;
         signal?: AbortSignal;
       } = {},
     ): Promise<MarketDetailLoadResult> => {
@@ -1688,8 +1710,11 @@ export function MarketDetailPage() {
           if (options.requireAllBooks) {
             applyBooks(await fetchMarketOrderBooks(routeId, detail, true, depthSignal));
             if (!isCurrentLoad()) return "stale";
-          } else {
-            void fetchMarketOrderBooks(routeId, detail, false, depthSignal).then(applyBooks);
+          } else if (options.refreshBooks) {
+            const selection = options.refreshBooks === "all" ? undefined : options.refreshBooks;
+            void fetchMarketOrderBooks(routeId, detail, false, depthSignal, true, selection).then(
+              applyBooks,
+            );
           }
           return "success";
         })
@@ -1743,7 +1768,6 @@ export function MarketDetailPage() {
     setBalanceAtCheck(0);
     setPendingTopUpComment(undefined);
     setPendingTopUpIntent(null);
-    setShowLogin(false);
     tradeSubmitInFlightRef.current = false;
 
     if (!currentRouteId) {
@@ -1843,7 +1867,7 @@ export function MarketDetailPage() {
     preparingCreation,
   ]);
 
-  // Secondary live close-detection: subscribe to MarketStatusChanged pushes
+  // Live lifecycle state: subscribe to MarketStatusChanged pushes
   // while this detail page is mounted and joined to at least one per-outcome
   // market hub group. This is best-effort detail-page UX only: apply the pushed
   // state immediately, then reconcile via the catalogue as the correctness
@@ -1859,11 +1883,14 @@ export function MarketDetailPage() {
         status,
         expectedRouteId: routeId,
       });
-      loadMarket({ showLoading: false });
+      // A closed market join also repeats the status after sending empty depth.
+      const alreadyClosed =
+        isEngineMarketClosed(market?.state) && isEngineMarketClosed(status.state);
+      loadMarket({ showLoading: false, refreshBooks: alreadyClosed ? undefined : "all" });
     },
-    [isCurrentRoute, loadMarket, market?.id],
+    [isCurrentRoute, loadMarket, market?.id, market?.state],
   );
-  useMarketStatusLive(market?.id ?? null, handleLiveStatus, market?.title);
+  useMarketStatusLive(market?.id ?? null, handleLiveStatus);
 
   const handleFundingCredited = useCallback(() => {
     const conditionId = market?.id;
@@ -1900,11 +1927,9 @@ export function MarketDetailPage() {
       }),
     );
 
-    // SignalR is a best-effort delta channel. Reconnect repair must go
-    // through the existing condition-authoritative REST read, once for the
-    // page, before the live order-book refreshes are applied.
-    const refreshAuthoritativeMarket = debounce(() => {
-      loadMarket({ showLoading: false });
+    // Reconcile metadata once per page. Each rejoin supplies its own depth.
+    const refreshAuthoritativeMarket = debounce((refreshBooks?: "all") => {
+      loadMarket({ showLoading: false, refreshBooks });
     }, 200);
     cleanups.push(refreshAuthoritativeMarket.cancel);
 
@@ -1917,12 +1942,18 @@ export function MarketDetailPage() {
           trade: message.latestConfirmedTrade,
           expectedRouteId: id,
         });
-        refreshAuthoritativeMarket();
+        refreshAuthoritativeMarket("all");
       }),
     );
 
     for (const outcomeSetId of outcomeSetIds) {
       const liveMarketId = outcomeSetMarketId(id, outcomeSetId);
+      let receivedSnapshot = false;
+      cleanups.push(
+        onMarketHubReconnected(() => {
+          receivedSnapshot = false;
+        }),
+      );
       const refreshLiveOrderBook = debounce(() => {
         void refreshOrderBook(liveMarketId, depthSignal)
           .then((orderBook) => {
@@ -1944,6 +1975,7 @@ export function MarketDetailPage() {
       cleanups.push(
         onOrderBookUpdated(liveMarketId, (snapshot) => {
           if (cancelled || !isCurrentRoute(id, generation)) return;
+          receivedSnapshot = true;
           refreshLiveOrderBook.cancel();
           const liveBook = mapSnapshotToOrderBook(snapshot);
           invalidatePreviewForMarket();
@@ -1966,12 +1998,26 @@ export function MarketDetailPage() {
         onMarketRejoined(liveMarketId, () => {
           if (cancelled || !isCurrentRoute(id, generation)) return;
           refreshAuthoritativeMarket();
-          refreshLiveOrderBook();
+          if (!receivedSnapshot) refreshLiveOrderBook();
         }),
       );
-      void joinMarket(liveMarketId).catch((err) => {
-        console.warn("[MarketDetailPage] joinMarket failed:", err);
-      });
+      // JoinMarket sends available depth before it completes. A cold, failed
+      // or already shared join may finish without a snapshot for this page.
+      void joinMarket(liveMarketId)
+        .catch((err) => console.warn("[MarketDetailPage] joinMarket failed:", err))
+        .then(async () => {
+          if (receivedSnapshot || cancelled || !isCurrentRoute(id, generation)) return;
+          const book = await refreshOrderBook(liveMarketId, depthSignal);
+          if (receivedSnapshot || cancelled || !isCurrentRoute(id, generation)) return;
+          invalidatePreviewForMarket();
+          dispatchMarketData({
+            type: "booksLoaded",
+            marketId: id,
+            booksByOutcomeSetId: { [outcomeSetId]: book },
+            replaceOutcomeSetIds: [outcomeSetId],
+          });
+        })
+        .catch((err) => console.warn("[MarketDetailPage] initial order-book read failed:", err));
     }
 
     return () => {
@@ -2101,13 +2147,28 @@ export function MarketDetailPage() {
     marketDivisibility,
     invalidatePreviewForMarket,
   ]);
+  // The YES or NO button of a market card opens this page. Select it once for each
+  // navigation, so a later refresh keeps what the user chose.
+  const cardSelection = location.state?.tradeSelection as MarketCardSelection | undefined;
+  const cardSelectionKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (cardSelection === undefined || market === null || market.id !== id) return;
+    if (cardSelectionKeyRef.current === location.key) return;
+    cardSelectionKeyRef.current = location.key;
+    const selection = tradeSelectionForCard(market, cardSelection);
+    if (selection === null) return;
+    tradeInputGenerationRef.current += 1;
+    setTradeSide("Buy");
+    setTradeTabRequest({ side: "Buy" });
+    setTradeSelection(selection);
+  }, [cardSelection, id, location.key, market]);
 
   const previewClient = useMemo(
     () =>
-      nostrSignerMode === "none"
+      !walletReady
         ? new BitcasterEngineClient({ baseUrl: window.location.origin })
         : createAuthenticatedBrowserEngineClient(),
-    [nostrSignerMode],
+    [walletReady],
   );
   const previewIdentityKey = useMemo(
     () => currentTradePreviewIdentityKey(currentRouteId ?? ""),
@@ -2291,18 +2352,47 @@ export function MarketDetailPage() {
     rangeFeePreviewKey !== null && rangeFeePreview?.key === rangeFeePreviewKey
       ? rangeFeePreview.feeFacts
       : null;
-  const tradeFeasibility =
-    rangeFeePreviewKey !== null && tradeFeasibilityResult?.key === rangeFeePreviewKey
-      ? tradeFeasibilityResult
-      : null;
-  const feeConsentCurrent = displayedTradeFeeFacts !== null;
-  const participationScoreOrderCost = useMemo(
-    () =>
-      rangeScorePreview !== null && rangeScorePreview.key === rangeFeePreviewKey
-        ? participationScoreOrderCostFor(participationScore, rangeScorePreview)
-        : null,
-    [participationScore, rangeFeePreviewKey, rangeScorePreview],
-  );
+  const scorePreview = displayedTradeFeeFacts ? rangeFeePreview?.scorePreview : undefined;
+  const feeConsentCurrent =
+    displayedTradeFeeFacts !== null &&
+    participationScore !== undefined &&
+    (!participationScore?.enabled || scorePreview !== undefined);
+  const participationScoreOrderCost = scorePreview
+    ? participationScoreOrderCostFor(participationScore ?? null, scorePreview)
+    : null;
+  // The sats that a Buy sets aside: its worst price, the mint fees, and the first-trade fee.
+  const buyFeeMsat =
+    protectedTradeTicket?.request.side === "Buy" && displayedTradeFeeFacts !== null
+      ? Number(regularCtfRangeOrderFeeTotal(displayedTradeFeeFacts))
+      : undefined;
+  const buyCostMsat =
+    market && protectedTradeTicket && buyFeeMsat !== undefined
+      ? Math.ceil(
+          (protectedTradeTicket.request.price * protectedTradeTicket.request.amountSubunits) /
+            market.divisibility,
+        ) +
+        buyFeeMsat +
+        (participationScoreOrderCost?.purchaseScore ?? 0) * 1_000
+      : 0;
+  const buyBalanceMsat = displayedTradeFeeFacts ? (rangeFeePreview?.balanceMsat ?? null) : null;
+  const tradeFeasibility = useMemo(() => {
+    if (rangeFeePreviewKey === null || tradeFeasibilityResult?.key !== rangeFeePreviewKey)
+      return null;
+    const result =
+      tradeFeasibilityResult.canBack && buyBalanceMsat !== null && buyBalanceMsat < buyCostMsat
+        ? { key: rangeFeePreviewKey, canBack: false, reason: "funds" as const }
+        : tradeFeasibilityResult;
+    // A top-up starts from the full cost. Wait for the first-trade fee.
+    const costPending = buyFeeMsat !== undefined && !feeConsentCurrent;
+    return result.reason === "funds" && costPending ? null : result;
+  }, [
+    buyBalanceMsat,
+    buyCostMsat,
+    buyFeeMsat,
+    feeConsentCurrent,
+    rangeFeePreviewKey,
+    tradeFeasibilityResult,
+  ]);
   const feeInputsRef = useRef({ market, protectedTradeTicket });
   feeInputsRef.current = { market, protectedTradeTicket };
   const hasTradeSelection = tradeSelection !== null;
@@ -2348,34 +2438,28 @@ export function MarketDetailPage() {
     let cancelled = false;
     setTradeFeasibility(null);
     setRangeFeePreview(null);
-    setRangeScorePreview(null);
     const evaluate = async () => {
+      const order = { market, ticket: protectedTradeTicket, mintUrl: activeMintUrl };
+      const balanceMsat =
+        tradeSide === "Buy"
+          ? await getExactUnitBalance(activeMintUrl, "msat").catch(() => null)
+          : null;
       try {
-        const feePreview = await previewBrowserCtfRangeOrderFees({
-          market,
-          ticket: protectedTradeTicket,
-          mintUrl: activeMintUrl,
-        });
+        const feePreview = await previewBrowserCtfRangeOrderFees(order);
         if (cancelled || !isCurrentRoute(routeId, generation)) return;
-        setRangeFeePreview({ key: rangeFeePreviewKey, feeFacts: feePreview });
+        setRangeFeePreview({ key: rangeFeePreviewKey, feeFacts: feePreview, balanceMsat });
         setTradeFeasibility({ key: rangeFeePreviewKey, canBack: true });
-        try {
-          const scorePreview = await previewBrowserCtfRangeOrderScore({
-            market,
-            ticket: protectedTradeTicket,
-            mintUrl: activeMintUrl,
-          });
-          if (cancelled || !isCurrentRoute(routeId, generation)) return;
-          setRangeScorePreview({
-            key: rangeFeePreviewKey,
-            requiredScore: scorePreview.requiredScore,
-            availableScore: scorePreview.availableScore,
-          });
-        } catch {
-          // The Score row is display only. A failed read shows no Score amount.
-        }
       } catch (error) {
         if (cancelled || !isCurrentRoute(routeId, generation)) return;
+        const reason = rangeFeePreviewRefusalReason(error, tradeSide);
+        // Show the full cost before the wallet has the funds, so that one deposit is enough.
+        const estimate =
+          reason === "funds"
+            ? await estimateBrowserCtfRangeOrderFees(order).catch(() => null)
+            : null;
+        if (cancelled || !isCurrentRoute(routeId, generation)) return;
+        if (estimate !== null)
+          setRangeFeePreview({ key: rangeFeePreviewKey, feeFacts: estimate, balanceMsat });
         // The panel shows a coarse reason. Log the code for diagnosis, not the proof details.
         console.warn(
           "[MarketDetailPage] trade cost check refused:",
@@ -2384,7 +2468,7 @@ export function MarketDetailPage() {
         setTradeFeasibility({
           key: rangeFeePreviewKey,
           canBack: false,
-          reason: rangeFeePreviewRefusalReason(error, tradeSide),
+          reason,
         });
       }
     };
@@ -2407,10 +2491,45 @@ export function MarketDetailPage() {
     selectableInventoryWake,
   ]);
 
+  useEffect(() => {
+    const { market, protectedTradeTicket } = feeInputsRef.current;
+    if (
+      !market ||
+      !protectedTradeTicket ||
+      !activeMintUrl ||
+      !rangeFeePreview ||
+      rangeFeePreview.key !== rangeFeePreviewKey ||
+      rangeFeePreview.scorePreview !== undefined
+    )
+      return;
+    let cancelled = false;
+    void previewBrowserCtfRangeOrderScore({
+      market,
+      ticket: protectedTradeTicket,
+      mintUrl: activeMintUrl,
+    })
+      .catch(() => null)
+      .then((scorePreview) => {
+        if (!cancelled)
+          setRangeFeePreview((current) =>
+            current === rangeFeePreview ? { ...current, scorePreview } : current,
+          );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeMintUrl, rangeFeePreview, rangeFeePreviewKey]);
+
   // Reuse consent only for the same ticket and wallet. A new fee calculation
   // needs confirmation; it must not silently authorize a changed cost.
   const placeOrder = useCallback(
-    async (comment?: string, capturedTicket?: TradeTicket, capturedInputGeneration?: number) => {
+    async (
+      reviewedPurchaseScore: number,
+      comment?: string,
+      capturedTicket?: TradeTicket,
+      capturedInputGeneration?: number,
+      reviewedFeeMsat?: number,
+    ) => {
       if (!market || !tradeSelection || !tradeAmount) return;
       const ticket = capturedTicket ?? protectedTradeTicket;
       if (ticket === null || ticket === undefined) {
@@ -2470,6 +2589,7 @@ export function MarketDetailPage() {
           false,
           depthReadAbortRef.current?.signal,
           false,
+          tradeSelection,
         );
         if (abortIfAttemptStale()) return;
         latestMarket = {
@@ -2574,7 +2694,9 @@ export function MarketDetailPage() {
           recoveryInvalidationKey: capturedRecoveryInvalidationKey,
         });
         let consentedFeeFacts =
-          rangeFeePreview?.key === exactFeePreviewKey ? rangeFeePreview.feeFacts : null;
+          reviewedFeeMsat === undefined && rangeFeePreview?.key === exactFeePreviewKey
+            ? rangeFeePreview.feeFacts
+            : null;
         if (consentedFeeFacts === null) {
           const feePreview = await previewBrowserCtfRangeOrderFees({
             market: latestMarket,
@@ -2583,17 +2705,24 @@ export function MarketDetailPage() {
           });
           consentedFeeFacts = feePreview;
           if (abortIfAttemptStale()) return;
-          setRangeFeePreview({
-            key: exactFeePreviewKey,
-            feeFacts: consentedFeeFacts,
-          });
-          throw new Error("Wallet fee facts changed. Review the updated trade cost and retry.");
+          // A top-up changes the source proofs. The same or a lower fee needs no new confirmation.
+          if (
+            reviewedFeeMsat === undefined ||
+            regularCtfRangeOrderFeeTotal(feePreview) > BigInt(reviewedFeeMsat)
+          ) {
+            setRangeFeePreview({
+              key: exactFeePreviewKey,
+              feeFacts: consentedFeeFacts,
+            });
+            throw new Error("Wallet fee facts changed. Review the updated trade cost and retry.");
+          }
         }
         if (abortIfAttemptStale()) return;
         reviewedFeeFacts = consentedFeeFacts;
         quoteRefreshController = new AbortController();
         quoteRefreshAbortRef.current = quoteRefreshController;
         setQuoteRefreshWait(null);
+        rememberMarketTitle(ticket.marketId, latestMarket.title);
         const response = await submitBrowserCtfRangeOrder({
           market: latestMarket,
           ticket,
@@ -2602,6 +2731,7 @@ export function MarketDetailPage() {
           mnemonic: walletState.mnemonic,
           orderComment: signedComment,
           consentedFeeFacts,
+          reviewedPurchaseScore,
           signal: quoteRefreshController.signal,
           onQuotesRefreshing: () => {
             if (routeStillActive() && !quoteRefreshController?.signal.aborted)
@@ -2686,16 +2816,13 @@ export function MarketDetailPage() {
           marketId: ticket.marketId,
         };
         setSubmittedTradeOrder(submittedOrder);
-        addOrderSubmitNotifications({
+        addOrderAcceptedNotification({
           add: useNotificationsStore.getState().add,
           orderId: response.orderId,
           marketId: ticket.marketId,
           marketTitle: latestMarket.title,
           divisibility: acceptedDivisibility,
           requestedAmountSubunits: ticket.request.amountSubunits,
-          remainingAmountSubunits: response.remainingAmountSubunits,
-          fillCount: response.fills?.length ?? 0,
-          status: response.status,
         });
         // Acceptance consumes only the draft that supplied this ticket. The
         // selected outcome remains available for the next order.
@@ -2713,7 +2840,9 @@ export function MarketDetailPage() {
               reviewedFeeIdentityKey: capturedPreviewIdentityKey,
             });
             break;
+          case "resting":
           case "matched":
+          case "partially_filled":
             // The order is reserved, not complete. The settled status replaces
             // this notice after the mint commit or a settlement failure.
             setTradeSubmitStatus({
@@ -2737,26 +2866,24 @@ export function MarketDetailPage() {
             });
             break;
           case "filled":
-          case "resting":
-          case "partially_filled":
-            setTradeSubmitStatus({
-              kind: "success",
-              message:
-                response.status === "resting"
-                  ? "Order posted to the book."
-                  : `Order ${response.status.replace("_", " ")}.`,
-            });
+            setTradeSubmitStatus({ kind: "success", message: t("trade.orderCompleted") });
             break;
           default:
             assertNever(response.status);
         }
-        loadMarket({ showLoading: false });
+        loadMarket({ showLoading: false, refreshBooks: tradeSelection });
       } catch (e) {
         if (
           !routeStillActive() ||
           currentTradePreviewIdentityKey(routeId) !== capturedPreviewIdentityKey
         )
           return;
+        if (e instanceof ParticipationScoreConsentChangedError) {
+          setRangeFeePreview(null);
+          setFeeFactsRefreshGeneration((current) => current + 1);
+          setTradeSubmitStatus({ kind: "info", message: t("trade.scoreConsentChanged") });
+          return;
+        }
         if (e instanceof BrowserCtfRangeScoreTopUpCancelledError) {
           setTradeSubmitStatus({
             kind: "info",
@@ -2802,7 +2929,7 @@ export function MarketDetailPage() {
           return;
         }
         if (e instanceof Error && e.message.includes(NO_NOSTR_SIGNER_ERROR)) {
-          setShowLogin(true);
+          openLogin();
           return;
         }
         // Stop waiting, or a signer change, aborts this controller. The wallet
@@ -2818,8 +2945,12 @@ export function MarketDetailPage() {
         setTradeSubmitStatus({
           kind: "error",
           message:
-            e instanceof BrowserCtfRangeOrderError && e.code === "order-invalid-note"
-              ? t("walletRecovery.errors.order-invalid-note")
+            e instanceof BrowserCtfRangeOrderError &&
+            (e.code === "order-invalid-note" ||
+              e.code === "score-top-up-required" ||
+              e.code === "score-top-up-cancelled" ||
+              e.code === "settlement-capability-score-required")
+              ? t(`walletRecovery.errors.${e.code}`)
               : e instanceof Error
                 ? e.message
                 : "Failed to submit order.",
@@ -2860,10 +2991,12 @@ export function MarketDetailPage() {
 
   // Do not gate Buy on share payout or Sell on pooled collections. The source
   // planner rechecks the selected asset and its fees when submission starts.
+  const displayedPurchaseScore = participationScoreOrderCost?.purchaseScore ?? 0;
   const handleTradeConfirm = useCallback(
-    async (comment?: string, capturedTicket?: TradeTicket, capturedInputGeneration?: number) => {
+    async (comment?: string, captured?: PendingTopUpOrderIntent) => {
       if (!market || !tradeSelection || !tradeAmount) return;
-      const ticket = capturedTicket ?? protectedTradeTicket;
+      if (!accountReady()) return openLogin();
+      const ticket = captured?.protectedTicket ?? protectedTradeTicket;
       if (ticket === null || ticket === undefined) {
         setTradeSubmitStatus({
           kind: "info",
@@ -2898,9 +3031,11 @@ export function MarketDetailPage() {
       if (tradeSubmitInFlightRef.current) return;
       if (abortIfAttemptStale()) return;
       await placeOrder(
-        capturedTicket ? comment : (comment ?? (tradeComment.trim() || undefined)),
+        captured ? (captured.reviewedPurchaseScore ?? 0) : displayedPurchaseScore,
+        captured ? comment : (comment ?? (tradeComment.trim() || undefined)),
         ticket,
-        capturedInputGeneration,
+        captured?.inputGeneration,
+        captured?.reviewedFeeMsat,
       );
     },
     [
@@ -2915,12 +3050,13 @@ export function MarketDetailPage() {
       marketDivisibility,
       isCurrentRoute,
       placeOrder,
+      displayedPurchaseScore,
       protectedTradeTicket,
       previewIdentityKey,
     ],
   );
 
-  const handleWalletRequired = useCallback(async () => {
+  const handleWalletRequired = useCallback(() => {
     if (market) {
       try {
         assertMarketAcceptsOrders(market);
@@ -2935,47 +3071,27 @@ export function MarketDetailPage() {
         return;
       }
     }
-    if (nostrSignerMode === "none") {
-      setShowLogin(true);
-      return;
-    }
-    const result = await createImplicitWalletAndNostrIdentity();
-    if (!result.ok) {
-      setTradeSubmitStatus({ kind: "error", message: result.error ?? "Could not create wallet" });
-      return;
-    }
-    invalidateProtectedTradeAttempt();
-    setTradeSubmitStatus({
-      kind: "info",
-      message: "Trading identity changed. Review the new price preview and confirm again.",
-    });
-  }, [invalidateProtectedTradeAttempt, market, nostrSignerMode]);
+    openLogin();
+  }, [market, openLogin]);
 
-  // Chat stays open after the market closes, so it skips the order acceptance check.
-  const handleChatWalletRequired = useCallback(async () => {
-    if (nostrSignerMode === "none") {
-      setShowLogin(true);
+  const loginOpen = useLoginDialogStore((s) => s.isOpen);
+  const lastReadyKey = useRef<string | null>(null);
+  const loginPending = useRef(false);
+  useEffect(() => {
+    // An extension can finish connecting after the dialog closes. Keep the login pending until the page is ready.
+    if (!walletReady) {
+      if (loginOpen) loginPending.current = true;
       return;
     }
-    const result = await createImplicitWalletAndNostrIdentity();
-    if (!result.ok) throw new Error(result.error ?? "Could not create wallet");
-    // A new identity changes quote ownership, as after a login.
+    const changed =
+      loginPending.current ||
+      (lastReadyKey.current !== null && lastReadyKey.current !== signerPublicKey);
+    lastReadyKey.current = signerPublicKey;
+    loginPending.current = false;
+    if (!changed || !tradeDraftActive) return;
     invalidateProtectedTradeAttempt();
-  }, [invalidateProtectedTradeAttempt, nostrSignerMode]);
-
-  const handleLoggedIn = useCallback(async () => {
-    const routeId = currentRouteId;
-    const generation = routeGenerationRef.current;
-    setShowLogin(false);
-    // The login installs the signer. A trade also needs the wallet.
-    const result = await createImplicitWalletAndNostrIdentity();
-    if (!routeId || !isCurrentRoute(routeId, generation)) return;
-    // A new identity changes quote ownership. Always invalidate consent.
-    invalidateProtectedTradeAttempt();
-    setTradeSubmitStatus(
-      result.ok ? null : { kind: "error", message: result.error ?? "Could not create wallet" },
-    );
-  }, [currentRouteId, invalidateProtectedTradeAttempt, isCurrentRoute]);
+    setTradeSubmitStatus(null);
+  }, [invalidateProtectedTradeAttempt, tradeDraftActive, walletReady, signerPublicKey, loginOpen]);
 
   // After a successful top-up, close the overlay and place the order once, but
   // only if the wallet proof store now confirms the exact unit/amount captured
@@ -3114,11 +3230,7 @@ export function MarketDetailPage() {
     }
     // A balance total cannot prove that this asset's exact source plan is
     // affordable. Reuse normal preparation and its fee-consent check.
-    await handleTradeConfirm(
-      intent.comment ?? pendingTopUpComment,
-      intent.protectedTicket ?? undefined,
-      intent.inputGeneration,
-    );
+    await handleTradeConfirm(intent.comment ?? pendingTopUpComment, intent);
   }, [
     activeMintUrl,
     cancelActiveScoreTopUp,
@@ -3197,11 +3309,11 @@ export function MarketDetailPage() {
   const handleTradingPanelTopUp = useCallback(
     (comment?: string) => {
       if (!market || !tradeSelection || tradeAmount <= 0) return;
+      if (!accountReady()) return openLogin();
       const capturedComment = comment ?? (tradeComment.trim() || undefined);
-      setBalanceAtCheck(0);
-      // New proofs change input fees. Do not invent an exact shortfall from
-      // the share payout; normal preparation checks the received funds.
-      const required = 0;
+      setBalanceAtCheck(buyBalanceMsat ?? 0);
+      // Zero when the cost is unknown. Order preparation checks the received funds.
+      const required = buyCostMsat;
       const baseAsset = marketBaseAsset;
       setPendingTopUpComment(capturedComment);
       setPendingTopUpIntent(
@@ -3214,6 +3326,8 @@ export function MarketDetailPage() {
           baseAsset,
           required,
           protectedTicket: protectedTradeTicket,
+          reviewedPurchaseScore: displayedPurchaseScore,
+          reviewedFeeMsat: buyFeeMsat,
           previewIdentityKey,
           inputGeneration: tradeInputGenerationRef.current,
         }),
@@ -3229,6 +3343,10 @@ export function MarketDetailPage() {
       market,
       marketBaseAsset,
       previewIdentityKey,
+      buyBalanceMsat,
+      buyCostMsat,
+      displayedPurchaseScore,
+      buyFeeMsat,
       protectedTradeTicket,
       tradeAmount,
       tradeComment,
@@ -3357,15 +3475,16 @@ export function MarketDetailPage() {
             conditionId={market.id}
             superChats={market.comments}
             outcomes={superChatOutcomes(market)}
-            walletReady={walletReady}
-            onWalletRequired={handleChatWalletRequired}
+            walletReady={accountReady}
+            onWalletRequired={openLogin}
           />
         }
         walletReady={walletReady}
+        signerConnecting={signerConnecting}
         onWalletRequired={handleWalletRequired}
         onTopUpRequired={handleTradingPanelTopUp}
         onFundingCredited={handleFundingCredited}
-        onTradeMarketRefresh={() => loadMarket({ showLoading: false })}
+        onTradeMarketRefresh={() => loadMarket({ showLoading: false, refreshBooks: "all" })}
       />
       {topUpStage === "modal" && (
         <InsufficientBalanceModal
@@ -3417,9 +3536,6 @@ export function MarketDetailPage() {
           onCancel={handleTopUpCancel}
         />
       )}
-      {showLogin && (
-        <LoginModal onClose={() => setShowLogin(false)} onLoggedIn={() => void handleLoggedIn()} />
-      )}
     </>
   );
 }
@@ -3436,7 +3552,7 @@ function settledOrderNotice(
     case "partially_filled":
       return null;
     case "filled":
-      return { kind: "success", message: "Order filled." };
+      return { kind: "success", message: t("trade.orderCompleted") };
     case "failed":
       return { kind: "error", message: t("trade.tradeFailed") };
     // The engine cancels a FOK only when it cannot fill within the consented total.

@@ -13,6 +13,7 @@ import { PASSKEY_RECORD_STORAGE_KEY } from "@/lib/browserPasskeyRecord";
 import { confirmPasskeyEnrollment, startPasskeyEnrollment } from "@/lib/browserPasskeyVault";
 import { useSettingsStore } from "@/stores/settings";
 import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
+import { storeBrowserAccount, type TestDevice } from "./secretWriterTabs";
 import { FakePasskeyAuthenticator } from "./fakePasskeyAuthenticator";
 
 /**
@@ -84,53 +85,9 @@ export function createPasskeyTestBench(setRuntime: (runtime: PasskeyRuntime) => 
   return bench;
 }
 
-export interface TestDevice {
-  readonly nsec?: string | null;
-  readonly mnemonic?: string;
-  readonly pairedPubkey?: string;
-  readonly mode?: "nsec" | "nip07" | "none";
-}
-
-/** The secrets of this device, as an earlier page load stored them. An entered secret is confirmed. */
-export async function setDevice(device: TestDevice): Promise<void> {
-  const nsec = device.nsec ?? null;
-  const mode = device.mode ?? (nsec === null ? "none" : "nsec");
-  localStorage.setItem(
-    "bitcaster-settings",
-    JSON.stringify({
-      state: {
-        nostrSignerMode: mode,
-        signerSource: mode === "nsec" ? "user-nsec" : mode === "nip07" ? "nip07" : "none",
-        signerBackupState: mode === "none" ? "none" : "confirmed",
-        nsecSecret: nsec,
-        signerBackupDialogShownPubkey: null,
-        relays: [],
-      },
-      version: 0,
-    }),
-  );
-  const mnemonic = device.mnemonic ?? "";
-  localStorage.setItem(
-    "bitcaster-wallet",
-    JSON.stringify({
-      state: {
-        mnemonic,
-        pairedPubkey:
-          device.pairedPubkey ??
-          (mnemonic && mode !== "none"
-            ? nsec === OTHER_NSEC
-              ? OTHER_PUBLIC_KEY
-              : PUBLIC_KEY
-            : null),
-        walletBackupState: mnemonic === "" ? "none" : "confirmed",
-        walletBackupDialogShownScopeId: null,
-        // The default mint is known, so a wallet setup asks no mint.
-        mints: [{ url: DEFAULT_MINT_URL }],
-        activeMintUrl: DEFAULT_MINT_URL,
-      },
-      version: 0,
-    }),
-  );
+/** A complete account unless the caller specifies a visitor or a legacy device. */
+export async function setDevice(device: TestDevice = {}): Promise<void> {
+  storeBrowserAccount(device, DEFAULT_MINT_URL);
   await useSettingsStore.persist.rehydrate();
   await useWalletStore.persist.rehydrate();
   useSettingsStore.setState({ signerPublicKey: null, signerConnectionStatus: "disconnected" });
@@ -145,7 +102,9 @@ export async function saveSnapshot(device: TestDevice) {
 }
 
 /** A new browser profile: no secret, no device record. */
-export async function newDevice(device: TestDevice = {}): Promise<void> {
+export async function newDevice(
+  device: TestDevice = { mode: "none", mnemonic: "" },
+): Promise<void> {
   localStorage.clear();
   await setDevice(device);
 }

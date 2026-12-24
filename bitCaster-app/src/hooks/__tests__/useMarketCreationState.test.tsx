@@ -28,6 +28,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
 import { useSettingsStore } from "@/stores/settings";
 import { requestBrowserOracleBackup } from "@/lib/browserOracleBackupDelivery";
+import { preflightBrowserOracleCreation } from "@/lib/browserOracleBackup";
 import { useMarketDraftStore, defaultDraft } from "@/stores/marketDraft";
 
 const {
@@ -163,7 +164,7 @@ vi.mock("@/lib/marketRegistrationFee", async () => ({
   prepareConditionRegistrationFee: async (input: { operationRef: string | null }) => {
     if (input.operationRef !== null) runtime.feeOperations.push(input.operationRef);
     await runtime.onFeePrepared?.();
-    return { kind: "fee-free" };
+    return { kind: input.operationRef === null ? "fee-free" : "prepared" };
   },
   deliverPreparedConditionRegistrationFee: async (_prepared: unknown, input: any) =>
     mockRegisterConditionWithFee({
@@ -857,9 +858,23 @@ describe("durable browser market creation", () => {
     expect(retained.thumbnail?.filename).toBe("original.png");
     const reloaded = await coldReloadCreation();
     expect(reloaded.current.submitError).toBe(i18n.t("marketCreation.creationImageMismatch"));
-    mockFetchMarketRegistrationForRecovery.mockResolvedValue(registrationMarket());
+    let finish!: () => void;
+    const lookup = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    mockFetchMarketRegistrationForRecovery.mockImplementationOnce(async () => {
+      await lookup;
+      return registrationMarket();
+    });
+    let resume!: Promise<void>;
+    act(() => {
+      resume = reloaded.current.onResumeCreation();
+    });
+    await waitFor(() => expect(mockFetchMarketRegistrationForRecovery).toHaveBeenCalledTimes(2));
+    expect(reloaded.current.creationStep).toBe("engine");
     await act(async () => {
-      await reloaded.current.onResumeCreation();
+      finish();
+      await resume;
     });
     expect(reloaded.current.createdMarketConditionId).toBeNull();
     expect(mockCreateMarket).toHaveBeenCalledTimes(1);
@@ -1330,13 +1345,11 @@ describe("durable browser market creation", () => {
         );
         expect(screen.getByRole("alert")).toHaveTextContent(
           language === "ja"
-            ? "このマーケットとリレー設定では、最終結果のバックアップに必要な容量が足りません。"
-            : "This market and its relay settings leave too little room to back up the final result.",
+            ? "結果のバックアップに必要な容量が足りません。"
+            : "This market is too large to back up its result.",
         );
         if (language === "ja")
-          expect(screen.getByRole("alert")).toHaveTextContent(
-            "設定でリレーの URL を減らしてから再試行してください。",
-          );
+          expect(screen.getByRole("alert")).toHaveTextContent("設定でリレーを減らしてください。");
         expect(result.current.registrationFeePrompt).toBeNull();
         expect(mockWithBrowserOracleMutation).not.toHaveBeenCalled();
         expect(mockPrepareEnumAnnouncement).not.toHaveBeenCalled();
@@ -1521,19 +1534,83 @@ describe("saved creation after a Nostr ID change", () => {
     );
   });
 
-  it("does not deliver the fee after another tab discarded the saved creation", async () => {
+  /** Another tab discards: it deletes an unpaid record, then releases the persisted pointer. */
+  async function discardInAnotherTab() {
+    const persisted = JSON.parse(localStorage.getItem("bitcaster-market-draft")!);
+    const { creationId } = persisted.state.draft.creation;
+    await discardUnpaidBrowserMarketCreation(runtime.database, walletScopeId, creationId);
+    delete persisted.state.draft.creation;
+    localStorage.setItem("bitcaster-market-draft", JSON.stringify(persisted));
+  }
+
+  it("delivers the prepared fee after another tab discarded the saved creation", async () => {
     const result = await beginPaidCreation();
-    // Another tab commits its discard before this tab records the fee transfer.
-    runtime.onFeePrepared = async () => {
-      await runtime.database.marketCreations.clear();
-    };
+    // Another tab commits its discard while this tab prepares the fee token.
+    runtime.onFeePrepared = discardInAnotherTab;
+    let pointer: string | undefined;
+    let records: { creationId: string }[] = [];
+    mockRegisterConditionWithFee.mockImplementationOnce(async () => {
+      pointer = JSON.parse(localStorage.getItem("bitcaster-market-draft")!).state.draft.creation
+        ?.creationId;
+      records = await runtime.database.marketCreations.toArray();
+      return { condition_id: runtime.conditionId, keysets: { Yes: "ks1", No: "ks2" } };
+    });
     await act(async () => {
       await result.current.onConfirmRegistrationFee();
     });
+    // One fee token exists, and the mint received it, so no bearer token stays open.
     expect(runtime.feeOperations).toHaveLength(1);
-    expect(mockRegisterConditionWithFee).not.toHaveBeenCalled();
-    expect(result.current.createdMarketConditionId).toBeNull();
+    expect(mockRegisterConditionWithFee).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ requiredFeeSubunits: 7 }),
+    );
+    expect(records.map((record) => record.creationId)).toEqual([pointer]);
+    expect(result.current.createdMarketConditionId).toBe(conditionId);
   });
+
+  it.each([7, 0])("lets another tab's discard win before a fee exists (fee %i)", async (fee) => {
+    mockWalletState.mints[0].info.nuts.CTF.registration_fees[0].registration_fee_base = fee;
+    const result = await setupDraftForSubmission();
+    if (fee === 0) runtime.onFeePrepared = discardInAnotherTab;
+    else
+      runtime.lookupMint.mockImplementationOnce(async () => {
+        await discardInAnotherTab();
+        return Response.json({ code: 13021 }, { status: 400 });
+      });
+    await act(async () => {
+      await result.current.onConfirmRegistrationFee();
+    });
+    expect(runtime.feeOperations).toEqual([]);
+    expect(mockRegisterConditionWithFee).not.toHaveBeenCalled();
+    expect(await runtime.database.marketCreations.count()).toBe(0);
+  });
+
+  it.each(["before", "after"] as const)(
+    "keeps the pointer of a paid record when another tab discards %s the reservation",
+    async (moment) => {
+      const result = await beginPaidCreation();
+      if (moment === "before")
+        mockWithBrowserOracleMutation.mockImplementationOnce(
+          async (_pubkey: string, action: (core: unknown) => Promise<unknown>) => {
+            await discardInAnotherTab();
+            return action({});
+          },
+        );
+      else vi.mocked(preflightBrowserOracleCreation).mockImplementationOnce(discardInAnotherTab);
+      // A reload at the moment of payment reads this persisted draft.
+      let persistedAtPayment: string | null = null;
+      runtime.onFeePrepared = async () => {
+        persistedAtPayment = localStorage.getItem("bitcaster-market-draft");
+      };
+      await act(async () => {
+        await result.current.onConfirmRegistrationFee();
+      });
+      expect(mockRegisterConditionWithFee).toHaveBeenCalledOnce();
+      const [paid] = await runtime.database.marketCreations.toArray();
+      expect(JSON.parse(persistedAtPayment!).state.draft.creation?.creationId).toBe(
+        paid.creationId,
+      );
+    },
+  );
 
   it("keeps an unconfirmed creation whose fee transfer exists", async () => {
     const saved = await stopBeforeFeePayment();

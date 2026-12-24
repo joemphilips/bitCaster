@@ -243,7 +243,7 @@ test('output adapter reports redacted terminal failure and closes its response o
     assert.equal(await watchDaemonToOutput(watch, output), 'error')
     assert.deepEqual(
       lines.map((value) => JSON.parse(value)),
-      [{ type: 'error', code: 'watch-failed', error: 'daemon watch failed' }],
+      [{ ok: false, type: 'error', code: 'watch-failed', error: 'daemon watch failed' }],
     )
     assert.equal(cancelled, 1)
     assert.equal(output.listenerCount('close'), 0)

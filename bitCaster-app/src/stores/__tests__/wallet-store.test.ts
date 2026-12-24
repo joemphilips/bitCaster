@@ -21,6 +21,7 @@ import { useToastStore } from "../toast";
 import { selectWalletProofs } from "@bitcaster/client-sdk/walletProofSelection";
 import { usePendingTradesStore } from "../pendingTrades";
 import i18n from "@/i18n";
+import { withSecretWriterLock } from "@/lib/secretWriterLock";
 import { installTestLockManager } from "@/test/webLocks";
 
 const cashuMocks = vi.hoisted(() => ({
@@ -87,15 +88,16 @@ const initialAddMintWithoutActivating = useWalletStore.getState()._addMintWithou
 const KEYSET_ID = `01${"11".repeat(32)}`;
 let webLocks: ReturnType<typeof installTestLockManager>;
 
-// Reset store state before each test
-beforeEach(() => {
+const setWallet = (state: Partial<ReturnType<typeof useWalletStore.getState>>) =>
+  withSecretWriterLock(async () => useWalletStore.setState(state));
+beforeEach(async () => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
   window.localStorage.clear();
   webLocks = installTestLockManager();
   useToastStore.setState({ toasts: [] });
   usePendingTradesStore.setState({ byOrderId: {} });
-  useWalletStore.setState({
+  await setWallet({
     mnemonic: "",
     setupComplete: false,
     walletBackupState: "none",
@@ -129,8 +131,8 @@ describe("useWalletStore", () => {
   });
 
   describe("generateMnemonic", () => {
-    it("produces 12 valid BIP-39 English words", () => {
-      useWalletStore.getState().generateMnemonic();
+    it("produces 12 valid BIP-39 English words", async () => {
+      await withSecretWriterLock(async () => useWalletStore.getState().generateMnemonic());
       const mnemonic = useWalletStore.getState().mnemonic;
       const words = mnemonic.split(" ");
       expect(words).toHaveLength(12);
@@ -161,9 +163,10 @@ describe("useWalletStore", () => {
         return originalSetItem.call(this, key, value);
       });
       try {
-        await expect(useWalletStore.getState().recoverFromMnemonic(words)).rejects.toThrow(
-          "initial wallet write failed",
-        );
+        expect(await useWalletStore.getState().recoverFromMnemonic(words)).toEqual({
+          valid: false,
+          error: i18n.t("auth.secretStorageUnavailable"),
+        });
         const failed = useWalletStore.getState();
         expect(failed.mnemonic === previousWallet.mnemonic).toBe(true);
         expect(failed.walletBackupState).toBe(previousWallet.walletBackupState);
@@ -171,7 +174,7 @@ describe("useWalletStore", () => {
         expect(db === databaseBefore).toBe(true);
         expect(persistenceMocks.request).not.toHaveBeenCalled();
         expect(useToastStore.getState().toasts).toHaveLength(0);
-        expect(failedWalletWrites).toBe(2);
+        expect(failedWalletWrites).toBe(1);
         expect(localStorage.getItem("bitcaster-wallet") === durableBefore).toBe(true);
       } finally {
         setItem.mockRestore();
@@ -271,7 +274,7 @@ describe("useWalletStore", () => {
       const words = bip39.generate();
       const mnemonic = words.join(" ");
       const scopeId = browserWalletScopeIdFromMnemonic(mnemonic);
-      useWalletStore.setState({ mnemonic });
+      await setWallet({ mnemonic });
       setActiveBrowserWalletProfile(mnemonic);
 
       await expect(useWalletStore.getState().recoverFromMnemonic(words)).resolves.toEqual({
@@ -282,8 +285,8 @@ describe("useWalletStore", () => {
   });
 
   describe("generateMnemonic", () => {
-    it("activates a seed-scoped canonical database", () => {
-      useWalletStore.getState().generateMnemonic();
+    it("activates a seed-scoped canonical database", async () => {
+      await withSecretWriterLock(async () => useWalletStore.getState().generateMnemonic());
 
       const state = useWalletStore.getState();
       expect(state.mnemonic.split(" ")).toHaveLength(12);
@@ -314,7 +317,7 @@ describe("useWalletStore", () => {
   describe("getWallet cache units", () => {
     it("blocks a profile-bound counter source before keyset recovery", async () => {
       const mnemonic = bip39.generate().join(" ");
-      useWalletStore.setState({ mnemonic });
+      await setWallet({ mnemonic });
       setActiveBrowserWalletProfile(mnemonic);
       const scopeId = browserWalletScopeIdFromMnemonic(mnemonic);
       expect(scopeId).not.toBeNull();
@@ -331,7 +334,7 @@ describe("useWalletStore", () => {
     });
 
     it("does not reuse a base-asset sat msat wallet for a raw-unit sat wallet", async () => {
-      useWalletStore.getState().generateMnemonic();
+      await withSecretWriterLock(async () => useWalletStore.getState().generateMnemonic());
 
       const msatWallet = await useWalletStore.getState().getWallet("http://localhost:8085", "sat");
       const satWallet = await useWalletStore
@@ -347,7 +350,7 @@ describe("useWalletStore", () => {
     });
 
     it("gives every wallet the shared repeatable proof selection", async () => {
-      useWalletStore.getState().generateMnemonic();
+      await withSecretWriterLock(async () => useWalletStore.getState().generateMnemonic());
       await useWalletStore.getState().getWalletForUnit("http://localhost:8085", "msat");
       expect(cashuMocks.walletConstructor.mock.calls.at(-1)?.[1]?.selectProofs).toBe(
         selectWalletProofs,
@@ -355,7 +358,7 @@ describe("useWalletStore", () => {
     });
 
     it("rejects counter mutation through a wallet from the previous seed", async () => {
-      useWalletStore.getState().generateMnemonic();
+      await withSecretWriterLock(async () => useWalletStore.getState().generateMnemonic());
       await useWalletStore.getState().getWalletForUnit("http://localhost:8085", "msat");
       const oldCounterSource = cashuMocks.walletConstructor.mock.calls.at(-1)?.[1]
         ?.counterSource as { reserve(keysetId: string, count: number): Promise<unknown> };
@@ -370,7 +373,7 @@ describe("useWalletStore", () => {
 
   describe("getExactUnitBalance", () => {
     it("does not count a legacy proof without canonical custody", async () => {
-      useWalletStore.getState().generateMnemonic();
+      await withSecretWriterLock(async () => useWalletStore.getState().generateMnemonic());
       const mintUrl = "http://exact-unit-balance.test";
       await db.proofs.put({
         secret: "retired-legacy-msat",
@@ -407,12 +410,13 @@ describe("useWalletStore", () => {
     });
   });
 
-  describe("ensureImplicitWallet", () => {
+  describe("wallet setup", () => {
+    const generate = () =>
+      withSecretWriterLock(async () =>
+        useWalletStore.getState().generateMnemonic({ setupComplete: true }),
+      );
     it("shows one success message after the new seed is persisted", async () => {
-      useWalletStore.setState({
-        _addMint: vi.fn().mockResolvedValue(undefined),
-      } as Partial<ReturnType<typeof useWalletStore.getState>>);
-      await useWalletStore.getState().ensureImplicitWallet();
+      await generate();
 
       const mnemonic = useWalletStore.getState().mnemonic;
       const storedWallet = JSON.parse(window.localStorage.getItem("bitcaster-wallet") ?? "{}") as {
@@ -422,15 +426,9 @@ describe("useWalletStore", () => {
       expect(useToastStore.getState().toasts).toEqual([
         expect.objectContaining({ type: "success", message: i18n.t("wallet.created") }),
       ]);
-
-      await useWalletStore.getState().ensureImplicitWallet();
-      expect(useToastStore.getState().toasts).toHaveLength(1);
     });
 
     it("retries seed creation after an initial persistence failure", async () => {
-      useWalletStore.setState({
-        _addMint: vi.fn().mockResolvedValue(undefined),
-      } as Partial<ReturnType<typeof useWalletStore.getState>>);
       const activeScopeBeforeFailure = activeBrowserWalletScopeId();
       const originalSetItem = Storage.prototype.setItem;
       const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
@@ -443,9 +441,7 @@ describe("useWalletStore", () => {
       });
 
       try {
-        await expect(useWalletStore.getState().ensureImplicitWallet()).rejects.toThrow(
-          "wallet storage write failed",
-        );
+        await expect(generate()).rejects.toThrow(i18n.t("auth.secretStorageUnavailable"));
         expect(useWalletStore.getState().mnemonic === "").toBe(true);
         expect(activeBrowserWalletScopeId()).toBe(activeScopeBeforeFailure);
         expect(useToastStore.getState().toasts).toHaveLength(0);
@@ -454,7 +450,7 @@ describe("useWalletStore", () => {
       }
 
       expect(persistenceMocks.request).not.toHaveBeenCalled();
-      await useWalletStore.getState().ensureImplicitWallet();
+      await generate();
 
       const mnemonic = useWalletStore.getState().mnemonic;
       const storedWallet = JSON.parse(window.localStorage.getItem("bitcaster-wallet") ?? "{}") as {
@@ -466,10 +462,7 @@ describe("useWalletStore", () => {
       ]);
     });
 
-    it("keeps creation feedback when later setup persistence fails", async () => {
-      useWalletStore.setState({
-        _addMint: vi.fn().mockResolvedValue(undefined),
-      } as Partial<ReturnType<typeof useWalletStore.getState>>);
+    it("commits setup with the seed in a single write", async () => {
       const originalSetItem = Storage.prototype.setItem;
       let walletWrites = 0;
       const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
@@ -484,9 +477,8 @@ describe("useWalletStore", () => {
       });
 
       try {
-        await expect(useWalletStore.getState().ensureImplicitWallet()).rejects.toThrow(
-          "setup wallet storage write failed",
-        );
+        await generate();
+        expect(walletWrites).toBe(1);
       } finally {
         setItem.mockRestore();
       }
@@ -502,41 +494,17 @@ describe("useWalletStore", () => {
     });
 
     it("creates a mnemonic, marks backup needed, and completes setup when none exists", async () => {
-      useWalletStore.setState({
-        _addMint: vi.fn().mockResolvedValue(undefined),
-      } as Partial<ReturnType<typeof useWalletStore.getState>>);
-
-      await useWalletStore.getState().ensureImplicitWallet();
+      await generate();
 
       const state = useWalletStore.getState();
       expect(state.mnemonic.split(" ")).toHaveLength(12);
       expect(state.walletBackupState).toBe("needs_backup");
       expect(state.setupComplete).toBe(true);
-      expect(state._addMint).toHaveBeenCalledWith("http://localhost:8085");
-    });
-
-    it("does not replace an existing mnemonic", async () => {
-      const words = bip39.generate().join(" ");
-      useWalletStore.setState({
-        mnemonic: words,
-        walletBackupState: "confirmed",
-        mints: [{ url: "http://localhost:8085" }],
-        _addMint: vi.fn().mockResolvedValue(undefined),
-      } as Partial<ReturnType<typeof useWalletStore.getState>>);
-
-      await useWalletStore.getState().ensureImplicitWallet();
-
-      const state = useWalletStore.getState();
-      expect(state.mnemonic).toBe(words);
-      expect(state.walletBackupState).toBe("confirmed");
-      expect(state.setupComplete).toBe(true);
-      expect(state._addMint).not.toHaveBeenCalled();
-      expect(useToastStore.getState().toasts).toHaveLength(0);
     });
 
     it("registers the default mint without activating it when another mint is active", async () => {
       const words = bip39.generate().join(" ");
-      useWalletStore.setState({
+      await setWallet({
         mnemonic: words,
         walletBackupState: "confirmed",
         mints: [{ url: "http://localhost:5273" }],
@@ -545,26 +513,12 @@ describe("useWalletStore", () => {
         _addMintWithoutActivating: vi.fn().mockResolvedValue(undefined),
       } as Partial<ReturnType<typeof useWalletStore.getState>>);
 
-      await useWalletStore.getState().ensureImplicitWallet();
+      await useWalletStore.getState().registerDefaultMint();
 
       const state = useWalletStore.getState();
       expect(state._addMint).not.toHaveBeenCalled();
       expect(state._addMintWithoutActivating).toHaveBeenCalledWith("http://localhost:8085");
       expect(state.activeMintUrl).toBe("http://localhost:5273");
-    });
-
-    it("marks a pre-existing unconfirmed mnemonic as needing backup", async () => {
-      const words = bip39.generate().join(" ");
-      useWalletStore.setState({
-        mnemonic: words,
-        walletBackupState: "none",
-        mints: [{ url: "http://localhost:8085" }],
-      });
-
-      await useWalletStore.getState().ensureImplicitWallet();
-
-      expect(useWalletStore.getState().mnemonic).toBe(words);
-      expect(useWalletStore.getState().walletBackupState).toBe("needs_backup");
     });
 
     it("marks wallet backup confirmed explicitly", () => {

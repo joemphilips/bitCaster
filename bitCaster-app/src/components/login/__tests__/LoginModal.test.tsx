@@ -1,3 +1,11 @@
+import {
+  legacyWalletOnly,
+  legacySignerOnly,
+  publicKeyOf,
+  storedState,
+  storeBrowserAccount,
+  registerEmptyIndex,
+} from "@/test/secretWriterTabs";
 import "fake-indexeddb/auto";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
@@ -12,12 +20,16 @@ import type { PasskeyRuntime } from "@/lib/browserPasskeyRuntime";
 import { guardStoredNostrIdentity } from "@/lib/identityOps";
 import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { clearSignerSession, useSettingsStore, type NostrIdentityState } from "@/stores/settings";
-import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
+import { DEFAULT_MINT_URL, useWalletStore, unusedGeneratedSeed } from "@/stores/wallet";
 import { installTestLockManager } from "@/test/webLocks";
 import {
   createPasskeyTestBench,
+  NSEC,
+  OTHER_NSEC,
+  OTHER_PUBLIC_KEY,
   PUBLIC_KEY,
   SEED_1,
+  SEED_2,
   setDevice,
 } from "@/test/passkeyRestoreFixture";
 import { FakePasskeyAuthenticator } from "@/test/fakePasskeyAuthenticator";
@@ -26,6 +38,11 @@ import { startPasskeyEnrollment } from "@/lib/browserPasskeyVault";
 import { getNostrSignerRevision } from "@/lib/nostrSignerRevision";
 import { useToastStore } from "@/stores/toast";
 import { SettingsPage } from "@/pages/SettingsPage";
+import { accountStart, AccountStart } from "../AccountStart";
+import { ACCOUNT_REMOVAL_KEY } from "@/lib/browserAccountState";
+import { activeBrowserWalletScopeId } from "@/lib/browserWalletProfile";
+import { recordGeneratedBrowserSeed } from "@/stores/seed-restore-db";
+import { db } from "@/stores/proof-db";
 import { LoginModal } from "../LoginModal";
 import { LOGIN_METHODS, type LoginMethod, type LoginStepProps } from "../loginMethods";
 
@@ -41,7 +58,7 @@ const nostrNetwork = vi.hoisted(() => ({
   fetchAndStoreNostrProfile: vi.fn(async () => {}),
   loginWithExtension: vi.fn(async (options?: import("@/lib/nostr").NostrLoginOptions) => {
     options?.attempt?.requireCurrent();
-    options?.onCommit?.(null, PUBLIC_KEY);
+    options?.onCommit?.(null, await window.nostr!.getPublicKey());
     return {};
   }),
   loginWithNsec: vi.fn(async (nsec: string, options?: import("@/lib/nostr").NostrLoginOptions) => {
@@ -131,8 +148,12 @@ function setPasskeys(offer: Promise<boolean>) {
   passkeys.runtime = { ceremonies: { supported: true }, offer } as unknown as PasskeyRuntime;
 }
 
-/** Without passkeys, Nostr is the only default method, so the dialog opens its step at once. */
+const button = (name: string) => screen.getByRole("button", { name });
+const click = (name: string) => fireEvent.click(button(name));
+const paste = (phrase = SEED_1) =>
+  fireEvent.change(screen.getByLabelText("Seed word 1"), { target: { value: phrase } });
 function nostrStep() {
+  if (screen.queryByText("Continue with Nostr")) click("Continue with Nostr");
   return screen.getByRole("dialog", { name: "Log in with Nostr" });
 }
 
@@ -157,8 +178,8 @@ beforeEach(async () => {
   window.localStorage.clear();
   locks = installTestLockManager();
   passkeys.runtime = null;
-  setIdentity(LOGGED_OUT);
-  useWalletStore.setState(useWalletStore.getInitialState());
+  useToastStore.setState({ toasts: [] });
+  await setDevice({ mode: "none", mnemonic: "" });
   setExtension(false);
   nostrNetwork.loginWithExtension.mockClear();
   nostrNetwork.loginWithNsec.mockClear();
@@ -177,15 +198,15 @@ afterEach(() => {
 
 describe("LoginModal method list", () => {
   it("opens the step of the only available method at once", () => {
-    expect(LOGIN_METHODS.map((method) => method.id)).toEqual(["nostr", "passkey"]);
-    renderModal([...LOGIN_METHODS, HIDDEN_METHOD]);
+    expect(LOGIN_METHODS.map((method) => method.id)).toEqual(["nostr", "phrase", "passkey"]);
+    renderModal([LOGIN_METHODS[0], HIDDEN_METHOD]);
 
     // No method list and no back button: the login choices, then account creation below the step.
     expect(buttonNames(nostrStep())).toEqual([
       "Close",
       "Show key",
       "Log in with secret key",
-      "Create account",
+      "Create one",
     ]);
     expect(within(nostrStep()).getByText("No Nostr account?")).toBeInTheDocument();
   });
@@ -198,8 +219,9 @@ describe("LoginModal method list", () => {
     expect(buttonNames(list)).toEqual([
       "Close",
       "Continue with Nostr",
+      "Restore with recovery phrase",
       "Continue with a test method",
-      "Create account",
+      "Create one",
     ]);
     // Only the main login method is primary. The other methods use the outline.
     expect(within(list).getByRole("button", { name: "Continue with Nostr" })).toHaveClass(
@@ -213,7 +235,7 @@ describe("LoginModal method list", () => {
     const step = nostrStep();
     expect(within(step).getByRole("heading", { name: "Log in with Nostr" })).toHaveFocus();
     // A Nostr step that the user chose has no create row.
-    expect(within(step).queryByRole("button", { name: "Create account" })).not.toBeInTheDocument();
+    expect(within(step).queryByRole("button", { name: "Create one" })).not.toBeInTheDocument();
     fireEvent.click(within(step).getByRole("button", { name: "Back" }));
 
     expect(screen.getByRole("dialog", { name: "Log in" })).toBeInTheDocument();
@@ -244,8 +266,9 @@ describe("LoginModal method list", () => {
     expect(buttonNames(list)).toEqual([
       "Close",
       "Continue with Nostr",
+      "Restore with recovery phrase",
       "Restore with passkey",
-      "Create account",
+      "Create one",
     ]);
     const restore = within(list).getByRole("button", { name: "Restore with passkey" });
     expect(restore).toHaveClass("border");
@@ -268,7 +291,7 @@ describe("LoginModal method list", () => {
     expect(within(step).getByRole("button", { name: "パスキーを使う" })).toBeInTheDocument();
   });
 
-  it("keeps the method list while the passkey offer is unknown, and opens the Nostr step when the browser offers none", async () => {
+  it("keeps the method list while the passkey offer is unknown, and keeps phrase restore when the browser offers none", async () => {
     let settle!: (offered: boolean) => void;
     setPasskeys(new Promise((resolve) => (settle = resolve)));
     renderModal();
@@ -277,7 +300,7 @@ describe("LoginModal method list", () => {
     await act(async () => settle(false));
 
     expect(screen.queryByRole("button", { name: "Restore with passkey" })).not.toBeInTheDocument();
-    expect(nostrStep()).toBeInTheDocument();
+    expect(button("Restore with recovery phrase")).toBeVisible();
   });
 
   it("adds a method with one registry entry and its step", () => {
@@ -311,7 +334,7 @@ describe("LoginModal method list", () => {
   it("closes on its backdrop but not on a click inside the card", () => {
     const { onClose } = renderModal();
 
-    fireEvent.click(screen.getByRole("heading", { name: "Log in with Nostr" }));
+    fireEvent.click(screen.getByRole("heading", { name: "Log in" }));
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId("login-dialog-backdrop"));
     expect(onClose).toHaveBeenCalledOnce();
@@ -325,7 +348,7 @@ describe("LoginModal Nostr step", () => {
     const getPublicKey = vi.fn(() => pending);
     Object.assign(window, { nostr: { getPublicKey } });
     const { onClose, onLoggedIn } = renderModal();
-    const choose = screen.queryByRole("button", { name: "Continue with Nostr" });
+    const choose = screen.queryByRole("button", { name: "Log in with my Nostr key" });
     if (choose) fireEvent.click(choose);
     fireEvent.click(screen.getByRole("button", { name: "Log in with browser extension" }));
     await waitFor(() => expect(getPublicKey).toHaveBeenCalledOnce());
@@ -352,7 +375,7 @@ describe("LoginModal Nostr step", () => {
   }
 
   it("keeps extension authorization cancellable in Settings after the dialog closes", async () => {
-    await setDevice({ mnemonic: SEED_1 });
+    await setDevice(legacyWalletOnly(SEED_1));
     await cancelExtensionInSettings("Log in");
     expect(identity().nostrSignerMode).toBe("none");
     expect(useWalletStore.getState().pairedPubkey).toBeNull();
@@ -382,7 +405,9 @@ describe("LoginModal Nostr step", () => {
 
     fireEvent.click(within(step).getByRole("button", { name: "Log in with browser extension" }));
 
+    fireEvent.click(await screen.findByText("Create New Wallet"));
     await waitFor(() => expect(onLoggedIn).toHaveBeenCalledOnce());
+    expectPair(PUBLIC_KEY);
     expect(nostrNetwork.loginWithExtension).toHaveBeenCalledOnce();
     expect(identity()).toEqual({
       nostrSignerMode: "nip07",
@@ -397,12 +422,12 @@ describe("LoginModal Nostr step", () => {
     [
       "en",
       "About extension login",
-      "With a browser extension, you can trade and chat, but you cannot create markets yet. Market creation needs a Nostr private key in this browser, because that key signs the market result.",
+      "You can trade and chat with a browser extension. To create markets, this browser needs your Nostr private key.",
     ],
     [
       "ja",
       "拡張機能でのログインについて",
-      "ブラウザー拡張機能でログインすると、取引とチャットはできますが、マーケットはまだ作成できません。マーケットの作成には、このブラウザーにNostr秘密鍵が必要です。この鍵がマーケットの結果に署名するためです。",
+      "ブラウザー拡張機能では取引とチャットができます。マーケットの作成には、このブラウザーにNostr秘密鍵が必要です。",
     ],
   ])(
     "explains the extension limit beside the extension button in %s",
@@ -410,6 +435,7 @@ describe("LoginModal Nostr step", () => {
       await i18n.changeLanguage(language);
       setExtension(true);
       renderModal();
+      click(i18n.t("login.methods.nostr"));
       const extension = within(screen.getByRole("dialog")).getByRole("button", {
         name: i18n.t("login.nostr.extension"),
       });
@@ -453,7 +479,7 @@ describe("LoginModal Nostr step", () => {
     fireEvent.click(submit);
 
     const error = await within(step).findByRole("alert");
-    expect(error).toHaveTextContent("Invalid secret key.");
+    expect(error.textContent).toBe("Invalid secret key.");
     expect(input).toHaveAttribute("aria-invalid", "true");
     expect(input.getAttribute("aria-describedby")).toBe(error.id);
     expect(onLoggedIn).not.toHaveBeenCalled();
@@ -490,7 +516,11 @@ describe("LoginModal Nostr step", () => {
     fireEvent.change(within(step).getByLabelText("Secret key"), { target: { value: nsec } });
     fireEvent.click(within(step).getByRole("button", { name: "Log in with secret key" }));
 
+    fireEvent.click(await screen.findByText("Restore Wallet"));
+    paste();
+    click("Restore Wallet");
     await waitFor(() => expect(onLoggedIn).toHaveBeenCalledOnce());
+    expectPair(publicKeyOf(nsec), SEED_1);
     expect(identity()).toEqual({
       nostrSignerMode: "nsec",
       signerSource: "user-nsec",
@@ -503,8 +533,8 @@ describe("LoginModal Nostr step", () => {
     setPasskeys(Promise.resolve(false));
     renderModal();
     fireEvent.click(
-      within(await screen.findByRole("dialog", { name: "Log in with Nostr" })).getByRole("button", {
-        name: "Create account",
+      within(await screen.findByRole("dialog", { name: "Log in" })).getByRole("button", {
+        name: "Create one",
       }),
     );
     const chooser = await screen.findByRole("dialog", { name: "Create account" });
@@ -518,7 +548,7 @@ describe("LoginModal Nostr step", () => {
   });
 
   async function choosePasskey(prfAtCreate: boolean, cancel = false) {
-    await setDevice({});
+    await setDevice({ mode: "none", mnemonic: "" });
     const bench = createPasskeyTestBench((runtime) => {
       passkeys.runtime = runtime;
     });
@@ -526,7 +556,7 @@ describe("LoginModal Nostr step", () => {
     if (cancel) fake.rejectNext("create", new DOMException("", "NotAllowedError"));
     const { onLoggedIn } = renderModal();
     render(<SecretBackupDialogs />);
-    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create one" }));
     const primary = await screen.findByRole("button", { name: "Create account with passkey" });
     expect(primary).toHaveClass("bg-blue-600");
     expect(screen.getByRole("button", { name: "Manage my keys myself" })).not.toHaveClass(
@@ -611,11 +641,11 @@ describe("LoginModal Nostr step", () => {
   it("opens the new account's written backups in order, key before seed", async () => {
     useWalletStore.setState({ mnemonic: "", mints: [{ url: DEFAULT_MINT_URL }] });
     const { onLoggedIn } = renderModal();
-    const step = nostrStep();
+    const step = screen.getByRole("dialog");
     render(<SecretBackupDialogs />);
     const opened = vi.spyOn(HTMLDialogElement.prototype, "showModal");
 
-    fireEvent.click(within(step).getByRole("button", { name: "Create account" }));
+    fireEvent.click(within(step).getByRole("button", { name: "Create one" }));
 
     fireEvent.click(await screen.findByRole("button", { name: "Manage my keys myself" }));
     await waitFor(() => expect(onLoggedIn).toHaveBeenCalledOnce());
@@ -624,7 +654,7 @@ describe("LoginModal Nostr step", () => {
       signerSource: "implicit-generated",
       signerBackupState: "needs_backup",
     });
-    expect(useSettingsStore.getState().nsecSecret).toMatch(/^nsec1/);
+    expectPair(publicKeyOf(useSettingsStore.getState().nsecSecret));
     expect(useWalletStore.getState().mnemonic.split(" ")).toHaveLength(12);
     expect(useWalletStore.getState().walletBackupState).toBe("needs_backup");
     const key = screen.getByRole("dialog", { name: "Save your Nostr key" });
@@ -636,8 +666,318 @@ describe("LoginModal Nostr step", () => {
   });
 
   it("does not offer creation for a paired seed", async () => {
-    await setDevice({ mnemonic: "device seed", pairedPubkey: "11".repeat(32) });
+    await setDevice({ mnemonic: SEED_1, pairedPubkey: PUBLIC_KEY });
     renderModal();
-    expect(screen.queryByRole("button", { name: "Create account" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Create one" })).toBeNull();
   });
 });
+
+function expectPair(publicKey: string, phrase = useWalletStore.getState().mnemonic) {
+  const wallet = storedState("bitcaster-wallet");
+  expect(wallet.pairedPubkey).toBe(publicKey);
+  expect(!!phrase && wallet.mnemonic === phrase).toBe(true);
+  const local = storedState("bitcaster-settings").nsecSecret;
+  if (local) expect(publicKeyOf(local)).toBe(publicKey);
+}
+
+const restore = "Restore with recovery phrase";
+const newKey = "Create a new Nostr identity for this wallet";
+function submit(key: string, passphrase?: string) {
+  fireEvent.change(screen.getByLabelText("Secret key"), { target: { value: key } });
+  if (passphrase)
+    fireEvent.change(screen.getByLabelText("Passphrase"), { target: { value: passphrase } });
+  click("Log in with secret key");
+}
+it("checks the phrase length, checksum and individual words independently", () => {
+  renderModal();
+  click(restore);
+  const first = screen.getByLabelText("Seed word 1");
+  const last = screen.getByLabelText("Seed word 12");
+  const submit = button("Restore Wallet");
+  expect(submit).toBeDisabled();
+  paste("abandon ability");
+  expect(screen.getByRole("alert")).toHaveTextContent("12 or 24");
+  fireEvent.keyDown(first, { key: "ArrowRight" });
+  expect(screen.getByLabelText("Seed word 2")).toHaveFocus();
+  paste("zzz");
+  expect(first).toHaveAttribute("aria-invalid", "false");
+  fireEvent.blur(first);
+  expect(first).toHaveAccessibleDescription("Invalid word.");
+  const invalid = "zzz " + "abandon ".repeat(10) + "ａｂｏｕｔ";
+  fireEvent.paste(first, { clipboardData: { getData: () => invalid } });
+  expect(screen.getAllByRole("alert")).toHaveLength(2);
+  paste("abandon");
+  expect(screen.getByRole("alert")).toHaveTextContent("Invalid word.");
+  expect(last).toHaveAttribute("aria-invalid", "true");
+  expect(submit).toBeDisabled();
+  paste("abandon ".repeat(12));
+  expect(first).toHaveAttribute("aria-invalid", "true");
+  expect(submit).toBeDisabled();
+  fireEvent.paste(first, { clipboardData: { getData: () => "  " + SEED_1.toUpperCase() + "  " } });
+  expect(last).toHaveValue("about");
+  expect(submit).toBeEnabled();
+  fireEvent.paste(first, { clipboardData: { getData: () => SEED_1 + " abandon" } });
+  expect(screen.getByRole("alert")).toHaveTextContent("12 or 24");
+  expect(submit).toBeDisabled();
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "24" } });
+  expect(screen.getAllByRole("textbox")).toHaveLength(24);
+});
+
+it("pairs a 24-word phrase with the decrypted key", async () => {
+  const { onLoggedIn } = renderModal();
+  click(restore);
+  const phrase = "abandon ".repeat(23) + "art";
+  paste(phrase.replace("art", "about"));
+  expect(button("Restore Wallet")).toBeDisabled();
+  paste(phrase);
+  click("Restore Wallet");
+  click("Log in with my Nostr key");
+  submit(encryptNip49(new Uint8Array(32).fill(17), "right", 1), "right");
+  await waitFor(() => expect(onLoggedIn).toHaveBeenCalledOnce());
+  expectPair(PUBLIC_KEY, phrase);
+});
+
+it("keeps the validated key when Back returns from phrase entry to wallet choice", async () => {
+  const { onLoggedIn } = renderModal();
+  nostrStep();
+  submit(NSEC);
+  fireEvent.click(await screen.findByText("Restore Wallet"));
+  click("Back");
+  click("Create New Wallet");
+  await waitFor(() => expect(onLoggedIn).toHaveBeenCalledOnce());
+  expectPair(PUBLIC_KEY);
+  expect(storedState("bitcaster-settings").nsecSecret === NSEC).toBe(true);
+});
+
+it("requires acknowledgement before recovering with a new key", async () => {
+  const { onLoggedIn } = renderModal();
+  const before = JSON.stringify(localStorage);
+  click(restore);
+  paste();
+  click("Restore Wallet");
+  click("I lost my key");
+  expect(button(newKey)).toBeDisabled();
+  expect(before === JSON.stringify(localStorage)).toBe(true);
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: /first-trade fee balance and creator identity/ }),
+  );
+  click(newKey);
+  await waitFor(() => expect(onLoggedIn).toHaveBeenCalledOnce());
+  expectPair(publicKeyOf(useSettingsStore.getState().nsecSecret), SEED_1);
+});
+
+it.each(["create", "nostr", "wallet", "phrase", "identity", "lost"])(
+  "cancels %s without writing",
+  async (step) => {
+    const before = JSON.stringify(localStorage);
+    const { onClose } = renderModal();
+    if (step === "create") click("Create one");
+    else if (step === "wallet" || step === "nostr") {
+      nostrStep();
+      submit(NSEC);
+      await screen.findByText("Create New Wallet");
+      if (step === "wallet") click("Restore Wallet");
+    } else {
+      click(restore);
+      paste();
+      if (step !== "phrase") click("Restore Wallet");
+      if (step === "lost") click("I lost my key");
+    }
+    click("Close");
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(before === JSON.stringify(localStorage)).toBe(true);
+  },
+);
+
+it("reconnects with an encrypted key only for the paired account and correct passphrase", async () => {
+  await setDevice({ pairedPubkey: PUBLIC_KEY });
+  const before = JSON.stringify(localStorage);
+  const { onLoggedIn } = renderModal();
+  expect(screen.getByPlaceholderText("nsec1... or ncryptsec1...")).toBeVisible();
+  const encrypted = encryptNip49(nip19.decode(NSEC).data as Uint8Array, "right", 1);
+  submit(encrypted, "wrong");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Invalid secret key or passphrase.");
+  submit(encryptNip49(nip19.decode(OTHER_NSEC).data as Uint8Array, "right", 1), "right");
+  expect(await screen.findByRole("alert")).toHaveTextContent("This wallet is paired with");
+  expect(onLoggedIn).not.toHaveBeenCalled();
+  expect(before === JSON.stringify(localStorage)).toBe(true);
+  submit(encrypted, "right");
+  await waitFor(() => expect(onLoggedIn).toHaveBeenCalledOnce());
+  expectPair(PUBLIC_KEY, SEED_1);
+});
+
+it.each(["extension", "nsec"])("reconnects only P via %s", async (method) => {
+  await setDevice({ pairedPubkey: PUBLIC_KEY });
+  let key = OTHER_PUBLIC_KEY;
+  Object.assign(window, { nostr: { getPublicKey: async () => key } });
+  const before = JSON.stringify(localStorage);
+  const { onLoggedIn } = renderModal();
+  expect(screen.getByRole("heading")).toHaveTextContent("Reconnect");
+  const connect = (value: string) =>
+    method === "nsec" ? submit(value) : click("Log in with browser extension");
+  connect(OTHER_NSEC);
+  await screen.findByRole("alert");
+  expect(before === JSON.stringify(localStorage)).toBe(true);
+  key = PUBLIC_KEY;
+  connect(NSEC);
+  await waitFor(() => expect(onLoggedIn).toHaveBeenCalledOnce());
+  expectPair(PUBLIC_KEY, SEED_1);
+});
+
+it("offers the checked logout to a browser whose signer did not reconnect", async () => {
+  await setDevice({ pairedPubkey: PUBLIC_KEY });
+  await registerEmptyIndex();
+  const before = JSON.stringify(localStorage);
+  const { onClose } = renderModal();
+  click("Log out and use another account");
+  const confirm = await screen.findByTestId("nostr-logout-confirm-dialog-backdrop");
+  // No secret changes before the user confirms.
+  expect(before === JSON.stringify(localStorage)).toBe(true);
+  fireEvent.click(within(confirm).getByRole("button", { name: "Close" }));
+  await waitFor(() =>
+    expect(screen.queryByTestId("nostr-logout-confirm-dialog-backdrop")).toBeNull(),
+  );
+  expect(button("Log out and use another account")).toBeEnabled();
+  expect(before === JSON.stringify(localStorage)).toBe(true);
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("keeps the legacy secret (wallet only %s)", async (wallet) => {
+  await setDevice(wallet ? legacyWalletOnly(SEED_1) : legacySignerOnly(NSEC));
+  const { onLoggedIn } = renderModal();
+  if (wallet) {
+    expect(screen.getByText(/until logout/)).toBeVisible();
+    click(newKey);
+  } else {
+    expect(button("Restore Wallet")).toHaveClass("bg-blue-600");
+    click("Restore Wallet");
+    paste();
+    click("Restore Wallet");
+  }
+  await waitFor(() => expect(onLoggedIn).toHaveBeenCalledOnce());
+  expectPair(wallet ? publicKeyOf(useSettingsStore.getState().nsecSecret) : PUBLIC_KEY, SEED_1);
+});
+
+vi.mock("@/hooks/useBrowserCtfRangeOrderRecovery", () => ({
+  useBrowserCtfRangeOrderRecovery: vi.fn(),
+}));
+vi.mock("@/hooks/useBrowserRecoveryIndex", () => ({ useBrowserRecoveryIndex: vi.fn() }));
+
+async function loadRecovery(reason: string) {
+  const pairedPubkey = reason === "conflict" ? OTHER_PUBLIC_KEY : PUBLIC_KEY;
+  storeBrowserAccount({ nsec: NSEC, pairedPubkey }, DEFAULT_MINT_URL);
+  if (reason === "marker") localStorage.setItem(ACCOUNT_REMOVAL_KEY, "?");
+  if (reason === "corrupt") localStorage.setItem("bitcaster-settings", "{");
+  await useSettingsStore.persist.rehydrate();
+  await useWalletStore.persist.rehydrate();
+  await registerEmptyIndex();
+}
+
+function addPendingOrder() {
+  localStorage.setItem(
+    usePendingTradesStore.persist.getOptions().name!,
+    JSON.stringify({ state: { byOrderId: { open: { orderId: "open" } } } }),
+  );
+}
+
+it.each(["conflict", "marker", "corrupt"])(
+  "limits %s to recovery and guarded logout",
+  async (reason) => {
+    await loadRecovery(reason);
+    const failure = await accountStart();
+    expect(failure).toBe("recovery");
+    render(<AccountStart failure={failure} retry={vi.fn()} />);
+    expect(button("Withdraw")).toBeEnabled();
+    expect(useSettingsStore.getState().signerConnectionStatus).toBe("disconnected");
+    expect(screen.queryByText("Continue with Nostr")).toBeNull();
+    for (const label of ["Nostr private-key backup", "Wallet seed phrase backup"]) {
+      if (reason === "corrupt" && label.startsWith("Nostr")) {
+        expect(screen.queryByRole("button", { name: label })).toBeNull();
+        continue;
+      }
+      click(label);
+      click("Show");
+      expect(
+        document.body.textContent?.includes(label.startsWith("Nostr") ? NSEC : "abandon"),
+      ).toBe(true);
+      click("Close");
+    }
+    click("Log out");
+    const danger = await screen.findByText(i18n.t("auth.logoutAnyway"));
+    addPendingOrder();
+    fireEvent.click(danger);
+    await screen.findByText(i18n.t("auth.pendingWork"));
+    expect(useWalletStore.getState().mnemonic === SEED_1).toBe(true);
+  },
+);
+
+it.each(["corrupt", "changed", "unavailable", "pending"])(
+  "checks dangerous logout (%s)",
+  async (reason) => {
+    if (reason === "corrupt" || reason === "changed") await loadRecovery("corrupt");
+    else {
+      await setDevice();
+      await db.open();
+      db.close();
+      vi.spyOn(db, "open").mockRejectedValueOnce(new Error());
+    }
+    const database = expect.objectContaining({ name: db.name });
+    expect(await indexedDB.databases()).toContainEqual(database);
+    render(<AccountStart failure={await accountStart()} retry={vi.fn()} />);
+    if (reason === "unavailable" || reason === "pending")
+      expect(screen.getByRole("alert")).toHaveTextContent("Cannot open");
+    expect(button("Wallet seed phrase backup")).toBeEnabled();
+    click("Log out");
+    const danger = await screen.findByText(i18n.t("auth.logoutAnyway"));
+    expect(screen.getByText(i18n.t("login.unknown"))).toBeVisible();
+    if (reason === "changed") localStorage.setItem("bitcaster-settings", "{{");
+    if (reason === "pending") addPendingOrder();
+    const before = JSON.stringify(localStorage);
+    fireEvent.click(danger);
+    if (reason === "changed" || reason === "pending") {
+      await screen.findByText(
+        i18n.t(reason === "changed" ? "auth.secretsChanged" : "auth.pendingWork"),
+      );
+      expect(JSON.stringify(localStorage) === before).toBe(true);
+      expect(await indexedDB.databases()).toContainEqual(database);
+      return;
+    }
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(localStorage.getItem(ACCOUNT_REMOVAL_KEY)).toBeNull();
+    expect(storedState("bitcaster-settings").nsecSecret).toBeNull();
+    expect(storedState("bitcaster-wallet")).toMatchObject({ mnemonic: "", pairedPubkey: null });
+    expect(await indexedDB.databases()).not.toContainEqual(database);
+  },
+);
+
+it("retries interrupted removal before startup", async () => {
+  localStorage.setItem(ACCOUNT_REMOVAL_KEY, JSON.stringify({ walletId: null, publicKey: null }));
+  locks.restore();
+  const retry = vi.fn(async () => expect(await accountStart()).toBe("ready"));
+  render(<AccountStart failure={await accountStart()} retry={retry} />);
+  locks = installTestLockManager();
+  click("Retry");
+  await act(() => retry.mock.results[0].value);
+  expect(localStorage.getItem(ACCOUNT_REMOVAL_KEY)).toBeNull();
+});
+
+it.each([false, true])(
+  "acknowledges seed replacement and checks for new work (%s)",
+  async (used) => {
+    await setDevice({ generated: true });
+    expect(await accountStart()).toBe("ready");
+    const scopeId = activeBrowserWalletScopeId()!;
+    await recordGeneratedBrowserSeed(scopeId);
+    expect(await unusedGeneratedSeed(SEED_1)).toBe(true);
+    const done = vi.fn();
+    render(<LoginModal replace onClose={vi.fn()} onLoggedIn={done} />);
+    paste(SEED_2);
+    expect(button("Restore Wallet")).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox"));
+    if (used) await db.nut20QuoteKeyCounters.put({ scopeId, next: 1 });
+    click("Restore Wallet");
+    if (used) await screen.findByText(i18n.t("wallet.usedSeed"));
+    else await waitFor(() => expect(done).toHaveBeenCalledOnce());
+    expectPair(PUBLIC_KEY, used ? SEED_1 : SEED_2);
+  },
+);

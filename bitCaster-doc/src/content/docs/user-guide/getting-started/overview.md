@@ -19,7 +19,9 @@ Your shares are [ecash tokens](/user-guide/core-concepts/conditional-tokens/). T
 
 ### Trade on a prediction market
 
-You can [deposit bitcoin](/technical/reference/payments/) over Lightning or on-chain and use the ecash to take a position in a market. A position is an ecash token that can be exchanged for 1 sat, but only if a particular event happens. Buying and selling these tokens, at any price between 0 and 1,000 msats (1 sat), is what bitCaster is for. Start with the [open markets](https://bitcaster.market/markets).
+For [deposits and withdrawals](/technical/reference/payments/), choose Ecash, Lightning or On-chain when available. Before you send bitcoin on-chain, check the minimum above the address. Smaller payments don’t count, even if they add up to the minimum. The app may detect a payment before its first confirmation and show the count as it rises. Each credit appears in the app’s notification bell. If you need to recover an on-chain deposit by quote ID, use `wallet onchain recover` in the CLI. The app has no recovery button for deposits.
+
+Use the ecash in your wallet to take a position in a market. A position is an ecash token that can be exchanged for 1 sat, but only if a particular event happens. Buying and selling these tokens, at any price between 0 and 1,000 msats (1 sat), is what bitCaster is for. Start with the [open markets](https://bitcaster.market/markets).
 
 ### Create a prediction market
 
@@ -29,9 +31,9 @@ In essence, you write the question, name the possible outcomes, and describe how
 
 ### Be the oracle
 
-The oracle is the referee who announces what actually happened. **Whoever creates a market is its oracle.**
+The oracle is the referee who announces what actually happened. **The market creator can also be its oracle.**
 
-The risk that an oracle lies is an old one, known as the **oracle problem**, and nobody has solved it completely. On bitCaster the oracle is the market's creator and can never be changed afterwards. The oracle's key is tied to that person's identity on the web, so what keeps them honest is plain reputation.
+The risk that an oracle lies is an old one, known as the **oracle problem**, and nobody has solved it completely. On bitCaster the oracle cannot change after market creation. The oracle's key is tied to that person's identity on the web, so what keeps them honest is plain reputation.
 
 That is why you should check for yourself, before you trade, whether a market's oracle deserves your trust.
 
@@ -43,7 +45,8 @@ See [Market resolution](/user-guide/core-concepts/resolution/).
 
 Your tokens are just signed data stored in your browser. That lets you send and swap them freely, even outside bitCaster, and it keeps the risk of a data leak to a minimum. It also means nobody can reset a password for you.
 
-Your Nostr private key identifies you. The 12-word recovery phrase restores your funds and positions. It cannot restore your key. When you create an account, write down both or use an encrypted [passkey backup](/technical/reference/wallet-recovery/#passkey-backup). If you use a passkey, you can still write down both later in Settings.
+Your bitCaster account pairs your Nostr key with your wallet. Your Nostr private key identifies you. The 12-word recovery phrase restores your funds and positions. It cannot restore your key. When you create an account, write down both or use an encrypted [passkey backup](/technical/reference/wallet-recovery/#passkey-backup). If you use a passkey, you can still write down both later in Settings.
+Logging out removes your account and wallet from this browser, and only a backup can restore them.
 
 ## What you still have to trust
 
@@ -56,7 +59,7 @@ Anyone who can use your passkey can restore its entire backup. Protect your pass
 
 ## Identity
 
-For now, bitCaster uses your [Nostr](https://en.wikipedia.org/wiki/Nostr) account as your identity. We are considering other ways to sign in.
+For now, bitCaster uses your [Nostr](https://en.wikipedia.org/wiki/Nostr) account as your identity. Your [bookmarks and notification settings](/technical/reference/web-app/#bookmarks-follows-and-web-push) go with your account. Your follows are public and shared with other Nostr clients. You choose which browsers receive notifications. We are considering other ways to sign in.
 
 ## Get started
 

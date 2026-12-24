@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useCreatorMarketsStore } from "@/stores/creatorMarkets";
 import { useSettingsStore } from "@/stores/settings";
+import { useWalletStore } from "@/stores/wallet";
 
 const { mockFetchCreatorMarkets, mockLoadMarketCatalogue, mockResolveCreatorPubkey } = vi.hoisted(
   () => ({
@@ -270,7 +271,6 @@ describe("useCreatorDashboardState", () => {
     expect(b.engineDataStatus).toBe("unavailable");
     expect(result.current.stats.activeMarketsCount).toBe(1);
     expect(result.current.stats.totalVolumeSubunits).toBe(50_000);
-    expect(result.current.stats.totalFeesEarnedSats).toBe(0);
   });
 
   it.each([
@@ -486,14 +486,6 @@ describe("useCreatorDashboardState", () => {
     useSettingsStore.setState({
       nostrSignerMode: "nsec",
       nsecSecret: "11".repeat(32),
-      nostrProfile: {
-        pubkey: signerPubkey,
-        displayName: "",
-        avatar: "",
-        nip05: "",
-        nip05verified: false,
-        bio: "",
-      },
     });
     mockResolveCreatorPubkey.mockReturnValue(signerPubkey);
     mockFetchCreatorMarkets.mockResolvedValue({ pubkey: signerPubkey, markets: [] });
@@ -502,13 +494,22 @@ describe("useCreatorDashboardState", () => {
 
     await waitFor(() => expect(result.current.isLoading).toBe(false));
 
-    expect(mockResolveCreatorPubkey).toHaveBeenCalledWith({
-      nostrSignerMode: "nsec",
-      nsecSecret: "11".repeat(32),
-      nostrProfilePubkey: signerPubkey,
-    });
+    expect(mockResolveCreatorPubkey).toHaveBeenCalledWith(useSettingsStore.getState());
     expect(mockFetchCreatorMarkets).toHaveBeenCalledWith(signerPubkey);
     expect(result.current.pubkey).toBe(signerPubkey);
+  });
+
+  it("shows the paired creator's markets while NIP-07 is disconnected", async () => {
+    useSettingsStore.setState({ nostrSignerMode: "nip07", signerConnectionStatus: "disconnected" });
+    useWalletStore.setState({ pairedPubkey: FAKE_PUBKEY });
+    mockResolveCreatorPubkey.mockReturnValue(null);
+    mockFetchCreatorMarkets.mockResolvedValue({ pubkey: FAKE_PUBKEY, markets: [] });
+
+    const { result } = renderHook(() => useCreatorDashboardState());
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(mockFetchCreatorMarkets).toHaveBeenCalledWith(FAKE_PUBKEY);
+    expect(result.current.pubkey).toBe(FAKE_PUBKEY);
   });
 
   it.each(["failure", "omitted", "stale-open"] as const)(

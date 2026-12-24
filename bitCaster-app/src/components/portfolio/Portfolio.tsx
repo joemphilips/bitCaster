@@ -9,6 +9,7 @@ import { FundsList } from "./FundsList";
 import { ActivityFeed } from "./ActivityFeed";
 import { MyMarkets } from "./MyMarkets";
 import { LikedMarkets } from "./LikedMarkets";
+import { FollowedUsers } from "./FollowedUsers";
 import { useWalletProfileExpected, useWalletRecoveryStatus } from "@/hooks/useWalletRecoveryStatus";
 import { WalletRecoveryStatusRow } from "@/components/shared/WalletRecoveryStatusRow";
 import { SeedRestoreResult } from "@/components/shared/SeedRestoreResult";
@@ -51,11 +52,9 @@ function MonitoringStatus({
   }
   if (!monitoring) return null;
   const error = monitoring.error ?? monitoring.assetPageError;
-  const needsAttention = error || monitoring.stale || monitoring.incomplete;
+  const needsAttention = error || monitoring.incomplete;
   const states = [
-    monitoring.retainingDisplay && t("portfolio.monitoringRetained"),
-    monitoring.stale && t("portfolio.monitoringStale"),
-    (refreshing || monitoring.building) && t("common.loading"),
+    refreshing && t("common.loading"),
     monitoring.incomplete && t("portfolio.monitoringIncomplete"),
     monitoring.unvaluedAssetCount > 0 &&
       t("portfolio.monitoringUnvalued", { count: monitoring.unvaluedAssetCount }),
@@ -230,13 +229,19 @@ export function Portfolio(props: PortfolioProps) {
           <PLChart
             chartData={props.plChartData}
             selectedTimeRange={props.selectedTimeRange}
-            totalValueSats={props.stats.totalValueSats}
+            totalValueMsat={props.stats.totalValueMsat}
             totalValueKnown={shownTotalValueKnown(props.stats, positionsRestoring, zeroUnknown)}
             totalValueLoading={props.stats.totalValueLoading}
             loading={props.plChartLoading}
             onTimeRangeChange={props.onTimeRangeChange}
           />
         </div>
+        {/* The unavailable notice already says that the kept estimate can be old. */}
+        {props.monitoring?.stale && !props.monitoring.error && (
+          <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+            {t("portfolio.monitoringStale")}
+          </p>
+        )}
       </div>
 
       {/* Stats Row */}
@@ -337,6 +342,7 @@ export function Portfolio(props: PortfolioProps) {
 
       {/* Liked / Bookmarked Markets (P5.1) */}
       <LikedMarkets onViewMarket={props.onViewMarket} />
+      <FollowedUsers />
 
       {/* My Markets (Collapsible) */}
       <MyMarkets

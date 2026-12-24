@@ -6,7 +6,6 @@ import {
   type MarketCreationPreparation,
 } from "@bitcaster/client-sdk";
 import { OracleBackupCapacityError } from "@bitcaster/client-sdk/oracleBackupCapacity";
-import { useSettingsStore } from "@/stores/settings";
 import {
   prepareBrowserMarketCreation,
   completeBrowserMarketCreation,
@@ -15,6 +14,7 @@ import { resetKormir } from "@/lib/kormir";
 import {
   fixtureOracleCore as getKormir,
   restoreFixtureOracleKey as restoreKormirWithNsec,
+  setFixtureSigner,
 } from "@/test/localOracleProvider";
 
 const state = vi.hoisted(() => ({
@@ -50,7 +50,7 @@ vi.mock("../markets", async (original) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   resetKormir();
-  useSettingsStore.setState({ nostrSignerMode: "nsec", nsecSecret: "11".repeat(32) });
+  setFixtureSigner("11".repeat(32));
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -174,7 +174,7 @@ it("refuses an oversized portable envelope before fresh creation can deliver a f
 it("rechecks an already retained unpaid preparation before resume can bypass the portable limit", async () => {
   const f = await fixture();
   f.retain();
-  await expect(completeBrowserMarketCreation(f.session, f.preparation)).rejects.toThrow(
+  await expect(completeBrowserMarketCreation(f.session, f.preparation, () => {})).rejects.toThrow(
     "Private oracle backup: oversized.",
   );
   assertNoExternalEffects(f);

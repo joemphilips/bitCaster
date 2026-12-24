@@ -87,21 +87,24 @@ for (const [name, policy] of [
   })
 
   test(`${name}: serialized category total includes escaping, exactly at and over its mint bound`, () => {
-    const categoryTags = ['"\\\n'.repeat(10), '']
-    const initial = inspectNewMarketCreationText({ ...valid, categoryTags }, policy)
-    categoryTags[1] = 'x'.repeat(policy.mintTagsJsonBytes - initial.mintTagsJsonBytes)
+    const categoryTags = ['"\\'.repeat(10), 'x'.repeat(31)]
     const input = { ...valid, categoryTags }
-    const at = inspectNewMarketCreationText(input, policy)
-    assert.equal(at.mintTagsJsonBytes, policy.mintTagsJsonBytes)
+    // Exercise the byte boundary with legal tags under both text policies.
+    const bounded = {
+      ...policy,
+      mintTagsJsonBytes: inspectNewMarketCreationText(input, policy).mintTagsJsonBytes,
+    }
+    const at = inspectNewMarketCreationText(input, bounded)
+    assert.equal(at.mintTagsJsonBytes, bounded.mintTagsJsonBytes)
     assert.equal(at.mintTagsIssue, null)
-    const normalized = assertNewMarketCreationInput(input, policy)
+    const normalized = assertNewMarketCreationInput(input, bounded)
     assert.equal(
       new TextEncoder().encode(JSON.stringify(normalized.mintTags)).length,
-      policy.mintTagsJsonBytes,
+      bounded.mintTagsJsonBytes,
     )
     categoryTags[1] += 'x'
-    assert.equal(inspectNewMarketCreationText(input, policy).mintTagsIssue, 'too-large')
-    assert.throws(() => assertNewMarketCreationInput(input, policy), /serialized/)
+    assert.equal(inspectNewMarketCreationText(input, bounded).mintTagsIssue, 'too-large')
+    assert.throws(() => assertNewMarketCreationInput(input, bounded), /serialized/)
   })
 
   test(`${name}: malformed Unicode fails before transport replacement`, () => {

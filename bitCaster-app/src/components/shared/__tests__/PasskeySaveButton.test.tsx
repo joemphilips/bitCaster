@@ -1,8 +1,17 @@
 import "fake-indexeddb/auto";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render as renderInDom,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import type { ReactElement } from "react";
+import { MemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { hexToBytes } from "@noble/hashes/utils.js";
-import { getPublicKey, nip19 } from "nostr-tools";
 import { browserWalletIdFromMnemonic } from "@/lib/browserWalletProfile";
 import i18n from "@/i18n";
 import { RecoveryIndexFakeEngine } from "../../../../../bitcaster-client-sdk/test/support/recoveryIndexFakeEngine";
@@ -23,12 +32,15 @@ import {
 import { confirmPasskeyEnrollment, startPasskeyEnrollment } from "@/lib/browserPasskeyVault";
 import { guardStoredNostrIdentity } from "@/lib/identityOps";
 import { useSettingsStore } from "@/stores/settings";
-import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
+import { useWalletStore } from "@/stores/wallet";
 import { FakePasskeyAuthenticator } from "@/test/fakePasskeyAuthenticator";
-import { setDevice as setRestoredDevice } from "@/test/passkeyRestoreFixture";
+import { NSEC, PUBLIC_KEY, setDevice as setRestoredDevice } from "@/test/passkeyRestoreFixture";
 import { installTestLockManager } from "@/test/webLocks";
 import type { SettingsState } from "@/types/settings";
 import { SecretBackupDialogs } from "../SecretBackupDialogs";
+
+// Settings links to the own user page, so each render needs a router.
+const render = (ui: ReactElement) => renderInDom(ui, { wrapper: MemoryRouter });
 
 const harness = vi.hoisted(() => ({ runtime: null as unknown }));
 vi.mock("@/lib/browserPasskeyRuntime", () => ({ browserPasskeyRuntime: () => harness.runtime }));
@@ -37,8 +49,6 @@ guardStoredNostrIdentity();
 
 // Fixed test values only.
 const NOW_MS = 1_800_000_000_000;
-const NSEC = nip19.nsecEncode(hexToBytes("11".repeat(32)));
-const PUBLIC_KEY = getPublicKey(hexToBytes("11".repeat(32)));
 const SEED =
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
@@ -130,38 +140,10 @@ function useProvider(provider = new FakePasskeyAuthenticator()): FakePasskeyAuth
 }
 
 async function setDevice(device: { readonly nsec?: string | null; readonly mnemonic?: string }) {
-  const nsec = device.nsec ?? null;
-  localStorage.setItem(
-    "bitcaster-settings",
-    JSON.stringify({
-      state: {
-        nostrSignerMode: nsec === null ? "nip07" : "nsec",
-        signerSource: nsec === null ? "none" : "implicit-generated",
-        signerBackupState: nsec === null ? "none" : "needs_backup",
-        nsecSecret: nsec,
-        relays: [],
-      },
-      version: 0,
-    }),
-  );
-  const mnemonic = device.mnemonic ?? "";
-  localStorage.setItem(
-    "bitcaster-wallet",
-    JSON.stringify({
-      state: {
-        mnemonic,
-        pairedPubkey: mnemonic ? PUBLIC_KEY : null,
-        walletBackupState: mnemonic === "" ? "none" : "needs_backup",
-        mints: [{ url: DEFAULT_MINT_URL }],
-        activeMintUrl: DEFAULT_MINT_URL,
-      },
-      version: 0,
-    }),
-  );
   await act(async () => {
-    await useSettingsStore.persist.rehydrate();
-    await useWalletStore.persist.rehydrate();
-    if (!nsec) useSettingsStore.getState().confirmNostrIdentity(PUBLIC_KEY);
+    const mode = device.nsec ? "nsec" : device.mnemonic ? "nip07" : "none";
+    await setRestoredDevice({ ...device, mode, mnemonic: device.mnemonic ?? "", generated: true });
+    if (mode === "nip07") useSettingsStore.getState().confirmNostrIdentity(PUBLIC_KEY);
   });
 }
 
@@ -181,7 +163,6 @@ function settingsState(nostr: Partial<SettingsState["nostr"]> = {}): SettingsSta
       language: "en",
       theme: "dark",
       appVersion: "test",
-      likedMarketCloseNotifications: false,
     },
     cashu: { mints: [] },
     nostr: {
@@ -647,7 +628,7 @@ describe("Passkeys card", () => {
       if (extension) useSettingsStore.getState().confirmNostrIdentity(PUBLIC_KEY);
       renderCard(<Settings activeCategory="cashu" settings={settingsState()} seedPhrase={SEED} />);
       const remove = await button("Remove");
-      expect(screen.getByText("Saved with passkey")).toBeVisible();
+      expect(await screen.findByText("Saved with passkey")).toBeVisible();
       fireEvent.click(remove);
       await waitFor(() => expect(engine.count("DELETE")).toBe(1));
     },

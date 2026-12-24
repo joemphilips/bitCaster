@@ -107,11 +107,13 @@ export function SecretBackupDialog({
   secret,
   passkeySecret,
   settings = false,
+  recovery = false,
   onClose,
 }: {
   secret: string;
   passkeySecret: PasskeySecret;
   settings?: boolean;
+  recovery?: boolean;
   onClose: (saved: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -144,7 +146,7 @@ export function SecretBackupDialog({
   const action = usePasskeyAction();
   // Creation persists a pending record even on the one-prompt path. Wait for it to settle.
   const pending = usePendingPasskey();
-  const setup = action.running !== "create" && pending;
+  const setup = !recovery && action.running !== "create" && pending;
   return (
     <NativeDialog
       ariaLabel={setup ? t("passkey.finish") : title}
@@ -212,15 +214,17 @@ export function SecretBackupDialog({
                     onClick={() => onClose(false)}
                     className="flex-1 rounded-lg border border-slate-200 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-700"
                   >
-                    {settings ? t("common.cancel") : t("backupDialog.later")}
+                    {settings ? t("common.close") : t("backupDialog.later")}
                   </button>
+                  {/* In Settings, Close changes nothing. Only this statement confirms a written backup. */}
                   <button
+                    hidden={recovery}
                     type="button"
                     disabled={action.busy || (settings && !accessed)}
                     onClick={() => onClose(true)}
                     className="flex-1 rounded-lg bg-blue-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
                   >
-                    {settings ? t("common.done") : t("backupDialog.saved")}
+                    {settings ? t("backupDialog.wroteItDown") : t("backupDialog.saved")}
                   </button>
                 </div>
               </>

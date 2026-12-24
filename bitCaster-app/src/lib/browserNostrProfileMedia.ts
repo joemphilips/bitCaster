@@ -9,7 +9,11 @@ import {
 import { readNostrProfileImageHeader } from "@bitcaster/client-sdk/nostrProfileImageHeader";
 import type { NostrProfileImageType } from "@bitcaster/client-sdk/nostrMediaUpload";
 import { awaitAbortable } from "@bitcaster/client-sdk/engineClient";
-import { captureBrowserNostrProfileSelection } from "./browserNostrProfile";
+import { nostrDefaultProfileIconSvg } from "@bitcaster/client-sdk/nostrDefaultProfileIcon";
+import {
+  captureBrowserNostrProfileSelection,
+  saveBrowserNostrProfileEdit,
+} from "./browserNostrProfile";
 
 export interface BrowserProfileImageReceipt extends NostrProfileImageReceipt {
   readonly signal: AbortSignal;
@@ -77,12 +81,15 @@ export async function normalizeBrowserProfileImage(
 export async function uploadBrowserNostrProfileImage(
   file: File,
   signal: AbortSignal,
+  generatedKey?: string,
 ): Promise<BrowserProfileImageReceipt> {
   const selection = await captureBrowserNostrProfileSelection({}, signal);
   try {
+    if (generatedKey && selection.publicKey !== generatedKey) throw new Error("Account changed");
     const image = await normalizeBrowserProfileImage(file, selection.signal);
     selection.requireCurrent();
     const receipt = await uploadNostrProfileImage({
+      baseUrl: window.location.origin,
       image,
       publicKeyHex: selection.publicKey,
       signal: selection.signal,
@@ -105,5 +112,33 @@ export async function uploadBrowserNostrProfileImage(
     selection.dispose();
     selection.requireCurrent();
     throw error;
+  }
+}
+
+export async function defaultPicturePng(publicKey: string): Promise<File> {
+  const image = new Image();
+  image.src = `data:image/svg+xml,${encodeURIComponent(nostrDefaultProfileIconSvg(publicKey))}`;
+  await image.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 224;
+  canvas.getContext("2d")!.drawImage(image, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!blob) throw new NostrMediaUploadError("invalid-image");
+  return new File([blob], "avatar.png", { type: "image/png" });
+}
+
+export async function publishDefaultPicture(publicKey: string, signal: AbortSignal) {
+  const receipt = await uploadBrowserNostrProfileImage(
+    await defaultPicturePng(publicKey),
+    signal,
+    publicKey,
+  );
+  try {
+    receipt.requireCurrent();
+    await saveBrowserNostrProfileEdit({ picture: receipt.url }, receipt.signal, {
+      initialPictureFor: publicKey,
+    });
+  } finally {
+    receipt.dispose();
   }
 }

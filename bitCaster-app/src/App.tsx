@@ -20,10 +20,11 @@ import { MintDetailPage } from "@/pages/MintDetailPage";
 import { UserPage } from "@/pages/UserPage";
 import { useEffect, useRef, useState } from "react";
 import { useBookmarkSync } from "@/stores/useBookmarkSync";
+import { useFollowStore } from "@/stores/follows";
+import { useAccountNoticeSync } from "@/hooks/useAccountNoticeSync";
 import { useCreatorSync } from "@/stores/useCreatorSync";
 import { useActivityLogSync } from "@/stores/useActivityLogSync";
 import { useOrderSettlementLifecycle } from "@/hooks/useOrderSettlementLifecycle";
-import { useLikedMarketCloseReconcile } from "@/hooks/useLikedMarketCloseReconcile";
 import { useHeldPositionCloseNotifications } from "@/hooks/useHeldPositionCloseNotifications";
 import { useOnchainDepositStartCheck } from "@/hooks/useOnchainDepositStartCheck";
 import { useSettingsStore } from "@/stores/settings";
@@ -48,9 +49,12 @@ import { effectiveRelayUrls } from "@/lib/relayDefaults";
 import { refreshMintInfoWithoutActivating, userAddAndSelectMint } from "@/lib/walletOps";
 import { rehydratePersistedNostrIdentity } from "@/lib/identityOps";
 import { useAssetMonitoringReporter } from "@/hooks/useAssetMonitoringReporter";
+import { useAccountBookmarkBackfill } from "@/hooks/useAccountBookmarkBackfill";
+import { usePushRegistrationSync } from "@/hooks/usePushRegistrationSync";
 import { useBrowserOracleRecovery } from "@/hooks/useBrowserOracleRecovery";
 import { useBrowserCtfRangeOrderRecovery } from "@/hooks/useBrowserCtfRangeOrderRecovery";
 import { useBrowserRecoveryIndex } from "@/hooks/useBrowserRecoveryIndex";
+import { useWalletProfileExpected } from "@/hooks/useWalletRecoveryStatus";
 import { useWalletHeaderBalance } from "@/hooks/useWalletHeaderBalance";
 import { useConnectedSignerPubkey } from "@/hooks/useConnectedSignerPubkey";
 import { DEFAULT_MARKET_BASE_ASSET } from "@bitcaster/client-sdk/marketUnits";
@@ -58,12 +62,13 @@ import {
   MAX_NOSTR_PROFILE_NAME_CHARACTERS,
   sanitizeNostrDisplayText,
 } from "@bitcaster/client-sdk/nostrProfilePage";
-import { ownProfileImageUrl } from "@/lib/ownProfileImageUrl";
+import { ownProfileImageUrl, useOwnAvatarLoading } from "@/lib/ownProfileImageUrl";
 import { browserWalletScopeIdFromMnemonic } from "@/lib/browserWalletProfile";
 import { useNostrLogout } from "@/hooks/useNostrLogout";
 import { NostrLogoutConfirmModal } from "@/components/shared/NostrLogoutConfirmModal";
 import { SecretBackupDialogs } from "@/components/shared/SecretBackupDialogs";
-import { LoginModal } from "@/components/login/LoginModal";
+import { AccountDialog } from "@/components/login/LoginModal";
+import { PushAskDialog } from "@/components/shell/PushAskDialog";
 import { useLoginDialogStore } from "@/stores/loginDialog";
 
 /**
@@ -111,9 +116,12 @@ export function ShellRoutes({
       s.signerConnectionStatus === "connecting" ||
       (!nostrIdentityRestored && s.nostrSignerMode !== "none"),
   );
+  // The account stays in this browser until logout, also without its signer.
+  const paired = useWalletStore((s) => !!s.pairedPubkey);
+  const hasSeed = useWalletStore((s) => !!s.mnemonic);
+  const hasSigner = useSettingsStore((s) => s.nostrSignerMode !== "none");
   const { requestLogout, confirmation: logoutConfirmation } = useNostrLogout();
-  const loginOpen = useLoginDialogStore((s) => s.isOpen);
-  const { openLogin, closeLogin } = useLoginDialogStore.getState();
+  const { openLogin } = useLoginDialogStore.getState();
   const totalBalance = useWalletHeaderBalance(
     useBalance(undefined, { baseAsset: DEFAULT_MARKET_BASE_ASSET }),
   );
@@ -134,8 +142,9 @@ export function ShellRoutes({
       }) || t("settings.profileAnonymous"),
     // Only the key owner signs the own kind 0, so its picture can use any http or https host.
     avatarUrl: ownProfileImageUrl(nostrProfile?.avatar),
+    avatarLoading: useOwnAvatarLoading(ownPubkey),
     pubkey: ownPubkey,
-    balance: totalBalance,
+    balance: !useWalletProfileExpected() && isLoggedIn ? undefined : totalBalance,
   };
 
   return (
@@ -143,6 +152,8 @@ export function ShellRoutes({
       navigationItems={navigationItems}
       user={user}
       isLoggedIn={isLoggedIn}
+      hasAccount={hasSeed || hasSigner}
+      loginLabel={paired ? t("login.reconnect") : undefined}
       searchQuery={searchQuery}
       onNavigate={(href) => navigate(href)}
       onLogin={openLogin}
@@ -178,7 +189,7 @@ export function ShellRoutes({
         <Route path="/user/:pubkey" element={<UserPage />} />
       </Routes>
       {logoutConfirmation && <NostrLogoutConfirmModal {...logoutConfirmation} />}
-      {loginOpen && <LoginModal onClose={closeLogin} onLoggedIn={closeLogin} />}
+      <PushAskDialog />
     </AppShell>
   );
 }
@@ -198,9 +209,14 @@ function titleForPath(pathname: string): string {
 function AppRoutes() {
   const location = useLocation();
   useBookmarkSync();
+  const connected = useConnectedSignerPubkey();
+  const subject = useWalletStore((s) => (s.pairedPubkey === connected ? connected : null));
+  useEffect(() => {
+    void useFollowStore.getState().load(subject, true);
+  }, [subject]);
+  useAccountNoticeSync();
   useCreatorSync();
   useActivityLogSync();
-  useLikedMarketCloseReconcile();
   useHeldPositionCloseNotifications();
   const nostrSignerMode = useSettingsStore((s) => s.nostrSignerMode);
   const walletMnemonic = useWalletStore((s) => s.mnemonic);
@@ -212,6 +228,8 @@ function AppRoutes() {
     mintUrls: walletMintUrls.split("\n").filter(Boolean),
   });
   useAssetMonitoringReporter(nostrSignerReady && nostrSignerMode !== "none");
+  useAccountBookmarkBackfill();
+  usePushRegistrationSync();
   // The backup is always on. It needs no account (ADR-034 recovery index amendment).
   useBrowserRecoveryIndex(walletMnemonic);
 
@@ -447,6 +465,7 @@ function AppRoutes() {
         />
       )}
       {/* Outside the route switch, so that a secret created in the wizard also gets its dialog. */}
+      <AccountDialog creator={isWizard} />
       <SecretBackupDialogs />
     </>
   );

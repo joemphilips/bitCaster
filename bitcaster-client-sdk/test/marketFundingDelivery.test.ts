@@ -231,6 +231,68 @@ function fundingPorts(overrides: Partial<MarketFundingDeliveryPorts> = {}) {
   return { ports, calls }
 }
 
+test('a funding refresh only reads the stored delivery and verifies its credit', async () => {
+  let reads = 0
+  const { ports, calls } = fundingPorts({
+    readTransfer: async () => fundingTransfer(),
+    getDurableRecipientDeliveryStatus: async (id) => {
+      assert.equal(id, input.deliveryId)
+      reads++
+      if (reads === 1) return null
+      if (reads === 2) return fundingStatus('99999999-9999-4999-8999-999999999999')
+      return fundingStatus()
+    },
+  })
+  const refresh = () =>
+    executeMarketFundingDelivery({
+      funding,
+      attempt: { kind: 'refresh', transferId: input.deliveryId },
+      ports,
+    })
+  assert.equal((await refresh()).progress, 'pending')
+  await assert.rejects(refresh(), /conflicts/)
+  assert.equal(calls.acknowledged, 0)
+  assert.equal((await refresh()).progress, 'credited')
+  assert.equal(reads, 3)
+  assert.deepEqual(calls, { prepared: 0, acknowledged: 1, submitted: 0, creditedChecks: 0 })
+})
+
+test('only a readable cap below the requested gross msat stops a new payment', async () => {
+  const attempt = {
+    kind: 'begin' as const,
+    expectedPreviousTransferId: null,
+    newAttemptId: input.deliveryId,
+    requestedAmount: input.requestedAmount,
+  }
+  const market = { conditionId: input.conditionId, botFundingCapMsat: '99999999' }
+  const refused = fundingPorts({ readMarket: async () => market })
+  await assert.rejects(
+    executeMarketFundingDelivery({ funding, attempt, ports: refused.ports }),
+    /funding cap/,
+  )
+  assert.equal(refused.calls.prepared, 0)
+  assert.equal(refused.calls.submitted, 0)
+
+  for (const readMarket of [
+    async () => ({
+      conditionId: input.conditionId,
+      ammBotBudgetSubunits: 5000,
+      fundingRevision: null,
+    }),
+    async () => ({ ...market, conditionId: 'c'.repeat(64) }),
+    async () => {
+      throw new Error('catalogue unavailable')
+    },
+    ...['100000000', '2100000000000000000', '0', '-1', '1.5', '1e3', null, 123].map(
+      (botFundingCapMsat) => async () => ({ ...market, botFundingCapMsat }),
+    ),
+  ]) {
+    const { ports, calls } = fundingPorts({ readMarket })
+    await executeMarketFundingDelivery({ funding, attempt, ports })
+    assert.equal(calls.prepared, 1)
+  }
+})
+
 test('funding runner prepares and acknowledges a fresh explicit payment', async () => {
   const { ports, calls } = fundingPorts()
   const result = await executeMarketFundingDelivery({
@@ -269,7 +331,13 @@ test('funding runner reuses an exact indexed successor without a new payment', a
 test('funding runner recovers a tokenless indexed successor without fresh preparation', async () => {
   const persisted = { ...fundingTransfer(), token: null }
   let recovered = 0
+  let reads = 0
   const { ports, calls } = fundingPorts({
+    readMarket: async () => {
+      reads++
+      return { conditionId: input.conditionId, botFundingCapMsat: '1' }
+    },
+    readTransfer: async () => persisted,
     findSuccessor: async () => persisted,
     recoverTransfer: async (transfer) => {
       assert.equal(transfer.transferId, input.deliveryId)
@@ -290,7 +358,14 @@ test('funding runner recovers a tokenless indexed successor without fresh prepar
   })
   assert.equal(result.transfer.transferId, input.deliveryId)
   assert.equal(recovered, 1)
-  assert.deepEqual(calls, { prepared: 0, acknowledged: 1, submitted: 0, creditedChecks: 0 })
+  await executeMarketFundingDelivery({
+    funding,
+    attempt: { kind: 'resume', transferId: input.deliveryId },
+    ports,
+  })
+  assert.equal(reads, 0)
+  assert.equal(recovered, 2)
+  assert.deepEqual(calls, { prepared: 0, acknowledged: 2, submitted: 0, creditedChecks: 0 })
   await assert.rejects(
     executeMarketFundingDelivery({
       funding: { ...funding, conditionId: 'c'.repeat(64) },
@@ -302,7 +377,7 @@ test('funding runner recovers a tokenless indexed successor without fresh prepar
     }),
     /product|binding|conflict/,
   )
-  assert.equal(recovered, 1)
+  assert.equal(recovered, 2)
 })
 
 test('funding runner allows a second independent payment only after credited predecessor', async () => {

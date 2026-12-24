@@ -68,6 +68,7 @@ test('native creation stores exact artifacts before returning and retries withou
     }
     const first = await prepareNativeMarketOracle(deps, input)
     assert.ok(first.record.announcement)
+    assert.deepEqual(first.market.metadata.categoryTags, ['weather'])
     const reopened = { ...deps, store: createNativeOracleCreationStore(directory) }
     reopened.helper.assertAvailable = () => {
       throw new Error('helper removed after preparation')
@@ -171,11 +172,21 @@ test('new native creation reserves later backup capacity before helper or nonce 
   })
 })
 
-test('retained oversized native creations resume and resolve without new writer restrictions', async () => {
+for (const categoryTags of [['Weather'], ['a', 'b', 'c', 'd', 'e', 'f'], ['x'.repeat(40)]]) {
+  test(`retained native creation resumes and resolves with exact tags ${categoryTags}`, () =>
+    resumeAndResolveLegacyCreation(categoryTags))
+}
+
+async function resumeAndResolveLegacyCreation(categoryTags: string[]) {
   await withFixture(async (deps) => {
     const legacy = {
       ...input,
-      market: { ...input.market, title: '題'.repeat(201), description: '説'.repeat(2001) },
+      market: {
+        ...input.market,
+        categoryTags,
+        title: '題'.repeat(201),
+        description: '説'.repeat(2001),
+      },
     }
     const reserved = await deps.store.reserveCreation(
       {
@@ -200,13 +211,19 @@ test('retained oversized native creations resume and resolve without new writer 
     }
     const resumed = await prepareNativeMarketOracle(deps, legacy)
     assert.equal(resumed.record.announcement?.announcementNostrEventJson, exactAnnouncement)
+    assert.deepEqual(resumed.market.metadata.categoryTags, categoryTags)
+    assert.deepEqual(
+      resumed.market.mintTags.slice(2),
+      categoryTags.map((tag) => ['t', tag]),
+    )
+    assert.equal(resumed.record.canonicalInput, reserved.canonicalInput)
     assert.equal(resumed.market.metadata.title, legacy.market.title)
     assert.equal(resumed.market.metadata.description, legacy.market.description)
     const resolved = await signNativeMarketOutcome(deps, 'aa'.repeat(32), 'Yes')
     assert.equal(resolved.announcement?.announcementNostrEventJson, exactAnnouncement)
     assert.equal(resolved.chosenOutcome, 'Yes')
   })
-})
+}
 
 test('new interrupted native reservations retain exact description formatting on cold retry', async () => {
   await withFixture(async (deps, directory) => {

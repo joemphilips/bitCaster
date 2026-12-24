@@ -3,7 +3,6 @@ import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { Portfolio } from "@/components/portfolio";
 import { DepositWithdrawOverlay } from "@/components/deposit-withdraw/DepositWithdrawOverlay";
-import { WalletSetupModal } from "@/components/shared/WalletSetupModal";
 import { NativeDialog } from "@/components/shared/NativeDialog";
 import { usePortfolioState } from "./usePortfolioState";
 import { useSettingsStore } from "@/stores/settings";
@@ -11,6 +10,7 @@ import { useLoginDialogStore } from "@/stores/loginDialog";
 import { useActivityLogStore } from "@/stores/activity-log";
 import { useWalletStore } from "@/stores/wallet";
 import { claimPortfolioPosition } from "@/lib/browserPortfolioClaim";
+import { clearWonNotice } from "@/lib/heldPositionCloseNotifications";
 import {
   removePortfolioPosition,
   type BrowserPortfolioRemoveFailure,
@@ -91,7 +91,7 @@ export function PortfolioPage() {
         : { key: location.key, positionMarketId: positionsQuery.positionMarketId },
     [location.key, positionsQuery],
   );
-  const { setPositionsTab } = state;
+  const { setPositionsTab, recordCashOut } = state;
   useEffect(() => {
     if (positionsQuery.tab !== null) setPositionsTab(positionsQuery.tab);
   }, [location.key, positionsQuery.tab, setPositionsTab]);
@@ -104,9 +104,6 @@ export function PortfolioPage() {
   const mounted = useRef(true);
   const confirmation = useRef<RemovalConfirmation | null>(null);
   const [removalConfirmation, setRemovalConfirmation] = useState<RemovalConfirmation | null>(null);
-  const [showWalletSetup, setShowWalletSetup] = useState(false);
-  const [walletSetupCreating, setWalletSetupCreating] = useState(false);
-  const [walletSetupError, setWalletSetupError] = useState<string | null>(null);
   const [actionDialog, setActionDialog] = useState<PositionActionDialog | null>(null);
   const activeScopeId = activeBrowserWalletScopeId();
   const visibleDialog =
@@ -231,45 +228,6 @@ export function PortfolioPage() {
     [t],
   );
 
-  const handleGetStarted = useCallback(() => {
-    setWalletSetupError(null);
-    setShowWalletSetup(true);
-  }, []);
-
-  const handleCreateNewWallet = useCallback(async () => {
-    setWalletSetupCreating(true);
-    setWalletSetupError(null);
-    try {
-      await useWalletStore.getState().ensureImplicitWallet();
-      setShowWalletSetup(false);
-    } catch (error) {
-      setWalletSetupError(error instanceof Error ? error.message : t("wallet.setupFailed"));
-    } finally {
-      setWalletSetupCreating(false);
-    }
-  }, [t]);
-
-  const handleImportSeed = useCallback(
-    async (words: string[]) => {
-      setWalletSetupCreating(true);
-      setWalletSetupError(null);
-      try {
-        const result = await useWalletStore.getState().recoverFromMnemonic(words);
-        if (!result.valid) {
-          setWalletSetupError(result.error ?? t("seed.invalidMnemonic"));
-          return;
-        }
-        await useWalletStore.getState().ensureImplicitWallet();
-        setShowWalletSetup(false);
-      } catch (error) {
-        setWalletSetupError(error instanceof Error ? error.message : t("wallet.setupFailed"));
-      } finally {
-        setWalletSetupCreating(false);
-      }
-    },
-    [t],
-  );
-
   const handleTimeRangeChange = useCallback(
     (range: PLTimeSelector) => {
       state.setSelectedTimeRange(range);
@@ -348,12 +306,14 @@ export function PortfolioPage() {
             });
           },
         });
-        if (!isCurrentOperation(captured)) return;
-        if (
+        const cashedOut =
           result.kind === "completed" &&
           Number.isSafeInteger(result.committedPayoutAmount) &&
-          result.committedPayoutAmount > 0
-        ) {
+          result.committedPayoutAmount > 0;
+        if (cashedOut && captured.scopeId) clearWonNotice(captured.scopeId, conditionId);
+        if (!isCurrentOperation(captured)) return;
+        if (cashedOut) {
+          recordCashOut(positionId);
           const snapshot: ScopedClaimCelebration = {
             id: `claim-${captured.epoch}-${++claimSequence.current}`,
             position: { ...position },
@@ -396,6 +356,7 @@ export function PortfolioPage() {
     },
     [
       addActivity,
+      recordCashOut,
       beginOperation,
       finishOperation,
       isCurrentOperation,
@@ -540,7 +501,7 @@ export function PortfolioPage() {
         positionsTab={state.positionsTab}
         positionsRequest={positionsRequest}
         monitoring={state.monitoring}
-        onGetStarted={handleGetStarted}
+        onGetStarted={handleConnectNostr}
         onTimeRangeChange={handleTimeRangeChange}
         onDeposit={handleDeposit}
         onWithdraw={handleWithdraw}
@@ -605,15 +566,6 @@ export function PortfolioPage() {
       )}
       {overlayMode && (
         <DepositWithdrawOverlay mode={overlayMode} onClose={() => setOverlayMode(null)} />
-      )}
-      {showWalletSetup && (
-        <WalletSetupModal
-          isCreating={walletSetupCreating}
-          error={walletSetupError}
-          onClose={() => setShowWalletSetup(false)}
-          onCreateNew={handleCreateNewWallet}
-          onImportSeed={handleImportSeed}
-        />
       )}
     </>
   );

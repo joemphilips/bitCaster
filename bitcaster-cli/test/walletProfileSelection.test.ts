@@ -39,7 +39,7 @@ test('actual CLI selects distinct wallet profiles for secure import and acknowle
       'init',
       '--wallet-seed-hex-file',
       seedFile,
-      '--nostr-secret-key-hex-file',
+      '--nostr-secret-key-file',
       signerFile,
     ])
     assert.match(initialized.stdout, /profile initialized/)

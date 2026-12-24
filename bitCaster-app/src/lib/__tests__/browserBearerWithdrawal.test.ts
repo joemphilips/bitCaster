@@ -125,9 +125,8 @@ describe("browser bearer withdrawal reclaim", () => {
 
   it("reports an unfinished earlier send when the mint does not complete it", async () => {
     mocks.find.mockResolvedValue(preparedSend());
-    mocks.recover.mockRejectedValue(
-      new Error("durable outgoing Cashu wallet send did not complete"),
-    );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.recover.mockRejectedValue(new Error("private-marker"));
 
     const refusal = await resumeBrowserBearerWithdrawal("https://mint.example").catch(
       (error: unknown) => error,
@@ -135,6 +134,7 @@ describe("browser bearer withdrawal reclaim", () => {
 
     expect(refusal).toBeInstanceOf(WalletUserError);
     expect((refusal as WalletUserError).messageKey).toBe("wallet.previousSendUnfinished");
+    expect(warn.mock.calls.some((call) => call.length > 1)).toBe(false);
   });
 
   it("finishes an interrupted send instead of starting a second one", async () => {

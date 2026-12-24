@@ -88,7 +88,10 @@ test('bitcaster-cli bin entrypoint is directly executable', async () => {
         env: process.env,
       }),
     (error: unknown) => {
-      assert.match((error as { stdout?: string }).stdout ?? '', /unknown command 'trade'/)
+      const output = JSON.parse((error as { stdout: string }).stdout)
+      assert.equal(output.code, 'cli-usage')
+      assert.match(output.error, /^unknown command 'trade'/)
+      assert.match((error as { stderr?: string }).stderr ?? '', /unknown command 'trade'/)
       return true
     },
   )
@@ -629,6 +632,7 @@ test('bitcaster-cli exits non-zero when daemon returns ok false', async () => {
         const stdout = (err as { stdout?: string }).stdout ?? ''
         assert.deepEqual(JSON.parse(stdout), {
           ok: false,
+          code: 'cli-error',
           error: 'daemon rejected command',
         })
         return true
@@ -666,7 +670,7 @@ test('bitcaster-cli consolidate treats no-gain as a warning exit', async () => {
       '--strategy',
       'sweep',
     ])
-    assert.equal(result.stdout, '')
+    assert.equal(JSON.parse(result.stdout).code, 'ctf-consolidation-no-gain')
     assert.match(
       result.stderr,
       /Warning: skipped cond-A: market cond consolidation has no net collateral gain/,
@@ -704,6 +708,11 @@ test('bitcaster-cli consolidate exits non-zero for a non-pending market', async 
         runCliWithOutput(`http://127.0.0.1:${address.port}`, ['wallet', 'consolidate', 'closed-A']),
       (err: unknown) => {
         assert.equal((err as { code?: unknown }).code, 1)
+        assert.deepEqual(JSON.parse((err as { stdout: string }).stdout), {
+          ok: false,
+          code: 'market-not-pending',
+          error: 'market closed is not pending',
+        })
         assert.match((err as { stderr?: string }).stderr ?? '', /market closed is not pending/)
         assert.doesNotMatch(
           (err as { stderr?: string }).stderr ?? '',
@@ -727,42 +736,33 @@ test('bitcaster-cli consolidate --all sweeps wallet markets and warns on non-pen
   await ensureRpcToken()
   const received: unknown[] = []
   const server = createServer(async (req, res) => {
-    const command = JSON.parse(await readBody(req)) as {
-      method: string
-      params?: { marketId?: string }
-    }
-    received.push(command)
-    if (command.method === 'wallet.balance') {
-      writeJson(res, 200, {
-        ok: true,
-        result: {
-          outcomePositions: [
-            { conditionId: 'cond1', outcomeSetId: 'A' },
-            { conditionId: 'cond2', outcomeSetId: 'B' },
-            { conditionId: 'closed', outcomeSetId: 'C' },
-          ],
-        },
-      })
-      return
-    }
-    if (command.params?.marketId === 'closed-C') {
-      writeJson(res, 200, {
-        ok: false,
-        code: 'market-not-pending',
-        error: 'market closed is not pending',
-      })
-      return
-    }
+    received.push(JSON.parse(await readBody(req)))
     writeJson(res, 200, {
       ok: true,
-      result: {
-        marketId: command.params?.marketId,
-        status: 'consolidated',
-        convertFeeMsat: 1,
-        collateralReturnedMsat: 2,
-        spentInputs: [],
-        outputs: [],
-      },
+      result: [
+        {
+          marketId: 'closed-C',
+          response: {
+            ok: false,
+            code: 'market-not-pending',
+            error: 'market closed is not pending',
+          },
+        },
+        ...['cond1-A', 'cond2-B'].map((marketId) => ({
+          marketId,
+          response: {
+            ok: true,
+            result: {
+              marketId,
+              status: 'consolidated',
+              convertFeeMsat: 1,
+              collateralReturnedMsat: 2,
+              spentInputs: [],
+              outputs: [],
+            },
+          },
+        })),
+      ],
     })
   })
   server.listen(0, '127.0.0.1')
@@ -781,14 +781,10 @@ test('bitcaster-cli consolidate --all sweeps wallet markets and warns on non-pen
     ])
     assert.match(result.stdout, /cond1-A/)
     assert.match(result.stdout, /cond2-B/)
+    assert.match(result.stdout, /market-not-pending/)
     assert.match(result.stderr, /Warning: skipped closed-C: market closed is not pending/)
     assert.doesNotMatch(`${result.stdout}\n${result.stderr}`, /secret|witness|mnemonic|nwc/i)
-    assert.deepEqual(received, [
-      { method: 'wallet.balance' },
-      { method: 'wallet.consolidateMarket', params: { marketId: 'closed-C', type: 't3' } },
-      { method: 'wallet.consolidateMarket', params: { marketId: 'cond1-A', type: 't3' } },
-      { method: 'wallet.consolidateMarket', params: { marketId: 'cond2-B', type: 't3' } },
-    ])
+    assert.deepEqual(received, [{ method: 'wallet.consolidateAll', params: { type: 't3' } }])
   } finally {
     server.close()
     if (previousHome === undefined) delete process.env.BITCASTER_DAEMON_HOME
@@ -944,7 +940,7 @@ test('bitcaster-cli daemon init delegates file-based setup/import to bitcaster-d
         'init',
         '--wallet-seed-hex-file',
         walletSeedFile,
-        '--nostr-secret-key-hex-file',
+        '--nostr-secret-key-file',
         nostrSecretKeyFile,
       ],
       {
@@ -1758,7 +1754,11 @@ test('P47-2: bitcaster-cli shows friendly error when daemon is unreachable', asy
         }),
       (err: unknown) => {
         const stderr = (err as { stderr?: string }).stderr ?? ''
-        const parsed = JSON.parse(stderr) as { ok?: boolean; error?: string; hint?: string }
+        const parsed = JSON.parse((err as { stdout: string }).stdout) as {
+          ok?: boolean
+          error?: string
+          hint?: string
+        }
         assert.equal(parsed.ok, false)
         assert.match(parsed.error ?? '', /daemon not reachable|daemon is not running/i)
         assert.equal(parsed.hint, "Run 'bitcaster daemon init' and verify the selected --datadir.")
@@ -2316,6 +2316,7 @@ test('P47-3 regression: engine HTTP 500 is surfaced without daemon fallback', as
         assert.equal((err as { code?: unknown }).code, 1)
         assert.deepEqual(JSON.parse((err as { stdout?: string }).stdout ?? ''), {
           ok: false,
+          code: 'cli-error',
           error: 'engine returned HTTP 500: {"error":"engine exploded"}',
         })
         assert.deepEqual(daemonCalls, [])
@@ -2326,6 +2327,30 @@ test('P47-3 regression: engine HTTP 500 is surfaced without daemon fallback', as
     daemon.close()
     engine.close()
   }
+})
+
+test('market tags prints public counts for a free-text prefix', async () => {
+  const response = [{ tag: 'new york', marketCount: 3 }]
+  const result = await runCliWithEnv(['market', 'tags', '--prefix', 'new y'], {
+    ...process.env,
+    BITCASTER_TEST_ENGINE_URL: 'https://engine.example',
+    BITCASTER_TEST_FETCH_MODULE: publicEngineGetSequenceModule([
+      { url: 'https://engine.example/api/v1/market-tags?prefix=new+y', response },
+    ]),
+  })
+  assert.deepEqual(JSON.parse(result.stdout), response)
+})
+
+test('market tags can include closed markets', async () => {
+  const response = [{ tag: 'archive', marketCount: 1 }]
+  const result = await runCliWithEnv(['market', 'tags', '--state', 'All'], {
+    ...process.env,
+    BITCASTER_TEST_ENGINE_URL: 'https://engine.example',
+    BITCASTER_TEST_FETCH_MODULE: publicEngineGetSequenceModule([
+      { url: 'https://engine.example/api/v1/market-tags?state=All', response },
+    ]),
+  })
+  assert.deepEqual(JSON.parse(result.stdout), response)
 })
 
 test('market list forwards every repeated OR tag to the direct engine query anonymously', async () => {
@@ -2453,6 +2478,9 @@ test('P47-3 regression: market list direct engine times out after 5s and falls b
       ok: true,
       result: { markets: [{ conditionId: 'from-daemon' }], nextCursor: null },
     })
+    assert.ok(
+      result.stderr.includes(`engine read failed at http://127.0.0.1:${engineAddress.port}`),
+    )
     assert.match(result.stderr, /falling back to daemon/)
     assert.deepEqual(engineRequests, [
       { method: 'GET', url: '/api/v1/markets/query?sort=Trending' },
@@ -3011,6 +3039,21 @@ test('order preview preserves direct/complement requests and non-fillable result
     }
     const result = await runPublicOrderCli(previewCliArgs(request), [
       { path: '/api/v1/orders/preview', request, response: testCase.response },
+      ...(testCase.response.reason === 'insufficient_liquidity'
+        ? [
+            {
+              path: '/api/v1/orders/capacity-preview',
+              request: {
+                marketId: request.marketId,
+                side: request.side,
+                tokenSide: request.tokenSide,
+                price: request.price,
+              },
+              status: 503,
+              response: {},
+            },
+          ]
+        : []),
     ])
 
     assert.deepEqual(JSON.parse(result.stdout), {
@@ -3018,6 +3061,54 @@ test('order preview preserves direct/complement requests and non-fillable result
       preview: testCase.response,
     })
     assert.equal(result.stderr, '')
+  }
+})
+
+test('order preview gives a snapshot hint on stderr only for matching depth', async () => {
+  const route = { marketId: 'condition-1-YES', side: 'Sell', tokenSide: 'Complement' }
+  const request = { ...route, price: 400, faceAmountSubunits: 1_000 }
+  const preview = {
+    fullFillAvailable: false,
+    reason: 'insufficient_liquidity',
+    previewRevision: 'current',
+    quotePaymentSubunits: null,
+    averagePrice: null,
+    worstPrice: null,
+    currentLatestTradePrice: null,
+    projectedFinalPrice: null,
+    priceDenominator: 1_000,
+    subsidyMayHelp: false,
+  }
+  for (const auto of [true, false]) {
+    const input = auto ? { ...route, faceAmountSubunits: 1_000 } : request
+    for (const previewRevision of ['current', 'stale']) {
+      const depth = {
+        path: '/api/v1/orders/capacity-preview',
+        request: auto ? route : { ...route, price: 400 },
+        response: {
+          status: 'ready',
+          referencePrice: 600,
+          effectiveLimitPrice: 400,
+          maxFaceAmountSubunits: 4_000,
+          quotePaymentSubunits: 2_400,
+          worstPrice: 600,
+          priceDenominator: 1_000,
+          previewRevision,
+        },
+      }
+      const amount = { path: '/api/v1/orders/preview', request, response: preview }
+      const result = await runPublicOrderCli(
+        previewCliArgs(input),
+        auto ? [depth, amount] : [amount, depth],
+      )
+      const output = JSON.parse(result.stdout)
+      assert.deepEqual(output, { request, preview })
+      const expected = auto ? request : { ...route, faceAmountSubunits: 1_000, price: 400 }
+      assert.deepEqual(Object.keys(output.request), Object.keys(expected))
+      if (previewRevision === 'current') {
+        assert.equal(result.stderr, 'This order may be below a maker’s minimum. Try more shares.\n')
+      } else assert.equal(result.stderr, '')
+    }
   }
 })
 
@@ -3342,6 +3433,7 @@ test('order preview keeps public engine errors in the JSON error envelope', asyn
       assert.equal(output.code, 1)
       assert.deepEqual(JSON.parse(output.stdout ?? ''), {
         ok: false,
+        code: 'engine-maintenance',
         error: `engine returned HTTP 503: ${JSON.stringify(response)}`,
       })
       assert.equal(output.stderr, '')
@@ -4141,6 +4233,7 @@ test('order wait bounds a slow status RPC and reports timeout, not success', asy
       assert.ok(result.stdout, result.stderr ?? 'timed-out CLI returned no JSON output')
       assert.deepEqual(JSON.parse(result.stdout), {
         ok: false,
+        code: 'cli-error',
         error: 'order wait timed out before terminal engine status was observed',
         result: {
           marketId,
@@ -4172,7 +4265,7 @@ test('order wait surfaces daemon command errors without polling again', async ()
     (error: unknown) => {
       const result = error as { code?: number; stdout?: string; stderr?: string }
       assert.equal(result.code, 1)
-      assert.deepEqual(JSON.parse(result.stdout ?? ''), response)
+      assert.deepEqual(JSON.parse(result.stdout ?? ''), { ...response, code: 'cli-error' })
       assert.equal(result.stderr, '')
       return true
     },
@@ -4571,9 +4664,9 @@ test('P47-6b: market create with named flags sends daemon RPC params', async () 
         '--outcomes',
         'YES,NO,MAYBE',
         '--tag',
-        'weather',
+        '  Ｒain   Storm ',
         '--tag',
-        'test',
+        'rain storm',
         '--thumbnail',
         thumbnail,
         '--trust-engine-url',
@@ -4594,7 +4687,7 @@ test('P47-6b: market create with named flags sends daemon RPC params', async () 
           title: 'Will it rain?',
           description: 'Weather market',
           outcomes: ['YES', 'NO', 'MAYBE'],
-          tags: ['weather', 'test'],
+          tags: ['rain storm'],
           thumbnailPath: thumbnail,
         },
       },
@@ -4649,7 +4742,7 @@ test('market create --creation-id sends canonical native creation params', async
       '--maturity-epoch',
       '1893456000',
       '--tag',
-      'weather',
+      ' ＷEATHER ',
       '--tag',
       'daily',
       '--relay',
@@ -5906,11 +5999,6 @@ test('P47-7: bitcaster-cli wallet and market --dry-run commands do not call daem
       args: ['wallet', 'split', 'cond-1', '1.001', '--mint', 'mint-a', '--dry-run'],
       method: 'wallet.splitCompleteSet',
       expected: { conditionId: 'cond-1', amountMsat: 1_001, mintUrl: 'mint-a' },
-    },
-    {
-      args: ['wallet', 'consolidate', 'cond-A', '--strategy', 'merge', '--dry-run'],
-      method: 'wallet.consolidateMarket',
-      expected: { marketId: 'cond-A', type: 't1' },
     },
     {
       args: [

@@ -35,7 +35,13 @@ const REWORDED_ORDER_FAILURE_KEYS = [
   ...REASON_KEYS,
   ...LOCKED_FUNDS_KEYS,
   "settlementProgress.orderOnMarket",
-  "settlementProgress.endedWithoutTrade",
+  "settlementProgress.title",
+  "settlementProgress.ended",
+  "settlementProgress.failed",
+  "settlementProgress.refundPending",
+  "settlementProgress.refundPendingNoLock",
+  "settlementProgress.refunded",
+  "settlementProgress.dismissAllFailures",
   "settlementProgress.fundsPending",
   "settlementProgress.fundsReturned",
   "settlementProgress.dismissFailure",
@@ -45,12 +51,10 @@ const REWORDED_ORDER_FAILURE_KEYS = [
   "walletRecovery.errors.order-capability-not-current",
 ];
 
-/**
- * Status texts that the generic failure reason replaced, and the generic
- * reason, which repeated the heading.
- */
+/** The pane uses one failure label instead of a sentence for each status. */
 const REPLACED_STATUS_KEYS = [
-  "settlementProgress.failed",
+  "settlementProgress.endedWithoutTrade",
+  "settlementProgress.failedTitleCount",
   "settlementProgress.orderRequestRejected",
   "settlementProgress.submissionRejected",
   "settlementProgress.DefinitivelyRejected",
@@ -63,36 +67,41 @@ describe("final order failure copy", () => {
   it("uses the approved plain English reasons and heading", () => {
     // Each reason starts with its cause.
     expect(en.settlementProgress.OwnOutputReused).toBe(
-      "This wallet was used in another browser or device at the same time, so nothing was traded. A Participation Score penalty was charged.",
+      "This wallet was used on another device at the same time. A penalty was taken from your first-trade fee balance.",
     );
     expect(en.settlementProgress.GroupOutputReused).toBe(
-      "Another order in the same settlement failed, so nothing was traded. No penalty was charged.",
+      "Another order in the same settlement failed. No penalty was charged.",
     );
     // The engine cancels a FOK only when it cannot fill within the consented total.
-    expect(en.settlementProgress.FokCancelled).toBe(
-      "The price or the available shares changed after your preview, so nothing was traded.",
+    expect(en.settlementProgress.FokCancelled).toBe("The price or the available shares changed.");
+    expect(en.settlementProgress.title).toBe("Trade progress");
+    expect(en.settlementProgress.ended).toBe("Ended without a trade");
+    expect(en.settlementProgress.failed).toBe("Failed");
+    expect(en.settlementProgress.dismissAllFailures).toBe("Dismiss all failures");
+    expect(en.settlementProgress.refundPending).toBe(
+      "<status>Refund pending</status> <amount>{{amount}}</amount> less fees, after {{time}}",
     );
-    expect(lookup(en, "settlementProgress.endedWithoutTrade")).toBe(
-      "This order ended without a trade.",
+    expect(en.settlementProgress.refundPendingNoLock).toBe(
+      "<status>Refund pending</status> less fees, after the order expires",
     );
+    expect(en.settlementProgress.refunded).toBe("Refunded, less fees");
     // The fee clause is part of the funds sentence (ADR-040, section 7).
     expect(lookup(en, "settlementProgress.fundsLockedSats")).toBe(
-      "{{amount}} are locked until {{time}}. Then they return to this wallet, less preparation and refund fees.",
+      "{{amount}} are locked until {{time}}. Then they return to this wallet, less mint fees.",
     );
     expect(lookup(en, "settlementProgress.fundsLockedShares_one")).toBe(
-      "{{amount}} is locked until {{time}}. Then it returns to this wallet, less preparation and refund fees.",
+      "{{amount}} is locked until {{time}}. Then it returns to this wallet, less mint fees.",
     );
     expect(lookup(en, "settlementProgress.fundsLockedShares_other")).toBe(
-      "{{amount}} are locked until {{time}}. Then they return to this wallet, less preparation and refund fees.",
+      "{{amount}} are locked until {{time}}. Then they return to this wallet, less mint fees.",
     );
     // Without the journal facts, the funds sentence names no amount or time.
     expect(lookup(en, "settlementProgress.fundsPending")).toBe(
-      "Your funds, less preparation and refund fees, return to this wallet after the order expires.",
+      "Your funds, less mint fees, return to this wallet after the order expires.",
     );
     expect(lookup(en, "settlementProgress.fundsReturned")).toBe(
-      "Your funds, less preparation and refund fees, were returned to this wallet.",
+      "Your funds, less mint fees, were returned to this wallet.",
     );
-    expect(en.settlementProgress.failedTitle).toBe("Trade failed");
   });
 
   it.each([
@@ -108,8 +117,8 @@ describe("final order failure copy", () => {
   // Consolidation rounds commit before the mint refuses the source
   // preparation, so a consolidation fee can already be paid on this path.
   it.each([
-    ["en", en, "less any consolidation fee"],
-    ["ja", ja, "統合手数料"],
+    ["en", en, "less any mint fee"],
+    ["ja", ja, "ミント手数料"],
   ] as const)(
     "%s names the paid consolidation fee when the reserved funds are released",
     (_locale, catalogue, fee) => {
@@ -129,12 +138,11 @@ describe("final order failure copy", () => {
   });
 
   it("uses one Japanese term for a trade that failed", () => {
+    // The settlement reason names a different order (別の注文) that failed.
     expect(JSON.stringify(ja)).not.toMatch(
-      /注文は完了しませんでした|注文が失敗しました|注文がキャンセルされました/,
+      /注文は完了しませんでした|(?<!別の)注文が失敗しました|注文がキャンセルされました/,
     );
-    for (const key of ["walletRecovery.orderFailure", "settlementProgress.failedTitle"]) {
-      expect(lookup(ja, key), key).toBe("取引が失敗しました");
-    }
+    expect(ja.walletRecovery.orderFailure).toBe("取引が失敗しました");
     expect(ja.notification.failed).toBe("「{{market}}」の取引が失敗しました");
     expect(ja.notification.cancelled).toBe("「{{market}}」の取引が失敗しました");
     expect(ja.trade.tradeFailed).toBe("取引が失敗しました。");
@@ -144,23 +152,38 @@ describe("final order failure copy", () => {
   it.each([
     ["en", en],
     ["ja", ja],
-  ] as const)("%s has no status text that the generic reason replaced", (_locale, catalogue) => {
+  ] as const)("%s omits obsolete trade status texts", (_locale, catalogue) => {
     for (const key of REPLACED_STATUS_KEYS) expect(lookup(catalogue, key), key).toBeUndefined();
   });
 
   it("uses the existing Japanese terms", () => {
-    expect(ja.settlementProgress.OwnOutputReused).toContain("Participation Score");
-    expect(ja.settlementProgress.GroupOutputReused).not.toContain("Participation Score");
-    for (const key of REASON_KEYS) {
-      expect(lookup(ja, key), key).toContain("取引は行われませんでした");
-    }
+    expect(ja.settlementProgress.OwnOutputReused).toContain("初回取引手数料");
+    expect(ja.settlementProgress.GroupOutputReused).not.toContain("初回取引手数料");
+    expect(ja.settlementProgress.OwnOutputReused).toBe(
+      "このウォレットが別の端末で同時に使われました。初回取引手数料からペナルティを差し引きました。",
+    );
+    expect(ja.settlementProgress.GroupOutputReused).toBe(
+      "同じ決済の別の注文が失敗しました。ペナルティはありません。",
+    );
+    expect(ja.settlementProgress.FokCancelled).toBe("価格または約定可能な枚数が変わりました。");
+    expect(ja.settlementProgress.title).toBe("取引の進行状況");
+    expect(ja.settlementProgress.ended).toBe("取引なしで終了");
+    expect(ja.settlementProgress.failed).toBe("失敗");
+    expect(ja.settlementProgress.dismissAllFailures).toBe("失敗をすべて閉じる");
+    expect(ja.settlementProgress.refundPending).toBe(
+      "<status>返金待ち</status> <amount>{{amount}}</amount> − 手数料 · {{time}} 以降",
+    );
+    expect(ja.settlementProgress.refundPendingNoLock).toBe(
+      "<status>返金待ち</status> − 手数料 · 注文の期限後",
+    );
+    expect(ja.settlementProgress.refunded).toBe("手数料を差し引いて返金しました");
     // The fee terms of the existing fee notice.
     for (const key of [
       "settlementProgress.fundsPending",
       "settlementProgress.fundsReturned",
       ...LOCKED_FUNDS_KEYS,
     ]) {
-      expect(lookup(ja, key), key).toContain("準備手数料と返金手数料");
+      expect(lookup(ja, key), key).toContain("ミント手数料");
       expect(lookup(ja, key), key).toContain("このウォレットに戻");
     }
     expect(lookup(ja, "settlementProgress.fundsPending")).toContain("注文の有効期限が切れた後");
@@ -170,7 +193,6 @@ describe("final order failure copy", () => {
     }
     expect(ja.settlementProgress.retryTrade).toContain("{{market}}");
     expect(lookup(ja, "settlementProgress.orderOnMarket")).toContain("{{market}}");
-    expect(ja.settlementProgress.failedTitle).toMatch(/取引/);
     expect(ja.settlementProgress.dismissFailure).toMatch(/閉じる$/);
     expect(ja.settlementProgress.dismissFailure).toContain("{{market}}");
   });

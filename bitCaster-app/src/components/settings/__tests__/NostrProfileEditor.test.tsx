@@ -41,7 +41,7 @@ describe("Nostr profile editor", () => {
   it("loads canonical fields and supplies only changed fields, including explicit empty clears", async () => {
     const f = await editor();
     expect(screen.getByLabelText("Description")).toHaveValue("Bio");
-    expect(screen.getByLabelText("Picture URL")).toHaveValue("");
+    expect(screen.getByLabelText("Picture")).toHaveValue("");
     fireEvent.change(screen.getByLabelText("Description"), { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "Save profile" }));
     await screen.findByText(/Profile saved/);
@@ -77,9 +77,7 @@ describe("Nostr profile editor", () => {
     );
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Published draft" } });
     fireEvent.click(screen.getByRole("button", { name: "Save profile" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      /accepted by a relay.*could not retain/i,
-    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(/was published.*could not save/i);
     expect(screen.getByLabelText("Name")).toHaveValue("Published draft");
   });
 
@@ -130,7 +128,7 @@ describe("Nostr profile editor", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reload metadata" }));
     await waitFor(() => expect(screen.getByLabelText("Description")).toHaveValue("New relay bio"));
     expect(screen.getByLabelText("Name")).toHaveValue("Draft");
-    expect(screen.getByLabelText("Picture URL")).toHaveValue("new.png");
+    expect(screen.getByLabelText("Picture")).toHaveValue("new.png");
   });
 
   it("ignores completion after unmount and aborts new sends for the old editor", async () => {
@@ -188,9 +186,7 @@ describe("profile image interaction", () => {
     const f = await imageEditor();
     fireEvent.change(screen.getByLabelText("Choose image"), { target: { files: [avatar] } });
     await waitFor(() =>
-      expect(screen.getByLabelText("Picture URL")).toHaveValue(
-        "https://blossom.nostr.build/image.png",
-      ),
+      expect(screen.getByLabelText("Picture")).toHaveValue("https://blossom.nostr.build/image.png"),
     );
     expect(screen.getByAltText("Profile image preview")).toHaveAttribute(
       "src",
@@ -212,12 +208,12 @@ describe("profile image interaction", () => {
       />,
     );
     await waitFor(() => expect(screen.getByLabelText("Name")).toHaveValue("joemphilips"));
-    expect(screen.getByLabelText("Picture URL")).toHaveValue(picture);
+    expect(screen.getByLabelText("Picture")).toHaveValue(picture);
     expect(screen.getByAltText("Profile image preview")).toHaveAttribute("src", picture);
     expect(container.querySelector("object, iframe, embed")).toBeNull();
     expect(container.querySelectorAll("img")).toHaveLength(1);
     for (const refused of ["data:text/html;base64,PHNjcmlwdD4=", "javascript:alert(1)"]) {
-      fireEvent.change(screen.getByLabelText("Picture URL"), { target: { value: refused } });
+      fireEvent.change(screen.getByLabelText("Picture"), { target: { value: refused } });
       expect(screen.queryByAltText("Profile image preview")).toBeNull();
     }
   });
@@ -229,10 +225,10 @@ describe("profile image interaction", () => {
       .mockResolvedValue(saved);
     const f = await imageEditor(vi.fn().mockResolvedValue(receipt), save);
     drop();
-    await waitFor(() => expect(screen.getByLabelText("Picture URL")).toHaveValue(receipt.url));
+    await waitFor(() => expect(screen.getByLabelText("Picture")).toHaveValue(receipt.url));
     fireEvent.click(screen.getByRole("button", { name: "Save profile" }));
     await screen.findByRole("alert");
-    expect(screen.getByLabelText("Picture URL")).toHaveValue(receipt.url);
+    expect(screen.getByLabelText("Picture")).toHaveValue(receipt.url);
     fireEvent.click(screen.getByRole("button", { name: "Save profile" }));
     await screen.findByText("Profile saved.");
     expect(f.upload).toHaveBeenCalledOnce();
@@ -242,7 +238,7 @@ describe("profile image interaction", () => {
     const receipt = imageReceipt();
     const f = await imageEditor(vi.fn().mockResolvedValue(receipt));
     drop();
-    await waitFor(() => expect(screen.getByLabelText("Picture URL")).toHaveValue(receipt.url));
+    await waitFor(() => expect(screen.getByLabelText("Picture")).toHaveValue(receipt.url));
     receipt.requireCurrent.mockImplementation(() => {
       throw new BrowserProfileError("selection-changed");
     });
@@ -270,7 +266,7 @@ describe("profile image interaction", () => {
       resolve(receipt);
     });
     expect(receipt.dispose).toHaveBeenCalledOnce();
-    expect(screen.getByLabelText("Picture URL")).toHaveValue("");
+    expect(screen.getByLabelText("Picture")).toHaveValue("");
     expect(f.save).not.toHaveBeenCalled();
   });
   it("keeps the prior picture after an upload failure and permits explicit retry", async () => {
@@ -281,14 +277,14 @@ describe("profile image interaction", () => {
         .mockRejectedValueOnce(new NostrMediaUploadError("rate-limited"))
         .mockResolvedValue(receipt),
     );
-    fireEvent.change(screen.getByLabelText("Picture URL"), {
+    fireEvent.change(screen.getByLabelText("Picture"), {
       target: { value: "https://example.com/old.png" },
     });
     drop();
     expect(await screen.findByRole("alert")).toHaveTextContent("Wait before trying again");
-    expect(screen.getByLabelText("Picture URL")).toHaveValue("https://example.com/old.png");
+    expect(screen.getByLabelText("Picture")).toHaveValue("https://example.com/old.png");
     drop();
-    await waitFor(() => expect(screen.getByLabelText("Picture URL")).toHaveValue(receipt.url));
+    await waitFor(() => expect(screen.getByLabelText("Picture")).toHaveValue(receipt.url));
     expect(f.upload).toHaveBeenCalledTimes(2);
   });
 
@@ -303,7 +299,7 @@ describe("profile image interaction", () => {
     const dropZone = screen.getByTestId("profile-image-drop");
     const chooser = screen.getByRole("button", { name: "Choose image" });
     expect(dropZone).not.toHaveTextContent(/MiB|JPEG/);
-    expect(dropZone).toHaveTextContent("Uploads are public on nostr.build.");
+    expect(dropZone).toHaveTextContent("Uploaded images are public.");
 
     drop();
 
@@ -313,7 +309,7 @@ describe("profile image interaction", () => {
     expect(screen.queryByTestId("nostr-profile-result")).not.toBeInTheDocument();
 
     drop();
-    await waitFor(() => expect(screen.getByLabelText("Picture URL")).toHaveValue(receipt.url));
+    await waitFor(() => expect(screen.getByLabelText("Picture")).toHaveValue(receipt.url));
     expect(within(dropZone).queryByRole("alert")).not.toBeInTheDocument();
     expect(chooser).not.toHaveAttribute("aria-describedby");
   });
@@ -324,7 +320,7 @@ describe("profile image interaction", () => {
     fireEvent.drop(dropZone, { dataTransfer: { files: [avatar, avatar] } });
     expect(within(dropZone).getByRole("alert")).toHaveTextContent("Choose a valid JPEG");
     expect(f.upload).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByLabelText("Picture URL"), {
+    fireEvent.change(screen.getByLabelText("Picture"), {
       target: { value: "https://example.com/new.png" },
     });
     expect(within(dropZone).queryByRole("alert")).not.toBeInTheDocument();
@@ -334,7 +330,7 @@ describe("profile image interaction", () => {
     const receipt = imageReceipt();
     const f = await imageEditor(vi.fn().mockResolvedValue(receipt));
     drop();
-    await waitFor(() => expect(screen.getByLabelText("Picture URL")).toHaveValue(receipt.url));
+    await waitFor(() => expect(screen.getByLabelText("Picture")).toHaveValue(receipt.url));
     f.unmount();
     expect(receipt.dispose).toHaveBeenCalledOnce();
   });
@@ -343,8 +339,8 @@ describe("profile image interaction", () => {
     const receipt = imageReceipt();
     await imageEditor(vi.fn().mockResolvedValue(receipt));
     drop();
-    await waitFor(() => expect(screen.getByLabelText("Picture URL")).toHaveValue(receipt.url));
-    fireEvent.change(screen.getByLabelText("Picture URL"), {
+    await waitFor(() => expect(screen.getByLabelText("Picture")).toHaveValue(receipt.url));
+    fireEvent.change(screen.getByLabelText("Picture"), {
       target: { value: "https://example.com/new.png" },
     });
     expect(receipt.dispose).toHaveBeenCalledOnce();

@@ -1,18 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActivityItem } from "@/types/portfolio";
 import { fetchNip78ActivityLog, publishNip78ActivityLog } from "../nip78ActivityLog";
-import { fetchPrivateNip78Content, publishPrivateNip78 } from "../nip78Private";
+import { fetchPrivateNip78Contents, publishPrivateNip78 } from "../nip78Private";
 import {
   decodeActivityLogPayload,
   encodeActivityLogPayload,
 } from "@bitcaster/client-sdk/activityLog";
 
 vi.mock("../nip78Private", () => ({
-  fetchPrivateNip78Content: vi.fn(),
+  fetchPrivateNip78Contents: vi.fn(),
   publishPrivateNip78: vi.fn(),
 }));
 
-const fetchMock = vi.mocked(fetchPrivateNip78Content);
+const fetchMock = vi.mocked(fetchPrivateNip78Contents);
 const publishMock = vi.mocked(publishPrivateNip78);
 
 function item(overrides: Partial<ActivityItem> = {}): ActivityItem {
@@ -39,7 +39,7 @@ describe("publishNip78ActivityLog", () => {
     const rows = [item({ amountSubunits: 1_237 })];
     await publishNip78ActivityLog("priv", rows);
     expect(decodeActivityLogPayload(publishMock.mock.calls[0][2])).toEqual(rows);
-    fetchMock.mockResolvedValue(encodeActivityLogPayload(rows));
+    fetchMock.mockResolvedValue([encodeActivityLogPayload(rows)]);
     await expect(fetchNip78ActivityLog("pub", "priv")).resolves.toEqual(rows);
   });
   it("round-trips separate fills with exact submitted-order metadata through the private transport", async () => {
@@ -60,7 +60,7 @@ describe("publishNip78ActivityLog", () => {
     );
     await publishNip78ActivityLog("priv", fills);
     const payload = publishMock.mock.calls[0][2];
-    fetchMock.mockResolvedValue(payload);
+    fetchMock.mockResolvedValue([payload]);
     await expect(fetchNip78ActivityLog("pub", "priv")).resolves.toEqual(fills);
   });
   it("publishes portfolio activity through encrypted private NIP-78 helper", async () => {
@@ -77,17 +77,17 @@ describe("publishNip78ActivityLog", () => {
 
 describe("fetchNip78ActivityLog", () => {
   it("returns only valid activity entries from decrypted content", async () => {
-    fetchMock.mockResolvedValue(
+    fetchMock.mockResolvedValue([
       JSON.stringify({
         items: [item({ id: "valid" }), { id: "invalid", type: "unknown" }],
       }),
-    );
+    ]);
 
     await expect(fetchNip78ActivityLog("pub", "priv")).resolves.toEqual([item({ id: "valid" })]);
   });
 
   it("decodes legacy records without guessing their wallet", async () => {
-    fetchMock.mockResolvedValue(
+    fetchMock.mockResolvedValue([
       JSON.stringify({
         items: [
           {
@@ -102,7 +102,7 @@ describe("fetchNip78ActivityLog", () => {
           },
         ],
       }),
-    );
+    ]);
 
     await expect(fetchNip78ActivityLog("pub", "priv")).resolves.toEqual([
       {
@@ -132,16 +132,16 @@ describe("fetchNip78ActivityLog", () => {
         divisibility: 1_000,
       },
     });
-    fetchMock.mockResolvedValue(JSON.stringify({ items: [trade] }));
+    fetchMock.mockResolvedValue([JSON.stringify({ items: [trade] })]);
 
     await expect(fetchNip78ActivityLog("pub", "priv")).resolves.toEqual([trade]);
   });
 
   it("returns null for missing or malformed content", async () => {
-    fetchMock.mockResolvedValueOnce(null);
+    fetchMock.mockResolvedValueOnce([]);
     await expect(fetchNip78ActivityLog("pub", "priv")).resolves.toBeNull();
 
-    fetchMock.mockResolvedValueOnce("{");
+    fetchMock.mockResolvedValueOnce(["{"]);
     await expect(fetchNip78ActivityLog("pub", "priv")).resolves.toBeNull();
   });
 });

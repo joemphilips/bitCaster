@@ -1,10 +1,16 @@
+import { ParticipationScoreConsentChangedError } from "@bitcaster/client-sdk/participationScore";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { TradingFeePaymentError } from "../participationScorePayment";
+import { BrowserParticipationScoreConsolidationRequiredError } from "../browserParticipationScoreDelivery";
+import { WalletOperationTooLargeError } from "@bitcaster/client-sdk/walletOperationSize";
+import en from "@/i18n/locales/en.json";
 import type { TradeTicket } from "@bitcaster/client-sdk/tradeTicket";
 import type { CtfRangeOrderFeeFacts } from "@bitcaster/client-sdk/ctfRangeOrderFeeComposition";
 import type { MarketDetail } from "@/types/market-detail";
 import {
   BrowserCtfRangeScoreTopUpCancelledError,
   BrowserCtfRangeScoreTopUpRequiredError,
+  estimateBrowserCtfRangeOrderFees,
   previewBrowserCtfRangeOrderFees,
   previewBrowserCtfRangeOrderScore,
   recoverBrowserCtfRangeOrder,
@@ -56,9 +62,9 @@ const mocks = vi.hoisted(() => ({
   recordMessage: vi.fn(),
   raiseMessage: vi.fn(),
   resolveMessages: vi.fn(),
+  readReconciledParticipationScore: vi.fn(),
   ensureParticipationScoreForNextMatch: vi.fn(),
   previewWorkFacts: vi.fn(),
-  readPayableScore: vi.fn(),
   counterReady: vi.fn(),
   advanceCounterPastMint: vi.fn(),
   advanceCounterPastSignedOutputs: vi.fn(),
@@ -138,12 +144,14 @@ vi.mock("../markets", () => ({
   createAuthenticatedBrowserEngineClient: () => mocks.engine,
 }));
 
-vi.mock("../participationScorePayment", () => ({
+vi.mock("../participationScorePayment", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../participationScorePayment")>()),
+  readReconciledParticipationScore: mocks.readReconciledParticipationScore,
   ensureParticipationScoreForNextMatch: mocks.ensureParticipationScoreForNextMatch,
 }));
 
 vi.mock("../browserParticipationScoreDelivery", () => ({
-  readBrowserParticipationScorePayableScore: mocks.readPayableScore,
+  BrowserParticipationScoreConsolidationRequiredError: class extends Error {},
 }));
 
 vi.mock("../cashu", () => ({
@@ -247,6 +255,12 @@ describe("submitBrowserCtfRangeOrder", () => {
     mocks.raiseMessage.mockResolvedValue(undefined);
     mocks.resolveMessages.mockResolvedValue(undefined);
     mocks.ensureParticipationScoreForNextMatch.mockReset();
+    mocks.readReconciledParticipationScore.mockResolvedValue({ enabled: true, balance: 0 });
+    mocks.previewWorkFacts.mockReturnValue({
+      inputCount: 7,
+      manifestCount: 12,
+      artifactByteCount: 12_000,
+    });
     mocks.classifyFundedPlan.mockImplementation(async ({ loadPlan }) => ({
       kind: "ready",
       plan: await loadPlan(),
@@ -661,6 +675,53 @@ describe("submitBrowserCtfRangeOrder", () => {
     });
   });
 
+  it("does not start a consolidation whose final source exceeds the authenticated output bound", async () => {
+    const actualSourceOperation = await vi.importActual<
+      typeof import("@bitcaster/client-sdk/ctfRangeSourceOperation")
+    >("@bitcaster/client-sdk/ctfRangeSourceOperation");
+    const conditionId = "condition-final-output-bound";
+    // 112 share proofs of 9 msat need 112 inputs. One round of 64 makes 575 msat in 7
+    // outputs. The source then spends 53 inputs and keeps 3 msat in 2 outputs: 8 outputs with
+    // the 6 of the authorization. The mint signs 7.
+    const maxOutputs = ONE_SHARE_SELL_AUTHORIZATION_OUTPUTS + 1;
+    const held = Array.from({ length: 112 }, (_, index) => ({
+      id: "conditional-keyset",
+      amount: 9,
+      secret: `held-fragment-${String(index).padStart(3, "0")}`,
+      C: `held-C-${index}`,
+    }));
+    const cash = { id: "regular-keyset", amount: 2, secret: "fee-cash", C: "cash-C" };
+    mocks.loadMintMetadata.mockResolvedValue({ maxOutputs, observation: {} });
+    mocks.planConsolidation.mockImplementation(
+      actualSourceOperation.planCtfRangeSourceConsolidation,
+    );
+    mocks.getBoundedCanonicalRangeProofsForKeyset.mockImplementation((_mintUrl, { keysetId }) =>
+      keysetId === "conditional-keyset" ? held : [cash],
+    );
+
+    await expect(
+      previewBrowserCtfRangeOrderFees({
+        market: market(conditionId),
+        ticket: sellTicket(conditionId),
+        mintUrl: "https://mint.example",
+      }),
+    ).rejects.toMatchObject({ code: "source-preparation-failed" });
+    await expect(
+      submitSellOrder(
+        "client-final-output-bound",
+        feeFacts("Sell", {
+          source: "1",
+          consolidation: "1",
+          sourceMode: "conditional-keyset-swap",
+        }),
+        conditionId,
+      ),
+    ).rejects.toMatchObject({ code: "source-preparation-failed" });
+
+    expect(mocks.planConsolidation).toHaveBeenCalledWith(expect.objectContaining({ maxOutputs }));
+    expect(mocks.consolidateRound).not.toHaveBeenCalled();
+  });
+
   it("refuses source output plans that exceed the current authenticated bound", async () => {
     mocks.loadMintMetadata.mockResolvedValue({
       maxOutputs: ONE_SHARE_SELL_AUTHORIZATION_OUTPUTS - 1,
@@ -695,13 +756,8 @@ describe("submitBrowserCtfRangeOrder", () => {
         recoveryStatus: "insufficient",
       })
       .mockResolvedValueOnce({ kind: "sufficient", score: { ...score, balance: 3 } });
-    let releaseTopUp!: () => void;
-    const onScoreTopUpRequired = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          releaseTopUp = resolve;
-        }),
-    );
+    const prompt = scoreTopUpPrompt();
+    const onScoreTopUpRequired = vi.fn(prompt.show);
 
     await submitBrowserCtfRangeOrder({
       market: market(),
@@ -737,7 +793,7 @@ describe("submitBrowserCtfRangeOrder", () => {
       mintUrl: "https://mint.example",
       requiredScore: 7,
     });
-    await Promise.resolve();
+    await prompt.requested;
     expect(onScoreTopUpRequired).toHaveBeenCalledWith({
       requiredSats: 3,
       balanceSats: 0,
@@ -754,7 +810,7 @@ describe("submitBrowserCtfRangeOrder", () => {
     await Promise.resolve();
     expect(completed).toBe(false);
 
-    releaseTopUp();
+    prompt.release();
     await continuation;
     expect(mocks.ensureParticipationScoreForNextMatch).toHaveBeenNthCalledWith(2, {
       mintUrl: "https://mint.example",
@@ -782,13 +838,12 @@ describe("submitBrowserCtfRangeOrder", () => {
         recoveryStatus: "unavailable",
       })
       .mockResolvedValueOnce({ kind: "sufficient", score: { ...score, balance: 3 } });
-    const releases: Array<() => void> = [];
-    const onScoreTopUpRequired = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          releases.push(resolve);
-        }),
-    );
+    const first = scoreTopUpPrompt();
+    const second = scoreTopUpPrompt();
+    const onScoreTopUpRequired = vi
+      .fn<() => Promise<void>>()
+      .mockImplementationOnce(first.show)
+      .mockImplementationOnce(second.show);
 
     await submitBrowserCtfRangeOrder(scoreOrderInput(onScoreTopUpRequired));
 
@@ -805,14 +860,13 @@ describe("submitBrowserCtfRangeOrder", () => {
       mintUrl: "https://mint.example",
       requiredScore: 7,
     });
-    await Promise.resolve();
+    await first.requested;
     expect(onScoreTopUpRequired).toHaveBeenCalledWith({
       requiredSats: 3,
       balanceSats: 0,
       recoveryStatus: "unavailable",
     });
     expect(onScoreTopUpRequired).toHaveBeenCalledTimes(1);
-    expect(releases).toHaveLength(1);
     expect(mocks.ensureParticipationScoreForNextMatch).toHaveBeenCalledTimes(1);
     let completed = false;
     void continuation.then(() => {
@@ -821,15 +875,13 @@ describe("submitBrowserCtfRangeOrder", () => {
     await Promise.resolve();
     expect(completed).toBe(false);
 
-    releases[0]!();
-    await Promise.resolve();
-    await Promise.resolve();
+    first.release();
+    await second.requested;
     expect(onScoreTopUpRequired).toHaveBeenCalledTimes(2);
-    expect(releases).toHaveLength(2);
     expect(mocks.ensureParticipationScoreForNextMatch).toHaveBeenCalledTimes(2);
     expect(completed).toBe(false);
 
-    releases[1]!();
+    second.release();
     await continuation;
     expect(mocks.ensureParticipationScoreForNextMatch).toHaveBeenCalledTimes(3);
     expect(mocks.ensureParticipationScoreForNextMatch).toHaveBeenNthCalledWith(1, {
@@ -845,6 +897,88 @@ describe("submitBrowserCtfRangeOrder", () => {
       requiredScore: 7,
     });
     expect(mocks.prepareAndSubmit).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [new Error("Participation Score requested amount is invalid"), en.trade.feePaymentUnknown],
+    [new TradingFeePaymentError("feePaymentPending"), en.trade.feePaymentPending],
+    [new TradingFeePaymentError("feeUpdatePending"), en.trade.feeUpdatePending],
+    [
+      new TradingFeePaymentError("selectActiveMintBeforeSubmit"),
+      en.trade.selectActiveMintBeforeSubmit,
+    ],
+    [new BrowserParticipationScoreConsolidationRequiredError(), en.deposit.tooManyProofsFixed],
+    [new WalletOperationTooLargeError(), en.deposit.tooManyProofsFixed],
+  ] as const)("localizes fee preflight failure %s", async (error, message) => {
+    mocks.ensureParticipationScoreForNextMatch.mockRejectedValueOnce(error);
+    await submitBrowserCtfRangeOrder(scoreOrderInput());
+    const { beforeCreateCapability } = mocks.coordinatorInput as {
+      beforeCreateCapability(input: { mintUrl: string; requiredScore: number }): Promise<void>;
+    };
+    await expect(
+      beforeCreateCapability({ mintUrl: "https://mint.example", requiredScore: 7 }),
+    ).rejects.toMatchObject({ message });
+  });
+
+  it.each([0, 1])(
+    "stops before reservation when %i was reviewed and 2 is needed",
+    async (reviewedPurchaseScore) => {
+      const input = scoreOrderInput();
+      await expect(
+        submitBrowserCtfRangeOrder({ ...input, reviewedPurchaseScore }),
+      ).rejects.toBeInstanceOf(ParticipationScoreConsentChangedError);
+      expect(mocks.readReconciledParticipationScore).toHaveBeenCalledWith(input.mintUrl);
+      expect(mocks.previewWorkFacts).toHaveBeenCalledWith(expect.objectContaining({ version: 2 }));
+      expect(mocks.counterReady).not.toHaveBeenCalled();
+      expect(mocks.reserveChecked).not.toHaveBeenCalled();
+      expect(mocks.prepareAndSubmit).not.toHaveBeenCalled();
+      expect(mocks.ensureParticipationScoreForNextMatch).not.toHaveBeenCalled();
+
+      await submitBrowserCtfRangeOrder({ ...input, reviewedPurchaseScore: 100 });
+      expect(mocks.reserveChecked).toHaveBeenCalledOnce();
+      expect(mocks.prepareAndSubmit).toHaveBeenCalledOnce();
+      expect(mocks.sourceInputs).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    { enabled: false, balance: 0 },
+    { enabled: true, balance: 2 },
+  ])("allows a zero purchase for $enabled Score with balance $balance", async (score) => {
+    mocks.readReconciledParticipationScore.mockResolvedValue(score);
+    await submitBrowserCtfRangeOrder({ ...scoreOrderInput(), reviewedPurchaseScore: 0 });
+    expect(mocks.prepareAndSubmit).toHaveBeenCalledOnce();
+  });
+
+  it("skips the early Score read without a reviewed purchase", async () => {
+    await submitBrowserCtfRangeOrder(scoreOrderInput());
+    expect(mocks.previewWorkFacts).not.toHaveBeenCalled();
+    expect(mocks.readReconciledParticipationScore).not.toHaveBeenCalled();
+    expect(mocks.prepareAndSubmit).toHaveBeenCalledOnce();
+  });
+
+  it("stops before reservation without exposing a failed Score read", async () => {
+    mocks.readReconciledParticipationScore.mockRejectedValueOnce(new Error("private detail"));
+    await expect(
+      submitBrowserCtfRangeOrder({ ...scoreOrderInput(), reviewedPurchaseScore: 100 }),
+    ).rejects.toThrow(en.trade.feePaymentUnknown);
+    expect(mocks.reserveChecked).not.toHaveBeenCalled();
+    expect(mocks.prepareAndSubmit).not.toHaveBeenCalled();
+  });
+
+  it("passes the reviewed purchase to preflight and preserves a consent change", async () => {
+    const error = new ParticipationScoreConsentChangedError();
+    mocks.ensureParticipationScoreForNextMatch.mockRejectedValueOnce(error);
+    await submitBrowserCtfRangeOrder({ ...scoreOrderInput(), reviewedPurchaseScore: 2 });
+    const { beforeCreateCapability } = mocks.coordinatorInput as {
+      beforeCreateCapability(input: { mintUrl: string; requiredScore: number }): Promise<void>;
+    };
+    const input = { mintUrl: "https://mint.example", requiredScore: 3 };
+    await expect(beforeCreateCapability(input)).rejects.toBe(error);
+    expect(mocks.ensureParticipationScoreForNextMatch).toHaveBeenCalledWith({
+      ...input,
+      reviewedPurchaseScore: 2,
+    });
   });
 
   it("throws the typed Score top-up error when no continuation is available", async () => {
@@ -1745,7 +1879,7 @@ describe("submitBrowserCtfRangeOrder", () => {
   it("stores the mint code of a refused submission with its order alert", async () => {
     const ended = new BrowserCtfRangeOrderError(
       "order-attempt-ended",
-      "The mint refused this order. No order was submitted. The reserved funds, less any consolidation fee already paid, are available again.",
+      "The mint refused this order. No order was submitted. The reserved funds, less any mint fee already paid, are available again.",
     );
     Object.assign(ended, {
       mintError: { code: 11008, detail: "Duplicate outputs" },
@@ -2024,10 +2158,9 @@ describe("previewBrowserCtfRangeOrderScore", () => {
       manifestCount: 12,
       artifactByteCount: 12_000,
     });
-    mocks.readPayableScore.mockResolvedValue(1_000);
   });
 
-  it("charges the v2 tariff and sets the Buy authorization aside from the spare Score", async () => {
+  it("charges the v2 tariff and starts no order", async () => {
     const preview = await previewBrowserCtfRangeOrderScore({
       market: market("condition-score"),
       ticket: {
@@ -2046,33 +2179,19 @@ describe("previewBrowserCtfRangeOrderScore", () => {
       mintUrl: "https://mint.example",
     });
 
-    // The one-share Buy authorizes 401 msat, so 1 whole Score stays with the order.
-    expect(preview).toEqual({ requiredScore: 2, availableScore: 999 });
+    expect(preview).toEqual({ requiredScore: 2 });
     expect(mocks.previewWorkFacts).toHaveBeenCalledWith(
       expect.objectContaining({ version: 2, side: "Buy", amountSubunits: 1_000 }),
     );
-    expect(mocks.readPayableScore).toHaveBeenCalledWith("https://mint.example");
     expect(mocks.prepareAndSubmit).not.toHaveBeenCalled();
     expect(mocks.counterReady).not.toHaveBeenCalled();
   });
 
-  it("keeps all ordinary sats spare for a Sell, which offers shares", async () => {
-    const preview = await previewBrowserCtfRangeOrderScore({
-      market: market("condition-score-sell"),
-      ticket: sellTicket("condition-score-sell"),
-      mintUrl: "https://mint.example",
-    });
-
-    expect(preview).toEqual({ requiredScore: 2, availableScore: 1_000 });
-  });
-
-  it("never reports a negative spare Score", async () => {
-    mocks.readPayableScore.mockResolvedValue(0);
-
-    const preview = await previewBrowserCtfRangeOrderScore({
-      market: market("condition-score-empty"),
+  it("estimates the most that a Buy can cost in fees without wallet funds", async () => {
+    const estimate = await estimateBrowserCtfRangeOrderFees({
+      market: market("condition-estimate"),
       ticket: {
-        marketId: "condition-score-empty-YES",
+        marketId: "condition-estimate-YES",
         request: {
           outcomeId: "YES",
           tokenSide: "Outcome",
@@ -2087,7 +2206,14 @@ describe("previewBrowserCtfRangeOrderScore", () => {
       mintUrl: "https://mint.example",
     });
 
-    expect(preview.availableScore).toBe(0);
+    // 64 inputs at 1 ppk round up to 1 msat.
+    expect(estimate).toMatchObject({
+      settlementInputFeeSubunits: "1",
+      sourcePreparationFeeSubunits: "1",
+      consolidationFeeSubunits: "0",
+      sourceMode: "wallet-send",
+    });
+    expect(mocks.counterReady).not.toHaveBeenCalled();
   });
 });
 
@@ -2193,6 +2319,25 @@ function preparationFor(request: TradeTicket["request"]) {
     maxPoolEntries: 64,
     maxInputs: 64,
     request,
+  };
+}
+
+function scoreTopUpPrompt() {
+  let notify!: () => void;
+  let release!: () => void;
+  const requested = new Promise<void>((resolve) => {
+    notify = resolve;
+  });
+  const response = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return {
+    requested,
+    release,
+    show: () => {
+      notify();
+      return response;
+    },
   };
 }
 

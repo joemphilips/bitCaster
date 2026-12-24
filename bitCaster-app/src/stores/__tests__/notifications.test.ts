@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { formatNotificationText } from "@/lib/notificationText";
+import i18n from "@/i18n";
 import { type Notification, selectUnreadCount, useNotificationsStore } from "../notifications";
 
 function makeNotification(id: string, overrides: Partial<Notification> = {}): Notification {
@@ -20,7 +22,39 @@ beforeEach(() => {
   useNotificationsStore.setState({ items: [] });
 });
 
+afterEach(() => {
+  useNotificationsStore.setState(useNotificationsStore.getInitialState());
+  useNotificationsStore.persist.clearStorage();
+});
+
 describe("useNotificationsStore", () => {
+  it("syncs the bell without a mounted wallet and handles storage clear", () => {
+    const key = "bitcaster-notifications";
+    const items = [
+      makeNotification("credit", { kind: "deposit_received", filledAmountSubunits: 3000 }),
+    ];
+    localStorage.setItem(key, JSON.stringify({ state: { items }, version: 0 }));
+    window.dispatchEvent(new StorageEvent("storage", { key }));
+    const notices = useNotificationsStore.getState().items;
+    expect(notices).toEqual(items);
+    expect(formatNotificationText(notices[0], i18n.t)).toBe("Deposit received: 3 sats");
+    localStorage.removeItem(key);
+    window.dispatchEvent(new StorageEvent("storage", { key: null }));
+    expect(useNotificationsStore.getState().items).toEqual([]);
+  });
+
+  it("drops stored entries of the kinds that the bell does not show", () => {
+    const key = "bitcaster-notifications";
+    const completed = makeNotification("order-1-filled");
+    const items = ["Matched", "partially_filled"].map((kind) => ({ ...completed, id: kind, kind }));
+    localStorage.setItem(
+      key,
+      JSON.stringify({ state: { items: [...items, completed] }, version: 0 }),
+    );
+    window.dispatchEvent(new StorageEvent("storage", { key }));
+    expect(useNotificationsStore.getState().items).toEqual([completed]);
+  });
+
   it("prepends new notifications so latest comes first", () => {
     useNotificationsStore.getState().add(makeNotification("a", { occurredAt: 1 }));
     useNotificationsStore.getState().add(makeNotification("b", { occurredAt: 2 }));

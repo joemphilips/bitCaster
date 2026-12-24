@@ -1,11 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi } from "vitest";
 import { DepositWithdraw } from "../DepositWithdraw";
 import type { DepositWithdrawProps } from "@/types/deposit-withdraw";
 
 const baseMints = [
-  { id: "mint-1", name: "Test Mint", url: "http://localhost:8085", balanceSats: 5000 },
+  { id: "mint-1", name: "Test Mint", url: "http://localhost:8085", balanceMsat: 5000 },
 ];
 
 function renderDepositWithdraw(overrides: Partial<DepositWithdrawProps> = {}) {
@@ -37,15 +37,21 @@ describe("DepositWithdraw", () => {
       expect(screen.getByText("Deposit")).toBeInTheDocument();
     });
 
-    it("shows Withdrawal title when mode is withdraw", () => {
+    it("shows Withdraw title when mode is withdraw", () => {
       renderDepositWithdraw({ mode: "withdraw", currentView: "chooser" });
-      expect(screen.getByText("Withdrawal")).toBeInTheDocument();
+      expect(screen.getByText("Withdraw")).toBeInTheDocument();
     });
 
-    it.each(["deposit", "withdraw"] as const)("names both supported methods for %s", (mode) => {
+    it.each(["deposit", "withdraw"] as const)("offers three peer methods for %s", (mode) => {
       const key = mode === "deposit" ? "onchainDeposit" : "onchainWithdrawal";
-      renderDepositWithdraw({ mode, [key]: {} });
-      expect(screen.getByRole("button", { name: "Lightning / On-chain" })).toBeVisible();
+      const onSelectMethod = vi.fn();
+      renderDepositWithdraw({ mode, [key]: {}, onSelectMethod });
+      for (const name of ["Ecash", "Lightning", "On-chain"]) {
+        const button = screen.getByRole("button", { name });
+        expect(button).toBeVisible();
+        fireEvent.click(button);
+      }
+      expect(onSelectMethod.mock.calls).toEqual([["ecash"], ["lightning"], ["onchain"]]);
     });
 
     it("shows Ecash and Lightning options", () => {

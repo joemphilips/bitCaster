@@ -1,6 +1,13 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
-import { getEncodedTokenV4, type Proof } from '@cashu/cashu-ts'
+import {
+  Amount,
+  getEncodedTokenV4,
+  pointFromHex,
+  type AmountLike,
+  type Proof,
+  type SerializedBlindedMessage,
+} from '@cashu/cashu-ts'
 import {
   decodeCanonicalMintOrigin,
   deriveDurableCustodyArtifactFingerprint,
@@ -19,6 +26,7 @@ import {
   type DurableWalletReceiveExecutionInput,
   type DurableWalletReceiveOperation,
   type DurableWalletSendExecutionInput,
+  type DurableWalletSendExecutionResult,
   type DurableWalletSendOperation,
   type DurableWalletSendOperationStore,
   runDurableWalletReceiveOperation,
@@ -30,7 +38,10 @@ import {
   decodeDurableWalletProofDerivationLocator,
   type DurableWalletProofDerivationLocator,
 } from './durableWalletProofDerivationLocator.ts'
+import { isLoopbackHttpUrl } from './engineUrlSecurity.ts'
 import { classifyExactInputStates } from './exactInputStates.ts'
+import { classifyCashuMintFailure, MINT_OUTPUT_REUSE_REFUSAL_CODES } from './mintRefusal.ts'
+import { SEED_COUNTER_PROBE_BATCH_MAX } from './seedCounterGapScan.ts'
 
 export const DURABLE_OUTGOING_CASHU_TRANSFER_SCHEMA_VERSION = 2 as const
 export const DURABLE_OUTGOING_CASHU_RECOVERY_PAGE_LIMIT_MAX = 128
@@ -73,6 +84,8 @@ export type DurableOutgoingCashuDeliveryState =
   | 'bearer-partial'
   | 'reclaim-prepared'
   | 'reclaimed'
+  /** ADR-036: the mint refused the exact swap, and the client released its inputs. */
+  | 'refused'
 
 export interface DurableOutgoingCashuRecipientSequence {
   readonly predecessorTransferId: string | null
@@ -229,6 +242,36 @@ export interface DurableOutgoingCashuCoordinatorInput {
   readonly restoreExactOutputs: DurableWalletSendExecutionInput['restoreExactOutputs']
   /** Required for restart recovery. It supplies the persisted exact send operation and result. */
   readonly walletOperationStore?: DurableWalletSendOperationStore
+  /** Without it, a refused bearer send keeps its inputs locked. */
+  readonly refusal?: DurableOutgoingCashuRefusalAdapter
+}
+
+/** ADR-036 "Refused `prepared` send". */
+export interface DurableOutgoingCashuRefusalAdapter {
+  /** The NUT-09 part of the canonical mint client. */
+  readonly mint: {
+    restore(payload: { outputs: SerializedBlindedMessage[] }): Promise<{
+      readonly outputs: readonly unknown[]
+      readonly signatures: readonly unknown[]
+    }>
+  }
+  /**
+   * One local transaction under the wallet lock. It requires the stored transfer to equal
+   * `prepared`, releases the exact input reservation, and stores `refused`.
+   */
+  releaseRefused(input: {
+    readonly prepared: DurableOutgoingCashuTransfer
+    readonly refused: DurableOutgoingCashuTransfer
+  }): Promise<DurableOutgoingCashuTransfer>
+  /**
+   * ADR-033: another client of this seed signed outputs of the refused request. The client reads
+   * the recovery index and scans the counters of each output keyset. It runs after each refusal
+   * 11003 or 11008, also when the inputs stay locked.
+   */
+  afterOutputReuse?(input: {
+    readonly code: number
+    readonly keysetIds: readonly string[]
+  }): Promise<void>
 }
 
 export interface DurableOutgoingCashuRecoveryCursor {
@@ -364,7 +407,10 @@ export async function runDurableOutgoingCashuTransfer(
         })
       : await requirePreMintRecovery(input.preMint, request),
   )
-  if (mode === 'recover' && prepared.deliveryState === 'delivery-pending') {
+  if (
+    mode === 'recover' &&
+    (prepared.deliveryState === 'delivery-pending' || prepared.deliveryState === 'refused')
+  ) {
     assertTransferMatchesRequest(prepared, request)
     return prepared
   }
@@ -376,26 +422,48 @@ export async function runDurableOutgoingCashuTransfer(
     throw new Error('durable outgoing Cashu send plan exceeds its admitted proof limit')
   }
   let admitted: DurableOutgoingCashuTransfer | null = null
-  const result = await runDurableWalletSendOperation({
-    mode,
-    operationId: prepared.walletSendOperation.operationId,
-    wallet: input.wallet,
-    restoreExactOutputs: input.restoreExactOutputs,
-    store: {
-      async loadOperation(operationId) {
-        if (mode === 'recover') return input.walletOperationStore!.loadOperation(operationId)
-        return { operation: prepared.walletSendOperation, state: 'prepared', result: null }
-      },
-      async persistCompletedResult(value) {
-        admitted = await persistExactOutgoingMintResult({
-          adapter: input.postMint,
-          transfer: prepared,
-          result: value.result,
-        })
-        return 'completed'
-      },
+  // Only an error of the exact swap request can be a refusal of that request.
+  const failedSwap: { error?: unknown } = {}
+  const wallet: DurableWalletSendExecutionInput['wallet'] = {
+    checkProofsStates: (proofs) => input.wallet.checkProofsStates(proofs),
+    async completeSwap(preview) {
+      try {
+        return await input.wallet.completeSwap(preview)
+      } catch (error) {
+        failedSwap.error = error
+        throw error
+      }
     },
-  })
+  }
+  let result: DurableWalletSendExecutionResult
+  try {
+    result = await runDurableWalletSendOperation({
+      mode,
+      operationId: prepared.walletSendOperation.operationId,
+      wallet,
+      restoreExactOutputs: input.restoreExactOutputs,
+      store: {
+        async loadOperation(operationId) {
+          if (mode === 'recover') return input.walletOperationStore!.loadOperation(operationId)
+          return { operation: prepared.walletSendOperation, state: 'prepared', result: null }
+        },
+        async persistCompletedResult(value) {
+          admitted = await persistExactOutgoingMintResult({
+            adapter: input.postMint,
+            transfer: prepared,
+            result: value.result,
+          })
+          return 'completed'
+        },
+      },
+    })
+  } catch (error) {
+    if (!('error' in failedSwap) || failedSwap.error !== error) throw error
+    const refused = await releaseRefusedSend(input, prepared, error)
+    await reportOutputReuse(input.refusal, prepared, error)
+    if (refused === null) throw error
+    return refused
+  }
   if (result.state !== 'completed' && result.state !== 'external-applied') {
     throw new Error('durable outgoing Cashu wallet send did not complete')
   }
@@ -405,6 +473,130 @@ export async function runDurableOutgoingCashuTransfer(
     )
   }
   return admitted
+}
+
+/**
+ * ADR-036: release the inputs of a refused bearer send only after a definitive refusal of the
+ * exact request, then a NUT-09 signature on a planned output, then a fresh NUT-07 reading of
+ * each input as UNSPENT, in this order. Every other result returns null and keeps the lock.
+ */
+async function releaseRefusedSend(
+  input: DurableOutgoingCashuCoordinatorInput,
+  prepared: DurableOutgoingCashuTransfer,
+  error: unknown,
+): Promise<DurableOutgoingCashuTransfer | null> {
+  const adapter = input.refusal
+  const failure = classifyCashuMintFailure(error)
+  if (
+    adapter === undefined ||
+    prepared.deliveryIntent.policy !== 'bearer-spend-classification' ||
+    failure.kind !== 'refusal' ||
+    !MINT_OUTPUT_REUSE_REFUSAL_CODES.has(failure.code) ||
+    !(new URL(prepared.mintUrl).protocol === 'https:' || isLoopbackHttpUrl(prepared.mintUrl))
+  ) {
+    return null
+  }
+  const operation = prepared.walletSendOperation
+  const inputs = operation.preview.inputs
+  try {
+    if (!(await restoreSignsPlannedOutput(adapter.mint, operation))) return null
+    const states = await input.wallet.checkProofsStates(
+      inputs.map(({ id, secret }) => ({ id, secret })),
+    )
+    if (classifyExactInputStates(inputs, states).kind !== 'unspent') return null
+  } catch {
+    // A failed reading is not evidence. The caller keeps the refusal error and the lock.
+    return null
+  }
+  const refused = decodeDurableOutgoingCashuTransfer({
+    ...prepared,
+    deliveryState: 'refused',
+    revision: prepared.revision + 1,
+  })
+  const persisted = decodeDurableOutgoingCashuTransfer(
+    await adapter.releaseRefused({ prepared, refused }),
+  )
+  if (
+    deriveDurableCustodyArtifactFingerprint(persisted) !==
+    deriveDurableCustodyArtifactFingerprint(refused)
+  ) {
+    throw new Error('durable outgoing Cashu refused transfer persistence conflicts')
+  }
+  return persisted
+}
+
+async function reportOutputReuse(
+  adapter: DurableOutgoingCashuRefusalAdapter | undefined,
+  prepared: DurableOutgoingCashuTransfer,
+  error: unknown,
+): Promise<void> {
+  const failure = classifyCashuMintFailure(error)
+  if (
+    adapter?.afterOutputReuse === undefined ||
+    failure.kind !== 'refusal' ||
+    !MINT_OUTPUT_REUSE_REFUSAL_CODES.has(failure.code)
+  ) {
+    return
+  }
+  const { keepOutputs, sendOutputs } = prepared.walletSendOperation.preview
+  const keysetIds = new Set([...keepOutputs, ...sendOutputs].map((o) => o.blindedMessage.id))
+  // The scan only moves counters forward. A failed scan keeps the result of the refusal.
+  await adapter.afterOutputReuse({ code: failure.code, keysetIds: [...keysetIds] }).catch(() => {})
+}
+
+/** True when the mint returns a signature for at least one exact planned output. */
+async function restoreSignsPlannedOutput(
+  mint: DurableOutgoingCashuRefusalAdapter['mint'],
+  operation: DurableWalletSendOperation,
+): Promise<boolean> {
+  const planned = [...operation.preview.keepOutputs, ...operation.preview.sendOutputs].map(
+    ({ blindedMessage }) => blindedMessage,
+  )
+  for (let offset = 0; offset < planned.length; offset += SEED_COUNTER_PROBE_BATCH_MAX) {
+    const batch = planned.slice(offset, offset + SEED_COUNTER_PROBE_BATCH_MAX)
+    const response = await mint.restore({
+      outputs: batch.map(({ amount, id, B_ }) => ({ amount: Amount.from(amount), id, B_ })),
+    })
+    if (
+      !Array.isArray(response?.outputs) ||
+      !Array.isArray(response.signatures) ||
+      response.outputs.length !== response.signatures.length
+    ) {
+      return false
+    }
+    const signed = response.outputs.some((output, index) =>
+      batch.some((planned) => signsPlannedOutput(planned, output, response.signatures[index])),
+    )
+    if (signed) return true
+  }
+  return false
+}
+
+/**
+ * The echoed output and its signature match one planned output exactly: `B_`, keyset and amount.
+ * `C_` must be a compressed curve point. Any other pair is no evidence of a permanent signature.
+ */
+function signsPlannedOutput(
+  planned: { readonly amount: AmountLike; readonly id: string; readonly B_: string },
+  output: unknown,
+  signature: unknown,
+): boolean {
+  if (!isRecord(output) || !isRecord(signature) || typeof signature.C_ !== 'string') return false
+  const point = signature.C_
+  try {
+    const amount = Amount.from(planned.amount)
+    return (
+      output.B_ === planned.B_ &&
+      output.id === planned.id &&
+      signature.id === planned.id &&
+      amount.equals(output.amount as AmountLike) &&
+      amount.equals(signature.amount as AmountLike) &&
+      /^0[23][0-9a-f]{64}$/.test(point) &&
+      pointFromHex(point).toHex(true) === point
+    )
+  } catch {
+    return false
+  }
 }
 
 async function persistExactOutgoingMintResult(input: {
@@ -1693,6 +1885,16 @@ function assertTransferState(
     }
     return
   }
+  if (state === 'refused') {
+    if (
+      intent.policy !== 'bearer-spend-classification' ||
+      token !== null ||
+      recipientReceipt !== null ||
+      reclaim !== null
+    )
+      throw new Error('durable outgoing Cashu state conflicts')
+    return
+  }
   if (state === 'reclaim-prepared' || state === 'reclaimed') {
     if (
       intent.policy !== 'bearer-spend-classification' ||
@@ -1858,6 +2060,7 @@ function requireDeliveryState(value: unknown): asserts value is DurableOutgoingC
       'bearer-partial',
       'reclaim-prepared',
       'reclaimed',
+      'refused',
     ].includes(value as string)
   ) {
     throw new Error('durable outgoing Cashu delivery state is invalid')

@@ -8,6 +8,7 @@ import type {
   MeltQuoteOnchainResponse,
   OutputDataLike,
   Proof,
+  ProofState,
   SerializedBlindedSignature,
 } from '@cashu/cashu-ts'
 import {
@@ -42,6 +43,7 @@ import {
   type DurableWalletMeltOperation,
 } from '@bitcaster-market/client-sdk/durableWalletOperation'
 import {
+  decodeDurableWalletMeltFailureAnswer,
   runDurableWalletMeltOperation,
   runDurableWalletOnchainMeltOperation,
   type DurableWalletMeltExecutionInput,
@@ -140,6 +142,7 @@ export interface NativeWalletMeltWallet {
     outputData: OutputDataLike[],
     changeSigs: SerializedBlindedSignature[],
   ): readonly Proof[]
+  checkProofsStates(proofs: Array<Pick<Proof, 'id' | 'secret'>>): Promise<readonly ProofState[]>
   getKeyset(keysetId?: string): {
     readonly id: string
     readonly unit?: string
@@ -397,13 +400,14 @@ export class NativeWalletMeltCoordinator {
     return statusProjection(loaded)
   }
 
-  async #run(mode: 'execute' | 'recover', loaded: LoadedMelt, wallet: NativeWalletMeltWallet) {
+  async #run(mode: 'execute' | 'recover', loaded: SavedMelt, wallet: NativeWalletMeltWallet) {
     const { operation, record, exactAuthority, exactResult } = loaded
     let outpoint = loaded.outpoint
     const run: DurableWalletMeltExecutionInput = {
       mode,
       operation,
       resultState: record.operation.result.state,
+      failureAnswer: loaded.failureAnswer,
       transport: {
         completeMelt: async (preview, options) => {
           if (preview.method === 'onchain') {
@@ -418,6 +422,7 @@ export class NativeWalletMeltCoordinator {
         ensureOperableKeysets: wallet.ensureOperableKeysets?.bind(wallet),
         createMeltChangeProofs: (outputs, signatures) =>
           wallet.createMeltChangeProofs(outputs, signatures),
+        checkProofsStates: (proofs) => wallet.checkProofsStates(proofs),
       },
       store: {
         readAppliedResult: async () => readVerifiedResult(record, exactAuthority, exactResult),
@@ -432,7 +437,14 @@ export class NativeWalletMeltCoordinator {
           await this.#stageResult(record, prepared, outpoint)
           return this.#applyStaged(operation.operationId)
         },
-        releaseUnpaidReservation: async () => this.#releaseUnpaid(record, operation),
+        releaseUnpaidReservation: async (spentInputs) =>
+          this.#releaseUnpaid(record, operation, spentInputs),
+        recordFailureAnswer: (reason) =>
+          withDurableCustodyUnitOfWork(this.#storage, this.#getFence(), this.#now(), (db) => {
+            db.prepare(
+              'UPDATE custody_operations SET melt_failure_answer=? WHERE operation_id=? AND scope_id=?',
+            ).run(reason, record.operation.operationId, record.scope.scopeId)
+          }),
       },
     }
     if (operation.preview.method === 'bolt11') return runDurableWalletMeltOperation(run)
@@ -635,9 +647,11 @@ export class NativeWalletMeltCoordinator {
     return readVerifiedResult(applied.record, applied.exactAuthority, applied.exactResult)
   }
 
+  /** Release the reservation, and retire the inputs that NUT-07 read SPENT, in one commit. */
   async #releaseUnpaid(
     record: DurableCustodyRecord,
     operation: DurableWalletMeltOperation,
+    spentInputs: readonly Proof[],
   ): Promise<void> {
     const observedAtMs = this.#now()
     const fence = this.#getFence()
@@ -655,6 +669,7 @@ export class NativeWalletMeltCoordinator {
         mintUrl: current.operation.custodyContext.normalizedMint,
         proofs: operation.preview.inputs.map(hydrateDurableWalletProof),
         asset: { kind: 'sats', baseAsset: 'sat', unit: 'msat' },
+        spentSecrets: spentInputs.map(({ secret }) => secret),
         nowMs: observedAtMs,
       })
       const authorization = owner(fence, observedAtMs)
@@ -684,10 +699,24 @@ export class NativeWalletMeltCoordinator {
           { operationId: current.operation.operationId, expectedRevision: current.revision + 1 },
         ],
       })
+      new DurableCustodySqliteStore(database).retireReleasedMintSpentInputs({
+        scopeId: fence.scopeId,
+        operationId: current.operation.operationId,
+        proofIds: spentInputs.map((proof) =>
+          deriveDurableCustodyProofId({
+            scopeId: fence.scopeId,
+            normalizedMint: operation.mintUrl,
+            unit: 'msat',
+            keysetId: proof.id,
+            secret: proof.secret,
+          }),
+        ),
+        nowMs: observedAtMs,
+      })
     })
   }
 
-  async #loadByKey(operationId: string): Promise<LoadedMelt | null> {
+  async #loadByKey(operationId: string): Promise<SavedMelt | null> {
     const fence = this.#getFence()
     const custodyOperationId = custodyId(fence.scopeId, operationId)
     return withDurableCustodyFencedRead(this.#storage, fence, this.#now(), (database) => {
@@ -695,25 +724,33 @@ export class NativeWalletMeltCoordinator {
       const record = store.getOperation(custodyOperationId)
       if (record === null) return null
       const loaded = loadMeltRecord(record, store)
-      if (loaded.operation.preview.method === 'bolt11') return loaded
       const row = database
         .prepare(
-          'SELECT melt_pending_seen, melt_outpoint FROM custody_operations WHERE operation_id=?',
+          `SELECT melt_pending_seen, melt_outpoint, melt_failure_answer
+          FROM custody_operations WHERE operation_id=?`,
         )
         .get(custodyOperationId)!
+      const failureAnswer = decodeDurableWalletMeltFailureAnswer(row.melt_failure_answer)
+      if (loaded.operation.preview.method === 'bolt11') return { ...loaded, failureAnswer }
       return {
         ...loaded,
+        failureAnswer,
         pendingSeen: row.melt_pending_seen === 1,
         outpoint: row.melt_outpoint as string | null,
       }
     })
   }
 
-  async #requireOperation(operationId: string): Promise<LoadedMelt> {
+  async #requireOperation(operationId: string): Promise<SavedMelt> {
     const loaded = await this.#loadByKey(operationId)
     if (loaded === null) throw new Error('native wallet melt operation is missing')
     return loaded
   }
+}
+
+/** A loaded melt with the facts that its runs saved on the operation row. */
+interface SavedMelt extends LoadedMelt {
+  readonly failureAnswer: DurableWalletMeltUnpaidReason | null
 }
 
 interface LoadedMelt {

@@ -46,20 +46,41 @@ portfolio total are unavailable, not zero. The app reports missing prices
 separately from data that is still updating. Missing historical prices can
 make the chart unavailable without hiding a valid current estimate.
 
+Portfolio shows the latest monitoring response. If the data is stale, one muted line reads “Portfolio data may be out of date.”
+If monitoring fails while Portfolio shows an earlier response, “Portfolio monitoring is unavailable.” replaces that line.
+
 Portfolio reads these estimates and the value chart with a signed request.
 Without a Nostr login, Portfolio sends no such request. It shows only the
 wallet data in this browser and tells you to log in to see the values.
 
+Activity shows each completed on-chain deposit credit separately.
+For on-chain withdrawals, it shows `pending`, `completed` or `Failed`.
+The withdrawal amount excludes fees and change.
+Activity shows each credited Participation Score purchase as **First-trade fee**.
+Each entry has kind `score_purchase` and status `completed`.
+
 ## Log in
 
-**Log in** in the user menu opens the login dialog. When you are not logged
-in, Nostr Settings shows **You are not logged in to Nostr.** and a **Log in**
-button. That button opens the same dialog.
-If the dialog shows **Continue with Nostr**, select it to use a browser
-extension or a Nostr private key.
+An account pairs a Nostr key with a wallet. The app saves both in one step.
+It never creates a key or wallet without your consent.
+If you cancel before you choose both parts, the app saves neither.
+**Log in** in the user menu or Nostr Settings opens the account dialog.
 
-Select **Create account** and choose a backup method. The app creates a
-Nostr private key. It creates a seed only if this browser has no wallet.
+You need both parts and a connected signer to trade, send chat messages,
+create markets, bookmark markets or follow users. If any part is missing,
+the same dialog opens. Deposits and top-ups also open it if this browser has no wallet.
+The app does not resume the action when the dialog closes. Start the action again.
+For a trade, review the new price preview before you confirm.
+
+**Continue with Nostr** accepts a browser extension or a private key
+(`nsec`, or `ncryptsec` with its passphrase). If this browser has no wallet,
+choose **Restore Wallet** or **Create New Wallet**. These choices also apply
+if an older version saved only your key.
+You can also [start with your recovery phrase](/technical/reference/wallet-recovery/#open-your-wallet-in-a-new-browser).
+
+For a new account, select **Create one** below the login methods.
+The app generates the Nostr private key and the wallet recovery phrase separately.
+It does not derive the key from the phrase.
 
 - **Create account with passkey** saves an encrypted copy of the key and
   recovery phrase without showing them. If the save is incomplete, try
@@ -72,18 +93,85 @@ Nostr private key. It creates a seed only if this browser has no wallet.
 To open an existing [passkey backup](/technical/reference/wallet-recovery/#restore-with-a-passkey),
 select **Restore with passkey**, then **Use passkey**. For an extension backup, connect the same public key.
 
-You cannot log out while passkey setup is incomplete. Finish the backup
-or select **Cancel setup**. Then select **Log out** again.
-If you have no written key or verified passkey backup, select **Back up key**.
-**Log out without a backup (dangerous)** removes the local key.
-Logout keeps the seed phrase and its paired public key in this browser profile.
-Only that key can log in. If the extension selects another key, the app signs you out.
-Use a different browser profile for another account.
+**Log out** deletes the local key, seed phrase, paired public key and local wallet data.
+One dialog shows the [risks](/technical/reference/wallet-recovery/#log-out), such as a missing backup or an unfinished payment. You can always continue.
+Only an unfinished passkey setup stops logout. Finish it or select **Cancel setup** first.
+To use the wallet again in this browser, restore it with the phrase or a passkey.
+If the extension selects another key, the app disconnects the signer and keeps the wallet.
+**Reconnect** accepts only the key paired with this wallet. Use the extension or enter the matching `nsec`, or its `ncryptsec` with the passphrase.
+To leave this account, select **Log out and use another account**.
 
 With a browser extension, you can trade and chat, but you cannot create
 markets yet. Market creation needs a Nostr private key in this browser,
 because that key signs the market result. The **?** beside
 **Log in with browser extension** states this limit.
+
+## Bookmarks, follows and Web Push
+
+Log in to bookmark a market or follow a creator on their profile. Portfolio lists both.
+The app, CLI and daemon use the same account bookmarks. They do not import old local or
+Nostr bookmark lists. bitCaster does not publish bookmarks to Nostr. Old public bookmarks
+can remain on relays. Following or unfollowing changes your public Nostr contact list (kind 3).
+Other Nostr clients share this list. The app tries to import changes when you log in or change a follow.
+Until the import succeeds, market creation notices use the last imported list.
+Profiles show only the Nostr follower count.
+
+Web Push can deliver two kinds of notices even when the app is closed.
+The following settings apply to every browser of the account. All three are on by default.
+
+| Setting | Effect |
+| --- | --- |
+| **Bookmark markets I trade in** (`autoBookmark`) | The app and CLI request a bookmark when they receive order acceptance from the engine. No fill is necessary. |
+| `resolutionNotices` | Get a notice when a bookmarked market has a verified result (`resolved`). The end of trading alone sends no such notice. |
+| `creationNotices` | Get a notice when a user you follow creates a market (`created`). The engine checks `creatorPubkey`. Acting only as the oracle does not qualify. |
+
+If you remove a bookmark, the next accepted order in that market can add it again.
+A failed bookmark request has no effect on the order.
+At startup, if the wallet is ready and holds positions, the app sends their market IDs for a one-time
+[bookmark backfill](/technical/#account-api). This tells the engine which markets you hold
+even if you turn off automatic bookmarks. With the setting off, the engine adds none.
+
+### Permission and installation
+
+Enable Web Push separately in each browser while logged in. The app does not ask on your first visit.
+It offers Web Push once per account in that browser after you bookmark a market or follow a user.
+You can also enable it in Settings. The app requests browser permission only when you opt in.
+A previous browser permission for local alerts does not subscribe you.
+Browser permission alone does not turn on Web Push. **Notifications in this browser** is on only when the browser allows notifications and this browser has a registration for the current account.
+If the browser blocks notifications, change the permission in the browser settings.
+
+On iOS, Web Push requires the installed app. Use **Share** → **Add to Home Screen**.
+Open bitCaster from the Home Screen. On Android, use **Install app** when the browser
+offers installation. The standalone app hides install guidance.
+
+Delivery can be late or fail. The bell checks for recent notices even without Web Push.
+It can still show saved `market_closed` notices. The app no longer adds them.
+
+The Web Push JSON payload must specify `kind` (`resolved` or `created`) and a `conditionId` of 64 lowercase hexadecimal digits.
+`noticeId` must equal `{conditionId}-{kind}`. Otherwise the app shows a generic notice.
+Web Push always includes `title` and either `outcome` for `resolved` or `creatorName` for `created`.
+The app limits each text field to 100 Unicode code points on one line. If either field is missing, the app shows a generic notice.
+The link in a push notice points to `/markets/{conditionId}`. An invalid notice opens the home page.
+The service worker displays the notice without accessing your wallet.
+
+### Notification privacy
+
+Web Push shows only public facts in the app language. It never shows your position,
+amount or personal result. To hide notice text on the lock screen, use your phone's
+notification settings. The in-app bell reads market titles and creator names separately.
+
+Only your account can read its lists and settings through the API.
+The matching engine keeps readable records of your bookmarks, follows, settings,
+backfill status and push registrations. These records cannot authorize spending.
+A registration includes the browser's `endpoint`, `p256dh` and `auth`.
+Keep these values private. Ending a registration
+stops delivery but does not erase its record. The push service sees the engine
+address, endpoint, time and message size. Web Push encrypts the message content.
+
+Settings can stop delivery to this browser or all browsers. Logout asks the engine to end this browser's registration and unsubscribes the browser.
+Other browsers keep their registrations. A notice already in transit can still appear.
+Logout clears account and wallet notices from the bell.
+Losing access to the signing extension does not end the registration.
 
 ## Trade comments
 
@@ -102,12 +190,19 @@ that amount, the largest first. The chat is directly below **Trade**. See
 
 Select the oracle in the market header to open its profile page. The page
 gets the banner, name, description and follow count from the selected
-Nostr relays. It gets the picture from bitCaster. Then it lists the
-markets created by this user, and after them the latest notes. A NIP-05
+Nostr relays. It gets the picture from bitCaster.
+The creator and the oracle can have different Nostr IDs.
+**Markets as oracle** lists only markets where this user is the oracle and
+the creator used a different key. The page hides this section if the list is empty.
+It then lists markets this user created and the latest notes. A NIP-05
 address appears only when its domain confirms that the address belongs to
 this key.
 
-**Contact on Nostr** is a NIP-21 `nostr:` link to the npub of the user. A
+In the user menu, **My page** opens your profile. You can edit your Nostr profile there.
+Nostr Settings links to the same page. **Manage markets** opens the creator dashboard.
+If an older version saved only your Nostr key, the menu can show **No wallet yet**.
+
+On another user's page, **Contact on Nostr** is a NIP-21 `nostr:` link to their Nostr ID. A
 Nostr app on your device opens the profile. If no app opens it, copy the
 Nostr ID with the copy control beside the ID.
 
@@ -132,14 +227,22 @@ that a result is true.
 bitCaster supplies names and pictures for comments, chat, charts and market headers.
 The relay selection and **Profile indexer** do not affect these requests.
 bitCaster sees your IP address and the requested keys. The browser does not
-contact picture hosts or relays for these requests. If a picture fails, the
-default icon stays visible. A short npub replaces a missing name.
+contact picture hosts or relays for these requests. While a profile loads, the
+app shows a neutral placeholder. If the profile has no picture or the picture
+fails to load, the app shows the key's default icon. A short npub replaces a
+missing name.
+
+While your own profile reloads, the app shows your cached picture.
+When the app generates a key for a new account, it tries to publish the key's
+default icon as the Nostr profile picture if no profile exists.
 
 Choose **Choose image**, or drop one image into the picture area. JPEG, PNG, and
 WebP files can contain up to 5 MiB and 16 million pixels. The browser reduces each
 side to at most 1024 pixels and re-encodes the image without its original metadata.
-The upload goes to the public nostr.build service with your Nostr signer.
-Uploading does not publish the profile. Choose **Save profile** to publish its URL.
+The browser sends the picture and your signed upload authorization to bitCaster.
+bitCaster forwards them to the operator's Blossom server.
+The picture is public on the Blossom server as soon as the upload finishes, even before you save your profile.
+**Save profile** publishes the picture URL in your profile.
 You can still enter an existing HTTPS image URL instead.
 Your profile card also shows a PNG, JPEG, GIF, WebP, or SVG picture that the profile
 embeds as a `data:` URI. Other `data:` content does not appear.
@@ -162,7 +265,6 @@ The app publishes to your saved relays. After a save, the app and CLI also
 send the signed profile to bitCaster. An empty relay list is an
 explicit opt-out from Nostr relay traffic: the app then reads no index relay and no
 relay list, and it uses no fallback relays.
-Liked markets and other preferences are not a backup of wallet funds.
 
 ## Switch between environments
 

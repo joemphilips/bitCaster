@@ -10,9 +10,10 @@ import {
   mintDenominationPrivateKey,
 } from "../../../../bitcaster-client-sdk/test/support/mintDenominationKeys.ts";
 import Dexie from "dexie";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "@noble/curves/utils.js";
+import * as cashu from "@cashu/cashu-ts";
 import {
   Amount,
   HttpResponseError,
@@ -106,7 +107,7 @@ import {
   type BrowserCtfRangeEngine,
   type BrowserCtfRangeOrderCoordinatorDependencies,
 } from "../browserCtfRangeOrderCoordinator";
-import { hasPendingWalletWork } from "../browserRecoveryIndex";
+import { hasFundsMovingOrder, hasPendingWalletWork } from "../browserRecoveryIndex";
 import {
   BROWSER_CTF_RANGE_RECOVERY_REFUSAL_LIMIT,
   BrowserCtfRangeRecoverySchedule,
@@ -152,7 +153,7 @@ const MINT_PRIVATE_KEY = Uint8Array.from([...new Uint8Array(31), 1]);
 const MINT_PUBLIC_KEY = bytesToHex(secp256k1.getPublicKey(MINT_PRIVATE_KEY, true));
 const KEYS = mintDenominationKeys(
   MINT_PRIVATE_KEY,
-  Array.from({ length: 20 }, (_, index) => (1 << index).toString()),
+  Array.from({ length: 12 }, (_, index) => (1 << index).toString()),
 );
 const INPUT_FEE_PPK = 100;
 const FINAL_EXPIRY = 1_000;
@@ -194,15 +195,57 @@ const openDatabases: BitcasterDB[] = [];
 let fixtureNow = 20_000;
 beforeEach(() => {
   fixtureNow = 20_000;
+
+  // Replaying a journal repeatedly re-blinds the same manifest and unblinds
+  // the same signatures. Run the real checks once per distinct input per test.
+  const commitments = new Map<string, string>();
+  const commit = cashu.computeCtfManifestCommitment;
+  vi.spyOn(cashu, "computeCtfManifestCommitment").mockImplementation((entries) => {
+    const key = JSON.stringify(entries);
+    const commitment = commitments.get(key) ?? commit(entries);
+    commitments.set(key, commitment);
+    return commitment;
+  });
+
+  const outputs = new Map<string, OutputData>();
+  const deserialize = OutputData.deserialize;
+  vi.spyOn(OutputData, "deserialize").mockImplementation((serialized) => {
+    const key = JSON.stringify(serialized);
+    const output = outputs.get(key) ?? deserialize(serialized);
+    outputs.set(key, output);
+    return new OutputData(
+      { ...output.blindedMessage },
+      output.blindingFactor,
+      output.secret.slice(),
+      output.ephemeralE,
+    );
+  });
+
+  const proofs = new Map<string, Proof>();
+  const toProof = OutputData.prototype.toProof;
+  vi.spyOn(OutputData.prototype, "toProof").mockImplementation(function (
+    this: OutputData,
+    sig,
+    keyset,
+  ) {
+    const key = JSON.stringify([OutputData.serialize(this), sig, keyset]);
+    const proof = proofs.get(key) ?? toProof.call(this, sig, keyset);
+    proofs.set(key, proof);
+    return { ...proof, ...(proof.dleq && { dleq: { ...proof.dleq } }) };
+  });
 });
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  await closeDatabases();
+});
+
+async function closeDatabases() {
   for (const database of openDatabases.splice(0)) {
     database.close();
     await database.delete();
   }
-});
+}
 
 describe("browser CTF range order coordinator", () => {
   it.each(["source", "consolidation"] as const)(
@@ -321,7 +364,7 @@ describe("browser CTF range order coordinator", () => {
     const held = [1024].map((amount, index) =>
       sourceProof(preparation.offerKeyset.id, amount, `mixed-${index}`),
     );
-    const cash = sourceProof(preparation.receiveKeyset.id, 8, "mixed-cash");
+    const cash = sourceProof(preparation.receiveKeyset.id, 2, "mixed-cash");
     const database = createDatabase([
       ...held.map((proof) =>
         storedSourceProof(proof, { conditionId: CONDITION_ID, outcomeCollection: "YES" }),
@@ -2326,46 +2369,73 @@ describe("browser CTF range order coordinator", () => {
     },
   );
 
-  // The order cannot settle any more: it ended without a fill, or the engine
-  // does not know it. Its inputs stay UNSPENT until expiry, so the pass waits
-  // for expiry.
-  it.each(["cancelled", "expired", "failed", "unknown"] as const)(
-    "waits for expiry for a found %s order without a fill",
+  // Each active or filled order can still give a settlement result, also
+  // without a settlement group in its status.
+  it.each(["resting", "partially_filled", "filled"] as const)(
+    "keeps the normal pass for a found %s order",
     async (status) => {
       const database = createDatabase();
-      const preparation = persistedPreparation(`range-found-order-${status}`);
-      let sent: CreateSettlementCapabilityRequest | undefined;
-      const engine = engineMock({
-        onSubmit: async (request) => {
-          sent = request.settlementCapabilityAdmission;
-        },
-        submitFailure: true,
-        lookup: () => orderLookup(sent!),
-        orderStatus: status === "unknown" ? null : { ...discoveredOrderStatus(), status },
+      const fixture = foundSettlingOrder(database, `range-found-order-${status}`, () => 20_000, {
+        orderStatus: { ...discoveredOrderStatus(), status },
       });
-      const coordinator = createCoordinator(database, sourceWallet(), engine, {
-        now: () => 20_000,
-        createMintRecovery: refundableRecovery(preparation),
-      });
-      await expect(
-        coordinator.prepareAndSubmit({
-          seed: SEED,
-          preparation,
-          candidates: [sourceProof(preparation.offerKeyset.id)],
-        }),
-      ).rejects.toMatchObject({ code: "order-submission-uncertain" });
+      await fixture.submitWithLostResponse();
 
-      expect(await coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
+      expect(await fixture.coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
         pending: [
           {
-            operationId: preparation.operationId,
-            code: "awaiting-authorization-expiry",
-            retryAtMs: preparation.expiry * 1_000 + BROWSER_RANGE_REFUND_CLOCK_MARGIN_MS,
+            operationId: fixture.preparation.operationId,
+            code: "awaiting-settlement-result",
+            retryAtMs: null,
           },
         ],
       });
     },
   );
+
+  // The order cannot settle any more: it ended without a fill, or the engine
+  // does not know it. Its inputs stay UNSPENT until expiry, so the pass waits
+  // for expiry.
+  it.each([
+    "cancelled",
+    "expired",
+    "evicted_capacity",
+    "rejected_capacity",
+    "failed",
+    "unknown",
+  ] as const)("waits for expiry for a found %s order without a fill", async (status) => {
+    const database = createDatabase();
+    const preparation = persistedPreparation(`range-found-order-${status}`);
+    let sent: CreateSettlementCapabilityRequest | undefined;
+    const engine = engineMock({
+      onSubmit: async (request) => {
+        sent = request.settlementCapabilityAdmission;
+      },
+      submitFailure: true,
+      lookup: () => orderLookup(sent!),
+      orderStatus: status === "unknown" ? null : { ...discoveredOrderStatus(), status },
+    });
+    const coordinator = createCoordinator(database, sourceWallet(), engine, {
+      now: () => 20_000,
+      createMintRecovery: refundableRecovery(preparation),
+    });
+    await expect(
+      coordinator.prepareAndSubmit({
+        seed: SEED,
+        preparation,
+        candidates: [sourceProof(preparation.offerKeyset.id)],
+      }),
+    ).rejects.toMatchObject({ code: "order-submission-uncertain" });
+
+    expect(await coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
+      pending: [
+        {
+          operationId: preparation.operationId,
+          code: "awaiting-authorization-expiry",
+          retryAtMs: preparation.expiry * 1_000 + BROWSER_RANGE_REFUND_CLOCK_MARGIN_MS,
+        },
+      ],
+    });
+  });
 
   // The engine no longer serves the stage route or the reference form of the
   // order request (ADR-037, amendment of 2026-11-20). A stored release 4 record
@@ -2526,7 +2596,7 @@ describe("browser CTF range order coordinator", () => {
 
   it("refunds a definitively refused order request after expiry", async () => {
     const database = createRefundDatabase();
-    const preparation = persistedPreparation("range-capability-policy-refusal-expiry");
+    const preparation = singleInput.preparation;
     let now = 20_000;
     const engine = engineMock({
       onSubmit: async () => {
@@ -3204,10 +3274,8 @@ describe("browser CTF range order coordinator", () => {
   });
 
   it("refunds the exact outer authorization after expiry and makes it selectable", async () => {
-    const database = createDatabase(undefined, browserWalletDatabaseName(walletScopeId()));
-    const preparation = persistedPreparation("range-outer-refund");
-    await initializeRefundCounterFixture(database, preparation);
-    let now = 20_000;
+    const { database, preparation } = exactBuy.copy();
+    const now = preparation.expiry * 1_000;
     let refundTransportUnavailable = true;
     const wallet = sourceWallet();
     const engine = engineMock({ resultFailure: true });
@@ -3224,14 +3292,7 @@ describe("browser CTF range order coordinator", () => {
         })(),
       }),
     } satisfies Parameters<typeof createCoordinator>[3];
-    const coordinator = createCoordinator(database, wallet, engine, recoveryOptions);
-    await coordinator.prepareAndSubmit({
-      seed: SEED,
-      preparation,
-      candidates: [sourceProof(preparation.offerKeyset.id)],
-    });
 
-    now = preparation.expiry * 1_000;
     const restarted = createCoordinator(database, wallet, engine, recoveryOptions);
     expect(await restarted.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
       recoveredOperationIds: [],
@@ -3514,14 +3575,13 @@ describe("browser CTF range order coordinator", () => {
     ).toBe("terminal");
   });
 
-  it.each(["resting", "matched", "partially_filled"] as const)(
+  it.each(["resting", "matched", "partially_filled", "cancelled"] as const)(
     "keeps a submitted %s FOK out of new and resumed refund recovery",
     async (status) => {
-      const preparation = persistedPreparation(`range-active-new-refund-${status}`);
-      let now = 20_000;
+      const { database, preparation } = exactBuy.copy();
+      const now = preparation.expiry * 1_000;
       let newRefundCalls = 0;
       let newCheckCalls = 0;
-      const database = createDatabase();
       const engine = engineMock({ resultFailure: true, orderStatus: activeFokOrderStatus(status) });
       const coordinator = createCoordinator(
         database,
@@ -3536,12 +3596,6 @@ describe("browser CTF range order coordinator", () => {
           },
         },
       );
-      await coordinator.prepareAndSubmit({
-        seed: SEED,
-        preparation,
-        candidates: [sourceProof(preparation.offerKeyset.id)],
-      });
-      now = preparation.expiry * 1_000;
 
       expect(await coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
         recoveredOperationIds: [],
@@ -3560,11 +3614,10 @@ describe("browser CTF range order coordinator", () => {
           ?.lifecycleState,
       ).toBe("order-submitted");
 
-      const existingPreparation = persistedPreparation(`range-active-resume-refund-${status}`);
-      let existingNow = 20_000;
       database.close();
       await database.delete();
-      const existingDatabase = createRefundDatabase();
+      const { database: existingDatabase, preparation: existingPreparation } = exactBuy.copy();
+      const existingNow = existingPreparation.expiry * 1_000;
       const initial = createCoordinator(
         existingDatabase,
         sourceWallet(),
@@ -3577,12 +3630,6 @@ describe("browser CTF range order coordinator", () => {
           },
         },
       );
-      await initial.prepareAndSubmit({
-        seed: SEED,
-        preparation: existingPreparation,
-        candidates: [sourceProof(existingPreparation.offerKeyset.id)],
-      });
-      existingNow = existingPreparation.expiry * 1_000;
       await expect(initial.recoverPage({ seed: SEED, limit: 8 })).resolves.toMatchObject({
         recoveredOperationIds: [],
         pending: [{ operationId: existingPreparation.operationId, code: "recovery-pending" }],
@@ -3676,39 +3723,24 @@ describe("browser CTF range order coordinator", () => {
   ])(
     "classifies a settlement that wins the race against its refund swap: engineEnvelope=%s partialRefund=%s",
     async (engineEnvelope, partialRefund) => {
-      const database = createRefundDatabase();
-      const preparation = persistedPreparation("range-refund-race", "FOK", {
-        maxQuotePaymentSubunits: 3,
-        price: 3,
-      });
-      let now = 20_000;
+      const { database, preparation } = refundRace.copy();
+      let now = preparation.expiry * 1_000;
       let settled = false;
       let refundCalls = 0;
       let restoredPlanSize = 0;
-      let confirmed: ReturnType<typeof confirmedRangeRecovery> | undefined;
       const wallet = sourceWallet();
       answerInputStates(wallet, () => (settled ? "SPENT" : "UNSPENT"));
       const engine = engineMock({
-        result: () => {
-          if (!engineEnvelope || !settled) return null;
-          if (confirmed === undefined) throw new Error("confirmed fixture was not initialized");
-          return confirmedEngineResult(
-            confirmed.operation,
-            confirmed.selection,
-            confirmed.signatures,
-          );
-        },
+        result: () => (engineEnvelope && settled ? refundRace.engineResult() : null),
       });
       const unspentAtMint = refundableRecovery(preparation);
       const coordinator = createCoordinator(database, wallet, engine, {
         now: () => now,
         createMintRecovery: (operation) => {
-          const unspent = unspentAtMint(operation);
-          confirmed = confirmedRangeRecovery(operation, preparation);
-          const settledRecovery = confirmed;
           return {
             async loadUncertainRecoveryObservation(input) {
-              if (!settled) return unspent.loadUncertainRecoveryObservation(input);
+              if (!settled) return unspentAtMint(operation).loadUncertainRecoveryObservation(input);
+              const settledRecovery = refundRace.recovery();
               return {
                 allManifestRecovery: settledRecovery.allManifestRecovery,
                 resolveKeyset: settledRecovery.resolveKeyset,
@@ -3751,13 +3783,6 @@ describe("browser CTF range order coordinator", () => {
             },
           }),
       });
-      await coordinator.prepareAndSubmit({
-        seed: SEED,
-        preparation,
-        candidates: [sourceProof(preparation.offerKeyset.id, 8)],
-      });
-
-      now = preparation.expiry * 1_000;
       expect(await coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
         recoveredOperationIds: [],
         pending: [{ operationId: preparation.operationId, code: "recovery-pending" }],
@@ -3800,20 +3825,14 @@ describe("browser CTF range order coordinator", () => {
   );
 
   it("rolls back outer refund completion and restores the exact refund after restart", async () => {
-    const database = createRefundDatabase();
-    const preparation = persistedPreparation("range-outer-refund-rollback");
-    let now = 20_000;
+    const { database, preparation } = singleInput.copy();
+    const now = preparation.expiry * 1_000;
     const coordinator = createCoordinator(database, sourceWallet(), engineMock(), {
       now: () => now,
       createMintRecovery: refundableRecovery(preparation),
       executeRefundSwap: async (_mintUrl, request) => ({
         signatures: request.outputs.map(signBlindedMessage),
       }),
-    });
-    await coordinator.prepareAndSubmit({
-      seed: SEED,
-      preparation,
-      candidates: [sourceProof(preparation.offerKeyset.id)],
     });
     let injectFailure = true;
     database.proofs.hook("deleting", () => {
@@ -3822,7 +3841,6 @@ describe("browser CTF range order coordinator", () => {
       throw new Error("injected outer refund mirror failure");
     });
 
-    now = preparation.expiry * 1_000;
     await expect(coordinator.recoverPage({ seed: SEED, limit: 8 })).rejects.toThrow(
       "injected outer refund mirror failure",
     );
@@ -3884,7 +3902,7 @@ describe("browser CTF range order coordinator", () => {
     "recovers a lost result acknowledgement and backs up settlement (ordinary=%s)",
     async (ordinary) => {
       const database = createDatabase(undefined, browserWalletDatabaseName(walletScopeId()));
-      const base = persistedPreparation("range-confirmed-result");
+      const base = singleInput.preparation;
       const preparation = ordinary
         ? createCounterCtfRangePreparation({
             preparation: base,
@@ -3935,7 +3953,7 @@ describe("browser CTF range order coordinator", () => {
       });
       const coordinator = createCoordinator(database, sourceWallet(), engine, {
         createMintRecovery: (operation) => {
-          confirmed = confirmedRangeRecovery(operation, preparation);
+          confirmed ??= confirmedRangeRecovery(operation, preparation);
           return {
             async loadUncertainRecoveryObservation() {
               mintRecoveryCalls += 1;
@@ -4010,6 +4028,9 @@ describe("browser CTF range order coordinator", () => {
           database,
         ),
       ).rejects.toThrow("scope is inconsistent");
+      // The submitted order can still move funds, so account removal stays blocked.
+      expect(await removalRefusal(database)).toBe("active-wallet-work");
+      expect(await hasFundsMovingOrder(database, walletScope(), [trade])).toBe(true);
 
       expect(await coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
         recoveredOperationIds: [],
@@ -4035,6 +4056,16 @@ describe("browser CTF range order coordinator", () => {
         lifecycleState: "order-submitted",
         resultState: "applied",
       });
+      // Only the engine acknowledgement waits. ADR-034 permits account removal.
+      expect(await removalRefusal(database)).toBe("passed-wallet-work-checks");
+      expect(await hasFundsMovingOrder(database, walletScope(), [trade])).toBe(false);
+      // An order with no applied result still blocks.
+      expect(
+        await hasFundsMovingOrder(database, walletScope(), [
+          trade,
+          { ...trade, clientOrderId: "unrelated-client-order" },
+        ]),
+      ).toBe(true);
       const recovery = await coordinator.recoverPage({ seed: SEED, limit: 8 });
 
       expect(recovery.recoveredOperationIds).toEqual([preparation.operationId]);
@@ -4115,6 +4146,17 @@ describe("browser CTF range order coordinator", () => {
       (await readCtfRangePreparation(walletScopeId(), preparation.operationId, database))
         ?.lifecycleState,
     ).toBe("order-submitted");
+    // A partial result is no exact settlement, so account removal stays blocked (ADR-034).
+    expect(await removalRefusal(database)).toBe("active-wallet-work");
+    const trade = {
+      walletId: walletScope().walletId,
+      clientOrderId: preparation.request.clientOrderId,
+      marketId: preparation.request.marketId,
+      orderId: submitResponse().orderId,
+    };
+    const observed = await readBrowserTradeRecoveryObservation(walletScope(), trade, database);
+    expect(observed?.resultState).toBe("applied");
+    expect(await hasFundsMovingOrder(database, walletScope(), [trade])).toBe(true);
   });
 });
 
@@ -4317,7 +4359,7 @@ describe("browser CTF range final mint refusal", () => {
       released: true,
       // The consolidation rounds commit before the refused source swap.
       message:
-        "The mint refused this order. No order was submitted. The reserved funds, less any consolidation fee already paid, are available again.",
+        "The mint refused this order. No order was submitted. The reserved funds, less any mint fee already paid, are available again.",
       mintError: { code: 11001 },
     });
     await expectReleasedPartialSell(fixture, { spentSecrets: [fixture.cash.secret] });
@@ -4844,10 +4886,8 @@ describe("browser CTF range exact input readings", () => {
 
 describe("browser CTF range output reuse and second sells", () => {
   it("advances counters and plans new refund outputs after an output reuse refusal", async () => {
-    const database = createDatabase(undefined, browserWalletDatabaseName(walletScopeId()));
-    const preparation = persistedPreparation("range-refund-output-reuse");
-    await initializeRefundCounterFixture(database, preparation);
-    let now = 20_000;
+    const { database, preparation } = singleInput.copy();
+    const now = preparation.expiry * 1_000;
     let refused = true;
     const swapOutputs: string[][] = [];
     const counterRecoveries: Array<{
@@ -4874,14 +4914,8 @@ describe("browser CTF range output reuse and second sells", () => {
         },
       },
     );
-    await coordinator.prepareAndSubmit({
-      seed: SEED,
-      preparation,
-      candidates: [sourceProof(preparation.offerKeyset.id)],
-    });
     const refundId = deriveDurableCtfRangeRefundOperationId(preparation.operationId);
 
-    now = preparation.expiry * 1_000;
     const recovery = await coordinator.recoverPage({ seed: SEED, limit: 8 });
 
     expect(recovery.recoveredOperationIds).toEqual([preparation.operationId]);
@@ -4965,12 +4999,27 @@ describe("browser CTF range output reuse and second sells", () => {
     expect(refund?.metadata.replacedRefundOutputPlans ?? []).toEqual([]);
   });
 
-  // Nine recovery passes derive refund outputs, so this test needs more time.
   it("stops planning new refund outputs after eight replaced plans", async () => {
-    const database = createDatabase(undefined, browserWalletDatabaseName(walletScopeId()));
-    const preparation = persistedPreparation("range-refund-replan-bound");
-    await initializeRefundCounterFixture(database, preparation);
-    let now = 20_000;
+    const { database, preparation } = singleInput.copy();
+    const now = preparation.expiry * 1_000;
+    // Each pass checks every older plan. Derive each distinct counter range once.
+    const plans = new Map<string, ReturnType<typeof OutputData.serialize>[]>();
+    const derive = OutputData.createDeterministicData;
+    vi.spyOn(OutputData, "createDeterministicData").mockImplementation((...args) => {
+      const key = JSON.stringify(args);
+      const plan = plans.get(key) ?? derive(...args).map(OutputData.serialize);
+      plans.set(key, plan);
+      return plan.map(OutputData.deserialize);
+    });
+    // Re-checking a saved plan reconstructs the same signed request.
+    const sign = cashu.signPayToUnlockRefund;
+    const signed = new Map<string, ReturnType<typeof sign>>();
+    vi.spyOn(cashu, "signPayToUnlockRefund").mockImplementation((...args) => {
+      const key = JSON.stringify(args);
+      const request = signed.get(key) ?? sign(...args);
+      signed.set(key, request);
+      return request;
+    });
     const swapOutputs: string[][] = [];
     const coordinator = createCoordinator(
       database,
@@ -4985,13 +5034,7 @@ describe("browser CTF range output reuse and second sells", () => {
         },
       },
     );
-    await coordinator.prepareAndSubmit({
-      seed: SEED,
-      preparation,
-      candidates: [sourceProof(preparation.offerKeyset.id)],
-    });
     const refundId = deriveDurableCtfRangeRefundOperationId(preparation.operationId);
-    now = preparation.expiry * 1_000;
 
     // Each pass replays the current plan, plans once more, and replays the new plan.
     for (let pass = 0; pass < 8; pass++) {
@@ -5025,10 +5068,8 @@ describe("browser CTF range output reuse and second sells", () => {
     // with the same seed signed every output of the replaced plan, and the
     // refund inputs then read SPENT. The current plan has no signature. A
     // replaced-plan hit does not prove that this refund committed with it.
-    const database = createDatabase(undefined, browserWalletDatabaseName(walletScopeId()));
-    const preparation = persistedPreparation("range-refund-delayed-copy");
-    await initializeRefundCounterFixture(database, preparation);
-    let now = 20_000;
+    const { database, preparation } = singleInput.copy();
+    let now = preparation.expiry * 1_000;
     let refundSwaps = 0;
     let refundRestores = 0;
     let inputsSpent = false;
@@ -5061,12 +5102,6 @@ describe("browser CTF range output reuse and second sells", () => {
         return restoreSignedRefundOutputs(input);
       },
     });
-    await coordinator.prepareAndSubmit({
-      seed: SEED,
-      preparation,
-      candidates: [sourceProof(preparation.offerKeyset.id)],
-    });
-    now = preparation.expiry * 1_000;
     await expect(coordinator.recoverPage({ seed: SEED, limit: 8 })).resolves.toMatchObject({
       recoveredOperationIds: [],
       pending: [{ operationId: preparation.operationId, code: "recovery-pending" }],
@@ -5628,28 +5663,92 @@ describe("browser CTF range recovery backoff", () => {
     ]);
     await expectStuckPartialSell(fixture);
   });
+});
+
+// Submit each order once. IndexedDB clones the saved rows into a fresh database per recovery.
+function submittedBuy(price: 1 | 2 | 3) {
+  const preparation = persistedPreparation(
+    `submitted-buy-${price}`,
+    "FOK",
+    { price, maxQuotePaymentSubunits: price },
+    { ...reviewedMintFacts(), maxInputs: price === 2 ? 2 : 1 },
+  );
+  let operation: DurableCtfRangeOperation;
+  let confirmed: ReturnType<typeof confirmedRangeRecovery>;
+  let result: SettlementCapabilityResultResponse;
+  const submitted = new Map<string, unknown[]>();
+
+  beforeAll(async () => {
+    const candidate = sourceProof(preparation.offerKeyset.id, price === 3 ? 8 : 4);
+    const source = createDatabase([storedSourceProof(candidate)]);
+    try {
+      const coordinator = createCoordinator(source, sourceWallet(), engineMock(), {
+        now: () => 20_000,
+      });
+      await coordinator.prepareAndSubmit({
+        seed: SEED,
+        preparation,
+        candidates: [candidate],
+      });
+      const snapshot = await new BrowserDurableCustodyAdapter(source).readOperationSnapshot(
+        walletScope(),
+        custodyOperationId(preparation.operationId),
+      );
+      operation = browserRangeOperationFromSnapshot(snapshot!.record, snapshot!.artifacts);
+      for (const table of source.tables) {
+        const rows = await table.toArray();
+        if (rows.length) submitted.set(table.name, rows);
+      }
+    } finally {
+      await closeDatabases();
+    }
+  });
+
+  function copy() {
+    const database = createDatabase([]);
+    database.on("populate", async (tx) => {
+      for (const [name, rows] of submitted) await tx.table(name).bulkAdd(rows);
+    });
+    return { database, preparation };
+  }
+  function recovery() {
+    return (confirmed ??= confirmedRangeRecovery(operation, preparation));
+  }
+  function engineResult() {
+    const { selection, signatures } = recovery();
+    return (result ??= confirmedEngineResult(operation, selection, signatures));
+  }
+  return { preparation, copy, recovery, engineResult };
+}
+
+const singleInput = submittedBuy(1);
+// Two locked inputs, with no selectable source change.
+const exactBuy = submittedBuy(2);
+// One locked input, with two refund outputs for partial restores.
+const refundRace = submittedBuy(3);
+
+describe("browser CTF range recovery backoff for engine results", () => {
+  let database: BitcasterDB;
+  const { preparation } = singleInput;
+  let result: SettlementCapabilityResultResponse;
+  beforeAll(() => {
+    result = singleInput.engineResult();
+  });
+  beforeEach(() => {
+    database = singleInput.copy().database;
+  });
+
   it("retries a retained result acknowledgement at once after the acknowledgement fails", async () => {
     const now = 20_000;
-    const database = createDatabase();
-    const preparation = persistedPreparation("retained-result-acknowledgement-retry");
-    let confirmed: ReturnType<typeof confirmedRangeRecovery> | undefined;
     let mintRecoveryCalls = 0;
     const engine = engineMock({
       acknowledgeFailureOnce: true,
-      result: () => {
-        if (confirmed === undefined) throw new Error("confirmed fixture was not initialized");
-        return confirmedEngineResult(
-          confirmed.operation,
-          confirmed.selection,
-          confirmed.signatures,
-        );
-      },
+      result: () => result,
     });
     const coordinator = createCoordinator(database, sourceWallet(), engine, {
       now: () => now,
       recoverySchedule: new BrowserCtfRangeRecoverySchedule({ random: () => 1 }),
-      createMintRecovery: (operation) => {
-        confirmed = confirmedRangeRecovery(operation, preparation);
+      createMintRecovery: () => {
         return {
           async loadUncertainRecoveryObservation() {
             mintRecoveryCalls += 1;
@@ -5657,11 +5756,6 @@ describe("browser CTF range recovery backoff", () => {
           },
         };
       },
-    });
-    await coordinator.prepareAndSubmit({
-      seed: SEED,
-      preparation,
-      candidates: [sourceProof(preparation.offerKeyset.id)],
     });
     const clientOrder = { seed: SEED, clientOrderId: preparation.request.clientOrderId };
 
@@ -5690,28 +5784,19 @@ describe("browser CTF range recovery backoff", () => {
   // So an absent result for a result that the wallet already applied means complete.
   it("completes an applied result that the engine deleted after its acknowledgement", async () => {
     const now = 20_000;
-    const database = createDatabase();
-    const preparation = persistedPreparation("collected-result-after-acknowledgement");
-    let confirmed: ReturnType<typeof confirmedRangeRecovery> | undefined;
     let collected = false;
     let mintRecoveryCalls = 0;
     const engine = engineMock({
       acknowledgeFailureOnce: true,
       result: () => {
         if (collected) return null;
-        if (confirmed === undefined) throw new Error("confirmed fixture was not initialized");
-        return confirmedEngineResult(
-          confirmed.operation,
-          confirmed.selection,
-          confirmed.signatures,
-        );
+        return result;
       },
     });
     const coordinator = createCoordinator(database, sourceWallet(), engine, {
       now: () => now,
       recoverySchedule: new BrowserCtfRangeRecoverySchedule({ random: () => 1 }),
-      createMintRecovery: (operation) => {
-        confirmed = confirmedRangeRecovery(operation, preparation);
+      createMintRecovery: () => {
         return {
           async loadUncertainRecoveryObservation() {
             mintRecoveryCalls += 1;
@@ -5719,11 +5804,6 @@ describe("browser CTF range recovery backoff", () => {
           },
         };
       },
-    });
-    await coordinator.prepareAndSubmit({
-      seed: SEED,
-      preparation,
-      candidates: [sourceProof(preparation.offerKeyset.id)],
     });
     const clientOrder = { seed: SEED, clientOrderId: preparation.request.clientOrderId };
 
@@ -5751,38 +5831,24 @@ describe("browser CTF range recovery backoff", () => {
   // An unreachable engine is not a deleted result, so the applied result stays pending.
   it("keeps an applied result pending while the engine result transport fails", async () => {
     const now = 20_000;
-    const database = createDatabase();
-    const preparation = persistedPreparation("applied-result-transport-failure");
-    let confirmed: ReturnType<typeof confirmedRangeRecovery> | undefined;
     let offline = false;
     const engine = engineMock({
       acknowledgeFailureOnce: true,
       result: () => {
         if (offline) throw new Error("engine result transport is offline");
-        if (confirmed === undefined) throw new Error("confirmed fixture was not initialized");
-        return confirmedEngineResult(
-          confirmed.operation,
-          confirmed.selection,
-          confirmed.signatures,
-        );
+        return result;
       },
     });
     const coordinator = createCoordinator(database, sourceWallet(), engine, {
       now: () => now,
       recoverySchedule: new BrowserCtfRangeRecoverySchedule({ random: () => 1 }),
-      createMintRecovery: (operation) => {
-        confirmed = confirmedRangeRecovery(operation, preparation);
+      createMintRecovery: () => {
         return {
           async loadUncertainRecoveryObservation() {
             throw new Error("unexpected uncertain recovery");
           },
         };
       },
-    });
-    await coordinator.prepareAndSubmit({
-      seed: SEED,
-      preparation,
-      candidates: [sourceProof(preparation.offerKeyset.id)],
     });
     const clientOrder = { seed: SEED, clientOrderId: preparation.request.clientOrderId };
     await coordinator.recoverClientOrder(clientOrder);
@@ -5800,41 +5866,26 @@ describe("browser CTF range recovery backoff", () => {
 
   it("applies a confirmed engine result while the mint backoff waits, without a mint request", async () => {
     let now = 20_000;
-    const database = createDatabase();
-    const preparation = persistedPreparation("engine-result-during-mint-backoff");
     const unspentAtMint = refundableRecovery(preparation);
-    let confirmed: ReturnType<typeof confirmedRangeRecovery> | undefined;
     let settled = false;
     let mintRecoveryCalls = 0;
     const engine = engineMock({
       result: () => {
         if (!settled) return null;
-        if (confirmed === undefined) throw new Error("confirmed fixture was not initialized");
-        return confirmedEngineResult(
-          confirmed.operation,
-          confirmed.selection,
-          confirmed.signatures,
-        );
+        return result;
       },
     });
     const coordinator = createCoordinator(database, sourceWallet(), engine, {
       now: () => now,
       recoverySchedule: new BrowserCtfRangeRecoverySchedule({ random: () => 1 }),
       createMintRecovery: (operation) => {
-        confirmed = confirmedRangeRecovery(operation, preparation);
-        const mint = unspentAtMint(operation);
         return {
           async loadUncertainRecoveryObservation(input) {
             mintRecoveryCalls += 1;
-            return mint.loadUncertainRecoveryObservation(input);
+            return unspentAtMint(operation).loadUncertainRecoveryObservation(input);
           },
         };
       },
-    });
-    await coordinator.prepareAndSubmit({
-      seed: SEED,
-      preparation,
-      candidates: [sourceProof(preparation.offerKeyset.id)],
     });
 
     // Before the settlement, the engine has no result and the mint reads every input UNSPENT.
@@ -6732,12 +6783,11 @@ function foundSettlingOrder(
     now,
     recoverySchedule: schedule,
     createMintRecovery: (operation) => {
-      confirmed = confirmedRangeRecovery(operation, preparation);
-      const mint = unspentAtMint(operation);
+      if (settled) confirmed = confirmedRangeRecovery(operation, preparation);
       return {
         async loadUncertainRecoveryObservation(input) {
           mintObservations += 1;
-          return mint.loadUncertainRecoveryObservation(input);
+          return unspentAtMint(operation).loadUncertainRecoveryObservation(input);
         },
       };
     },
@@ -6867,9 +6917,22 @@ function discoveredOrderStatus(): OrderStatusResponse {
 }
 
 function activeFokOrderStatus(
-  status: "resting" | "matched" | "partially_filled",
+  status: "resting" | "matched" | "partially_filled" | "cancelled",
 ): OrderStatusResponse {
   switch (status) {
+    // An ended order with a live settlement group can still settle.
+    case "cancelled":
+      return {
+        ...discoveredOrderStatus(),
+        status,
+        activeSettlementGroup: {
+          groupId: "55555555-5555-4555-8555-555555555555",
+          status: "SubmissionPending",
+          revision: 1,
+          coalescingDeadline: "2026-07-31T09:00:01.000Z",
+          frozenAt: null,
+        },
+      };
     case "resting":
     case "matched":
       return { ...discoveredOrderStatus(), status };
@@ -7360,10 +7423,8 @@ function deterministicRegularWallet() {
 }
 
 async function expiredOrdinaryBrowserRefund(options: Parameters<typeof createCoordinator>[3] = {}) {
-  const database = createDatabase(undefined, browserWalletDatabaseName(walletScopeId()));
-  const preparation = persistedPreparation("ordinary-browser-refund");
-  await initializeRefundCounterFixture(database, preparation);
-  let now = 20000;
+  const { database, preparation } = exactBuy.copy();
+  const now = preparation.expiry * 1_000;
   const engine = engineMock({ resultFailure: true });
   const coordinator = createCoordinator(database, sourceWallet(), engine, {
     now: () => now,
@@ -7373,12 +7434,6 @@ async function expiredOrdinaryBrowserRefund(options: Parameters<typeof createCoo
     }),
     ...options,
   });
-  await coordinator.prepareAndSubmit({
-    seed: SEED,
-    preparation,
-    candidates: [sourceProof(preparation.offerKeyset.id)],
-  });
-  now = preparation.expiry * 1000;
   return {
     database,
     preparation,

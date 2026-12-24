@@ -1,8 +1,14 @@
+import "fake-indexeddb/auto";
+import { db } from "@/stores/proof-db";
+import { useLoginDialogStore } from "@/stores/loginDialog";
+import { openStoredWallet, useWalletStore } from "@/stores/wallet";
+import { incompleteAccounts, storeBrowserAccount } from "@/test/secretWriterTabs";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import { TopUpOverlay } from "../TopUpOverlay";
+import type { OnchainDepositView } from "@/hooks/useOnchainDeposit";
 import { MintOperationError } from "@cashu/cashu-ts";
 import type { MintPaymentLimits } from "@bitcaster/client-sdk/mintPaymentLimits";
 
@@ -11,7 +17,6 @@ const subscribeActiveBrowserDurableBolt11MintQuote = vi.fn();
 const hideBrowserDurableBolt11MintQuote = vi.fn();
 const decodeWalletIngressToken = vi.fn();
 const ingressReceiveCashuToken = vi.fn();
-const ensureImplicitWallet = vi.fn();
 
 vi.mock("@/lib/browserDurableBolt11MintQuote", () => ({
   createBrowserDurableBolt11MintQuote: (...args: unknown[]) =>
@@ -30,30 +35,15 @@ vi.mock("@/lib/mintPaymentLimits", () => ({
   forgetBrowserMintPaymentLimits: (...args: unknown[]) => forgetBrowserMintPaymentLimits(...args),
 }));
 
+const useOnchainDeposit = vi.fn();
+
+vi.mock("@/hooks/useOnchainDeposit", () => ({
+  useOnchainDeposit: (...args: unknown[]) => useOnchainDeposit(...args),
+}));
+
 vi.mock("@/lib/walletOps", () => ({
   decodeWalletIngressToken: (...args: unknown[]) => decodeWalletIngressToken(...args),
   ingressReceiveCashuToken: (...args: unknown[]) => ingressReceiveCashuToken(...args),
-}));
-
-vi.mock("@/stores/wallet", () => ({
-  useWalletStore: Object.assign(
-    (
-      selector: (state: {
-        activeMintUrl: string;
-        ensureImplicitWallet: typeof ensureImplicitWallet;
-      }) => unknown,
-    ) =>
-      selector({
-        activeMintUrl: "https://mint.example",
-        ensureImplicitWallet,
-      }),
-    {
-      getState: () => ({
-        activeMintUrl: "https://mint.example",
-        ensureImplicitWallet,
-      }),
-    },
-  ),
 }));
 
 describe("TopUpOverlay", () => {
@@ -81,12 +71,66 @@ describe("TopUpOverlay", () => {
       baseAsset: "sat",
       proofs: [{ id: "keyset-msat", amount: 15_000, secret: "received", C: "received-c" }],
     });
-    ensureImplicitWallet.mockReset();
-    ensureImplicitWallet.mockResolvedValue(undefined);
+    storeBrowserAccount({});
+    await useWalletStore.persist.rehydrate();
+    await openStoredWallet();
+    useLoginDialogStore.getState().closeLogin();
     // Limits that never load leave the mint to enforce them.
     readBrowserMintPaymentLimits.mockReset();
     readBrowserMintPaymentLimits.mockReturnValue(new Promise(() => undefined));
     forgetBrowserMintPaymentLimits.mockReset();
+    useOnchainDeposit.mockReset().mockReturnValue(null);
+  });
+
+  describe.each(["lightning", "ecash"])("%s top-up", (method) => {
+    const states = ["visitor", "signer only", "closed database", "open failure"];
+    it.each(states)("stops for %s", async (state) => {
+      const unavailable = state === "closed database" || state === "open failure";
+      if (state === "closed database") db.close();
+      else if (state === "open failure") db.close({ disableAutoOpen: false });
+      else {
+        storeBrowserAccount(incompleteAccounts[state === "visitor" ? 0 : 2][1]);
+        await useWalletStore.persist.rehydrate();
+      }
+      const before = JSON.stringify(localStorage);
+      const writes = vi.spyOn(Storage.prototype, "setItem");
+      render(
+        <TopUpOverlay deficit={5000} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />,
+      );
+      if (method === "ecash") {
+        fireEvent.click(screen.getByTestId("top-up-method-ecash"));
+        fireEvent.change(screen.getByTestId("top-up-ecash-input"), {
+          target: { value: "cashuB-token" },
+        });
+      }
+      const submit = screen.getByTestId(
+        method === "ecash" ? "top-up-ecash-submit" : "top-up-continue",
+      );
+      if (state === "open failure")
+        vi.spyOn(db, "open").mockRejectedValueOnce(new Error("unavailable"));
+      await userEvent.click(submit);
+      expect(writes).not.toHaveBeenCalled();
+      writes.mockRestore();
+      expect(JSON.stringify(localStorage) === before).toBe(true);
+      if (state !== "open failure") expect(readBrowserMintPaymentLimits).not.toHaveBeenCalled();
+      expect(useLoginDialogStore.getState().isOpen).toBe(!unavailable);
+      if (unavailable) expect(screen.getByText(i18n.t("wallet.unavailable"))).toBeVisible();
+      else
+        await act(async () => {
+          storeBrowserAccount(state === "visitor" ? incompleteAccounts[1][1] : {});
+          await useWalletStore.persist.rehydrate();
+          useLoginDialogStore.getState().closeLogin();
+        });
+      expect(createBrowserDurableBolt11MintQuote).not.toHaveBeenCalled();
+      expect(decodeWalletIngressToken).not.toHaveBeenCalled();
+      expect(ingressReceiveCashuToken).not.toHaveBeenCalled();
+      if (!unavailable) {
+        await userEvent.click(submit);
+        expect(
+          method === "ecash" ? ingressReceiveCashuToken : createBrowserDurableBolt11MintQuote,
+        ).toHaveBeenCalledOnce();
+      }
+    });
   });
 
   describe("mint deposit limits", () => {
@@ -143,6 +187,7 @@ describe("TopUpOverlay", () => {
         unit: "sat",
       });
       await waitFor(() => expect(screen.getByTestId("top-up-amount-input")).toHaveValue(1_000));
+      expect(screen.queryByTestId("top-up-amount-error")).not.toBeInTheDocument();
       expect(screen.getByTestId("top-up-continue")).toBeEnabled();
     });
 
@@ -211,13 +256,46 @@ describe("TopUpOverlay", () => {
     expect(screen.queryByRole("button", { name: "Later" })).not.toBeInTheDocument();
   });
 
-  it("asks for an amount when the trade shortfall is unknown", async () => {
-    render(<TopUpOverlay deficit={0} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />);
-    expect(screen.getByText(/Choose an amount to add/)).toBeInTheDocument();
-    expect(screen.getByTestId("top-up-amount-input")).toHaveValue(null);
-    expect(screen.getByTestId("top-up-continue")).toBeDisabled();
-    await userEvent.type(screen.getByTestId("top-up-amount-input"), "0.5");
+  it.each([
+    [0, 1_000],
+    [10_000, 1_000],
+    [2_000_000, 2_400],
+  ])("starts a shortfall of %i msat at %i sats", (deficit, sats) => {
+    render(
+      <TopUpOverlay deficit={deficit} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />,
+    );
+    expect(screen.getByTestId("top-up-amount-input")).toHaveValue(sats);
     expect(screen.getByTestId("top-up-continue")).toBeEnabled();
+  });
+
+  it("explains the top-up only in the help beside the title", async () => {
+    render(<TopUpOverlay deficit={0} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />);
+    const text = i18n.t("topUp.help");
+    expect(screen.getByText(text)).not.toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: i18n.t("topUp.helpLabel") }));
+    expect(screen.getByText(text)).toBeVisible();
+  });
+
+  it("offers an on-chain deposit only when the mint accepts it", async () => {
+    const onMethodChange = vi.fn();
+    const props = { deficit: 0, baseAsset: "sat", onCancel: vi.fn() } as const;
+    const onSuccess = vi.fn();
+    const { unmount } = render(<TopUpOverlay {...props} onSuccess={onSuccess} />);
+    expect(screen.queryByTestId("top-up-method-onchain")).not.toBeInTheDocument();
+    unmount();
+
+    useOnchainDeposit.mockReturnValue(onchainView({ onMethodChange }));
+    render(<TopUpOverlay {...props} onSuccess={onSuccess} />);
+    await userEvent.click(screen.getByTestId("top-up-method-onchain"));
+    expect(onMethodChange).toHaveBeenLastCalledWith("onchain");
+    expect(screen.getByTestId("deposit-onchain")).toHaveTextContent("bc1qexample");
+    expect(screen.queryByTestId("top-up-amount-input")).not.toBeInTheDocument();
+    act(() => useOnchainDeposit.mock.lastCall![0].onMinted());
+    expect(onSuccess).toHaveBeenCalledOnce();
+
+    await userEvent.click(screen.getByTestId("top-up-method-lightning"));
+    expect(onMethodChange).toHaveBeenLastCalledWith("lightning");
+    expect(screen.getByTestId("top-up-amount-input")).toBeInTheDocument();
   });
 
   it("shows the trade minimum only in an error after the user leaves an amount below it", () => {
@@ -297,17 +375,17 @@ describe("TopUpOverlay", () => {
     const user = userEvent.setup();
 
     render(
-      <TopUpOverlay deficit={10_000} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />,
+      <TopUpOverlay deficit={5_000_000} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />,
     );
 
     expect(screen.queryByText(/minimum|at least/i)).not.toBeInTheDocument();
-    expect(screen.getByTestId("top-up-amount-input")).toHaveValue(20);
+    expect(screen.getByTestId("top-up-amount-input")).toHaveValue(6_000);
 
     await user.click(screen.getByTestId("top-up-continue"));
 
     await waitFor(() => {
       expect(createBrowserDurableBolt11MintQuote).toHaveBeenCalledWith({
-        amount: 20_000,
+        amount: 6_000_000,
         mintUrl: "https://mint.example",
         unit: "msat",
       });
@@ -332,6 +410,15 @@ describe("TopUpOverlay", () => {
     expect(await screen.findByTestId("bolt11-display")).toHaveTextContent("lnbc1example");
   });
 
+  it("rounds a fractional msat prefill up to a whole sat", () => {
+    // 50,003.001 sats plus the 20% buffer is 60,003.602 sats.
+    render(
+      <TopUpOverlay deficit={50_003_001} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />,
+    );
+
+    expect(screen.getByTestId("top-up-amount-input")).toHaveValue(60_004);
+  });
+
   it("shows Score amounts in sats and mints the exact msat quote", async () => {
     const user = userEvent.setup();
 
@@ -340,31 +427,31 @@ describe("TopUpOverlay", () => {
         deficit={5_000}
         baseAsset="sat"
         proofUnit="msat"
-        minimumErrorDescription="Amount must be at least 5 sats to cover Participation Score."
-        minimumErrorHelp={<button type="button">About Participation Score</button>}
+        minimumErrorDescription="Amount must be at least 5 sats to cover the first-trade fee."
+        minimumErrorHelp={<button type="button">About the first-trade fee</button>}
         onCancel={vi.fn()}
         onSuccess={vi.fn()}
       />,
     );
 
     expect(screen.queryByText(/at least/)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "About Participation Score" })).toBeNull();
-    expect(screen.getByTestId("top-up-amount-input")).toHaveValue(15);
+    expect(screen.queryByRole("button", { name: "About the first-trade fee" })).toBeNull();
+    expect(screen.getByTestId("top-up-amount-input")).toHaveValue(1_000);
     await user.clear(screen.getByTestId("top-up-amount-input"));
     await user.type(screen.getByTestId("top-up-amount-input"), "4");
     await user.tab();
     const error = screen.getByTestId("top-up-amount-error");
     expect(error).toHaveTextContent(
-      /^Amount must be at least 5 sats to cover Participation Score\.$/,
+      /^Amount must be at least 5 sats to cover the first-trade fee\.$/,
     );
     // The help sits next to the error, outside the alert text.
-    const help = screen.getByRole("button", { name: "About Participation Score" });
+    const help = screen.getByRole("button", { name: "About the first-trade fee" });
     expect(error).not.toContainElement(help);
     expect(error.parentElement).toContainElement(help);
     await user.clear(screen.getByTestId("top-up-amount-input"));
     await user.type(screen.getByTestId("top-up-amount-input"), "5");
     expect(screen.queryByTestId("top-up-amount-error")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "About Participation Score" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "About the first-trade fee" })).toBeNull();
 
     await user.click(screen.getByTestId("top-up-continue"));
 
@@ -377,6 +464,18 @@ describe("TopUpOverlay", () => {
     });
     expect(await screen.findByTestId("bolt11-display")).toHaveTextContent("lnbc1example");
     expect(screen.getByText("5 sats")).toBeInTheDocument();
+  });
+
+  it("shows contention when a closed tab still holds the wallet lease", async () => {
+    const user = userEvent.setup();
+    ingressReceiveCashuToken.mockRejectedValueOnce(new Error("custody scope is already owned"));
+    render(<TopUpOverlay deficit={0} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />);
+    await user.click(screen.getByTestId("top-up-method-ecash"));
+    await user.type(screen.getByTestId("top-up-ecash-input"), "cashuB-token");
+    await user.click(screen.getByTestId("top-up-ecash-submit"));
+    expect(await screen.findByRole("status")).toHaveTextContent("Another tab");
+    expect(screen.queryByText(/operation could not start/i)).toBeNull();
+    expect(ingressReceiveCashuToken).toHaveBeenCalledOnce();
   });
 
   it.each([0, 5_000])(
@@ -571,5 +670,23 @@ function durableQuote() {
       quoteRecordId: "a".repeat(64),
       expiryUnixSeconds: 123,
     },
+  };
+}
+
+function onchainView(overrides: Partial<OnchainDepositView>): OnchainDepositView {
+  return {
+    method: "onchain",
+    onMethodChange: vi.fn(),
+    creditedMsat: 0,
+    minimumSat: 1_000,
+    confirmations: 3,
+    status: "waiting",
+    address: "bc1qexample",
+    expiresAtMs: null,
+    nowMs: 0,
+    notice: null,
+    message: null,
+    onNewAddress: vi.fn(),
+    ...overrides,
   };
 }

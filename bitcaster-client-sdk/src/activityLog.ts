@@ -4,6 +4,7 @@ import type { MarketDivisibility } from './marketUnits.ts'
 export type ActivityType =
   | 'deposit'
   | 'withdrawal'
+  | 'score_purchase'
   | 'Buy'
   | 'Sell'
   | 'payout_claimed'
@@ -52,6 +53,7 @@ export interface ActivityItem {
 const ACTIVITY_TYPES = new Set<ActivityType>([
   'deposit',
   'withdrawal',
+  'score_purchase',
   'Buy',
   'Sell',
   'payout_claimed',
@@ -112,6 +114,28 @@ function decodeClaimRecovery(value: unknown): ClaimRecoveryDetails | null {
   }
 }
 
+export const SCORE_PURCHASE_ID_PREFIX = 'score:'
+
+/** Use the same purchase identity for first delivery, recovery and relay sync. */
+export function scorePurchaseActivity(
+  walletId: string,
+  deliveryId: string,
+  amountMsat: string,
+  creditedAt: string,
+): ActivityItem | null {
+  return decodeActivityItem({
+    id: `${SCORE_PURCHASE_ID_PREFIX}${deliveryId}`,
+    walletId,
+    type: 'score_purchase',
+    amountSubunits: Number(amountMsat),
+    baseAsset: 'sat',
+    date: creditedAt,
+    status: 'completed',
+    txId: null,
+    lightningInvoice: null,
+  })
+}
+
 /** Decode current and legacy persisted items without assigning an unknown wallet. */
 export function decodeActivityItem(value: unknown): ActivityItem | null {
   if (typeof value !== 'object' || value === null) return null
@@ -140,6 +164,14 @@ export function decodeActivityItem(value: unknown): ActivityItem | null {
     (item.positionId !== undefined && typeof item.positionId !== 'string') ||
     (hasWalletId &&
       (typeof item.walletId !== 'string' || !CANONICAL_WALLET_ID.test(item.walletId))) ||
+    (item.type === 'score_purchase' &&
+      (!hasWalletId ||
+        item.status !== 'completed' ||
+        amountValue <= 0 ||
+        amountValue % 1000 !== 0 ||
+        !/^score:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+          item.id,
+        ))) ||
     (hasClaimRecovery &&
       (!claimRecovery ||
         item.type !== 'payout_claimed' ||
@@ -249,14 +281,16 @@ export function isCanonicalActivityWalletId(value: string): boolean {
   return CANONICAL_WALLET_ID.test(value)
 }
 
-/** Local rows replace remote rows only when both exact identities match. */
+/** Keep the latest date for each exact identity. Local rows win ties. */
 export function mergeActivityLogs(
   local: readonly ActivityItem[],
   remote: readonly ActivityItem[],
 ): ActivityItem[] {
   const byId = new Map<string, ActivityItem>()
   for (const item of [...remote, ...local]) {
-    byId.set(activityItemIdentityKey(item), item)
+    const key = activityItemIdentityKey(item)
+    const prior = byId.get(key)
+    if (!prior || prior.date <= item.date) byId.set(key, item)
   }
   return Array.from(byId.values()).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
 }

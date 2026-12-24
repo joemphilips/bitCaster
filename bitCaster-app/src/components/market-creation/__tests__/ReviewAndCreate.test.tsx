@@ -98,8 +98,8 @@ describe("ReviewAndCreate", () => {
       expect(input).toHaveAttribute("aria-invalid", "true");
       await user.click(screen.getByRole("tab", { name: preview }));
       expect(input).not.toBeVisible();
-      expect(screen.getByText(/346 \/ 1024/)).toHaveTextContent(/1030 \/ 1024/);
-      expect(screen.getByText(/346 \/ 1024/)).toBeVisible();
+      const count = language === "en" ? "1030 / 1024 bytes" : "1030 / 1024 バイト";
+      expect(screen.getByText(count)).toBeVisible();
       expect(screen.getByRole("alert")).toBeVisible();
       expect(screen.getByRole("tabpanel")).toHaveAccessibleDescription(/1030 \/ 1024/);
       expect(screen.getByRole("button", { name: create })).toBeDisabled();
@@ -154,7 +154,7 @@ describe("ReviewAndCreate", () => {
       );
       const input = screen.getByRole("textbox");
       expect(input).toHaveValue(description);
-      expect(screen.getByText("342 / 1024 文字（1026 / 1024 UTF-8 バイト）")).toBeVisible();
+      expect(screen.getByText("1026 / 1024 バイト")).toBeVisible();
       expect(screen.getByRole("alert")).toHaveTextContent(
         "説明は 1024 文字・UTF-8 で 1024 バイト以内にしてください。",
       );
@@ -196,14 +196,19 @@ describe("ReviewAndCreate", () => {
         />
       </MemoryRouter>,
     );
-    expect(screen.getByRole("alert")).toHaveTextContent(/remove categories/);
+    expect(screen.getByRole("alert")).toHaveTextContent(/description, and tags are too long/);
     expect(screen.getByRole("button", { name: "Create Market" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Create Market" })).toHaveAccessibleDescription(
-      /combined data/,
+      /tags are too long/,
     );
   });
 
-  it("shows live multilingual counts and blocks oversized descriptions without truncating", () => {
+  it("shows characters for an ASCII description", () => {
+    review(null);
+    expect(screen.getByText("14 / 1024 characters")).toBeVisible();
+  });
+
+  it("shows bytes and blocks oversized descriptions without truncating", () => {
     const onDescriptionChange = vi.fn();
     const props = {
       basicInfo,
@@ -217,7 +222,7 @@ describe("ReviewAndCreate", () => {
         <ReviewAndCreate {...props} description={"界".repeat(310)} />
       </MemoryRouter>,
     );
-    expect(screen.getByText(/310\s*\/\s*1,?024/)).toHaveTextContent(/930\s*\/\s*1,?024/);
+    expect(screen.getByText("930 / 1024 bytes")).toBeVisible();
     expect(screen.getByRole("button", { name: "Create Market" })).toBeEnabled();
     const tooLong = "界".repeat(342);
     fireEvent.change(screen.getByRole("textbox"), { target: { value: tooLong } });
@@ -229,6 +234,7 @@ describe("ReviewAndCreate", () => {
     );
     const input = screen.getByRole("textbox");
     expect(input).toHaveValue(tooLong);
+    expect(screen.getByText("1026 / 1024 bytes")).toBeVisible();
     expect(input).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByRole("alert")).toHaveTextContent(/1,?024/);
     expect(input).toHaveAccessibleDescription(/1,?024/);

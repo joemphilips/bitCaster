@@ -37,6 +37,9 @@ export interface OrderFailureNotice {
   /** The engine order. */
   readonly orderId: string;
   readonly marketId: string;
+  readonly failedStep: FailedStep | null;
+  readonly side: "Buy" | "Sell" | null;
+  readonly tokenSide: "Outcome" | "Complement" | null;
   readonly reason: OrderFailureReason;
   readonly recordedAtMs: number;
   readonly dismissed: boolean;
@@ -57,10 +60,15 @@ export interface OrderFailureNotice {
  */
 export type OrderFailureFunds = "pending" | "refunded" | "ended" | "settled";
 
-export type NewOrderFailureNotice = Omit<
-  OrderFailureNotice,
-  "recordedAtMs" | "dismissed" | "funds"
->;
+export type FailedStep = "match" | "settle";
+
+export function failedStepOf(notice: OrderFailureNotice): FailedStep {
+  return notice.failedStep ?? (notice.reason === "FokCancelled" ? "match" : "settle");
+}
+
+type TradeDetails = Pick<OrderFailureNotice, "failedStep" | "side" | "tokenSide">;
+export type NewOrderFailureNotice = Partial<TradeDetails> &
+  Omit<OrderFailureNotice, "recordedAtMs" | "dismissed" | "funds" | keyof TradeDetails>;
 
 interface OrderFailureNoticeState {
   readonly notices: Readonly<Record<string, OrderFailureNotice>>;
@@ -69,7 +77,8 @@ interface OrderFailureNoticeState {
    * dismissal. A specific reason replaces the generic one.
    */
   record: (notice: NewOrderFailureNotice, nowMs?: number) => void;
-  dismiss: (scopeId: string, operationId: string) => void;
+  /** One write for each call, also when the user dismisses many notices at once. */
+  dismiss: (scopeId: string, operationIds: readonly string[]) => void;
   /** Settle the pending funds of these notices. A final state never changes. */
   settleFunds: (updates: Readonly<Record<string, FinalOrderFailureFunds>>) => void;
   /** Keep the count within the limit; see ORDER_FAILURE_NOTICES_MAX. */
@@ -110,6 +119,20 @@ const failSafeLocalStorage: StateStorage = {
   },
 };
 
+const LEGACY_KEYS = [
+  "scopeId",
+  "operationId",
+  "orderId",
+  "marketId",
+  "reason",
+  "marketTitle",
+  "recordedAtMs",
+  "dismissed",
+  "funds",
+] as const;
+
+const NOTICE_KEYS = [...LEGACY_KEYS, "failedStep", "side", "tokenSide"];
+
 // Each action returns before `set` when nothing changes, because the
 // persistence middleware writes the whole state on every `set`.
 export const useOrderFailureNotices = create<OrderFailureNoticeState>()(
@@ -124,7 +147,13 @@ export const useOrderFailureNotices = create<OrderFailureNoticeState>()(
           set({
             notices: {
               ...notices,
-              [key]: { ...notice, recordedAtMs: nowMs, dismissed: false, funds: "pending" },
+              [key]: {
+                ...notice,
+                ...tradeDetails(notice),
+                recordedAtMs: nowMs,
+                dismissed: false,
+                funds: "pending",
+              },
             },
           });
           return;
@@ -134,15 +163,26 @@ export const useOrderFailureNotices = create<OrderFailureNoticeState>()(
             ? current.reason
             : notice.reason;
         const marketTitle = current.marketTitle ?? notice.marketTitle;
-        if (reason === current.reason && marketTitle === current.marketTitle) return;
-        set({ notices: { ...notices, [key]: { ...current, reason, marketTitle } } });
+        const details = tradeDetails(current, notice);
+        if (
+          reason === current.reason &&
+          marketTitle === current.marketTitle &&
+          details.failedStep === current.failedStep &&
+          details.side === current.side &&
+          details.tokenSide === current.tokenSide
+        )
+          return;
+        set({ notices: { ...notices, [key]: { ...current, ...details, reason, marketTitle } } });
       },
-      dismiss: (scopeId, operationId) => {
+      dismiss: (scopeId, operationIds) => {
         const { notices } = get();
-        const key = orderFailureNoticeKey(scopeId, operationId);
-        const notice = notices[key];
-        if (notice === undefined || notice.dismissed) return;
-        set({ notices: { ...notices, [key]: { ...notice, dismissed: true } } });
+        const keys = operationIds
+          .map((operationId) => orderFailureNoticeKey(scopeId, operationId))
+          .filter((key) => notices[key] !== undefined && !notices[key].dismissed);
+        if (keys.length === 0) return;
+        const next = { ...notices };
+        for (const key of keys) next[key] = { ...next[key]!, dismissed: true };
+        set({ notices: next });
       },
       settleFunds: (updates) => {
         const { notices } = get();
@@ -323,9 +363,12 @@ export function recordOrderFailureNotice(
   return boundOrderFailureNotices(notice.scopeId);
 }
 
-/** Dismiss a failure of the current wallet, then keep the notices within the limit. */
-export function dismissOrderFailureNotice(scopeId: string, operationId: string): Promise<void> {
-  useOrderFailureNotices.getState().dismiss(scopeId, operationId);
+/** Dismiss failures of the current wallet, then keep the notices within the limit. */
+export function dismissOrderFailureNotices(
+  scopeId: string,
+  operationIds: readonly string[],
+): Promise<void> {
+  useOrderFailureNotices.getState().dismiss(scopeId, operationIds);
   return boundOrderFailureNotices(scopeId);
 }
 
@@ -379,6 +422,14 @@ export async function readOrderFailureFundsObservations(
   return observations;
 }
 
+function tradeDetails(first: Partial<TradeDetails>, other?: Partial<TradeDetails>): TradeDetails {
+  return {
+    failedStep: first.failedStep ?? other?.failedStep ?? null,
+    side: first.side ?? other?.side ?? null,
+    tokenSide: first.tokenSide ?? other?.tokenSide ?? null,
+  };
+}
+
 /** The union by key. A dismissal, an end mark and a specific reason win. */
 function mergeNotices(
   current: Readonly<Record<string, OrderFailureNotice>>,
@@ -392,6 +443,7 @@ function mergeNotices(
         ? notice
         : {
             ...notice,
+            ...tradeDetails(notice, other),
             reason: isSpecificReason(notice.reason) ? notice.reason : other.reason,
             recordedAtMs: Math.min(notice.recordedAtMs, other.recordedAtMs),
             dismissed: notice.dismissed || other.dismissed,
@@ -411,18 +463,6 @@ if (typeof window !== "undefined") {
   });
 }
 
-const NOTICE_KEYS = [
-  "scopeId",
-  "operationId",
-  "orderId",
-  "marketId",
-  "reason",
-  "marketTitle",
-  "recordedAtMs",
-  "dismissed",
-  "funds",
-] as const;
-
 /** Keep each stored notice with the exact known shape. Drop any other value. */
 function decodeStoredNotices(persisted: unknown): Record<string, OrderFailureNotice> {
   const stored = isRecord(persisted) ? persisted.notices : undefined;
@@ -439,7 +479,15 @@ function decodeStoredNotices(persisted: unknown): Record<string, OrderFailureNot
 function decodeStoredNotice(value: unknown): OrderFailureNotice | null {
   if (!isRecord(value)) return null;
   const keys = Object.keys(value);
-  if (keys.length !== NOTICE_KEYS.length || !NOTICE_KEYS.every((key) => keys.includes(key)))
+  const legacy = keys.length === LEGACY_KEYS.length;
+  const expected = legacy ? LEGACY_KEYS : NOTICE_KEYS;
+  if (keys.length !== expected.length || !expected.every((key) => keys.includes(key))) return null;
+  const { failedStep, side, tokenSide } = legacy ? tradeDetails({}) : value;
+  if (
+    (failedStep !== null && failedStep !== "match" && failedStep !== "settle") ||
+    (side !== null && side !== "Buy" && side !== "Sell") ||
+    (tokenSide !== null && tokenSide !== "Outcome" && tokenSide !== "Complement")
+  )
     return null;
   const {
     scopeId,
@@ -470,6 +518,9 @@ function decodeStoredNotice(value: unknown): OrderFailureNotice | null {
     operationId,
     orderId,
     marketId,
+    failedStep,
+    side,
+    tokenSide,
     reason: knownReason,
     recordedAtMs: recordedAtMs as number,
     marketTitle,

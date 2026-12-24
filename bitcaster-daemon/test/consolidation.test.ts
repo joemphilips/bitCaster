@@ -56,6 +56,96 @@ const MINT_PRIVATE_KEY = Uint8Array.from([...new Uint8Array(31), 1])
 const MINT_PUBLIC_KEY = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'
 let activeFence: CustodyScopeFence | null = null
 
+test('bulk consolidation previews once per condition and reports each market on execution', async () => {
+  await withDaemonHome(async () => {
+    await seedWallet([
+      proofRecord(2, 'B|C', 'not-a'),
+      proofRecord(2, 'A|C', 'not-b'),
+      proofRecord(1, 'A', 'a'),
+      proofRecord(1, 'B', 'b'),
+    ])
+    const deps = depsForMarket()
+    const before = await consolidationMoneyRows()
+    const params = { type: 't2' } as const
+    const preview = await dispatch({ method: 'wallet.consolidateAllPreview', params }, deps)
+    const markets = [registrations.cond1, registrations.cond2]
+      .map((r) => r.condition_id + '-A')
+      .sort()
+    assert.deepEqual(
+      preview.result.map((row) => row.marketId),
+      markets,
+    )
+    assert.deepEqual(preview.result.map((row) => row.response.result.status).sort(), [
+      'planned',
+      'skipped',
+    ])
+    assert.ok(JSON.stringify(await consolidationMoneyRows()) === JSON.stringify(before))
+    const all = { method: 'wallet.consolidateAll', params } as const
+    assert.equal(
+      (await dispatch(all, { ...deps, isCustodyReady: () => false })).code,
+      'custody-recovery-pending',
+    )
+    const result = await dispatch(all, deps)
+    assert.deepEqual(
+      result.result.map((row) => row.marketId),
+      [
+        ...markets,
+        registrations.cond1.condition_id + '-B',
+        registrations.cond2.condition_id + '-B',
+      ].sort(),
+    )
+    assert.deepEqual(result.result.map((row) => row.response.result.status).sort(), [
+      'consolidated',
+      'skipped',
+      'skipped',
+      'skipped',
+    ])
+    assertNoProofInternals(result)
+  })
+})
+
+test('bulk consolidation continues after a custody failure in the first condition', async () => {
+  await withDaemonHome(async () => {
+    await seedWallet(
+      [proofRecord(2, 'A|C', 'a'), proofRecord(2, 'A|C', 'not-b'), proofRecord(2, 'B|C', 'not-a')],
+      [proofRecord(2, 'B|C', 'b')],
+    )
+    const command = { method: 'wallet.consolidateAll', params: { type: 't2' } } as const
+    const { result } = await dispatch(command, depsForMarket())
+    assert.deepEqual(
+      result.map(({ response }) => (response.ok ? response.result.status : response.code)),
+      ['custody-repair-required', 'custody-repair-required', 'consolidated', 'skipped'],
+    )
+  })
+})
+
+test('wallet.consolidatePreview shows sweep amounts without converting or reserving proofs', async () => {
+  await withDaemonHome(async () => {
+    await seedWallet([proofRecord(2, 'B|C', 'not-a'), proofRecord(2, 'A|C', 'not-b')])
+    const before = await consolidationMoneyRows()
+    const marketId = `${registrations.cond2.condition_id}-A`
+    const response = await dispatch(
+      { method: 'wallet.consolidatePreview', params: { marketId, type: 't2' } },
+      { ...depsForMarket(), ctfConvert: async () => assert.fail('unexpected convert') },
+    )
+    assert.deepEqual(response, {
+      ok: true,
+      result: {
+        marketId,
+        conditionId: registrations.cond2.condition_id,
+        type: 't2',
+        status: 'planned',
+        convertFeeMsat: 1,
+        collateralReturnedMsat: 1,
+        firstPageOnly: false,
+        inputAmountsMsat: { 'B|C': 2, 'A|C': 2 },
+        outputAmountsMsat: { C: 2, '*': 1 },
+      },
+    })
+    assert.equal(JSON.stringify(await consolidationMoneyRows()) === JSON.stringify(before), true)
+  })
+})
+
 test('wallet.consolidateMarket executes T2 Not-A + Not-B into residual C and base collateral', async () => {
   await withDaemonHome(async () => {
     await seedWallet([proofRecord(2, 'B|C', 'not-a'), proofRecord(2, 'A|C', 'not-b')])
@@ -192,6 +282,107 @@ test('wallet.consolidateMarket T3 spends only the market positions, never regula
       true,
     )
     assertNoProofInternals(response)
+  })
+})
+
+/** 90 proofs of A and 90 of B|C: one convert of all 180 cannot hold its result. */
+function largeHolding() {
+  return Array.from({ length: 90 }, (_, index) => [
+    proofRecord(1, 'A', `t3-page-a-${index}`),
+    proofRecord(1, 'B|C', `t3-page-bc-${index}`),
+  ]).flat()
+}
+
+/** A T3 consolidation whose mint counts the inputs of each convert. */
+function countedConsolidation(
+  failAtCall: number | null = null,
+  deps: Partial<ReturnType<typeof depsForMarket>> = {},
+) {
+  const inputCounts: number[] = []
+  const convert = depsForMarket().ctfConvert
+  const ctfConvert = async (...args: Parameters<typeof convert>) => {
+    const request = args[1] as { inputs: Record<string, unknown[]> }
+    inputCounts.push(Object.values(request.inputs).flat().length)
+    if (inputCounts.length === failAtCall) throw new TypeError('fetch failed')
+    return convert(...args)
+  }
+  const marketId = `${registrations.cond3.condition_id}-A`
+  const command = { method: 'wallet.consolidateMarket', params: { marketId, type: 't3' } } as const
+  return { inputCounts, run: () => dispatch(command, { ...depsForMarket(), ...deps, ctfConvert }) }
+}
+
+test('wallet.consolidateMarket consolidates a large holding in pages', async () => {
+  await withDaemonHome(async () => {
+    await seedWallet(largeHolding())
+    const mint = countedConsolidation()
+
+    const response = await mint.run()
+
+    assert.equal(response.ok, true, JSON.stringify(response))
+    const result = response.result as {
+      status: string
+      convertFeeMsat: number
+      collateralReturnedMsat: number
+      spentInputs: unknown[]
+    }
+    // Pages of 32 A and 32 B|C pay 1 msat each and return 31 msat. The last 26 of each return 25.
+    assert.deepEqual(mint.inputCounts, [64, 64, 52])
+    assert.equal(result.status, 'consolidated')
+    assert.equal(result.convertFeeMsat, 3)
+    assert.equal(result.collateralReturnedMsat, 87)
+    assert.equal(result.spentInputs.length, 180)
+    assertWalletProofs(await readState(), {
+      sats: 87,
+      outcomes: { A: 0, 'B|C': 0 },
+      spent: ['secret-t3-page-a-0', 'secret-t3-page-bc-89'],
+    })
+    assertNoProofInternals(response)
+  })
+})
+
+test('an uncertain consolidation page stops the run and keeps its inputs locked', async () => {
+  await withDaemonHome(async () => {
+    await seedWallet(largeHolding().slice(0, 128))
+    const mint = countedConsolidation(2)
+
+    const response = await mint.run()
+    assert.equal(response.ok, true)
+    assert.equal(response.error, 'CTF consolidation mint result is uncertain')
+    const result = response.result as { collateralReturnedMsat: number; convertFeeMsat: number }
+    assert.equal(result.collateralReturnedMsat, 31)
+    assert.equal(result.convertFeeMsat, 1)
+
+    // The first page completed. The second page holds its 64 inputs for recovery.
+    assert.deepEqual(mint.inputCounts, [64, 64])
+    const facts = await consolidationReservationFacts()
+    assert.equal(facts.reservedWalletRows, 64)
+    assert.equal(facts.lockedCustodyRows, 64)
+    const sats = (await readState())!.wallet.proofs
+      .filter((record) => record.asset.kind === 'sats')
+      .reduce((sum, record) => sum + amountToNumber(record.proof.amount), 0)
+    assert.equal(sats, 31)
+  })
+})
+
+test('a consolidation above the input limit without a page plan is refused before any effect', async () => {
+  await withDaemonHome(async () => {
+    // At 1 msat for each input, a page of 63 small A proofs and one B|C proof pays more than its
+    // A payoff. The whole plan of 129 inputs has a gain, but one operation cannot spend them.
+    await seedWallet([
+      ...Array.from({ length: 127 }, (_, index) => proofRecord(1, 'A', `t3-small-a-${index}`)),
+      proofRecord(1_000, 'A', 't3-large-a'),
+      proofRecord(2_000, 'B|C', 't3-large-bc'),
+    ])
+    const mint = countedConsolidation(null, {
+      resolveInputFeePpkByKeyset: async (_mintUrl: string, keysetIds: string[]) =>
+        Object.fromEntries(keysetIds.map((id) => [id, 1_000])),
+    })
+
+    const response = await mint.run()
+
+    assert.equal(response.code, 'wallet-operation-too-large', JSON.stringify(response))
+    assert.deepEqual(mint.inputCounts, [])
+    assert.equal((await consolidationReservationFacts()).lockedCustodyRows, 0)
   })
 })
 

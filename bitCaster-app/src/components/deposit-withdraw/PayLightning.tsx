@@ -2,7 +2,7 @@ import { useId, type ReactNode } from "react";
 import { X, Bitcoin, ScanLine } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { MintInfo } from "@/types/deposit-withdraw";
-import type { OnchainWithdrawalView, WithdrawalMethod } from "@/hooks/useOnchainWithdrawal";
+import type { OnchainWithdrawalView } from "@/hooks/useOnchainWithdrawal";
 import { MintSelector } from "./MintSelector";
 import { PayOnchain } from "./PayOnchain";
 
@@ -26,8 +26,6 @@ interface PayLightningProps {
   /** The on-chain method of the selected mint. Null when the mint has none. */
   onchain?: OnchainWithdrawalView | null;
 }
-
-const METHODS: readonly WithdrawalMethod[] = ["lightning", "onchain"];
 
 export function PayLightning({
   mints,
@@ -63,7 +61,9 @@ export function PayLightning({
           <X className="w-5 h-5" />
         </button>
         <h2 className="text-lg font-semibold text-white">
-          {onchain === null ? t("deposit.payLightning") : t("deposit.withdrawal")}
+          {method === "lightning"
+            ? t("deposit.payLightning")
+            : t("deposit.onchainWithdrawal.useOnchain")}
         </h2>
         <div className="p-1.5 text-slate-400">
           <Bitcoin className="w-5 h-5" />
@@ -82,34 +82,6 @@ export function PayLightning({
               onMintChange={onMintChange}
             />
           </div>
-
-          {onchain !== null && (
-            <div
-              role="tablist"
-              aria-label={t("deposit.onchainWithdrawal.methods")}
-              className="mx-5 mt-3 grid grid-cols-2"
-            >
-              {METHODS.map((option) => (
-                <button
-                  key={option}
-                  type="button"
-                  role="tab"
-                  aria-selected={method === option}
-                  data-testid={`withdrawal-method-${option}`}
-                  onClick={() => onchain.onMethodChange(option)}
-                  className={`border-b-2 py-2.5 text-sm font-semibold transition-colors ${
-                    method === option
-                      ? "border-white text-white"
-                      : "border-transparent text-slate-400 hover:text-slate-300"
-                  }`}
-                >
-                  {option === "lightning"
-                    ? t("deposit.lightning")
-                    : t("deposit.onchainDeposit.method")}
-                </button>
-              ))}
-            </div>
-          )}
 
           {onchain !== null && method === "onchain" ? (
             <PayOnchain onchain={onchain} />

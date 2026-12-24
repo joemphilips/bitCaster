@@ -13,7 +13,10 @@ import {
   type ParticipationScoreDeliveryInput,
 } from "@bitcaster/client-sdk/participationScoreDelivery";
 import type { DurableWalletProofDerivationLocator } from "@bitcaster/client-sdk/durableWalletProofDerivationLocator";
-import { amountToNumber } from "@bitcaster/client-sdk/proofSelection";
+import { mergeActivityLogs, scorePurchaseActivity } from "@bitcaster/client-sdk/activityLog";
+import { deriveDurableCustodyWalletId } from "@bitcaster/client-sdk/durableCustody";
+import { useActivityLogStore } from "@/stores/activity-log";
+import { sumProofs } from "@bitcaster/client-sdk/proofSelection";
 import {
   createEncryptedWalletBackupV2AssetIdentity,
   type EncryptedWalletBackupV2AssetIdentity,
@@ -221,27 +224,6 @@ async function preflightParticipationScoreAsset(input: {
   }
 }
 
-/**
- * Return the whole Score that the wallet can pay now. The order flow calls this
- * after the order reserves its source proofs, so those funds are excluded. The
- * input fee for every candidate bounds the fee of any selected subset.
- */
-export async function readBrowserParticipationScorePayableScore(mintUrl: string): Promise<number> {
-  const context = captureBrowserMintPersistenceContext();
-  const wallet = await getWalletForUnit(mintUrl, "msat");
-  context.requireCapturedProfile();
-  const proofs = await readParticipationScoreCandidates(mintUrl, context.scopeId);
-  context.requireCapturedProfile();
-  let inputFeeMsat: number;
-  try {
-    inputFeeMsat = amountToNumber(wallet.getFeesForProofs(proofs));
-  } catch {
-    // The send can load a missing keyset; this read cannot. Buy only the shortfall.
-    return 0;
-  }
-  return Math.max(0, Math.floor((sumProofs(proofs) - inputFeeMsat) / 1_000));
-}
-
 async function readParticipationScoreCandidates(
   mintUrl: string,
   scopeId: string,
@@ -369,6 +351,21 @@ async function persistRecipientStatus(
     },
     context: input.context,
   });
+  try {
+    if (status.state === "credited") {
+      const item = scorePurchaseActivity(
+        deriveDurableCustodyWalletId(input.context.seed),
+        status.delivery.deliveryId,
+        status.result.creditedAmount,
+        status.result.businessEventAt,
+      );
+      const log = useActivityLogStore.getState();
+      if (item) log.replace(mergeActivityLogs([item], log.items));
+    }
+  } catch {
+    // A display storage failure must not change a confirmed payment.
+    console.warn("[activity] Participation Score purchase could not be recorded");
+  }
   return { transfer, progress: status.state, delivery: status };
 }
 
@@ -393,8 +390,4 @@ function participationScoreMetadata(
     throw new Error("Participation Score product binding conflicts with the stored transfer");
   }
   return durableMetadata;
-}
-
-function sumProofs(proofs: readonly StoredProof[]): number {
-  return proofs.reduce((sum, proof) => sum + amountToNumber(proof.amount), 0);
 }

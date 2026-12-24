@@ -1,14 +1,8 @@
+import { normalizePaymentRequestMintUrl } from "@bitcaster/client-sdk/paymentRequest";
+
 /** Normalize a URL for equality checks and path joining. */
 export function normalizeUrl(url: string | undefined): string {
-  if (!url) return "";
-  try {
-    const parsed = new URL(url);
-    parsed.hash = "";
-    parsed.search = "";
-    return parsed.toString().replace(/\/+$/, "");
-  } catch {
-    return url.trim().replace(/\/+$/, "");
-  }
+  return url ? normalizePaymentRequestMintUrl(url) : "";
 }
 
 /** Add `https://` to text without a URL scheme, such as a bare mint host. */

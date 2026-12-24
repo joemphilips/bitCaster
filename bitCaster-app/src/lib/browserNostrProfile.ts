@@ -1,3 +1,4 @@
+import type { ContactListTransport } from "@bitcaster/client-sdk/nostrContactList";
 import type NDK from "@nostr-dev-kit/ndk";
 import type { NDKSigner } from "@nostr-dev-kit/ndk";
 import { getEventHash, type Event, type EventTemplate } from "nostr-tools/pure";
@@ -40,6 +41,7 @@ export class BrowserProfileError extends Error {
 }
 
 export interface BrowserNostrProfileOptions {
+  readonly initialPictureFor?: string;
   readonly getNdk?: () => NDK;
   readonly websocketImplementation?: typeof WebSocket;
   readonly withSession?: typeof withBrowserProfileEditSession;
@@ -148,6 +150,17 @@ function profileIndexRelays(options: BrowserNostrProfileOptions): readonly strin
   return useSettingsStore.getState().profileIndexerEnabled
     ? (options.indexRelays ?? PROFILE_INDEX_NOSTR_RELAYS)
     : [];
+}
+
+export function contactTransport(signal: AbortSignal): ContactListTransport {
+  const options = { signal, requireCurrent: () => signal.throwIfAborted() };
+  return {
+    signal,
+    indexRelays: profileIndexRelays({}),
+    query: (url, filters, receive, bounds) =>
+      queryBrowserProfileRelayFilters(url, filters, receive, { ...options, ...bounds }),
+    publish: (url, event) => publishBrowserProfileRelay(url, event, options),
+  };
 }
 
 /** Reads also cover the index relays and the write relays of the user's relay list. */
@@ -341,7 +354,13 @@ async function saveInSession(
   session: ProfileEditSession,
 ): Promise<BrowserProfileSaveResult> {
   selection.requireCurrent();
-  const { base } = await editBase(selection, session.read(), options);
+  const { base, incompleteRead } = await editBase(selection, session.read(), options);
+  // A manual save can win while the generated picture uploads. Check again under the edit lock.
+  if (
+    options.initialPictureFor &&
+    (options.initialPictureFor !== selection.publicKey || base || incompleteRead)
+  )
+    throw new BrowserProfileError("base-unavailable");
   let template: EventTemplate;
   try {
     // The editor name goes to the key that the card shows on this fresh base.

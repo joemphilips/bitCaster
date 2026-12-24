@@ -1,16 +1,20 @@
 import type { ComponentType } from "react";
-import { Fingerprint, KeyRound } from "lucide-react";
+import { Fingerprint, KeyRound, BookOpen } from "lucide-react";
 import type { IdentityActionResult } from "@/lib/identityOps";
 import { NostrLoginStep } from "./NostrLoginStep";
+import { PhraseLoginStep } from "./PhraseLoginStep";
 import { PasskeyLoginStep } from "./PasskeyLoginStep";
 
 export interface LoginStepProps {
-  /**
-   * Run one identity action. The dialog first guards the removal of a stored
-   * key, and closes after a success. Null: the guard or a newer action
-   * stopped this one, so the step shows no error.
-   */
-  login: (action: () => Promise<IdentityActionResult>) => Promise<IdentityActionResult | null>;
+  initialKey?: string | null;
+  initialPhrase?: string;
+  localOnly?: boolean;
+  replace: boolean;
+  onPhrase: (phrase: string) => void;
+  onKey: (key: { publicKey: string; nsec: string | null }) => Promise<IdentityActionResult | null>;
+  login: (
+    action: () => Promise<IdentityActionResult | null>,
+  ) => Promise<IdentityActionResult | null>;
   /** An identity action of the dialog runs, so the step starts no other action. */
   busy: boolean;
   /** Close the dialog after an action that replaced no stored key. */
@@ -65,4 +69,16 @@ export const PASSKEY_LOGIN_METHOD: LoginMethod = {
   Step: PasskeyLoginStep,
 };
 
-export const LOGIN_METHODS: readonly LoginMethod[] = [NOSTR_LOGIN_METHOD, PASSKEY_LOGIN_METHOD];
+export const LOGIN_METHODS: readonly LoginMethod[] = [
+  NOSTR_LOGIN_METHOD,
+  {
+    id: "phrase",
+    labelKey: "login.methods.phrase",
+    titleKey: "login.methods.phrase",
+    icon: BookOpen,
+    emphasis: "secondary",
+    isAvailable: () => true,
+    Step: PhraseLoginStep,
+  },
+  PASSKEY_LOGIN_METHOD,
+];

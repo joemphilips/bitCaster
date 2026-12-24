@@ -41,6 +41,10 @@ globalThis.fetch = async (url, init) => {
     baseUrl: 'https://engine.example',
     fetchImpl: async (input) => {
       const target = new URL(String(input))
+      if (target.pathname === '/api/v1/account/bookmarks')
+        return Response.json({
+          conditionIds: JSON.parse(process.env.BITCASTER_TEST_LIKED_WATCH_BOOKMARKS),
+        })
       log({ action: 'engine', path: target.pathname + target.search })
       if (target.pathname.endsWith('/registration'))
         return Response.json({
@@ -76,6 +80,7 @@ globalThis.fetch = async (url, init) => {
   const signer = await readSelectedDaemonSigner()
   const iterator = createLikedMarketWatch({
     marketWatch,
+    readBookmarks: (signal) => engine.listAccountBookmarks(signal),
     assertCanWatch: () => {
       assert.equal(signer.enabled, true)
     },
@@ -99,6 +104,7 @@ globalThis.fetch = async (url, init) => {
           }
           body.enqueue(new TextEncoder().encode(JSON.stringify(next.value) + '\n'))
           if (
+            mode === 'selection' ||
             next.value.event === 'market.closed' ||
             (mode === 'first-closed' && next.value.event === 'market.snapshot')
           )

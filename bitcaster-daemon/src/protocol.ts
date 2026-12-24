@@ -12,6 +12,9 @@ import type { CtfRangeOrderFeeFacts } from '@bitcaster-market/client-sdk/ctfRang
 import type { TradeNoteLanguage } from '@bitcaster-market/client-sdk/tradeNote'
 import { DURABLE_CUSTODY_RECOVERY_PAGE_BYTES_MAX } from '@bitcaster-market/client-sdk/durableCustody'
 
+/** Another process holds the profile run lock. Wait for its health response. */
+export const DAEMON_RUN_LOCK_BUSY_EXIT_CODE = 75
+
 export const DAEMON_WATCH_MEDIA_TYPE = 'application/x-ndjson'
 export const DAEMON_WATCH_REQUEST_BYTES_MAX = 64 * 1024
 export const DAEMON_WATCH_FRAME_BYTES_MAX = DURABLE_CUSTODY_RECOVERY_PAGE_BYTES_MAX
@@ -264,7 +267,7 @@ export type DaemonCommand =
   | { method: 'score.buy'; params: { consent: ScorePurchaseConsent } }
   | { method: 'score.status'; params: { consent: ScorePurchaseConsent } }
   | { method: 'wallet.balance'; params?: undefined }
-  | { method: 'wallet.positions'; params?: undefined }
+  | { method: 'wallet.positions'; params?: { offline: boolean } }
   | {
       method: 'wallet.portfolio'
       params?: Pick<AssetMonitoringPortfolioQuery, 'timeframe' | 'pageSize'>
@@ -301,7 +304,10 @@ export type DaemonCommand =
     }
   | { method: 'wallet.reclaim'; params: { transferId: string } }
   | { method: 'wallet.splitCompleteSet'; params: WalletSplitCompleteSetParams }
+  | { method: 'wallet.consolidateAll'; params: Pick<WalletConsolidateMarketParams, 'type'> }
+  | { method: 'wallet.consolidateAllPreview'; params: Pick<WalletConsolidateMarketParams, 'type'> }
   | { method: 'wallet.consolidateMarket'; params: WalletConsolidateMarketParams }
+  | { method: 'wallet.consolidatePreview'; params: WalletConsolidateMarketParams }
   | { method: 'wallet.retireCondition'; params: WalletRetireConditionParams }
   | { method: 'wallet.claimPosition'; params: WalletClaimPositionParams }
   | { method: 'wallet.removePreview'; params: WalletClaimPositionParams }
@@ -529,6 +535,11 @@ export interface WalletConsolidationResult {
   outputs: WalletConsolidationProofSummary[]
 }
 
+export type WalletBulkConsolidationResult = Array<{
+  marketId: string
+  response: DaemonResponse<WalletConsolidationResult | { status: 'planned' }>
+}>
+
 export interface DaemonResponse<T = unknown> {
   ok: boolean
   result?: T
@@ -567,8 +578,17 @@ export interface DaemonHealth {
   status: 'ok'
   service: 'bitcaster-daemon'
   sdk: '@bitcaster-market/client-sdk'
-  state: 'ready' | 'custody-recovery-pending' | 'missing-profile'
+  state: 'ready' | 'order-hub-start-failed' | 'custody-recovery-pending' | 'missing-profile'
 }
+
+/** Recovery only reads the order. It never sends the order again. */
+export const ORDER_SUBMISSION_UNCERTAIN_MESSAGE =
+  'Order submission is uncertain; recovery reads the order and never sends it again. It appears in `order list` once found'
+export const ORDER_SUBMISSION_UNCERTAIN_CODE = 'order-submission-unconfirmed'
+/** Preparation stops before the order request, so no order exists. */
+export const ORDER_PREPARATION_UNCERTAIN_MESSAGE =
+  'Order preparation did not finish; no order was sent. Recovery returns the reserved funds'
+export const ORDER_PREPARATION_UNCERTAIN_CODE = 'order-preparation-incomplete'
 
 /** Mutating submission stream. Never reconnect or replay this RPC automatically. */
 export const DAEMON_ORDER_SUBMISSION_MEDIA_TYPE =

@@ -4,8 +4,9 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { finalizeEvent, verifyEvent, type Event as NostrEvent } from 'nostr-tools/pure'
-import { prepareNostrProfileEdit } from '@bitcaster-market/client-sdk'
-import { editNativeSignerProfile } from '../src/nativeSignerProfile.ts'
+import { NostrRelayFrameTooLargeError, prepareNostrProfileEdit } from '@bitcaster-market/client-sdk'
+import { syncContactList } from '@bitcaster-market/client-sdk/nostrContactList'
+import { editNativeSignerProfile, nativeContactSigner } from '../src/nativeSignerProfile.ts'
 import { withNativeProfileEditSession } from '../src/nativeProfileCache.ts'
 import { bootstrapFreshDaemonProfile } from '../src/profileBootstrap.ts'
 import { updateNativeConfig } from '../src/nativeConfig.ts'
@@ -299,6 +300,33 @@ test('relay configuration changes after connection prevent the EVENT send', asyn
   }
 })
 
+test('a signer change after all contact connections open prevents every send', async () => {
+  const close = await fixture()
+  try {
+    const io = transport()
+    const { owner, sign, ...native } = await nativeContactSigner(io)
+    let reads = 0
+    const client = {
+      async listAccountFollows() {
+        if (++reads === 2) {
+          assert.equal(io.sockets.filter((socket) => socket.readyState === 1).length, relays.length)
+          await disconnectDaemonSigner(0)
+        }
+        return { pubkeys: [], createdAt: null, eventId: null }
+      },
+      async importAccountFollows() {
+        assert.fail('unexpected import')
+      },
+    }
+    const edit = { key: 'a'.repeat(64), following: true, sign }
+    await assert.rejects(syncContactList(client, owner, relays, native, edit), /settings changed/)
+    assert.deepEqual(io.published, [])
+    assert.ok(io.sockets.every((socket) => socket.readyState === 3))
+  } finally {
+    await close()
+  }
+})
+
 test('Disconnect and reconnect during read invalidate the captured revision', async () => {
   const close = await fixture()
   try {
@@ -319,7 +347,7 @@ test('Disconnect and reconnect during read invalidate the captured revision', as
   }
 })
 
-test('ACK after identity changes retains the exact original event and fences later destinations', async () => {
+test('identity change during parallel sends preserves ACKs and retains the original owner’s event', async () => {
   const close = await fixture()
   try {
     const io = transport({
@@ -334,10 +362,10 @@ test('ACK after identity changes retains the exact original event and fences lat
     assert.equal(result.status, 'selection-changed')
     assert.equal(result.retained, true)
     assert.equal(result.published, true)
-    assert.equal(io.published.length, 1)
-    assert.deepEqual(result.acceptedRelays, [relays[0]])
+    assert.equal(io.published.length, relays.length)
+    assert.deepEqual(result.acceptedRelays, relays)
     assert.deepEqual(result.unacknowledgedRelays, [])
-    assert.deepEqual(result.unsentRelays, [relays[1]])
+    assert.deepEqual(result.unsentRelays, [])
     const retained = await withNativeProfileEditSession(base.pubkey, (session) => session.read())
     assert.equal(retained!.id, result.eventId)
     assert.equal(retained!.pubkey, base.pubkey)
@@ -434,5 +462,27 @@ test('profile frame floods refuse reads and cannot fabricate a later accepted AC
     assert.deepEqual(saved.unacknowledgedRelays, relays)
   } finally {
     await cleanup()
+  }
+})
+
+test('bounded contact reads pass invalid signatures to the SDK and enforce both frame limits', async () => {
+  const close = await fixture()
+  try {
+    const event = { ...base, kind: 3, sig: '0'.repeat(128) }
+    const { query } = await nativeContactSigner(transport({ event }))
+    const seen: NostrEvent[] = []
+    const read = (maxFrameBytes: number, maxFrames: number) =>
+      query(relays[0]!, [{ kinds: [3] }], (value) => seen.push(value), {
+        maxFrameBytes,
+        maxFrames,
+        maxTotalBytes: maxFrames * maxFrameBytes,
+      })
+    await assert.rejects(read(128, 2), NostrRelayFrameTooLargeError)
+    assert.deepEqual(seen, [])
+    await read(1024, 2)
+    assert.deepEqual(seen, [JSON.parse(JSON.stringify(event))])
+    await assert.rejects(read(1024, 1), /closed/)
+  } finally {
+    await close()
   }
 })

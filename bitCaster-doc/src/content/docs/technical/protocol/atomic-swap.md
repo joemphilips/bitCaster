@@ -365,8 +365,9 @@ The engine groups one or more fills for atomic settlement. `groupId` identifies
 one atomic settlement group. A group is not a substitute for a fill, and a fill
 is not a substitute for a group.
 
-The engine can coalesce compatible fills until the bounded group deadline. It
-freezes the group before it submits the conversion.
+A group in the `Prepared` state contains the fills from one order admission.
+The engine can freeze the group immediately.
+It freezes the group before it submits the conversion.
 
 The engine submits one multi-party conversion to the mint for the group. The
 current product supports complementary, mint, and merge conversion. A merge

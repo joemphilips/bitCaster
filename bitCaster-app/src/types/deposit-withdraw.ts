@@ -8,7 +8,7 @@ import type { OnchainWithdrawalView } from "@/hooks/useOnchainWithdrawal";
 
 export type DepositWithdrawMode = "deposit" | "withdraw";
 
-export type MethodType = "ecash" | "lightning";
+export type MethodType = "ecash" | "lightning" | "onchain";
 
 /**
  * Current view within the deposit/withdraw flow.
@@ -35,7 +35,7 @@ export interface MintInfo {
   id: string;
   name: string;
   url: string;
-  balanceSats: number;
+  balanceMsat: number;
 }
 
 // =============================================================================
@@ -91,6 +91,13 @@ export interface DepositWithdrawProps {
   /** Called when user taps "CREATE INVOICE" (deposit lightning) */
   onCreateInvoice?: () => void;
 
+  requestPayment?: {
+    mintUrl: string;
+    amountMsat: number;
+    fixed: boolean;
+    published: boolean;
+    pending?: boolean;
+  } | null;
   /** Called when user taps "SEND" (send ecash) */
   onSendEcash?: () => void;
   /** Resume an explicit persisted bearer-token reclaim. */

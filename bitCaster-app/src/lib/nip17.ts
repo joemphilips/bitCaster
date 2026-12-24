@@ -18,16 +18,9 @@ import {
   type PaymentRequestReceiveKeyPair,
 } from "@bitcaster/client-sdk/paymentRequest";
 import { nip19, nip44 } from "nostr-tools";
-import {
-  generateSecretKey,
-  getPublicKey,
-  finalizeEvent,
-  getEventHash,
-  verifyEvent,
-} from "nostr-tools/pure";
-import type { UnsignedEvent, EventTemplate } from "nostr-tools/core";
-import { bytesToHex, hexToBytes } from "nostr-tools/utils";
-import { NDKPrivateKeySigner, NDKEvent, NDKRelayStatus, type NDKFilter } from "@nostr-dev-kit/ndk";
+import { verifyEvent } from "nostr-tools/pure";
+import { hexToBytes } from "nostr-tools/utils";
+import { type NDKEvent, NDKRelayStatus, type NDKFilter } from "@nostr-dev-kit/ndk";
 import { createExplicitRelayNdk, DEFAULT_RELAYS, RELAY_CONNECT_TIMEOUT_MS } from "./nostr";
 
 // ---------------------------------------------------------------------------
@@ -65,92 +58,6 @@ export function decodeNprofile(nprofile: string): { pubkey: string; relays: stri
     pubkey: profile.pubkey,
     relays: profile.relays ?? DEFAULT_RELAYS,
   };
-}
-
-// ---------------------------------------------------------------------------
-// NIP-17 send
-// ---------------------------------------------------------------------------
-
-function randomTimeUpTo2DaysInThePast(): number {
-  return Math.floor(Date.now() / 1000) - Math.floor(Math.random() * 172800);
-}
-
-/**
- * Send a NIP-17 gift-wrapped direct message.
- *
- * Flow: kind 14 rumor → kind 13 seal (NIP-44) → kind 1059 gift wrap (NIP-44)
- */
-export async function sendNip17DM(
-  senderPrivKeyHex: string,
-  senderPubKey: string,
-  recipientPubKey: string,
-  message: string,
-  relays?: string[],
-): Promise<void> {
-  const resolvedRelays = selectNostrRelayUrls(relays, DEFAULT_RELAYS);
-  if (resolvedRelays.length === 0) throw new Error("No Nostr relays are selected");
-
-  // 1. Create kind 14 rumor (unsigned DM)
-  const rumor: UnsignedEvent = {
-    kind: 14,
-    content: message,
-    tags: [["p", recipientPubKey]],
-    created_at: Math.floor(Date.now() / 1000),
-    pubkey: senderPubKey,
-  };
-  (rumor as UnsignedEvent & { id: string }).id = getEventHash(rumor);
-  const rumorString = JSON.stringify(rumor);
-
-  // 2. Create kind 13 seal — encrypt rumor with sender's key for recipient
-  const senderPrivKey = hexToBytes(senderPrivKeyHex);
-  const sealConvKey = nip44.v2.utils.getConversationKey(senderPrivKey, recipientPubKey);
-  const sealContent = nip44.v2.encrypt(rumorString, sealConvKey);
-
-  const sealTemplate: EventTemplate = {
-    kind: 13,
-    content: sealContent,
-    tags: [],
-    created_at: randomTimeUpTo2DaysInThePast(),
-  };
-  const sealEvent = finalizeEvent(sealTemplate, senderPrivKey);
-  const sealString = JSON.stringify(sealEvent);
-
-  // 3. Create kind 1059 gift wrap — encrypt seal with random key for recipient
-  const randomPrivKey = generateSecretKey();
-  const randomPubKey = getPublicKey(randomPrivKey);
-
-  const wrapConvKey = nip44.v2.utils.getConversationKey(randomPrivKey, recipientPubKey);
-  const wrapContent = nip44.v2.encrypt(sealString, wrapConvKey);
-
-  const wrapTemplate: EventTemplate = {
-    kind: 1059,
-    content: wrapContent,
-    tags: [["p", recipientPubKey]],
-    created_at: randomTimeUpTo2DaysInThePast(),
-  };
-  const wrapEvent = finalizeEvent(wrapTemplate, randomPrivKey);
-
-  // 4. Publish via a temporary NDK instance
-  const ndk = createExplicitRelayNdk({
-    explicitRelayUrls: resolvedRelays,
-    signer: new NDKPrivateKeySigner(bytesToHex(randomPrivKey)),
-  });
-  try {
-    await ndk.connect();
-
-    const ndkEvent = new NDKEvent(ndk);
-    ndkEvent.kind = wrapEvent.kind;
-    ndkEvent.content = wrapEvent.content;
-    ndkEvent.tags = wrapEvent.tags;
-    ndkEvent.created_at = wrapEvent.created_at;
-    ndkEvent.pubkey = randomPubKey;
-    ndkEvent.id = wrapEvent.id;
-    ndkEvent.sig = wrapEvent.sig;
-
-    await ndkEvent.publish();
-  } finally {
-    ndk.explicitRelayUrls = [];
-  }
 }
 
 // ---------------------------------------------------------------------------

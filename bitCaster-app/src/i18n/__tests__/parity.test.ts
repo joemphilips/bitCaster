@@ -295,7 +295,7 @@ it("distinguishes Japanese market resolution from trade settlement", () => {
   expect(ja.marketStatus.resolved).toBe("結果判定済み");
   expect(ja.marketStatus.awaitingResolution).toBe("結果判定待ち");
   expect(ja.activityType.payout_claimed).toBe("報酬受取");
-  expect(ja.trade.estimatedSettlementFee).toBe("決済手数料（推定）");
+  expect(ja.trade.mintFee).toBe("ミント手数料");
 });
 
 it("names a closed market without a known outcome with one term in each language", () => {

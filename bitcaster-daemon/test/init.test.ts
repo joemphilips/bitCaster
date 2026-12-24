@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
-import { execFile } from 'node:child_process'
+import { createHash, pbkdf2Sync } from 'node:crypto'
+import { execFile, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import {
   chmod,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   readdir,
   rm,
@@ -17,6 +19,9 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
+import { encrypt } from 'nostr-tools/nip49'
+import { reserveAndConstructDurableSeedDerivedOutputs } from '@bitcaster-market/client-sdk/durableSeedDerivedOutputs'
+import { seedRecoveryMnemonicBytes } from '@bitcaster-market/client-sdk/seedRecoveryMnemonic'
 import { importedSeedRestoreHint } from '../src/allConditionsSeedRecovery.ts'
 import { profilePath, readProfile, writeProfile } from '../src/profile.ts'
 import { ensureRpcToken, readRpcToken, rpcTokenPath } from '../src/rpcAuth.ts'
@@ -32,6 +37,23 @@ const execFileAsync = promisify(execFile)
 const mainPath = join(import.meta.dirname, '..', 'src', 'main.ts')
 const walletSeedHex = 'ab'.repeat(64)
 const nostrSecretKeyHex = '01'.padStart(64, '0')
+// Published BIP-39 and NUT-13 vectors only, never a real phrase.
+const ABANDON_PHRASE =
+  'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
+// NUT-13 publishes the wallet secrets that a Cashu wallet derives from this phrase.
+const NUT13_PHRASE =
+  'half depart obvious quality work element tank gorilla view sugar picture humble'
+const NUT13_V2_KEYSET_ID = '015ba18a8adcd02e715a58358eb618da4a4b3791151a4bee5e968bb88406ccf76a'
+const NUT13_V2_OUTPUTS = [
+  {
+    secret: 'db5561a07a6e6490f8dadeef5be4e92f7cebaecf2f245356b5b2a4ec40687298',
+    r: '6d26181a3695e32e9f88b80f039ba1ae2ab5a200ad4ce9dbc72c6d3769f2b035',
+  },
+  {
+    secret: 'b70e7b10683da3bf1cdf0411206f8180c463faa16014663f39f2529b2fda922e',
+    r: 'bde4354cee75545bea1a2eee035a34f2d524cee2bb01613823636e998386952e',
+  },
+]
 
 test('fresh init publishes one complete SQLite authority', async () => {
   await withFreshHome(async (home) => {
@@ -65,7 +87,8 @@ test('fresh init publishes one complete SQLite authority', async () => {
     // An imported seed can hold funds and positions; init names the restore command.
     assert.equal(
       initOutput,
-      'bitcaster-daemon profile initialized\n' + importedSeedRestoreHint('https://mint.example'),
+      'bitcaster-daemon profile initialized\n' +
+        importedSeedRestoreHint('https://mint.example', '--wallet-seed-hex-file'),
     )
     assert.equal(initOutput.includes(nativeOracleNonceSeedHex), false)
     assert.equal(initOutput.includes(walletSeedHex), false)
@@ -176,7 +199,7 @@ test('init rejects unsafe and oversized secret files', async () => {
             'init',
             '--wallet-seed-hex-file',
             source.walletSeedFile,
-            '--nostr-secret-key-hex-file',
+            '--nostr-secret-key-file',
             source.nostrSecretKeyFile,
           ]),
         /must not be accessible by group or other users/,
@@ -189,7 +212,7 @@ test('init rejects unsafe and oversized secret files', async () => {
             'init',
             '--wallet-seed-hex-file',
             source.walletSeedFile,
-            '--nostr-secret-key-hex-file',
+            '--nostr-secret-key-file',
             source.nostrSecretKeyFile,
           ]),
         /exceeds 256 bytes/,
@@ -197,6 +220,203 @@ test('init rejects unsafe and oversized secret files', async () => {
     } finally {
       await rm(source.directory, { recursive: true, force: true })
     }
+  })
+})
+
+test('init checks Nostr key and passphrase files before creating the profile', async () => {
+  if (process.platform === 'win32') return
+  await withFreshHome(async (home) => {
+    const seed = await writePhraseFile(`${home}-seed`, walletSeedHex)
+    const key = `${home}-key`
+    const args = ['init', '--wallet-seed-hex-file', seed, '--nostr-secret-key-file', key]
+    async function refuses(error: RegExp) {
+      await assert.rejects(runMain(home, args), error)
+      await assert.rejects(stat(home), { code: 'ENOENT' })
+    }
+    await symlink(seed, key)
+    await refuses(/ELOOP/)
+    await rm(key)
+    await execFileAsync('mkfifo', ['-m', '600', key])
+    await refuses(/--nostr-secret-key-file must name a regular file/)
+    await rm(key)
+
+    const passphrase = '鍵'.repeat(100)
+    await writePhraseFile(key, encrypt(Buffer.from(nostrSecretKeyHex, 'hex'), passphrase, 1))
+    const path = await writePhraseFile(`${home}-pass`, passphrase, 0o644)
+    args.push('--nostr-secret-key-passphrase-file', path)
+    await refuses(/--nostr-secret-key-passphrase-file must not be accessible/)
+    await writePhraseFile(path, 'a'.repeat(1025))
+    await refuses(/--nostr-secret-key-passphrase-file exceeds 1024 bytes/)
+    for (const empty of ['', '\n', '\r\n']) {
+      await writeFile(path, empty)
+      await refuses(/--nostr-secret-key-passphrase-file is empty/)
+    }
+    await writeFile(path, passphrase)
+    await runMain(home, args)
+    await withDaemonHome(home, async () => {
+      assert.ok((await readSecrets())?.nostrSecretKeyHex === nostrSecretKeyHex)
+    })
+  })
+})
+
+test('phrase init restores the BIP-39 seed and the wallet keys of the phrase', async () => {
+  if (process.platform === 'win32') return
+  await withFreshHome(async (home) => {
+    const path = await writePhraseFile(`${home}-phrase.txt`, `${NUT13_PHRASE}\n`)
+    const output = await runMainOutput(home, ['init', '--recovery-phrase-file', path])
+    assert.equal(
+      output.stdout,
+      'bitcaster-daemon profile initialized\n' +
+        importedSeedRestoreHint('http://localhost:8085', '--recovery-phrase-file'),
+    )
+    assert.equal(`${output.stdout}${output.stderr}`.includes('half depart'), false)
+    await withDaemonHome(home, async () => {
+      const secrets = await readSecrets()
+      const seed = Buffer.from(secrets?.walletSeedHex ?? '', 'hex')
+      assert.equal(seed.equals(seedRecoveryMnemonicBytes(NUT13_PHRASE)), true)
+      // The wallet derives the outputs of counters 0 and 1 as it does for a mint request.
+      const { outputData } = await reserveAndConstructDurableSeedDerivedOutputs({
+        seed,
+        counterSource: {
+          reserve: async (_keysetId: string, count: number) => ({ start: 0, count }),
+        },
+        keyset: { id: NUT13_V2_KEYSET_ID, keys: { '1': '02' } },
+        amounts: [1, 1],
+      })
+      assert.deepEqual(
+        outputData.map((output) => ({
+          secret: Buffer.from(output.secret).toString('utf8'),
+          r: output.blindingFactor.toString(16).padStart(64, '0'),
+        })),
+        NUT13_V2_OUTPUTS,
+      )
+      // The phrase holds no Nostr key, so init creates a new one.
+      assert.match(secrets?.nostrSecretKeyHex ?? '', /^[0-9a-f]{64}$/)
+    })
+  })
+})
+
+for (const [name, content, mode, error] of [
+  ['a wrong checksum', ABANDON_PHRASE.replace(/about$/, 'abandon'), 0o600, /English BIP-39/],
+  ['a non-English word', ABANDON_PHRASE.replace(/^abandon/, 'abaisser'), 0o600, /English BIP-39/],
+  ['a group-readable file', ABANDON_PHRASE, 0o640, /not be accessible by group or other users/],
+] as const) {
+  test(`phrase init refuses ${name} before any profile write`, async () => {
+    if (process.platform === 'win32') return
+    await withFreshHome(async (home) => {
+      const path = await writePhraseFile(`${home}-phrase.txt`, content, mode)
+      await assert.rejects(() => runMain(home, ['init', '--recovery-phrase-file', path]), error)
+      await assert.rejects(stat(home), { code: 'ENOENT' })
+    })
+  })
+}
+
+test('new phrase init writes an owner-only phrase file and uses its seed', async () => {
+  if (process.platform === 'win32') return
+  await withFreshHome(async (home) => {
+    const path = `${home}-phrase.txt`
+    const output = await runMainOutput(home, ['init', '--new-recovery-phrase-file', path])
+    assert.equal((await stat(path)).mode & 0o777, 0o600)
+    const phrase = (await readFile(path, 'utf8')).trim()
+    assert.equal(phrase.split(' ').length, 12)
+    assert.equal(seedRecoveryMnemonicBytes(phrase).length, 64)
+    assert.equal(
+      output.stdout,
+      `bitcaster-daemon profile initialized\nRecovery phrase file: ${path}\n` +
+        'Write the recovery phrase on paper. Then delete the file.\n',
+    )
+    const outputs = [output.stdout, output.stderr]
+    for (const name of await readdir(home)) outputs.push(await readFile(join(home, name), 'latin1'))
+    assert.equal(
+      outputs.some((text) => text.includes(phrase)),
+      false,
+    )
+    await withDaemonHome(home, async () => {
+      // BIP-39 defines the seed as PBKDF2-HMAC-SHA512 of the phrase with the salt "mnemonic".
+      const seedHex = pbkdf2Sync(phrase, 'mnemonic', 2048, 64, 'sha512').toString('hex')
+      assert.equal((await readSecrets())?.walletSeedHex, seedHex)
+    })
+  })
+})
+
+test('new phrase init refuses an existing path, the data directory or a used profile', async () => {
+  if (process.platform === 'win32') return
+  await withFreshHome(async (home) => {
+    const existing = `${home}-existing.txt`
+    await writeFile(existing, 'keep\n', { mode: 0o600 })
+    await assert.rejects(
+      () => runMain(home, ['init', '--new-recovery-phrase-file', existing]),
+      /--new-recovery-phrase-file must name a path that does not exist/,
+    )
+    for (const path of [home, join(home, 'phrase.txt')]) {
+      await assert.rejects(
+        () => runMain(home, ['init', '--new-recovery-phrase-file', path]),
+        /outside the data directory/,
+      )
+    }
+    await assert.rejects(stat(home), { code: 'ENOENT' })
+    // A symlinked alias names the same fresh data directory.
+    await mkdir(home, { mode: 0o700 })
+    await symlink(home, `${home}-alias`)
+    await assert.rejects(
+      () => runMain(home, ['init', '--new-recovery-phrase-file', `${home}-alias/phrase.txt`]),
+      /outside the data directory/,
+    )
+    assert.deepEqual(await readdir(home), [])
+    await runMain(home, ['init'])
+    const before = await digestFile(join(home, 'daemon-state.sqlite'))
+    const unused = `${home}-unused.txt`
+    await assert.rejects(
+      () => runMain(home, ['init', '--new-recovery-phrase-file', unused]),
+      /profile-not-fresh/,
+    )
+    await assert.rejects(stat(unused), { code: 'ENOENT' })
+    assert.equal(await digestFile(join(home, 'daemon-state.sqlite')), before)
+  })
+})
+
+test('new phrase init keeps the phrase file when the profile write fails', async () => {
+  if (process.platform === 'win32') return
+  await withFreshHome(async (missingParent) => {
+    const path = `${missingParent}-phrase.txt`
+    // Init creates the profile directory but not its parent, so the profile write fails.
+    await assert.rejects(
+      () => runMain(join(missingParent, 'profile'), ['init', '--new-recovery-phrase-file', path]),
+      (error: unknown) =>
+        (error as { stderr: string }).stderr.includes(
+          `init failed after it wrote the recovery phrase file ${path}.`,
+        ),
+    )
+    assert.equal(seedRecoveryMnemonicBytes(await readFile(path, 'utf8')).length, 64)
+  })
+})
+
+test('init refuses a repeated or second wallet seed source before it reads or writes', async () => {
+  await withFreshHome(async (home) => {
+    const unused = `${home}-unused.txt`
+    for (const option of ['--recovery-phrase-file', '--new-recovery-phrase-file']) {
+      await assert.rejects(
+        () => runMain(home, ['init', option, `${unused}-1`, option, unused]),
+        new RegExp(`init accepts ${option} only once`),
+      )
+    }
+    await assert.rejects(
+      () =>
+        runMain(home, [
+          'init',
+          '--recovery-phrase-file',
+          '/missing',
+          '--new-recovery-phrase-file',
+          unused,
+        ]),
+      /init accepts only one of --wallet-seed-hex-file, --recovery-phrase-file or --new-recovery-phrase-file/,
+    )
+    await assert.rejects(
+      () => runMain(home, ['init', '--nostr-secret-key-file', '/missing']),
+      /--nostr-secret-key-file needs a wallet seed source/,
+    )
+    await assert.rejects(stat(unused), { code: 'ENOENT' })
+    await assert.rejects(stat(home), { code: 'ENOENT' })
   })
 })
 
@@ -308,6 +528,79 @@ test('run lock is exclusive, stale-reclaimable, and identity-bound', async () =>
   })
 })
 
+for (const body of ['', '{"pid":1}' + 'tail'.repeat(30), JSON.stringify({ pid: process.pid })]) {
+  test(`reclaims an interrupted or reused-PID lock (${body.length} bytes)`, async () => {
+    await withFreshHome(async (home) => {
+      await runDaemonInit(home, { walletSeedHex, nostrSecretKeyHex })
+      await withDaemonHome(home, async () => {
+        await writeFile(runLockPath(), body, { mode: 0o600 })
+        const recovered = await acquireDaemonRunLock()
+        assert.equal(JSON.parse(await readFile(recovered.path, 'utf8')).pid, process.pid)
+        await recovered.release()
+      })
+    })
+  })
+}
+
+test('two processes reclaim one stale run lock in place with exactly one owner', async () => {
+  await withFreshHome(async (home) => {
+    await runDaemonInit(home, { walletSeedHex, nostrSecretKeyHex })
+    const path = join(home, 'daemon-run.lock')
+    await writeFile(path, JSON.stringify({ pid: 999_999_999 }), { mode: 0o600 })
+    const stale = await open(path)
+    const code = `
+      import { configureDataDir } from './src/dataDir.ts'
+      import { acquireDaemonRunLock } from './src/runLock.ts'
+      import { once } from 'node:events'
+      configureDataDir(process.argv[1])
+      process.send('ready')
+      await once(process, 'message')
+      try {
+        const lock = await acquireDaemonRunLock()
+        process.send('owner')
+        await once(process, 'message')
+        await lock.release()
+      } catch (error) {
+        process.send(error.message.includes('already running') ? 'busy' : error.message)
+      }
+    `
+    const children = [1, 2].map(() =>
+      spawn(
+        process.execPath,
+        ['--experimental-strip-types', '--input-type=module', '-e', code, home],
+        {
+          cwd: join(import.meta.dirname, '..'),
+          timeout: 20_000,
+          stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+        },
+      ),
+    )
+    const exits = children.map((child) => once(child, 'exit'))
+    const signal = AbortSignal.timeout(15_000)
+    const messages = () => Promise.all(children.map((child) => once(child, 'message', { signal })))
+    try {
+      await messages()
+      const results = messages()
+      for (const child of children) child.send('start')
+      const states = (await results).map(([state]) => state)
+      assert.deepEqual([...states].sort(), ['busy', 'owner'])
+      const owner = children[states.indexOf('owner')]!
+      assert.equal(JSON.parse(await readFile(path, 'utf8')).pid, owner.pid)
+      assert.equal((await stale.stat()).nlink, 1)
+      owner.send('release')
+      assert.deepEqual(await Promise.all(exits), [
+        [0, null],
+        [0, null],
+      ])
+      await assert.rejects(stat(path), { code: 'ENOENT' })
+    } finally {
+      for (const child of children) child.kill()
+      await Promise.allSettled(exits)
+      await stale.close()
+    }
+  })
+})
+
 test('secret authority row uses passphrase encryption metadata', async () => {
   await withFreshHome(async (home) => {
     await runDaemonInit(
@@ -378,7 +671,7 @@ async function runDaemonInit(
       'init',
       '--wallet-seed-hex-file',
       source.walletSeedFile,
-      '--nostr-secret-key-hex-file',
+      '--nostr-secret-key-file',
       source.nostrSecretKeyFile,
     ]
     return await runMain(home, args, extraEnv)
@@ -392,7 +685,15 @@ async function runMain(
   args: string[],
   extraEnv: NodeJS.ProcessEnv = {},
 ): Promise<string> {
-  const { stdout } = await execFileAsync(
+  return (await runMainOutput(home, args, extraEnv)).stdout
+}
+
+async function runMainOutput(
+  home: string,
+  args: string[],
+  extraEnv: NodeJS.ProcessEnv = {},
+): Promise<{ stdout: string; stderr: string }> {
+  return execFileAsync(
     process.execPath,
     ['--experimental-strip-types', mainPath, '--datadir', home, ...args],
     {
@@ -402,7 +703,12 @@ async function runMain(
       },
     },
   )
-  return stdout
+}
+
+async function writePhraseFile(path: string, content: string, mode = 0o600): Promise<string> {
+  await writeFile(path, content, { mode: 0o600 })
+  await chmod(path, mode)
+  return path
 }
 
 async function createSecretSource(input: {

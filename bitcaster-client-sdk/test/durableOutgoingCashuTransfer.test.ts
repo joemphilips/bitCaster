@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mapOutgoingCashuWithdrawalActivity } from '../src/outgoingCashuActivity.ts'
-import { Amount, getEncodedTokenV4, hashToCurve, OutputData } from '@cashu/cashu-ts'
+import {
+  Amount,
+  getEncodedTokenV4,
+  hashToCurve,
+  MintOperationError,
+  OutputData,
+} from '@cashu/cashu-ts'
 import { deriveDurableCustodyArtifactFingerprint } from '../src/durableCustody.ts'
 import {
   acknowledgeDurableOutgoingCashuRecipient,
@@ -1518,3 +1524,257 @@ test('Cashu Activity maps pending, partial, spent, and reclaimed principal witho
   assert.equal(longReference.txId, null)
   assert.equal(longReference.id.length, 81)
 })
+
+const REFUSAL_WALLET_ID = 'c'.repeat(64)
+
+test('ADR-036: a definitive refusal releases UNSPENT inputs after a NUT-09 signature and marks the send failed', async () => {
+  for (const mintUrl of ['https://mint.example', 'http://127.0.0.1:3338']) {
+    const prepared = refusalTransfer({ mintUrl })
+    const run = await runRefusedSend({ transfer: prepared })
+    assert.ok(!(run.outcome instanceof Error), mintUrl)
+    assert.equal(run.outcome.deliveryState, 'refused')
+    assert.deepEqual(run.calls, ['swap', 'restore', 'states', 'release'])
+    assert.deepEqual(run.restored, [
+      [
+        prepared.walletSendOperation.preview.keepOutputs[0]!.blindedMessage.B_,
+        prepared.walletSendOperation.preview.sendOutputs[0]!.blindedMessage.B_,
+      ],
+    ])
+    assert.equal(run.released.length, 1)
+    assert.deepEqual(run.released[0]!.prepared, prepared)
+    assert.equal(run.released[0]!.refused.revision, prepared.revision + 1)
+    assert.equal(run.released[0]!.refused.token, null)
+    // ADR-033: the client scans the counters of the refused output keyset.
+    assert.deepEqual(run.reused, [{ code: 11003, keysetIds: [KEYSET_ID] }])
+    const activity = mapOutgoingCashuWithdrawalActivity({
+      walletId: REFUSAL_WALLET_ID,
+      transfer: run.outcome,
+      createdAtMs: 0,
+    })!
+    assert.equal(activity.status, 'Failed')
+    assert.equal(activity.amountSubunits, 0)
+  }
+  // Recovery reads a fresh NUT-07 state again after the restore, then releases.
+  const recovered = await runRefusedSend({ mode: 'recover' })
+  assert.deepEqual(recovered.calls, ['states', 'swap', 'restore', 'states', 'release'])
+  // A refused send is terminal. Recovery returns it and contacts no mint.
+  const refused = (recovered.outcome as { deliveryState: string }).deliveryState
+  assert.equal(refused, 'refused')
+  const again = await runRefusedSend({
+    mode: 'recover',
+    transfer: recovered.outcome as ReturnType<typeof refusalTransfer>,
+  })
+  assert.deepEqual(again.calls, [])
+  assert.deepEqual(again.outcome, recovered.outcome)
+})
+
+test('ADR-036: PENDING, unknown, mixed, transport and other refusals keep the prepared inputs locked', async () => {
+  const transport = new TypeError('fetch failed')
+  const otherCode = new MintOperationError(12002, 'keyset inactive')
+  const cases: Array<[string, Parameters<typeof runRefusedSend>[0], readonly string[]]> = [
+    ['PENDING input', { states: ['UNSPENT', 'PENDING'] }, ['swap', 'restore', 'states']],
+    ['unknown input state', { states: ['UNSPENT', 'UNKNOWN'] }, ['swap', 'restore', 'states']],
+    ['mixed inputs', { states: ['UNSPENT', 'SPENT'] }, ['swap', 'restore', 'states']],
+    ['spent inputs', { states: ['SPENT', 'SPENT'] }, ['swap', 'restore', 'states']],
+    ['NUT-07 transport error', { statesError: transport }, ['swap', 'restore', 'states']],
+    ['swap transport error', { swapError: transport }, ['swap']],
+    ['other refusal code', { swapError: otherCode }, ['swap']],
+    ['refusal without a code', { swapError: new Error('Bad Request') }, ['swap']],
+    ['no NUT-09 signature', { restored: { outputs: [], signatures: [] } }, ['swap', 'restore']],
+    [
+      'foreign NUT-09 output',
+      { restored: { outputs: [{ id: KEYSET_ID, amount: 2, B_: 'foreign' }], signatures: [{}] } },
+      ['swap', 'restore'],
+    ],
+    ['NUT-09 transport error', { restoreError: transport }, ['swap', 'restore']],
+    ['empty NUT-09 signature', { signature: { C_: '' } }, ['swap', 'restore']],
+    ['NUT-09 signature off the curve', { signature: { C_: TOKEN_C } }, ['swap', 'restore']],
+    ['foreign NUT-09 keyset', { signature: { id: `01${'b'.repeat(64)}` } }, ['swap', 'restore']],
+    ['other NUT-09 amount', { signature: { amount: 4 } }, ['swap', 'restore']],
+    [
+      'unauthenticated mint',
+      { transfer: refusalTransfer({ mintUrl: 'http://mint.example' }) },
+      ['swap'],
+    ],
+    ['engine-funding or Score send', { transfer: refusalTransfer({ recipient: true }) }, ['swap']],
+    ['no release adapter', { withoutAdapter: true }, ['swap']],
+  ]
+  for (const [name, options, calls] of cases) {
+    const run = await runRefusedSend(options)
+    assert.equal(run.released.length, 0, name)
+    assert.deepEqual(run.calls, calls, name)
+    assert.equal(
+      run.outcome,
+      options.swapError ?? run.outcome,
+      `${name}: the original error remains the result`,
+    )
+    assert.ok(run.outcome instanceof Error, name)
+    // ADR-033: each refusal 11003 or 11008 scans the counters, also when the lock stays.
+    const outputReuse = options.swapError === undefined && options.withoutAdapter !== true
+    assert.equal(run.reused.length, outputReuse ? 1 : 0, name)
+    if (options.swapError === undefined) {
+      assert.equal((run.outcome as { code?: unknown }).code, 11003, name)
+    }
+  }
+})
+
+test('ADR-036: a refused send holds no token and only bearer intent', () => {
+  const prepared = refusalTransfer({})
+  const refused = { ...prepared, deliveryState: 'refused', revision: 1 }
+  assert.equal(decodeDurableOutgoingCashuTransfer(refused).deliveryState, 'refused')
+  assert.throws(
+    () =>
+      decodeDurableOutgoingCashuTransfer({
+        ...refusalTransfer({ recipient: true }),
+        deliveryState: 'refused',
+      }),
+    /state conflicts/,
+  )
+  assert.throws(
+    () =>
+      decodeDurableOutgoingCashuTransfer({ ...admittedBearerTransfer(), deliveryState: 'refused' }),
+    /state conflicts/,
+  )
+})
+
+function refusalTransfer(input: { readonly mintUrl?: string; readonly recipient?: boolean }) {
+  const proof = (secret: string) =>
+    hydrateDurableWalletProof({
+      id: KEYSET_ID,
+      amount: '2',
+      secret,
+      C: TOKEN_C,
+      dleq: null,
+      p2pkE: null,
+      witness: null,
+    })
+  return createDurableOutgoingCashuTransfer({
+    transferId: 'refused-1',
+    walletScopeId: `custody:wallet:${REFUSAL_WALLET_ID}`,
+    requestedAmount: '2',
+    walletSendOperation: serializeDurableWalletSendOperation({
+      operationId: 'wallet-send-refused',
+      mintUrl: input.mintUrl ?? 'https://mint.example',
+      unit: 'msat',
+      preview: {
+        amount: Amount.from(2),
+        fees: Amount.zero(),
+        keysetId: KEYSET_ID,
+        inputs: [proof('input-refused-1'), proof('input-refused-2')],
+        sendOutputs: [OutputData.createSingleData('2', KEYSET_ID, 'send-refused', 5n)],
+        keepOutputs: [OutputData.createSingleData('2', KEYSET_ID, 'keep-refused', 7n)],
+      },
+    }),
+    keepProofDerivationLocators: [null],
+    deliveryIntent: input.recipient
+      ? {
+          policy: 'durable-recipient-ack',
+          expectedSubject: 'account-subject-1',
+          opaqueProductBinding: 'binding-1',
+          tokenBytesLimit: 1024,
+          tokenProofLimit: 1,
+        }
+      : { policy: 'bearer-spend-classification', tokenBytesLimit: 1024, tokenProofLimit: 1 },
+  })
+}
+
+async function runRefusedSend(options: {
+  readonly transfer?: ReturnType<typeof refusalTransfer>
+  readonly mode?: 'execute' | 'recover'
+  readonly swapError?: unknown
+  readonly states?: readonly string[]
+  readonly statesError?: unknown
+  readonly restored?: { outputs: unknown[]; signatures: unknown[] }
+  readonly restoreError?: unknown
+  readonly signature?: Record<string, unknown>
+  readonly withoutAdapter?: boolean
+}) {
+  const prepared = options.transfer ?? refusalTransfer({})
+  const calls: string[] = []
+  const restored: string[][] = []
+  const reused: Array<{ readonly code: number; readonly keysetIds: readonly string[] }> = []
+  const released: Array<{
+    readonly prepared: typeof prepared
+    readonly refused: typeof prepared
+  }> = []
+  const [keep] = prepared.walletSendOperation.preview.keepOutputs
+  const outcome = await runDurableOutgoingCashuTransfer({
+    mode: options.mode ?? 'execute',
+    transfer: {
+      transferId: prepared.transferId,
+      walletScopeId: prepared.walletScopeId,
+      mintUrl: prepared.mintUrl,
+      unit: prepared.unit,
+      requestedAmount: prepared.requestedAmount,
+      deliveryIntent: prepared.deliveryIntent,
+    },
+    wallet: {
+      completeSwap: async () => {
+        calls.push('swap')
+        throw options.swapError ?? new MintOperationError(11003, 'outputs already signed')
+      },
+      checkProofsStates: async (proofs) => {
+        calls.push('states')
+        if (options.statesError !== undefined) throw options.statesError
+        return proofs.map((proof, index) => ({
+          Y: deriveDurableWalletProofY({ ...sendProof(), secret: proof.secret }),
+          state:
+            calls.filter((call) => call === 'states').length === 1 && options.mode === 'recover'
+              ? 'UNSPENT'
+              : (options.states?.[index] ?? 'UNSPENT'),
+          witness: null,
+        })) as never
+      },
+    },
+    restoreExactOutputs: async () => {
+      throw new Error('a refused send has no result to restore')
+    },
+    preMint: { prepare: async () => prepared, recover: async () => prepared },
+    postMint: {
+      persistMinted: async () => {
+        throw new Error('a refused send has no mint result')
+      },
+    },
+    walletOperationStore: {
+      loadOperation: async () => ({
+        operation: prepared.walletSendOperation,
+        state: 'prepared' as const,
+        result: null,
+      }),
+      persistCompletedResult: async () => {
+        throw new Error('a refused send has no mint result')
+      },
+    },
+    ...(options.withoutAdapter
+      ? {}
+      : {
+          refusal: {
+            mint: {
+              restore: async (payload: { outputs: { B_: string }[] }) => {
+                calls.push('restore')
+                restored.push(payload.outputs.map(({ B_ }) => B_))
+                if (options.restoreError !== undefined) throw options.restoreError
+                return (
+                  options.restored ?? {
+                    outputs: [keep!.blindedMessage],
+                    // SECOND_TOKEN_C is a valid curve point, and TOKEN_C is not.
+                    signatures: [
+                      { id: KEYSET_ID, amount: 2, C_: SECOND_TOKEN_C, ...options.signature },
+                    ],
+                  }
+                )
+              },
+            },
+            releaseRefused: async (input: (typeof released)[number]) => {
+              calls.push('release')
+              released.push(input)
+              return input.refused
+            },
+            afterOutputReuse: async (input: (typeof reused)[number]) => {
+              reused.push(input)
+            },
+          },
+        }),
+  }).catch((error: unknown) => error as Error)
+  return { outcome, calls, restored, released, reused }
+}

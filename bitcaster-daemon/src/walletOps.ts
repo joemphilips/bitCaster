@@ -265,6 +265,7 @@ export interface WalletReceiveResult {
 }
 
 export interface WalletSendResult {
+  keysetIds: string[]
   operationId: string
   mintUrl: string
   amountMsat: number
@@ -542,12 +543,17 @@ export async function sendWalletToken(
               createWallet(mintUrl, secrets, deps, 'sat', 'msat', undefined, source),
           })
         : await coordinator.recover({ transfer: existing, amountMsat, mintUrl, wallet })
+    if (transfer.deliveryState === 'refused') {
+      // ADR-036: the inputs are free again. Another client of this seed signed these outputs.
+      throw new Error('the mint refused this send; the funds are back in the wallet')
+    }
     if (transfer.token === null) throw new Error('durable outgoing Cashu token admission is absent')
     return {
       operationId: transfer.walletSendOperation.operationId,
       mintUrl: transfer.mintUrl,
       amountMsat,
       proofCount: transfer.token.proofs.length,
+      keysetIds: [...new Set(transfer.token.proofs.map((p) => p.id))],
       token: transfer.token.encodedToken,
     }
   })
@@ -2190,7 +2196,7 @@ async function listMintAndConditionalKeysets(mintUrl: string): Promise<
 export async function recoverPreparedWalletSends(
   deps: WalletOpsDependencies = {},
 ): Promise<WalletSendRecoveryResult> {
-  const state = await ensureState()
+  const state = await ensureState('conversions')
   const recoverable = Object.values(state.proofOperations).filter(
     (entry) =>
       entry.kind === 'ctf-consolidation' &&

@@ -1,9 +1,11 @@
+import { Link } from "react-router";
+import { nip19 } from "nostr-tools";
 import { useEffect, useRef, useState } from "react";
-import { TrendingUp, Search, User, Sparkles } from "lucide-react";
+import { TrendingUp, Search, User, Sparkles, ExternalLink } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { LANGUAGES } from "@/i18n";
 import { MainNav } from "./MainNav";
-import { UserMenu } from "./UserMenu";
+import { DOCS_URL, UserMenu } from "./UserMenu";
 import { NotificationBell } from "./NotificationBell";
 import { BitCasterLogo } from "./BitCasterLogo";
 import { EnvironmentLink } from "./EnvironmentLink";
@@ -13,9 +15,19 @@ import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
 export interface AppShellProps {
   children: React.ReactNode;
   navigationItems: Array<{ label: string; href: string; isActive?: boolean }>;
-  user?: { name: string; avatarUrl?: string; pubkey?: string | null; balance?: number | null };
-  /** A Nostr signer is connected. The account item offers log out, not log in. */
+  user?: {
+    name: string;
+    avatarUrl?: string;
+    avatarLoading?: boolean;
+    pubkey?: string | null;
+    balance?: number | null;
+  };
+  /** A Nostr signer is connected. The account item offers no log in. */
   isLoggedIn: boolean;
+  /** This browser holds a seed or a signer. The menu offers log out, also without a signer. */
+  hasAccount?: boolean;
+  /** The log in item of an account that lost its signer. */
+  loginLabel?: string;
   onNavigate?: (href: string) => void;
   onLogin?: () => void;
   /** Receives the control that opened the menu, so focus can return to it after a dialog. */
@@ -30,6 +42,8 @@ export function AppShell({
   navigationItems,
   user,
   isLoggedIn,
+  hasAccount = isLoggedIn,
+  loginLabel,
   onNavigate,
   onLogin,
   onLogout,
@@ -49,7 +63,10 @@ export function AppShell({
   const [mobileUserMenuOpen, setMobileUserMenuOpen] = useState(false);
   const mobileUserTabRef = useRef<HTMLButtonElement>(null);
   const [failedAvatar, setFailedAvatar] = useState<string>();
-  const avatarUrl = user?.avatarUrl !== failedAvatar ? user?.avatarUrl : undefined;
+  const own = user?.pubkey ? `/user/${nip19.npubEncode(user.pubkey)}` : undefined;
+  const Profile = own ? Link : "div";
+  const avatarUrl =
+    !user?.avatarLoading && user?.avatarUrl !== failedAvatar ? user?.avatarUrl : undefined;
 
   useEffect(() => {
     if (lastUrlSearchQuery.current === searchQuery) return;
@@ -100,6 +117,8 @@ export function AppShell({
               <UserMenu
                 user={user}
                 isLoggedIn={isLoggedIn}
+                hasAccount={hasAccount}
+                loginLabel={loginLabel}
                 onLogin={onLogin}
                 onLogout={onLogout}
                 onNavigate={onNavigate}
@@ -122,7 +141,10 @@ export function AppShell({
       </header>
 
       {/* Main Content */}
-      <main className="relative pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-0">
+      <main
+        tabIndex={-1}
+        className="relative focus:outline-none pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-0"
+      >
         {children}
       </main>
 
@@ -132,7 +154,7 @@ export function AppShell({
           {/* Markets */}
           <button
             onClick={() => onNavigate?.("/markets")}
-            className={`flex flex-col items-center justify-center gap-1 transition-colors ${
+            className={`flex flex-col items-center justify-start gap-1 pt-1.5 transition-colors ${
               navigationItems.find((item) => item.href === "/markets")?.isActive
                 ? "text-blue-400"
                 : "text-slate-500 dark:text-slate-400"
@@ -145,7 +167,7 @@ export function AppShell({
           {/* Search */}
           <button
             onClick={() => setMobileSearchOpen(!mobileSearchOpen)}
-            className="flex flex-col items-center justify-center gap-1 text-slate-500 dark:text-slate-400 transition-colors"
+            className="flex flex-col items-center justify-start gap-1 pt-1.5 text-slate-500 dark:text-slate-400 transition-colors"
           >
             <Search className="w-5 h-5" />
             <span className="text-xs font-medium">{t("nav.search")}</span>
@@ -157,7 +179,7 @@ export function AppShell({
           {/* Creator */}
           <button
             onClick={onCreateClick}
-            className="flex flex-col items-center justify-center gap-1 text-slate-500 dark:text-slate-400 transition-colors"
+            className="flex flex-col items-center justify-start gap-1 pt-1.5 text-slate-500 dark:text-slate-400 transition-colors"
           >
             <Sparkles className="w-5 h-5" />
             <span className="text-xs font-medium">{t("nav.creator")}</span>
@@ -167,7 +189,7 @@ export function AppShell({
           <button
             ref={mobileUserTabRef}
             onClick={() => setMobileUserMenuOpen(true)}
-            className="flex flex-col items-center justify-center gap-1 text-slate-500 dark:text-slate-400 transition-colors"
+            className="flex flex-col items-center justify-start gap-1 pt-1.5 text-slate-500 dark:text-slate-400 transition-colors"
           >
             {avatarUrl ? (
               <img
@@ -178,6 +200,7 @@ export function AppShell({
               />
             ) : user?.pubkey ? (
               <DefaultProfileIcon
+                loading={user.avatarLoading}
                 pubkey={user.pubkey}
                 alt={user.name || t("nav.user")}
                 className="w-5 h-5 rounded-full"
@@ -221,9 +244,14 @@ export function AppShell({
       {mobileUserMenuOpen && user && (
         <div className="fixed inset-0 z-[60] bg-black/50 md:hidden">
           <div className="absolute inset-0" onClick={() => setMobileUserMenuOpen(false)} />
-          <div className="absolute bottom-0 left-0 right-0 bg-white dark:bg-slate-900 rounded-t-xl p-6 space-y-4">
+          <div className="absolute bottom-0 left-0 right-0 bg-white dark:bg-slate-900 rounded-t-xl p-6 space-y-4 max-h-dvh overflow-y-auto">
             {/* User Info */}
-            <div className="flex items-center gap-3 pb-4 border-b border-slate-200 dark:border-slate-700">
+            <Profile
+              to={own!}
+              onClick={() => setMobileUserMenuOpen(false)}
+              aria-label={own ? t("nav.myPage") : undefined}
+              className="flex items-center gap-3 pb-4 border-b border-slate-200 dark:border-slate-700"
+            >
               <div className="w-12 h-12 shrink-0 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center">
                 {avatarUrl ? (
                   <img
@@ -234,6 +262,7 @@ export function AppShell({
                   />
                 ) : user.pubkey ? (
                   <DefaultProfileIcon
+                    loading={user.avatarLoading}
                     pubkey={user.pubkey}
                     alt={user.name}
                     className="w-12 h-12 rounded-full"
@@ -251,16 +280,28 @@ export function AppShell({
                 </div>
                 <div className="text-sm text-amber-400 font-mono">
                   {/* Null: the wallet recovery has not settled the balance. */}
-                  {user.balance === null ? (
+                  {isLoggedIn && user.balance === undefined ? (
+                    t("nav.noWallet")
+                  ) : user.balance === null ? (
                     "—"
                   ) : (
                     <InlineAmount amountSubunits={user.balance ?? 0} baseAsset="sat" />
                   )}
                 </div>
               </div>
-            </div>
+              {own && <span className="ml-auto shrink-0">{t("nav.myPage")}</span>}
+            </Profile>
 
             {/* Menu Items */}
+            <button
+              className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3"
+              onClick={() => {
+                setMobileUserMenuOpen(false);
+                onCreateClick?.();
+              }}
+            >
+              {t("nav.creator")}
+            </button>
             <button
               onClick={() => {
                 setMobileUserMenuOpen(false);
@@ -308,16 +349,39 @@ export function AppShell({
               </div>
             </div>
 
-            <button
-              onClick={() => {
-                setMobileUserMenuOpen(false);
-                if (isLoggedIn) onLogout?.(mobileUserTabRef.current);
-                else onLogin?.();
-              }}
-              className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3"
+            <a
+              href={DOCS_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => setMobileUserMenuOpen(false)}
+              className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3 flex items-center gap-2"
             >
-              {isLoggedIn ? t("nav.logout") : t("nav.login")}
-            </button>
+              <span>{t("nav.docs")}</span>
+              <ExternalLink className="w-4 h-4 ml-auto" aria-hidden="true" />
+            </a>
+
+            {!isLoggedIn && (
+              <button
+                onClick={() => {
+                  setMobileUserMenuOpen(false);
+                  onLogin?.();
+                }}
+                className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3"
+              >
+                {loginLabel ?? t("nav.login")}
+              </button>
+            )}
+            {(isLoggedIn || hasAccount) && (
+              <button
+                onClick={() => {
+                  setMobileUserMenuOpen(false);
+                  onLogout?.(mobileUserTabRef.current);
+                }}
+                className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3"
+              >
+                {t("nav.logout")}
+              </button>
+            )}
           </div>
         </div>
       )}

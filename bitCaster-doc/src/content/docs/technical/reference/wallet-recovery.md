@@ -6,7 +6,7 @@ sidebar:
   label: 'Wallet recovery'
 ---
 
-Keep your 12-word recovery phrase offline and safe. Keep the wallet's local
+Keep your recovery phrase offline and safe. Keep the wallet's local
 data while a trade, payment, or refund is unresolved. The wallet backup helps a
 new browser find your funds and positions. It does not replace the phrase or
 every local record.
@@ -21,19 +21,22 @@ backup needs no sign-in.
 
 ## Backup dialogs
 
-When you create an account in a browser without a wallet, the app creates
-the Nostr key and the wallet seed together. It shows **Save your Nostr key**
-first, then **Save your seed phrase**. If you already have a wallet, the app
-keeps its seed.
+If you select **Manage my keys myself** for a new account, the app shows
+**Save your Nostr key** first, then **Save your seed phrase**.
+The app also shows the dialog for each key or phrase that it generates in the
+account dialog.
 Each dialog has a copy control, **I saved it**, and **Later**. **I saved it**
 sets the backup state of that secret to confirmed, as the confirmation in
 Settings does. **Later**, or a close of the dialog, keeps the "needs backup"
 state. After either choice, this browser does not show the dialog of that
 secret again. A confirmation does not prove that you made an external backup.
 
+In Settings, view or copy the secret first. Select **I wrote it down** to confirm a written backup.
+Closing without confirmation leaves the backup state unchanged.
+
 The app shows no other backup reminder. Top-up and deposit screens show none.
 Settings, then Cashu, shows a warning while the recovery phrase is in the
-"needs backup" state. Logout still warns about a key without a backup. An
+"needs backup" state. Logout warns if the key or phrase has no backup. An
 imported or restored secret gets no dialog. A new key or a new wallet gets its
 own dialog. A key or a recovery phrase that already exists when this version
 of the app first loads gets its dialog once, if its backup state is not
@@ -68,6 +71,7 @@ restore the copy and spend your funds.
 ### Save a backup
 
 You need a wallet, user verification, and the WebAuthn `prf` extension.
+Only one tab can start passkey setup at a time. Finish any pending setup first.
 Select **Also save with passkey** in either backup dialog.
 You can also select **Back up with passkey** under Cashu or Nostr in Settings.
 Normally, the app creates the passkey and saves the backup in one step.
@@ -79,7 +83,7 @@ If the app has not saved the backup, select **Save backup** and use the
 same passkey. If the app could not verify the backup, select **Check again**.
 The app checks for an existing copy before it tries to save again.
 
-Setup stays incomplete after a reload. You cannot log out or remove the account
+Setup stays incomplete after a reload. You cannot log out
 until you finish setup or select **Cancel setup**. If a warning appears,
 select **Cancel setup** again to stop. This does not delete an existing backup.
 
@@ -100,7 +104,7 @@ Do this before you delete the passkey from your provider.
 ### Restore with a passkey
 
 In a new browser, select **Restore with passkey** in the
-[login dialog](/technical/reference/web-app/#log-in) or during wallet setup.
+[account dialog](/technical/reference/web-app/#log-in) if your browser supports passkeys.
 Use the passkey for that backup. On another device, you can use a passkey
 that your provider synchronized to that device. Check the creation time
 and wallet ID in the preview. Check the short public key (`npub`). Select **Restore** only if the
@@ -109,6 +113,8 @@ details agree with your records.
 The app restores only missing secrets. If a key or phrase in the backup
 differs from its value on the device, the app refuses the entire restore.
 The paired public key and any active signer must match the backup, including for NIP-07.
+A NIP-07 extension counts as an active signer only if it supplied its key during this page load.
+At confirmation, that extension must return the same key again.
 
 When the app restores the phrase, it starts the same
 [wallet recovery](#open-your-wallet-in-a-new-browser) as when you enter
@@ -116,9 +122,9 @@ the phrase yourself. The app also checks the automatic wallet backup.
 Each secret that the app restores with a passkey gets the "needs backup"
 state without a new backup dialog.
 
-If you cannot use the passkey, select **Import Existing Wallet** during
-wallet setup. Enter your written phrase and select **Restore Wallet**.
-The app marks the phrase as confirmed. Use your separate key backup for Nostr.
+If you cannot use the passkey, select **Restore with recovery phrase** in a new browser.
+Use your written phrase and your separate Nostr key backup.
+The app marks the phrase as confirmed when you finish setup.
 
 ### Passkey messages
 
@@ -181,9 +187,14 @@ Do not clear browser storage to resolve an uncertain payment or trade.
 
 ## Open your wallet in a new browser
 
-When you restore a wallet with its recovery phrase in a browser that did not
-create it, the app restores your funds and your market positions from the mint
-at once. It does this automatically. It does not need a Nostr identity. It
+**Restore with recovery phrase** accepts a 12-word or 24-word phrase.
+Choose **Log in with my Nostr key** to use your original key or its browser extension.
+If you lost the key, use a new browser profile. Choose **I lost my key**.
+You must acknowledge that a new key cannot restore your first-trade fee balance or creator identity.
+**Create a new Nostr identity for this wallet** then generates a new key.
+
+After the app saves the pair, it automatically recovers funds and positions
+from the mint. Recovery can continue without a connected signer. The app
 reads the wallet backup and restores the keysets that the backup lists, the
 regular keysets of the mint, and the markets that asset monitoring or your
 activity log names. It never checks every market of the mint.
@@ -210,8 +221,8 @@ the wallet in this browser show in gray. The balance in the header shows
 After an error, the recovery waits and then tries again. If the recovery fails
 again and again, the row shows **Wallet recovery failed.** and **Retry**. If
 the app cannot read the wallet data in this browser, the row shows **Wallet
-data could not be read.** and **Reload**. If the wallet does not open, the row
-shows **The wallet is not open.** and **Reload**.
+data could not be read.** and **Reload**. If the row shows
+**The wallet is not open.**, select **Reload**.
 
 A browser starts at most 4 such restores in 24 hours. When it reaches this
 limit, the next restore waits until the oldest of the 4 is 24 hours old.
@@ -288,12 +299,11 @@ Two browsers that trade with one wallet at the same time can still use the
 same output. The mint then refuses the settlement that holds the order. When
 bitCaster can show that an output of your order was already used by another
 operation of your wallet, it removes your order from that settlement. The
-other orders can still settle. Your order fails, and the **Trade failed**
-panel shows the reason until you dismiss it. A Participation Score penalty of
-100 Score is charged once for that settlement. Your funds are not lost. As
-for another failed order, the panel shows the locked funds and the time when
-the lock ends. Then they return to this wallet, less preparation and refund
-fees.
+other orders can still settle. **Trade progress** marks **Settle** as **Failed**.
+The reason stays until you dismiss the failure. A Participation Score penalty of
+100 Score is charged once for that settlement. Your funds are not lost.
+**Refund pending** shows the locked amount and the earliest refund time if known.
+After the refund, the panel shows **Refunded, less fees**.
 The wallet recovers them automatically while the app is open. Your order can
 also fail when another output in the same settlement was already used. Then
 no penalty is charged for your order.
@@ -310,7 +320,7 @@ browser removes stored data or you open the wallet in a new browser.
 
 ## Wallet backup
 
-Only keys derived from your 12-word recovery phrase can read or change the
+Only keys derived from your recovery phrase can read or change the
 backup. The app writes it when the wallet first uses a new keyset, for example
 in a new market. A trade in a market that the backup already lists writes
 nothing, and a failed order writes nothing. A trade never waits for the backup.
@@ -355,6 +365,7 @@ in gray.
 
 ## Web app restore order
 
+The app saves the wallet and its paired Nostr public key before it starts recovery.
 When the web app needs proofs for one asset, it uses the proofs in local
 browser storage. The wallet backup holds no proofs.
 
@@ -371,12 +382,28 @@ keysets before a full recovery. It is not full recovery by itself.
 
 ## One account per browser profile
 
-The first Nostr key and wallet seed form a pair. If you lose the key, restore the phrase in a new browser profile.
-The next key pairs with that seed. It cannot recover the old Nostr identity.
-On a new empty wallet, **Restore Wallet** accepts a phrase only if the browser generated the seed and never reserved a counter or saved a snapshot.
+Only the paired Nostr key can reconnect to this wallet. If the signer
+disconnects, you can still check your balance, back up the phrase, deposit and withdraw.
+
+If an older version saved only the wallet, you can still deposit and withdraw
+without login.
+An action that needs a signature offers **Log in with my Nostr key** or
+**Create a new Nostr identity for this wallet**. The identity stays with the wallet until logout.
+If only the key remains, choose **Restore Wallet** or **Create New Wallet**.
+
+In Portfolio, **Restore Wallet** can replace only an unused phrase that this browser generated.
+You must confirm the replacement. The app keeps the Nostr key.
+A zero balance is insufficient. The wallet must have no reserved counters,
+snapshot attempts, passkeys, unfinished passkey setup or pending work.
+
+If account records conflict or the wallet cannot open at startup, the app shows
+**Account recovery required**. You can back up each secret still in this browser.
+If the wallet opens, you can also see the balance and select **Withdraw**.
+You cannot set up an account or sign requests here. **Log out** is the only way to leave this screen.
 
 ## Use the same wallet in another browser
 
+To use the same account, restore the wallet with the same phrase. Log in with the original Nostr key.
 Use one browser at a time for wallet actions. Another open browser can still
 run background work. The backup does not keep the outputs of two browsers in
 step. The app checks each order with the mint before it submits the order, so
@@ -389,12 +416,20 @@ Removing a resolved losing position is local to this browser. A later restore
 of the wallet in another browser can show the position again. It has no value,
 and you can remove it again.
 
-## Remove an account
+## Log out
 
-Finish all orders, payments and passkey setup. In Settings, select **Remove account from this browser**.
-This deletes the local key, seed, wallet data and passkey records. Remote backups remain.
-If either local secret has no written copy or verified passkey backup, removal requires explicit confirmation.
-You can lose access to your funds.
+Select **Log out** in the user menu or Settings. One dialog shows the risks. You decide.
+
+- If the key or the seed phrase has no written copy or verified passkey backup, the button is **Log out without a backup (dangerous)**.
+- If orders or payments are unfinished, you could lose their funds. This includes an on-chain address that can still receive a payment.
+- If a check fails, for example because the engine or your Nostr signer does not answer, the dialog says so. You can still log out.
+
+If a passkey setup is unfinished, finish it or select **Cancel setup** first.
+
+Logout deletes the local Nostr key, seed, paired public key, wallet data and local passkey records. Remote backups remain.
+
+After an interruption, the app resumes logout at startup.
+If it cannot finish, select **Retry**.
 
 If the app cannot verify the recovery index, try again later.
 If the index cannot grow or a counter gap can hide funds, save the CLI recovery command in the warning.

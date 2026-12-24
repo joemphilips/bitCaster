@@ -17,7 +17,7 @@ const celebration: ClaimCelebration = {
     mintUrl: "https://mint.example",
     baseAsset: "sat",
     side: "yes",
-    currentValueSats: 0,
+    currentValueMsat: 0,
     status: "closed",
     isWinner: true,
     isLoser: false,

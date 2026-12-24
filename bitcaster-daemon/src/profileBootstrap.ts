@@ -13,6 +13,7 @@ import {
   assertDaemonProfilePlatformSupported,
   assertFreshDaemonProfileInventory,
   DAEMON_PROFILE_DATABASE,
+  type DaemonProfileInventory,
   inventoryDaemonProfile,
   validateDaemonProfileSchema,
   withValidatedDaemonProfileReadSnapshot,
@@ -72,6 +73,17 @@ export interface FreshDaemonProfileBootstrapResult {
   readonly rpcToken: string
 }
 
+/** Refuse a directory that fresh init cannot use. Init can check this before it writes a file. */
+export async function assertFreshDaemonProfileDirectory(
+  directory: string,
+): Promise<DaemonProfileInventory> {
+  assertDaemonProfilePlatformSupported()
+  assertNativeConfigSourceAdmissible(directory)
+  const inventory = await inventoryDaemonProfile(directory)
+  assertFreshDaemonProfileInventory(inventory)
+  return inventory
+}
+
 /**
  * Creates the only admitted daemon profile shape. Existing profile artifacts
  * are never migrated or repaired here, including an already-valid database.
@@ -79,10 +91,7 @@ export interface FreshDaemonProfileBootstrapResult {
 export async function bootstrapFreshDaemonProfile(
   input: FreshDaemonProfileBootstrapInput,
 ): Promise<FreshDaemonProfileBootstrapResult> {
-  assertDaemonProfilePlatformSupported()
-  assertNativeConfigSourceAdmissible(input.directory)
-  const initialInventory = await inventoryDaemonProfile(input.directory)
-  assertFreshDaemonProfileInventory(initialInventory)
+  const initialInventory = await assertFreshDaemonProfileDirectory(input.directory)
 
   const secrets = normalizeInitialProfileSecrets({
     ...input,

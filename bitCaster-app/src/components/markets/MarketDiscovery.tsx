@@ -125,7 +125,7 @@ export function MarketDiscovery({
   onClearAll,
 }: MarketDiscoveryProps & MarketDiscoveryExtraProps) {
   const { t } = useTranslation();
-  const walletReady = useWalletStore((s) => s.setupComplete);
+  const walletReady = useWalletStore((s) => Boolean(s.mnemonic));
   const observerTarget = useRef<HTMLDivElement>(null);
   const [filtersVisible, setFiltersVisible] = useState(false);
   const [selectedMarketTypes, setSelectedMarketTypes] = useState<MarketType[]>([]);

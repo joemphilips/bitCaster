@@ -28,6 +28,7 @@ import {
   installFixtureOracleKey as ensureKormirNsec,
   prepareFixtureAnnouncement as prepareEnumAnnouncement,
   prepareFixtureAttestation as prepareEnumAttestation,
+  setFixtureSigner,
 } from "@/test/localOracleProvider";
 import {
   browserOracleAuthorityReadiness,
@@ -73,7 +74,7 @@ beforeEach(() => {
   resetKormir();
   vi.clearAllMocks();
   oracleNetwork.publish.mockImplementation(async (_relays, json: string) => JSON.parse(json).id);
-  useSettingsStore.setState({ nostrSignerMode: "nsec", nsecSecret: "11".repeat(32) });
+  setFixtureSigner("11".repeat(32));
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -288,7 +289,7 @@ it.each(["stage-write", "backup-ack", "deletion-ack", "terminal-commit"] as cons
     const savedCurrent = before!.current!.eventJson;
     const savedDeletion = before!.deletion?.eventJson;
     fault = false;
-    useSettingsStore.setState({ nostrSignerMode: "none", nsecSecret: null });
+    setFixtureSigner(null);
     vi.mocked(prepareBrowserOracleMutation).mockClear();
     const resumedSends: string[] = [];
     const resumed = await retryBrowserOracleBackupDelivery(f.record.conditionId, {
@@ -345,7 +346,7 @@ it.each(["created", "imported"] as const)(
       expect(mirror.includes("backupDelivery")).toBe(false);
       expect(mirror.includes(JSON.parse(initialJson).content)).toBe(false);
     }
-    useSettingsStore.setState({ nostrSignerMode: "none", nsecSecret: null });
+    setFixtureSigner(null);
     vi.mocked(prepareBrowserOracleMutation).mockClear();
     const reopened = createCreatorMarketsStore();
     const retrySends: string[] = [];
@@ -361,7 +362,7 @@ it.each(["created", "imported"] as const)(
     expect(retrySends[0] === initialJson).toBe(true);
     expect(vi.mocked(prepareBrowserOracleMutation).mock.calls.length).toBe(0);
 
-    useSettingsStore.setState({ nostrSignerMode: "nsec", nsecSecret: "11".repeat(32) });
+    setFixtureSigner("11".repeat(32));
     const signed = await saveRelayConfirmedResult(f, reopened);
     const terminal = await createBrowserOracleBackupDeliveryAdapters({
       store: reopened,
@@ -381,7 +382,7 @@ it.each(["created", "imported"] as const)(
     expect(terminalPayload.authority.attestationEventJson === signed.eventJson).toBe(true);
     expect(JSON.parse(deletionJson).tags.some((tag: string[]) => tag[0] === "a")).toBe(false);
 
-    useSettingsStore.setState({ nostrSignerMode: "none", nsecSecret: null });
+    setFixtureSigner(null);
     vi.mocked(prepareBrowserOracleMutation).mockClear();
     const secondOwner = createCreatorMarketsStore();
     const partialSends: { relay: string; kind: number; json: string }[] = [];
@@ -470,7 +471,7 @@ it("publishes restored encrypted authority with the original Nostr key through t
   await emptyPrivateTestStore();
   localStorage.clear();
   // The new browser origin has the creator's separately saved original key.
-  useSettingsStore.setState({ nostrSignerMode: "nsec", nsecSecret: "11".repeat(32) });
+  setFixtureSigner("11".repeat(32));
   vi.stubEnv("VITE_FORMER_ENGINE_ORIGINS", f.record.destinations.engineUrl);
   const owner = createCreatorMarketsStore();
   await importBrowserOracleBackupEnvelope(encrypted, "wss://source.example", owner);
@@ -717,7 +718,7 @@ it.each([true, false])(
     const imported = await owner.getState().readOracleOwner(f.record.conditionId);
     if (imported?.kind !== "imported") throw new Error("Imported metadata required.");
     expect(imported.oracle.importComplete).toBe(complete);
-    useSettingsStore.setState({ nostrSignerMode: "none", nsecSecret: null });
+    setFixtureSigner(null);
     vi.mocked(prepareBrowserOracleMutation).mockClear();
     const network = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
       Response.json({}),
@@ -1388,7 +1389,7 @@ it("cancels signerless exact retry during its relay copy without later engine wo
   const f = await fixture();
   const owner = await deliveryOwner("imported", f);
   const signed = await saveRelayConfirmedResult(f, owner);
-  useSettingsStore.setState({ nostrSignerMode: "none", nsecSecret: null });
+  setFixtureSigner(null);
   const reached = oracleGate();
   const release = oracleGate();
   let current = true;

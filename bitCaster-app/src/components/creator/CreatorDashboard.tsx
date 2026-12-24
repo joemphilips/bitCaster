@@ -1,16 +1,8 @@
+import { outcomeDisplayName } from "@/lib/outcomeTerms";
 import { useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
-import {
-  Plus,
-  TrendingUp,
-  CheckCircle2,
-  BarChart3,
-  Coins,
-  AlertCircle,
-  Loader2,
-} from "lucide-react";
-import { formatBtc } from "@/lib/format";
+import { Plus, TrendingUp, CheckCircle2, BarChart3, AlertCircle, Loader2 } from "lucide-react";
 import { formatMarketSubunits } from "@bitcaster/client-sdk/marketUnits";
 import { OracleFirstSigningRefusedError } from "@bitcaster/client-sdk/oraclePublication";
 import { publishBrowserOracleOutcome } from "@/lib/oracleAttestation";
@@ -318,8 +310,8 @@ export function CreatorDashboard() {
               </div>
             )}
 
-            {/* Stats grid */}
-            <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+            {/* Stats grid. Below lg the volume card takes the full second row. */}
+            <div className="grid grid-cols-2 gap-4 lg:grid-cols-3 [&>:last-child]:col-span-2 lg:[&>:last-child]:col-span-1">
               <StatCard
                 label={t("creator.statActiveMarkets")}
                 value={stats.activeMarketsCount}
@@ -341,12 +333,6 @@ export function CreatorDashboard() {
                 }
                 subValue={t(ENGINE_VOLUME_SUBLABELS[engineDataStatus])}
                 icon={<BarChart3 className="h-5 w-5" />}
-              />
-              <StatCard
-                label={t("creator.statFeesEarned")}
-                value={formatBtc(stats.totalFeesEarnedSats)}
-                subValue={t("creator.statFeesEarnedSub")}
-                icon={<Coins className="h-5 w-5" />}
               />
             </div>
 
@@ -447,7 +433,7 @@ export function CreatorDashboard() {
                       <option value="">{t("oracleBackup.chooseOutcome")}</option>
                       {resolutionDialog.outcomes.map((outcome) => (
                         <option key={outcome} value={outcome}>
-                          {outcome}
+                          {outcomeDisplayName(outcome)}
                         </option>
                       ))}
                     </select>
@@ -517,7 +503,7 @@ export function CreatorDashboard() {
                       !resolutionDialog.outcomes.includes(selectedOutcome) ||
                       explanationTooLong
                     }
-                    className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-30"
+                    className="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-30"
                   >
                     {t(resolutionAction)}
                   </button>
@@ -546,7 +532,6 @@ function EmptyState({ isLoading, onCreate }: EmptyStateProps) {
       <h3 className="text-lg font-bold text-slate-900 dark:text-white">
         {isLoading ? t("creator.emptyLoading") : t("creator.emptyTitle")}
       </h3>
-      <p className="mt-2 text-slate-500 dark:text-slate-400">{t("creator.emptyDesc")}</p>
       <button
         onClick={onCreate}
         className="mt-6 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-6 py-3 font-bold text-white shadow-md transition-all hover:bg-blue-700 hover:shadow-lg"

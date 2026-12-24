@@ -40,6 +40,10 @@
       "types": "./dist/mintPaymentLimits.d.ts",
       "import": "./dist/mintPaymentLimits.js"
     },
+    "./nostrContactList": {
+      "types": "./dist/nostrContactList.d.ts",
+      "import": "./dist/nostrContactList.js"
+    },
     "./nostrProfile": {
       "types": "./dist/nostrProfile.d.ts",
       "import": "./dist/nostrProfile.js"
@@ -119,10 +123,6 @@
     "./marketCatalogueBatches": {
       "types": "./dist/marketCatalogueBatches.d.ts",
       "import": "./dist/marketCatalogueBatches.js"
-    },
-    "./bookmarks": {
-      "types": "./dist/bookmarks.d.ts",
-      "import": "./dist/bookmarks.js"
     },
     "./nip17PaymentRequest": {
       "types": "./dist/nip17PaymentRequest.d.ts",
@@ -511,6 +511,10 @@
     "./marketChat": {
       "types": "./dist/marketChat.d.ts",
       "import": "./dist/marketChat.js"
+    },
+    "./accountData": {
+      "types": "./dist/accountData.d.ts",
+      "import": "./dist/accountData.js"
     },
     "./tradingClient": {
       "types": "./dist/tradingClient.d.ts",

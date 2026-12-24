@@ -6,6 +6,57 @@ import {
   type MarketBaseAsset,
 } from './marketUnits.ts'
 
+export const MAX_MARKET_TAGS = 5
+export const MAX_MARKET_TAG_LENGTH = 32
+
+export const DEFAULT_MARKET_TAGS = [
+  { id: 'politics', aliases: ['政治'] },
+  { id: 'sports', aliases: ['スポーツ'] },
+  { id: 'crypto', aliases: ['暗号資産', '仮想通貨', 'クリプト'] },
+  { id: 'tech', aliases: ['テクノロジー', '技術'] },
+  { id: 'entertainment', aliases: ['エンタメ', 'エンターテインメント'] },
+  { id: 'science', aliases: ['科学'] },
+  { id: 'finance', aliases: ['金融', '経済', 'ファイナンス'] },
+] as const
+
+export function matchingDefaultMarketTags(text: string): string[] {
+  const prefix = text.trim() ? normalizeMarketTag(text) : ''
+  return DEFAULT_MARKET_TAGS.filter(
+    ({ id, aliases }) =>
+      id.startsWith(prefix) || aliases.some((alias) => alias.normalize('NFKC').startsWith(prefix)),
+  ).map(({ id }) => id)
+}
+
+export function normalizeMarketTag(value: string): string {
+  // Match invariant scalar casing, including non-contextual sigma and dotted capital I.
+  const trimmed = value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
+  const tag = Array.from(trimmed.normalize('NFKC'), (c) => (c === 'İ' ? c : c.toLowerCase()))
+    .join('')
+    .normalize('NFKC')
+    .replace(/\p{White_Space}+/gu, ' ')
+    .replace(/^ | $/g, '')
+  const points = Array.from(tag)
+  if (
+    !tag ||
+    points.length > MAX_MARKET_TAG_LENGTH ||
+    /[\p{Cc}\p{Cs}\uFDD0-\uFDEF]/u.test(tag) ||
+    points.some((c) => (c.codePointAt(0)! & 0xffff) >= 0xfffe)
+  )
+    throw new Error(
+      `Use at most ${MAX_MARKET_TAG_LENGTH} Unicode code points per tag. Empty tags, controls and noncharacters are invalid.`,
+    )
+  return tag
+}
+
+export function normalizeMarketTags(tags: readonly string[]): string[] {
+  if (!Array.isArray(tags) || !tags.every((tag) => typeof tag === 'string'))
+    throw new Error('Category tags must be strings.')
+  const distinct = [...new Set(tags.map(normalizeMarketTag))]
+  if (distinct.length > MAX_MARKET_TAGS)
+    throw new Error(`At most ${MAX_MARKET_TAGS} distinct market tags are supported.`)
+  return distinct
+}
+
 export const MAX_MARKET_CREATION_OUTCOMES = 8
 export const MAX_MARKET_OUTCOME_LABEL_CHARACTERS = 191
 export const MAX_MARKET_CREATION_MATURITY_EPOCH = 0xffff_ffff
@@ -175,6 +226,7 @@ export function normalizeMarketCreationInput(
         : undefined
     return { name: outcome.name.trim(), ...(color ? { color } : {}) }
   })
+  // Replays must preserve the signed tags, including pre-limit creations.
   const categoryTags = [...input.categoryTags]
   const metadata: MarketCreationMetadata = {
     title: input.title,
@@ -188,7 +240,7 @@ export function normalizeMarketCreationInput(
   return {
     metadata,
     outcomeLabels,
-    mintTags: marketCreationMintTags(input),
+    mintTags: marketCreationMintTags(metadata),
     maturityEpoch: input.maturityEpoch,
     collateralUnit: defaultCollateralUnit(baseAsset),
   }

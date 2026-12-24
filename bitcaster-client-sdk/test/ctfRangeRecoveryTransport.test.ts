@@ -32,6 +32,7 @@ import {
   createDurableCtfRangeOperation,
   createDurableCtfRangeRefundOperation,
   deriveDurableCtfRangeRefundOperationId,
+  prepareDurableCtfRangeRecoveredResult,
   deriveRootCtfOutcomeCollectionId,
   toDurableCtfRangeProofOperationInput,
   type DurableCtfRangeMintKeyset,
@@ -749,27 +750,28 @@ test('an all-UNSPENT operation with one manifest output signed elsewhere refunds
   }
 })
 
-test('a queried output signed under another keyset or amount never confirms', async () => {
+test('mint recovery sets aside an output that another operation signed', async () => {
   const operation = createRangeOperation()
   const binding = await createRangeBinding(operation)
   const outputs = buildDurableCtfRangeRecoveryQuery(operation, null).outputs
   const otherKeysetId = outputs[0]!.id === OFFER_KEYSET_ID ? RECEIVE_KEYSET_ID : OFFER_KEYSET_ID
   const otherAmount = outputs[0]!.amount.toString() === '1' ? '2' : '1'
-  // Entries 1 and 3 alone are a valid result (first test). Entry 0 was signed
-  // by another operation, so its stored signature names another keyset or amount.
-  const foreignRows: Array<[SerializedBlindedMessage, SerializedBlindedSignature]> = [
-    [outputs[0]!, signBlindedOutput({ ...outputs[0]!, id: otherKeysetId })],
-    [outputs[0]!, signBlindedOutput({ ...outputs[0]!, amount: otherAmount as never })],
-    [
-      { ...outputs[0]!, id: otherKeysetId },
-      signBlindedOutput({ ...outputs[0]!, id: otherKeysetId }),
-    ],
+  // Entries 1 and 3 alone are a valid result (first test). Another operation
+  // signed entry 0 under another keyset or amount (reused), or the stored
+  // signature does not match its output (it never confirms).
+  const otherKeyset = { ...outputs[0]!, id: otherKeysetId }
+  const otherAmountOutput = { ...outputs[0]!, amount: otherAmount as never }
+  const foreignRows: Array<[SerializedBlindedMessage, SerializedBlindedSignature, boolean]> = [
+    [outputs[0]!, signBlindedOutput(otherKeyset), false],
+    [outputs[0]!, signBlindedOutput(otherAmountOutput), false],
+    [otherKeyset, signBlindedOutput(otherKeyset), true],
+    [otherAmountOutput, signBlindedOutput(otherAmountOutput), true],
   ]
-  for (const [foreignOutput, foreignSignature] of foreignRows) {
+  for (const [foreignOutput, foreignSignature, reused] of foreignRows) {
     for (const [check, now, expected] of [
       [unspentStates, operation.expiry - 1, 'waiting'],
       [unspentStates, operation.expiry, 'refundable'],
-      [spentStates, operation.expiry, 'reconciling'],
+      [spentStates, operation.expiry, reused ? 'confirmed' : 'reconciling'],
     ] as const) {
       const adapter = new CtfRangeMintRecoveryAdapter(operation, {
         async restore() {
@@ -796,13 +798,22 @@ test('a queried output signed under another keyset or amount never confirms', as
         context.observation.restoredOutputs.map(({ B_ }) => B_),
         [outputs[1]!.B_, outputs[3]!.B_],
       )
-      assert.equal(context.observation.queryCompleted, false)
+      assert.equal(context.observation.queryCompleted, reused)
       const decision = await adapter.classifyUncertainRecovery({
         record: binding.record,
         selection: null,
         now,
       })
       assert.equal(decision.kind, expected)
+      // The client path stages the adapter observation.
+      const prepared = prepareDurableCtfRangeRecoveredResult({ ...binding, operation, ...context })
+      assert.equal(prepared.kind, expected === 'confirmed' ? 'confirmed' : 'reconciling')
+      if (prepared.kind === 'confirmed') {
+        assert.equal(
+          prepared.result.selection,
+          createCtfSelectionBitmap(operation.manifest.entries.length, [1, 3]),
+        )
+      }
     }
   }
 })

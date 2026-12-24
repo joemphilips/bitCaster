@@ -1,4 +1,5 @@
 import { useSyncExternalStore, useState } from "react";
+import { createPortal } from "react-dom";
 import { useLiveQuery } from "dexie-react-hooks";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
@@ -6,7 +7,7 @@ import {
   walletRecoveryEmptyIsTerminal,
   type WalletRecoveryStatus,
 } from "@bitcaster/client-sdk/walletRecoveryStatus";
-import { WalletSetupModal } from "@/components/shared/WalletSetupModal";
+import { LoginModal } from "@/components/login/LoginModal";
 import { useSettingsStore } from "@/stores/settings";
 import { unusedGeneratedSeed, useWalletStore } from "@/stores/wallet";
 import type { PortfolioHoldingsReads } from "@/types/portfolio";
@@ -49,31 +50,14 @@ export function WalletRestoreNotice({
 function RestoreNoticeRow() {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
   const mnemonic = useWalletStore.getState().mnemonic;
   const unused = useLiveQuery(() => unusedGeneratedSeed(mnemonic), [mnemonic]);
   if (!unused) return null;
-  if (open)
-    return (
-      <WalletSetupModal
-        isCreating={busy}
-        error={error}
-        onClose={() => setOpen(false)}
-        onImportSeed={async (words) => {
-          setBusy(true);
-          try {
-            const result = await useWalletStore.getState().recoverFromMnemonic(words);
-            if (result.valid) setOpen(false);
-            else setError(result.error);
-          } catch {
-            setError(t("wallet.setupFailed"));
-          } finally {
-            setBusy(false);
-          }
-        }}
-      />
-    );
+  if (open) {
+    // Keep Portfolio's space-y-6 margin off the full-screen dialog.
+    const close = () => setOpen(false);
+    return createPortal(<LoginModal replace onClose={close} onLoggedIn={close} />, document.body);
+  }
 
   return (
     <div

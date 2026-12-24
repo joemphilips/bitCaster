@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { normalizeBrowserProfileImage } from "../browserNostrProfileMedia";
+import { defaultPicturePng, normalizeBrowserProfileImage } from "../browserNostrProfileMedia";
 
 function pngChunk(name: string, data: Uint8Array): Uint8Array {
   const bytes = new Uint8Array(data.length + 12);
@@ -49,4 +49,10 @@ it("decodes a real image, strips source metadata, and bounds the output dimensio
   } finally {
     decoded.close();
   }
+});
+
+it("renders a square PNG from the key icon", async () => {
+  const file = await defaultPicturePng("ab".repeat(32));
+  const image = await normalizeBrowserProfileImage(file, new AbortController().signal);
+  expect([image.type, image.width, image.height]).toEqual(["image/png", 224, 224]);
 });

@@ -32,6 +32,16 @@ describe("ToastContainer", () => {
     expect(screen.queryByText("Could not save")).not.toBeInTheDocument();
   });
 
+  it.each(["warning", "error"] as const)("keeps the full %s above mobile navigation", (type) => {
+    const message = i18n.t(type === "warning" ? "userProfile.clock" : "auth.secretsChanged");
+    addToast({ id: "refusal", type, message });
+    render(<ToastContainer />);
+    act(() => void vi.advanceTimersByTime(10_000));
+    expect(screen.getByText(message).className).not.toContain("line-clamp");
+    const stack = screen.getByRole("status");
+    expect(stack).toHaveClass("bottom-[calc(4.5rem+env(safe-area-inset-bottom))]");
+  });
+
   it("names the close control in Japanese", async () => {
     await i18n.changeLanguage("ja");
     try {
@@ -47,7 +57,7 @@ describe("ToastContainer", () => {
 
   // A long market title must not push the toast over the page heading on mobile.
   it("shows at most two lines and keeps the whole text for assistive technology", () => {
-    const message = `Order filled: 1,000 shares on “${"Will the long market title wrap ".repeat(4)}?”`;
+    const message = `Order completed: 1,000 shares on “${"Will the long market title wrap ".repeat(4)}?”`;
     addToast({ id: "long", message, type: "success" });
     render(<ToastContainer />);
 

@@ -240,7 +240,7 @@ export function CreatedMarketRow({
                 event.stopPropagation();
                 onPublishOracleAttestation?.(market.id);
               }}
-              className="inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-emerald-600 px-3 text-sm font-semibold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300 dark:disabled:bg-slate-700"
+              className="inline-flex h-9 items-center justify-center gap-2 rounded-lg border border-slate-300 px-3 text-sm disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-600"
             >
               <CheckCircle2 className="h-4 w-4" />
               <span className="hidden sm:inline">

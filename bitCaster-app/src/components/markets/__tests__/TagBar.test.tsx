@@ -103,6 +103,20 @@ describe("TagBar", () => {
     expect(crypto.getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("keeps active filters removable at the catalogue query limit", () => {
+    const selectedTags = ["sports", ...Array.from({ length: 15 }, (_, i) => String(i))];
+    render(
+      <TagBar
+        categoryTags={categoryTags}
+        selectedTags={selectedTags}
+        filtersVisible={false}
+        activeFilterCount={0}
+      />,
+    );
+    expect(screen.getByText("Crypto").closest("button")).toBeDisabled();
+    expect(screen.getByText("Sports").closest("button")).toBeEnabled();
+  });
+
   it("hides the Clear-all chip when no tags are selected", () => {
     render(
       <TagBar

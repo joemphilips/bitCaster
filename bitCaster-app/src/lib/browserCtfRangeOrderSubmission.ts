@@ -1,4 +1,4 @@
-import { Mint as CashuMint, splitAmount, type Proof } from "@cashu/cashu-ts";
+import { Mint as CashuMint, type Proof } from "@cashu/cashu-ts";
 import type { SubmitOrderComment, SubmitOrderResponse } from "@bitcaster/client-sdk/engineClient";
 import {
   loadCtfRangeMintMetadata,
@@ -28,9 +28,13 @@ import {
   type PersistedCtfRangeOrderPreparationV2,
 } from "@bitcaster/client-sdk/ctfRangeOrderProtocol";
 import {
+  ParticipationScoreConsentChangedError,
   CURRENT_SETTLEMENT_CAPABILITY_TARIFF_RULE_ID,
+  bindParticipationScoreTopUp,
   calculateSettlementCapabilityTariff,
+  planParticipationScoreTopUp,
 } from "@bitcaster/client-sdk/participationScore";
+import { computeInputFeeSubunitsFromPpk } from "@bitcaster/client-sdk/proofSelection";
 import { encodeCtfRangeOrderFeeConsentArtifact } from "@bitcaster/client-sdk/ctfRangeOrderJournal";
 import type { DurableCtfRangeAsset } from "@bitcaster/client-sdk/durableCtfRangeOperation";
 import { createEncryptedWalletBackupV2AssetIdentity } from "@bitcaster/client-sdk/encryptedWalletBackupV2ProofSet";
@@ -87,9 +91,15 @@ import {
 import { RECOVERY_INDEX_READ_MINT_REFUSAL_CODES } from "@bitcaster/client-sdk/recoveryIndexSync";
 import { readBrowserRecoveryIndexAfterMintRefusal } from "./browserRecoveryIndex";
 import i18n from "@/i18n";
-import { ensureParticipationScoreForNextMatch } from "./participationScorePayment";
+import { WalletOperationTooLargeError } from "@bitcaster/client-sdk/walletOperationSize";
+import { NO_NOSTR_SIGNER_ERROR } from "./nostrSignerError";
 import {
-  readBrowserParticipationScorePayableScore,
+  TradingFeePaymentError,
+  ensureParticipationScoreForNextMatch,
+  readReconciledParticipationScore,
+} from "./participationScorePayment";
+import {
+  BrowserParticipationScoreConsolidationRequiredError,
   type BrowserParticipationScoreRecoveryStatus,
 } from "./browserParticipationScoreDelivery";
 import {
@@ -155,6 +165,7 @@ export interface BrowserCtfRangeOrderSubmission extends BrowserCtfRangeOrderSubm
   readonly mnemonic: string;
   readonly orderComment?: SubmitOrderComment;
   readonly consentedFeeFacts: CtfRangeOrderFeeFacts;
+  readonly reviewedPurchaseScore?: number;
   readonly onScoreTopUpRequired?: (input: {
     readonly requiredSats: number;
     readonly balanceSats: number | null;
@@ -190,28 +201,57 @@ export async function previewBrowserCtfRangeOrderFees(input: {
       const plan = await loadBrowserRangeConsolidationPlan(
         preparation,
         scopeId,
+        maxOutputs,
         selection.offeredCandidates,
       );
       if (plan.kind !== "ready") throw rangeSourcePlanError(plan.kind);
-      return browserBoundedFeeFacts(preparation, plan, maxOutputs);
+      return browserBoundedFeeFacts(preparation, plan);
     }
     default:
       return assertNever(selection);
   }
 }
 
-/** Display-only facts for the Participation Score purchase that an order can cause. */
+/**
+ * The most that a Buy can cost in fees while the wallet cannot fund it. A later
+ * deposit decides the source proofs. The submission needs the exact fees of
+ * those proofs, so these facts are not a consent.
+ */
+export async function estimateBrowserCtfRangeOrderFees(input: {
+  readonly market: MarketDetail;
+  readonly ticket: TradeTicket;
+  readonly mintUrl: string;
+}): Promise<BrowserCtfRangeOrderFeePreview> {
+  const { preparation } = await loadBrowserRangePreparation({
+    ...input,
+    clientOrderId: crypto.randomUUID(),
+  });
+  const sourceFee = computeInputFeeSubunitsFromPpk(
+    preparation.maxInputs * preparation.offerKeyset.inputFeePpk,
+  );
+  return browserBoundedFeeFacts(preparation, {
+    sourceFee: String(sourceFee),
+    consolidationFee: "0",
+  });
+}
+
+/** Preview facts for the Participation Score purchase that an order can cause. */
 export interface BrowserCtfRangeOrderScorePreview {
   /** Score that the order's capability admission charges under the current tariff rule. */
   readonly requiredScore: number;
-  /** Whole Score that the wallet can pay after the order sets its own sats aside. */
-  readonly availableScore: number;
+}
+
+function previewOrderTariff(preparation: PersistedCtfRangeOrderPreparation): number {
+  if (preparation.version !== 2) throw new Error("new browser preparation must be version 2");
+  return calculateSettlementCapabilityTariff(
+    CURRENT_SETTLEMENT_CAPABILITY_TARIFF_RULE_ID,
+    previewCtfRangeSettlementCapabilityWorkFacts(preparation),
+  );
 }
 
 /**
  * Preview the Score facts for a new order, without reserving funds or
- * counters. The submission computes the tariff again from its real artifact
- * and reads the spare Score again after it reserves the order's funds.
+ * counters. The submission computes the tariff again from its real artifact.
  */
 export async function previewBrowserCtfRangeOrderScore(input: {
   readonly market: MarketDetail;
@@ -222,20 +262,7 @@ export async function previewBrowserCtfRangeOrderScore(input: {
     ...input,
     clientOrderId: crypto.randomUUID(),
   });
-  if (preparation.version !== 2) throw new Error("new browser preparation must be version 2");
-  const requiredScore = calculateSettlementCapabilityTariff(
-    CURRENT_SETTLEMENT_CAPABILITY_TARIFF_RULE_ID,
-    previewCtfRangeSettlementCapabilityWorkFacts(preparation),
-  );
-  // A Buy offers ordinary sats, so its authorization stays out of the Score
-  // purchase. A Sell offers shares. Its small preparation fees are not set
-  // aside here.
-  const reservedScore =
-    preparation.side === "Buy"
-      ? Math.ceil(Number(planPersistedCtfRangeOrderAuthorization(preparation).inputAmount) / 1_000)
-      : 0;
-  const payableScore = await readBrowserParticipationScorePayableScore(input.mintUrl);
-  return { requiredScore, availableScore: Math.max(0, payableScore - reservedScore) };
+  return { requiredScore: previewOrderTariff(preparation) };
 }
 
 export async function submitBrowserCtfRangeOrder(
@@ -255,6 +282,20 @@ export async function submitBrowserCtfRangeOrder(
     consolidateProofs: true,
   });
   const retained = await readCtfRangePreparationForIntent(preparationIntent.intent);
+  // Check the reviewed shortfall before reserving counters or starting a source operation.
+  // The capability hook checks again with the actual tariff and remaining proofs.
+  let reviewed: Awaited<ReturnType<typeof loadBrowserRangePreparation>> | undefined;
+  if (input.reviewedPurchaseScore !== undefined) {
+    reviewed = await loadBrowserRangePreparation(input, request);
+    const requiredScore = previewOrderTariff(reviewed.preparation);
+    const score = await readReconciledParticipationScore(input.mintUrl).catch(
+      throwScorePreflightError,
+    );
+    bindParticipationScoreTopUp(
+      planParticipationScoreTopUp(score, requiredScore),
+      input.reviewedPurchaseScore,
+    );
+  }
   let engine: ReturnType<typeof createAuthenticatedBrowserEngineClient>;
   let preparation: PersistedCtfRangeOrderPreparation;
   let initialMaxOutputs: number | undefined;
@@ -264,7 +305,7 @@ export async function submitBrowserCtfRangeOrder(
     reconstructCtfRangePreparation(preparation, seed);
     engine = createAuthenticatedBrowserEngineClient();
   } else {
-    const loaded = await loadBrowserRangePreparation(input, request);
+    const loaded = reviewed ?? (await loadBrowserRangePreparation(input, request));
     engine = loaded.engine;
     const basePreparation = loaded.preparation;
     if (basePreparation.version !== 2) throw new Error("new browser preparation must be version 2");
@@ -297,6 +338,7 @@ export async function submitBrowserCtfRangeOrder(
     input.mnemonic,
     isLoopbackMint(input.mintUrl),
     input.onScoreTopUpRequired,
+    input.reviewedPurchaseScore,
   );
   beginBrowserCtfRangeOrderAttempt({
     scopeId,
@@ -480,7 +522,8 @@ async function recoverRangeSourcePlan(
 ): Promise<ReadyRangeSourcePlan> {
   const recovery = await classifyBrowserFundedPlan({
     asset: rangeSourceAsset(input.preparation),
-    loadPlan: () => loadBrowserRangeConsolidationPlan(input.preparation, input.scopeId),
+    loadPlan: () =>
+      loadBrowserRangeConsolidationPlan(input.preparation, input.scopeId, input.maxOutputs),
     isCurrentProfile: () => activeBrowserWalletScopeId() === input.scopeId,
   });
   switch (recovery.kind) {
@@ -513,13 +556,19 @@ function readyRangeSourcePlan(
   throw rangeSourcePlanError(plan.kind);
 }
 
-function rangeSourcePlanError(kind: "insufficient" | "not-reducible" | "round-limit") {
+type RangeSourcePlanRefusal = Exclude<
+  Awaited<ReturnType<typeof loadBrowserRangeConsolidationPlan>>["kind"],
+  "ready"
+>;
+
+function rangeSourcePlanError(kind: RangeSourcePlanRefusal) {
   switch (kind) {
     case "insufficient":
       // Consolidation and funded recovery read only the offered asset.
       return insufficientSourceError("offered");
     case "not-reducible":
     case "round-limit":
+    case "output-limit":
       return new BrowserCtfRangeOrderError(
         "source-preparation-failed",
         consolidationPlanMessage(kind),
@@ -566,7 +615,7 @@ async function executeConsolidationRounds(
     });
     committedFeeSubunits = (BigInt(committedFeeSubunits) + BigInt(plannedRound.fee)).toString();
     current = readyRangeSourcePlan(
-      await loadBrowserRangeConsolidationPlan(input.preparation, input.scopeId),
+      await loadBrowserRangeConsolidationPlan(input.preparation, input.scopeId, input.maxOutputs),
     );
     round += 1;
   }
@@ -595,7 +644,6 @@ async function executeConsolidationRounds(
 function assertApprovedConsolidationFee(
   input: {
     readonly preparation: PersistedCtfRangeOrderPreparation;
-    readonly maxOutputs: number;
     readonly consentedFeeFacts: CtfRangeOrderFeeFacts;
   },
   committedFeeSubunits: string,
@@ -604,7 +652,7 @@ function assertApprovedConsolidationFee(
   assertApprovedFeeFacts(
     input,
     committedFeeSubunits,
-    browserBoundedFeeFacts(input.preparation, plan, input.maxOutputs),
+    browserBoundedFeeFacts(input.preparation, plan),
   );
 }
 
@@ -657,35 +705,17 @@ function browserFeeFacts(
   });
 }
 
+/** Both fees come from the one SDK plan, which already holds the mint limits. */
 function browserBoundedFeeFacts(
   preparation: PersistedCtfRangeOrderPreparation,
-  plan: ReadyRangeSourcePlan,
-  maxOutputs: number,
+  plan: Pick<ReadyRangeSourcePlan, "sourceFee" | "consolidationFee">,
 ): CtfRangeOrderFeeFacts {
-  if (plan.consolidationRounds.some((round) => round.outputs.length > maxOutputs)) {
-    throw new BrowserCtfRangeOrderError(
-      "source-preparation-failed",
-      "The selected consolidation exceeds the mint output limit.",
-    );
-  }
   const authorization = planPersistedCtfRangeOrderAuthorization(preparation);
-  const selectedTotal = plan.selectedInputs.reduce((total, amount) => total + BigInt(amount), 0n);
-  const sourceFee = BigInt(requireFeeAmount(plan.sourceFee, "source preparation fee"));
-  const changeAmount = selectedTotal - BigInt(authorization.inputAmount) - sourceFee;
-  if (changeAmount < 0n) throw new Error("bounded source selection is underfunded");
-  const changeOutputCount =
-    changeAmount === 0n ? 0 : splitAmount(changeAmount, { ...preparation.offerKeyset.keys }).length;
-  if (authorization.authorizationAmounts.length + changeOutputCount > maxOutputs) {
-    throw new BrowserCtfRangeOrderError(
-      "source-preparation-failed",
-      "The selected source exceeds the mint output limit.",
-    );
-  }
   const sourceMode: CtfRangeSourceMode =
     preparation.side === "Buy" ? "wallet-send" : "conditional-keyset-swap";
   return {
     settlementInputFeeSubunits: authorization.participantFeeAllocationUpperBound,
-    sourcePreparationFeeSubunits: sourceFee.toString(),
+    sourcePreparationFeeSubunits: requireFeeAmount(plan.sourceFee, "source preparation fee"),
     consolidationFeeSubunits: requireFeeAmount(plan.consolidationFee, "consolidation fee"),
     settlementAsset: { kind: "regular", unit: "msat" },
     sourcePreparationAsset: browserPreparationAsset(preparation),
@@ -904,6 +934,7 @@ function loadCachedAdmissionPolicy(
 async function loadBrowserRangeConsolidationPlan(
   preparation: PersistedCtfRangeOrderPreparation,
   scopeId: string,
+  maxOutputs: number,
   candidates?: readonly Proof[],
 ) {
   const proofs =
@@ -919,6 +950,7 @@ async function loadBrowserRangeConsolidationPlan(
     preparation,
     inventory,
     maxRounds: BROWSER_CONSOLIDATION_ROUNDS_MAX,
+    maxOutputs,
   });
 }
 
@@ -1065,7 +1097,7 @@ function assertNever(value: never): never {
   throw new Error(`Unsupported browser range source variant: ${String(value)}`);
 }
 
-function consolidationPlanMessage(kind: "insufficient" | "not-reducible" | "round-limit"): string {
+function consolidationPlanMessage(kind: RangeSourcePlanRefusal): string {
   switch (kind) {
     case "insufficient":
       return "The wallet does not have enough exact funds for this order.";
@@ -1073,6 +1105,8 @@ function consolidationPlanMessage(kind: "insufficient" | "not-reducible" | "roun
       return "The wallet proofs cannot be reduced under the mint input limit.";
     case "round-limit":
       return "The wallet proof consolidation exceeded its safe round limit.";
+    case "output-limit":
+      return "The selected source exceeds the mint output limit.";
   }
 }
 
@@ -1296,11 +1330,25 @@ function orderFailureCode(code: BrowserCtfRangeOrderErrorCode): boolean {
   return ORDER_FAILURE_CODES.has(code);
 }
 
+function throwScorePreflightError(error: unknown): never {
+  if (error instanceof ParticipationScoreConsentChangedError) throw error;
+  if (error instanceof TradingFeePaymentError) throw error;
+  if (error instanceof Error && error.message.includes(NO_NOSTR_SIGNER_ERROR)) throw error;
+  if (
+    error instanceof BrowserParticipationScoreConsolidationRequiredError ||
+    error instanceof WalletOperationTooLargeError
+  )
+    throw new Error(i18n.t("deposit.tooManyProofsFixed"), { cause: error });
+  // Delivery and SDK validation errors can contain private diagnostic text.
+  throw new TradingFeePaymentError("feePaymentUnknown", { cause: error });
+}
+
 function createBrowserCtfRangeCoordinator(
   engine: ReturnType<typeof createAuthenticatedBrowserEngineClient>,
   mnemonic: string,
   allowInsecureLoopbackHttp: boolean,
   onScoreTopUpRequired?: BrowserCtfRangeOrderSubmission["onScoreTopUpRequired"],
+  reviewedPurchaseScore?: number,
 ): BrowserCtfRangeOrderCoordinator {
   return new BrowserCtfRangeOrderCoordinator({
     wallet: (mintUrl) => getWalletForMnemonicUnit(mintUrl, "msat", mnemonic),
@@ -1337,7 +1385,8 @@ function createBrowserCtfRangeCoordinator(
         const score = await ensureParticipationScoreForNextMatch({
           mintUrl,
           requiredScore,
-        });
+          reviewedPurchaseScore,
+        }).catch(throwScorePreflightError);
         switch (score.kind) {
           case "disabled":
           case "sufficient":
@@ -1346,7 +1395,7 @@ function createBrowserCtfRangeCoordinator(
           case "needs-regular-top-up":
             break;
           default:
-            throw new Error("Participation Score preflight result is invalid");
+            throw new TradingFeePaymentError("feePaymentUnknown");
         }
         if (onScoreTopUpRequired === undefined) {
           throw new BrowserCtfRangeScoreTopUpRequiredError({

@@ -3,6 +3,8 @@ import { docsLoader } from '@astrojs/starlight/loaders'
 import { docsSchema } from '@astrojs/starlight/schema'
 
 export const collections = {
+  // Use Starlight's built-in translations for both languages.
+  i18n: defineCollection({ loader: async () => ({ en: {}, ja: {} }) }),
   docs: defineCollection({
     loader: docsLoader(),
     schema: docsSchema({

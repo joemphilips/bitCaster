@@ -106,7 +106,10 @@ export function verifyNostrAuthorEvent(
 }
 
 /** A positive result means that a replaces b under NIP-01 ordering. */
-export function compareNostrProfileEvents(a: Event, b: Event): number {
+export function compareNostrProfileEvents(
+  a: Pick<Event, 'created_at' | 'id'>,
+  b: Pick<Event, 'created_at' | 'id'>,
+): number {
   if (a.created_at !== b.created_at) return a.created_at > b.created_at ? 1 : -1
   if (a.id === b.id) return 0
   return a.id < b.id ? 1 : -1
@@ -231,7 +234,7 @@ async function queryProfileEvents(
  * or with the `write` marker names a write relay. Only a wss URL that obeys the
  * relay URL rules counts, so a published list cannot open a loopback socket.
  */
-function writeRelayUrls(relayList: Event): string[] {
+export function writeRelayUrls(relayList: Event): string[] {
   const urls: string[] = []
   for (const [name, value, marker] of relayList.tags) {
     if (name !== 'r' || value === undefined) continue
@@ -353,7 +356,7 @@ export async function readNostrAuthorRelays(
 }
 
 /** Read each relay in parallel and count the reads that completed and failed. */
-async function countAuthorRelayReads(
+export async function countAuthorRelayReads(
   relays: readonly string[],
   read: (url: string, receive: (value: Event) => void) => Promise<void>,
   accept: (value: unknown) => void,

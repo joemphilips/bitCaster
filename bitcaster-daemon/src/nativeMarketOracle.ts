@@ -4,6 +4,7 @@ import {
   assertOracleBackupLifecycleCapacity,
   deriveDlcConditionId,
   normalizeMarketCreationInput,
+  normalizeMarketTags,
   normalizeOracleAnnouncementTags,
   normalizeLegacyOracleAnnouncementTags,
   type MarketCreationInput,
@@ -51,21 +52,33 @@ export async function prepareNativeMarketOracle(
 ) {
   const saved = await deps.store.readCreation(input.creationId)
   if (saved !== null) assertNativeOracleCreator(saved.creatorPublicKeyHex, deps.oracleSecretKeyHex)
-  const market =
+  const retained =
     saved === null
+      ? null
+      : (JSON.parse(saved.canonicalInput) as {
+          market: MarketCreationInput
+          oracleAnnouncementTagsVersion?: unknown
+        })
+  // Exact replay bypasses new tag rules. A caller can also retry with the
+  // original, unnormalized input. reserveCreation still checks all fields.
+  const market =
+    retained === null
       ? assertNewNativeMarketCreationInput(input)
-      : normalizeMarketCreationInput(input.market)
+      : normalizeMarketCreationInput({
+          ...input.market,
+          categoryTags:
+            JSON.stringify(input.market.categoryTags) ===
+            JSON.stringify(retained.market.categoryTags)
+              ? input.market.categoryTags
+              : normalizeMarketTags(input.market.categoryTags),
+        })
   assertMarketCreationMetadataSize(market.metadata)
   if (saved?.announcement == null) {
     deps.helper.assertAvailable()
   }
   // Reservations survive a crash before signing. An explicit format marker keeps
   // new raw descriptions stable; only rows written without it use legacy formatting.
-  const savedTagsVersion: unknown =
-    saved === null
-      ? 2
-      : (JSON.parse(saved.canonicalInput) as { oracleAnnouncementTagsVersion?: unknown })
-          .oracleAnnouncementTagsVersion
+  const savedTagsVersion = retained === null ? 2 : retained.oracleAnnouncementTagsVersion
   if (savedTagsVersion !== undefined && savedTagsVersion !== 2)
     throw new Error('Native oracle announcement tag format is invalid.')
   const exactDescription = savedTagsVersion === 2

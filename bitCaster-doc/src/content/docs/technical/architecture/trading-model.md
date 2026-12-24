@@ -99,8 +99,10 @@ a selected price limit. Send `marketId`, `side`, and `tokenSide`. Omit `price` f
 Send an integer `price` for Custom. Explicit `null` is invalid.
 Auto uses `floor(D * 20 / 100)` ticks and clamps the limit to `1..D-1`.
 The result includes all eligible makers, not only the bot.
-This API remains available to clients. The browser form does not display a
-maximum-capacity number. It checks the entered quantity and explains refusals.
+The browser form does not display a maximum-capacity number.
+After `insufficient_liquidity`, the app and CLI can suggest more shares only
+if a larger whole-share order can fill. Both previews must
+use the same route, side, identity, limit, denominator and `previewRevision`.
 The capacity result excludes wallet balance and fees. It does not reserve
 liquidity.
 
@@ -138,22 +140,23 @@ the accepted trade will deliver. Use the registered payout denomination. This
 value is not net profit. Redemption fees can apply. Sell shows expected proceeds
 and no winning payout for sold shares.
 
-One fee summary has a collapsed, accessible breakdown. It groups fees only when
-the asset and unit match. Distinct conditional collections stay separate.
-A cancelled or failed attempt keeps its reviewed preparation fees in a separate labelled
+The trade preview has one **Fees** summary. Its breakdown is collapsed by default.
+Each **Mint fee** row sums the settlement input, source preparation and
+consolidation fees for one asset. The app keeps sats and each collection of
+conditional shares separate.
+A cancelled or failed attempt keeps its reviewed mint fees in a separate labelled
 breakdown. These amounts do not show which fees were paid. A new draft does
 not reuse them as current consent. Dismissal, a new attempt, or an identity
 change clears this display. After reload, the durable recovery notice states
-that preparation and refund fees can apply even when no trade completes.
+that mint fees can apply even when no trade completes.
 Zero, pending, unavailable, and changed-fee states remain explicit.
 Current fee consent is required before confirmation.
 
-The UI displays amounts in sats: 100 msat is 0.1 sats. Buy cash totals add the quote and
-only fees paid in regular collateral. Sell totals
-show gross collateral proceeds and net proceeds after the settlement-input fee
-and preparation costs paid in regular cash.
-Show conditional-token preparation and consolidation fees separately. Do not
-add fees in different assets. Unused fee headroom is not a paid fee. If fee
+The UI displays amounts in sats: 100 msat is 0.1 sats. The sats subtotal includes
+mint fees in sats and any **First-trade fee** for a Participation Score purchase
+at confirmation. Buy adds this subtotal to the quote. Sell shows gross proceeds
+and subtracts this subtotal to get net proceeds.
+Unused fee headroom is not a paid fee. If fee
 amounts, assets, or preparation mode change, obtain fresh consent before the
 next new wallet step. A Sell can use held conditional tokens and regular cash
 to prepare the full offered quantity. The cash pays the preparation fee.
@@ -244,11 +247,16 @@ Retries use the same delivery identity. Credit can be delayed after the mint
 receives the payment. If the bounded wait ends, the payment remains available
 for recovery. A pending delivery does not prove that the payment failed.
 
-When at least 200 sats remain spendable after the order's own funds, a Score
-top-up buys 20 sats of Score, or the full shortfall if it is larger. Later
-trades use the remaining Score, so they often need no top-up. Otherwise, and
-while another order of the same client is prepared, the top-up buys only the
-shortfall, so a small wallet keeps its funds for trades.
+For an order with tariff `T` and Score balance `B`, buy nothing if Score is
+disabled or `B >= T`. Otherwise buy `max(T - B, 20 - B)` Score. One purchase
+fills the balance to 20 Score, enough for about 10 orders at 2 Score each.
+If the wallet cannot pay the purchase, the app asks for a top-up.
+
+The app limits the purchase to the confirmed first-trade fee. If the preview
+cannot read Score, this limit is zero. If the shortfall `T - B` exceeds the
+limit, the app requests confirmation again before payment.
+Without a reviewed amount, the app buys only the shortfall.
+A delivery that has started keeps its ID and amount.
 Score is non-refundable and cannot be withdrawn.
 
 A market chat send needs a Score balance at or above the chat minimum. It
@@ -297,6 +305,7 @@ The first delay is one second. Later delays are two seconds. Each request has
 at most 30 seconds. It also ends no later than the wait deadline and the
 original authorization expiry. A shorter caller timeout stays in effect. A new
 attempt starts only while time remains before both limits.
+For a signed plain comment, retries also stop at `comment.createdAt + 55` seconds if that deadline comes first.
 
 The GUI shows progress and lets you stop waiting. The CLI shows progress on
 stderr. Press Ctrl-C to stop waiting. Stopping does not release reserved funds

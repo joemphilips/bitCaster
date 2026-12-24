@@ -21,7 +21,7 @@ import type {
   ConditionOracleResolutionContext,
   ConditionOracleEvidenceSummary,
 } from "@bitcaster/client-sdk/conditionOracleEvidence";
-import { amountToNumber } from "@bitcaster/client-sdk/proofSelection";
+import { sumProofs } from "@bitcaster/client-sdk/proofSelection";
 import type { BrowserCtfRedeemLeg } from "./browserCtfRedeemSelection";
 import { readBrowserCanonicalCtfRedeemLegs } from "./browserCtfRedeemSelection";
 import {
@@ -487,10 +487,7 @@ async function noteRecoveryOutcome(input: {
   readonly outcome: BrowserCanonicalCtfRedeemRecoveryResult;
 }): Promise<void> {
   if (input.outcome.kind !== "redeemed" || input.context.onCommittedLeg === undefined) return;
-  const payoutAmount = input.outcome.proofs.reduce(
-    (sum, proof) => sum + amountToNumber(proof.amount),
-    0,
-  );
+  const payoutAmount = sumProofs(input.outcome.proofs);
   try {
     await input.context.onCommittedLeg({ keysetId: input.keysetId, payoutAmount });
   } catch {
@@ -507,10 +504,7 @@ async function mergeLegOutcome(input: {
 }): Promise<boolean> {
   switch (input.outcome.kind) {
     case "redeemed":
-      input.totals.committedPayoutAmount += input.outcome.proofs.reduce(
-        (sum, proof) => sum + amountToNumber(proof.amount),
-        0,
-      );
+      input.totals.committedPayoutAmount += sumProofs(input.outcome.proofs);
       input.totals.committedLegs += 1;
       return input.stopOnCommittedPayout;
     case "already-completed":

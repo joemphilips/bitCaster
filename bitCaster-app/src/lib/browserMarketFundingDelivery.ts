@@ -8,6 +8,7 @@ import {
   type MarketFundingDeliveryInput,
   type MarketFundingDeliveryProgress,
   type MarketFundingDeliveryResult,
+  type MarketFundingRefreshAttempt,
 } from "@bitcaster/client-sdk/marketFundingDelivery";
 import { deriveDurableRecipientTokenAllowance } from "@bitcaster/client-sdk/durableRecipientDelivery";
 import {
@@ -15,10 +16,7 @@ import {
   type EncryptedWalletBackupV2AssetIdentity,
 } from "@bitcaster/client-sdk";
 import type { DurableWalletProofDerivationLocator } from "@bitcaster/client-sdk/durableWalletProofDerivationLocator";
-import {
-  amountToNumber,
-  computeInputFeeSubunitsFromPpk,
-} from "@bitcaster/client-sdk/proofSelection";
+import { computeInputFeeSubunitsFromPpk, sumProofs } from "@bitcaster/client-sdk/proofSelection";
 import type { DurableOutgoingCashuTransfer } from "@bitcaster/client-sdk/durableOutgoingCashuTransfer";
 import {
   acknowledgeBrowserDurableOutgoingCashuRecipient,
@@ -40,11 +38,17 @@ import {
   readBrowserMarketFundingHead,
   type StoredProof,
 } from "@/stores/proof-db";
-import { getDurableCashuDeliveryStatus, submitDurableCashuDelivery } from "@/lib/markets";
+import {
+  fetchEngineCatalogueEntry,
+  getDurableCashuDeliveryStatus,
+  submitDurableCashuDelivery,
+} from "@/lib/markets";
 
 export type { MarketFundingDeliveryProgress };
 export type BrowserMarketFundingDeliveryResult = MarketFundingDeliveryResult;
-export type BrowserMarketFundingDeliveryAttempt = MarketFundingDeliveryAttempt;
+export type BrowserMarketFundingDeliveryAttempt =
+  | MarketFundingDeliveryAttempt
+  | MarketFundingRefreshAttempt;
 
 export type BrowserMarketFundingDeliveryInput = Omit<
   MarketFundingDeliveryInput,
@@ -105,7 +109,7 @@ export async function readBrowserMarketFundingHeadId(
   return head.transferId;
 }
 
-/** Prepare or resume one durable outgoing transfer, then submit its stored token. */
+/** Prepare or resume a payment, or check its status without submitting the token. */
 export async function executeBrowserMarketFundingDelivery(
   input: BrowserMarketFundingDeliveryInput,
 ): Promise<BrowserMarketFundingDeliveryResult> {
@@ -118,6 +122,7 @@ export async function executeBrowserMarketFundingDelivery(
     funding: input,
     attempt: input.attempt,
     ports: {
+      readMarket: fetchEngineCatalogueEntry,
       readTransfer: (transferId) =>
         readBrowserDurableOutgoingCashuTransfer({ transferId, context }),
       findSuccessor: async ({ productBindingSha256, predecessorTransferId }) => {
@@ -309,10 +314,6 @@ async function readMarketFundingCandidates(input: {
     unit: input.unit,
     scopeId: input.scopeId,
   });
-}
-
-function sumProofs(proofs: readonly StoredProof[]): number {
-  return proofs.reduce((sum, proof) => sum + amountToNumber(proof.amount), 0);
 }
 
 /**

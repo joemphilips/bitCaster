@@ -1,8 +1,15 @@
-import { Component, useMemo, useState, type ReactNode } from "react";
+import {
+  Component,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useParams } from "react-router";
 import { nip19 } from "nostr-tools";
-import { BadgeCheck, Globe, MessageCircle } from "lucide-react";
+import { BadgeCheck, Globe, MessageCircle, UserCheck, UserPlus } from "lucide-react";
 import {
   parseNostrPublicKey,
   type NostrFollowCount,
@@ -14,6 +21,7 @@ import { CopyNpubButton } from "@/components/shared/CopyNpubButton";
 import { usePublicCommentProfiles } from "@/lib/usePublicCommentProfiles";
 import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
 import { useAbortableLoad, type Loadable } from "@/hooks/useAbortableLoad";
+import { useConnectedSignerPubkey } from "@/hooks/useConnectedSignerPubkey";
 import { assertNever } from "@/lib/enumDiscipline";
 import { getMarketThumbnail, getMarkets } from "@/lib/markets";
 import { MARKET_RESOLUTION_LABEL_KEYS, marketResolutionState } from "@/lib/marketResolution";
@@ -23,10 +31,17 @@ import {
   loadProfilePage,
   profilePageRelayUrls,
 } from "@/lib/nostrProfilePage";
+import { useFollowStore } from "@/stores/follows";
 import { useSettingsStore } from "@/stores/settings";
 import type { Market } from "@/types/market";
 
-const CREATED_MARKETS_PAGE_SIZE = 20;
+import type { NostrProfileEditorPatch } from "@bitcaster/client-sdk/nostrProfile";
+import { ownProfileImageUrl, useOwnAvatarLoading } from "@/lib/ownProfileImageUrl";
+import { getNostrSignerRevision, subscribeToNostrSignerRevision } from "@/lib/nostrSignerRevision";
+import { NostrProfilePanel } from "@/components/settings/NostrProfilePanel";
+import { refreshNostrProfile } from "@/lib/identityOps";
+
+const PROFILE_MARKETS_PAGE_SIZE = 20;
 
 function formatShortNpub(npub: string): string {
   return npub.length <= 24 ? npub : `${npub.slice(0, 12)}...${npub.slice(-8)}`;
@@ -85,26 +100,52 @@ function NostrProfileView({ pubkey }: { pubkey: string }) {
   const relayConfigs = useSettingsStore((s) => s.relays);
   const indexerEnabled = useSettingsStore((s) => s.profileIndexerEnabled);
   const relays = useMemo(() => profilePageRelayUrls(relayConfigs), [relayConfigs]);
-  const relayKey = `${pubkey} ${relays.join(" ")}`;
+  const ownProfile = useSettingsStore((s) =>
+    s.nostrProfile?.pubkey === pubkey ? s.nostrProfile : null,
+  );
+  const relayKey = JSON.stringify([pubkey, relays, ownProfile]);
   const page = useAbortableLoad(relayKey, (signal) => loadProfilePage(pubkey, relays, signal));
   const indexer = useAbortableLoad(`${pubkey} ${indexerEnabled}`, (signal) =>
     loadProfileIndexerStats(pubkey, indexerEnabled, signal),
   );
-  const markets = useAbortableLoad(pubkey, async () => {
-    const page = await getMarkets({
-      creatorPubkey: pubkey,
-      state: "All",
-      sort: "new",
-      pageSize: CREATED_MARKETS_PAGE_SIZE,
-    });
-    return page.markets;
-  });
   return (
     <>
       <ProfileHeader pubkey={pubkey} page={page} indexer={indexer} />
-      <CreatedMarkets markets={markets} />
+      <ProfileMarkets pubkey={pubkey} role="oracle" />
+      <ProfileMarkets pubkey={pubkey} role="creator" />
       <RecentNotes page={page} />
     </>
+  );
+}
+
+async function loadBrowserNostrProfileEdit(signal: AbortSignal) {
+  const adapter = await import("@/lib/browserNostrProfile");
+  return adapter.loadBrowserNostrProfileEdit(signal);
+}
+async function saveBrowserNostrProfileEdit(patch: NostrProfileEditorPatch, signal: AbortSignal) {
+  const adapter = await import("@/lib/browserNostrProfile");
+  return adapter.saveBrowserNostrProfileEdit(patch, signal);
+}
+
+function OwnProfile() {
+  const signerRevision = useSyncExternalStore(
+    subscribeToNostrSignerRevision,
+    getNostrSignerRevision,
+  );
+  const profile = useSettingsStore((s) => s.nostrProfile);
+  const status = useSettingsStore((s) => s.nostrProfileFetchStatus);
+  return (
+    <div className="mt-4">
+      <NostrProfilePanel
+        key={signerRevision}
+        profile={profile}
+        status={status}
+        retry={refreshNostrProfile}
+        retrying={status === "fetching"}
+        load={loadBrowserNostrProfileEdit}
+        save={saveBrowserNostrProfileEdit}
+      />
+    </div>
   );
 }
 
@@ -118,19 +159,27 @@ function ProfileHeader({
   indexer: Loadable<NostrProfileIndexerStats | null>;
 }) {
   const { t } = useTranslation();
+  const own = useConnectedSignerPubkey() === pubkey;
   const npub = nip19.npubEncode(pubkey);
   const profile =
     page.status === "ready" && page.value.metadata.status === "found"
       ? page.value.metadata.metadata
       : null;
   // Single-line names have no invisible characters, so an empty name falls back to the key.
-  const picture = usePublicCommentProfiles([pubkey]).get(pubkey)?.avatar;
+  const pictureProfile = usePublicCommentProfiles(own ? [] : [pubkey]).get(pubkey);
+  const ownLoading = useOwnAvatarLoading(pubkey);
+  const loading = own ? ownLoading : pictureProfile === undefined;
+  const avatar = useSettingsStore((s) =>
+    s.nostrProfile?.pubkey === pubkey ? s.nostrProfile.avatar : null,
+  );
+  const ownPicture = own && ownProfileImageUrl(avatar);
+  const [failedPicture, setFailedPicture] = useState<string>();
   const title = profile?.displayName || formatShortNpub(npub);
   // Without a banner image the page shows no banner area, so the picture does not overlap it.
   const [failedBanner, setFailedBanner] = useState<string | null>(null);
   const banner = profile?.banner && profile.banner !== failedBanner ? profile.banner : null;
   return (
-    <header aria-busy={page.status === "loading"}>
+    <header data-testid="profile-header" aria-busy={page.status === "loading"}>
       {banner && (
         <img
           src={banner}
@@ -145,14 +194,28 @@ function ProfileHeader({
       <div className="px-4 sm:px-6">
         <div className={`${banner ? "-mt-10" : "mt-6"} flex items-end justify-between gap-3`}>
           <div className="h-20 w-20 shrink-0 overflow-hidden rounded-full border-4 border-slate-50 bg-slate-200 dark:border-slate-950 dark:bg-slate-800">
-            <DefaultProfileIcon
-              pubkey={pubkey}
-              picture={picture}
-              alt=""
-              className="h-full w-full"
-            />
+            {!loading && ownPicture && failedPicture !== ownPicture ? (
+              <img
+                src={ownPicture}
+                alt={title}
+                className="h-full w-full object-cover"
+                onError={() => setFailedPicture(ownPicture)}
+              />
+            ) : (
+              <DefaultProfileIcon
+                pubkey={pubkey}
+                picture={pictureProfile?.avatar}
+                loading={loading}
+                alt=""
+                className="h-full w-full"
+              />
+            )}
           </div>
-          <ContactOnNostr npub={npub} />
+          {/* Below sm the actions always stack, so a longer label cannot move a control under the finger. */}
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <FollowButton pubkey={pubkey} />
+            {!own && <ContactOnNostr npub={npub} />}
+          </div>
         </div>
         {/* Without a name the heading is the short Nostr ID, so its copy control sits beside it. */}
         <div className="mt-3 flex items-center gap-1">
@@ -182,6 +245,7 @@ function ProfileHeader({
           indexer={indexer}
         />
         <ProfileReadState page={page} />
+        {own && <OwnProfile />}
         {page.status === "loading" && (
           <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">
             {t("userProfile.loading")}
@@ -270,13 +334,50 @@ function ProfileReadState({ page }: { page: Loadable<NostrProfilePageSnapshot> }
   ) : null;
 }
 
+const PROFILE_ACTION_CLASSES =
+  "inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500";
+
+/**
+ * Follows the account of the page on Nostr, never the own account. Without a login, it
+ * opens the login dialog.
+ */
+function FollowButton({ pubkey }: { pubkey: string }) {
+  const { t } = useTranslation();
+  const viewer = useConnectedSignerPubkey();
+  const following = useFollowStore((s) => s.subject === viewer && s.pubkeys.includes(pubkey));
+  const loading = useFollowStore(
+    (s) => viewer !== null && (s.subject !== viewer || s.read === "loading"),
+  );
+  useEffect(() => {
+    void useFollowStore.getState().load(viewer);
+  }, [viewer]);
+  if (viewer === pubkey) return null;
+  const Icon = following ? UserCheck : UserPlus;
+  return (
+    <button
+      type="button"
+      aria-pressed={following}
+      disabled={loading}
+      onClick={() => void useFollowStore.getState().toggle(pubkey)}
+      className={`${PROFILE_ACTION_CLASSES} disabled:opacity-50 ${
+        following
+          ? "border-slate-300 text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-800"
+          : "border-blue-600 bg-blue-600 text-white hover:bg-blue-700"
+      }`}
+    >
+      <Icon aria-hidden="true" className="h-4 w-4" />
+      {t(following ? "userProfile.followingButton" : "userProfile.followButton")}
+    </button>
+  );
+}
+
 /** A NIP-21 link: a Nostr app opens the profile. Without one, the user copies the npub. */
 function ContactOnNostr({ npub }: { npub: string }) {
   const { t } = useTranslation();
   return (
     <a
       href={`nostr:${npub}`}
-      className="inline-flex shrink-0 items-center gap-2 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-800"
+      className={`${PROFILE_ACTION_CLASSES} border-slate-300 text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-800`}
     >
       <MessageCircle aria-hidden="true" className="h-4 w-4" />
       {t("userProfile.contactOnNostr")}
@@ -427,22 +528,42 @@ function marketStateLabel(market: Market, t: (key: string) => string): string {
   }
 }
 
-function CreatedMarkets({ markets }: { markets: Loadable<Market[]> }) {
+function ProfileMarkets({ pubkey, role }: { pubkey: string; role: "oracle" | "creator" }) {
   const { t } = useTranslation();
+  const oracle = role === "oracle";
+  const own = useConnectedSignerPubkey() === pubkey;
+  const createdTitle = own ? "userProfile.yourMarkets" : "userProfile.createdMarkets";
+  const markets = useAbortableLoad(`${role} ${pubkey}`, async (signal) => {
+    const page = await getMarkets({
+      signal,
+      ...(oracle ? { oraclePubkey: pubkey } : { creatorPubkey: pubkey }),
+      state: "All",
+      sort: "new",
+      pageSize: PROFILE_MARKETS_PAGE_SIZE,
+    });
+    // Only the newest 20 oracle markets are checked. Older matches can be missed.
+    return oracle ? page.markets.filter((market) => market.creatorPubkey !== pubkey) : page.markets;
+  });
+  if (oracle && (markets.status !== "ready" || markets.value.length === 0)) return null;
   return (
-    <ProfileSection id="profile-markets-heading" title={t("userProfile.createdMarkets")}>
+    <ProfileSection
+      id={`profile-${role}-markets-heading`}
+      title={t(oracle ? "userProfile.oracleMarkets" : createdTitle)}
+    >
       {markets.status === "loading" && <SectionMessage>{t("common.loading")}</SectionMessage>}
       {markets.status === "unavailable" && (
         <SectionMessage>{t("userProfile.createdMarketsUnavailable")}</SectionMessage>
       )}
       {markets.status === "ready" && markets.value.length === 0 && (
-        <SectionMessage>{t("userProfile.noCreatedMarkets")}</SectionMessage>
+        <SectionMessage>
+          {t(own ? "userProfile.noOwnMarkets" : "userProfile.noCreatedMarkets")}
+        </SectionMessage>
       )}
       {markets.status === "ready" && markets.value.length > 0 && (
         <ul className="mt-3 space-y-2">
           {markets.value.map((market) => (
             <li key={market.id}>
-              <CreatedMarketLink market={market} />
+              <ProfileMarketLink market={market} />
             </li>
           ))}
         </ul>
@@ -451,7 +572,7 @@ function CreatedMarkets({ markets }: { markets: Loadable<Market[]> }) {
   );
 }
 
-function CreatedMarketLink({ market }: { market: Market }) {
+function ProfileMarketLink({ market }: { market: Market }) {
   const { t } = useTranslation();
   const thumbnail = getMarketThumbnail(market);
   return (
@@ -464,7 +585,7 @@ function CreatedMarketLink({ market }: { market: Market }) {
       ) : (
         <div className="h-10 w-10 shrink-0 rounded-md bg-slate-200 dark:bg-slate-800" />
       )}
-      <span className="min-w-0 flex-1 truncate text-sm font-medium text-slate-900 dark:text-white">
+      <span className="line-clamp-2 min-w-0 flex-1 break-words text-sm font-medium text-slate-900 dark:text-white">
         {market.title}
       </span>
       <span className="shrink-0 text-xs text-slate-500 dark:text-slate-400">

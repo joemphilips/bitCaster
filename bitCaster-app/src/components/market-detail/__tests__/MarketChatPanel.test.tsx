@@ -1,3 +1,5 @@
+import { accountKey, incompleteAccounts, storeBrowserAccount } from "@/test/secretWriterTabs";
+import { accountReady, useLoginDialogStore } from "@/stores/loginDialog";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { I18nextProvider } from "react-i18next";
 import { MemoryRouter } from "react-router";
@@ -14,7 +16,6 @@ import { useToastStore } from "@/stores/toast";
 import { useWalletStore } from "@/stores/wallet";
 import { ToastContainer } from "@/components/ui/Toast";
 import type { Comment } from "@/types/market-detail";
-import { defaultProfileIconSource } from "@/test/defaultProfileIcon";
 import { MarketChatPanel } from "../MarketChatPanel";
 import type { SuperChatOutcomes } from "../commentTradePresentation";
 
@@ -28,7 +29,6 @@ const mocks = vi.hoisted(() => ({
   reconcileDelivery: vi.fn(),
   pointer: null as null | { deliveryId: string; purchaseEpoch: number; revision: number },
   overlayRenders: 0,
-  signer: null as string | null,
 }));
 
 // Keep each send promise, so a test can prove that the send settles.
@@ -55,7 +55,10 @@ vi.mock("@/lib/marketHub", () => ({
   }),
   onMarketHubReconnected: () => () => {},
 }));
-vi.mock("@/lib/nostr", () => ({ fetchPublicNostrProfile: vi.fn() }));
+vi.mock("@/lib/nostr", () => ({
+  fetchPublicNostrProfile: vi.fn(),
+  hasInstalledNostrSigner: () => true,
+}));
 vi.mock("@/lib/markets", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/markets")>()),
   createAuthenticatedBrowserEngineClient: () =>
@@ -104,10 +107,6 @@ vi.mock("@/lib/cashu", async (importOriginal) => ({
     requireCapturedProfile: () => {},
   }),
 }));
-vi.mock("@/lib/identityOps", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/identityOps")>()),
-  resolveCreatorPubkey: () => mocks.signer,
-}));
 vi.mock("@/components/market-detail/TopUpOverlay", () => ({
   TopUpOverlay: (props: { deficit: number; onSuccess: () => void; onCancel: () => void }) => {
     mocks.overlayRenders++;
@@ -124,7 +123,6 @@ vi.mock("@/components/market-detail/TopUpOverlay", () => ({
 const CONDITION = "c".repeat(64);
 const AUTHOR = "a".repeat(64);
 const OPERATOR = "b".repeat(64);
-const SIGNED_IN = "d".repeat(64);
 
 function message(n: number, overrides: Partial<MarketChatMessage> = {}): MarketChatMessage {
   const suffix = String(n).padStart(12, "0");
@@ -201,14 +199,13 @@ beforeEach(() => {
   sentBodies = [];
   moderations = [];
   moderationResponses = [];
-  // Only the Score purchase resolves the key through this mock.
-  mocks.signer = SIGNED_IN;
-  signIn(SIGNED_IN);
+  signIn(accountKey);
   mocks.sends = [];
   mocks.overlayRenders = 0;
   useWalletStore.setState({ activeMintUrl: "https://mint.example" });
+  storeBrowserAccount({ mode: "nip07", pairedPubkey: accountKey });
   mocks.getParticipationScore.mockResolvedValue({
-    pubkey: AUTHOR,
+    pubkey: accountKey,
     balance: 3,
     purchasedTotal: 0,
     consumedTotal: 0,
@@ -277,6 +274,7 @@ afterEach(() => {
 function signIn(key: string | null) {
   useSettingsStore.setState({
     nostrSignerMode: key === null ? "none" : "nip07",
+    signerSource: key === null ? "none" : "nip07",
     signerConnectionStatus: key === null ? "disconnected" : "connected",
     signerPublicKey: key,
     nostrProfile: null,
@@ -299,7 +297,7 @@ function renderPanel(props: Partial<Parameters<typeof MarketChatPanel>[0]> = {},
           conditionId={CONDITION}
           superChats={[]}
           outcomes={YES_NO}
-          walletReady
+          walletReady={() => true}
           onWalletRequired={onWalletRequired}
           {...props}
         />
@@ -326,7 +324,7 @@ const composer = () => screen.getByRole("textbox", { name: "Chat message" });
 const scoreRequired = () =>
   problem(402, "market-chat-score-required", { minimumScore: 10, balance: 3 });
 // The order form's Score shortfall dialog opens before the wallet top-up.
-const SCORE_TITLE = "Top Up Participation Score";
+const SCORE_TITLE = "Top up for the first-trade fee";
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -358,12 +356,16 @@ describe("MarketChatPanel timeline", () => {
       .at(-1)!
       .closest("[data-testid='market-chat-message']");
     expect(within(authorRow as HTMLElement).queryByText("Operator")).not.toBeInTheDocument();
+    // The row is off screen, so its profile read has not started. The avatar
+    // is the neutral placeholder, linked like the name.
+    const nameLink = within(authorRow as HTMLElement).getByRole("link", {
+      name: "npub14242424...4qamrcaj",
+    });
     expect(
-      within(authorRow as HTMLElement).getByRole("img", {
-        name: "npub14242424...4qamrcaj",
-        hidden: true,
-      }),
-    ).toHaveAttribute("src", defaultProfileIconSource(AUTHOR));
+      within(authorRow as HTMLElement)
+        .getByTestId("profile-placeholder")
+        .closest("a"),
+    ).toHaveAttribute("href", nameLink.getAttribute("href"));
     expect(mocks.hubInvoke).toHaveBeenCalledWith("JoinMarketChat", CONDITION);
   });
 
@@ -438,6 +440,9 @@ describe("MarketChatPanel super chats", () => {
     const [yes, no] = await screen.findAllByTestId("market-chat-super-chat");
     expect(yes).toHaveStyle({ borderLeftColor: "#10B981" });
     const bought = within(yes).getByTestId("super-chat-direction");
+    const author = within(yes).getByRole("link", { name: /^npub/ });
+    expect(author.parentElement).not.toHaveClass("flex-wrap");
+    expect(author.parentElement).toContainElement(bought);
     expect(bought).toHaveAttribute("data-direction", "up");
     expect(bought).toHaveTextContent(/^Bought YES$/);
     expect(no).toHaveStyle({ borderLeftColor: "#EF4444" });
@@ -744,7 +749,7 @@ describe("MarketChatPanel composer", () => {
       await expect(mocks.sends[1]).rejects.toBeInstanceOf(MarketChatSendFailed);
     });
     expect(screen.getByTestId("market-chat-send-error")).toHaveTextContent(
-      "Your Score is still below the chat minimum. The message was not sent.",
+      "Your first-trade fee balance is below the chat minimum. The message was not sent.",
     );
     expect(mocks.executeDelivery).toHaveBeenCalledOnce();
     expect(sentBodies).toHaveLength(3);
@@ -763,7 +768,7 @@ describe("MarketChatPanel composer", () => {
       await expect(mocks.sends[0]).rejects.toBeInstanceOf(MarketChatSendFailed);
     });
     expect(screen.getByTestId("market-chat-send-error")).toHaveTextContent(
-      "The Score purchase did not finish.",
+      "The first-trade fee payment did not finish.",
     );
     const paymentId = mocks.pointer?.deliveryId;
 
@@ -882,7 +887,7 @@ describe("MarketChatPanel composer", () => {
 
     const shortfall = await screen.findByRole("dialog", { name: SCORE_TITLE });
     expect(within(shortfall).getByRole("heading", { name: SCORE_TITLE })).toBeInTheDocument();
-    expect(shortfall).toHaveTextContent("Participation Score needs 7 sats");
+    expect(shortfall).toHaveTextContent("The first-trade fee requires 7 sats");
     expect(shortfall).toHaveTextContent("short by 5 sats");
     expect(mocks.overlayRenders).toBe(0);
     fireEvent.click(within(shortfall).getByRole("button", { name: "Top Up" }));
@@ -908,7 +913,7 @@ describe("MarketChatPanel composer", () => {
     fireEvent.click(sendButton());
 
     expect(await screen.findByTestId("market-chat-send-error")).toHaveTextContent(
-      "Your Score is still below the chat minimum. The message was not sent.",
+      "Your first-trade fee balance is below the chat minimum. The message was not sent.",
     );
     expect(mocks.executeDelivery).toHaveBeenCalledOnce();
     expect(sentBodies).toHaveLength(2);
@@ -949,7 +954,7 @@ describe("MarketChatPanel composer", () => {
     fireEvent.click(within(overlay).getByText("Cancel top-up"));
 
     expect(await screen.findByTestId("market-chat-send-error")).toHaveTextContent(
-      "The Score purchase did not finish. The message was not sent.",
+      "The first-trade fee payment did not finish. The message was not sent.",
     );
     expect(screen.getByRole("textbox", { name: "Chat message" })).toHaveValue("hello");
     expect(sentBodies).toHaveLength(1);
@@ -983,7 +988,7 @@ describe("MarketChatPanel composer", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "送信" }));
 
-    const title = "Participation Score をチャージ";
+    const title = "初回取引手数料をチャージ";
     const shortfall = await screen.findByRole("dialog", { name: title });
     expect(within(shortfall).getByRole("heading", { name: title })).toBeInTheDocument();
     expect(within(shortfall).getByRole("button", { name: "チャージ" })).toBeInTheDocument();
@@ -1005,11 +1010,19 @@ describe("MarketChatPanel composer", () => {
     expect(screen.getByRole("textbox", { name: "Chat message" })).toHaveValue("hello");
   });
 
-  it("asks a user with no wallet to set one up first and sends nothing", async () => {
-    const { onWalletRequired } = renderPanel({ walletReady: false });
+  it.each(incompleteAccounts)("keeps chat through %s", async (label, device) => {
+    signIn(label === "Reconnect" ? null : accountKey);
+    storeBrowserAccount(device);
+    const dialog = useLoginDialogStore.getState();
+    renderPanel({ walletReady: accountReady, onWalletRequired: dialog.openLogin });
     type("hello");
     fireEvent.click(sendButton());
-    await waitFor(() => expect(onWalletRequired).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(useLoginDialogStore.getState().isOpen).toBe(true));
+    act(() => {
+      signIn(accountKey);
+      storeBrowserAccount({});
+      dialog.closeLogin();
+    });
     expect(sentBodies).toEqual([]);
     expect(screen.getByRole("textbox", { name: "Chat message" })).toHaveValue("hello");
   });

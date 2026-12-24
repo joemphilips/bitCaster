@@ -44,6 +44,11 @@ import { publishNativeOracleEvent } from './nativeOraclePublication.ts'
 import { MintConditionAttestationRefusedError } from '@bitcaster-market/client-sdk/conditionResolution'
 import { canonicalProofOperationMintIdentity } from '@bitcaster-market/client-sdk/ctfRedeem'
 import { type Proof } from '@cashu/cashu-ts'
+import { sumProofs } from '@bitcaster-market/client-sdk/proofSelection'
+import {
+  classifyHeldPosition,
+  type HeldPositionMarketFacts,
+} from '@bitcaster-market/client-sdk/heldPositionStatus'
 import { boundedMintAnswer } from './mintErrorText.ts'
 import {
   BitcasterEngineClient,
@@ -79,8 +84,10 @@ import {
   createMarketViaEngine,
   conditionIdFromMarketId,
   isKind89NostrEvent,
+  marketCatalogueIdBatches,
   NUT20_QUOTE_KEY_COUNTER_MAX,
   parseMarketOutcomes,
+  parseOutcomeSetId,
   validateMarketCreateEngineUrl,
   type CreateMarketOutcome,
 } from '@bitcaster-market/client-sdk'
@@ -121,12 +128,15 @@ import type {
   PreviewFokOrderCapacityResponse,
 } from '@bitcaster-market/client-sdk/fokOrderPreview'
 import {
+  CTF_CONSOLIDATION_PAGE_INPUT_LIMIT,
   planCtfConsolidationAmounts,
+  selectCtfConsolidationPage,
   type CtfConsolidationStrategy,
 } from '@bitcaster-market/client-sdk/ctfConsolidation'
 import {
   normalizeMarketBaseAsset,
   normalizeMarketDivisibility,
+  parseSatsToMsat,
   parseMarketDivisibility,
   type MarketBaseAsset,
 } from '@bitcaster-market/client-sdk/marketUnits'
@@ -239,14 +249,22 @@ import {
   CtfRangeSellPreparationPendingError,
   type DaemonCtfRangeRecoveryStatus,
 } from './ctfRangeOrderRelease.ts'
-import { WalletOperationTooLargeError } from '@bitcaster-market/client-sdk/walletOperationSize'
+import {
+  NEW_WALLET_OPERATION_INPUT_LIMIT,
+  WalletOperationTooLargeError,
+} from '@bitcaster-market/client-sdk/walletOperationSize'
 import { COMBINE_PROOFS, USE_SMALLER_AMOUNT } from './walletOperationAdvice.ts'
 import { CtfRangeOrderOutputCheckError } from '@bitcaster-market/client-sdk/ctfRangeOrderOutputCheck'
 import {
   DAEMON_WATCH_MEDIA_TYPE,
   DAEMON_WATCH_REQUEST_BYTES_MAX,
+  ORDER_PREPARATION_UNCERTAIN_CODE,
+  ORDER_PREPARATION_UNCERTAIN_MESSAGE,
+  ORDER_SUBMISSION_UNCERTAIN_CODE,
+  ORDER_SUBMISSION_UNCERTAIN_MESSAGE,
   isDaemonWatchCommand,
   validateDaemonWatchCommand,
+  type WalletConsolidationResult,
 } from './protocol.ts'
 
 export interface DaemonServerOptions {
@@ -265,6 +283,7 @@ export interface DaemonServerOptions {
   triggerCustodyRecovery?: () => void
   getCustodyFence?: () => CustodyScopeFence
   isCustodyReady?: () => boolean
+  orderHubStartFailed?: () => boolean
   markCustodyReady?: () => void
   onManualCustodyRecoveryStatus?: (status: ManualCustodyRecoveryStatus) => void
   onOutcomeProofsReceived?: (conditionId: string, outcomeSetId: string) => Promise<void>
@@ -397,6 +416,7 @@ export interface DispatchDependencies extends WalletOpsDependencies {
   onOrderQuotesRefreshing?: (progress: OrderQuotesRefreshingProgress) => void
   /** Transport seam for public mint registration during consolidation. */
   fetchConsolidationCondition?: typeof globalThis.fetch
+  fetchPositionMarkets?: typeof globalThis.fetch
   nativeActivitySyncOptions?: NativeActivitySyncOptions
   nativeOracleAccessPorts?: NativeOracleAccessRpcPorts
   nativeOraclePublicationPorts?: NativeOraclePublicationPorts
@@ -434,6 +454,7 @@ export interface DispatchDependencies extends WalletOpsDependencies {
   triggerCustodyRecovery?: () => void
   getCustodyFence?: () => CustodyScopeFence
   isCustodyReady?: () => boolean
+  orderHubStartFailed?: () => boolean
   markCustodyReady?: () => void
   onManualCustodyRecoveryStatus?: (status: ManualCustodyRecoveryStatus) => void
   onOutcomeProofsReceived?: (conditionId: string, outcomeSetId: string) => Promise<void>
@@ -473,6 +494,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       triggerCustodyRecovery: options.triggerCustodyRecovery,
       getCustodyFence: options.getCustodyFence,
       isCustodyReady: options.isCustodyReady,
+      orderHubStartFailed: options.orderHubStartFailed,
       markCustodyReady: options.markCustodyReady,
       onManualCustodyRecoveryStatus: options.onManualCustodyRecoveryStatus,
       onOutcomeProofsReceived: options.onOutcomeProofsReceived,
@@ -736,11 +758,7 @@ async function dispatchCommand(
   deps: DispatchDependencies,
 ): Promise<DaemonResponse> {
   if (deps.isCustodyReady?.() === false && requiresReadyCustody(command.method)) {
-    return {
-      ok: false,
-      code: 'custody-recovery-pending',
-      error: 'wallet recovery must complete before this command can use funds',
-    }
+    return custodyRecoveryPending()
   }
   if (
     requiresApplicationSigner(command.method) &&
@@ -764,7 +782,9 @@ async function dispatchCommand(
           state: (await readProfile())
             ? deps.isCustodyReady?.() === false
               ? 'custody-recovery-pending'
-              : 'ready'
+              : deps.orderHubStartFailed?.()
+                ? 'order-hub-start-failed'
+                : 'ready'
             : 'missing-profile',
         } satisfies DaemonHealth,
       }
@@ -1034,12 +1054,18 @@ async function dispatchCommand(
           }
         : { ok: true, result: deps.readRecoveryIndexStatus() }
     case 'wallet.positions': {
-      if (!(await readProfile())) {
+      const context = await readWalletMonitoringContext(deps)
+      if (!context) {
         return { ok: false, error: 'daemon profile is not initialized' }
       }
-      await ensureState()
-      const balance = await readDaemonWalletBalance(profileDir())
-      return { ok: true, result: { positions: balance.outcomePositions } }
+      const positions = await walletPositions(
+        context.localHoldings.outcomePositions,
+        context.monitoringEnabled && !command.params?.offline
+          ? context.profile.engineBaseUrl
+          : undefined,
+        deps,
+      )
+      return { ok: true, result: { positions } }
     }
     case 'wallet.portfolio':
       return dispatchWalletPortfolio(command.params, deps)
@@ -1165,23 +1191,49 @@ async function dispatchCommand(
         throw error
       }
     }
+    case 'wallet.consolidateAll':
+    case 'wallet.consolidateAllPreview':
+    case 'wallet.consolidatePreview':
     case 'wallet.consolidateMarket': {
       const profile = await readProfile()
       if (!profile) {
         return { ok: false, error: 'daemon profile is not initialized' }
       }
-      const secrets = await readSecrets()
-      if (!secrets) {
+      const preview =
+        command.method === 'wallet.consolidatePreview' ||
+        command.method === 'wallet.consolidateAllPreview'
+      const secrets = preview ? null : await readSecrets()
+      if (!preview && !secrets) {
         return { ok: false, error: 'daemon secrets are not initialized' }
       }
+      const input = { preview, type: command.params.type, mintUrl: profile.mintUrl, secrets, deps }
+      if (
+        command.method === 'wallet.consolidateAll' ||
+        command.method === 'wallet.consolidateAllPreview'
+      ) {
+        const { outcomePositions } = await readDaemonWalletBalance(profileDir())
+        // A convert plans the whole condition. A mixed collection is not itself a market id.
+        const markets = new Set<string>()
+        const conditions = new Set<string>()
+        for (const { mintUrl, conditionId, outcomeSetId } of outcomePositions) {
+          if (mintUrl !== profile.mintUrl || (preview && conditions.has(conditionId))) continue
+          const [outcome] = parseOutcomeSetId(outcomeSetId)
+          if (!outcome) continue
+          conditions.add(conditionId)
+          markets.add(`${conditionId}-${outcome}`)
+        }
+        const result = []
+        for (const marketId of [...markets].sort()) {
+          const response =
+            deps.isCustodyReady?.() === false
+              ? custodyRecoveryPending()
+              : await consolidateMarket({ ...input, marketId }).catch(normalizeRpcError)
+          result.push({ marketId, response })
+        }
+        return { ok: true, result }
+      }
       try {
-        return await consolidateMarket({
-          marketId: command.params.marketId,
-          type: command.params.type,
-          mintUrl: profile.mintUrl,
-          secrets,
-          deps,
-        })
+        return await consolidateMarket({ ...input, marketId: command.params.marketId })
       } catch (error) {
         const repair = walletRefusalResponse(error)
         if (repair !== null) return repair
@@ -1735,6 +1787,58 @@ async function dispatchWalletAssets(
   }
 }
 
+async function walletPositions(
+  rows: Awaited<ReturnType<typeof readDaemonWalletBalance>>['outcomePositions'],
+  baseUrl: string | undefined,
+  deps: DispatchDependencies,
+) {
+  const markets = new Map<string, HeldPositionMarketFacts>()
+  if (baseUrl && rows.length) {
+    const client = new BitcasterEngineClient({ baseUrl, fetchImpl: deps.fetchPositionMarkets })
+    const signal = AbortSignal.timeout(8_000)
+    for (const ids of marketCatalogueIdBatches(rows.map((row) => row.conditionId))) {
+      try {
+        const page = await client.queryMarkets({ ids, state: 'All', pageSize: ids.length }, signal)
+        for (const entry of page.markets) {
+          const market = entry as HeldPositionMarketFacts & { conditionId: string }
+          if (
+            ids.includes(market.conditionId) &&
+            (market.state === 'closed' || market.state === 'open') &&
+            (market.finalOutcome == null || typeof market.finalOutcome === 'string')
+          )
+            markets.set(market.conditionId, market)
+        }
+      } catch {
+        // Keep local balances and any other pages that answered.
+        if (signal.aborted) break
+      }
+    }
+  }
+  return rows.map((row) => {
+    const facts = markets.get(row.conditionId)
+    // A balance lock alone is no evidence of a loss or a pending claim.
+    const market = facts
+      ? classifyHeldPosition(
+          {
+            outcomeCollection: row.outcomeSetId,
+            amount: sumProofs(
+              [row.availableSats, row.reservedSats, row.lockedSats].map((sats) => ({
+                amount: parseSatsToMsat(String(sats)),
+              })),
+            ),
+            retainedUnverifiedAmount: 0,
+            allVerifiedLosing: false,
+            claimRecoveryPending: false,
+          },
+          facts,
+        )
+      : null
+    if (!market) return { ...row, market: null }
+    const { claimableAmount: claimableAmountMsat, ...status } = market
+    return { ...row, market: { ...status, claimableAmountMsat } }
+  })
+}
+
 async function readWalletMonitoringContext(deps: DispatchDependencies): Promise<{
   profile: NonNullable<Awaited<ReturnType<typeof readProfile>>>
   localHoldings: Awaited<ReturnType<typeof readDaemonWalletBalance>>
@@ -2129,17 +2233,6 @@ function decodeOrderFeeConsent(value: unknown): OrderFeeConsent | null {
   }
 }
 
-/**
- * After an uncertain response the daemon never sends the order again; its
- * recovery reads the order through the lookup (ADR-037 amendment of 2026-11-13).
- * The order id is unknown until then, so the text does not invite a retry.
- */
-export const ORDER_SUBMISSION_UNCERTAIN_MESSAGE =
-  'Order submission is uncertain; recovery reads the order and never sends it again. It appears in `order list` once found'
-/** Preparation stops before the order request, so no order exists. */
-export const ORDER_PREPARATION_UNCERTAIN_MESSAGE =
-  'Order preparation did not finish; no order was sent. Recovery returns the reserved funds'
-
 async function dispatchProtectedOrderSubmit(
   params: SubmitOrderParams,
   deps: DispatchDependencies,
@@ -2201,7 +2294,6 @@ async function dispatchProtectedOrderSubmit(
   let orderId: string | undefined
   let participationScore: DaemonParticipationScorePreflightResult | undefined
   let prepared: PreparedOrderAdmission
-  inFlightOrderSubmissions += 1
   try {
     prepared = await deps.prepareSettlementCapability(
       preparationInput(resolved.value, clientOrderId),
@@ -2275,13 +2367,12 @@ async function dispatchProtectedOrderSubmit(
     deps.triggerSettlementRecovery?.()
     return {
       ok: false,
+      code: ORDER_PREPARATION_UNCERTAIN_CODE,
       error: ORDER_PREPARATION_UNCERTAIN_MESSAGE,
       clientOrderId,
       operationId,
       orderId,
     }
-  } finally {
-    inFlightOrderSubmissions -= 1
   }
   let submitted: SubmitOrderResponse
   let signedComment: Awaited<ReturnType<typeof signOrderComment>>
@@ -2341,6 +2432,7 @@ async function dispatchProtectedOrderSubmit(
         deps.triggerSettlementRecovery?.()
         return {
           ok: false,
+          code: ORDER_SUBMISSION_UNCERTAIN_CODE,
           error: ORDER_SUBMISSION_UNCERTAIN_MESSAGE,
           clientOrderId,
           operationId,
@@ -2357,6 +2449,7 @@ async function dispatchProtectedOrderSubmit(
     deps.triggerSettlementRecovery?.()
     return {
       ok: false,
+      code: ORDER_SUBMISSION_UNCERTAIN_CODE,
       error: ORDER_SUBMISSION_UNCERTAIN_MESSAGE,
       clientOrderId,
       operationId,
@@ -2404,6 +2497,7 @@ async function dispatchProtectedOrderSubmit(
     deps.triggerSettlementRecovery?.()
     return {
       ok: false,
+      code: ORDER_SUBMISSION_UNCERTAIN_CODE,
       error: ORDER_SUBMISSION_UNCERTAIN_MESSAGE,
       clientOrderId,
       operationId,
@@ -2561,6 +2655,14 @@ async function dispatchWalletActivity(params: unknown): Promise<DaemonResponse> 
   return { ok: true, result: page }
 }
 
+function custodyRecoveryPending(): DaemonResponse {
+  return {
+    ok: false,
+    code: 'custody-recovery-pending',
+    error: 'wallet recovery must complete before this command can use funds',
+  }
+}
+
 function requiresReadyCustody(method: DaemonCommand['method']): boolean {
   return (
     method === 'market.create' ||
@@ -2572,7 +2674,6 @@ function requiresReadyCustody(method: DaemonCommand['method']): boolean {
     method === 'market.fund' ||
     method === 'score.quote' ||
     method === 'score.buy' ||
-    method === 'score.status' ||
     method === 'wallet.receive' ||
     method === 'wallet.request.create' ||
     method === 'wallet.send' ||
@@ -2583,7 +2684,10 @@ function requiresReadyCustody(method: DaemonCommand['method']): boolean {
     method === 'wallet.invoice.create' ||
     method === 'wallet.invoice.replace' ||
     method === 'wallet.splitCompleteSet' ||
+    method === 'wallet.consolidateAll' ||
+    method === 'wallet.consolidateAllPreview' ||
     method === 'wallet.consolidateMarket' ||
+    method === 'wallet.consolidatePreview' ||
     method === 'wallet.retireCondition' ||
     method === 'wallet.claimPosition' ||
     method === 'wallet.removePreview' ||
@@ -3533,10 +3637,6 @@ function rejectUnsupportedPublicOrder(command: DaemonCommand): DaemonResponse | 
   }
 }
 
-// Order submissions run concurrently. While another order is prepared, its
-// source funds are not set aside yet, so a Score buffer could take them.
-let inFlightOrderSubmissions = 0
-
 function planOrderParticipationScoreTopUp(input: {
   score: ParticipationScoreResponse
   requiredScore: number
@@ -3547,7 +3647,6 @@ function planOrderParticipationScoreTopUp(input: {
   return planDaemonParticipationScoreTopUp({
     score: input.score,
     requiredScore: input.requiredScore,
-    buffer: inFlightOrderSubmissions <= 1,
     resumesDelivery: () =>
       resumesParticipationScoreDeliveryCashu({
         accountSubject: input.secrets.nostrPublicKeyHex,
@@ -3557,13 +3656,6 @@ function planOrderParticipationScoreTopUp(input: {
       }),
     readAvailableMsat: () =>
       readDaemonAvailableRegularMsatBalance(profileDir(), { mintUrl: input.profile.mintUrl }),
-    quoteSend: (amountMsat) =>
-      (input.deps.participationScoreOps?.quote ?? quoteParticipationScoreCashu)({
-        amountMsat,
-        profile: input.profile,
-        secrets: input.secrets,
-        deps: input.deps,
-      }),
   })
 }
 
@@ -3669,16 +3761,18 @@ async function ensureDaemonParticipationScoreForNextMatch(input: {
   }
 }
 
+/** A large consolidation runs one page at a time, up to this many pages for each request. */
+const CTF_CONSOLIDATION_PAGES_MAX = 16
+
 async function consolidateMarket(input: {
+  preview: boolean
   marketId: string
   type: CtfConsolidationStrategy
   mintUrl: string
   secrets: Awaited<ReturnType<typeof readSecrets>>
   deps: DispatchDependencies
+  pagesLeft?: number
 }): Promise<DaemonResponse> {
-  if (!input.secrets) {
-    return { ok: false, error: 'daemon secrets are not initialized' }
-  }
   const conditionId = conditionIdFromMarketId(input.marketId)
   // The mint record is the source of the registration and of the close state.
   const condition = await readMintCtfCondition({
@@ -3721,11 +3815,6 @@ async function consolidateMarket(input: {
   const outputKeysetByCollection = await resolveCtfConsolidationOutputKeysets(
     input.mintUrl,
     conditionId,
-    input.deps,
-  )
-  const outputKeysets = await resolveMintKeysByKeyset(
-    input.mintUrl,
-    Object.values(outputKeysetByCollection),
     input.deps,
   )
   const planFrom = (groups: Record<string, Proof[]>) =>
@@ -3773,27 +3862,84 @@ async function consolidateMarket(input: {
     }
   }
 
-  try {
+  // One convert holds one page of inputs. T2 and T3 spend each position, so a larger holding
+  // consolidates one page at a time. T1 needs its whole matching set. Without a page plan, the
+  // whole plan runs only within the input limit of a new operation (ADR-033).
+  const paged =
+    input.type !== 't1' &&
+    Object.values(plan.inputs).flat().length > CTF_CONSOLIDATION_PAGE_INPUT_LIMIT
+      ? planFrom(selectCtfConsolidationPage(proofsByCollection))
+      : plan
+  const page = paged.kind === 'plan' ? paged : plan
+  if (Object.values(page.inputs).flat().length > NEW_WALLET_OPERATION_INPUT_LIMIT)
+    throw new WalletOperationTooLargeError()
+  if (input.preview) {
     return {
       ok: true,
-      result: await executeCtfConsolidationPlan(
-        {
-          marketId: input.marketId,
-          conditionId,
-          type: input.type,
-          mintUrl: input.mintUrl,
-          plan,
-          outputKeysets,
-          secrets: input.secrets,
-        },
-        input.deps,
-      ),
+      result: {
+        marketId: input.marketId,
+        conditionId,
+        type: input.type,
+        status: 'planned',
+        firstPageOnly: page !== plan,
+        convertFeeMsat: page.feeSubunits,
+        collateralReturnedMsat: page.collateralOutputSubunits,
+        inputAmountsMsat: Object.fromEntries(
+          Object.entries(page.inputs).map(([label, proofs]) => [label, sumProofs(proofs)]),
+        ),
+        outputAmountsMsat: Object.fromEntries(
+          page.outputs.map(({ collection, amountSubunits }) => [collection, amountSubunits]),
+        ),
+      },
     }
+  }
+  if (!input.secrets) return { ok: false, error: 'daemon secrets are not initialized' }
+  const outputKeysets = await resolveMintKeysByKeyset(
+    input.mintUrl,
+    Object.values(outputKeysetByCollection),
+    input.deps,
+  )
+  let result: WalletConsolidationResult
+  try {
+    result = await executeCtfConsolidationPlan(
+      {
+        marketId: input.marketId,
+        conditionId,
+        type: input.type,
+        mintUrl: input.mintUrl,
+        plan: page,
+        outputKeysets,
+        secrets: input.secrets,
+      },
+      input.deps,
+    )
   } catch (error) {
     // The condition got its result after the pending check. The inputs are released.
     if (error instanceof CtfConversionRefusedError)
       return { ok: false, code: error.code, error: `market ${conditionId} is not pending` }
     throw error
+  }
+  const pagesLeft = (input.pagesLeft ?? CTF_CONSOLIDATION_PAGES_MAX) - 1
+  if (page === plan || pagesLeft === 0) return { ok: true, result }
+  // Each page is a complete convert, so the request can stop between pages. The next page plans
+  // from the wallet again, which now holds the outputs of this page. An error stops the request.
+  let rest: DaemonResponse
+  try {
+    rest = await consolidateMarket({ ...input, pagesLeft })
+  } catch (error) {
+    rest = normalizeRpcError(error)
+  }
+  const next = rest.result as WalletConsolidationResult | undefined
+  if (!rest.ok || next?.status !== 'consolidated') return { ...rest, ok: true, result }
+  return {
+    ...rest,
+    result: {
+      ...result,
+      convertFeeMsat: result.convertFeeMsat + next.convertFeeMsat,
+      collateralReturnedMsat: result.collateralReturnedMsat + next.collateralReturnedMsat,
+      spentInputs: [...result.spentInputs, ...next.spentInputs],
+      outputs: [...result.outputs, ...next.outputs],
+    },
   }
 }
 
@@ -3985,6 +4131,9 @@ function requiresApplicationSigner(method: DaemonCommand['method']): boolean {
     case 'wallet.reclaim':
     case 'wallet.splitCompleteSet':
     case 'wallet.consolidateMarket':
+    case 'wallet.consolidateAll':
+    case 'wallet.consolidateAllPreview':
+    case 'wallet.consolidatePreview':
     case 'wallet.retireCondition':
     case 'wallet.claimPosition':
     case 'wallet.removePreview':

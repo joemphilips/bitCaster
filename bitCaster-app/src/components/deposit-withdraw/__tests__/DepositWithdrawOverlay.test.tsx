@@ -120,7 +120,7 @@ describe("DepositWithdrawOverlay", () => {
     render(<DepositWithdrawOverlay mode="withdraw" onClose={onClose} />);
 
     fireEvent(
-      screen.getByRole("dialog", { name: "Withdrawal" }),
+      screen.getByRole("dialog", { name: "Withdraw" }),
       new Event("cancel", { cancelable: true }),
     );
 
@@ -151,7 +151,7 @@ describe("DepositWithdrawOverlay", () => {
     expect(screen.getByTestId("onchain-melt-total")).toHaveTextContent("up to 21,500 sats");
     expect(screen.queryByText("Mint fee")).toBeNull();
     fireEvent(
-      screen.getByRole("dialog", { name: "Withdrawal" }),
+      screen.getByRole("dialog", { name: "Withdraw" }),
       new Event("cancel", { cancelable: true }),
     );
     expect(onClose).not.toHaveBeenCalled();

@@ -132,13 +132,17 @@ test('the current daemon opens the shipped release 4 profile and reads every row
   assert.deepEqual(readAllRows(directory), {
     ...before,
     custody_operations: before.custody_operations!.map((row) =>
-      Object.assign(Object.create(null), row, { melt_pending_seen: 0, melt_outpoint: null }),
+      Object.assign(Object.create(null), row, {
+        melt_pending_seen: 0,
+        melt_outpoint: null,
+        melt_failure_answer: null,
+      }),
     ),
     daemon_onchain_mint_quotes: [],
     daemon_nut20_counters: [],
     profile_schema_marker: (before.profile_schema_marker as Array<Record<string, unknown>>).map(
       // SQLite rows have a null prototype.
-      (row) => Object.assign(Object.create(null), row, { schema_version: 19 }),
+      (row) => Object.assign(Object.create(null), row, { schema_version: 20 }),
     ),
   })
 })

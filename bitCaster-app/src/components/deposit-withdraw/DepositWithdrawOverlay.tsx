@@ -25,10 +25,11 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
   // A melt request in flight keeps the dialog open.
   const canDismiss =
     (state.currentView !== "melt-confirm" || !state.meltIsPaying) &&
+    !(state.requestPayment && state.isLoading) &&
     state.onchainWithdrawal?.paying !== true;
   const dialog = (children: (dismiss: () => void) => ReactNode) => (
     <NativeDialog
-      ariaLabel={mode === "deposit" ? t("deposit.title") : t("deposit.withdrawal")}
+      ariaLabel={mode === "deposit" ? t("deposit.title") : t("common.withdraw")}
       canDismiss={canDismiss}
       onDismiss={state.onClose}
     >
@@ -36,7 +37,17 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
     </NativeDialog>
   );
 
-  const fixedErrorBanner = state.error ? (
+  const waitMessage = state.walletWait ? (
+    <div
+      role="status"
+      className="rounded-xl bg-slate-800 px-4 py-2 text-center text-sm text-slate-100"
+    >
+      {t(state.walletWait.key)}
+    </div>
+  ) : null;
+  const fixedErrorBanner = waitMessage ? (
+    <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[80] max-w-sm">{waitMessage}</div>
+  ) : state.error ? (
     <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[80] bg-red-900/90 border border-red-700 text-red-200 text-sm px-4 py-2 rounded-xl max-w-sm text-center">
       {state.error}
     </div>
@@ -160,7 +171,7 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
       <DepositWithdraw
         mode={state.mode}
         currentView={state.currentView as Parameters<typeof DepositWithdraw>[0]["currentView"]}
-        statusMessage={statusMessage}
+        statusMessage={waitMessage ?? statusMessage}
         mints={state.mints}
         selectedMintId={state.selectedMintId}
         amountSats={state.amountSats}
@@ -177,6 +188,7 @@ export function DepositWithdrawOverlay({ mode, onClose }: DepositWithdrawOverlay
         onNumpadPress={state.onNumpadPress}
         onMintChange={state.onMintChange}
         onCreateInvoice={state.onCreateInvoice}
+        requestPayment={state.requestPayment}
         onSendEcash={state.onSendEcash}
         onReclaimEcash={state.onReclaimEcash}
         hasPendingBearerReclaim={

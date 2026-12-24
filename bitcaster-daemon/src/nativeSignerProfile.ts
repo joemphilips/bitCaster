@@ -1,4 +1,7 @@
+import type { Filter } from 'nostr-tools/filter'
+import type { NostrRelayReadBounds } from '@bitcaster-market/client-sdk/nostrProfilePage'
 import {
+  NostrRelayFrameTooLargeError,
   decodeNostrProfileAcknowledgment,
   MAX_NOSTR_PROFILE_TRANSPORT_BYTES,
   MAX_NOSTR_PROFILE_RELAY_FRAMES,
@@ -53,12 +56,29 @@ export async function readNativeSignerProfile(
   return { signer, ...result }
 }
 
+export async function readNativeOracleProfile(
+  oraclePubkey: string,
+): Promise<NostrProfileReadResult> {
+  const config = readNativeConfig()
+  return readNostrProfile(oraclePubkey, config.config.daemon.nostrRelays, nativeProfileQuery({}))
+}
+
 function nativeProfileQuery(
   options: Pick<NativeNostrRelayOptions, 'websocketImplementation' | 'signal' | 'connectTimeoutMs'>,
-  beforeSend?: () => Promise<void>,
 ): NostrProfileQuery {
-  return (url, filter, onEvent) =>
+  const query = nativeQuery(options)
+  return (url, filter, onEvent) => query(url, [filter], onEvent)
+}
+
+function nativeQuery(options: NativeSignerProfileEditOptions) {
+  return (
+    url: string,
+    filters: readonly Filter[],
+    onEvent: (event: NostrEvent) => void,
+    bounds?: NostrRelayReadBounds,
+  ) =>
     new Promise<void>((resolve, reject) => {
+      let subscription: string
       let settled = false
       let frames = 0
       const finish = (error?: Error) => {
@@ -71,24 +91,37 @@ function nativeProfileQuery(
       }
       const relay = new NativeNostrRelay(url, {
         ...options,
-        maxMessageBytes: MAX_NOSTR_PROFILE_TRANSPORT_BYTES,
-        acceptMessage: () => ++frames <= MAX_NOSTR_PROFILE_RELAY_FRAMES,
+        acceptMessage(message) {
+          const limit = bounds?.maxFrameBytes ?? MAX_NOSTR_PROFILE_TRANSPORT_BYTES
+          if (message.length > limit || Buffer.byteLength(message) > limit) {
+            finish(new NostrRelayFrameTooLargeError())
+            return false
+          }
+          if (++frames > (bounds?.maxFrames ?? MAX_NOSTR_PROFILE_RELAY_FRAMES)) return false
+          // Contact edits must see invalid candidates before nostr-tools filters signatures.
+          if (!bounds) return true
+          try {
+            const frame = JSON.parse(message)
+            if (frame[0] === 'EVENT' && frame[1] === subscription) onEvent(frame[2])
+            return true
+          } catch {
+            return false
+          }
+        },
         onclose: () => finish(new Error('Nostr profile relay closed.')),
       })
       const timer = setTimeout(() => finish(new Error('Nostr profile relay timed out.')), 8_000)
       void relay
         .connect()
-        .then(async () => {
+        .then(() => {
           if (settled) return
-          await beforeSend?.()
-          if (settled) return
-          relay.subscribe([filter], {
-            onevent: onEvent,
+          subscription = relay.subscribe(filters, {
+            onevent: bounds ? () => {} : onEvent,
             oneose: () => finish(),
             onclose: () => finish(new Error('Nostr profile subscription closed.')),
             // The owned deadline must win over upstream synthetic EOSE on timeout.
             eoseTimeoutMs: 8_001,
-          })
+          }).id
         })
         .catch(() => finish(new Error('Nostr profile relay connection failed.')))
     })
@@ -177,15 +210,13 @@ async function editProfileInSession(
   session: NativeProfileEditSession,
 ): Promise<NativeSignerProfileEditResult> {
   const { signer, config, assertCurrent } = selection
-  await assertCurrent()
   const retained = await session.read()
   await assertCurrent()
   const snapshot = await readNostrProfileEditSnapshot(
     signer.publicKeyHex,
     config.config.daemon.nostrRelays,
-    nativeProfileQuery(options, assertCurrent),
+    nativeProfileQuery(options),
   )
-  await assertCurrent()
   const base = selectNostrProfileEditBase(signer.publicKeyHex, snapshot, retained)
   const template = prepareNostrProfileEdit(
     signer.publicKeyHex,
@@ -193,17 +224,23 @@ async function editProfileInSession(
     patch,
     (options.nowSeconds ?? (() => Math.floor(Date.now() / 1000)))(),
   )
-  await assertCurrent()
   const event = await signNostrProfileEdit(
     signer.publicKeyHex,
     template,
-    options.sign ?? ((request) => signNativeProfile(request, signer.publicKeyHex, assertCurrent)),
+    options.sign ?? ((request) => signNativeProfile(request, signer.publicKeyHex)),
   )
-  const delivery = await deliverNativeProfile(
-    event,
-    config.config.daemon.nostrRelays,
-    options,
-    assertCurrent,
+  await assertCurrent()
+  const urls = config.config.daemon.nostrRelays
+  const delivery = await deliverNativeProfile(event, urls, options, assertCurrent).catch(
+    (error) => {
+      if (!(error instanceof ProfileSelectionChanged)) throw error
+      return {
+        acceptedRelays: [],
+        rejectedRelays: [],
+        unacknowledgedRelays: [],
+        unsentRelays: urls,
+      }
+    },
   )
   const result = await finishProfileSave(selection, session, event, delivery)
   if (result.status === 'saved' && options.engineUrl)
@@ -250,14 +287,25 @@ async function finishProfileSave(
   }
 }
 
-async function signNativeProfile(
-  template: EventTemplate,
-  owner: string,
-  assertCurrent: () => Promise<void>,
-): Promise<NostrEvent> {
-  await assertCurrent()
+export async function nativeContactSigner(options: NativeSignerProfileEditOptions = {}) {
+  const { signer, config, assertCurrent } = await captureProfileSelection(options)
+  const owner = signer.publicKeyHex
+  return {
+    owner,
+    signal: options.signal,
+    assertCurrent,
+    query: nativeQuery(options),
+    async publishAll(urls: readonly string[], event: NostrEvent, beforeSend: () => Promise<void>) {
+      const delivery = await deliverNativeProfile(event, urls, options, beforeSend)
+      return delivery.acceptedRelays.length > 0
+    },
+    relays: config.config.daemon.nostrRelays,
+    sign: (event: EventTemplate) => signNativeProfile(event, owner),
+  }
+}
+
+async function signNativeProfile(template: EventTemplate, owner: string): Promise<NostrEvent> {
   const secrets = await readSecrets()
-  await assertCurrent()
   if (!secrets || secrets.nostrPublicKeyHex !== owner)
     throw new Error('Nostr profile signing identity is unavailable.')
   const key = new Uint8Array(Buffer.from(secrets.nostrSecretKeyHex, 'hex'))
@@ -268,70 +316,73 @@ async function signNativeProfile(
   }
 }
 
-async function publishProfileToRelay(
+function profileDestination(
   event: NostrEvent,
   url: string,
   options: NativeSignerProfileEditOptions,
-  assertCurrent: () => Promise<void>,
-): Promise<'accepted' | 'rejected' | 'unacknowledged' | 'unsent'> {
+) {
   const acknowledgment = { status: null as ReturnType<typeof decodeNostrProfileAcknowledgment> }
   let attempted = false
   let frames = 0
-  let relay: NativeNostrRelay | undefined
-  try {
-    await assertCurrent()
-    relay = new NativeNostrRelay(url, {
-      ...options,
-      maxMessageBytes: MAX_NOSTR_PROFILE_TRANSPORT_BYTES,
-      acceptMessage(message) {
-        if (++frames > MAX_NOSTR_PROFILE_RELAY_FRAMES) return false
-        let frame: unknown
-        try {
-          frame = JSON.parse(message)
-        } catch {
-          return false
-        }
-        if (attempted) acknowledgment.status ??= decodeNostrProfileAcknowledgment(frame, event.id)
-        return true
-      },
-    })
-    await relay.connect()
-    await assertCurrent()
-    attempted = true
-    await relay.publish(event)
-  } catch {
-    // A missing ACK is uncertain delivery. It is not a relay rejection.
-  } finally {
-    relay?.close()
+  const relay = new NativeNostrRelay(url, {
+    ...options,
+    maxMessageBytes: MAX_NOSTR_PROFILE_TRANSPORT_BYTES,
+    acceptMessage(message) {
+      if (++frames > MAX_NOSTR_PROFILE_RELAY_FRAMES) return false
+      let frame: unknown
+      try {
+        frame = JSON.parse(message)
+      } catch {
+        return false
+      }
+      if (attempted) acknowledgment.status ??= decodeNostrProfileAcknowledgment(frame, event.id)
+      return true
+    },
+  })
+  return {
+    relay,
+    async send() {
+      if (!relay.connected) return 'unsent'
+      attempted = true
+      await relay.publish(event).catch(() => {}) // A missing ACK is uncertain delivery.
+      return acknowledgment.status ?? 'unacknowledged'
+    },
   }
-  return attempted ? (acknowledgment.status ?? 'unacknowledged') : 'unsent'
 }
 
 async function deliverNativeProfile(
   event: NostrEvent,
   urls: readonly string[],
   options: NativeSignerProfileEditOptions,
-  assertCurrent: () => Promise<void>,
+  beforeSend: () => Promise<void>,
 ): Promise<ProfileDelivery> {
   const acceptedRelays: string[] = [],
     rejectedRelays: string[] = [],
     unacknowledgedRelays: string[] = [],
     unsentRelays: string[] = []
-  for (const url of urls) {
-    switch (await publishProfileToRelay(event, url, options, assertCurrent)) {
-      case 'accepted':
-        acceptedRelays.push(url)
-        break
-      case 'rejected':
-        rejectedRelays.push(url)
-        break
-      case 'unacknowledged':
-        unacknowledgedRelays.push(url)
-        break
-      case 'unsent':
-        unsentRelays.push(url)
-        break
+  const destinations = urls.map((url) => profileDestination(event, url, options))
+  try {
+    await Promise.allSettled(destinations.map(({ relay }) => relay.connect()))
+    await beforeSend()
+    const results = await Promise.all(destinations.map(({ send }) => send()))
+    for (const [index, url] of urls.entries()) {
+      switch (results[index]) {
+        case 'accepted':
+          acceptedRelays.push(url)
+          break
+        case 'rejected':
+          rejectedRelays.push(url)
+          break
+        case 'unacknowledged':
+          unacknowledgedRelays.push(url)
+          break
+        case 'unsent':
+          unsentRelays.push(url)
+          break
+      }
     }
+  } finally {
+    for (const { relay } of destinations) relay.close()
   }
   return { acceptedRelays, rejectedRelays, unacknowledgedRelays, unsentRelays }
 }

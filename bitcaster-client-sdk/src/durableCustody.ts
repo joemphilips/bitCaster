@@ -980,7 +980,7 @@ export function createDurableCustodyDispatchIntent(input: {
     },
     terminalTombstone: null,
   }
-  return decodeDurableCustodyRecord(record)
+  return requireDurableCustodyRecordBytes(decodeDurableCustodyRecord(record), null)
 }
 
 export function decodeDurableCustodyRecord(value: unknown): DurableCustodyRecord {
@@ -1028,11 +1028,30 @@ export function decodeDurableCustodyRecord(value: unknown): DurableCustodyRecord
   validateOperationDetails(value.operation, value.scope)
   validateTerminalTombstone(value.terminalTombstone, value.operation)
   durableCustodyArtifactReferences(value as unknown as DurableCustodyRecord)
-  const bytes = new TextEncoder().encode(canonicalJson(value)).length
-  if (bytes > DURABLE_CUSTODY_RECORD_BYTES_MAX) {
-    throw new Error('custody record byte limit exceeded')
-  }
   return structuredClone(value) as unknown as DurableCustodyRecord
+}
+
+/**
+ * ADR-033: each written record keeps the 64 KiB limit. Older clients wrote some records above
+ * it. Such a record takes new states, with no size limit, until its operation is terminal, so
+ * that the operation can finish. A read of a stored record has no size limit.
+ */
+function requireDurableCustodyRecordBytes(
+  record: DurableCustodyRecord,
+  predecessor: DurableCustodyRecord | null,
+): DurableCustodyRecord {
+  const fits = (value: DurableCustodyRecord) =>
+    new TextEncoder().encode(canonicalJson(value)).length <= DURABLE_CUSTODY_RECORD_BYTES_MAX
+  if (
+    fits(record) ||
+    (predecessor !== null &&
+      (predecessor.operation.state === 'dispatch-intent' ||
+        predecessor.operation.state === 'transport-attempted') &&
+      !fits(predecessor))
+  ) {
+    return record
+  }
+  throw new Error('custody record byte limit exceeded')
 }
 
 export function assertDurableCustodyImmutableAuthorityMatches(
@@ -1199,7 +1218,7 @@ export function applyDurableCustodyTransaction<T>(
       ) {
         throw new Error('custody transaction put is not an exact insertion')
       }
-      decodeDurableCustodyRecord(input.record)
+      requireDurableCustodyRecordBytes(decodeDurableCustodyRecord(input.record), null)
       transaction.putOperation(input)
       selectedRows.set(input.record.operation.operationId, 0)
     },
@@ -1679,7 +1698,10 @@ export function reduceDurableCustodyState(
         ),
       },
     },
-    operation: decodeDurableCustodyRecord(operation),
+    operation: requireDurableCustodyRecordBytes(
+      decodeDurableCustodyRecord(operation),
+      state.operation,
+    ),
   }
 }
 
