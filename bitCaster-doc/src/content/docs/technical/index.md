@@ -719,6 +719,10 @@ that gives you a right to withdraw the bot's funds.
 
 Check `result.delivery.state`, not only `ok`.
 `pending` and `received` do not confirm a funding credit. `credited` does.
+If the state is `rejected`, run `wallet reclaim <transfer-id>` with the rejected payment's ID.
+`reclaim-quote` shows the amount to return after the mint fee.
+Repeat the command with `--fee-msat <fee>` to approve that exact fee.
+
 If the result is pending or uncertain, resume the same transfer:
 
 ```bash

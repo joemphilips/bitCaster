@@ -4,6 +4,8 @@ import { bytesToHex } from '@noble/hashes/utils.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import {
   DURABLE_RECIPIENT_POST_BYTES_MAX,
+  MarketFundingRejectedError,
+  reconcileDurableRecipientDelivery,
   DURABLE_RECIPIENT_TOKEN_BYTES_MAX,
   assertDurableRecipientDeliveryStatusAuthority,
   assertDurableRecipientDeliveryPathAuthority,
@@ -497,3 +499,28 @@ function preMintMetadata(input: ReturnType<typeof decodeDurableRecipientDelivery
   const { token: _token, tokenEncodedLength: _length, tokenSha256: _digest, ...metadata } = input
   return metadata
 }
+
+test('a final funding POST rejection needs no reread and an ambiguous POST honors a rejected GET', async () => {
+  const exact = decodeDurableRecipientDeliverySubmission(submission())
+  assert.throws(() => new MarketFundingRejectedError('wrong'), /invalid rejected delivery id/)
+  for (const ambiguous of [true, false]) {
+    let reads = 0
+    const rejection = new MarketFundingRejectedError(exact.deliveryId)
+    await assert.rejects(
+      reconcileDurableRecipientDelivery({
+        submission: exact,
+        client: {
+          getDurableRecipientDeliveryStatus: async () => {
+            if (++reads === 1) return null
+            throw rejection
+          },
+          submitDurableRecipientDelivery: async () => {
+            throw ambiguous ? new Error('lost') : rejection
+          },
+        },
+      }),
+      MarketFundingRejectedError,
+    )
+    assert.equal(reads, ambiguous ? 2 : 1)
+  }
+})

@@ -1209,7 +1209,7 @@ interface MarketFundingHead {
 interface MarketFundingDeliveryResult {
   deliveryId: string
   transferId: string
-  state: 'pending' | 'received' | 'credited'
+  state: 'pending' | 'received' | 'credited' | 'rejected'
 }
 
 function marketFundingPublicView(market: unknown, conditionId: string): unknown {
@@ -1391,6 +1391,18 @@ function printMarketFundingBeginRefusal(
   options: MarketFundingBeginOptions,
   quote: MarketFundingQuote,
 ): void {
+  if (isPlainRecord(response.result) && typeof response.result.reclaimTransferId === 'string') {
+    const transferId = response.result.reclaimTransferId
+    return printFundingFailure(
+      response.error ?? 'market funding predecessor requires reclaim',
+      response.code,
+      {
+        conditionId,
+        transferId,
+        reclaimCommand: `bitcaster-cli wallet reclaim ${transferId}`,
+      },
+    )
+  }
   const transferId =
     isPlainRecord(response.result) && typeof response.result.attemptId === 'string'
       ? response.result.attemptId
@@ -1562,7 +1574,10 @@ function isMarketFundingDeliveryResult(value: unknown): value is MarketFundingDe
   return (
     typeof value.deliveryId === 'string' &&
     typeof value.transferId === 'string' &&
-    (value.state === 'pending' || value.state === 'received' || value.state === 'credited')
+    (value.state === 'pending' ||
+      value.state === 'received' ||
+      value.state === 'credited' ||
+      value.state === 'rejected')
   )
 }
 
@@ -2205,15 +2220,31 @@ function registerWalletCommand(program: Command): void {
   wallet
     .command('reclaim <transferId>')
     .allowExcessArguments(false)
-    .description('Reclaim one exact outgoing bearer transfer after a fresh proof-state check.')
+    .description('Cancel a bearer transfer or preview a rejected funding reclaim.')
+    .option(
+      '--fee-msat <amount>',
+      'Reclaim rejected funding at this exact fee.',
+      parseSafeNonNegativeIntegerOption('fee msat'),
+    )
     .addHelpText('after', '\nExample:\n  bitcaster-cli wallet reclaim <transfer-id>')
-    .action(async (transferId: string) => {
-      const params = { transferId }
+    .action(async (transferId: string, options: { feeMsat?: number }) => {
+      const params = { transferId, feeMsat: options.feeMsat }
       if (globalDryRun) {
         printDryRun('wallet.reclaim', params)
         return
       }
-      await printDaemonResult(callDaemon({ method: 'wallet.reclaim', params }))
+      await printDaemonResult(
+        callDaemon({ method: 'wallet.reclaim', params }).then((response) => {
+          if (
+            !response.ok ||
+            !isPlainRecord(response.result) ||
+            response.result.recipientRejection !== 'market-funding-rejected'
+          )
+            return response
+          const { deliveryState, returnedAmount, receiveFee } = response.result
+          return { ...response, result: { deliveryState, returnedAmount, receiveFee } }
+        }),
+      )
     })
 
   registerWalletSplitCommand(wallet, 'split')

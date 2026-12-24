@@ -251,6 +251,10 @@ You can reclaim unspent funds with `wallet reclaim <operationId>`.
 A definitive mint refusal releases the inputs only after the wallet verifies the output conflict and checks that all inputs are unspent.
 Other uncertain inputs stay reserved for recovery.
 
+For market funding in state `rejected`, `wallet reclaim <transfer-id>` quotes the net return and mint fee for unspent proofs.
+Run `wallet reclaim <transfer-id> --fee-msat <fee>` with the quoted fee in msat to reclaim them.
+If the fee changes, the command returns a new quote.
+
 ## Receive a Cashu payment request in the CLI
 
 Start the configured daemon, then create a request:

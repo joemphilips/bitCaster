@@ -2828,6 +2828,14 @@ test('market fund begin refuses a quote over its explicit debit cap before readi
 })
 
 test('market fund begin preserves its recovery id when the funding RPC response is lost', async () => {
+  await checkFundingFailure(null)
+})
+
+test('market fund begin points to the old payment for reclaim', async () => {
+  await checkFundingFailure('22222222-2222-4222-8222-222222222222')
+})
+
+async function checkFundingFailure(previous: string | null) {
   const conditionId = 'd'.repeat(64)
   const quote = {
     grossFundingMsat: 8_000,
@@ -2862,18 +2870,27 @@ test('market fund begin preserves its recovery id when the funding RPC response 
             },
             {
               command: { method: 'market.funding.head', params: { conditionId } },
-              response: { ok: true, result: null },
+              response: { ok: true, result: previous && { transferId: previous, revision: 1 } },
             },
             {
               commandMatch: {
                 method: 'market.fund',
                 conditionId,
                 attemptKind: 'begin',
-                expectedPreviousTransferId: null,
+                expectedPreviousTransferId: previous,
                 requestedAmount: '8000',
                 maxWalletDebitMsat: 8_002,
               },
-              rejectWith: 'fetch failed',
+              ...(previous
+                ? {
+                    response: {
+                      ok: false,
+                      code: 'market-funding-refused',
+                      error: 'market funding predecessor requires reclaim',
+                      result: { reclaimTransferId: previous },
+                    },
+                  }
+                : { rejectWith: 'fetch failed' }),
             },
           ]),
         },
@@ -2881,8 +2898,17 @@ test('market fund begin preserves its recovery id when the funding RPC response 
     (error: unknown) => {
       const output = error as { code?: number; stdout?: string; stderr?: string }
       assert.equal(output.code, 1)
+      assert.equal(output.stderr, '')
       const result = JSON.parse(output.stdout ?? '')
       assert.equal(result.ok, false)
+      if (previous) {
+        assert.deepEqual(result.result, {
+          conditionId,
+          transferId: previous,
+          reclaimCommand: `bitcaster-cli wallet reclaim ${previous}`,
+        })
+        return true
+      }
       assert.equal(result.code, 'market-funding-unconfirmed')
       assert.match(result.result.attemptId, /^[0-9a-f-]{36}$/)
       assert.equal(result.result.transferId, result.result.attemptId)
@@ -2895,12 +2921,16 @@ test('market fund begin preserves its recovery id when the funding RPC response 
       return true
     },
   )
-})
+}
 
 test('market fund resume dispatches only the exact persisted transfer id', async () => {
+  for (const state of ['credited', 'rejected']) await checkFundingResume(state)
+})
+
+async function checkFundingResume(state: string) {
   const conditionId = 'e'.repeat(64)
   const transferId = '22222222-2222-4222-8222-222222222222'
-  const delivery = { deliveryId: transferId, transferId, state: 'credited' }
+  const delivery = { deliveryId: transferId, transferId, state }
   const result = await runCliWithEnv(['market', 'fund', 'resume', conditionId, transferId], {
     ...process.env,
     BITCASTER_TEST_DAEMON_URL: 'http://daemon.test',
@@ -2921,7 +2951,7 @@ test('market fund resume dispatches only the exact persisted transfer id', async
     result: { conditionId, transferId, delivery },
   })
   assert.equal(result.stderr, '')
-})
+}
 
 test('market funder-share lists the shares and cashes one out through the daemon', async () => {
   const conditionId = 'e'.repeat(64)
@@ -7091,4 +7121,55 @@ test('oracle local status CLI maps bounded paging and rejects page options with 
           String((error as { stderr?: string }).stderr),
         ),
     )
+})
+
+test('wallet reclaim approves an exact funding fee and prints only state, net and fee', async () => {
+  const transferId = '22222222-2222-4222-8222-222222222222'
+  const result = { deliveryState: 'reclaimed', returnedAmount: '7999', receiveFee: '1' }
+  const output = await runCliWithEnv(['wallet', 'reclaim', transferId, '--fee-msat', '1'], {
+    ...process.env,
+    BITCASTER_TEST_DAEMON_URL: 'http://daemon.test',
+    BITCASTER_TEST_FETCH_MODULE: daemonRpcFetchModule([
+      {
+        command: { method: 'wallet.reclaim', params: { transferId, feeMsat: 1 } },
+        response: {
+          ok: true,
+          result: {
+            ...result,
+            transferId,
+            tokenDigest: 'redacted',
+            recipientRejection: 'market-funding-rejected',
+          },
+        },
+      },
+    ]),
+  })
+  assert.deepEqual(JSON.parse(output.stdout), { ok: true, result })
+  assert.equal(output.stderr, '')
+})
+
+test('wallet reclaim preserves every bearer response field', async () => {
+  const transferId = 'outgoing-transfer-1'
+  const response = {
+    ok: true,
+    result: {
+      transferId,
+      mintUrl: 'https://mint.example',
+      unit: 'msat',
+      deliveryState: 'reclaimed',
+      tokenDigest: 'a'.repeat(64),
+      tokenLength: 200,
+      returnedAmount: '7999',
+      receiveFee: '1',
+    },
+  }
+  const output = await runCliWithEnv(['wallet', 'reclaim', transferId], {
+    ...process.env,
+    BITCASTER_TEST_DAEMON_URL: 'http://daemon.test',
+    BITCASTER_TEST_FETCH_MODULE: daemonRpcFetchModule([
+      { command: { method: 'wallet.reclaim', params: { transferId } }, response },
+    ]),
+  })
+  assert.deepEqual(JSON.parse(output.stdout), response)
+  assert.equal(output.stderr, '')
 })

@@ -1423,6 +1423,7 @@ function mintRecoveryState(transfer: DurableOutgoingCashuTransfer): "pending" | 
     case "prepared":
       return "pending";
     case "delivery-pending":
+    case "recipient-rejected":
     case "recipient-acknowledged":
     case "bearer-spent":
     case "bearer-partial":
@@ -1437,6 +1438,7 @@ function localAuthorityState(transfer: DurableOutgoingCashuTransfer): "nontermin
   switch (transfer.deliveryState) {
     case "prepared":
     case "delivery-pending":
+    case "recipient-rejected":
     case "bearer-partial":
     case "reclaim-prepared":
       return "nonterminal";

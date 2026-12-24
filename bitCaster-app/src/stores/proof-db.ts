@@ -477,6 +477,7 @@ function browserOutgoingMintRecoveryState(
     case "prepared":
       return "pending";
     case "delivery-pending":
+    case "recipient-rejected":
     case "recipient-acknowledged":
     case "bearer-spent":
     case "bearer-partial":
@@ -495,6 +496,7 @@ function browserOutgoingLocalAuthorityState(
   switch (transfer.deliveryState) {
     case "prepared":
     case "delivery-pending":
+    case "recipient-rejected":
     case "bearer-partial":
     case "reclaim-prepared":
       return "nonterminal";

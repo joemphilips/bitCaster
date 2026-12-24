@@ -411,8 +411,9 @@ Route constraints, framework validation, authentication, rate limits, and
 Score-specific failures can use other error bodies. These codes do not apply
 to every response with the same HTTP status.
 
-The SDK delivery methods discard error bodies because a recipient can echo a
-bearer token. They report status-only errors and do not retry automatically.
+The SDK delivery methods report `market-funding-rejected` for a market funding
+as its own error type. For each other error they report only the status, because
+a recipient can echo a bearer token. They do not retry automatically.
 If the client knows that the delivery ID belongs to this exact market funding, a
 `409` from the status method always means `market-funding-rejected`.
 Each SDK delivery request waits at most 30 seconds by default.

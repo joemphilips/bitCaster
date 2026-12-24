@@ -75,8 +75,10 @@ shows that it accepted it. If the mint never accepted it, the payment can stay
 pending. The engine does not take the ecash of a rejected payment. For what a
 client can do then, see
 [Market-funding delivery errors](/technical/protocol/atomic-swap/#market-funding-delivery-errors).
-The app, the CLI and the daemon do not end a rejected payment. They keep it as
-pending and do not take its ecash back.
+The CLI can
+[take the ecash of a rejected payment back](/technical/reference/payments/). The
+app does not end a rejected payment. It keeps it as pending and does not take
+its ecash back.
 
 If recovery is incomplete or unavailable, that is different from insufficient
 balance. Funds that are already ready in this wallet can be used without

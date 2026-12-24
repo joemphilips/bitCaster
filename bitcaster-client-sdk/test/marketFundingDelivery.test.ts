@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  assertMarketFundingOutcomeTransition,
   createMarketFundingDeliveryMetadata,
   createMarketFundingDeliverySubmission,
   deriveMarketFundingProductBinding,
@@ -11,6 +12,7 @@ import {
 } from '../src/marketFundingDelivery.ts'
 import type { DurableOutgoingCashuTransfer } from '../src/durableOutgoingCashuTransfer.ts'
 import {
+  MarketFundingRejectedError,
   decodeDurableRecipientDeliveryStatus,
   deriveDurableRecipientTupleFingerprint,
 } from '../src/durableRecipientDelivery.ts'
@@ -435,4 +437,196 @@ test('funding runner resolves an uncertain POST from status without a second tok
   assert.equal(reads, 2)
   assert.equal(calls.prepared, 0)
   assert.equal(calls.acknowledged, 1)
+})
+
+test('a saved rejection never reposts or accepts a later positive outcome', async () => {
+  const transfer: DurableOutgoingCashuTransfer = {
+    ...fundingTransfer(),
+    deliveryState: 'recipient-rejected',
+    recipientRejection: 'market-funding-rejected',
+  }
+  let status: ReturnType<typeof fundingStatus> | null = null
+  const { ports, calls } = fundingPorts({
+    readTransfer: async () => transfer,
+    getDurableRecipientDeliveryStatus: async () => status,
+  })
+  const resume = () =>
+    executeMarketFundingDelivery({
+      funding,
+      attempt: { kind: 'resume', transferId: transfer.transferId },
+      ports,
+    })
+  assert.equal((await resume()).progress, 'rejected')
+  status = { ...fundingStatus(), state: 'pending', result: null }
+  assert.equal((await resume()).progress, 'rejected')
+  for (const state of ['received', 'credited'] as const) {
+    status = fundingStatus(input.deliveryId, state)
+    await assert.rejects(resume(), /integrity conflict/)
+  }
+  assert.equal(calls.submitted, 0)
+  assert.equal(calls.acknowledged, 0)
+})
+
+test('the funding predecessor check accepts only resolved rejected payments without engine credit', async () => {
+  for (const deliveryState of [
+    'recipient-rejected',
+    'reclaim-prepared',
+    'reclaimed',
+    'bearer-spent',
+  ] as const) {
+    const { ports } = fundingPorts({
+      prepareTransfer: async ({ attempt, requireCredited }) => {
+        await requireCredited({
+          ...fundingTransfer(),
+          deliveryState,
+          recipientRejection: 'market-funding-rejected',
+        })
+        return fundingTransfer(attempt.newAttemptId, input.deliveryId)
+      },
+      getDurableRecipientDeliveryStatus: async (id) => {
+        assert.notEqual(id, input.deliveryId)
+        return null
+      },
+    })
+    const next = executeMarketFundingDelivery({
+      funding,
+      ports,
+      attempt: {
+        kind: 'begin',
+        expectedPreviousTransferId: input.deliveryId,
+        newAttemptId: '99999999-9999-4999-8999-999999999999',
+        requestedAmount: input.requestedAmount,
+      },
+    })
+    if (deliveryState === 'recipient-rejected' || deliveryState === 'reclaim-prepared')
+      await assert.rejects(next, /requires reclaim/)
+    else assert.equal((await next).progress, 'credited')
+  }
+})
+
+test('predecessor verification never posts a missing payment or accepts another condition', async () => {
+  const attempt = {
+    kind: 'begin' as const,
+    expectedPreviousTransferId: input.deliveryId,
+    newAttemptId: '99999999-9999-4999-8999-999999999999',
+    requestedAmount: input.requestedAmount,
+  }
+  const { ports, calls } = fundingPorts()
+  await assert.rejects(
+    executeMarketFundingDelivery({ funding, attempt, ports }),
+    /status is unavailable/,
+  )
+  assert.equal(calls.submitted, 0)
+  ports.prepareTransfer = async ({ requireCredited }) => {
+    await requireCredited({
+      ...fundingTransfer(),
+      deliveryState: 'reclaimed',
+      recipientRejection: 'market-funding-rejected',
+    })
+    assert.fail('foreign predecessor authorized')
+  }
+  await assert.rejects(
+    executeMarketFundingDelivery({
+      funding: { ...funding, conditionId: 'f'.repeat(64) },
+      attempt,
+      ports,
+    }),
+    /product binding conflicts/,
+  )
+})
+
+test('a funding resume with a receipt reposts the same delivery after an absent status', async () => {
+  let transfer = fundingTransfer()
+  const { ports, calls } = fundingPorts({
+    readTransfer: async () => transfer,
+    acknowledgeRecipient: async ({ transfer, receipt }) => ({
+      ...transfer,
+      deliveryState: 'recipient-acknowledged',
+      recipientReceipt: receipt,
+    }),
+  })
+  const resume = () =>
+    executeMarketFundingDelivery({
+      funding,
+      attempt: { kind: 'resume', transferId: input.deliveryId },
+      ports,
+    })
+  transfer = (await resume()).transfer
+  assert.ok(transfer.recipientReceipt)
+  assert.equal((await resume()).progress, 'credited')
+  assert.equal(calls.submitted, 2)
+})
+
+test('a received funding receipt permits its own credit and rejects a changed payment', async () => {
+  let transfer = fundingTransfer()
+  let status = fundingStatus(input.deliveryId, 'received')
+  const { ports } = fundingPorts({
+    readTransfer: async () => transfer,
+    getDurableRecipientDeliveryStatus: async () => status,
+    acknowledgeRecipient: async ({ transfer, receipt }) => ({
+      ...transfer,
+      deliveryState: 'recipient-acknowledged',
+      recipientReceipt: receipt,
+    }),
+  })
+  const refresh = () =>
+    executeMarketFundingDelivery({
+      funding,
+      attempt: { kind: 'refresh', transferId: input.deliveryId },
+      ports,
+    })
+  transfer = (await refresh()).transfer
+  status = fundingStatus()
+  const valid = status
+  assert.ok(valid.result)
+  status = { ...valid, result: { ...valid.result, receivedAt: '2026-08-11T00:00:01.000Z' } }
+  await assert.rejects(refresh(), /integrity conflict/)
+  status = valid
+  const credit = await refresh()
+  assert.equal(credit.progress, 'credited')
+  const received = transfer
+  transfer = credit.transfer
+  assert.notEqual(
+    transfer.recipientReceipt!.durableResultFingerprint,
+    received.recipientReceipt!.durableResultFingerprint,
+  )
+  assert.throws(
+    () => assertMarketFundingOutcomeTransition(transfer, received),
+    /integrity conflict/,
+  )
+  const original = status
+  assert.ok(original.result)
+  for (const change of [
+    { businessEventId: 'other' },
+    { businessEventAt: '2026-08-11T00:02:00.000Z' },
+  ]) {
+    status = { ...original, result: { ...original.result, ...change } }
+    await assert.rejects(refresh(), /integrity conflict/)
+  }
+  status = fundingStatus(input.deliveryId, 'received')
+  assert.deepEqual((await refresh()).transfer, transfer)
+  assert.ok(status.result)
+  status = { ...status, result: { ...status.result, receiveOperationId: 'receive-2' } }
+  await assert.rejects(refresh(), /integrity conflict/)
+  ports.getDurableRecipientDeliveryStatus = async () => {
+    throw new MarketFundingRejectedError(input.deliveryId)
+  }
+  await assert.rejects(refresh(), /integrity conflict/)
+})
+
+test('the store accepts a first rejection only from pending and cannot erase it', () => {
+  const pending = { ...fundingTransfer(), deliveryState: 'delivery-pending' as const }
+  const rejected = {
+    ...pending,
+    deliveryState: 'recipient-rejected' as const,
+    recipientRejection: 'market-funding-rejected' as const,
+  }
+  assertMarketFundingOutcomeTransition(pending, rejected)
+  assertMarketFundingOutcomeTransition(rejected, rejected)
+  for (const [from, to] of [
+    [rejected, pending],
+    [{ ...pending, deliveryState: 'prepared' }, rejected],
+    [pending, { ...rejected, deliveryState: 'bearer-spent' }],
+  ] as const)
+    assert.throws(() => assertMarketFundingOutcomeTransition(from, to), /integrity conflict/)
 })

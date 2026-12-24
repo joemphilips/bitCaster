@@ -306,7 +306,7 @@ export type DaemonCommand =
       method: 'wallet.invoice.replace'
       params: { quoteRecordId: string; amountMsat: number }
     }
-  | { method: 'wallet.reclaim'; params: { transferId: string } }
+  | { method: 'wallet.reclaim'; params: { transferId: string; feeMsat?: number } }
   | { method: 'wallet.splitCompleteSet'; params: WalletSplitCompleteSetParams }
   | { method: 'wallet.consolidateAll'; params: Pick<WalletConsolidateMarketParams, 'type'> }
   | { method: 'wallet.consolidateAllPreview'; params: Pick<WalletConsolidateMarketParams, 'type'> }

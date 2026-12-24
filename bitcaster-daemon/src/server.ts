@@ -1161,6 +1161,7 @@ async function dispatchCommand(
             command.params.transferId,
             secrets,
             deps,
+            command.params.feeMsat,
           ),
         }
       } finally {
@@ -3775,7 +3776,12 @@ async function dispatchMarketFunding(
       ok: false,
       code: refusal === null ? 'market-funding-unconfirmed' : 'market-funding-refused',
       error: refusal ?? 'Market funding could not be confirmed. Retry the same attempt.',
-      result: { attemptId },
+      result:
+        refusal === 'market funding predecessor requires reclaim' &&
+        attempt.kind === 'begin' &&
+        attempt.expectedPreviousTransferId
+          ? { reclaimTransferId: attempt.expectedPreviousTransferId }
+          : { attemptId },
     }
   }
 }
@@ -3798,6 +3804,8 @@ function isPositiveSafeMsat(value: unknown): value is number {
 
 function safeMarketFundingRefusal(error: unknown): string | null {
   if (error instanceof Error) {
+    if (error.message === 'market funding predecessor requires reclaim') return error.message
+    if (error.message === 'market funding recipient integrity conflict') return error.message
     if (error.message === 'market funding predecessor is not credited') return error.message
     if (error.message === 'market funding wallet debit exceeds the approved maximum')
       return error.message

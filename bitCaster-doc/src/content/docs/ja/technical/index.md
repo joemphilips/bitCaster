@@ -724,6 +724,10 @@ bitcaster-cli market fund begin <condition-id> --amount-msat 8000 --max-wallet-d
 
 `ok` だけでなく、`result.delivery.state` を確認してください。
 `pending` と `received` は資金提供の計上完了を示しません。`credited` が完了を示します。
+`rejected` の場合は、拒否された支払いの送金 ID で `wallet reclaim <transfer-id>` を実行します。
+`reclaim-quote` にはミントの手数料を差し引いた回収額が表示されます。
+その手数料を承認するには、同じコマンドに `--fee-msat <fee>` を付けて再実行します。
+
 結果が保留中または不確定の場合は、同じ送金を再開します。
 
 ```bash

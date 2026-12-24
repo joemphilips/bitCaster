@@ -26,6 +26,7 @@ import type { components } from '../src/generated/api.ts'
 import { decodeOrderQuotePaymentBounds } from '../src/tradeTicket.ts'
 import { decodeDurableCustodyWalletId } from '../src/durableCustody.ts'
 import {
+  MarketFundingRejectedError,
   deriveDurableRecipientTupleFingerprint,
   type DurableRecipientDeliverySubmission,
 } from '../src/durableRecipientDelivery.ts'
@@ -826,10 +827,16 @@ test('BitcasterEngineClient durable delivery rejects redirects and redacts token
     baseUrl: 'https://engine.example',
     fetchImpl: async (_input, init) => {
       redirectMode = init?.redirect
-      throw new TypeError('redirected request')
+      return Response.redirect('https://other.example', 307)
     },
   })
 
+  await assert.rejects(
+    redirected.getDurableRecipientDeliveryStatus(submission.deliveryId),
+    /HTTP 307/,
+  )
+  assert.equal(redirectMode, 'error')
+  redirectMode = undefined
   await assert.rejects(
     () => redirected.submitDurableRecipientDelivery(submission),
     /durable recipient delivery request failed/,
@@ -848,6 +855,51 @@ test('BitcasterEngineClient durable delivery rejects redirects and redacts token
       return true
     },
   )
+})
+
+test('only an authenticated exact market funding 409 rejects a delivery on GET or POST', async () => {
+  const deliveryId = '44444444-4444-4444-8444-444444444444'
+  const submission = {
+    ...durableRecipientSubmission(deliveryId),
+    purpose: 'market-funding' as const,
+  }
+  const code = 'market-funding-rejected'
+  for (const [status, body, authorized, rejected] of [
+    [409, { code }, true, true],
+    [409, { code, deliveryId }, true, true],
+    [409, { code, deliveryId: '11111111-1111-4111-8111-111111111111' }, true, false],
+    [409, { code, instance: '/api/v1/cashu-deliveries/another' }, true, false],
+    [409, { code, status: 503 }, true, false],
+    [409, { code }, false, false],
+    [409, { code: 'cashu-delivery-conflict' }, true, false],
+    [409, { code: 'unknown' }, true, false],
+    [409, {}, true, false],
+    [404, { code }, true, false],
+    [503, { code }, true, false],
+  ] as const) {
+    const client = new BitcasterEngineClient({
+      baseUrl: 'https://engine.example',
+      ...(authorized ? { authorization: () => 'Nostr auth' } : {}),
+      fetchImpl: async () => Response.json(body, { status }),
+    })
+    for (const post of [false, true]) {
+      const result = post
+        ? client.submitDurableRecipientDelivery(submission)
+        : client.getDurableRecipientDeliveryStatus(deliveryId)
+      if (!post && status === 404) assert.equal(await result, null)
+      else
+        await assert.rejects(result, (error) => {
+          assert.equal(error instanceof MarketFundingRejectedError, rejected)
+          if (error instanceof MarketFundingRejectedError)
+            assert.equal(error.deliveryId, deliveryId)
+          return true
+        })
+    }
+    await assert.rejects(
+      client.submitDurableRecipientDelivery(durableRecipientSubmission(deliveryId)),
+      (error) => !(error instanceof MarketFundingRejectedError),
+    )
+  }
 })
 
 test('BitcasterEngineClient discards coded delivery problems without retrying', async () => {

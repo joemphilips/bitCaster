@@ -80,6 +80,7 @@ export type DurableOutgoingCashuDeliveryState =
   | 'prepared'
   | 'delivery-pending'
   | 'recipient-acknowledged'
+  | 'recipient-rejected'
   | 'bearer-spent'
   | 'bearer-partial'
   | 'reclaim-prepared'
@@ -161,6 +162,7 @@ export interface DurableOutgoingCashuTransfer {
   readonly keepProofDerivationLocators: readonly (DurableWalletProofDerivationLocator | null)[]
   readonly deliveryIntent: DurableOutgoingCashuDeliveryIntent
   readonly deliveryState: DurableOutgoingCashuDeliveryState
+  readonly recipientRejection?: 'market-funding-rejected'
   readonly token: DurableOutgoingCashuTokenAuthority | null
   readonly recipientReceipt: DurableOutgoingCashuRecipientAcknowledgement | null
   readonly reclaim: DurableOutgoingCashuReclaimAuthority | null
@@ -332,6 +334,8 @@ export interface DurableOutgoingCashuRecipientAcknowledgement {
   readonly tokenLength: number
   readonly receiveOperationId: string
   readonly durableResultFingerprint: string
+  /** A funding credit also binds the receipt before the business event. */
+  readonly receivedResultFingerprint?: string
 }
 
 /** The recipient status provider verifies and persists the receipt in the local transfer store. */
@@ -747,6 +751,7 @@ export function decodeDurableOutgoingCashuTransfer(value: unknown): DurableOutgo
     'deliveryState',
     'token',
     'recipientReceipt',
+    ...(Object.hasOwn(value, 'recipientRejection') ? ['recipientRejection'] : []),
     'reclaim',
     'recovery',
     'revision',
@@ -795,7 +800,24 @@ export function decodeDurableOutgoingCashuTransfer(value: unknown): DurableOutgo
   requireDeliveryState(value.deliveryState)
   decodeRecovery(value.recovery)
   requireRevision(value.revision)
-  assertTransferState(value.deliveryState, deliveryIntent, token, recipientReceipt, reclaim)
+  const rejected = Object.hasOwn(value, 'recipientRejection')
+  if (
+    rejected &&
+    (value.recipientRejection !== 'market-funding-rejected' ||
+      recipientSequence === null ||
+      !['recipient-rejected', 'reclaim-prepared', 'reclaimed', 'bearer-spent'].includes(
+        value.deliveryState,
+      ))
+  )
+    throw new Error('market funding rejection authority conflicts')
+  assertTransferState(
+    value.deliveryState,
+    deliveryIntent,
+    token,
+    recipientReceipt,
+    reclaim,
+    rejected,
+  )
   if (recipientReceipt !== null) {
     assertRecipientReceiptMatchesTransfer({
       receipt: recipientReceipt,
@@ -820,6 +842,7 @@ export function decodeDurableOutgoingCashuTransfer(value: unknown): DurableOutgo
     keepProofDerivationLocators,
     deliveryIntent,
     deliveryState: value.deliveryState,
+    ...(rejected ? { recipientRejection: 'market-funding-rejected' as const } : {}),
     token,
     recipientReceipt,
     reclaim,
@@ -882,7 +905,11 @@ export function classifyDurableOutgoingBearerProofStates(input: {
   readonly classification: DurableOutgoingCashuBearerClassification
 } {
   const transfer = decodeDurableOutgoingCashuTransfer(input.transfer)
-  if (transfer.deliveryIntent.policy !== 'bearer-spend-classification' || transfer.token === null) {
+  if (
+    (!transfer.recipientRejection &&
+      transfer.deliveryIntent.policy !== 'bearer-spend-classification') ||
+    transfer.token === null
+  ) {
     throw new Error('durable outgoing Cashu bearer classification is invalid')
   }
   if (transfer.deliveryState === 'bearer-spent') {
@@ -891,17 +918,24 @@ export function classifyDurableOutgoingBearerProofStates(input: {
     throw new Error('durable outgoing Cashu bearer classification conflicts')
   }
   if (
+    transfer.deliveryState !== 'recipient-rejected' &&
     transfer.deliveryState !== 'delivery-pending' &&
     transfer.deliveryState !== 'bearer-partial'
   ) {
     throw new Error('durable outgoing Cashu bearer classification transition is invalid')
   }
   const classification = classifyBearerStates(transfer.token.proofs, input.states)
+  const partial =
+    transfer.deliveryState === 'bearer-partial' ||
+    (transfer.recipientRejection &&
+      transfer.token.unspentProofs &&
+      transfer.token.unspentProofs.length < transfer.token.proofs.length)
+  if (transfer.recipientRejection && classification.kind === 'uncertain')
+    return { transfer, classification }
   const preservePartial =
-    transfer.deliveryState === 'bearer-partial' &&
-    (classification.kind === 'uncertain' || classification.kind === 'unspent')
+    partial && (classification.kind === 'uncertain' || classification.kind === 'unspent')
   const narrowedPartial =
-    transfer.deliveryState === 'bearer-partial' && classification.kind === 'partial'
+    partial && classification.kind === 'partial'
       ? (transfer.token.unspentProofs ?? []).filter((proof) =>
           classification.unspentProofs.some(
             (candidate) => proofIdentity(candidate) === proofIdentity(proof),
@@ -923,7 +957,7 @@ export function classifyDurableOutgoingBearerProofStates(input: {
                 ? structuredClone(transfer.token.proofs)
                 : classification.unspentProofs,
   }
-  const deliveryState =
+  const disposition =
     classification.kind === 'spent'
       ? 'bearer-spent'
       : narrowedPartial !== null && narrowedPartial.length === 0
@@ -932,11 +966,15 @@ export function classifyDurableOutgoingBearerProofStates(input: {
           ? 'bearer-partial'
           : 'delivery-pending'
   const accumulatedClassification: DurableOutgoingCashuBearerClassification =
-    deliveryState === 'bearer-spent'
+    disposition === 'bearer-spent'
       ? { kind: 'spent' }
-      : deliveryState === 'bearer-partial'
+      : disposition === 'bearer-partial'
         ? { kind: 'partial', unspentProofs: structuredClone(token.unspentProofs ?? []) }
         : classification
+  const deliveryState =
+    transfer.recipientRejection && disposition !== 'bearer-spent'
+      ? 'recipient-rejected'
+      : disposition
   if (
     deliveryState === transfer.deliveryState &&
     deriveDurableCustodyArtifactFingerprint(token) ===
@@ -968,15 +1006,16 @@ export function prepareDurableOutgoingCashuReclaim(input: {
   readonly dueAtMs: number
   readonly walletReceiveOperation: DurableWalletReceiveOperation
 }): DurableOutgoingCashuTransfer {
-  const transfer = classifyDurableOutgoingBearerProofStates({
+  const { transfer, classification } = classifyDurableOutgoingBearerProofStates({
     transfer: input.transfer,
     states: input.states,
     dueAtMs: input.dueAtMs,
-  }).transfer
+  })
   if (
-    transfer.deliveryIntent.policy !== 'bearer-spend-classification' ||
+    classification.kind === 'uncertain' ||
     transfer.token === null ||
-    (transfer.deliveryState !== 'delivery-pending' &&
+    (transfer.deliveryState !== 'recipient-rejected' &&
+      transfer.deliveryState !== 'delivery-pending' &&
       transfer.deliveryState !== 'bearer-partial') ||
     transfer.token.unspentProofs === null ||
     transfer.token.unspentProofs.length === 0
@@ -991,6 +1030,19 @@ export function prepareDurableOutgoingCashuReclaim(input: {
     unit: transfer.unit,
     proofs: transfer.token.unspentProofs,
   })
+  if (transfer.recipientRejection) {
+    const { preview } = operation
+    const gross = transfer.token.unspentProofs.reduce(
+      (total, proof) => total + BigInt(proof.amount),
+      0n,
+    )
+    const net = preview.keepOutputs.reduce(
+      (total, output) => total + BigInt(output.blindedMessage.amount),
+      0n,
+    )
+    if (net + BigInt(preview.fees) !== gross || net !== BigInt(preview.amount))
+      throw new Error('reclaim preview does not conserve value after fees')
+  }
   const reclaim = {
     reclaimId: input.reclaimId,
     proofFingerprint: deriveDurableCustodyArtifactFingerprint(transfer.token.unspentProofs),
@@ -1111,7 +1163,6 @@ export function markDurableOutgoingCashuReclaimRecipientSpent(
 ): DurableOutgoingCashuTransfer {
   const transfer = decodeDurableOutgoingCashuTransfer(input)
   if (
-    transfer.deliveryIntent.policy !== 'bearer-spend-classification' ||
     transfer.deliveryState !== 'reclaim-prepared' ||
     transfer.reclaim === null ||
     transfer.token === null
@@ -1336,6 +1387,7 @@ export function scheduleDurableOutgoingCashuRecoveryRetry(input: {
 
 /** Safe diagnostic metadata. This function deliberately excludes the encoded token and proofs. */
 export function redactedTransferMetadata(input: DurableOutgoingCashuTransfer): {
+  recipientRejection?: 'market-funding-rejected'
   transferId: string
   mintUrl: string
   unit: string
@@ -1352,6 +1404,7 @@ export function redactedTransferMetadata(input: DurableOutgoingCashuTransfer): {
     mintUrl: transfer.mintUrl,
     unit: transfer.unit,
     deliveryState: transfer.deliveryState,
+    ...(transfer.recipientRejection && { recipientRejection: transfer.recipientRejection }),
     tokenDigest: transfer.token?.sha256 ?? null,
     tokenLength: transfer.token?.encodedLength ?? null,
     returnedAmount: reclaimPreview?.amount ?? null,
@@ -1713,6 +1766,7 @@ function decodeRecipientReceipt(
     'tokenLength',
     'receiveOperationId',
     'durableResultFingerprint',
+    ...(Object.hasOwn(value, 'receivedResultFingerprint') ? ['receivedResultFingerprint'] : []),
   ])
   requireText(value.transferId, 'transfer id')
   requireText(value.expectedSubject, 'expected subject')
@@ -1720,7 +1774,12 @@ function decodeRecipientReceipt(
   const mintUrl = requireCanonicalMint(value.mintUrl)
   requireText(value.unit, 'unit')
   requirePositiveAmount(value.requestedAmount)
-  if (!isSha256(value.tokenSha256) || !isSha256(value.durableResultFingerprint)) {
+  if (
+    !isSha256(value.tokenSha256) ||
+    !isSha256(value.durableResultFingerprint) ||
+    (Object.hasOwn(value, 'receivedResultFingerprint') &&
+      !isSha256(value.receivedResultFingerprint))
+  ) {
     throw new Error('durable outgoing Cashu recipient receipt is invalid')
   }
   requireLimit(value.tokenLength, 1, DURABLE_OUTGOING_CASHU_RECOVERY_BYTES_MAX, 'token byte')
@@ -1736,6 +1795,9 @@ function decodeRecipientReceipt(
     tokenLength: value.tokenLength,
     receiveOperationId: value.receiveOperationId,
     durableResultFingerprint: value.durableResultFingerprint,
+    ...(isSha256(value.receivedResultFingerprint)
+      ? { receivedResultFingerprint: value.receivedResultFingerprint }
+      : {}),
   }
 }
 
@@ -1848,13 +1910,15 @@ function assertTransferState(
   token: DurableOutgoingCashuTokenAuthority | null,
   recipientReceipt: DurableOutgoingCashuRecipientAcknowledgement | null,
   reclaim: DurableOutgoingCashuReclaimAuthority | null,
+  rejected: boolean,
 ): void {
   if (state === 'prepared') {
     if (token !== null || recipientReceipt !== null || reclaim !== null)
       throw new Error('durable outgoing Cashu state conflicts')
     return
   }
-  if (state === 'delivery-pending') {
+  if (state === 'recipient-rejected' && !rejected) throw new Error('missing recipient rejection')
+  if (state === 'delivery-pending' || state === 'recipient-rejected') {
     if (token === null || recipientReceipt !== null || reclaim !== null)
       throw new Error('durable outgoing Cashu state conflicts')
     return
@@ -1871,7 +1935,7 @@ function assertTransferState(
   }
   if (state === 'bearer-spent' || state === 'bearer-partial') {
     if (
-      intent.policy !== 'bearer-spend-classification' ||
+      (!rejected && intent.policy !== 'bearer-spend-classification') ||
       token === null ||
       recipientReceipt !== null ||
       reclaim !== null
@@ -1897,7 +1961,7 @@ function assertTransferState(
   }
   if (state === 'reclaim-prepared' || state === 'reclaimed') {
     if (
-      intent.policy !== 'bearer-spend-classification' ||
+      (!rejected && intent.policy !== 'bearer-spend-classification') ||
       token === null ||
       recipientReceipt !== null ||
       reclaim === null
@@ -2056,6 +2120,7 @@ function requireDeliveryState(value: unknown): asserts value is DurableOutgoingC
       'prepared',
       'delivery-pending',
       'recipient-acknowledged',
+      'recipient-rejected',
       'bearer-spent',
       'bearer-partial',
       'reclaim-prepared',

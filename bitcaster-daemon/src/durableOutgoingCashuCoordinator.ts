@@ -78,7 +78,12 @@ import {
   amountToNumber,
   computeInputFeeSubunitsFromPpk,
 } from '@bitcaster-market/client-sdk/proofSelection'
-import { requireMarketFundingActivationAmount } from '@bitcaster-market/client-sdk/marketFundingDelivery'
+import {
+  resolveMarketFundingReceipt,
+  marketFundingReceiptFingerprints,
+  rejectMarketFundingDelivery,
+  requireMarketFundingActivationAmount,
+} from '@bitcaster-market/client-sdk/marketFundingDelivery'
 import { createCustodyProofSqliteRowFromMaterial } from './custodyProofSqliteRow.ts'
 import { DurableCustodySqliteStore } from './durableCustodySqliteStore.ts'
 import { DurableCustodyTransactionSqlite } from './durableCustodyTransactionSqlite.ts'
@@ -131,6 +136,16 @@ type OutgoingPreparationInput = {
     readonly outcomeCount: number
     readonly maxWalletDebitMsat: number
   }
+}
+
+interface ReclaimInput {
+  readonly approveFundingReclaim?: (amount: string, fee: string) => boolean
+  readonly transferId: string
+  readonly wallet: CashuWalletLike
+  readonly prepareReceive?: (
+    encodedToken: string,
+    operationId: string,
+  ) => Promise<{ prepared: PreparedDaemonWalletReceive; wallet: CashuWalletLike }>
 }
 
 class ReclaimBindingAbsentError extends Error {}
@@ -349,12 +364,24 @@ export class DaemonDurableOutgoingCashuCoordinator {
       : prepared.transfer
   }
 
+  async persistFundingRejection(transfer: DurableOutgoingCashuTransfer): Promise<void> {
+    if (transfer.deliveryState !== 'recipient-rejected')
+      throw new Error('missing funding rejection')
+    await this.#persistTransfer(transfer)
+  }
+
   /** Persist only a checked recipient receipt; callers return a redacted product result. */
   async acknowledgeRecipientReceipt(input: {
     readonly transfer: DurableOutgoingCashuTransfer
     readonly receipt: DurableOutgoingCashuRecipientAcknowledgement
   }): Promise<DurableOutgoingCashuTransfer> {
-    const transfer = await this.#requireExactTransfer(input.transfer)
+    const transfer = await this.loadSendForRecovery(input.transfer.transferId)
+    if (!transfer) throw new Error('durable outgoing Cashu transfer is missing')
+    if (transfer.recipientRejection) throw new Error('market funding recipient integrity conflict')
+    if (transfer.recipientReceipt) {
+      return this.#persistRecipientReceipt(input.transfer, input.receipt)
+    }
+    assertExactTransfer(transfer, input.transfer)
     return acknowledgeDurableOutgoingCashuRecipient({
       transfer,
       receiptAdapter: {
@@ -583,10 +610,19 @@ export class DaemonDurableOutgoingCashuCoordinator {
     if (transfer.deliveryState !== 'delivery-pending') {
       throw new Error('durable outgoing Cashu recipient delivery is not pending')
     }
-    const status = await reconcileDurableRecipientDelivery({
-      client: input.client,
-      submission: input.submission,
-    })
+    let status
+    try {
+      status = await reconcileDurableRecipientDelivery({
+        client: input.client,
+        submission: input.submission,
+      })
+    } catch (error) {
+      if (input.submission.purpose !== 'market-funding') throw error
+      const rejected = await rejectMarketFundingDelivery(transfer, error, (next) =>
+        this.persistFundingRejection(next),
+      )
+      return { transfer: rejected, status: null }
+    }
     if (status === null || !input.acknowledge(status)) {
       const scheduled = await this.#scheduleRetry(transfer, this.#now())
       return { transfer: scheduled, status }
@@ -648,6 +684,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
     const bearer: DurableOutgoingCashuTransfer[] = []
     for (const transfers of groups.values()) {
       for (const transfer of transfers) {
+        let retrySource = transfer
         try {
           requireMsatUnit(transfer.unit)
           await withDurableCustodyFencedRead(
@@ -656,7 +693,10 @@ export class DaemonDurableOutgoingCashuCoordinator {
             this.#now(),
             (database) => this.#validateSavedSendInDatabase(database, transfer),
           )
-          if (transfer.deliveryIntent.policy === 'durable-recipient-ack') {
+          if (
+            transfer.deliveryIntent.policy === 'durable-recipient-ack' &&
+            !transfer.recipientRejection
+          ) {
             if (
               input.recipientClient === undefined ||
               input.recipientSubmission === undefined ||
@@ -681,13 +721,17 @@ export class DaemonDurableOutgoingCashuCoordinator {
             if (minted.deliveryState !== 'delivery-pending') {
               throw new Error('durable outgoing Cashu recipient state is invalid')
             }
+            retrySource = minted
             const reconciled = await this.reconcileRecipientDelivery({
               transfer: minted,
               submission: await input.recipientSubmission(minted),
               client: input.recipientClient,
               acknowledge: input.acknowledgeRecipientStatus,
             })
-            if (reconciled.transfer.deliveryState === 'recipient-acknowledged') {
+            if (
+              reconciled.transfer.deliveryState === 'recipient-acknowledged' ||
+              reconciled.transfer.recipientRejection
+            ) {
               recovered.push(transfer.transferId)
             } else {
               pending.push({
@@ -722,10 +766,10 @@ export class DaemonDurableOutgoingCashuCoordinator {
           }
           if (transfer.deliveryState === 'reclaim-prepared') {
             await this.#validateSavedReclaim(transfer)
-            const result = await this.#runReclaim(
-              transfer,
-              await walletFor(transfer.mintUrl, requireMsatUnit(transfer.unit)),
-            )
+            const wallet = await walletFor(transfer.mintUrl, requireMsatUnit(transfer.unit))
+            const result = transfer.recipientRejection
+              ? await this.reclaim({ transferId: transfer.transferId, wallet })
+              : await this.#runReclaim(transfer, wallet)
             if (result.deliveryState === 'reclaimed' || result.deliveryState === 'bearer-spent') {
               recovered.push(transfer.transferId)
             } else {
@@ -737,7 +781,8 @@ export class DaemonDurableOutgoingCashuCoordinator {
             }
           }
         } catch (error) {
-          await this.#scheduleRetry(transfer, nowMs)
+          if (errorMessage(error) !== 'market funding recipient integrity conflict')
+            await this.#scheduleRetry(retrySource, nowMs)
           pending.push({ transferId: transfer.transferId, error: errorMessage(error) })
         }
       }
@@ -822,16 +867,18 @@ export class DaemonDurableOutgoingCashuCoordinator {
     }
   }
 
-  async reclaim(input: {
-    readonly transferId: string
-    readonly wallet: CashuWalletLike
-    readonly prepareReceive?: (
-      encodedToken: string,
-      operationId: string,
-    ) => Promise<{ prepared: PreparedDaemonWalletReceive; wallet: CashuWalletLike }>
-  }): Promise<DurableOutgoingCashuTransfer> {
+  async reclaim(input: ReclaimInput): Promise<DurableOutgoingCashuTransfer> {
     const original = await this.loadTransfer(input.transferId)
     if (original === null) throw new Error('durable outgoing Cashu transfer is missing')
+    if (original.recipientRejection)
+      return this.#queueTransfer(original, () => this.#reclaim(input, original))
+    return this.#reclaim(input, original)
+  }
+
+  async #reclaim(
+    input: ReclaimInput,
+    original: DurableOutgoingCashuTransfer,
+  ): Promise<DurableOutgoingCashuTransfer> {
     requireMsatUnit(original.unit)
     await withDurableCustodyFencedRead(this.#storage, this.#getFence(), this.#now(), (database) =>
       this.#validateOriginalSourceInDatabase(database, original),
@@ -846,12 +893,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
       }
       if (transfer.deliveryState === 'reclaimed' || transfer.deliveryState === 'bearer-spent')
         return transfer
-      if (
-        transfer.deliveryIntent.policy !== 'bearer-spend-classification' ||
-        transfer.token === null ||
-        (transfer.deliveryState !== 'delivery-pending' &&
-          transfer.deliveryState !== 'bearer-partial')
-      )
+      if (transfer.token === null)
         throw new Error('durable outgoing Cashu reclaim is not authorized')
       const { transfer: classified, proofStates } = await this.#classifyBearerTransfer(
         transfer,
@@ -873,6 +915,9 @@ export class DaemonDurableOutgoingCashuCoordinator {
         dueAtMs: classified.recovery.dueAtMs,
         walletReceiveOperation: draft.prepared.operation,
       })
+      const { amount, fees } = draft.prepared.operation.preview
+      if (classified.recipientRejection && !input.approveFundingReclaim?.(amount, fees))
+        return classified
       let bound: DurableOutgoingCashuTransfer
       try {
         bound = await this.#bindReclaim(classified, proposed, draft.wallet, draft.prepared)
@@ -928,9 +973,11 @@ export class DaemonDurableOutgoingCashuCoordinator {
     readonly proofStates: readonly DurableOutgoingCashuProofState[]
   }> {
     if (
-      transfer.deliveryIntent.policy !== 'bearer-spend-classification' ||
       transfer.token === null ||
-      (transfer.deliveryState !== 'delivery-pending' && transfer.deliveryState !== 'bearer-partial')
+      (transfer.deliveryState !== 'recipient-rejected' &&
+        (transfer.deliveryIntent.policy !== 'bearer-spend-classification' ||
+          (transfer.deliveryState !== 'delivery-pending' &&
+            transfer.deliveryState !== 'bearer-partial')))
     ) {
       throw new Error('durable outgoing Cashu bearer classification is not authorized')
     }
@@ -942,13 +989,15 @@ export class DaemonDurableOutgoingCashuCoordinator {
     )
     const proofStates = response.map(({ Y, state }) => ({
       Y,
-      state: String(state) as DurableOutgoingCashuProofState['state'],
+      state: state as DurableOutgoingCashuProofState['state'],
     }))
-    const classified = classifyDurableOutgoingBearerProofStates({
+    const { transfer: classified, classification } = classifyDurableOutgoingBearerProofStates({
       transfer,
       states: proofStates,
       dueAtMs: this.#now(),
-    }).transfer
+    })
+    if (transfer.recipientRejection && classification.kind === 'uncertain')
+      throw new Error('market funding proof states are uncertain')
     await this.#persistTransfer(classified)
     return { transfer: classified, proofStates }
   }
@@ -985,7 +1034,9 @@ export class DaemonDurableOutgoingCashuCoordinator {
       tokenSha256: expected.token.sha256,
       tokenLength: expected.token.encodedLength,
       receiveOperationId: status.result.receiveOperationId,
-      durableResultFingerprint: deriveDurableRecipientDeliveryResultFingerprint(status),
+      ...(expected.recipientSequence
+        ? marketFundingReceiptFingerprints(status)
+        : { durableResultFingerprint: deriveDurableRecipientDeliveryResultFingerprint(status) }),
     }
     return acknowledgeDurableOutgoingCashuRecipient({
       transfer: expected,
@@ -1006,8 +1057,16 @@ export class DaemonDurableOutgoingCashuCoordinator {
       const outgoing = new DurableOutgoingCashuSqliteStore(database)
       const stored = outgoing.get(fence.scopeId, expected.transferId)
       if (stored === null) throw new Error('durable outgoing Cashu transfer is missing')
-      if (stored.transfer.deliveryState === 'recipient-acknowledged') return stored.transfer
-      assertExactTransfer(stored.transfer, expected)
+      if (stored.transfer.recipientRejection)
+        throw new Error('market funding recipient integrity conflict')
+      const current = stored.transfer.recipientReceipt
+      if (current) {
+        if (!stored.transfer.recipientSequence) return stored.transfer
+        assertReclaimSource(stored.transfer, expected)
+        const resolved = resolveMarketFundingReceipt(current, receipt)
+        if (resolved.receivedResultFingerprint === current.receivedResultFingerprint)
+          return stored.transfer
+      } else assertExactTransfer(stored.transfer, expected)
       const acknowledged = decodeDurableOutgoingCashuTransfer({
         ...stored.transfer,
         deliveryState: 'recipient-acknowledged',
@@ -1033,7 +1092,12 @@ export class DaemonDurableOutgoingCashuCoordinator {
       const store = new DurableOutgoingCashuSqliteStore(database)
       const current = store.get(fence.scopeId, expected.transferId)
       if (current === null) throw new Error('durable outgoing Cashu transfer is missing')
-      if (!isRetryableOutgoingTransfer(current.transfer)) return current.transfer
+      if (
+        current.transfer.revision !== expected.revision ||
+        current.transfer.deliveryState !== expected.deliveryState ||
+        !isRetryableOutgoingTransfer(current.transfer)
+      )
+        return current.transfer
       const scheduled = scheduleDurableOutgoingCashuRecoveryRetry({
         transfer: current.transfer,
         nowMs,
@@ -1127,6 +1191,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
           transfer: prepared,
           nowMs,
         })
+        this.#deps.injectReclaimFault?.('transfer-bound')
         return prepared
       },
       existingOnly ? {} : { injectFault: this.#deps.injectCustodyFault },
@@ -1216,10 +1281,14 @@ export class DaemonDurableOutgoingCashuCoordinator {
           this.#stageReclaimResult(expected, operation, result.receive),
       },
       restoreExactOutputs: ({ mintUrl, outputs }) =>
-        this.#restoreExactOutputs(mintUrl, {
-          send: [],
-          keep: outputs as readonly DurableOutput[],
-        }).then((restored) => ({ receive: restored.keep ?? [] })),
+        this.#restoreExactOutputs(
+          mintUrl,
+          {
+            send: [],
+            keep: outputs as readonly DurableOutput[],
+          },
+          true,
+        ).then((restored) => ({ receive: restored.keep })),
     })
     if (result.state === 'nonterminal') return expected
     if (result.state === 'recipient-spent') return this.#markReclaimSpent(expected)
@@ -1307,6 +1376,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
             authorization: owner(fence, nowMs),
           }),
       )
+      this.#deps.injectReclaimFault?.('result-staged')
     })
     return 'completed'
   }
@@ -1432,6 +1502,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
         transfer: completed,
         nowMs,
       })
+      this.#deps.injectReclaimFault?.('proofs-admitted')
       return completed
     })
   }
@@ -1445,6 +1516,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
       const outgoing = new DurableOutgoingCashuSqliteStore(database)
       const stored = outgoing.get(fence.scopeId, expected.transferId)
       if (stored === null) throw new Error('durable outgoing Cashu transfer is missing')
+      if (stored.transfer.deliveryState === 'bearer-spent') return stored.transfer
       assertExactTransfer(stored.transfer, expected)
       const reclaim = stored.transfer.reclaim
       if (reclaim === null) throw new Error('durable outgoing Cashu reclaim authority is missing')
@@ -1841,8 +1913,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
   ): Promise<DurableOutgoingCashuTransfer> {
     // Commands and wake paths can run one send at the same time. Run them one after another,
     // and continue from the stored transfer, which an earlier run can have settled (ADR-036).
-    const key = `${this.#getFence().scopeId}\u0000${transfer.walletSendOperation.operationId}`
-    const run = (sendRuns.get(key) ?? Promise.resolve()).then(async () => {
+    return this.#queueTransfer(transfer, async () => {
       const stored = await this.loadTransfer(transfer.transferId)
       if (stored === null) throw new Error('durable outgoing Cashu transfer is missing')
       const same =
@@ -1850,6 +1921,14 @@ export class DaemonDurableOutgoingCashuCoordinator {
         deriveDurableCustodyArtifactFingerprint(transfer)
       return this.#runExact(stored, wallet, same ? mode : 'recover')
     })
+  }
+
+  async #queueTransfer(
+    transfer: DurableOutgoingCashuTransfer,
+    execute: () => Promise<DurableOutgoingCashuTransfer>,
+  ) {
+    const key = `${this.#getFence().scopeId}\u0000${transfer.walletSendOperation.operationId}`
+    const run = (sendRuns.get(key) ?? Promise.resolve()).then(execute)
     const tail = run.then(
       () => undefined,
       () => undefined,
@@ -2144,13 +2223,19 @@ export class DaemonDurableOutgoingCashuCoordinator {
   async #restoreExactOutputs(
     mintUrl: string,
     outputs: Readonly<Record<'send' | 'keep', readonly DurableOutput[]>>,
+    reclaim = false,
   ) {
     const restored = await (
       this.#deps.restoreOutputGroups ?? (await import('./walletOps.ts')).restoreOutputGroups
-    )(mintUrl, {
-      send: outputs.send.map(toStoredOutput),
-      keep: outputs.keep.map(toStoredOutput),
-    })
+    )(
+      mintUrl,
+      {
+        send: outputs.send.map(toStoredOutput),
+        keep: outputs.keep.map(toStoredOutput),
+      },
+      reclaim,
+    )
+    if (reclaim && !Array.isArray(restored.keep)) throw new Error('missing reclaim restore group')
     return { send: restored.send ?? [], keep: restored.keep ?? [] }
   }
 }

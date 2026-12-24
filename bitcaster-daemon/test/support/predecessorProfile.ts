@@ -18,7 +18,7 @@ export function predecessorProfile(directory: string, version: number) {
     const tables = sql.filter((s) => s.startsWith('CREATE TABLE '))
     // The legacy rename keeps the references of other tables on the original name.
     db.exec(`PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON;
-      ALTER TABLE custody_operations DROP COLUMN melt_failure_answer;
+      ${version < 20 ? 'ALTER TABLE custody_operations DROP COLUMN melt_failure_answer;' : ''}
       ${version < 19 ? 'ALTER TABLE custody_operations DROP COLUMN melt_outpoint;' : ''}
       ${version < 19 ? 'ALTER TABLE custody_operations DROP COLUMN melt_pending_seen;' : ''}
       ${version < 18 ? 'DROP TABLE daemon_onchain_mint_quotes; DROP TABLE daemon_nut20_counters;' : ''}

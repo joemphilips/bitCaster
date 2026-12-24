@@ -171,7 +171,7 @@ for (const version of [16, 17]) {
 
 function testUpgradeLock(version: number, partial: boolean) {
   const stage = partial ? 'after the first checkpoint write' : 'before checkpoint'
-  test(`upgrade lock recovers schema 20 in WAL over schema ${version} ${stage}`, async (t) => {
+  test(`upgrade lock recovers schema 21 in WAL over schema ${version} ${stage}`, async (t) => {
     const directory = await mkdtemp(join(tmpdir(), 'bitcaster-upgrade-wal-'))
     t.after(() => removeRecoveryTemp(directory))
     await bootstrap(directory, '04'.repeat(64))
@@ -190,7 +190,7 @@ function testUpgradeLock(version: number, partial: boolean) {
     } finally {
       reader.close()
     }
-    assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 20)
+    assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 21)
     const main = await readFile(path)
     assert.equal(main.readUInt32BE(60), version)
     if (partial) {
@@ -212,7 +212,7 @@ function testUpgradeLock(version: number, partial: boolean) {
           await assert.rejects(assertDaemonProfileStorageComplete(), { reason: 'sqlite-corrupt' })
         }
         assert.equal(await upgradeDaemonProfileSchema(directory), 'current')
-        assert.equal((await readFile(path)).readUInt32BE(60), 20)
+        assert.equal((await readFile(path)).readUInt32BE(60), 21)
         await assertDaemonProfileStorageComplete()
         if (partial) {
           await withDatabase(directory, (database) => {
@@ -226,7 +226,7 @@ function testUpgradeLock(version: number, partial: boolean) {
   })
 }
 
-for (const version of [16, 17, 18, 19, 20]) {
+for (const version of [16, 17, 18, 19, 20, 21]) {
   test(`offline seed recovery scans and commits a clean schema ${version} profile`, () =>
     recoverCleanProfile(version))
 }
@@ -236,7 +236,7 @@ async function recoverCleanProfile(version: number) {
   try {
     const walletSeedHex = '04'.repeat(64)
     await bootstrap(directory, walletSeedHex)
-    if (version < 20) predecessorProfile(directory, version)
+    if (version < 21) predecessorProfile(directory, version)
     const seedPath = await writeSeedFile(directory, walletSeedHex)
     await withDaemonHome(directory, async () => {
       const result = await runOfflineDaemonSeedRecovery({

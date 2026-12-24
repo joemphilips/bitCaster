@@ -55,6 +55,7 @@ import {
 import type { WalletId } from './durableCustody.ts'
 import { readSignedOracleEvent } from './oracleResolutionExplanation.ts'
 import {
+  MarketFundingRejectedError,
   decodeDurableRecipientDeliveryStatus,
   decodeDurableRecipientDeliverySubmission,
   type DurableRecipientDeliveryStatus,
@@ -1329,7 +1330,7 @@ export class BitcasterEngineClient {
     signal?: AbortSignal,
   ): Promise<DurableRecipientDeliveryStatus | null> {
     return this.requestDurableRecipientDelivery(
-      `/api/v1/cashu-deliveries/${encodePathSegment(deliveryId)}`,
+      deliveryId,
       { signal },
       undefined,
       true,
@@ -1352,7 +1353,7 @@ export class BitcasterEngineClient {
     const exact = decodeDurableRecipientDeliverySubmission(submission)
     const bodyText = JSON.stringify(exact)
     return this.requestDurableRecipientDelivery(
-      `/api/v1/cashu-deliveries/${encodePathSegment(exact.deliveryId)}`,
+      exact.deliveryId,
       {
         method: 'POST',
         body: bodyText,
@@ -1368,6 +1369,7 @@ export class BitcasterEngineClient {
             DURABLE_RECIPIENT_DELIVERY_RESPONSE_BYTES_MAX,
           ),
         ),
+      exact.purpose === 'market-funding',
     )
   }
 
@@ -1638,12 +1640,14 @@ export class BitcasterEngineClient {
   }
 
   private async requestDurableRecipientDelivery<T>(
-    path: string,
+    deliveryId: string,
     init: RequestInit,
     bodyText: string | undefined,
     allowNotFound: boolean,
     read: (response: Response) => Promise<T>,
+    funding = true,
   ): Promise<T> {
+    const path = `/api/v1/cashu-deliveries/${encodePathSegment(deliveryId)}`
     const url = `${this.baseUrl}${path}`
     const lifetime = createBoundedRequestLifetime(
       init.signal ?? undefined,
@@ -1678,6 +1682,24 @@ export class BitcasterEngineClient {
         throw new Error('durable recipient delivery request failed')
       }
       if (!response.ok && !(allowNotFound && response.status === 404)) {
+        if (response.status === 409 && funding && headers.Authorization) {
+          const problem = await readAllocationBoundedJsonResponse(
+            response,
+            DURABLE_RECIPIENT_DELIVERY_RESPONSE_BYTES_MAX,
+          ).catch(() => null)
+          // ProblemDetails need not echo the id. The authenticated path binds the answer.
+          if (
+            !lifetime.signal.aborted &&
+            problem &&
+            typeof problem === 'object' &&
+            'code' in problem &&
+            problem.code === 'market-funding-rejected' &&
+            (!('status' in problem) || problem.status === 409) &&
+            (!('deliveryId' in problem) || problem.deliveryId === deliveryId) &&
+            (!('instance' in problem) || problem.instance === path || problem.instance === url)
+          )
+            throw new MarketFundingRejectedError(deliveryId)
+        }
         await response.body?.cancel().catch(() => undefined)
         const message = `durable recipient delivery request failed: HTTP ${response.status}`
         if ((init.method ?? 'GET') === 'GET') {

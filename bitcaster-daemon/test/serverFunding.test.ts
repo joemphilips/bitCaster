@@ -294,6 +294,24 @@ test('funding RPC rejects invalid metadata and redacts storage and transport err
   }
 })
 
+test('funding RPC identifies the payment requiring reclaim and reports integrity conflicts', async (t) => {
+  const f = await fundingFixture()
+  t.after(f.close)
+  const old = '22222222-2222-4222-8222-222222222222'
+  for (const [error, result] of [
+    ['market funding predecessor requires reclaim', { reclaimTransferId: old }],
+    ['market funding recipient integrity conflict', { attemptId: FIRST_ID }],
+  ] as const) {
+    f.deps.marketFundingOps!.deliver = async () => {
+      throw new Error(error)
+    }
+    const attempt = { ...BEGIN, expectedPreviousTransferId: old }
+    const params = { conditionId: CONDITION_ID, attempt, maxWalletDebitMsat: 8002 }
+    const response = await dispatch({ method: 'market.fund', params }, f.deps)
+    assert.deepEqual(response, { ok: false, code: 'market-funding-refused', error, result })
+  }
+})
+
 test('funding RPC rejects malformed requests and custody-not-ready before I/O', async () => {
   let marketReads = 0
   const createEngineClient = () => {

@@ -38,6 +38,7 @@ function awaitsFundingResult(progress: MarketFundingDeliveryProgress | null): bo
     case "received":
       return true;
     case "credited":
+    case "rejected":
     case null:
       return false;
     default:
