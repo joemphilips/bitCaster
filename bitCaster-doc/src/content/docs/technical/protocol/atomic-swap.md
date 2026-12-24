@@ -335,7 +335,7 @@ is `/errors/{code}`. Use the HTTP status and `code`, not the wording of `detail`
 | 400 | `cashu-delivery-invalid-request` | Invalid delivery identity or metadata. |
 | 403 | `cashu-delivery-forbidden` | The authenticated subject cannot access this delivery. |
 | 409 | `cashu-delivery-conflict` | The request conflicts with saved state, or a Participation Score delivery was rejected. |
-| 409 | `market-funding-rejected` | The market has its result, and the engine never sent this payment to the mint. This answer is final. |
+| 409 | `market-funding-rejected` | This payment gets no credit. The market ended before the engine sent it to the mint, or another operation spent one of its proofs first. This answer is final. |
 | 400 | `market-funding-invalid-request` | Invalid funding amount, unit, mint binding, or product binding, or the token breaks a token rule below. |
 | 404 | `market-funding-market-not-found` | The funding market was not found. |
 | 403 | `market-closed` | The market is closed to new funding. |
@@ -368,29 +368,41 @@ the original delivery and submit the same delivery again. Do not use its proofs
 for another purpose while it is pending. The only exception is the swap below,
 after the market has its result.
 
+If another operation at the mint spends one of the proofs before the engine
+does, the payment can never be credited. The engine asks the mint about a
+payment that it started to send. When the mint shows this spent proof and no
+signature for the payment, the engine can reject the payment, also in an open
+market. Until then, the payment stays `pending`.
+
 After the market closes, the engine admits no new payment. An admitted payment
 can still be pending when the market has its verified result. One of these cases
 then applies:
 
 - If the engine did not start to send it to the mint, the payment is rejected
   some time after the result. `POST` and `GET` then return `409` with
-  `market-funding-rejected`. The engine did not take the ecash. It can refuse
-  the same proofs for another payment or an order, so swap them at the mint
-  before you use them again.
-- If the engine started to send it to the mint, the payment is never rejected.
-  It becomes `credited` when the mint shows that it accepted the payment. If the
-  mint never accepted it, the payment stays `pending` forever.
+  `market-funding-rejected`. The engine can refuse the same proofs for another
+  payment or an order, so swap them at the mint before you use them again.
+- If the engine started to send it to the mint, it becomes `credited` when the
+  mint shows that it accepted the payment. The engine can still reject it when
+  another operation spent one of its proofs, but only for some time after the
+  result. After that, a payment that the mint never accepted stays `pending`
+  forever.
 
 While the payment is open, `GET` returns `pending` and `POST` returns `502` in
 both cases. Submit the same delivery again later, or swap the same proofs at the
 mint:
 
-- If the swap succeeds, the payment can never be credited.
+- If the swap succeeds, the payment can never be credited. It is then rejected
+  or stays `pending`.
 - If the mint reports the proofs as spent and restores no output of your swap
   (NUT-09), submit the same delivery again.
 - Any other answer, or no answer, proves nothing. Repeat the same swap request.
 
 Keep the original token until a swap is complete; the mint takes its input fee.
+
+After `market-funding-rejected`, the engine did not take the ecash. Ask the mint
+for the state of each proof (NUT-07), and swap the proofs that are still unspent
+before you use them again.
 
 Market closure does not itself invalidate an exact retry of a saved delivery. Successful
 responses retain the saved delivery status. A rejected status read returns `409`.

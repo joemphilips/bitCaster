@@ -64,11 +64,16 @@ completion before you make another funding payment. Do not make a
 second payment only because the first one is taking time. A second payment is
 a separate, non-refundable subsidy.
 
+If you spend the ecash of a pending payment elsewhere first, the engine can
+reject the payment when the mint shows this. Until then, the payment stays
+pending.
+
 A payment can still be pending when the market has its verified result. If the
 engine did not start to send it to the mint, the payment is rejected some time
-later, and the engine did not take its ecash. If the engine started to send it,
-the payment is credited when the mint shows that it accepted it. If the mint
-never accepted it, the payment stays pending. For what a client can do then, see
+later. If the engine started to send it, the payment is credited when the mint
+shows that it accepted it. If the mint never accepted it, the payment can stay
+pending. The engine does not take the ecash of a rejected payment. For what a
+client can do then, see
 [Market-funding delivery errors](/technical/protocol/atomic-swap/#market-funding-delivery-errors).
 The app, the CLI and the daemon do not end a rejected payment. They keep it as
 pending and do not take its ecash back.

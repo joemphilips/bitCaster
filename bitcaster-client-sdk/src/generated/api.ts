@@ -5432,7 +5432,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
-      /** @description The saved delivery was rejected. Application codes: market-funding-rejected for market funding, cashu-delivery-conflict for Participation Score. market-funding-rejected is final: the market has its result, and the engine never sent this payment to the mint. */
+      /** @description The saved delivery was rejected. Application codes: market-funding-rejected for market funding, cashu-delivery-conflict for Participation Score. market-funding-rejected is final: this payment gets no credit. The market ended before the engine sent the payment to the mint, or another operation spent one of its proofs first. Ask the mint for the state of each proof and swap the unspent ones. */
       409: {
         headers: {
           [name: string]: unknown
@@ -5529,7 +5529,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
-      /** @description The delivery conflicts with saved state, or the engine rejected this market funding. Application codes: cashu-delivery-conflict, market-funding-rejected. market-funding-rejected is final: the market has its result, and the engine never sent this payment to the mint. Score-specific refusals can use another body. */
+      /** @description The delivery conflicts with saved state, or the engine rejected this market funding. Application codes: cashu-delivery-conflict, market-funding-rejected. market-funding-rejected is final: this payment gets no credit. The market ended before the engine sent the payment to the mint, or another operation spent one of its proofs first. Ask the mint for the state of each proof and swap the unspent ones. The refusal of a new Participation Score payment while Participation Score is disabled has no application code. */
       409: {
         headers: {
           [name: string]: unknown
@@ -5554,7 +5554,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
-      /** @description An unexpected failure, or a Participation Score delivery state that could not be read. This response has no application code. Check the original delivery before retrying. */
+      /** @description An unexpected failure. This response has no application code. Check the original delivery before retrying. */
       500: {
         headers: {
           [name: string]: unknown
@@ -5563,7 +5563,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
-      /** @description The funding recipient is unavailable or its receipt could not be verified. Application codes: cashu-delivery-recipient-unavailable, cashu-delivery-invalid-receipt. Keep the original delivery for recovery. After the market closed, cashu-delivery-recipient-unavailable also means that the payment is still open. Submit the same delivery again later. A payment that the mint never accepted can stay pending forever. After the market has its result, you can swap the same proofs at the mint. When this swap succeeds, the payment can never be credited. Score-specific failures can use another body. */
+      /** @description The funding recipient is unavailable or its receipt could not be verified. Application codes: cashu-delivery-recipient-unavailable, cashu-delivery-invalid-receipt. Keep the original delivery for recovery. After the market closed, cashu-delivery-recipient-unavailable also means that the payment is still open. Submit the same delivery again later. A payment that the mint never accepted can stay pending forever. After the market has its result, you can swap the same proofs at the mint. When this swap succeeds, the payment can never be credited, and the engine can reject it. Score-specific failures can use another body. */
       502: {
         headers: {
           [name: string]: unknown
