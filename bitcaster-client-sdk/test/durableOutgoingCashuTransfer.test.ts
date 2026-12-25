@@ -1840,6 +1840,7 @@ test('only an exact funding rejection permits classification and a balanced recl
   ])
     assert.throws(() => decodeDurableOutgoingCashuTransfer(bad))
   const classified = classify(rejected).transfer
+  assert.throws(() => markDurableOutgoingCashuReclaimRecipientSpent(classified))
   const operation = reclaimOperation('funding-reclaim', [proof])
   const plan = {
     transfer: classified,

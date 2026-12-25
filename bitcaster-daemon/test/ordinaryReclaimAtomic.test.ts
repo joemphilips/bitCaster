@@ -161,25 +161,32 @@ test('default reclaim counter CAS conflict reclassifies and retains one reclaim 
     let attempts = 0
     let id: string | undefined
     const checks = f.proofStateRequests.length
-    await f.coordinator.reclaim({
-      transferId: f.transfer.transferId,
-      wallet,
-      prepareReceive: async (token, operationId) => {
-        id ??= operationId
-        assert.equal(operationId, id)
-        const beforeDraft = await rows(f.directory)
-        const result = await preparation(f, token, operationId)
-        assert.deepEqual(await rows(f.directory), beforeDraft)
-        if (attempts++ === 0)
-          await reserveDaemonKeysetCounter(
-            result.prepared.operation.derivationRange!.keysetId,
-            1,
-            { fence: f.fence, observedAtMs: Date.now() },
-            { normalizedMint: MINT, unit: 'msat' },
-          )
-        return result
-      },
-    })
+    const reclaim = (conflicts: number) =>
+      f.coordinator.reclaim({
+        transferId: f.transfer.transferId,
+        wallet,
+        prepareReceive: async (token, operationId) => {
+          id ??= operationId
+          assert.equal(operationId, id)
+          const beforeDraft = await rows(f.directory)
+          const result = await preparation(f, token, operationId)
+          assert.deepEqual(await rows(f.directory), beforeDraft)
+          if (attempts++ < conflicts)
+            await reserveDaemonKeysetCounter(
+              result.prepared.operation.derivationRange!.keysetId,
+              1,
+              { fence: f.fence, observedAtMs: Date.now() },
+              { normalizedMint: MINT, unit: 'msat' },
+            )
+          return result
+        },
+      })
+    await assert.rejects(reclaim(3), /counter snapshot changed/)
+    assert.equal(attempts, 3)
+    assert.equal((await f.coordinator.loadTransfer(f.transfer.transferId))?.reclaim, null)
+    id = undefined
+    attempts = 0
+    await reclaim(1)
     assert.equal(attempts, 2)
     assert.equal((await f.coordinator.loadTransfer(f.transfer.transferId))?.reclaim?.reclaimId, id)
     assert.ok(f.proofStateRequests.length >= checks + 3)

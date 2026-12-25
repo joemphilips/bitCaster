@@ -185,6 +185,7 @@ test('funding storage starts at null, replays exactly, and retains a predecessor
     const storedFirst = putFunding(store, first, null)
     assert.equal(storedFirst.transferId, firstId)
     assert.equal(putFunding(store, first, null).transferId, firstId)
+    assert.equal(database.isTransaction, false)
     assert.equal(store.readMarketFundingHead({ scopeId, product })?.revision, 1)
     assert.equal(
       store.findMarketFundingSuccessor({ scopeId, product, predecessorTransferId: null })
@@ -230,6 +231,20 @@ test('funding storage refuses competing and stale heads without transfer or arti
   try {
     const first = transfer(database, firstId, null)
     putFunding(store, first, null)
+    const original = first.transfer
+    const replay = (change: Partial<DurableOutgoingCashuTransfer>) =>
+      putFunding(store, { ...first, transfer: { ...original, ...change } }, null)
+    assert.throws(() => replay({ transferId: competingId }), /preparation conflicts/)
+    assert.throws(() => replay({ walletScopeId: 'other' }), /scope is foreign/)
+    assert.throws(() => putFunding(store, { ...first, custodyOperationId: 'other' }, null))
+    const intent = original.deliveryIntent
+    assert.throws(() => replay({ deliveryIntent: { ...intent, tokenProofLimit: 1 } }))
+    const operation = original.walletSendOperation
+    const other = createDurableOutgoingCashuTransfer({
+      ...original,
+      walletSendOperation: { ...operation, operationId: 'other' },
+    })
+    assert.throws(() => replay(other), /preparation conflicts/)
     const competitor = transfer(database, competingId, null)
     assert.throws(() => putFunding(store, competitor, null), /successor preparation conflicts/)
     const changedAmount = transfer(database, secondId, null, 'funding', '2000')
@@ -248,6 +263,60 @@ test('funding storage refuses competing and stale heads without transfer or arti
       1,
     )
     assert.equal(store.readMarketFundingHead({ scopeId, product })?.transferId, firstId)
+  } finally {
+    database.close()
+  }
+})
+
+test('funding storage checks each revision against its original authority', () => {
+  const { database, store } = fixture()
+  try {
+    const first = transfer(database, firstId, null)
+    const original = first.transfer
+    const put = (change: Partial<DurableOutgoingCashuTransfer>, id = first.custodyOperationId) =>
+      store.put({ scopeId, custodyOperationId: id, transfer: { ...original, ...change }, nowMs: 2 })
+    assert.throws(() => put({}), /funding head/)
+    putFunding(store, first, null)
+    put({})
+    database
+      .prepare(
+        `INSERT INTO custody_operations
+      SELECT scope_id, 'other', retained_operation_key, semantic_kind, wallet_stage
+      FROM custody_operations WHERE operation_id = ?`,
+      )
+      .run(first.custodyOperationId)
+    assert.throws(() => put({}, 'other'), /revision/)
+    assert.throws(() => put({ walletScopeId: 'other' }), /scope is foreign/)
+    assert.throws(() => put({}, 'missing'), /custody operation/)
+    assert.throws(() => put({ recipientSequence: { predecessorTransferId: secondId } }), /sequence/)
+    assert.throws(() => put({ recovery: { dueAtMs: 1, attemptCount: 0 } }), /revision/)
+    assert.throws(() => put({ revision: 2 }), /revision/)
+    const intent = original.deliveryIntent
+    assert.equal(intent.policy, 'durable-recipient-ack')
+    const larger = transfer(database, secondId, null, 'funding', '2000').transfer
+    const changed = createDurableOutgoingCashuTransfer({
+      ...original,
+      requestedAmount: '2000',
+      walletSendOperation: {
+        ...larger.walletSendOperation,
+        operationId: original.walletSendOperation.operationId,
+      },
+    })
+    assert.throws(() => put({ ...changed, revision: 1 }), /authority/)
+    for (const change of [{ expectedSubject: 'other' }, { opaqueProductBinding: 'other' }])
+      assert.throws(
+        () => put({ deliveryIntent: { ...intent, ...change }, revision: 1 }),
+        /authority/,
+      )
+    for (const change of [{ mintUrl: 'https://other.example' }, { unit: 'sat' }]) {
+      const walletSendOperation = { ...original.walletSendOperation, ...change }
+      const other = createDurableOutgoingCashuTransfer({ ...original, walletSendOperation })
+      assert.throws(() => put({ ...other, revision: 1 }), /authority/)
+    }
+    put({ revision: 1 })
+    assert.throws(() => put({}), /revision/)
+    assert.equal(store.get(scopeId, firstId)?.transfer.revision, 1)
+    assert.equal(database.prepare('SELECT count(*) AS n FROM custody_artifacts').get()!.n, 1)
   } finally {
     database.close()
   }
@@ -274,6 +343,14 @@ test('a losing funding CAS supports rollback of the caller-owned custody unit of
       ).count,
       0,
     )
+    assert.equal(store.readMarketFundingHead({ scopeId, product })?.transferId, firstId)
+
+    database.exec(`CREATE TRIGGER lose BEFORE UPDATE ON daemon_market_funding_heads
+                   BEGIN SELECT RAISE(IGNORE); END`)
+    const next = transfer(database, secondId, firstId)
+    assert.throws(() => putFunding(store, next, firstId), /CAS lost/)
+    assert.equal(database.isTransaction, false)
+    assert.equal(store.get(scopeId, secondId), null)
     assert.equal(store.readMarketFundingHead({ scopeId, product })?.transferId, firstId)
   } finally {
     database.close()

@@ -1,4 +1,5 @@
 import { amountToNumber } from '@bitcaster-market/client-sdk/proofSelection'
+import { deriveDurableWalletOperationAuthority } from '@bitcaster-market/client-sdk/durableWalletOperation'
 import { prepareNativeConditionRegistrationFee } from '../src/nativeConditionRegistrationFee.ts'
 import { OutgoingPreparationRetryError } from '../src/speculativeWalletSendPreparation.ts'
 const testSendCounterSources = new WeakMap<
@@ -42,6 +43,7 @@ import {
 } from '@bitcaster-market/client-sdk'
 import {
   decodeDurableRecipientDeliveryStatus,
+  MarketFundingRejectedError,
   deriveDurableRecipientTupleFingerprint,
   type DurableRecipientDeliverySubmission,
 } from '@bitcaster-market/client-sdk/durableRecipientDelivery'
@@ -412,6 +414,8 @@ test('recipient delivery reads credited status before POST and atomically persis
     })
     assert.equal(unavailableEngineRecovery.hasBlockingPending, true)
     assert.equal(unavailableEngineRecovery.pending.length, 1)
+    assert.equal(unavailableEngineRecovery.pending[0]?.transferId, transfer.transferId)
+    assert.deepEqual(await fixture.transfer(transfer.transferId), transfer)
     let posts = 0
     const submission = createParticipationScoreDeliverySubmission({
       metadata,
@@ -422,22 +426,27 @@ test('recipient delivery reads credited status before POST and atomically persis
     const persisted = await restarted.loadTransfer(transfer.transferId)
     assert.ok(persisted?.token)
     assert.equal(persisted?.token?.encodedToken, transfer.token!.encodedToken)
-    const result = await restarted.reconcileRecipientDelivery({
-      transfer: persisted!,
-      submission,
-      client: {
-        getDurableRecipientDeliveryStatus: async () => recipientStatus(submission, 'credited'),
-        submitDurableRecipientDelivery: async () => {
-          posts += 1
-          throw new Error('credited delivery must not post')
+    const reconcile = (current: typeof transfer) =>
+      restarted.reconcileRecipientDelivery({
+        transfer: current,
+        submission,
+        client: {
+          getDurableRecipientDeliveryStatus: async () => recipientStatus(submission, 'credited'),
+          submitDurableRecipientDelivery: async () => {
+            posts += 1
+            throw new Error('credited delivery must not post')
+          },
         },
-      },
-      acknowledge: (status) => status.state === 'credited',
-    })
+        acknowledge: (status) => status.state === 'credited',
+      })
 
+    const result = await reconcile(persisted)
     assert.equal(posts, 0)
     assert.equal(result.transfer.deliveryState, 'recipient-acknowledged')
     assert.equal(result.transfer.recipientReceipt?.receiveOperationId, 'receive-1')
+    assert.equal(result.transfer.recipientReceipt?.receivedResultFingerprint, undefined)
+    const replay = await reconcile(result.transfer)
+    assert.deepEqual(replay, { transfer: result.transfer, status: null })
     const activity = await fixture.activity()
     assert.equal(activity.length, 1)
     assert.equal(activity[0]?.id, `score:${metadata.deliveryId}`)
@@ -1203,6 +1212,22 @@ test('recipient delivery retries an authenticated pending state with the exact s
     assert.equal(statusReads, 2)
     assert.equal(result.status?.state, 'pending')
     assert.equal(result.transfer.deliveryState, 'delivery-pending')
+    const retry = (missing: boolean) =>
+      fixture.coordinator.reconcileRecipientDelivery({
+        transfer: result.transfer,
+        submission,
+        client: {
+          getDurableRecipientDeliveryStatus: async () =>
+            missing ? null : recipientStatus(submission, 'pending'),
+          submitDurableRecipientDelivery: async () => recipientStatus(submission, 'pending'),
+        },
+        acknowledge: () => true,
+      })
+    await assert.rejects(retry(false), /acknowledgement is pending/)
+    const absent = await retry(true)
+    assert.equal(absent.status, null)
+    assert.equal(absent.transfer.deliveryState, 'delivery-pending')
+    assert.equal(absent.transfer.recovery.attemptCount, 2)
   } finally {
     await fixture.close()
   }
@@ -1306,11 +1331,25 @@ test('recipient delivery rejects a persisted transfer with a conflicting exact t
       metadata,
       token: 'cashuBother-token',
     })
-    await assert.rejects(
-      () =>
+    const exact = createParticipationScoreDeliverySubmission({
+      metadata,
+      token: transfer.token.encodedToken,
+    })
+    for (const change of [
+      { deliveryId: '44444444-4444-4444-8444-444444444444' },
+      { accountSubject: 'other-subject' },
+      { productBindingSha256: 'f'.repeat(64) },
+      { mintUrl: 'https://other.example' },
+      { unit: 'sat' },
+      { requestedAmount: '9000' },
+      { tokenSha256: foreignToken.tokenSha256 },
+      { tokenEncodedLength: foreignToken.tokenEncodedLength },
+      { token: foreignToken.token },
+    ]) {
+      await assert.rejects(
         fixture.coordinator.reconcileRecipientDelivery({
           transfer,
-          submission: foreignToken,
+          submission: { ...exact, ...change } as typeof exact,
           client: {
             getDurableRecipientDeliveryStatus: async () => {
               statusReads += 1
@@ -1323,8 +1362,9 @@ test('recipient delivery rejects a persisted transfer with a conflicting exact t
           },
           acknowledge: () => false,
         }),
-      /conflicts/,
-    )
+        /recipient delivery conflicts/,
+      )
+    }
     assert.equal(statusReads, 0)
     assert.equal(posts, 0)
   } finally {
@@ -1386,6 +1426,18 @@ test('ADR-036: a refused send with a signed planned output and UNSPENT inputs re
     })
     assert.equal(refused.deliveryState, 'refused')
     assert.equal(restored.length, 1)
+    await withDurableCustodyUnitOfWork(fixture.directory, fixture.fence, Date.now(), (db) => {
+      const store = new DurableOutgoingCashuSqliteStore(db)
+      const scopeId = fixture.fence.scopeId
+      const { custodyOperationId } = store.get(scopeId, refused.transferId)!
+      const put = (transfer: typeof refused) =>
+        store.put({ scopeId, custodyOperationId, transfer, nowMs: Date.now() })
+      put(refused)
+      assert.throws(
+        () => put({ ...refused, deliveryState: 'prepared', revision: refused.revision + 1 }),
+        /integrity conflict/,
+      )
+    })
     assert.equal((await fixture.transfer('outgoing-refused'))?.deliveryState, 'refused')
     assert.equal(await fixture.custodySelectability(fixture.inputProof), 'selectable')
     const target = walletProofSnapshot(await readState(), fixture.inputProof)
@@ -1486,15 +1538,14 @@ test('ADR-049: a prepared send of a version 19 profile decodes after the upgrade
     assert.equal(await upgradeDaemonProfileSchema(fixture.directory), 'upgraded')
     const prepared = await fixture.transfer('release9-send')
     assert.equal(prepared?.deliveryState, 'prepared')
-    const refused = await fixture.coordinator.recover({
-      transfer: prepared!,
-      amountMsat: 5,
-      mintUrl: MINT_URL,
-      wallet: fixture.wallet(async () => {
-        throw new MintOperationError(11008, 'outputs already signed')
-      }),
+    const recovery = await fixture.coordinator.recoverDue({
+      walletFor: async () =>
+        fixture.wallet(async () => {
+          throw new MintOperationError(11008, 'outputs already signed')
+        }),
     })
-    assert.equal(refused.deliveryState, 'refused')
+    assert.deepEqual(recovery.recovered, ['release9-send'])
+    assert.equal((await fixture.transfer('release9-send'))?.deliveryState, 'refused')
     assert.equal(await fixture.custodySelectability(fixture.inputProof), 'selectable')
   } finally {
     await fixture.close()
@@ -1512,28 +1563,39 @@ test('automatic recovery classifies a persisted bearer token without minting or 
     })
     let wallets = 0
     let checks = 0
-    const result = await fixture.coordinator.recoverDue({
-      walletFor: async () => {
-        wallets += 1
-        const wallet = fixture.wallet(async () => {
-          throw new Error('automatic recovery must not mint or present a token')
-        })
-        return {
-          ...wallet,
-          checkProofsStates: async (proofs) => {
-            checks += 1
-            return proofs.map((proof) => ({
-              Y: hashToCurve(new TextEncoder().encode(proof.secret)).toHex(true),
-              state: CheckStateEnum.UNSPENT,
-              witness: null,
-            }))
-          },
-        }
-      },
-    })
+    let spent = 0
+    let wrongType = false
+    const recover = (at: number) =>
+      fixture.coordinatorFor(fixture.fence, at).recoverDue({
+        walletFor: async (url, unit) => {
+          assert.deepEqual([url, unit], [MINT_URL, 'msat'])
+          wallets += 1
+          const wallet = fixture.wallet(async () => {
+            throw new Error('automatic recovery must not mint or present a token')
+          })
+          return {
+            ...wallet,
+            checkProofsStates: async (proofs) => {
+              checks += 1
+              return proofs.map((proof, index) => ({
+                Y: hashToCurve(new TextEncoder().encode(proof.secret)).toHex(true),
+                state: (wrongType
+                  ? [CheckStateEnum.SPENT]
+                  : index < spent
+                    ? CheckStateEnum.SPENT
+                    : CheckStateEnum.UNSPENT) as CheckStateEnum,
+                witness: null,
+              }))
+            },
+          }
+        },
+      })
+    const result = await recover(Date.now())
     const persisted = await fixture.transfer(transfer.transferId)
     assert.equal(wallets, 1)
     assert.equal(checks, 1)
+    assert.deepEqual(result.recovered, [])
+    assert.equal(persisted?.token?.unspentProofs?.length, 2)
     assert.deepEqual(result.pending, [])
     assert.equal(result.hasMore, false)
     assert.equal(result.hasPending, true)
@@ -1550,6 +1612,19 @@ test('automatic recovery classifies a persisted bearer token without minting or 
     assert.equal(futureDue.hasMore, false)
     assert.equal(futureDue.hasPending, true)
     assert.equal(futureDue.hasBlockingPending, false)
+    spent = 1
+    assert.deepEqual((await recover(persisted.recovery.dueAtMs)).recovered, [])
+    const partial = await fixture.transfer(transfer.transferId)
+    assert.equal(partial?.deliveryState, 'bearer-partial')
+    assert.equal(partial.token?.unspentProofs?.length, 1)
+    spent = 2
+    wrongType = true
+    assert.deepEqual((await recover(partial.recovery.dueAtMs)).recovered, [])
+    const waiting = await fixture.transfer(transfer.transferId)
+    assert.equal(waiting?.deliveryState, 'bearer-partial')
+    wrongType = false
+    assert.deepEqual((await recover(waiting.recovery.dueAtMs)).recovered, [transfer.transferId])
+    assert.equal((await fixture.transfer(transfer.transferId))?.deliveryState, 'bearer-spent')
   } finally {
     await fixture.close()
   }
@@ -1628,6 +1703,11 @@ test('fresh explicit reclaim reactivates only its classified bearer proofs and a
     })
 
     assert.equal(reclaimed.deliveryState, 'reclaimed')
+    assert.equal(await fixture.count('custody_active_work'), 0)
+    await withDurableCustodyUnitOfWork(fixture.directory, fixture.fence, Date.now(), (db) => {
+      const unverified = db.prepare('SELECT 1 FROM custody_proofs WHERE signature_verified = 0')
+      assert.equal(unverified.get(), undefined)
+    })
     const item = await assertWithdrawalActivity(fixture, 'Failed', 0)
     assert.equal(item.failureReason, 'Cancelled; funds reclaimed')
     assert.equal(checks, 2)
@@ -1898,8 +1978,9 @@ test('bearer classification rejects recipient-ack transfers before querying the 
 })
 
 test('recipient-spent reclaim terminalizes its linked receive operation in the same recovery action', async () => {
+  const groups: Record<string, Proof[]> = { send: [] }
   const fixture = await createFixture({
-    restoreOutputGroups: async () => ({ keep: [], send: [] }),
+    restoreOutputGroups: async () => groups,
   })
   try {
     const transfer = await fixture.coordinator.execute({
@@ -1914,22 +1995,32 @@ test('recipient-spent reclaim terminalizes its linked receive operation in the s
       OutputData.createSingleData(1, KEYSET_ID, 'recipient-spent-one', 23n),
     ]
     await fixture.advanceCounter(24)
-    const terminal = await fixture.coordinator.reclaim({
-      transferId: transfer.transferId,
-      wallet: fixture.reclaimWallet({
-        successors: successorOutputs.map((output) => signedProof(output)),
-        successorOutputs,
-        proofState: () => {
-          checks += 1
-          return checks === 1 ? CheckStateEnum.UNSPENT : CheckStateEnum.SPENT
-        },
-      }),
-    })
+    const reclaim = () =>
+      fixture.coordinator.reclaim({
+        transferId: transfer.transferId,
+        wallet: fixture.reclaimWallet({
+          successors: successorOutputs.map((output) => signedProof(output)),
+          successorOutputs,
+          proofState: () => {
+            checks += 1
+            return checks === 1 ? CheckStateEnum.UNSPENT : CheckStateEnum.SPENT
+          },
+        }),
+      })
 
+    assert.equal((await reclaim()).deliveryState, 'reclaim-prepared')
+    groups.keep = []
+    const terminal = await reclaim()
     assert.equal(terminal.deliveryState, 'bearer-spent')
     await assertWithdrawalActivity(fixture, 'completed', 5)
     assert.equal(terminal.reclaim, null)
     assert.equal(await fixture.activeReclaimWorkCount(), 0)
+    await withDurableCustodyUnitOfWork(fixture.directory, fixture.fence, Date.now(), (db) => {
+      const row = db
+        .prepare("SELECT operation_state FROM custody_operations WHERE wallet_stage = 'receive'")
+        .get()
+      assert.equal(row?.operation_state, 'aborted')
+    })
   } finally {
     await fixture.close()
   }
@@ -2181,6 +2272,28 @@ test('reclaim-prepared work resumes after restart without preparing a second rec
       /mint response was interrupted/,
     )
     assert.equal((await fixture.transfer(transfer.transferId))?.deliveryState, 'reclaim-prepared')
+    await withDurableCustodyUnitOfWork(fixture.directory, fixture.fence, Date.now(), (db) => {
+      const store = new DurableOutgoingCashuSqliteStore(db)
+      const scopeId = fixture.fence.scopeId
+      const { transfer: saved, custodyOperationId } = store.get(scopeId, transfer.transferId)!
+      const reclaimId = 'replacement'
+      const walletReceiveOperation = {
+        ...saved.reclaim!.walletReceiveOperation,
+        operationId: reclaimId,
+      }
+      const reclaim = {
+        ...saved.reclaim!,
+        reclaimId,
+        walletReceiveOperation,
+        walletReceiveOperationAuthority:
+          deriveDurableWalletOperationAuthority(walletReceiveOperation),
+      }
+      const next = { ...saved, revision: saved.revision + 1, reclaim }
+      assert.throws(
+        () => store.put({ scopeId, custodyOperationId, transfer: next, nowMs: Date.now() }),
+        /outgoing transfer integrity conflict/,
+      )
+    })
     const originalActivity = await assertWithdrawalActivity(fixture, 'pending', 5)
     interrupted.checkProofsStates = async () => {
       throw new Error('reclaim-prepared classification must not query mint state')
@@ -2661,6 +2774,7 @@ test('one bounded automatic page batches bearer classification, reuses its mint 
     assert.equal(result.pending.length, 0)
     for (const transfer of transfers.slice(0, 8)) {
       const persisted = await fixture.transfer(transfer.transferId)
+      assert.equal(persisted?.token?.unspentProofs?.length, 2)
       assert.equal(persisted?.deliveryState, 'delivery-pending')
       assert.equal(persisted?.recovery.attemptCount, 1)
     }
@@ -3018,6 +3132,49 @@ test('market funding stores the head with its custody operation and rejects a st
     assert.equal(mintCalls, 1)
     assert.equal(await fixture.count('daemon_outgoing_cashu_transfers'), 1)
     assert.equal(await fixture.count('custody_active_work'), 0)
+    await assert.rejects(fixture.coordinator.persistFundingRejection(first))
+    const stale = { ...first, revision: first.revision - 1 }
+    await assert.rejects(
+      fixture.coordinator.acknowledgeRecipientReceipt({
+        transfer: stale,
+        receipt: {
+          transferId: first.transferId,
+          expectedSubject: metadata.accountSubject,
+          opaqueProductBinding: metadata.productBindingSha256,
+          mintUrl: MINT_URL,
+          unit: 'msat',
+          requestedAmount: '8000',
+          tokenSha256: first.token!.sha256,
+          tokenLength: first.token!.encodedLength,
+          receiveOperationId: 'receive-1',
+          durableResultFingerprint: 'a'.repeat(64),
+        },
+      }),
+      /authority conflicts/,
+    )
+    const submission = createMarketFundingDeliverySubmission({
+      metadata,
+      token: first.token!.encodedToken,
+    })
+    let reads = 0
+    const reconcile = (transfer: typeof first) =>
+      fixture.coordinator.reconcileRecipientDelivery({
+        transfer,
+        submission,
+        client: {
+          getDurableRecipientDeliveryStatus: async () => {
+            reads++
+            throw new MarketFundingRejectedError(first.transferId)
+          },
+          submitDurableRecipientDelivery: async () => assert.fail('unexpected POST'),
+        },
+        acknowledge: () => false,
+      })
+    const refused = await reconcile(first)
+    assert.equal(refused.transfer.deliveryState, 'recipient-rejected')
+    assert.deepEqual(await fixture.transfer(first.transferId), refused.transfer)
+    await assert.rejects(reconcile(refused.transfer))
+    assert.equal(reads, 1)
   } finally {
     await fixture.close()
   }
@@ -3320,6 +3477,14 @@ test('native restart dispatch accepts funding received but keeps Score credited-
     )
     assert.equal(posts, 0)
     assert.deepEqual(result.recovered, [metadata.deliveryId])
+    const saved = await fundingFixture.transfer(metadata.deliveryId)
+    await assert.rejects(
+      fundingFixture.coordinator.acknowledgeRecipientReceipt({
+        transfer: { ...transfer, walletScopeId: 'other' },
+        receipt: saved!.recipientReceipt!,
+      }),
+      /source authority conflicts/,
+    )
     assert.equal(
       (await fundingFixture.transfer(metadata.deliveryId))?.deliveryState,
       'recipient-acknowledged',
@@ -3369,6 +3534,7 @@ test('native restart dispatch accepts funding received but keeps Score credited-
       },
     )
     assert.deepEqual(result.recovered, [])
+    assert.equal(result.pending[0]?.operationId, metadata.deliveryId)
     assert.equal(
       (await scoreFixture.transfer(metadata.deliveryId))?.deliveryState,
       'delivery-pending',
@@ -4295,10 +4461,17 @@ for (const partial of [false, true]) {
               : CheckStateEnum.UNSPENT,
           witness: null,
         }))
+      const keysets: string[][] = []
       const reclaimed = await fixture.coordinator.reclaim({
         transferId: transfer.transferId,
-        wallet: reclaimWallet,
+        wallet: {
+          ...reclaimWallet,
+          ensureOperableKeysets: async (ids) => {
+            keysets.push(ids)
+          },
+        },
       })
+      assert.deepEqual(keysets, [[FEE_KEYSET_ID, KEYSET_ID]])
       assert.equal(reclaimed.deliveryState, 'reclaimed')
       assert.equal(reclaimed.reclaim?.walletReceiveOperation.preview.fees, '1')
       const final = await assertWithdrawalActivity(

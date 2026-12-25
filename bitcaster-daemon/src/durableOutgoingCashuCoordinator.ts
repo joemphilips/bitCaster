@@ -815,7 +815,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
               .slice(responseOffset, responseOffset + association.proofCount)
               .map(({ Y, state }) => ({
                 Y,
-                state: String(state) as 'UNSPENT' | 'PENDING' | 'SPENT',
+                state: state as DurableOutgoingCashuProofState['state'],
               })),
           )
           states.set(association.transferId, current)

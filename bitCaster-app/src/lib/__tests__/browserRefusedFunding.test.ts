@@ -339,6 +339,8 @@ describe("the refusal of a payment", () => {
     const { transfer } = await tab.fund();
     expect(await tab.rows()).toEqual([]);
     expect(await tab.refusal(transfer.transferId)).toBeNull();
+    const pending = { transferId: transfer.transferId, amountMsat: 2997, mintFeeMsat: 3 };
+    await expect(tab.takeBack(pending)).rejects.toThrow();
     engineRequests.length = 0;
     await tab.check(undefined, "another account");
     expect(engineRequests).toEqual([]);
@@ -716,7 +718,13 @@ describe("the button", () => {
     const before = await balance();
     const count = swaps();
     const other = await newTab();
+    const requests = vi.spyOn(locks.manager, "request");
     const results = await Promise.all([tab.takeBack(row), other.takeBack(row)]);
+    expect(requests).toHaveBeenCalledWith(
+      `bitcaster:refused-funding:${scope}:${row.transferId}`,
+      { mode: "exclusive" },
+      expect.any(Function),
+    );
     const returned = { state: "returned", amountMsat: row.amountMsat };
     expect(results).toEqual([returned, returned]);
     expect(swaps()).toBe(count + 1);
