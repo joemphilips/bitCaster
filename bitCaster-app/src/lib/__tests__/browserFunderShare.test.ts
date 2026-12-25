@@ -143,8 +143,8 @@ async function payment(conditionId: string, init: RequestInit) {
   });
 }
 
-async function loadWallet() {
-  const loaded = new Wallet(new Mint(MINT_URL), { unit: "msat", bip39seed: SEED });
+async function loadWallet(url = MINT_URL) {
+  const loaded = new Wallet(new Mint(url), { unit: "msat", bip39seed: SEED });
   await loaded.loadMint();
   return loaded;
 }
@@ -281,6 +281,8 @@ it("rejects a late response after the database is reopened for the same profile"
 });
 
 it("uses the market mint and paired signer, reserves before sending and imports once", async () => {
+  const lock = vi.spyOn(locks.manager, "request");
+  const remove = vi.spyOn(db.proofs, "bulkDelete");
   const held: boolean[] = [];
   db.proofOperations.hook("creating", () => {
     held.push(locks.manager.held("bitcaster:wallet-profile:" + scope));
@@ -290,7 +292,13 @@ it("uses the market mint and paired signer, reserves before sending and imports 
     expect(await cursor()).toBe(2);
   });
   expect(await tab.pay()).toBe("paid");
+  expect(lock).toHaveBeenCalledWith(
+    `bitcaster:funder-share:${scope}:${accountKey}:${MINT_URL}:${conditionId}`,
+    { mode: "exclusive" },
+    expect.any(Function),
+  );
   expect(held).toEqual([true]);
+  expect(remove).not.toHaveBeenCalled();
   expect(JSON.parse(atob(headers[0].get("authorization")!.slice(6))).pubkey).toBe(accountKey);
   await credited();
   expect(await tab.pay()).toBe("paid");
@@ -347,6 +355,12 @@ it.each([
   expect(requests[2]).toEqual(requests[1]);
   expect(await cursor()).toBe(4);
   await credited(start);
+  const rows = await db.proofOperations.toArray();
+  expect(
+    rows.find((row) => row.metadata.attemptIndex === (start === 0 ? 1 : 0))?.metadata.outcome,
+  ).toBe("superseded");
+  expect(await tab.pay()).toBe("paid");
+  expect(requests).toHaveLength(3);
 });
 it("retains payment elsewhere without local credit or activity", async () => {
   answers.push(replace, "foreign");
@@ -501,7 +515,10 @@ it("isolates open and paid rows from another account or wallet", async () => {
     useAccount(signer);
     state.mnemonic = "legal winner thank year wave sausage worth useful legal winner thank yellow";
     storeBrowserAccount({ mnemonic: state.mnemonic });
-    expect(await (await openTab(state.mnemonic)).read()).toEqual(empty);
+    const other = await openTab(state.mnemonic);
+    expect(await other.read()).toEqual(empty);
+    await other.db.proofOperations.bulkPut(await db.proofOperations.toArray());
+    expect(await other.read()).toEqual(empty);
     state.mnemonic = MNEMONIC;
     storeBrowserAccount({});
   }
@@ -527,6 +544,26 @@ it("refuses to read a share journal from a different activation or database", as
   await expect(tab.read()).rejects.toThrow();
 });
 
+it("ignores a paid marker on a still prepared plan", async () => {
+  answers.push("pending");
+  await tab.pay();
+  const [row] = await db.proofOperations.toArray();
+  await db.proofOperations.update(row.operationId, { "metadata.outcome": "paid" });
+  expect(await tab.read()).toEqual(unfinished);
+  expect(await tab.pay()).toBe("paid");
+  await credited();
+});
+
+it("does not treat a failed attempt as an open plan", async () => {
+  answers.push("pending", "pending");
+  await tab.pay();
+  const [row] = await db.proofOperations.toArray();
+  await db.proofOperations.update(row.operationId, { state: "Failed" });
+  expect(await tab.pay()).toBe("pending");
+  expect(requests[1]).not.toEqual(requests[0]);
+  expect(await cursor()).toBe(4);
+});
+
 it("rejects invalid attempt indices and gaps before retrying", async () => {
   answers.push("pending");
   expect(await tab.pay()).toBe("pending");
@@ -543,8 +580,10 @@ it("rejects invalid attempt indices and gaps before retrying", async () => {
 });
 
 it("refuses a signer from a different account before reserving counters", async () => {
+  const lock = vi.spyOn(locks.manager, "request");
   ndk.signer = otherSigner;
   await expect(tab.pay()).rejects.toThrow();
+  expect(lock).not.toHaveBeenCalled();
   expect(requests).toHaveLength(0);
   expect(await open()).toBe(0);
   expect(await cursor()).toBeUndefined();
@@ -584,6 +623,35 @@ it.each([
   expect(await open()).toBe(1);
   expect(await db.custodyProofs.count()).toBe(0);
 });
+it("discards a payout list if the account changes during the read", async () => {
+  await tab.pay();
+  db.proofOperations.hook("reading", (row) => {
+    useAccount(otherSigner);
+    return row;
+  });
+  await expect(tab.activity()).rejects.toThrow();
+});
+
+it.each(["append", "close"])("rolls back a signer change during %s", async (step) => {
+  const change = () => {
+    ndk.signer = otherSigner;
+  };
+  if (step === "append") db.proofOperations.hook("creating", change);
+  else db.proofOperations.hook("updating", change);
+  await expect(tab.pay()).rejects.toThrow();
+  expect(await cursor()).toBe(step === "append" ? undefined : 2);
+  expect(await open()).toBe(step === "append" ? 0 : 1);
+  expect(await db.custodyProofs.count()).toBe(0);
+});
+
+it("rechecks the signer before reading a queued cash-out", async () => {
+  const query = vi.spyOn(db.proofOperations, "where");
+  const payment = tab.pay();
+  ndk.signer = otherSigner;
+  await expect(payment).rejects.toThrow();
+  expect(query).not.toHaveBeenCalled();
+});
+
 it("refuses to allocate before recovery completes", async () => {
   await db.walletCounterAssociations.clear();
   mint.failRestore = true;
@@ -591,6 +659,22 @@ it("refuses to allocate before recovery completes", async () => {
   expect(requests).toHaveLength(0);
   expect(await cursor()).toBeUndefined();
   expect(await open()).toBe(0);
+  mint.failRestore = false;
+  const retired = regularKeyset(2);
+  mint.retired.push(retired);
+  answers.push("pending");
+  expect(await tab.pay()).toBe("pending");
+  expect(mint.scanned(retired)).toBe(false);
+});
+
+it("does not start recovery after the signer changes during the counter check", async () => {
+  await db.walletCounterAssociations.put({ ...association, recoveryComplete: false });
+  db.walletCounterAssociations.hook("reading", (row) => {
+    ndk.signer = otherSigner;
+    return row;
+  });
+  await expect(tab.pay()).rejects.toThrow();
+  expect(mint.scanned(keyset)).toBe(false);
 });
 it("rolls back cursor and journal together if the plan write fails", async () => {
   const stop = () => {
@@ -713,19 +797,51 @@ it("keeps a rescan from admitting a lost payment before explicit retry", async (
   await credited();
 }, 20000);
 
-it("rolls back admission when another writer changes the open set during payment", async () => {
-  answers.push(replace, "pending", "older");
+it("does not replace a plan that disappeared during payment", async () => {
+  answers.push(replace);
+  onPayment.mockImplementationOnce(() => db.proofOperations.clear());
+  await expect(tab.pay()).rejects.toThrow();
+  expect(requests).toHaveLength(1);
+  expect(await cursor()).toBe(2);
+  expect(await open()).toBe(0);
+});
+
+it("rejects reordered plans even when the count and first plan still match", async () => {
+  answers.push(replace, "pending", replace, "pending", "older");
+  await tab.pay();
   await tab.pay();
   onPayment.mockImplementationOnce(async () => {
-    const [row] = await db.proofOperations.toArray();
-    await db.proofOperations.update(row.operationId, { state: "Failed" });
+    for (const row of await db.proofOperations.toArray()) {
+      const index = row.metadata.attemptIndex;
+      if (index === 1 || index === 2)
+        await db.proofOperations.update(row.operationId, {
+          "metadata.attemptIndex": index === 1 ? 2 : 1,
+        });
+    }
   });
-  await expect(tab.pay()).rejects.toThrow(/plans changed|Incomplete funder share/);
+  await expect(tab.pay()).rejects.toThrow();
   expect(await db.custodyProofs.count()).toBe(0);
-  expect(await db.proofs.count()).toBe(0);
-  expect(await open()).toBe(1);
-  expect(await cursor()).toBe(4);
+  expect(await open()).toBe(3);
 });
+
+it.each([0, 1])(
+  "rolls back admission when another writer removes plan %i during payment",
+  async (index) => {
+    answers.push(replace, "pending", "older");
+    await tab.pay();
+    onPayment.mockImplementationOnce(async () => {
+      const row = (await db.proofOperations.toArray()).find(
+        (row) => row.metadata.attemptIndex === index,
+      )!;
+      await db.proofOperations.update(row.operationId, { state: "Failed" });
+    });
+    await expect(tab.pay()).rejects.toThrow(/plans changed|Incomplete funder share/);
+    expect(await db.custodyProofs.count()).toBe(0);
+    expect(await db.proofs.count()).toBe(0);
+    expect(await open()).toBe(1);
+    expect(await cursor()).toBe(4);
+  },
+);
 
 it("does not overwrite a competing reservation between snapshot and append", async () => {
   const { BrowserWalletCounterDexieStore } = await import("@/stores/browser-wallet-counter-db");
@@ -746,6 +862,26 @@ it("does not overwrite a competing reservation between snapshot and append", asy
   expect(await cursor()).toBe(4);
   expect(await tab.pay()).toBe("paid");
   await credited(4);
+});
+
+it("rejects a wallet of another mint even when the keys match", async () => {
+  const original = mint;
+  mint = new FakeMint(keyset, [], state.activeMintUrl);
+  wallet = await loadWallet(state.activeMintUrl);
+  mint = original;
+  await expect(tab.pay()).rejects.toThrow();
+  expect(await open()).toBe(1);
+  expect(await db.custodyProofs.count()).toBe(0);
+});
+
+it("loads the winning keyset before crediting a stale wallet", async () => {
+  const previous = regularKeyset(2);
+  mint = new FakeMint(previous, []);
+  wallet = await loadWallet();
+  mint = new FakeMint(keyset, []);
+  mint.retired.push(previous);
+  expect(await tab.pay()).toBe("paid");
+  await credited();
 });
 
 it("asks for a payment with a keyset that is newer than the wallet of the page", async () => {

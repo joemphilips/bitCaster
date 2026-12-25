@@ -52,6 +52,19 @@ test('strictly creates and decodes one exact outgoing bearer transfer', () => {
   assert.equal(transfer.recipientSequence, null)
   assert.equal(transfer.deliveryState, 'prepared')
   assert.equal(transfer.walletSendOperationAuthority.requestFingerprint.length, 64)
+  const authority = { ...transfer.walletSendOperationAuthority, requestFingerprint: '0'.repeat(64) }
+  const walletSendOperation = structuredClone(transfer.walletSendOperation)
+  walletSendOperation.preview.sendOutputs.length = 0
+  const walletSendOperationAuthority = deriveDurableWalletOperationAuthority(walletSendOperation)
+  for (const patch of [
+    { walletSendOperation, walletSendOperationAuthority, requestedAmount: '0' },
+    { mintUrl: 'https://other.example' },
+    { unit: 'msat' },
+    { walletSendOperationAuthority: authority },
+    { recovery: null },
+    { revision: -1 },
+  ])
+    assert.throws(() => decodeDurableOutgoingCashuTransfer({ ...transfer, ...patch }))
   assert.throws(() => decodeDurableOutgoingCashuTransfer({ ...transfer, foreign: true }), /foreign/)
   assert.throws(
     () => decodeDurableOutgoingCashuTransfer({ ...transfer, requestedAmount: '3' }),
@@ -121,6 +134,32 @@ test('validates recipient sequence inputs and keeps sequence metadata through ac
     },
   })
   assert.deepEqual(acknowledged.recipientSequence, transfer.recipientSequence)
+  const receipt = acknowledged.recipientReceipt!
+  const decode = (recipientReceipt: unknown) =>
+    decodeDurableOutgoingCashuTransfer({ ...acknowledged, recipientReceipt })
+  const extended = { ...receipt, receivedResultFingerprint: 'b'.repeat(64) }
+  assert.deepEqual(decode(extended).recipientReceipt, extended)
+  assert.deepEqual(decode(receipt).recipientReceipt, receipt)
+  for (const patch of [
+    { transferId: 'other' },
+    { durableResultFingerprint: 'bad' },
+    { receivedResultFingerprint: null },
+    { receiveOperationId: '' },
+    { foreign: true },
+  ])
+    assert.throws(() => decode({ ...receipt, ...patch }))
+  assert.throws(() => decode(null))
+  const reclaim = preparedReclaim('conflict').reclaim
+  const token = { ...admitted.token!, unspentProofs: [sendProof()] }
+  assert.throws(() => decodeDurableOutgoingCashuTransfer({ ...acknowledged, token, reclaim }))
+  const rejected = { ...acknowledged, recipientRejection: 'market-funding-rejected' }
+  for (const patch of [
+    { deliveryState: 'reclaim-prepared', token, reclaim },
+    { deliveryState: 'bearer-spent' },
+  ])
+    assert.throws(() => decodeDurableOutgoingCashuTransfer({ ...rejected, ...patch }))
+  for (const deliveryState of ['delivery-pending', 'bearer-spent', 'bearer-partial'])
+    assert.throws(() => decodeDurableOutgoingCashuTransfer({ ...acknowledged, deliveryState }))
 })
 
 test('rejects malformed, empty, self, and bearer recipient sequences', () => {
@@ -357,6 +396,32 @@ test('classifies complete bearer proof vectors and journals only exact reclaim a
     dueAtMs: 10,
   }).transfer
   assert.equal(spent.deliveryState, 'bearer-spent')
+  const check = (transfer: typeof spent, state: 'SPENT' | 'UNSPENT', dueAtMs = 10) =>
+    classifyDurableOutgoingBearerProofStates({ transfer, states: [{ Y, state }], dueAtMs })
+  assert.deepEqual(check(spent, 'SPENT', 20), {
+    transfer: spent,
+    classification: { kind: 'spent' },
+  })
+  assert.throws(() => check(spent, 'UNSPENT'))
+  assert.throws(() => check(reclaim, 'SPENT'))
+  assert.deepEqual(check(unspent, 'UNSPENT').transfer, unspent)
+  assert.equal(unspent.token!.unspentProofs!.length, 1)
+  assert.equal(unspent.revision, 2)
+  assert.equal(reclaim.revision, 4)
+  assert.deepEqual(reclaim.recovery, { dueAtMs: 11, attemptCount: 2 })
+  assert.deepEqual(check(unspent, 'UNSPENT', 20).transfer.recovery, {
+    dueAtMs: 20,
+    attemptCount: 2,
+  })
+  for (const deliveryState of ['prepared', 'delivery-pending', 'bearer-spent', 'reclaimed'])
+    assert.throws(() => decodeDurableOutgoingCashuTransfer({ ...reclaim, deliveryState }))
+  for (const deliveryState of ['delivery-pending', 'bearer-spent', 'bearer-partial'])
+    assert.throws(() => decodeDurableOutgoingCashuTransfer({ ...bearerTransfer(), deliveryState }))
+  for (const deliveryState of ['prepared', 'bearer-partial', 'reclaim-prepared', 'reclaimed'])
+    assert.throws(() => decodeDurableOutgoingCashuTransfer({ ...admitted, deliveryState }))
+  assert.throws(() =>
+    decodeDurableOutgoingCashuTransfer({ ...unspent, deliveryState: 'bearer-partial' }),
+  )
 
   const uncertain = classifyDurableOutgoingBearerProofStates({
     transfer: admitted,
@@ -480,15 +545,41 @@ test('mixed bearer classification retains only the exact unspent subset for recl
 
   assert.equal(partial.deliveryState, 'bearer-partial')
   assert.deepEqual(reclaim.reclaim?.proofs, [secondSendProof()])
+  const all = states.map(({ Y }) => ({ Y, state: 'UNSPENT' as const }))
+  const funding = decodeDurableOutgoingCashuTransfer({
+    ...admitted,
+    deliveryIntent: { ...recipientTransfer('funding').deliveryIntent, tokenProofLimit: 2 },
+    recipientSequence: { predecessorTransferId: null },
+    deliveryState: 'recipient-rejected',
+    recipientRejection: 'market-funding-rejected',
+  })
+  const check = (transfer: typeof funding, states: DurableOutgoingCashuProofState[]) =>
+    classifyDurableOutgoingBearerProofStates({ transfer, states, dueAtMs: 11 })
+  const rejected = check(funding, states).transfer
+  assert.equal(rejected.deliveryState, 'recipient-rejected')
+  for (const current of [partial, rejected]) {
+    for (const response of [all, states]) {
+      assert.deepEqual(check(current, response), {
+        transfer: current,
+        classification: { kind: 'partial', unspentProofs: [secondSendProof()] },
+      })
+    }
+  }
+  assert.deepEqual(check(partial, []).transfer, partial)
+  assert.deepEqual(check(rejected, []).classification, { kind: 'uncertain', reclaimable: false })
+  assert.deepEqual(check(funding, all).transfer.token!.unspentProofs, proofs)
+  const spent = states.map(({ Y }) => ({ Y, state: 'SPENT' as const }))
+  assert.equal(check(rejected, spent).transfer.deliveryState, 'bearer-spent')
 
-  const contradictory = classifyDurableOutgoingBearerProofStates({
+  const { transfer: contradictory, classification } = classifyDurableOutgoingBearerProofStates({
     transfer: partial,
     states: [
       { Y: deriveDurableWalletProofY(proofs[0]!), state: 'UNSPENT' },
       { Y: deriveDurableWalletProofY(proofs[1]!), state: 'SPENT' },
     ],
     dueAtMs: 13,
-  }).transfer
+  })
+  assert.deepEqual(classification, { kind: 'spent' })
   assert.equal(contradictory.deliveryState, 'bearer-spent')
   assert.equal(contradictory.token?.unspentProofs, null)
 })
@@ -653,6 +744,9 @@ test('reclaim executes the exact unspent plan and accepts one atomic completion 
   })
 
   assert.equal(result.deliveryState, 'reclaimed')
+  assert.throws(() =>
+    decodeDurableOutgoingCashuTransfer({ ...result, deliveryState: 'reclaim-prepared' }),
+  )
   assert.deepEqual(calls, { swaps: 1, persists: 1, admissions: 1 })
   assert.deepEqual(
     completeDurableOutgoingCashuReclaim({
@@ -857,6 +951,18 @@ test('a 512-proof transfer retains complete custody evidence and splits into exa
     512,
   )
   assert.equal(transfer.token?.custodyRevisions.length, 513)
+  const proofs = transfer.token!.proofs
+  const states = proofs.map((proof, i) => ({
+    Y: deriveDurableWalletProofY(proof),
+    state: i < 2 ? ('UNSPENT' as const) : ('SPENT' as const),
+  }))
+  const first = classifyDurableOutgoingBearerProofStates({ transfer, states, dueAtMs: 12 })
+  const again = classifyDurableOutgoingBearerProofStates({
+    transfer: first.transfer,
+    states,
+    dueAtMs: 12,
+  })
+  assert.deepEqual(again.classification, { kind: 'partial', unspentProofs: [proofs[0], proofs[1]] })
 
   const stopped = planDurableOutgoingCashuProofStateChunks({
     transfers: [admittedBearerTransfer(), transfer],
@@ -1840,6 +1946,7 @@ test('only an exact funding rejection permits classification and a balanced recl
   ])
     assert.throws(() => decodeDurableOutgoingCashuTransfer(bad))
   const classified = classify(rejected).transfer
+  assert.equal(classify(classified).classification.kind, 'unspent')
   assert.throws(() => markDurableOutgoingCashuReclaimRecipientSpent(classified))
   const operation = reclaimOperation('funding-reclaim', [proof])
   const plan = {
@@ -1872,6 +1979,28 @@ test('only an exact funding rejection permits classification and a balanced recl
     )
   }
   const prepared = prepareDurableOutgoingCashuReclaim(plan)
+  assert.throws(() =>
+    classifyDurableOutgoingBearerProofStates({ transfer: prepared, states: [], dueAtMs: 13 }),
+  )
+  const output = operation.preview.keepOutputs[0]!
+  const keepOutputs = [{ ...output, blindedMessage: { ...output.blindedMessage, amount: '1' } }]
+  const afterFee = prepareDurableOutgoingCashuReclaim({
+    ...plan,
+    walletReceiveOperation: {
+      ...operation,
+      preview: { ...operation.preview, fees: '1', amount: '1', keepOutputs },
+    },
+  })
+  assert.equal(afterFee.reclaim!.walletReceiveOperation.preview.amount, '1')
+  const successorProofs = [successorProof(prepared)]
+  assert.equal(
+    completeDurableOutgoingCashuReclaim({
+      transfer: prepared,
+      successorProofs,
+      evidence: reclaimEvidence(prepared, successorProofs),
+    }).deliveryState,
+    'reclaimed',
+  )
   assert.equal(prepared.deliveryState, 'reclaim-prepared')
   assert.equal(prepared.recipientRejection, rejection.code)
   const spent = markDurableOutgoingCashuReclaimRecipientSpent(prepared)

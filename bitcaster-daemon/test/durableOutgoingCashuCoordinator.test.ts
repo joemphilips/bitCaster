@@ -276,6 +276,7 @@ test('outgoing transfer persists exact authority before mint I/O and returns an 
       return { keep: fixture.keepProofs, send: fixture.sendProofs }
     })
     const prepare = wallet.prepareSwapToSend
+    wallet.checkProofsStates = async () => assert.fail('a fresh send must not run recovery')
     wallet.prepareSwapToSend = async (amount, proofs, config, outputConfig) => {
       preparations += 1
       const deterministicConfig = config as {
@@ -423,6 +424,23 @@ test('recipient delivery reads credited status before POST and atomically persis
     })
     assert.equal((await fixture.activity()).length, 0)
     const restarted = fixture.coordinatorFor(fixture.fence, Date.now())
+    const recovery = {
+      walletFor: async () => assert.fail(),
+      recipientSubmission: () => submission,
+      acknowledgeRecipientStatus: () => true,
+      recipientClient: {
+        getDurableRecipientDeliveryStatus: async () => {
+          throw new Error('market funding recipient integrity conflict')
+        },
+        submitDurableRecipientDelivery: async () => assert.fail(),
+      },
+    }
+    for (const key of ['recipientSubmission', 'recipientClient', 'acknowledgeRecipientStatus']) {
+      const result = await restarted.recoverDue({ ...recovery, [key]: undefined })
+      assert.match(result.pending[0]!.error, /requires an engine client/)
+    }
+    assert.equal((await restarted.recoverDue(recovery)).pending.length, 1)
+    assert.deepEqual(await fixture.transfer(transfer.transferId), transfer)
     const persisted = await restarted.loadTransfer(transfer.transferId)
     assert.ok(persisted?.token)
     assert.equal(persisted?.token?.encodedToken, transfer.token!.encodedToken)
@@ -445,6 +463,13 @@ test('recipient delivery reads credited status before POST and atomically persis
     assert.equal(result.transfer.deliveryState, 'recipient-acknowledged')
     assert.equal(result.transfer.recipientReceipt?.receiveOperationId, 'receive-1')
     assert.equal(result.transfer.recipientReceipt?.receivedResultFingerprint, undefined)
+    assert.deepEqual(
+      await restarted.acknowledgeRecipientReceipt({
+        transfer,
+        receipt: { ...result.transfer.recipientReceipt!, receiveOperationId: 'later' },
+      }),
+      result.transfer,
+    )
     const replay = await reconcile(result.transfer)
     assert.deepEqual(replay, { transfer: result.transfer, status: null })
     const activity = await fixture.activity()
@@ -1277,6 +1302,21 @@ test('received recipient delivery remains nonterminal and retries from its admit
     assert.equal(result.transfer.deliveryState, 'delivery-pending')
     assert.equal(result.transfer.revision, admitted.revision + 1)
     assert.equal((await fixture.transfer(admitted.transferId))?.revision, result.transfer.revision)
+    const retry = (late: boolean): Promise<unknown> =>
+      fixture.coordinator.reconcileRecipientDelivery({
+        transfer: result.transfer,
+        submission,
+        client: {
+          getDurableRecipientDeliveryStatus: async () => {
+            if (late) await retry(false)
+            return recipientStatus(submission, late ? 'credited' : 'received')
+          },
+          submitDurableRecipientDelivery: async () => assert.fail(),
+        },
+        acknowledge: (status) => status.state === 'credited',
+      })
+    await assert.rejects(retry(true), /authority conflicts/)
+    assert.equal((await fixture.transfer(admitted.transferId))?.recipientReceipt, null)
   } finally {
     await fixture.close()
   }
@@ -1373,19 +1413,27 @@ test('recipient delivery rejects a persisted transfer with a conflicting exact t
 })
 
 test('post-mint failure remains recoverable from its exact persisted operation without selecting new proofs', async () => {
+  await recoverAfterLoss(5)
+  await recoverAfterLoss(8)
+})
+
+async function recoverAfterLoss(amountMsat: number) {
   const fixture = await createFixture()
   try {
     let selected = 0
+    const sendOutputs = [OutputData.createSingleData(8, KEYSET_ID, 'exact', 5n)]
+    const plan = amountMsat === 8 ? { sendOutputs, keepOutputs: [] } : undefined
+    const lose = async () => {
+      selected++
+      throw new Error('response lost after mint')
+    }
     await assert.rejects(
       () =>
         fixture.coordinator.execute({
           transferId: 'outgoing-recover',
-          amountMsat: 5,
+          amountMsat,
           mintUrl: MINT_URL,
-          wallet: fixture.wallet(async () => {
-            selected += 1
-            throw new Error('response lost after mint')
-          }),
+          wallet: fixture.wallet(lose, CheckStateEnum.UNSPENT, plan, 'msat', amountMsat),
         }),
       /response lost after mint/,
     )
@@ -1393,7 +1441,7 @@ test('post-mint failure remains recoverable from its exact persisted operation w
     assert.ok(prepared)
     const recovered = await fixture.coordinator.recover({
       transfer: prepared!,
-      amountMsat: 5,
+      amountMsat,
       mintUrl: MINT_URL,
       wallet: fixture.wallet(async () => {
         throw new Error('recovery must not select or mint a new plan')
@@ -1401,11 +1449,11 @@ test('post-mint failure remains recoverable from its exact persisted operation w
     })
     assert.equal(selected, 1)
     assert.ok(recovered.token)
-    assert.equal(await fixture.count('target_wallet_proofs'), 2)
+    assert.equal(await fixture.count('target_wallet_proofs'), amountMsat === 8 ? 0 : 2)
   } finally {
     await fixture.close()
   }
-})
+}
 
 test('ADR-036: a refused send with a signed planned output and UNSPENT inputs releases them', async () => {
   const restored: string[][] = []
@@ -1503,12 +1551,13 @@ test('ADR-036: two recoveries of one refused send settle it once and never resen
         swaps += 1
         throw new MintOperationError(11003, 'outputs already signed')
       })
-    // Two wake paths can recover the same send at the same time.
-    const runs = await Promise.all(
-      [1, 2].map(() =>
-        fixture.coordinator.recover({ ...send, transfer: prepared, wallet: refusing() }),
-      ),
-    )
+    // A failed run must leave the next run in the queue when another wake arrives.
+    const recover = (wallet = refusing()) =>
+      fixture.coordinator.recover({ ...send, transfer: prepared, wallet })
+    const interrupted = recover(failing)
+    const next = recover()
+    await assert.rejects(interrupted, transport)
+    const runs = await Promise.all([next, recover()])
     assert.deepEqual(
       runs.map(({ deliveryState }) => deliveryState),
       ['refused', 'refused'],
@@ -2010,6 +2059,10 @@ test('recipient-spent reclaim terminalizes its linked receive operation in the s
 
     assert.equal((await reclaim()).deliveryState, 'reclaim-prepared')
     groups.keep = []
+    const recovery = await fixture.coordinator.recoverDue({
+      walletFor: async () => fixture.wallet(async () => assert.fail(), CheckStateEnum.SPENT),
+    })
+    assert.deepEqual(recovery.recovered, [transfer.transferId])
     const terminal = await reclaim()
     assert.equal(terminal.deliveryState, 'bearer-spent')
     await assertWithdrawalActivity(fixture, 'completed', 5)
@@ -3175,6 +3228,10 @@ test('market funding stores the head with its custody operation and rejects a st
     assert.deepEqual(await fixture.transfer(first.transferId), refused.transfer)
     await assert.rejects(reconcile(refused.transfer))
     assert.equal(reads, 1)
+    const transferId = first.transferId
+    const pending = fixture.scoreWallet(async () => assert.fail(), CheckStateEnum.PENDING)
+    await assert.rejects(fixture.coordinator.reclaim({ transferId, wallet: pending }), /uncertain/)
+    assert.deepEqual(await fixture.transfer(transferId), refused.transfer)
   } finally {
     await fixture.close()
   }
@@ -3692,7 +3749,7 @@ async function createFixture(
       : { createCashuMint: () => ({ restore: options.restore }) as never }),
     restoreOutputGroups:
       options.restoreOutputGroups ??
-      (async (_mintUrl, outputs) => {
+      (async (_mintUrl, outputs): Promise<Record<string, Proof[]>> => {
         const restore = (group: string) =>
           (outputs[group] ?? []).map((output) => {
             const proof = outputProofs.get(
@@ -3701,6 +3758,7 @@ async function createFixture(
             if (proof === undefined) throw new Error('output fixture is missing')
             return proof
           })
+        if (!outputs.keep?.length) return { send: restore('send') }
         return { send: restore('send'), keep: restore('keep') }
       }),
   })
@@ -3717,7 +3775,7 @@ async function createFixture(
       keepOutputs,
     },
     unit: 'msat' = 'msat',
-    scoreAmountMsat?: number,
+    amountMsat?: number,
     mintUrl = MINT_URL,
     counterFence: typeof fence = fence,
     keysetKeys?: Record<string, string>,
@@ -3727,7 +3785,7 @@ async function createFixture(
       unit === 'msat' &&
       outputPlan.sendOutputs.every((output) => output.blindedMessage.id === MSAT_KEYSET_ID)
     const selectedKeysetId = outputPlan.sendOutputs[0]?.blindedMessage.id ?? KEYSET_ID
-    const selectedAmount = score ? (scoreAmountMsat ?? 8_000) : 5
+    const selectedAmount = amountMsat ?? (score ? 8_000 : 5)
     const selectedKeys = keysetKeys ?? (score ? MSAT_KEYS : KEYS)
     for (const output of outputPlan.sendOutputs)
       outputProofs.set(output.blindedMessage.B_, signedProof(output, selectedKeys, proofPrivateKey))
@@ -3765,8 +3823,8 @@ async function createFixture(
             fees: Amount.zero(),
             keysetId: selectedKeysetId,
             inputs: score ? proofs.filter((proof) => proof.id === MSAT_KEYSET_ID) : proofs,
-            sendOutputs: outputPlan.sendOutputs,
-            keepOutputs: outputPlan.keepOutputs,
+            sendOutputs: [...outputPlan.sendOutputs],
+            keepOutputs: [...outputPlan.keepOutputs],
             unselectedProofs: [],
           }
         }
@@ -3951,7 +4009,7 @@ async function createFixture(
           fees: Amount.zero(),
           keysetId: KEYSET_ID,
           inputs: getDecodedToken(token, [KEYSET_ID, MSAT_KEYSET_ID, FEE_KEYSET_ID]).proofs,
-          keepOutputs: successorOutputs,
+          keepOutputs: [...successorOutputs],
           unselectedProofs: [],
         }
       },
@@ -4513,6 +4571,9 @@ test('Cashu Activity write failure rolls back classification and reclaim admissi
       proofState: () => CheckStateEnum.SPENT,
     })
     removeFault = fixture.installActivityAbort('completed')
+    const recovery = await fixture.coordinator.recoverDue({ walletFor: async () => spentWallet })
+    assert.equal(recovery.pending[0]?.transferId, transfer.transferId)
+    assert.equal((await fixture.transfer(transfer.transferId))?.recovery.attemptCount, 1)
     await assert.rejects(
       () =>
         fixture.coordinator.classifyBearerTransfer({
