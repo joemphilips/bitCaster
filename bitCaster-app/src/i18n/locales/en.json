@@ -545,6 +545,12 @@
     "noActivePositions": "No active positions",
     "noClosedPositions": "No closed positions",
     "funderShare": "Liquidity",
+    "refusedFunding": "Refused funding",
+    "takeBack": "Take back",
+    "takeBackAria": "Take back {{title}} ({{badge}})",
+    "takeBackFee": "Mint fee: {{amount}}",
+    "takeBackReturned": "<amount/> are back in your balance.",
+    "takeBackSpent": "This ecash was already spent.",
     "won": "Won",
     "lost": "Lost",
     "claimAria": "Cash out {{title}}",
@@ -1180,6 +1186,7 @@
     "statusAwaitingPayment": "Awaiting payment…",
     "statusPaymentReceived": "Payment received. Funding the market maker…",
     "ammFundingComplete": "Market maker funding is complete.",
+    "ammFundingRefused": "This payment was refused.",
     "fundingAutoAdvance": "Opening the market in {{seconds}} seconds…",
     "fundingAutoAdvanceProgress": "Market navigation countdown",
     "statusFunded": "Funded",
@@ -1544,6 +1551,6 @@
     "removeConfirm": "Remove this mint from your wallet?",
     "removeBlockedBalance": "This mint holds {{amount}}. Withdraw it before you remove the mint.",
     "removeBlockedPositions": "This mint holds your positions. Cash out or sell them before you remove the mint.",
-    "removeBlockedTransfer": "This mint has an unfinished transfer. Wait for it, or reclaim the Ecash token first."
+    "removeBlockedTransfer": "This mint has an unfinished transfer. Wait for it, or take the Ecash back in your Portfolio first."
   }
 }

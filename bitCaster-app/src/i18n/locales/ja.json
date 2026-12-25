@@ -541,6 +541,12 @@
     "noActivePositions": "アクティブなポジションはありません",
     "noClosedPositions": "クローズ済みポジションはありません",
     "funderShare": "流動性提供",
+    "refusedFunding": "不成立の資金提供",
+    "takeBack": "残高に戻す",
+    "takeBackAria": "{{title}}（{{badge}}）を残高に戻す",
+    "takeBackFee": "ミント手数料: {{amount}}",
+    "takeBackReturned": "<amount/>が残高に戻りました。",
+    "takeBackSpent": "このEcashはすでに使用済みです。",
     "won": "当たり",
     "lost": "ハズレ",
     "claimAria": "{{title}} を換金する",
@@ -1169,6 +1175,7 @@
     "statusAwaitingPayment": "支払い待ち…",
     "statusPaymentReceived": "支払いを受領しました。マーケットメイカーへの資金提供を処理しています…",
     "ammFundingComplete": "マーケットメイカーへの資金提供が完了しました。",
+    "ammFundingRefused": "この支払いは受け付けられませんでした。",
     "fundingAutoAdvance": "{{seconds}}秒後にマーケットを開きます…",
     "fundingAutoAdvanceProgress": "マーケット表示までのカウントダウン",
     "statusFunded": "資金提供済み",
@@ -1532,6 +1539,6 @@
     "removeConfirm": "このミントをウォレットから削除しますか？",
     "removeBlockedBalance": "このミントには{{amount}}があります。ミントを削除する前に出金してください。",
     "removeBlockedPositions": "このミントにはあなたのポジションがあります。ミントを削除する前に換金するか売却してください。",
-    "removeBlockedTransfer": "完了していない入出金があります。完了を待つか、先にEcashトークンを回収してください。"
+    "removeBlockedTransfer": "完了していない入出金があります。完了を待つか、先にポートフォリオでEcashを残高に戻してください。"
   }
 }

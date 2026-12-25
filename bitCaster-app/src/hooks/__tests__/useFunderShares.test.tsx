@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import i18n from "@/i18n";
 import type { FunderShare } from "@/types/portfolio";
 
 type OwnPage = {
@@ -17,6 +18,10 @@ const mocks = vi.hoisted(() => ({
   cashOut: vi.fn(),
   local: vi.fn(),
   localChanged: () => {},
+  signer: {},
+  refused: vi.fn(),
+  check: vi.fn(),
+  takeBack: vi.fn(),
 }));
 
 vi.mock("dexie-react-hooks", async () => {
@@ -40,6 +45,11 @@ vi.mock("@/lib/browserFunderShare", () => ({
   readBrowserFunderShares: mocks.local,
   cashOutBrowserFunderShare: mocks.cashOut,
 }));
+vi.mock("@/lib/browserRefusedFunding", () => ({
+  readBrowserRefusedFundings: mocks.refused,
+  checkOpenBrowserFundings: mocks.check,
+  takeBackBrowserRefusedFunding: mocks.takeBack,
+}));
 vi.mock("@/lib/browserWalletProfile", () => ({
   activeBrowserWalletActivation: () => mocks.activation,
   subscribeBrowserWalletActivation: (listener: () => void) => {
@@ -54,13 +64,14 @@ vi.mock("@/stores/wallet", () => ({
   useWalletStore: (selector: (state: unknown) => unknown) =>
     selector({ pairedPubkey: mocks.account }),
 }));
-vi.mock("@/lib/nostr", () => ({ getNdk: () => ({ signer: { pubkey: mocks.connected } }) }));
+vi.mock("@/lib/nostr", () => ({ getNdk: () => ({ signer: mocks.signer }) }));
 vi.mock("@/lib/markets", () => ({
   createAuthenticatedBrowserEngineClient: () => ({ getOwnFunderShares: mocks.read }),
 }));
 vi.mock("@/lib/marketCatalogueBatches", () => ({ loadMarketCatalogue: mocks.catalogue }));
 
 import { useFunderShares } from "../useFunderShares";
+import { useRefusedFundings } from "../useRefusedFundings";
 
 const A = "a".repeat(64);
 const B = "b".repeat(64);
@@ -299,8 +310,11 @@ describe("useFunderShares", () => {
     await act(async () => answer(new Map()));
     expect(result.current.shares[0]).toMatchObject({
       marketLoading: false,
-      marketTitle: `Condition ${A.slice(0, 12)}`,
+      marketTitle: `Market ${A.slice(0, 12)}`,
     });
+    await act(async () => void (await i18n.changeLanguage("ja")));
+    expect(result.current.shares[0].marketTitle).toBe(`マーケット ${A.slice(0, 12)}`);
+    await act(async () => void (await i18n.changeLanguage("en")));
 
     await showAgain();
     await waitFor(() => expect(result.current.shares[0].marketTitle).toBe("Market a"));
@@ -369,5 +383,93 @@ describe("useFunderShares", () => {
     });
 
     expect(result.current.shares[0].status).toBe("active");
+  });
+});
+
+describe("useRefusedFundings", () => {
+  const payment = (conditionId: string) => ({
+    transferId: `payment-${conditionId[0]}`,
+    revision: 3,
+    conditionId,
+    amountMsat: 2_997,
+    mintFeeMsat: 3,
+  });
+  const row = (conditionId: string) => ({
+    ...payment(conditionId),
+    id: `refused-funding:payment-${conditionId[0]}`,
+    marketTitle: `Market ${conditionId[0]}`,
+    marketLoading: false,
+    marketImageUrl: `/${conditionId[0]}.png`,
+  });
+  const signalOf = (call: number): AbortSignal => mocks.check.mock.calls[call]![2];
+
+  beforeEach(() => {
+    mocks.refused.mockReset().mockResolvedValue([payment(A)]);
+    mocks.check.mockReset().mockResolvedValue(undefined);
+    mocks.takeBack.mockReset();
+  });
+
+  it("asks the engine only when the page is visible, and keeps the rows after a failure", async () => {
+    visibility = "hidden";
+    const view = renderHook(() => useRefusedFundings());
+    await waitFor(() => expect(view.result.current.fundings).toEqual([row(A)]));
+    expect(mocks.check).not.toHaveBeenCalled();
+
+    mocks.check.mockRejectedValueOnce(new Error("offline"));
+    await showAgain();
+    expect(mocks.check.mock.calls).toEqual([[mocks.signer, "alice", expect.any(AbortSignal)]]);
+    await act(async () => setVisibility("hidden"));
+    expect(signalOf(0).aborted).toBe(true);
+    expect(view.result.current.fundings).toEqual([row(A)]);
+    await showAgain();
+    view.unmount();
+    expect(signalOf(1).aborted).toBe(true);
+    await showAgain();
+    expect(mocks.check).toHaveBeenCalledTimes(2);
+    expect(mocks.takeBack).not.toHaveBeenCalled();
+  });
+
+  it("shows the rows but asks nothing without the signer of the account", async () => {
+    mocks.connected = "bob";
+    const { result } = renderHook(() => useRefusedFundings());
+    await waitFor(() => expect(result.current.fundings).toHaveLength(1));
+    expect(mocks.check).not.toHaveBeenCalled();
+  });
+
+  it("drops the rows and the read of the last wallet", async () => {
+    const view = renderHook(() => useRefusedFundings());
+    await waitFor(() => expect(view.result.current.fundings).toHaveLength(1));
+    let answer!: (value: unknown) => void;
+    mocks.refused.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    mocks.activation = { scopeId: "third", epoch: 3 };
+    act(() => mocks.activationChanged());
+
+    expect(view.result.current.fundings).toEqual([]);
+    expect(signalOf(0).aborted).toBe(true);
+    expect(mocks.check).toHaveBeenCalledTimes(2);
+    await act(async () => answer([payment(B)]));
+    await waitFor(() => expect(view.result.current.fundings).toEqual([row(B)]));
+  });
+
+  it("shows the new amount when the shown one is not right any more", async () => {
+    mocks.refused.mockResolvedValue([payment(A), payment(B)]);
+    const { result } = renderHook(() => useRefusedFundings());
+    await waitFor(() => expect(result.current.fundings).toEqual([row(A), row(B)]));
+    const press = async (amountMsat: number, revision: number) => {
+      mocks.takeBack.mockResolvedValue({ state: "changed", revision, amountMsat, mintFeeMsat: 1 });
+      await act(async () => void (await result.current.takeBack(result.current.fundings[0]!)));
+    };
+    const shown = () => result.current.fundings.map(({ amountMsat }) => amountMsat);
+    await press(1_998, 3);
+    expect(mocks.takeBack.mock.calls).toEqual([[row(A)]]);
+    const other = { amountMsat: 1_998, mintFeeMsat: 1 };
+    expect(result.current.fundings).toEqual([{ ...row(A), ...other }, row(B)]);
+
+    // Another tab stores a new amount. The next press here finds one more change.
+    mocks.refused.mockResolvedValue([{ ...payment(A), revision: 4, amountMsat: 999 }, payment(B)]);
+    await act(async () => mocks.localChanged());
+    expect(shown()).toEqual([999, 2_997]);
+    await press(500, 4);
+    expect(shown()).toEqual([500, 2_997]);
   });
 });

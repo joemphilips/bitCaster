@@ -43,7 +43,9 @@ cost for that position.
 
 A position with the badge **Liquidity** is your
 [share of the bot's fees](/technical/reference/market-funding/#share-of-the-bots-fees)
-in a market that you funded. The portfolio total does not include it.
+in a market that you funded. A row with the badge **Refused funding** is a
+[payment that was not used](/technical/reference/market-funding/#add-funding).
+The portfolio total includes neither of them.
 
 A position without a usable price stays visible. Its value and the complete
 portfolio total are unavailable, not zero. The app reports missing prices

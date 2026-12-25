@@ -170,6 +170,12 @@ export interface FunderShare {
   cashOutPending: boolean;
 }
 
+/** A market payment that the engine refused. The amount is what comes back after the mint fee. */
+export type RefusedFunding = Omit<FunderShare, "status" | "cashOutPending"> & {
+  transferId: string;
+  mintFeeMsat: number;
+};
+
 // =============================================================================
 // Fund Types (base ecash assets)
 // =============================================================================
@@ -250,6 +256,8 @@ export type CreatedMarket = CreatedMarketDisplay &
 export interface ClaimCelebration {
   id: string;
   position: Pick<Position, "id" | "marketTitle" | "baseAsset">;
+  /** The user's own ecash came back. Nothing was earned. */
+  isOwnFunding?: boolean;
   creditedAmountSubunits: number;
   expiresAtMs: number;
 }
@@ -282,6 +290,9 @@ export interface PortfolioProps {
 
   /** The shares of bot fees that the user earns as a funder */
   funderShares?: readonly FunderShare[];
+
+  /** The refused market payments that the user can take back */
+  refusedFundings?: readonly RefusedFunding[];
 
   /** Activity feed (deposits, withdrawals, trades, payouts, fees) */
   activity: ActivityDisplayItem[];
@@ -336,6 +347,9 @@ export interface PortfolioProps {
 
   /** Called when user cashes out a funder share */
   onCashOutFunderShare?: (shareId: string) => void;
+
+  /** Called when user takes the ecash of a refused market payment back */
+  onTakeBackFunding?: (fundingId: string) => void;
 
   /** Called when user removes a losing closed CTF position from local wallet state */
   onDiscardLostPosition?: (positionId: string) => void;

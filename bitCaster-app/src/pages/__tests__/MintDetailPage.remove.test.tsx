@@ -125,7 +125,7 @@ describe("MintDetailPage removal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove Mint" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "This mint has an unfinished transfer. Wait for it, or reclaim the Ecash token first.",
+      "This mint has an unfinished transfer. Wait for it, or take the Ecash back in your Portfolio first.",
     );
     expect(mocks.removeMint).not.toHaveBeenCalled();
   });

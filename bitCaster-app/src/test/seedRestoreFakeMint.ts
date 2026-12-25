@@ -57,6 +57,7 @@ export interface FakeKeyset {
   readonly unit: string;
   readonly keys: Record<string, string>;
   readonly privateKeys: ReadonlyMap<number, Uint8Array>;
+  readonly inputFeePpk?: number;
   readonly conditional?: {
     readonly conditionId: string;
     readonly outcomeCollection: string;
@@ -86,15 +87,16 @@ function publicKeys(privateKeys: ReadonlyMap<number, Uint8Array>): Record<string
 }
 
 /** A regular msat keyset. Another salt gives other keys, for a keyset of another mint. */
-export function regularKeyset(salt = 1, amounts?: number[]): FakeKeyset {
+export function regularKeyset(salt = 1, amounts?: number[], inputFeePpk = 0): FakeKeyset {
   const privateKeys = privateKeysFor(salt, amounts);
   const keys = publicKeys(privateKeys);
   return {
-    id: deriveKeysetId(keys, { unit: "msat", input_fee_ppk: 0, versionByte: 1 }),
+    id: deriveKeysetId(keys, { unit: "msat", input_fee_ppk: inputFeePpk, versionByte: 1 }),
     active: true,
     unit: "msat",
     keys,
     privateKeys,
+    inputFeePpk,
   };
 }
 
@@ -161,6 +163,13 @@ export function blindedOutput(keyset: FakeKeyset, counter: number): string {
   return OutputData.createSingleDeterministicData(0, SEED, counter, keyset.id).blindedMessage.B_;
 }
 
+const secretY = (secret: string) => hashToCurve(new TextEncoder().encode(secret)).toHex(true);
+
+interface SwapRequest {
+  readonly inputs: { secret: string; amount: number }[];
+  readonly outputs: { B_: string; amount: number }[];
+}
+
 const ECHO_REQUESTS_MAX = 60;
 
 export class FakeMint {
@@ -199,7 +208,7 @@ export class FakeMint {
   #echoes = 0;
 
   constructor(
-    readonly regular: FakeKeyset,
+    public regular: FakeKeyset,
     readonly conditional: readonly FakeKeyset[],
     /** The origin of this mint. A test of two wallet mints routes each request by origin. */
     readonly url: string = MINT_URL,
@@ -212,18 +221,44 @@ export class FakeMint {
       output.counter,
       output.keyset.id,
     );
-    const blindedMessage = pointFromHex(data.blindedMessage.B_);
-    const privateKey = output.keyset.privateKeys.get(output.amount);
-    if (privateKey === undefined) throw new Error("fake mint amount key is missing");
-    const signature = createBlindSignature(blindedMessage, privateKey, output.keyset.id);
-    const dleq = createDLEQProof(blindedMessage, privateKey);
-    this.#signatures.set(data.blindedMessage.B_, {
-      id: output.keyset.id,
-      amount: output.amount,
-      C_: signature.C_.toHex(true),
-      dleq: { e: bytesToHex(dleq.e), s: bytesToHex(dleq.s) },
-    });
+    this.signBlinded(output.keyset, data.blindedMessage.B_, output.amount);
     this.setState(output.keyset, output.counter, output.state);
+  }
+
+  signBlinded(keyset: FakeKeyset, B_: string, amount: number) {
+    const blindedMessage = pointFromHex(B_);
+    const privateKey = keyset.privateKeys.get(amount);
+    if (privateKey === undefined) throw new Error("fake mint amount key is missing");
+    const dleq = createDLEQProof(blindedMessage, privateKey);
+    const signature = {
+      id: keyset.id,
+      amount,
+      C_: createBlindSignature(blindedMessage, privateKey, keyset.id).C_.toHex(true),
+      dleq: { e: bytesToHex(dleq.e), s: bytesToHex(dleq.s) },
+    };
+    this.#signatures.set(B_, signature);
+    return signature;
+  }
+
+  setSecretState(secret: string, state: ProofState): void {
+    this.#states.set(secretY(secret), state);
+  }
+
+  secretState(secret: string): ProofState {
+    return this.#states.get(secretY(secret)) ?? "UNSPENT";
+  }
+
+  /** One NUT-03 swap: each input once, and the exact amount less the input fee. */
+  #swap({ inputs, outputs }: SwapRequest): Response {
+    if (inputs.some(({ secret }) => this.secretState(secret) !== "UNSPENT"))
+      return json({ detail: "Token is already spent.", code: 11001 }, 400);
+    const sum = (rows: { amount: number }[]) => rows.reduce((total, row) => total + row.amount, 0);
+    const fee = Math.ceil((inputs.length * (this.regular.inputFeePpk ?? 0)) / 1000);
+    if (sum(inputs) - fee !== sum(outputs))
+      return json({ detail: "Transaction is not balanced", code: 11002 }, 400);
+    const signatures = outputs.map(({ B_, amount }) => this.signBlinded(this.regular, B_, amount));
+    for (const { secret } of inputs) this.setSecretState(secret, "SPENT");
+    return json({ signatures });
   }
 
   setState(keyset: FakeKeyset, counter: number, state: ProofState): void {
@@ -345,6 +380,9 @@ export class FakeMint {
       );
       return json({ keysets: keysets.map(descriptor), next_cursor: null });
     }
+    if (method === "POST" && url.pathname === "/v1/swap") {
+      return this.#swap(parsed() as unknown as SwapRequest);
+    }
     if (method === "POST" && url.pathname === "/v1/restore" && this.failRestore) {
       return json({ detail: "unavailable" }, 503);
     }
@@ -409,7 +447,7 @@ function keysResponse(keyset: FakeKeyset) {
     id: keyset.id,
     unit: keyset.unit,
     active: keyset.active,
-    input_fee_ppk: 0,
+    input_fee_ppk: keyset.inputFeePpk ?? 0,
     keys: keyset.keys,
   };
 }

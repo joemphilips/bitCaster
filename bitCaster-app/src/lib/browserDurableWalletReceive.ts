@@ -69,6 +69,7 @@ import {
   BrowserDurableCustodyAdapter,
   createBrowserCustodyProofRow,
   decodeBrowserCustodyProofRow,
+  persistBrowserOutgoingCashuTransferRewrite,
 } from "../stores/durable-custody-db";
 import {
   decodeBrowserCustodyConditionalKeysetAuthority,
@@ -681,7 +682,7 @@ export async function abortPreparedBrowserDurableWalletReceive(input: {
     database.custodyArtifacts,
     database.custodyActiveWork,
     database.outgoingCashuTransfers,
-    async () => {
+    async (transaction) => {
       const operationRow = await database.custodyOperations.get([
         scope.scopeId,
         input.custodyOperationId,
@@ -712,7 +713,12 @@ export async function abortPreparedBrowserDurableWalletReceive(input: {
         .delete();
       await database.custodyActiveWork.delete([scope.scopeId, input.custodyOperationId]);
       await database.custodyOperations.delete([scope.scopeId, input.custodyOperationId]);
-      await database.outgoingCashuTransfers.put(input.terminalOutgoingTransfer);
+      await persistBrowserOutgoingCashuTransferRewrite(
+        database,
+        transaction,
+        input.terminalOutgoingTransfer,
+        { reclaimAborted: true },
+      );
     },
   );
   input.context.requireCapturedProfile();

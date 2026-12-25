@@ -15,6 +15,7 @@ const executeBrowserMarketFundingDelivery = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/browserMarketFundingDelivery", () => ({
   BrowserMarketFundingInsufficientBalanceError: class extends Error {},
   readBrowserMarketFundingHeadId: vi.fn().mockResolvedValue(null),
+  readBrowserFundingRefusal: vi.fn().mockResolvedValue(null),
   executeBrowserMarketFundingDelivery,
 }));
 vi.mock("@/lib/identityOps", async (importOriginal) => ({

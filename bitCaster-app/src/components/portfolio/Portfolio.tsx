@@ -300,6 +300,7 @@ export function Portfolio(props: PortfolioProps) {
               <PositionsList
                 positions={props.positions}
                 funderShares={props.funderShares}
+                refusedFundings={props.refusedFundings}
                 read={props.holdings.positions}
                 recoveryStatus={recoveryStatus}
                 positionsTab={props.positionsTab}
@@ -307,6 +308,7 @@ export function Portfolio(props: PortfolioProps) {
                 onSellPosition={props.onSellPosition}
                 onClaimPayout={props.onClaimPayout}
                 onCashOutFunderShare={props.onCashOutFunderShare}
+                onTakeBackFunding={props.onTakeBackFunding}
                 onViewMarket={props.onViewMarket}
                 onDiscardLostPosition={props.onDiscardLostPosition}
                 positionAction={props.positionAction}

@@ -75,10 +75,16 @@ shows that it accepted it. If the mint never accepted it, the payment can stay
 pending. The engine does not take the ecash of a rejected payment. For what a
 client can do then, see
 [Market-funding delivery errors](/technical/protocol/atomic-swap/#market-funding-delivery-errors).
-The CLI can
-[take the ecash of a rejected payment back](/technical/reference/payments/). The
-app does not end a rejected payment. It keeps it as pending and does not take
-its ecash back.
+
+The app asks for the status of its pending payments when Portfolio opens or
+becomes visible, at most 20 at a time. A rejected payment is a row with the
+badge **Refused funding** in the **Closed** tab. Select **Take back** to swap
+its unspent ecash back to your balance. The row shows the amount after the mint
+fee. If the app cannot confirm the swap, select **Take back** again. It
+continues the same swap. The CLI can also
+[take the ecash of a rejected payment back](/technical/reference/payments/).
+A new payment for this market can start when the ecash is back or was already
+spent.
 
 If recovery is incomplete or unavailable, that is different from insufficient
 balance. Funds that are already ready in this wallet can be used without

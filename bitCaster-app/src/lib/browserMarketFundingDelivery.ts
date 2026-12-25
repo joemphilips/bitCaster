@@ -23,6 +23,7 @@ import {
   executeBrowserDurableOutgoingCashuTransfer,
   readBrowserDurableOutgoingCashuTransfer,
   recoverBrowserDurableOutgoingCashuTransfer,
+  rejectBrowserDurableOutgoingCashuRecipient,
   type BrowserDurableOutgoingCashuContext,
 } from "@/lib/browserDurableOutgoingCashuTransfer";
 import {
@@ -118,7 +119,14 @@ export async function executeBrowserMarketFundingDelivery(
   if (input.mintUrl !== context.activeMintUrl) {
     throw new Error("market funding mint conflicts with the captured wallet");
   }
-  return executeMarketFundingDelivery({
+  if (input.attempt.kind !== "begin") {
+    const { transferId } = input.attempt;
+    const stored = await readBrowserDurableOutgoingCashuTransfer({ transferId, context });
+    // A refusal is final, so it needs no new answer of the engine.
+    if (stored?.recipientRejection !== undefined) return { transfer: stored, progress: "rejected" };
+  }
+  let refused: DurableOutgoingCashuTransfer | undefined;
+  const result = await executeMarketFundingDelivery({
     funding: input,
     attempt: input.attempt,
     ports: {
@@ -155,8 +163,24 @@ export async function executeBrowserMarketFundingDelivery(
       submitDurableRecipientDelivery: submitDurableCashuDelivery,
       acknowledgeRecipient: ({ transfer, receipt }) =>
         acknowledgeBrowserDurableOutgoingCashuRecipient({ transfer, receipt, context }),
+      persistRejection: async (rejected) => {
+        refused = await rejectBrowserDurableOutgoingCashuRecipient({ rejected, context });
+      },
     },
   });
+  // Another tab can take the ecash back before this answer arrives.
+  return refused === undefined ? result : { ...result, transfer: refused };
+}
+
+/** The stored refusal of one payment. It is closed when the ecash is back or was spent. */
+export async function readBrowserFundingRefusal(
+  transferId: string,
+): Promise<{ readonly transferId: string; readonly closed: boolean } | null> {
+  const context = captureBrowserMintPersistenceContext();
+  const stored = await readBrowserDurableOutgoingCashuTransfer({ transferId, context });
+  if (stored?.recipientRejection === undefined) return null;
+  const { deliveryState } = stored;
+  return { transferId, closed: deliveryState === "reclaimed" || deliveryState === "bearer-spent" };
 }
 
 async function prepareBrowserMarketFundingTransfer(input: {
@@ -318,16 +342,20 @@ async function readMarketFundingCandidates(input: {
 
 /**
  * Reconcile one persisted delivery before a retry POST. This function does
- * not select proofs or mint a token. It submits only the stored token.
+ * not select proofs or mint a token. It submits only the stored token, and
+ * with `statusOnly` it submits nothing.
  */
 export async function reconcileBrowserMarketFundingDelivery(input: {
   readonly transfer: DurableOutgoingCashuTransfer;
   readonly metadata: MarketFundingDeliveryInput;
   readonly readStatus: typeof getDurableCashuDeliveryStatus;
   readonly submit: typeof submitDurableCashuDelivery;
+  readonly statusOnly?: boolean;
   readonly context: BrowserDurableOutgoingCashuContext;
 }): Promise<BrowserMarketFundingDeliveryResult> {
-  return reconcileMarketFundingDelivery({
+  let refused: DurableOutgoingCashuTransfer | undefined;
+  const result = await reconcileMarketFundingDelivery({
+    statusOnly: input.statusOnly,
     transfer: input.transfer,
     metadata: input.metadata,
     ports: {
@@ -339,6 +367,14 @@ export async function reconcileBrowserMarketFundingDelivery(input: {
           receipt,
           context: input.context,
         }),
+      persistRejection: async (rejected) => {
+        refused = await rejectBrowserDurableOutgoingCashuRecipient({
+          rejected,
+          context: input.context,
+        });
+      },
     },
   });
+  // Another tab can take the ecash back before this answer arrives.
+  return refused === undefined ? result : { ...result, transfer: refused };
 }

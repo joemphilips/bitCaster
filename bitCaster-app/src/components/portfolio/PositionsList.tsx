@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import type { FunderShare, Position, PortfolioProps } from "@/types/portfolio";
+import type { FunderShare, Position, PortfolioProps, RefusedFunding } from "@/types/portfolio";
 import { portfolioPositionAnchorId } from "@/lib/portfolioRoute";
 import { PositionRow } from "./PositionRow";
 import { ClaimCelebrationRow } from "./ClaimCelebrationRow";
@@ -13,6 +13,7 @@ import { walletRecoveryRowsEmptyIsTerminal } from "@/lib/walletRecoveryDisplay";
 interface PositionsListProps {
   positions: Position[];
   funderShares?: readonly FunderShare[];
+  refusedFundings?: readonly RefusedFunding[];
   /** The local read behind `positions`. */
   read: WalletRecoveryHoldingsRead<Position>;
   recoveryStatus: WalletRecoveryStatus;
@@ -23,6 +24,7 @@ interface PositionsListProps {
   onDiscardLostPosition?: (positionId: string) => void;
   onViewPosition?: (positionId: string) => void;
   onCashOutFunderShare?: (shareId: string) => void;
+  onTakeBackFunding?: (fundingId: string) => void;
   onViewMarket?: (marketId: string) => void;
   positionAction?: PortfolioProps["positionAction"];
   claimCelebrations?: PortfolioProps["claimCelebrations"];
@@ -38,6 +40,7 @@ interface PositionsListProps {
 export function PositionsList({
   positions,
   funderShares = [],
+  refusedFundings = [],
   read,
   recoveryStatus,
   positionsTab,
@@ -47,6 +50,7 @@ export function PositionsList({
   onDiscardLostPosition,
   onViewPosition,
   onCashOutFunderShare,
+  onTakeBackFunding,
   onViewMarket,
   positionAction,
   claimCelebrations = [],
@@ -60,7 +64,11 @@ export function PositionsList({
   // An empty tab is known to be empty only after the recovery and a later read.
   const tabRows = (tab: "active" | "closed") => positions.filter((p) => p.status === tab);
   const filtered = tabRows(positionsTab);
-  const tabShares = (tab: "active" | "closed") => funderShares.filter((s) => s.status === tab);
+  // These rows have no outcome token. A refused payment is always in the closed tab.
+  const tabShares = (tab: "active" | "closed") => [
+    ...(tab === "closed" ? refusedFundings : []),
+    ...funderShares.filter((s) => s.status === tab),
+  ];
   const shareRows = tabShares(positionsTab).map((share) => (
     <PositionRow
       key={share.id}
@@ -73,17 +81,22 @@ export function PositionsList({
         side: "Outcome",
         baseAsset: "sat",
         currentValueMsat: share.amountMsat,
-        status: share.status,
+        status: positionsTab,
         isWinner: false,
         isLoser: false,
         isPending: false,
         canSell: false,
         canDiscard: false,
-        canClaimPayout: share.status === "closed",
-        claimRecoveryPending: share.cashOutPending,
+        canClaimPayout: positionsTab === "closed",
+        claimRecoveryPending: "cashOutPending" in share && share.cashOutPending,
       }}
-      badge={t("portfolio.funderShare")}
-      onClaim={onCashOutFunderShare}
+      {...("mintFeeMsat" in share
+        ? {
+            badge: t("portfolio.refusedFunding"),
+            takeBackFeeMsat: share.mintFeeMsat,
+            onClaim: onTakeBackFunding,
+          }
+        : { badge: t("portfolio.funderShare"), onClaim: onCashOutFunderShare })}
       onView={onViewMarket && (() => onViewMarket(share.conditionId))}
       action={positionAction?.positionId === share.id ? positionAction.kind : undefined}
       actionsDisabled={positionAction !== undefined}
@@ -147,7 +160,7 @@ export function PositionsList({
         )
       ) : (
         <div className="space-y-1">
-          {/* A share that waits for the user comes first. A growing one does not. */}
+          {/* A row that waits for the user comes first. A growing share does not. */}
           {positionsTab === "closed" && shareRows}
           {filtered.map((position) => {
             const ownsAnchor = !anchoredMarketIds.has(position.marketId);

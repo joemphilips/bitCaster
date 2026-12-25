@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { NDKSigner } from "@nostr-dev-kit/ndk";
+import { useTranslation } from "react-i18next";
 import { useLiveQuery } from "dexie-react-hooks";
 import type { components } from "@/generated/api";
 import { useConnectedSignerPubkey } from "@/hooks/useConnectedSignerPubkey";
@@ -105,9 +106,21 @@ export function useFunderShares(): {
     // After a lost reply the engine says `paid`, but this wallet does not have the ecash yet.
     for (const share of local?.unfinished ?? [])
       byCondition.set(share.conditionId, { ...share, status: "closed", cashOutPending: true });
-    return [...byCondition.values()];
+    return [...byCondition].map(([id, row]) => ({ ...row, id: `funder-share:${id}` }));
   }, [local, own, owner]);
 
+  const cashOut = useCallback(
+    ({ conditionId, amountMsat }: FunderShare) =>
+      cashOutBrowserFunderShare(conditionId, amountMsat).finally(refresh),
+    [refresh],
+  );
+
+  return { shares: useMarketRows(rows), cashOut };
+}
+
+/** Add the market title and image to each row. The rows show before the catalogue read ends. */
+export function useMarketRows<Row extends { conditionId: string }>(rows: readonly Row[]) {
+  const { t } = useTranslation();
   // A null entry is a finished read without a market. The next change of the rows reads it again.
   const [markets, setMarkets] = useState<ReadonlyMap<string, MarketCatalogueEntry | null>>(
     new Map(),
@@ -130,26 +143,16 @@ export function useFunderShares(): {
     return () => read.abort();
   }, [rows]);
 
-  const shares = useMemo(
+  return useMemo(
     () =>
-      rows.map(
-        (row): FunderShare => ({
-          ...row,
-          id: `funder-share:${row.conditionId}`,
-          marketTitle:
-            markets.get(row.conditionId)?.title ?? `Condition ${row.conditionId.slice(0, 12)}`,
-          marketLoading: !markets.has(row.conditionId),
-          marketImageUrl: markets.get(row.conditionId)?.thumbnailUrl ?? "",
-        }),
-      ),
-    [markets, rows],
+      rows.map((row) => ({
+        ...row,
+        marketTitle:
+          markets.get(row.conditionId)?.title ??
+          t("activityTrade.marketReference", { id: row.conditionId.slice(0, 12) }),
+        marketLoading: !markets.has(row.conditionId),
+        marketImageUrl: markets.get(row.conditionId)?.thumbnailUrl ?? "",
+      })),
+    [markets, rows, t],
   );
-
-  const cashOut = useCallback(
-    ({ conditionId, amountMsat }: FunderShare) =>
-      cashOutBrowserFunderShare(conditionId, amountMsat).finally(refresh),
-    [refresh],
-  );
-
-  return { shares, cashOut };
 }

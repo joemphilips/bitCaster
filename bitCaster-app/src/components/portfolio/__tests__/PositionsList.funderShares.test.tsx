@@ -4,7 +4,7 @@ import { I18nextProvider } from "react-i18next";
 import { describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import type { WalletRecoveryStatus } from "@bitcaster/client-sdk/walletRecoveryStatus";
-import type { FunderShare, Position } from "@/types/portfolio";
+import type { FunderShare, Position, RefusedFunding } from "@/types/portfolio";
 import { PositionsList } from "../PositionsList";
 
 const TAG = { activation: { scopeId: "scope", epoch: 1 }, mintSetTag: "[]" };
@@ -27,6 +27,19 @@ function share(conditionId: string, overrides: Partial<FunderShare> = {}): Funde
     status: "closed",
     cashOutPending: false,
     ...overrides,
+  };
+}
+
+function refused(conditionId: string, mintFeeMsat = 3_000): RefusedFunding {
+  return {
+    id: `refused-funding:${conditionId}`,
+    transferId: conditionId,
+    conditionId,
+    marketTitle: `Market ${conditionId}`,
+    marketLoading: false,
+    marketImageUrl: "",
+    amountMsat: 12_345_000,
+    mintFeeMsat,
   };
 }
 
@@ -58,6 +71,7 @@ function renderList(props: Partial<ListProps>, language = "en") {
     onDiscardLostPosition: vi.fn(),
     onViewPosition: vi.fn(),
     onCashOutFunderShare: vi.fn(),
+    onTakeBackFunding: vi.fn(),
     onViewMarket: vi.fn(),
   };
   const positions = props.positions ?? [];
@@ -186,5 +200,41 @@ describe("PositionsList funder shares", () => {
       expect(button).toBeDisabled();
     expect(rowOf("Market a")).toHaveAttribute("aria-busy", "true");
     expect(rowOf("Market b")).toHaveAttribute("aria-busy", "false");
+  });
+});
+
+describe("PositionsList refused payments", () => {
+  it.each([
+    ["en", 3_000, "Refused funding", "Mint fee: 3 sats", "Take back"],
+    ["ja", 3_000, "不成立の資金提供", "ミント手数料: 3 sats", "残高に戻す"],
+    ["en", 0, "Refused funding", "", "Take back"],
+    ["en", 5, "Refused funding", "Mint fee: 0.005 sats", "Take back"],
+  ])("shows a title, a badge, an amount, a fee and one action (%s, %i)", (...texts) => {
+    const [language, feeMsat, badge, fee, action] = texts;
+    renderList({ refusedFundings: [refused("a", feeMsat)] }, language);
+
+    const row = rowOf("Market a");
+    expect(row.textContent!.replace(/[₿\s]|sats?/g, "")).toBe(
+      `Market a${badge}${fee}12,345${action}`.replace(/\s|sats?/g, ""),
+    );
+    expect(within(row).getAllByRole("button").at(-1)).toHaveAccessibleName(
+      language === "ja" ? `Market a（${badge}）を残高に戻す` : `Take back Market a (${badge})`,
+    );
+  });
+
+  it("is first in the closed tab only, and sends the payment to its own action", async () => {
+    const refusedFundings = [refused("a"), refused("b")];
+    const positions = [position("x", "active"), position("y", "closed")];
+    const handlers = renderList({ refusedFundings, positions, funderShares: [share("c")] });
+
+    expect(screen.getByRole("tab", { name: "Active (1)" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Closed (4)" })).toBeInTheDocument();
+    expect(titles()).toEqual(["Market a", "Market b", "Market c", "Position y"]);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Take back Market b (Refused funding)" }),
+    );
+    expect(handlers.onTakeBackFunding.mock.calls).toEqual([["refused-funding:b"]]);
+    expect(handlers.onCashOutFunderShare).not.toHaveBeenCalled();
+    expect(handlers.onViewMarket).not.toHaveBeenCalled();
   });
 });

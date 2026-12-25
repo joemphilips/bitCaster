@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import type { FunderShare, Position } from "@/types/portfolio";
+import type { FunderShare, Position, RefusedFunding } from "@/types/portfolio";
 import { I18nextProvider } from "react-i18next";
 import i18n from "@/i18n";
 import { useNotificationsStore } from "@/stores/notifications";
@@ -30,6 +30,7 @@ const cashuMocks = vi.hoisted(() => {
     addActivity: vi.fn(),
     recordCashOut: vi.fn(),
     cashOutFunderShare: vi.fn(),
+    takeBackFunding: vi.fn(),
     walletState,
     walletListeners,
   };
@@ -133,6 +134,10 @@ vi.mock("../usePortfolioState", () => ({
 let mockShares: FunderShare[] = [];
 vi.mock("@/hooks/useFunderShares", () => ({
   useFunderShares: () => ({ shares: mockShares, cashOut: cashuMocks.cashOutFunderShare }),
+}));
+let mockFundings: RefusedFunding[] = [];
+vi.mock("@/hooks/useRefusedFundings", () => ({
+  useRefusedFundings: () => ({ fundings: mockFundings, takeBack: cashuMocks.takeBackFunding }),
 }));
 
 import { PortfolioPage } from "../PortfolioPage";
@@ -969,6 +974,59 @@ describe("PortfolioPage position action dialogs", () => {
       await act(async () => finish("paid"));
       expect(screen.queryByTestId("claim-celebration")).not.toBeInTheDocument();
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("refused payment", () => {
+    const funding: RefusedFunding = {
+      id: "refused-funding:payment-1",
+      transferId: "payment-1",
+      conditionId: "cond3",
+      marketTitle: "Ended market",
+      marketLoading: false,
+      marketImageUrl: "",
+      amountMsat: 1_234,
+      mintFeeMsat: 0,
+    };
+    let finish!: (value: object | Promise<never>) => void;
+    beforeEach(() => {
+      mockPositions = [];
+      mockFundings = [funding];
+      cashuMocks.takeBackFunding
+        .mockReset()
+        .mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    });
+    afterEach(() => {
+      mockFundings = [];
+    });
+
+    it.each([
+      ["returned", { state: "returned", amountMsat: 1_200 }, null],
+      ["changed", { state: "changed", amountMsat: 1_200, mintFeeMsat: 34 }, null],
+      ["spent", { state: "spent" }, "This ecash was already spent."],
+      ["pending", { state: "pending" }, "The claim is not finished."],
+      ["failed", new Error("private protocol material"), "The claim did not finish."],
+      ["other wallet", { state: "spent" }, null],
+    ])("runs once and gives one short feedback: %s", async (name, outcome, message) => {
+      const view = render(<PortfolioPage />);
+      expect(cashuMocks.takeBackFunding).not.toHaveBeenCalled();
+      const button = screen.getByRole("button", { name: /^Take back Ended market/ });
+      act(() => {
+        fireEvent.click(button);
+        fireEvent.click(button);
+      });
+      expect(cashuMocks.takeBackFunding.mock.calls).toEqual([[funding]]);
+      if (name === "other wallet") cashuMocks.walletState.mnemonic = "other fake wallet seed";
+      view.rerender(<PortfolioPage />);
+      await act(async () => finish(outcome instanceof Error ? Promise.reject(outcome) : outcome));
+
+      if (message === null) expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      else expect(actionDialog()).toHaveTextContent(message);
+      expect(screen.queryByText(/private protocol material/)).not.toBeInTheDocument();
+      const amount = screen.queryByRole("group", { name: "1.2 sats" });
+      if (name === "returned") {
+        expect(amount!.parentElement).toHaveTextContent(/1\.2 sats are back in your balance\.$/);
+      } else expect(amount).not.toBeInTheDocument();
     });
   });
 
