@@ -31,7 +31,7 @@ export function FollowedUsers() {
           {t("portfolio.followedUsers")}
         </h3>
       </div>
-      <ul className="grid max-h-72 gap-3 overflow-y-auto sm:grid-cols-2">
+      <ul className="grid max-h-72 gap-3 overflow-y-auto pr-2 sm:grid-cols-2">
         {pubkeys.map((pubkey) => {
           const npub = nip19.npubEncode(pubkey);
           return (

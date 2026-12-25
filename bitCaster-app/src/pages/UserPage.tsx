@@ -26,6 +26,7 @@ import {
   type NostrFollowCount,
   type NostrProfilePageMetadata,
   type NostrProfilePageSnapshot,
+  type NostrRecentNote,
 } from "@bitcaster/client-sdk/nostrProfilePage";
 import type { NostrProfileIndexerStats } from "@bitcaster/client-sdk/primalProfileIndexer";
 import {
@@ -43,6 +44,7 @@ import { getMarketThumbnail, getMarkets } from "@/lib/markets";
 import { MARKET_RESOLUTION_LABEL_KEYS, marketResolutionState } from "@/lib/marketResolution";
 import {
   loadNip05Verification,
+  loadIndexedNotes,
   loadProfileIndexerStats,
   loadProfilePage,
   profilePageRelayUrls,
@@ -138,6 +140,12 @@ function NostrProfileView({ pubkey }: { pubkey: string }) {
   const indexer = useAbortableLoad(`${pubkey} ${indexerEnabled}`, (signal) =>
     loadProfileIndexerStats(pubkey, indexerEnabled, signal),
   );
+  // Many people publish on other relays than the selected ones.
+  const relaysHaveNoNote = page.status === "ready" && page.value.notes.length === 0;
+  const askIndexer = indexerEnabled && relaysHaveNoNote;
+  const indexedNotes = useAbortableLoad(`${relayKey} ${askIndexer}`, (signal) =>
+    askIndexer ? loadIndexedNotes(pubkey, signal) : Promise.resolve([]),
+  );
   return (
     <>
       <ProfileHeader
@@ -152,7 +160,7 @@ function NostrProfileView({ pubkey }: { pubkey: string }) {
       />
       <ProfileMarkets pubkey={pubkey} role="oracle" />
       <ProfileMarkets pubkey={pubkey} role="creator" />
-      <RecentNotes page={page} />
+      <RecentNotes page={page} indexed={askIndexer ? indexedNotes : null} />
     </>
   );
 }
@@ -596,16 +604,24 @@ function ProfileSection({
   );
 }
 
-function RecentNotes({ page }: { page: Loadable<NostrProfilePageSnapshot> }) {
+function RecentNotes({
+  page,
+  indexed,
+}: {
+  page: Loadable<NostrProfilePageSnapshot>;
+  /** The notes of the indexer, or null when the relays have notes or the indexer is off. */
+  indexed: Loadable<NostrRecentNote[]> | null;
+}) {
   const { t } = useTranslation();
-  const notes = page.status === "ready" ? page.value.notes : [];
+  const relayNotes = page.status === "ready" ? page.value.notes : [];
+  const notes = indexed?.status === "ready" ? indexed.value : relayNotes;
+  const loading = page.status === "loading" || indexed?.status === "loading";
+  const unavailable = page.status === "unavailable" || indexed?.status === "unavailable";
   return (
     <ProfileSection id="profile-notes-heading" title={t("userProfile.notes")}>
-      {page.status === "loading" && <SectionMessage>{t("common.loading")}</SectionMessage>}
-      {page.status === "unavailable" && (
-        <SectionMessage>{t("userProfile.notesUnavailable")}</SectionMessage>
-      )}
-      {page.status === "ready" && notes.length === 0 && (
+      {loading && <SectionMessage>{t("common.loading")}</SectionMessage>}
+      {unavailable && <SectionMessage>{t("userProfile.notesUnavailable")}</SectionMessage>}
+      {!loading && !unavailable && notes.length === 0 && (
         <SectionMessage>{t("userProfile.noNotes")}</SectionMessage>
       )}
       {notes.length > 0 && (

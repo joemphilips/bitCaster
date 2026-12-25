@@ -4,6 +4,7 @@ import {
 } from "@bitcaster/client-sdk/nostrProfilePage";
 import {
   readPrimalProfileStats,
+  readPrimalRecentNotes,
   type NostrProfileIndexerStats,
 } from "@bitcaster/client-sdk/primalProfileIndexer";
 import {
@@ -51,6 +52,13 @@ export function loadProfileIndexerStats(
   signal: AbortSignal,
 ): Promise<NostrProfileIndexerStats | null> {
   return enabled ? readPrimalProfileStats(pubkey, { signal }) : Promise.resolve(null);
+}
+
+/** The notes for a profile whose notes the selected relays do not have. */
+export async function loadIndexedNotes(pubkey: string, signal: AbortSignal) {
+  const notes = await readPrimalRecentNotes(pubkey, { signal });
+  if (!notes) throw new Error("The profile indexer gave no answer.");
+  return notes;
 }
 
 const passedChecks = new Set<string>();

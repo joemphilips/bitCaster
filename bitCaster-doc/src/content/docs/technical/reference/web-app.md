@@ -235,13 +235,17 @@ An optional profile indexer, the Primal cache service, adds the follower
 count and the date when the indexer first saw activity for this key. The page
 names Primal as the source of these values. This date does not prove the age
 of the key. If the indexer does not answer, the page does not show these
-values. To stop the indexer request, turn off **Profile indexer** in Nostr
-Settings.
+values.
+
+Many users publish their notes only on relays that you did not select. If the
+selected relays have no note of this key, the page asks the indexer for the
+latest notes. The browser checks the signature of each note. To stop all
+requests to the indexer, turn off **Profile indexer** in Nostr Settings.
 
 The selected relays also receive the key of each profile that you open.
 The bitCaster engine also receives the key to list the markets created by it.
 Primal runs one of the default relays. On this page, the setting stops only
-the indexer request. The browser contacts the hosts for the banner,
+the indexer requests. The browser contacts the hosts for the banner,
 the NIP-05 check and the check of linked accounts directly. The hosts for linked
 accounts are `publish.x.com`, `api.github.com`, `public.api.bsky.app` and the
 Mastodon server of the account. The relays, the indexer and

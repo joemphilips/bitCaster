@@ -1,10 +1,16 @@
-import { MAX_NOSTR_CLOCK_SKEW_SECONDS } from './nostrProfilePage.ts'
+import {
+  MAX_NOSTR_CLOCK_SKEW_SECONDS,
+  MAX_NOSTR_RECENT_NOTES,
+  projectNostrRecentNotes,
+  type NostrRecentNote,
+} from './nostrProfilePage.ts'
 
 /**
- * Optional profile statistics from the Primal cache service. A relay does not
- * supply follower counts or a first-activity date, so this indexer is the only
- * source of them. The indexer sees the visitor's IP address and which profile
- * the visitor opens. Every failure returns null; the caller hides the values.
+ * Optional profile data from the Primal cache service. A relay does not supply
+ * follower counts or a first-activity date, so this indexer is the only source
+ * of them. It also holds notes that the selected relays do not have. The
+ * indexer sees the visitor's IP address and which profile the visitor opens.
+ * Every failure returns null; the caller hides the values.
  */
 
 /** Primal's public cache endpoint, the same one the Primal web client uses. */
@@ -15,6 +21,9 @@ export const PRIMAL_PROFILE_INDEXER_TIMEOUT_MS = 4_000
 export const MAX_PRIMAL_INDEXER_FRAME_BYTES = 131_072
 export const MAX_PRIMAL_INDEXER_TOTAL_BYTES = 524_288
 export const MAX_PRIMAL_INDEXER_FRAMES = 32
+/** The answer to a feed request also has the reactions, zaps and profiles of the notes. */
+export const MAX_PRIMAL_NOTES_FRAMES = 1_024
+export const MAX_PRIMAL_NOTES_TOTAL_BYTES = 2_097_152
 // Nostr started in 2020. An earlier first-seen time comes from a backdated event.
 export const MIN_PLAUSIBLE_NOSTR_ACTIVITY_SECONDS = 1_577_836_800
 
@@ -94,23 +103,15 @@ function frameBytes(data: unknown): number | null {
   return bytes > MAX_PRIMAL_INDEXER_FRAME_BYTES ? null : bytes
 }
 
-type FrameResult = { done: false } | { done: true; stats: NostrProfileIndexerStats | null }
-
-function readFrame(
-  frame: unknown,
-  subscription: string,
-  publicKeyHex: string,
-  nowSeconds: number,
-): FrameResult {
-  if (!Array.isArray(frame)) return { done: true, stats: null }
-  if (frame[0] === 'NOTICE') return { done: true, stats: null }
-  if (frame[1] !== subscription) return { done: false }
-  if (frame[0] === 'EOSE' || frame[0] === 'CLOSED') return { done: true, stats: null }
-  if (frame[0] !== 'EVENT' || frame.length !== 3) return { done: true, stats: null }
-  const event = frame[2] as { kind?: unknown; content?: unknown } | null
-  if (event === null || typeof event !== 'object' || event.kind !== PRIMAL_USER_STATS_KIND)
-    return { done: false }
-  return { done: true, stats: decodePrimalUserStats(event.content, publicKeyHex, nowSeconds) }
+interface PrimalCacheRequest<T> {
+  readonly name: string
+  readonly parameters: Readonly<Record<string, unknown>>
+  readonly maxFrames: number
+  readonly maxTotalBytes: number
+  /** Read one event of the answer. Undefined waits for the next one. */
+  readonly read: (event: unknown) => T | null | undefined
+  /** The result when the answer is complete. */
+  readonly end: () => T | null
 }
 
 /** Request `user_profile` from the Primal cache. Resolve null on any failure. */
@@ -118,19 +119,63 @@ export function readPrimalProfileStats(
   publicKeyHex: string,
   options: PrimalProfileIndexerOptions = {},
 ): Promise<NostrProfileIndexerStats | null> {
+  return requestPrimalCache(publicKeyHex, options, (now) => ({
+    name: 'user_profile',
+    parameters: {},
+    maxFrames: MAX_PRIMAL_INDEXER_FRAMES,
+    maxTotalBytes: MAX_PRIMAL_INDEXER_TOTAL_BYTES,
+    read: (value) => {
+      const event = value as { kind?: unknown; content?: unknown } | null
+      return event !== null && typeof event === 'object' && event.kind === PRIMAL_USER_STATS_KIND
+        ? decodePrimalUserStats(event.content, publicKeyHex, now())
+        : undefined
+    },
+    end: () => null,
+  }))
+}
+
+/**
+ * The latest own notes of a key, without its replies. The answer has the signed
+ * events, so the signature proves the author. Resolve null on any failure.
+ */
+export function readPrimalRecentNotes(
+  publicKeyHex: string,
+  options: PrimalProfileIndexerOptions = {},
+): Promise<NostrRecentNote[] | null> {
+  return requestPrimalCache(publicKeyHex, options, (now) => {
+    const events: unknown[] = []
+    return {
+      name: 'feed',
+      parameters: { notes: 'authored', limit: MAX_NOSTR_RECENT_NOTES },
+      maxFrames: MAX_PRIMAL_NOTES_FRAMES,
+      maxTotalBytes: MAX_PRIMAL_NOTES_TOTAL_BYTES,
+      read: (event) => {
+        events.push(event)
+        return undefined
+      },
+      end: () => projectNostrRecentNotes(events, publicKeyHex, now()),
+    }
+  })
+}
+
+function requestPrimalCache<T>(
+  publicKeyHex: string,
+  options: PrimalProfileIndexerOptions,
+  createRequest: (nowSeconds: () => number) => PrimalCacheRequest<T>,
+): Promise<T | null> {
   if (!/^[0-9a-f]{64}$/.test(publicKeyHex) || options.signal?.aborted) return Promise.resolve(null)
   const openSocket = options.openSocket ?? ((url: string) => new WebSocket(url) as PrimalSocket)
   const setTimer = options.setTimer ?? ((callback, ms) => setTimeout(callback, ms))
   const clearTimer =
     options.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>))
-  const nowSeconds = options.nowSeconds ?? (() => Math.floor(Date.now() / 1000))
+  const request = createRequest(options.nowSeconds ?? (() => Math.floor(Date.now() / 1000)))
   return new Promise((resolve) => {
     const subscription = `profile-${crypto.randomUUID()}`
     let socket: PrimalSocket | undefined
     let settled = false
     let frames = 0
     let totalBytes = 0
-    const finish = (stats: NostrProfileIndexerStats | null) => {
+    const finish = (value: T | null) => {
       if (settled) return
       settled = true
       clearTimer(timer)
@@ -144,7 +189,7 @@ export function readPrimalProfileStats(
           // The read still settles when the socket cannot close cleanly.
         }
       }
-      resolve(stats)
+      resolve(value)
     }
     const abort = () => finish(null)
     const timer = setTimer(abort, options.timeoutMs ?? PRIMAL_PROFILE_INDEXER_TIMEOUT_MS)
@@ -157,7 +202,7 @@ export function readPrimalProfileStats(
             JSON.stringify([
               'REQ',
               subscription,
-              { cache: ['user_profile', { pubkey: publicKeyHex }] },
+              { cache: [request.name, { pubkey: publicKeyHex, ...request.parameters }] },
             ]),
           )
         } catch {
@@ -170,15 +215,15 @@ export function readPrimalProfileStats(
         try {
           const bytes = frameBytes(message.data)
           totalBytes += bytes ?? 0
-          if (bytes === null || ++frames > MAX_PRIMAL_INDEXER_FRAMES) return finish(null)
-          if (totalBytes > MAX_PRIMAL_INDEXER_TOTAL_BYTES) return finish(null)
-          const result = readFrame(
-            JSON.parse(message.data as string),
-            subscription,
-            publicKeyHex,
-            nowSeconds(),
-          )
-          if (result.done) finish(result.stats)
+          if (bytes === null || ++frames > request.maxFrames) return finish(null)
+          if (totalBytes > request.maxTotalBytes) return finish(null)
+          const frame: unknown = JSON.parse(message.data as string)
+          if (!Array.isArray(frame) || frame[0] === 'NOTICE') return finish(null)
+          if (frame[1] !== subscription) return
+          if (frame[0] === 'EOSE') return finish(request.end())
+          if (frame[0] !== 'EVENT' || frame.length !== 3) return finish(null)
+          const value = request.read(frame[2])
+          if (value !== undefined) finish(value)
         } catch {
           finish(null)
         }

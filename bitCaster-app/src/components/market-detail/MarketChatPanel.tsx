@@ -376,7 +376,7 @@ export function MarketChatPanel({
       {view.pins.length > 0 && (
         <ul
           aria-label={t("chat.pinned")}
-          className="app-scrollbar max-h-24 shrink-0 overflow-y-auto border-b border-slate-200 bg-slate-50 px-3 py-1 dark:border-slate-700 dark:bg-slate-900/40"
+          className="max-h-24 shrink-0 overflow-y-auto border-b border-slate-200 bg-slate-50 px-3 py-1 dark:border-slate-700 dark:bg-slate-900/40"
         >
           {view.pins.map((pin) => (
             <li key={pin.messageId} className="flex items-start gap-2">

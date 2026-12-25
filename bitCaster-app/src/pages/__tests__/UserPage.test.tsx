@@ -8,6 +8,7 @@ import { finalizeEvent, getPublicKey, type Event } from "nostr-tools/pure";
 import type { Filter } from "nostr-tools/filter";
 import { NDKPrivateKeySigner } from "@nostr-dev-kit/ndk";
 import type { NostrProfileIndexerStats } from "@bitcaster/client-sdk/primalProfileIndexer";
+import type { NostrRecentNote } from "@bitcaster/client-sdk/nostrProfilePage";
 import { UserPage } from "../UserPage";
 import i18n from "@/i18n";
 import { ToastContainer } from "@/components/ui/Toast";
@@ -37,7 +38,13 @@ vi.mock("@/lib/browserProfileRelay", () => relayTransport);
 const readPrimalProfileStats = vi.hoisted(() =>
   vi.fn<(pubkey: string) => Promise<NostrProfileIndexerStats | null>>(),
 );
-vi.mock("@bitcaster/client-sdk/primalProfileIndexer", () => ({ readPrimalProfileStats }));
+const readPrimalRecentNotes = vi.hoisted(() =>
+  vi.fn<(pubkey: string) => Promise<NostrRecentNote[] | null>>(),
+);
+vi.mock("@bitcaster/client-sdk/primalProfileIndexer", () => ({
+  readPrimalProfileStats,
+  readPrimalRecentNotes,
+}));
 const verifyNip05Address = vi.hoisted(() =>
   vi.fn<(address: string, pubkey: string) => Promise<boolean>>(),
 );
@@ -160,6 +167,7 @@ beforeEach(async () => {
     signerPublicKey: null,
   });
   readPrimalProfileStats.mockResolvedValue(stats);
+  readPrimalRecentNotes.mockResolvedValue([]);
   verifyNip05Address.mockResolvedValue(false);
   getMarkets.mockResolvedValue({
     markets: [market],
@@ -229,6 +237,7 @@ describe("UserPage", () => {
       expect.objectContaining({ creatorPubkey: pubkey, state: "All" }),
     );
     expect(readPrimalProfileStats).toHaveBeenCalledWith(pubkey, expect.anything());
+    expect(readPrimalRecentNotes).not.toHaveBeenCalled();
 
     expect(screen.getByText(shortNpub)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Copy Nostr ID" }));
@@ -636,6 +645,39 @@ describe("UserPage", () => {
     expect(await screen.findAllByTestId("profile-note")).toHaveLength(1);
     expect(screen.queryByText(/relay private text/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Could not read/)).not.toBeInTheDocument();
+  });
+
+  it("shows the notes of the indexer when the selected relays have none", async () => {
+    serve(relays[0]!, [profileEvent({ name: "alice" })]);
+    readPrimalRecentNotes.mockResolvedValue([
+      { id: "a".repeat(64), createdAt: 300, content: "a note from another relay" },
+    ]);
+    renderPage();
+    expect(await screen.findByText("a note from another relay")).toBeInTheDocument();
+    expect(screen.queryByText("No notes found.")).not.toBeInTheDocument();
+    expect(readPrimalRecentNotes).toHaveBeenCalledWith(pubkey, expect.anything());
+  });
+
+  it("does not say that a user has no notes when the indexer gives no answer", async () => {
+    serve(relays[0]!, [profileEvent({ name: "alice" })]);
+    readPrimalRecentNotes.mockResolvedValue(null);
+    renderPage();
+    expect(
+      await screen.findByText("Could not load the notes. Try again later."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No notes found.")).not.toBeInTheDocument();
+  });
+
+  it("says that there is no note when the indexer is off or has none", async () => {
+    serve(relays[0]!, [profileEvent({ name: "alice" })]);
+    const { unmount } = renderPage();
+    expect(await screen.findByText("No notes found.")).toBeInTheDocument();
+    expect(readPrimalRecentNotes).toHaveBeenCalledTimes(1);
+    unmount();
+    useSettingsStore.setState({ profileIndexerEnabled: false });
+    renderPage();
+    expect(await screen.findByText("No notes found.")).toBeInTheDocument();
+    expect(readPrimalRecentNotes).toHaveBeenCalledTimes(1);
   });
 
   it("states that the selected relays did not answer when every relay fails", async () => {

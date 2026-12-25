@@ -224,7 +224,7 @@ export function ChatLog<T>({ entries, entryKey, renderEntry, empty, label }: Cha
           setScrollTop(list.scrollTop);
         }}
         // The list keeps the reading position itself; browser scroll anchoring would move it twice.
-        className="app-scrollbar relative min-h-0 flex-1 overflow-y-auto px-3 py-2 [overflow-anchor:none] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
+        className="relative min-h-0 flex-1 overflow-y-auto px-3 py-2 [overflow-anchor:none] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
       >
         {range.before > 0 && <div aria-hidden="true" style={{ height: range.before }} />}
         {entries.slice(range.start, range.end).map((entry, offset) => {
