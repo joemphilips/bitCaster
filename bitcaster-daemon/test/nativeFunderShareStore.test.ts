@@ -41,7 +41,12 @@ import { createSeedRecoveryProfile } from './seedRecoveryTestSupport.ts'
 import { deriveDurableCustodyWalletId } from '@bitcaster-market/client-sdk/durableCustody'
 import { cashOutFunderShare } from '@bitcaster-market/client-sdk/funderShareCashOut'
 import { createSeedRecoveryScanPolicy } from '@bitcaster-market/client-sdk/seedRecoveryScanPolicy'
-import { createNativeFunderShareStore } from '../src/nativeFunderShareStore.ts'
+import {
+  createNativeFunderShareStore,
+  funderShareMint,
+  unfinishedFunderShares,
+} from '../src/nativeFunderShareStore.ts'
+import { DurableCustodySqliteStore } from '../src/durableCustodySqliteStore.ts'
 import {
   BitcasterEngineClient,
   EngineFetchError,
@@ -61,14 +66,14 @@ import { createDaemonStateSqliteSession } from '../src/stateSqlite.ts'
 const MINT_URL = 'https://mint.example'
 const WALLET_SEED_HEX = '11'.repeat(64)
 const NOSTR_SECRET_HEX = '22'.repeat(32)
-function keyset(n: number) {
+function keyset(n: number, input_fee_ppk = 0) {
   const root = new Uint8Array(32).fill(n)
   const keys = mintDenominationKeys(root, ['1', '2', '4'])
-  const id = deriveKeysetId(keys, { unit: 'msat', versionByte: 1 })
-  return { id, unit: 'msat', keys, root }
+  const id = deriveKeysetId(keys, { unit: 'msat', versionByte: 1, input_fee_ppk })
+  return { id, unit: 'msat', keys, root, input_fee_ppk }
 }
 const first = keyset(1)
-const second = keyset(2)
+const second = keyset(2, 500)
 const KEYSET_ID = first.id
 const conditionId = 'a'.repeat(64)
 const share = { conditionId, amountMsat: 1 }
@@ -118,7 +123,13 @@ async function shareFixture(t: test.TestContext, ...answers: string[]) {
   const session = createDaemonStateSqliteSession(directory)
   let active = first
   const keysets = () =>
-    [first, second].map(({ id, keys, unit }) => ({ id, keys, unit, active: id === active.id }))
+    [first, second].map(({ id, keys, unit, input_fee_ppk }) => ({
+      id,
+      keys,
+      unit,
+      input_fee_ppk,
+      active: id === active.id,
+    }))
   const signed = new Set<string>()
   let committed: FunderSharePaymentRequest['outputs'] | undefined
   const mint = {
@@ -268,6 +279,7 @@ test('simultaneous funder share calls import once and replay one payment', async
   assert.equal(await f.counter(), 1)
   const rows = await readActivityRows(f.directory)
   assert.equal(rows.length, 1)
+  assert.match(rows[0].sourceId, /^funder-share:[0-9a-f]{64}$/)
   assert.equal(rows[0].item.type, 'payout_claimed')
   assert.equal(rows[0].item.amountSubunits, 1)
   assert.equal(await hasUnfinishedDaemonAccountWork(), false)
@@ -375,6 +387,20 @@ for (const winner of ['older', 'newer', 'foreign']) {
       results.map(({ plan }) => plan),
       [winner === 'newer' ? 1 : 0],
     )
+    if (winner === 'foreign') {
+      const receipt = await f.session.read((db) =>
+        db
+          .prepare(
+            `SELECT operation_id, body FROM custody_operation_artifact_links
+          JOIN custody_artifacts USING (artifact_id) WHERE link_kind = 'result'`,
+          )
+          .get(),
+      )
+      assert.deepEqual(JSON.parse(new TextDecoder().decode(receipt.body)), {
+        operationId: receipt.operation_id,
+        state: 'paid-elsewhere',
+      })
+    }
     const count = Number(winner !== 'foreign')
     assert.deepEqual(await f.counts(), { quotes: 0, operations: 2, active: 0, proofs: count })
     assert.equal((await readActivityRows(f.directory)).length, count)
@@ -429,6 +455,54 @@ for (const answer of ['funder-share-not-final', 'funder-share-nothing-payable'])
   })
 }
 
+test('share discovery filters the account and condition and refuses foreign authority', async (t) => {
+  const f = await shareFixture(t, 'pending')
+  const { scopeId } = f.fence
+  const { accountSubject } = f.input
+  const other = 'c'.repeat(64)
+  assert.deepEqual(await f.run(), pending)
+  await f.session.transaction((db) => {
+    assert.deepEqual(unfinishedFunderShares(db, scopeId), [unfinished])
+    assert.deepEqual(unfinishedFunderShares(db, scopeId, other), [])
+    assert.equal(funderShareMint(db, scopeId, accountSubject, conditionId), MINT_URL)
+    assert.equal(funderShareMint(db, scopeId, accountSubject, other), null)
+    assert.equal(funderShareMint(db, scopeId, other, conditionId), null)
+    const row = db.prepare('SELECT reservation_id FROM custody_operations').get()
+    assert.match(row.reservation_id, /^funder-share:[0-9a-f]{64}:0000000000000000$/)
+    for (const update of [
+      "unit = 'sat'",
+      "normalized_mint = 'https://other.example'",
+      "reservation_id = 'other'",
+    ]) {
+      db.exec('SAVEPOINT changed')
+      db.exec('UPDATE custody_operations SET ' + update)
+      assert.throws(() => unfinishedFunderShares(db, scopeId))
+      db.exec('ROLLBACK TO changed; RELEASE changed')
+    }
+  })
+  const read = DurableCustodySqliteStore.prototype.getOperation
+  for (const mismatch of ['wallet', 'input']) {
+    const spy = t.mock.method(DurableCustodySqliteStore.prototype, 'getOperation', function (id) {
+      const record = read.call(this, id)!
+      if (mismatch === 'wallet') record.scope.walletId = other
+      else
+        record.operation.reservation.inputs.push({
+          proofId: other,
+          keysetId: KEYSET_ID,
+          curve: 'secp256k1',
+        })
+      return record
+    })
+    await assert.rejects(
+      f.session.read((db) => unfinishedFunderShares(db, scopeId)),
+      /Foreign funder share authority/,
+    )
+    spy.mock.restore()
+  }
+  assert.deepEqual(await f.run(), paid)
+  assert.deepEqual(await f.session.read((db) => unfinishedFunderShares(db, scopeId)), [])
+})
+
 test('a store loads no plan of another mint, and none after it lost its lease', async (t) => {
   const f = await shareFixture(t, 'lost')
   const store = createNativeFunderShareStore(f.session, f.fence)
@@ -436,6 +510,11 @@ test('a store loads no plan of another mint, and none after it lost its lease', 
   const walletId = deriveDurableCustodyWalletId(seed)
   const scope = { walletId, conditionId, accountSubject, mintUrl }
   const other = { ...scope, mintUrl: 'https://other.example' }
+  const prepare = DatabaseSync.prototype.prepare
+  t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+    if (sql.includes('reservation_id GLOB')) assert.equal(this.isTransaction, true)
+    return prepare.call(this, sql)
+  })
   for (const state of ['open', 'paid']) {
     await f.run()
     const saved = await store.load(scope)
@@ -573,14 +652,40 @@ test('stale counter, tail and open set refuse the entire share mutation', async 
   const [scope, previous, plan, change, keys] = saved
   const foreignAccount = { ...scope, accountSubject: 'c'.repeat(64) }
   const foreignWallet = { ...scope, walletId: 'd'.repeat(64) }
+  await assert.rejects(store.readCounter(foreignWallet, KEYSET_ID), /Foreign/)
+  for (const [delta, keyset] of [
+    [change, { ...keys, id: second.id }],
+    [change, { ...keys, unit: 'sat' }],
+    [{ ...change, keysetId: second.id }, keys],
+    [{ ...change, expectedNextCounter: 0 }, keys],
+    [{ ...change, nextCounter: 3 }, keys],
+  ]) {
+    await assert.rejects(store.append(scope, previous, plan, delta, keyset), /Foreign/)
+  }
+  // A valid new plan at the current cursor and tail must still match the open amount.
+  const replacement: typeof store = {
+    ...store,
+    load: async () => ({ state: 'open' as const, plans: [] }),
+    append: (key, _previous, next, delta, keyset) =>
+      store.append(key, plan.operationId, next, delta, keyset),
+  }
+  await assert.rejects(cashOutFunderShare({ ...input, amountMsat: 2, store: replacement }), /Stale/)
   assert.deepEqual(await store.load(foreignAccount), { state: 'open', plans: [] })
+  await assert.rejects(store.close(foreignAccount, [], { state: 'paid-elsewhere' }), /Stale/)
   await assert.rejects(store.load(foreignWallet), /Foreign/)
   for (const other of [foreignAccount, foreignWallet]) {
     await assert.rejects(store.append(other, previous, plan, change, keys), /Foreign/)
     await assert.rejects(store.close(other, [plan], { state: 'paid-elsewhere' }), /Foreign|Stale/)
   }
   await assert.rejects(store.close(scope, [plan, plan], { state: 'paid-elsewhere' }), /Stale/)
+  await assert.rejects(
+    store.close(scope, [plan], { state: 'paid', operationId: 'other', proofs: [] }),
+    /Unknown funder share winner/,
+  )
   assert.equal((await store.load(scope)).plans.length, 1)
+  await store.close(scope, [plan], { state: 'paid-elsewhere' })
+  await assert.rejects(store.append(...saved), /Stale/)
+  await assert.rejects(store.close(scope, [plan], { state: 'paid-elsewhere' }), /Stale/)
   assert.equal(await f.counter(), 2)
 })
 
@@ -698,6 +803,16 @@ test('older multi-output plan wins after keyset rotation', async (t) => {
   assert.equal(await run(), 'pending')
   f.rotate()
   assert.equal(await run(), 'pending')
+  const fees = await f.session.read((db) =>
+    db
+      .prepare(`SELECT body FROM custody_artifacts WHERE artifact_kind = 'private-material'`)
+      .all()
+      .map(({ body }) => JSON.parse(new TextDecoder().decode(body)).keysets[0].inputFeePpk),
+  )
+  assert.deepEqual(
+    fees.sort((a, b) => a - b),
+    [0, 500],
+  )
   assert.equal(await run(), 'paid')
   assert.equal(await run(), 'paid')
   assert.deepEqual(

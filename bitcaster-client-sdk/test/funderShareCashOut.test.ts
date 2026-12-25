@@ -18,7 +18,12 @@ import {
   type FunderShareScope,
   type FunderShareStore,
 } from '../src/funderShareCashOut.ts'
-import { BitcasterEngineClient, EngineFetchError } from '../src/engineClient.ts'
+import {
+  BitcasterEngineClient,
+  EngineClientError,
+  EngineFetchError,
+  type FunderSharePaymentResult,
+} from '../src/engineClient.ts'
 import type { components } from '../src/generated/api.ts'
 import {
   deriveDurableCustodyArtifactFingerprint,
@@ -32,6 +37,7 @@ import {
   requireDurableWalletMintJournal,
   requireDurableWalletOperationFromCustody,
   runDurableWalletMintOperation,
+  serializeDurableFunderShareOperation,
   toDurableCustodyProofOperationInput,
   verifyDurableWalletMintResult,
   type DurableFunderShareOperation,
@@ -226,7 +232,9 @@ function fixture(...answers: (string | Response)[]) {
       })
     },
   })
+  const input = { mintUrl, conditionId, accountSubject, seed, amountMsat: 6, store, mint, engine }
   return {
+    input,
     plans,
     counters,
     answers,
@@ -242,17 +250,7 @@ function fixture(...answers: (string | Response)[]) {
     stopAfter(n: number) {
       stop = calls + n
     },
-    run: (amountMsat = 6) =>
-      cashOutFunderShare({
-        mintUrl,
-        conditionId,
-        accountSubject,
-        seed,
-        amountMsat,
-        store,
-        mint,
-        engine,
-      }),
+    run: (amountMsat = 6) => cashOutFunderShare({ ...input, amountMsat }),
   }
 }
 
@@ -355,8 +353,88 @@ test('strict operation and nested plan decoding, including exact private materia
   }
 })
 
+test('reject a short seed and invalid amounts before reading a paid share', async (t) => {
+  const f = fixture()
+  const load = t.mock.method(f.input.store, 'load', async () => ({ state: 'paid' }))
+  await assert.rejects(cashOutFunderShare({ ...f.input, seed: seed.slice(0, 32) }))
+  for (const amount of [0, -1, 0.5, 2 ** 53]) await assert.rejects(f.run(amount))
+  assert.equal(load.mock.callCount(), 0)
+})
+
+test('reject intact plans from another scope or derivation before dispatch', async () => {
+  const f = fixture('pending')
+  await f.run()
+  const { preview } = f.plans[0]
+  for (const op of [
+    serializeDurableFunderShareOperation('https://other.example', preview),
+    ...[
+      { walletId: deriveDurableCustodyWalletId(new Uint8Array(64)) },
+      { accountSubject: 'c'.repeat(64) },
+      { conditionId: 'd'.repeat(64) },
+      { plan: { ...preview.plan, counterStart: 1 } },
+    ].map((patch) => serializeDurableFunderShareOperation(mintUrl, { ...preview, ...patch })),
+  ]) {
+    f.plans[0] = op
+    await assert.rejects(f.run())
+    assert.equal(f.requests.length, 1)
+  }
+})
+
+test('only uncertain failures leave a pending response, and only a conflict can replace', async () => {
+  const f = fixture()
+  const fail = (error: Error) =>
+    cashOutFunderShare({
+      ...f.input,
+      engine: {
+        async requestFunderSharePayment() {
+          throw error
+        },
+      },
+    })
+  for (const error of [
+    new TypeError(),
+    new DOMException('', 'AbortError'),
+    new DOMException('', 'TimeoutError'),
+    new EngineClientError(500, ''),
+  ])
+    assert.equal(await fail(error), 'pending')
+  for (const error of [
+    new DOMException('', 'DataError'),
+    Object.assign(new Error(), { status: 500 }),
+    new EngineClientError(400, '', 'funder-share-new-outputs-required'),
+    new EngineClientError(409, '', 'funder-share-unknown'),
+  ])
+    await assert.rejects(fail(error), (caught) => caught === error)
+  assert.equal(f.plans.length, 1)
+  assert.equal(f.counters.get(first.id), 2)
+})
+
+test('a custom engine cannot credit an unknown state or another condition', async () => {
+  const f = fixture('pending')
+  await f.run()
+  const response = { conditionId, amountMsat: 6, outputs: f.requests[0].map((o) => sign(o)) }
+  for (const result of [
+    { state: 'unknown', response },
+    { state: 'paid', response: { ...response, conditionId: accountSubject } },
+  ]) {
+    await assert.rejects(
+      cashOutFunderShare({
+        ...f.input,
+        engine: { requestFunderSharePayment: async () => result as FunderSharePaymentResult },
+      }),
+    )
+    assert.equal(f.plans.length, 1)
+    assert.equal(f.imported.length, 0)
+  }
+})
+
 test('exact greedy payment, no fee and no second import on repeat', async () => {
   const f = fixture()
+  const lookup = f.mint.getKeys
+  f.mint.getKeys = async (id) => {
+    assert.equal(f.requests.length, 0, 'already verified keys remain usable after dispatch')
+    return lookup(id)
+  }
   assert.equal(await f.run(), 'paid')
   assert.deepEqual(
     f.requests[0].map((o) => o.amount),
@@ -482,6 +560,15 @@ for (const [name, cursor, replaced, payment] of [
     assert.equal(f.imported.length, 0)
   })
 }
+
+test('a payment including the entire plan and one extra output cannot credit the plan', async () => {
+  const f = fixture('in-flight')
+  assert.equal(await f.run(), 'pending')
+  f.commit([...f.requests[0], planAt(2)[0]])
+  assert.equal(await f.run(), 'paid-elsewhere')
+  assert.equal(f.imported.length, 0)
+  assert.equal(f.plans.length, 0)
+})
 
 test('a payment of another amount ends the plan only with valid signatures', async () => {
   const f = fixture('in-flight')

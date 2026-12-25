@@ -22,7 +22,12 @@ import { NDKPrivateKeySigner } from "@nostr-dev-kit/ndk";
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { FunderSharePaymentRequest } from "@bitcaster/client-sdk/engineClient";
-import { accountKey, browserAccountRecords, storeBrowserAccount } from "@/test/secretWriterTabs";
+import {
+  accountKey,
+  browserAccountRecords,
+  legacyWalletOnly,
+  storeBrowserAccount,
+} from "@/test/secretWriterTabs";
 import { removalWorkCheck } from "@/test/seedHandoff";
 import { installTestLockManager } from "@/test/webLocks";
 import {
@@ -242,6 +247,38 @@ async function credited(start = 0) {
     settled: [conditionId],
   });
 }
+
+it("does not list payouts for an unpaired legacy wallet", async () => {
+  storeBrowserAccount(legacyWalletOnly(MNEMONIC));
+  Object.assign(state, { pairedPubkey: null });
+  await expect(tab.read()).rejects.toThrow();
+});
+
+it("checks the persisted pair and membership of the market mint before reading", async () => {
+  const query = vi.spyOn(db.proofOperations, "where");
+  storeBrowserAccount({ pairedPubkey: otherSigner.pubkey });
+  await expect(tab.read()).rejects.toThrow();
+  expect(query).not.toHaveBeenCalled();
+  storeBrowserAccount({});
+  state.mints = [{ url: state.activeMintUrl }];
+  await expect(tab.read()).rejects.toThrow();
+  state.mints.push({ url: MINT_URL });
+  expect(await tab.read()).toEqual(empty);
+});
+
+it("rejects a late response after the database is reopened for the same profile", async () => {
+  const proofs = await import("@/stores/proof-db");
+  answers.push("pending");
+  onPayment.mockImplementationOnce(() => {
+    proofs.activateBrowserWalletDatabase("custody:wallet:" + "c".repeat(64));
+    connections.push(proofs.db);
+    proofs.activateBrowserWalletDatabase(scope);
+    connections.push(proofs.db);
+  });
+  await expect(tab.pay()).rejects.toThrow();
+  expect(requests).toHaveLength(1);
+  expect(await proofs.db.proofOperations.where("state").equals("prepared").count()).toBe(1);
+});
 
 it("uses the market mint and paired signer, reserves before sending and imports once", async () => {
   const held: boolean[] = [];
@@ -479,20 +516,74 @@ it("isolates open and paid rows from another mint", async () => {
     market.DEFAULT_MINT_URL = MINT_URL;
   }
 });
-it.each(["signer", "profile", "mint", "persisted account"])(
-  "rejects a changed %s before close",
-  async (change) => {
-    onPayment.mockImplementationOnce(() => {
-      if (change === "signer") ndk.signer = new NDKPrivateKeySigner("22".repeat(32));
-      if (change === "profile") tab.profile.setActiveBrowserWalletProfile("");
-      if (change === "mint") state.mints = [];
-      if (change === "persisted account") localStorage.clear();
-    });
-    await expect(tab.pay()).rejects.toThrow();
-    expect(await open()).toBe(1);
-    expect(await db.custodyProofs.count()).toBe(0);
-  },
-);
+it("refuses to read a share journal from a different activation or database", async () => {
+  const other = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+  tab.profile.setActiveBrowserWalletProfile(other);
+  await expect(tab.read()).rejects.toThrow();
+  tab.profile.setActiveBrowserWalletProfile(MNEMONIC);
+  const proofs = await import("@/stores/proof-db");
+  proofs.activateBrowserWalletDatabase(tab.profile.browserWalletScopeIdFromMnemonic(other)!);
+  connections.push(proofs.db);
+  await expect(tab.read()).rejects.toThrow();
+});
+
+it("rejects invalid attempt indices and gaps before retrying", async () => {
+  answers.push("pending");
+  expect(await tab.pay()).toBe("pending");
+  const [row] = await db.proofOperations.toArray();
+  for (const index of [-1, 0.5, "0", 2 ** 53]) {
+    await db.proofOperations.update(row.operationId, { "metadata.attemptIndex": index });
+    await expect(tab.read()).rejects.toThrow();
+  }
+  await db.proofOperations.update(row.operationId, { "metadata.attemptIndex": 1 });
+  await expect(tab.pay()).rejects.toThrow();
+  expect(requests).toHaveLength(1);
+  expect(await cursor()).toBe(2);
+  expect(await open()).toBe(1);
+});
+
+it("refuses a signer from a different account before reserving counters", async () => {
+  ndk.signer = otherSigner;
+  await expect(tab.pay()).rejects.toThrow();
+  expect(requests).toHaveLength(0);
+  expect(await open()).toBe(0);
+  expect(await cursor()).toBeUndefined();
+});
+
+it.each([
+  "signer",
+  "profile",
+  "reactivation",
+  "mint",
+  "persisted account",
+  "mnemonic",
+  "account",
+  "seed words",
+  "mint URL",
+  "signer instance",
+  "signer revision",
+])("rejects a changed %s before close", async (change) => {
+  const { advanceNostrSignerRevision } = await import("../nostrSignerRevision");
+  onPayment.mockImplementationOnce(() => {
+    if (change === "signer") ndk.signer = new NDKPrivateKeySigner("22".repeat(32));
+    if (change === "profile") tab.profile.setActiveBrowserWalletProfile("");
+    if (change === "reactivation") tab.profile.setActiveBrowserWalletProfile(MNEMONIC);
+    if (change === "mint") state.mints = [];
+    if (change === "persisted account") localStorage.clear();
+    if (change === "mnemonic") state.mnemonic = "";
+    if (change === "account") state.pairedPubkey = otherSigner.pubkey;
+    if (change === "seed words") storeBrowserAccount({ mnemonic: "other words" });
+    if (change === "mint URL") market.DEFAULT_MINT_URL = state.activeMintUrl;
+    if (change === "signer instance")
+      ndk.signer = new NDKPrivateKeySigner(
+        browserAccountRecords()["bitcaster-settings"].state.nsecSecret!,
+      );
+    if (change === "signer revision") advanceNostrSignerRevision();
+  });
+  await expect(tab.pay()).rejects.toThrow();
+  expect(await open()).toBe(1);
+  expect(await db.custodyProofs.count()).toBe(0);
+});
 it("refuses to allocate before recovery completes", async () => {
   await db.walletCounterAssociations.clear();
   mint.failRestore = true;
