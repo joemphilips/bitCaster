@@ -4,6 +4,7 @@ import {
   Amount,
   CheckStateEnum,
   OutputData,
+  StaleKeysetError,
   hashToCurve,
   type Proof,
   type ProofState,
@@ -461,6 +462,29 @@ test('wallet mint duplicate-output recovery requires an exact ISSUED quote', asy
   assert.equal(harness.calls.restores, 1)
   assert.equal(harness.calls.persists, 1)
   assert.equal(harness.restoredOutputs![0]!.secret, operation.preview.outputData[0]!.secret)
+})
+
+test('stale mint outputs restore only during recovery of an ISSUED quote', async () => {
+  const operation = mintOperation('stale')
+  const quoteResponse = { quote: operation.preview.payload.quote, state: 'PAID' }
+  const harness = mintHarness({
+    operation,
+    result: mintResult(operation),
+    completeError: new StaleKeysetError(true),
+    quoteResponse,
+  })
+  const run = (mode: 'execute' | 'recover') =>
+    runDurableWalletMintOperation({ ...harness, mode, operationId: operation.operationId })
+
+  await assert.rejects(run('execute'), StaleKeysetError)
+  assert.equal(harness.calls.quoteChecks, 0)
+  assert.equal((await run('recover')).state, 'nonterminal')
+  assert.equal(harness.calls.restores, 0)
+  assert.equal(harness.calls.persists, 0)
+  quoteResponse.state = 'ISSUED'
+  assert.equal((await run('recover')).state, 'completed')
+  assert.deepEqual(harness.restoredOutputs, operation.preview.outputData)
+  assert.equal(harness.calls.persists, 1)
 })
 
 test('wallet mint duplicate-output recovery keeps the exact plan for unresolved quote evidence', async () => {

@@ -1,3 +1,4 @@
+import { refreshPlanKeyset } from "./browserMintKeysetPin";
 import Dexie from "dexie";
 import { requireValidCashuProofs } from "@bitcaster/client-sdk";
 /**
@@ -295,6 +296,7 @@ async function mintAndStoreProofs(input: MintAndStoreProofsInput): Promise<Proof
   const prepared = await withWalletProfileLock(context.scopeId, async () => {
     let counters: OperationCounters | undefined;
     context.requireCapturedProfile();
+    await refreshPlanKeyset(wallet, context.scopeId);
     const preview = await wallet.prepareMint("bolt11", amount, quote, {
       onCountersReserved: (reserved) => {
         counters = reserved;
@@ -501,6 +503,7 @@ export async function restoreExactMintOutputs(
   ) {
     throw new Error("mint restore response conflicts with persisted outputs");
   }
+  await wallet.ensureOperableKeysets?.([preview.keysetId]);
   const keyset = wallet.getKeyset(preview.keysetId);
   if (keyset.unit !== input.unit || !keyset.verify())
     throw new Error("mint restore keyset is invalid");
@@ -1541,7 +1544,7 @@ export async function recoverKeysetCountersForMint(
     baseAsset?: MarketBaseAsset | string | null;
     unit?: CashuProofUnit;
     keysetId?: string;
-  } = {},
+  } & WalletKeysetCounterReadinessLock = {},
 ): Promise<KeysetRecoveryResult> {
   return recoverKeysetCountersForMintCore(mintUrl, opts);
 }
@@ -2457,6 +2460,7 @@ function decodeValidatedConditionalInputProofs(input: {
       resolution.proofIndex !== proofIndex ||
       resolution.canonicalMintUrl !== mintUrl ||
       resolution.encodedKeysetId !== proof.id ||
+      resolution.activity !== "active" ||
       resolution.source !== "conditional"
     ) {
       throw new Error("Conditional Cashu token proof does not match its validated keyset");
@@ -2562,6 +2566,7 @@ export async function createMeltQuote(
       { scopeId: context.scopeId, unit: "msat" },
       context.database,
     );
+    await wallet.ensureOperableKeysets(proofs.map((p) => p.id));
     context.requireCapturedProfile();
     const selection = selectMeltInputs(wallet, proofs, quote.amount, quote.fee_reserve);
     if (!selection) throw new WalletUserError("wallet.withdrawalBalanceInsufficient");

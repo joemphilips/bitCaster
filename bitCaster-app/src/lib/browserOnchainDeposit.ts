@@ -47,7 +47,7 @@ import {
   readBrowserOnchainDepositSettings,
   type BrowserOnchainDepositSettings,
 } from "@/lib/mintPaymentLimits";
-import { pinMintKeyset, requirePinnedMintKeyset } from "@/lib/browserMintKeysetPin";
+import { pinMintKeyset, refreshPlanKeyset, requirePinnedMintKeyset } from "./browserMintKeysetPin";
 import { assertNever } from "@/lib/enumDiscipline";
 import {
   claimDepositNotice,
@@ -633,7 +633,6 @@ function browserOnchainDepositStore(
     unit: UNIT,
     wallet,
   });
-  let refreshed = false;
   return {
     loadOperation: operations.loadOperation,
     persistCompletedResult: operations.persistCompletedResult,
@@ -722,12 +721,8 @@ function browserOnchainDepositStore(
     },
 
     prepareMintOperation: async (input) => {
-      // Refresh the cached wallet once per paid check, even when the mint splits the credit.
-      if (!refreshed) {
-        await wallet.loadMint(true);
-        context.requireCapturedProfile();
-        refreshed = true;
-      }
+      await refreshPlanKeyset(wallet, scopeId, {});
+      context.requireCapturedProfile();
       return prepareMintOperation(runtime, mintUrl, wallet, input);
     },
   };

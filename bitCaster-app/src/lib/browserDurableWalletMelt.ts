@@ -1,3 +1,4 @@
+import { refreshPlanKeyset } from "./browserMintKeysetPin";
 import { selectMeltInputs } from "@bitcaster/client-sdk/walletProofSelection";
 import Dexie from "dexie";
 import {
@@ -587,14 +588,18 @@ async function runMeltWithOwner(
 
   if (snapshot === null) {
     const database = input.context.database ?? db;
-    const canonicalProofs = selectMeltProofs(
-      input,
-      await canonicalMeltProofs(adapter, scope, input),
-    );
-    const selected = input.wallet.getKeyset();
+    const proofs = await canonicalMeltProofs(adapter, scope, input);
+    await input.wallet.ensureOperableKeysets?.(proofs.map((p) => p.id));
+    const canonicalProofs = selectMeltProofs(input, proofs);
     const hasChange =
       canonicalProofs.reduce((sum, proof) => sum + Amount.from(proof.amount).toBigInt(), 0n) >
       input.plan.quote.amount.toBigInt();
+    if (hasChange)
+      await refreshPlanKeyset(input.wallet, scope.scopeId, {
+        profileLockHeld: true,
+        custodyOwner: owner,
+      });
+    const selected = input.wallet.getKeyset();
     const pinned = {
       id: selected.id,
       unit: selected.unit,

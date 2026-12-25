@@ -1,3 +1,4 @@
+import { refreshPlanKeyset } from "./browserMintKeysetPin";
 import { requireValidCashuProofs } from "@bitcaster/client-sdk";
 import Dexie from "dexie";
 import {
@@ -118,6 +119,7 @@ interface BrowserReceiveConditionalKeysetMeta {
 }
 
 export interface BrowserDurableWalletReceiveWallet {
+  ensureOperableKeysets?(ids: string[]): Promise<void>;
   prepareSwapToReceive(
     token: string,
     options?: { onCountersReserved?: (counters: OperationCounters) => void },
@@ -252,7 +254,7 @@ export async function receiveBrowserDurableWalletToken(
         if (input.operationId !== undefined && operation.operationId !== input.operationId) {
           throw new Error("browser wallet receive operation identity conflicts");
         }
-        const pendingBinding = createReceiveBinding(scope, operation, wallet);
+        const pendingBinding = await createReceiveBinding(scope, operation, wallet);
         if (!input.skipBind && !alreadyPersisted) {
           const saved = await adapter.readOperationSnapshot(
             scope,
@@ -277,7 +279,7 @@ export async function receiveBrowserDurableWalletToken(
             owner,
           );
         }
-        const binding = createReceiveBinding(scope, operation, wallet);
+        const binding = await createReceiveBinding(scope, operation, wallet);
         context.requireCapturedProfile();
         const result = await runReceive(input.recoveryMode ?? "execute", operation.operationId, {
           scope,
@@ -329,6 +331,12 @@ async function prepareBrowserReceiveDraft(
   if (input.asset === "conditional") {
     return prepareBrowserConditionalWalletReceiveOperation(operationInput, randomId, owner);
   }
+  const scope = browserWalletScope(input.context.seed);
+  await refreshPlanKeyset(
+    input.wallet,
+    scope.scopeId,
+    owner ? { profileLockHeld: true, custodyOwner: owner } : {},
+  );
   const selected = input.wallet.getKeyset();
   if (
     !selected ||
@@ -339,7 +347,6 @@ async function prepareBrowserReceiveDraft(
     throw new Error("browser wallet receive output keyset is invalid");
   }
   const database = input.context.database ?? db;
-  const scope = browserWalletScope(input.context.seed);
   const counterContext = { mintUrl: input.mintUrl, unit: "msat" as const };
   const counterStore = new BrowserWalletCounterDexieStore({
     database,
@@ -845,12 +852,16 @@ export async function readBrowserCurrentCustodyProofPage(input: {
   return { proofs, nextCursor };
 }
 
-function createReceiveBinding(
+async function createReceiveBinding(
   scope: DurableCustodyScope,
   operation: DurableWalletReceiveOperation,
   wallet: BrowserDurableWalletReceiveWallet,
 ) {
   const custodyOperation = toDurableCustodyProofOperationInput(operation);
+  await wallet.ensureOperableKeysets?.([
+    operation.preview.keysetId,
+    ...operation.preview.inputs.map((p) => p.id),
+  ]);
   const applicationAuthority =
     operation.asset === "conditional"
       ? conditionalReceiveKeysetAuthority(
@@ -1003,7 +1014,7 @@ async function bindReceiveOperation(
   adapter: BrowserDurableCustodyAdapter,
   scope: DurableCustodyScope,
   owner: DurableCustodyOwnerAuthorization,
-  binding: ReturnType<typeof createReceiveBinding>,
+  binding: Awaited<ReturnType<typeof createReceiveBinding>>,
   counterPreparation: BrowserReceiveCounterPreparation,
   outgoingTransfer?: BrowserOutgoingCashuTransferRow,
 ): Promise<void> {
@@ -1052,7 +1063,7 @@ async function bindReceiveDraftWithRetry(
   let operation = originalOperation;
   for (let attempt = 0; attempt < RECEIVE_PREPARATION_ATTEMPTS; attempt += 1) {
     if (draft !== undefined) operation = draft.operation;
-    const binding = createReceiveBinding(scope, operation, wallet);
+    const binding = await createReceiveBinding(scope, operation, wallet);
     const custodyOperationId = binding.record.operation.operationId;
     const existing = await adapter.readOperationSnapshot(scope, custodyOperationId);
     if (existing !== null) {
@@ -1547,6 +1558,7 @@ async function restoreExactReceiveOutputs(
       ...(output.ephemeralE === null ? {} : { ephemeralE: output.ephemeralE }),
     }),
   );
+  await wallet.ensureOperableKeysets?.(outputs.map((o) => o.blindedMessage.id));
   const response = await wallet.mint.restore({
     outputs: outputs.map(({ blindedMessage }) => blindedMessage),
   });

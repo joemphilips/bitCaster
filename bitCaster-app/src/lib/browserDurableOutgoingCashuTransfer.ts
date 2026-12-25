@@ -1,3 +1,4 @@
+import { refreshPlanKeyset } from "./browserMintKeysetPin";
 import Dexie from "dexie";
 import { requireSupportedCashuKeysetId } from "@bitcaster/client-sdk";
 import { type Proof, type ProofState, type SwapPreview } from "@cashu/cashu-ts";
@@ -164,6 +165,10 @@ export async function executeBrowserDurableOutgoingCashuTransfer(
     }
     const marketFundingHead = await prepareFundingHeadMutation(input, scope.scopeId);
     input.context.requireCapturedProfile();
+    await refreshPlanKeyset(input.wallet, scope.scopeId, {
+      profileLockHeld: true,
+      custodyOwner: owner,
+    });
     let operation = await input.prepareWalletSendOperation();
     for (let attempt = 0; attempt < OUTGOING_PREPARATION_ATTEMPTS; attempt += 1) {
       input.context.requireCapturedProfile();

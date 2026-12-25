@@ -2,6 +2,7 @@
 // wallet-scope and fail-closed authority corrections from f1cb65b/b683120.
 import {
   Amount,
+  StaleKeysetError,
   hashToCurve,
   type Wallet,
   type OutputDataLike,
@@ -775,7 +776,7 @@ export async function restoreSignedMintOutputs(
   if (!Array.isArray(answers) || !Array.isArray(signatures)) throw new Error('Bad restore')
   if (answers.length !== signatures.length) throw new Error('Invalid restore response')
   if (!answers.length) return []
-  await wallet.keyChain.ensureKeysetKeys(id)
+  await wallet.ensureOperableKeysets([id])
   const keyset = wallet.getKeyset(id)
   if (keyset.unit !== unit || !keyset.verify()) throw new Error('Invalid restore keyset')
   const proofs = new Map<string, Proof>()
@@ -821,7 +822,11 @@ export async function runDurableWalletMintOperation(
     )
     return persistExactMintResult(input.store, snapshot.operation, proofs)
   } catch (error) {
-    if (input.mode !== 'recover' || !isDurableWalletMintDuplicateOutputsError(error)) throw error
+    if (
+      input.mode !== 'recover' ||
+      !(error instanceof StaleKeysetError || isDurableWalletMintDuplicateOutputsError(error))
+    )
+      throw error
     const quote = await readExactIssuedMintQuote(input.wallet, snapshot.operation)
     if (quote === null) return { state: 'nonterminal', proofs: [] }
     const proofs = await input.restoreExactOutputs({
