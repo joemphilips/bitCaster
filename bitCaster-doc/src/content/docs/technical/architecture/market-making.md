@@ -116,9 +116,9 @@ its LMSR bid prices: at each price level, its LMSR price less its spread. A
 sale larger than one level fills level by level at falling prices.
 
 Some limits remain. The bot's custody can refuse a trade that needs too many
-proofs, whose proof input fees exceed the bot's spread on the trade, or whose
-split tokens exceed the custody limit of the market. One public FOK order has a
-limited number of matches, so a large sale can need several orders. The
+proofs, or whose proof input fees exceed the bot's spread on the trade. One
+public FOK order has a limited number of matches, so a large sale can need
+several orders. The
 preview reports `request_too_large` for an order above that limit. The bot
 does not use the expected proceeds of a trade that is still settling. While an
 earlier bot trade of the same market settles, the bot can buy less.

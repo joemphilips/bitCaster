@@ -710,8 +710,6 @@ The quote does not reserve funds or send a payment.
 `grossFundingMsat` is the amount sent before the recipient's receive fee.
 `totalWalletDebitMsat` includes the wallet's preparation fee.
 `netFundingMsat` subtracts the estimated recipient receive fee from gross funding.
-If the gross amount exceeds the cap, `market fund begin` returns `market-funding-refused`.
-`result` contains `conditionId`, `requestedAmountMsat` and `botFundingCapMsat`.
 Choose the maximum wallet debit after checking the quote.
 The wallet checks that limit again before it prepares a new payment.
 Each `begin` command requests a new payment. Funding is a subsidy, not a deposit

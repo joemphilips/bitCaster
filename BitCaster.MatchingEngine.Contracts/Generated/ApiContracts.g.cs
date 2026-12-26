@@ -5070,7 +5070,7 @@ namespace BitCaster.MatchingEngine.Contracts
         public long AmmBotBudgetSubunits { get; }
 
         /// <summary>
-        /// Configured bot funding cap in msat as a decimal integer. For a new payment, compare the requested gross amount before receive fees. The server checks the net amount with existing commitments. This value does not reserve or report remaining capacity.
+        /// Bot funding cap of the market in msat as a decimal integer. Null or absent: the market has no funding cap. If a value is present, compare the requested gross amount of a new payment before receive fees with it.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("botFundingCapMsat")]

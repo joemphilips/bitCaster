@@ -715,8 +715,6 @@ bitcaster-cli market fund begin <condition-id> --amount-msat 8000 --max-wallet-d
 `grossFundingMsat` は、受取側の受取手数料を差し引く前の送金額です。
 `totalWalletDebitMsat` は、ウォレットの準備手数料を含む支払総額です。
 `netFundingMsat` は、送金額から受取手数料の見積額を差し引いた資金提供額です。
-送金額が上限を超えると、`market fund begin` は `market-funding-refused` を返します。
-`result` には `conditionId`、`requestedAmountMsat`、`botFundingCapMsat` が含まれます。
 見積もりを確認してから、支払総額の上限を指定してください。
 ウォレットは、新しい支払いを準備する前にこの上限を再確認します。
 `begin` は、実行するたびに新しい支払いを要求します。

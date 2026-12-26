@@ -30,18 +30,8 @@ reduce the amount available to the bot. A completed payment does not
 guarantee immediate liquidity or a fill for your next order. The bot also
 depends on the supported mint being available.
 
-For a new payment, the app and CLI compare the requested gross amount with
-`botFundingCapMsat` from `GET /api/v1/markets/query`. This decimal string
-gives the cap in msat. If the gross amount exceeds the cap, the wallet
-prepares no proofs. The check excludes sender fees and does not deduct
-receive fees. If the cap is unavailable, the payment can proceed.
-If the gross amount exceeds the cap, `market fund begin` returns `market-funding-refused`.
-`result` contains `conditionId`, `requestedAmountMsat` and `botFundingCapMsat`.
-
-The check reserves no capacity. The server checks the net amount after
-receive fees together with existing commitments. If the bot cap stops a
-submitted payment, the payment stays pending until it ends as described in
-[Add funding](#add-funding). Resuming it skips the client cap check.
+A market has no fixed funding cap. With more funding, the bot can offer larger
+amounts. Mint limits, fees and the available liquidity still apply.
 
 If the engine refuses a payment before it admits it (`400`, `403 market-closed`
 or `404`), the engine holds no payment, and no later answer comes. The app, the
