@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { verifyCtfEnumAnnouncement } from '../src/ctfConditionRegistration.ts'
 import {
   ctfNumericConditionId,
+  requireNumericRange,
   verifyCtfNumericAnnouncement,
   verifyCtfNumericAttestation,
   verifyCtfNumericCondition,
@@ -126,6 +127,40 @@ test('refuses a bound that the digits of the announcement cannot express', () =>
     if (accepted) assert.equal(verify(condition).hiBound, hiBound)
     else assert.throws(() => verify(condition), /does not match the announcement/)
   }
+})
+
+test('puts the precision into the condition ID', () => {
+  const narrow = vectors.markets[0]!
+  const announcement = verifyCtfNumericAnnouncement(narrow.announcement)
+  // Calculated with the same other program.
+  for (const [precision, id] of [
+    [-2, '8d89da0c9de58d271a0d0ac5fb813101d515cc0f1b6294d9ac87bf3f166ac3c0'],
+    [3, 'cce4b2be20e067220eb0d53340b27b0a2a935e6931a884d89be9ba24cf54a455'],
+  ] as const)
+    assert.equal(
+      ctfNumericConditionId(announcement, {
+        loBound: narrow.lo_bound,
+        hiBound: narrow.hi_bound,
+        precision,
+      }),
+      id,
+    )
+})
+
+test('refuses each wrong range, also without a condition ID', () => {
+  const announcement = verifyCtfNumericAnnouncement(vectors.markets[0]!.announcement)
+  const valid = { loBound: 10, hiBound: 20, precision: 0 }
+  requireNumericRange(announcement, valid)
+  for (const change of [
+    { loBound: 20 },
+    { loBound: -1 },
+    { loBound: 0.5 },
+    { hiBound: 2 ** 22 },
+    { hiBound: Number.NaN },
+    { precision: 1 },
+    { precision: 0.5 },
+  ])
+    assert.throws(() => requireNumericRange(announcement, { ...valid, ...change }), /range/)
 })
 
 test('refuses an attestation that the announced oracle did not make', () => {

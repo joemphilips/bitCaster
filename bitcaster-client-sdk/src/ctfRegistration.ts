@@ -1,7 +1,11 @@
 import type { Proof, SerializedBlindedMessage, SerializedBlindedSignature } from '@cashu/cashu-ts'
 import { parseOutcomeSetId } from './outcomeSets.ts'
 import { encodeMintOutcomeCollection } from './ctfConditionRegistration.ts'
-import type { CtfNumericRange } from './ctfNumericCondition.ts'
+import {
+  type CtfNumericRange,
+  requireNumericRange,
+  verifyCtfNumericAnnouncement,
+} from './ctfNumericCondition.ts'
 import { amountToNumber } from './proofSelection.ts'
 
 export const MAX_CONDITION_REGISTRATION_FEE_SUBUNITS = 1_000_000
@@ -39,6 +43,8 @@ export async function registerCtfCondition(
   params: CtfConditionRegistrationRequest,
   options: { endpoint: string; fetch?: typeof globalThis.fetch },
 ): Promise<CtfConditionRegistrationResponse> {
+  if (params.numericRange)
+    requireNumericRange(verifyCtfNumericAnnouncement(params.announcementHex), params.numericRange)
   const response = await (options.fetch ?? globalThis.fetch)(options.endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

@@ -40,8 +40,7 @@ export function verifyDlcAnnouncement<Descriptor>(
   body.end()
   const nonces = Array.from({ length: event.uint(2) }, () => event.take(32))
   // Validate curve points even though the announcement signature does not use the nonces.
-  for (const point of [pubkey, ...nonces])
-    schnorr.utils.lift_x(BigInt(`0x${bytesToHex(point)}`))
+  for (const point of [pubkey, ...nonces]) schnorr.utils.lift_x(BigInt(`0x${bytesToHex(point)}`))
   const eventMaturityEpoch = event.uint(4)
   const descriptorReader = event.tlv(descriptorType)
   const descriptorHex = bytesToHex(descriptorReader.remaining())

@@ -114,6 +114,7 @@ test('resolveOutcomeSets gives each side of a numeric market its own route', () 
       selectedOutcomeSetId: own,
       complementOutcomeSetId: other,
     })
+  assert.equal(resolveOutcomeSets(market, { side: 'no' }), null)
 })
 
 test('outcomeSetIdsForMarketBooks enumerates primitive public books only', () => {
