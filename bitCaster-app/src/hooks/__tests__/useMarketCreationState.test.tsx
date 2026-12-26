@@ -1741,7 +1741,7 @@ describe("useMarketCreationState – wizard navigation", () => {
     expect(result.current.draft.stepReviewAndCreate?.description).toBe("Keep this description");
   });
 
-  it("keeps categorical and numeric markets on the outcomes step", async () => {
+  it("keeps a categorical market on the outcomes step", async () => {
     const { result } = renderHook(() => useMarketCreationState(), { wrapper });
 
     await act(async () => {
@@ -1751,14 +1751,6 @@ describe("useMarketCreationState – wizard navigation", () => {
     });
     expect(result.current.draft.currentStep).toBe(3);
     expect(result.current.draft.stepOutcomes?.outcomeType).toBe("categorical");
-
-    await act(async () => {
-      result.current.onBack();
-      result.current.onOutcomeTypeSelect("numeric");
-      result.current.onNext();
-    });
-    expect(result.current.draft.currentStep).toBe(3);
-    expect(result.current.draft.stepOutcomes?.outcomeType).toBe("numeric");
   });
 });
 

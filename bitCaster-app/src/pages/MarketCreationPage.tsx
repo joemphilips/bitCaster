@@ -42,10 +42,6 @@ export function MarketCreationPage() {
         onRemoveOutcome={state.onRemoveOutcome}
         onOutcomeLabelChange={state.onOutcomeLabelChange}
         onOutcomeColorChange={state.onOutcomeColorChange}
-        onLoBoundChange={state.onLoBoundChange}
-        onHiBoundChange={state.onHiBoundChange}
-        onPrecisionChange={state.onPrecisionChange}
-        onUnitChange={state.onUnitChange}
         onDescriptionChange={state.onDescriptionChange}
         onCreateMarket={requireOracle(state.onCreateMarket)}
         onRequireWallet={openLogin}

@@ -267,62 +267,43 @@ export function ReviewAndCreate({
               <BarChart3 className="w-4 h-4 text-slate-500 mt-0.5 shrink-0" strokeWidth={1.5} />
               <div>
                 <p className="text-xs text-slate-400">{t("marketCreation.outcomesLabel")}</p>
-                {outcomes.outcomeType === "numeric" ? (
-                  <p className="text-sm text-white">
-                    {outcomes.precision !== undefined
-                      ? t("marketCreation.numericSummaryWithPrecision", {
-                          lo: outcomes.loBound ?? "?",
-                          hi: outcomes.hiBound ?? "?",
-                          unit: outcomes.unit ?? "",
-                          precision: outcomes.precision,
-                        })
-                      : t("marketCreation.numericSummary", {
-                          lo: outcomes.loBound ?? "?",
-                          hi: outcomes.hiBound ?? "?",
-                          unit: outcomes.unit ?? "",
-                        })}
-                  </p>
-                ) : (
-                  <>
-                    <p className="text-sm text-white capitalize">
-                      {outcomes.outcomeType === "yesno"
-                        ? t("marketCreation.yesNoSummaryLabel")
-                        : t("marketCreation.outcomesCountSummary", {
-                            count: outcomes.outcomes?.length ?? 0,
-                          })}
-                    </p>
-                    {outcomes.outcomes && (
-                      <div className="flex flex-wrap gap-1 mt-1">
-                        {outcomes.outcomes.map((o, index) => {
-                          const color = colors
-                            ? normalizeOutcomeColor(colors[index])
-                            : o.color
-                              ? normalizeOutcomeColor(o.color)
-                              : null;
-                          return (
+                <p className="text-sm text-white capitalize">
+                  {outcomes.outcomeType === "yesno"
+                    ? t("marketCreation.yesNoSummaryLabel")
+                    : t("marketCreation.outcomesCountSummary", {
+                        count: outcomes.outcomes?.length ?? 0,
+                      })}
+                </p>
+                {outcomes.outcomes && (
+                  <div className="flex flex-wrap gap-1 mt-1">
+                    {outcomes.outcomes.map((o, index) => {
+                      const color = colors
+                        ? normalizeOutcomeColor(colors[index])
+                        : o.color
+                          ? normalizeOutcomeColor(o.color)
+                          : null;
+                      return (
+                        <span
+                          key={o.id}
+                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-800 text-xs text-slate-300"
+                        >
+                          {outcomes.outcomeType === "categorical" && color && (
                             <span
-                              key={o.id}
-                              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-800 text-xs text-slate-300"
-                            >
-                              {outcomes.outcomeType === "categorical" && color && (
-                                <span
-                                  aria-hidden="true"
-                                  className="h-2.5 w-2.5 rounded-full border border-white/20"
-                                  style={{ backgroundColor: color }}
-                                />
-                              )}
-                              <span>{outcomeDisplayName(o.label) || t("common.unnamed")}</span>
-                              {outcomes.outcomeType === "categorical" && (
-                                <span className="text-slate-500">
-                                  {color ?? t("marketCreation.outcomeColorAutomatic")}
-                                </span>
-                              )}
+                              aria-hidden="true"
+                              className="h-2.5 w-2.5 rounded-full border border-white/20"
+                              style={{ backgroundColor: color }}
+                            />
+                          )}
+                          <span>{outcomeDisplayName(o.label) || t("common.unnamed")}</span>
+                          {outcomes.outcomeType === "categorical" && (
+                            <span className="text-slate-500">
+                              {color ?? t("marketCreation.outcomeColorAutomatic")}
                             </span>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </>
+                          )}
+                        </span>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             </div>

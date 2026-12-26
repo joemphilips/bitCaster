@@ -54,10 +54,6 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
     onRemoveOutcome,
     onOutcomeLabelChange,
     onOutcomeColorChange,
-    onLoBoundChange,
-    onHiBoundChange,
-    onPrecisionChange,
-    onUnitChange,
     onDescriptionChange,
     onCreateMarket,
     onConfirmRegistrationFee,
@@ -323,18 +319,10 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
           <OutcomesStep
             outcomeType={draft.stepOutcomes.outcomeType}
             outcomes={draft.stepOutcomes.outcomes}
-            loBound={draft.stepOutcomes.loBound}
-            hiBound={draft.stepOutcomes.hiBound}
-            precision={draft.stepOutcomes.precision}
-            unit={draft.stepOutcomes.unit}
             onAddOutcome={onAddOutcome}
             onRemoveOutcome={onRemoveOutcome}
             onOutcomeLabelChange={onOutcomeLabelChange}
             onOutcomeColorChange={onOutcomeColorChange}
-            onLoBoundChange={onLoBoundChange}
-            onHiBoundChange={onHiBoundChange}
-            onPrecisionChange={onPrecisionChange}
-            onUnitChange={onUnitChange}
             onNext={onNext}
           />
         )}
