@@ -50,6 +50,8 @@ const { captureBrowserMintPersistenceContext, getWalletForUnit } = await import(
 const { receiveBrowserDurableWalletToken } = await import("@/lib/browserDurableWalletReceive");
 const { executeBrowserMarketFundingDelivery } = await import("@/lib/browserMarketFundingDelivery");
 const proofs = await import("@/stores/proof-db");
+// Another test file in this browser can leave ecash of its own fake mint in this account.
+for (const table of proofs.db.tables) await table.clear();
 
 const shown: { root: Root; host: HTMLElement }[] = [];
 afterEach(async () => {

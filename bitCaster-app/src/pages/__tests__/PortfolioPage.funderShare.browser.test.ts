@@ -74,6 +74,8 @@ const { accountStart } = await import("@/components/login/AccountStart");
 const { rehydratePersistedNostrIdentity } = await import("@/lib/identityOps");
 const { PortfolioPage } = await import("@/pages/PortfolioPage");
 const proofs = await import("@/stores/proof-db");
+// Another test file in this browser can leave ecash of its own fake mint in this account.
+for (const table of proofs.db.tables) await table.clear();
 const balance = async () =>
   (await proofs.db.proofs.toArray()).reduce((sum, { amount }) => sum + Number(amount), 0);
 
