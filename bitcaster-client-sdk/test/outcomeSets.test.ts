@@ -93,6 +93,29 @@ test('resolveOutcomeSets maps binary NO to the YES complement', () => {
   })
 })
 
+test('resolveOutcomeSets gives each side of a numeric market its own route', () => {
+  const market: SdkMarketForTrading = {
+    id: 'condition-numeric',
+    type: 'numeric',
+    outcomes: [
+      { id: 'HI', label: 'HI' },
+      { id: 'LO', label: 'LO' },
+    ],
+    baseAsset: 'sat',
+    divisibility: 1_000_000,
+  }
+  for (const [side, own, other] of [
+    ['hi', 'HI', 'LO'],
+    ['lo', 'LO', 'HI'],
+  ] as const)
+    assert.deepEqual(resolveOutcomeSets(market, { side }), {
+      publicOutcomeSetId: own,
+      tokenSide: 'Outcome',
+      selectedOutcomeSetId: own,
+      complementOutcomeSetId: other,
+    })
+})
+
 test('outcomeSetIdsForMarketBooks enumerates primitive public books only', () => {
   assert.deepEqual(
     new Set(outcomeSetIdsForMarketBooks(categoricalMarket)),

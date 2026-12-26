@@ -109,9 +109,7 @@ export function resolveOutcomeSets(
   const tokenSide =
     (market.type === 'yesno' || market.type === 'categorical') && selection.side === 'no'
       ? 'Complement'
-      : selection.side === 'lo'
-        ? 'Complement'
-        : 'Outcome'
+      : 'Outcome'
   const selectedOutcomeSetId =
     tokenSide === 'Complement' ? complementOutcomeSetId(universe, primitiveSetId) : primitiveSetId
   if (!selectedOutcomeSetId) return null

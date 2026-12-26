@@ -1,6 +1,7 @@
 import type { Proof, SerializedBlindedMessage, SerializedBlindedSignature } from '@cashu/cashu-ts'
 import { parseOutcomeSetId } from './outcomeSets.ts'
 import { encodeMintOutcomeCollection } from './ctfConditionRegistration.ts'
+import type { CtfNumericRange } from './ctfNumericCondition.ts'
 import { amountToNumber } from './proofSelection.ts'
 
 export const MAX_CONDITION_REGISTRATION_FEE_SUBUNITS = 1_000_000
@@ -8,6 +9,8 @@ export const MAX_CONDITION_REGISTRATION_FEE_SUBUNITS = 1_000_000
 export interface CtfConditionRegistrationRequest {
   tags: string[][]
   announcementHex: string
+  /** Set for a numeric condition. Its keysets are always `HI` and `LO`. */
+  numericRange?: CtfNumericRange
   collateral?: string
   outcomeCollections?: readonly string[]
   fee?: readonly Proof[]
@@ -42,6 +45,14 @@ export async function registerCtfCondition(
     body: JSON.stringify({
       tags: params.tags,
       announcements: [params.announcementHex],
+      ...(params.numericRange
+        ? {
+            condition_type: 'numeric',
+            lo_bound: params.numericRange.loBound,
+            hi_bound: params.numericRange.hiBound,
+            precision: params.numericRange.precision,
+          }
+        : {}),
       ...(params.collateral ? { collateral: params.collateral } : {}),
       ...(params.outcomeCollections ? { outcome_collections: params.outcomeCollections } : {}),
       ...(params.fee ? { fee: params.fee.map(toWireAmountBearing) } : {}),

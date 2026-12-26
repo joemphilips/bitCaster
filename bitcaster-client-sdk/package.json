@@ -564,6 +564,10 @@
       "types": "./dist/ctfConditionRegistration.d.ts",
       "import": "./dist/ctfConditionRegistration.js"
     },
+    "./ctfNumericCondition": {
+      "types": "./dist/ctfNumericCondition.d.ts",
+      "import": "./dist/ctfNumericCondition.js"
+    },
     "./cashuProofAdmission": {
       "types": "./dist/cashuProofAdmission.d.ts",
       "import": "./dist/cashuProofAdmission.js"

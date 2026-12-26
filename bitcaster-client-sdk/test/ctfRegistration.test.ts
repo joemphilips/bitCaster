@@ -65,6 +65,32 @@ test('condition registration omits absent optional payment fields', async () => 
   )
 })
 
+test('numeric registration sends its type and its range', async () => {
+  await registerCtfCondition(
+    {
+      tags: [],
+      announcementHex: 'abcd',
+      collateral: 'msat',
+      numericRange: { loBound: 0, hiBound: 100_000, precision: 0 },
+    },
+    {
+      endpoint: '/v1/conditions',
+      fetch: async (_url, init) => {
+        assert.deepEqual(JSON.parse(String(init?.body)), {
+          tags: [],
+          announcements: ['abcd'],
+          condition_type: 'numeric',
+          lo_bound: 0,
+          hi_bound: 100_000,
+          precision: 0,
+          collateral: 'msat',
+        })
+        return Response.json({ condition_id: 'condition-1', keysets: { HI: '01', LO: '02' } })
+      },
+    },
+  )
+})
+
 for (const [body, code, detail] of [
   [
     JSON.stringify({ code: 13048, detail: 'Unsupported collateral' }),
