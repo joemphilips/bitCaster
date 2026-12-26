@@ -40,6 +40,8 @@ export const DRY_RUN_MODES: Readonly<Record<string, DryRunMode>> = {
   'market funding-quote': 'read-only',
   'market fund begin': 'supported',
   'market fund resume': 'supported',
+  'market funder-share list': 'read-only',
+  'market funder-share cash-out': 'supported',
   'market create': 'supported',
   'market creation-resume': 'supported',
   'market creation-status': 'read-only',

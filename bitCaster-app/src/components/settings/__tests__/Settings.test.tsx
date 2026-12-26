@@ -576,7 +576,7 @@ describe("Settings profile indexer", () => {
     expect(toggle).toHaveAttribute("aria-checked", "true");
     // One sentence states the feature. The user guide states what the indexer and relays see.
     expect(toggle).toHaveAccessibleDescription(
-      "Loads follower counts, first activity dates, and your profile from Primal and an index relay.",
+      "Loads follower counts, first activity dates, notes, and your profile from Primal and an index relay.",
     );
     expect(screen.getByRole("link", { name: "What the indexer sees" })).toHaveAttribute(
       "href",

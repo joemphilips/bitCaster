@@ -837,7 +837,7 @@ test('a missing Activity display table is refused without schema repair', async 
 test('production schema manifest is pinned and excludes source-only recovery authority', () => {
   assert.equal(finalProfileSchemaManifestDigest(), FINAL_PROFILE_SCHEMA_MANIFEST_DIGEST)
   const manifest = getFinalProfileSchemaManifest()
-  assert.equal(FINAL_PROFILE_SCHEMA_VERSION, 20)
+  assert.equal(FINAL_PROFILE_SCHEMA_VERSION, 21)
   assert.equal(Object.isFrozen(manifest), true)
   assert.equal(Object.isFrozen(manifest.objects), true)
   const names = new Set(manifest.objects.map((object) => object.name))

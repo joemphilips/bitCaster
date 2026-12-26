@@ -2,22 +2,28 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import {
   DURABLE_OUTGOING_CASHU_TOKEN_PROOF_LIMIT_MAX,
+  decodeDurableOutgoingCashuTransfer,
   type DurableOutgoingCashuDeliveryIntent,
   type DurableOutgoingCashuRecipientAcknowledgement,
   type DurableOutgoingCashuTransfer,
 } from './durableOutgoingCashuTransfer.ts'
 import {
   DURABLE_RECIPIENT_TOKEN_BYTES_MAX,
+  MarketFundingRejectedError,
   assertDurableRecipientDeliveryStatusAuthority,
   decodeDurableRecipientDeliverySubmission,
   deriveDurableRecipientDeliveryResultFingerprint,
   deriveDurableRecipientTokenAllowance,
   reconcileDurableRecipientDelivery,
   type DurableRecipientDeliveryClient,
+  type DurableRecipientDeliveryStatus,
   type DurableRecipientDeliveryMetadata,
   type DurableRecipientDeliverySubmission,
 } from './durableRecipientDelivery.ts'
-import { decodeCanonicalMintOrigin } from './durableCustody.ts'
+import {
+  decodeCanonicalMintOrigin,
+  deriveDurableCustodyArtifactFingerprint,
+} from './durableCustody.ts'
 import { parseMarketDivisibility } from './marketUnits.ts'
 
 const MARKET_FUNDING_DELIVERY_DOMAIN = 'bitcaster/market-funding-delivery/v1'
@@ -123,7 +129,7 @@ export type MarketFundingDeliveryAttempt =
   | { readonly kind: 'resume'; readonly transferId: string }
 
 export type MarketFundingRefreshAttempt = { readonly kind: 'refresh'; readonly transferId: string }
-export type MarketFundingDeliveryProgress = 'pending' | 'received' | 'credited'
+export type MarketFundingDeliveryProgress = 'pending' | 'received' | 'credited' | 'rejected'
 
 export interface MarketFundingDeliveryResult {
   readonly submissionFailed?: boolean
@@ -138,7 +144,7 @@ export interface MarketFundingDeliveryPorts extends DurableRecipientDeliveryClie
     readonly productBindingSha256: string
     readonly predecessorTransferId: string | null
   }): Promise<DurableOutgoingCashuTransfer | null>
-  /** Check remote predecessor credit before the atomic head and custody transaction. */
+  /** requireCredited is read-only because the caller can hold the wallet lock. */
   prepareTransfer(input: {
     readonly metadata: DurableRecipientDeliveryMetadata
     readonly attempt: Extract<MarketFundingDeliveryAttempt, { kind: 'begin' }>
@@ -147,6 +153,7 @@ export interface MarketFundingDeliveryPorts extends DurableRecipientDeliveryClie
   recoverTransfer(
     transfer: DurableOutgoingCashuTransfer,
   ): Promise<DurableOutgoingCashuTransfer | null>
+  persistRejection?(transfer: DurableOutgoingCashuTransfer): Promise<void>
   acknowledgeRecipient(input: {
     readonly transfer: DurableOutgoingCashuTransfer
     readonly receipt: DurableOutgoingCashuRecipientAcknowledgement
@@ -240,6 +247,53 @@ async function reconcileOrRecoverMarketFunding(input: {
   })
 }
 
+// A delayed received answer can confirm a credit, but must never replace it.
+export function resolveMarketFundingReceipt(
+  current: DurableOutgoingCashuRecipientAcknowledgement | null,
+  incoming: DurableOutgoingCashuRecipientAcknowledgement,
+): DurableOutgoingCashuRecipientAcknowledgement {
+  if (!current) return incoming
+  const { receivedResultFingerprint: prior, durableResultFingerprint: saved, ...a } = current
+  const { receivedResultFingerprint: next, durableResultFingerprint: result, ...b } = incoming
+  if (deriveDurableCustodyArtifactFingerprint(a) === deriveDurableCustodyArtifactFingerprint(b)) {
+    if (prior && !next && prior === result) return current
+    if (!prior && saved === next) return incoming
+    // Older credits stored only the full fingerprint.
+    if (saved === result && (!prior || prior === next)) return incoming
+  }
+  throw new Error('market funding recipient integrity conflict')
+}
+
+// Apply inside the transfer store's revision check, including writes by stale callers.
+export function assertMarketFundingOutcomeTransition(
+  current: DurableOutgoingCashuTransfer,
+  next: Pick<
+    DurableOutgoingCashuTransfer,
+    'recipientReceipt' | 'recipientRejection' | 'deliveryState'
+  >,
+): void {
+  if (
+    (current.recipientReceipt &&
+      (!next.recipientReceipt ||
+        resolveMarketFundingReceipt(current.recipientReceipt, next.recipientReceipt) !==
+          next.recipientReceipt)) ||
+    (current.recipientRejection && !next.recipientRejection) ||
+    (!current.recipientRejection &&
+      next.recipientRejection &&
+      (current.deliveryState !== 'delivery-pending' || next.deliveryState !== 'recipient-rejected'))
+  )
+    throw new Error('market funding recipient integrity conflict')
+}
+
+export function requireResolvedFundingRejection(transfer: DurableOutgoingCashuTransfer): void {
+  if (
+    transfer.recipientRejection &&
+    transfer.deliveryState !== 'reclaimed' &&
+    transfer.deliveryState !== 'bearer-spent'
+  )
+    throw new Error('market funding predecessor requires reclaim')
+}
+
 async function requireCreditedMarketFundingPredecessor(input: {
   readonly funding: Omit<MarketFundingDeliveryInput, 'deliveryId' | 'requestedAmount'>
   readonly transfer: DurableOutgoingCashuTransfer
@@ -251,14 +305,47 @@ async function requireCreditedMarketFundingPredecessor(input: {
     input.transfer,
     persistedMarketFundingMetadata(input.funding, input.transfer),
   )
+  if (input.transfer.recipientRejection) return requireResolvedFundingRejection(input.transfer)
   const submission = createMarketFundingDeliverySubmission({
     metadata,
     token: input.transfer.token.encodedToken,
   })
-  const status = await input.ports.getDurableRecipientDeliveryStatus(input.transfer.transferId)
+  const status = await input.ports
+    .getDurableRecipientDeliveryStatus(input.transfer.transferId)
+    .catch((error) => {
+      if (error instanceof MarketFundingRejectedError)
+        throw new Error('market funding predecessor requires reclaim')
+      throw error
+    })
   if (status === null) throw new Error('market funding predecessor status is unavailable')
   assertDurableRecipientDeliveryStatusAuthority({ expected: submission, status })
   if (status.state !== 'credited') throw new Error('market funding predecessor is not credited')
+}
+
+/** Persist only a final refusal bound to this exact funding attempt. */
+export async function rejectMarketFundingDelivery(
+  transfer: DurableOutgoingCashuTransfer,
+  error: unknown,
+  persist: MarketFundingDeliveryPorts['persistRejection'],
+): Promise<DurableOutgoingCashuTransfer> {
+  if (
+    !(error instanceof MarketFundingRejectedError) ||
+    error.deliveryId !== transfer.transferId ||
+    transfer.recipientSequence === null
+  )
+    throw error
+  if (transfer.recipientRejection) return transfer
+  if (transfer.deliveryState !== 'delivery-pending')
+    throw new Error('market funding recipient integrity conflict')
+  if (!persist) throw error
+  const rejected = decodeDurableOutgoingCashuTransfer({
+    ...transfer,
+    deliveryState: 'recipient-rejected',
+    recipientRejection: error.code,
+    revision: transfer.revision + 1,
+  })
+  await persist(rejected)
+  return rejected
 }
 
 /** Reconcile only the exact stored bearer token and persist the recipient acknowledgement. */
@@ -268,7 +355,10 @@ export async function reconcileMarketFundingDelivery(input: {
   readonly transfer: DurableOutgoingCashuTransfer
   readonly ports: Pick<
     MarketFundingDeliveryPorts,
-    'getDurableRecipientDeliveryStatus' | 'submitDurableRecipientDelivery' | 'acknowledgeRecipient'
+    | 'getDurableRecipientDeliveryStatus'
+    | 'submitDurableRecipientDelivery'
+    | 'acknowledgeRecipient'
+    | 'persistRejection'
   >
 }): Promise<MarketFundingDeliveryResult> {
   const { transfer, ports } = input
@@ -279,37 +369,64 @@ export async function reconcileMarketFundingDelivery(input: {
     token: transfer.token.encodedToken,
   })
   let submissionFailed = false
-  const status = input.statusOnly
-    ? await ports.getDurableRecipientDeliveryStatus(transfer.transferId)
-    : await reconcileDurableRecipientDelivery({
-        client: ports,
-        submission,
-        onSubmissionFailure: () => {
-          submissionFailed = true
-        },
-      })
+  let status
+  try {
+    status =
+      input.statusOnly || transfer.recipientRejection
+        ? await ports.getDurableRecipientDeliveryStatus(transfer.transferId)
+        : await reconcileDurableRecipientDelivery({
+            client: ports,
+            submission,
+            onSubmissionFailure: () => {
+              submissionFailed = true
+            },
+          })
+  } catch (error) {
+    const rejected = await rejectMarketFundingDelivery(transfer, error, ports.persistRejection)
+    return { transfer: rejected, progress: 'rejected' }
+  }
+  if (status !== null)
+    assertDurableRecipientDeliveryStatusAuthority({ expected: submission, status })
+  if (transfer.recipientRejection) {
+    if (status !== null && status.state !== 'pending')
+      throw new Error('market funding recipient integrity conflict')
+    return { transfer, progress: 'rejected' }
+  }
   if (status === null) return { transfer, progress: 'pending' }
-  assertDurableRecipientDeliveryStatusAuthority({ expected: submission, status })
   if (status.state === 'pending') return { transfer, progress: 'pending', submissionFailed }
   if (transfer.deliveryIntent.policy !== 'durable-recipient-ack') {
     throw new Error('market funding transfer is missing recipient delivery authority')
   }
-  const acknowledged = await ports.acknowledgeRecipient({
-    transfer,
-    receipt: {
-      transferId: transfer.transferId,
-      expectedSubject: transfer.deliveryIntent.expectedSubject,
-      opaqueProductBinding: transfer.deliveryIntent.opaqueProductBinding,
-      mintUrl: transfer.mintUrl,
-      unit: transfer.unit,
-      requestedAmount: transfer.requestedAmount,
-      tokenSha256: transfer.token.sha256,
-      tokenLength: transfer.token.encodedLength,
-      receiveOperationId: status.result.receiveOperationId,
-      durableResultFingerprint: deriveDurableRecipientDeliveryResultFingerprint(status),
-    },
+  const receipt = resolveMarketFundingReceipt(transfer.recipientReceipt, {
+    transferId: transfer.transferId,
+    expectedSubject: transfer.deliveryIntent.expectedSubject,
+    opaqueProductBinding: transfer.deliveryIntent.opaqueProductBinding,
+    mintUrl: transfer.mintUrl,
+    unit: transfer.unit,
+    requestedAmount: transfer.requestedAmount,
+    tokenSha256: transfer.token.sha256,
+    tokenLength: transfer.token.encodedLength,
+    receiveOperationId: status.result.receiveOperationId,
+    ...marketFundingReceiptFingerprints(status),
   })
+  const acknowledged = await ports.acknowledgeRecipient({ transfer, receipt })
   return { transfer: acknowledged, progress: status.state }
+}
+
+export function marketFundingReceiptFingerprints(
+  status: Exclude<DurableRecipientDeliveryStatus, { state: 'pending' }>,
+) {
+  const durableResultFingerprint = deriveDurableRecipientDeliveryResultFingerprint(status)
+  if (status.state !== 'credited') return { durableResultFingerprint }
+  const { businessEventId: _id, businessEventAt: _at, ...result } = status.result
+  return {
+    durableResultFingerprint,
+    receivedResultFingerprint: deriveDurableRecipientDeliveryResultFingerprint({
+      ...status,
+      state: 'received',
+      result,
+    }),
+  }
 }
 
 function persistedMarketFundingMetadata(

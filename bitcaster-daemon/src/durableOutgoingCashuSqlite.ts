@@ -17,6 +17,8 @@ import { createParticipationScoreDeliveryMetadata } from '@bitcaster-market/clie
 import {
   createMarketFundingDeliveryMetadata,
   deriveMarketFundingProductBinding,
+  assertMarketFundingOutcomeTransition,
+  requireResolvedFundingRejection,
   type MarketFundingDeliveryInput,
 } from '@bitcaster-market/client-sdk/marketFundingDelivery'
 
@@ -73,6 +75,24 @@ export class DurableOutgoingCashuSqliteStore {
     const body = encodeBoundedDurableArtifact(transfer, TRANSFER_BYTES_MAX)
     const fingerprint = deriveDurableCustodyArtifactFingerprint(transfer)
     const existing = this.get(input.scopeId, transfer.transferId)
+    const previous = existing?.transfer
+    if (
+      (previous &&
+        ['bearer-spent', 'reclaimed', 'refused', 'recipient-acknowledged'].includes(
+          previous.deliveryState,
+        ) &&
+        previous.deliveryState !== transfer.deliveryState) ||
+      (previous?.deliveryState === 'reclaim-prepared' &&
+        transfer.deliveryState !== 'bearer-spent' &&
+        (!transfer.reclaim ||
+          deriveDurableCustodyArtifactFingerprint(previous.reclaim) !==
+            deriveDurableCustodyArtifactFingerprint({
+              ...transfer.reclaim,
+              completionEvidence: null,
+            }))) ||
+      (transfer.deliveryState === 'bearer-spent' && transfer.token?.unspentProofs?.length)
+    )
+      throw new Error('outgoing transfer integrity conflict')
     if (existing === null) {
       if (transfer.recipientSequence !== null && !admitNewFundingSequence) {
         throw new Error('market funding transfer requires its funding head CAS')
@@ -102,6 +122,8 @@ export class DurableOutgoingCashuSqliteStore {
     ) {
       throw new Error('outgoing transfer funding authority conflicts')
     }
+    if (existing.transfer.recipientSequence)
+      assertMarketFundingOutcomeTransition(existing.transfer, transfer)
     if (existing.transfer.revision >= transfer.revision) {
       if (
         existing.custodyOperationId !== input.custodyOperationId ||
@@ -286,6 +308,11 @@ export class DurableOutgoingCashuSqliteStore {
       const head = this.readMarketFundingHead({ scopeId: input.scopeId, product: input.product })
       if ((head?.transferId ?? null) !== input.expectedPreviousTransferId) {
         throw new Error('market funding head changed')
+      }
+      if (head) {
+        const previous = this.get(input.scopeId, head.transferId)?.transfer
+        if (!previous) throw new Error('market funding predecessor is missing')
+        requireResolvedFundingRejection(previous)
       }
       this.#put(input, true)
       const recipientBinding = deriveMarketFundingProductBinding(input.product)

@@ -5,10 +5,13 @@ import { Portfolio } from "@/components/portfolio";
 import { DepositWithdrawOverlay } from "@/components/deposit-withdraw/DepositWithdrawOverlay";
 import { NativeDialog } from "@/components/shared/NativeDialog";
 import { usePortfolioState } from "./usePortfolioState";
+import { useFunderShares } from "@/hooks/useFunderShares";
+import { useRefusedFundings } from "@/hooks/useRefusedFundings";
 import { useSettingsStore } from "@/stores/settings";
 import { useLoginDialogStore } from "@/stores/loginDialog";
 import { useActivityLogStore } from "@/stores/activity-log";
 import { useWalletStore } from "@/stores/wallet";
+import { assertNever } from "@/lib/enumDiscipline";
 import { claimPortfolioPosition } from "@/lib/browserPortfolioClaim";
 import { clearWonNotice } from "@/lib/heldPositionCloseNotifications";
 import {
@@ -79,6 +82,8 @@ export function PortfolioPage() {
   const navigate = useNavigate();
   const { t } = useTranslation();
   const state = usePortfolioState();
+  const { shares: funderShares, cashOut: cashOutFunderShare } = useFunderShares();
+  const { fundings: refusedFundings, takeBack } = useRefusedFundings();
   const location = useLocation();
   const [searchParams] = useSearchParams();
   // A notification opens /portfolio?tab=closed&position=<marketId>. The
@@ -203,6 +208,27 @@ export function PortfolioPage() {
   const showActionMessage = useCallback((message: string) => {
     setActionDialog({ message, scopeId: activeBrowserWalletScopeId(), epoch: epoch.current });
   }, []);
+  const celebrateClaim = useCallback(
+    (
+      { epoch: claimEpoch, scopeId, walletId }: PositionOperation,
+      position: ClaimCelebration["position"],
+      creditedAmountSubunits: number,
+      isOwnFunding = false,
+    ) => {
+      const snapshot: ScopedClaimCelebration = {
+        id: `claim-${claimEpoch}-${++claimSequence.current}`,
+        position,
+        isOwnFunding,
+        creditedAmountSubunits,
+        expiresAtMs: Date.now() + 3_000,
+        epoch: claimEpoch,
+        scopeId,
+        walletId,
+      };
+      setClaimCelebrations((current) => [...current, snapshot]);
+    },
+    [],
+  );
 
   const removeFailureMessage = useCallback(
     (failure: BrowserPortfolioRemoveFailure) =>
@@ -314,16 +340,7 @@ export function PortfolioPage() {
         if (!isCurrentOperation(captured)) return;
         if (cashedOut) {
           recordCashOut(positionId);
-          const snapshot: ScopedClaimCelebration = {
-            id: `claim-${captured.epoch}-${++claimSequence.current}`,
-            position: { ...position },
-            creditedAmountSubunits: result.committedPayoutAmount,
-            expiresAtMs: Date.now() + 3_000,
-            epoch: captured.epoch,
-            scopeId: captured.scopeId,
-            walletId: captured.walletId,
-          };
-          setClaimCelebrations((current) => [...current, snapshot]);
+          celebrateClaim(captured, { ...position }, result.committedPayoutAmount);
         }
         const warning =
           result.oracleEvidence?.status === "unverified"
@@ -358,12 +375,100 @@ export function PortfolioPage() {
       addActivity,
       recordCashOut,
       beginOperation,
+      celebrateClaim,
       finishOperation,
       isCurrentOperation,
       state.positions,
       t,
       showActionMessage,
     ],
+  );
+
+  /** Run one press on a row that is not a position. `show` gives the feedback of its result. */
+  const runRowClaim = useCallback(
+    async <Result,>(
+      rowId: string,
+      claim: () => Promise<Result>,
+      show: (captured: PositionOperation, result: Result) => void,
+    ) => {
+      if (operation.current) return;
+      const walletId = browserWalletIdFromMnemonic(useWalletStore.getState().mnemonic);
+      if (walletId === null || !isCurrentWallet(walletId)) return;
+
+      const captured = beginOperation("claim", rowId, walletId);
+      try {
+        const result = await claim();
+        if (isCurrentOperation(captured)) show(captured, result);
+      } catch {
+        if (isCurrentOperation(captured)) showActionMessage(t("portfolio.claimFailed"));
+      } finally {
+        finishOperation(captured);
+      }
+    },
+    [beginOperation, finishOperation, isCurrentOperation, showActionMessage, t],
+  );
+
+  const handleCashOutFunderShare = useCallback(
+    async (shareId: string) => {
+      const share = funderShares.find(({ id }) => id === shareId);
+      if (share?.status !== "closed") return;
+      const { id, marketTitle, amountMsat } = share;
+      await runRowClaim(
+        id,
+        () => cashOutFunderShare(share),
+        (captured, result) => {
+          switch (result) {
+            case "paid":
+              celebrateClaim(captured, { id, marketTitle, baseAsset: "sat" }, amountMsat);
+              break;
+            case "pending":
+              showActionMessage(t("portfolio.claimPending"));
+              break;
+            case "paid-elsewhere":
+              break;
+            default:
+              assertNever(result);
+          }
+        },
+      );
+    },
+    [cashOutFunderShare, celebrateClaim, funderShares, runRowClaim, showActionMessage, t],
+  );
+
+  const handleTakeBackFunding = useCallback(
+    async (fundingId: string) => {
+      const funding = refusedFundings.find(({ id }) => id === fundingId);
+      if (funding === undefined) return;
+      const { id, marketTitle } = funding;
+      await runRowClaim(
+        id,
+        () => takeBack(funding),
+        (captured, result) => {
+          switch (result.state) {
+            case "returned":
+              celebrateClaim(
+                captured,
+                { id, marketTitle, baseAsset: "sat" },
+                result.amountMsat,
+                true,
+              );
+              break;
+            case "spent":
+              showActionMessage(t("portfolio.takeBackSpent"));
+              break;
+            case "pending":
+              showActionMessage(t("portfolio.claimPending"));
+              break;
+            case "changed":
+              // The row shows the new amount.
+              break;
+            default:
+              assertNever(result);
+          }
+        },
+      );
+    },
+    [celebrateClaim, refusedFundings, runRowClaim, showActionMessage, t, takeBack],
   );
 
   const handleDiscardLostPosition = useCallback(
@@ -494,6 +599,8 @@ export function PortfolioPage() {
         plChartLoading={state.plChartLoading}
         stats={state.stats}
         positions={state.positions}
+        funderShares={funderShares}
+        refusedFundings={refusedFundings}
         funds={state.funds}
         holdings={state.holdings}
         activity={state.activity}
@@ -509,6 +616,8 @@ export function PortfolioPage() {
         onViewPosition={handleViewPosition}
         onViewMarket={handleViewMarket}
         onClaimPayout={handleClaimPayout}
+        onCashOutFunderShare={handleCashOutFunderShare}
+        onTakeBackFunding={handleTakeBackFunding}
         onDiscardLostPosition={handleDiscardLostPosition}
         onPositionsTabChange={handlePositionsTabChange}
         claimCelebrations={claimCelebrations.filter(

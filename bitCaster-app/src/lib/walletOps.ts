@@ -25,7 +25,7 @@ import {
 import { resolveTokenImportKeysets } from "@/lib/tokenImportKeysetResolver";
 import { usePaymentRequestInbox } from "@/stores/paymentRequestInbox";
 
-export type WalletIngressSource = "paste" | "scan" | "nip17";
+export type WalletIngressSource = "paste" | "scan" | "nip17" | "reclaim";
 
 const BROWSER_TOKEN_IMPORT_MAX_PROOFS = 128;
 

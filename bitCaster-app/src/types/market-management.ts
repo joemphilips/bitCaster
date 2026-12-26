@@ -253,9 +253,6 @@ export interface MarketCreationProps {
   /** Called when user cancels an active market */
   onCancelMarket?: (marketId: string) => void;
 
-  /** Called when user claims fees from a resolved market (triggers CreatorFeeClaimed event) */
-  onClaimFees?: (marketId: string) => void;
-
   // -------------------------------------------------------------------------
   // Wizard Callbacks
   // -------------------------------------------------------------------------

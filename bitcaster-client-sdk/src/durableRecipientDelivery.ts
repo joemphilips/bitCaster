@@ -67,6 +67,17 @@ export type DurableRecipientDeliveryStatus =
         Required<Pick<DurableRecipientDeliveryResult, 'businessEventId' | 'businessEventAt'>>
     }
 
+export class MarketFundingRejectedError extends Error {
+  readonly deliveryId: string
+  readonly code = 'market-funding-rejected'
+
+  constructor(deliveryId: string) {
+    super('market funding rejected')
+    if (!isUuid(deliveryId)) throw new Error('invalid rejected delivery id')
+    this.deliveryId = deliveryId
+  }
+}
+
 /** Transport boundary for one durable recipient delivery. */
 export interface DurableRecipientDeliveryClient {
   getDurableRecipientDeliveryStatus(
@@ -100,10 +111,14 @@ export async function reconcileDurableRecipientDelivery(input: {
     const posted = verify(await input.client.submitDurableRecipientDelivery(submission))
     if (posted.state !== 'pending') return posted
   } catch (error) {
+    if (error instanceof MarketFundingRejectedError) throw error
     input.onSubmissionFailure?.()
     const recovered = await input.client
       .getDurableRecipientDeliveryStatus(submission.deliveryId)
-      .catch(() => null)
+      .catch((failure) => {
+        if (failure instanceof MarketFundingRejectedError) throw failure
+        return null
+      })
     if (recovered !== null) return verify(recovered)
     throw error
   }

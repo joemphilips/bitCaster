@@ -21,9 +21,10 @@ const mocks = vi.hoisted(() => ({
   onRefresh: null as (() => void) | null,
   replaceConditionIds: vi.fn(async () => {}),
   walletId: "a".repeat(64),
-  wallet: { setupComplete: true, mnemonic: "test mnemonic", mints: [] },
+  wallet: { setupComplete: true, mnemonic: "test mnemonic", mints: [], pairedPubkey: "alice" },
   settings: { nostrProfile: null, signerConnectionStatus: "connected" },
   activity: { items: [] },
+  sharePayouts: vi.fn(async (_walletId: string): Promise<object[]> => []),
 }));
 const walletId = "a".repeat(64);
 const scopeId = `custody:wallet:${walletId}`;
@@ -70,6 +71,7 @@ vi.mock("@/lib/nostr", () => ({
   getNostrSignerRevision: () => 0,
   subscribeToNostrSignerRevision: () => () => {},
 }));
+vi.mock("@/lib/browserFunderShare", () => ({ readFunderSharePayouts: mocks.sharePayouts }));
 vi.mock("@/lib/markets", () => ({
   createAuthenticatedBrowserEngineClient: () => ({ getPortfolio: mocks.getPortfolio }),
 }));
@@ -133,6 +135,7 @@ beforeEach(async () => {
   mocks.replaceConditionIds.mockClear();
   mocks.walletId = walletId;
   mocks.wallet.mnemonic = "test mnemonic";
+  mocks.sharePayouts.mockReset().mockResolvedValue([]);
 });
 
 async function seedCustody(ids = [conditionId]) {
@@ -244,6 +247,63 @@ it("adds each on-chain credit once to open Activity and rebuilds it on remount",
   const reopened = renderHook(() => usePortfolioState());
   await waitFor(() => expect(reopened.result.current.activity).toEqual(rows));
   expect(mocks.activity.items).toEqual([]);
+});
+
+it("adds the paid funder shares of the account to Activity, and a failed read hides no other entry", async () => {
+  mocks.getPortfolio.mockResolvedValue(readyPortfolio(0, []));
+  const payout = {
+    id: `funder-share:${conditionId}`,
+    walletId,
+    type: "payout_claimed",
+    amountSubunits: 7_000,
+    baseAsset: "sat",
+    date: "2026-12-22T00:00:00.000Z",
+    status: "completed",
+    marketId: conditionId,
+  };
+  mocks.sharePayouts.mockResolvedValueOnce([payout]);
+  const view = renderHook(() => usePortfolioState());
+  await waitFor(() => expect(view.result.current.activity).toMatchObject([payout]));
+  expect(mocks.sharePayouts).toHaveBeenCalledWith(walletId);
+  // A share is no position, so it changes no total and no count.
+  expect(view.result.current.stats.predictionsCount).toBe(0);
+  expect(view.result.current.positions).toEqual([]);
+
+  // The read for the next account still runs.
+  const reads = mocks.sharePayouts.mock.calls.length;
+  mocks.sharePayouts.mockReturnValue(new Promise(() => {}));
+  mocks.wallet.pairedPubkey = "bob";
+  view.rerender();
+  expect(view.result.current.activity).toEqual([]);
+  await waitFor(() => expect(mocks.sharePayouts.mock.calls.length).toBeGreaterThan(reads));
+  expect(view.result.current.activity).toEqual([]);
+  view.unmount();
+  mocks.wallet.pairedPubkey = "alice";
+
+  mocks.sharePayouts.mockRejectedValue(new Error("no wallet account"));
+  await prepareProofOperation(
+    {
+      operationId: "deposit",
+      kind: "wallet-mint",
+      mintUrl,
+      inputs: [],
+      outputs: {},
+      metadata: {
+        unit: "msat",
+        [DURABLE_ONCHAIN_MINT_QUOTE_OPERATION_METADATA_KEY]: "b".repeat(64),
+      },
+    },
+    db,
+  );
+  await markProofOperationCompleted(
+    "deposit",
+    { receive: [{ id: "keyset", amount: Amount.from(3000), secret: "deposit", C: "point" }] },
+    db,
+  );
+  const reopened = renderHook(() => usePortfolioState());
+  await waitFor(() =>
+    expect(reopened.result.current.activity).toMatchObject([{ type: "deposit", onchain: true }]),
+  );
 });
 
 describe("Portfolio lifecycle catalogue refresh", () => {

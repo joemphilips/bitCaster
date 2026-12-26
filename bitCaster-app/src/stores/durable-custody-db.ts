@@ -34,6 +34,11 @@ import {
   createDurableCustodyProofMaterialRecord,
   decodeDurableCustodyProofMaterialRecord,
 } from "@bitcaster/client-sdk/durableCustodyProofMaterial";
+import {
+  assertMarketFundingOutcomeTransition,
+  requireResolvedFundingRejection,
+} from "@bitcaster/client-sdk/marketFundingDelivery";
+import type { DurableOutgoingCashuTransfer } from "@bitcaster/client-sdk/durableOutgoingCashuTransfer";
 import { verifyDurableWalletConditionalKeyset } from "@bitcaster/client-sdk/recoverableWalletStorage";
 import {
   db,
@@ -164,6 +169,7 @@ export interface BrowserCustodyTransactionOptions {
   readonly marketFundingHead?: BrowserMarketFundingHeadMutation;
   /** Include browser counter authority in this physical custody commit. */
   readonly walletCounterAuthority?: {
+    readonly includeProofOperations?: boolean;
     readonly beforePersist?: () => void | Promise<void>;
     readonly afterPersist: () => void | Promise<void>;
   };
@@ -851,6 +857,9 @@ export class BrowserDurableCustodyAdapter implements DurableCustodyPageStore {
       ...(options.walletCounterAuthority === undefined
         ? []
         : [this.#database.walletCounterAssociations, this.#database.walletCounterCursors]),
+      ...(options.walletCounterAuthority?.includeProofOperations
+        ? [this.#database.proofOperations]
+        : []),
       ...(options.legacyProofCache === undefined ? [] : [this.#database.proofs]),
     ];
   }
@@ -1145,6 +1154,11 @@ export class BrowserDurableCustodyAdapter implements DurableCustodyPageStore {
       existing.revision !== previous.revision
     ) {
       throw new Error("browser market funding head CAS conflict");
+    } else {
+      // Another tab can store a refusal after the caller checked the previous payment.
+      const row = await this.#database.outgoingCashuTransfers.get([scopeId, previous.transferId]);
+      if (row === undefined) throw new Error("browser market funding predecessor is missing");
+      requireResolvedFundingRejection(decodeBrowserOutgoingCashuTransferRow(scopeId, row));
     }
     await this.#database.marketFundingHeads.put(validatedNext);
   }
@@ -2693,11 +2707,13 @@ function assertCurrentReadwriteTransaction(
 /**
  * Persist a direct outgoing-transfer rewrite inside the caller's active transaction.
  * The row must already exist. This is the shared guard for acknowledgement and retry paths.
+ * Only a caller that removes the prepared receive in this transaction passes `reclaimAborted`.
  */
 export async function persistBrowserOutgoingCashuTransferRewrite(
   database: BitcasterDB,
   dexieTransaction: Transaction,
   row: BrowserOutgoingCashuTransferRow,
+  { reclaimAborted = false }: { readonly reclaimAborted?: boolean } = {},
 ): Promise<void> {
   await persistOutgoingTransferRowInCurrentTransaction(
     database,
@@ -2705,6 +2721,7 @@ export async function persistBrowserOutgoingCashuTransferRewrite(
     row.scopeId,
     row,
     false,
+    reclaimAborted,
   );
 }
 
@@ -2714,6 +2731,7 @@ async function persistOutgoingTransferRowInCurrentTransaction(
   scopeId: string,
   row: BrowserOutgoingCashuTransferRow,
   allowCreate: boolean,
+  reclaimAborted = false,
 ): Promise<void> {
   assertCurrentReadwriteTransaction(
     dexieTransaction,
@@ -2739,6 +2757,24 @@ async function persistOutgoingTransferRowInCurrentTransaction(
         deriveDurableCustodyArtifactFingerprint(transfer)
     ) {
       throw new Error("browser outgoing transfer revision conflicts");
+    }
+    assertMarketFundingOutcomeTransition(current, transfer);
+    if (transfer.deliveryState === "bearer-spent" && transfer.token?.unspentProofs) {
+      throw new Error("browser outgoing transfer leaves unspent proofs");
+    }
+    if (
+      current.revision !== transfer.revision &&
+      existingRow.localAuthorityState === "terminal" &&
+      !isFundingReceiptUpgrade(current, transfer)
+    ) {
+      throw new Error("browser outgoing transfer is already final");
+    }
+    if (
+      current.reclaim !== null &&
+      !reclaimAborted &&
+      reclaimPlanFingerprint(current.reclaim) !== reclaimPlanFingerprint(transfer.reclaim)
+    ) {
+      throw new Error("browser outgoing transfer drops a prepared reclaim");
     }
   }
   const predecessorKey = browserOutgoingPredecessorKey(transfer);
@@ -2767,6 +2803,24 @@ async function persistOutgoingTransferRowInCurrentTransaction(
     persisted.predecessorKey = predecessorKey;
   }
   await database.outgoingCashuTransfers.put(persisted);
+}
+
+/** The one change of a final payment: its credit replaces its earlier receipt. */
+function isFundingReceiptUpgrade(
+  current: DurableOutgoingCashuTransfer,
+  next: DurableOutgoingCashuTransfer,
+): boolean {
+  const { recipientReceipt } = next;
+  const fingerprint = deriveDurableCustodyArtifactFingerprint;
+  return (
+    current.recipientSequence !== null &&
+    fingerprint(current.recipientReceipt) !== fingerprint(recipientReceipt) &&
+    fingerprint({ ...current, recipientReceipt, revision: next.revision }) === fingerprint(next)
+  );
+}
+
+function reclaimPlanFingerprint(reclaim: DurableOutgoingCashuTransfer["reclaim"]): string {
+  return deriveDurableCustodyArtifactFingerprint({ ...reclaim, completionEvidence: null });
 }
 
 function abortActiveTransaction(transaction: Transaction): void {

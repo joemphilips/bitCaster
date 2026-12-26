@@ -1,13 +1,14 @@
 import { storeBrowserAccount } from "@/test/secretWriterTabs";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { nip19 } from "nostr-tools";
 import { finalizeEvent, getPublicKey, type Event } from "nostr-tools/pure";
 import type { Filter } from "nostr-tools/filter";
 import { NDKPrivateKeySigner } from "@nostr-dev-kit/ndk";
 import type { NostrProfileIndexerStats } from "@bitcaster/client-sdk/primalProfileIndexer";
+import type { NostrRecentNote } from "@bitcaster/client-sdk/nostrProfilePage";
 import { UserPage } from "../UserPage";
 import i18n from "@/i18n";
 import { ToastContainer } from "@/components/ui/Toast";
@@ -37,7 +38,13 @@ vi.mock("@/lib/browserProfileRelay", () => relayTransport);
 const readPrimalProfileStats = vi.hoisted(() =>
   vi.fn<(pubkey: string) => Promise<NostrProfileIndexerStats | null>>(),
 );
-vi.mock("@bitcaster/client-sdk/primalProfileIndexer", () => ({ readPrimalProfileStats }));
+const readPrimalRecentNotes = vi.hoisted(() =>
+  vi.fn<(pubkey: string) => Promise<NostrRecentNote[] | null>>(),
+);
+vi.mock("@bitcaster/client-sdk/primalProfileIndexer", () => ({
+  readPrimalProfileStats,
+  readPrimalRecentNotes,
+}));
 const verifyNip05Address = vi.hoisted(() =>
   vi.fn<(address: string, pubkey: string) => Promise<boolean>>(),
 );
@@ -80,6 +87,7 @@ const stats: NostrProfileIndexerStats = {
   followersCount: 1234,
   followsCount: 2,
   noteCount: 3,
+  replyCount: 4,
   firstActivityAt: Date.UTC(2022, 11, 14) / 1000,
 };
 const market = {
@@ -159,6 +167,7 @@ beforeEach(async () => {
     signerPublicKey: null,
   });
   readPrimalProfileStats.mockResolvedValue(stats);
+  readPrimalRecentNotes.mockResolvedValue([]);
   verifyNip05Address.mockResolvedValue(false);
   getMarkets.mockResolvedValue({
     markets: [market],
@@ -228,6 +237,7 @@ describe("UserPage", () => {
       expect.objectContaining({ creatorPubkey: pubkey, state: "All" }),
     );
     expect(readPrimalProfileStats).toHaveBeenCalledWith(pubkey, expect.anything());
+    expect(readPrimalRecentNotes).not.toHaveBeenCalled();
 
     expect(screen.getByText(shortNpub)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Copy Nostr ID" }));
@@ -311,7 +321,7 @@ describe("UserPage", () => {
     expect(screen.queryByText(/followers?/)).not.toBeInTheDocument();
   });
 
-  it("reads each selected relay with one request for the profile, the follow list and the notes", async () => {
+  it("reads each selected relay with one request for the profile, the follow list, the notes and the links", async () => {
     serve(relays[0]!, [profileEvent({ name: "alice" }), followList, ...notes]);
     serve(relays[1]!, []);
     renderPage();
@@ -323,7 +333,7 @@ describe("UserPage", () => {
         url,
         filters.map((filter) => filter.kinds),
       ]),
-    ).toEqual(relays.map((url) => [url, [[0], [3], [1]]]));
+    ).toEqual(relays.map((url) => [url, [[0], [3], [1], [10011]]]));
   });
 
   it("reads every selected relay, not only the first three", async () => {
@@ -434,18 +444,20 @@ describe("UserPage", () => {
     {
       language: "en",
       contact: "Contact on Nostr",
-      copy: "Copy Nostr ID",
+      rows: ["View on the web", "Open in a Nostr app", "Copy Nostr ID"],
+      copied: "Nostr ID copied.",
       region: "Markets created by this user",
     },
     {
       language: "ja",
       contact: "Nostrで連絡",
-      copy: "Nostr IDをコピー",
+      rows: ["ウェブで見る", "Nostrアプリで開く", "Nostr IDをコピー"],
+      copied: "Nostr IDをコピーしました。",
       region: "このユーザーが作成したマーケット",
     },
   ])(
-    "offers Contact on Nostr as a NIP-21 link and a copy control for the npub ($language)",
-    async ({ language, contact, copy, region }) => {
+    "offers three ways to contact the user, and a copy control beside the ID ($language)",
+    async ({ language, contact, rows, copied, region }) => {
       await i18n.changeLanguage(language);
       try {
         const user = userEvent.setup();
@@ -458,17 +470,90 @@ describe("UserPage", () => {
         renderPage();
 
         await screen.findByRole("heading", { name: "Frank" });
-        // A Nostr app opens the profile from the link. Without one, the user copies the npub.
-        expect(screen.getByRole("link", { name: contact })).toHaveAttribute(
-          "href",
-          `nostr:${npub}`,
-        );
-        await user.click(screen.getByRole("button", { name: copy }));
+        expect(document.querySelector('a[href*="njump.me"], a[href^="nostr:"]')).toBeNull();
+        const trigger = screen.getByRole("button", { name: contact });
+        await user.click(trigger);
+        const menu = screen.getByRole("group", { name: contact });
+        expect([...menu.children].map((row) => row.textContent)).toEqual(rows);
+        const [web, app, copy] = [...menu.children] as HTMLElement[];
+        expect(web).toHaveAttribute("href", `https://njump.me/${npub}`);
+        expect(web).toHaveAttribute("target", "_blank");
+        expect(web).toHaveAttribute("rel", "noopener noreferrer");
+        expect(app).toHaveAttribute("href", `nostr:${npub}`);
+        expect(app).not.toHaveAttribute("target");
+
+        await user.click(copy!);
         expect(writeText).toHaveBeenCalledWith(npub);
+        expect(await screen.findByText(copied)).toBeInTheDocument();
+        expect(menu).not.toBeInTheDocument();
+        expect(trigger).toHaveFocus();
+        // The control beside the ID stays when the menu is closed.
+        await user.click(screen.getByRole("button", { name: rows[2]! }));
+        expect(writeText).toHaveBeenCalledTimes(2);
         expect(screen.getByRole("region", { name: region })).toBeInTheDocument();
       } finally {
         await i18n.changeLanguage("en");
       }
+    },
+  );
+
+  it("opens the contact menu with the keyboard and returns the focus with Escape", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const trigger = screen.getByRole("button", { name: "Contact on Nostr" });
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    const menu = screen.getByRole("group", { name: "Contact on Nostr" });
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(trigger).toHaveAttribute("aria-controls", menu.id);
+    for (const row of [...menu.children]) {
+      await user.tab();
+      expect(row).toHaveFocus();
+    }
+    await user.keyboard("{Escape}");
+    expect(menu).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it.each([
+    ["a second click", (user: UserEvent, trigger: Element) => user.click(trigger)],
+    ["a click outside", (user: UserEvent) => user.click(screen.getByRole("heading", { level: 1 }))],
+    ["Tab after the last row", (user: UserEvent) => user.tab()],
+  ])("closes the contact menu on %s", async (_name, close) => {
+    const user = userEvent.setup();
+    renderPage();
+    const trigger = screen.getByRole("button", { name: "Contact on Nostr" });
+    await user.click(trigger);
+    const menu = screen.getByRole("group", { name: "Contact on Nostr" });
+    act(() => (menu.lastElementChild as HTMLElement).focus());
+    await close(user, trigger);
+    expect(menu).not.toBeInTheDocument();
+  });
+
+  it("keeps the contact menu open when the focus goes to nothing or to an ancestor", async () => {
+    const user = userEvent.setup();
+    const { container } = renderPage();
+    const trigger = screen.getByRole("button", { name: "Contact on Nostr" });
+    await user.click(trigger);
+    // The window lost the focus, or Safari moved it on a mouse press.
+    for (const relatedTarget of [null, container]) fireEvent.blur(trigger, { relatedTarget });
+    expect(screen.getByRole("group", { name: "Contact on Nostr" })).toBeVisible();
+  });
+
+  it.each(["View on the web", "Open in a Nostr app"])(
+    "closes the contact menu after %s and returns the focus",
+    async (name) => {
+      const user = userEvent.setup();
+      renderPage();
+      const trigger = screen.getByRole("button", { name: "Contact on Nostr" });
+      await user.click(trigger);
+      const link = screen.getByRole("link", { name });
+      link.addEventListener("click", (event) => event.preventDefault());
+      await user.click(link);
+      expect(link).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
     },
   );
 
@@ -562,6 +647,39 @@ describe("UserPage", () => {
     expect(screen.queryByText(/Could not read/)).not.toBeInTheDocument();
   });
 
+  it("shows the notes of the indexer when the selected relays have none", async () => {
+    serve(relays[0]!, [profileEvent({ name: "alice" })]);
+    readPrimalRecentNotes.mockResolvedValue([
+      { id: "a".repeat(64), createdAt: 300, content: "a note from another relay" },
+    ]);
+    renderPage();
+    expect(await screen.findByText("a note from another relay")).toBeInTheDocument();
+    expect(screen.queryByText("No notes found.")).not.toBeInTheDocument();
+    expect(readPrimalRecentNotes).toHaveBeenCalledWith(pubkey, expect.anything());
+  });
+
+  it("does not say that a user has no notes when the indexer gives no answer", async () => {
+    serve(relays[0]!, [profileEvent({ name: "alice" })]);
+    readPrimalRecentNotes.mockResolvedValue(null);
+    renderPage();
+    expect(
+      await screen.findByText("Could not load the notes. Try again later."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No notes found.")).not.toBeInTheDocument();
+  });
+
+  it("says that there is no note when the indexer is off or has none", async () => {
+    serve(relays[0]!, [profileEvent({ name: "alice" })]);
+    const { unmount } = renderPage();
+    expect(await screen.findByText("No notes found.")).toBeInTheDocument();
+    expect(readPrimalRecentNotes).toHaveBeenCalledTimes(1);
+    unmount();
+    useSettingsStore.setState({ profileIndexerEnabled: false });
+    renderPage();
+    expect(await screen.findByText("No notes found.")).toBeInTheDocument();
+    expect(readPrimalRecentNotes).toHaveBeenCalledTimes(1);
+  });
+
   it("states that the selected relays did not answer when every relay fails", async () => {
     relays.forEach((url) => relayBehavior.set(url, new Error("down")));
     renderPage();
@@ -571,11 +689,8 @@ describe("UserPage", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText(/following$/)).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: shortNpub })).toBeInTheDocument();
-    // The link needs only the key, so it stays without a relay answer.
-    expect(screen.getByRole("link", { name: "Contact on Nostr" })).toHaveAttribute(
-      "href",
-      `nostr:${npub}`,
-    );
+    // The menu needs only the key, so it stays without a relay answer.
+    expect(screen.getByRole("button", { name: "Contact on Nostr" })).toBeVisible();
   });
 
   it("renders hostile profile and note content as inert text", async () => {
@@ -640,6 +755,171 @@ describe("UserPage", () => {
     expect(screen.queryByText("alice@alice.example")).not.toBeInTheDocument();
   });
 
+  describe("linked accounts", () => {
+    let proofs = 0;
+    // A pass stays for the life of the module, so each test needs its own proof.
+    const link = (account: string) => [
+      "i",
+      `github:${account}`,
+      (++proofs).toString(16).padStart(32, "e"),
+    ];
+    const gist = (login: string) => {
+      const [user, created_at] = [{ login }, "2026-12-01T00:00:00Z"];
+      const content = `Verifying that I control the following Nostr public key: ${npub}`;
+      const history = [{ user, committed_at: created_at }];
+      const files = { proof: { truncated: false, content } };
+      return Response.json({ owner: user, created_at, fork_of: null, history, files });
+    };
+    function answer(posts: Record<string, () => Promise<Response>>) {
+      const fetchPost = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+        const post = posts[String(input).split("/").at(-1)!];
+        return post ? post() : new Response(null, { status: 404 });
+      });
+      vi.stubGlobal("fetch", fetchPost);
+      const asked = () =>
+        fetchPost.mock.calls.filter(([url]) => String(url).startsWith("https://api.github.com/"));
+      return { asked, fetchPost };
+    }
+    const serveLinks = (...tags: string[][]) =>
+      serve(relays[0]!, [profileEvent({ name: "alice" }), sign(10011, "", 60, tags)]);
+    const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+    it("shows only an account that passes its check, and asks for a pass once in a tab", async () => {
+      const [good, bad, unknown] = [link("alice"), link("mallory"), link("carol")];
+      const { asked } = answer({
+        [good[2]!]: async () => gist("alice"),
+        [unknown[2]!]: async () => new Response(null, { status: 403 }),
+      });
+      serveLinks(good, bad, unknown);
+      const visit = renderPage();
+      const account = await screen.findByRole("link", { name: "GitHub: alice" });
+      expect(account).toHaveAttribute("href", `https://gist.github.com/alice/${good[2]}`);
+      expect(account).toHaveAttribute("target", "_blank");
+      expect(account).toHaveAttribute("rel", "noopener noreferrer");
+      await settle();
+      expect(screen.queryByText(/mallory|carol/)).toBeNull();
+      expect(asked()).toHaveLength(3);
+      // Another read of the page keeps the accounts and asks nobody again.
+      act(() =>
+        useSettingsStore.setState({
+          relays: [{ url: relays[0]!, connectionStatus: "disconnected" }],
+        }),
+      );
+      await settle();
+      expect(account).toBeVisible();
+      expect(asked()).toHaveLength(3);
+      visit.unmount();
+
+      renderPage();
+      expect(await screen.findByRole("link", { name: "GitHub: alice" })).toBeVisible();
+      await settle();
+      expect(asked().map(([url]) => String(url).split("/").at(-1))).toEqual([
+        good[2],
+        bad[2],
+        unknown[2],
+        bad[2],
+        unknown[2],
+      ]);
+    });
+
+    it("does not show the account on the page of another key that copies the link", async () => {
+      const post = link("alice");
+      const { asked } = answer({ [post[2]!]: async () => gist("alice") });
+      serveLinks(post);
+      const visit = renderPage();
+      expect(await screen.findByRole("link", { name: "GitHub: alice" })).toBeVisible();
+      visit.unmount();
+
+      const copier = new Uint8Array(32).fill(10);
+      const list = { kind: 10011, content: "", created_at: 60, tags: [post] };
+      serve(relays[0]!, [finalizeEvent(list, copier)]);
+      renderPage(`/user/${nip19.npubEncode(getPublicKey(copier))}`);
+      await waitFor(() => expect(asked()).toHaveLength(2));
+      await settle();
+      expect(screen.queryByRole("link", { name: "GitHub: alice" })).toBeNull();
+    });
+
+    it("checks the same post again for another account name and another platform", async () => {
+      // This number is a valid X post and a valid gist.
+      const proof = "12345678901234567890";
+      const { fetchPost } = answer({ [proof]: async () => gist("alice") });
+      serveLinks(["i", "github:alice", proof]);
+      const visit = renderPage();
+      expect(await screen.findByRole("link", { name: "GitHub: alice" })).toBeVisible();
+      visit.unmount();
+      fetchPost.mockClear();
+
+      serveLinks(["i", "github:bob", proof], ["i", "twitter:alice", proof]);
+      renderPage();
+      const hosts = () => fetchPost.mock.calls.map(([url]) => new URL(String(url)).host);
+      await waitFor(() =>
+        expect(hosts()).toEqual(expect.arrayContaining(["api.github.com", "publish.x.com"])),
+      );
+      await settle();
+      expect(screen.queryByRole("link", { name: /: @?(bob|alice)$/ })).toBeNull();
+    });
+
+    it("stops an unfinished check when the visitor leaves", async () => {
+      const slow = link("alice");
+      const { asked } = answer({ [slow[2]!]: () => new Promise(() => {}) });
+      serveLinks(slow);
+      const visit = renderPage();
+      await waitFor(() => expect(asked()).toHaveLength(1));
+      expect(screen.queryByRole("link", { name: "GitHub: alice" })).toBeNull();
+      const { signal } = asked()[0]![1]!;
+      expect(signal!.aborted).toBe(false);
+      visit.unmount();
+      expect(signal!.aborted).toBe(true);
+    });
+
+    it("lists each own account one time, with the icon only when it passes", async () => {
+      const [good, bad] = [link("alice"), link("bob")];
+      answer({ [good[2]!]: async () => gist("alice") });
+      serveLinks(good, bad);
+      logIn("09".repeat(32), pubkey);
+      renderPage();
+      expect(await screen.findByRole("button", { name: "Unlink GitHub: bob" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "Link an account" })).toBeVisible();
+      const icon = (name: string) =>
+        screen.getByRole("link", { name }).parentElement!.querySelector("svg");
+      await waitFor(() => expect(icon("GitHub: alice")).not.toBeNull());
+      await settle();
+      expect(icon("GitHub: bob")).toBeNull();
+      act(() => useSettingsStore.setState({ signerConnectionStatus: "disconnected" }));
+      expect(screen.queryByRole("button", { name: "Link an account" })).toBeNull();
+    });
+
+    it("does not bring a removed account back from a read that started before", async () => {
+      answer({});
+      serveLinks(link("alice"));
+      logIn("09".repeat(32), pubkey);
+      useSettingsStore.setState({ nostrSignerMode: "nip07" });
+      renderPage();
+      const unlink = await screen.findByRole("button", { name: "Unlink GitHub: alice" });
+
+      const serveNow = relayTransport.queryBrowserProfileRelayFilters.getMockImplementation()!;
+      let release = () => {};
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      relayTransport.queryBrowserProfileRelayFilters.mockImplementation(async (...read) => {
+        await gate;
+        await serveNow(...read);
+      });
+      onTestFinished(
+        () => void relayTransport.queryBrowserProfileRelayFilters.mockImplementation(serveNow),
+      );
+      // A saved profile starts a new read of the page.
+      const nostrProfile = { pubkey, name: "Alice" } as never;
+      act(() => useSettingsStore.setState({ nostrProfile }));
+      const header = screen.getByTestId("profile-header");
+      expect(header).toHaveAttribute("aria-busy", "true");
+      await userEvent.click(unlink);
+      await waitFor(() => expect(unlink).not.toBeInTheDocument());
+      release();
+      await waitFor(() => expect(header).toHaveAttribute("aria-busy", "false"));
+      expect(screen.queryByText("GitHub: alice")).toBeNull();
+    });
+  });
+
   it("rejects an invalid key in the route without any network read", async () => {
     renderPage("/user/not-a-key");
 
@@ -656,7 +936,7 @@ describe("UserPage follow", () => {
     logIn(VIEWER_KEY, viewer);
     renderPage();
 
-    expect(await screen.findByRole("link", { name: "Contact on Nostr" })).toBeVisible();
+    expect(await screen.findByRole("button", { name: "Contact on Nostr" })).toBeVisible();
     expect(screen.queryByTestId("nostr-profile-edit")).toBeNull();
     const follow = await screen.findByRole("button", { name: "Follow" });
     await waitFor(() => expect(follow).toBeEnabled());
@@ -694,7 +974,7 @@ describe("UserPage follow", () => {
       avatar,
     );
     await waitFor(() => expect(useFollowStore.getState().read).toBe("ready"));
-    expect(screen.queryByRole("link", { name: "Contact on Nostr" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Contact on Nostr" })).toBeNull();
     expect(screen.getByRole("button", { name: "Edit profile" })).toHaveClass("text-sm");
     expect(screen.getByRole("button", { name: "Refresh" })).toHaveClass("text-sm");
     expect(screen.getByRole("region", { name: "Your markets" })).toBeVisible();

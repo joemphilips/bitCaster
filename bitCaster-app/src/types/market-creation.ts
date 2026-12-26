@@ -2,7 +2,7 @@
 // Get Started Types (Step 1)
 // =============================================================================
 
-export type OutcomeType = "yesno" | "categorical" | "numeric";
+export type OutcomeType = "yesno" | "categorical";
 export type MarketBaseAsset = "sat";
 export type MarketDivisibility = 1_000 | 1_000_000;
 
@@ -37,11 +37,7 @@ export interface WizardOutcome {
 
 export interface WizardStepOutcomes {
   outcomeType: OutcomeType;
-  outcomes: WizardOutcome[] | null; // null for numeric
-  loBound?: number;
-  hiBound?: number;
-  precision?: number;
-  unit?: string;
+  outcomes: WizardOutcome[] | null;
   baseAsset: MarketBaseAsset;
 }
 
@@ -196,18 +192,6 @@ export interface MarketCreationWizardProps {
 
   /** Called when user changes a categorical outcome color. Null means automatic. */
   onOutcomeColorChange?: (outcomeId: string, color: string | null) => void;
-
-  /** Called when user updates numeric low bound */
-  onLoBoundChange?: (value: number) => void;
-
-  /** Called when user updates numeric high bound */
-  onHiBoundChange?: (value: number) => void;
-
-  /** Called when user updates numeric precision */
-  onPrecisionChange?: (value: number) => void;
-
-  /** Called when user updates numeric unit */
-  onUnitChange?: (value: string) => void;
 
   // -------------------------------------------------------------------------
   // Review Callbacks (Step 4)

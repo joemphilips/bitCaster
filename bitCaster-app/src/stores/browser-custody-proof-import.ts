@@ -23,6 +23,7 @@ export interface BrowserCustodyProofImportInput {
 }
 
 export interface BrowserCustodyProofImportAtomicAuthority {
+  readonly includeProofOperations?: boolean;
   readonly beforePersist?: () => void | Promise<void>;
   readonly afterPersist: () => void | Promise<void>;
   readonly legacyProofCache?: {
@@ -87,6 +88,7 @@ export async function commitBrowserCustodyProofImportsAtomic(
         ? {}
         : {
             walletCounterAuthority: {
+              includeProofOperations: authority.includeProofOperations,
               beforePersist: authority.beforePersist,
               afterPersist: authority.afterPersist,
             },

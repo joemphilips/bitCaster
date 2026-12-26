@@ -37,6 +37,8 @@ interface FakeQuote {
   readonly expiry: number
   paid: bigint
   issued: bigint
+  /** The detected outputs. Undefined: the mint does not report them. */
+  payments?: unknown
 }
 
 type BlindedOutput = { readonly amount: unknown; readonly id: string; readonly B_: string }
@@ -195,6 +197,10 @@ export function createFakeOnchainMint(input: {
     pay(quoteId: string, amountMsat: bigint) {
       known(quoteId).paid += amountMsat
     },
+    /** Set the detected outputs that each quote answer lists. They credit nothing. */
+    detect(quoteId: string, payments: unknown) {
+      known(quoteId).payments = payments
+    },
     issued(quoteId: string): bigint {
       return known(quoteId).issued
     },
@@ -324,6 +330,7 @@ function response(quote: FakeQuote): Record<string, unknown> {
     pubkey: quote.pubkey,
     amount_paid: Number(quote.paid),
     amount_issued: Number(quote.issued),
+    ...(quote.payments === undefined ? {} : { payments: quote.payments }),
     updated_at: 1,
   }
 }

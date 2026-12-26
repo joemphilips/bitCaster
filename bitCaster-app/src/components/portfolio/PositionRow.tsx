@@ -5,10 +5,15 @@ import { useTranslation } from "react-i18next";
 import type { Position } from "@/types/portfolio";
 import { normalizeMarketBaseAsset } from "@bitcaster/client-sdk/marketUnits";
 import { InlineAmount } from "@/components/shared/InlineAmount";
+import { formatAmount } from "@/lib/formatAmount";
 import { OutcomeLabel } from "@/components/shared/OutcomeLabel";
 
 interface PositionRowProps {
-  position: Position;
+  position: Omit<Position, "acquiredDate" | "mintUrl">;
+  /** Shown in place of the outcome, for a row that holds no outcome token. */
+  badge?: string;
+  /** For a refused payment: the mint fee. The button then takes the payment back. */
+  takeBackFeeMsat?: number;
   /** DOM ID that a Portfolio deep link scrolls to. */
   anchorId?: string;
   onSell?: (positionId: string) => void;
@@ -31,7 +36,7 @@ const activeSideColors: Record<Position["side"], string> = {
   Outcome: "bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300",
 };
 
-function fallbackPositionLabel(position: Position, sideLabel: string): string {
+function fallbackPositionLabel(position: PositionRowProps["position"], sideLabel: string): string {
   const explicit = position.outcomeLabel?.trim();
   if (explicit) return outcomeDisplayName(explicit);
   const outcomeId = position.outcomeId?.trim();
@@ -47,6 +52,8 @@ function fallbackPositionLabel(position: Position, sideLabel: string): string {
 
 export function PositionRow({
   position,
+  badge,
+  takeBackFeeMsat,
   anchorId,
   onSell,
   onClaim,
@@ -77,6 +84,12 @@ export function PositionRow({
   const canClaim = position.canClaimPayout ?? (position.status === "closed" && isWinner);
   const canDiscard =
     position.canDiscard ?? (position.status === "closed" && isLoser && !isWinner && !isPending);
+  const claimAriaKey =
+    takeBackFeeMsat !== undefined
+      ? "portfolio.takeBackAria"
+      : badge === undefined
+        ? "portfolio.claimAria"
+        : "portfolio.claimBadgeAria";
   const sideLabel = position.side.toUpperCase();
   const positionLabel = fallbackPositionLabel(position, sideLabel);
   const hasOutcomeLabel = Boolean(position.outcomeLabel?.trim());
@@ -128,14 +141,16 @@ export function PositionRow({
       <div className="flex min-w-0 items-start gap-3 sm:contents">
         {/* Market Image */}
         <div className="w-10 h-10 rounded-lg bg-slate-200 dark:bg-slate-700 overflow-hidden shrink-0">
-          <img
-            src={position.marketImageUrl}
-            alt=""
-            className="w-full h-full object-cover"
-            onError={(e) => {
-              (e.target as HTMLImageElement).style.display = "none";
-            }}
-          />
+          {position.marketImageUrl && (
+            <img
+              src={position.marketImageUrl}
+              alt=""
+              className="w-full h-full object-cover"
+              onError={(e) => {
+                (e.target as HTMLImageElement).style.display = "none";
+              }}
+            />
+          )}
         </div>
 
         {/* Market Info */}
@@ -166,6 +181,10 @@ export function PositionRow({
               <span className="text-xs font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
                 {t("marketStatus.awaitingResolution")}
               </span>
+            ) : badge !== undefined ? (
+              <span className="text-xs font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
+                {badge}
+              </span>
             ) : position.side === "Outcome" ? (
               categoricalOutcomeLabel
             ) : (
@@ -194,6 +213,11 @@ export function PositionRow({
                   count: position.shares,
                   formattedCount: position.shares.toLocaleString(),
                 })}
+              </span>
+            )}
+            {takeBackFeeMsat !== undefined && takeBackFeeMsat > 0 && (
+              <span className="text-xs text-slate-400 dark:text-slate-500">
+                {t("portfolio.takeBackFee", { amount: formatAmount(takeBackFeeMsat, baseAsset) })}
               </span>
             )}
           </div>
@@ -271,13 +295,11 @@ export function PositionRow({
                 onClaim(position.id);
               }}
               aria-label={
-                marketLoading
-                  ? undefined
-                  : t("portfolio.claimAria", { title: position.marketTitle })
+                marketLoading ? undefined : t(claimAriaKey, { title: position.marketTitle, badge })
               }
               className="shrink-0 px-3 py-1.5 text-xs font-medium rounded-lg bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 hover:bg-amber-200 dark:hover:bg-amber-800/40 transition-colors"
             >
-              {t("common.claim")}
+              {t(takeBackFeeMsat === undefined ? "common.claim" : "portfolio.takeBack")}
             </button>
           )}
           {action === "remove" ? (

@@ -32,6 +32,7 @@ import {
 import {
   decodeDurableCustodyProofOperationInput,
   durableCustodyProofOperationStage,
+  isOutputOnlyWalletOperation,
   type DurableCustodyProofOperationInput,
 } from './durableCustodyProofOperation.ts'
 import { amountToNumber, computeInputFeeSubunitsForProofs, sumProofs } from './proofSelection.ts'
@@ -624,7 +625,7 @@ function factsForAuthority(
     },
     horizon: { notBeforeMs: null, notAfterMs: null, safetyMarginMs: 0 },
     hasOutputs: outputIds.size > 0,
-    inputKeysetRequirement: operation.kind === 'wallet-mint' ? 'none' : 'required',
+    inputKeysetRequirement: isOutputOnlyWalletOperation(operation.kind) ? 'none' : 'required',
     keysets: authority.keysets.map((keyset) => {
       requireSupportedCashuKeysetId(keyset.id)
       return {
@@ -862,7 +863,7 @@ function assertExactGroups(
 function assertSupportedOperation(operation: DurableCustodyProofOperationInput): void {
   if (
     (operation.kind !== 'wallet-send' &&
-      operation.kind !== 'wallet-mint' &&
+      !isOutputOnlyWalletOperation(operation.kind) &&
       operation.kind !== 'wallet-melt' &&
       operation.kind !== 'wallet-receive' &&
       operation.kind !== 'conditional-keyset-swap' &&
@@ -874,7 +875,7 @@ function assertSupportedOperation(operation: DurableCustodyProofOperationInput):
       operation.kind !== 'proof-consolidation' &&
       operation.kind !== 'ctf-redeem' &&
       operation.kind !== 'ctf-range-refund') ||
-    (operation.kind === 'wallet-mint'
+    (isOutputOnlyWalletOperation(operation.kind)
       ? operation.inputs.length !== 0
       : operation.inputs.length === 0) ||
     (operation.kind !== 'wallet-melt' &&

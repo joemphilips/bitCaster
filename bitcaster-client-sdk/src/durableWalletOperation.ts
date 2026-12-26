@@ -2,6 +2,7 @@
 // wallet-scope and fail-closed authority corrections from f1cb65b/b683120.
 import {
   Amount,
+  StaleKeysetError,
   hashToCurve,
   type Wallet,
   type OutputDataLike,
@@ -22,6 +23,8 @@ import {
   DURABLE_CUSTODY_ARTIFACT_BYTES_MAX,
   deriveDurableCustodyArtifactFingerprint,
   decodeCanonicalMintOrigin,
+  decodeDurableCustodyWalletId,
+  type WalletId,
   encodeBoundedDurableArtifact,
 } from './durableCustody.ts'
 import {
@@ -30,6 +33,10 @@ import {
   type DurableCustodyProofOperationInput,
 } from './durableCustodyProofOperation.ts'
 import { assertCanonicalNut02V2KeysetId } from './durableSeedDerivedPolicy.ts'
+import {
+  decodeDurableSeedDerivedOutputPlan,
+  type DurableSeedDerivedOutputPlan,
+} from './durableSeedDerivedOutputs.ts'
 import { classifyExactInputStates } from './exactInputStates.ts'
 import {
   addDurableWalletProofTransitionMetadata,
@@ -42,6 +49,7 @@ export const DURABLE_WALLET_OPERATION_METADATA_KEY = 'durableWalletOperation'
 const DURABLE_WALLET_RECEIVE_PROOF_LIMIT_MAX = DURABLE_CUSTODY_RESULT_PROOF_LIMIT_MAX
 
 export type DurableWalletOperationKind =
+  | 'funder-share'
   | 'wallet-mint'
   | 'wallet-receive'
   | 'wallet-send'
@@ -96,6 +104,17 @@ export type DurableWalletMintOperation = DurableWalletCommon & {
     keysetId: string
   }
 }
+export type DurableFunderShareOperation = DurableWalletCommon & {
+  kind: 'funder-share'
+  unit: 'msat'
+  preview: {
+    walletId: WalletId
+    accountSubject: string
+    conditionId: string
+    amountMsat: number
+    plan: DurableSeedDerivedOutputPlan
+  }
+}
 export type DurableWalletReceiveOperation = DurableWalletCommon & {
   kind: 'wallet-receive'
   asset: 'regular' | 'conditional'
@@ -125,6 +144,7 @@ export type DurableWalletMeltOperation = DurableWalletCommon & {
   }
 }
 export type DurableWalletOperation =
+  | DurableFunderShareOperation
   | DurableWalletMintOperation
   | DurableWalletReceiveOperation
   | DurableWalletSendOperation
@@ -304,6 +324,8 @@ export function decodeDurableWalletOperation(value: unknown): DurableWalletOpera
         requireConditionalReceiveOperation(operation)
       }
       break
+    case 'funder-share':
+      return decodeFunderShareOperation(operation, operation.preview)
     case 'wallet-mint':
       decodeMintPreview(operation.preview)
       break
@@ -314,6 +336,71 @@ export function decodeDurableWalletOperation(value: unknown): DurableWalletOpera
       throw new Error('durable wallet operation kind is invalid')
   }
   return structuredClone(operation) as unknown as DurableWalletOperation
+}
+
+function funderShareOperationId(mintUrl: unknown, preview: unknown): string {
+  return 'funder-share:' + deriveDurableCustodyArtifactFingerprint({ mintUrl, preview })
+}
+
+export function serializeDurableFunderShareOperation(
+  mintUrl: string,
+  preview: DurableFunderShareOperation['preview'],
+): DurableFunderShareOperation {
+  const operation = decodeDurableWalletOperation({
+    schemaVersion: DURABLE_WALLET_OPERATION_SCHEMA_VERSION,
+    kind: 'funder-share',
+    unit: 'msat',
+    mintUrl,
+    preview,
+    operationId: funderShareOperationId(mintUrl, preview),
+  })
+  if (operation.kind !== 'funder-share') throw new Error('Expected a funder share')
+  return operation
+}
+
+function decodeFunderShareOperation(
+  operation: Record<string, unknown>,
+  preview: Record<string, unknown>,
+): DurableFunderShareOperation {
+  exactKeys(preview, ['walletId', 'accountSubject', 'conditionId', 'amountMsat', 'plan'])
+  decodeDurableCustodyWalletId(preview.walletId)
+  const { accountSubject, conditionId, amountMsat } = preview
+  const plan = decodeDurableSeedDerivedOutputPlan(preview.plan)
+  const points = new Set<string>()
+  const secrets = new Set<string>()
+  let total = 0
+  for (const {
+    blindedMessage: { amount, id, B_ },
+    secret,
+    ephemeralE,
+  } of plan.outputs) {
+    if (
+      id !== plan.keysetId ||
+      !/^0[23][0-9a-f]{64}$/.test(B_) ||
+      !/^[1-9][0-9]*$/.test(amount) ||
+      ephemeralE !== undefined ||
+      // OutputData.serialize hex-encodes the UTF-8 bytes of the seed-derived hex secret.
+      !/^(?:3[0-9]|6[1-6]){64}$/.test(secret) ||
+      points.has(B_) ||
+      secrets.has(secret)
+    )
+      throw new Error('Invalid funder share output')
+    points.add(B_)
+    secrets.add(secret)
+    total += Number(amount)
+  }
+  if (
+    operation.unit !== 'msat' ||
+    typeof accountSubject !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(accountSubject) ||
+    typeof conditionId !== 'string' ||
+    !/^[0-9a-f]{1,128}$/.test(conditionId) ||
+    !Number.isSafeInteger(amountMsat) ||
+    amountMsat !== total ||
+    operation.operationId !== funderShareOperationId(operation.mintUrl, preview)
+  )
+    throw new Error('Invalid durable funder share operation')
+  return structuredClone(operation) as unknown as DurableFunderShareOperation
 }
 
 export function toDurableCustodyProofOperationInput(
@@ -370,8 +457,15 @@ export function toDurableCustodyProofOperationInput(
         metadata: addDurableWalletProofTransitionMetadata(metadataBase, policy),
       }
     }
+    case 'funder-share':
     case 'wallet-mint': {
-      const outputs = { receive: operation.preview.outputData.map(toCustodyOutput) }
+      const receive =
+        operation.kind === 'funder-share'
+          ? operation.preview.plan.outputs.map((o) =>
+              toCustodyOutput(serializeOutput(OutputData.deserialize(o))),
+            )
+          : operation.preview.outputData.map(toCustodyOutput)
+      const outputs = { receive }
       const policy = createDurableWalletProofTransition({
         inputSource: 'external',
         plannedOutputLabels: ['receive'],
@@ -682,7 +776,7 @@ export async function restoreSignedMintOutputs(
   if (!Array.isArray(answers) || !Array.isArray(signatures)) throw new Error('Bad restore')
   if (answers.length !== signatures.length) throw new Error('Invalid restore response')
   if (!answers.length) return []
-  await wallet.keyChain.ensureKeysetKeys(id)
+  await wallet.ensureOperableKeysets([id])
   const keyset = wallet.getKeyset(id)
   if (keyset.unit !== unit || !keyset.verify()) throw new Error('Invalid restore keyset')
   const proofs = new Map<string, Proof>()
@@ -728,7 +822,11 @@ export async function runDurableWalletMintOperation(
     )
     return persistExactMintResult(input.store, snapshot.operation, proofs)
   } catch (error) {
-    if (input.mode !== 'recover' || !isDurableWalletMintDuplicateOutputsError(error)) throw error
+    if (
+      input.mode !== 'recover' ||
+      !(error instanceof StaleKeysetError || isDurableWalletMintDuplicateOutputsError(error))
+    )
+      throw error
     const quote = await readExactIssuedMintQuote(input.wallet, snapshot.operation)
     if (quote === null) return { state: 'nonterminal', proofs: [] }
     const proofs = await input.restoreExactOutputs({

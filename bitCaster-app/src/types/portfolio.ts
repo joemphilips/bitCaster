@@ -152,6 +152,30 @@ export interface Position {
   mintUrl: string;
 }
 
+/**
+ * A part of the bot fees of a market that the account funded. The Positions tab
+ * shows it, but no token backs it, so it is not a `Position` and is in no total.
+ */
+export interface FunderShare {
+  id: string;
+  conditionId: string;
+  marketTitle: string;
+  /** True until the market catalogue read for this row completes. */
+  marketLoading: boolean;
+  marketImageUrl: string;
+  amountMsat: number;
+  /** `active`: the share can still grow. `closed`: the user can cash it out. */
+  status: PositionStatus;
+  /** This wallet started a cash-out and has no result yet. */
+  cashOutPending: boolean;
+}
+
+/** A market payment that the engine refused. The amount is what comes back after the mint fee. */
+export type RefusedFunding = Omit<FunderShare, "status" | "cashOutPending"> & {
+  transferId: string;
+  mintFeeMsat: number;
+};
+
 // =============================================================================
 // Fund Types (base ecash assets)
 // =============================================================================
@@ -216,15 +240,11 @@ export type CreatedMarket = CreatedMarketDisplay &
         oracleOwnerKind?: "created";
         createdDate: string;
         volume: number;
-        creatorFeesEarned: number;
-        creatorFeePercent: number;
       }
     | {
         oracleOwnerKind: "imported";
         createdDate: null;
         volume: null;
-        creatorFeesEarned: null;
-        creatorFeePercent: null;
       }
   );
 
@@ -235,7 +255,9 @@ export type CreatedMarket = CreatedMarketDisplay &
 /** Completed claim feedback. This snapshot is not custody or an actionable holding. */
 export interface ClaimCelebration {
   id: string;
-  position: Position;
+  position: Pick<Position, "id" | "marketTitle" | "baseAsset">;
+  /** The user's own ecash came back. Nothing was earned. */
+  isOwnFunding?: boolean;
   creditedAmountSubunits: number;
   expiresAtMs: number;
 }
@@ -265,6 +287,12 @@ export interface PortfolioProps {
 
   /** User's positions in markets */
   positions: Position[];
+
+  /** The shares of bot fees that the user earns as a funder */
+  funderShares?: readonly FunderShare[];
+
+  /** The refused market payments that the user can take back */
+  refusedFundings?: readonly RefusedFunding[];
 
   /** Activity feed (deposits, withdrawals, trades, payouts, fees) */
   activity: ActivityDisplayItem[];
@@ -314,11 +342,14 @@ export interface PortfolioProps {
   /** Called when user switches positions sub-tab */
   onPositionsTabChange?: (tab: "active" | "closed") => void;
 
-  /** Called when user clicks to claim creator fees from a resolved market */
-  onClaimCreatorFees?: (marketId: string) => void;
-
   /** Called when user claims payout from a winning position */
   onClaimPayout?: (positionId: string) => void;
+
+  /** Called when user cashes out a funder share */
+  onCashOutFunderShare?: (shareId: string) => void;
+
+  /** Called when user takes the ecash of a refused market payment back */
+  onTakeBackFunding?: (fundingId: string) => void;
 
   /** Called when user removes a losing closed CTF position from local wallet state */
   onDiscardLostPosition?: (positionId: string) => void;

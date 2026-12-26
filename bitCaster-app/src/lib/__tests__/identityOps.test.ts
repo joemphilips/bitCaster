@@ -686,7 +686,11 @@ describe("identity lifecycle with real NDK and settings", () => {
     markers
       .getState()
       .record(activeBrowserWalletScopeId()!, new Set(["condition"]), ["condition"], 1);
+    localStorage.setItem("bitcaster-onchain-deposit-waits", '{"quote":1}');
+    localStorage.setItem("bitcaster-onchain-deposit-notices", '["payment"]');
     expect(await remove(warning!)).toBeNull();
+    expect(localStorage.getItem("bitcaster-onchain-deposit-waits")).toBeNull();
+    expect(localStorage.getItem("bitcaster-onchain-deposit-notices")).toBeNull();
     expect(localStorage.getItem("bitcaster-held-position-close-markers")).toBeNull();
     expect(markers.getState().markers).toEqual({});
     // An idle tab still has its old markers and orders when it loads the removal.

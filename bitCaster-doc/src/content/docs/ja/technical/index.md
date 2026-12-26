@@ -715,8 +715,6 @@ bitcaster-cli market fund begin <condition-id> --amount-msat 8000 --max-wallet-d
 `grossFundingMsat` は、受取側の受取手数料を差し引く前の送金額です。
 `totalWalletDebitMsat` は、ウォレットの準備手数料を含む支払総額です。
 `netFundingMsat` は、送金額から受取手数料の見積額を差し引いた資金提供額です。
-送金額が上限を超えると、`market fund begin` は `market-funding-refused` を返します。
-`result` には `conditionId`、`requestedAmountMsat`、`botFundingCapMsat` が含まれます。
 見積もりを確認してから、支払総額の上限を指定してください。
 ウォレットは、新しい支払いを準備する前にこの上限を再確認します。
 `begin` は、実行するたびに新しい支払いを要求します。
@@ -724,6 +722,10 @@ bitcaster-cli market fund begin <condition-id> --amount-msat 8000 --max-wallet-d
 
 `ok` だけでなく、`result.delivery.state` を確認してください。
 `pending` と `received` は資金提供の計上完了を示しません。`credited` が完了を示します。
+`rejected` の場合は、拒否された支払いの送金 ID で `wallet reclaim <transfer-id>` を実行します。
+`reclaim-quote` にはミントの手数料を差し引いた回収額が表示されます。
+その手数料を承認するには、同じコマンドに `--fee-msat <fee>` を付けて再実行します。
+
 結果が保留中または不確定の場合は、同じ送金を再開します。
 
 ```bash
@@ -736,6 +738,28 @@ bitcaster-cli market fund resume <condition-id> <transfer-id>
 `market funding-head <condition-id>` は、現在のローカル送金を `result.head` に返します。
 そのマーケットへの資金提供記録がウォレットにない場合、値は `null` です。
 このローカル記録は、公開されている資金提供総額ではありません。
+
+### Botの手数料の分配を換金する
+
+資金を提供した各マーケットの[Botの手数料の分配](/ja/technical/reference/market-funding/#botの手数料の分配)を一覧表示し、換金します。
+
+```bash
+bitcaster-cli market funder-share list
+bitcaster-cli market funder-share cash-out <condition-id>
+```
+
+`result.shares` には、マーケットごとの `state` と `amountMsat` が含まれます。
+換金できるのは `payable` のものだけです。
+`result.unfinished` には、このウォレットが開始し、まだ完了していない支払いが含まれます。
+エンジンが応答しない場合、`ok` は `false` ですが、`result.unfinished` は確認できます。
+
+`ok` だけでなく、換金の `result.state` を確認してください。
+
+- `paid`: ウォレットがecashを受け取りました。
+- `pending`: 結果が確定していません。同じコマンドをもう一度実行すると、同じ支払いを続けます。
+  エラーの後も同じです。
+- `not-payable`: 換金できる状態ではありません。進行中の支払いはありません。
+- `paid-elsewhere`: エンジンは、このアカウントの別のウォレットに支払いました。
 
 ### 注文の結果を待つ
 

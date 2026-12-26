@@ -46,14 +46,11 @@ The planned price unit is 0.0001% of the share face. This does not mean that
 trading at every such price will be available. Numeric trading is not supported
 in the current release.
 
-## Creating a Numeric Market Later
+## Who Creates Numeric Markets
 
-When numeric markets become available in a later release:
-
-1. Choose the outcome range (e.g., BTC price $0–$100,000)
-2. Register the market without an opening probability or pre-create funding
-3. Fund the market maker through the separate post-creation flow
-4. Traders can buy HI or LO tokens based on their price prediction
+Users cannot create numeric markets, and this is not planned for a later
+release. When numeric markets become available, bitCaster creates them. Traders
+then buy HI or LO tokens based on their price prediction.
 
 ## Why Not Fiat Numeric Markets?
 

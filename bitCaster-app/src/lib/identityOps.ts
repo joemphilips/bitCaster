@@ -91,6 +91,7 @@ import {
 import { createAuthenticatedBrowserEngineClient } from "./markets";
 import { revokePushRegistration } from "./pushRegistration";
 import { announceAccountRemoval, onAccountRemoval } from "./accountRemovalBroadcast";
+import { clearDepositMarks } from "./onchainDepositMarks";
 
 export { resolveNsecIdentity };
 
@@ -270,6 +271,7 @@ async function finishRemoval(marker: AccountRemovalMarker, scope: string | null)
   dropPasskeyBackup();
   useWalletStore.setState({ ...useWalletStore.getInitialState(), removed: true });
   localStorage.removeItem("bitcaster-order-failures");
+  clearDepositMarks();
   announceAccountRemoval(marker);
   localStorage.removeItem(ACCOUNT_REMOVAL_KEY);
 }

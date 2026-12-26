@@ -18,7 +18,9 @@ const MAX_NOTIFICATIONS = 100;
  * a notification.
  *
  * `deposit_received` reports each increase in the cumulative issued amount
- * of one on-chain deposit quote. It belongs to the wallet.
+ * of one on-chain deposit quote. It belongs to the wallet, as `deposit_detected`
+ * and `deposit_below_minimum` do: the first sight of one on-chain payment that
+ * waits for its credit, or that is too small to get one.
  * `market_closed` is not an order status. It is a market-lifecycle event the
  * client detects for the user's bookmarked ("liked") markets (P22 Link G).
  * `position_won` and `position_lost` report the verified result of a market in
@@ -36,6 +38,8 @@ export type NotificationKind =
   | "rejected_capacity"
   | "Failed"
   | "market_closed"
+  | "deposit_detected"
+  | "deposit_below_minimum"
   | "deposit_received"
   | "position_won"
   | "position_lost"
@@ -59,6 +63,8 @@ export function isAccountNotification(kind: NotificationKind): boolean {
     case "evicted_capacity":
     case "rejected_capacity":
     case "Failed":
+    case "deposit_detected":
+    case "deposit_below_minimum":
     case "deposit_received":
     case "position_won":
     case "position_lost":
@@ -76,6 +82,8 @@ export interface Notification {
    *
    *   filled / cancelled / failed → `{orderId}-{status}` (terminal, one per order)
    *   deposit_received → `deposit:{quoteRecordId}:{amountIssued}`
+   *   deposit_detected / deposit_below_minimum →
+   *     `deposit-detected:{quoteRecordId}:{outpoint}` (one per payment)
    *   market_closed      → `{conditionId}-market_closed` (one per liked market)
    *   market_resolved / market_created → the engine notice identity
    *     `{conditionId}-resolved` or `{conditionId}-created`

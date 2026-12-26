@@ -11,7 +11,6 @@ import {
 interface MyMarketsProps {
   markets: CreatedMarket[];
   onViewMarket?: (marketId: string) => void;
-  onClaimCreatorFees?: (marketId: string) => void;
   onPublishOracleAttestation?: (marketId: string) => void;
   publishingOracleAttestationMarketId?: string | null;
   onOraclePublication?: CreatorOraclePublication;
@@ -20,7 +19,6 @@ interface MyMarketsProps {
 export function MyMarkets({
   markets,
   onViewMarket,
-  onClaimCreatorFees,
   onPublishOracleAttestation,
   publishingOracleAttestationMarketId = null,
   onOraclePublication,
@@ -60,7 +58,6 @@ export function MyMarkets({
                 key={market.id}
                 market={market}
                 onView={onViewMarket}
-                onClaimFees={onClaimCreatorFees}
                 onPublishOracleAttestation={onPublishOracleAttestation}
                 isPublishingOracleAttestation={publishingOracleAttestationMarketId === market.id}
                 onOraclePublication={onOraclePublication}

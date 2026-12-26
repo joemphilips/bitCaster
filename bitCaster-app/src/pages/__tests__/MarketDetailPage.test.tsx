@@ -421,6 +421,7 @@ vi.mock("@/lib/browserMarketFundingDelivery", () => ({
   BrowserMarketFundingInsufficientBalanceError: class extends Error {},
   executeBrowserMarketFundingDelivery: mocks.executeMarketFundingDelivery,
   readBrowserMarketFundingHeadId: mocks.readMarketFundingHeadId,
+  readBrowserFundingRefusal: vi.fn().mockResolvedValue(null),
 }));
 
 vi.mock("@bitcaster/client-sdk/engineClient", async () => {

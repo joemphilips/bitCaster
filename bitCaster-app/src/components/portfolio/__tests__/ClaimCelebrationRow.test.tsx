@@ -11,18 +11,8 @@ const celebration: ClaimCelebration = {
   creditedAmountSubunits: 1234,
   position: {
     id: "position",
-    marketId: "market",
     marketTitle: "Will Bitcoin reach the forecast price?",
-    marketImageUrl: "",
-    mintUrl: "https://mint.example",
     baseAsset: "sat",
-    side: "yes",
-    currentValueMsat: 0,
-    status: "closed",
-    isWinner: true,
-    isLoser: false,
-    isPending: false,
-    acquiredDate: "2026-10-08T00:00:00Z",
   },
 };
 

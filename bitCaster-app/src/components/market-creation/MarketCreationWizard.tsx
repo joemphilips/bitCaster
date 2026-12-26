@@ -4,6 +4,8 @@ import { useTranslation } from "react-i18next";
 import { nip19 } from "nostr-tools";
 import type { MarketCreationWizardProps, RetainedCreationOwner } from "@/types/market-creation";
 import { assertNever } from "@/lib/enumDiscipline";
+import { useAccountWithoutNotes } from "@/hooks/useAccountWithoutNotes";
+import { useConnectedSignerPubkey } from "@/hooks/useConnectedSignerPubkey";
 import { useSettingsStore } from "@/stores/settings";
 import { LoginLink } from "@/components/login/LoginLink";
 import { CreationProgress } from "./CreationProgress";
@@ -22,6 +24,10 @@ import { formatMarketSubunits } from "@bitcaster/client-sdk/marketUnits";
 export function MarketCreationWizard(props: MarketCreationWizardProps) {
   const { t } = useTranslation();
   const hasNsecOracleKey = useSettingsStore((s) => s.nostrSignerMode === "nsec" && !!s.nsecSecret);
+  const signerPubkey = useConnectedSignerPubkey();
+  // Read here and not in the review step, so the answer is ready when the user gets there.
+  const accountWithoutNotes = useAccountWithoutNotes(hasNsecOracleKey ? signerPubkey : null);
+  const [linkedPubkey, setLinkedPubkey] = useState<string | null>(null);
   const {
     draft,
     hasSavedDraft,
@@ -48,10 +54,6 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
     onRemoveOutcome,
     onOutcomeLabelChange,
     onOutcomeColorChange,
-    onLoBoundChange,
-    onHiBoundChange,
-    onPrecisionChange,
-    onUnitChange,
     onDescriptionChange,
     onCreateMarket,
     onConfirmRegistrationFee,
@@ -317,18 +319,10 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
           <OutcomesStep
             outcomeType={draft.stepOutcomes.outcomeType}
             outcomes={draft.stepOutcomes.outcomes}
-            loBound={draft.stepOutcomes.loBound}
-            hiBound={draft.stepOutcomes.hiBound}
-            precision={draft.stepOutcomes.precision}
-            unit={draft.stepOutcomes.unit}
             onAddOutcome={onAddOutcome}
             onRemoveOutcome={onRemoveOutcome}
             onOutcomeLabelChange={onOutcomeLabelChange}
             onOutcomeColorChange={onOutcomeColorChange}
-            onLoBoundChange={onLoBoundChange}
-            onHiBoundChange={onHiBoundChange}
-            onPrecisionChange={onPrecisionChange}
-            onUnitChange={onUnitChange}
             onNext={onNext}
           />
         )}
@@ -340,6 +334,10 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
             outcomes={draft.stepOutcomes}
             isSubmitting={isSubmitting || !!thumbnailPending}
             submitError={thumbnailError ?? submitError}
+            accountWithoutNotes={
+              accountWithoutNotes && signerPubkey !== linkedPubkey ? signerPubkey : null
+            }
+            onAccountLinked={() => setLinkedPubkey(signerPubkey)}
             onDescriptionChange={onDescriptionChange}
             onCreateMarket={onCreateMarket}
           />
@@ -364,7 +362,7 @@ function NostrKeyRequired() {
       <div className="mb-6 inline-flex h-12 w-12 items-center justify-center rounded-full bg-blue-500/10 text-blue-400">
         <KeyRound className="h-5 w-5" strokeWidth={1.75} />
       </div>
-      <h2 className="text-xl sm:text-2xl font-bold text-white mb-6">
+      <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-6">
         {t("marketCreation.mustRegisterNostrKey")}
       </h2>
 

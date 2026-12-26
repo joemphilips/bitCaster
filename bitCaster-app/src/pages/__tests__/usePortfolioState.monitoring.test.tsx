@@ -84,7 +84,7 @@ const localReadStart = {
 
 vi.mock("dexie-react-hooks", () => ({
   useLiveQuery: vi.fn((query: () => Promise<unknown>, dependencies: unknown[] = []) => {
-    if (query.name === "readOnchainActivity") return [];
+    if (query.name === "readDerivedActivity") return null;
     mocks.localQueries.push(query);
     mocks.localQueryDependencies.push(dependencies);
     mocks.liveQueryCalls += 1;

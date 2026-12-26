@@ -17,8 +17,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/browserDurableOutgoingCashuTransfer", () => ({
-  classifyBrowserDurableOutgoingBearerTransfer: (...args: unknown[]) =>
-    mocks.classifyBearer(...args),
+  classifyBrowserDurableOutgoingBearerTransfer: async (...args: unknown[]) => ({
+    transfer: await mocks.classifyBearer(...args),
+  }),
   executeBrowserDurableOutgoingCashuTransfer: (...args: unknown[]) =>
     mocks.executeOutgoing(...args),
   readBrowserDurableOutgoingCashuTransfer: (...args: unknown[]) => mocks.readOutgoing(...args),
@@ -422,6 +423,9 @@ describe("registerConditionWithFee", () => {
     const { MintError } = await import("@/lib/markets");
     mocks.registerCondition.mockRejectedValue(new MintError(13044, "Token already spent"));
     mocks.classifyBearer.mockResolvedValue(transfer({ deliveryState: "delivery-pending" }));
+    // This state is not a text. The classification must see it as the mint sent it.
+    const states = [{ Y: "y-registration-fee", state: ["SPENT"] }];
+    mocks.wallet!.checkProofsStates.mockResolvedValue(states as never);
 
     await expect(
       registerConditionWithFee({
@@ -431,7 +435,7 @@ describe("registerConditionWithFee", () => {
       }),
     ).rejects.toThrow("Registration fee was missing or insufficient.");
 
-    expect(mocks.classifyBearer).toHaveBeenCalledOnce();
+    expect(mocks.classifyBearer.mock.calls).toEqual([[expect.objectContaining({ states })]]);
     expect(mocks.registerCondition).toHaveBeenCalledOnce();
   });
 

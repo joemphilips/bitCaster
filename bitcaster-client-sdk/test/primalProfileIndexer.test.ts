@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { finalizeEvent, getPublicKey } from 'nostr-tools/pure'
 import {
   MAX_PRIMAL_INDEXER_FRAME_BYTES,
   MAX_PRIMAL_INDEXER_FRAMES,
@@ -7,6 +8,7 @@ import {
   PRIMAL_PROFILE_INDEXER_TIMEOUT_MS,
   decodePrimalUserStats,
   readPrimalProfileStats,
+  readPrimalRecentNotes,
   type PrimalProfileIndexerOptions,
   type PrimalSocket,
 } from '../src/primalProfileIndexer.ts'
@@ -113,6 +115,7 @@ test('reads follower, follow and note counts and the first activity time from us
     followersCount: 275_547,
     followsCount: 695,
     noteCount: 5_692,
+    replyCount: 8_016,
     firstActivityAt: 1_670_984_277,
   })
   assert.equal(socket.closed, true)
@@ -127,6 +130,7 @@ test('decoder keeps only non-negative safe integers and a plausible first activi
         followers_count: -1,
         follows_count: 1.5,
         note_count: '12',
+        reply_count: -1,
         time_joined: 1_000,
       }),
       pubkey,
@@ -140,12 +144,19 @@ test('decoder keeps only non-negative safe integers and a plausible first activi
         followers_count: 3,
         follows_count: null,
         note_count: 2 ** 60,
+        reply_count: null,
         time_joined: now + 7_200,
       }),
       pubkey,
       now,
     ),
-    { followersCount: 3, followsCount: null, noteCount: null, firstActivityAt: null },
+    {
+      followersCount: 3,
+      followsCount: null,
+      noteCount: null,
+      replyCount: null,
+      firstActivityAt: null,
+    },
   )
   for (const content of [
     statsContent({ pubkey: 'b'.repeat(64) }),
@@ -232,4 +243,45 @@ test('a socket constructor failure returns null', async () => {
     },
   })
   assert.equal(await readPrimalProfileStats(pubkey, options), null)
+})
+
+test('reads the own notes of a key and keeps only signed notes of that key', async () => {
+  const key = new Uint8Array(32).fill(7)
+  const author = getPublicKey(key)
+  const sign = (content: string, created_at: number, kind = 1, secret = key) =>
+    finalizeEvent({ kind, created_at, tags: [], content }, secret)
+  const { sockets, options } = harness()
+  const read = readPrimalRecentNotes(author, options)
+  const socket = sockets[0]!
+  socket.open()
+  const [, subscription, filter] = JSON.parse(socket.sent[0]!) as [string, string, unknown]
+  assert.deepEqual(filter, { cache: ['feed', { pubkey: author, notes: 'authored', limit: 10 }] })
+  const older = sign('older', now - 20)
+  const newer = sign('newer', now - 10)
+  for (const event of [
+    older,
+    newer,
+    older,
+    { ...sign('changed', now - 5), content: 'forged' },
+    sign('someone else', now - 4, 1, new Uint8Array(32).fill(8)),
+    sign('a repost', now - 3, 6),
+    sign('from the future', now + 7_200),
+    { kind: 10_000_100, content: '{}' },
+    null,
+  ])
+    socket.receive(['EVENT', subscription, event])
+  socket.receive(['EOSE', subscription])
+  assert.deepEqual(await read, [
+    { id: newer.id, createdAt: now - 10, content: 'newer' },
+    { id: older.id, createdAt: now - 20, content: 'older' },
+  ])
+  assert.equal(socket.closed, true)
+})
+
+test('an incomplete notes answer returns null', async () => {
+  const { sockets, options } = harness()
+  const read = readPrimalRecentNotes(pubkey, options)
+  sockets[0]!.open()
+  sockets[0]!.receive(['CLOSED', sockets[0]!.subscription(), 'busy'])
+  assert.equal(await read, null)
 })

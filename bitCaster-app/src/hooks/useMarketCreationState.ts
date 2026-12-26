@@ -69,15 +69,7 @@ import {
   nextCategoricalOutcomeColor,
 } from "@/components/shared/OutcomeLabel";
 
-/**
- * Default creator fee applied to every market created via the wizard. The
- * matching engine does not track or accrue creator fees yet, so the value
- * is stamped onto the local creator-markets store and rendered as
- * informational metadata only. P7 §`/creator` flagged "0.02% fee" displayed
- * on every market as misleading — the engine accrues nothing. The constant
- * is kept (rather than removed) so a future engine-side fee model is a
- * one-line change here. CreatedMarketRow hides the row when the value is 0.
- */
+/** Creators have no fee. The number stays in the record because older app versions need it. */
 const DEFAULT_CREATOR_FEE_PERCENT = 0;
 export const MAX_MARKET_OUTCOMES = MAX_MARKET_CREATION_OUTCOMES;
 
@@ -522,19 +514,11 @@ export function useMarketCreationState() {
           baseAsset: DEFAULT_MARKET_BASE_ASSET,
         };
       } else if (next === 3 && !updated.stepOutcomes) {
-        if (outcomeType === "numeric") {
-          updated.stepOutcomes = {
-            outcomeType,
-            outcomes: null,
-            baseAsset: DEFAULT_MARKET_BASE_ASSET,
-          };
-        } else {
-          updated.stepOutcomes = {
-            outcomeType,
-            outcomes: outcomeType === "yesno" ? defaultYesNoOutcomes() : [],
-            baseAsset: DEFAULT_MARKET_BASE_ASSET,
-          };
-        }
+        updated.stepOutcomes = {
+          outcomeType,
+          outcomes: [],
+          baseAsset: DEFAULT_MARKET_BASE_ASSET,
+        };
       }
       if (next >= 3 && !updated.stepReviewAndCreate) {
         updated.stepReviewAndCreate = { description: "" };
@@ -771,38 +755,6 @@ export function useMarketCreationState() {
     },
     [setDraft],
   );
-
-  const onLoBoundChange = useCallback((value: number) => {
-    setDraft((prev) => ({
-      ...prev,
-      stepOutcomes: prev.stepOutcomes ? { ...prev.stepOutcomes, loBound: value } : null,
-      lastModified: new Date().toISOString(),
-    }));
-  }, []);
-
-  const onHiBoundChange = useCallback((value: number) => {
-    setDraft((prev) => ({
-      ...prev,
-      stepOutcomes: prev.stepOutcomes ? { ...prev.stepOutcomes, hiBound: value } : null,
-      lastModified: new Date().toISOString(),
-    }));
-  }, []);
-
-  const onPrecisionChange = useCallback((value: number) => {
-    setDraft((prev) => ({
-      ...prev,
-      stepOutcomes: prev.stepOutcomes ? { ...prev.stepOutcomes, precision: value } : null,
-      lastModified: new Date().toISOString(),
-    }));
-  }, []);
-
-  const onUnitChange = useCallback((value: string) => {
-    setDraft((prev) => ({
-      ...prev,
-      stepOutcomes: prev.stepOutcomes ? { ...prev.stepOutcomes, unit: value } : null,
-      lastModified: new Date().toISOString(),
-    }));
-  }, []);
 
   // --- Review & Create (Step 4) ---
   const onDescriptionChange = useCallback(
@@ -1176,10 +1128,6 @@ export function useMarketCreationState() {
     onRemoveOutcome,
     onOutcomeLabelChange,
     onOutcomeColorChange,
-    onLoBoundChange,
-    onHiBoundChange,
-    onPrecisionChange,
-    onUnitChange,
     onDescriptionChange,
     onCreateMarket,
     onConfirmRegistrationFee,

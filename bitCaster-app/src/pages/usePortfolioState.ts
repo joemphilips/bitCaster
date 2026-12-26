@@ -14,6 +14,7 @@ import { useWalletStore } from "@/stores/wallet";
 import { useSettingsStore } from "@/stores/settings";
 import { useActivityLogStore } from "@/stores/activity-log";
 import { readOnchainDeposits } from "@/lib/browserOnchainDeposit";
+import { readFunderSharePayouts } from "@/lib/browserFunderShare";
 import { readOnchainWithdrawals } from "@/lib/browserDurableWalletMelt";
 import { safeHostname } from "@/lib/url";
 import { canonicalizeOutcomeSet } from "@bitcaster/client-sdk/outcomeSets";
@@ -644,6 +645,7 @@ export function usePortfolioState(): PortfolioState & {
   // positions; base proofs are spendable ecash funds.
   const storeMints = useWalletStore((s) => s.mints);
   const walletMnemonic = useWalletStore((s) => s.mnemonic);
+  const walletAccount = useWalletStore((s) => s.pairedPubkey);
   const walletState: WalletState = walletMnemonic ? "ready" : "none";
   const walletId = useMemo(() => browserWalletIdFromMnemonic(walletMnemonic), [walletMnemonic]);
   const walletScopeId = useMemo(
@@ -659,28 +661,30 @@ export function usePortfolioState(): PortfolioState & {
       ? `${walletId}:${signerRevision}:${nostrProfile?.pubkey ?? ""}`
       : null;
   // Derive local rows on every journal change, including recovery. Never sync them to relays.
-  const onchain = useLiveQuery(
-    async function readOnchainActivity() {
+  const derivedActivity = useLiveQuery(
+    async function readDerivedActivity() {
       const scopeId = recoveryRead.tag?.activation.scopeId;
-      if (!walletId || !scopeId || activeBrowserWalletScopeId() !== scopeId) return [];
-      const [deposits, withdrawals] = await Promise.all([
+      if (!walletId || !scopeId || activeBrowserWalletScopeId() !== scopeId) return null;
+      const items = await Promise.all([
         readOnchainDeposits(db, walletId).catch(() => []),
         readOnchainWithdrawals(db, scopeId).catch(() => []),
+        readFunderSharePayouts(walletId).catch(() => []),
       ]);
-      return [...deposits, ...withdrawals];
+      return { account: walletAccount, items: items.flat() };
     },
-    [walletId, recoveryRead.tag],
+    [walletId, walletAccount, recoveryRead.tag],
   );
   const activity = useMemo(() => {
     if (!walletId) return [];
-    const items = [...activityItems, ...(onchain ?? [])].filter(
-      (item) => item.walletId === walletId,
-    );
+    // The query keeps its last result until the read of another account ends.
+    const derived =
+      derivedActivity && derivedActivity.account === walletAccount ? derivedActivity.items : [];
+    const items = [...activityItems, ...derived].filter((item) => item.walletId === walletId);
     // Undated withdrawals stay visible at the top while pending.
     const pending = (item: ActivityDisplayItem) =>
       Number(!item.date && isPendingActivity(item.status));
     return items.sort((a, b) => pending(b) - pending(a) || b.date.localeCompare(a.date));
-  }, [activityItems, onchain, walletId]);
+  }, [activityItems, derivedActivity, walletAccount, walletId]);
   // The portfolio read is a signed engine read. Without a connected signer,
   // the page sends no read and shows only the wallet data in this browser.
   const signerConnected = connectionStatus === "connected";

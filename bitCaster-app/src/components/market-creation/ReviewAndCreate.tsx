@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import type { WizardStepBasicInfo, WizardStepOutcomes } from "@/types/market-creation";
 import { categoricalOutcomeColors, normalizeOutcomeColor } from "@/components/shared/OutcomeLabel";
 import { useId, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   inspectNewMarketCreationText,
   MAX_MARKET_DESCRIPTION_CHARACTERS,
@@ -14,6 +15,7 @@ import { marketCreationTextError, marketCreationTagsError } from "@/lib/marketCr
 import { marketCreationTextCount } from "./marketCreationTextCount";
 
 import { MarketMarkdown } from "@/components/shared/MarketMarkdown";
+import { LinkAccountDialog } from "@/components/shared/LinkAccountDialog";
 import { LoginLink } from "@/components/login/LoginLink";
 import { NO_NOSTR_SIGNER_ERROR } from "@/lib/nostrSignerError";
 
@@ -26,6 +28,9 @@ interface ReviewAndCreateProps {
   outcomes: WizardStepOutcomes | null;
   isSubmitting: boolean;
   submitError: string | null;
+  /** The creator is the oracle: the public key when it has no note and no linked account. */
+  accountWithoutNotes?: string | null;
+  onAccountLinked?: () => void;
   onDescriptionChange?: (description: string) => void;
   onCreateMarket?: () => void;
 }
@@ -36,6 +41,8 @@ export function ReviewAndCreate({
   outcomes,
   isSubmitting,
   submitError,
+  accountWithoutNotes = null,
+  onAccountLinked,
   onDescriptionChange,
   onCreateMarket,
 }: ReviewAndCreateProps) {
@@ -47,6 +54,8 @@ export function ReviewAndCreate({
   const descriptionCountId = useId();
   const descriptionErrorId = useId();
   const metadataErrorId = useId();
+  const withoutNotesId = useId();
+  const createId = useId();
   const [descriptionBlurred, setDescriptionBlurred] = useState(false);
   const text = inspectNewMarketCreationText({
     title: basicInfo?.title ?? "",
@@ -69,14 +78,17 @@ export function ReviewAndCreate({
 
   return (
     <div className="w-full max-w-xl">
-      <h2 className="text-xl sm:text-2xl font-bold text-white mb-8">
+      <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-8">
         {t("marketCreation.reviewAndCreate")}
       </h2>
 
       {/* Description */}
       <div className="mb-8">
         <div className="mb-2 flex items-end justify-between gap-3">
-          <label htmlFor={descriptionId} className="block text-sm font-medium text-slate-300">
+          <label
+            htmlFor={descriptionId}
+            className="block text-sm font-medium text-slate-700 dark:text-slate-300"
+          >
             {t("marketCreation.description")}
           </label>
           <div role="tablist" aria-label={t("marketCreation.description")} className="flex gap-1">
@@ -255,62 +267,43 @@ export function ReviewAndCreate({
               <BarChart3 className="w-4 h-4 text-slate-500 mt-0.5 shrink-0" strokeWidth={1.5} />
               <div>
                 <p className="text-xs text-slate-400">{t("marketCreation.outcomesLabel")}</p>
-                {outcomes.outcomeType === "numeric" ? (
-                  <p className="text-sm text-white">
-                    {outcomes.precision !== undefined
-                      ? t("marketCreation.numericSummaryWithPrecision", {
-                          lo: outcomes.loBound ?? "?",
-                          hi: outcomes.hiBound ?? "?",
-                          unit: outcomes.unit ?? "",
-                          precision: outcomes.precision,
-                        })
-                      : t("marketCreation.numericSummary", {
-                          lo: outcomes.loBound ?? "?",
-                          hi: outcomes.hiBound ?? "?",
-                          unit: outcomes.unit ?? "",
-                        })}
-                  </p>
-                ) : (
-                  <>
-                    <p className="text-sm text-white capitalize">
-                      {outcomes.outcomeType === "yesno"
-                        ? t("marketCreation.yesNoSummaryLabel")
-                        : t("marketCreation.outcomesCountSummary", {
-                            count: outcomes.outcomes?.length ?? 0,
-                          })}
-                    </p>
-                    {outcomes.outcomes && (
-                      <div className="flex flex-wrap gap-1 mt-1">
-                        {outcomes.outcomes.map((o, index) => {
-                          const color = colors
-                            ? normalizeOutcomeColor(colors[index])
-                            : o.color
-                              ? normalizeOutcomeColor(o.color)
-                              : null;
-                          return (
+                <p className="text-sm text-white capitalize">
+                  {outcomes.outcomeType === "yesno"
+                    ? t("marketCreation.yesNoSummaryLabel")
+                    : t("marketCreation.outcomesCountSummary", {
+                        count: outcomes.outcomes?.length ?? 0,
+                      })}
+                </p>
+                {outcomes.outcomes && (
+                  <div className="flex flex-wrap gap-1 mt-1">
+                    {outcomes.outcomes.map((o, index) => {
+                      const color = colors
+                        ? normalizeOutcomeColor(colors[index])
+                        : o.color
+                          ? normalizeOutcomeColor(o.color)
+                          : null;
+                      return (
+                        <span
+                          key={o.id}
+                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-800 text-xs text-slate-300"
+                        >
+                          {outcomes.outcomeType === "categorical" && color && (
                             <span
-                              key={o.id}
-                              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-800 text-xs text-slate-300"
-                            >
-                              {outcomes.outcomeType === "categorical" && color && (
-                                <span
-                                  aria-hidden="true"
-                                  className="h-2.5 w-2.5 rounded-full border border-white/20"
-                                  style={{ backgroundColor: color }}
-                                />
-                              )}
-                              <span>{outcomeDisplayName(o.label) || t("common.unnamed")}</span>
-                              {outcomes.outcomeType === "categorical" && (
-                                <span className="text-slate-500">
-                                  {color ?? t("marketCreation.outcomeColorAutomatic")}
-                                </span>
-                              )}
+                              aria-hidden="true"
+                              className="h-2.5 w-2.5 rounded-full border border-white/20"
+                              style={{ backgroundColor: color }}
+                            />
+                          )}
+                          <span>{outcomeDisplayName(o.label) || t("common.unnamed")}</span>
+                          {outcomes.outcomeType === "categorical" && (
+                            <span className="text-slate-500">
+                              {color ?? t("marketCreation.outcomeColorAutomatic")}
                             </span>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </>
+                          )}
+                        </span>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             </div>
@@ -318,11 +311,28 @@ export function ReviewAndCreate({
         </div>
       </div>
 
+      {accountWithoutNotes && (
+        <AccountWithoutNotes
+          textId={withoutNotesId}
+          pubkey={accountWithoutNotes}
+          onLinked={() => {
+            // The control that had the focus goes away with the warning.
+            flushSync(() => onAccountLinked?.());
+            document.getElementById(canCreate ? createId : descriptionId)?.focus();
+          }}
+        />
+      )}
+
       {/* Create button */}
       <button
+        id={createId}
         onClick={() => onCreateMarket?.()}
         disabled={!canCreate}
-        aria-describedby={metadataError ? metadataErrorId : undefined}
+        aria-describedby={
+          [metadataError && metadataErrorId, accountWithoutNotes && withoutNotesId]
+            .filter(Boolean)
+            .join(" ") || undefined
+        }
         className={`w-full py-3.5 rounded-full font-semibold text-sm transition-colors flex items-center justify-center gap-2 ${
           canCreate
             ? "bg-green-600 hover:bg-green-700 text-white shadow-lg shadow-green-600/25"
@@ -360,6 +370,36 @@ export function ReviewAndCreate({
             )
           )}
         </div>
+      )}
+    </div>
+  );
+}
+
+function AccountWithoutNotes({
+  textId,
+  pubkey,
+  onLinked,
+}: {
+  textId: string;
+  pubkey: string;
+  onLinked: () => void;
+}) {
+  const { t } = useTranslation();
+  const [linking, setLinking] = useState(false);
+  return (
+    <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+      <span id={textId} role="status">
+        {t("marketCreation.accountWithoutNotes")}
+      </span>{" "}
+      <button
+        type="button"
+        onClick={() => setLinking(true)}
+        className="font-medium underline hover:no-underline"
+      >
+        {t("linkAccount.action")}
+      </button>
+      {linking && (
+        <LinkAccountDialog pubkey={pubkey} onClose={() => setLinking(false)} onLinked={onLinked} />
       )}
     </div>
   );

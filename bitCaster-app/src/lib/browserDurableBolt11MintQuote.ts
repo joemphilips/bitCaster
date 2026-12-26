@@ -43,7 +43,7 @@ import {
   type BrowserMintQuoteRow,
   type StoredOutputData,
 } from "@/stores/proof-db";
-import { pinMintKeyset, requirePinnedMintKeyset } from "@/lib/browserMintKeysetPin";
+import { pinMintKeyset, refreshPlanKeyset, requirePinnedMintKeyset } from "./browserMintKeysetPin";
 import { normalizeUrl } from "@/lib/url";
 import { withWalletProfileLock } from "@/lib/walletProfileLock";
 import {
@@ -137,6 +137,7 @@ export async function createBrowserDurableBolt11MintQuote(
     context.scopeId,
     async () => {
       context.requireCapturedProfile();
+      await refreshPlanKeyset(wallet, context.scopeId);
       const pinned = pinMintKeyset(wallet, unit, "BOLT11 mint");
       const counters = new BrowserWalletCounterDexieStore({
         database: context.database,

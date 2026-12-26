@@ -153,7 +153,11 @@ test('the warning starts less than 7 days before the final expiry and stays afte
   }
 })
 
-test('the version 19 upgrade converts import seconds once and the import still resumes', async () => {
+for (const version of [19, 20])
+  test(`version ${version} upgrade keeps import expiry in milliseconds and resumes`, () =>
+    checkUpgrade(version))
+
+async function checkUpgrade(version: number) {
   const { readConditionalKeysetExpiryWarnings } =
     await import('../src/conditionalKeysetExpiryWarnings.ts')
   const f = await fixture()
@@ -169,9 +173,9 @@ test('the version 19 upgrade converts import seconds once and the import still r
         .prepare(
           "UPDATE custody_operations SET keyset_expiry_ms = ? WHERE retained_operation_key GLOB 'completed-proof-import:*'",
         )
-        .run(SOON.finalExpiry),
+        .run(version === 19 ? SOON.finalExpiry : SOON.finalExpiry! * 1000),
     )
-    predecessorProfile(f.directory, 19)
+    predecessorProfile(f.directory, version)
     assert.equal(await upgradeDaemonProfileSchema(f.directory), 'upgraded')
     assert.equal(await upgradeDaemonProfileSchema(f.directory), 'current')
     assert.equal(
@@ -210,7 +214,7 @@ test('the version 19 upgrade converts import seconds once and the import still r
   } finally {
     await f.close()
   }
-})
+}
 
 /** A copy of the operation that binds the keyset, under the key and path of another writer. */
 function copyOperationAsOtherWriter(

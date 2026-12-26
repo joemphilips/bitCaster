@@ -1,3 +1,4 @@
+import { refreshPlanKeyset } from "./browserMintKeysetPin";
 import Dexie from "dexie";
 import { requireValidCashuProofs } from "@bitcaster/client-sdk";
 /**
@@ -39,6 +40,7 @@ import {
   getBoundedCanonicalRegularProofs,
   getProofOperation,
   getProofOperations,
+  hasOpenFunderShare,
   isWalletCounterRecoveryComplete,
   markProofOperationCompleted,
   prepareProofOperation,
@@ -294,6 +296,7 @@ async function mintAndStoreProofs(input: MintAndStoreProofsInput): Promise<Proof
   const prepared = await withWalletProfileLock(context.scopeId, async () => {
     let counters: OperationCounters | undefined;
     context.requireCapturedProfile();
+    await refreshPlanKeyset(wallet, context.scopeId);
     const preview = await wallet.prepareMint("bolt11", amount, quote, {
       onCountersReserved: (reserved) => {
         counters = reserved;
@@ -500,6 +503,7 @@ export async function restoreExactMintOutputs(
   ) {
     throw new Error("mint restore response conflicts with persisted outputs");
   }
+  await wallet.ensureOperableKeysets?.([preview.keysetId]);
   const keyset = wallet.getKeyset(preview.keysetId);
   if (keyset.unit !== input.unit || !keyset.verify())
     throw new Error("mint restore keyset is invalid");
@@ -1540,7 +1544,7 @@ export async function recoverKeysetCountersForMint(
     baseAsset?: MarketBaseAsset | string | null;
     unit?: CashuProofUnit;
     keysetId?: string;
-  } = {},
+  } & WalletKeysetCounterReadinessLock = {},
 ): Promise<KeysetRecoveryResult> {
   return recoverKeysetCountersForMintCore(mintUrl, opts);
 }
@@ -1757,7 +1761,7 @@ async function recoverKeysetCountersForMintCore(
           scanFrom === 0 || recoveredBefore || (pendingFrom !== null && scanFrom <= pendingFrom);
         // One pass asks about at most the SDK counter budget. A mint that
         // signs every queried output cannot hold the pass without end.
-        await wallet.keyChain.ensureKeysetKeys(keyset.id);
+        await wallet.ensureOperableKeysets([keyset.id]);
         const scan = await scanSeedCountersForAdmission({
           restore: (outputs) => wallet.mint.restore({ outputs }),
           seed,
@@ -1946,8 +1950,10 @@ async function persistCounterRecoveryWindow(input: {
     // Check again in the admission transaction: an operation can start
     // after the caller's check and while this scan runs.
     if (
-      input.refuseWhileCustodyWork &&
-      (await browserCustodyWorkTouchesKeyset(scopeId, input.keysetId))
+      // An open share owns its signed outputs until the user retries the payment.
+      (input.stored.length > 0 && (await hasOpenFunderShare(scopeId, url, input.locators))) ||
+      (input.refuseWhileCustodyWork &&
+        (await browserCustodyWorkTouchesKeyset(scopeId, input.keysetId)))
     ) {
       throw new CounterRecoveryPostponedError();
     }
@@ -2095,7 +2101,7 @@ export async function admitBrowserRecoveryIndexWindow(input: {
       outcomeCollection: authority.outcomeCollection,
     };
   }
-  await wallet.keyChain.ensureKeysetKeys(keysetId);
+  await wallet.ensureOperableKeysets([keysetId]);
   requireCapturedProfile();
   validateRecoveredProofs(wallet, url, unit, keysetId, input.proofs);
   const asset = counterRecoveryProofAsset(wallet, keysetId);
@@ -2454,6 +2460,7 @@ function decodeValidatedConditionalInputProofs(input: {
       resolution.proofIndex !== proofIndex ||
       resolution.canonicalMintUrl !== mintUrl ||
       resolution.encodedKeysetId !== proof.id ||
+      resolution.activity !== "active" ||
       resolution.source !== "conditional"
     ) {
       throw new Error("Conditional Cashu token proof does not match its validated keyset");
@@ -2559,6 +2566,7 @@ export async function createMeltQuote(
       { scopeId: context.scopeId, unit: "msat" },
       context.database,
     );
+    await wallet.ensureOperableKeysets(proofs.map((p) => p.id));
     context.requireCapturedProfile();
     const selection = selectMeltInputs(wallet, proofs, quote.amount, quote.fee_reserve);
     if (!selection) throw new WalletUserError("wallet.withdrawalBalanceInsufficient");

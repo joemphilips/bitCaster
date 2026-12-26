@@ -145,9 +145,8 @@ it.each([
   expect(column.scrollHeight).toBeGreaterThan(column.clientHeight);
   expect(log.scrollHeight).toBeGreaterThan(log.clientHeight);
   for (const area of [column, log]) {
-    const style = getComputedStyle(area);
-    expect(style.scrollbarWidth).toBe("thin");
-    expect(style.scrollbarColor).toBe(`${thumb} rgba(0, 0, 0, 0)`);
+    expect(getComputedStyle(area, "::-webkit-scrollbar").width).toBe("6px");
+    expect(getComputedStyle(area, "::-webkit-scrollbar-thumb").backgroundColor).toBe(thumb);
   }
 });
 

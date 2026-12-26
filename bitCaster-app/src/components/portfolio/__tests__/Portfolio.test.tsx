@@ -168,8 +168,6 @@ const mockCreatedMarkets: CreatedMarket[] = [
     status: "active",
     createdDate: "2025-11-20T14:00:00Z",
     volume: 456200,
-    creatorFeesEarned: 9124,
-    creatorFeePercent: 2.0,
   },
   {
     id: "mkt-user-003",
@@ -181,8 +179,6 @@ const mockCreatedMarkets: CreatedMarket[] = [
     createdDate: "2025-06-10T08:30:00Z",
     resolvedDate: "2025-12-31T23:59:59Z",
     volume: 892100,
-    creatorFeesEarned: 17842,
-    creatorFeePercent: 2.0,
   },
 ];
 
@@ -1058,19 +1054,6 @@ describe("Portfolio", () => {
       // Expand again
       await userEvent.click(screen.getByText("My Markets (2)"));
       expect(screen.getByText("Will Lightning reach 100K channels?")).toBeInTheDocument();
-    });
-
-    it("shows Claim Fees button on resolved markets with fees", () => {
-      const onClaimCreatorFees = vi.fn();
-      renderPortfolio({ onClaimCreatorFees });
-      expect(screen.getByText("Claim Fees")).toBeInTheDocument();
-    });
-
-    it("calls onClaimCreatorFees when Claim Fees is clicked", async () => {
-      const onClaimCreatorFees = vi.fn();
-      renderPortfolio({ onClaimCreatorFees });
-      await userEvent.click(screen.getByText("Claim Fees"));
-      expect(onClaimCreatorFees).toHaveBeenCalledWith("mkt-user-003");
     });
   });
 

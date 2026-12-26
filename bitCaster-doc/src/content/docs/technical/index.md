@@ -710,8 +710,6 @@ The quote does not reserve funds or send a payment.
 `grossFundingMsat` is the amount sent before the recipient's receive fee.
 `totalWalletDebitMsat` includes the wallet's preparation fee.
 `netFundingMsat` subtracts the estimated recipient receive fee from gross funding.
-If the gross amount exceeds the cap, `market fund begin` returns `market-funding-refused`.
-`result` contains `conditionId`, `requestedAmountMsat` and `botFundingCapMsat`.
 Choose the maximum wallet debit after checking the quote.
 The wallet checks that limit again before it prepares a new payment.
 Each `begin` command requests a new payment. Funding is a subsidy, not a deposit
@@ -719,6 +717,10 @@ that gives you a right to withdraw the bot's funds.
 
 Check `result.delivery.state`, not only `ok`.
 `pending` and `received` do not confirm a funding credit. `credited` does.
+If the state is `rejected`, run `wallet reclaim <transfer-id>` with the rejected payment's ID.
+`reclaim-quote` shows the amount to return after the mint fee.
+Repeat the command with `--fee-msat <fee>` to approve that exact fee.
+
 If the result is pending or uncertain, resume the same transfer:
 
 ```bash
@@ -731,6 +733,29 @@ Do not start another payment to retry the first payment.
 `market funding-head <condition-id>` returns the current local transfer in
 `result.head`, or `null` when the wallet has no funding transfer for that market.
 This local record is not the public funding total.
+
+### Cash out a share of the bot's fees
+
+List your [share of the bot's fees](/technical/reference/market-funding/#share-of-the-bots-fees)
+in each market that you funded, and cash one out:
+
+```bash
+bitcaster-cli market funder-share list
+bitcaster-cli market funder-share cash-out <condition-id>
+```
+
+`result.shares` has the `state` and `amountMsat` of each share. Only a `payable`
+share can be cashed out. `result.unfinished` lists the payments that this wallet
+started and did not finish. If the engine gives no answer, `ok` is `false` and
+`result.unfinished` is still there.
+
+Check `result.state` of the cash-out, not only `ok`:
+
+- `paid`: the wallet has the ecash.
+- `pending`: the result is not certain. Run the same command again. It continues
+  the same payment. Also do this after an error.
+- `not-payable`: the share is not payable. No payment is open.
+- `paid-elsewhere`: the engine paid the share to another wallet of this account.
 
 ### Wait for an order result
 

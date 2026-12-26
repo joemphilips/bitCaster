@@ -44,6 +44,8 @@ export function DefaultProfileIcon({
         src={url}
         alt={alt}
         data-testid="profile-picture"
+        // A long list of users asks only for the pictures that are on the screen.
+        loading="lazy"
         referrerPolicy="no-referrer"
         className={`object-cover bg-slate-200 dark:bg-slate-700 ${className}`}
         onError={() => setFailed(url)}

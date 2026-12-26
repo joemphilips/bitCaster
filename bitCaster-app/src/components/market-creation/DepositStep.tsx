@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router";
 import { Check, Info, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useLiveQuery } from "dexie-react-hooks";
+import { BitcasterEngineClient } from "@bitcaster/client-sdk/engineClient";
 import {
   exceedsMarketFundingCap,
   MarketFundingCapError,
@@ -9,6 +11,7 @@ import {
 import {
   BrowserMarketFundingInsufficientBalanceError,
   executeBrowserMarketFundingDelivery,
+  readBrowserFundingRefusal,
   readBrowserMarketFundingHeadId,
   type BrowserMarketFundingDeliveryAttempt,
   type BrowserMarketFundingDeliveryResult,
@@ -37,6 +40,7 @@ function awaitsFundingResult(progress: MarketFundingDeliveryProgress | null): bo
     case "received":
       return true;
     case "credited":
+    case "rejected":
     case null:
       return false;
     default:
@@ -106,6 +110,14 @@ export function DepositStep({
   const [successRemainingMs, setSuccessRemainingMs] = useState(5_000);
   const [fundingBusy, setFundingBusy] = useState(false);
   const [headTransferId, setHeadTransferId] = useState<string | null>(null);
+  // Another tab can store the refusal of this payment, or take its ecash back.
+  const stored = useLiveQuery(
+    () => (headTransferId ? readBrowserFundingRefusal(headTransferId).catch(() => null) : null),
+    [headTransferId],
+  );
+  const refusal = stored?.transferId === headTransferId ? stored : null;
+  const isRefused = refusal !== null;
+  const fundingComplete = deliveryProgress === "credited" || refusal?.closed === true;
   const [headReady, setHeadReady] = useState(false);
   const [headReadRevision, setHeadReadRevision] = useState(0);
   const [refreshRequested, setRefreshRequested] = useState(false);
@@ -119,6 +131,7 @@ export function DepositStep({
   }, [onCredited]);
   const [topUpStage, setTopUpStage] = useState<"closed" | "modal" | "overlay">("closed");
   const [error, setError] = useState<string | null>(null);
+  const [marketWithShare, setMarketWithShare] = useState<string | null>(null);
   const cashuUnit = defaultCollateralUnit(baseAsset);
   const activeMintUrl = useWalletStore((state) => state.activeMintUrl);
   const walletMnemonic = useWalletStore((state) => state.mnemonic);
@@ -159,9 +172,9 @@ export function DepositStep({
       // A credited payment is complete. Leave the amount empty, so that the same
       // amount is not offered as a second payment.
       setFundingAmountSats(
-        result.progress === "credited"
-          ? ""
-          : formatFundingInput(Number(result.transfer.requestedAmount)),
+        awaitsFundingResult(result.progress)
+          ? formatFundingInput(Number(result.transfer.requestedAmount))
+          : "",
       );
       setDeliveryProgress(result.progress);
       if (result.submissionFailed) setError(tRef.current("marketCreation.ecashSubmitError"));
@@ -170,6 +183,13 @@ export function DepositStep({
     },
     [],
   );
+
+  // The stored refusal also decides over an answer that arrives after it, before the user can press.
+  useLayoutEffect(() => {
+    if (!isRefused) return;
+    setDeliveryProgress("rejected");
+    setFundingAmountSats("");
+  }, [isRefused, deliveryProgress]);
 
   useEffect(() => {
     const current = ++generation.current;
@@ -238,6 +258,20 @@ export function DepositStep({
   ]);
 
   useEffect(() => {
+    const read = new AbortController();
+    new BitcasterEngineClient({ baseUrl: window.location.origin })
+      .getMarketFunderShare(conditionId, read.signal)
+      .then(
+        ({ rateBps }) => {
+          if (rateBps) setMarketWithShare(conditionId);
+        },
+        // Without the rate, the step does not promise a share.
+        () => {},
+      );
+    return () => read.abort();
+  }, [conditionId]);
+
+  useEffect(() => {
     if (presentation === "detail") return undefined;
     const timer = window.setTimeout(() => setStage("funding"), 5_000);
     return () => window.clearTimeout(timer);
@@ -279,7 +313,7 @@ export function DepositStep({
 
   async function submitMarketFunding(statusOnly = false) {
     if (fundingBusy || inFlight.current) return;
-    const resuming = headTransferId !== null && deliveryProgress !== "credited";
+    const resuming = headTransferId !== null && !fundingComplete;
     if (statusOnly && !resuming) return;
     // The field shows the amount rule. Confirm stays disabled while the amount breaks it.
     if (!resuming && !validAmount) return;
@@ -375,9 +409,9 @@ export function DepositStep({
   }, [refreshRequested, fundingBusy, watching]);
 
   const canSubmitFunding =
-    headReady &&
-    !fundingBusy &&
-    ((headTransferId !== null && deliveryProgress !== "credited") || validAmount);
+    headReady && !fundingBusy && ((headTransferId !== null && !fundingComplete) || validAmount);
+  // The user takes the ecash of a refused payment back in the Portfolio first.
+  const refused = isRefused && !fundingComplete;
 
   if (stage === "created") {
     return (
@@ -385,7 +419,7 @@ export function DepositStep({
         <div className="mb-5 inline-flex h-12 w-12 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-300">
           <Check className="h-5 w-5" strokeWidth={1.75} />
         </div>
-        <h2 className="text-xl sm:text-2xl font-bold text-white mb-6">
+        <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-6">
           {t("marketCreation.marketCreatedTitle")}
         </h2>
         <button
@@ -406,7 +440,10 @@ export function DepositStep({
         <div className="mx-auto mb-6 flex h-20 w-20 items-center justify-center rounded-full bg-emerald-500/20">
           <Check className="h-10 w-10 text-emerald-400" />
         </div>
-        <h2 className="mb-2 text-xl font-bold text-white sm:text-2xl" aria-live="polite">
+        <h2
+          className="mb-2 text-xl font-bold text-slate-900 dark:text-white sm:text-2xl"
+          aria-live="polite"
+        >
           {t("marketCreation.ammFundingComplete")}
         </h2>
         <p className="mt-4 text-sm text-slate-400">
@@ -432,9 +469,40 @@ export function DepositStep({
     );
   }
 
+  const skipButton = presentation === "creation" && (
+    <button
+      data-testid="skip-amm-funding"
+      type="button"
+      onClick={continueToMarket}
+      className="w-full rounded-lg border border-slate-300 px-4 py-3 font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:border-slate-500 dark:hover:bg-slate-800 sm:flex-1"
+    >
+      {t("marketCreation.skipFunding")}
+    </button>
+  );
+
+  if (refused) {
+    return (
+      <div className="w-full max-w-2xl">
+        <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-5">
+          {t("marketCreation.ammFundingTitle")}
+        </h2>
+        <div className="mb-5 rounded-lg border border-slate-800 bg-slate-900 p-4 text-sm text-slate-100">
+          <p role="status">{t("marketCreation.ammFundingRefused")}</p>
+          <Link
+            to="/portfolio?tab=closed"
+            className="mt-2 inline-block text-blue-400 hover:underline"
+          >
+            {t("portfolio.title")}
+          </Link>
+        </div>
+        {skipButton}
+      </div>
+    );
+  }
+
   return (
     <div className="w-full max-w-2xl">
-      <h2 className="text-xl sm:text-2xl font-bold text-white mb-5">
+      <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-5">
         {t("marketCreation.ammFundingTitle")}
       </h2>
 
@@ -450,7 +518,7 @@ export function DepositStep({
             aria-invalid={fundingAmountError !== null ? "true" : "false"}
             aria-describedby={fundingAmountError !== null ? fundingAmountErrorId : undefined}
             value={fundingAmountSats}
-            disabled={fundingBusy || (headTransferId !== null && deliveryProgress !== "credited")}
+            disabled={fundingBusy || (headTransferId !== null && !fundingComplete)}
             onChange={(event) => setFundingAmountSats(event.target.value)}
             onBlur={onBlur}
             className={`w-full rounded-lg border bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-blue-400 ${
@@ -474,6 +542,9 @@ export function DepositStep({
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" strokeWidth={1.75} />
         <div>
           <p>{t("marketCreation.ammFundingDisclosure")}</p>
+          {marketWithShare === conditionId && (
+            <p className="mt-1">{t("marketCreation.ammFundingShare")}</p>
+          )}
           {/* The user guide explains what funding buys and why it is not returned. */}
           <a
             href={t("marketCreation.ammFundingHelpUrl")}
@@ -490,13 +561,14 @@ export function DepositStep({
           LIQUIDITY tab stays open to later makers, so it announces only a credit from
           this visit. The creation wizard shows a restored credit as the funded state. */}
       {deliveryProgress &&
+        deliveryProgress !== "rejected" &&
         !(deliveryProgress === "credited" && fundingBusy) &&
         (deliveryProgress !== "credited" || presentation === "creation" || showCreditedNotice) && (
           <p
             className={`mb-4 rounded-lg border p-3 text-sm ${
               error && deliveryProgress === "pending"
                 ? "border-slate-700 bg-slate-800 text-slate-300"
-                : "border-emerald-400/30 bg-emerald-500/10 text-emerald-100"
+                : "border-emerald-400/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-100"
             }`}
           >
             {deliveryProgress === "credited"
@@ -528,20 +600,11 @@ export function DepositStep({
             })
           )}
         </button>
-        {presentation === "creation" && (
-          <button
-            data-testid="skip-amm-funding"
-            type="button"
-            onClick={continueToMarket}
-            className="w-full rounded-lg border border-slate-700 px-4 py-3 font-medium text-slate-200 transition-colors hover:border-slate-500 hover:bg-slate-800 sm:flex-1"
-          >
-            {t("marketCreation.skipFunding")}
-          </button>
-        )}
+        {skipButton}
       </div>
 
       {error && (
-        <div className="mt-3 rounded-lg border border-red-400/30 bg-red-500/10 p-3 text-sm text-red-100">
+        <div className="mt-3 rounded-lg border border-red-400/30 bg-red-500/10 p-3 text-sm text-red-800 dark:text-red-100">
           <p role="alert" data-testid="amm-funding-error">
             {error}
           </p>

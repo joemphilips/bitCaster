@@ -1,6 +1,11 @@
 import type { Filter } from 'nostr-tools/filter'
 import type { Event } from 'nostr-tools/pure'
 import { decode as decodeNip19 } from 'nostr-tools/nip19'
+import {
+  decodeExternalIdentities,
+  EXTERNAL_IDENTITY_READ,
+  type ExternalIdentityClaim,
+} from './nostrExternalIdentity.ts'
 import { isPublicDnsName } from './nip05Verification.ts'
 import {
   MAX_NOSTR_PROFILE_CONTENT_BYTES,
@@ -82,6 +87,7 @@ const PAGE_READS = [
     contentLimit: MAX_NOSTR_PROFILE_CONTENT_BYTES,
     eventLimit: MAX_NOSTR_PROFILE_EVENT_BYTES,
   },
+  EXTERNAL_IDENTITY_READ,
 ] as const
 
 /** The one REQ has the sum of the filter bounds. */
@@ -261,6 +267,8 @@ export interface NostrProfilePageSnapshot {
    * size bound can be a newer list, so the count is then unknown.
    */
   readonly follows: NostrFollowCount
+  /** Signed kind-10011 claims. Verify each external proof before display. */
+  readonly externalIdentities: readonly ExternalIdentityClaim[]
   /** The latest verified kind-1 notes, newest first. */
   readonly notes: readonly NostrRecentNote[]
 }
@@ -271,7 +279,7 @@ function pageRead(value: unknown) {
 }
 
 /**
- * Read kind 0, kind 3 and the latest notes with one REQ for each selected
+ * Read metadata, follows, identities and recent notes with one REQ for each selected
  * relay. An event dated after now plus the clock skew is dropped, so it cannot
  * replace a current event. At least one relay must complete.
  */
@@ -341,16 +349,45 @@ export async function readNostrProfilePage(
   return {
     metadata: metadata ? { status: 'found', metadata } : { status: 'not-found' },
     follows: oversizedFrame ? { status: 'unknown' } : countFollows(newest.get(3)),
-    notes: [...notes.values()]
-      .sort((a, b) => compareNostrProfileEvents(b, a))
-      .map((event) => ({
-        id: event.id,
-        createdAt: event.created_at,
-        content: sanitizeNostrDisplayText(event.content, MAX_NOSTR_NOTE_CHARACTERS),
-      }))
-      .filter((note) => note.content !== '')
-      .slice(0, MAX_NOSTR_RECENT_NOTES),
+    externalIdentities: decodeExternalIdentities(
+      newest.get(EXTERNAL_IDENTITY_READ.kind),
+      publicKeyHex,
+    ),
+    notes: recentNotes([...notes.values()]),
   }
+}
+
+function recentNotes(events: Event[]): NostrRecentNote[] {
+  return events
+    .sort((a, b) => compareNostrProfileEvents(b, a))
+    .map((event) => ({
+      id: event.id,
+      createdAt: event.created_at,
+      content: sanitizeNostrDisplayText(event.content, MAX_NOSTR_NOTE_CHARACTERS),
+    }))
+    .filter((note) => note.content !== '')
+    .slice(0, MAX_NOSTR_RECENT_NOTES)
+}
+
+/** The latest notes of this key in untrusted events. The rules are the same as for a relay. */
+export function projectNostrRecentNotes(
+  values: readonly unknown[],
+  publicKeyHex: string,
+  nowSeconds: number,
+): NostrRecentNote[] {
+  const notes = new Map<string, Event>()
+  for (const value of values) {
+    const event = verifyNostrAuthorEvent(
+      value,
+      publicKeyHex,
+      1,
+      MAX_NOSTR_PROFILE_CONTENT_BYTES,
+      MAX_NOSTR_PROFILE_EVENT_BYTES,
+    )
+    if (event && event.created_at <= nowSeconds + MAX_NOSTR_CLOCK_SKEW_SECONDS)
+      notes.set(event.id, event)
+  }
+  return recentNotes([...notes.values()])
 }
 
 function countFollows(latest: Event | undefined): NostrFollowCount {

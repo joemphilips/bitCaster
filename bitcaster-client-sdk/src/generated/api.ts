@@ -64,6 +64,48 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/api/v1/markets/{conditionId}/funder-share': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read the public funder share totals of a market
+     * @description A funder share is a part of the bot margin of a market. It belongs to the accounts that funded the bot, in proportion to their funding at the time of each bot trade. The response has the totals of the market and names no account.
+     */
+    get: operations['getMarketFunderShare']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/markets/{conditionId}/funder-share/payment': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Cash out the funder share of the authenticated account in one market
+     * @description The engine pays the payable amount of the account as ecash of the canonical mint. The caller sends blinded outputs for exactly this amount and gets the blind signatures. The engine pays the input fee. Send a request only after an explicit action of the user.
+     *     Store the complete seed-derived output plan before the first request. To repeat a request after a lost or uncertain result, send the same outputs. If the engine asks for new outputs, make and store a new plan. Keep every plan until the share is paid, because an earlier request can still be the one that pays. Match each returned `B_` to the plan that made it.
+     *     The engine pays each account once for each market. It first finishes an earlier payment of the account, also when the new request has other outputs. After the payment, every request returns the same paid outputs and signatures.
+     */
+    post: operations['requestFunderSharePayment']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/v1/markets/{conditionId}/oracle-attestation': {
     parameters: {
       query?: never
@@ -871,7 +913,7 @@ export interface paths {
     put?: never
     /**
      * Submit one authenticated durable Cashu delivery
-     * @description Stable Problem Details codes apply to the documented application branches. Route constraints, framework binding, authentication, rate limits, and Score-specific failures can use other bodies. A request failure does not prove that no value was received. Preserve the original delivery identity. An admitted delivery completes even if the client disconnects before the response; read its status later.
+     * @description Stable Problem Details codes apply to the documented application branches. Route constraints, framework binding, authentication, rate limits, and Score-specific failures can use other bodies. A request failure does not prove that no value was received. Preserve the original delivery identity. A disconnect of the client does not cancel an admitted delivery; read its status later. After market-funding-invalid-request, market-closed or market-funding-market-not-found, the engine holds no payment, and no later answer comes. Swap the proofs at the mint before you use them again.
      */
     post: operations['submitDurableCashuDelivery']
     delete?: never
@@ -1035,6 +1077,26 @@ export interface paths {
      * @description Reads history for the wallet id selected by the authenticated account. Each account-wallet pair has an independent monitoring interval.
      */
     get: operations['getAssetMonitoringHistory']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/funder-shares/me': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read the funder shares of the authenticated account
+     * @description Returns the funder share of the authenticated account in each market that it funded and that has a share rate, in ascending order of the condition ID. The response contains no share of another account.
+     */
+    get: operations['getOwnFunderShares']
     put?: never
     post?: never
     delete?: never
@@ -2275,6 +2337,86 @@ export interface components {
        */
       divisibility: 1000 | 1000000
     }
+    /**
+     * @description `none`: the market has no share rate or no funding. `accruing`: the shares can still grow. `final`: the market ended and the shares do not change again.
+     * @enum {string}
+     */
+    MarketFunderShareState: 'none' | 'accruing' | 'final'
+    MarketFunderShareResponse: {
+      conditionId: string
+      /**
+       * Format: int32
+       * @description The part of the bot margin that belongs to the funders, in basis points. It is fixed when the market is registered. Null when the market has no recorded rate.
+       */
+      rateBps: number | null
+      state: components['schemas']['MarketFunderShareState']
+      /**
+       * Format: int64
+       * @description The nominal bot margin of the confirmed bot trades of the market, in msat.
+       */
+      shareBasisMsat: number
+      /**
+       * Format: int64
+       * @description The sum of the funder shares, each rounded down to a whole msat. It is at most `floor(shareBasisMsat * rateBps / 10000)`.
+       */
+      sharesTotalMsat: number
+    }
+    /**
+     * @description `accruing`: the share can still grow, or the engine cannot read the final amount now. `payable`: the market ended and the account can cash out the amount. The state is also `payable` when the engine cannot read whether it paid: a payment request then returns the paid outputs. `paid`: the engine paid the amount. `none`: the market ended and the amount is zero.
+     * @enum {string}
+     */
+    OwnFunderShareState: 'none' | 'accruing' | 'payable' | 'paid'
+    OwnFunderShare: {
+      conditionId: string
+      state: components['schemas']['OwnFunderShareState']
+      /**
+       * Format: int64
+       * @description For `accruing`, the share so far. For `payable` and `paid`, the exact amount of the payment. It is less than the share only when the rest of the market, after a small reserve for mint fees, cannot cover all shares. All shares of the market then decrease by the same ratio, and each amount is rounded down.
+       */
+      amountMsat: number
+    }
+    OwnFunderSharesResponse: {
+      shares: components['schemas']['OwnFunderShare'][]
+      /** @description Null on the last page. */
+      nextCursor: string | null
+    }
+    FunderShareBlindedOutput: {
+      /**
+       * Format: int64
+       * @description A denomination of the keyset, in msat.
+       */
+      amount: number
+      /** @description The active regular msat keyset of the canonical mint. */
+      id: string
+      /** @description The blinded message, as a compressed point. */
+      B_: string
+    }
+    FunderSharePaymentRequest: {
+      /** @description Blinded outputs of one keyset, each with a different `B_`. Their sum is exactly the payable amount. */
+      outputs: components['schemas']['FunderShareBlindedOutput'][]
+    }
+    /** @description The NUT-12 proof of the blind signature. */
+    FunderShareSignatureProof: {
+      e: string
+      s: string
+    }
+    FunderSharePaidOutput: {
+      /** Format: int64 */
+      amount: number
+      id: string
+      /** @description The blinded message that this signature belongs to. */
+      B_: string
+      /** @description The blind signature, as a compressed point. */
+      C_: string
+      dleq: components['schemas']['FunderShareSignatureProof']
+    }
+    FunderSharePaymentResponse: {
+      conditionId: string
+      /** Format: int64 */
+      amountMsat: number
+      /** @description The paid outputs in the order of the request that paid them. They can belong to an earlier request of the account. */
+      outputs: components['schemas']['FunderSharePaidOutput'][]
+    }
     MarketRegistrationResponse: {
       /** @description Registered condition ID. */
       conditionId: string
@@ -2724,7 +2866,7 @@ export interface components {
        * @description Total confirmed post-creation funding assigned to the LMSR bot, denominated in product collateral subunits (msat). It can increase after additional accepted funding payments. It is operator-owned and non-withdrawable. It is not a depositor position, live residual, or order-book depth.
        */
       ammBotBudgetSubunits: number
-      /** @description Configured bot funding cap in msat as a decimal integer. For a new payment, compare the requested gross amount before receive fees. The server checks the net amount with existing commitments. This value does not reserve or report remaining capacity. */
+      /** @description Bot funding cap of the market in msat as a decimal integer. Null or absent: the market has no funding cap. If a value is present, compare the requested gross amount of a new payment before receive fees with it. */
       botFundingCapMsat?: string | null
       /** @description Exact durable event order that produced `ammBotBudgetSubunits`. Null before the first confirmed funding receipt. Clients use this value to reject an older catalogue total after a live funding notification. */
       fundingRevision: string | null
@@ -3029,6 +3171,8 @@ export interface components {
     /** @description The response must not be stored. */
     RecoveryIndexNoStore: 'no-store'
     /** @description The authenticated private response must not be stored. */
+    FunderShareNoStore: 'no-store'
+    /** @description The authenticated private response must not be stored. */
     AssetMonitoringNoStore: 'no-store'
   }
   pathItems: never
@@ -3184,6 +3328,147 @@ export interface operations {
           [name: string]: unknown
         }
         content?: never
+      }
+    }
+  }
+  getMarketFunderShare: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        /** @description The condition identifier (hex string derived from the oracle announcement). */
+        conditionId: components['parameters']['ConditionId']
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Public funder share totals */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['MarketFunderShareResponse']
+        }
+      }
+      /** @description Invalid condition ID */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description No market registration exists for this condition ID */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Anonymous or authenticated market-query rate limit exceeded */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description The funder share state could not be read */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
+  requestFunderSharePayment: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        /** @description The condition identifier (hex string derived from the oracle announcement). */
+        conditionId: components['parameters']['ConditionId']
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['FunderSharePaymentRequest']
+      }
+    }
+    responses: {
+      /** @description The share is paid. */
+      200: {
+        headers: {
+          'Cache-Control': components['headers']['FunderShareNoStore']
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['FunderSharePaymentResponse']
+        }
+      }
+      /** @description The result is not certain yet, and a payment can have started. Send the same request again. */
+      202: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Invalid condition ID or outputs. Application code: funder-share-invalid-outputs. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
+      /** @description Missing or invalid authentication */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description No market registration exists for this condition ID */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description No payment is possible with this request. The response always has one of these application codes: `funder-share-not-final`, the share can still grow; `funder-share-nothing-payable`, the account has no payable amount in this market; `funder-share-new-outputs-required`, the mint signed one of the outputs before, their keyset is inactive or expired, or the engine cannot complete the payment with the present outputs. For the last code, send a request with new outputs. */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
+      /** @description The body exceeds 65,536 bytes; the server refuses it with no body. */
+      413: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Rate limit exceeded */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description The engine cannot pay now. The amount stays payable. Application codes: `funder-share-payments-stopped`, `funder-share-funds-unavailable`, `funder-share-unavailable`. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
       }
     }
   }
@@ -5147,7 +5432,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
-      /** @description The saved delivery was rejected. Application code: cashu-delivery-conflict. */
+      /** @description The saved delivery was rejected. Application codes: market-funding-rejected for market funding, cashu-delivery-conflict for Participation Score. market-funding-rejected is final: this payment gets no credit. The market ended before the engine sent the payment to the mint, or another operation spent one of its proofs first. Ask the mint for the state of each proof and swap the unspent ones. */
       409: {
         headers: {
           [name: string]: unknown
@@ -5156,12 +5441,32 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
-      /** @description Delivery status rate limit exceeded. */
+      /** @description Delivery status rate limit exceeded. The response has the limitCode market-query-rate-window and no code. */
       429: {
         headers: {
           [name: string]: unknown
         }
-        content?: never
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
+      /** @description An unexpected failure. This response has no application code. Read the status again. */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
+      /** @description The delivery state could not be read. Application code: cashu-delivery-state-unavailable. This response does not show that the delivery is absent. Read it again. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
       }
     }
   }
@@ -5190,7 +5495,7 @@ export interface operations {
           'application/json': components['schemas']['DurableCashuDeliveryStatus']
         }
       }
-      /** @description Invalid delivery or funding request. Application codes: cashu-delivery-invalid-request, market-funding-invalid-request. */
+      /** @description Invalid delivery or funding request. Application codes: cashu-delivery-invalid-request, market-funding-invalid-request. A new market funding needs a cashuB token of regular msat ecash from the mint of the engine. Each proof needs a valid NUT-12 DLEQ and a secret of 64 lowercase hexadecimal characters. A proof must have no witness and no P2PK blinding data, and its keyset must not be expired. The proofs are distinct, their sum is requestedAmount, and their input fee is below that sum. The complete swap request of the token (NUT-03) is at most 65,536 bytes; a token with many small proofs can be above this limit. The mint must report each proof as unspent. A spent proof, a pending proof or another mint gets this response. The engine then admits no delivery. */
       400: {
         headers: {
           [name: string]: unknown
@@ -5224,7 +5529,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
-      /** @description The delivery conflicts with saved state. Shared application code: cashu-delivery-conflict. Score-specific refusals can use another body. */
+      /** @description The delivery conflicts with saved state, or the engine rejected this market funding. Application codes: cashu-delivery-conflict, market-funding-rejected. market-funding-rejected is final: this payment gets no credit. The market ended before the engine sent the payment to the mint, or another operation spent one of its proofs first. Ask the mint for the state of each proof and swap the unspent ones. The refusal of a new Participation Score payment while Participation Score is disabled has no application code. */
       409: {
         headers: {
           [name: string]: unknown
@@ -5233,14 +5538,23 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
-      /** @description Delivery submission rate limit exceeded. */
-      429: {
+      /** @description The body exceeds 65,536 bytes; the server refuses it with no body. */
+      413: {
         headers: {
           [name: string]: unknown
         }
         content?: never
       }
-      /** @description Delivery state could not be read after admission. Application code: cashu-delivery-state-unavailable. Check the original delivery before retrying. */
+      /** @description Delivery submission rate limit exceeded. The response has a limitCode and no code. The limitCode is deposit-request-rate-window or request-body-concurrency. */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
+      /** @description An unexpected failure. This response has no application code. Check the original delivery before retrying. */
       500: {
         headers: {
           [name: string]: unknown
@@ -5249,7 +5563,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
-      /** @description The funding recipient is unavailable or its receipt could not be verified. Application codes: cashu-delivery-recipient-unavailable, cashu-delivery-invalid-receipt. Keep the original delivery for recovery. Score-specific failures can use another body. */
+      /** @description The funding recipient is unavailable or its receipt could not be verified. Application codes: cashu-delivery-recipient-unavailable, cashu-delivery-invalid-receipt. Keep the original delivery for recovery. After the market closed, cashu-delivery-recipient-unavailable also means that the payment is still open. Submit the same delivery again later. A payment that the mint never accepted can stay pending forever. After the market has its result, you can swap the same proofs at the mint. When this swap succeeds, the payment can never be credited, and the engine can reject it. Score-specific failures can use another body. */
       502: {
         headers: {
           [name: string]: unknown
@@ -5258,7 +5572,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
-      /** @description Participation Score mint pre-admission is unavailable. */
+      /** @description The delivery state could not be read, or a new payment could not be checked. Application codes: cashu-delivery-state-unavailable, market-funding-check-unavailable. The engine can already hold the delivery. Keep the original delivery and submit it again. An unavailable Participation Score mint check gives this status without an application code. */
       503: {
         headers: {
           [name: string]: unknown
@@ -5657,6 +5971,59 @@ export interface operations {
         content: {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
+      }
+    }
+  }
+  getOwnFunderShares: {
+    parameters: {
+      query?: {
+        /** @description The `nextCursor` value of the previous page. */
+        cursor?: string
+        pageSize?: number
+      }
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Funder shares of the authenticated account */
+      200: {
+        headers: {
+          'Cache-Control': components['headers']['FunderShareNoStore']
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['OwnFunderSharesResponse']
+        }
+      }
+      /** @description Invalid cursor or page size */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Missing or invalid authentication */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Rate limit exceeded */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description The funder share state could not be read */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
       }
     }
   }

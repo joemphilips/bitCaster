@@ -245,7 +245,14 @@ export interface WalletOpsDependencies {
     draft: Readonly<CtfPrepareProofOperationInput>,
   ) => Promise<void>
   injectCustodyFault?: (phase: StateSqliteFaultPhase) => void
-  injectReclaimFault?: (phase: 'counter-written' | 'journal-bound') => void
+  injectReclaimFault?: (
+    phase:
+      | 'counter-written'
+      | 'journal-bound'
+      | 'transfer-bound'
+      | 'result-staged'
+      | 'proofs-admitted',
+  ) => void
   injectSendFault?: (
     phase: 'counter-written' | 'inputs-reserved' | 'journal-bound' | 'transfer-bound',
   ) => void
@@ -300,6 +307,7 @@ export interface DurableOutgoingCashuRecoveryResult {
 }
 
 export interface DurableOutgoingCashuReclaimResult {
+  readonly recipientRejection?: 'market-funding-rejected'
   readonly transferId: string
   readonly mintUrl: string
   readonly unit: string
@@ -898,7 +906,7 @@ export async function deliverMarketFundingCashu(input: {
 }): Promise<{
   deliveryId: string
   transferId: string
-  state: 'pending' | 'received' | 'credited'
+  state: 'pending' | 'received' | 'credited' | 'rejected'
 }> {
   return retryOutgoingPreparation(async () => {
     const deps = input.deps ?? {}
@@ -964,6 +972,7 @@ export async function deliverMarketFundingCashu(input: {
           input.client.getDurableRecipientDeliveryStatus(deliveryId),
         submitDurableRecipientDelivery: (submission) =>
           input.client.submitDurableRecipientDelivery(submission),
+        persistRejection: (transfer) => coordinator.persistFundingRejection(transfer),
         acknowledgeRecipient: ({ transfer, receipt }) =>
           coordinator.acknowledgeRecipientReceipt({ transfer, receipt }),
       },
@@ -1049,11 +1058,12 @@ export async function recoverDurableOutgoingCashuTransfers(
   }
 }
 
-/** Reclaim one exact persisted bearer transfer after a fresh complete classification. */
+/** Preview rejected funding unless the caller approves the exact fee. Bearer cancellation is unchanged. */
 export async function reclaimDurableOutgoingCashuTransfer(
   transferId: string,
   secrets: WalletOpsSecrets,
   deps: WalletOpsDependencies = {},
+  feeMsat?: number,
 ): Promise<DurableOutgoingCashuReclaimResult> {
   if (!deps.getCustodyFence)
     throw new Error('durable outgoing Cashu reclaim requires custody authority')
@@ -1069,8 +1079,14 @@ export async function reclaimDurableOutgoingCashuTransfer(
   }
   const wallet = createWallet(transfer.mintUrl, secrets, deps, 'sat', 'msat')
   await wallet.loadMint()
-  return redactedTransferMetadata(
+  let quote: { returnedAmount: string; receiveFee: string } | undefined
+  const result = redactedTransferMetadata(
     await coordinator.reclaim({
+      approveFundingReclaim: (returnedAmount, receiveFee) => {
+        if (feeMsat === Number(receiveFee)) return true
+        quote = { returnedAmount, receiveFee }
+        return false
+      },
       transferId,
       wallet,
       prepareReceive: (encodedToken, operationId) =>
@@ -1086,6 +1102,12 @@ export async function reclaimDurableOutgoingCashuTransfer(
         }),
     }),
   )
+  if (!result.recipientRejection) return result
+  if (quote) return { ...result, ...quote, deliveryState: 'reclaim-quote' }
+  if (result.deliveryState === 'bearer-spent')
+    return { ...result, deliveryState: 'rejected-spent', returnedAmount: '0', receiveFee: '0' }
+  if (result.deliveryState === 'reclaim-prepared') return { ...result, returnedAmount: null }
+  return result
 }
 
 type CtfCustodyBinding = {
@@ -2964,6 +2986,7 @@ export function deserializeOutputGroups(
 export async function restoreOutputGroups(
   mintUrl: string,
   outputs: Record<string, StoredOutputData[]>,
+  reclaim = false,
 ): Promise<Record<string, Proof[]>> {
   const mint = new CashuMint(mintUrl)
   const rows = Object.entries(deserializeOutputGroups(outputs)).flatMap(([group, groupOutputs]) =>
@@ -2977,6 +3000,10 @@ export async function restoreOutputGroups(
   if (response.signatures.length !== response.outputs.length) {
     throw new Error('Mint restore response had mismatched output/signature counts')
   }
+  // Mint.restore validates both arrays. Only reclaim uses an empty restore as evidence.
+  if (reclaim && mint.lastResponseMetadata?.status !== 200)
+    throw new Error('Mint reclaim restore response was incomplete')
+  if (reclaim && response.signatures.length === 0) return { keep: [] }
   const signaturesByOutput = new Map<string, SerializedBlindedSignature>()
   response.outputs.forEach((output, index) => {
     signaturesByOutput.set(blindedMessageKey(output), response.signatures[index])

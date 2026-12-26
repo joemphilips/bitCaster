@@ -38,6 +38,7 @@ import {
 import {
   admitDurableOutgoingCashuToken,
   classifyDurableOutgoingBearerProofStates,
+  completeDurableOutgoingCashuReclaim,
   createDurableOutgoingCashuTransfer,
   markDurableOutgoingCashuReclaimRecipientSpent,
   prepareDurableOutgoingCashuReclaim,
@@ -1014,7 +1015,8 @@ describe("browser durable ordinary receive", () => {
       },
       () => "unused",
     );
-    const { prepared, terminal } = bearerReclaimStates(outgoing, operation);
+    const { prepared } = bearerReclaimStates(outgoing, operation);
+    const terminal = completedBearerReclaim(prepared, successor);
 
     await expect(
       receiveBrowserDurableWalletToken({
@@ -1036,7 +1038,7 @@ describe("browser durable ordinary receive", () => {
       "applied",
     );
     expect((await database.outgoingCashuTransfers.toArray())[0]?.transfer.deliveryState).toBe(
-      "bearer-spent",
+      "reclaimed",
     );
     expect(await database.custodyProofs.count()).toBe(1);
 
@@ -1582,7 +1584,7 @@ function admittedBearerTransfer(scopeId: string): DurableOutgoingCashuTransfer {
 function bearerReclaimStates(
   outgoing: DurableOutgoingCashuTransfer,
   operation: Awaited<ReturnType<typeof prepareBrowserDurableWalletReceiveOperation>>,
-): { prepared: DurableOutgoingCashuTransfer; terminal: DurableOutgoingCashuTransfer } {
+): { prepared: DurableOutgoingCashuTransfer } {
   const Y = deriveDurableWalletProofY(outgoing.token!.proofs[0]!);
   const unspent = [{ Y, state: "UNSPENT" as const }];
   const classified = classifyDurableOutgoingBearerProofStates({
@@ -1597,20 +1599,30 @@ function bearerReclaimStates(
     dueAtMs: 4,
     walletReceiveOperation: operation,
   });
-  let terminal = outgoing;
-  for (const dueAtMs of [3, 4, 5]) {
-    terminal = classifyDurableOutgoingBearerProofStates({
-      transfer: terminal,
-      states: unspent,
-      dueAtMs,
-    }).transfer;
-  }
-  terminal = classifyDurableOutgoingBearerProofStates({
-    transfer: terminal,
-    states: [{ Y, state: "SPENT" }],
-    dueAtMs: 6,
-  }).transfer;
-  return { prepared, terminal };
+  return { prepared };
+}
+
+function completedBearerReclaim(
+  prepared: DurableOutgoingCashuTransfer,
+  successor: Proof,
+): DurableOutgoingCashuTransfer {
+  const { transferId, reclaim } = prepared;
+  const { reclaimId, walletReceiveOperationAuthority, proofs } = reclaim!;
+  const stored = serializeDurableWalletProof(successor);
+  return completeDurableOutgoingCashuReclaim({
+    transfer: prepared,
+    successorProofs: [successor],
+    evidence: {
+      transferId,
+      reclaimId,
+      walletReceiveOperationAuthority,
+      successorProofFingerprint: deriveDurableCustodyArtifactFingerprint([stored]),
+      custodyRevisions: [...proofs, stored].map(({ id, secret, C }) => ({
+        proofIdentity: deriveDurableCustodyArtifactFingerprint({ id, secret, C }),
+        revision: 0,
+      })),
+    },
+  });
 }
 
 function receivePreviewForProof(
