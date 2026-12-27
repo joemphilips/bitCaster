@@ -59,8 +59,8 @@ The authorization must permit every full fill that satisfies both the price
 limit and the limit of the total quote payment: at most
 `maxQuotePaymentSubunits` for Buy, at least `minQuotePaymentSubunits` for Sell,
 both without mint fees. It must cover the input fee and the exact receive and
-change outputs. The inputs must have no witness, one common refund key, and
-secrets of at most 1024 bytes. The engine rejects any other authorization with
+change outputs. The inputs must have `"witness": null`, one common refund key,
+and secrets of at most 1024 bytes. The engine rejects any other authorization with
 `settlement-capability-policy-rejected` before it accepts the order. Public FOK
 does not rest on the book or leave a residual order. If the complete quantity
 cannot fill, the engine cancels the complete request. This cancellation does
