@@ -56,6 +56,7 @@ import {
   classifyHeldPosition,
   type HeldPositionMarketFacts,
 } from '@bitcaster-market/client-sdk/heldPositionStatus'
+import { NUMERIC_OUTCOMES } from '@bitcaster-market/client-sdk/ctfNumericCondition'
 import { boundedMintAnswer } from './mintErrorText.ts'
 import {
   BitcasterEngineClient,
@@ -247,6 +248,7 @@ import {
   SuppliedAttestationInvalidError,
   closeConditionWithAttestation,
   createDaemonConditionResolution,
+  enumConditionResolution,
   daemonOracleRelayUrls,
   PositionClaimResultUnavailableError,
   type DaemonConditionResolution,
@@ -951,11 +953,15 @@ async function dispatchCommand(
               attestationEventJson: saved.attestation.attestationNostrEventJson,
             })
           },
-          readMintRecord: async (conditionId) =>
-            (await mint()).read(conditionId, {
-              signal: AbortSignal.timeout(CONDITION_RESOLUTION_READ_TIMEOUT_MS),
-              readRelays: () => false,
-            }),
+          readMintRecord: async (conditionId) => {
+            const resolution = await mint()
+            return enumConditionResolution(
+              await resolution.read(conditionId, {
+                signal: AbortSignal.timeout(CONDITION_RESOLUTION_READ_TIMEOUT_MS),
+                readRelays: () => false,
+              }),
+            )
+          },
           submitMintAttestation: async (conditionId, witness) =>
             (await mint()).submit(
               conditionId,
@@ -1835,12 +1841,22 @@ async function walletPositions(
         const page = await client.queryMarkets({ ids, state: 'All', pageSize: ids.length }, signal)
         for (const entry of page.markets) {
           const market = entry as HeldPositionMarketFacts & { conditionId: string }
+          const { outcomes } = entry as { outcomes?: unknown }
           if (
             ids.includes(market.conditionId) &&
             (market.state === 'closed' || market.state === 'open') &&
             (market.finalOutcome == null || typeof market.finalOutcome === 'string')
           )
-            markets.set(market.conditionId, market)
+            // The catalogue does not name a numeric market. Its outcomes are exactly HI and LO,
+            // and its result is a number, so the outcome text of the catalogue decides nothing.
+            markets.set(
+              market.conditionId,
+              Array.isArray(outcomes) &&
+                outcomes.length === 2 &&
+                NUMERIC_OUTCOMES.every((side) => outcomes.includes(side))
+                ? { state: market.state, finalOutcome: null }
+                : market,
+            )
         }
       } catch {
         // Keep local balances and any other pages that answered.

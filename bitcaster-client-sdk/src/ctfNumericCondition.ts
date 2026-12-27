@@ -163,8 +163,10 @@ export function verifyCtfNumericAttestation(
   if (typeof entry !== 'object' || entry === null)
     throw new Error('CTF numeric attestation requires one oracle')
   const { oracle_pubkey: publicKey, digit_sigs: signatures } = entry as Record<string, unknown>
+  const { outcome, oracle_sig: enumSignature } = entry as Record<string, unknown>
   if (
     publicKey !== condition.oraclePublicKey ||
+    (outcome ?? enumSignature) != null ||
     !Array.isArray(signatures) ||
     signatures.length !== condition.noncePoints.length
   )

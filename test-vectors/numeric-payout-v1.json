@@ -1,0 +1,168 @@
+{
+  "description": "Payouts of NUT-CTF-numeric redemption. Each row is a test of the specification or a unit test of compute_numeric_payout in the mint. All numbers are decimal text.",
+  "payouts": [
+    {
+      "name": "NUT test 3: value inside the range",
+      "amount": "100",
+      "value": "20000",
+      "lo_bound": "0",
+      "hi_bound": "100000",
+      "hi": "20",
+      "lo": "80"
+    },
+    {
+      "name": "NUT test 4: value at the low bound",
+      "amount": "100",
+      "value": "0",
+      "lo_bound": "0",
+      "hi_bound": "100000",
+      "hi": "0",
+      "lo": "100"
+    },
+    {
+      "name": "NUT test 5: value at the high bound",
+      "amount": "100",
+      "value": "100000",
+      "lo_bound": "0",
+      "hi_bound": "100000",
+      "hi": "100",
+      "lo": "0"
+    },
+    {
+      "name": "NUT test 6: value below the low bound",
+      "amount": "100",
+      "value": "5000",
+      "lo_bound": "10000",
+      "hi_bound": "100000",
+      "hi": "0",
+      "lo": "100"
+    },
+    {
+      "name": "NUT test 7: value above the high bound",
+      "amount": "100",
+      "value": "150000",
+      "lo_bound": "0",
+      "hi_bound": "100000",
+      "hi": "100",
+      "lo": "0"
+    },
+    {
+      "name": "NUT test 8: each side is rounded down",
+      "amount": "100",
+      "value": "1",
+      "lo_bound": "0",
+      "hi_bound": "3",
+      "hi": "33",
+      "lo": "66"
+    },
+    {
+      "name": "mint: middle",
+      "amount": "100",
+      "value": "50000",
+      "lo_bound": "0",
+      "hi_bound": "100000",
+      "hi": "50",
+      "lo": "50"
+    },
+    {
+      "name": "mint: negative value below the low bound",
+      "amount": "100",
+      "value": "-5",
+      "lo_bound": "0",
+      "hi_bound": "100000",
+      "hi": "0",
+      "lo": "100"
+    },
+    {
+      "name": "mint: 80 percent",
+      "amount": "100",
+      "value": "80000",
+      "lo_bound": "0",
+      "hi_bound": "100000",
+      "hi": "80",
+      "lo": "20"
+    },
+    {
+      "name": "mint: one third of 3",
+      "amount": "3",
+      "value": "1",
+      "lo_bound": "0",
+      "hi_bound": "3",
+      "hi": "1",
+      "lo": "2"
+    },
+    {
+      "name": "mint: two thirds of 3",
+      "amount": "3",
+      "value": "2",
+      "lo_bound": "0",
+      "hi_bound": "3",
+      "hi": "2",
+      "lo": "1"
+    },
+    {
+      "name": "mint: 3 of 10",
+      "amount": "10",
+      "value": "3",
+      "lo_bound": "0",
+      "hi_bound": "10",
+      "hi": "3",
+      "lo": "7"
+    },
+    {
+      "name": "mint: amount 1 in the middle pays nothing",
+      "amount": "1",
+      "value": "50",
+      "lo_bound": "0",
+      "hi_bound": "100",
+      "hi": "0",
+      "lo": "0"
+    },
+    {
+      "name": "mint: amount 3 in the middle loses 1",
+      "amount": "3",
+      "value": "50",
+      "lo_bound": "0",
+      "hi_bound": "100",
+      "hi": "1",
+      "lo": "1"
+    },
+    {
+      "name": "mint: amount 1 below the high bound pays nothing",
+      "amount": "1",
+      "value": "99",
+      "lo_bound": "0",
+      "hi_bound": "100",
+      "hi": "0",
+      "lo": "0"
+    },
+    {
+      "name": "mint: amount 1 at the high bound",
+      "amount": "1",
+      "value": "100",
+      "lo_bound": "0",
+      "hi_bound": "100",
+      "hi": "1",
+      "lo": "0"
+    },
+    {
+      "name": "mint: largest amount over the full range",
+      "amount": "18446744073709551615",
+      "value": "0",
+      "lo_bound": "-9223372036854775808",
+      "hi_bound": "9223372036854775807",
+      "hi": "9223372036854775808",
+      "lo": "9223372036854775807"
+    }
+  ],
+  "invalid_ranges": [
+    {
+      "lo_bound": "100",
+      "hi_bound": "100"
+    },
+    {
+      "lo_bound": "200",
+      "hi_bound": "100"
+    }
+  ]
+}

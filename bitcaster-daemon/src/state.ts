@@ -2211,6 +2211,8 @@ export async function readPositionClaimProofPageFenced(input: {
   readonly mintUrl: string
   readonly asset: Extract<StoredProofAsset, { kind: 'Outcome' }>
   readonly mutation: FencedStateMutation
+  /** The page starts after this proof, in the order of the keyset and the secret. */
+  readonly after?: Pick<StoredProofRecord['proof'], 'id' | 'secret'>
 }): Promise<StoredProofRecord[]> {
   return withDurableCustodyFencedRead(
     createDaemonStateSqliteSession(profileDir()),
@@ -2243,9 +2245,12 @@ export async function readPositionClaimProofPageFenced(input: {
           `SELECT * FROM target_wallet_proofs
         WHERE scope_id = ? AND normalized_mint = ? AND condition_id = ? AND outcome_set_id = ?
           AND asset_kind = 'outcome' AND unit = 'msat' AND base_asset = 'sat' AND state = 'available'
+          AND (keyset_id, secret) > (?, ?)
         ORDER BY keyset_id, secret LIMIT 64`,
         )
-        .all(...bindings) as Array<Record<string, unknown>>
+        .all(...bindings, input.after?.id ?? '', input.after?.secret ?? '') as Array<
+        Record<string, unknown>
+      >
       const records = rows.map(decodeWalletProofRow)
       let inputBytes = 0
       return records

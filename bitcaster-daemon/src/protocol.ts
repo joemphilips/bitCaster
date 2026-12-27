@@ -389,6 +389,8 @@ export interface WalletClaimPositionResult extends WalletClaimPositionParams {
     payoutAmountSubunits: number
     oracleEvidence?: import('@bitcaster-market/client-sdk/conditionOracleEvidence').ConditionOracleEvidenceSummary
   }>
+  /** The amount of the pages that pay nothing after the input fee. Their proofs stay. */
+  retainedAmountSubunits?: number
 }
 
 export interface ProtectedOrderConsentRequest {
