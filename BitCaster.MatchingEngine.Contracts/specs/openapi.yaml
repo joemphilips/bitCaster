@@ -116,8 +116,9 @@ paths:
             outcomes are not those of the oracle announcement.
         '503':
           description: >
-            The facts of the mint condition are not available now. Send the
-            request again later.
+            The facts of the mint condition are not available now, or a numeric
+            market has no price parameters for its feed yet. Send the request
+            again later.
 
   /api/v1/markets/{conditionId}/registration:
     get:
@@ -407,6 +408,55 @@ paths:
           description: Anonymous or authenticated market-query rate limit exceeded
         '503':
           description: The snapshot could not prove the requested position within the read deadline.
+
+  /api/v1/numeric-parameters:
+    post:
+      operationId: reviseNumericParameters
+      summary: Send the next price parameters of a feed (operator only)
+      security: []
+      description: >
+        Stores the next revision of the parameters that price the orders of
+        numeric markets. The signature of the operator over the exact text is
+        the only permission, so the request has no NIP-98 header. The same
+        revision again changes nothing. The largest body has 4,096 bytes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignedNumericParameters'
+      responses:
+        '204':
+          description: The revision is stored.
+        '400':
+          description: >
+            The text is not a revision for this server with the signature of
+            its operator, or numeric markets are switched off. The body has
+            the reason.
+          content:
+            application/json:
+              schema:
+                type: string
+        '409':
+          description: >
+            The revision breaks a rule, for example with a wrong number. The
+            body names the rule.
+          content:
+            application/json:
+              schema:
+                type: string
+        '413':
+          description: The body is too large.
+        '429':
+          description: Rate limit exceeded
+        '503':
+          description: >
+            The server has no price of this feed now, or it could not store
+            the revision in time. Send the same revision again later.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/markets/{conditionId}/comments/{commentId}/hide:
     post:
@@ -6062,6 +6112,26 @@ components:
         marketCount:
           type: integer
           minimum: 1
+
+    SignedNumericParameters:
+      type: object
+      required:
+        - message
+        - signature
+      properties:
+        message:
+          type: string
+          description: >
+            The JSON text of the revision, exactly as it was signed. Its fields
+            are operator_pubkey, oracle_pubkey, feed, number, first_reading,
+            carry_rate_ppm, half_spread10_ppm, half_spread20_ppm,
+            half_spread_wide_ppm, skew_ppm, band_ppm and flow_ppm.
+        signature:
+          type: string
+          description: >
+            The BIP-340 signature in hexadecimal characters. The signed value is
+            the tagged hash of the UTF-8 text with the tag
+            bitcaster/numeric/parameters/v1.
 
     CreateMarketResponse:
       type: object

@@ -166,6 +166,26 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/api/v1/numeric-parameters': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Send the next price parameters of a feed (operator only)
+     * @description Stores the next revision of the parameters that price the orders of numeric markets. The signature of the operator over the exact text is the only permission, so the request has no NIP-98 header. The same revision again changes nothing. The largest body has 4,096 bytes.
+     */
+    post: operations['reviseNumericParameters']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/v1/markets/{conditionId}/comments/{commentId}/hide': {
     parameters: {
       query?: never
@@ -2319,6 +2339,12 @@ export interface components {
       tag: string
       marketCount: number
     }
+    SignedNumericParameters: {
+      /** @description The JSON text of the revision, exactly as it was signed. Its fields are operator_pubkey, oracle_pubkey, feed, number, first_reading, carry_rate_ppm, half_spread10_ppm, half_spread20_ppm, half_spread_wide_ppm, skew_ppm, band_ppm and flow_ppm. */
+      message: string
+      /** @description The BIP-340 signature in hexadecimal characters. The signed value is the tagged hash of the UTF-8 text with the tag bitcaster/numeric/parameters/v1. */
+      signature: string
+    }
     CreateMarketResponse: {
       /** @description The condition ID this market was registered for. */
       conditionId: string
@@ -3330,7 +3356,7 @@ export interface operations {
         }
         content?: never
       }
-      /** @description The facts of the mint condition are not available now. Send the request again later. */
+      /** @description The facts of the mint condition are not available now, or a numeric market has no price parameters for its feed yet. Send the request again later. */
       503: {
         headers: {
           [name: string]: unknown
@@ -3681,6 +3707,69 @@ export interface operations {
           [name: string]: unknown
         }
         content?: never
+      }
+    }
+  }
+  reviseNumericParameters: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['SignedNumericParameters']
+      }
+    }
+    responses: {
+      /** @description The revision is stored. */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description The text is not a revision for this server with the signature of its operator, or numeric markets are switched off. The body has the reason. */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': string
+        }
+      }
+      /** @description The revision breaks a rule, for example with a wrong number. The body names the rule. */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': string
+        }
+      }
+      /** @description The body is too large. */
+      413: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Rate limit exceeded */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description The server has no price of this feed now, or it could not store the revision in time. Send the same revision again later. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
       }
     }
   }

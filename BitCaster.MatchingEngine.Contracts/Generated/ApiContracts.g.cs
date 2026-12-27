@@ -3304,6 +3304,41 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class SignedNumericParameters
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public SignedNumericParameters(string @message, string @signature)
+        {
+            this.Message = @message;
+            this.Signature = @signature;
+        }
+
+        /// <summary>
+        /// The JSON text of the revision, exactly as it was signed. Its fields are operator_pubkey, oracle_pubkey, feed, number, first_reading, carry_rate_ppm, half_spread10_ppm, half_spread20_ppm, half_spread_wide_ppm, skew_ppm, band_ppm and flow_ppm.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("message")]
+        public string Message { get; }
+
+        /// <summary>
+        /// The BIP-340 signature in hexadecimal characters. The signed value is the tagged hash of the UTF-8 text with the tag bitcaster/numeric/parameters/v1.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("signature")]
+        public string Signature { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
     public partial class CreateMarketResponse
     {
         [System.Text.Json.Serialization.JsonConstructor]
