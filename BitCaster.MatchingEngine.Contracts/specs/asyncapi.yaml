@@ -589,9 +589,8 @@ components:
         Market price numerator `k`. Valid range is `1 <= k <= D - 1`, where
         `D` is the market's immutable `divisibility`. Immutable price
         denominator D is per-market. Current yes/no and categorical markets
-        use D=1000 (0.1% precision). Numeric market creation and trading are
-        currently disabled; D=1000000 (0.0001% precision) is reserved for a
-        future numeric trade representation.
+        use D=1000 (0.1% precision). Numeric markets use D=1000000 (0.0001%
+        precision). Numeric trading is currently disabled.
 
     OrderSide:
       type: string

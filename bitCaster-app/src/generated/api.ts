@@ -1610,7 +1610,7 @@ export interface components {
          * @description Product collateral subunits in msat (1/1000 sat). Wire amount = collateral subunits. Request fields enforce minimum 1 at validation; response fields (remainingAmountSubunits, filledAmountSubunits) may be 0 for filled/cancelled orders.
          */
         CollateralSubunits: number;
-        /** @description Market price numerator `k`. Valid range is `1 <= k <= D - 1`, where `D` is the market's immutable `divisibility`. Immutable price denominator D is per-market. Current yes/no and categorical markets use D=1000 (0.1% precision). Numeric market creation and trading are currently disabled; D=1000000 (0.0001% precision) is reserved for a future numeric trade representation. */
+        /** @description Market price numerator `k`. Valid range is `1 <= k <= D - 1`, where `D` is the market's immutable `divisibility`. Immutable price denominator D is per-market. Current yes/no and categorical markets use D=1000 (0.1% precision). Numeric markets use D=1000000 (0.0001% precision). Numeric trading is currently disabled. */
         Probability: number;
         /**
          * @description Product quote asset. The current product accepts only exact `sat`; product collateral is held in `msat`.
@@ -2256,7 +2256,7 @@ export interface components {
             /** @description The outcomes for the market (2 through 8). Outcome names must be unique when letter case is ignored: "Red" and "red" are the same outcome. A duplicate returns 400. */
             outcomes: components["schemas"]["CreateMarketOutcome"][];
             /**
-             * @description Market outcome type. Use `yesno` or `categorical` for currently supported markets. The `numeric` value remains in the wire enum for compatibility, but numeric market creation and trading are currently disabled.
+             * @description Market outcome type. A `numeric` market pays by the place of a number between two bounds. Its outcomes are exactly `HI` and `LO`, in this order and without a color, and the mint condition gives the bounds. Only the operator of the exchange can register a numeric market. Numeric trading is currently disabled.
              * @enum {string}
              */
             outcomeType?: "yesno" | "categorical" | "numeric";
@@ -2264,7 +2264,7 @@ export interface components {
             baseAsset: components["schemas"]["BaseAsset"];
             /** @description For new creations, trim, apply NFKC, lowercase invariantly, apply NFKC again and collapse whitespace runs to one space. Use 1 to 32 Unicode code points per tag. Exclude controls, noncharacters and lone surrogates. Merge duplicates and use at most five tags. Replay signed values unchanged. Registration indexes the first five distinct valid tags and skips invalid tags. */
             categoryTags?: string[];
-            /** @description Hex-encoded DLC oracle announcement TLV registered with the mint for this condition. The engine persists its oracle pubkey, DLC event id, and maturity time so direct oracle attestations can close the market. */
+            /** @description Hex-encoded DLC oracle announcement TLV registered with the mint for this condition. The engine persists its oracle pubkey, DLC event id, and maturity time so direct oracle attestations can close the market. Required for a `numeric` market, in exactly the text that the mint returns for the condition. */
             oracleAnnouncementHex?: string | null;
         };
         /**
@@ -2289,7 +2289,7 @@ export interface components {
             thumbnailUrl?: string | null;
             /**
              * Format: int32
-             * @description Immutable price denominator `D`, server-determined. Current yes/no and categorical markets use `1000`; `1000000` is reserved for a future numeric trade representation.
+             * @description Immutable price denominator `D`, server-determined. Yes/no and categorical markets use `1000`, and numeric markets use `1000000`.
              * @enum {integer}
              */
             divisibility: 1000 | 1000000;
@@ -2384,20 +2384,58 @@ export interface components {
             baseAsset: components["schemas"]["BaseAsset"];
             /**
              * Format: int32
-             * @description Immutable registered market price denominator. Current markets use 1000; 1000000 is reserved for a future numeric trade representation.
+             * @description Immutable registered market price denominator. Yes/no and categorical markets use 1000, and numeric markets use 1000000.
              */
             divisibility: number;
             /** @description Public thumbnail URL, or null when no thumbnail was registered. */
             thumbnailUrl: string | null;
             /** @description Registered display details aligned with the outcome identity list. */
             outcomeDetails: components["schemas"]["MarketOutcomeDetails"][];
+            /** @description The facts of a numeric market. Null for each other market. */
+            numeric?: components["schemas"]["NumericMarketFacts"] | null;
+        };
+        /** @description The registered facts of a numeric market. A pair of one HI and one LO share pays 1000 sat. At the end value `v`, HI pays the part `(v - lower) / (upper - lower)` of it, from 0 to 1, and LO pays the rest. */
+        NumericMarketFacts: {
+            /** @description The price feed of the oracle, for example `usd1`. */
+            feed: string;
+            /** @description The place of the market in its feed: `n10` and `n20` for the narrow markets, or `w` with the end date in UTC, for example `w202703261500`. */
+            slot: string;
+            /**
+             * Format: int32
+             * @description The number of the market in its slot. A market that ends before its end date gets a successor with the next number.
+             */
+            generation: number;
+            /**
+             * Format: int64
+             * @description The lower bound. HI pays 0 at this value and below it.
+             */
+            lower: number;
+            /**
+             * Format: int64
+             * @description The upper bound. HI pays everything at this value and above it.
+             */
+            upper: number;
+            /**
+             * Format: int32
+             * @description The bounds and the end value count units of `10^precision`.
+             */
+            precision: number;
+            /** @description The unit in the oracle announcement, for example `msats/USD`. */
+            unit: string;
+            /**
+             * Format: date-time
+             * @description The end date. The market can end earlier at a bound.
+             */
+            endsAt: string;
+            oraclePubkey: string;
+            oracleEventId: string;
         };
         MarketPriceHistoryPoint: {
             /** @description Opaque source position for this confirmed trade. Do not compare positions on the client. Do not merge live trade points into retained history snapshots. */
             eventOrder: string;
             /** Format: date-time */
             timestamp: string;
-            /** @description Market price numerator `k`. Valid range is `1 <= k <= D - 1`, where `D` is the market's immutable `divisibility`. Current yes/no and categorical markets use D=1000 (0.1% price precision). Numeric market creation and trading are currently disabled. */
+            /** @description Market price numerator `k`. Valid range is `1 <= k <= D - 1`, where `D` is the market's immutable `divisibility`. Current yes/no and categorical markets use D=1000 (0.1% price precision). Numeric trading is currently disabled. */
             price: number;
             /**
              * Format: int64
@@ -3215,6 +3253,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Another key than the one of the operator sent a numeric market. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Market already exists for this condition */
             409: {
                 headers: {
@@ -3226,6 +3271,20 @@ export interface operations {
             };
             /** @description The complete request body exceeds the 6 MiB limit. */
             413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The mint condition cannot have this market, for example because the outcomes are not those of the oracle announcement. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The facts of the mint condition are not available now. Send the request again later. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -100,6 +100,8 @@ paths:
                 type: string
         '401':
           description: Missing or invalid NIP-98 authentication
+        '403':
+          description: Another key than the one of the operator sent a numeric market.
         '409':
           description: Market already exists for this condition
           content:
@@ -108,6 +110,14 @@ paths:
                 type: string
         '413':
           description: The complete request body exceeds the 6 MiB limit.
+        '422':
+          description: >
+            The mint condition cannot have this market, for example because the
+            outcomes are not those of the oracle announcement.
+        '503':
+          description: >
+            The facts of the mint condition are not available now. Send the
+            request again later.
 
   /api/v1/markets/{conditionId}/registration:
     get:
@@ -4335,9 +4345,8 @@ components:
         Market price numerator `k`. Valid range is `1 <= k <= D - 1`, where
         `D` is the market's immutable `divisibility`. Immutable price
         denominator D is per-market. Current yes/no and categorical markets
-        use D=1000 (0.1% precision). Numeric market creation and trading are
-        currently disabled; D=1000000 (0.0001% precision) is reserved for a
-        future numeric trade representation.
+        use D=1000 (0.1% precision). Numeric markets use D=1000000 (0.0001%
+        precision). Numeric trading is currently disabled.
 
     BaseAsset:
       type: string
@@ -6007,10 +6016,11 @@ components:
           type: string
           enum: [yesno, categorical, numeric]
           description: >
-            Market outcome type. Use `yesno` or `categorical` for currently
-            supported markets. The `numeric` value remains in the wire enum
-            for compatibility, but numeric market creation and trading are
-            currently disabled.
+            Market outcome type. A `numeric` market pays by the place of a
+            number between two bounds. Its outcomes are exactly `HI` and `LO`,
+            in this order and without a color, and the mint condition gives the
+            bounds. Only the operator of the exchange can register a numeric
+            market. Numeric trading is currently disabled.
         baseAsset:
           $ref: '#/components/schemas/BaseAsset'
           description: >
@@ -6033,6 +6043,8 @@ components:
             for this condition. The engine persists its oracle pubkey, DLC
             event id, and maturity time so direct oracle attestations can
             close the market.
+            Required for a `numeric` market, in exactly the text that the mint
+            returns for the condition.
 
     MarketTagState:
       type: string
@@ -6090,9 +6102,8 @@ components:
           format: int32
           enum: [1000, 1000000]
           description: >
-            Immutable price denominator `D`, server-determined. Current
-            yes/no and categorical markets use `1000`; `1000000` is reserved
-            for a future numeric trade representation.
+            Immutable price denominator `D`, server-determined. Yes/no and
+            categorical markets use `1000`, and numeric markets use `1000000`.
 
     MarketFunderShareState:
       type: string
@@ -6279,8 +6290,8 @@ components:
           type: integer
           format: int32
           description: >
-            Immutable registered market price denominator. Current markets use
-            1000; 1000000 is reserved for a future numeric trade representation.
+            Immutable registered market price denominator. Yes/no and
+            categorical markets use 1000, and numeric markets use 1000000.
         thumbnailUrl:
           type: string
           nullable: true
@@ -6290,6 +6301,73 @@ components:
           items:
             $ref: '#/components/schemas/MarketOutcomeDetails'
           description: Registered display details aligned with the outcome identity list.
+        numeric:
+          x-nullable: true
+          oneOf:
+            - $ref: '#/components/schemas/NumericMarketFacts'
+            - type: 'null'
+          description: The facts of a numeric market. Null for each other market.
+
+    NumericMarketFacts:
+      type: object
+      description: >
+        The registered facts of a numeric market. A pair of one HI and one LO
+        share pays 1000 sat. At the end value `v`, HI pays the part
+        `(v - lower) / (upper - lower)` of it, from 0 to 1, and LO pays the
+        rest.
+      required:
+        - feed
+        - slot
+        - generation
+        - lower
+        - upper
+        - precision
+        - unit
+        - endsAt
+        - oraclePubkey
+        - oracleEventId
+      properties:
+        feed:
+          type: string
+          description: The price feed of the oracle, for example `usd1`.
+        slot:
+          type: string
+          description: >
+            The place of the market in its feed: `n10` and `n20` for the narrow
+            markets, or `w` with the end date in UTC, for example
+            `w202703261500`.
+        generation:
+          type: integer
+          format: int32
+          minimum: 1
+          description: >
+            The number of the market in its slot. A market that ends before its
+            end date gets a successor with the next number.
+        lower:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The lower bound. HI pays 0 at this value and below it.
+        upper:
+          type: integer
+          format: int64
+          description: The upper bound. HI pays everything at this value and above it.
+        precision:
+          type: integer
+          format: int32
+          description: The bounds and the end value count units of `10^precision`.
+        unit:
+          type: string
+          description: The unit in the oracle announcement, for example `msats/USD`.
+        endsAt:
+          type: string
+          format: date-time
+          description: The end date. The market can end earlier at a bound.
+        oraclePubkey:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        oracleEventId:
+          type: string
 
     MarketPriceHistoryPoint:
       type: object
@@ -6317,7 +6395,7 @@ components:
             Market price numerator `k`. Valid range is `1 <= k <= D - 1`,
             where `D` is the market's immutable `divisibility`. Current yes/no
             and categorical markets use D=1000 (0.1% price precision).
-            Numeric market creation and trading are currently disabled.
+            Numeric trading is currently disabled.
         volumeSubunits:
           type: integer
           format: int64

@@ -3233,7 +3233,7 @@ namespace BitCaster.MatchingEngine.Contracts
         public System.Collections.Generic.List<CreateMarketOutcome> Outcomes { get; }
 
         /// <summary>
-        /// Market outcome type. Use `yesno` or `categorical` for currently supported markets. The `numeric` value remains in the wire enum for compatibility, but numeric market creation and trading are currently disabled.
+        /// Market outcome type. A `numeric` market pays by the place of a number between two bounds. Its outcomes are exactly `HI` and `LO`, in this order and without a color, and the mint condition gives the bounds. Only the operator of the exchange can register a numeric market. Numeric trading is currently disabled.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("outcomeType")]
@@ -3256,7 +3256,7 @@ namespace BitCaster.MatchingEngine.Contracts
         public System.Collections.Generic.List<string>? CategoryTags { get; }
 
         /// <summary>
-        /// Hex-encoded DLC oracle announcement TLV registered with the mint for this condition. The engine persists its oracle pubkey, DLC event id, and maturity time so direct oracle attestations can close the market.
+        /// Hex-encoded DLC oracle announcement TLV registered with the mint for this condition. The engine persists its oracle pubkey, DLC event id, and maturity time so direct oracle attestations can close the market. Required for a `numeric` market, in exactly the text that the mint returns for the condition.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("oracleAnnouncementHex")]
@@ -3351,7 +3351,7 @@ namespace BitCaster.MatchingEngine.Contracts
         public string? ThumbnailUrl { get; }
 
         /// <summary>
-        /// Immutable price denominator `D`, server-determined. Current yes/no and categorical markets use `1000`; `1000000` is reserved for a future numeric trade representation.
+        /// Immutable price denominator `D`, server-determined. Yes/no and categorical markets use `1000`, and numeric markets use `1000000`.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("divisibility")]
@@ -3689,7 +3689,7 @@ namespace BitCaster.MatchingEngine.Contracts
     public partial class MarketRegistrationResponse
     {
         [System.Text.Json.Serialization.JsonConstructor]
-        public MarketRegistrationResponse(BaseAsset @baseAsset, string @conditionId, string? @creatorPubkey, int @divisibility, System.Collections.Generic.List<MarketOutcomeDetails> @outcomeDetails, System.Collections.Generic.List<string> @outcomes, string? @thumbnailUrl)
+        public MarketRegistrationResponse(BaseAsset @baseAsset, string @conditionId, string? @creatorPubkey, int @divisibility, NumericMarketFacts? @numeric, System.Collections.Generic.List<MarketOutcomeDetails> @outcomeDetails, System.Collections.Generic.List<string> @outcomes, string? @thumbnailUrl)
         {
             this.ConditionId = @conditionId;
             this.CreatorPubkey = @creatorPubkey;
@@ -3698,6 +3698,7 @@ namespace BitCaster.MatchingEngine.Contracts
             this.Divisibility = @divisibility;
             this.ThumbnailUrl = @thumbnailUrl;
             this.OutcomeDetails = @outcomeDetails;
+            this.Numeric = @numeric;
         }
 
         /// <summary>
@@ -3723,7 +3724,7 @@ namespace BitCaster.MatchingEngine.Contracts
         public BaseAsset BaseAsset { get; }
 
         /// <summary>
-        /// Immutable registered market price denominator. Current markets use 1000; 1000000 is reserved for a future numeric trade representation.
+        /// Immutable registered market price denominator. Yes/no and categorical markets use 1000, and numeric markets use 1000000.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("divisibility")]
@@ -3740,6 +3741,101 @@ namespace BitCaster.MatchingEngine.Contracts
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("outcomeDetails")]
         public System.Collections.Generic.List<MarketOutcomeDetails> OutcomeDetails { get; }
+
+        /// <summary>
+        /// The facts of a numeric market. Null for each other market.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("numeric")]
+        public NumericMarketFacts? Numeric { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    /// <summary>
+    /// The registered facts of a numeric market. A pair of one HI and one LO share pays 1000 sat. At the end value `v`, HI pays the part `(v - lower) / (upper - lower)` of it, from 0 to 1, and LO pays the rest.
+    /// <br/>
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericMarketFacts
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericMarketFacts(System.DateTimeOffset @endsAt, string @feed, int @generation, long @lower, string @oracleEventId, string @oraclePubkey, int @precision, string @slot, string @unit, long @upper)
+        {
+            this.Feed = @feed;
+            this.Slot = @slot;
+            this.Generation = @generation;
+            this.Lower = @lower;
+            this.Upper = @upper;
+            this.Precision = @precision;
+            this.Unit = @unit;
+            this.EndsAt = @endsAt;
+            this.OraclePubkey = @oraclePubkey;
+            this.OracleEventId = @oracleEventId;
+        }
+
+        /// <summary>
+        /// The price feed of the oracle, for example `usd1`.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("feed")]
+        public string Feed { get; }
+
+        /// <summary>
+        /// The place of the market in its feed: `n10` and `n20` for the narrow markets, or `w` with the end date in UTC, for example `w202703261500`.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("slot")]
+        public string Slot { get; }
+
+        /// <summary>
+        /// The number of the market in its slot. A market that ends before its end date gets a successor with the next number.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("generation")]
+        public int Generation { get; }
+
+        /// <summary>
+        /// The lower bound. HI pays 0 at this value and below it.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("lower")]
+        public long Lower { get; }
+
+        /// <summary>
+        /// The upper bound. HI pays everything at this value and above it.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("upper")]
+        public long Upper { get; }
+
+        /// <summary>
+        /// The bounds and the end value count units of `10^precision`.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("precision")]
+        public int Precision { get; }
+
+        /// <summary>
+        /// The unit in the oracle announcement, for example `msats/USD`.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("unit")]
+        public string Unit { get; }
+
+        /// <summary>
+        /// The end date. The market can end earlier at a bound.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("endsAt")]
+        public System.DateTimeOffset EndsAt { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("oraclePubkey")]
+        public string OraclePubkey { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("oracleEventId")]
+        public string OracleEventId { get; }
 
         private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
 
@@ -3776,7 +3872,7 @@ namespace BitCaster.MatchingEngine.Contracts
         public System.DateTimeOffset Timestamp { get; }
 
         /// <summary>
-        /// Market price numerator `k`. Valid range is `1 &lt;= k &lt;= D - 1`, where `D` is the market's immutable `divisibility`. Current yes/no and categorical markets use D=1000 (0.1% price precision). Numeric market creation and trading are currently disabled.
+        /// Market price numerator `k`. Valid range is `1 &lt;= k &lt;= D - 1`, where `D` is the market's immutable `divisibility`. Current yes/no and categorical markets use D=1000 (0.1% price precision). Numeric trading is currently disabled.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("price")]
