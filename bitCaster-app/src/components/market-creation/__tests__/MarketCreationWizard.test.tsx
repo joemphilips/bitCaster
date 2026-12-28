@@ -260,6 +260,16 @@ describe("MarketCreationWizard outcome-step rendering", () => {
     expect(screen.getByRole("textbox")).toBeInTheDocument();
   });
 
+  it("does not fund a new market while another mint is selected", () => {
+    useWalletStore.setState({ activeMintUrl: "https://old-mint.example" });
+    const props = makeProps("yesno");
+    props.createdMarketConditionId = "a".repeat(64);
+    props.createdMarketDivisibility = 1_000;
+    render(<MarketCreationWizard {...props} />);
+    expect(screen.getByTestId("mint-switch")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Market created!" })).not.toBeInTheDocument();
+  });
+
   it("says that a market of another mint cannot be listed and offers only the discard", () => {
     const onDiscardCreation = vi.fn();
     render(
@@ -471,7 +481,7 @@ describe("MarketCreationWizard outcome-step rendering", () => {
   it("keeps the created market handoff after draft reset and opens it only after the credit countdown", async () => {
     useWalletStore.setState({
       mnemonic: "test mnemonic",
-      activeMintUrl: "https://mint.example",
+      activeMintUrl: DEFAULT_MINT_URL,
     });
     executeBrowserMarketFundingDelivery.mockResolvedValue({
       progress: "credited",

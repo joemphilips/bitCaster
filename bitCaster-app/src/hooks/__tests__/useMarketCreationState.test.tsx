@@ -1778,7 +1778,12 @@ describe("saved creation after a Nostr ID change", () => {
     await waitFor(() => expect(result.current.retainedCreation?.owner.kind).toBe("other"));
     mockWalletState.activeMintUrl = "https://mint.example.test";
     rerender();
-    await waitFor(() => expect(result.current.retainedCreation?.owner.kind).toBe("current"));
+    // The owner for the old selection must not stay on the screen while the new one is read.
+    expect(result.current.isLoadingCreation || result.current.retainedCreation?.owner.kind).toBe(
+      true,
+    );
+    await waitFor(() => expect(result.current.isLoadingCreation).toBe(false));
+    expect(result.current.retainedCreation?.owner.kind).toBe("current");
   });
 
   it("keeps a mint-confirmed creation of the original ID and resumes it after the ID returns", async () => {

@@ -393,6 +393,9 @@ export function useMarketCreationState() {
       return;
     }
     const pointer = draft.creation;
+    // After a mint switch, the owner of the same creation can be another one.
+    setLoadedCreation(undefined);
+    setSavedOwner(null);
     const failure = pointer.failure;
     if (failure !== undefined)
       setSubmitError(failure.dismissed ? null : creationFailureMessage(t, failure));

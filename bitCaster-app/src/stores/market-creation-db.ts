@@ -65,18 +65,17 @@ export async function discardBrowserMarketCreation(
       switch (payment) {
         case "absent":
           return;
-        case "unpaid":
-          await database.marketCreations.delete([walletScopeId, creationId]);
-          return;
-        case "registered":
-          if (!neverListed) throw new Error("The engine can still list this saved creation.");
-          await database.marketCreations.delete([walletScopeId, creationId]);
-          return;
         case "paid":
           throw new Error("A saved creation with a fee payment cannot be discarded.");
+        case "registered":
+          if (!neverListed) throw new Error("The engine can still list this saved creation.");
+          break;
+        case "unpaid":
+          break;
         default:
           return assertNever(payment);
       }
+      await database.marketCreations.delete([walletScopeId, creationId]);
     },
   );
 }
