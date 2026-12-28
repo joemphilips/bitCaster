@@ -421,4 +421,12 @@ test('numeric quote enforces minimum and increments before asking the wallet', a
     assert.equal((await quote(amount)).code, 'market-funding-refused')
   for (const amount of [10_000_000, 11_000_000]) assert.equal((await quote(amount)).ok, true)
   assert.deepEqual(quoted, [10_000_000, 11_000_000])
+
+  delete f.client.getMarket
+  delete f.client.getMarketRegistration
+  f.client.queryMarkets = async ({ numeric }) => ({
+    markets: numeric === 'include' ? [registration] : [],
+    nextCursor: null,
+  })
+  assert.equal((await quote(10_000_000)).ok, true)
 })

@@ -28,7 +28,10 @@ import {
 } from '../../bitcaster-daemon/src/profileBootstrap.ts'
 import { isNetworkFailure, readDaemonRpcResponse } from '../src/rpc.ts'
 import { readMarketThumbnailFile } from '../../bitcaster-client-sdk/src/marketThumbnailFile.ts'
-import { pricedNumericPreview } from '../../bitcaster-client-sdk/test/support/numericMarketFixture.ts'
+import {
+  numericRegistration,
+  pricedNumericPreview,
+} from '../../bitcaster-client-sdk/test/support/numericMarketFixture.ts'
 import type { ScorePurchaseConsent } from '../../bitcaster-daemon/src/protocol.ts'
 
 const execFileAsync = promisify(execFile)
@@ -283,6 +286,8 @@ test('bitcaster-cli delegates commands to bitcaster-daemon RPC', async () => {
       'list',
       '--search',
       'weather',
+      '--numeric',
+      'only',
       '--limit',
       '5',
       '--state',
@@ -395,7 +400,7 @@ test('bitcaster-cli delegates commands to bitcaster-daemon RPC', async () => {
       { method: 'daemon.status' },
       {
         method: 'markets.query',
-        params: { search: 'weather', limit: 5, state: 'All' },
+        params: { numeric: 'only', search: 'weather', limit: 5, state: 'All' },
       },
       {
         method: 'markets.show',
@@ -1818,7 +1823,10 @@ test('P47-3: market list with a configured engine calls it without daemon RPC', 
   const engine = createServer(async (req, res) => {
     engineRequests.push({ method: req.method, url: req.url })
     assert.equal(req.method, 'GET')
-    assert.equal(req.url, '/api/v1/markets/query?state=All&search=weather&page_size=5')
+    assert.equal(
+      req.url,
+      '/api/v1/markets/query?state=All&numeric=include&search=weather&page_size=5',
+    )
     writeJson(res, 200, {
       markets: [{ conditionId: 'condition-1', title: 'Weather' }],
       nextCursor: null,
@@ -1837,7 +1845,18 @@ test('P47-3: market list with a configured engine calls it without daemon RPC', 
 
   try {
     const result = await runCliWithEnv(
-      ['market', 'list', '--search', 'weather', '--limit', '5', '--state', 'All'],
+      [
+        'market',
+        'list',
+        '--search',
+        'weather',
+        '--limit',
+        '5',
+        '--state',
+        'All',
+        '--numeric',
+        'include',
+      ],
       {
         ...process.env,
         BITCASTER_TEST_ENGINE_URL: `http://127.0.0.1:${engineAddress.port}`,
@@ -1851,7 +1870,10 @@ test('P47-3: market list with a configured engine calls it without daemon RPC', 
       lastSuccessfulRefreshAt: '2026-07-02T00:00:00Z',
     })
     assert.deepEqual(engineRequests, [
-      { method: 'GET', url: '/api/v1/markets/query?state=All&search=weather&page_size=5' },
+      {
+        method: 'GET',
+        url: '/api/v1/markets/query?state=All&numeric=include&search=weather&page_size=5',
+      },
     ])
     assert.deepEqual(daemonCalls, [])
   } finally {
@@ -1861,6 +1883,12 @@ test('P47-3: market list with a configured engine calls it without daemon RPC', 
 })
 
 test('P47-3 regression: market show with a configured engine prints one query result', async () => {
+  const market = {
+    ...numericRegistration(),
+    state: 'open',
+    latestConfirmedTrades: [],
+    numericStatus: { end: null, resultValue: null, index: null, currentConditionId: null },
+  }
   const daemonCalls: unknown[] = []
   const daemon = createServer(async (req, res) => {
     daemonCalls.push({ method: req.method, url: req.url })
@@ -1870,12 +1898,9 @@ test('P47-3 regression: market show with a configured engine prints one query re
   const engine = createServer(async (req, res) => {
     engineRequests.push({ method: req.method, url: req.url })
     assert.equal(req.method, 'GET')
-    assert.equal(req.url, '/api/v1/markets/query?state=All&ids=condition-1&page_size=1')
+    const query = new URL(req.url!, 'http://localhost').searchParams
     writeJson(res, 200, {
-      markets: [
-        { conditionId: 'condition-1', title: 'Weather' },
-        { conditionId: 'condition-2', title: 'Ignored' },
-      ],
+      markets: query.get('numeric') === 'include' ? [market] : [],
       nextCursor: null,
     })
   })
@@ -1890,15 +1915,18 @@ test('P47-3 regression: market show with a configured engine prints one query re
   assert.ok(engineAddress)
 
   try {
-    const result = await runCliWithEnv(['market', 'show', 'condition-1'], {
+    const result = await runCliWithEnv(['market', 'show', market.conditionId], {
       ...process.env,
       BITCASTER_TEST_ENGINE_URL: `http://127.0.0.1:${engineAddress.port}`,
       BITCASTER_TEST_DAEMON_URL: `http://127.0.0.1:${daemonAddress.port}`,
     })
 
-    assert.deepEqual(JSON.parse(result.stdout), { conditionId: 'condition-1', title: 'Weather' })
+    assert.deepEqual(JSON.parse(result.stdout), market)
     assert.deepEqual(engineRequests, [
-      { method: 'GET', url: '/api/v1/markets/query?state=All&ids=condition-1&page_size=1' },
+      {
+        method: 'GET',
+        url: `/api/v1/markets/query?state=All&numeric=include&ids=${market.conditionId}&page_size=1`,
+      },
     ])
     assert.deepEqual(daemonCalls, [])
   } finally {
@@ -2624,7 +2652,7 @@ test('market funding is an anonymous public read without a daemon profile', asyn
       ['market', 'funding', conditionId],
       [
         {
-          url: `http://localhost:5000/api/v1/markets/query?state=All&ids=${conditionId}&page_size=1`,
+          url: `http://localhost:5000/api/v1/markets/query?state=All&numeric=include&ids=${conditionId}&page_size=1`,
           response: { markets: [market], nextCursor: null },
         },
       ],
@@ -3926,7 +3954,7 @@ test('order submit --dry-run prints the super chat note content from public engi
     response: { enabled, relays: enabled ? ['wss://relay.example'] : [] },
   })
   const market = {
-    url: `${engine}/api/v1/markets/query?state=All&ids=${NOTE_CONDITION_ID}&page_size=1`,
+    url: `${engine}/api/v1/markets/query?state=All&numeric=include&ids=${NOTE_CONDITION_ID}&page_size=1`,
     response: {
       markets: [
         { conditionId: NOTE_CONDITION_ID, outcomes: ['YES', 'NO'], title: 'Will it rain?' },

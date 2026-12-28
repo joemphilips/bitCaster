@@ -181,7 +181,7 @@ describe("usePortfolioState holdings reads", () => {
       );
       const view = renderHook(() => usePortfolioState());
       await waitFor(() => expect(view.result.current.positions).toHaveLength(1));
-      expect(mocks.catalogue).toHaveBeenCalledWith([conditionId], { includeNumeric: true });
+      expect(mocks.catalogue).toHaveBeenCalledWith([conditionId]);
       expect(view.result.current.positions[0]).toMatchObject({
         marketTitle: "US dollar 10x",
         futures: { ended: open ? null : reason === "knock-out" ? "early" : "on-time" },

@@ -455,13 +455,22 @@ test(
 test('asset-monitoring catalogue bounds pages', async () => {
   const ids = Array.from({ length: 51 }, (_, index) => index.toString(16).padStart(64, '0'))
   const urls: URL[] = []
-  await fetchAssetMonitoringCatalogue(ids, {
+  const rows = await fetchAssetMonitoringCatalogue(ids, {
     engineBaseUrl: 'https://engine.example',
     fetchImpl: async (input) => {
-      urls.push(new URL(String(input)))
-      return new Response(JSON.stringify({ markets: [] }))
+      const url = new URL(String(input))
+      urls.push(url)
+      const batch =
+        url.searchParams.get('numeric') === 'include' ? url.searchParams.get('ids')!.split(',') : []
+      return Response.json({
+        markets: batch.map((conditionId) => ({ conditionId, outcomes: ['HI', 'LO'] })),
+      })
     },
   })
+  assert.deepEqual(
+    rows,
+    ids.map((conditionId) => ({ conditionId, outcomes: ['HI', 'LO'] })),
+  )
   assert.equal(urls.length, 2)
   assert.equal(urls[0]!.searchParams.get('ids')!.split(',').length, 50)
 })

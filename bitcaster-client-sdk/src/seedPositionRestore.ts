@@ -97,6 +97,7 @@ export async function readSeedRestoreCataloguePage(input: {
 }): Promise<SeedRestoreCataloguePage> {
   const url = new URL('/api/v1/markets/query', input.engineBaseUrl)
   url.searchParams.set('state', 'All')
+  url.searchParams.set('numeric', 'include')
   url.searchParams.set('sort', 'New')
   url.searchParams.set('page_size', String(SEED_POSITION_CATALOGUE_PAGE_SIZE))
   if (input.cursor !== null) url.searchParams.set('cursor', requireCursor(input.cursor))

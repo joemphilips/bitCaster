@@ -535,6 +535,7 @@ async function readCatalogue(url: string, caller?: AbortSignal): Promise<MarketC
 export async function getMarkets(params: GetMarketsParams = {}): Promise<GetMarketsResult> {
   const query = buildMarketsQueryString({
     ...params,
+    numeric: params.ids?.length ? "include" : undefined,
     sort: params.sort && SORT_TO_QUERY[params.sort],
     tag: params.tags,
     search: params.search?.trim(),

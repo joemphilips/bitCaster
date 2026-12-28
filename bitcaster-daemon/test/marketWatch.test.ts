@@ -112,10 +112,10 @@ test('initial binary and categorical snapshots use real SDK routes and every reg
   assert.deepEqual(f.calls, [
     `/api/v1/markets/${BINARY}/registration`,
     `/api/v1/markets/${CATEGORY}/registration`,
-    `/api/v1/markets/query?state=All&ids=${BINARY}&page_size=1`,
+    `/api/v1/markets/query?state=All&numeric=include&ids=${BINARY}&page_size=1`,
     `/api/v1/${BINARY}-YES/orderbook`,
     `/api/v1/${BINARY}-NO/orderbook`,
-    `/api/v1/markets/query?state=All&ids=${CATEGORY}&page_size=1`,
+    `/api/v1/markets/query?state=All&numeric=include&ids=${CATEGORY}&page_size=1`,
     `/api/v1/${CATEGORY}-Red/orderbook`,
     `/api/v1/${CATEGORY}-Green/orderbook`,
     `/api/v1/${CATEGORY}-Blue/orderbook`,

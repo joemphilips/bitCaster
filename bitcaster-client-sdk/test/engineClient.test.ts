@@ -124,7 +124,7 @@ test('BitcasterEngineClient.getMarket reads one catalogue row through query ids'
     title: 'Weather',
   })
   assert.deepEqual(requests, [
-    'https://engine.example/api/v1/markets/query?state=All&ids=condition-1&page_size=1',
+    'https://engine.example/api/v1/markets/query?state=All&numeric=include&ids=condition-1&page_size=1',
   ])
 })
 

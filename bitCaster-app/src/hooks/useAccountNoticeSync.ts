@@ -34,7 +34,10 @@ async function marketTitles(
   const engine = new BitcasterEngineClient({ baseUrl: window.location.origin });
   try {
     for (const ids of marketCatalogueIdBatches(conditionIds)) {
-      const page = await engine.queryMarkets({ ids, state: "All", pageSize: ids.length }, signal);
+      const page = await engine.queryMarkets(
+        { ids, numeric: "include", state: "All", pageSize: ids.length },
+        signal,
+      );
       // The catalogue entries are untrusted JSON. An entry without a string title gives no title.
       for (const market of page.markets as Array<{ conditionId?: unknown; title?: unknown } | null>)
         if (typeof market?.conditionId === "string" && typeof market.title === "string")

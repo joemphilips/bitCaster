@@ -146,15 +146,17 @@ it("drops a named numeric winner and keeps zero as a result", async () => {
     latestConfirmedTrades: [],
     numericStatus: { index: null, resultValue: 0, currentConditionId: null, end: null },
   };
-  const fetch = vi
-    .fn()
-    .mockResolvedValueOnce(Response.json({ markets: [row] }))
-    .mockResolvedValueOnce(Response.json({ markets: [{ ...row, finalOutcome: "LO" }] }));
+  let valid = true;
+  const fetch = vi.fn(async (url: string) => {
+    const market = valid ? row : { ...row, finalOutcome: "LO" };
+    return Response.json({ markets: url.includes("numeric=include") ? [market] : [] });
+  });
   vi.stubGlobal("fetch", fetch);
   try {
-    const read = () => loadMarketCatalogue([id], { includeNumeric: true });
+    const read = () => loadMarketCatalogue([id]);
     expect((await read()).get(id)).toEqual(row);
-    expect(fetch.mock.calls[0][0]).toContain("includeNumeric=true");
+    expect(fetch.mock.calls[0][0]).toContain("numeric=include");
+    valid = false;
     expect((await read()).size).toBe(0);
   } finally {
     vi.unstubAllGlobals();

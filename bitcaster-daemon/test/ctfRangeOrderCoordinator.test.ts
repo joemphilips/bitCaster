@@ -78,6 +78,7 @@ import type {
 import {
   DAEMON_IMMEDIATE_ORDER_AUTHORIZATION_LIFETIME_SECONDS,
   DaemonCtfRangeOrderCoordinator,
+  loadEngineMarket,
   type DaemonCtfRangeOrderCoordinatorDependencies,
 } from '../src/ctfRangeOrderCoordinator.ts'
 import {
@@ -188,6 +189,22 @@ const SETTLEMENT_GROUP_ID = '00000000-0000-4000-8000-000000000004'
 
 // Run before the other orders reuse the deterministic seed and counters.
 for (const persistedStage of [false, true]) testMintRecovery(persistedStage)
+
+test('the order coordinator finds a numeric condition through the list alone', async () => {
+  const { getMarket: _, ...client } = fakeEngineClient()
+  const market = { conditionId: CONDITION_ID, outcomes: ['HI', 'LO'] }
+  const result = await loadEngineMarket(
+    {
+      ...client,
+      queryMarkets: async ({ numeric }) => ({
+        markets: numeric === 'include' ? [market] : [],
+        nextCursor: null,
+      }),
+    },
+    CONDITION_ID,
+  )
+  assert.deepEqual(result, market)
+})
 
 test('fresh preparation refuses foreign returned binding authority and lost owner', async (t) => {
   for (const mode of [

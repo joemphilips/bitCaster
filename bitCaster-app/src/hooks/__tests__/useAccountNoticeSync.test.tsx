@@ -72,7 +72,9 @@ function engine(options: { catalogueDown?: boolean; holdNotices?: Promise<void> 
         });
       if (url.pathname === "/api/v1/markets/query" && !options.catalogueDown)
         return Response.json({
-          markets: (ids ?? []).map((conditionId) => ({ conditionId, title: TITLES[conditionId] })),
+          markets: (ids ?? [])
+            .filter((id) => id !== RESOLVED || url.searchParams.get("numeric") === "include")
+            .map((conditionId) => ({ conditionId, title: TITLES[conditionId] })),
           nextCursor: null,
         });
       return Response.json({ code: "unavailable" }, { status: 503 });

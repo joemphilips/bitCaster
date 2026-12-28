@@ -907,7 +907,7 @@ test('market fund begin refuses above the published cap before any wallet RPC', 
     assert.match(refusal.error, /funding cap.*7999 msat/)
     assert.deepEqual(await f.requests(), [
       {
-        url: `${ENGINE_URL}/api/v1/markets/query?state=All&ids=${CONDITION}&page_size=1`,
+        url: `${ENGINE_URL}/api/v1/markets/query?state=All&numeric=include&ids=${CONDITION}&page_size=1`,
         httpMethod: 'GET',
       },
     ])

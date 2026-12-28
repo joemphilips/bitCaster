@@ -3911,6 +3911,36 @@ test('daemon dispatch persists wallet and order state', async (t) => {
       })
     })
 
+    await t.test(
+      'markets.show includes numeric conditions without a getMarket helper',
+      async () => {
+        const market = { conditionId: '11'.repeat(32), outcomes: ['HI', 'LO'] }
+        const response = await dispatch(
+          { method: 'markets.show', params: { conditionId: market.conditionId } },
+          {
+            createEngineClient: () => ({
+              async submitOrder() {
+                throw new Error('unused')
+              },
+              async getOrderStatus() {
+                throw new Error('unused')
+              },
+              async cancelOrder() {
+                throw new Error('unused')
+              },
+              async getOrderBook() {
+                throw new Error('unused')
+              },
+              async queryMarkets(params) {
+                return { markets: params.numeric === 'include' ? [market] : [], nextCursor: null }
+              },
+            }),
+          },
+        )
+        assert.deepEqual(response, { ok: true, result: market })
+      },
+    )
+
     await t.test('markets.show delegates single-market reads to engine client', async () => {
       let capturedConditionId = ''
       const response = await dispatch(
@@ -4141,7 +4171,7 @@ test('wallet positions and portfolio keep custody and display values separate', 
     )
     assert.deepEqual(
       queries.map((query) => Object.fromEntries(query)),
-      [{ state: 'All', ids: conditionId, page_size: '1' }],
+      [{ state: 'All', numeric: 'include', ids: conditionId, page_size: '1' }],
     )
     assert.deepEqual(positions, {
       ok: true,

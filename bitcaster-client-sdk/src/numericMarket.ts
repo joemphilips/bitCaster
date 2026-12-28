@@ -23,6 +23,34 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+export function decodeIndexHistory(
+  value: unknown,
+  conditionId: string,
+): Wire['NumericIndexHistoryResponse'] {
+  if (
+    !record(value) ||
+    !id(value.conditionId) ||
+    value.conditionId !== conditionId ||
+    typeof value.feed !== 'string' ||
+    !/^[a-z]{1,16}[1-9][0-9]{0,3}$/.test(value.feed) ||
+    !Array.isArray(value.points) ||
+    value.points.length > 500
+  )
+    throw new Error('Invalid index history')
+  let interval = -1
+  for (const point of value.points) {
+    if (
+      !record(point) ||
+      !integer(point.time) ||
+      !integer(point.index) ||
+      Math.floor(point.time / 300000) <= interval
+    )
+      throw new Error('Invalid index sample')
+    interval = Math.floor(point.time / 300000)
+  }
+  return value as Wire['NumericIndexHistoryResponse']
+}
+
 function facts(value: unknown): value is Facts {
   if (!record(value)) return false
   const { feed, slot, unit, oracleEventId, lower, upper, generation } = value

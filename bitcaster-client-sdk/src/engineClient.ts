@@ -1,4 +1,9 @@
-import { isNumericPage, readNumericMarketEntry, validReceiptMetadata } from './numericMarket.ts'
+import {
+  decodeIndexHistory,
+  isNumericPage,
+  readNumericMarketEntry,
+  validReceiptMetadata,
+} from './numericMarket.ts'
 import {
   OrderQuoteRefreshWaitStopped,
   requireOrderRequestTimeoutMs,
@@ -459,7 +464,7 @@ export type MarketTagsParams = Pick<
 >
 
 export interface QueryMarketsParams {
-  includeNumeric?: boolean
+  numeric?: NonNullable<operations['queryMarkets']['parameters']['query']>['numeric']
   state?: NonNullable<NonNullable<operations['queryMarkets']['parameters']['query']>['state']>
   sort?: 'Trending' | 'Popular' | 'New'
   tag?: NonNullable<NonNullable<operations['queryMarkets']['parameters']['query']>['tag']>
@@ -1054,6 +1059,18 @@ export class BitcasterEngineClient {
     return (await response.json()) as components['schemas']['CreatorMarketsResponse']
   }
 
+  async getMarketIndexHistory(
+    conditionId: string,
+    timeframe: PriceHistoryTimeframe = '7d',
+    signal?: AbortSignal,
+  ) {
+    const response = await this.request(
+      `/api/v1/markets/${encodePathSegment(conditionId)}/index-history?${new URLSearchParams({ timeframe })}`,
+      { signal },
+    )
+    return decodeIndexHistory(await response.json(), conditionId)
+  }
+
   async getMarketPriceHistory(
     conditionId: string,
     timeframe: PriceHistoryTimeframe = '7d',
@@ -1429,6 +1446,7 @@ export class BitcasterEngineClient {
     const response = await this.queryMarkets(
       {
         ids: [conditionId],
+        numeric: 'include',
         state: 'All',
         pageSize: 1,
       },
@@ -2853,7 +2871,7 @@ export async function listMyOrders(
 export function buildMarketsQueryString(params: QueryMarketsParams): string {
   const query = new URLSearchParams()
   if (params.state) query.set('state', params.state)
-  if (params.includeNumeric) query.set('includeNumeric', 'true')
+  if (params.numeric !== undefined) query.set('numeric', params.numeric)
   if (params.sort) query.set('sort', params.sort)
   for (const tag of params.tag ?? []) query.append('tag', tag)
   const creatorPubkey = params.creatorPubkey ?? params.creator

@@ -2835,7 +2835,6 @@ function requireFokOrder(timeInForce: unknown): asserts timeInForce is 'FOK' {
   }
 }
 
-/** The market list has no numeric market. The registration route gives its facts. */
 export async function loadEngineMarket(
   client: EngineClientLike,
   conditionId: string,
@@ -2845,6 +2844,7 @@ export async function loadEngineMarket(
       ? (
           await client.queryMarkets({
             ids: [conditionId],
+            numeric: 'include',
             state: 'All',
             limit: 1,
           })

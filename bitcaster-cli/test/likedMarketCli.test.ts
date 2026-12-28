@@ -32,7 +32,7 @@ const NOTICE = {
 }
 
 test('like and unlike send signed engine changes; liked reads the engine list with metadata', () =>
-  withFixture({ bookmarks: [B] }, async (f) => {
+  withFixture({ bookmarks: [B], numeric: B }, async (f) => {
     assert.deepEqual(JSON.parse((await f.run(['market', 'like', A])).stdout), {
       ok: true,
       result: { conditionId: A, liked: true },

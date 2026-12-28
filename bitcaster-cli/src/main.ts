@@ -559,6 +559,13 @@ function registerMarketCommand(program: Command): Command {
     .option('--search <query>', 'Search query')
     .option('--limit <n>', 'Maximum number of markets', parseIntegerOption('limit'))
     .option('--state <state>', 'Lifecycle state: Open, Closed, or All', parseMarketState)
+    .addOption(
+      new Option('--numeric <mode>', 'Numeric market filter').choices([
+        'exclude',
+        'include',
+        'only',
+      ]),
+    )
     .option('--sort <sort>', 'Sort dimension: Trending, Popular, or New', parseMarketSort)
     .option('--tag <tag...>', 'Category tag filter (repeatable)')
     .option('--creator <pubkey>', 'Creator Nostr pubkey filter')
@@ -1155,6 +1162,7 @@ function registerMarketCommand(program: Command): Command {
 }
 
 interface MarketListOptions {
+  numeric?: QueryMarketsParams['numeric']
   search?: string
   limit?: number
   state?: QueryMarketsParams['state']
@@ -1609,6 +1617,7 @@ async function queryMarkets(options: MarketListOptions): Promise<void> {
 
 function marketListDaemonParams(options: MarketListOptions): QueryMarketsParams {
   const params: QueryMarketsParams = {}
+  if (options.numeric !== undefined) params.numeric = options.numeric
   if (options.search !== undefined) params.search = options.search
   if (options.limit !== undefined) params.limit = options.limit
   if (options.state !== undefined) params.state = options.state
@@ -3853,6 +3862,7 @@ async function printPublicEngineResult<T>(
 }
 
 async function fetchMarketListFromEngine(params: {
+  numeric?: QueryMarketsParams['numeric']
   search?: string
   limit?: number
   state?: QueryMarketsParams['state']
@@ -3862,6 +3872,7 @@ async function fetchMarketListFromEngine(params: {
   cursor?: string
 }): Promise<unknown> {
   return directEngineClient().queryMarkets({
+    numeric: params.numeric,
     search: params.search,
     pageSize: params.limit,
     state: params.state,

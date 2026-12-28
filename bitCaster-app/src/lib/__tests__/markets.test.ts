@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fetchMarketDetail,
+  fetchEngineCatalogueEntry,
   fetchConditions,
   fetchMarketPriceHistory,
   fetchMarketComments,
@@ -611,6 +612,7 @@ describe("getMarkets (engine catalogue proxy wiring)", () => {
     const url = lastCallUrl();
     expect(url).toMatch(/^\/api\/v1\/markets\/query/);
     expect(url).not.toMatch(/\/v1\/conditions/);
+    expect(url).not.toContain("numeric=");
   });
 
   it("forwards the sort dimension as the engine `sort=` enum (Trending|Popular|New)", async () => {
@@ -627,6 +629,14 @@ describe("getMarkets (engine catalogue proxy wiring)", () => {
     const url = lastCallUrl();
     expect(url).toContain("tag=politics");
     expect(url).toContain("tag=tech");
+  });
+
+  it("finds a numeric condition for a detail read", async () => {
+    const row = { ...yesNoEntry, outcomes: ["HI", "LO"] };
+    fetchMock.mockImplementation((url: string) =>
+      Response.json({ markets: url.includes("numeric=include") ? [row] : [] }),
+    );
+    expect(await fetchEngineCatalogueEntry(row.conditionId)).toEqual(row);
   });
 
   it("forwards bulk-fetch IDs as a single comma-joined ?ids= param", async () => {

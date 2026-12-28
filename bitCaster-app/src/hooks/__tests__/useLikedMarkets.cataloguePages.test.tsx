@@ -22,7 +22,7 @@ const bookmarkIds = Array.from({ length: BOOKMARK_COUNT }, (_, index) => conditi
 function catalogueEntry(id: string): MarketCatalogueEntry {
   return {
     conditionId: id,
-    outcomes: ["YES", "NO"],
+    outcomes: id === bookmarkIds[0] ? ["HI", "LO"] : ["YES", "NO"],
     title: `Market ${id.slice(-4)}`,
     thumbnailUrl: null,
     creatorPubkey: null,
@@ -61,6 +61,7 @@ function stubEngineCatalogue(catalogue: ReadonlyMap<string, MarketCatalogueEntry
         return new Response(JSON.stringify({ title: "Bad Request" }), { status: 400 });
       }
       const matches = ids.flatMap((id) => {
+        if (id === bookmarkIds[0] && url.searchParams.get("numeric") !== "include") return [];
         const entry = catalogue.get(id);
         return entry ? [entry] : [];
       });

@@ -438,6 +438,7 @@ export interface SubmitOrderParams extends OrderDraftParams {
 }
 
 export interface QueryMarketsParams {
+  numeric?: EngineQueryMarketsParams['numeric']
   state?: EngineQueryMarketsParams['state']
   sort?: EngineQueryMarketsParams['sort']
   tag?: EngineQueryMarketsParams['tag']

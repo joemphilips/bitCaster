@@ -4637,6 +4637,67 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericIndexHistoryResponse
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericIndexHistoryResponse(string @conditionId, string @feed, System.Collections.Generic.List<NumericIndexPoint> @points)
+        {
+            this.ConditionId = @conditionId;
+            this.Feed = @feed;
+            this.Points = @points;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("conditionId")]
+        public string ConditionId { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("feed")]
+        public string Feed { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("points")]
+        public System.Collections.Generic.List<NumericIndexPoint> Points { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericIndexPoint
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericIndexPoint(long @index, long @time)
+        {
+            this.Time = @time;
+            this.Index = @index;
+        }
+
+        /// <summary>
+        /// Unix time in milliseconds.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("time")]
+        public long Time { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("index")]
+        public long Index { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
     public partial class MarketPriceHistoryResponse
     {
         [System.Text.Json.Serialization.JsonConstructor]
@@ -6349,6 +6410,27 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum Timeframe2
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"1h")]
+        _1h = 0,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"24h")]
+        _24h = 1,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"7d")]
+        _7d = 2,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"30d")]
+        _30d = 3,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"all")]
+        All = 4,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
     public partial class Body
     {
         [System.Text.Json.Serialization.JsonConstructor]
@@ -6378,6 +6460,21 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum Numeric
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"exclude")]
+        Exclude = 0,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"include")]
+        Include = 1,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"only")]
+        Only = 2,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
     public enum Sort
     {
 
@@ -6393,7 +6490,7 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
-    public enum Timeframe2
+    public enum Timeframe3
     {
 
         [System.Runtime.Serialization.EnumMember(Value = @"1D")]
@@ -6411,7 +6508,7 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
-    public enum Timeframe3
+    public enum Timeframe4
     {
 
         [System.Runtime.Serialization.EnumMember(Value = @"1D")]

@@ -79,21 +79,37 @@ test('catalogue isolates bad numeric rows and opts in explicitly', async () => {
   const client = new BitcasterEngineClient({
     baseUrl,
     fetchImpl: async (url) => {
-      assert.equal(String(url), baseUrl + '/api/v1/markets/query?state=All&includeNumeric=true')
+      assert.equal(String(url), baseUrl + '/api/v1/markets/query?state=All&numeric=include')
       return Response.json({ markets: [...bad, other, named, entry], nextCursor: 'more' })
     },
   })
-  assert.equal(buildMarketsQueryString({ includeNumeric: false }), '')
-  assert.deepEqual(await client.queryMarkets({ state: 'All', includeNumeric: true }), {
+  assert.equal(buildMarketsQueryString({ numeric: 'exclude' }), '?numeric=exclude')
+  assert.deepEqual(await client.queryMarkets({ state: 'All', numeric: 'include' }), {
     markets: [other, named, entry],
     nextCursor: 'more',
   })
   const page = await readSeedRestoreCataloguePage({
     engineBaseUrl: baseUrl,
     cursor: null,
-    fetchImpl: async () => Response.json({ markets: [other, entry] }),
+    fetchImpl: async (url) =>
+      Response.json({
+        markets:
+          new URL(String(url)).searchParams.get('numeric') === 'include' ? [other, entry] : [other],
+      }),
   })
   assert.deepEqual(page.markets, [other, { conditionId, outcomes: ['HI', 'LO'] }])
+})
+
+test('getMarket finds a numeric condition by ID', async () => {
+  const client = new BitcasterEngineClient({
+    baseUrl,
+    fetchImpl: async (input) => {
+      const query = new URL(String(input)).searchParams
+      const found = query.get('ids') === conditionId && query.get('numeric') === 'include'
+      return Response.json({ markets: found ? [entry] : [] })
+    },
+  })
+  assert.deepEqual(await client.getMarket(conditionId), entry)
 })
 
 test('entry reads facts with bounds, precision, key and date', () => {
@@ -373,4 +389,104 @@ test('receipt GET uses authorization and binds the route', async () => {
   assert.equal(await get(), null)
   response = new Response(null, { status: 403 })
   await assert.rejects(get)
+})
+
+const point = { time: 1797999900000, index: 1011900 }
+const feedHistory = {
+  conditionId,
+  feed: 'usd1',
+  points: [point, { time: point.time + 300000, index: 100 }],
+}
+const historyPath = baseUrl + '/api/v1/markets/' + conditionId + '/index-history'
+function historyClient(body: unknown, expected = '7d', signal?: AbortSignal) {
+  return new BitcasterEngineClient({
+    baseUrl,
+    fetchImpl: async (url, init) => {
+      assert.equal(String(url), historyPath + '?timeframe=' + expected)
+      if (signal) assert.equal(init?.signal, signal)
+      return Response.json(body)
+    },
+  })
+}
+
+test('index history uses the public route, default, timeframe and caller signal', async () => {
+  assert.deepEqual(await historyClient(feedHistory).getMarketIndexHistory(conditionId), feedHistory)
+  const signal = new AbortController().signal
+  const empty = { ...feedHistory, feed: 'abcdefghijklmnop9999', points: [] }
+  assert.deepEqual(
+    await historyClient(empty, '24h', signal).getMarketIndexHistory(conditionId, '24h', signal),
+    empty,
+  )
+  assert.equal(buildMarketsQueryString({ numeric: 'only' }), '?numeric=only')
+  assert.equal(buildMarketsQueryString({}), '')
+})
+
+test('index history requires this condition and a valid feed', async () => {
+  for (const body of [
+    null,
+    [],
+    {},
+    { ...feedHistory, conditionId: wideId },
+    { ...feedHistory, conditionId: null },
+    ...[
+      undefined,
+      1,
+      ['usd1'],
+      '',
+      'USD1',
+      'usd',
+      'usd0',
+      'usd01',
+      'usd10000',
+      'a'.repeat(17) + '1',
+      'usd1-',
+    ].map((feed) => ({ ...feedHistory, feed })),
+  ])
+    await assert.rejects(
+      historyClient(body).getMarketIndexHistory(conditionId),
+      /Invalid index history/,
+    )
+})
+
+test('index history checks each time and value as safe integers', async () => {
+  for (const field of ['time', 'index']) {
+    for (const bad of [null, undefined, true, '1', 1.25, Number.MAX_SAFE_INTEGER + 1]) {
+      const points = [{ ...point, [field]: bad }]
+      await assert.rejects(
+        historyClient({ ...feedHistory, points }).getMarketIndexHistory(conditionId),
+        /Invalid index sample/,
+      )
+    }
+  }
+  for (const bad of [
+    null,
+    {},
+    { ...point, time: -1 },
+    { time: point.time + 300000, index: false },
+  ]) {
+    await assert.rejects(
+      historyClient({ ...feedHistory, points: [point, bad] }).getMarketIndexHistory(conditionId),
+      /Invalid index sample/,
+    )
+  }
+})
+
+test('index history checks order, distinct intervals and the point limit', async () => {
+  const full = Array.from({ length: 500 }, (_, i) => ({ time: 300000 * i, index: 0 }))
+  const page = { ...feedHistory, points: full }
+  assert.deepEqual(await historyClient(page).getMarketIndexHistory(conditionId), page)
+  for (const points of [
+    undefined,
+    {},
+    'no',
+    [...full, { time: 300000 * 500, index: 10 }],
+    [point, point],
+    [...feedHistory.points].reverse(),
+    [point, { ...point, time: point.time + 1 }],
+    [{ ...point, time: -1 }],
+  ])
+    await assert.rejects(
+      historyClient({ ...page, points }).getMarketIndexHistory(conditionId),
+      /Invalid index/,
+    )
 })

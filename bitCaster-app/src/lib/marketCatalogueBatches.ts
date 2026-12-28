@@ -8,7 +8,7 @@ import type { MarketCatalogueEntry, MarketCatalogueResponse } from "@/lib/market
  */
 export async function loadMarketCatalogue(
   conditionIds: readonly string[],
-  options: { signal?: AbortSignal; includeNumeric?: boolean } = {},
+  options: { signal?: AbortSignal } = {},
 ): Promise<Map<string, MarketCatalogueEntry>> {
   const catalogue = new Map<string, MarketCatalogueEntry>();
   for (const batch of marketCatalogueIdBatches(conditionIds)) {
@@ -17,9 +17,9 @@ export async function loadMarketCatalogue(
       const search = new URLSearchParams({
         ids: batch.join(","),
         state: "All",
+        numeric: "include",
         page_size: String(batch.length),
       });
-      if (options.includeNumeric) search.set("includeNumeric", "true");
       const response = await fetch(`/api/v1/markets/query?${search}`, {
         headers: { Accept: "application/json" },
         ...(options.signal ? { signal: options.signal } : {}),
@@ -31,7 +31,7 @@ export async function loadMarketCatalogue(
       for (const market of body.markets ?? []) {
         if (
           (market.numeric != null || market.numericStatus != null) &&
-          (!options.includeNumeric || !readNumericMarketEntry(market))
+          !readNumericMarketEntry(market)
         )
           continue;
         if (requestedIds.has(market.conditionId)) catalogue.set(market.conditionId, market);

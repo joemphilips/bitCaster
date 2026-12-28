@@ -1209,7 +1209,7 @@ export function usePortfolioState(): PortfolioState & {
             : [],
         );
         const catalogue = catalogueRead
-          ? await loadMarketCatalogue([...catalogueConditionIds], { includeNumeric: true })
+          ? await loadMarketCatalogue([...catalogueConditionIds])
           : new Map<string, MarketCatalogueEntry>();
         if (activeBrowserWalletScopeId() !== scopeId) return undefined;
         const positions = entries.map((entry): Position => {

@@ -56,6 +56,7 @@ globalThis.fetch = async (input, init = {}) => {
       return problem(400, 'bad-request')
     const markets = entry.ids
       .filter((id) => id !== state.unresolved)
+      .filter((id) => id !== state.numeric || url.searchParams.get('numeric') === 'include')
       .map((conditionId) => ({
         conditionId,
         title: `Title ${conditionId.slice(0, 4)}`,

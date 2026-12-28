@@ -925,10 +925,13 @@ test('a position of a numeric market has no outcome text and waits for its resul
         { method: 'wallet.positions' },
         {
           isAssetMonitoringEnabled: () => true,
-          fetchPositionMarkets: async () =>
-            Response.json({
+          fetchPositionMarkets: async (url) => {
+            const other = { conditionId: '33'.repeat(32), state: 'open' }
+            if (new URL(String(url)).searchParams.get('numeric') !== 'include')
+              return Response.json({ markets: [other] })
+            return Response.json({
               markets: [
-                { conditionId: '33'.repeat(32), state: 'open' },
+                other,
                 {
                   ...numericRegistration(),
                   conditionId,
@@ -944,7 +947,8 @@ test('a position of a numeric market has no outcome text and waits for its resul
                   },
                 },
               ],
-            }),
+            })
+          },
         },
       )
       assert.ok(answer.ok)

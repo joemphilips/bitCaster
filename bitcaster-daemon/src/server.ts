@@ -1611,6 +1611,7 @@ async function dispatchCommand(
           : ((
               await client.queryMarkets({
                 ids: [command.params.conditionId],
+                numeric: 'include',
                 state: 'All',
                 limit: 1,
               })
@@ -1893,7 +1894,10 @@ async function walletPositions(
     const signal = AbortSignal.timeout(8_000)
     for (const ids of marketCatalogueIdBatches(rows.map((row) => row.conditionId))) {
       try {
-        const page = await client.queryMarkets({ ids, state: 'All', pageSize: ids.length }, signal)
+        const page = await client.queryMarkets(
+          { ids, numeric: 'include', state: 'All', pageSize: ids.length },
+          signal,
+        )
         for (const entry of page.markets) {
           const market = entry as HeldPositionMarketFacts & { conditionId: string }
           // A numeric market has no `finalOutcome`: its result is a number.
@@ -2364,7 +2368,7 @@ async function dispatchRoll(
     ...store,
     mint: profile.mintUrl,
     async market(id) {
-      const page = await client.queryMarkets({ ids: [id], includeNumeric: true, state: 'All' })
+      const page = await client.queryMarkets({ ids: [id], numeric: 'include', state: 'All' })
       const entry = readNumericMarketEntry(page.markets[0])
       if (!entry) throw new Error('Numeric market unavailable')
       return entry
@@ -4466,6 +4470,7 @@ async function loadMarket(client: EngineClientLike, conditionId: string): Promis
     (
       await client.queryMarkets({
         ids: [conditionId],
+        numeric: 'include',
         state: 'All',
         limit: 1,
       })

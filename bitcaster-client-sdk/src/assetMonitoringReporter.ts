@@ -269,6 +269,7 @@ async function fetchCataloguePage(
   const url = new URL(endpoint)
   url.search = new URLSearchParams({
     ids: ids.join(','),
+    numeric: 'include',
     state: 'All',
     page_size: String(ids.length),
   }).toString()

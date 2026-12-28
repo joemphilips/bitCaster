@@ -166,6 +166,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/markets/{conditionId}/index-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the index history of a numeric market
+         * @description The feed can have samples before the market opened. The window ends at the market stop or now. Each five-minute interval has at most one sample. The answer keeps every k-th sample from the newest in time order. The smallest such k limits the answer to 500 points. All covers 200 days.
+         */
+        get: operations["getMarketIndexHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/markets/{conditionId}/price-history": {
         parameters: {
             query?: never;
@@ -1057,7 +1077,7 @@ export interface paths {
          *     Anonymous by default. NIP-98 is OPTIONAL — when present, the request is authenticated and routed to a higher per-pubkey rate-limit bucket; when absent, the per-IP bucket applies. Authentication does NOT change the response shape or visibility — every market visible to an anonymous caller is also visible to an authenticated caller and vice versa.
          *     The response combines condition metadata (`outcomes`, `creatorPubkey`, `deadline`, and oracle attestation/close metadata) with trading state (`state`, `volume*`, and `createdAt`). A market missing either side of that public data is omitted from the catalogue until both are available.
          *
-         *     Numeric markets are in the answer only with `includeNumeric=true`. The entry of a numeric market has the two keys `numeric` and `numericStatus`, and no other entry has them. A numeric market comes into the lists when it can trade. Before that, only a request that names it in `ids` gets it. It does not wait for the mint condition data. The text search and `/api/v1/market-tags` have no numeric markets.
+         *     Numeric markets are in the answer with `numeric=include` or `numeric=only`. The entry of a numeric market has the two keys `numeric` and `numericStatus`, and no other entry has them. A numeric market comes into the lists when it can trade. Before that, only a request that names it in `ids` gets it. It does not wait for the mint condition data. The text search and `/api/v1/market-tags` have no numeric markets.
          */
         get: operations["queryMarkets"];
         put?: never;
@@ -2790,6 +2810,20 @@ export interface components {
             outcomeId: string;
             data: components["schemas"]["MarketPriceHistoryPoint"][];
         };
+        NumericIndexHistoryResponse: {
+            conditionId: string;
+            feed: string;
+            points: components["schemas"]["NumericIndexPoint"][];
+        };
+        NumericIndexPoint: {
+            /**
+             * Format: int64
+             * @description Unix time in milliseconds.
+             */
+            time: number;
+            /** Format: int64 */
+            index: number;
+        };
         MarketPriceHistoryResponse: {
             /** @description Applied source position proven for this snapshot. Treat this value as opaque. */
             snapshotEventOrder: string | null;
@@ -4135,6 +4169,52 @@ export interface operations {
                 content: {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
+            };
+        };
+    };
+    getMarketIndexHistory: {
+        parameters: {
+            query?: {
+                timeframe?: "1h" | "24h" | "7d" | "30d" | "all";
+            };
+            header?: never;
+            path: {
+                /** @description The condition identifier (hex string derived from the oracle announcement). */
+                conditionId: components["parameters"]["ConditionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Index values in the unit of the bounds */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NumericIndexHistoryResponse"];
+                };
+            };
+            /** @description Invalid condition id or timeframe */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such numeric market */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Index history is temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -6407,8 +6487,8 @@ export interface operations {
                 ids?: string;
                 /** @description Full-text market search query. When present, results are ordered by relevance. The active `tag`, `state`, `creator_pubkey`, `oracle_pubkey`, and `ids` filters also constrain the search. Capped at 200 normalized characters. The search finds no numeric market. */
                 search?: string;
-                /** @description With `true`, the answer also has the numeric markets that match the filters. A client that does not know numeric markets omits it. */
-                includeNumeric?: boolean;
+                /** @description Exclude numeric markets, include both kinds, or return only numeric markets. */
+                numeric?: "exclude" | "include" | "only";
                 /** @description Sort dimension. `Trending` orders by 24h trading volume descending; `Popular` orders by 30d trading volume descending; `New` orders by RegisterMarket timestamp descending. Ties on the sort dimension break by `conditionId` ascending so paginated streams remain deterministic. */
                 sort?: "Trending" | "Popular" | "New";
                 /** @description Opaque pagination token returned in `nextCursor` from a previous page. The engine HMAC-signs cursors before returning them and verifies the signature before reading the underlying boundary — tampered or unsigned cursors are 400. Omit for the first page. */
@@ -6431,7 +6511,7 @@ export interface operations {
                     "application/json": components["schemas"]["MarketCatalogueResponse"];
                 };
             };
-            /** @description Invalid query parameters — typo'd `state`/`sort` value, malformed `creator_pubkey` or `oracle_pubkey`, `ids` over the 100-cap, `page_size` outside `[1, 50]`, an `includeNumeric` value other than `true` or `false`, or a tampered/malformed `cursor`. */
+            /** @description Invalid query parameters — typo'd `state`/`sort` value, malformed `creator_pubkey` or `oracle_pubkey`, `ids` over the 100-cap, `page_size` outside `[1, 50]`, an invalid `numeric` value, or a tampered/malformed `cursor`. */
             400: {
                 headers: {
                     [name: string]: unknown;

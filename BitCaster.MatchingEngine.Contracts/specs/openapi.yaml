@@ -409,6 +409,29 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/markets/{conditionId}/index-history:
+    get:
+      operationId: getMarketIndexHistory
+      summary: Read the index history of a numeric market
+      description: >
+        The feed can have samples before the market opened. The window ends at the market stop or now.
+        Each five-minute interval has at most one sample. The answer keeps every k-th sample from
+        the newest in time order. The smallest such k limits the answer to 500 points. All covers 200 days.
+      parameters:
+        - $ref: '#/components/parameters/ConditionId'
+        - name: timeframe
+          in: query
+          schema: { type: string, enum: [1h, 24h, 7d, 30d, all], default: 7d }
+      responses:
+        '200':
+          description: Index values in the unit of the bounds
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NumericIndexHistoryResponse' }
+        '400': { description: Invalid condition id or timeframe }
+        '404': { description: No such numeric market }
+        '503': { description: Index history is temporarily unavailable }
+
   /api/v1/markets/{conditionId}/price-history:
     get:
       operationId: getMarketPriceHistory
@@ -2616,7 +2639,7 @@ paths:
         until both are available.
 
 
-        Numeric markets are in the answer only with `includeNumeric=true`. The
+        Numeric markets are in the answer with `numeric=include` or `numeric=only`. The
         entry of a numeric market has the two keys `numeric` and
         `numericStatus`, and no other entry has them. A numeric market comes
         into the lists when it can trade. Before that, only a request that names
@@ -2695,15 +2718,10 @@ paths:
             relevance. The active `tag`, `state`, `creator_pubkey`, `oracle_pubkey`, and `ids`
             filters also constrain the search. Capped at 200 normalized
             characters. The search finds no numeric market.
-        - name: includeNumeric
+        - name: numeric
           in: query
-          required: false
-          schema:
-            type: boolean
-            default: false
-          description: >
-            With `true`, the answer also has the numeric markets that match the
-            filters. A client that does not know numeric markets omits it.
+          schema: { type: string, enum: [exclude, include, only], default: exclude }
+          description: Exclude numeric markets, include both kinds, or return only numeric markets.
         - name: sort
           in: query
           required: false
@@ -2749,7 +2767,7 @@ paths:
           description: >
             Invalid query parameters — typo'd `state`/`sort` value, malformed
             `creator_pubkey` or `oracle_pubkey`, `ids` over the 100-cap, `page_size` outside
-            `[1, 50]`, an `includeNumeric` value other than `true` or `false`, or a
+            `[1, 50]`, an invalid `numeric` value, or a
             tampered/malformed `cursor`.
           content:
             application/problem+json:
@@ -7174,6 +7192,20 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/MarketPriceHistoryPoint'
+
+    NumericIndexHistoryResponse:
+      type: object
+      required: [conditionId, feed, points]
+      properties:
+        conditionId: { type: string }
+        feed: { type: string, pattern: '^[a-z]{1,16}[1-9][0-9]{0,3}$' }
+        points: { type: array, maxItems: 500, items: { $ref: '#/components/schemas/NumericIndexPoint' } }
+    NumericIndexPoint:
+      type: object
+      required: [time, index]
+      properties:
+        time: { type: integer, format: int64, minimum: 0, description: Unix time in milliseconds. }
+        index: { type: integer, format: int64 }
 
     MarketPriceHistoryResponse:
       type: object
