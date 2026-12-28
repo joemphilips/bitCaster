@@ -196,7 +196,13 @@ describe("the state of a numeric market now", () => {
   it("keeps the value of the end and takes no price after it", () => {
     const print = { number: 9, time: 1_999_000, index: 1_100_500 };
     const end = { reason: "knock-out", endedAt: new Date(1_999_000).toISOString(), print };
-    const ended = now({ numericStatus: { ...status, end, currentConditionId: "next" }, tick });
+    const ended = now({ numericStatus: { ...status, end, currentConditionId: "next" }, tick }, [
+      { time: 1_500_000, value: 1_050_000 },
+      { time: 2_000_000, value: 1_010_000 },
+    ]);
+    expect(ended.indexHistory.data.map(({ timestamp }) => Date.parse(timestamp))).toEqual([
+      1_500_000, 1_999_000,
+    ]);
     // The time of the chart does not run on.
     expect(ended.indexHistory.receivedAt).toBe(Infinity);
     expect(ended).toMatchObject({

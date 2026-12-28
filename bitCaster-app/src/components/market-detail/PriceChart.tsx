@@ -98,7 +98,8 @@ export function PriceChart({
       .sort((left, right) => left - right);
   }, [preparedSeries, chartTimeframe]);
   useEffect(() => {
-    if (clock.asOfMs === null || expiryTimes.length === 0) return;
+    // An infinite `receivedAt` stops the clock of a chart: no point expires.
+    if (clock.asOfMs === null || clock.receivedAt === Infinity || expiryTimes.length === 0) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let frame: number | undefined;
     const schedule = () => {

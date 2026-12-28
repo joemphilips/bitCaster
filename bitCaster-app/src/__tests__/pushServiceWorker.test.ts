@@ -254,6 +254,7 @@ describe("push", () => {
     ["a feed that is not text", payload({ ...ended, feed: 1 })],
     ["no slot", payload({ ...successor, slot: undefined })],
     ["an unknown range", payload({ ...ended, slot: "n30" })],
+    ["a range that is not text", payload({ ...ended, slot: ["n10"] })],
     ["an end date with letters", payload({ ...successor, slot: "wToday" })],
     ["no notice ID", payload({ kind: "resolved", conditionId: CONDITION_ID })],
     ["a notice ID of another kind", payload({ ...resolved, noticeId: `${CONDITION_ID}-created` })],

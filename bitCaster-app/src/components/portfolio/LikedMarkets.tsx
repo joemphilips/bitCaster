@@ -107,11 +107,12 @@ function LikedMarketCard({ market, onClick }: { market: Market; onClick: () => v
         <p className="text-sm font-medium text-slate-900 dark:text-white line-clamp-2">
           {(market.numeric && futuresTitle(market.numeric, t)) ?? market.title}
         </p>
-        {market.numeric && market.closingDate && (
+        {market.numeric && (
           <p className="text-xs text-slate-500 dark:text-slate-400">
             {market.state === "closed"
               ? t("market.endTitle")
-              : new Date(market.closingDate).toLocaleDateString(i18n.language, {
+              : market.closingDate &&
+                new Date(market.closingDate).toLocaleDateString(i18n.language, {
                   dateStyle: "medium",
                 })}
           </p>

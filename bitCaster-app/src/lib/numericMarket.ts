@@ -250,7 +250,8 @@ export function numericMarketNow(
   const end = now.end ?? market.end;
   const result = now.result ?? market.result;
   const open = end === null && result === null;
-  const points = [...view.points];
+  // The page can have a later reading than the end. The value of the end is the last one.
+  const points = view.points.filter((point) => !end || point.time < end.time);
   const latest = points[points.length - 1]?.time ?? 0;
   const index = end ? end.index : tick === undefined ? now.index : (tick?.index ?? null);
   const time = end ? end.time : tick?.readingTime;

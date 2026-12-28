@@ -518,6 +518,33 @@ describe("PriceChart", () => {
     expect(marker).toHaveFocus();
   });
 
+  it("plans no update when the clock of the chart does not run", () => {
+    vi.useFakeTimers();
+    try {
+      const data = ["2026-05-25T09:00:00Z", "2026-05-25T10:00:00Z"].map((timestamp) => ({
+        eventOrder: timestamp,
+        timestamp,
+        price: 50,
+      }));
+      const timers = (receivedAt: number) => {
+        const history: PriceHistory = {
+          timeframe: "1h",
+          asOf: data[1].timestamp,
+          receivedAt,
+          data,
+        };
+        const { unmount } = render(<PriceChart chartTimeframe="1h" priceHistory={history} />);
+        const count = vi.getTimerCount();
+        unmount();
+        return count;
+      };
+      expect(timers(performance.now())).toBe(1);
+      expect(timers(Infinity)).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps a hover card open across pointer transfer and while focus stays inside", () => {
     vi.useFakeTimers();
     const timestamp = "2026-05-25T10:00:00.000Z";

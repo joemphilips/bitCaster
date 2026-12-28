@@ -74,13 +74,18 @@ const progress = (change: Partial<RollProgress> = {}): RollProgress => ({
   canContinue: true,
   ...change,
 });
-const preview = (change: Partial<RollProgress> = {}, side = "Sell", amountSubunits = 500_000_000) =>
+const preview = (
+  change: Partial<RollProgress> = {},
+  side = "Sell",
+  amountSubunits = 500_000_000,
+  bound = 249_000_997,
+) =>
   ({
     row: progress(change),
     progress: progress(change),
     order: {
       ticket: { request: { side, amountSubunits } },
-      bound: 249_000_997,
+      bound,
     },
     previous: null,
     activation: wallet.activation,
@@ -127,11 +132,11 @@ it("shows the first sale, the largest purchase and the new end, and closes when 
 
 it("names all shares to sell when the first sale can take only a part", async () => {
   wallet.preview.mockResolvedValue(
-    preview({ sold: 50, bought: 60, goal: 60 }, "Sell", 100_000_000),
+    preview({ sold: 50, bought: 60, goal: 60 }, "Sell", 100_000_000, 49_000_997),
   );
   show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />);
   expect(
-    await screen.findByText("450 shares, the first 100 shares for about 249,000 sats"),
+    await screen.findByText("450 shares, the first 100 shares for about 49,000 sats"),
   ).toBeInTheDocument();
   cleanup();
   // The purchase comes first when the last sale is not yet used. The rest is sold after it.
