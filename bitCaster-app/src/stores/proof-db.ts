@@ -550,6 +550,7 @@ export class BitcasterDB extends Dexie {
   marketCreations!: Table<import("@bitcaster/client-sdk").MarketCreationRecord, [string, string]>;
   proofs!: Table<StoredProofRow>;
   proofOperations!: Table<ProofOperationRecord>;
+  numericRolls!: Table<import("@bitcaster/client-sdk/numericRoll").Roll, number>;
   ctfRangePreparations!: Table<CtfRangeOrderPreparationRecord, [string, string]>;
   ctfRangePreparationSources!: Table<CtfRangePreparationSourceLinkRow, [string, string]>;
   ctfRangePreparationConsolidations!: Table<
@@ -831,6 +832,9 @@ export class BitcasterDB extends Dexie {
     // version adds one table and changes no stored row.
     this.version(25).stores({
       walletMeltFailureAnswers: "&[scopeId+operationId]",
+    });
+    this.version(26).stores({
+      numericRolls: "++,&rollId,mint,[mint+sourceConditionId+side]",
     });
     this.mintQuotes = this.table("mintQuotes");
     this.onchainMintQuotes = this.table("onchainMintQuotes");

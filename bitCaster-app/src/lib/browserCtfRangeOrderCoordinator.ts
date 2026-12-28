@@ -306,6 +306,11 @@ export interface BrowserCtfRangeEngine {
 }
 
 export interface BrowserCtfRangeOrderSubmitControl {
+  readonly roll?: {
+    row: import("@bitcaster/client-sdk/numericRoll").Roll;
+    rollDeadline: number;
+    retryReady(): Promise<boolean>;
+  };
   readonly signal?: AbortSignal;
   readonly onQuotesRefreshing?: (progress: OrderQuotesRefreshingProgress) => void;
 }
@@ -3096,6 +3101,8 @@ export class BrowserCtfRangeOrderCoordinator {
             authorizationExpiresAtUnixSeconds: preparation.expiry,
             divisibility: preparation.divisibility,
             onWaiting: control.onQuotesRefreshing,
+            rollDeadline: control.roll?.rollDeadline,
+            retryReady: control.roll?.retryReady,
           },
         },
       );
@@ -4269,11 +4276,20 @@ export async function isExactlySettledCtfRangeJournal(
   journal: CtfRangeOrderPreparationRecord,
   database: BitcasterDB = db,
 ): Promise<boolean> {
+  const applied = await readBrowserRangeResult(journal, database);
+  return typeof applied !== "string" && applied.exact;
+}
+
+export async function readBrowserRangeResult(
+  journal: CtfRangeOrderPreparationRecord,
+  database: BitcasterDB,
+) {
   const snapshot = await new BrowserDurableCustodyAdapter(database).readOperationSnapshot(
     { scopeId: journal.scopeId },
     browserRangeCustodyOperationId(journal.scopeId, journal.rangeOperationId),
   );
-  if (snapshot?.record.operation.result.state !== "applied") return false;
+  if (!snapshot || snapshot.record.operation.state === "aborted") return "released" as const;
+  if (snapshot.record.operation.result.state !== "applied") return "pending" as const;
   const operation = browserRangeOperationFromSnapshot(snapshot.record, snapshot.artifacts);
   const result = recoverDurableCtfRangeVerifiedResultArtifact({
     record: snapshot.record,
@@ -4283,7 +4299,7 @@ export async function isExactlySettledCtfRangeJournal(
       decodeCtfRangeOrderPreparationFromRecord(journal),
     ),
   });
-  return settlesExactFokRequest(journal, operation, result);
+  return { operation, result, exact: settlesExactFokRequest(journal, operation, result) };
 }
 
 /** The reason that a settlement result records on the refund that it retires. */

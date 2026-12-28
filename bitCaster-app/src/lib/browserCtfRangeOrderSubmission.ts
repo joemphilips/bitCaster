@@ -79,6 +79,7 @@ import { createAuthenticatedBrowserEngineClient } from "./markets";
 import {
   readCtfRangePreparation,
   readCtfRangePreparationForIntent,
+  reserveRollOrder,
 } from "@/stores/ctf-range-order-db";
 import { BrowserWalletCounterDexieStore } from "@/stores/browser-wallet-counter-db";
 import { db } from "@/stores/proof-db";
@@ -209,6 +210,7 @@ export async function previewBrowserNumericOrder(
 export type BrowserCtfRangeOrderFeePreview = CtfRangeOrderFeeFacts;
 
 export async function previewBrowserCtfRangeOrderFees(input: {
+  readonly rollPlan?: (plan: ReturnType<typeof planPersistedCtfRangeOrderAuthorization>) => void;
   readonly market: OrderMarket;
   readonly ticket: TradeTicket;
   readonly mintUrl: string;
@@ -219,6 +221,7 @@ export async function previewBrowserCtfRangeOrderFees(input: {
     ...input,
     clientOrderId: crypto.randomUUID(),
   });
+  input.rollPlan?.(planPersistedCtfRangeOrderAuthorization(preparation));
   const selection = await loadBrowserRangeSourceSelection(
     preparation,
     scopeId,
@@ -231,6 +234,7 @@ export async function previewBrowserCtfRangeOrderFees(input: {
     case "unavailable":
       throw insufficientSourceError(selection.shortfall);
     case "consolidation-required": {
+      if (input.rollPlan) throw insufficientSourceError("mint-limits");
       const plan = await loadBrowserRangeConsolidationPlan(
         preparation,
         scopeId,
@@ -251,6 +255,7 @@ export async function previewBrowserCtfRangeOrderFees(input: {
  * those proofs, so these facts are not a consent.
  */
 export async function estimateBrowserCtfRangeOrderFees(input: {
+  readonly rollPlan?: (plan: ReturnType<typeof planPersistedCtfRangeOrderAuthorization>) => void;
   readonly market: OrderMarket;
   readonly ticket: TradeTicket;
   readonly mintUrl: string;
@@ -259,6 +264,7 @@ export async function estimateBrowserCtfRangeOrderFees(input: {
     ...input,
     clientOrderId: crypto.randomUUID(),
   });
+  input.rollPlan?.(planPersistedCtfRangeOrderAuthorization(preparation));
   const sourceFee = computeInputFeeSubunitsFromPpk(
     preparation.maxInputs * preparation.offerKeyset.inputFeePpk,
   );
@@ -322,13 +328,15 @@ export async function submitBrowserCtfRangeOrder(
     scopeId,
     request,
     feeConsentBytes: encodeCtfRangeOrderFeeConsentArtifact(input.consentedFeeFacts),
-    consolidateProofs: true,
+    consolidateProofs: !input.roll,
   });
   const retained = await readCtfRangePreparationForIntent(preparationIntent.intent);
+  if (input.roll && retained) throw new Error("Roll order already prepared");
+  const reviewedPurchaseScore = input.roll ? 0 : input.reviewedPurchaseScore;
   // Check the reviewed shortfall before reserving counters or starting a source operation.
   // The capability hook checks again with the actual tariff and remaining proofs.
   let reviewed: Awaited<ReturnType<typeof loadBrowserRangePreparation>> | undefined;
-  if (input.reviewedPurchaseScore !== undefined) {
+  if (reviewedPurchaseScore !== undefined) {
     reviewed = await loadBrowserRangePreparation(input, request);
     const requiredScore = previewOrderTariff(reviewed.preparation);
     const score = await readReconciledParticipationScore(input.mintUrl).catch(
@@ -336,7 +344,7 @@ export async function submitBrowserCtfRangeOrder(
     );
     bindParticipationScoreTopUp(
       planParticipationScoreTopUp(score, requiredScore),
-      input.reviewedPurchaseScore,
+      reviewedPurchaseScore,
     );
   }
   let engine: ReturnType<typeof createAuthenticatedBrowserEngineClient>;
@@ -370,6 +378,7 @@ export async function submitBrowserCtfRangeOrder(
       basePreparation,
       preparationIntent.intent,
       seed,
+      input.roll,
     );
     preparation = decodeCtfRangeOrderPreparationFromRecord(reservation.record);
     reconstructCtfRangePreparation(preparation, seed);
@@ -381,7 +390,7 @@ export async function submitBrowserCtfRangeOrder(
     input.mnemonic,
     isLoopbackMint(input.mintUrl),
     input.onScoreTopUpRequired,
-    input.reviewedPurchaseScore,
+    reviewedPurchaseScore,
   );
   beginBrowserCtfRangeOrderAttempt({
     scopeId,
@@ -412,6 +421,7 @@ export async function submitBrowserCtfRangeOrder(
         }
         const consolidated = await consolidateBrowserRangeSource({
           coordinator,
+          roll: input.roll,
           seed,
           preparation,
           maxOutputs,
@@ -423,6 +433,7 @@ export async function submitBrowserCtfRangeOrder(
       },
       orderComment: input.orderComment,
       consentedFeeFacts: input.consentedFeeFacts,
+      roll: input.roll,
       signal: input.signal,
       onQuotesRefreshing: input.onQuotesRefreshing,
     });
@@ -491,6 +502,7 @@ export async function submitBrowserCtfRangeOrder(
 }
 
 interface BrowserRangeSourceInput {
+  readonly roll?: BrowserCtfRangeOrderSubmission["roll"];
   readonly coordinator: BrowserCtfRangeOrderCoordinator;
   readonly seed: Uint8Array;
   readonly preparation: PersistedCtfRangeOrderPreparation;
@@ -521,6 +533,10 @@ async function consolidateBrowserRangeSource(
     input.maxOutputs,
     "cash-funded-preferred",
   );
+  if (input.roll && initial.kind !== "direct")
+    throw insufficientSourceError(
+      initial.kind === "unavailable" ? initial.shortfall : "mint-limits",
+    );
   switch (initial.kind) {
     case "direct":
       return directRangeSource(input, "0", initial);
@@ -1477,14 +1493,21 @@ async function reserveCheckedRangePreparation(
   preparation: PersistedCtfRangeOrderPreparationV2,
   intent: CtfRangePreparationIntent,
   seed: Uint8Array,
+  roll?: BrowserCtfRangeOrderSubmission["roll"],
 ): ReturnType<typeof reserveCheckedBrowserCtfRangePreparation> {
   try {
+    const counterStore = new BrowserWalletCounterDexieStore({
+      database: db,
+      scopeId,
+      isCurrentProfile: () => activeBrowserWalletScopeId() === scopeId,
+    });
+    if (roll) {
+      const reserve = counterStore.reserveCtfPreparationInContext.bind(counterStore);
+      counterStore.reserveCtfPreparationInContext = (input) =>
+        reserveRollOrder(roll.row, () => reserve(input));
+    }
     return await reserveCheckedBrowserCtfRangePreparation({
-      counterStore: new BrowserWalletCounterDexieStore({
-        database: db,
-        scopeId,
-        isCurrentProfile: () => activeBrowserWalletScopeId() === scopeId,
-      }),
+      counterStore,
       preparation,
       intent,
       seed,

@@ -118,6 +118,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import {
   BROWSER_RANGE_REFUND_CLOCK_MARGIN_MS,
   BrowserCtfRangeOrderCoordinator,
+  readBrowserRangeResult,
   BrowserCtfRangeOrderError,
   buildBrowserCtfRangeOrderPreparation,
   type BrowserCtfRangeEngine,
@@ -2071,10 +2072,17 @@ describe("browser CTF range order coordinator", () => {
     const database = createDatabase();
     const preparation = persistedPreparation("range-stop-quote-wait");
     const controller = new AbortController();
+    const roll = {
+      row: {} as import("@bitcaster/client-sdk/numericRoll").Roll,
+      rollDeadline: 42000,
+      retryReady: async () => true,
+    };
     const onWaiting = vi.fn(() => controller.abort());
     const engine = engineMock({
       onSubmit: async (_request, options) => {
         expect(options?.signal).toBe(controller.signal);
+        expect(options?.quoteRefreshRetry?.rollDeadline).toBe(roll.rollDeadline);
+        expect(options?.quoteRefreshRetry?.retryReady).toBe(roll.retryReady);
         expect(options?.quoteRefreshRetry?.authorizationExpiresAtUnixSeconds).toBe(
           preparation.expiry,
         );
@@ -2090,6 +2098,7 @@ describe("browser CTF range order coordinator", () => {
         candidates: [sourceProof(preparation.offerKeyset.id)],
         signal: controller.signal,
         onQuotesRefreshing: onWaiting,
+        roll,
       }),
     ).rejects.toMatchObject({ code: "order-submission-uncertain" });
     expect(onWaiting).toHaveBeenCalledTimes(1);
@@ -5968,6 +5977,17 @@ describe("browser CTF range recovery backoff for engine results", () => {
       pending: [],
       attention: [],
       refused: [],
+    });
+    const journal = await readCtfRangePreparation(
+      walletScopeId(),
+      preparation.operationId,
+      database,
+    );
+    const applied = await readBrowserRangeResult(journal!, database);
+    expect(applied).toMatchObject({
+      exact: true,
+      operation: { inputs: expect.any(Array) },
+      result: { receive: expect.any(Array), change: expect.any(Array) },
     });
     expect(engine.acknowledgeCalls).toBe(1);
     expect(mintRecoveryCalls).toBe(0);

@@ -69,6 +69,7 @@ const mocks = vi.hoisted(() => ({
   advanceCounterPastMint: vi.fn(),
   advanceCounterPastSignedOutputs: vi.fn(),
   reserveChecked: vi.fn(),
+  reserveRollOrder: vi.fn((_row, reserve) => reserve()),
   checkMint: { kind: "test-check-mint" },
   scopeId: `custody:wallet:${"11".repeat(32)}`,
   database: {},
@@ -112,6 +113,7 @@ vi.mock("@/stores/proof-db", () => ({
 
 vi.mock("@/stores/ctf-range-order-db", () => ({
   readCtfRangePreparation: mocks.readPreparation,
+  reserveRollOrder: mocks.reserveRollOrder,
   readCtfRangePreparationForIntent: vi.fn().mockResolvedValue(null),
 }));
 
@@ -918,6 +920,51 @@ describe("submitBrowserCtfRangeOrder", () => {
     await expect(
       beforeCreateCapability({ mintUrl: "https://mint.example", requiredScore: 7 }),
     ).rejects.toMatchObject({ message });
+  });
+
+  const roll = {
+    row: {} as import("@bitcaster/client-sdk/numericRoll").Roll,
+    rollDeadline: 42000,
+    retryReady: async () => true,
+  };
+
+  it("refuses consolidation both at roll preview and after the proof inventory changes", async () => {
+    const input = { ...scoreOrderInput(), roll, rollPlan: vi.fn() };
+    mocks.readReconciledParticipationScore.mockResolvedValue({ enabled: true, balance: 20 });
+    await estimateBrowserCtfRangeOrderFees(input);
+    expect(input.rollPlan).toHaveBeenCalledWith(
+      expect.objectContaining({ inputAmount: "401", reservedFeeHeadroom: "0" }),
+    );
+    mocks.candidates = fragmentedRegularCandidates();
+    const refusal = { code: "insufficient-funds", shortfall: "mint-limits" };
+    await expect(previewBrowserCtfRangeOrderFees(input)).rejects.toMatchObject(refusal);
+    await expect(submitBrowserCtfRangeOrder(input)).rejects.toMatchObject(refusal);
+    expect(mocks.planConsolidation).not.toHaveBeenCalled();
+    expect(mocks.consolidateRound).not.toHaveBeenCalled();
+  });
+
+  it("never buys Score for a roll, even with a prior purchase limit", async () => {
+    const input = { ...scoreOrderInput(), roll, reviewedPurchaseScore: 100 };
+    await expect(submitBrowserCtfRangeOrder(input)).rejects.toBeInstanceOf(
+      ParticipationScoreConsentChangedError,
+    );
+    expect(mocks.reserveChecked).not.toHaveBeenCalled();
+    mocks.readReconciledParticipationScore.mockResolvedValue({ enabled: true, balance: 20 });
+    mocks.reserveChecked.mockImplementationOnce(({ counterStore, preparation }) =>
+      counterStore.reserveCtfPreparationInContext({ preparation }),
+    );
+    await submitBrowserCtfRangeOrder(input);
+    expect(mocks.reserveRollOrder).toHaveBeenCalledWith(roll.row, expect.any(Function));
+    expect(mocks.reserveChecked.mock.calls[0][0].intent.consolidateProofs).toBe(false);
+    expect(mocks.prepareAndSubmit.mock.calls[0][0].roll).toBe(roll);
+    const { beforeCreateCapability } = mocks.coordinatorInput as {
+      beforeCreateCapability(input: { mintUrl: string; requiredScore: number }): Promise<void>;
+    };
+    mocks.ensureParticipationScoreForNextMatch.mockResolvedValue({ kind: "sufficient" });
+    await beforeCreateCapability({ mintUrl: input.mintUrl, requiredScore: 7 });
+    expect(mocks.ensureParticipationScoreForNextMatch).toHaveBeenCalledWith(
+      expect.objectContaining({ reviewedPurchaseScore: 0 }),
+    );
   });
 
   it.each([0, 1])(

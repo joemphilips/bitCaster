@@ -1,3 +1,4 @@
+import type { Roll, RollAdapter, RollLink } from "@bitcaster/client-sdk/numericRoll";
 import {
   assertCtfRangeOrderPreparationTransition,
   bindCtfRangeOrderPreparationAdmission,
@@ -17,6 +18,7 @@ import {
   selectCtfRangePreparationForIntent,
   type CtfRangePreparationIntent,
 } from "@bitcaster/client-sdk/ctfRangeOrderProtocol";
+import type { BrowserCtfPreparationReservationResult } from "./browser-wallet-counter-db";
 import Dexie, { type Table, type Transaction } from "dexie";
 import { db, type BitcasterDB, type CtfRangePreparationConsolidationLinkRow } from "./proof-db";
 
@@ -181,7 +183,7 @@ function selectBrowserCtfRangePreparationForIntent(
   rows: readonly CtfRangeOrderPreparationRecord[],
   intent: CtfRangePreparationIntent,
 ): CtfRangeOrderPreparationRecord | null {
-  // The browser has always enabled source consolidation. Version 2 did not persist
+  // Older browser orders always enabled source consolidation. Version 2 did not persist
   // that policy, so expose its historical fixed policy only in this compatibility
   // adapter. Version 3 carries the policy in its authenticated intent payload.
   const withPolicy = rows.map((row) => {
@@ -444,4 +446,77 @@ function requireSameIdentity(
     throw new Error("browser CTF range preparation conflicts with its persisted authority");
   }
   return record;
+}
+
+function latestRoll(table: BitcasterDB["numericRolls"], row: Roll) {
+  return table
+    .where("[mint+sourceConditionId+side]")
+    .equals([row.mint, row.sourceConditionId, row.side])
+    .last();
+}
+
+async function updateRoll(
+  table: BitcasterDB["numericRolls"],
+  row: Roll,
+  stopReason: Roll["stopReason"],
+  link?: RollLink,
+) {
+  const latest = await latestRoll(table, row);
+  if (
+    !latest ||
+    latest.stopReason === "done" ||
+    latest.stopReason === "market" ||
+    JSON.stringify(latest) !== JSON.stringify(row)
+  )
+    throw new Error("Roll changed");
+  const orders = link ? [...row.orders, link] : row.orders;
+  const next = { ...row, orders, stopReason, revision: row.revision + 1 };
+  await table.where("rollId").equals(row.rollId).modify(next);
+  return next;
+}
+
+export function browserRollStore(
+  database: BitcasterDB,
+  mint: string,
+): Pick<RollAdapter, "rows" | "start" | "stop"> {
+  const table = database.numericRolls;
+  return {
+    rows: () => table.where("mint").equals(mint).reverse().toArray(),
+    start: (row, previous) =>
+      database.transaction("rw", table, async () => {
+        const latest = await latestRoll(table, row);
+        if (latest && (latest.rollId !== previous?.rollId || latest.revision !== previous.revision))
+          return { current: latest };
+        if (row.revision) return updateRoll(table, row, null);
+        const fresh = { ...row, orders: [], stopReason: null, revision: 1 };
+        await table.add(fresh);
+        return fresh;
+      }),
+    stop: (row, reason) => database.transaction("rw", table, () => updateRoll(table, row, reason)),
+  };
+}
+
+// The counter store opens a nested Dexie transaction only after the mint output check.
+export function reserveRollOrder(
+  row: Roll,
+  reserve: () => Promise<BrowserCtfPreparationReservationResult | null>,
+  database = db,
+) {
+  const { numericRolls, walletCounterAssociations, walletCounterCursors, ctfRangePreparations } =
+    database;
+  return database.transaction(
+    "rw",
+    [numericRolls, walletCounterAssociations, walletCounterCursors, ctfRangePreparations],
+    async () => {
+      const saved = await reserve();
+      if (!saved) return null;
+      if (saved.replayed) throw new Error("Roll order already prepared");
+      const { rangeOperationId, side } = saved.record;
+      await updateRoll(numericRolls, row, null, {
+        operationId: rangeOperationId,
+        kind: side === "Sell" ? "sale" : "purchase",
+      });
+      return saved;
+    },
+  );
 }
