@@ -132,6 +132,11 @@ describe("the values of the index", () => {
       10,
     );
     expect(dayChange([old, recent, last])).toBeNull();
+    // A chart of seven days has steps of 25 minutes. The nearest point counts.
+    const minutes = (count: number, value: number) => ({ time: 9 * day + count * 60_000, value });
+    expect(dayChange([minutes(-13, 2_000), minutes(12, 1_000), last])).toBeCloseTo(10);
+    expect(dayChange([minutes(-12, 1_000), minutes(13, 2_000), last])).toBeCloseTo(10);
+    expect(dayChange([minutes(-16, 1_000), last])).toBeNull();
     expect(dayChange([])).toBeNull();
   });
 
@@ -171,6 +176,7 @@ describe("the state of a numeric market now", () => {
       quote: { hi: 556_000, lo: 456_000 },
     });
     expect(buy.indexHistory.data).toHaveLength(2);
+    expect(buy.indexHistory.receivedAt).toBeLessThanOrEqual(performance.now());
     expect(buy.indexHistory.data[1]!.timestamp).toBe(new Date(2_000_000).toISOString());
     const sell = numericMarketNow(market, {
       live: { tick },
@@ -191,6 +197,8 @@ describe("the state of a numeric market now", () => {
     const print = { number: 9, time: 1_999_000, index: 1_100_500 };
     const end = { reason: "knock-out", endedAt: new Date(1_999_000).toISOString(), print };
     const ended = now({ numericStatus: { ...status, end, currentConditionId: "next" }, tick });
+    // The time of the chart does not run on.
+    expect(ended.indexHistory.receivedAt).toBe(Infinity);
     expect(ended).toMatchObject({
       state: "closed",
       index: 1_100_500,

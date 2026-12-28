@@ -253,6 +253,8 @@ describe("push", () => {
     ["a feed name of the object prototype", payload({ ...ended, feed: "constructor" })],
     ["a feed that is not text", payload({ ...ended, feed: 1 })],
     ["no slot", payload({ ...successor, slot: undefined })],
+    ["an unknown range", payload({ ...ended, slot: "n30" })],
+    ["an end date with letters", payload({ ...successor, slot: "wToday" })],
     ["no notice ID", payload({ kind: "resolved", conditionId: CONDITION_ID })],
     ["a notice ID of another kind", payload({ ...resolved, noticeId: `${CONDITION_ID}-created` })],
   ])("shows a generic notice for %s, and its click opens the home page", async (_name, text) => {

@@ -129,9 +129,13 @@ export const SAMPLE_MS = 300_000;
 /** The change of the last 24 hours in percent. Null when the points do not cover them. */
 export function dayChange(points: readonly IndexPoint[]): number | null {
   const last = points[points.length - 1];
-  const before =
-    last && points.find(({ time }) => Math.abs(last.time - DAY_MS - time) <= 2 * SAMPLE_MS);
-  return before && before.value > 0 ? (last.value / before.value - 1) * 100 : null;
+  if (!last) return null;
+  const distance = ({ time }: IndexPoint) => Math.abs(last.time - DAY_MS - time);
+  const before = points.reduce((best, point) => (distance(point) < distance(best) ? point : best));
+  // A chart of seven days has one point in 25 minutes.
+  return distance(before) <= 3 * SAMPLE_MS && before.value > 0
+    ? (last.value / before.value - 1) * 100
+    : null;
 }
 
 /**
@@ -161,11 +165,13 @@ export function indexChartHistory(
   points: readonly IndexPoint[],
   { low, high }: { low: number; high: number },
   timeframe: PriceHistory["timeframe"],
+  ended = false,
 ): PriceHistory {
   return {
     timeframe,
     asOf: new Date(points[points.length - 1]?.time ?? Date.now()).toISOString(),
-    receivedAt: performance.now(),
+    // The time of the chart runs on from here. After the end of the market it stands still.
+    receivedAt: ended ? Infinity : performance.now(),
     data: points.map(({ time, value }) => {
       const timestamp = new Date(time).toISOString();
       const price = Math.min(100, Math.max(0, ((value - low) / (high - low)) * 100));
@@ -266,7 +272,7 @@ export function numericMarketNow(
           : { hi: tick.hiSell, lo: tick.loSell }
         : { hi: null, lo: null },
     chartRange,
-    indexHistory: indexChartHistory(points, chartRange, view.timeframe),
+    indexHistory: indexChartHistory(points, chartRange, view.timeframe, !open),
     priceHistory: { data: [], timeframe: view.timeframe },
   };
 }

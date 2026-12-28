@@ -69,16 +69,21 @@ export function RollDialog({ marketId, onClose }: { marketId: string; onClose: (
   const sale = preview?.order?.ticket.request.side === "Sell" ? preview.order : null;
   const count = (shares: number) =>
     t("trade.shareCount", { count: shares, formattedCount: shares.toLocaleString() });
+  const unsold = preview ? preview.row.shares - preview.progress.sold : 0;
+  const first = sale ? sale.ticket.request.amountSubunits / NUMERIC_MARKET_DIVISIBILITY : 0;
   const lines = !running &&
     preview &&
     source &&
     target && [
-      sale && [
+      // One sale can be too large for the market. The others follow without a new question.
+      unsold > 0 && [
         t("trade.sell"),
-        `${count(sale.ticket.request.amountSubunits / NUMERIC_MARKET_DIVISIBILITY)}, ${t(
-          "futures.roll.about",
-          { amount: rollSats(sale.bound) },
-        )}`,
+        sale
+          ? `${count(unsold)}, ${t(first < unsold ? "futures.roll.first" : "futures.roll.about", {
+              shares: count(first),
+              amount: rollSats(sale.bound),
+            })}`
+          : count(unsold),
       ],
       [
         t("trade.buy"),

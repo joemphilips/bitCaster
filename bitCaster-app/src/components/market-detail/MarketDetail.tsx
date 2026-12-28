@@ -314,7 +314,7 @@ export function MarketDetail({
               priceRefreshUnavailable={market.priceRefreshUnavailable}
               priceAuthorityUnavailable={market.latestConfirmedTradesValid === false}
               hasConfirmedTrades={
-                market.latestConfirmedTradesValid === true
+                market.type !== "numeric" && market.latestConfirmedTradesValid === true
                   ? (market.latestConfirmedTrades?.length ?? 0) > 0
                   : undefined
               }

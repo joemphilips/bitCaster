@@ -69,7 +69,7 @@
 
   // The name of a Futures market, as in src/lib/numericMarket.ts, or undefined.
   const futuresName = ({ feed, slot }, { assets }) => {
-    if (typeof feed !== "string" || typeof slot !== "string") return undefined;
+    if (typeof feed !== "string" || !/^(n10|n20|w\d{12})$/.test(slot)) return undefined;
     const asset = feed.replace(/\d+$/, "");
     if (!Object.hasOwn(assets, asset)) return undefined;
     return `${assets[asset]} ${slot === "n10" ? 10 : slot === "n20" ? 5 : 1}x`;

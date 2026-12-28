@@ -438,6 +438,7 @@ export function mapCatalogueEntryToMarket(entry: MarketCatalogueEntry): Market {
     latestConfirmedTrades,
     latestConfirmedTradesValid,
     finalOutcome: entry.finalOutcome?.trim() || undefined,
+    ...(entry.numeric && { numeric: entry.numeric }),
   };
 
   if (isYesNo) {

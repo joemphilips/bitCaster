@@ -351,6 +351,7 @@
       "moved": "{{moved}} of {{shares}} shares moved",
       "left": "{{amount}} left",
       "about": "about {{amount}}",
+      "first": "the first {{shares}} for about {{amount}}",
       "upTo": "up to {{shares}}",
       "newEnd": "New end date",
       "done": "Your position is in the next market.",

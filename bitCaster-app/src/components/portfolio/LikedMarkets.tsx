@@ -3,6 +3,7 @@ import { formatPricePercentage } from "@bitcaster/client-sdk/marketUnits";
 import { Heart } from "lucide-react";
 import { HorizontalPager } from "@/components/common/HorizontalPager";
 import { useLikedMarkets } from "@/hooks/useLikedMarkets";
+import { futuresTitle } from "@/lib/numericMarket";
 import type { Market } from "@/types/market";
 
 interface LikedMarketsProps {
@@ -80,7 +81,7 @@ export function LikedMarkets({ onViewMarket }: LikedMarketsProps) {
 }
 
 function LikedMarketCard({ market, onClick }: { market: Market; onClick: () => void }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const formatNullablePrice = (price: number | null) => {
     if (market.latestConfirmedTradesValid !== true) {
       return <span aria-label={t("trade.priceUnavailable")}>—</span>;
@@ -104,8 +105,17 @@ function LikedMarketCard({ market, onClick }: { market: Market; onClick: () => v
       </div>
       <div className="p-3 space-y-1">
         <p className="text-sm font-medium text-slate-900 dark:text-white line-clamp-2">
-          {market.title}
+          {(market.numeric && futuresTitle(market.numeric, t)) ?? market.title}
         </p>
+        {market.numeric && market.closingDate && (
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {market.state === "closed"
+              ? t("market.endTitle")
+              : new Date(market.closingDate).toLocaleDateString(i18n.language, {
+                  dateStyle: "medium",
+                })}
+          </p>
+        )}
         {market.type === "yesno" && (
           <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
             {formatNullablePrice(market.currentOdds.yes)} /{" "}

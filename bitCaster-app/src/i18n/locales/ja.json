@@ -350,6 +350,7 @@
       "moved": "{{shares}}枚のうち{{moved}}枚を移しました",
       "left": "残り{{amount}}",
       "about": "約{{amount}}",
+      "first": "最初の{{shares}}は約{{amount}}",
       "upTo": "最大{{shares}}",
       "newEnd": "新しい終了日",
       "done": "ポジションを次のマーケットへ移しました。",

@@ -5,12 +5,11 @@ import { SAMPLE_MS, type IndexPoint } from "@/lib/numericMarket";
 
 /**
  * The stored values of the index in the time before now, or before the end of the market.
- * All markets of an asset have the same index, so `seriesId` names the asset. A change of the
- * range keeps the chart.
+ * All markets of an asset have the same index, so `seriesId` names the asset.
  */
 export function useIndexHistory(
   seriesId: string,
-  conditionId: string | null,
+  conditionId: string,
   timeframe: ChartTimeframe,
   tick?: { readonly readingTime: number; readonly index: number | null } | null,
 ) {
@@ -21,7 +20,6 @@ export function useIndexHistory(
   } | null>(null);
   const key = `${seriesId} ${timeframe}`;
   useEffect(() => {
-    if (conditionId === null) return;
     const controller = new AbortController();
     void fetchIndexHistory(conditionId, timeframe, controller.signal).then(
       (points) => {
@@ -41,7 +39,7 @@ export function useIndexHistory(
   const index = tick?.index ?? null;
   const time = tick?.readingTime ?? 0;
   const last = history?.points[history.points.length - 1];
-  if (history && last && index !== null && time - last.time >= SAMPLE_MS)
+  if (history && index !== null && time - (last?.time ?? 0) >= SAMPLE_MS)
     setHistory({ ...history, points: [...history.points, { time, value: index }] });
 
   const current = history?.key === key ? history : null;

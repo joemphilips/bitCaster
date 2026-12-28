@@ -639,6 +639,15 @@ describe("getMarkets (engine catalogue proxy wiring)", () => {
     expect(await fetchEngineCatalogueEntry(row.conditionId)).toEqual(row);
   });
 
+  it("keeps the asset and the range of a numeric market", async () => {
+    const numeric = { feed: "usd1", unit: "msats/USD", slot: "n10" };
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ markets: [yesNoEntry, { ...yesNoEntry, outcomes: ["HI", "LO"], numeric }] }),
+    );
+    const { markets } = await getMarkets();
+    expect(markets.map((market) => market.numeric)).toEqual([undefined, numeric]);
+  });
+
   it("forwards bulk-fetch IDs as a single comma-joined ?ids= param", async () => {
     await getMarkets({ ids: ["abc", "def", "123"] });
     expect(lastCallUrl()).toContain("ids=abc%2Cdef%2C123");
