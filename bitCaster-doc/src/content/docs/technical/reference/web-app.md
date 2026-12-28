@@ -25,7 +25,14 @@ During the first load, an unpriced binary or categorical chart uses the
 
 ## Estimated position values
 
-Portfolio uses confirmed trade prices to estimate position values. With two
+For Futures, Portfolio shows the payout for HI or LO at the latest recorded
+index, even if the reading is old. Each chart point uses the last reading at
+or before that time. An open position without a reading has no estimate.
+From the end of the market, Portfolio uses the index that ended it.
+If there is no final print, it uses the last reading at or before the end.
+The result sets the payout from the end of the market once it is available.
+
+For Predictions, Portfolio uses confirmed trade prices to estimate position values. With two
 outcomes, the latest trade on either outcome updates both estimates. The other
 outcome uses 100% minus that price. For example, a latest Yes trade at 28%
 gives a No estimate of 72%; a latest No trade at 72% gives a Yes estimate of 28%. With
