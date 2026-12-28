@@ -197,6 +197,9 @@ export function pricedNumericPreview(request: PreviewFokOrderRequest, price: num
     numeric: {
       readingNumber: 81_234_567,
       readingTime: 81_234_567 * 200,
+      readingIndex: 2_200_000 as number | null,
+      carryRatePpm: -15_000 as number | null,
+      parameterRevision: 12 as number | null,
       maxFaceAmountSubunits: 40 * NUMERIC_D,
       refusal: null as string | null,
     },
@@ -219,6 +222,9 @@ export function refusedNumericPreview(reason: string, refusal: string) {
     numeric: {
       readingNumber: 81_234_567 as number | null,
       readingTime: (81_234_567 * 200) as number | null,
+      readingIndex: 2_200_000 as number | null,
+      carryRatePpm: -15_000 as number | null,
+      parameterRevision: 12 as number | null,
       maxFaceAmountSubunits: 0 as number | null,
       refusal,
     },

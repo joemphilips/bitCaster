@@ -1878,6 +1878,21 @@ export interface components {
       readingTime: number | null
       /**
        * Format: int64
+       * @description Index of the price reading. Null without a reading.
+       */
+      readingIndex: number | null
+      /**
+       * Format: int32
+       * @description Annual carry in parts per million for this reading. Null without a reading.
+       */
+      carryRatePpm: number | null
+      /**
+       * Format: int32
+       * @description Parameter revision for this reading. Null without a reading.
+       */
+      parameterRevision: number | null
+      /**
+       * Format: int64
        * @description The largest face amount of this token and side that the risk limits of the market permit at this reading and state, a whole number of shares. 0 when no size is permitted. Near a bound of the market, this answer can be too small. Null when the server did not calculate it. With a price it is not null and not below the requested amount.
        */
       maxFaceAmountSubunits: number | null

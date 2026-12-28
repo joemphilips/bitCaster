@@ -216,7 +216,7 @@ paths:
         '202':
           description: The result is not certain yet, and a payment can have started. Send the same request again.
         '400':
-          description: "Invalid condition ID or outputs. Application code: funder-share-invalid-outputs."
+          description: 'Invalid condition ID or outputs. Application code: funder-share-invalid-outputs.'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/ProblemDetails' }
@@ -1848,7 +1848,6 @@ paths:
         '404':
           description: No thumbnail for this condition
 
-
   /api/v1/participation-score:
     get:
       operationId: getParticipationScore
@@ -2308,7 +2307,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/DurableCashuDeliveryStatus'
         '400':
-          description: "Invalid delivery or funding request. Application codes: cashu-delivery-invalid-request, market-funding-invalid-request. A new market funding needs a cashuB token of regular msat ecash from the mint of the engine. Each proof needs a valid NUT-12 DLEQ and a secret of 64 lowercase hexadecimal characters. A proof must have no witness and no P2PK blinding data, and its keyset must not be expired. The proofs are distinct, their sum is requestedAmount, and their input fee is below that sum. The complete swap request of the token (NUT-03) is at most 65,536 bytes; a token with many small proofs can be above this limit. The mint must report each proof as unspent. A spent proof, a pending proof or another mint gets this response. The engine then admits no delivery."
+          description: 'Invalid delivery or funding request. Application codes: cashu-delivery-invalid-request, market-funding-invalid-request. A new market funding needs a cashuB token of regular msat ecash from the mint of the engine. Each proof needs a valid NUT-12 DLEQ and a secret of 64 lowercase hexadecimal characters. A proof must have no witness and no P2PK blinding data, and its keyset must not be expired. The proofs are distinct, their sum is requestedAmount, and their input fee is below that sum. The complete swap request of the token (NUT-03) is at most 65,536 bytes; a token with many small proofs can be above this limit. The mint must report each proof as unspent. A spent proof, a pending proof or another mint gets this response. The engine then admits no delivery.'
           content:
             application/problem+json:
               schema:
@@ -2316,19 +2315,19 @@ paths:
         '401':
           description: Missing or invalid authentication.
         '403':
-          description: "Subject mismatch or a closed funding market. Application codes: cashu-delivery-forbidden, market-closed."
+          description: 'Subject mismatch or a closed funding market. Application codes: cashu-delivery-forbidden, market-closed.'
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '404':
-          description: "Funding market not found. Application code: market-funding-market-not-found."
+          description: 'Funding market not found. Application code: market-funding-market-not-found.'
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: "The delivery conflicts with saved state, or the engine rejected this market funding. Application codes: cashu-delivery-conflict, market-funding-rejected. market-funding-rejected is final: this payment gets no credit. The market ended before the engine sent the payment to the mint, or another operation spent one of its proofs first. Ask the mint for the state of each proof and swap the unspent ones. The refusal of a new Participation Score payment while Participation Score is disabled has no application code."
+          description: 'The delivery conflicts with saved state, or the engine rejected this market funding. Application codes: cashu-delivery-conflict, market-funding-rejected. market-funding-rejected is final: this payment gets no credit. The market ended before the engine sent the payment to the mint, or another operation spent one of its proofs first. Ask the mint for the state of each proof and swap the unspent ones. The refusal of a new Participation Score payment while Participation Score is disabled has no application code.'
           content:
             application/problem+json:
               schema:
@@ -2345,19 +2344,19 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '500':
-          description: "An unexpected failure. This response has no application code. Check the original delivery before retrying."
+          description: 'An unexpected failure. This response has no application code. Check the original delivery before retrying.'
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '502':
-          description: "The funding recipient is unavailable or its receipt could not be verified. Application codes: cashu-delivery-recipient-unavailable, cashu-delivery-invalid-receipt. Keep the original delivery for recovery. After the market closed, cashu-delivery-recipient-unavailable also means that the payment is still open. Submit the same delivery again later. A payment that the mint never accepted can stay pending forever. After the market has its result, you can swap the same proofs at the mint. When this swap succeeds, the payment can never be credited, and the engine can reject it. Score-specific failures can use another body."
+          description: 'The funding recipient is unavailable or its receipt could not be verified. Application codes: cashu-delivery-recipient-unavailable, cashu-delivery-invalid-receipt. Keep the original delivery for recovery. After the market closed, cashu-delivery-recipient-unavailable also means that the payment is still open. Submit the same delivery again later. A payment that the mint never accepted can stay pending forever. After the market has its result, you can swap the same proofs at the mint. When this swap succeeds, the payment can never be credited, and the engine can reject it. Score-specific failures can use another body.'
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '503':
-          description: "The delivery state could not be read, or a new payment could not be checked. Application codes: cashu-delivery-state-unavailable, market-funding-check-unavailable. The engine can already hold the delivery. Keep the original delivery and submit it again. An unavailable Participation Score mint check gives this status without an application code."
+          description: 'The delivery state could not be read, or a new payment could not be checked. Application codes: cashu-delivery-state-unavailable, market-funding-check-unavailable. The engine can already hold the delivery. Keep the original delivery and submit it again. An unavailable Participation Score mint check gives this status without an application code.'
           content:
             application/problem+json:
               schema:
@@ -2388,19 +2387,19 @@ paths:
         '401':
           description: Missing or invalid authentication.
         '403':
-          description: "The delivery belongs to a different subject. Application code: cashu-delivery-forbidden."
+          description: 'The delivery belongs to a different subject. Application code: cashu-delivery-forbidden.'
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '404':
-          description: "No delivery exists, or the identifier is invalid. Handler code: cashu-delivery-not-found. Route constraints can return a different body."
+          description: 'No delivery exists, or the identifier is invalid. Handler code: cashu-delivery-not-found. Route constraints can return a different body.'
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: "The saved delivery was rejected. Application codes: market-funding-rejected for market funding, cashu-delivery-conflict for Participation Score. market-funding-rejected is final: this payment gets no credit. The market ended before the engine sent the payment to the mint, or another operation spent one of its proofs first. Ask the mint for the state of each proof and swap the unspent ones."
+          description: 'The saved delivery was rejected. Application codes: market-funding-rejected for market funding, cashu-delivery-conflict for Participation Score. market-funding-rejected is final: this payment gets no credit. The market ended before the engine sent the payment to the mint, or another operation spent one of its proofs first. Ask the mint for the state of each proof and swap the unspent ones.'
           content:
             application/problem+json:
               schema:
@@ -2420,7 +2419,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '503':
-          description: "The delivery state could not be read. Application code: cashu-delivery-state-unavailable. This response does not show that the delivery is absent. Read it again."
+          description: 'The delivery state could not be read. Application code: cashu-delivery-state-unavailable. This response does not show that the delivery is absent. Read it again.'
           content:
             application/problem+json:
               schema:
@@ -3278,7 +3277,7 @@ paths:
         '401':
           $ref: '#/components/responses/RecoveryIndexUnauthenticated'
         '408':
-          description: "The body did not arrive within the deadline. Application code: recovery-index-body-timeout. Send the write again."
+          description: 'The body did not arrive within the deadline. Application code: recovery-index-body-timeout. Send the write again.'
           content:
             application/problem+json:
               schema:
@@ -3286,13 +3285,13 @@ paths:
         '409':
           $ref: '#/components/responses/RecoveryIndexConflict'
         '411':
-          description: "The request has no `Content-Length`. Application code: recovery-index-length-required."
+          description: 'The request has no `Content-Length`. Application code: recovery-index-length-required.'
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/RecoveryIndexProblemDetails'
         '413':
-          description: "The body is larger than 65,573 bytes. Application code: recovery-index-document-too-large."
+          description: 'The body is larger than 65,573 bytes. Application code: recovery-index-document-too-large.'
           content:
             application/problem+json:
               schema:
@@ -3636,7 +3635,7 @@ components:
           schema:
             $ref: '#/components/schemas/RecoveryIndexProblemDetails'
     RecoveryIndexUnavailable:
-      description: "The recovery index is temporarily unavailable. Application code: recovery-index-unavailable."
+      description: 'The recovery index is temporarily unavailable. Application code: recovery-index-unavailable.'
       content:
         application/problem+json:
           schema:
@@ -3742,7 +3741,23 @@ components:
     DurableCashuDeliverySubmission:
       type: object
       additionalProperties: false
-      required: [schemaVersion, deliveryId, accountSubject, recipientKind, purpose, destinationId, productBindingSha256, mintUrl, unit, requestedAmount, creditPolicy, tokenSha256, tokenEncodedLength, token]
+      required:
+        [
+          schemaVersion,
+          deliveryId,
+          accountSubject,
+          recipientKind,
+          purpose,
+          destinationId,
+          productBindingSha256,
+          mintUrl,
+          unit,
+          requestedAmount,
+          creditPolicy,
+          tokenSha256,
+          tokenEncodedLength,
+          token,
+        ]
       properties:
         schemaVersion:
           type: integer
@@ -3809,7 +3824,22 @@ components:
         requestedAmount, creditPolicy, tokenSha256, tokenEncodedLength. SHA-256 uses
         UTF-8 fields joined by NUL after the domain string
         "bitcaster/durable-cashu-delivery/v1".
-      required: [schemaVersion, deliveryId, accountSubject, recipientKind, purpose, destinationId, productBindingSha256, mintUrl, unit, requestedAmount, creditPolicy, tokenSha256, tokenEncodedLength]
+      required:
+        [
+          schemaVersion,
+          deliveryId,
+          accountSubject,
+          recipientKind,
+          purpose,
+          destinationId,
+          productBindingSha256,
+          mintUrl,
+          unit,
+          requestedAmount,
+          creditPolicy,
+          tokenSha256,
+          tokenEncodedLength,
+        ]
       properties:
         schemaVersion:
           type: integer
@@ -5001,6 +5031,9 @@ components:
       required:
         - readingNumber
         - readingTime
+        - readingIndex
+        - carryRatePpm
+        - parameterRevision
         - maxFaceAmountSubunits
         - refusal
       properties:
@@ -5018,6 +5051,22 @@ components:
           description: >
             The time of that reading in Unix milliseconds. Null exactly when
             `readingNumber` is null.
+        readingIndex:
+          type: [integer, 'null']
+          format: int64
+          minimum: 1
+          description: Index of the price reading. Null without a reading.
+        carryRatePpm:
+          type: [integer, 'null']
+          format: int32
+          minimum: -200000
+          maximum: 200000
+          description: Annual carry in parts per million for this reading. Null without a reading.
+        parameterRevision:
+          type: [integer, 'null']
+          format: int32
+          minimum: 1
+          description: Parameter revision for this reading. Null without a reading.
         maxFaceAmountSubunits:
           type: [integer, 'null']
           format: int64
@@ -7376,7 +7425,6 @@ components:
           type: boolean
           description: True mutes the subject. False unmutes it.
 
-
     MarketMetadataSnapshot:
       type: object
       required:
@@ -7447,7 +7495,6 @@ components:
           description: >
             Markets created by this pubkey. May be empty if the creator has
             not registered any markets yet.
-
 
     ParticipationScoreResponse:
       type: object
@@ -7584,7 +7631,6 @@ components:
             - $ref: '#/components/schemas/OrderSettlementFailure'
             - type: 'null'
           description: The recorded settlement failure, or null when none is recorded.
-
 
     NumericOrderReceipt:
       type: object

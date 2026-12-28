@@ -293,7 +293,21 @@ export function decodePreviewNumericOrderResponse(
   }
   const readingNumber = nullableSafeCount(numeric.readingNumber, 'numeric preview reading number')
   const readingTime = nullableSafeCount(numeric.readingTime, 'numeric preview reading time')
-  if ((readingNumber === null) !== (readingTime === null)) {
+  const readingIndex = nullableSafeCount(numeric.readingIndex, 'numeric preview index')
+  const parameterRevision = nullableSafeCount(numeric.parameterRevision, 'numeric preview revision')
+  const carryRatePpm = numeric.carryRatePpm
+  if (
+    [readingTime, readingIndex, parameterRevision, carryRatePpm].some(
+      (value) => (value === null) !== (readingNumber === null),
+    ) ||
+    readingIndex === 0 ||
+    (parameterRevision !== null &&
+      (parameterRevision === 0 || parameterRevision > 2_147_483_647)) ||
+    (carryRatePpm !== null &&
+      (typeof carryRatePpm !== 'number' ||
+        !Number.isInteger(carryRatePpm) ||
+        Math.abs(carryRatePpm) > 200_000))
+  ) {
     throw new Error('numeric preview reading is invalid')
   }
   const maxFaceAmountSubunits = nullableMonetary(
@@ -341,7 +355,15 @@ export function decodePreviewNumericOrderResponse(
     projectedFinalPrice: price,
     priceDenominator: NUMERIC_MARKET_DIVISIBILITY,
     subsidyMayHelp: false,
-    numeric: { readingNumber, readingTime, maxFaceAmountSubunits, refusal },
+    numeric: {
+      readingNumber,
+      readingTime,
+      readingIndex,
+      carryRatePpm,
+      parameterRevision,
+      maxFaceAmountSubunits,
+      refusal,
+    },
   }
 }
 
@@ -365,6 +387,9 @@ const NUMERIC_PREVIEW_FIELDS = [...PREVIEW_FIELDS, 'numeric'] as const
 const NUMERIC_PREVIEW_FACT_FIELDS = [
   'readingNumber',
   'readingTime',
+  'readingIndex',
+  'carryRatePpm',
+  'parameterRevision',
   'maxFaceAmountSubunits',
   'refusal',
 ] as const

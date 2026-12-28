@@ -79,6 +79,9 @@ test('the reader refuses each key with a value of a wrong type', () => {
   const wrongFacts: Record<string, readonly unknown[]> = {
     readingNumber: ['81234567', 1.5, -1],
     readingTime: ['1', 1.5, -1],
+    readingIndex: [null, 0, -1, 1.5, 2 ** 53],
+    carryRatePpm: [null, '0', -200_001, 200_001, 0.5],
+    parameterRevision: [null, 0, -1, 2 ** 31, 1.5],
     maxFaceAmountSubunits: ['40000000', 40 * D + 1, -D],
     refusal: ['unknown', 'numeric-order-too-small', 1, false],
   }
@@ -157,6 +160,10 @@ test('each row of the answer table gives its reason, its refusal and its price f
   }
   const noReading = refusedNumericPreview('temporarily_unavailable', 'order-price-unavailable')
   noReading.numeric.readingNumber = noReading.numeric.readingTime = null
+  noReading.numeric.readingIndex =
+    noReading.numeric.carryRatePpm =
+    noReading.numeric.parameterRevision =
+      null
   noReading.numeric.maxFaceAmountSubunits = null
   assert.equal(decodePreviewNumericOrderResponse(noReading, buy).numeric.readingNumber, null)
 })

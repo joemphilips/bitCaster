@@ -1601,10 +1601,13 @@ namespace BitCaster.MatchingEngine.Contracts
     public partial class NumericOrderPreviewFacts
     {
         [System.Text.Json.Serialization.JsonConstructor]
-        public NumericOrderPreviewFacts(long? @maxFaceAmountSubunits, long? @readingNumber, long? @readingTime, NumericOrderPreviewFactsRefusal? @refusal)
+        public NumericOrderPreviewFacts(int? @carryRatePpm, long? @maxFaceAmountSubunits, int? @parameterRevision, long? @readingIndex, long? @readingNumber, long? @readingTime, NumericOrderPreviewFactsRefusal? @refusal)
         {
             this.ReadingNumber = @readingNumber;
             this.ReadingTime = @readingTime;
+            this.ReadingIndex = @readingIndex;
+            this.CarryRatePpm = @carryRatePpm;
+            this.ParameterRevision = @parameterRevision;
             this.MaxFaceAmountSubunits = @maxFaceAmountSubunits;
             this.Refusal = @refusal;
         }
@@ -1622,6 +1625,24 @@ namespace BitCaster.MatchingEngine.Contracts
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("readingTime")]
         public long? ReadingTime { get; }
+
+        /// <summary>
+        /// Index of the price reading. Null without a reading.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("readingIndex")]
+        public long? ReadingIndex { get; }
+
+        /// <summary>
+        /// Annual carry in parts per million for this reading. Null without a reading.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("carryRatePpm")]
+        public int? CarryRatePpm { get; }
+
+        /// <summary>
+        /// Parameter revision for this reading. Null without a reading.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("parameterRevision")]
+        public int? ParameterRevision { get; }
 
         /// <summary>
         /// The largest face amount of this token and side that the risk limits of the market permit at this reading and state, a whole number of shares. 0 when no size is permitted. Near a bound of the market, this answer can be too small. Null when the server did not calculate it. With a price it is not null and not below the requested amount.
