@@ -2987,7 +2987,7 @@ export interface components {
       sig: string
     }
     /**
-     * @description `autoBookmark`: "Bookmark markets I trade in". `resolutionNotices`: the verified resolution of a bookmarked market. `creationNotices`: a new market of a followed creator.
+     * @description `autoBookmark`: "Bookmark markets I trade in". `resolutionNotices`: the verified resolution, numeric end or wide successor of a bookmarked market. `creationNotices`: a new market of a followed creator.
      * @enum {string}
      */
     AccountSettingName: 'autoBookmark' | 'resolutionNotices' | 'creationNotices'
@@ -3027,17 +3027,26 @@ export interface components {
       registrations: components['schemas']['PushRegistration'][]
     }
     /**
-     * @description `resolved`: the verified resolution of a bookmarked market. `created`: a new market of a followed creator.
+     * @description `resolved`: the verified resolution of a bookmarked market. `created`: a new market of a followed creator. `ended`: the first stop or result of a bookmarked numeric market. `successor`: a new current wide market replaces a bookmarked market in the same feed.
      * @enum {string}
      */
-    AccountNoticeKind: 'resolved' | 'created'
+    AccountNoticeKind: 'resolved' | 'created' | 'ended' | 'successor'
     AccountNotice: {
-      /** @description `{conditionId}-resolved` or `{conditionId}-created`. A push of the same notice has the same identity. */
+      /** @description `{conditionId}-{kind}`. A push of the same notice has the same identity. */
       noticeId: string
       kind: components['schemas']['AccountNoticeKind']
       conditionId: string
       /** @description The creator of a `created` notice. Null for a `resolved` notice. */
       creatorPubkey?: string | null
+      /** @description Required for ended and successor only. */
+      feed?: string
+      /** @description Required for ended and successor only. A successor has a dated wide slot. */
+      slot?: string
+      /**
+       * @description Required for ended only. Null until the stop is known.
+       * @enum {string|null}
+       */
+      reason?: 'knock-out' | 'end-date' | 'outage' | null
       /** Format: date-time */
       occurredAt: string
     }
@@ -6225,7 +6234,10 @@ export interface operations {
   }
   getAccountNotices: {
     parameters: {
-      query?: never
+      query?: {
+        /** @description Exclude numeric notices, include both types, or return only numeric notices. */
+        numeric?: 'exclude' | 'include' | 'only'
+      }
       header?: never
       path?: never
       cookie?: never
@@ -6241,6 +6253,7 @@ export interface operations {
           'application/json': components['schemas']['AccountNoticesResponse']
         }
       }
+      400: components['responses']['AccountInvalidRequest']
       401: components['responses']['AccountUnauthenticated']
       429: components['responses']['AccountRateLimited']
       503: components['responses']['AccountUnavailable']

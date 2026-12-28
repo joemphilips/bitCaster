@@ -2360,6 +2360,11 @@ paths:
         follows and notice settings of the account, newest first, at most
         100, with no paging. Older or excess notices are lost. Read again
         when the app starts and when it becomes visible.
+      parameters:
+        - name: numeric
+          in: query
+          schema: { type: string, enum: [exclude, include, only], default: exclude }
+          description: Exclude numeric notices, include both types, or return only numeric notices.
       responses:
         '200':
           description: The recent notices of the account
@@ -2367,6 +2372,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AccountNoticesResponse'
+        '400':
+          $ref: '#/components/responses/AccountInvalidRequest'
         '401':
           $ref: '#/components/responses/AccountUnauthenticated'
         '429':
@@ -7421,7 +7428,7 @@ components:
       enum: [autoBookmark, resolutionNotices, creationNotices]
       description: >
         `autoBookmark`: "Bookmark markets I trade in". `resolutionNotices`: the
-        verified resolution of a bookmarked market. `creationNotices`: a new
+        verified resolution, numeric end or wide successor of a bookmarked market. `creationNotices`: a new
         market of a followed creator.
 
     AccountSettings:
@@ -7495,10 +7502,12 @@ components:
 
     AccountNoticeKind:
       type: string
-      enum: [resolved, created]
+      enum: [resolved, created, ended, successor]
       description: >
         `resolved`: the verified resolution of a bookmarked market.
         `created`: a new market of a followed creator.
+        `ended`: the first stop or result of a bookmarked numeric market.
+        `successor`: a new current wide market replaces a bookmarked market in the same feed.
 
     AccountNotice:
       type: object
@@ -7507,7 +7516,7 @@ components:
       properties:
         noticeId:
           type: string
-          description: '`{conditionId}-resolved` or `{conditionId}-created`. A push of the same notice has the same identity.'
+          description: '`{conditionId}-{kind}`. A push of the same notice has the same identity.'
         kind:
           $ref: '#/components/schemas/AccountNoticeKind'
         conditionId:
@@ -7517,6 +7526,17 @@ components:
           nullable: true
           pattern: '^[0-9a-f]{64}$'
           description: The creator of a `created` notice. Null for a `resolved` notice.
+        feed:
+          type: string
+          description: Required for ended and successor only.
+        slot:
+          type: string
+          description: Required for ended and successor only. A successor has a dated wide slot.
+        reason:
+          type: string
+          nullable: true
+          enum: [knock-out, end-date, outage, null]
+          description: Required for ended only. Null until the stop is known.
         occurredAt:
           type: string
           format: date-time

@@ -5053,7 +5053,7 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     /// <summary>
-    /// `autoBookmark`: "Bookmark markets I trade in". `resolutionNotices`: the verified resolution of a bookmarked market. `creationNotices`: a new market of a followed creator.
+    /// `autoBookmark`: "Bookmark markets I trade in". `resolutionNotices`: the verified resolution, numeric end or wide successor of a bookmarked market. `creationNotices`: a new market of a followed creator.
     /// <br/>
     /// </summary>
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
@@ -5188,7 +5188,7 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     /// <summary>
-    /// `resolved`: the verified resolution of a bookmarked market. `created`: a new market of a followed creator.
+    /// `resolved`: the verified resolution of a bookmarked market. `created`: a new market of a followed creator. `ended`: the first stop or result of a bookmarked numeric market. `successor`: a new current wide market replaces a bookmarked market in the same feed.
     /// <br/>
     /// </summary>
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
@@ -5201,23 +5201,32 @@ namespace BitCaster.MatchingEngine.Contracts
         [System.Runtime.Serialization.EnumMember(Value = @"created")]
         Created = 1,
 
+        [System.Runtime.Serialization.EnumMember(Value = @"ended")]
+        Ended = 2,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"successor")]
+        Successor = 3,
+
     }
 
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
     public partial class AccountNotice
     {
         [System.Text.Json.Serialization.JsonConstructor]
-        public AccountNotice(string @conditionId, string? @creatorPubkey, AccountNoticeKind @kind, string @noticeId, System.DateTimeOffset @occurredAt)
+        public AccountNotice(string @conditionId, string? @creatorPubkey, string? @feed, AccountNoticeKind @kind, string @noticeId, System.DateTimeOffset @occurredAt, AccountNoticeReason? @reason, string? @slot)
         {
             this.NoticeId = @noticeId;
             this.Kind = @kind;
             this.ConditionId = @conditionId;
             this.CreatorPubkey = @creatorPubkey;
+            this.Feed = @feed;
+            this.Slot = @slot;
+            this.Reason = @reason;
             this.OccurredAt = @occurredAt;
         }
 
         /// <summary>
-        /// `{conditionId}-resolved` or `{conditionId}-created`. A push of the same notice has the same identity.
+        /// `{conditionId}-{kind}`. A push of the same notice has the same identity.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("noticeId")]
         public string NoticeId { get; }
@@ -5234,6 +5243,25 @@ namespace BitCaster.MatchingEngine.Contracts
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("creatorPubkey")]
         public string? CreatorPubkey { get; }
+
+        /// <summary>
+        /// Required for ended and successor only.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("feed")]
+        public string? Feed { get; }
+
+        /// <summary>
+        /// Required for ended and successor only. A successor has a dated wide slot.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("slot")]
+        public string? Slot { get; }
+
+        /// <summary>
+        /// Required for ended only. Null until the stop is known.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("reason")]
+        [System.Text.Json.Serialization.JsonConverter(typeof(BitCaster.MatchingEngine.Contracts.Json.OpenApiJsonStringEnumConverter<AccountNoticeReason>))]
+        public AccountNoticeReason? Reason { get; }
 
         [System.Text.Json.Serialization.JsonPropertyName("occurredAt")]
         public System.DateTimeOffset OccurredAt { get; }
@@ -6445,6 +6473,21 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum Numeric
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"exclude")]
+        Exclude = 0,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"include")]
+        Include = 1,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"only")]
+        Only = 2,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
     public enum State
     {
 
@@ -6460,7 +6503,7 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
-    public enum Numeric
+    public enum Numeric2
     {
 
         [System.Runtime.Serialization.EnumMember(Value = @"exclude")]
@@ -6923,6 +6966,21 @@ namespace BitCaster.MatchingEngine.Contracts
     {
 
         _3 = 3,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum AccountNoticeReason
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"knock-out")]
+        KnockOut = 0,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"end-date")]
+        EndDate = 1,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"outage")]
+        Outage = 2,
 
     }
 
