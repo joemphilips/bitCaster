@@ -2567,6 +2567,31 @@ export interface components {
       /** Format: int64 */
       paidMsat: number
     }
+    NumericAllocationReceiving: {
+      conditionId: string
+      /** @enum {string} */
+      state: 'receiving'
+      /** Format: int64 */
+      paidMsat: number
+    }
+    /** @description Problem details for a return conflict. */
+    NumericReturnConflict: {
+      type?: string
+      title?: string
+      status?: number
+      detail?: string
+      instance?: string
+      traceId?: string
+      /** @enum {string} */
+      code:
+        | 'allocation-none'
+        | 'allocation-not-final'
+        | 'allocation-wrong-page'
+        | 'allocation-new-outputs-required'
+      allocation?:
+        | components['schemas']['NumericReturnPage']
+        | components['schemas']['NumericReturnStatement']
+    }
     NumericReturnPage: {
       conditionId: string
       /** @enum {string} */
@@ -2576,7 +2601,7 @@ export interface components {
       /** Format: int32 */
       page: number
       /** Format: int64 */
-      amountMsat: number
+      amountMsat: number | 0
     }
     NumericReturnStatement: {
       conditionId: string
@@ -3861,7 +3886,7 @@ export interface operations {
         }
         content?: never
       }
-      /** @description Rate limit exceeded */
+      /** @description Rate limit exceeded. Wait for Retry-After if present. */
       429: {
         headers: {
           [name: string]: unknown
@@ -3893,7 +3918,7 @@ export interface operations {
       }
     }
     responses: {
-      /** @description The paid page, final statement or state after a late payment. */
+      /** @description The paid page or final statement. An empty request also returns the current allocation after a late payment or for the current positive page. */
       200: {
         headers: {
           'Cache-Control': components['headers']['FunderShareNoStore']
@@ -3908,13 +3933,13 @@ export interface operations {
             | components['schemas']['NumericReturnStatement']
         }
       }
-      /** @description The late payment still waits or the payment result is uncertain. Repeat the same request. */
+      /** @description An empty output list returns a receiving allocation only while the late payment is pending. With positive outputs, an uncertain payment or a timeout during payment returns no body. Repeat the same request. */
       202: {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['NumericAllocationPending']
+          'application/json': components['schemas']['NumericAllocationReceiving']
         }
       }
       /** @description Invalid condition ID */
@@ -3945,13 +3970,13 @@ export interface operations {
         }
         content?: never
       }
-      /** @description The code is allocation-none, allocation-not-final, allocation-wrong-page or allocation-new-outputs-required. For a wrong page, allocation contains the open page or the statement. For new outputs, store a new plan and keep the previous one. */
+      /** @description Only allocation-wrong-page includes allocation with the open page or statement. After allocation-new-outputs-required, read the allocation again. Make outputs for its amount and keep the previous plan. */
       409: {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/problem+json': components['schemas']['ProblemDetails']
+          'application/problem+json': components['schemas']['NumericReturnConflict']
         }
       }
       /** @description The request exceeds 65536 bytes */
@@ -3961,7 +3986,7 @@ export interface operations {
         }
         content?: never
       }
-      /** @description Rate limit exceeded */
+      /** @description Rate limit exceeded. Wait for Retry-After if present. */
       429: {
         headers: {
           [name: string]: unknown

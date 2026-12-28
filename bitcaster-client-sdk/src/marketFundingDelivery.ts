@@ -24,7 +24,7 @@ import {
   decodeCanonicalMintOrigin,
   deriveDurableCustodyArtifactFingerprint,
 } from './durableCustody.ts'
-import { NUMERIC_MARKET_DIVISIBILITY, parseMarketDivisibility } from './marketUnits.ts'
+import { parseMarketDivisibility } from './marketUnits.ts'
 
 const MARKET_FUNDING_DELIVERY_DOMAIN = 'bitcaster/market-funding-delivery/v1'
 const MINIMUM_ACTIVATION_NET_MSAT = new Map([
@@ -160,12 +160,6 @@ export interface MarketFundingDeliveryPorts extends DurableRecipientDeliveryClie
   }): Promise<DurableOutgoingCashuTransfer>
 }
 
-export function requireNewFundingAmount(amount: number, divisibility: number) {
-  if (divisibility !== NUMERIC_MARKET_DIVISIBILITY) return
-  if (amount < 10_000_000 || amount % divisibility !== 0)
-    throw new Error('invalid numeric funding amount')
-}
-
 /** Coordinate one explicit funding payment without owning the wallet or its storage transaction. */
 export async function executeMarketFundingDelivery(input: {
   readonly funding: Omit<MarketFundingDeliveryInput, 'deliveryId' | 'requestedAmount'>
@@ -195,11 +189,6 @@ export async function executeMarketFundingDelivery(input: {
   })
   if (successor !== null) {
     if (
-      funding.divisibility === NUMERIC_MARKET_DIVISIBILITY &&
-      successor.requestedAmount !== attempt.requestedAmount
-    )
-      throw new Error('market funding amount differs from the saved payment')
-    if (
       successor.deliveryIntent.policy !== 'durable-recipient-ack' ||
       successor.recipientSequence === null ||
       successor.recipientSequence.predecessorTransferId !== attempt.expectedPreviousTransferId
@@ -208,7 +197,6 @@ export async function executeMarketFundingDelivery(input: {
     }
     return reconcileOrRecoverMarketFunding({ funding, transfer: successor, ports })
   }
-  requireNewFundingAmount(Number(attempt.requestedAmount), funding.divisibility)
   const metadata = createMarketFundingDeliveryMetadata({
     ...funding,
     deliveryId: attempt.newAttemptId,

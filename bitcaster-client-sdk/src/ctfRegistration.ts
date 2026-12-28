@@ -30,14 +30,12 @@ export interface CtfConditionRegistrationResponse {
 export class MintError extends Error {
   readonly code: number
   readonly detail: string
-  readonly status?: number
 
-  constructor(code: number, detail: string, status?: number) {
+  constructor(code: number, detail: string) {
     super(`[Mint] ${detail}`)
     this.name = 'MintError'
     this.code = code
     this.detail = detail
-    this.status = status
   }
 }
 
@@ -86,7 +84,7 @@ async function parseConditionRegistrationError(response: Response): Promise<Mint
   } catch {
     // A failed body read does not prove that the mint refused registration.
   }
-  return new MintError(code, detail, response.status)
+  return new MintError(code, detail)
 }
 
 export type CtfDefaultKeysetCreation = 'none' | 'one-vs-rest' | 'all'

@@ -3763,6 +3763,84 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericAllocationReceiving
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericAllocationReceiving(string @conditionId, long @paidMsat, NumericAllocationReceivingState @state)
+        {
+            this.ConditionId = @conditionId;
+            this.State = @state;
+            this.PaidMsat = @paidMsat;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("conditionId")]
+        public string ConditionId { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("state")]
+        [System.Text.Json.Serialization.JsonConverter(typeof(BitCaster.MatchingEngine.Contracts.Json.OpenApiJsonStringEnumConverter<NumericAllocationReceivingState>))]
+        public NumericAllocationReceivingState State { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("paidMsat")]
+        public long PaidMsat { get; }
+
+    }
+
+    /// <summary>
+    /// Problem details for a return conflict.
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericReturnConflict
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericReturnConflict(NumericReturnPage? @allocation, NumericReturnConflictCode @code, string? @detail, string? @instance, int? @status, string? @title, string? @traceId, string? @type)
+        {
+            this.Type = @type;
+            this.Title = @title;
+            this.Status = @status;
+            this.Detail = @detail;
+            this.Instance = @instance;
+            this.TraceId = @traceId;
+            this.Code = @code;
+            this.Allocation = @allocation;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("type")]
+        public string? Type { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("title")]
+        public string? Title { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("status")]
+        public int? Status { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("detail")]
+        public string? Detail { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("instance")]
+        public string? Instance { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("traceId")]
+        public string? TraceId { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("code")]
+        [System.Text.Json.Serialization.JsonConverter(typeof(BitCaster.MatchingEngine.Contracts.Json.OpenApiJsonStringEnumConverter<NumericReturnConflictCode>))]
+        public NumericReturnConflictCode Code { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("allocation")]
+        public NumericReturnPage? Allocation { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
     public partial class NumericReturnPage
     {
         [System.Text.Json.Serialization.JsonConstructor]
@@ -6650,6 +6728,33 @@ namespace BitCaster.MatchingEngine.Contracts
 
         [System.Runtime.Serialization.EnumMember(Value = @"closing")]
         Closing = 2,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum NumericAllocationReceivingState
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"receiving")]
+        Receiving = 0,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum NumericReturnConflictCode
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"allocation-none")]
+        AllocationNone = 0,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"allocation-not-final")]
+        AllocationNotFinal = 1,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"allocation-wrong-page")]
+        AllocationWrongPage = 2,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"allocation-new-outputs-required")]
+        AllocationNewOutputsRequired = 3,
 
     }
 

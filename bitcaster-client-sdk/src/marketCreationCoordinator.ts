@@ -1,4 +1,3 @@
-import { MintError } from './ctfRegistration.ts'
 import {
   CreateMarketError,
   assertMarketCreationThumbnailPresence,
@@ -206,14 +205,7 @@ function assertStoredCreation(
 
 export function assertMintRegistrationMatches(
   value: unknown,
-  record: {
-    metadata: MarketCreationPreparation['metadata']
-    announcement: Pick<
-      MarketCreationPreparation['announcement'],
-      'conditionId' | 'announcementTlvHex'
-    >
-    registration: Pick<MarketCreationPreparation['registration'], 'outcomeCollections'>
-  },
+  record: MarketCreationPreparation,
 ): void {
   if (value === null || typeof value !== 'object')
     throw new Error('Mint registration lookup is invalid.')
@@ -282,13 +274,7 @@ export async function readMarketCreationMintRegistration(
       (error as { code?: unknown }).code === 13021
     )
       return null
-    const code = (error as { code?: number } | null)?.code
-    throw new MintError(
-      code && Number.isSafeInteger(code) && code !== 13021 ? code : response.status,
-      'Mint registration lookup is unavailable.',
-    )
+    throw new Error('Mint registration lookup is unavailable.')
   }
-  const condition = await readAllocationBoundedJsonResponse(response, 1024 * 1024)
-  if (condition === null) throw new Error('Mint registration lookup is invalid.')
-  return condition
+  return readAllocationBoundedJsonResponse(response, 1024 * 1024)
 }

@@ -178,7 +178,7 @@ paths:
         '401': { description: Missing or invalid authentication }
         '403': { description: Only the current lister can read this allocation }
         '404': { description: No numeric market with this ID }
-        '429': { description: Rate limit exceeded }
+        '429': { description: Rate limit exceeded. Wait for Retry-After if present. }
         '503': { description: The allocation is unavailable. Try again later. }
 
   /api/v1/markets/{conditionId}/allocation/return:
@@ -204,7 +204,9 @@ paths:
             schema: { $ref: '#/components/schemas/NumericReturnRequest' }
       responses:
         '200':
-          description: The paid page, final statement or state after a late payment.
+          description: >
+            The paid page or final statement. An empty request also returns the
+            current allocation after a late payment or for the current positive page.
           headers: { Cache-Control: { $ref: '#/components/headers/FunderShareNoStore' } }
           content:
             application/json:
@@ -216,25 +218,27 @@ paths:
                   - $ref: '#/components/schemas/NumericReturnPage'
                   - $ref: '#/components/schemas/NumericReturnStatement'
         '202':
-          description: The late payment still waits or the payment result is uncertain. Repeat the same request.
+          description: >
+            An empty output list returns a receiving allocation only while the late payment is pending.
+            With positive outputs, an uncertain payment or a timeout during payment returns no body.
+            Repeat the same request.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/NumericAllocationPending' }
+              schema: { $ref: '#/components/schemas/NumericAllocationReceiving' }
         '400': { description: Invalid condition ID, page or outputs }
         '401': { description: Missing or invalid authentication or body hash }
         '403': { description: Only the current lister can collect a return }
         '404': { description: No numeric market with this ID }
         '409':
           description: >
-            The code is allocation-none, allocation-not-final, allocation-wrong-page
-            or allocation-new-outputs-required. For a wrong page, allocation
-            contains the open page or the statement. For new outputs, store
-            a new plan and keep the previous one.
+            Only allocation-wrong-page includes allocation with the open page or statement.
+            After allocation-new-outputs-required, read the allocation again.
+            Make outputs for its amount and keep the previous plan.
           content:
             application/problem+json:
-              schema: { $ref: '#/components/schemas/ProblemDetails' }
+              schema: { $ref: '#/components/schemas/NumericReturnConflict' }
         '413': { description: The request exceeds 65536 bytes }
-        '429': { description: Rate limit exceeded }
+        '429': { description: Rate limit exceeded. Wait for Retry-After if present. }
         '503': { description: Payment is unavailable. Keep the plan and retry later. }
 
   /api/v1/markets/{conditionId}/funder-share:
@@ -6679,6 +6683,32 @@ components:
         conditionId: { type: string, pattern: '^[0-9a-f]{64}$' }
         state: { type: string, enum: [receiving, live, closing] }
         paidMsat: { type: integer, format: int64, minimum: 1 }
+    NumericAllocationReceiving:
+      type: object
+      additionalProperties: false
+      required: [conditionId, state, paidMsat]
+      properties:
+        conditionId: { type: string, pattern: '^[0-9a-f]{64}$' }
+        state: { type: string, enum: [receiving] }
+        paidMsat: { type: integer, format: int64, minimum: 1 }
+    NumericReturnConflict:
+      type: object
+      description: Problem details for a return conflict.
+      required: [code]
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+        traceId: { type: string }
+        code:
+          type: string
+          enum: [allocation-none, allocation-not-final, allocation-wrong-page, allocation-new-outputs-required]
+        allocation:
+          oneOf:
+            - $ref: '#/components/schemas/NumericReturnPage'
+            - $ref: '#/components/schemas/NumericReturnStatement'
     NumericReturnPage:
       type: object
       additionalProperties: false
@@ -6688,7 +6718,10 @@ components:
         state: { type: string, enum: [returning] }
         paidMsat: { type: integer, format: int64, minimum: 1 }
         page: { type: integer, format: int32, minimum: 1 }
-        amountMsat: { type: integer, format: int64, minimum: 0 }
+        amountMsat:
+          type: integer
+          format: int64
+          anyOf: [{ type: integer, const: 0 }, { type: integer, minimum: 1000 }]
     NumericReturnStatement:
       type: object
       additionalProperties: false

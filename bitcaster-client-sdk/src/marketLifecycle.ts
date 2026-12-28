@@ -95,14 +95,12 @@ export interface MarketThumbnailBytes {
 export class CreateMarketError extends Error {
   readonly status: number | null
   readonly mayHaveCommitted: boolean
-  readonly code?: string
 
-  constructor(message: string, status: number | null, mayHaveCommitted: boolean, code?: string) {
+  constructor(message: string, status: number | null, mayHaveCommitted: boolean) {
     super(message)
     this.name = 'CreateMarketError'
     this.status = status
     this.mayHaveCommitted = mayHaveCommitted
-    this.code = code
   }
 }
 
@@ -159,13 +157,17 @@ export async function createPreparedMarketViaEngine(
     throw new CreateMarketError(`[Matching Engine] Failed to create market: ${detail}`, null, true)
   }
   if (!response.ok) {
-    const { detail, code } = await readErrorDetail(response)
+    let detail: string
+    try {
+      detail = await readErrorDetail(response)
+    } catch {
+      detail = response.statusText || `HTTP ${response.status}`
+    }
     const mayHaveCommitted = response.status === 409 || response.status >= 500
     throw new CreateMarketError(
       `[Matching Engine] Failed to create market: ${detail}`,
       response.status,
       mayHaveCommitted,
-      code,
     )
   }
   try {
@@ -377,20 +379,17 @@ async function sha256Hex(data: BufferSource): Promise<string> {
   return [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
-async function readErrorDetail(response: Response) {
-  let code: string | undefined
+async function readErrorDetail(response: Response): Promise<string> {
   let detail = `HTTP ${response.status}`
   try {
     const body = await response.json()
-    const value = body?.code ?? body?.Code
-    if (typeof value === 'string') code = value
     const candidate = readProblemDetail(body)
     detail =
       typeof candidate === 'string' ? candidate.slice(0, 500) : String(candidate).slice(0, 500)
   } catch {
     detail = response.statusText || detail
   }
-  return { detail, code }
+  return detail
 }
 
 function readProblemDetail(body: unknown): unknown {
