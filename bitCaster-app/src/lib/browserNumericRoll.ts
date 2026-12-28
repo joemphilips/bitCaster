@@ -73,7 +73,7 @@ function adapter(
     ...browserRollStore(database, mint),
     mint,
     async market(id) {
-      const page = await engine.queryMarkets({ ids: [id], includeNumeric: true, state: "All" });
+      const page = await engine.queryMarkets({ ids: [id], numeric: "include", state: "All" });
       const market = readNumericMarketEntry(page.markets[0]);
       if (!market || market.conditionId !== id) throw new Error("Numeric market unavailable");
       markets.set(id, market);

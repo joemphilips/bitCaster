@@ -16,7 +16,6 @@ async function loadActivityCatalogueBatch(
 ): Promise<Map<string, DisplayMarket>> {
   const search = new URLSearchParams({
     ids: batch.join(","),
-    numeric: "include",
     state: "All",
     page_size: String(batch.length),
     numeric: "include",

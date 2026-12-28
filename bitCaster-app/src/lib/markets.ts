@@ -789,12 +789,8 @@ export async function fetchIndexHistory(
   timeframe: PriceHistory["timeframe"],
   signal?: AbortSignal,
 ): Promise<{ time: number; value: number }[]> {
-  const response = await fetch(
-    `/api/v1/markets/${conditionId}/index-history?timeframe=${timeframe}`,
-    { headers: { Accept: "application/json" }, signal },
-  );
-  if (!response.ok) throw new MarketDetailUnavailableError();
-  const { points }: { points: { time: number; index: number }[] } = await response.json();
+  const engine = new BitcasterEngineClient({ baseUrl: window.location.origin });
+  const { points } = await engine.getMarketIndexHistory(conditionId, timeframe, signal);
   return points.map(({ time, index }) => ({ time, value: index }));
 }
 
