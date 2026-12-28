@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,7 +6,10 @@ import i18n from "@/i18n";
 import type { Position } from "@/types/portfolio";
 
 const COND = "d".repeat(64);
-const controlled = vi.hoisted(() => ({ positions: [] as Position[] }));
+const controlled = vi.hoisted(() => ({
+  positions: [] as Position[],
+  previewRoll: vi.fn(),
+}));
 
 vi.mock("@/hooks/useFunderShares", () => ({
   useFunderShares: () => ({ shares: [], cashOut: vi.fn() }),
@@ -77,6 +80,11 @@ vi.mock("@/lib/browserWalletProfile", () => {
     isActiveBrowserWalletId: vi.fn(),
   };
 });
+vi.mock("@/lib/browserNumericRoll", () => ({
+  previewBrowserRoll: controlled.previewRoll,
+  runBrowserRoll: vi.fn(),
+  readBrowserRolls: async () => [],
+}));
 vi.mock("@/lib/browserPortfolioClaim", () => ({ claimPortfolioPosition: vi.fn() }));
 vi.mock("@/lib/browserPortfolioRemove", () => ({ removePortfolioPosition: vi.fn() }));
 vi.mock("@/components/deposit-withdraw/DepositWithdrawOverlay", () => ({
@@ -230,6 +238,30 @@ describe("Portfolio position deep link", () => {
 
     expect(screen.getByRole("tab", { name: /Active/ })).toHaveAttribute("aria-selected", "true");
     expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+});
+
+describe("Portfolio move to the next market", () => {
+  it("opens the dialog for the market and the side of the position", async () => {
+    const user = userEvent.setup();
+    controlled.previewRoll.mockRejectedValue(new Error("no connection"));
+    controlled.positions = [
+      {
+        ...position("HI", "active", "US dollar 1x"),
+        futures: {
+          facts: { feed: "usd1", unit: "msats/USD", slot: "w202703261500" },
+          ended: null,
+          next: true,
+        },
+      },
+    ];
+    renderAt("/portfolio");
+    await user.click(screen.getByRole("button", { name: "Move to the next market" }));
+    const dialog = screen.getByRole("dialog", { name: "Move to the next market" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Check your connection");
+    expect(controlled.previewRoll).toHaveBeenCalledWith(`${COND}-HI`);
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
 

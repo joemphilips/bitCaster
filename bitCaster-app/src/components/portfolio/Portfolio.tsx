@@ -317,6 +317,7 @@ export function Portfolio(props: PortfolioProps) {
                 onConfirmDiscardLostPosition={props.onConfirmDiscardLostPosition}
                 onCancelDiscardLostPosition={props.onCancelDiscardLostPosition}
                 onViewPosition={props.onViewPosition}
+                onMovePosition={props.onMovePosition}
                 positionsRequest={pendingPositionsRequest}
                 onPositionsRequestHandled={setHandledPositionsRequestKey}
               />

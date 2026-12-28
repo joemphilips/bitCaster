@@ -20,6 +20,8 @@ interface PositionRowProps {
   onClaim?: (positionId: string) => void;
   onDiscard?: (positionId: string) => void;
   onView?: (positionId: string) => void;
+  /** Moves the position to the next market of its series. */
+  onMove?: (positionId: string) => void;
   action?: "claim" | "remove";
   actionsDisabled?: boolean;
   confirmingRemoval?: boolean;
@@ -59,6 +61,7 @@ export function PositionRow({
   onClaim,
   onDiscard,
   onView,
+  onMove,
   action,
   actionsDisabled = false,
   confirmingRemoval = false,
@@ -291,6 +294,17 @@ export function PositionRow({
           className={`flex items-center gap-2 sm:contents ${confirmingRemoval ? "min-w-0 w-full" : "ml-auto shrink-0"}`}
         >
           {/* Action Button */}
+          {futures?.next && position.canSell !== false && onMove && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onMove(position.id);
+              }}
+              className="shrink-0 px-3 py-1.5 text-xs font-medium rounded-lg bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 hover:bg-blue-200 dark:hover:bg-blue-800/40 transition-colors"
+            >
+              {t("futures.roll.title")}
+            </button>
+          )}
           {position.canSell !== false && position.status === "active" && onSell && (
             <button
               onClick={(e) => {

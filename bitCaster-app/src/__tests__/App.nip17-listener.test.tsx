@@ -80,6 +80,7 @@ vi.mock("@/hooks/useHeldPositionCloseNotifications", () => ({
   useHeldPositionCloseNotifications: vi.fn(),
 }));
 vi.mock("@/hooks/useAssetMonitoringReporter", () => ({ useAssetMonitoringReporter: vi.fn() }));
+vi.mock("@/hooks/useAutomaticRoll", () => ({ useAutomaticRoll: vi.fn() }));
 vi.mock("@/hooks/useBrowserCtfRangeOrderRecovery", () => ({
   useBrowserCtfRangeOrderRecovery: vi.fn(),
 }));

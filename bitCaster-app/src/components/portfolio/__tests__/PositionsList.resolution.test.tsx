@@ -1,6 +1,6 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { I18nextProvider } from "react-i18next";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import { PositionsList } from "../PositionsList";
 import type { Position } from "@/types/portfolio";
@@ -78,12 +78,13 @@ describe("PositionsList resolution state", () => {
     "names the direction and the end of a numeric position in %s (%s, %s)",
     (language, outcomeId, ended, direction, end) => {
       const isWinner = ended !== null;
+      const onMove = vi.fn();
       const position: Position = {
         ...pastDeadline,
         marketTitle: "US dollar 10x",
         outcomeId,
         outcomeLabel: outcomeId,
-        futures: { facts: { feed: "usd1", unit: "msats/USD", slot: "n10" }, ended },
+        futures: { facts: { feed: "usd1", unit: "msats/USD", slot: "n10" }, ended, next: !end },
         currentValueMsat: 2_500_000,
         valueKnown: true,
         status: isWinner ? "closed" : "active",
@@ -100,6 +101,7 @@ describe("PositionsList resolution state", () => {
             onViewPosition={() => {}}
             onClaimPayout={() => {}}
             onDiscardLostPosition={() => {}}
+            onMovePosition={onMove}
           />
         </I18nextProvider>,
       );
@@ -108,9 +110,15 @@ describe("PositionsList resolution state", () => {
         .closest<HTMLElement>("[aria-busy]")!;
       expect(within(row).getByText(direction)).toBeInTheDocument();
       if (end) expect(within(row).getByText(end)).toBeInTheDocument();
+      const move = within(row).queryByRole("button", { name: /next market|次のマーケット/ });
+      if (end) expect(move).toBeNull();
+      else {
+        fireEvent.click(move!);
+        expect(onMove).toHaveBeenCalledWith(position.id);
+      }
       // A number is the result: no win, no loss, and no registered name.
       expect(row.textContent).not.toMatch(/won|lost|当たり|ハズレ|HI|LO|Early end.*Ended/);
-      expect(within(row).getAllByRole("button")).toHaveLength(isWinner ? 2 : 1);
+      expect(within(row).getAllByRole("button")).toHaveLength(2);
       expect(row).toHaveTextContent("2,500");
     },
   );

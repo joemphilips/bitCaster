@@ -3,12 +3,15 @@ import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { Portfolio } from "@/components/portfolio";
 import { DepositWithdrawOverlay } from "@/components/deposit-withdraw/DepositWithdrawOverlay";
+import { RollDialog } from "@/components/portfolio/RollDialog";
+import { UnfinishedRolls } from "@/components/portfolio/UnfinishedRolls";
 import { NativeDialog } from "@/components/shared/NativeDialog";
 import { usePortfolioState } from "./usePortfolioState";
 import { useFunderShares } from "@/hooks/useFunderShares";
 import { useRefusedFundings } from "@/hooks/useRefusedFundings";
 import { useSettingsStore } from "@/stores/settings";
 import { useLoginDialogStore } from "@/stores/loginDialog";
+import { useRollsStore } from "@/stores/rolls";
 import { useActivityLogStore } from "@/stores/activity-log";
 import { useWalletStore } from "@/stores/wallet";
 import { assertNever } from "@/lib/enumDiscipline";
@@ -111,6 +114,8 @@ export function PortfolioPage() {
   const [removalConfirmation, setRemovalConfirmation] = useState<RemovalConfirmation | null>(null);
   const [actionDialog, setActionDialog] = useState<PositionActionDialog | null>(null);
   const activeScopeId = activeBrowserWalletScopeId();
+  const [move, setMove] = useState<{ scopeId: string | null; marketId: string } | null>(null);
+  useEffect(() => void useRollsStore.getState().load(), [activeScopeId]);
   const visibleDialog =
     actionDialog?.scopeId === activeScopeId && actionDialog.epoch === epoch.current
       ? actionDialog
@@ -585,8 +590,14 @@ export function PortfolioPage() {
   const nostrProfileFetchStatus = useSettingsStore((s) => s.nostrProfileFetchStatus);
   const showConnectNostrCta = nostrConnectionStatus === "disconnected";
 
+  const openMove = (marketId: string) => setMove({ scopeId: activeScopeId, marketId });
+
   return (
     <>
+      <UnfinishedRolls onContinue={openMove} />
+      {move && move.scopeId === activeScopeId && (
+        <RollDialog key={move.marketId} marketId={move.marketId} onClose={() => setMove(null)} />
+      )}
       <Portfolio
         walletState={state.walletState}
         baseCurrency={state.baseCurrency}
@@ -614,6 +625,10 @@ export function PortfolioPage() {
         onWithdraw={handleWithdraw}
         onSellPosition={handleSellPosition}
         onViewPosition={handleViewPosition}
+        onMovePosition={(id) => {
+          const position = state.positions.find((p) => p.id === id);
+          if (position) openMove(position.marketId);
+        }}
         onViewMarket={handleViewMarket}
         onClaimPayout={handleClaimPayout}
         onCashOutFunderShare={handleCashOutFunderShare}

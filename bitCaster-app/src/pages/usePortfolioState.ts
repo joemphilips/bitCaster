@@ -20,7 +20,7 @@ import { readOnchainWithdrawals } from "@/lib/browserDurableWalletMelt";
 import { safeHostname } from "@/lib/url";
 import { canonicalizeOutcomeSet } from "@bitcaster/client-sdk/outcomeSets";
 import { ctfNumericPayout } from "@bitcaster/client-sdk/ctfNumericPayout";
-import { futuresTitle } from "@/lib/numericMarket";
+import { futuresTitle, hasNextMarket } from "@/lib/numericMarket";
 import { createAuthenticatedBrowserEngineClient, type MarketCatalogueEntry } from "@/lib/markets";
 import {
   activeBrowserWalletScopeId,
@@ -229,15 +229,26 @@ export function enrichPositionWithCatalogue(
   market: MarketCatalogueEntry | undefined,
 ): Position {
   const outcomeCollection = position.outcomeId ?? position.outcomeLabel ?? "";
+  const { numeric, numericStatus } = market ?? {};
   return {
     ...position,
     marketTitle: market?.title ?? position.marketTitle,
     marketImageUrl: market?.thumbnailUrl ?? position.marketImageUrl,
     side: positionSide(outcomeCollection, market),
     outcomeColor: outcomeDisplayColor(outcomeCollection, market),
-    ...(market?.numeric && {
-      futures: { facts: market.numeric, ended: numericEnd(market.numericStatus) },
-    }),
+    ...(market &&
+      numeric && {
+        futures: {
+          facts: numeric,
+          ended: numericEnd(numericStatus),
+          next:
+            !!numericStatus &&
+            hasNextMarket(market.conditionId, numeric, {
+              ...numericStatus,
+              result: numericStatus.resultValue,
+            }),
+        },
+      }),
   };
 }
 

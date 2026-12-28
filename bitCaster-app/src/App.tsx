@@ -25,6 +25,7 @@ import { useBookmarkSync } from "@/stores/useBookmarkSync";
 import { useFollowStore } from "@/stores/follows";
 import { useFuturesStore } from "@/stores/futures";
 import { useAccountNoticeSync } from "@/hooks/useAccountNoticeSync";
+import { useAutomaticRoll } from "@/hooks/useAutomaticRoll";
 import { useCreatorSync } from "@/stores/useCreatorSync";
 import { useActivityLogSync } from "@/stores/useActivityLogSync";
 import { useOrderSettlementLifecycle } from "@/hooks/useOrderSettlementLifecycle";
@@ -222,6 +223,7 @@ function titleForPath(pathname: string): string {
 function AppRoutes() {
   const location = useLocation();
   useBookmarkSync();
+  useAutomaticRoll();
   const connected = useConnectedSignerPubkey();
   const subject = useWalletStore((s) => (s.pairedPubkey === connected ? connected : null));
   useEffect(() => {

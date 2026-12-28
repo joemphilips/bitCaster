@@ -34,6 +34,21 @@ export function rangeLeverage({ slot }: Pick<NumericFacts, "slot">): number {
   return slot === "n10" ? 10 : slot === "n20" ? 5 : 1;
 }
 
+/** Only a market with the wide range has a next market to which a position can move. */
+export function hasNextMarket(
+  id: string,
+  facts: Pick<NumericFacts, "slot">,
+  now: { end: unknown; result: number | null; currentConditionId: string | null },
+): boolean {
+  return (
+    rangeLeverage(facts) === 1 &&
+    now.end === null &&
+    now.result === null &&
+    now.currentConditionId !== null &&
+    now.currentConditionId !== id
+  );
+}
+
 /** For example "US dollar 10x". Null for a feed that this client does not know. */
 export function futuresTitle(
   facts: Pick<NumericFacts, "feed" | "unit" | "slot">,

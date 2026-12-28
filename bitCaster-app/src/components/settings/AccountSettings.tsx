@@ -11,7 +11,7 @@ import { createAuthenticatedBrowserEngineClient } from "@/lib/markets";
 import { getNdk } from "@/lib/nostr";
 import { useToastStore } from "@/stores/toast";
 
-const HEADING =
+export const HEADING =
   "text-sm font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2";
 const WARNING = "text-xs text-amber-600 dark:text-amber-400";
 
@@ -21,7 +21,7 @@ const NOTICE_SETTINGS = [
   ["creationNotices", "settings.creationNotices"],
 ] as const satisfies ReadonlyArray<readonly [AccountSettingName, string]>;
 
-function SettingSwitch({
+export function SettingSwitch({
   label,
   checked,
   disabled,

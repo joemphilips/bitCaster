@@ -31,6 +31,7 @@ import { IdentityProfile } from "@/components/shared/IdentityProfile";
 import { PasskeySettings } from "./PasskeySettings";
 import { PrimaryGradientButton } from "@/components/shared/PrimaryGradientButton";
 import { AccountSettings } from "./AccountSettings";
+import { AutomaticRollSetting } from "./AutomaticRollSetting";
 
 //─── Segmented Control ──────────────────────────────────────────────────────
 
@@ -245,6 +246,7 @@ export function Settings({
         </div>
 
         {signerConnected && <AccountSettings />}
+        {signerConnected && <AutomaticRollSetting />}
 
         {/* About */}
         <div>

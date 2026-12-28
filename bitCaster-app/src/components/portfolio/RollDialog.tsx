@@ -1,0 +1,143 @@
+import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { Loader2 } from "lucide-react";
+import { NUMERIC_MARKET_DIVISIBILITY } from "@bitcaster/client-sdk/marketUnits";
+import { RollError, rollGoal, type RollStop } from "@bitcaster/client-sdk/numericRoll";
+import { NativeDialog } from "@/components/shared/NativeDialog";
+import { formatAmount } from "@/lib/formatAmount";
+import { previewBrowserRoll } from "@/lib/browserNumericRoll";
+import { useFuturesStore } from "@/stores/futures";
+import { movedShares, useRollsStore, type RollPreview } from "@/stores/rolls";
+import { useToastStore } from "@/stores/toast";
+
+/** Moves one position of a wide market to the next market of its asset. */
+export function RollDialog({ marketId, onClose }: { marketId: string; onClose: () => void }) {
+  const { t, i18n } = useTranslation();
+  const [preview, setPreview] = useState<RollPreview | null>(null);
+  const [stop, setStop] = useState<RollStop | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const roll = useRollsStore((s) => s.rolls[marketId]);
+  const run = useRollsStore((s) => s.run);
+  const markets = useFuturesStore((s) => s.markets);
+  const running = roll?.status === "running";
+
+  useEffect(() => {
+    let current = true;
+    setPreview(null);
+    void previewBrowserRoll(marketId).then(
+      (value) => {
+        if (current) setPreview(value);
+      },
+      (error: unknown) => {
+        if (current) setStop(error instanceof RollError ? error.reason : "interrupted");
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [attempt, marketId]);
+
+  const start = async () => {
+    if (!preview) return;
+    setStop(null);
+    const result = await run(preview).catch(() => null);
+    if (result?.status === "done") {
+      useToastStore.getState().addToast({ type: "success", message: t("futures.roll.done") });
+      return onClose();
+    }
+    setStop(result?.stopReason ?? "interrupted");
+    setAttempt((current) => current + 1);
+  };
+
+  const progress = running ? roll : (preview?.progress ?? roll);
+  const started = progress !== undefined && progress.sold > 0;
+  const facts = (id: string | undefined) => markets?.find((market) => market.id === id)?.facts;
+  const source = facts(preview?.row.sourceConditionId);
+  const target = facts(preview?.row.targetConditionId);
+  const sale = preview?.order?.ticket.request.side === "Sell" ? preview.order : null;
+  const count = (shares: number) =>
+    t("trade.shareCount", { count: shares, formattedCount: shares.toLocaleString() });
+  const lines = !running &&
+    preview &&
+    source &&
+    target && [
+      sale && [
+        t("trade.sell"),
+        `${count(sale.ticket.request.amountSubunits / NUMERIC_MARKET_DIVISIBILITY)}, ${t(
+          "futures.roll.atLeast",
+          { amount: formatAmount(sale.bound, "sat") },
+        )}`,
+      ],
+      [
+        t("trade.buy"),
+        t("futures.roll.upTo", {
+          shares: count(rollGoal(preview.row.shares, source, target) - preview.progress.bought),
+        }),
+      ],
+      [
+        t("futures.roll.newEnd"),
+        new Date(target.endsAt).toLocaleDateString(i18n.language, { dateStyle: "medium" }),
+      ],
+    ];
+  return (
+    <NativeDialog ariaLabel={t("futures.roll.title")} onDismiss={onClose}>
+      {(dismiss) => (
+        <div className="flex min-h-full items-center justify-center p-4">
+          <section className="w-full max-w-md space-y-4 rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-700 shadow-2xl dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+            <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+              {t("futures.roll.title")}
+            </h2>
+            {started && (
+              <p role="status">
+                {t("futures.roll.moved", {
+                  moved: movedShares(progress).toLocaleString(),
+                  shares: progress.shares.toLocaleString(),
+                })}
+              </p>
+            )}
+            {lines && (
+              <dl className="space-y-2">
+                {lines.map(
+                  (line) =>
+                    line && (
+                      <div key={line[0]} className="flex justify-between gap-4">
+                        <dt>{line[0]}</dt>
+                        <dd className="text-right font-medium text-slate-900 dark:text-white">
+                          {line[1]}
+                        </dd>
+                      </div>
+                    ),
+                )}
+              </dl>
+            )}
+            {stop !== null && !running && (
+              <p role="alert" className="text-amber-700 dark:text-amber-400">
+                {t(`futures.roll.stop.${stop}`)}
+              </p>
+            )}
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={dismiss}
+                className="flex-1 rounded-lg border border-slate-200 py-2.5 font-medium transition-colors hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-700"
+              >
+                {t("common.close")}
+              </button>
+              <button
+                type="button"
+                disabled={running || !preview?.progress.canContinue}
+                onClick={() => void start()}
+                className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-blue-600 py-2.5 font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+              >
+                {(running || (preview === null && stop === null)) && (
+                  <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+                )}
+                {t(started ? "futures.roll.continue" : "futures.roll.confirm")}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+    </NativeDialog>
+  );
+}

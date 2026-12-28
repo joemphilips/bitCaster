@@ -105,6 +105,8 @@ export interface Position {
   futures?: {
     facts: Pick<NumericFacts, "feed" | "unit" | "slot">;
     ended: "early" | "on-time" | null;
+    /** The next market of the series is open. */
+    next: boolean;
   };
   canClaimPayout?: boolean;
   /** Retained conditional face amount; excluded from action and value amounts. */
@@ -342,6 +344,9 @@ export interface PortfolioProps {
 
   /** Called when user clicks Sell on a position */
   onSellPosition?: (positionId: string) => void;
+
+  /** Moves a position of a numeric market to the next market of its series. */
+  onMovePosition?: (positionId: string) => void;
 
   /** Called when user clicks to view position details */
   onViewPosition?: (positionId: string) => void;

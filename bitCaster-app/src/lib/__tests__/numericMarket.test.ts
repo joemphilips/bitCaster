@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
+  hasNextMarket,
   formatIndex,
   formatIndexShort,
   futuresAsset,
@@ -87,6 +88,20 @@ describe("the names of a numeric market", () => {
       wide,
       wideLate,
     ]);
+  });
+});
+
+describe("the next market of a series", () => {
+  const next = { end: null, result: null, currentConditionId: "22".repeat(32) };
+  it.each([
+    ["w202703261500", {}, true],
+    ["w202703261500", { currentConditionId: market.id }, false],
+    ["w202703261500", { currentConditionId: null }, false],
+    ["w202703261500", { end: {} }, false],
+    ["w202703261500", { result: 0 }, false],
+    ["n10", {}, false],
+  ])("%s %o: %s", (slot, change, expected) => {
+    expect(hasNextMarket(market.id, { slot }, { ...next, ...change })).toBe(expected);
   });
 });
 
