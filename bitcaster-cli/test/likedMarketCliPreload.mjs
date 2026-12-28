@@ -42,7 +42,11 @@ globalThis.fetch = async (input, init = {}) => {
   const url = new URL(String(input))
   const method = init.method ?? 'GET'
   const authorization = new Headers(init.headers).get('authorization') ?? ''
-  const entry = { method, path: url.pathname + url.search, signed: authorization.startsWith('Nostr ') }
+  const entry = {
+    method,
+    path: url.pathname + url.search,
+    signed: authorization.startsWith('Nostr '),
+  }
   if (url.pathname === '/api/v1/markets/query') entry.ids = url.searchParams.get('ids').split(',')
   if (init.body) entry.body = JSON.parse(init.body)
   appendFileSync(process.env.BITCASTER_TEST_ACCOUNT_LOG, `${JSON.stringify(entry)}\n`)

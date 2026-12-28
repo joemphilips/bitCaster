@@ -1307,7 +1307,9 @@ export class BitcasterEngineClient {
 
   /** The notices of the last 30 days for the current bookmarks, follows and settings, newest first. */
   async getAccountNotices(signal?: AbortSignal): Promise<AccountNotice[]> {
-    return decodeAccountNotices(await this.accountRead('/api/v1/account/notices?numeric=include', signal))
+    return decodeAccountNotices(
+      await this.accountRead('/api/v1/account/notices?numeric=include', signal),
+    )
   }
 
   /** Public. Null when the server has no VAPID key and sends no push. */

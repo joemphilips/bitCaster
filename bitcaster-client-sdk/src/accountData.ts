@@ -142,17 +142,28 @@ export function decodeAccountNotices(value: unknown): AccountNotice[] {
       if (!HEX_64.test(conditionId)) throw new Error('notices response is invalid')
       if (slot.startsWith('w')) {
         const date = new Date(slot.replace(/^w(....)(..)(..)(..)(..)$/, '$1-$2-$3T$4:$5Z'))
-        if (!Number.isFinite(+date) || date.toISOString().replace(/\D/g, '').slice(0, 12) !== slot.slice(1))
+        if (
+          !Number.isFinite(+date) ||
+          date.toISOString().replace(/\D/g, '').slice(0, 12) !== slot.slice(1)
+        )
           throw new Error('notices response is invalid')
       }
       const facts = { noticeId, conditionId, occurredAt, feed, slot }
       if (kind === 'successor' && slot.startsWith('w') && reason === undefined)
         return { ...facts, kind }
-      if (kind === 'ended' && (reason === null || reason === 'knock-out' || reason === 'end-date' || reason === 'outage'))
+      if (
+        kind === 'ended' &&
+        (reason === null || reason === 'knock-out' || reason === 'end-date' || reason === 'outage')
+      )
         return { ...facts, kind, reason }
       throw new Error('notices response is invalid')
     }
-    if ((kind !== 'created' && kind !== 'resolved') || 'feed' in notice || 'slot' in notice || 'reason' in notice)
+    if (
+      (kind !== 'created' && kind !== 'resolved') ||
+      'feed' in notice ||
+      'slot' in notice ||
+      'reason' in notice
+    )
       throw new Error('notices response is invalid')
     return {
       noticeId,

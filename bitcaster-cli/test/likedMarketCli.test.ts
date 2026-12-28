@@ -123,10 +123,23 @@ test('account settings prints the three settings; set changes one with a signed 
 
 const NOTICES = [
   NOTICE,
-  { noticeId: `${A}-ended`, kind: 'ended', conditionId: A, occurredAt: NOTICE.occurredAt,
-    feed: 'usd1', slot: 'w202703261500', reason: null },
-  { noticeId: `${B}-successor`, kind: 'successor', conditionId: B, occurredAt: NOTICE.occurredAt,
-    feed: 'usd1', slot: 'w202706251500' },
+  {
+    noticeId: `${A}-ended`,
+    kind: 'ended',
+    conditionId: A,
+    occurredAt: NOTICE.occurredAt,
+    feed: 'usd1',
+    slot: 'w202703261500',
+    reason: null,
+  },
+  {
+    noticeId: `${B}-successor`,
+    kind: 'successor',
+    conditionId: B,
+    occurredAt: NOTICE.occurredAt,
+    feed: 'usd1',
+    slot: 'w202706251500',
+  },
 ]
 
 test('account follow takes an npub or a hex key; follows and notices read the engine with the signer', () =>

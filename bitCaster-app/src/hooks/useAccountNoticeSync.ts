@@ -14,12 +14,16 @@ import {
   type NotificationKind,
 } from "@/stores/notifications";
 
-function notificationKind(kind: AccountNotice["kind"]): NotificationKind {
+function notificationKind({ kind, reason }: AccountNotice): NotificationKind {
   switch (kind) {
     case "resolved":
       return "market_resolved";
     case "created":
       return "market_created";
+    case "ended":
+      return reason === "knock-out" ? "futures_ended_early" : "futures_ended";
+    case "successor":
+      return "futures_next";
     default:
       return assertNever(kind);
   }
@@ -83,7 +87,8 @@ export async function readAccountNotices(signer: NDKSigner, signal?: AbortSignal
     const added = notices.filter(({ noticeId }) => fresh.has(noticeId));
     const [titles, names] = await Promise.all([
       marketTitles(
-        added.map(({ conditionId }) => conditionId),
+        // The name of a Futures market comes from its asset and its range.
+        added.filter(({ feed }) => !feed).map(({ conditionId }) => conditionId),
         signal,
       ),
       creatorNames(
@@ -97,12 +102,14 @@ export async function readAccountNotices(signer: NDKSigner, signal?: AbortSignal
       notices.map(
         (notice): Notification => ({
           id: notice.noticeId,
-          kind: notificationKind(notice.kind),
+          kind: notificationKind(notice),
           orderId: "",
           marketId: notice.conditionId,
           conditionId: notice.conditionId,
           marketTitle: titles.get(notice.conditionId),
           creatorName: notice.creatorPubkey ? names.get(notice.creatorPubkey) : undefined,
+          futures:
+            notice.feed && notice.slot ? { feed: notice.feed, slot: notice.slot } : undefined,
           filledAmountSubunits: 0,
           remainingAmountSubunits: 0,
           unit: "sat",

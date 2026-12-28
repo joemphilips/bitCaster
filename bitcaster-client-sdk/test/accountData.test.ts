@@ -139,17 +139,31 @@ test('each account request is signed, uses its documented route, and decodes the
 })
 
 const ended = {
-  kind: 'ended', conditionId: MARKET, noticeId: `${MARKET}-ended`,
-  feed: 'usd1', slot: 'n10', occurredAt: '2026-12-14T09:00:00Z', reason: null,
+  kind: 'ended',
+  conditionId: MARKET,
+  noticeId: `${MARKET}-ended`,
+  feed: 'usd1',
+  slot: 'n10',
+  occurredAt: '2026-12-14T09:00:00Z',
+  reason: null,
 }
 const successor = {
-  kind: 'successor', conditionId: CREATOR, noticeId: `${CREATOR}-successor`,
-  feed: 'other12', slot: 'w202802291500', occurredAt: ended.occurredAt,
+  kind: 'successor',
+  conditionId: CREATOR,
+  noticeId: `${CREATOR}-successor`,
+  feed: 'other12',
+  slot: 'w202802291500',
+  occurredAt: ended.occurredAt,
 }
 
 test('numeric notices preserve all end reasons and the successor destination', async () => {
-  const notices = [ended, successor, { ...ended, reason: 'knock-out' },
-    { ...ended, slot: 'n20', reason: 'outage' }, { ...ended, slot: successor.slot, reason: 'end-date' }]
+  const notices = [
+    ended,
+    successor,
+    { ...ended, reason: 'knock-out' },
+    { ...ended, slot: 'n20', reason: 'outage' },
+    { ...ended, slot: successor.slot, reason: 'end-date' },
+  ]
   assert.deepEqual(await engine(json({ notices })).client.getAccountNotices(), notices)
 })
 
@@ -165,15 +179,16 @@ for (const [name, bad] of Object.entries({
   'successor reason': { ...successor, reason: null },
   'missing reason': { ...ended, reason: undefined },
   'unknown reason': { ...ended, reason: 'KnockOut' },
-  'creator': { ...ended, creatorPubkey: CREATOR },
+  creator: { ...ended, creatorPubkey: CREATOR },
   'short condition': { ...ended, conditionId: 'ab', noticeId: 'ab-ended' },
   'different condition': { ...successor, noticeId: `${MARKET}-successor` },
   'different kind': { ...ended, noticeId: `${MARKET}-resolved` },
   'unknown kind': { ...ended, kind: 'end', noticeId: `${MARKET}-end` },
   'mixed facts': { ...ended, kind: 'resolved', noticeId: `${MARKET}-resolved` },
-})) test(`rejects invalid notice: ${name}`, async () => {
-  await assert.rejects(engine(json({ notices: [bad] })).client.getAccountNotices(), /notices/)
-})
+}))
+  test(`rejects invalid notice: ${name}`, async () => {
+    await assert.rejects(engine(json({ notices: [bad] })).client.getAccountNotices(), /notices/)
+  })
 
 test('an answer outside the documented bounds or shape is refused', async () => {
   const notice = {
