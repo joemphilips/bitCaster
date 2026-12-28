@@ -22,6 +22,11 @@ export interface MintCapabilities {
   ctfSettings?: CtfMintSettings;
 }
 
+/** The name that a user sees for a mint address. */
+export function mintHost(mintUrl: string): string {
+  return new URL(mintUrl).host;
+}
+
 export function getMintIconUrl(
   mintUrl: string,
   info: Record<string, unknown> | undefined | null,

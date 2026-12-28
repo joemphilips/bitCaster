@@ -1,5 +1,6 @@
 import i18n from "@/i18n";
 import { useSettingsStore } from "@/stores/settings";
+import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -205,6 +206,49 @@ function getFeeBreakdownRow(testId: string): HTMLElement {
 }
 
 describe("TradingPanel", () => {
+  it.each(["Buy", "Sell", "Liquidity"] as const)(
+    "asks for the mint of the markets instead of a %s form, and says when the switch fails",
+    async (tradeTab) => {
+      const before = useWalletStore.getState();
+      const addMint = vi.fn().mockRejectedValue(new Error("offline"));
+      try {
+        useWalletStore.setState({
+          activeMintUrl: "https://old-mint.example",
+          mints: [],
+          _addMint: addMint,
+        });
+        const panel = (closed: boolean) => (
+          <TradingPanel
+            market={makeMarket()}
+            tradeSelection={{ side: "yes" }}
+            tradeAmount={1}
+            tradePreview={null}
+            tradeSide={tradeTab === "Sell" ? "Sell" : "Buy"}
+            tradeTab={tradeTab}
+            onWalletRequired={vi.fn()}
+            walletReady={false}
+            disabled={closed}
+          />
+        );
+        const { rerender } = render(panel(true));
+        expect(screen.getByTestId("closed-trade-liquidity")).toBeInTheDocument();
+        expect(screen.queryByTestId("mint-switch")).toBeNull();
+        rerender(panel(false));
+        expect(screen.queryByRole("tab")).toBeNull();
+        expect(screen.queryByRole("textbox")).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: i18n.t("wallet.switchMint") }));
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          i18n.t("wallet.switchMintFailed"),
+        );
+        expect(addMint).toHaveBeenCalledExactlyOnceWith(DEFAULT_MINT_URL);
+        act(() => useWalletStore.setState({ activeMintUrl: DEFAULT_MINT_URL }));
+        expect(screen.getAllByRole("tab")).toHaveLength(3);
+      } finally {
+        useWalletStore.setState(before);
+      }
+    },
+  );
+
   it.each(["Buy", "Sell"] as const)(
     "preserves a selected %s form through empty and restored books with current preview checks",
     (tradeSide) => {
