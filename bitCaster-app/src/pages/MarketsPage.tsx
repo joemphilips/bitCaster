@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
+import { MarketsViewSwitch } from "@/components/futures/MarketsViewSwitch";
 import { MarketDiscovery } from "@/components/markets";
 import { getMarkets, filterMarkets } from "@/lib/markets";
 import { DEFAULT_MARKET_SORT, type MarketSort } from "@/hooks/useMarketSort";
@@ -198,58 +199,61 @@ export function MarketsPage() {
             : "ready";
 
   return (
-    <MarketDiscovery
-      categoryTags={categoryTags}
-      markets={filteredMarkets}
-      selectedTags={selectedTags}
-      sort={sort}
-      searchQuery={searchQuery}
-      onSortChange={setSort}
-      onTagSelect={handleTagSelect}
-      onClearTags={handleClearTags}
-      onClearAll={handleClearAll}
-      onMarketTypeChange={handleMarketTypeChange}
-      onVolumeRangeChange={handleVolumeRangeChange}
-      onClosingDateChange={handleClosingDateChange}
-      onIncludeClosedChange={handleIncludeClosedChange}
-      onViewMarket={handleViewMarket}
-      hasMore={nextCursor !== null}
-      onLoadMore={handleLoadMore}
-      onViewSecondaryMarket={handleViewSecondaryMarket}
-      status={discoveryStatus}
-      statusMessage={
-        discoveryStatus === "loading"
-          ? t("market.loadingMarkets")
-          : discoveryStatus === "refreshing"
-            ? t("market.catalogueRefreshing")
-            : discoveryStatus === "error"
-              ? t(error ?? "market.catalogueLoadFailedFallback")
-              : discoveryStatus === "no-match"
-                ? t("market.noMarketsMatchFilters")
-                : discoveryStatus === "empty"
-                  ? t("market.noMarketsYet")
-                  : undefined
-      }
-      statusAction={
-        discoveryStatus === "error" ? (
-          <button
-            onClick={loadMarkets}
-            className="px-4 py-2 bg-[#f7931a] text-black rounded-lg hover:bg-[#e8850f] transition-colors"
-          >
-            {t("common.retry")}
-          </button>
-        ) : discoveryStatus === "empty" ? (
-          <>
-            <p className="text-slate-500 dark:text-slate-400">{t("market.createMarketHint")}</p>
+    <>
+      <MarketsViewSwitch active="predictions" className="m-4" />
+      <MarketDiscovery
+        categoryTags={categoryTags}
+        markets={filteredMarkets}
+        selectedTags={selectedTags}
+        sort={sort}
+        searchQuery={searchQuery}
+        onSortChange={setSort}
+        onTagSelect={handleTagSelect}
+        onClearTags={handleClearTags}
+        onClearAll={handleClearAll}
+        onMarketTypeChange={handleMarketTypeChange}
+        onVolumeRangeChange={handleVolumeRangeChange}
+        onClosingDateChange={handleClosingDateChange}
+        onIncludeClosedChange={handleIncludeClosedChange}
+        onViewMarket={handleViewMarket}
+        hasMore={nextCursor !== null}
+        onLoadMore={handleLoadMore}
+        onViewSecondaryMarket={handleViewSecondaryMarket}
+        status={discoveryStatus}
+        statusMessage={
+          discoveryStatus === "loading"
+            ? t("market.loadingMarkets")
+            : discoveryStatus === "refreshing"
+              ? t("market.catalogueRefreshing")
+              : discoveryStatus === "error"
+                ? t(error ?? "market.catalogueLoadFailedFallback")
+                : discoveryStatus === "no-match"
+                  ? t("market.noMarketsMatchFilters")
+                  : discoveryStatus === "empty"
+                    ? t("market.noMarketsYet")
+                    : undefined
+        }
+        statusAction={
+          discoveryStatus === "error" ? (
             <button
-              onClick={() => navigate("/creator")}
+              onClick={loadMarkets}
               className="px-4 py-2 bg-[#f7931a] text-black rounded-lg hover:bg-[#e8850f] transition-colors"
             >
-              {t("market.createMarket")}
+              {t("common.retry")}
             </button>
-          </>
-        ) : undefined
-      }
-    />
+          ) : discoveryStatus === "empty" ? (
+            <>
+              <p className="text-slate-500 dark:text-slate-400">{t("market.createMarketHint")}</p>
+              <button
+                onClick={() => navigate("/creator")}
+                className="px-4 py-2 bg-[#f7931a] text-black rounded-lg hover:bg-[#e8850f] transition-colors"
+              >
+                {t("market.createMarket")}
+              </button>
+            </>
+          ) : undefined
+        }
+      />
+    </>
   );
 }

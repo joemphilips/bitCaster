@@ -29,9 +29,10 @@ interface PriceChartProps {
   priceRefreshUnavailable?: boolean;
   priceAuthorityUnavailable?: boolean;
   hasConfirmedTrades?: boolean;
-  unit?: string;
-  /** Numeric markets remain disabled until a native numeric trade exists. */
-  disabledNumeric?: boolean;
+  /** The text of a value from 0 to 100. A numeric market shows its index. */
+  formatValue?: (value: number) => string;
+  /** The name of the value above the chart. */
+  valueLabel?: string;
 }
 
 const TIMEFRAMES: ChartTimeframe[] = ["1h", "24h", "7d", "30d", "all"];
@@ -54,7 +55,8 @@ export function PriceChart({
   currentDisplay,
   emptyDisplay,
   comments = EMPTY_COMMENTS,
-  disabledNumeric = false,
+  formatValue = formatPercent,
+  valueLabel,
   divisibility,
   historyStatus,
   priceRefreshUnavailable = false,
@@ -83,9 +85,8 @@ export function PriceChart({
     [clock, expiryTick],
   );
   const preparedSeries = useMemo(
-    () =>
-      disabledNumeric ? [] : preparePriceSeries({ priceHistory, outcomePriceHistories, outcomes }),
-    [priceHistory, outcomePriceHistories, outcomes, disabledNumeric],
+    () => preparePriceSeries({ priceHistory, outcomePriceHistories, outcomes }),
+    [priceHistory, outcomePriceHistories, outcomes],
   );
   const expiryTimes = useMemo(() => {
     const windowMs = TIMEFRAME_WINDOW_MS[chartTimeframe];
@@ -142,7 +143,7 @@ export function PriceChart({
     () => chartDomain(series, chartTimeframe, evaluationMs),
     [series, chartTimeframe, evaluationMs],
   );
-  const isCategorical = Boolean(outcomes && outcomes.length > 0 && !disabledNumeric);
+  const isCategorical = Boolean(outcomes && outcomes.length > 0);
   const commentGroupResult = useMemo(
     () => groupComments(comments, domain, series, isCategorical),
     [comments, domain, series, isCategorical],
@@ -186,16 +187,14 @@ export function PriceChart({
       value,
     };
   });
-  const freshnessMessage = disabledNumeric
-    ? null
-    : historyStatus === "unavailable" || priceRefreshUnavailable
+  const freshnessMessage =
+    historyStatus === "unavailable" || priceRefreshUnavailable
       ? t("market.priceRefreshUnavailable")
       : historyStatus === "refreshing"
         ? t("market.priceHistoryUpdating")
         : null;
-  const emptyMessage = disabledNumeric
-    ? t("trade.priceUnavailable")
-    : historyStatus === "loading" || historyStatus === "refreshing"
+  const emptyMessage =
+    historyStatus === "loading" || historyStatus === "refreshing"
       ? t("market.priceHistoryLoading")
       : historyStatus === "unavailable"
         ? t("trade.priceUnavailable")
@@ -212,6 +211,9 @@ export function PriceChart({
     <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
         <div>
+          {valueLabel && (
+            <p className="mb-1 text-sm text-slate-500 dark:text-slate-400">{valueLabel}</p>
+          )}
           {currentDisplay ? (
             <div className="text-3xl font-bold text-slate-900 dark:text-white">
               {currentDisplay}
@@ -242,6 +244,7 @@ export function PriceChart({
               series={series}
               domain={domain!}
               formatTime={formatTimeTick}
+              formatValue={formatValue}
               onRender={setChartRender}
               height={chartHeight}
             />
@@ -260,6 +263,7 @@ export function PriceChart({
               outcomeLabels={outcomes ?? []}
               chartTimeframe={chartTimeframe}
               isCategorical={isCategorical}
+              formatValue={formatValue}
               cursorTime={cursorTime}
               onCursorTime={setCursorTime}
             />
@@ -287,7 +291,7 @@ export function PriceChart({
         )}
       </div>
 
-      {latestValues.length > 0 && (
+      {latestValues.length > 0 && !valueLabel && (
         <div className="flex flex-wrap gap-2 mb-4" data-testid="latest-price-pills">
           {latestValues.map((latest) => (
             <span
@@ -303,7 +307,7 @@ export function PriceChart({
               <span>
                 {latest.value === null
                   ? t(latest.noTradesYet ? "trade.noTrades" : "trade.priceUnavailable")
-                  : formatPercent(latest.value)}
+                  : formatValue(latest.value)}
               </span>
             </span>
           ))}

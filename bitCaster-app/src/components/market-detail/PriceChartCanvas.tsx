@@ -7,7 +7,7 @@ import {
   PointElement,
   type ChartDataset,
 } from "chart.js";
-import { formatPercent, priceSeriesPieces, type ChartPoint, type Series } from "./priceChartModel";
+import { priceSeriesPieces, type ChartPoint, type Series } from "./priceChartModel";
 
 Chart.register(LineController, LineElement, PointElement, LinearScale);
 
@@ -17,6 +17,7 @@ type Input = {
   series: readonly Series[];
   domain: Domain;
   formatTime: (timestamp: number, tickValues?: readonly number[]) => string;
+  formatValue: (value: number) => string;
 };
 export type PriceChartRender = Input & {
   chart: PriceCanvasChart;
@@ -78,6 +79,7 @@ export const PriceChartCanvas = memo(function PriceChartCanvas({
   series,
   domain,
   formatTime,
+  formatValue,
   onRender,
   height,
 }: Props) {
@@ -86,7 +88,10 @@ export const PriceChartCanvas = memo(function PriceChartCanvas({
     resizeHeightRef.current?.(height);
   }, [height]);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const input = useMemo(() => ({ series, domain, formatTime }), [series, domain, formatTime]);
+  const input = useMemo(
+    () => ({ series, domain, formatTime, formatValue }),
+    [series, domain, formatTime, formatValue],
+  );
   const inputRef = useRef(input);
   const updateRef = useRef<((input: Input) => void) | null>(null);
 
@@ -152,7 +157,7 @@ export const PriceChartCanvas = memo(function PriceChartCanvas({
               color: "#64748b",
               font: { size: 10 },
               stepSize: 50,
-              callback: (value) => formatPercent(Number(value)),
+              callback: (value) => applied.formatValue(Number(value)),
             },
           },
         },

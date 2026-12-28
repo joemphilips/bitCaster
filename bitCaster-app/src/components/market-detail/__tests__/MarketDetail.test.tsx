@@ -395,20 +395,6 @@ describe("MarketDetail", () => {
       },
       true,
     ],
-    [
-      "disabled numeric empty authority",
-      {
-        type: "numeric",
-        unit: "USD",
-        precision: 2,
-        loBound: 0,
-        hiBound: 100,
-        currentPrice: null,
-        latestConfirmedTradesValid: true,
-        latestConfirmedTrades: [],
-      },
-      false,
-    ],
     ["invalid authority", { latestConfirmedTradesValid: false, latestConfirmedTrades: [] }, false],
     ["missing authority", {}, false],
     ["missing records", { latestConfirmedTradesValid: true }, false],
@@ -483,30 +469,22 @@ describe("MarketDetail", () => {
     },
   );
 
-  it("keeps the disabled numeric current value unavailable", () => {
+  it.each([
+    ["the live index", { index: 1_012_400, result: null }, "1,012.40 sats"],
+    ["a silent price stream", { index: null, result: null }, "Price unavailable"],
+    ["a result of zero", { index: 0, result: 0 }, "Resolved: 0.00 sats"],
+  ])("shows %s of a numeric market", (_case, values, display) => {
     const numericMarket = {
       ...makeMarket({ divisibility: 1_000_000 }),
       type: "numeric" as const,
-      currentPrice: 75,
-      loBound: 0,
-      hiBound: 100,
-      precision: 2,
-      unit: "USD",
-      registeredPrimitiveOutcomeIds: ["HI", "LO"],
-      latestConfirmedTradesValid: true,
-      latestConfirmedTrades: [
-        {
-          primitiveOutcomeId: "HI",
-          fillId: "00000000-0000-0000-0000-000000000010",
-          executedAt: "2030-01-01T00:00:00Z",
-          eventOrder: "0001",
-          priceTick: 750_000,
-          divisibility: 1_000_000,
-          faceAmountSubunits: 100,
-        },
-      ],
+      facts: { feed: "usd1", slot: "n10", unit: "msats/USD", precision: 0 },
+      loBound: 900_000,
+      hiBound: 1_100_000,
+      stepsPerSat: 1_000,
+      quote: { hi: null, lo: null },
+      end: null,
+      ...values,
     } as unknown as MarketDetailType;
-
     render(
       <MarketDetail
         market={numericMarket}
@@ -518,8 +496,9 @@ describe("MarketDetail", () => {
       />,
     );
 
-    expect(screen.getByText("Price unavailable")).toBeInTheDocument();
-    expect(screen.queryByText("$75.00")).not.toBeInTheDocument();
+    expect(screen.getByTestId("chart-current-display").textContent).toBe(display);
+    expect(screen.queryByTestId("order-book-panel")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("comment-section-mock")).not.toBeInTheDocument();
   });
 
   it("renders one order book for a yes/no market", () => {

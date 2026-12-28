@@ -2,10 +2,11 @@ import { outcomeDisplayName } from "@/lib/outcomeTerms";
 import { Info } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { ResolutionDetails } from "@/types/market-detail";
+import type { NumericMarketDetail, ResolutionDetails } from "@/types/market-detail";
 import type { Outcome } from "@/types/market";
 import { MarketMarkdown } from "@/components/shared/MarketMarkdown";
 import { OutcomeLabel } from "@/components/shared/OutcomeLabel";
+import { formatIndexValue, futuresAsset } from "@/lib/numericMarket";
 import { isMarketOutcomeKnown } from "@/lib/marketResolution";
 import { effectiveRelayUrls } from "@/lib/relayDefaults";
 import { useSettingsStore } from "@/stores/settings";
@@ -13,9 +14,10 @@ import { useSettingsStore } from "@/stores/settings";
 interface ResolutionInfoProps {
   resolution: ResolutionDetails;
   outcomes?: Outcome[];
+  numeric?: NumericMarketDetail;
 }
 
-export function ResolutionInfo({ resolution, outcomes }: ResolutionInfoProps) {
+export function ResolutionInfo({ resolution, outcomes, numeric }: ResolutionInfoProps) {
   const { t, i18n } = useTranslation();
   const [explanation, setExplanation] = useState<{
     conditionId: string;
@@ -122,6 +124,18 @@ export function ResolutionInfo({ resolution, outcomes }: ResolutionInfoProps) {
           <MarketMarkdown source={resolution.criteria} />
         </div>
       </div>
+
+      {numeric && (
+        <div className="mb-4 space-y-2 pl-6 text-sm text-slate-600 dark:text-slate-400">
+          <p>
+            {t(numeric.loBound > 0 ? "market.earlyEnd" : "market.earlyEndAbove", {
+              low: formatIndexValue(numeric.loBound, numeric),
+              high: formatIndexValue(numeric.hiBound, numeric),
+            })}
+          </p>
+          {futuresAsset(numeric.facts) !== "eth" && <p>{t("market.digitalDollar")}</p>}
+        </div>
+      )}
 
       {resolution.resolutionDate !== null && (
         <div className="pt-4 border-t border-slate-200 dark:border-slate-700">

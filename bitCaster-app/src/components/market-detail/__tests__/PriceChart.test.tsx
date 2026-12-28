@@ -1539,7 +1539,7 @@ describe("PriceChart", () => {
     expect(markers[1]).toHaveAccessibleName(expect.stringContaining("Outcome 7"));
   });
 
-  it("renders no synthetic numeric chart when numeric authority is disabled", () => {
+  it("shows the values of an index and its name instead of percentages", () => {
     render(
       <PriceChart
         priceHistory={{
@@ -1551,14 +1551,15 @@ describe("PriceChart", () => {
           ],
         }}
         chartTimeframe="7d"
-        currentDisplay="market.priceUnavailable"
-        disabledNumeric
+        currentDisplay="1,012.40 sats"
+        valueLabel="Index"
+        formatValue={(position) => `${position} steps`}
       />,
     );
 
-    expect(screen.getByText("market.priceUnavailable")).toBeInTheDocument();
-    expect(screen.queryByTestId("price-chart-chartjs")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("latest-price-pill")).not.toBeInTheDocument();
+    expect(screen.getByText("Index")).toBeInTheDocument();
+    expect(screen.getByText("1,012.40 sats")).toBeInTheDocument();
+    expect(screen.queryByTestId("latest-price-pills")).not.toBeInTheDocument();
     expect(screen.queryByText("75.00%")).not.toBeInTheDocument();
   });
 

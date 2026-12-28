@@ -155,7 +155,7 @@ export function AppShell({
           <button
             onClick={() => onNavigate?.("/markets")}
             className={`flex flex-col items-center justify-start gap-1 pt-1.5 transition-colors ${
-              navigationItems.find((item) => item.href === "/markets")?.isActive
+              navigationItems.some((item) => item.isActive)
                 ? "text-blue-400"
                 : "text-slate-500 dark:text-slate-400"
             }`}

@@ -12,40 +12,22 @@ import { RelatedMarkets } from "./RelatedMarkets";
 import { CommentSection } from "./CommentSection";
 import { superChatOutcomes } from "./commentTradePresentation";
 import { canonicalizeOutcomeSet } from "@/lib/outcomeSets";
-import { marketResolutionState } from "@/lib/marketResolution";
+import { marketDetailResolutionState } from "@/lib/marketResolution";
 import { deriveExecutableOrderBook } from "./orderBookViewModel";
+import { formatIndex, formatIndexValue, indexAtPosition } from "@/lib/numericMarket";
 import { formatPricePercentage } from "@bitcaster/client-sdk/marketUnits";
-
-function formatNumericPrice(value: number, unit: string, precision: number): string {
-  const safePrecision = Number.isFinite(precision)
-    ? Math.min(Math.max(Math.trunc(precision), 0), 8)
-    : 0;
-  const formatted = value.toLocaleString(undefined, {
-    minimumFractionDigits: safePrecision,
-    maximumFractionDigits: safePrecision,
-  });
-  if (unit === "USD") return `$${formatted}`;
-  return `${formatted} ${unit}`;
-}
 
 function computeCurrentDisplay(
   market: MarketDetailProps["market"],
   t: (key: string, options?: Record<string, unknown>) => string,
 ): string {
-  const isResolved =
-    marketResolutionState(market.state, market.resolution.finalOutcome) === "resolved";
+  const isResolved = marketDetailResolutionState(market) === "resolved";
   const priceAuthorityUnavailable = market.latestConfirmedTradesValid === false;
 
   if (market.type === "numeric") {
-    if (isResolved && market.attestedValue != null) {
-      return t("marketStatus.resolvedOutcome", {
-        outcome: formatNumericPrice(market.attestedValue, market.unit, market.precision),
-      });
-    }
-    // Numeric HI/LO probability ticks are not a native numeric trade
-    // representation. Keep the public current value unavailable until the
-    // contract carries one, regardless of any legacy currentPrice field.
-    return t("trade.priceUnavailable");
+    if (market.result !== null)
+      return t("marketStatus.resolvedOutcome", { outcome: formatIndex(market.result, market) });
+    return market.index === null ? t("trade.priceUnavailable") : formatIndex(market.index, market);
   }
 
   if (isResolved && market.resolution.finalOutcome) {
@@ -85,6 +67,9 @@ function yesNoOutcomes(market: MarketDetailProps["market"]) {
 
 export function MarketDetail({
   market,
+  headerExtra,
+  successorAction,
+  tradeRefusal,
   chartTimeframe,
   tradeSelection,
   tradeAmount,
@@ -131,7 +116,7 @@ export function MarketDetail({
   onFundingCredited,
   onTradeMarketRefresh,
 }: MarketDetailProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [localTradeTab, setLocalTradeTab] = useState<TradeTab>(tradeSide);
   const activeTradeTab = controlledTradeTab ?? localTradeTab;
   const previousMarketIdRef = useRef(market.id);
@@ -176,8 +161,7 @@ export function MarketDetail({
   // affordances. The engine state is authoritative for routine rendering; a
   // stale or backfilled deadline must not hide the trade pane while the engine
   // still says the market is open.
-  const isResolved =
-    marketResolutionState(market.state, market.resolution.finalOutcome) === "resolved";
+  const isResolved = marketDetailResolutionState(market) === "resolved";
   const marketState = useMarketState(market.state);
   const isEffectivelyClosed = marketState === "Closed";
   const isTradingDisabled = isEffectivelyClosed;
@@ -194,6 +178,7 @@ export function MarketDetail({
       tradeComment={tradeComment}
       onTradeCommentChange={onTradeCommentChange}
       tradePreview={tradePreview}
+      tradeRefusal={tradeRefusal}
       tradeFeeFacts={tradeFeeFacts}
       attemptedTradeFeeFacts={attemptedTradeFeeFacts}
       participationScore={participationScore}
@@ -238,13 +223,14 @@ export function MarketDetail({
               column above the content on desktop. */}
           <div className="order-1 space-y-6 lg:mr-[404px]">
             <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-              <MarketHeader market={market} onShare={onShare} />
+              <MarketHeader market={market} onShare={onShare} extra={headerExtra} />
             </div>
 
             {isResolved && (
               <ResolutionInfo
                 resolution={market.resolution}
                 outcomes={market.type === "categorical" ? market.outcomes : undefined}
+                numeric={market.type === "numeric" ? market : undefined}
               />
             )}
 
@@ -254,8 +240,28 @@ export function MarketDetail({
                 data-testid="market-closed-banner"
                 className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-200"
               >
-                <p className="font-semibold">{t("market.closedBannerTitle")}</p>
-                <p>{t("market.closedBannerDescription")}</p>
+                {market.type === "numeric" && market.end !== null ? (
+                  <>
+                    <p className="font-semibold">
+                      {t(market.end.early ? "market.earlyEndTitle" : "market.endTitle")}
+                    </p>
+                    <p>
+                      {t("market.endIndex", {
+                        index: formatIndex(market.end.index, market),
+                        time: new Date(market.end.time).toLocaleString(i18n.language, {
+                          dateStyle: "medium",
+                          timeStyle: "short",
+                        }),
+                      })}
+                    </p>
+                    {successorAction}
+                  </>
+                ) : (
+                  <>
+                    <p className="font-semibold">{t("market.closedBannerTitle")}</p>
+                    <p>{t("market.closedBannerDescription")}</p>
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -288,7 +294,7 @@ export function MarketDetail({
 
           <div className="order-3 mt-6 space-y-6 lg:mr-[404px]">
             <PriceChart
-              priceHistory={market.priceHistory}
+              priceHistory={market.type === "numeric" ? market.indexHistory : market.priceHistory}
               chartTimeframe={chartTimeframe}
               onTimeframeChange={onTimeframeChange}
               outcomePriceHistories={outcomePriceHistories}
@@ -311,16 +317,23 @@ export function MarketDetail({
                   : undefined
               }
               comments={market.comments}
-              unit={market.type === "numeric" ? market.unit : undefined}
-              disabledNumeric={market.type === "numeric"}
+              valueLabel={market.type === "numeric" ? t("market.index") : undefined}
+              formatValue={
+                market.type === "numeric"
+                  ? (position) =>
+                      formatIndexValue(indexAtPosition(position, market.chartRange), market)
+                  : undefined
+              }
             />
 
-            <CommentSection
-              conditionId={market.id}
-              comments={topComments}
-              unavailable={topCommentsUnavailable}
-              outcomes={superChatOutcomes(market)}
-            />
+            {market.type !== "numeric" && (
+              <CommentSection
+                conditionId={market.id}
+                comments={topComments}
+                unavailable={topCommentsUnavailable}
+                outcomes={superChatOutcomes(market)}
+              />
+            )}
 
             {/* Order Book. Live state is display-only; the engine preview owns
                 FOK execution authority. Closed markets render the last book. */}
@@ -393,6 +406,7 @@ export function MarketDetail({
               <ResolutionInfo
                 resolution={market.resolution}
                 outcomes={market.type === "categorical" ? market.outcomes : undefined}
+                numeric={market.type === "numeric" ? market : undefined}
               />
             )}
             <RelatedMarkets markets={market.relatedMarkets} onMarketClick={onRelatedMarketClick} />

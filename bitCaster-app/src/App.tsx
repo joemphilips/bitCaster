@@ -11,6 +11,8 @@ import { BetaNotice } from "@/components/shell/BetaNotice";
 import { PendingWalletMelts } from "@/components/shell/PendingWalletMelts";
 import { MarketsPage } from "@/pages/MarketsPage";
 import { MarketDetailPage } from "@/pages/MarketDetailPage";
+import { FuturesPage } from "@/pages/FuturesPage";
+import { FuturesAssetPage } from "@/pages/FuturesAssetPage";
 import { PortfolioPage } from "@/pages/PortfolioPage";
 import { CreatorPage } from "@/pages/CreatorPage";
 import { MarketCreationPage } from "@/pages/MarketCreationPage";
@@ -21,6 +23,7 @@ import { UserPage } from "@/pages/UserPage";
 import { useEffect, useRef, useState } from "react";
 import { useBookmarkSync } from "@/stores/useBookmarkSync";
 import { useFollowStore } from "@/stores/follows";
+import { useFuturesStore } from "@/stores/futures";
 import { useAccountNoticeSync } from "@/hooks/useAccountNoticeSync";
 import { useCreatorSync } from "@/stores/useCreatorSync";
 import { useActivityLogSync } from "@/stores/useActivityLogSync";
@@ -126,12 +129,19 @@ export function ShellRoutes({
     useBalance(undefined, { baseAsset: DEFAULT_MARKET_BASE_ASSET }),
   );
 
+  // An engine without an open numeric market shows no second view.
+  const hasFutures = useFuturesStore((s) => !!s.markets?.length);
+  const onFutures = location.pathname.startsWith("/futures");
+  useEffect(() => void useFuturesStore.getState().load(), []);
   const navigationItems = [
     {
-      label: t("nav.markets"),
+      label: t("nav.predictions"),
       href: "/markets",
       isActive: location.pathname === "/" || location.pathname.startsWith("/markets"),
     },
+    ...(hasFutures || onFutures
+      ? [{ label: t("nav.futures"), href: "/futures", isActive: onFutures }]
+      : []),
   ];
 
   const user = {
@@ -182,6 +192,8 @@ export function ShellRoutes({
         <Route path="/" element={<MarketsPage />} />
         <Route path="/markets" element={<MarketsPage />} />
         <Route path="/markets/:id" element={<MarketDetailPage />} />
+        <Route path="/futures" element={<FuturesPage />} />
+        <Route path="/futures/:asset" element={<FuturesAssetPage />} />
         <Route path="/portfolio" element={<PortfolioPage />} />
         <Route path="/creator" element={<CreatorPage />} />
         <Route path="/settings" element={<SettingsPage />} />
@@ -197,6 +209,7 @@ export function ShellRoutes({
 function titleForPath(pathname: string): string {
   if (pathname === "/" || pathname === "/markets") return "bitCaster/All Markets";
   if (pathname.startsWith("/markets/")) return "bitCaster/Market";
+  if (pathname.startsWith("/futures")) return "bitCaster/Futures";
   if (pathname === "/portfolio") return "bitCaster/Portfolio";
   if (pathname === "/creator/new") return "bitCaster/Create Market";
   if (pathname === "/creator") return "bitCaster/Creator";

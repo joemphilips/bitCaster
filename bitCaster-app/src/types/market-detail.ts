@@ -222,12 +222,24 @@ export interface CategoricalMarketDetail extends BaseMarketDetail {
 // Numeric market detail (NUT-CTF-numeric: HI/LO token pair with proportional payout)
 export interface NumericMarketDetail extends BaseMarketDetail {
   type: "numeric";
-  loBound: number; // Lower bound of the outcome range
-  hiBound: number; // Upper bound of the outcome range
-  precision: number; // Decimal places for display
-  unit: string; // Display unit (e.g. "USD", "BTC")
-  currentPrice: number | null; // Implied price: loBound + (hiPrice / D) * (hiBound - loBound)
-  attestedValue?: number; // Set when resolved — the oracle-attested value
+  facts: components["schemas"]["NumericMarketFacts"];
+  /** The bounds, the index and the result count the same steps. */
+  loBound: number;
+  hiBound: number;
+  stepsPerSat: number;
+  /** Null while no valid reading arrives. */
+  index: number | null;
+  /** The index as positions from 0 to 100 between the edges of the chart. */
+  indexHistory: PriceHistory;
+  chartRange: { low: number; high: number };
+  /** The price of one share of each side in msat, or null without a price. */
+  quote: { hi: number | null; lo: number | null };
+  /** The end of the range. The result can come later. */
+  end: { early: boolean; index: number; time: number } | null;
+  /** The number that the oracle signed. */
+  result: number | null;
+  /** The market that is open now in the series of this market. */
+  currentConditionId: string | null;
 }
 
 export type MarketDetail = YesNoMarketDetail | CategoricalMarketDetail | NumericMarketDetail;
@@ -327,6 +339,12 @@ export type SellHoldingsState =
 // =============================================================================
 
 export interface MarketDetailProps {
+  /** The choice of the range on the page of an asset. */
+  headerExtra?: ReactNode;
+  /** The way to the market that took the place of an ended numeric market. */
+  successorAction?: ReactNode;
+  /** The reason why a numeric market refuses this order now. */
+  tradeRefusal?: string | null;
   /** The market data to display */
   market: MarketDetail;
 

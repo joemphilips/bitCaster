@@ -970,45 +970,64 @@ describe("TradingPanel", () => {
     expect(screen.getByTestId("trade-outcome-yes")).toBeInTheDocument();
   });
 
-  it("fails closed for numeric markets without trading or funding controls", () => {
-    const onTradeSelect = vi.fn();
-    const onTradeConfirm = vi.fn();
+  describe("a numeric market", () => {
     const numericMarket = {
-      ...makeMarket(),
+      ...makeMarket({ divisibility: 1_000_000 }),
       type: "numeric" as const,
-      currentPrice: 15,
-      loBound: 10,
-      hiBound: 20,
-      precision: 3,
-      unit: "USD",
-      attestedValue: 15.125,
-      registeredPrimitiveOutcomeIds: ["HI", "LO"],
+      facts: { feed: "usd1", slot: "n10", unit: "msats/USD", precision: 0 },
+      loBound: 900_000,
+      hiBound: 1_100_000,
+      stepsPerSat: 1_000,
+      index: 1_000_000,
+      quote: { hi: 500_000, lo: 250_000 },
+      end: null,
+      result: null,
+      outcomes: ["HI", "LO"].map((label) => ({ id: label, label, odds: null })),
     } as unknown as NumericMarketDetail;
-
-    render(
+    const panel = (props: Partial<React.ComponentProps<typeof TradingPanel>> = {}) => (
       <TradingPanel
         market={numericMarket}
-        tradeSelection={{ side: "hi" }}
-        tradeAmount={2}
+        tradeSelection={null}
+        tradeAmount={0}
         tradePreview={null}
         tradeSide="Buy"
-        onTradeSelect={onTradeSelect}
-        onTradeConfirm={onTradeConfirm}
-      />,
+        {...props}
+      />
     );
 
-    expect(screen.getByTestId("numeric-trading-unavailable")).toHaveTextContent(
-      "Numeric trading is unavailable until a canonical numeric trade representation is supported.",
-    );
-    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
-    expect(screen.queryAllByRole("button")).toHaveLength(0);
-    expect(screen.queryByTestId("detail-deposit-step")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("numeric-range-fill")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("numeric-range-marker")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("trade-amount-input")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("trade-confirm")).not.toBeInTheDocument();
-    expect(onTradeSelect).not.toHaveBeenCalled();
-    expect(onTradeConfirm).not.toHaveBeenCalled();
+    it("offers both directions with the price and the leverage of a new position", () => {
+      const onTradeSelect = vi.fn();
+      const { rerender } = render(panel({ onTradeSelect }));
+      const long = screen.getByTestId("trade-outcome-hi");
+      const short = screen.getByTestId("trade-outcome-lo");
+      expect(long).toHaveTextContent("Long500sats10.0x");
+      expect(short).toHaveTextContent("Short250sats20.0x");
+      fireEvent.click(short);
+      expect(onTradeSelect).toHaveBeenCalledExactlyOnceWith({ side: "lo" });
+      rerender(panel({ market: { ...numericMarket, quote: { hi: null, lo: null } } }));
+      expect(screen.getAllByLabelText("market.priceUnavailable")).toHaveLength(2);
+    });
+
+    it("has no limit order, no book, and no comment", () => {
+      render(panel({ tradeSelection: { side: "hi" }, tradeAmount: 2 }));
+      expect(screen.getAllByRole("tab")).toHaveLength(2);
+      expect(screen.queryByTestId("empty-trade-liquidity")).not.toBeInTheDocument();
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      expect(screen.getByTestId("trade-amount-input")).toHaveValue(2);
+    });
+
+    it("sells only the direction that the wallet holds", () => {
+      const holding = { selectableSubunits: 3_000_000, reservedSubunits: 0 };
+      render(
+        panel({
+          tradeSide: "Sell",
+          sellHoldings: { status: "ready", byOutcomeSetId: new Map([["HI", holding]]) },
+        }),
+      );
+      expect(screen.getByTestId("trade-outcome-hi")).toBeEnabled();
+      expect(screen.getByTestId("trade-outcome-hi")).not.toHaveTextContent("10.0x");
+      expect(screen.getByTestId("trade-outcome-lo")).toBeDisabled();
+    });
   });
 
   it("labels an authoritative empty trade snapshot as no trades", () => {

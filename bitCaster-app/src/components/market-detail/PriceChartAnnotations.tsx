@@ -19,7 +19,6 @@ import {
   commentPreview,
   createChartTimeFormatter,
   createCommentTimeFormatter,
-  formatPercent,
   type CommentGroupResult,
   type PositionedCommentGroup,
   type Series,
@@ -37,6 +36,7 @@ interface Props {
   outcomeLabels: readonly { id: string; label: string }[];
   chartTimeframe: ChartTimeframe;
   isCategorical: boolean;
+  formatValue: (value: number) => string;
   cursorTime: number | null;
   onCursorTime: (time: number | null) => void;
 }
@@ -51,6 +51,7 @@ export function PriceChartAnnotations({
   outcomeLabels,
   chartTimeframe,
   isCategorical,
+  formatValue,
   cursorTime,
   onCursorTime,
 }: Props) {
@@ -413,7 +414,7 @@ export function PriceChartAnnotations({
                   className="pointer-events-none absolute z-10 rounded bg-slate-700 px-1.5 py-0.5 text-[10px] text-white shadow"
                   style={{ left: cursorReadout.yLabelLeft, top: cursorReadout.yLabelTop }}
                 >
-                  {formatPercent(cursorReadout.price)}
+                  {formatValue(cursorReadout.price)}
                 </div>
               )}
             </>

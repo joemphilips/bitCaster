@@ -1,5 +1,6 @@
 import { assertNever } from "@/lib/enumDiscipline";
 import type { MarketState } from "@/hooks/useMarketState";
+import type { MarketDetail } from "@/types/market-detail";
 
 /**
  * The displayed resolution state of a market.
@@ -41,4 +42,11 @@ export function marketResolutionState(
     default:
       return assertNever(state);
   }
+}
+
+/** A numeric market has a number as its result, and no winning outcome. */
+export function marketDetailResolutionState(market: MarketDetail): MarketResolutionState {
+  const outcome =
+    market.type === "numeric" ? market.result?.toString() : market.resolution.finalOutcome;
+  return marketResolutionState(market.state, outcome);
 }

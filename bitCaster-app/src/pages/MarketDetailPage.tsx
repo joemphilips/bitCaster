@@ -24,9 +24,10 @@ import {
   useTradeAccount,
 } from "@/hooks/useTradeWallet";
 import { getNostrSignerRevision, subscribeToNostrSignerRevision } from "@/lib/nostr";
-import { useParams, useNavigate, useLocation } from "react-router";
+import { Navigate, useParams, useNavigate, useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
 import { MarketDetail } from "@/components/market-detail";
+import { futuresAsset, futuresPath } from "@/lib/numericMarket";
 import { rememberMarketTitle } from "@/hooks/useMarketTitles";
 import { InsufficientBalanceModal } from "@/components/shared/InsufficientBalanceModal";
 import { accountReady, useLoginDialogStore } from "@/stores/loginDialog";
@@ -744,7 +745,7 @@ function applyConfirmedTradePrices(
         outcomes: market.outcomes.map((outcome) => ({ ...outcome, odds: null })),
       } as MarketDetailCore;
     }
-    return { ...withConfirmedTrades, currentPrice: null } as MarketDetailCore;
+    return withConfirmedTrades;
   }
   if (market.type === "yesno") {
     return {
@@ -767,11 +768,8 @@ function applyConfirmedTradePrices(
     } as MarketDetailCore;
   }
 
-  // Numeric markets have no public authoritative trade representation yet.
-  // HI/LO probability ticks must not be interpolated into a native numeric
-  // value, so keep the current value unavailable until that representation
-  // exists in the contract.
-  return { ...withConfirmedTrades, currentPrice: null } as MarketDetailCore;
+  // The price of a numeric market comes from its index, not from its trades.
+  return withConfirmedTrades;
 }
 
 export function createMarketDetailDataState(detail: MarketDetailType): MarketDetailDataState {
@@ -3051,6 +3049,11 @@ export function MarketDetailPage() {
         </div>
       </div>
     );
+  }
+
+  if (market?.type === "numeric") {
+    const asset = futuresAsset(market.facts);
+    return <Navigate replace to={asset ? futuresPath(asset, market.id) : "/futures"} />;
   }
 
   if (visibleError || !market) {

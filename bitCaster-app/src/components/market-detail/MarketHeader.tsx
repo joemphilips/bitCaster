@@ -18,13 +18,14 @@ import { MetricExplanation } from "@/components/shared/MetricExplanation";
 import { useAbortableLoad } from "@/hooks/useAbortableLoad";
 import { fetchPublicNostrProfile } from "@/lib/nostr";
 import { getMintIconUrl } from "@/lib/mints";
-import { MARKET_RESOLUTION_LABEL_KEYS, marketResolutionState } from "@/lib/marketResolution";
+import { MARKET_RESOLUTION_LABEL_KEYS, marketDetailResolutionState } from "@/lib/marketResolution";
 import { useBookmarkStore } from "@/stores/bookmarks";
 import { useWalletStore } from "@/stores/wallet";
 
 interface MarketHeaderProps {
   market: MarketDetail;
   onShare?: () => void;
+  extra?: React.ReactNode;
 }
 
 function formatShortNpub(npub: string): string {
@@ -63,13 +64,13 @@ function formatTimeRemaining(
   return t("market.minutesRemaining", { minutes });
 }
 
-export function MarketHeader({ market, onShare }: MarketHeaderProps) {
+export function MarketHeader({ market, onShare, extra }: MarketHeaderProps) {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const baseAsset = normalizeMarketBaseAsset(market.baseAsset);
   const activeMintUrl = useWalletStore((s) => s.activeMintUrl);
   const activeMint = useWalletStore((s) => s.mints.find((m) => m.url === activeMintUrl));
-  const resolutionState = marketResolutionState(market.state, market.resolution.finalOutcome);
+  const resolutionState = marketDetailResolutionState(market);
   const isResolved = resolutionState === "resolved";
   const isClosed = resolutionState !== "open";
   const [now, setNow] = useState(() => new Date());
@@ -214,6 +215,8 @@ export function MarketHeader({ market, onShare }: MarketHeaderProps) {
           )}
         </div>
 
+        {extra}
+
         {/* Meta Row */}
         <div className="flex flex-wrap items-center gap-4 mb-4">
           {/* Time Remaining / Resolved Date — hidden when no real deadline known.
@@ -320,22 +323,24 @@ export function MarketHeader({ market, onShare }: MarketHeaderProps) {
               showTitle={false}
             />
           </MetricExplanation>
-          <MetricExplanation
-            className="flex items-center gap-1"
-            label={t("market.botBudgetLabel")}
-            description={t("market.botFundingDescription")}
-            align="right"
-            testId="market-bot-budget"
-          >
-            <Droplet aria-hidden="true" className="w-3.5 h-3.5" />
-            <span className="font-mono font-medium">
-              <InlineAmount
-                amountSubunits={market.ammBotBudgetSubunits}
-                baseAsset={baseAsset}
-                showTitle={false}
-              />
-            </span>
-          </MetricExplanation>
+          {market.type !== "numeric" && (
+            <MetricExplanation
+              className="flex items-center gap-1"
+              label={t("market.botBudgetLabel")}
+              description={t("market.botFundingDescription")}
+              align="right"
+              testId="market-bot-budget"
+            >
+              <Droplet aria-hidden="true" className="w-3.5 h-3.5" />
+              <span className="font-mono font-medium">
+                <InlineAmount
+                  amountSubunits={market.ammBotBudgetSubunits}
+                  baseAsset={baseAsset}
+                  showTitle={false}
+                />
+              </span>
+            </MetricExplanation>
+          )}
           <button
             onClick={() => void toggleBookmark(market.id)}
             className={`flex items-center cursor-pointer transition-colors ${isBookmarked ? "text-rose-500" : market.imageUrl ? "text-slate-300 hover:text-rose-500" : "text-slate-600 dark:text-slate-400 hover:text-rose-500"}`}

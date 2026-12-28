@@ -1,0 +1,330 @@
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useTranslation } from "react-i18next";
+import type { NumericOutcome } from "@bitcaster/client-sdk/ctfNumericCondition";
+import { NUMERIC_MARKET_DIVISIBILITY } from "@bitcaster/client-sdk/marketUnits";
+import { ParticipationScoreConsentChangedError } from "@bitcaster/client-sdk/participationScore";
+import { NUMERIC_PRICE_TOLERANCE_SUBUNITS } from "@bitcaster/client-sdk/tradeTicket";
+import { rememberMarketTitle } from "@/hooks/useMarketTitles";
+import { useMarketTradeRecovery, type SubmittedTradeOrder } from "@/hooks/useMarketTradeRecovery";
+import type { useNumericMarket } from "@/hooks/useNumericMarket";
+import { mapFokPreviewError, useFokPreviewRequest } from "@/hooks/useFokPreviewRequest";
+import {
+  useParticipationScoreBalance,
+  useSellHoldings,
+  useSettledOrderNotice,
+  useTradeAccount,
+} from "@/hooks/useTradeWallet";
+import {
+  activeBrowserWalletScopeId,
+  browserWalletIdFromMnemonic,
+} from "@/lib/browserWalletProfile";
+import {
+  previewBrowserCtfRangeOrderScore,
+  type BrowserCtfRangeOrderScorePreview,
+  type previewBrowserNumericOrder,
+} from "@/lib/browserCtfRangeOrderSubmission";
+import { getNostrSignerRevision, subscribeToNostrSignerRevision } from "@/lib/nostr";
+import { NO_NOSTR_SIGNER_ERROR } from "@/lib/nostrSignerError";
+import { addOrderAcceptedNotification } from "@/lib/orderNotifications";
+import {
+  evaluateTradeCost,
+  orderFailureNotice,
+  settledOrderNotice,
+  tradeCostView,
+  type OrderFailureNotice,
+  type TradeCost,
+} from "@/lib/tradeOrder";
+import { accountReady, useLoginDialogStore } from "@/stores/loginDialog";
+import { useNotificationsStore } from "@/stores/notifications";
+import { usePendingTradesStore } from "@/stores/pendingTrades";
+import { useWalletStore } from "@/stores/wallet";
+import type { MarketDetailProps, TradeSide } from "@/types/market-detail";
+
+type Verified = ReturnType<typeof useNumericMarket>;
+type Quote = Awaited<ReturnType<typeof previewBrowserNumericOrder>>;
+type QuoteFacts = Quote["preview"]["numeric"];
+type QuoteRequest = { outcome: NumericOutcome; side: TradeSide; face: number };
+type Tick = NonNullable<NonNullable<Verified["live"]>["tick"]>;
+type Translate = (key: string, options?: Record<string, unknown>) => string;
+
+function tickPrice(tick: Tick | undefined, outcome: NumericOutcome, side: TradeSide) {
+  if (tick === undefined) return null;
+  if (outcome === "HI") return side === "Buy" ? tick.hiBuy : tick.hiSell;
+  return side === "Buy" ? tick.loBuy : tick.loSell;
+}
+
+function refusalText(facts: QuoteFacts, t: Translate): string | null {
+  switch (facts.refusal) {
+    case null:
+      return null;
+    case "numeric-position-limit": {
+      const count = Math.floor((facts.maxFaceAmountSubunits ?? 0) / NUMERIC_MARKET_DIVISIBILITY);
+      return count > 0
+        ? t("trade.numericRefusal.largest", { count, formattedCount: count.toLocaleString() })
+        : t("trade.numericRefusal.full");
+    }
+    case "numeric-flow-limit":
+      return t("trade.numericRefusal.busy");
+    case "numeric-near-bound":
+      return t("trade.numericRefusal.nearBound");
+    case "numeric-market-ended":
+      return t("trade.numericRefusal.ended");
+    case "order-price-unavailable":
+      return t("trade.numericRefusal.noPrice");
+  }
+}
+
+/** The order form of one numeric market: its quote, its cost, and its submission. */
+export function useNumericTrade({
+  conditionId,
+  title,
+  verified: { market, preview, live },
+  mintUrl,
+}: {
+  conditionId: string;
+  title: string;
+  verified: Verified;
+  mintUrl: string;
+}) {
+  const { t } = useTranslation();
+  const account = useTradeAccount();
+  const openLogin = useLoginDialogStore((s) => s.openLogin);
+  const addPendingTrade = usePendingTradesStore((s) => s.add);
+  const mnemonic = useWalletStore((s) => s.mnemonic);
+  const signerRevision = useSyncExternalStore(
+    subscribeToNostrSignerRevision,
+    getNostrSignerRevision,
+    getNostrSignerRevision,
+  );
+
+  const [outcome, setOutcome] = useState<NumericOutcome | null>(null);
+  const [side, setSide] = useState<TradeSide>("Buy");
+  const [shares, setShares] = useState(0);
+  const [notice, setNotice] = useState<
+    (OrderFailureNotice & { settling?: SubmittedTradeOrder }) | null
+  >(null);
+  const [submitted, setSubmitted] = useState<SubmittedTradeOrder | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  // A new value reads the fees and the Participation Score again.
+  const [attempt, setAttempt] = useState(0);
+  const [topUp, setTopUp] = useState<{ deficit: number } | null>(null);
+
+  const recovery = useMarketTradeRecovery({
+    mnemonic,
+    conditionId,
+    signerRevision,
+    submittedOrder: submitted,
+  });
+  const { sellHoldings, inventoryWake } = useSellHoldings(conditionId, conditionId);
+
+  // The accepted limit covers a small move of the price. A larger move needs a new quote.
+  const price = outcome && tickPrice(live?.tick, outcome, side);
+  const [quotedPrice, setQuotedPrice] = useState(price);
+  if (
+    price !== quotedPrice &&
+    (price === null ||
+      quotedPrice === null ||
+      Math.abs(price - quotedPrice) >= NUMERIC_PRICE_TOLERANCE_SUBUNITS)
+  )
+    setQuotedPrice(price);
+
+  const request =
+    preview !== null && outcome !== null && shares > 0 && !submitting
+      ? { outcome, side, face: shares * NUMERIC_MARKET_DIVISIBILITY }
+      : null;
+  const quote = useFokPreviewRequest<QuoteRequest, Quote>({
+    request,
+    requestKey: request && JSON.stringify(request),
+    cooldownConditionId: conditionId,
+    invalidationKey: JSON.stringify([quotedPrice, recovery.invalidationKey]),
+    debounceMs: 200,
+    snapshotRequest: useCallback((value) => ({ ...value }), []),
+    preview: useCallback(
+      ({ outcome, side, face }) => {
+        if (preview === null) throw new Error("The numeric market is not ready.");
+        return preview(outcome, side, face);
+      },
+      [preview],
+    ),
+    mapError: mapFokPreviewError,
+  });
+  const ticket = quote.response?.ticket ?? null;
+
+  const scopeId = activeBrowserWalletScopeId();
+  const [cost, setCost] = useState<
+    | (TradeCost & {
+        key: string;
+        scorePreview?: BrowserCtfRangeOrderScorePreview | null;
+      })
+    | null
+  >(null);
+  const costKey =
+    ticket !== null && account.walletReady
+      ? JSON.stringify([ticket, scopeId, mintUrl, recovery.invalidationKey, attempt])
+      : null;
+  useEffect(() => {
+    if (costKey === null || ticket === null || !market) return;
+    let cancelled = false;
+    void (async () => {
+      const order = { market, ticket, mintUrl };
+      const result = await evaluateTradeCost(order, ticket.request.side);
+      if (cancelled) return;
+      setCost({ key: costKey, ...result });
+      if (result.feeFacts === null) return;
+      const scorePreview = await previewBrowserCtfRangeOrderScore(order).catch(() => null);
+      if (!cancelled) setCost({ key: costKey, ...result, scorePreview });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [costKey, inventoryWake, market, mintUrl, ticket]);
+
+  const score = useParticipationScoreBalance(outcome !== null && shares > 0, attempt);
+  const currentCost = cost !== null && cost.key === costKey ? cost : null;
+  const costView = tradeCostView({
+    ticket,
+    divisibility: NUMERIC_MARKET_DIVISIBILITY,
+    feeFacts: currentCost?.feeFacts ?? null,
+    scorePreview: currentCost?.scorePreview,
+    score,
+    balanceMsat: currentCost?.balanceMsat ?? null,
+  });
+
+  useSettledOrderNotice(
+    notice?.settling ?? null,
+    t,
+    useCallback(
+      (order, settled) => setNotice((current) => (current?.settling === order ? settled : current)),
+      [],
+    ),
+  );
+
+  const submit = async () => {
+    if (!accountReady()) return openLogin();
+    const place = quote.response?.place;
+    const feeFacts = currentCost?.feeFacts;
+    if (!place || !ticket || !feeFacts || submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    setNotice(null);
+    const clientOrderId = crypto.randomUUID();
+    const walletId = browserWalletIdFromMnemonic(mnemonic);
+    try {
+      if (walletId === null) throw new Error("The active wallet is unavailable.");
+      rememberMarketTitle(ticket.marketId, title);
+      const { preview: last, order } = await place({
+        clientOrderId,
+        mintUrl,
+        mnemonic,
+        consentedFeeFacts: feeFacts,
+        reviewedPurchaseScore: costView.scoreCost?.purchaseScore ?? 0,
+      });
+      if (order === null) {
+        const message = refusalText(last.numeric, t) ?? t("trade.numericRefusal.moved");
+        setNotice({ kind: "info", message });
+        return;
+      }
+      addPendingTrade({
+        orderId: order.orderId,
+        walletId,
+        marketId: ticket.marketId,
+        marketTitle: title,
+        clientOrderId,
+        baseAsset: "sat",
+        divisibility: NUMERIC_MARKET_DIVISIBILITY,
+        side: ticket.request.side,
+        tokenSide: ticket.request.tokenSide,
+        priceSubunits: ticket.request.price,
+        amountSubunits: ticket.request.amountSubunits,
+        submittedAt: Date.now(),
+      });
+      if (browserWalletIdFromMnemonic(useWalletStore.getState().mnemonic) !== walletId) return;
+      const accepted = { orderId: order.orderId, walletId, marketId: ticket.marketId };
+      setSubmitted(accepted);
+      addOrderAcceptedNotification({
+        add: useNotificationsStore.getState().add,
+        orderId: order.orderId,
+        marketId: ticket.marketId,
+        marketTitle: title,
+        divisibility: NUMERIC_MARKET_DIVISIBILITY,
+        requestedAmountSubunits: ticket.request.amountSubunits,
+      });
+      setShares(0);
+      // The settled status replaces this notice after the mint commit or a settlement failure.
+      setNotice(
+        settledOrderNotice(order.status, t) ?? {
+          kind: "info",
+          message: t("trade.orderSettling"),
+          settling: accepted,
+        },
+      );
+    } catch (error) {
+      if (error instanceof ParticipationScoreConsentChangedError)
+        setNotice({ kind: "info", message: t("trade.scoreConsentChanged") });
+      else if (error instanceof Error && error.message.includes(NO_NOSTR_SIGNER_ERROR)) openLogin();
+      else setNotice(orderFailureNotice(error, t));
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+      setAttempt((current) => current + 1);
+    }
+  };
+
+  // The panel names this amount the most that a Buy pays or the least that a Sell gets.
+  const tradePreview = useMemo(() => {
+    const response = quote.response?.preview ?? null;
+    const bound =
+      ticket?.request.maxQuotePaymentSubunits ?? ticket?.request.minQuotePaymentSubunits;
+    return {
+      ...quote,
+      response: response && { ...response, quotePaymentSubunits: bound ?? null },
+    };
+  }, [quote, ticket]);
+
+  const change = () => setNotice((current) => (current?.settling ? current : null));
+  const view = {
+    tradeSelection: outcome && { side: outcome === "HI" ? "hi" : "lo" },
+    tradeAmount: shares,
+    tradeSide: side,
+    tradePreview,
+    tradeRefusal: quote.response && refusalText(quote.response.preview.numeric, t),
+    tradeFeeFacts: currentCost?.feeFacts ?? null,
+    participationScore: costView.scoreCost,
+    feeConsentCurrent: costView.consentCurrent,
+    tradeFeasibility: currentCost && costView.feasibility(currentCost.refusal),
+    tradeRecovery: recovery,
+    suppressFundingHint: submitting || recovery.suppressFundingHint,
+    sellHoldings,
+    tradeSubmitStatus: notice,
+    isTradeSubmitting: submitting,
+    ...account,
+    onTradeSelect: (selection) => {
+      change();
+      setOutcome(selection.side === "hi" ? "HI" : "LO");
+    },
+    onTradeClear: () => {
+      change();
+      setOutcome(null);
+      setShares(0);
+    },
+    onAmountChange: (amount) => {
+      change();
+      setShares(amount);
+    },
+    onTradeSideChange: (next) => {
+      change();
+      setSide(next);
+    },
+    onTradeConfirm: () => void submit(),
+    onTradeSubmitStatusDismiss: () => setNotice(null),
+    onTradeFeasibilityRetry: () => setAttempt((current) => current + 1),
+    onWalletRequired: openLogin,
+    // The new sats start a new cost check. The user confirms the order after it.
+    onTopUpRequired: () =>
+      accountReady()
+        ? setTopUp({ deficit: Math.max(costView.costMsat - (costView.balanceMsat ?? 0), 0) })
+        : openLogin(),
+  } satisfies Partial<MarketDetailProps>;
+  return { view, side, topUp, closeTopUp: () => setTopUp(null) };
+}

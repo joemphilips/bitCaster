@@ -3,7 +3,16 @@ import React, { useState, useRef, useEffect, useId } from "react";
 import { useOtherMintSelected } from "@/hooks/useOtherMintSelected";
 import { MintSwitchNotice } from "@/components/shared/MintSwitchNotice";
 import { useSettingsStore } from "@/stores/settings";
-import { Globe, GlobeOff, X, ChevronUp, ChevronDown, Loader2 } from "lucide-react";
+import {
+  Globe,
+  GlobeOff,
+  X,
+  ChevronUp,
+  ChevronDown,
+  Loader2,
+  TrendingDown,
+  TrendingUp,
+} from "lucide-react";
 import type {
   MarketDetail,
   TradeSelection,
@@ -13,6 +22,7 @@ import type {
   TradeTab,
   YesNoMarketDetail,
   CategoricalMarketDetail,
+  NumericMarketDetail,
   SellHoldingsState,
   TradeFeasibilityReason,
   ParticipationScoreOrderCost,
@@ -39,6 +49,7 @@ import { TRADE_COMMENT_MAX_LENGTH } from "@bitcaster/client-sdk/tradeComment";
 import { DepositStep } from "@/components/market-creation/DepositStep";
 import { OutcomeLabel } from "@/components/shared/OutcomeLabel";
 import { ParticipationScoreHelp } from "@/components/shared/ParticipationScoreHelp";
+import { formatIndexValue, positionLeverage } from "@/lib/numericMarket";
 import { resolveOutcomeSets } from "@/lib/outcomeSets";
 import { tradeFeasibilityMessageKey } from "./tradeFeasibilityMessage";
 import { WalletRecoveryStatusRow } from "@/components/shared/WalletRecoveryStatusRow";
@@ -66,6 +77,8 @@ interface TradingPanelProps {
   tradeComment?: string;
   onTradeCommentChange?: (comment: string) => void;
   tradePreview: FokOrderPreviewState | null;
+  /** The reason of a numeric market that refuses this order now. It replaces the general one. */
+  tradeRefusal?: string | null;
   tradeFeeFacts?: TradeFeeFacts | null;
   attemptedTradeFeeFacts?: TradeFeeFacts | null;
   /**
@@ -120,6 +133,8 @@ type TradingTab = TradeTab;
 // display share to a market-divisibility-sized conditional-token face lot
 // before submit.
 const QUICK_SHARE_PRESETS = [100, 500, 1000, 5000];
+/** One share of a numeric market is 1,000 sats. */
+const NUMERIC_SHARE_PRESETS = [1, 10, 100];
 const QUICK_SELL_PERCENTAGES = [25, 50, 75, 100];
 
 type SellOutcomeAvailability =
@@ -379,6 +394,101 @@ function YesNoOutcomes({
           </span>
         )}
       </button>
+    </div>
+  );
+}
+
+const NUMERIC_SIDES = [
+  {
+    side: "hi",
+    Icon: TrendingUp,
+    selected: "border-emerald-500 bg-emerald-500/10",
+    idle: "hover:border-emerald-500/50 hover:bg-emerald-500/5",
+    text: "text-emerald-600 dark:text-emerald-400",
+  },
+  {
+    side: "lo",
+    Icon: TrendingDown,
+    selected: "border-red-500 bg-red-500/10",
+    idle: "hover:border-red-500/50 hover:bg-red-500/5",
+    text: "text-red-600 dark:text-red-400",
+  },
+] as const;
+
+function NumericOutcomes({
+  market,
+  tradeSelection,
+  tradeSide,
+  sellHoldings,
+  positionsRestoring,
+  onTradeSelect,
+  disabled = false,
+}: {
+  market: NumericMarketDetail;
+  tradeSelection: TradeSelection | null;
+  tradeSide: TradeSide;
+  sellHoldings?: SellHoldingsState;
+  positionsRestoring: boolean;
+  onTradeSelect?: (selection: TradeSelection) => void;
+  disabled?: boolean;
+}) {
+  const { t } = useTranslation();
+  const isSell = tradeSide === "Sell";
+  return (
+    <div className="grid grid-cols-2 gap-3">
+      {NUMERIC_SIDES.map(({ side, Icon, selected, idle, text }) => {
+        const availability = isSell
+          ? sellOutcomeAvailability(market, sellHoldings, { side }, positionsRestoring)
+          : null;
+        const message = availability && sellAvailabilityMessage(availability);
+        const name = t(side === "hi" ? "trade.long" : "trade.short");
+        const label = isSell ? t("trade.sellSide", { side: name }) : name;
+        const price = market.quote[side];
+        const leverage = isSell || price === null ? null : positionLeverage(market, price);
+        return (
+          <button
+            key={side}
+            type="button"
+            data-testid={`trade-outcome-${side}`}
+            disabled={disabled || (availability !== null && availability.status !== "available")}
+            onClick={() => onTradeSelect?.({ side })}
+            className={`rounded-xl border-2 p-4 transition-all ${
+              tradeSelection?.side === side
+                ? selected
+                : `border-slate-200 dark:border-slate-700 ${idle}`
+            }`}
+          >
+            <span
+              className={`mb-1 flex items-center justify-center gap-1 text-xs font-medium uppercase tracking-wider ${text}`}
+            >
+              {label}
+              <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+            <span className="block text-2xl font-bold text-slate-900 dark:text-white">
+              {price === null ? (
+                <span aria-label={t("market.priceUnavailable")}>—</span>
+              ) : (
+                <>
+                  {Math.round(price / 1_000).toLocaleString()}
+                  <span className="ml-1 text-sm font-medium text-slate-500 dark:text-slate-400">
+                    sats
+                  </span>
+                </>
+              )}
+            </span>
+            {leverage !== null && (
+              <span className={`mt-1 block font-mono text-sm font-semibold ${text}`}>
+                {leverage.toFixed(1)}x
+              </span>
+            )}
+            {message && (
+              <span className="mt-1 block text-xs font-medium text-slate-500 dark:text-slate-400">
+                {t(message.key, message.options)}
+              </span>
+            )}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -680,7 +790,10 @@ function FokOrderPreviewSection({
   suppressFundingHint,
   isSell,
   isComplement,
+  fullPayoutIndex = null,
+  refusal = null,
 }: {
+  refusal?: string | null;
   preview: FokOrderPreviewState | null;
   capacityPreview: UseFokOrderCapacityPreviewResult | null;
   divisibility: number;
@@ -693,6 +806,8 @@ function FokOrderPreviewSection({
   suppressFundingHint: boolean;
   isSell: boolean;
   isComplement: boolean;
+  /** Numeric market: the index at which the selected side pays the complete share. */
+  fullPayoutIndex?: string | null;
 }) {
   const { t } = useTranslation();
   const [feesOpen, setFeesOpen] = useState(false);
@@ -774,11 +889,12 @@ function FokOrderPreviewSection({
         className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300"
       >
         <p>
-          {hintShares !== null
-            ? t("trade.previewReason.belowMinimum")
-            : t(previewReasonKey(response.reason, isSell), {
-                defaultValue: t("trade.previewNotFillable"),
-              })}
+          {refusal ??
+            (hintShares !== null
+              ? t("trade.previewReason.belowMinimum")
+              : t(previewReasonKey(response.reason, isSell), {
+                  defaultValue: t("trade.previewNotFillable"),
+                }))}
         </p>
         <p className="mt-2 text-xs">{t("trade.previewSnapshot")}</p>
         {priceLimitFacts !== null && (
@@ -850,20 +966,26 @@ function FokOrderPreviewSection({
       data-worst-price-numerator={response.worstPrice ?? undefined}
       className="rounded-xl bg-slate-50 p-4 space-y-2 mb-4 dark:bg-slate-900"
     >
-      <div className="flex justify-between text-sm">
-        <span className="text-slate-500 dark:text-slate-400">{t("trade.newProbability")}</span>
-        <span
-          data-testid="trade-projected-final-price"
-          className="font-medium text-slate-600 dark:text-slate-300"
-        >
-          {projectedSelectedTokenPrice == null
-            ? "—"
-            : formatPricePercentage(projectedSelectedTokenPrice, previewDenominator)}
-        </span>
-      </div>
+      {fullPayoutIndex === null && (
+        <div className="flex justify-between text-sm">
+          <span className="text-slate-500 dark:text-slate-400">{t("trade.newProbability")}</span>
+          <span
+            data-testid="trade-projected-final-price"
+            className="font-medium text-slate-600 dark:text-slate-300"
+          >
+            {projectedSelectedTokenPrice == null
+              ? "—"
+              : formatPricePercentage(projectedSelectedTokenPrice, previewDenominator)}
+          </span>
+        </div>
+      )}
       {winningPayout != null && (
         <div className="flex justify-between gap-2 text-sm">
-          <span>{t("trade.payoutIfYouWin")}</span>
+          <span>
+            {fullPayoutIndex === null
+              ? t("trade.payoutIfYouWin")
+              : t("trade.payoutAtIndex", { index: fullPayoutIndex })}
+          </span>
           <span data-testid="trade-winning-payout">{formatMsatSubunits(winningPayout)}</span>
         </div>
       )}
@@ -952,6 +1074,7 @@ export function TradingPanel({
   tradeComment: controlledTradeComment,
   onTradeCommentChange,
   tradePreview,
+  tradeRefusal = null,
   tradeFeeFacts,
   attemptedTradeFeeFacts,
   participationScore = null,
@@ -1005,6 +1128,14 @@ export function TradingPanel({
   const unitLabel = marketUnitLabel(baseAsset);
   const validDivisibility = parseMarketDivisibility(market.divisibility);
   const divisibility = validDivisibility ?? 0;
+  // The bound at which the selected side pays the complete share, then the other bound.
+  const numericBounds =
+    market.type === "numeric" && (tradeSelection?.side === "hi" || tradeSelection?.side === "lo")
+      ? (tradeSelection.side === "hi"
+          ? [market.hiBound, market.loBound]
+          : [market.loBound, market.hiBound]
+        ).map((bound) => formatIndexValue(bound, market))
+      : null;
   const wholeShareLabel = divisibility > 0 ? formatShareFace(baseAsset, divisibility) : "";
   const shareCountLabel = (shares: number) =>
     t("trade.shareCount", {
@@ -1120,7 +1251,12 @@ export function TradingPanel({
 
   // Build confirm button text
   const getConfirmText = () => {
-    const sideLabel = tradeSelection?.side.toUpperCase() ?? "";
+    const sideLabel =
+      tradeSelection?.side === "hi"
+        ? t("trade.long")
+        : tradeSelection?.side === "lo"
+          ? t("trade.short")
+          : (tradeSelection?.side.toUpperCase() ?? "");
     const amountLabel = shareCountLabel(tradeAmount);
     if (isTradeSubmitting) return t("trade.submittingOrder");
     if (signerConnecting) return t("settings.nostrConnecting");
@@ -1155,25 +1291,6 @@ export function TradingPanel({
     return t("trade.confirmBuy", { side: sideLabel, amount: amountLabel });
   };
 
-  if (market.type === "numeric") {
-    return (
-      <div
-        data-trading-panel
-        className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-5"
-      >
-        <h3 className="text-lg font-semibold text-slate-900 dark:text-white mb-4">
-          {t("trade.title")}
-        </h3>
-        <p
-          data-testid="numeric-trading-unavailable"
-          className="py-4 text-sm text-slate-500 dark:text-slate-400"
-        >
-          {t("market.numericTradingUnavailable")}
-        </p>
-      </div>
-    );
-  }
-
   if (otherMintSelected && !tradingDisabled) {
     return (
       <div
@@ -1193,12 +1310,24 @@ export function TradingPanel({
       data-trading-panel
       className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-5"
     >
-      <h3 className="text-lg font-semibold text-slate-900 dark:text-white mb-4">
-        {t("trade.title")}
-      </h3>
+      <div className="mb-4 flex items-baseline justify-between gap-3">
+        <h3 className="text-lg font-semibold text-slate-900 dark:text-white">{t("trade.title")}</h3>
+        {market.type === "numeric" && market.index !== null && (
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            {t("market.index")}{" "}
+            <span className="font-semibold text-slate-900 dark:text-white">
+              {formatIndexValue(market.index, market)}
+            </span>
+          </p>
+        )}
+      </div>
 
       {!tradingDisabled && (
-        <div role="tablist" aria-label={t("trade.title")} className="grid grid-cols-3 mb-4">
+        <div
+          role="tablist"
+          aria-label={t("trade.title")}
+          className={`mb-4 grid ${market.type === "numeric" ? "grid-cols-2" : "grid-cols-3"}`}
+        >
           {(["Buy", "Sell"] as const).map((side) => (
             <button
               key={side}
@@ -1216,20 +1345,22 @@ export function TradingPanel({
               {t(`trade.${side.toLowerCase()}`)}
             </button>
           ))}
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "Liquidity"}
-            data-testid="trade-tab-liquidity"
-            onClick={selectLiquidityTab}
-            className={`py-2.5 text-sm font-semibold transition-colors border-b-2 ${
-              activeTab === "Liquidity"
-                ? "text-slate-900 dark:text-white border-slate-900 dark:border-white"
-                : "text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300"
-            }`}
-          >
-            {t("market.liquidity")}
-          </button>
+          {market.type !== "numeric" && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "Liquidity"}
+              data-testid="trade-tab-liquidity"
+              onClick={selectLiquidityTab}
+              className={`py-2.5 text-sm font-semibold transition-colors border-b-2 ${
+                activeTab === "Liquidity"
+                  ? "text-slate-900 dark:text-white border-slate-900 dark:border-white"
+                  : "text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300"
+              }`}
+            >
+              {t("market.liquidity")}
+            </button>
+          )}
         </div>
       )}
 
@@ -1301,6 +1432,17 @@ export function TradingPanel({
               disabled={tradingDisabled}
             />
           )}
+          {market.type === "numeric" && (
+            <NumericOutcomes
+              market={market}
+              tradeSelection={tradeSelection}
+              tradeSide={activeTradeSide}
+              sellHoldings={sellHoldings}
+              positionsRestoring={positionsRestoring}
+              onTradeSelect={onTradeSelect}
+              disabled={tradingDisabled}
+            />
+          )}
           {market.type === "categorical" && (
             <CategoricalOutcomes
               market={market}
@@ -1352,7 +1494,13 @@ export function TradingPanel({
             </p>
           )}
           <p className="text-xs text-slate-400 dark:text-slate-500 mb-2">
-            {t("trade.wholeShareValue", { amount: wholeShareLabel })}
+            {numericBounds === null
+              ? t("trade.wholeShareValue", { amount: wholeShareLabel })
+              : t("trade.numericShareValue", {
+                  amount: wholeShareLabel,
+                  full: numericBounds[0],
+                  zero: numericBounds[1],
+                })}
           </p>
 
           {/* Shares Input — one displayed share maps to a market-divisibility
@@ -1410,16 +1558,18 @@ export function TradingPanel({
                     </button>
                   );
                 })
-              : QUICK_SHARE_PRESETS.map((shares) => (
-                  <button
-                    key={shares}
-                    disabled={tradingDisabled}
-                    onClick={() => onAmountChange?.(Math.round(tradeAmount || 0) + shares)}
-                    className="flex-1 py-2 rounded-lg text-xs font-medium transition-colors bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-600"
-                  >
-                    +{shares}
-                  </button>
-                ))}
+              : (market.type === "numeric" ? NUMERIC_SHARE_PRESETS : QUICK_SHARE_PRESETS).map(
+                  (shares) => (
+                    <button
+                      key={shares}
+                      disabled={tradingDisabled}
+                      onClick={() => onAmountChange?.(Math.round(tradeAmount || 0) + shares)}
+                      className="flex-1 py-2 rounded-lg text-xs font-medium transition-colors bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-600"
+                    >
+                      +{shares}
+                    </button>
+                  ),
+                )}
           </div>
 
           {/* The engine preview is authoritative for both market and limit FOK. */}
@@ -1445,6 +1595,8 @@ export function TradingPanel({
               suppressFundingHint={suppressFundingHint || isTradeSubmitting}
               isSell={isSell}
               isComplement={selectedTokenIsComplement}
+              fullPayoutIndex={numericBounds?.[0] ?? null}
+              refusal={tradeRefusal}
             />
           )}
 
@@ -1542,62 +1694,64 @@ export function TradingPanel({
             </div>
           )}
 
-          {/* Optional Comment with Trade */}
-          <div className="mb-4">
-            <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
-              <label htmlFor={commentFieldId}>{t("trade.comment")}</label>
-              <button
-                type="button"
-                id={noteStatusId}
-                aria-label={noteStatus}
-                title={noteStatus}
-                aria-expanded={showNoteStatus}
-                onClick={() => setShowNoteStatus((shown) => !shown)}
-                onBlur={() => setShowNoteStatus(false)}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") setShowNoteStatus(false);
+          {/* Optional Comment with Trade. An order on a numeric market carries none. */}
+          {market.type !== "numeric" && (
+            <div className="mb-4">
+              <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                <label htmlFor={commentFieldId}>{t("trade.comment")}</label>
+                <button
+                  type="button"
+                  id={noteStatusId}
+                  aria-label={noteStatus}
+                  title={noteStatus}
+                  aria-expanded={showNoteStatus}
+                  onClick={() => setShowNoteStatus((shown) => !shown)}
+                  onBlur={() => setShowNoteStatus(false)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") setShowNoteStatus(false);
+                  }}
+                  className="-my-1.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
+                >
+                  {tradeNotesEnabled ? (
+                    <Globe size={14} className="text-blue-600 dark:text-blue-400" />
+                  ) : (
+                    <GlobeOff size={14} />
+                  )}
+                </button>
+                {showNoteStatus && <span>{noteStatus}</span>}
+              </div>
+              <textarea
+                id={commentFieldId}
+                value={tradeComment}
+                disabled={tradingDisabled}
+                onChange={(e) => {
+                  const comment = e.target.value;
+                  if (controlledTradeComment === undefined) setLocalTradeComment(comment);
+                  onTradeCommentChange?.(comment);
                 }}
-                className="-my-1.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
-              >
-                {tradeNotesEnabled ? (
-                  <Globe size={14} className="text-blue-600 dark:text-blue-400" />
-                ) : (
-                  <GlobeOff size={14} />
-                )}
-              </button>
-              {showNoteStatus && <span>{noteStatus}</span>}
+                placeholder={t("trade.commentPlaceholder")}
+                rows={2}
+                aria-invalid={commentTooLong ? "true" : "false"}
+                aria-describedby={commentTooLong ? commentErrorId : noteStatusId}
+                className={`w-full bg-slate-50 dark:bg-slate-900 border rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none ${
+                  commentTooLong ? "border-red-400" : "border-slate-200 dark:border-slate-700"
+                }`}
+              />
+              {commentTooLong && (
+                <p
+                  id={commentErrorId}
+                  role="alert"
+                  data-testid="trade-comment-error"
+                  className="mt-1 text-xs text-red-500 dark:text-red-400"
+                >
+                  {t("trade.commentTooLong", {
+                    limit: TRADE_COMMENT_MAX_LENGTH,
+                    length: submittedCommentLength,
+                  })}
+                </p>
+              )}
             </div>
-            <textarea
-              id={commentFieldId}
-              value={tradeComment}
-              disabled={tradingDisabled}
-              onChange={(e) => {
-                const comment = e.target.value;
-                if (controlledTradeComment === undefined) setLocalTradeComment(comment);
-                onTradeCommentChange?.(comment);
-              }}
-              placeholder={t("trade.commentPlaceholder")}
-              rows={2}
-              aria-invalid={commentTooLong ? "true" : "false"}
-              aria-describedby={commentTooLong ? commentErrorId : noteStatusId}
-              className={`w-full bg-slate-50 dark:bg-slate-900 border rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none ${
-                commentTooLong ? "border-red-400" : "border-slate-200 dark:border-slate-700"
-              }`}
-            />
-            {commentTooLong && (
-              <p
-                id={commentErrorId}
-                role="alert"
-                data-testid="trade-comment-error"
-                className="mt-1 text-xs text-red-500 dark:text-red-400"
-              >
-                {t("trade.commentTooLong", {
-                  limit: TRADE_COMMENT_MAX_LENGTH,
-                  length: submittedCommentLength,
-                })}
-              </p>
-            )}
-          </div>
+          )}
 
           {/* The desktop column scrolls in a short window, so the button stays in view. */}
           <div className="lg:sticky lg:bottom-0 lg:-mx-5 lg:-mb-5 lg:rounded-b-2xl lg:bg-white lg:px-5 lg:pb-5 lg:pt-3 lg:dark:bg-slate-800">

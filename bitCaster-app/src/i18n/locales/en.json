@@ -47,6 +47,8 @@
     "goToMainnet": "Go to mainnet",
     "goToTestnet": "Go to testnet",
     "markets": "Markets",
+    "predictions": "Predictions",
+    "futures": "Futures",
     "searchMarkets": "Search markets...",
     "portfolio": "Portfolio",
     "settings": "Settings",
@@ -281,7 +283,6 @@
     "chartCommentSold": "Sold {{shares}} {{outcome}} shares · {{time}}",
     "chartCommentComplement": "Not {{outcome}}",
     "chartCommentMarkersHidden": "{{count}} comments are not shown.",
-    "numericTradingUnavailable": "Numeric trading is unavailable until a canonical numeric trade representation is supported.",
     "noDataAvailable": "No data available",
     "preparing": "Preparing your market…",
     "preparationDelayed": "Your market is registered, but its details are not ready yet. Retry to check again.",
@@ -329,7 +330,35 @@
     "noTradesInPeriod": "No trades in this period",
     "priceHistoryLoading": "Loading price history…",
     "priceHistoryUpdating": "Updating price history…",
-    "priceRefreshUnavailable": "Price refresh unavailable."
+    "priceRefreshUnavailable": "Price refresh unavailable.",
+    "index": "Index",
+    "earlyEnd": "Early end: when the index reaches {{low}} or {{high}} sats.",
+    "digitalDollar": "Dollars here are digital dollars (USDT and USDC), not bank dollars.",
+    "earlyEndAbove": "Early end: when the index reaches {{high}} sats.",
+    "earlyEndTitle": "Early end",
+    "endTitle": "Ended",
+    "endIndex": "The index was {{index}} at {{time}}."
+  },
+  "futures": {
+    "none": "No futures are open right now.",
+    "leverage": "Leverage",
+    "openCurrent": "Go to the current {{leverage}}x market",
+    "notFound": "This market does not exist.",
+    "assets": {
+      "usd": "US dollar",
+      "eth": "Ether",
+      "gold": "Gold"
+    },
+    "units": {
+      "usd": "1 USD",
+      "eth": "1 ETH",
+      "gold": "1 oz"
+    },
+    "criteria": {
+      "usd": "The bitCaster oracle calculates the price of 1 US dollar in sats from the prices of several exchanges.",
+      "eth": "The bitCaster oracle calculates the price of 1 ether in sats from the prices of several exchanges.",
+      "gold": "The bitCaster oracle calculates the price of 1 troy ounce of gold in sats from the prices of several exchanges."
+    }
   },
   "orderBook": {
     "title": "Order Book",
@@ -490,7 +519,21 @@
     "payoutIfYouWin": "Payout if you win",
     "fees": "Fees",
     "conditionalShares": "conditional shares",
-    "attemptFeeNotice": "Mint fees can apply even without a trade."
+    "attemptFeeNotice": "Mint fees can apply even without a trade.",
+    "long": "Long",
+    "short": "Short",
+    "numericShareValue": "1 share = {{amount}} at {{full}}, 0 sats at {{zero}}",
+    "payoutAtIndex": "Payout at {{index}}",
+    "numericRefusal": {
+      "largest_one": "At most {{formattedCount}} share can be ordered now.",
+      "largest_other": "At most {{formattedCount}} shares can be ordered now.",
+      "full": "No new orders on this side now. Try again later.",
+      "busy": "Too many orders right now. Try again in a minute.",
+      "nearBound": "No new orders. The index is close to the end of this range.",
+      "ended": "This market has ended.",
+      "noPrice": "No price right now. Try again in a moment.",
+      "moved": "The price moved before your order. Check the new price and try again."
+    }
   },
   "comment": {
     "title": "Top traders' comments",

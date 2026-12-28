@@ -47,6 +47,8 @@
     "goToMainnet": "メインネットへ",
     "goToTestnet": "テストネットへ",
     "markets": "マーケット",
+    "predictions": "予測",
+    "futures": "先物",
     "searchMarkets": "マーケットを検索...",
     "portfolio": "ポートフォリオ",
     "settings": "設定",
@@ -280,7 +282,6 @@
     "chartCommentSold": "{{outcome}}を{{shares}}枚売却 · {{time}}",
     "chartCommentComplement": "{{outcome}}以外",
     "chartCommentMarkersHidden": "コメント{{count}}件は表示されていません。",
-    "numericTradingUnavailable": "正規の数値トレード表現がサポートされるまで、数値マーケットは取引できません。",
     "noDataAvailable": "データがありません",
     "preparing": "マーケットを準備しています…",
     "preparationDelayed": "マーケットは登録済みですが、詳細はまだ取得できません。再試行してください。",
@@ -328,7 +329,35 @@
     "noTradesInPeriod": "この期間の取引はありません",
     "priceHistoryLoading": "価格履歴を読み込み中…",
     "priceHistoryUpdating": "価格履歴を更新中…",
-    "priceRefreshUnavailable": "価格を更新できません。"
+    "priceRefreshUnavailable": "価格を更新できません。",
+    "index": "インデックス",
+    "earlyEnd": "早期終了: インデックスが {{low}} または {{high}} sats に達したとき。",
+    "digitalDollar": "ここでのドルはデジタルドル(USDTとUSDC)です。銀行のドルではありません。",
+    "earlyEndAbove": "早期終了: インデックスが {{high}} sats に達したとき。",
+    "earlyEndTitle": "早期終了",
+    "endTitle": "終了",
+    "endIndex": "{{time}} のインデックスは {{index}} でした。"
+  },
+  "futures": {
+    "none": "現在、取引できる先物はありません。",
+    "leverage": "レバレッジ",
+    "openCurrent": "現在の{{leverage}}xマーケットへ",
+    "notFound": "このマーケットは存在しません。",
+    "assets": {
+      "usd": "米ドル",
+      "eth": "イーサ",
+      "gold": "金"
+    },
+    "units": {
+      "usd": "1 USD",
+      "eth": "1 ETH",
+      "gold": "1 oz"
+    },
+    "criteria": {
+      "usd": "bitCasterのオラクルが、複数の取引所の価格から1米ドルのsats建て価格を計算します。",
+      "eth": "bitCasterのオラクルが、複数の取引所の価格から1イーサのsats建て価格を計算します。",
+      "gold": "bitCasterのオラクルが、複数の取引所の価格から金1トロイオンスのsats建て価格を計算します。"
+    }
   },
   "orderBook": {
     "title": "注文板",
@@ -487,7 +516,20 @@
     "payoutIfYouWin": "的中時の受取額",
     "fees": "手数料",
     "conditionalShares": "条件付きシェア",
-    "attemptFeeNotice": "約定しなくてもミント手数料がかかる場合があります。"
+    "attemptFeeNotice": "約定しなくてもミント手数料がかかる場合があります。",
+    "long": "ロング",
+    "short": "ショート",
+    "numericShareValue": "1枚 = {{full}} で {{amount}}、{{zero}} で 0 sats",
+    "payoutAtIndex": "{{index}} での受取額",
+    "numericRefusal": {
+      "largest": "今注文できるのは最大{{formattedCount}}枚です。",
+      "full": "今はこの方向の注文を受け付けていません。後でもう一度お試しください。",
+      "busy": "注文が集中しています。1分ほど待ってからお試しください。",
+      "nearBound": "インデックスがこの範囲の端に近いため、新しい注文を受け付けていません。",
+      "ended": "このマーケットは終了しました。",
+      "noPrice": "現在、価格を取得できません。少し待ってからお試しください。",
+      "moved": "注文の前に価格が動きました。新しい価格を確認して、もう一度お試しください。"
+    }
   },
   "comment": {
     "title": "トップトレーダーのコメント",

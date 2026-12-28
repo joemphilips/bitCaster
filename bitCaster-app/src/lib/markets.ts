@@ -3,9 +3,18 @@ import {
   NUMERIC_OUTCOMES,
   isNumericMarketRoute,
 } from "@bitcaster/client-sdk/ctfNumericCondition";
+import { readNumericMarketEntry } from "@bitcaster/client-sdk/numericMarket";
+import { numericMarketDetail } from "@/lib/numericMarket";
 import { collectCtfListing, CTF_LISTING_PAGE_SIZE } from "@bitcaster/client-sdk/ctfListing";
 import type { CurrentOdds, LatestConfirmedTrade, Market, FilterState } from "@/types/market";
-import type { Comment, MarketDetail, OrderBook, Order, PriceHistory } from "@/types/market-detail";
+import type {
+  Comment,
+  MarketDetail,
+  NumericMarketDetail,
+  OrderBook,
+  Order,
+  PriceHistory,
+} from "@/types/market-detail";
 import type { MarketSort } from "@/hooks/useMarketSort";
 import type { components } from "@/generated/api";
 import {
@@ -694,6 +703,12 @@ function mapCatalogueEntryToMarketDetail(entry: MarketCatalogueEntry): MarketDet
     relatedMarkets: [],
   };
 
+  if (entry.numeric) {
+    const numeric = readNumericMarketEntry(entry);
+    if (numeric === null) throw new MarketDetailUnavailableError();
+    return numericMarketDetail(base, numeric);
+  }
+
   if (isYesNo) {
     return {
       ...base,
@@ -735,7 +750,7 @@ export async function fetchEngineCatalogueEntry(
   signal?: AbortSignal,
 ): Promise<MarketCatalogueEntry | null> {
   try {
-    const url = `/api/v1/markets/query?ids=${encodeURIComponent(conditionId)}&state=All`;
+    const url = `/api/v1/markets/query?ids=${encodeURIComponent(conditionId)}&state=All&numeric=include`;
     const response = await fetch(url, {
       headers: { Accept: "application/json" },
       signal,
@@ -748,6 +763,38 @@ export async function fetchEngineCatalogueEntry(
     if (signal?.aborted || error instanceof MarketDetailUnavailableError) throw error;
     return null;
   }
+}
+
+/** The open numeric markets. The view "Futures" shows them. */
+export async function fetchFuturesMarkets(): Promise<NumericMarketDetail[]> {
+  const response = await fetch("/api/v1/markets/query?numeric=only&state=Open", {
+    headers: { Accept: "application/json" },
+  });
+  if (!response.ok) throw new MarketDetailUnavailableError();
+  const { markets }: MarketCatalogueResponse = await response.json();
+  return markets.map(mapCatalogueEntryToMarketDetail).filter((market) => market.type === "numeric");
+}
+
+/** One numeric market, also after its end. Null when no numeric market has this ID. */
+export async function fetchFuturesMarket(conditionId: string): Promise<NumericMarketDetail | null> {
+  const entry = await fetchEngineCatalogueEntry(conditionId);
+  const market = entry && mapCatalogueEntryToMarketDetail(entry);
+  return market?.type === "numeric" ? market : null;
+}
+
+/** The stored values of the index of a numeric market, the oldest first. */
+export async function fetchIndexHistory(
+  conditionId: string,
+  timeframe: PriceHistory["timeframe"],
+  signal?: AbortSignal,
+): Promise<{ time: number; value: number }[]> {
+  const response = await fetch(
+    `/api/v1/markets/${conditionId}/index-history?timeframe=${timeframe}`,
+    { headers: { Accept: "application/json" }, signal },
+  );
+  if (!response.ok) throw new MarketDetailUnavailableError();
+  const { points }: { points: { time: number; index: number }[] } = await response.json();
+  return points.map(({ time, index }) => ({ time, value: index }));
 }
 
 /**

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { mergeNumericMarket } from "@bitcaster/client-sdk/numericMarket";
 import { requireNumericRegistrationOfMint } from "@bitcaster/client-sdk/ctfNumericCondition";
 import { fetchNumericMarket, MarketDetailUnavailableError } from "@/lib/markets";
@@ -9,6 +9,9 @@ import {
 } from "@/lib/browserCtfRangeOrderSubmission";
 
 type Market = NonNullable<Awaited<ReturnType<typeof fetchNumericMarket>>>;
+/** A price that is older than this is not shown. The engine sends one each second. */
+const TICK_LIFE_MS = 10_000;
+
 export function useNumericMarket(conditionId: string, mintUrl: string) {
   const [market, setMarket] = useState<(Market & { mintUrl: string }) | null>();
   const [live, setLive] = useState<ReturnType<typeof mergeNumericMarket>>();
@@ -16,6 +19,7 @@ export function useNumericMarket(conditionId: string, mintUrl: string) {
   useEffect(() => {
     let active = true;
     let leave: (() => void) | undefined;
+    let expiry: ReturnType<typeof setTimeout> | undefined;
     setMarket(undefined);
     setLive(undefined);
     setFailed(false);
@@ -31,6 +35,12 @@ export function useNumericMarket(conditionId: string, mintUrl: string) {
         const merge = (message: Parameters<typeof mergeNumericMarket>[1]) => {
           setFailed(false);
           setLive((previous) => mergeNumericMarket(previous, message));
+          if ("numericStatus" in message) return;
+          clearTimeout(expiry);
+          expiry = setTimeout(
+            () => setLive((previous) => previous && { ...previous, tick: undefined }),
+            TICK_LIFE_MS,
+          );
         };
         const tick = hub.onNumericMarketTick(conditionId, merge);
         const status = hub.onNumericMarketStatusChanged(conditionId, merge);
@@ -46,16 +56,21 @@ export function useNumericMarket(conditionId: string, mintUrl: string) {
       });
     return () => {
       active = false;
+      clearTimeout(expiry);
       leave?.();
     };
   }, [conditionId, mintUrl]);
 
   const current =
     market && (market.id !== conditionId || market.mintUrl !== mintUrl) ? undefined : market;
+  const preview = useMemo(
+    () => (current ? previewBrowserNumericOrder.bind(null, current) : null),
+    [current],
+  );
   return {
     market: current,
     live: live?.conditionId === conditionId ? live : undefined,
     failed,
-    preview: current ? previewBrowserNumericOrder.bind(null, current) : null,
+    preview,
   };
 }
