@@ -23,6 +23,10 @@ For [deposits and withdrawals](/technical/reference/payments/), choose Ecash, Li
 
 Use the ecash in your wallet to take a position in a market. A position is an ecash token that can be exchanged for 1 sat, but only if a particular event happens. Buying and selling these tokens, at any price between 0 and 1,000 msats (1 sat), is what bitCaster is for. Start with the [open markets](https://bitcaster.market/markets).
 
+### Trade futures
+
+[Futures](/user-guide/core-concepts/futures/) are markets on a price, such as the price of a dollar in sats. Choose **Long** or **Short**, at 1x, 5x or 10x. You can never lose more than you paid.
+
 ### Create a prediction market
 
 Anyone can create a market on anything.

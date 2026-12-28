@@ -50,6 +50,15 @@ site gets another language.
 | Public Nostr note for an order comment                        | super chat note       | スーパーチャットのノート   |
 | Trade comments ranked by trade amount                         | Top comments          | トップコメント             |
 | Market page section that shows Top comments                   | Top traders' comments | トップトレーダーのコメント |
+| Section with the markets on real-world events                 | Predictions           | 予測                       |
+| Section with the markets on a price                           | Futures               | 先物                       |
+| Position that gains when the price rises                      | Long                  | ロング                     |
+| Position that gains when the price falls                      | Short                 | ショート                   |
+| How strongly a new position reacts to the price               | leverage              | レバレッジ                 |
+| Price that the oracle calculates from several exchanges       | index                 | インデックス               |
+| End of a market because the price reached its range edge      | early end             | 早期終了                   |
+| Sell in one market and buy in the next one                    | move to the next market | 次のマーケットへ移す       |
+| Market type that combines several markets                     | combinatorial         | 多次元                     |
 | Party that runs bitCaster and moderates the market chat       | operator              | 運営者                     |
 | One-time dialog that shows a new secret for backup            | backup dialog         | バックアップダイアログ     |
 | One encrypted copy per passkey (phrase and local Nostr key)   | passkey backup        | パスキーバックアップ       |
