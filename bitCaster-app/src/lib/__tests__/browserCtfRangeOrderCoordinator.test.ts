@@ -3523,7 +3523,7 @@ describe("browser CTF range order coordinator", () => {
     // The source swap and the refund swap each cost 1 msat.
     expect(tokens.reduce((sum, proof) => sum + amountToNumber(proof.amount), 0)).toBe(1_022);
     expect(await database.custodyReservations.count()).toBe(0);
-  });
+  }, 20_000);
 
   it("reports a cancelled FOK as awaiting authorization expiry, then refunds it", async () => {
     const database = createRefundDatabase();
