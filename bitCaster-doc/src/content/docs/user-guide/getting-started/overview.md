@@ -25,7 +25,7 @@ Use the ecash in your wallet to take a position in a market. A position is an ec
 
 ### Trade futures
 
-[Futures](/user-guide/core-concepts/futures/) are markets on a price, such as the price of a dollar in sats. Choose **Long** or **Short**, at 1x, 5x or 10x. You can never lose more than you paid.
+[Futures](/user-guide/core-concepts/futures/) are markets on a price, such as the price of a dollar in sats. Choose **Long** or **Short**, at 1x, 5x or 10x. There are no margin calls, but you can lose everything you paid.
 
 ### Create a prediction market
 

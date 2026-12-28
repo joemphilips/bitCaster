@@ -25,7 +25,7 @@ bitCaster は、[Bitcoin](https://bitcoin.org/) と [Cashu](https://cashu.space/
 
 ### 先物を取引する
 
-[先物](/ja/user-guide/core-concepts/futures/)は、「1 ドルが何 sats か」のような価格を対象にしたマーケットです。1x、5x、10x から選び、**ロング**か**ショート**を買います。支払った金額を超えて損をすることはありません。
+[先物](/ja/user-guide/core-concepts/futures/)は、「1 ドルが何 sats か」のような価格を対象にしたマーケットです。1x、5x、10x から選び、**ロング**か**ショート**を買います。追証はありませんが、支払った全額を失うことがあります。
 
 ### 予測市場を作る
 
