@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { MarketBaseAsset } from "@bitcaster/client-sdk/marketUnits";
 import { assertNever } from "@/lib/enumDiscipline";
+import type { NumericFacts } from "@/lib/numericMarket";
 import type { ProductMarketDivisibility } from "@/types/market";
 
 /**
@@ -27,7 +28,9 @@ const MAX_NOTIFICATIONS = 100;
  * which a wallet holds outcome tokens, once for each wallet and condition.
  * `market_resolved` and `market_created` come from the catch-up read of the
  * account (ADR-059 decision 7): a bookmarked market resolved, or a followed
- * user created a market. These kinds carry no order fields.
+ * user created a market. `futures_ended`, `futures_ended_early` and
+ * `futures_next` come from the same read: a bookmarked Futures market ended, or
+ * the market after it opened. These kinds carry no order fields.
  */
 export type NotificationKind =
   | "accepted"
@@ -44,7 +47,10 @@ export type NotificationKind =
   | "position_won"
   | "position_lost"
   | "market_resolved"
-  | "market_created";
+  | "market_created"
+  | "futures_ended"
+  | "futures_ended_early"
+  | "futures_next";
 
 /**
  * The notices of the logged-in account, not of the wallet. Logout clears them
@@ -55,6 +61,9 @@ export function isAccountNotification(kind: NotificationKind): boolean {
     case "market_closed":
     case "market_resolved":
     case "market_created":
+    case "futures_ended":
+    case "futures_ended_early":
+    case "futures_next":
       return true;
     case "accepted":
     case "Filled":
@@ -87,6 +96,8 @@ export interface Notification {
    *   market_closed      → `{conditionId}-market_closed` (one per liked market)
    *   market_resolved / market_created → the engine notice identity
    *     `{conditionId}-resolved` or `{conditionId}-created`
+   *   futures_ended / futures_ended_early / futures_next → the engine notice
+   *     identity `{conditionId}-ended` or `{conditionId}-successor`
    *   position_won / position_lost → `{conditionId}-position_result-{walletScopeId}`
    *     (one per wallet and condition)
    */
@@ -133,6 +144,8 @@ export interface Notification {
   conditionId?: string;
   /** The shown name of the creator (ADR-057) of a market_created entry. Absent when the name was unknown. */
   creatorName?: string;
+  /** The market of a futures kind. The bell makes its name in the active language. */
+  futures?: Pick<NumericFacts, "feed" | "slot">;
   /** Unix ms the market was observed closed. */
   closedAt?: number;
 }

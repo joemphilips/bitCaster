@@ -1487,6 +1487,10 @@
     "marketCreated": "A user you follow created “{{market}}”",
     "marketCreatedBy": "{{name}} created “{{market}}”",
     "marketCreatedTitle": "A user you follow created a market",
+    "futuresEndedEarly": "{{market}} ended early",
+    "futuresEnded": "{{market}} ended",
+    "futuresNext": "The next {{market}} market opened",
+    "futuresNews": "News about a Futures market",
     "positionWon": "You won your bet on “{{market}}”. Please cash it.",
     "positionLost": "You lost your bet on “{{market}}” 😢"
   },

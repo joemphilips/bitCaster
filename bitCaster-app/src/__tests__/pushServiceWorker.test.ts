@@ -123,7 +123,47 @@ const created = {
   creatorName: "alice",
 };
 
+const ended = {
+  noticeId: `${CONDITION_ID}-ended`,
+  kind: "ended",
+  conditionId: CONDITION_ID,
+  feed: "usd1",
+  slot: "n10",
+  reason: "knock-out",
+};
+const successor = {
+  noticeId: `${CONDITION_ID}-successor`,
+  kind: "successor",
+  conditionId: CONDITION_ID,
+  feed: "gold1",
+  slot: "w202703261500",
+};
+
 describe("push", () => {
+  it.each([
+    [ended, "US dollar 10x ended early", "米ドル 10xのマーケットが早期終了しました"],
+    [
+      { ...ended, feed: "eth12", slot: "n20", reason: "end-date" },
+      "Ether 5x ended",
+      "イーサ 5xのマーケットが終了しました",
+    ],
+    [{ ...ended, reason: "outage" }, "US dollar 10x ended", "米ドル 10xのマーケットが終了しました"],
+    [{ ...ended, reason: null }, "US dollar 10x ended", "米ドル 10xのマーケットが終了しました"],
+    [successor, "The next Gold 1x market is open", "次の金 1xのマーケットが始まりました"],
+  ])("shows a Futures notice and opens its market: %j", async (notice, english, japanese) => {
+    for (const [appLanguage, title] of [
+      ["en", english],
+      ["ja", japanese],
+    ]) {
+      const worker = startWorker({ appLanguage });
+      await worker.push(payload(notice));
+      expect(worker.shown[0].title).toBe(title);
+      expect(worker.shown[0].options.tag).toBe(notice.noticeId);
+      await worker.click(worker.shown[0].options.data);
+      expect(worker.opened).toEqual([MARKET_URL]);
+    }
+  });
+
   it("shows a resolution with its title and outcome, tagged with the notice ID", async () => {
     const worker = startWorker();
     await worker.push(payload({ ...resolved, title: "Rain in Tokyo?", outcome: "Yes" }));
@@ -209,6 +249,10 @@ describe("push", () => {
     ["a short condition ID", payload({ ...resolved, conditionId: "0a" })],
     ["a path as condition ID", payload({ ...resolved, conditionId: "../settings" })],
     ["a numeric condition ID", payload({ ...resolved, conditionId: 1 })],
+    ["an unknown feed", payload({ ...ended, feed: "silver1" })],
+    ["a feed name of the object prototype", payload({ ...ended, feed: "constructor" })],
+    ["a feed that is not text", payload({ ...ended, feed: 1 })],
+    ["no slot", payload({ ...successor, slot: undefined })],
     ["no notice ID", payload({ kind: "resolved", conditionId: CONDITION_ID })],
     ["a notice ID of another kind", payload({ ...resolved, noticeId: `${CONDITION_ID}-created` })],
   ])("shows a generic notice for %s, and its click opens the home page", async (_name, text) => {

@@ -112,6 +112,49 @@ describe("NotificationBell market_closed", () => {
   });
 });
 
+describe("NotificationBell Futures", () => {
+  const notice = (kind: Notification["kind"], feed: string, slot: string): Notification => ({
+    ...persistedBareMarketClosed(),
+    id: `${COND}-${kind}`,
+    kind,
+    futures: { feed, slot },
+  });
+
+  it.each([
+    [
+      notice("futures_ended_early", "usd1", "n10"),
+      "US dollar 10x ended early",
+      "米ドル 10xのマーケットが早期終了しました",
+    ],
+    [
+      notice("futures_ended", "eth1", "n20"),
+      "Ether 5x ended",
+      "イーサ 5xのマーケットが終了しました",
+    ],
+    [
+      notice("futures_next", "usd1", "w202703261500"),
+      "The next US dollar 1x market opened",
+      "次の米ドル 1xのマーケットが始まりました",
+    ],
+    [
+      notice("futures_ended", "silver1", "n10"),
+      "News about a Futures market",
+      "先物マーケットのお知らせ",
+    ],
+  ])("shows %j in both languages and opens the market", async (item, english, japanese) => {
+    useNotificationsStore.getState().add(item);
+    const onNavigate = vi.fn();
+    openBell(onNavigate);
+    expect(screen.getByText(english)).toBeVisible();
+    await act(() => i18n.changeLanguage("ja"));
+    fireEvent.click(screen.getByText(japanese));
+    expect(onNavigate).toHaveBeenCalledWith(`/markets/${COND}`);
+    // The notice belongs to the account, so logout removes it.
+    useNotificationsStore.getState().clearAccountNotices();
+    expect(useNotificationsStore.getState().items).toEqual([]);
+  });
+});
+
 describe("NotificationBell on-chain deposits", () => {
   it.each([
     [

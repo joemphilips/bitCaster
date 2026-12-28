@@ -276,10 +276,15 @@ function NotificationIcon({ kind }: { kind: Notification["kind"] }) {
   if (kind === "Filled") {
     return <Check className="w-4 h-4 text-green-500 flex-shrink-0 mt-0.5" />;
   }
-  if (kind === "market_closed" || kind === "market_resolved") {
+  if (
+    kind === "market_closed" ||
+    kind === "market_resolved" ||
+    kind === "futures_ended" ||
+    kind === "futures_ended_early"
+  ) {
     return <Flag className="w-4 h-4 text-amber-500 flex-shrink-0 mt-0.5" />;
   }
-  if (kind === "market_created") {
+  if (kind === "market_created" || kind === "futures_next") {
     return <CirclePlus className="w-4 h-4 text-blue-500 flex-shrink-0 mt-0.5" />;
   }
   if (kind === "position_lost") {
@@ -312,6 +317,9 @@ function carriesFailureReason(kind: NotificationKind): boolean {
     case "market_closed":
     case "market_resolved":
     case "market_created":
+    case "futures_ended":
+    case "futures_ended_early":
+    case "futures_next":
     case "position_won":
     case "position_lost":
       return false;
@@ -332,7 +340,10 @@ function notificationHref(n: Notification): string | null {
       return "/portfolio";
     case "market_closed":
     case "market_resolved":
-    case "market_created": {
+    case "market_created":
+    case "futures_ended":
+    case "futures_ended_early":
+    case "futures_next": {
       const conditionId = n.conditionId || n.marketId;
       return conditionId ? `/markets/${conditionId}` : null;
     }

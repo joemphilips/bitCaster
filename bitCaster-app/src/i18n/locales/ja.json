@@ -1474,6 +1474,10 @@
     "marketCreated": "フォロー中のユーザーが「{{market}}」を作成しました",
     "marketCreatedBy": "{{name}} が「{{market}}」を作成しました",
     "marketCreatedTitle": "フォロー中のユーザーがマーケットを作成しました",
+    "futuresEndedEarly": "{{market}}のマーケットが早期終了しました",
+    "futuresEnded": "{{market}}のマーケットが終了しました",
+    "futuresNext": "次の{{market}}のマーケットが始まりました",
+    "futuresNews": "先物マーケットのお知らせ",
     "positionWon": "「{{market}}」の予想が当たりました！換金してください。",
     "positionLost": "「{{market}}」の予想は外れました 😢"
   },

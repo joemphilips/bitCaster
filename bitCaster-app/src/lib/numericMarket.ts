@@ -15,8 +15,12 @@ export function futuresAsset({
   feed,
   unit,
 }: Pick<NumericFacts, "feed" | "unit">): FuturesAsset | null {
+  return /^m?sats\//.test(unit) ? assetOfFeed(feed) : null;
+}
+
+function assetOfFeed(feed: string): FuturesAsset | null {
   const name = feed.replace(/\d+$/, "");
-  return /^m?sats\//.test(unit) ? (FUTURES_ASSETS.find((asset) => asset === name) ?? null) : null;
+  return FUTURES_ASSETS.find((asset) => asset === name) ?? null;
 }
 
 /** The path of a market: the page of its asset. Without a market, the page shows the first range. */
@@ -54,7 +58,15 @@ export function futuresTitle(
   facts: Pick<NumericFacts, "feed" | "unit" | "slot">,
   t: (key: string) => string,
 ): string | null {
-  const asset = futuresAsset(facts);
+  return futuresAsset(facts) && futuresFeedTitle(facts, t);
+}
+
+/** The same name for a notice, which has no unit. */
+export function futuresFeedTitle(
+  facts: Pick<NumericFacts, "feed" | "slot">,
+  t: (key: string) => string,
+): string | null {
+  const asset = assetOfFeed(facts.feed);
   return asset && `${t(`futures.assets.${asset}`)} ${rangeLeverage(facts)}x`;
 }
 
