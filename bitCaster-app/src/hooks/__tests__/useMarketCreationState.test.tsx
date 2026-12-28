@@ -13,7 +13,7 @@ import { ReviewAndCreate } from "@/components/market-creation/ReviewAndCreate";
 import Dexie from "dexie";
 import { Blob as NativeBlob, File as NativeFile } from "node:buffer";
 import { webcrypto } from "node:crypto";
-import { FormData as NativeFormData } from "undici";
+import { FormData as NativeFormData, Request as NativeRequest } from "undici";
 import { finalizeEvent, getPublicKey } from "nostr-tools/pure";
 import {
   deriveDlcConditionId,
@@ -352,6 +352,7 @@ beforeEach(async () => {
   vi.stubGlobal("Blob", NativeBlob);
   vi.stubGlobal("File", NativeFile);
   vi.stubGlobal("FormData", NativeFormData);
+  vi.stubGlobal("Request", NativeRequest);
   vi.stubGlobal("crypto", webcrypto);
   URL.createObjectURL = vi.fn(() => "blob:retained-thumbnail");
   URL.revokeObjectURL = vi.fn();
