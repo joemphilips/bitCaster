@@ -7,10 +7,6 @@ sidebar:
 
 This page describes the default `GET /api/v1/markets/query` response. For numeric discovery, prices and lifecycle messages, see [Numeric trading](/technical/reference/numeric-trading/). Each item is a `MarketCatalogueEntry` with the market identifier, outcomes, lifecycle state, creator-supplied display metadata, category tags, and trading summary metrics.
 
-The default `numeric=exclude` omits numeric markets. Use `numeric=include` for both kinds or `numeric=only` for numeric markets.
-`GET /api/v1/markets/{conditionId}/index-history` returns up to 500 feed samples in time order. Set `timeframe` to `1h`, `24h`, `7d` (default), `30d`, or `all` (200 days). Samples can precede market creation. They end at the market stop or now.
-For the 24-hour change, compare `numericStatus.index.value` with the oldest available `24h` index. If either is missing or the baseline is zero, omit the percentage.
-
 The catalogue exposes lifetime/display metrics for market cards and discovery pages:
 
 | Field                    | Type             | Meaning                                                                                                                                                                                                                                                                                    |

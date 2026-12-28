@@ -7,10 +7,6 @@ sidebar:
 
 このページは `GET /api/v1/markets/query` の既定の応答を扱います。数値マーケットの検索、価格、状態通知は[数値マーケットの取引](/ja/technical/reference/numeric-trading/)を参照してください。各項目は `MarketCatalogueEntry` で、マーケット識別子、アウトカム、ライフサイクル状態、作成者が設定した表示メタデータ、カテゴリタグ、取引サマリ指標を含みます。
 
-既定の `numeric=exclude` は数値マーケットを除外します。両方を取得するには `numeric=include`、数値マーケットだけなら `numeric=only` を使います。
-`GET /api/v1/markets/{conditionId}/index-history` はフィードの標本を時刻順に最大500件返します。`timeframe` は `1h`、`24h`、`7d`（既定）、`30d`、`all`（200日）です。作成前の値も含み、停止時刻または現在までを対象にします。
-24時間の変化率は `numericStatus.index.value` と `24h` の最古の指数から求めます。どちらかがない場合や基準値がゼロの場合は表示しません。
-
 カタログは、マーケットカードや発見ページ向けの累計・表示指標として次のフィールドを公開します。
 
 | フィールド               | 型               | 意味                                                                                                                                                                                                                                                                      |
