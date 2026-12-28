@@ -17,6 +17,7 @@ import { FuturesPage } from "../FuturesPage";
 import { FuturesAssetPage } from "../FuturesAssetPage";
 import { MarketDetailPage } from "../MarketDetailPage";
 import { canonicalSellHoldingsIdentityKey } from "@/lib/canonicalSellHoldings";
+import { formatIndexValue } from "@/lib/numericMarket";
 import { useFuturesStore } from "@/stores/futures";
 import { useNotificationsStore } from "@/stores/notifications";
 import { usePendingTradesStore } from "@/stores/pendingTrades";
@@ -134,8 +135,8 @@ function entry(id: string, change: object = {}, numeric: object = {}) {
   };
 }
 
-let open: object[];
-let all: object[];
+let open: ReturnType<typeof entry>[];
+let all: typeof open;
 let history: { time: number; index: number }[];
 let listAnswer: () => Response;
 
@@ -160,6 +161,7 @@ beforeEach(() => {
   mocks.ready.mockReturnValue(true);
   mocks.registration.mockImplementation(async (id: string) => ({
     ...registration,
+    numeric: [...open, ...all].find(({ conditionId }) => conditionId === id)?.numeric ?? facts,
     id,
     type: "numeric",
     outcomes: ["HI", "LO"].map((label) => ({ id: label, label, odds: null })),
@@ -285,7 +287,7 @@ it("opens the first range of an asset and changes the range in the address", asy
   open = [entry(NEXT_ID, {}, { slot: "w202703261500", lower: 0, upper: 4_000_000 }), entry(ID)];
   show("/futures/usd");
   const ten = await screen.findByTestId("futures-range-n10");
-  expect(ten).toHaveAttribute("aria-checked", "true");
+  expect(ten).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByTestId("address")).toHaveTextContent(`/futures/usd?market=${ID}`);
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("US dollar");
   expect(screen.queryByText("technical")).not.toBeInTheDocument();
@@ -293,8 +295,16 @@ it("opens the first range of an asset and changes the range in the address", asy
   await waitFor(() =>
     expect(screen.getByTestId("address")).toHaveTextContent(`/futures/usd?market=${NEXT_ID}`),
   );
-  expect(screen.getByTestId("futures-range-w202703261500")).toHaveAttribute("aria-checked", "true");
+  expect(screen.getByTestId("futures-range-w202703261500")).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByText(/Early end: when the index reaches 4,000.00 sats/)).toBeInTheDocument();
+});
+
+it("leads a market of another asset to its own page", async () => {
+  show(`/futures/eth?market=${ID}`);
+  await waitFor(() =>
+    expect(screen.getByTestId("address")).toHaveTextContent(`/futures/usd?market=${ID}`),
+  );
+  expect(await screen.findByTestId("trade-outcome-hi")).toBeInTheDocument();
 });
 
 it("leads an unknown asset to the list and says when a market does not exist", async () => {
@@ -306,7 +316,28 @@ it("leads an unknown asset to the list and says when a market does not exist", a
   expect(await screen.findByText("This market does not exist.")).toBeInTheDocument();
 });
 
-it("shows the live prices of the selected side and no price when the stream is silent", async () => {
+it("shows no price and no index when the stream stops", async () => {
+  await draft(2);
+  const long = screen.getByTestId("trade-outcome-hi");
+  expect(screen.getAllByText("2,200.00 sats").length).toBeGreaterThan(0);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  tick({ readingNumber: 2 });
+  act(() => vi.advanceTimersByTime(10_000));
+  vi.useRealTimers();
+  expect(within(long).getByLabelText("Price unavailable")).toBeInTheDocument();
+  expect(screen.queryByText("2,200.00 sats")).not.toBeInTheDocument();
+});
+
+it("shows the terms that the mint confirms and not the terms of the list", async () => {
+  open = [entry(ID, {}, { upper: 9_000_000 })];
+  mocks.registration.mockResolvedValue({ ...registration, id: ID, type: "numeric" });
+  show("/futures/usd");
+  const line = await screen.findByText(/^Early end:/);
+  const upper = formatIndexValue(facts.upper, { stepsPerSat: 1_000 });
+  await waitFor(() => expect(line).toHaveTextContent(`or ${upper} sats`));
+});
+
+it("shows the live prices of the selected side and no price without a reading", async () => {
   await draft(2);
   const long = screen.getByTestId("trade-outcome-hi");
   expect(long).toHaveTextContent("508sats");
@@ -329,6 +360,7 @@ it("buys with the accepted limit and the shown fees, then waits for the settleme
     ),
   );
   await waitFor(() => expect(confirm()).toBeEnabled());
+  expect(screen.getByTestId("trade-share-price")).toHaveTextContent("508.000 sats");
   expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
   mocks.place.mockResolvedValue({
     preview: pricedNumericPreview(numericPreviewRequest(), 508_000),
@@ -396,11 +428,17 @@ it("places nothing when the price moved out of the accepted limit", async () => 
 it("asks for a new quote only after a move that the limit does not cover", async () => {
   await draft(2);
   await waitFor(() => expect(mocks.quote).toHaveBeenCalledOnce());
-  tick({ readingNumber: 2, hiBuy: 512_999 });
+  await waitFor(() => expect(confirm()).toBeEnabled());
+  tick({ readingNumber: 2, hiBuy: 513_000 });
   await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
   expect(mocks.quote).toHaveBeenCalledOnce();
-  tick({ readingNumber: 3, hiBuy: 513_000 });
+  tick({ readingNumber: 3, hiBuy: 513_001 });
   await waitFor(() => expect(mocks.quote).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(confirm()).toBeEnabled());
+  // The new quote starts at the new price.
+  tick({ readingNumber: 4, hiBuy: 508_001 });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+  expect(mocks.quote).toHaveBeenCalledTimes(2);
 });
 
 it.each([
@@ -465,7 +503,9 @@ it("keeps an ended market on its page and offers the market that took its place"
   const banner = await screen.findByTestId("market-closed-banner");
   expect(banner).toHaveTextContent("Early end");
   expect(banner).toHaveTextContent("The index was 2,420.00 sats at");
-  await waitFor(() => expect(screen.getByTestId("futures-range-n10")).not.toBeChecked());
+  await waitFor(() =>
+    expect(screen.getByTestId("futures-range-n10")).toHaveAttribute("aria-pressed", "false"),
+  );
   expect(screen.getByTestId("address")).toHaveTextContent(ID);
   fireEvent.click(within(banner).getByRole("button", { name: "Go to the current 10x market" }));
   await waitFor(() => expect(screen.getByTestId("address")).toHaveTextContent(NEXT_ID));

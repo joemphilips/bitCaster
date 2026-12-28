@@ -2,6 +2,7 @@ import { createDisplayResyncRepair } from "@bitcaster/client-sdk/displayResync";
 import { PortfolioReadBudget } from "@bitcaster/client-sdk/engineClient";
 import { useState, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
+import { useTranslation } from "react-i18next";
 import {
   db,
   getCanonicalCurrentProofs,
@@ -18,6 +19,8 @@ import { readFunderSharePayouts } from "@/lib/browserFunderShare";
 import { readOnchainWithdrawals } from "@/lib/browserDurableWalletMelt";
 import { safeHostname } from "@/lib/url";
 import { canonicalizeOutcomeSet } from "@bitcaster/client-sdk/outcomeSets";
+import { ctfNumericPayout } from "@bitcaster/client-sdk/ctfNumericPayout";
+import { futuresTitle } from "@/lib/numericMarket";
 import { createAuthenticatedBrowserEngineClient, type MarketCatalogueEntry } from "@/lib/markets";
 import {
   activeBrowserWalletScopeId,
@@ -216,6 +219,11 @@ function outcomeDisplayColor(
   return typeof color === "string" ? color : undefined;
 }
 
+function numericEnd(status: MarketCatalogueEntry["numericStatus"]) {
+  if (!status?.end) return null;
+  return status.end.reason === "end-date" ? ("on-time" as const) : ("early" as const);
+}
+
 export function enrichPositionWithCatalogue(
   position: Position,
   market: MarketCatalogueEntry | undefined,
@@ -227,6 +235,9 @@ export function enrichPositionWithCatalogue(
     marketImageUrl: market?.thumbnailUrl ?? position.marketImageUrl,
     side: positionSide(outcomeCollection, market),
     outcomeColor: outcomeDisplayColor(outcomeCollection, market),
+    ...(market?.numeric && {
+      futures: { facts: market.numeric, ended: numericEnd(market.numericStatus) },
+    }),
   };
 }
 
@@ -559,6 +570,7 @@ export function usePortfolioState(): PortfolioState & {
   loadMoreAssets: () => void;
   dismissAssetPageError: () => void;
 } {
+  const { t } = useTranslation();
   const [baseCurrency] = useState<BaseCurrency>("BTC");
   const [selectedTimeRange, setSelectedTimeRange] = useState<PLTimeSelector>("ALL");
   // A portfolio read takes the range selected when it starts. A range change
@@ -1193,17 +1205,15 @@ export function usePortfolioState(): PortfolioState & {
           // Closure alone does not prove a loss. Only mint classification or an
           // attested outcome can classify this display row.
           const numeric = market?.numeric;
-          const value = market?.numericStatus?.resultValue;
+          const numericStatus = market?.numericStatus;
+          const resultAt = (attestedValue: number | null | undefined) =>
+            numeric && attestedValue != null
+              ? { attestedValue, loBound: numeric.lower, hiBound: numeric.upper }
+              : null;
           const classification = classifyHeldPosition(
             entry,
             numeric
-              ? {
-                  state: market.state,
-                  finalOutcome:
-                    value == null
-                      ? null
-                      : { attestedValue: value, loBound: numeric.lower, hiBound: numeric.upper },
-                }
+              ? { state: market.state, finalOutcome: resultAt(numericStatus?.resultValue) }
               : market,
           );
           const historyOnly = classification.result === "history";
@@ -1212,7 +1222,16 @@ export function usePortfolioState(): PortfolioState & {
           const isLoser = classification.result === "loser";
           const isPending = classification.result === "pending";
           const status = isClosed ? "closed" : "active";
-          const currentValueMsat = isClosed && isWinner ? classification.claimableAmount : 0;
+          // Before its result, a numeric token has the value of the index.
+          const index =
+            isWinner || isLoser
+              ? null
+              : resultAt(numericStatus?.end?.print?.index ?? numericStatus?.index?.value);
+          const currentValueMsat = index
+            ? Number(ctfNumericPayout(entry.outcomeCollection, BigInt(entry.amount), index))
+            : isClosed && isWinner
+              ? classification.claimableAmount
+              : 0;
           const position: Position = {
             id: JSON.stringify([
               entry.mintUrl,
@@ -1242,7 +1261,8 @@ export function usePortfolioState(): PortfolioState & {
             // authoritative attestation or the exact display-only asset monitor
             // supplies one. Face amount is not a current value and must not enter
             // portfolio totals.
-            valueKnown: !historyOnly && divisibility !== null && isClosed && !isPending,
+            valueKnown:
+              !historyOnly && divisibility !== null && (index !== null || (isClosed && !isPending)),
             status,
             isWinner,
             isLoser,
@@ -1430,7 +1450,14 @@ export function usePortfolioState(): PortfolioState & {
       chartShown && !retainingDisplay && rangeHistory === undefined && monitoringError === null,
     stats: { ...stats, predictionsCount: visiblePositions.length },
     recordCashOut,
-    positions: visiblePositions,
+    positions: visiblePositions.map((position) =>
+      position.futures
+        ? {
+            ...position,
+            marketTitle: futuresTitle(position.futures.facts, t) ?? position.marketTitle,
+          }
+        : position,
+    ),
     funds,
     activity: displayedActivity,
     createdMarkets,

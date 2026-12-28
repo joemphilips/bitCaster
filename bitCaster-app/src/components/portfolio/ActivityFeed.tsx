@@ -10,6 +10,7 @@ import { InlineAmount } from "@/components/shared/InlineAmount";
 import { ParticipationScoreHelp } from "@/components/shared/ParticipationScoreHelp";
 import { ArrowDownLeft, ArrowUpRight, ShoppingCart, Tag, Trophy, Coins } from "lucide-react";
 import { assertNever } from "@/lib/enumDiscipline";
+import { futuresTitle } from "@/lib/numericMarket";
 
 const TYPE_META: Record<
   ActivityType,
@@ -285,7 +286,11 @@ export function ActivityFeed({ activity }: ActivityFeedProps) {
 function ActivityMarketLabel({ item }: { item: ActivityItem }) {
   const { t } = useTranslation();
   const conditionId = activityConditionId(item.marketId);
-  const title = item.activityMarket?.title?.trim() || item.marketTitle?.trim();
+  const numeric = item.activityMarket?.numeric;
+  const title =
+    (numeric && futuresTitle(numeric, t)) ||
+    item.activityMarket?.title?.trim() ||
+    item.marketTitle?.trim();
   const label =
     title ||
     (conditionId
@@ -358,6 +363,8 @@ function ActivityExecutionPrice({
 function tradeTokenLabel(item: ActivityItem, t: ReturnType<typeof useTranslation>["t"]): string {
   const details = item.tradeDetails!;
   const outcomes = item.activityMarket?.outcomes;
+  if (item.activityMarket?.numeric)
+    return t(details.outcomeId === "HI" ? "trade.long" : "trade.short");
   if (
     details.tokenSide === "Complement" &&
     outcomes?.length === 2 &&

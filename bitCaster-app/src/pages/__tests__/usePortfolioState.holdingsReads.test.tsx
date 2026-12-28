@@ -1,4 +1,5 @@
 // The real Dexie live query starts only with an IndexedDB global.
+import "@/i18n";
 import "fake-indexeddb/auto";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -125,10 +126,15 @@ describe("usePortfolioState holdings reads", () => {
   it.each([
     { resultValue: 1, payout: 250_000, winner: true, loser: false, pending: false },
     { resultValue: 0, payout: 0, winner: false, loser: true, pending: false },
-    { resultValue: null, payout: 0, winner: false, loser: false, pending: true },
+    { resultValue: null, payout: null, winner: false, loser: false, pending: true },
+    // Before its result, the token has the value of the last index.
+    { end: 3, resultValue: null, payout: 750_000, winner: false, loser: false, pending: true },
+    { index: 2, resultValue: null, payout: 500_000, winner: false, loser: false, pending: false },
+    { index: null, resultValue: null, payout: null, winner: false, loser: false, pending: false },
   ])(
-    "shows a numeric HI holding at result $resultValue",
-    async ({ resultValue, payout, winner, loser, pending }) => {
+    "shows a numeric HI holding at result $resultValue, end $end, and index $index",
+    async ({ index, end, resultValue, payout, winner, loser, pending }) => {
+      const open = index !== undefined;
       const conditionId = "ab".repeat(32);
       mocks.readPositions.mockResolvedValue([
         {
@@ -150,11 +156,18 @@ describe("usePortfolioState holdings reads", () => {
             conditionId,
             {
               conditionId,
-              state: "closed",
+              state: open ? "open" : "closed",
               outcomes: ["HI", "LO"],
               divisibility: 1_000_000,
-              numeric: { lower: 0, upper: 4 },
-              numericStatus: { resultValue },
+              title: "usd1-n10-000001",
+              numeric: { lower: 0, upper: 4, feed: "usd1", unit: "msats/USD", slot: "n10" },
+              numericStatus: {
+                resultValue,
+                end: open
+                  ? null
+                  : { reason: "knock-out", print: end === undefined ? null : { index: end } },
+                index: index == null ? null : { value: index },
+              },
             },
           ],
         ]),
@@ -163,10 +176,12 @@ describe("usePortfolioState holdings reads", () => {
       await waitFor(() => expect(view.result.current.positions).toHaveLength(1));
       expect(mocks.catalogue).toHaveBeenCalledWith([conditionId], { includeNumeric: true });
       expect(view.result.current.positions[0]).toMatchObject({
+        marketTitle: "US dollar 10x",
+        futures: { ended: open ? null : "early" },
         outcomeLabel: "HI",
-        status: "closed",
-        currentValueMsat: payout,
-        valueKnown: !pending,
+        status: open ? "active" : "closed",
+        currentValueMsat: payout ?? 0,
+        valueKnown: payout !== null,
         isWinner: winner,
         isLoser: loser,
         isPending: pending,

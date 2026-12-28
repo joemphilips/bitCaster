@@ -34,6 +34,15 @@ export function rangeLeverage({ slot }: Pick<NumericFacts, "slot">): number {
   return slot === "n10" ? 10 : slot === "n20" ? 5 : 1;
 }
 
+/** For example "US dollar 10x". Null for a feed that this client does not know. */
+export function futuresTitle(
+  facts: Pick<NumericFacts, "feed" | "unit" | "slot">,
+  t: (key: string) => string,
+): string | null {
+  const asset = futuresAsset(facts);
+  return asset && `${t(`futures.assets.${asset}`)} ${rangeLeverage(facts)}x`;
+}
+
 /** The markets of one asset, the highest leverage first and then the earliest end. */
 export function marketsOfAsset(markets: readonly NumericMarketDetail[], asset: FuturesAsset) {
   return markets
@@ -86,13 +95,13 @@ export interface IndexPoint {
   readonly value: number;
 }
 
-/** The change from the first to the last value in percent. */
-export function indexChange(points: readonly IndexPoint[]): number | null {
-  const first = points[0];
+const DAY_MS = 86_400_000;
+
+/** The change of the last 24 hours in percent. Null when the points do not cover them. */
+export function dayChange(points: readonly IndexPoint[]): number | null {
   const last = points[points.length - 1];
-  return first && last && first.value > 0 && last.time > first.time
-    ? (last.value / first.value - 1) * 100
-    : null;
+  const before = last && points.filter(({ time }) => time <= last.time - DAY_MS).pop();
+  return before && before.value > 0 ? (last.value / before.value - 1) * 100 : null;
 }
 
 /**
@@ -155,16 +164,23 @@ function statusFields({
   };
 }
 
+/** The terms of the market. The mint confirms them before an order. */
+export function termsFields(facts: NumericFacts) {
+  return {
+    facts,
+    loBound: facts.lower,
+    hiBound: facts.upper,
+    stepsPerSat: indexStepsPerSat(facts),
+  };
+}
+
 /** A numeric market from its entry in the list, before a live price or a history arrives. */
 export function numericMarketDetail(
   base: Omit<
     NumericMarketDetail,
     | keyof StatusFields
+    | keyof ReturnType<typeof termsFields>
     | "type"
-    | "facts"
-    | "loBound"
-    | "hiBound"
-    | "stepsPerSat"
     | "indexHistory"
     | "chartRange"
     | "quote"
@@ -174,10 +190,7 @@ export function numericMarketDetail(
   return {
     ...base,
     type: "numeric",
-    facts,
-    loBound: facts.lower,
-    hiBound: facts.upper,
-    stepsPerSat: indexStepsPerSat(facts),
+    ...termsFields(facts),
     indexHistory: { data: [], timeframe: "7d" },
     chartRange: { low: facts.lower, high: facts.upper },
     quote: { hi: null, lo: null },
@@ -202,12 +215,15 @@ export function numericMarketNow(
   const points = [...view.points];
   const latest = points[points.length - 1]?.time ?? 0;
   const index = end ? end.index : tick ? tick.index : now.index;
-  const time = end ? end.time : (tick?.readingTime ?? Date.now());
-  if (index !== null && time > latest) points.push({ time, value: index });
+  const time = end ? end.time : tick?.readingTime;
+  if (index !== null && time !== undefined && time > latest) points.push({ time, value: index });
   const chartRange = indexChartRange(market.facts, points);
   return {
     ...now,
     end,
+    resolution: end
+      ? { ...market.resolution, resolutionDate: new Date(end.time).toISOString() }
+      : market.resolution,
     state: open ? "open" : "closed",
     index,
     quote:

@@ -83,7 +83,7 @@ function LikedMarketCard({ market, onClick }: { market: Market; onClick: () => v
   const { t } = useTranslation();
   const formatNullablePrice = (price: number | null) => {
     if (market.latestConfirmedTradesValid !== true) {
-      return <span aria-label={t("market.priceUnavailable")}>—</span>;
+      return <span aria-label={t("trade.priceUnavailable")}>—</span>;
     }
     if (price == null) return <span aria-label={t("trade.noTrades")}>—</span>;
     return formatPricePercentage(price, market.divisibility);

@@ -240,20 +240,22 @@ export function MarketDetail({
                 data-testid="market-closed-banner"
                 className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-200"
               >
-                {market.type === "numeric" && market.end !== null ? (
+                {market.type === "numeric" ? (
                   <>
                     <p className="font-semibold">
-                      {t(market.end.early ? "market.earlyEndTitle" : "market.endTitle")}
+                      {t(market.end?.early ? "market.earlyEndTitle" : "market.endTitle")}
                     </p>
-                    <p>
-                      {t("market.endIndex", {
-                        index: formatIndex(market.end.index, market),
-                        time: new Date(market.end.time).toLocaleString(i18n.language, {
-                          dateStyle: "medium",
-                          timeStyle: "short",
-                        }),
-                      })}
-                    </p>
+                    {market.end && (
+                      <p>
+                        {t("market.endIndex", {
+                          index: formatIndex(market.end.index, market),
+                          time: new Date(market.end.time).toLocaleString(i18n.language, {
+                            dateStyle: "medium",
+                            timeStyle: "short",
+                          }),
+                        })}
+                      </p>
+                    )}
                     {successorAction}
                   </>
                 ) : (

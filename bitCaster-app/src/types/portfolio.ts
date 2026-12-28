@@ -1,4 +1,5 @@
 import type { WalletRecoveryHoldingsRead } from "@bitcaster/client-sdk/walletRecoveryStatus";
+import type { NumericFacts } from "@/lib/numericMarket";
 import type { NostrProfileFetchStatus } from "./settings";
 
 // =============================================================================
@@ -100,6 +101,11 @@ export interface Position {
   outcomeLabel?: string;
   /** Persisted accent for one primitive categorical outcome. */
   outcomeColor?: string;
+  /** Set for a token of a numeric market. It gives the title, the direction, and the badge. */
+  futures?: {
+    facts: Pick<NumericFacts, "feed" | "unit" | "slot">;
+    ended: "early" | "on-time" | null;
+  };
   canClaimPayout?: boolean;
   /** Retained conditional face amount; excluded from action and value amounts. */
   retainedUnverifiedAmountSubunits?: number;
@@ -204,7 +210,11 @@ import type { ActivityItem as RecordedActivityItem } from "@bitcaster/client-sdk
 /** Catalogue display metadata. Never persist this projection as activity facts. */
 export interface ActivityDisplayItem extends RecordedActivityItem {
   onchain?: boolean;
-  activityMarket?: { title: string | null; outcomes: readonly string[] };
+  activityMarket?: {
+    title: string | null;
+    outcomes: readonly string[];
+    numeric?: Pick<NumericFacts, "feed" | "unit" | "slot">;
+  };
 }
 
 // =============================================================================

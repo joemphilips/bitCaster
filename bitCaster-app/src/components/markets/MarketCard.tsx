@@ -141,7 +141,7 @@ function CategoricalOutcomes({
                 <span
                   aria-label={
                     outcome.odds == null
-                      ? t(priceAuthorityUnavailable ? "market.priceUnavailable" : "trade.noTrades")
+                      ? t(priceAuthorityUnavailable ? "trade.priceUnavailable" : "trade.noTrades")
                       : undefined
                   }
                 >
@@ -353,7 +353,7 @@ export function MarketCard({
                   yesNoMarket.currentOdds.yes == null
                     ? t(
                         yesNoMarket.latestConfirmedTradesValid === false
-                          ? "market.priceUnavailable"
+                          ? "trade.priceUnavailable"
                           : "trade.noTrades",
                       )
                     : undefined

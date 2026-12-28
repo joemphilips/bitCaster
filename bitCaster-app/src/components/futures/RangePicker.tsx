@@ -18,7 +18,7 @@ export function RangePicker({
     new Date(iso).toLocaleDateString(i18n.language, { month: "short", day: "numeric" });
   return (
     <div
-      role="radiogroup"
+      role="group"
       aria-label={t("futures.leverage")}
       className="mb-4 grid auto-cols-fr grid-flow-col gap-2"
     >
@@ -29,8 +29,7 @@ export function RangePicker({
           <button
             key={id}
             type="button"
-            role="radio"
-            aria-checked={selected}
+            aria-pressed={selected}
             data-testid={`futures-range-${facts.slot}`}
             onClick={() => onSelect(id)}
             className={`min-w-0 rounded-xl border-2 px-1 py-2.5 text-center transition-colors ${

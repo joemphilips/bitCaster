@@ -121,7 +121,7 @@ describe("LikedMarkets (P5.1)", () => {
     render(<LikedMarkets />);
 
     await screen.findByTestId("liked-market-card-a");
-    expect(screen.getAllByLabelText("market.priceUnavailable")).toHaveLength(2);
+    expect(screen.getAllByLabelText("Price unavailable")).toHaveLength(2);
     expect(screen.queryAllByLabelText("No trades yet")).toHaveLength(0);
   });
 

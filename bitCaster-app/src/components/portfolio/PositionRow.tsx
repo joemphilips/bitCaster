@@ -91,7 +91,11 @@ export function PositionRow({
         ? "portfolio.claimAria"
         : "portfolio.claimBadgeAria";
   const sideLabel = position.side.toUpperCase();
-  const positionLabel = fallbackPositionLabel(position, sideLabel);
+  const { futures } = position;
+  const isLong = position.outcomeId === "HI";
+  const positionLabel = futures
+    ? t(isLong ? "trade.long" : "trade.short")
+    : fallbackPositionLabel(position, sideLabel);
   const hasOutcomeLabel = Boolean(position.outcomeLabel?.trim());
   // The outcome color comes from the market read, so a loading row shows no swatch.
   const categoricalOutcomeLabel = marketLoading ? (
@@ -167,7 +171,20 @@ export function PositionRow({
             <p className={titleClassName}>{title}</p>
           )}
           <div className="flex flex-wrap items-center gap-2 mt-0.5">
-            {isWinner ? (
+            {futures ? (
+              <>
+                {futures.ended && (
+                  <span className="text-xs font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
+                    {t(futures.ended === "early" ? "market.earlyEndTitle" : "market.endTitle")}
+                  </span>
+                )}
+                <span
+                  className={`text-xs font-semibold px-1.5 py-0.5 rounded ${activeSideColors[isLong ? "yes" : "no"]}`}
+                >
+                  {positionLabel}
+                </span>
+              </>
+            ) : isWinner ? (
               <span className="text-xs font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
                 {t("portfolio.won")}
                 <span aria-hidden="true">😋</span>
@@ -198,7 +215,8 @@ export function PositionRow({
                 {positionLabel}
               </span>
             )}
-            {hasOutcomeLabel &&
+            {!futures &&
+              hasOutcomeLabel &&
               (isWinner || isLoser || isPending) &&
               (position.side === "Outcome" ? (
                 categoricalOutcomeLabel

@@ -28,6 +28,10 @@ vi.mock("../markets", () => ({
     }),
   }),
 }));
+vi.mock("../nostr", async (original) => ({
+  ...(await original<object>()),
+  getNdk: () => ({ signer: {} }),
+}));
 vi.mock("@cashu/cashu-ts", async (original) => ({
   ...(await original<object>()),
   Mint: class {
@@ -64,7 +68,7 @@ it("prices whole numeric orders on the selected side and keeps explicit limits",
           faceAmountSubunits: size,
           price: buy ? NUMERIC_D - 1 : 1,
         });
-        expect(mocks.previewNumericOrder).toHaveBeenLastCalledWith(request);
+        expect(mocks.previewNumericOrder.mock.lastCall![0]).toEqual(request);
         expect(ticket?.request).toMatchObject({
           price,
           outcomeId: outcome,

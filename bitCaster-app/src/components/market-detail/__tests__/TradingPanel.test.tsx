@@ -1005,7 +1005,7 @@ describe("TradingPanel", () => {
       fireEvent.click(short);
       expect(onTradeSelect).toHaveBeenCalledExactlyOnceWith({ side: "lo" });
       rerender(panel({ market: { ...numericMarket, quote: { hi: null, lo: null } } }));
-      expect(screen.getAllByLabelText("market.priceUnavailable")).toHaveLength(2);
+      expect(screen.getAllByLabelText("Price unavailable")).toHaveLength(2);
     });
 
     it("has no limit order, no book, and no comment", () => {
@@ -1049,7 +1049,7 @@ describe("TradingPanel", () => {
 
     expect(screen.getAllByLabelText("No trades yet")).toHaveLength(2);
     expect(screen.getAllByText("—")).toHaveLength(2);
-    expect(screen.queryAllByLabelText("market.priceUnavailable")).toHaveLength(0);
+    expect(screen.queryAllByLabelText("Price unavailable")).toHaveLength(0);
     expect(screen.getByTestId("trade-outcome-yes")).toHaveAccessibleName("YES");
   });
 
@@ -1070,7 +1070,7 @@ describe("TradingPanel", () => {
       />,
     );
 
-    expect(screen.getAllByLabelText("market.priceUnavailable")).toHaveLength(2);
+    expect(screen.getAllByLabelText("Price unavailable")).toHaveLength(2);
     expect(screen.queryAllByLabelText("No trades yet")).toHaveLength(0);
     expect(screen.getAllByText("—")).toHaveLength(2);
     expect(screen.getByTestId("trade-outcome-yes")).toHaveAccessibleName("YES");
@@ -1111,7 +1111,7 @@ describe("TradingPanel", () => {
 
     expect(screen.getByText("25.0%")).toBeInTheDocument();
     expect(screen.getByLabelText("No trades yet")).toHaveTextContent("—");
-    expect(screen.queryByLabelText("market.priceUnavailable")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Price unavailable")).not.toBeInTheDocument();
   });
 
   function StatefulAmountTradingPanel({

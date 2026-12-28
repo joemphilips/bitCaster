@@ -1,5 +1,9 @@
 import { Mint as CashuMint, type Proof } from "@cashu/cashu-ts";
-import type { SubmitOrderComment, SubmitOrderResponse } from "@bitcaster/client-sdk/engineClient";
+import {
+  BitcasterEngineClient,
+  type SubmitOrderComment,
+  type SubmitOrderResponse,
+} from "@bitcaster/client-sdk/engineClient";
 import {
   loadCtfRangeMintMetadata,
   type CtfRangeMintMetadataClient,
@@ -102,6 +106,7 @@ import { RECOVERY_INDEX_READ_MINT_REFUSAL_CODES } from "@bitcaster/client-sdk/re
 import { readBrowserRecoveryIndexAfterMintRefusal } from "./browserRecoveryIndex";
 import i18n from "@/i18n";
 import { WalletOperationTooLargeError } from "@bitcaster/client-sdk/walletOperationSize";
+import { getNdk } from "./nostr";
 import { NO_NOSTR_SIGNER_ERROR } from "./nostrSignerError";
 import {
   TradingFeePaymentError,
@@ -169,9 +174,13 @@ export async function previewBrowserNumericOrder(
   side: TradeTicket["request"]["side"],
   faceAmountSubunits: number,
   limitPrice?: number,
+  signal?: AbortSignal,
 ) {
-  const engine = createAuthenticatedBrowserEngineClient();
-  async function quote(limitPrice?: number) {
+  async function quote(limitPrice?: number, signal?: AbortSignal) {
+    // A visitor without an account can see a price.
+    const engine = getNdk().signer
+      ? createAuthenticatedBrowserEngineClient()
+      : new BitcasterEngineClient({ baseUrl: window.location.origin });
     const previewRequest = {
       marketId: outcomeSetMarketId(market.id, outcome),
       tokenSide: "Outcome" as const,
@@ -179,13 +188,13 @@ export async function previewBrowserNumericOrder(
       faceAmountSubunits,
       price: limitPrice ?? discoveryLimitPrice(side, market.divisibility),
     };
-    const previewResponse = await engine.previewNumericOrder(previewRequest);
+    const previewResponse = await engine.previewNumericOrder(previewRequest, signal);
     const ticket = previewResponse.fullFillAvailable
       ? buildNumericTradeTicket({ previewRequest, previewResponse, limitPrice })
       : null;
     return { preview: previewResponse, ticket };
   }
-  const review = await quote(limitPrice);
+  const review = await quote(limitPrice, signal);
   const limit = review.ticket?.request.price;
   async function place(
     input: Omit<BrowserCtfRangeOrderSubmission, "market" | "ticket" | "orderComment">,

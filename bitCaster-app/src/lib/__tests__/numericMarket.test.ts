@@ -6,7 +6,7 @@ import {
   futuresAsset,
   futuresPath,
   indexAtPosition,
-  indexChange,
+  dayChange,
   indexChartHistory,
   indexChartRange,
   indexStepsPerSat,
@@ -108,15 +108,17 @@ describe("the values of the index", () => {
     expect(positionLeverage(market, 0)).toBeNull();
   });
 
-  it("calculates a change only between two different times", () => {
-    expect(
-      indexChange([
-        { time: 1, value: 1_000 },
-        { time: 2, value: 1_100 },
-      ]),
-    ).toBeCloseTo(10);
-    expect(indexChange([{ time: 1, value: 1_000 }])).toBeNull();
-    expect(indexChange([])).toBeNull();
+  it("calculates the change of a day only from points that cover the day", () => {
+    const day = 86_400_000;
+    const points = [
+      { time: 0, value: 500 },
+      { time: 10, value: 1_000 },
+      { time: 20, value: 2_000 },
+      { time: 15 + day, value: 1_100 },
+    ];
+    expect(dayChange(points)).toBeCloseTo(10);
+    expect(dayChange(points.slice(2))).toBeNull();
+    expect(dayChange([])).toBeNull();
   });
 
   it("keeps the bounds of a narrow range as the edges and gives each point its place", () => {

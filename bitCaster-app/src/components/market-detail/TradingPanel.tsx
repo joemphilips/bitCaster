@@ -346,7 +346,7 @@ function YesNoOutcomes({
             market.divisibility,
             market,
             t("trade.noTrades"),
-            t("market.priceUnavailable"),
+            t("trade.priceUnavailable"),
           )}
         </div>
         {isSell && (
@@ -381,7 +381,7 @@ function YesNoOutcomes({
             market.divisibility,
             market,
             t("trade.noTrades"),
-            t("market.priceUnavailable"),
+            t("trade.priceUnavailable"),
           )}
         </div>
         {isSell && (
@@ -451,6 +451,7 @@ function NumericOutcomes({
             type="button"
             data-testid={`trade-outcome-${side}`}
             disabled={disabled || (availability !== null && availability.status !== "available")}
+            aria-pressed={tradeSelection?.side === side}
             onClick={() => onTradeSelect?.({ side })}
             className={`rounded-xl border-2 p-4 transition-all ${
               tradeSelection?.side === side
@@ -466,7 +467,7 @@ function NumericOutcomes({
             </span>
             <span className="block text-2xl font-bold text-slate-900 dark:text-white">
               {price === null ? (
-                <span aria-label={t("market.priceUnavailable")}>—</span>
+                <span aria-label={t("trade.priceUnavailable")}>—</span>
               ) : (
                 <>
                   {Math.round(price / 1_000).toLocaleString()}
@@ -556,7 +557,7 @@ function CategoricalOutcomes({
                   market.divisibility,
                   market,
                   t("trade.noTrades"),
-                  t("market.priceUnavailable"),
+                  t("trade.priceUnavailable"),
                 )}
               </span>
             </div>
@@ -966,6 +967,12 @@ function FokOrderPreviewSection({
       data-worst-price-numerator={response.worstPrice ?? undefined}
       className="rounded-xl bg-slate-50 p-4 space-y-2 mb-4 dark:bg-slate-900"
     >
+      {fullPayoutIndex !== null && response.worstPrice !== null && (
+        <div className="flex justify-between text-sm">
+          <span className="text-slate-500 dark:text-slate-400">{t("trade.pricePerShare")}</span>
+          <span data-testid="trade-share-price">{formatMsatSubunits(response.worstPrice)}</span>
+        </div>
+      )}
       {fullPayoutIndex === null && (
         <div className="flex justify-between text-sm">
           <span className="text-slate-500 dark:text-slate-400">{t("trade.newProbability")}</span>
@@ -1466,6 +1473,7 @@ export function TradingPanel({
             </span>
             <button
               onClick={onTradeClear}
+              aria-label={t("common.cancel")}
               disabled={tradingDisabled}
               className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300"
             >
@@ -1509,6 +1517,7 @@ export function TradingPanel({
           <div className="relative mb-3">
             <input
               data-testid="trade-amount-input"
+              aria-label={t("trade.shares")}
               type="number"
               disabled={tradingDisabled}
               value={tradeAmountText}

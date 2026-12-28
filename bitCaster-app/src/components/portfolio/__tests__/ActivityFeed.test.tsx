@@ -404,4 +404,25 @@ describe("historical activity presentation", () => {
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
     expect(screen.queryByTestId("activity-execution-price")).not.toBeInTheDocument();
   });
+
+  it.each([
+    ["HI", "en", "Long", "US dollar 5x"],
+    ["LO", "ja", "ショート", "米ドル 5x"],
+  ])("names the direction and the range of a numeric trade (%s, %s)", async (...facts) => {
+    const [outcomeId, language, direction, title] = facts;
+    await i18n.changeLanguage(language);
+    const item = trade({
+      marketId: `${"ab".repeat(32)}-${outcomeId}`,
+      activityMarket: {
+        title: "usd1-n20-000001",
+        outcomes: ["HI", "LO"],
+        numeric: { feed: "usd1", unit: "msats/USD", slot: "n20" },
+      },
+    });
+    item.tradeDetails = { ...item.tradeDetails!, outcomeId, tokenSide: "Outcome" };
+    render(<ActivityFeed activity={[item]} />);
+    expect(screen.getByRole("link", { name: title })).toBeVisible();
+    expect(screen.getByText(new RegExp(`^${direction} · `))).toBeVisible();
+    expect(screen.queryByText(/usd1|HI|LO/)).not.toBeInTheDocument();
+  });
 });

@@ -68,4 +68,50 @@ describe("PositionsList resolution state", () => {
       expect(within(row).getAllByRole("button")).toEqual([title]);
     },
   );
+
+  it.each([
+    ["en", "HI", null, "Long", null],
+    ["ja", "LO", null, "ショート", null],
+    ["en", "LO", "early", "Short", "Early end"],
+    ["ja", "HI", "on-time", "ロング", "終了"],
+  ] as const)(
+    "names the direction and the end of a numeric position in %s (%s, %s)",
+    (language, outcomeId, ended, direction, end) => {
+      const isWinner = ended !== null;
+      const position: Position = {
+        ...pastDeadline,
+        marketTitle: "US dollar 10x",
+        outcomeId,
+        outcomeLabel: outcomeId,
+        futures: { facts: { feed: "usd1", unit: "msats/USD", slot: "n10" }, ended },
+        currentValueMsat: 2_500_000,
+        valueKnown: true,
+        status: isWinner ? "closed" : "active",
+        isWinner,
+        isPending: false,
+      };
+      render(
+        <I18nextProvider i18n={i18n.cloneInstance({ lng: language })}>
+          <PositionsList
+            positions={[position]}
+            positionsTab={isWinner ? "closed" : "active"}
+            recoveryStatus={COMPLETED}
+            read={{ kind: "ok", tag: TAG, afterPassSeq: 1, value: [position] }}
+            onViewPosition={() => {}}
+            onClaimPayout={() => {}}
+            onDiscardLostPosition={() => {}}
+          />
+        </I18nextProvider>,
+      );
+      const row = screen
+        .getByRole("button", { name: "US dollar 10x" })
+        .closest<HTMLElement>("[aria-busy]")!;
+      expect(within(row).getByText(direction)).toBeInTheDocument();
+      if (end) expect(within(row).getByText(end)).toBeInTheDocument();
+      // A number is the result: no win, no loss, and no registered name.
+      expect(row.textContent).not.toMatch(/won|lost|当たり|ハズレ|HI|LO|Early end.*Ended/);
+      expect(within(row).getAllByRole("button")).toHaveLength(isWinner ? 2 : 1);
+      expect(row).toHaveTextContent("2,500");
+    },
+  );
 });

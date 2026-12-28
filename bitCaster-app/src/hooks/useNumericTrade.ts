@@ -120,14 +120,11 @@ export function useNumericTrade({
 
   // The accepted limit covers a small move of the price. A larger move needs a new quote.
   const price = outcome && tickPrice(live?.tick, outcome, side);
-  const [quotedPrice, setQuotedPrice] = useState(price);
-  if (
-    price !== quotedPrice &&
-    (price === null ||
-      quotedPrice === null ||
-      Math.abs(price - quotedPrice) >= NUMERIC_PRICE_TOLERANCE_SUBUNITS)
-  )
-    setQuotedPrice(price);
+  const [quoted, setQuoted] = useState<{
+    round: number;
+    response: Quote | null;
+    price: typeof price;
+  }>({ round: 0, response: null, price: null });
 
   const request =
     preview !== null && outcome !== null && shares > 0 && !submitting
@@ -137,18 +134,29 @@ export function useNumericTrade({
     request,
     requestKey: request && JSON.stringify(request),
     cooldownConditionId: conditionId,
-    invalidationKey: JSON.stringify([quotedPrice, recovery.invalidationKey]),
+    invalidationKey: JSON.stringify([quoted.round, recovery.invalidationKey]),
     debounceMs: 200,
     snapshotRequest: useCallback((value) => ({ ...value }), []),
     preview: useCallback(
-      ({ outcome, side, face }) => {
+      ({ outcome, side, face }, signal) => {
         if (preview === null) throw new Error("The numeric market is not ready.");
-        return preview(outcome, side, face);
+        return preview(outcome, side, face, undefined, signal);
       },
       [preview],
     ),
     mapError: mapFokPreviewError,
   });
+  if (quote.response !== null) {
+    if (quote.response !== quoted.response)
+      setQuoted({ ...quoted, response: quote.response, price });
+    else if (
+      price !== quoted.price &&
+      (price === null ||
+        quoted.price === null ||
+        Math.abs(price - quoted.price) > NUMERIC_PRICE_TOLERANCE_SUBUNITS)
+    )
+      setQuoted({ ...quoted, round: quoted.round + 1 });
+  }
   const ticket = quote.response?.ticket ?? null;
 
   const scopeId = activeBrowserWalletScopeId();
@@ -161,7 +169,7 @@ export function useNumericTrade({
   >(null);
   const costKey =
     ticket !== null && account.walletReady
-      ? JSON.stringify([ticket, scopeId, mintUrl, recovery.invalidationKey, attempt])
+      ? JSON.stringify([ticket, scopeId, mintUrl, recovery.invalidationKey, inventoryWake, attempt])
       : null;
   useEffect(() => {
     if (costKey === null || ticket === null || !market) return;
@@ -178,9 +186,12 @@ export function useNumericTrade({
     return () => {
       cancelled = true;
     };
-  }, [costKey, inventoryWake, market, mintUrl, ticket]);
+  }, [costKey, market, mintUrl, ticket]);
 
-  const score = useParticipationScoreBalance(outcome !== null && shares > 0, attempt);
+  const score = useParticipationScoreBalance(
+    account.walletReady && outcome !== null && shares > 0,
+    attempt,
+  );
   const currentCost = cost !== null && cost.key === costKey ? cost : null;
   const costView = tradeCostView({
     ticket,
@@ -250,7 +261,8 @@ export function useNumericTrade({
         divisibility: NUMERIC_MARKET_DIVISIBILITY,
         requestedAmountSubunits: ticket.request.amountSubunits,
       });
-      setShares(0);
+      // The user can write the next order during the submission.
+      setShares((current) => (current === shares ? 0 : current));
       // The settled status replaces this notice after the mint commit or a settlement failure.
       setNotice(
         settledOrderNotice(order.status, t) ?? {

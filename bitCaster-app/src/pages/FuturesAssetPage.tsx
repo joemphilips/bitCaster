@@ -16,7 +16,9 @@ import {
   futuresPath,
   marketsOfAsset,
   numericMarketNow,
+  futuresTitle,
   rangeLeverage,
+  termsFields,
   type FuturesAsset,
 } from "@/lib/numericMarket";
 import { useFuturesStore } from "@/stores/futures";
@@ -43,21 +45,25 @@ function FuturesMarket({
   const name = t(`futures.assets.${asset}`);
   const verified = useNumericMarket(market.id, DEFAULT_MINT_URL);
   const { live } = verified;
+  const terms = verified.market?.numeric;
   const history = useIndexHistory(asset, market.id, timeframe, live?.tick);
   const trade = useNumericTrade({
     conditionId: market.id,
-    title: `${name} ${rangeLeverage(market.facts)}x`,
+    title: futuresTitle(market.facts, t) ?? name,
     verified,
     mintUrl: DEFAULT_MINT_URL,
   });
   const now = useMemo(
     () => ({
-      ...numericMarketNow(market, { live, points: history.points, timeframe, side: trade.side }),
+      ...numericMarketNow(
+        { ...market, ...(terms && termsFields(terms)) },
+        { live, points: history.points, timeframe, side: trade.side },
+      ),
       title: name,
       resolution: { ...market.resolution, criteria: t(`futures.criteria.${asset}`) },
       priceHistoryStatus: history.status,
     }),
-    [asset, history, live, market, name, t, timeframe, trade.side],
+    [asset, history, live, market, name, t, terms, timeframe, trade.side],
   );
   const onShare = useShareMarket({ title: name });
 
@@ -144,7 +150,10 @@ export function FuturesAssetPage() {
   if (requested === null && open?.length)
     return <Navigate replace to={futuresPath(asset, open[0]!.id)} />;
   const market = listed ?? (shown?.id === requested ? shown?.market : undefined);
-  if (market && futuresAsset(market.facts) === asset)
+  const itsAsset = market && futuresAsset(market.facts);
+  if (market && itsAsset && itsAsset !== asset)
+    return <Navigate replace to={futuresPath(itsAsset, market.id)} />;
+  if (market && itsAsset)
     return (
       <FuturesMarket
         key={market.id}
@@ -155,7 +164,7 @@ export function FuturesAssetPage() {
         onTimeframeChange={setTimeframe}
       />
     );
-  return market === null ? (
+  return market !== undefined ? (
     <p role="status" className="p-12 text-center text-slate-500 dark:text-slate-400">
       {t("futures.notFound")}
     </p>

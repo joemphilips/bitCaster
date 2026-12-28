@@ -512,6 +512,7 @@
     "noTrades": "まだ取引がありません",
     "priceUnavailable": "価格を利用できません",
     "loadMoreTrades": "さらに取引を表示",
+    "pricePerShare": "1枚の価格",
     "newProbability": "取引後の確率",
     "payoutIfYouWin": "的中時の受取額",
     "fees": "手数料",

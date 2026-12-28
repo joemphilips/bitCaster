@@ -11,6 +11,7 @@ import {
 type Market = NonNullable<Awaited<ReturnType<typeof fetchNumericMarket>>>;
 /** A price that is older than this is not shown. The engine sends one each second. */
 const TICK_LIFE_MS = 10_000;
+const NO_PRICE = { index: null, hiBuy: null, hiSell: null, loBuy: null, loSell: null };
 
 export function useNumericMarket(conditionId: string, mintUrl: string) {
   const [market, setMarket] = useState<(Market & { mintUrl: string }) | null>();
@@ -38,7 +39,11 @@ export function useNumericMarket(conditionId: string, mintUrl: string) {
           if ("numericStatus" in message) return;
           clearTimeout(expiry);
           expiry = setTimeout(
-            () => setLive((previous) => previous && { ...previous, tick: undefined }),
+            () =>
+              setLive(
+                (previous) =>
+                  previous?.tick && { ...previous, tick: { ...previous.tick, ...NO_PRICE } },
+              ),
             TICK_LIFE_MS,
           );
         };

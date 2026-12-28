@@ -2,16 +2,15 @@ import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { useIndexHistory } from "@/hooks/useIndexHistory";
 import {
+  dayChange,
   formatIndexValue,
   futuresPath,
-  indexChange,
   rangeLeverage,
   type FuturesAsset,
   type IndexPoint,
 } from "@/lib/numericMarket";
 import type { NumericMarketDetail } from "@/types/market-detail";
 
-const DAY_MS = 86_400_000;
 const MARKS: Record<FuturesAsset, { mark: string; tone: string }> = {
   usd: { mark: "$", tone: "bg-emerald-600" },
   eth: { mark: "Ξ", tone: "bg-indigo-600" },
@@ -61,8 +60,7 @@ export function AssetCard({
   const { t } = useTranslation();
   const market = markets[0]!;
   const { points } = useIndexHistory(asset, market.id, "7d");
-  const last = points[points.length - 1];
-  const change = indexChange(points.filter(({ time }) => time >= (last?.time ?? 0) - DAY_MS));
+  const change = dayChange(points);
   const { mark, tone } = MARKS[asset];
   return (
     <Link
