@@ -827,14 +827,14 @@ namespace BitCaster.MatchingEngine.Contracts
         public int Price { get; }
 
         /// <summary>
-        /// Required nonnegative aggregate quote-payment maximum in msat for Buy FOK. Use the accepted preview payment. Absent or null for Sell. This bound does not include mint fees or replace the per-fill price.
+        /// Required nonnegative aggregate quote-payment maximum in msat for Buy FOK. Use the accepted preview payment. In a numeric market, use the number of shares times `price`, because the order gets another price reading than the preview. Absent or null for Sell. This bound does not include mint fees or replace the per-fill price.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("maxQuotePaymentSubunits")]
         public long? MaxQuotePaymentSubunits { get; }
 
         /// <summary>
-        /// Required nonnegative aggregate quote-payment minimum in msat for Sell FOK. Use the accepted preview payment. Absent or null for Buy. This bound does not include mint fees or replace the per-fill price.
+        /// Required nonnegative aggregate quote-payment minimum in msat for Sell FOK. Use the accepted preview payment. In a numeric market, use the number of shares times `price`, because the order gets another price reading than the preview. Absent or null for Buy. This bound does not include mint fees or replace the per-fill price.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("minQuotePaymentSubunits")]
@@ -1624,7 +1624,7 @@ namespace BitCaster.MatchingEngine.Contracts
         public long? ReadingTime { get; }
 
         /// <summary>
-        /// The largest face amount of this token and side that the risk limits of the market permit at this reading and state, a whole number of shares. 0 when no size is permitted. Null when the server did not calculate it. With a price it is not null and not below the requested amount.
+        /// The largest face amount of this token and side that the risk limits of the market permit at this reading and state, a whole number of shares. 0 when no size is permitted. Near a bound of the market, this answer can be too small. Null when the server did not calculate it. With a price it is not null and not below the requested amount.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("maxFaceAmountSubunits")]
@@ -3371,7 +3371,7 @@ namespace BitCaster.MatchingEngine.Contracts
         public System.Collections.Generic.List<CreateMarketOutcome> Outcomes { get; }
 
         /// <summary>
-        /// Market outcome type. A `numeric` market pays by the place of a number between two bounds. Its outcomes are exactly `HI` and `LO`, in this order and without a color, and the mint condition gives the bounds. Only the operator of the exchange can register a numeric market. Numeric trading is currently disabled.
+        /// Market outcome type. A `numeric` market pays by the place of a number between two bounds. Its outcomes are exactly `HI` and `LO`, in this order and without a color, and the mint condition gives the bounds. Only the operator of the exchange can register a numeric market.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("outcomeType")]
@@ -4045,7 +4045,7 @@ namespace BitCaster.MatchingEngine.Contracts
         public System.DateTimeOffset Timestamp { get; }
 
         /// <summary>
-        /// Market price numerator `k`. Valid range is `1 &lt;= k &lt;= D - 1`, where `D` is the market's immutable `divisibility`. Current yes/no and categorical markets use D=1000 (0.1% price precision). Numeric trading is currently disabled.
+        /// Market price numerator `k`. Valid range is `1 &lt;= k &lt;= D - 1`, where `D` is the market's immutable `divisibility`. Current yes/no and categorical markets use D=1000 (0.1% price precision). Numeric markets use D=1000000.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("price")]
