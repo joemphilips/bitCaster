@@ -1,3 +1,4 @@
+import type { CtfNumericResult } from "@bitcaster/client-sdk/ctfNumericPayout";
 import type { BrowserWalletCounterDexieStore } from "../stores/browser-wallet-counter-db";
 import type { MintKeys } from "@cashu/cashu-ts";
 import {
@@ -77,6 +78,7 @@ export interface BrowserCanonicalCtfPositionClaimContext {
 export interface BrowserCanonicalCtfPositionClaimPreparation {
   readonly regularKeyset: MintKeys;
   readonly oracleWitness: string;
+  readonly numericResult?: CtfNumericResult;
   readonly oracleResolutionContext?: ConditionOracleResolutionContext;
   readonly oracleEvidence?: ConditionOracleEvidenceSummary;
 }
@@ -345,6 +347,7 @@ async function claimWhileLocked(
               conditionId: input.position.conditionId,
               outcomeCollection: input.position.outcomeCollection,
               oracleWitness: preparation.oracleWitness,
+              numericResult: preparation.numericResult,
               oracleResolutionContext: preparation.oracleResolutionContext,
               leg,
               regularKeyset: preparation.regularKeyset,

@@ -1,3 +1,8 @@
+import {
+  isNumericRegistration,
+  NUMERIC_OUTCOMES,
+  isNumericMarketRoute,
+} from "@bitcaster/client-sdk/ctfNumericCondition";
 import { collectCtfListing, CTF_LISTING_PAGE_SIZE } from "@bitcaster/client-sdk/ctfListing";
 import type { CurrentOdds, LatestConfirmedTrade, Market, FilterState } from "@/types/market";
 import type { Comment, MarketDetail, OrderBook, Order, PriceHistory } from "@/types/market-detail";
@@ -27,6 +32,7 @@ import {
   type SubmitOrderComment,
 } from "@bitcaster/client-sdk/engineClient";
 import {
+  NUMERIC_MARKET_DIVISIBILITY,
   marketUnitLabel,
   normalizeMarketBaseAsset,
   normalizeMarketDivisibility,
@@ -756,6 +762,27 @@ export async function fetchMarketRegistrationForRecovery(
   }).getMarketRegistration(conditionId);
 }
 
+export async function fetchNumericMarket(conditionId: string) {
+  const registration = await fetchMarketRegistrationForRecovery(conditionId);
+  if (!isNumericRegistration(registration) || !registration) return null;
+  if (
+    registration.conditionId !== conditionId ||
+    registration.baseAsset !== "sat" ||
+    registration.divisibility !== NUMERIC_MARKET_DIVISIBILITY ||
+    registration.outcomes.length !== NUMERIC_OUTCOMES.length ||
+    !NUMERIC_OUTCOMES.every((name) => registration.outcomes.includes(name))
+  )
+    throw new MarketDetailUnavailableError();
+  return {
+    id: conditionId,
+    type: "numeric",
+    numeric: registration.numeric!,
+    baseAsset: registration.baseAsset,
+    divisibility: registration.divisibility,
+    outcomes: NUMERIC_OUTCOMES.map((label) => ({ id: label, label, odds: null })),
+  } as const;
+}
+
 export class MarketDetailUnavailableError extends Error {
   constructor() {
     super("Market details are temporarily unavailable.");
@@ -965,6 +992,8 @@ export async function fetchOrderBook(
   signal?: AbortSignal,
   options: { retryRefreshing?: boolean } = {},
 ): Promise<OrderBook> {
+  if (await isNumericMarketRoute(marketId, fetchMarketRegistrationForRecovery))
+    throw new MarketDetailUnavailableError();
   const snapshot = await new BitcasterEngineClient({
     baseUrl: window.location.origin,
   }).getOrderBook(marketId, signal, { retryRefreshing: options.retryRefreshing ?? true });

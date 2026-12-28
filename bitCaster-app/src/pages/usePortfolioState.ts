@@ -1184,7 +1184,7 @@ export function usePortfolioState(): PortfolioState & {
             : [],
         );
         const catalogue = catalogueRead
-          ? await loadMarketCatalogue([...catalogueConditionIds])
+          ? await loadMarketCatalogue([...catalogueConditionIds], { includeNumeric: true })
           : new Map<string, MarketCatalogueEntry>();
         if (activeBrowserWalletScopeId() !== scopeId) return undefined;
         const positions = entries.map((entry): Position => {
@@ -1192,7 +1192,20 @@ export function usePortfolioState(): PortfolioState & {
           const divisibility = parseMarketDivisibility(market?.divisibility);
           // Closure alone does not prove a loss. Only mint classification or an
           // attested outcome can classify this display row.
-          const classification = classifyHeldPosition(entry, market);
+          const numeric = market?.numeric;
+          const value = market?.numericStatus?.resultValue;
+          const classification = classifyHeldPosition(
+            entry,
+            numeric
+              ? {
+                  state: market.state,
+                  finalOutcome:
+                    value == null
+                      ? null
+                      : { attestedValue: value, loBound: numeric.lower, hiBound: numeric.upper },
+                }
+              : market,
+          );
           const historyOnly = classification.result === "history";
           const isClosed = classification.closed;
           const isWinner = classification.result === "winner";
@@ -1219,7 +1232,7 @@ export function usePortfolioState(): PortfolioState & {
             retainedUnverifiedAmountSubunits: entry.retainedUnverifiedAmount,
             claimRecoveryPending: entry.claimRecoveryPending,
             removalPending: entry.removalPending,
-            canDiscard: !historyOnly && isLoser,
+            canDiscard: !numeric && !historyOnly && isLoser,
             monitoringAssetIdentity: localMonitoringAssetIdentity(entry, market) ?? undefined,
             baseAsset: entry.baseAsset,
             divisibility: divisibility ?? undefined,

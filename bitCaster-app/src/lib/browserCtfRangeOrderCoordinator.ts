@@ -484,7 +484,7 @@ type BrowserCtfRangeRecordRecoveryOutcome =
   | "awaiting-order-confirmation"
   | "awaiting-settlement-result";
 
-export const BROWSER_CTF_RANGE_ORDER_ERROR_CODES = [
+const LOCAL_MESSAGES = [
   "invalid-order-type",
   "insufficient-funds",
   "score-top-up-required",
@@ -496,6 +496,8 @@ export const BROWSER_CTF_RANGE_ORDER_ERROR_CODES = [
   "capability-creation-failed",
   "capability-validation-failed",
   "order-attempt-ended",
+] as const;
+const ENGINE_REFUSAL_MESSAGES = [
   "settlement-capability-invalid-request",
   "settlement-capability-invalid-artifact",
   "settlement-capability-policy-rejected",
@@ -516,6 +518,11 @@ export const BROWSER_CTF_RANGE_ORDER_ERROR_CODES = [
   "order-capability-not-current",
   "order-processing-conflict",
   "order-market-closed",
+] as const;
+
+export const BROWSER_CTF_RANGE_ORDER_ERROR_CODES = [
+  ...LOCAL_MESSAGES,
+  ...ENGINE_REFUSAL_MESSAGES,
   "order-submission-rejected",
   "order-submission-uncertain",
   "recovery-pending",
@@ -523,44 +530,6 @@ export const BROWSER_CTF_RANGE_ORDER_ERROR_CODES = [
 ] as const;
 
 export type BrowserCtfRangeOrderErrorCode = (typeof BROWSER_CTF_RANGE_ORDER_ERROR_CODES)[number];
-
-const SETTLEMENT_CAPABILITY_ERROR_CODES = new Set<string>([
-  "settlement-capability-invalid-request",
-  "settlement-capability-invalid-artifact",
-  "settlement-capability-policy-rejected",
-  "settlement-capability-score-required",
-  "settlement-capability-not-found",
-  "settlement-capability-conflict",
-  "settlement-capability-market-unavailable",
-  "settlement-capability-request-too-large",
-  "settlement-capability-admission-limited",
-  "settlement-capability-capacity-exhausted",
-  "settlement-capability-admission-unavailable",
-]);
-
-const DEFINITIVE_ORDER_SUBMISSION_ERROR_CODES = new Set<string>([
-  "order-invalid-request",
-  "order-invalid-comment",
-  "order-invalid-note",
-  "order-market-not-found",
-  "order-capability-not-found",
-  "order-capability-route-mismatch",
-  "order-capability-not-current",
-  "order-processing-conflict",
-  "order-market-closed",
-]);
-
-function isSettlementCapabilityErrorCode(
-  value: string,
-): value is Extract<BrowserCtfRangeOrderErrorCode, `settlement-capability-${string}`> {
-  return SETTLEMENT_CAPABILITY_ERROR_CODES.has(value);
-}
-
-function isDefinitiveOrderSubmissionErrorCode(
-  value: string,
-): value is Extract<BrowserCtfRangeOrderErrorCode, `order-${string}`> {
-  return DEFINITIVE_ORDER_SUBMISSION_ERROR_CODES.has(value);
-}
 
 interface AppliedSourceCommitInput {
   readonly scope: DurableCustodyScope;
@@ -1549,11 +1518,12 @@ export class BrowserCtfRangeOrderCoordinator {
             );
             this.#injectSourcePreparationFault?.("counter-written");
           }
-          await insertCtfRangePreparationInTransaction(
+          const parent = await insertCtfRangePreparationInTransaction(
             tx,
             await this.#journalIdentity(scope, preparation, consentedFeeFacts),
             this.#database,
           );
+          if (parent.lifecycleState !== "prepared") throw rangeError("recovery-pending");
           await appendCtfRangePreparationConsolidationInTransaction(
             tx,
             {
@@ -3124,6 +3094,7 @@ export class BrowserCtfRangeOrderCoordinator {
           signal: control.signal,
           quoteRefreshRetry: {
             authorizationExpiresAtUnixSeconds: preparation.expiry,
+            divisibility: preparation.divisibility,
             onWaiting: control.onQuotesRefreshing,
           },
         },
@@ -3717,8 +3688,8 @@ export class BrowserCtfRangeOrderCoordinator {
       status.amountSubunits !== request.amountSubunits ||
       status.side !== request.side ||
       status.price !== request.price ||
-      status.maxQuotePaymentSubunits !== request.maxQuotePaymentSubunits ||
-      status.minQuotePaymentSubunits !== request.minQuotePaymentSubunits ||
+      (status.maxQuotePaymentSubunits ?? null) !== request.maxQuotePaymentSubunits ||
+      (status.minQuotePaymentSubunits ?? null) !== request.minQuotePaymentSubunits ||
       status.tokenSide !== request.tokenSide ||
       status.baseAsset !== request.baseAsset ||
       status.divisibility !== request.divisibility
@@ -4421,11 +4392,7 @@ function immediateFokRemainingAmount(
 
 /** The user-visible code of a definitive refusal of the one-step order request. */
 function rejectedOrderErrorCode(code: string | null): BrowserCtfRangeOrderErrorCode {
-  if (code === null) return "order-submission-rejected";
-  if (isSettlementCapabilityErrorCode(code) || isDefinitiveOrderSubmissionErrorCode(code)) {
-    return code;
-  }
-  return "order-submission-rejected";
+  return ENGINE_REFUSAL_MESSAGES.find((known) => known === code) ?? "order-submission-rejected";
 }
 
 function rangeError(

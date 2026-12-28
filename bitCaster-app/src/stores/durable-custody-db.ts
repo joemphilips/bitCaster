@@ -589,10 +589,13 @@ export class BrowserDurableCustodyAdapter implements DurableCustodyPageStore {
     await this.#database.custodyReservations.bulkDelete(
       expectedProofIds.map((proofId) => [input.scopeId, proofId]),
     );
+    const keysets = new Map(refunds.map((row) => [row.proof.proofId, row.conditionalKeyset]));
     await this.#persistProofRowsWithBackupAuthority(
       refunds,
       input.observedAtMs,
       () => input.operationId,
+      undefined,
+      (proofId) => keysets.get(proofId),
     );
     if (input.injectFault === "before-commit") {
       throw new Error("injected browser refund custody fault before commit");

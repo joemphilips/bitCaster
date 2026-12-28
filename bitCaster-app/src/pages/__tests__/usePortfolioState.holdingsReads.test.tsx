@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => {
   return {
     readFunds: vi.fn(),
     readPositions: vi.fn(),
+    catalogue: vi.fn(),
     activation: () => activation,
     activate(scopeId: string | null) {
       activation = Object.freeze({ scopeId, epoch: activation.epoch + 1 });
@@ -91,7 +92,7 @@ vi.mock("@/lib/marketHub", () => ({
   }),
 }));
 vi.mock("@/lib/marketCatalogueBatches", () => ({
-  loadMarketCatalogue: async () => new Map(),
+  loadMarketCatalogue: mocks.catalogue,
 }));
 
 import { usePortfolioState } from "../usePortfolioState";
@@ -113,6 +114,7 @@ beforeEach(() => {
   mocks.activate(SCOPE_ID);
   mocks.readFunds.mockResolvedValue([]);
   mocks.readPositions.mockResolvedValue([]);
+  mocks.catalogue.mockResolvedValue(new Map());
 });
 
 afterEach(() => {
@@ -120,6 +122,61 @@ afterEach(() => {
 });
 
 describe("usePortfolioState holdings reads", () => {
+  it.each([
+    { resultValue: 1, payout: 250_000, winner: true, loser: false, pending: false },
+    { resultValue: 0, payout: 0, winner: false, loser: true, pending: false },
+    { resultValue: null, payout: 0, winner: false, loser: false, pending: true },
+  ])(
+    "shows a numeric HI holding at result $resultValue",
+    async ({ resultValue, payout, winner, loser, pending }) => {
+      const conditionId = "ab".repeat(32);
+      mocks.readPositions.mockResolvedValue([
+        {
+          normalizedMint: MINT_URL,
+          conditionId,
+          unit: "msat",
+          assetKind: "conditional",
+          outcomeCollection: "HI",
+          baseAsset: "sat",
+          amount: 1_000_000,
+          receivedAtMs: 1,
+          selectability: "selectable",
+          claimRecoveryPending: false,
+        },
+      ]);
+      mocks.catalogue.mockResolvedValue(
+        new Map([
+          [
+            conditionId,
+            {
+              conditionId,
+              state: "closed",
+              outcomes: ["HI", "LO"],
+              divisibility: 1_000_000,
+              numeric: { lower: 0, upper: 4 },
+              numericStatus: { resultValue },
+            },
+          ],
+        ]),
+      );
+      const view = renderHook(() => usePortfolioState());
+      await waitFor(() => expect(view.result.current.positions).toHaveLength(1));
+      expect(mocks.catalogue).toHaveBeenCalledWith([conditionId], { includeNumeric: true });
+      expect(view.result.current.positions[0]).toMatchObject({
+        outcomeLabel: "HI",
+        status: "closed",
+        currentValueMsat: payout,
+        valueKnown: !pending,
+        isWinner: winner,
+        isLoser: loser,
+        isPending: pending,
+        canClaimPayout: winner,
+        canDiscard: false,
+      });
+      view.unmount();
+    },
+  );
+
   it("is unhydrated, not empty, before the first read completes", () => {
     mocks.readFunds.mockReturnValue(new Promise(() => {}));
     mocks.readPositions.mockReturnValue(new Promise(() => {}));

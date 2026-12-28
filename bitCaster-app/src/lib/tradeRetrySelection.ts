@@ -49,8 +49,8 @@ function selectionCandidates(market: SdkMarketForTrading): TradeSelection[] {
         { side: "yes" as const, outcomeId: outcome.id },
         { side: "no" as const, outcomeId: outcome.id },
       ]);
-    // The trade form offers no FOK order for these market types.
     case "numeric":
+      return [{ side: "hi" }, { side: "lo" }];
     case "twodimensional":
       return [];
     default:

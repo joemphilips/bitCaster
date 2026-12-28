@@ -1,4 +1,9 @@
 // @vitest-environment node
+import {
+  numericConditionRecord,
+  NUMERIC_CONDITION_ID,
+} from "../../../../bitcaster-client-sdk/test/support/numericMarketFixture";
+import vectors from "../../../../test-vectors/numeric-oracle-v1.json";
 import { describe, expect, it, vi } from "vitest";
 import type { RedeemWallet } from "@bitcaster/client-sdk/ctfRedeem";
 import { deriveDurableCustodyScopeId } from "@bitcaster/client-sdk/durableCustody";
@@ -87,4 +92,27 @@ describe("Browser mint record of a condition", () => {
       }),
     ).rejects.toThrow(/unavailable/);
   });
+});
+
+it("binds numeric redemption to the signed number and bounds", async () => {
+  const entry = fixture();
+  entry.binding.conditionId = NUMERIC_CONDITION_ID;
+  const { value, digit_sigs } = vectors.markets[0].results[0];
+  const condition = numericConditionRecord();
+  const attestation = {
+    status: "attested",
+    winning_outcome: String(value),
+    oracle_sigs: [{ oracle_pubkey: vectors.public_key, digit_sigs }],
+  };
+  entry.getCondition.mockResolvedValue({ ...condition, attestation });
+  const read = () => readBrowserConditionClaimResult({ ...entry, outcomeCollection: "HI" });
+  expect(await read()).toEqual({
+    numericResult: {
+      attestedValue: value,
+      loBound: condition.lo_bound,
+      hiBound: condition.hi_bound,
+    },
+  });
+  attestation.winning_outcome = String(value + 1);
+  expect(await read()).not.toHaveProperty("numericResult");
 });

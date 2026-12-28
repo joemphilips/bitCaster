@@ -52,3 +52,15 @@ describe("trade selection of a retried order", () => {
     },
   );
 });
+
+it.each(["hi", "lo"])("restores only the numeric %s outcome", (side) => {
+  const market = {
+    ...yesNo,
+    type: "numeric" as const,
+    divisibility: 1_000_000,
+    outcomes: ["HI", "LO"].map((label) => ({ id: label, label })),
+  };
+  const orderRouteId = market.id + "-" + side.toUpperCase();
+  expect(tradeSelectionForRetry(market, { orderRouteId, tokenSide: "Outcome" })).toEqual({ side });
+  expect(tradeSelectionForRetry(market, { orderRouteId, tokenSide: "Complement" })).toBeNull();
+});

@@ -1,3 +1,4 @@
+import type { CtfNumericResult } from "@bitcaster/client-sdk/ctfNumericPayout";
 import Dexie from "dexie";
 import { createSpeculativeCounterTranscript } from "@bitcaster/client-sdk/speculativeCounterTranscript";
 import {
@@ -185,7 +186,8 @@ export async function recoverBrowserCanonicalCtfRedeemOperation(input: {
     reason: "missing",
     warning: UNVERIFIED_CONDITION_OUTCOME_WARNING,
   };
-  if (metadata.oracleResolutionContext !== undefined) {
+  if (metadata.numericResult !== undefined) oracleEvidence = { status: "verified" };
+  else if (metadata.oracleResolutionContext !== undefined) {
     try {
       const verified = requireVerifiedConditionOracleEvidence(
         metadata.oracleResolutionContext as ConditionOracleResolutionContext,
@@ -359,6 +361,7 @@ export interface BrowserCanonicalCtfRedeemBindingInput {
   readonly conditionId: string;
   readonly outcomeCollection: string;
   readonly oracleWitness: string;
+  readonly numericResult?: CtfNumericResult;
   readonly oracleResolutionContext?: ConditionOracleResolutionContext;
   readonly leg: BrowserCtfRedeemLeg;
   readonly regularKeyset: MintKeys;
@@ -440,6 +443,7 @@ export async function bindBrowserCanonicalCtfRedeemLeg(
             regularKeyset: input.regularKeyset,
             inputs: proofs,
             oracleWitness: input.oracleWitness,
+            numericResult: input.numericResult,
             oracleResolutionContext: input.oracleResolutionContext,
             oracleInputKeysets: [conditionalKeysetAuthority(normalizedMint, keyset)],
             seed: input.seed,

@@ -4179,6 +4179,7 @@ describe("MarketDetailPage live market status", () => {
       });
       expect(screen.getByTestId("trade-confirm")).toBeEnabled();
       const original = vi.mocked(previewBrowserCtfRangeOrderFees).mock.calls[0]![0];
+      if (original.market.type !== "yesno") throw new Error("Expected a yes/no market");
       const changed = {
         ...original.market,
         outcomes: original.market.outcomes!.map((outcome) =>

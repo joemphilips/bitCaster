@@ -1,5 +1,13 @@
 // @vitest-environment node
 import "fake-indexeddb/auto";
+import vectors from "../../../../test-vectors/numeric-oracle-v1.json";
+import {
+  NUMERIC_CONDITION_ID,
+  HI_KEYSET_ID,
+  NUMERIC_KEYSET_KEYS,
+  conditionalKeysetRecord,
+  numericConditionRecord,
+} from "../../../../bitcaster-client-sdk/test/support/numericMarketFixture";
 import Dexie from "dexie";
 import {
   Amount,
@@ -49,6 +57,7 @@ const mocks = vi.hoisted(() => ({
   getWalletForUnit: vi.fn(),
   getWalletForMnemonicUnit: vi.fn(),
   restoreOutputs: vi.fn(),
+  claimResult: vi.fn(),
 }));
 
 vi.mock("../bip39", () => ({ toSeed: () => mocks.seed }));
@@ -70,7 +79,7 @@ vi.mock("../browserConditionOracleEvidence", async () => {
   const { unverifiedConditionOracleEvidence } =
     await import("@bitcaster/client-sdk/conditionOracleEvidence");
   return {
-    readBrowserConditionClaimResult: async () => ({
+    readBrowserConditionClaimResult: mocks.claimResult.mockResolvedValue({
       status: "recorded",
       // The fixture OUTCOME. A hoisted mock factory cannot read the fixture import.
       resolvedOutcome: "Alpha",
@@ -208,7 +217,7 @@ function restoreTestOutputGroups(outputs: SerializedOutputGroups) {
   };
 }
 
-async function createRealCounterFixture() {
+async function createRealCounterFixture(options: Parameters<typeof fixture>[0] = {}) {
   const seed = globalThis.crypto.getRandomValues(new Uint8Array(64));
   mocks.seed = seed;
   setActiveBrowserWalletProfile(PROFILE);
@@ -217,7 +226,7 @@ async function createRealCounterFixture() {
     throw new Error("test browser profile did not match its disposable seed");
   }
   activateBrowserWalletDatabase(scopeId);
-  const entry = await fixture({ counterSource: "browser", seed });
+  const entry = await fixture({ ...options, counterSource: "browser", seed });
   activeFixture = entry;
   activeDatabaseName = entry.database.name;
   return entry;
@@ -303,6 +312,83 @@ afterEach(async () => {
 });
 
 describe("Claim with the browser's durable NUT-13 counter", () => {
+  it("recovers the exact interior numeric payout after a lost mint reply", async () => {
+    const position = { conditionId: NUMERIC_CONDITION_ID, outcomeCollection: "HI" };
+    const hi = conditionalKeysetRecord(
+      HI_KEYSET_ID,
+      position.conditionId,
+      position.outcomeCollection,
+    );
+    const entry = await createRealCounterFixture({
+      keyset: {
+        ...position,
+        schemaVersion: 1,
+        normalizedMint: MINT,
+        unit: "msat",
+        curve: "secp256k1",
+        keysetId: hi.id,
+        denominationPublicKeys: NUMERIC_KEYSET_KEYS,
+        inputFeePpk: hi.input_fee_ppk,
+        outcomeCollectionId: hi.outcome_collection_id,
+        registeredAtUnixSeconds: hi.registered_at,
+        finalExpiryUnixSeconds: hi.final_expiry,
+      },
+      amounts: [4, 1],
+    });
+    await entry.adapter.releaseScope(entry.scope, { ...entry.owner, observedAtMs: 4 });
+    const { value, digit_sigs } = vectors.markets[0].results[1];
+    const getCtfCondition = vi.fn(async () => ({
+      ...numericConditionRecord(),
+      attestation: {
+        status: "attested",
+        winning_outcome: String(value),
+        oracle_sigs: [{ oracle_pubkey: vectors.public_key, digit_sigs }],
+      },
+    }));
+    Object.assign(testWallet.mint, { getCtfCondition });
+    const { readBrowserConditionClaimResult } = await vi.importActual<
+      typeof import("../browserConditionOracleEvidence")
+    >("../browserConditionOracleEvidence");
+    mocks.claimResult.mockImplementationOnce(readBrowserConditionClaimResult);
+    testWallet.redeemOutcomeProofs.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const claim = () => claimPortfolioPosition({ mintUrl: MINT, ...position });
+    const stopped = await claim();
+    expect(stopped, JSON.stringify(stopped)).toMatchObject({
+      kind: "pending",
+      committedPayoutAmount: 0,
+    });
+    expect(await entry.database.custodyOperations.toArray()).toMatchObject([
+      { record: { operation: { state: "transport-attempted" } } },
+    ]);
+    expect(await entry.database.custodyReservations.count()).toBeGreaterThan(0);
+    const reserved = await counterStore(entry).snapshot();
+    testWallet.checkProofsStates.mockImplementationOnce(async (inputs: Proof[]) =>
+      inputs.map(({ secret }) => ({
+        Y: hashToCurve(new TextEncoder().encode(secret)).toHex(true),
+        state: CheckStateEnum.SPENT,
+        witness: null,
+      })),
+    );
+    const recovered = await claim();
+    // Five msat at 222222/444445 pay two before the one msat input fee.
+    expect(recovered, JSON.stringify(recovered)).toMatchObject({
+      kind: "completed",
+      committedPayoutAmount: 1,
+      committedLegs: 1,
+      oracleEvidence: { status: "verified" },
+    });
+    expect(getCtfCondition).toHaveBeenCalledOnce();
+    expect(testWallet.redeemOutcomeProofs).toHaveBeenCalledOnce();
+    expect(mocks.restoreOutputs).toHaveBeenCalledOnce();
+    expect(await counterStore(entry).snapshot()).toEqual(reserved);
+    expect(await entry.database.custodyReservations.count()).toBe(0);
+    const proofs = await entry.database.custodyProofs.toArray();
+    expect(proofs.filter((p) => p.selectability === "spent")).toHaveLength(2);
+    expect(proofs.filter((p) => p.selectability === "selectable")).toMatchObject([
+      { assetKind: "regular", amount: 1 },
+    ]);
+  });
+
   it("refuses a new leg until targeted recovery commits, then pays without resetting the cursor", async () => {
     const entry = await createRealCounterFixture();
     await entry.adapter.releaseScope(entry.scope, { ...entry.owner, observedAtMs: 4 });

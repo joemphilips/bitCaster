@@ -1,3 +1,7 @@
+import vectors from "../../../../test-vectors/numeric-oracle-v1.json";
+import { useNumericMarket } from "@/hooks/useNumericMarket";
+import { fetchNumericMarket, fetchOrderBook } from "../markets";
+import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { refreshOrderBook } from "@/lib/orderBookRefresh";
@@ -921,8 +925,116 @@ it("repairs a subscribed portfolio with no conditional assets on global loss", a
   observer.dispose();
 });
 
+const mintUrl = "https://mint.example";
+const vector = vectors.markets[0];
+vi.mock("@bitcaster/client-sdk/ctfRangeMintMetadata", () => ({
+  loadCtfRangeMintMetadata: async (input: { mintUrl: string; conditionId: string }) => {
+    if (input.mintUrl !== mintUrl) throw new Error("unreadable mint record");
+    return {
+      numeric: {
+        conditionId: input.conditionId,
+        loBound: vector.lo_bound,
+        hiBound: vector.hi_bound,
+        precision: 0,
+        oraclePublicKey: vectors.public_key,
+        eventId: vector.event_id,
+        valueUnit: vector.unit,
+        eventMaturityEpoch: vector.end,
+      },
+    };
+  },
+}));
+
 describe("numeric groups", () => {
   const conditionId = "3f".repeat(32);
+  const row = {
+    conditionId,
+    creatorPubkey: null,
+    baseAsset: "sat",
+    outcomes: ["HI", "LO"],
+    divisibility: 1_000_000,
+    thumbnailUrl: null,
+    outcomeDetails: [{ name: "HI" }, { name: "LO" }],
+    numeric: {
+      feed: "usd1",
+      slot: "n10",
+      generation: 42,
+      lower: vector.lo_bound,
+      upper: vector.hi_bound,
+      precision: 0,
+      unit: vector.unit,
+      endsAt: new Date(vector.end * 1000).toISOString(),
+      oraclePubkey: vectors.public_key,
+      oracleEventId: vector.event_id,
+    },
+  };
+  const numericStatus = { end: null, resultValue: 0, currentConditionId: null, index: null };
+
+  it.each(["changed bound", "unreadable mint record"])(
+    "withholds the market on %s",
+    async (reason) => {
+      const changed = reason === "changed bound";
+      const registration = changed
+        ? { ...row, numeric: { ...row.numeric, lower: row.numeric.lower + 1 } }
+        : row;
+      vi.stubGlobal("fetch", async () => Response.json(registration));
+      try {
+        const view = renderHook(() =>
+          useNumericMarket(conditionId, changed ? mintUrl : "https://other.example"),
+        );
+        await act(flushMicrotasks);
+        expect(view.result.current.failed).toBe(true);
+        expect(view.result.current.market).toBeFalsy();
+        expect(view.result.current.preview).toBeNull();
+        expect(signalrMock.connection.invoke).not.toHaveBeenCalled();
+        view.unmount();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it("clears a failed join on a late valid message", async () => {
+    vi.stubGlobal("fetch", async () => Response.json(row));
+    signalrMock.connection.invoke.mockRejectedValueOnce(new Error("disconnected"));
+    try {
+      const view = renderHook(() => useNumericMarket(conditionId, mintUrl));
+      await act(flushMicrotasks);
+      expect(view.result.current.failed).toBe(true);
+      const changed = signalrMock.registeredHandlers.get("NumericMarketStatusChanged")!;
+      act(() => changed({ conditionId, numericStatus: {} }));
+      expect(view.result.current.failed).toBe(true);
+      act(() => changed({ conditionId, numericStatus }));
+      expect(view.result.current.live?.numericStatus).toEqual(numericStatus);
+      expect(view.result.current.failed).toBe(false);
+      view.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("joins by registration, receives the numeric result and never opens a book", async () => {
+    const fetch = vi.fn(async () => Response.json(row));
+    vi.stubGlobal("fetch", fetch);
+    try {
+      const view = renderHook(() => useNumericMarket(conditionId, mintUrl));
+      await act(flushMicrotasks);
+      expect(view.result.current.market?.type).toBe("numeric");
+      expect(view.result.current.preview).toBeTypeOf("function");
+      expect(signalrMock.connection.invoke).toHaveBeenCalledWith("JoinNumericMarket", conditionId);
+      const changed = signalrMock.registeredHandlers.get("NumericMarketStatusChanged")!;
+      act(() => changed({ conditionId, numericStatus }));
+      expect(view.result.current.live?.numericStatus).toEqual(numericStatus);
+      view.unmount();
+      expect(signalrMock.connection.invoke).toHaveBeenCalledWith("LeaveNumericMarket", conditionId);
+      await expect(fetchOrderBook(conditionId + "-HI")).rejects.toThrow();
+      fetch.mockResolvedValueOnce(Response.json({ ...row, numeric: null }));
+      expect(await fetchNumericMarket(conditionId)).toBeNull();
+      expect(fetch).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it("rejoins without a handler and never requests an order book", async () => {
     await joinNumericMarket(conditionId);
     vi.mocked(refreshOrderBook).mockClear();

@@ -4,7 +4,11 @@ import {
   loadCtfRangeMintMetadata,
   type CtfRangeMintMetadataClient,
 } from "@bitcaster/client-sdk/ctfRangeMintMetadata";
-import { decodeOrderQuotePaymentBounds, type TradeTicket } from "@bitcaster/client-sdk/tradeTicket";
+import {
+  buildNumericTradeTicket,
+  decodeOrderQuotePaymentBounds,
+  type TradeTicket,
+} from "@bitcaster/client-sdk/tradeTicket";
 import {
   planCtfRangeCapabilitySource,
   type CtfRangeCapabilitySourcePlan,
@@ -40,7 +44,13 @@ import type { DurableCtfRangeAsset } from "@bitcaster/client-sdk/durableCtfRange
 import { createEncryptedWalletBackupV2AssetIdentity } from "@bitcaster/client-sdk/encryptedWalletBackupV2ProofSet";
 import { toSeed } from "@/lib/bip39";
 import { browserWalletScopeIdFromMnemonic } from "@/lib/browserWalletProfile";
-import type { MarketDetail } from "@/types/market-detail";
+import type { MarketDetail, NumericMarketDetail } from "@/types/market-detail";
+import { discoveryLimitPrice } from "@bitcaster/client-sdk/fokOrderPreview";
+import { outcomeSetMarketId } from "@bitcaster/client-sdk/outcomeSets";
+import {
+  requireNumericRegistrationOfMint,
+  type NumericOutcome,
+} from "@bitcaster/client-sdk/ctfNumericCondition";
 import { getBoundedCanonicalRangeProofsForKeyset } from "@/stores/proof-db";
 import { getWalletForMnemonicUnit } from "@/stores/wallet";
 import {
@@ -116,31 +126,8 @@ const ORDER_FAILURE_CODES = new Set<BrowserCtfRangeOrderErrorCode>([
   "invalid-order-type",
   "capability-creation-failed",
   "capability-validation-failed",
-  "order-attempt-ended",
   "score-top-up-required",
   "score-top-up-cancelled",
-  "settlement-capability-invalid-request",
-  "settlement-capability-invalid-artifact",
-  "settlement-capability-policy-rejected",
-  "settlement-capability-score-required",
-  "settlement-capability-not-found",
-  "settlement-capability-conflict",
-  "settlement-capability-market-unavailable",
-  "settlement-capability-request-too-large",
-  "settlement-capability-admission-limited",
-  "settlement-capability-capacity-exhausted",
-  "settlement-capability-admission-unavailable",
-  "order-invalid-request",
-  "order-invalid-comment",
-  "order-invalid-note",
-  "order-market-not-found",
-  "order-capability-not-found",
-  "order-capability-route-mismatch",
-  "order-capability-not-current",
-  "order-processing-conflict",
-  "order-market-closed",
-  "order-submission-rejected",
-  "order-submission-uncertain",
 ]);
 const mintMetadataCache = new Map<
   string,
@@ -157,8 +144,11 @@ let admissionPolicyCache:
     }
   | undefined;
 
+type NumericMarket = Pick<NumericMarketDetail, "id" | "type" | "divisibility" | "outcomes">;
+type OrderMarket = MarketDetail | NumericMarket;
+
 export interface BrowserCtfRangeOrderSubmission extends BrowserCtfRangeOrderSubmitControl {
-  readonly market: MarketDetail;
+  readonly market: OrderMarket;
   readonly ticket: TradeTicket;
   readonly clientOrderId: string;
   readonly mintUrl: string;
@@ -173,10 +163,44 @@ export interface BrowserCtfRangeOrderSubmission extends BrowserCtfRangeOrderSubm
   }) => Promise<void>;
 }
 
+export async function previewBrowserNumericOrder(
+  market: NumericMarket,
+  outcome: NumericOutcome,
+  side: TradeTicket["request"]["side"],
+  faceAmountSubunits: number,
+  limitPrice?: number,
+) {
+  const engine = createAuthenticatedBrowserEngineClient();
+  async function quote(limitPrice?: number) {
+    const previewRequest = {
+      marketId: outcomeSetMarketId(market.id, outcome),
+      tokenSide: "Outcome" as const,
+      side,
+      faceAmountSubunits,
+      price: limitPrice ?? discoveryLimitPrice(side, market.divisibility),
+    };
+    const previewResponse = await engine.previewNumericOrder(previewRequest);
+    const ticket = previewResponse.fullFillAvailable
+      ? buildNumericTradeTicket({ previewRequest, previewResponse, limitPrice })
+      : null;
+    return { preview: previewResponse, ticket };
+  }
+  const review = await quote(limitPrice);
+  const limit = review.ticket?.request.price;
+  async function place(
+    input: Omit<BrowserCtfRangeOrderSubmission, "market" | "ticket" | "orderComment">,
+  ) {
+    const { preview, ticket } = await quote(limit);
+    const order = ticket ? await submitBrowserCtfRangeOrder({ ...input, market, ticket }) : null;
+    return { preview, order };
+  }
+  return { ...review, place: limit === undefined ? null : place };
+}
+
 export type BrowserCtfRangeOrderFeePreview = CtfRangeOrderFeeFacts;
 
 export async function previewBrowserCtfRangeOrderFees(input: {
-  readonly market: MarketDetail;
+  readonly market: OrderMarket;
   readonly ticket: TradeTicket;
   readonly mintUrl: string;
 }): Promise<BrowserCtfRangeOrderFeePreview> {
@@ -218,7 +242,7 @@ export async function previewBrowserCtfRangeOrderFees(input: {
  * those proofs, so these facts are not a consent.
  */
 export async function estimateBrowserCtfRangeOrderFees(input: {
-  readonly market: MarketDetail;
+  readonly market: OrderMarket;
   readonly ticket: TradeTicket;
   readonly mintUrl: string;
 }): Promise<BrowserCtfRangeOrderFeePreview> {
@@ -254,7 +278,7 @@ function previewOrderTariff(preparation: PersistedCtfRangeOrderPreparation): num
  * counters. The submission computes the tariff again from its real artifact.
  */
 export async function previewBrowserCtfRangeOrderScore(input: {
-  readonly market: MarketDetail;
+  readonly market: OrderMarket;
   readonly ticket: TradeTicket;
   readonly mintUrl: string;
 }): Promise<BrowserCtfRangeOrderScorePreview> {
@@ -268,6 +292,16 @@ export async function previewBrowserCtfRangeOrderScore(input: {
 export async function submitBrowserCtfRangeOrder(
   input: BrowserCtfRangeOrderSubmission,
 ): Promise<SubmitOrderResponse> {
+  if (
+    input.market.type === "numeric" &&
+    (input.orderComment?.comment != null ||
+      input.orderComment?.nostrNote != null ||
+      input.orderComment?.nostrNoteDeletion != null)
+  )
+    throw new BrowserCtfRangeOrderError(
+      "order-invalid-comment",
+      browserCtfRangeOrderErrorMessage("order-invalid-comment"),
+    );
   const words = input.mnemonic.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) throw new Error("The wallet seed is unavailable.");
 
@@ -825,7 +859,7 @@ function conditionalCounterAsset(keyset: PersistedCtfRangeOrderPreparation["offe
 
 async function loadBrowserRangePreparation(
   input: {
-    readonly market: MarketDetail;
+    readonly market: OrderMarket;
     readonly ticket: TradeTicket;
     readonly clientOrderId: string;
     readonly mintUrl: string;
@@ -833,30 +867,33 @@ async function loadBrowserRangePreparation(
   request = buildBrowserRangeOrderRequest(input),
 ) {
   const engine = createAuthenticatedBrowserEngineClient();
-  const mint = new CashuMint(input.mintUrl) as unknown as CtfRangeMintMetadataClient;
-  const [policy, mintFacts] = await Promise.all([
+  const [policy, mintFacts, market] = await Promise.all([
     loadCachedAdmissionPolicy(engine),
     loadCachedMintMetadata({
-      mint,
       mintUrl: input.mintUrl,
       conditionId: input.market.id,
-      observedAt: Math.floor(Date.now() / 1_000),
-      allowInsecureLoopbackHttp: isLoopbackMint(input.mintUrl),
     }),
+    input.market.type === "numeric" ? engine.getMarketRegistration(input.market.id) : input.market,
   ]);
+  if (mintFacts.numeric && "numeric" in input.market) {
+    requireNumericRegistrationOfMint(
+      { ...input.market, conditionId: input.market.id },
+      mintFacts.numeric,
+    );
+  }
   const preparation = buildBrowserCtfRangeOrderPreparation({
     request,
     policy,
     mintFacts,
-    market: input.market,
+    market,
     nowUnixSeconds: Math.floor(Date.now() / 1_000),
     randomId: () => crypto.randomUUID(),
   });
   return { engine, preparation, maxOutputs: mintFacts.maxOutputs };
 }
 
-function buildBrowserRangeOrderRequest(input: {
-  readonly market: MarketDetail;
+export function buildBrowserRangeOrderRequest(input: {
+  readonly market: OrderMarket;
   readonly ticket: TradeTicket;
   readonly clientOrderId: string;
   readonly mintUrl: string;
@@ -874,7 +911,10 @@ function buildBrowserRangeOrderRequest(input: {
     clientOrderId: input.clientOrderId,
     marketId: input.ticket.marketId,
     conditionId: input.market.id,
-    minimumFillAmountSubunits: input.market.divisibility,
+    minimumFillAmountSubunits:
+      input.market.type === "numeric"
+        ? (input.ticket.request.minimumFillAmountSubunits ?? input.ticket.request.amountSubunits)
+        : input.market.divisibility,
     baseAsset: "sat" as const,
     collateralUnit: "msat" as const,
     divisibility: input.market.divisibility,
@@ -888,11 +928,8 @@ async function loadCurrentSourceMaxOutputs(
   preparation: PersistedCtfRangeOrderPreparation,
 ): Promise<number> {
   const facts = await loadCachedMintMetadata({
-    mint: new CashuMint(preparation.mintUrl) as unknown as CtfRangeMintMetadataClient,
     mintUrl: preparation.mintUrl,
     conditionId: preparation.conditionId,
-    observedAt: Math.floor(Date.now() / 1_000),
-    allowInsecureLoopbackHttp: isLoopbackMint(preparation.mintUrl),
   });
   const expectedIds = [
     preparation.offerKeyset.id,
@@ -1327,7 +1364,11 @@ async function persistRangeMessages(input: {
 }
 
 function orderFailureCode(code: BrowserCtfRangeOrderErrorCode): boolean {
-  return ORDER_FAILURE_CODES.has(code);
+  return (
+    code.startsWith("order-") ||
+    code.startsWith("settlement-capability-") ||
+    ORDER_FAILURE_CODES.has(code)
+  );
 }
 
 function throwScorePreflightError(error: unknown): never {
@@ -1487,9 +1528,7 @@ function isLoopbackMint(mintUrl: string): boolean {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
 }
 
-function loadCachedMintMetadata(
-  input: Parameters<typeof loadCtfRangeMintMetadata>[0],
-): ReturnType<typeof loadCtfRangeMintMetadata> {
+export function loadCachedMintMetadata(input: { mintUrl: string; conditionId: string }) {
   const key = `${new URL(input.mintUrl).toString()}\0${input.conditionId}`;
   const nowMs = Date.now();
   const cached = mintMetadataCache.get(key);
@@ -1499,7 +1538,12 @@ function loadCachedMintMetadata(
     return cached.value;
   }
   if (cached) mintMetadataCache.delete(key);
-  const value = loadCtfRangeMintMetadata(input).catch((error: unknown) => {
+  const value = loadCtfRangeMintMetadata({
+    ...input,
+    mint: new CashuMint(input.mintUrl) as unknown as CtfRangeMintMetadataClient,
+    observedAt: Math.floor(nowMs / 1_000),
+    allowInsecureLoopbackHttp: isLoopbackMint(input.mintUrl),
+  }).catch((error: unknown) => {
     if (mintMetadataCache.get(key)?.value === value) mintMetadataCache.delete(key);
     throw error;
   });

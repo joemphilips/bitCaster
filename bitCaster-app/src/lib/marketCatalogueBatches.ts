@@ -1,3 +1,4 @@
+import { readNumericMarketEntry } from "@bitcaster/client-sdk/numericMarket";
 import { marketCatalogueIdBatches } from "@bitcaster/client-sdk/marketCatalogueBatches";
 import type { MarketCatalogueEntry, MarketCatalogueResponse } from "@/lib/markets";
 
@@ -7,7 +8,7 @@ import type { MarketCatalogueEntry, MarketCatalogueResponse } from "@/lib/market
  */
 export async function loadMarketCatalogue(
   conditionIds: readonly string[],
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; includeNumeric?: boolean } = {},
 ): Promise<Map<string, MarketCatalogueEntry>> {
   const catalogue = new Map<string, MarketCatalogueEntry>();
   for (const batch of marketCatalogueIdBatches(conditionIds)) {
@@ -18,6 +19,7 @@ export async function loadMarketCatalogue(
         state: "All",
         page_size: String(batch.length),
       });
+      if (options.includeNumeric) search.set("includeNumeric", "true");
       const response = await fetch(`/api/v1/markets/query?${search}`, {
         headers: { Accept: "application/json" },
         ...(options.signal ? { signal: options.signal } : {}),
@@ -27,6 +29,11 @@ export async function loadMarketCatalogue(
       if (options.signal?.aborted) break;
       const requestedIds = new Set(batch);
       for (const market of body.markets ?? []) {
+        if (
+          (market.numeric != null || market.numericStatus != null) &&
+          (!options.includeNumeric || !readNumericMarketEntry(market))
+        )
+          continue;
         if (requestedIds.has(market.conditionId)) catalogue.set(market.conditionId, market);
       }
     } catch {

@@ -9,6 +9,20 @@ import {
   mintDenominationKeys,
   mintDenominationPrivateKey,
 } from "../../../../bitcaster-client-sdk/test/support/mintDenominationKeys.ts";
+import {
+  numericMint,
+  numericRegistration,
+  numericPreviewRequest,
+  pricedNumericPreview,
+  NUMERIC_D,
+  NUMERIC_KEYSET_KEYS,
+  NUMERIC_CONDITION_ID,
+  HI_KEYSET_ID,
+  LO_KEYSET_ID,
+} from "../../../../bitcaster-client-sdk/test/support/numericMarketFixture";
+import { loadCtfRangeMintMetadata } from "@bitcaster/client-sdk/ctfRangeMintMetadata";
+import { buildNumericTradeTicket } from "@bitcaster/client-sdk/tradeTicket";
+
 import Dexie from "dexie";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
@@ -87,6 +101,8 @@ import {
   encodeSettlementCapabilityArtifact,
 } from "@bitcaster/client-sdk/settlementCapabilityArtifact";
 import {
+  BitcasterEngineClient,
+  decodeOrderStatusResponse,
   EngineClientError,
   OrderQuoteRefreshWaitStopped,
   type CreateSettlementCapabilityRequest,
@@ -112,6 +128,7 @@ import {
   BROWSER_CTF_RANGE_RECOVERY_REFUSAL_LIMIT,
   BrowserCtfRangeRecoverySchedule,
 } from "../browserCtfRangeRecoverySchedule";
+import { buildBrowserRangeOrderRequest } from "../browserCtfRangeOrderSubmission";
 import { reserveCheckedBrowserCtfRangePreparation } from "../browserCtfRangeOrderOutputCheck";
 import { browserWalletDatabaseName } from "../browserWalletProfile";
 import { readBrowserTradeRecoveryObservation } from "../browserTradeRecoveryObservation";
@@ -3373,6 +3390,74 @@ describe("browser CTF range order coordinator", () => {
         (await readCtfRangePreparation(walletScopeId(), preparation.operationId, database))
           ?.lifecycleState,
       ).toBe("order-submitted");
+    },
+  );
+
+  it.each(["Buy", "Sell"] as const)(
+    "refunds a cancelled %s when status omits the inapplicable bound",
+    async (side) => {
+      const preparation = await numericPreparation("HI", 1, side);
+      const buy = side === "Buy";
+      const amount = buy ? 4 : 1_048_576;
+      const proof = sourceProof(preparation.offerKeyset.id, amount);
+      const conditional = { conditionId: NUMERIC_CONDITION_ID, outcomeCollection: "HI" };
+      const database = createDatabase([storedSourceProof(proof, buy ? undefined : conditional)]);
+      const status = {
+        ...discoveredOrderStatus(),
+        status: "cancelled",
+        side,
+        marketId: preparation.request.marketId,
+        outcomeId: "HI",
+        amountSubunits: NUMERIC_D,
+        remainingAmountSubunits: NUMERIC_D,
+        divisibility: NUMERIC_D,
+      };
+      if (buy) delete status.minQuotePaymentSubunits;
+      else {
+        delete status.maxQuotePaymentSubunits;
+        status.minQuotePaymentSubunits = 2;
+      }
+      const engine = engineMock({
+        submitResponse: {
+          status: "cancelled",
+          remainingAmountSubunits: NUMERIC_D,
+          divisibility: NUMERIC_D,
+        },
+        orderStatus: decodeOrderStatusResponse(status),
+      });
+      let now = 20_000;
+      const coordinator = createCoordinator(database, sourceWallet(), engine, {
+        now: () => now,
+        createMintRecovery: refundableRecovery(preparation),
+        executeRefundSwap: async (_url, request) => ({
+          signatures: request.outputs.map(signBlindedMessage),
+        }),
+      });
+      await coordinator.prepareAndSubmit({ seed: SEED, preparation, candidates: [proof] });
+      now = preparation.expiry * 1000 + BROWSER_RANGE_REFUND_CLOCK_MARGIN_MS;
+      expect(
+        (await coordinator.recoverPage({ seed: SEED, limit: 8 })).recoveredOperationIds,
+      ).toEqual([preparation.operationId]);
+      expect(engine.statusCalls).toBeGreaterThan(0);
+      expect(
+        await database.proofOperations.get(
+          deriveDurableCtfRangeRefundOperationId(preparation.operationId),
+        ),
+      ).toMatchObject({ state: "completed" });
+      const available = await getBoundedCanonicalRangeProofsForKeyset(
+        MINT_URL,
+        {
+          scopeId: walletScopeId(),
+          unit: "msat",
+          keysetId: preparation.offerKeyset.id,
+          asset: buy ? { kind: "regular" } : { kind: "conditional", ...conditional },
+        },
+        database,
+      );
+      expect(available.reduce((sum, proof) => sum + amountToNumber(proof.amount), 0)).toBe(
+        amount - 2,
+      );
+      expect(await database.custodyReservations.count()).toBe(0);
     },
   );
 
@@ -7224,7 +7309,10 @@ function signOutput(output: OutputData): Proof {
       C_: signature.C_.toHex(true),
       dleq: { e: bytesToHex(dleq.e), s: bytesToHex(dleq.s) },
     },
-    { id: output.blindedMessage.id, keys: KEYS },
+    {
+      id: output.blindedMessage.id,
+      keys: output.blindedMessage.id === HI_KEYSET_ID ? NUMERIC_KEYSET_KEYS : KEYS,
+    },
   );
 }
 
@@ -7875,4 +7963,309 @@ it("ordinary browser refund selects different committed winner outputs and locat
       { mintUrl: fixture.preparation.mintUrl, unit: "msat" },
     ).snapshot(),
   ).toMatchObject({ [plan.keysetId]: winningStart + plan.counterCount });
+});
+
+async function numericPreparation(outcome: string, shares = 1, side: "Buy" | "Sell" = "Buy") {
+  const previewRequest = numericPreviewRequest({
+    side,
+    marketId: NUMERIC_CONDITION_ID + "-" + outcome,
+    faceAmountSubunits: shares * NUMERIC_D,
+    price: 2,
+  });
+  const ticket = buildNumericTradeTicket({
+    previewRequest,
+    previewResponse: pricedNumericPreview(previewRequest, previewRequest.price),
+    limitPrice: previewRequest.price,
+  });
+  return buildPersistedCtfRangeOrderPreparation({
+    request: buildBrowserRangeOrderRequest({
+      ticket,
+      mintUrl: MINT_URL,
+      clientOrderId: "client-fok",
+      market: { id: NUMERIC_CONDITION_ID, type: "numeric", divisibility: NUMERIC_D },
+    }),
+    coordinatorPublicKey: COORDINATOR_PUBLIC_KEY,
+    mintFacts: await loadCtfRangeMintMetadata({
+      mint: numericMint(),
+      mintUrl: MINT_URL,
+      conditionId: NUMERIC_CONDITION_ID,
+      observedAt: 20,
+      allowInsecureLoopbackHttp: false,
+    }),
+    market: numericRegistration(),
+    authorizationLifetimeSeconds: 300,
+    nowUnixSeconds: 20,
+    randomId: () => crypto.randomUUID(),
+  });
+}
+
+async function reserveNumericBuy(
+  database: BitcasterDB,
+  draft: PersistedCtfRangeOrderPreparation,
+  fees = coordinatorFeeFacts(draft),
+) {
+  if (draft.version !== 2) throw new Error("expected new preparation");
+  await initializeRefundCounterFixture(database, draft);
+  const scopeId = walletScopeId();
+  const { record } = await reserveCheckedBrowserCtfRangePreparation({
+    counterStore: new BrowserWalletCounterDexieStore({ database, scopeId }),
+    preparation: draft,
+    intent: createCtfRangePreparationIntent({
+      scopeId,
+      request: draft.request,
+      consolidateProofs: true,
+      feeConsentBytes: encodeCtfRangeOrderFeeConsentArtifact(fees),
+    }).intent,
+    seed: SEED,
+    createdAtMs: 1,
+    mint: { restore: async () => ({ outputs: [] }) },
+    skipSignedCounters: async () => {
+      throw new Error("unexpected signed output");
+    },
+  });
+  const reserved = decodeCtfRangeOrderPreparationFromRecord(record);
+  expect(reserved.version).toBe(3);
+  return reserved;
+}
+
+describe("numeric journal", () => {
+  it("admits a two-share purchase with the full minimum in both intents", async () => {
+    const draft = await numericPreparation("HI", 2);
+    const proof = sourceProof(draft.offerKeyset.id, 8);
+    const database = createDatabase([storedSourceProof(proof)]);
+    const preparation = await reserveNumericBuy(database, draft);
+    const sent = vi.fn(async (_request: SubmitOrderRequest) => {});
+    const engine = engineMock({ onSubmit: sent, submitResponse: { divisibility: NUMERIC_D } });
+    const result = await createCoordinator(database, sourceWallet(), engine).prepareAndSubmit({
+      seed: SEED,
+      preparation,
+      candidates: [proof],
+    });
+    expect(result.status).toBe("filled");
+    const size = { amountSubunits: 2 * NUMERIC_D, minimumFillAmountSubunits: 2 * NUMERIC_D };
+    expect(preparation).toMatchObject({ request: size, preparationIntent: { request: size } });
+    expect(sent).toHaveBeenCalledOnce();
+    const admission = sent.mock.calls[0]![0].settlementCapabilityAdmission;
+    expect(admission.orderIntent).toMatchObject(size);
+    // The mint's per-share rate policy is distinct from the engine's FOK minimum.
+    expect(decodeSettlementCapabilityArtifactBytes(base64Bytes(admission.artifact))).toMatchObject({
+      authorizationMode: "pool",
+      policy: { minReceive: String(NUMERIC_D), maxDebit: "5" },
+    });
+  });
+
+  it("refuses a second round after another tab recovers the first", async () => {
+    const draft = await numericPreparation("HI");
+    const consentedFeeFacts = { ...coordinatorFeeFacts(draft), consolidationFeeSubunits: "2" };
+    const inputs = ["a", "b", "c"].map((secret) => sourceProof(draft.offerKeyset.id, 2, secret));
+    const database = createDatabase(inputs.map((proof) => storedSourceProof(proof)));
+    const preparation = await reserveNumericBuy(database, draft, consentedFeeFacts);
+    const common = { seed: SEED, preparation, consentedFeeFacts };
+    let recovered = false;
+    const tabA = createCoordinator(database, sourceWallet(), engineMock(), {
+      injectSourcePreparationFault: (phase) => {
+        if (recovered && phase === "after-commit")
+          throw new Error("tab closed before mint request");
+      },
+    });
+    const tabB = createCoordinator(database, sourceWallet(), engineMock());
+    await tabA.consolidateRound({
+      ...common,
+      round: 0,
+      inputs,
+      plannedRound: { inputs: ["2", "2", "2"], outputs: ["4", "1"], fee: "1" },
+    });
+    const available = () =>
+      getBoundedCanonicalRangeProofsForKeyset(
+        MINT_URL,
+        {
+          scopeId: walletScopeId(),
+          unit: "msat",
+          keysetId: preparation.offerKeyset.id,
+          asset: { kind: "regular" },
+        },
+        database,
+      );
+    const outputs = await available();
+    expect(outputs.map((p) => amountToNumber(p.amount)).sort()).toEqual([1, 4]);
+    expect((await tabB.recoverPage({ seed: SEED, limit: 8 })).recoveredOperationIds).toEqual([
+      preparation.operationId,
+    ]);
+    expect(
+      (await readCtfRangePreparation(walletScopeId(), preparation.operationId, database))
+        ?.lifecycleState,
+    ).toBe("terminal");
+    recovered = true;
+    const cursors = await database.walletCounterCursors.toArray();
+    await expect(
+      tabA.consolidateRound({
+        ...common,
+        round: 1,
+        inputs: outputs,
+        plannedRound: { inputs: ["4", "1"], outputs: ["4"], fee: "1" },
+      }),
+    ).rejects.toThrow();
+    expect(await database.walletCounterCursors.toArray()).toEqual(cursors);
+    expect(await database.ctfRangePreparationConsolidations.count()).toBe(1);
+    expect(await database.custodyReservations.count()).toBe(0);
+    expect(await database.custodyOperations.toArray()).toMatchObject([
+      { record: { operation: { result: { state: "applied" } } } },
+    ]);
+    const rows = await database.custodyProofs.toArray();
+    expect(rows.map((row) => row.selectability).sort()).toEqual([
+      "selectable",
+      "selectable",
+      "spent",
+      "spent",
+      "spent",
+    ]);
+    expect(await available()).toEqual(outputs);
+    expect((await database.proofs.toArray()).every((p) => p.reservedBy === undefined)).toBe(true);
+  });
+
+  it.each([
+    ["matched", 0],
+    ["filled", 0],
+    ["cancelled", NUMERIC_D],
+    ["failed", NUMERIC_D],
+    ["resting", NUMERIC_D],
+    ["numeric-market-ended", 403],
+    ["numeric-near-bound", 409],
+    ["numeric-position-limit", 409],
+    ["numeric-order-too-small", 409],
+    ["order-invalid-request", 400],
+    ["settlement-capability-score-required", 402],
+    ["order-processing-unavailable", 503],
+    ["other", 409],
+    ["lost", 0],
+    ["prepared", 0],
+  ] as const)("restarts after %s", async (answer, n) => {
+    const lo = answer === "filled";
+    const preparation = await numericPreparation(lo ? "LO" : "HI");
+    expect(preparation.receiveKeyset.id).toBe(lo ? LO_KEYSET_ID : HI_KEYSET_ID);
+    const candidate = sourceProof(preparation.offerKeyset.id);
+    const database = createDatabase([storedSourceProof(candidate)]);
+    const retry = vi.fn();
+    const engine = engineMock({
+      onSubmit: async (_, options) => {
+        retry(options?.quoteRefreshRetry);
+        if (n > 0 && n < 1000) throw new EngineClientError(n, "{}", answer);
+      },
+      submitFailure: answer === "lost",
+      submitResponse: {
+        status: answer as SubmitOrderResponse["status"],
+        remainingAmountSubunits: n,
+        divisibility: NUMERIC_D,
+      },
+    });
+    const bodies: string[] = [];
+    if (answer === "matched") {
+      const submit = engine.submitOrder.bind(engine);
+      engine.submitOrder = async (route, request, options) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "Date"], now: 20000 });
+        try {
+          const client = new BitcasterEngineClient({
+            baseUrl: "https://engine.example",
+            fetchImpl: async (_, init) => {
+              bodies.push(String(init?.body));
+              if (bodies.length > 2) return Response.json(await submit(route, request, options));
+              const status = bodies.length === 1 ? 503 : 409;
+              const code = status === 503 ? "order-price-unavailable" : "numeric-flow-limit";
+              return Response.json(
+                { status, code, title: "refusal", type: "/errors/" + code },
+                { status, headers: { "content-type": "application/problem+json" } },
+              );
+            },
+          });
+          return await client.submitOrder(route, request, {
+            ...options,
+            quoteRefreshRetry: {
+              ...options!.quoteRefreshRetry!,
+              onWaiting: () => queueMicrotask(() => vi.advanceTimersByTime(2000)),
+            },
+          });
+        } finally {
+          vi.useRealTimers();
+        }
+      };
+    }
+    const state = async () =>
+      (await readCtfRangePreparation(walletScopeId(), preparation.operationId, database))
+        ?.lifecycleState;
+    const wallet = sourceWallet();
+    const coordinator = createCoordinator(database, wallet, engine, {
+      beforeCreateCapability: async () => {
+        if (answer === "prepared") throw Error("stop");
+      },
+    });
+    const call = coordinator.prepareAndSubmit({ seed: SEED, preparation, candidates: [candidate] });
+    const accepted = ["filled", "matched", "cancelled", "failed"].includes(answer);
+    const unclear = ["resting", "lost", "order-processing-unavailable", "other"].includes(answer);
+    if (accepted) await expect(call).resolves.toMatchObject({ status: answer });
+    else await expect(call).rejects.toThrow();
+    if (answer === "matched") expect(bodies).toEqual([expect.any(String), bodies[0], bodies[0]]);
+    if (answer !== "prepared")
+      expect(retry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          divisibility: NUMERIC_D,
+          authorizationExpiresAtUnixSeconds: preparation.expiry,
+        }),
+      );
+    expect(await state()).toBe(
+      accepted
+        ? "order-submitted"
+        : unclear
+          ? "order-requested"
+          : answer === "prepared"
+            ? "prepared"
+            : "order-request-rejected",
+    );
+    const swap = vi.fn(async (_mint: string, req: { outputs: SerializedBlindedMessage[] }) => ({
+      signatures: req.outputs.map(signBlindedMessage),
+    }));
+    const spent = answer === "numeric-market-ended" || lo;
+    const restart = () =>
+      createCoordinator(database, wallet, engine, {
+        createMintRecovery: (operation) => ({
+          async loadUncertainRecoveryObservation(input) {
+            if (!spent || input.now < preparation.expiry)
+              return refundableRecovery(preparation)(operation).loadUncertainRecoveryObservation(
+                input,
+              );
+            const { allManifestRecovery, resolveKeyset } = confirmedRangeRecovery(
+              operation,
+              preparation,
+            );
+            return {
+              allManifestRecovery,
+              resolveKeyset,
+              observation: {
+                ...allManifestRecovery,
+                now: input.now,
+                selection: null,
+                inputStates: operation.inputs.map((proof) => inputState(proof, "SPENT")),
+              },
+            };
+          },
+        }),
+        executeRefundSwap: swap,
+      }).recoverPage({ seed: SEED, limit: 8 });
+    await restart();
+    expect(engine.lookupCalls).toBe(unclear ? 1 : 0);
+    expect(swap).not.toHaveBeenCalled();
+    fixtureNow = preparation.expiry * 1000 + 3000;
+    await restart();
+    expect(await state()).toBe("terminal");
+    await restart();
+    expect(swap).toHaveBeenCalledTimes(spent ? 0 : 1);
+    if (spent) {
+      const rows = await database.proofs.toArray();
+      expect(new Set(rows.map((row) => row.id))).toEqual(
+        new Set([lo ? LO_KEYSET_ID : HI_KEYSET_ID]),
+      );
+      expect(rows.reduce((sum, row) => sum + amountToNumber(row.amount), 0)).toBe(NUMERIC_D);
+    }
+
+    expect(engine.submitCalls).toBe(answer === "prepared" ? 0 : 1);
+  });
 });

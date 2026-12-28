@@ -3,11 +3,13 @@ import type { RedeemWallet } from "@bitcaster/client-sdk/ctfRedeem";
 import {
   conditionClaimResult,
   readMintConditionResolution,
-  type ConditionClaimResult,
-  type ConditionResolution,
+  readMintNumericConditionResolution,
 } from "@bitcaster/client-sdk/conditionResolution";
 import { isLoopbackHttpUrl } from "@bitcaster/client-sdk/engineUrlSecurity";
-import type { ManagedConditionInventoryBinding } from "@bitcaster/client-sdk/managedConditionInventory";
+import {
+  verifyNumericConditionResolution,
+  type ManagedConditionInventoryBinding,
+} from "@bitcaster/client-sdk/managedConditionInventory";
 
 /** One read of a mint condition record cannot hold its caller longer than this. */
 const MINT_CONDITION_READ_TIMEOUT_MS = 5_000;
@@ -18,23 +20,27 @@ const MINT_CONDITION_READ_TIMEOUT_MS = 5_000;
  * result counts only when its oracle signatures verify against the registered
  * announcements.
  */
-export async function readBrowserMintConditionRecord(input: {
+async function mintRecord(input: {
   readonly mintUrl: string;
   readonly conditionId: string;
   readonly mint: { readonly getCtfCondition?: Mint["getCtfCondition"] } | undefined;
-}): Promise<ConditionResolution> {
+}) {
   const getCondition = input.mint?.getCtfCondition;
   if (getCondition === undefined) throw new Error("Mint condition records are unavailable.");
   const condition = await getCondition.call(input.mint, input.conditionId, undefined, {
     include_oracle_sigs: true,
     signal: AbortSignal.timeout(MINT_CONDITION_READ_TIMEOUT_MS),
   });
-  return readMintConditionResolution({
+  return {
     condition,
     mintUrl: input.mintUrl,
     conditionId: input.conditionId,
     allowInsecureLoopbackHttp: isLoopbackHttpUrl(input.mintUrl),
-  });
+  };
+}
+
+export async function readBrowserMintConditionRecord(input: Parameters<typeof mintRecord>[0]) {
+  return readMintConditionResolution(await mintRecord(input));
 }
 
 /**
@@ -45,14 +51,26 @@ export async function readBrowserConditionClaimResult(input: {
   readonly binding: ManagedConditionInventoryBinding;
   readonly outcomeCollection: string;
   readonly wallet: RedeemWallet;
-}): Promise<ConditionClaimResult> {
+}) {
+  const { binding, outcomeCollection } = input;
+  const record = await mintRecord({
+    mintUrl: binding.normalizedMint,
+    conditionId: binding.conditionId,
+    mint: input.wallet.mint,
+  });
+  if (record.condition.condition_type === "numeric") {
+    const { numeric, state } = readMintNumericConditionResolution(record);
+    if (state.status !== "resolved") return { status: "unrecorded" } as const;
+    const { numericResult } = verifyNumericConditionResolution(
+      binding,
+      numeric,
+      state.oracleWitness.oracle_sigs,
+    );
+    return { numericResult };
+  }
   return conditionClaimResult({
-    binding: input.binding,
-    outcomeCollection: input.outcomeCollection,
-    record: await readBrowserMintConditionRecord({
-      mintUrl: input.binding.normalizedMint,
-      conditionId: input.binding.conditionId,
-      mint: input.wallet.mint,
-    }),
+    binding,
+    outcomeCollection,
+    record: readMintConditionResolution(record),
   });
 }
