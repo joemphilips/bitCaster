@@ -120,8 +120,13 @@ A preview reserves nothing. The engine can still refuse the order or price it di
 
 ## Authorize and submit
 
-Get a fee preview from the daemon. Review `result.request`, `result.feeFacts` and any Participation Score charge.
-Keep the successful JSON unchanged in a regular file. Use the same order arguments for submission.
+Review `result.request` and `result.feeFacts` from `order fee-preview`. The preview excludes any Participation Score purchase.
+Check your balance with `bitcaster-cli score show`. If Score is enabled and your balance falls short, the daemon tries to buy Score with wallet sats before submitting an ordinary order.
+It targets the higher of 20 points and the amount required for the order. Each point costs 1 sat.
+The purchase can occur even if the order never fills. Check `result.participationScore` on success or `bitcaster-cli score history` for recent purchases.
+
+The file-based Buy and Sell examples require a supported platform other than Windows.
+Save the successful fee preview JSON unchanged in a regular file. Use the same order arguments for submission.
 
 ```sh
 bitcaster-cli order fee-preview --market "${cid}-HI" --outcome HI --side Buy --price 510000 --amount-msat 1000000 > buy.json
@@ -142,6 +147,7 @@ On `insufficient-funds`, compare `requiredMsat` with `availableMsat` and review 
 For HTTP, sign `POST /api/v1/{marketId}/orders` with NIP-98. The body limit is 400,000 bytes.
 Send `comment: null`. Omit `nostrNote` and `nostrNoteDeletion`.
 Send `settlementCapabilityAdmission` with `stageIdempotencyKey`, `clientOrderId`, matching `marketId`, `orderIntent` and `artifact`.
+Keep `artifact` confidential. Encode at most 262,144 bytes of canonical JSON as Base64.
 Use a single `pool` authorization. It must expire 60–600 seconds after engine receipt.
 The SDK requires more than 75 seconds left to start a send. Keep refund keys and output secrets private.
 
@@ -198,7 +204,7 @@ A refusal, timeout or stopped wait alone cannot authorize a refund. Follow [wall
 
 ## Check the fill and settlement
 
-Keep `orderId` from the accepted response. Read `status`, `fills` and `activeSettlementGroup`.
+Read `orderId` from the HTTP response or `result.engine.orderId` from the CLI submission result. Read `status`, `fills` and `activeSettlementGroup`.
 A numeric fill has its own order ID as `makerOrderId`. One fill forms one settlement group.
 `matched` waits for settlement. `filled` requires `Confirmed`. `cancelled` has no fill.
 On `failed`, check settlement and wallet recovery before acting again.
@@ -213,7 +219,7 @@ bitcaster-cli order wait "${cid}-HI" "$oid" --timeout-ms 30000
 bitcaster-cli order settlement-failure "${cid}-HI" "$oid"
 ```
 
-A wait timeout ends only the wait. Check the wallet separately.
+A wait timeout does not cancel the order. Check the wallet separately.
 
 ## Verify the pricing receipt
 
@@ -223,13 +229,13 @@ Every accepted numeric order has an immutable receipt, even without a fill or co
 
 1. Match `orderId`, `marketId`, `side` and `faceAmountSubunits` to the order. Compare price and payment with both limits to check whether a fill was possible.
    `quotePaymentSubunits = price × faceAmountSubunits / 1000000`, before fees.
-2. Use the published stream public key from a source independent of the engine. Without it, report the reading as unverified. The result key has a different purpose.
+2. Use a trusted stream public key from a source independent of the engine. Without it, report the reading as unverified. The result key has a different purpose.
    Call `verifyNumericReceipt(receipt, registration.numeric, order, streamKey)`.
    Verify the BIP-340 `signature` over the tagged hash of the exact UTF-8 `message` with tag `bitcaster/oracle/stream/v1`.
    Do not reserialize JSON.
 3. Match the signed feed and `reading` fields `number`, `time`, `index`, `move` and `delay`.
    Check `number = floor(time / 200)` and `time ≥ receivedAt + waitMs` in Unix ms.
-   For a narrow market check the delay against `maximumDelayMs`. A null delay gives no evidence of timeliness.
+   For a narrow market, check timeliness separately. The receipt fails this check if `delay` is null or exceeds `maximumDelayMs`.
 4. Inspect `ruleVersion`, `parameterRevision` and `skippedReadings`.
    Reasons are `missing` (no delivery), `invalid` (no index), `clock` (clock disagreement),
    `range` (market unavailable), `late` (delay) and `no-move` (missing movement).
@@ -239,6 +245,7 @@ that depends on other orders. Check settlement independently.
 
 ## Sell a position
 
+Keep ordinary sats available for sale preparation fees, including during a roll. The proceeds arrive too late to pay them.
 Check local holdings. Sell the held token on its own route. For example, use a fresh fee preview for one LO share.
 Review the file before running the last command.
 
@@ -269,7 +276,8 @@ For each preview, set `r = carryRatePpm / 1000000` and `t = max(0, endsAt − re
 Use `F = readingIndex × (1 − r × t)`. The adjusted HI value in msat is `1000000 × (F − lower) / width`.
 The LO value is 1,000,000 minus the HI value.
 The client checks each preview against the adjusted value. It allows at most 10,000 msat per share
-below that value on sale or above it on purchase. Each order also has its own price limit.
+below that value on sale or above it on purchase. This check does not cap the total cost of the roll.
+Confirmation authorizes a fresh preview for each order. Each order gets its own limit with the standard 5,000 msat tolerance.
 Only flow refusals get automatic submission retries during a roll.
 
 Read `sold`, `bought` and `goal` in shares and remaining `cash` in msat. A `done` roll can leave cash or fall short of the goal.
@@ -280,7 +288,7 @@ Wait during `running` or `recovering`. For `stopped`, inspect `stopReason`.
 | `market` | Stop. Recheck the conditions and redeem any ended position when eligible. |
 | `price`, `refused` | Wait for a new reading and preview again. |
 | `funds`, `too-small` | Check available shares, fees and whether proceeds cover a purchase. |
-| `score` | The Participation Score is too low. Make an ordinary trade that adds Score, then continue. |
+| `score` | The Participation Score is too low. Make one ordinary trade, which can buy Score, or check `bitcaster-cli score show`. Then continue. |
 | `failed`, `interrupted` | Check each order and wallet recovery first. |
 
 Continue only if `canContinue` is true. Repeat `order roll` on the same source without `--shares`.

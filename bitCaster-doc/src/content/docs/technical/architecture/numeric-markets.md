@@ -148,7 +148,7 @@ The condition binds the exact bounds. The digit count alone cannot establish the
 The oracle signs no new result more than 300 days after the creation print.
 The oracle attests the final integer to the mint with one Schnorr signature per binary digit, most significant first.
 Check `oracle_sigs` against the announced key and each `digit_sigs` entry against its nonce and digit.
-Use `verifyCtfNumericCondition` and `verifyCtfNumericAttestation` to recover the signed value and check the payout.
+Use `verifyCtfNumericCondition` to verify the condition and `verifyCtfNumericAttestation` to recover the signed value. Then calculate the payout with `computeNumericPayout`.
 A separate stream signature authenticates the reading in an order receipt.
 
 bitCaster runs the oracle and the market maker on the other side of every numeric trade.

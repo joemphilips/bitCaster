@@ -19,10 +19,7 @@ the engine has the verified result. Then it shows **Resolved** and the final
 outcome. A closed trading status alone does not resolve a market. Market cards,
 Portfolio, the creator dashboard, and profile pages use the same two terms.
 
-The market chart shows recorded trades for each primitive outcome. If only one
-outcome has traded, only that line is shown; bitCaster does not invent prices
-for outcomes that have not traded. Before any confirmed trade, the market
-shows **No trades yet** or an em dash.
+Futures charts show the stored index history and Predictions charts show recorded trades, with a line only for each primitive outcome that has traded.
 During the first load, an unpriced binary or categorical chart uses the
 **Price Chart** heading.
 

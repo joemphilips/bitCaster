@@ -1,6 +1,6 @@
 ---
 title: 数値マーケットの取引
-description: 数値マーケットの検索、インデックスの購読、HI と LO の売買、受領証の検証、ポジションの移動と換金の手順。
+description: 数値マーケットの検索、インデックスの購読、HI と LO の売買、価格決定の記録の検証、ポジションの移動と換金の手順。
 sidebar:
   order: 10
 ---
@@ -22,7 +22,7 @@ bitcaster-cli market list --numeric only --state Open --limit 20
 `page_size` は 1〜50（既定は 20）です。次のページでは同じ絞り込み条件で `nextCursor` を `cursor` に渡します。
 テキスト検索と `GET /api/v1/market-tags` には数値マーケットが含まれません。
 
-条件が分かっている場合は `GET /api/v1/markets/query?numeric=only&state=All&ids={conditionId}` を使います。
+条件 ID が分かっている場合は `GET /api/v1/markets/query?numeric=only&state=All&ids={conditionId}` を使います。
 `ids` にはカンマ区切りで最大 100 件を指定できます。取引開始前のマーケットも取得できます。
 ID を指定するときも `numeric` を明示します。`markets[]` から `conditionId` が一致する項目を選びます。
 カタログ、ハブ、ミントには接尾辞のない条件 ID を使います。小文字の 16 進数 64 桁です。
@@ -52,7 +52,7 @@ ID を指定するときも `numeric` を明示します。`markets[]` から `c
 `GET /api/v1/markets/{conditionId}/index-history?timeframe=7d` または `getMarketIndexHistory` を使います。
 期間は `1h`、`24h`、`7d`（既定）、`30d`、`all`（200 日）から選びます。
 履歴は作成前から始まることがあり、マーケットの停止時点または現在までを含みます。
-サンプルは 5 分ごとに最大 1 件です。最新のものから逆に数え、500 件以内に収まる最小の間隔 `k` で `k` 件ごとに残します。
+サンプルは 5 分ごとに最大 1 件です。最新のサンプルからさかのぼり、500 件以内に収まる最小の間隔 `k` で抽出します。
 `conditionId`、`feed`、時刻順の `points[]` を読みます。`time` は Unix 時刻のミリ秒値、`index` は上下限と同じ単位です。
 400 では ID または期間を修正し、404 では数値マーケットの ID を確認します。503 では時間を置いて再試行します。
 この履歴だけでは、最初に上下限に達したプリントを特定できません。
@@ -60,7 +60,7 @@ ID を指定するときも `numeric` を明示します。`markets[]` から `c
 ## インデックスをリアルタイムで購読する
 
 SignalR の `/hubs/market` で両方のハンドラーを登録してから `JoinNumericMarket(conditionId)` を呼びます。
-`JoinMarket` は数値条件を拒否します。CLI の `market watch` は数値条件を直接指定すると `watch-numeric-market` を返し、ブックマーク内の数値条件は飛ばします。
+`JoinMarket` は数値条件を拒否します。CLI の `market watch` は数値マーケットの条件 ID を直接指定すると `watch-numeric-market` を返します。ブックマーク内の数値マーケットは購読対象から除外します。
 `numeric-market-no-book` が返ったら `order book` の代わりにプレビューを使います。
 再度参加すると最新の状態が届きます。再接続後は参加し直し、離脱時は `LeaveNumericMarket(conditionId)` を呼びます。
 
@@ -74,7 +74,7 @@ SignalR の `/hubs/market` で両方のハンドラーを登録してから `Joi
 
 配信は保証されません。3 秒間ティックが届かなければ価格を消し、カタログの該当項目を 1 回取得します。
 ティックか終了情報が届くまで 1 分ごとに再取得します。終了が分かったら停止します。
-終了したマーケットにはティックが届きません。`mergeNumericMarket` で順序を処理し、終了状態を優先します。
+終了したマーケットにはティックが届きません。`mergeNumericMarket` でメッセージの到着順の違いを処理し、終了状態を優先します。
 
 ## 取引をプレビューする
 
@@ -111,15 +111,20 @@ bitcaster-cli order preview --market "${cid}-HI" --side Buy --price 510000 --amo
 - `numeric` には `readingNumber`、`readingTime`（Unix 時刻のミリ秒値）、`readingIndex`、`carryRatePpm`、`parameterRevision` が入ります。
   使える読み取りがなければこれらは null です。`previewRevision` は表示用の識別子で、内容を解釈しません。
 - `numeric.maxFaceAmountSubunits` はそのトークンと売買方向で現在許される最大額面です。
-  ゼロは注文可能な枚数がないこと、null は未計算を示します。上下限付近では過小になることがあります。
+  ゼロは注文可能な枚数がないこと、null は未計算を示します。上下限付近では、実際より小さい値が返ることがあります。
 
 プレビューは使用可能な最新の読み取りを使います。`currentLatestTradePrice` は null、`subsidyMayHelp` は false です。
 プレビューでは何も確保しません。注文時に拒否されたり、別の価格が付いたりすることがあります。
 
 ## 承認して注文する
 
-デーモンで手数料をプレビューし、`result.request`、`result.feeFacts`、Participation Score の負担額を確認します。
-成功時の JSON を通常ファイルにそのまま保存し、注文時に同じ引数を使います。
+`order fee-preview` が返す `result.request` と `result.feeFacts` を確認します。プレビューに Participation Score の購入額は含まれません。
+`bitcaster-cli score show` で残高を確認します。Score が有効で残高が不足している場合、デーモンは通常の注文を送信する前にウォレットの sats で Score の自動購入を試みます。
+購入後の目標残高は、20 ポイントと注文に必要なポイント数のうち多い方です。1 ポイントは 1 sat です。
+約定しなくても購入が成立することがあります。送信成功時は `result.participationScore`、最近の購入履歴は `bitcaster-cli score history` で確認します。
+
+ファイルを使う売買の例は、Windows 以外の対応環境で実行してください。
+手数料のプレビューに成功したら、返された JSON を変更せずに通常ファイルに保存します。注文時には同じ引数を使います。
 
 ```sh
 bitcaster-cli order fee-preview --market "${cid}-HI" --outcome HI --side Buy --price 510000 --amount-msat 1000000 > buy.json
@@ -140,6 +145,7 @@ bitcaster-cli order submit --market "${cid}-HI" --outcome HI --side Buy --price 
 HTTP では `POST /api/v1/{marketId}/orders` に NIP-98 で署名します。本文の上限は 400,000 バイトです。
 `comment: null` を送り、`nostrNote` と `nostrNoteDeletion` は省きます。
 `settlementCapabilityAdmission` に `stageIdempotencyKey`、`clientOrderId`、ルートに一致する `marketId`、`orderIntent`、`artifact` を指定します。
+`artifact` は秘密にしてください。正規化した JSON を最大 262,144 バイトまで Base64 でエンコードします。
 `pool` モードの承認を 1 つ使います。有効期限はマッチングエンジンの受信から 60〜600 秒後です。
 SDK が送信を開始するには残り時間が 75 秒を超えている必要があります。返金用の秘密鍵と出力のシークレットは渡しません。
 
@@ -154,13 +160,13 @@ SDK が送信を開始するには残り時間が 75 秒を超えている必要
 | `minQuotePaymentSubunits` | 売りのみ。枚数と指値の積。ミントの手数料を除く |
 
 使わない支払い額の制限は省くか null を送ります。マッチングエンジンは `receivedAt + waitMs` 以降の最初の使用可能な読み取りを使います。
-有効なインデックスと `move` があり、範囲が取引中で、時刻に矛盾がない読み取りを使います。
+有効なインデックスと `move` があり、マーケットが取引可能な状態で、時刻に矛盾のない読み取りを使います。
 10x と 5x では遅れた読み取りを除きます。1x では遅れた読み取りも使えます。
 プリントの場合は先に範囲の終了判定を行います。
 マーケットメーカーとの約定は全量が同一価格で成立するか、全く成立しないかのどちらかです。
-受理後に指値などの制限を外れた注文は、約定せずに取り消されても Score がかかることがあります。
+受理後に指値や支払い額の制限を外れて約定しなくても、Score が差し引かれることがあります。
 
-## 拒否と応答不明に対処する
+## 注文の拒否と結果が不明な場合の対処
 
 HTTP ステータスとエラーコードを組み合わせて判定します。最初の 6 行は受理前の拒否です。
 Score はかかりませんが、ウォレットの準備手数料がかかることはあります。
@@ -181,7 +187,7 @@ Score はかかりませんが、ウォレットの準備手数料がかかる�
 413 では本文と承認データのサイズ制限を確認します。429 で `Retry-After` があれば従います。
 共通のエラーは[注文送信時のエラー](/ja/technical/protocol/atomic-swap/)を参照してください。
 
-送信処理中は 409 `order-book-conflict` と厳密に一致する 503 `order-quotes-refreshing` の場合も SDK で再送できます。
+送信処理中の SDK は、409 `order-book-conflict` と、所定の形式に一致する 503 `order-quotes-refreshing` でも再送できます。
 本文のバイト列と承認は変えません。必要に応じて認証を更新します。
 最初の再送前は 1 秒、以降は 2 秒待ちます。初回を含め 30 回、または初回送信から 60 秒で打ち切ります。
 各試行は残りの待ち時間と承認の有効期間内で最長 30 秒です。
@@ -196,7 +202,7 @@ Score はかかりませんが、ウォレットの準備手数料がかかる�
 
 ## 約定と決済を確認する
 
-受理応答の `orderId` を保持し、`status`、`fills`、`activeSettlementGroup` を読みます。
+受理された注文の ID は HTTP では `orderId`、CLI では `result.engine.orderId` から取得して保持します。`status`、`fills`、`activeSettlementGroup` を読みます。
 数値マーケットの約定では `makerOrderId` が注文自身の ID になります。1 件の約定で 1 つの決済グループを構成します。
 `matched` は決済待ちです。`filled` には `Confirmed` が必要です。`cancelled` は約定なしです。
 `failed` なら次の操作の前に決済とウォレットの復旧状況を確認します。
@@ -211,32 +217,33 @@ bitcaster-cli order wait "${cid}-HI" "$oid" --timeout-ms 30000
 bitcaster-cli order settlement-failure "${cid}-HI" "$oid"
 ```
 
-待機のタイムアウトで終わるのは待機だけです。ウォレットは別途確認します。
+待機がタイムアウトしても、注文は取り消されません。ウォレットは別途確認します。
 
-## 価格の受領証を検証する
+## 価格決定の記録を検証する
 
 `GET /api/v1/{marketId}/orders/{orderId}/numeric-receipt` または `getNumericOrderReceipt` を使います。
 所有者だけが NIP-98 認証で読めます。401 なら認証、403 なら所有者、404 ならルートと注文 ID を確認します。
-約定や決済の確定がなくても、受理された数値注文には必ず変更されない受領証があります。
+受理された注文には、約定や決済の成否にかかわらず、変更されない価格決定の記録が残ります。
 
 1. `orderId`、`marketId`、`side`、`faceAmountSubunits` を注文と照合します。価格と支払い額を両方の制限と比べ、約定できる条件だったかを確認します。
    手数料を除き、`quotePaymentSubunits = price × faceAmountSubunits / 1000000` です。
-2. 公表されたストリーム公開鍵をマッチングエンジンとは独立に入手します。入手できなければ読み取りを未検証として扱います。結果用の鍵は用途が異なります。
+2. マッチングエンジンとは独立した信頼できる情報源からストリーム公開鍵を入手します。入手できなければ読み取りを未検証として報告します。結果用の鍵は用途が異なります。
    `verifyNumericReceipt(receipt, registration.numeric, order, streamKey)` を呼びます。
    元の UTF-8 `message` をタグ `bitcaster/oracle/stream/v1` でハッシュし、BIP-340 の `signature` を検証します。
    JSON を再シリアライズしてはいけません。
 3. 署名されたフィードと `reading` の `number`、`time`、`index`、`move`、`delay` を照合します。
    Unix 時刻のミリ秒値で `number = floor(time / 200)` と `time ≥ receivedAt + waitMs` を確認します。
-   10x と 5x では遅延を `maximumDelayMs` と照合します。遅延が null なら時間内に届いたことは確認できません。
+   10x と 5x では遅延を別途検証します。`delay` が null または `maximumDelayMs` を超える場合、価格決定の記録はこの検証に通りません。
 4. `ruleVersion`、`parameterRevision`、`skippedReadings` を調べます。
    理由は `missing`（未着）、`invalid`（インデックスなし）、`clock`（時計のずれ）、
-   `range`（取引不可）、`late`（遅延）、`no-move`（変動幅なし）です。
+   `range`（取引不可）、`late`（遅延）、`no-move`（変動幅を算出できない）です。
 
-署名は読み取りの真正性を示します。受領証では注文の到着時刻、読み取りを飛ばした経緯、他の注文に依存する価格の部分は証明できません。
+署名は読み取りの真正性を示します。価格決定の記録では、注文の到着時刻、読み取りを飛ばした経緯、他の注文に依存する価格の部分は証明できません。
 決済は別に確認します。
 
 ## ポジションを売る
 
+売却の準備手数料には通常の sats が必要な場合があります。ロールのときも用意しておきます。売却代金は後から受け取るため、この手数料には使えません。
 手元の保有枚数を確認し、保有するトークンのルートで売ります。次は LO を 1 枚売る例です。
 手数料を新たにプレビューし、最後のコマンドの前にファイルを確認します。
 
@@ -246,10 +253,10 @@ bitcaster-cli order fee-preview --market "${cid}-LO" --outcome LO --side Sell --
 bitcaster-cli order submit --market "${cid}-LO" --outcome LO --side Sell --price 490000 --amount-msat 1000000 --fee-consent-file sell.json
 ```
 
-## 範囲の広いポジションを次のマーケットへ移す
+## 1x のポジションを次のマーケットへ移す
 
 重複期間中に売りと買いを別々に行う操作をロールと呼びます。売却後に止まることもあります。
-移動元のルートを指定します。両方とも 1x で終了予定日時の前にあり、終了情報も結果もないことが条件です。
+移動元のルートを指定します。どちらも 1x で、終了予定時刻を迎えておらず、終了情報も結果もないことが条件です。
 両方の `currentConditionId` が後のマーケットを指す必要があります。
 フィード、オラクルの公開鍵、単位、精度の一致を確認します。10x と 5x は移せません。
 
@@ -260,14 +267,16 @@ bitcaster-cli order rolls
 
 開始時に `--shares` を省くと、利用可能な全枚数が対象です。移動先を確認して承認します。
 `--yes` は注文ごとの通常の手数料と Score の負担を確認なしで承認します。
-クライアントは確定した売却手取り額で同じ側のトークンを買います。注文は複数回に分かれることがあります。
+売却代金のうち、決済が完了した手取り額で同じ側のトークンを買います。注文は複数回に分かれることがあります。
 購入目標は `ceil(sold × targetWidth / sourceWidth)` 枚です。幅は上限と下限の差です。
 売却前に、手取りの見積額と残額で少なくとも 1 枚買えることを確認します。
 各プレビューで `r = carryRatePpm / 1000000`、`t = max(0, endsAt − readingTime) / 31536000000` とします。時刻は Unix 時刻のミリ秒値にそろえます。
 `F = readingIndex × (1 − r × t)` とすると、調整後の HI の値は `1000000 × (F − lower) / width` msat です。
 LO の値は 1,000,000 から HI の値を引いたものです。
 各プレビュー価格をキャリー調整後の値と比べ、売りで下回る幅、買いで上回る幅を 1 枚あたり 10,000 msat 以内に制限します。
-各注文には個別の指値もあります。ロール中に注文を自動再送するのは取引の集中による拒否の場合だけです。
+この確認では、ロールの総費用に上限を設けていません。
+ロールを承認すると、注文ごとに新しいプレビューを取得し、通常の許容幅 5,000 msat を適用して個別に指値を決めます。
+ロール中に注文を自動再送するのは取引の集中による拒否の場合だけです。
 
 `sold`、`bought`、`goal` は枚数、残額 `cash` は msat です。`done` でも残額があったり、目標枚数に届かなかったりします。
 `running` または `recovering` の間は待ちます。`stopped` では `stopReason` を確認します。
@@ -276,8 +285,8 @@ LO の値は 1,000,000 から HI の値を引いたものです。
 | --- | --- |
 | `market` | 中止します。両方の条件を確認し、終了したポジションは換金可能になったら換金します。 |
 | `price`、`refused` | 新しい読み取りを待って再度プレビューします。 |
-| `funds`、`too-small` | 利用可能な枚数、手数料、売却代金で購入できるかを確認します。 |
-| `score` | Participation Score が足りません。Score が増える通常の取引をしてから続けます。 |
+| `funds`、`too-small` | 保有枚数と手数料を確認し、売却代金で購入できるか確かめます。 |
+| `score` | Participation Score が不足しています。Score を自動購入できる通常の取引を 1 回行うか、`bitcaster-cli score show` で残高を確認します。その後、ロールを再開します。 |
 | `failed`、`interrupted` | 先に各注文とウォレットの復旧状況を確認します。 |
 
 `canContinue` が true の場合のみ、同じ移動元で `--shares` を省いて `order roll` を再実行します。
@@ -298,5 +307,5 @@ bitcaster-cli wallet operations --kind ctf-redeem
 
 もう一方のコレクションには `LO` を指定します。`legs` の各項目の `operationId`、`state`、`oracleEvidence`、`payoutAmountSubunits` を確認します。
 `pending` なら復旧を待ち、完了した払い出しだけを数えます。
-払い出し額が手数料以下ならデーモンはプルーフを保持します。処理を飛ばした入力の額は `retainedAmountSubunits` で確認します。
-どの組にも払い出しがなければ、換金がエラーになることがあります。
+払出額が手数料以下ならデーモンはプルーフを保持します。換金を見送った入力の合計額は `retainedAmountSubunits` で確認します。
+どの処理単位でも手取り額がゼロ以下なら、換金がエラーになることがあります。
