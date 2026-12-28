@@ -20,7 +20,8 @@ export const WALLET_PROOF_IMPORT_SCHEMA_SQL = [
     proof_count INTEGER NOT NULL CHECK (proof_count BETWEEN 1 AND 65536),
     page_count INTEGER NOT NULL CHECK (page_count = (proof_count + 31) / 32),
     source_body BLOB NOT NULL CHECK (length(source_body) BETWEEN 1 AND 16777216),
-    state TEXT NOT NULL CHECK (state IN ('active', 'complete')),
+    state TEXT NOT NULL CHECK (state IN ('active', 'complete', 'aborted')),
+    spent_count INTEGER NOT NULL DEFAULT 0 CHECK (spent_count BETWEEN 0 AND proof_count AND (state = 'aborted') = (spent_count > 0)),
     UNIQUE (scope_id, root_id)
   ) STRICT`,
   `CREATE TABLE wallet_proof_import_pages (
@@ -49,9 +50,9 @@ export const WALLET_PROOF_IMPORT_SCHEMA_SQL = [
   ) BEGIN SELECT RAISE(ABORT, 'wallet import page is foreign'); END`,
   `CREATE TRIGGER wallet_proof_import_page_immutable BEFORE UPDATE OF scope_id, root_id, page_index, proof_count, expected_operation_id ON wallet_proof_import_pages BEGIN SELECT RAISE(ABORT, 'wallet import page is immutable'); END`,
   `CREATE TRIGGER wallet_proof_import_page_binding_immutable BEFORE UPDATE OF bound_operation_id ON wallet_proof_import_pages WHEN OLD.bound_operation_id IS NOT NULL BEGIN SELECT RAISE(ABORT, 'wallet import page binding is immutable'); END`,
-  `CREATE TRIGGER wallet_proof_import_complete BEFORE UPDATE OF state ON wallet_proof_import_roots WHEN OLD.state = 'complete' OR NEW.state <> 'complete' OR
+  `CREATE TRIGGER wallet_proof_import_complete BEFORE UPDATE OF state ON wallet_proof_import_roots WHEN OLD.state <> 'active' OR NEW.state = 'active' OR (NEW.state = 'complete' AND
     (SELECT count(*) FROM wallet_proof_import_pages p JOIN custody_operations o ON o.scope_id = p.scope_id AND o.operation_id = p.bound_operation_id
-      WHERE p.scope_id = NEW.scope_id AND p.root_id = NEW.root_id AND o.result_state = 'applied') <> NEW.page_count
+      WHERE p.scope_id = NEW.scope_id AND p.root_id = NEW.root_id AND o.result_state = 'applied') <> NEW.page_count)
     BEGIN SELECT RAISE(ABORT, 'wallet import is incomplete'); END`,
   ...['roots', 'pages'].map(
     (table) =>
@@ -60,6 +61,8 @@ export const WALLET_PROOF_IMPORT_SCHEMA_SQL = [
 ] as const
 
 export interface WalletProofImportSource {
+  readonly active?: boolean
+  readonly spentCount?: number
   readonly rootId: string
   readonly scopeId: string
   readonly mintUrl: string
@@ -92,7 +95,7 @@ export class WalletProofImportSqlite {
     const body = encodeWalletProofImportSource(source)
     this.database
       .prepare(
-        `INSERT INTO wallet_proof_import_roots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
+        `INSERT INTO wallet_proof_import_roots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 0)`,
       )
       .run(
         source.rootId,
@@ -141,6 +144,8 @@ export class WalletProofImportSqlite {
     if (proofs.length !== row.proof_count || keysets.length < 1 || keysets.length > 256)
       throw new Error('wallet proof import manifest is incomplete')
     return {
+      active: row.state === 'active',
+      spentCount: Number(row.spent_count),
       rootId,
       scopeId,
       mintUrl: text(row.normalized_mint),
@@ -190,12 +195,12 @@ export class WalletProofImportSqlite {
       .run(operationId, scopeId, rootId, pageIndex)
   }
 
-  complete(scopeId: string, rootId: string): boolean {
+  complete(scopeId: string, rootId: string, spentCount = 0): boolean {
     const result = this.database
       .prepare(
-        `UPDATE wallet_proof_import_roots SET state = 'complete' WHERE scope_id = ? AND root_id = ? AND state = 'active'`,
+        `UPDATE wallet_proof_import_roots SET state = ?, spent_count=? WHERE scope_id = ? AND root_id = ? AND state = 'active'`,
       )
-      .run(scopeId, rootId)
+      .run(spentCount ? 'aborted' : 'complete', spentCount, scopeId, rootId)
     return result.changes === 1
   }
 }

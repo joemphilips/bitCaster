@@ -1,6 +1,8 @@
+import type { DatabaseSync } from 'node:sqlite'
 import { requireValidCashuProofs } from '@bitcaster-market/client-sdk/cashuProofAdmission'
 import { creditedProofAmountMsat, writeNativeCompletedActivity } from './nativeCompletedActivity.ts'
 import { isDeepStrictEqual } from 'node:util'
+import { SpentTokenError, refusalText } from './durableWalletReceiveCoordinator.ts'
 import { CheckStateEnum, hashToCurve, Keyset, type Proof, type ProofState } from '@cashu/cashu-ts'
 import {
   assertDurableCustodyImmutableAuthorityMatches,
@@ -56,6 +58,8 @@ type OutcomeAsset = Extract<StoredProofAsset, { kind: 'Outcome' }>
 type VerifiedImportKeyset = DurableCustodyProofImportKeyset &
   Pick<DurableCustodyMintKeysetAuthority, 'inputFeePpk' | 'finalExpiry'>
 
+export class TokenAlreadyHeldError extends Error {}
+
 /** Imports externally received CTF proofs into both wallet and custody authority. */
 export class DurableWalletProofImportCoordinator {
   readonly #storage
@@ -104,6 +108,7 @@ export class DurableWalletProofImportCoordinator {
       new WalletProofImportSqlite(database).load(scope.scopeId, source.rootId),
     )
     if (existing !== null) {
+      if (existing.spentCount) return this.#checkOutcome(existing)
       // A new user action must still respect an explicit removal.
       await this.#read((database) => {
         for (const proof of source.proofs) {
@@ -118,11 +123,11 @@ export class DurableWalletProofImportCoordinator {
         }
       })
       await this.#resume(existing, input.checkProofsStates, 2048)
-      return
+      return this.#checkOutcome(existing)
     }
     const { keysets, pages } = this.#prepare(source)
     verifyProofSignatures(source.proofs, keysets)
-    await requireUnspentProofs(source.proofs, input.checkProofsStates)
+    await checkImportProofs(source.proofs, input.checkProofsStates)
 
     await this.#preflightLocalConflicts(scope, input.mintUrl, input.asset, source.proofs, pages)
     await withDurableCustodyUnitOfWork(
@@ -138,6 +143,18 @@ export class DurableWalletProofImportCoordinator {
       this.#transactionOptions(),
     )
     await this.#resume(source, input.checkProofsStates, 2048)
+    await this.#checkOutcome(source)
+  }
+
+  async #checkOutcome(source: WalletProofImportSource) {
+    const sql = `SELECT spent_count, EXISTS(SELECT 1 FROM wallet_proof_import_pages p
+      JOIN custody_operations o ON o.operation_id=p.bound_operation_id
+      WHERE p.root_id=r.root_id AND o.result_state='applied') AS credited
+      FROM wallet_proof_import_roots r WHERE root_id=?`
+    const row = await this.#read((db) => db.prepare(sql).get(source.rootId))
+    if (row?.spent_count) {
+      throw SpentTokenError.outcome(row.spent_count === source.proofs.length, !!row.credited)
+    }
   }
 
   async receivePaymentRequest(input: {
@@ -175,11 +192,11 @@ export class DurableWalletProofImportCoordinator {
     )
       throw new Error('payment request conditional source exceeds artifact bound')
     const plans = sources.map((source) => ({ source, ...this.#prepare(source) }))
-    for (const { source, keysets, pages } of plans) {
-      verifyProofSignatures(source.proofs, keysets)
-      await requireUnspentProofs(source.proofs, input.checkProofsStates)
+    for (const { source, keysets } of plans) verifyProofSignatures(source.proofs, keysets)
+    const proofs = sources.flatMap((s) => s.proofs)
+    await checkImportProofs(proofs, input.checkProofsStates, 'receipt')
+    for (const { source, pages } of plans)
       await this.#preflightLocalConflicts(scope, source.mintUrl, source.asset, source.proofs, pages)
-    }
     await withDurableCustodyUnitOfWork(
       this.#storage,
       this.#getFence(),
@@ -188,9 +205,9 @@ export class DurableWalletProofImportCoordinator {
         const imports = new WalletProofImportSqlite(database)
         for (const { source, pages } of plans) {
           const operationIds = pages.map(({ prepared }) => prepared.record.operation.operationId)
-          if (imports.load(source.scopeId, source.rootId) === null)
-            imports.save(source, operationIds)
-          else imports.assertPages(source, operationIds)
+          if (imports.load(source.scopeId, source.rootId) !== null)
+            throw new TokenAlreadyHeldError('The wallet already has this token.')
+          imports.save(source, operationIds)
         }
         new NativePaymentRequestReceiptSqlite(database).bindConditional(input.receipt, sources)
       },
@@ -210,9 +227,13 @@ export class DurableWalletProofImportCoordinator {
       await this.#resume(source, checkProofsStates, Math.floor(256 / sources.length))
   }
 
-  async paymentRequestApplied(requestId: string): Promise<boolean> {
+  async paymentRequestApplied(requestId: string) {
     const sources = await this.#paymentRequestSources(requestId)
+    if (sources.some((s) => s.active)) return false
+    let amountMsat = 0,
+      spent = 0
     for (const source of sources) {
+      spent += source.spentCount ?? 0
       const { pages } = this.#prepare(source)
       await this.#read((database) =>
         new WalletProofImportSqlite(database).assertPages(
@@ -221,8 +242,19 @@ export class DurableWalletProofImportCoordinator {
         ),
       )
       for (const [index, { prepared, proofs }] of pages.entries()) {
-        if (!(await this.#isAppliedPage(source, prepared, index))) return false
-        await this.#apply(prepared, source.mintUrl, source.asset, proofs, source.fingerprint, true)
+        if (!(await this.#isAppliedPage(source, prepared, index))) {
+          if (source.spentCount) continue
+          return false
+        }
+        amountMsat += creditedProofAmountMsat(proofs, source.asset.unit)
+        await this.#apply(prepared, proofs, source)
+      }
+    }
+    if (spent) {
+      const all = spent === sources.reduce((n, s) => n + s.proofs.length, 0)
+      return {
+        error: refusalText(all ? 'recipient-spent' : 'partly-spent', amountMsat > 0),
+        amountMsat,
       }
     }
     return true
@@ -324,13 +356,19 @@ export class DurableWalletProofImportCoordinator {
         pages.map(({ prepared }) => prepared.record.operation.operationId),
       ),
     )
+    if (source.spentCount) return true
+    const skipped = new Map<number, number>()
     let processed = 0
     for (const [pageIndex, { prepared, proofs }] of pages.entries()) {
       const applied = await this.#isAppliedPage(source, prepared, pageIndex)
       if (!applied) {
         if (processed >= pageLimit) return false
         verifyProofSignatures(proofs, keysets)
-        await requireUnspentProofs(proofs, checkProofsStates)
+        const count = await checkImportProofs(proofs, checkProofsStates)
+        if (count) {
+          skipped.set(pageIndex, count)
+          continue
+        }
         await this.#preflightLocalConflicts(
           prepared.record.scope,
           source.mintUrl,
@@ -338,11 +376,9 @@ export class DurableWalletProofImportCoordinator {
           proofs,
           [{ prepared, proofs }],
         )
-        await this.#bind(prepared, source.rootId, pageIndex)
         processed += 1
       }
-      if (!applied) await this.#stage(prepared)
-      await this.#apply(prepared, source.mintUrl, source.asset, proofs, source.fingerprint, applied)
+      await this.#apply(prepared, proofs, source, applied ? undefined : pageIndex)
     }
     const completedAtMs = this.#now()
     await withDurableCustodyUnitOfWork(
@@ -350,13 +386,23 @@ export class DurableWalletProofImportCoordinator {
       this.#getFence(),
       completedAtMs,
       (database) => {
-        if (!new WalletProofImportSqlite(database).complete(source.scopeId, source.rootId)) return
+        const store = new DurableCustodySqliteStore(database)
+        let spent = 0
+        const credited = pages.flatMap(({ prepared, proofs }, i) => {
+          const count = skipped.get(i)
+          const id = prepared.record.operation.operationId
+          if (!count || store.getOperation(id)?.operation.result.state === 'applied') return proofs
+          spent += count
+          return []
+        })
+        const imports = new WalletProofImportSqlite(database)
+        if (!imports.complete(source.scopeId, source.rootId, spent) || !credited.length) return
         writeNativeCompletedActivity(database, {
           scopeId: source.scopeId,
           sourceKind: 'outcome-import',
           sourceId: source.rootId,
           type: 'deposit',
-          amountMsat: creditedProofAmountMsat(source.proofs, source.asset.unit),
+          amountMsat: creditedProofAmountMsat(credited, source.asset.unit),
           completedAtMs,
           txId: source.rootId,
         })
@@ -528,20 +574,19 @@ export class DurableWalletProofImportCoordinator {
     })
   }
 
-  async #bind(
+  #page(
     prepared: PreparedDurableCustodyProofImport,
-    rootId: string,
-    pageIndex: number,
-  ): Promise<void> {
-    const fence = this.#getFence()
-    const observedAtMs = this.#now()
-    await withDurableCustodyUnitOfWork(
-      this.#storage,
-      fence,
-      observedAtMs,
-      (database) => {
+    fence: CustodyScopeFence,
+    observedAtMs: number,
+  ) {
+    return {
+      bind(database: DatabaseSync, rootId: string, pageIndex: number) {
         const store = new DurableCustodySqliteStore(database)
         const current = store.getOperation(prepared.record.operation.operationId)
+        const active = database.prepare(
+          "SELECT 1 FROM wallet_proof_import_roots WHERE root_id=? AND state='active'",
+        )
+        if (current?.operation.result.state === 'applied' || !active.get(rootId)) return false
         const expectedRevision = current?.revision ?? null
         applyDurableCustodyTransaction(
           new DurableCustodyTransactionSqlite(database, fence.scopeId, observedAtMs),
@@ -560,19 +605,9 @@ export class DurableWalletProofImportCoordinator {
           pageIndex,
           prepared.record.operation.operationId,
         )
+        return true
       },
-      this.#transactionOptions(),
-    )
-  }
-
-  async #stage(prepared: PreparedDurableCustodyProofImport): Promise<void> {
-    const fence = this.#getFence()
-    const observedAtMs = this.#now()
-    await withDurableCustodyUnitOfWork(
-      this.#storage,
-      fence,
-      observedAtMs,
-      (database) => {
+      stage(database: DatabaseSync) {
         const current = new DurableCustodySqliteStore(database).getOperation(
           prepared.record.operation.operationId,
         )
@@ -594,26 +629,30 @@ export class DurableWalletProofImportCoordinator {
             }),
         )
       },
-      this.#transactionOptions(),
-    )
+    }
   }
 
   async #apply(
     prepared: PreparedDurableCustodyProofImport,
-    mintUrl: string,
-    asset: OutcomeAsset,
     proofs: readonly Proof[],
-    proofSetFingerprint: string,
-    appliedReplay: boolean,
+    source: WalletProofImportSource,
+    pageIndex?: number,
   ): Promise<void> {
     const fence = this.#getFence()
     const observedAtMs = this.#now()
+    const { mintUrl, asset } = source
+    const appliedReplay = pageIndex === undefined
     const readOrWrite = appliedReplay ? withDurableCustodyFencedRead : withDurableCustodyUnitOfWork
     await readOrWrite(
       this.#storage,
       fence,
       observedAtMs,
       (database) => {
+        if (!appliedReplay) {
+          const steps = this.#page(prepared, fence, observedAtMs)
+          if (!steps.bind(database, source.rootId, pageIndex)) return
+          steps.stage(database)
+        }
         const current = new DurableCustodySqliteStore(database).getOperation(
           prepared.record.operation.operationId,
         )
@@ -663,7 +702,7 @@ export class DurableWalletProofImportCoordinator {
               transaction: selected,
               prepared,
               authorization: owner(fence, observedAtMs),
-              inventoryAuthorityFingerprint: proofSetFingerprint,
+              inventoryAuthorityFingerprint: source.fingerprint,
               successorAdmission: {
                 scopeId: fence.scopeId,
                 operationId: current.operation.operationId,
@@ -897,12 +936,13 @@ function verifyProofSignatures(
   }
 }
 
-async function requireUnspentProofs(
+export async function checkImportProofs(
   proofs: readonly Proof[],
   checkProofsStates: (
     proofs: readonly Pick<Proof, 'id' | 'secret'>[],
   ) => Promise<readonly ProofState[]>,
-): Promise<void> {
+  context: 'import' | 'receipt' = 'import',
+): Promise<number> {
   const states = await checkProofsStates(proofs)
   if (states.length !== proofs.length) {
     throw new Error('cashu outcome proof state response count is invalid')
@@ -910,13 +950,20 @@ async function requireUnspentProofs(
   const expected = new Set(
     proofs.map((proof) => hashToCurve(new TextEncoder().encode(proof.secret)).toHex(true)),
   )
+  let spent = 0,
+    pending = false
   for (const state of states) {
     if (!expected.delete(state.Y)) throw new Error('cashu outcome proof state response is foreign')
-    if (state.state !== CheckStateEnum.UNSPENT) {
+    if (state.state === CheckStateEnum.SPENT) spent++
+    else if (state.state === CheckStateEnum.PENDING) pending = true
+    else if (state.state !== CheckStateEnum.UNSPENT) {
       throw new Error(`cashu outcome proof is not spendable: ${state.state}`)
     }
   }
   if (expected.size !== 0) throw new Error('cashu outcome proof state response is incomplete')
+  if (context === 'receipt' && spent) throw SpentTokenError.outcome(spent === proofs.length, false)
+  if (pending) throw new Error('cashu outcome proof is not spendable: PENDING')
+  return spent
 }
 
 function toCashuProofRecord(proof: Proof) {

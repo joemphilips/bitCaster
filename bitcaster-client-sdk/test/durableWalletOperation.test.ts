@@ -1451,7 +1451,7 @@ test('partly spent evidence requires opt-in, exact known states and an empty res
           values.every((value) => value === 'UNSPENT')
         )
           continue
-        for (const allowPartlySpent of [undefined, false, true]) {
+        for (const settle of [undefined, 'receive'] as const) {
           const harness = receiveHarness({
             operation,
             states: values.map((state, index) => inputState(operation, index, state)).reverse(),
@@ -1460,10 +1460,10 @@ test('partly spent evidence requires opt-in, exact known states and an empty res
             ...harness,
             operationId: operation.operationId,
             mode: 'recover',
-            ...(allowPartlySpent === undefined ? {} : { allowPartlySpent }),
+            settle,
           })
           const proved =
-            allowPartlySpent === true && values.includes('SPENT') && !values.includes('UNKNOWN')
+            settle === 'receive' && values.includes('SPENT') && !values.includes('UNKNOWN')
           assert.deepEqual(
             result,
             { state: proved ? 'partly-spent' : 'nonterminal', proofs: [] },
@@ -1493,7 +1493,7 @@ test('partly spent recovery retains incomplete readings and signed restores', as
           ...harness,
           operationId: operation.operationId,
           mode: 'recover',
-          allowPartlySpent: true,
+          settle: 'receive',
         }),
         /foreign or incomplete/,
       )
@@ -1505,7 +1505,7 @@ test('partly spent recovery retains incomplete readings and signed restores', as
         ...harness,
         mode: 'recover',
         operationId: operation.operationId,
-        allowPartlySpent: true,
+        settle: 'receive',
       })
       assert.equal(result.state, 'nonterminal')
       assert.equal(harness.calls.restores, 1)
@@ -1794,3 +1794,133 @@ function runReceive(
     restoreExactOutputs: harness.restoreExactOutputs,
   })
 }
+
+for (const operation of [conditionalReceiveOperation('rotate'), receiveOperation('rotate', 2, 2)]) {
+  for (const mode of ['execute', 'recover'] as const)
+    test('keyset refusal matrix ' + operation.asset + ' ' + mode, async () => {
+      for (const code of [12001, 12002, 11001, 11003, 12003, 0])
+        for (const answer of [
+          'empty',
+          'signed',
+          'pending',
+          'unknown',
+          'missing',
+          'offline',
+          'bad-restore',
+        ]) {
+          const h = receiveHarness({ operation, inputState: CheckStateEnum.UNSPENT })
+          let refused = false
+          const fail = async () => {
+            assert.equal(refused, false)
+            refused = true
+            throw Object.assign(new Error('reject'), {
+              name: code ? 'MintOperationError' : 'TypeError',
+              code,
+            })
+          }
+          const check = h.wallet.checkProofsStates
+          const input = {
+            mode,
+            operationId: operation.operationId,
+            settle: 'receive' as const,
+            store: h.store,
+            wallet: {
+              completeSwap: fail,
+              completeConditionalSwap: fail,
+              checkProofsStates: async () => {
+                const states = await check()
+                assert.ok(h.calls.checks <= 2, 'unexpected repeated state check')
+                if (refused) {
+                  if (answer === 'pending') states[0]!.state = CheckStateEnum.PENDING
+                  if (answer === 'unknown') states[0]!.state = 'UNKNOWN' as CheckStateEnum
+                  if (answer === 'missing') states.pop()
+                }
+                return states
+              },
+            },
+            restoreExactOutputs: async ({
+              outputs,
+              mintUrl,
+            }: Parameters<
+              Parameters<typeof runDurableWalletReceiveOperation>[0]['restoreExactOutputs']
+            >[0]) => {
+              assert.equal(refused, true)
+              assert.deepEqual(outputs, operation.preview.keepOutputs)
+              assert.equal(mintUrl, operation.mintUrl)
+              h.calls.restores++
+              if (answer === 'offline') throw Error('offline')
+              if (answer === 'bad-restore') return { receive: [], other: [] }
+              return { receive: answer === 'signed' ? receiveResult(operation).slice(0, 1) : [] }
+            },
+          }
+          const rotate = code === 12002
+          if (rotate && answer === 'empty')
+            assert.equal((await runDurableWalletReceiveOperation(input)).state, 'keyset-changed')
+          else await assert.rejects(runDurableWalletReceiveOperation(input))
+          assert.equal(h.calls.checks, Number(mode === 'recover') + Number(code !== 0))
+          assert.equal(
+            h.calls.restores,
+            Number(rotate && !['pending', 'unknown', 'missing'].includes(answer)),
+          )
+          assert.equal(h.calls.persists, 0)
+        }
+    })
+}
+
+test('reclaim accepts only exact settled inputs and empty restore, preserving the original subset', async () => {
+  const operation = receiveOperation('mixed-reclaim', 3, 2)
+  for (const other of ['PENDING', 'SPENT', 'UNKNOWN', 'UNSPENT'])
+    for (const signed of [false, true]) {
+      const states = ['SPENT', 'UNSPENT', other]
+        .map((state, i) => inputState(operation, i, state))
+        .reverse()
+      const h = receiveHarness({
+        operation,
+        states,
+        restore: signed ? receiveResult(operation).slice(0, 1) : [],
+      })
+      const result = await runDurableWalletReceiveOperation({
+        ...h,
+        operationId: operation.operationId,
+        mode: 'recover',
+        settle: 'reclaim',
+      })
+      const settled = other === 'SPENT' || other === 'UNSPENT'
+      assert.equal(h.calls.restores, Number(settled))
+      assert.equal(h.calls.swaps, 0)
+      assert.equal(result.state, settled && !signed ? 'partly-spent' : 'nonterminal')
+      if (result.state === 'partly-spent')
+        assert.deepEqual(
+          result.unspent,
+          operation.preview.inputs.slice(1, other === 'SPENT' ? 2 : 3),
+        )
+    }
+})
+
+test('a keyset refusal with SPENT and PENDING ends only an ordinary receive', async () => {
+  const operation = receiveOperation('pending-after-refusal', 2, 2)
+  for (const settle of [undefined, 'receive', 'reclaim'] as const) {
+    const h = receiveHarness({
+      operation,
+      states: ['SPENT', 'PENDING'].map((s, i) => inputState(operation, i, s)),
+    })
+    const refusal = Object.assign(Error('inactive'), { name: 'MintOperationError', code: 12002 })
+    const run = () =>
+      runDurableWalletReceiveOperation({
+        ...h,
+        operationId: operation.operationId,
+        mode: 'execute',
+        settle,
+        wallet: {
+          ...h.wallet,
+          completeSwap: async () => {
+            throw refusal
+          },
+        },
+      })
+    if (settle === 'receive') assert.equal((await run()).state, 'partly-spent')
+    else await assert.rejects(run(), refusal)
+    assert.equal(h.calls.checks, Number(!!settle))
+    assert.equal(h.calls.restores, Number(settle === 'receive'))
+  }
+})

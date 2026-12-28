@@ -22,7 +22,7 @@ export const FINAL_PROFILE_APPLICATION_ID = 0x4243444d
 export const FINAL_PROFILE_SCHEMA_VERSION = 22
 export const FINAL_PROFILE_SCHEMA_NAME = 'bitcaster-daemon-profile'
 export const FINAL_PROFILE_SCHEMA_MANIFEST_DIGEST =
-  'bc4f9f32d9d16cb95bbba48bd77a4442351f854fad8a9fae70ae5bcc03185fdc'
+  '34cf44572c5947ab78be060bc411c6745d1f6d184c3b14b1d383cf2d445ff82b'
 
 const artifactBytesMax = 16 * 1_024 * 1_024
 const recordBytesMax = 64 * 1_024
@@ -67,6 +67,8 @@ export const ONCHAIN_SCHEMA = [
   ) STRICT`,
 ]
 
+export const ABORT_REASON_SCHEMA =
+  "ALTER TABLE custody_operations ADD COLUMN abort_reason TEXT CHECK (abort_reason IN ('partly-spent','recipient-spent','keyset-changed'))"
 export const MELT_SCHEMA = [
   'ALTER TABLE custody_operations ADD COLUMN melt_pending_seen INTEGER NOT NULL DEFAULT 0 CHECK (melt_pending_seen IN (0, 1))',
   'ALTER TABLE custody_operations ADD COLUMN melt_outpoint TEXT',
@@ -840,6 +842,7 @@ export const FINAL_PROFILE_SCHEMA_SQL = [
   ) STRICT`,
   ...MELT_SCHEMA,
   ...MELT_FAILURE_ANSWER_SCHEMA,
+  ABORT_REASON_SCHEMA,
   `CREATE TABLE custody_operation_inputs (
     scope_id TEXT NOT NULL,
     operation_id TEXT NOT NULL,

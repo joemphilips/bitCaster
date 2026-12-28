@@ -1030,7 +1030,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
       const simulatedInterruptedApply = (phase: StateSqliteFaultPhase) => {
         if (phase !== 'before-commit') return
         beforeCommitCount += 1
-        if (beforeCommitCount === 3) {
+        if (beforeCommitCount === 2) {
           interruptionObserved = true
           throw new Error('simulated interrupted proof import')
         }
@@ -1064,7 +1064,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
             new DurableCustodySqliteStore(database).getProof(fence.scopeId, canonicalProofId),
         )
         assert.equal(interruptedCanonical, null)
-        assert.equal(await genericReceiveOperationCount(), operationCountBefore + 1)
+        assert.equal(await genericReceiveOperationCount(), operationCountBefore)
         const firstResponse = await dispatch(request, dependencies())
         const replayResponse = await dispatch(request, dependencies())
 
@@ -1277,50 +1277,46 @@ test('daemon dispatch persists wallet and order state', async (t) => {
       },
     )
 
-    await t.test(
-      'wallet.receive rejects spent outcome-token proofs before persistence',
-      async () => {
-        await writeState(emptyDaemonState())
-        const proof = signedOutcomeProof(11, 'spent-outcome-secret')
-        const token = getEncodedToken({
-          mint: 'https://mint-a.example',
+    await t.test('wallet.receive reports spent outcome proofs without admitting them', async () => {
+      await writeState(emptyDaemonState())
+      const proof = signedOutcomeProof(11, 'spent-outcome-secret')
+      const token = getEncodedToken({
+        mint: 'https://mint-a.example',
+        unit: 'msat',
+        proofs: [proof],
+      })
+      const { fence, dependencies } = await outcomeReceiveFixture(secrets.walletSeedHex, 'SPENT')
+      try {
+        const result = await dispatch(
+          {
+            method: 'wallet.receive',
+            params: {
+              token,
+              conditionId: OUTCOME_CONDITION_ID,
+              outcomeSetId: OUTCOME_COLLECTION,
+            },
+          },
+          dependencies(),
+        )
+        if (result.ok) assert.fail('spent token accepted')
+        assert.equal(result.error, 'The token was already spent, so nothing was received.')
+        assert.equal(result.mintError?.code, 11001)
+        assert.deepEqual((await readState())?.wallet.proofs, [])
+        const canonicalProofId = deriveDurableCustodyProofId({
+          scopeId: fence.scopeId,
+          normalizedMint: 'https://mint-a.example',
           unit: 'msat',
-          proofs: [proof],
+          keysetId: OUTCOME_KEYSET_ID,
+          secret: proof.secret,
         })
-        const { fence, dependencies } = await outcomeReceiveFixture(secrets.walletSeedHex, 'SPENT')
-        try {
-          await assert.rejects(
-            () =>
-              dispatch(
-                {
-                  method: 'wallet.receive',
-                  params: {
-                    token,
-                    conditionId: OUTCOME_CONDITION_ID,
-                    outcomeSetId: OUTCOME_COLLECTION,
-                  },
-                },
-                dependencies(),
-              ),
-            /cashu outcome proof is not spendable: SPENT/,
-          )
-          assert.deepEqual((await readState())?.wallet.proofs, [])
-          const canonicalProofId = deriveDurableCustodyProofId({
-            scopeId: fence.scopeId,
-            normalizedMint: 'https://mint-a.example',
-            unit: 'msat',
-            keysetId: OUTCOME_KEYSET_ID,
-            secret: proof.secret,
-          })
-          const canonical = await withDaemonStateSqliteTransaction(profileDir(), (database) =>
-            new DurableCustodySqliteStore(database).getProof(fence.scopeId, canonicalProofId),
-          )
-          assert.equal(canonical, null)
-        } finally {
-          await releaseCustodyScopeLease(profileDir(), fence, Date.now())
-        }
-      },
-    )
+        const canonical = await withDaemonStateSqliteTransaction(profileDir(), (database) =>
+          new DurableCustodySqliteStore(database).getProof(fence.scopeId, canonicalProofId),
+        )
+        assert.equal(canonical, null)
+      } finally {
+        await releaseCustodyScopeLease(profileDir(), fence, Date.now())
+      }
+    })
 
     await t.test(
       'wallet.receive rejects outcome proofs without DLEQ before persistence',

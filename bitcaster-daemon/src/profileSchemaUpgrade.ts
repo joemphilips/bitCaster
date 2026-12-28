@@ -19,6 +19,7 @@ import {
   MELT_SCHEMA,
   ONCHAIN_SCHEMA,
   ROLL_SCHEMA,
+  ABORT_REASON_SCHEMA,
   FINAL_PROFILE_SCHEMA_VERSION,
   getFinalProfileSchemaManifest,
   profileSchemaMarkerTableSql,
@@ -112,6 +113,7 @@ export function release5aProfileSchemaSql(version = 16): readonly string[] {
   const previous = FINAL_PROFILE_SCHEMA_SQL.filter(
     (sql) =>
       sql !== ROLL_SCHEMA &&
+      sql !== ABORT_REASON_SCHEMA &&
       (version >= 20 || !MELT_FAILURE_ANSWER_SCHEMA.includes(sql)) &&
       (version >= 19 || !MELT_SCHEMA.includes(sql)) &&
       (version >= 18 || !ONCHAIN_SCHEMA.includes(sql)),
@@ -123,6 +125,15 @@ export function release5aProfileSchemaSql(version = 16): readonly string[] {
     if (version === 16 && statement === finalTable) return release5aRangePreparationsTableSql()
     if (version < 21 && statement === finalOutgoingTable)
       return previousOutgoingTransfersTableSql(version)
+    if (statement.startsWith('CREATE TABLE wallet_proof_import_roots ('))
+      return statement.replace(", 'aborted'", '').replace(/    spent_count INTEGER.*\n/, '')
+    if (statement.startsWith('CREATE TRIGGER wallet_proof_import_complete '))
+      return statement
+        .replace(
+          "OLD.state <> 'active' OR NEW.state = 'active' OR (NEW.state = 'complete' AND",
+          "OLD.state = 'complete' OR NEW.state <> 'complete' OR",
+        )
+        .replace(' <> NEW.page_count)', ' <> NEW.page_count')
     return statement
   })
 }
@@ -243,11 +254,13 @@ export function upgradeOpenProfileDatabase(database: DatabaseSync): 'current' | 
       validateOpenProfileDatabase(database, getRelease5aProfileSchemaManifest(version))
       rebuildProfileSchemaMarker(database)
       if (version === 16) rebuildTable(database, RANGE_PREPARATIONS_TABLE)
+      rebuildTable(database, 'wallet_proof_import_roots')
       database.exec(ROLL_SCHEMA)
       if (version < 21) rebuildTable(database, OUTGOING_TRANSFERS_TABLE)
       if (version < 18) for (const sql of ONCHAIN_SCHEMA) database.exec(sql)
       if (version < 19) for (const sql of MELT_SCHEMA) database.exec(sql)
       if (version < 20) for (const sql of MELT_FAILURE_ANSWER_SCHEMA) database.exec(sql)
+      database.exec(ABORT_REASON_SCHEMA)
       // Versions 16 to 19 stored the NUT-02 seconds for proof imports only.
       if (version < 20)
         database.exec(`UPDATE custody_operations SET keyset_expiry_ms = keyset_expiry_ms * 1000
@@ -307,8 +320,13 @@ function rebuildTable(database: DatabaseSync, table: string): void {
   if (copied.changes !== count.count) throw new Error('profile table upgrade lost a row')
   // Dropping the old table drops its indexes, so the final indexes can take their names.
   database.exec(`DROP TABLE ${table}_previous`)
-  const index = new RegExp(`^CREATE (UNIQUE )?INDEX \\w+\\s+ON ${table} \\(`)
-  for (const sql of FINAL_PROFILE_SCHEMA_SQL) if (index.test(sql)) database.exec(sql)
+  const index = new RegExp(`^CREATE (UNIQUE )?INDEX \\w+\\s+ON ${table}\\s*\\(`)
+  for (const sql of FINAL_PROFILE_SCHEMA_SQL)
+    if (
+      index.test(sql) ||
+      (sql.startsWith('CREATE TRIGGER ') && sql.includes(' ON ' + table + ' '))
+    )
+      database.exec(sql)
 }
 
 /**

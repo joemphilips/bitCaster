@@ -1,3 +1,5 @@
+import { CheckStateEnum, MintOperationError, hashToCurve } from '@cashu/cashu-ts'
+import { assertWalletUnlocked } from './nativePaymentRequestServiceFixture.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createWallet, reclaimDurableOutgoingCashuTransfer } from '../src/walletOps.ts'
@@ -461,4 +463,86 @@ test('automatic saved reclaim rejects corrupt original linkage before requesting
   } finally {
     await f.close()
   }
+})
+
+for (const phase of ['before-commit', 'after-commit'] as const)
+  for (const rotated of [false, true])
+    test('saved reclaim crash ' + phase + ' rotated ' + rotated, async (t) => {
+      const f = await fixture()
+      t.after(f.close)
+      const transferId = f.transfer.transferId
+      f.control.beforeSwap = async () => {
+        throw Error('interrupted')
+      }
+      await assert.rejects(f.reclaim(), /interrupted/)
+      const saved = (await f.coordinator.loadTransfer(transferId))!.reclaim!
+      assert.equal(saved.proofs.length, 2)
+      const y = hashToCurve(new TextEncoder().encode(saved.proofs[0]!.secret)).toHex(true)
+      if (!rotated)
+        f.control.proofState = (value) =>
+          value === y ? CheckStateEnum.SPENT : CheckStateEnum.UNSPENT
+      f.control.beforeSwap = async () => {
+        throw new MintOperationError(12002, 'inactive')
+      }
+      f.deps.injectCustodyFault = (observed) => {
+        if (phase === observed) throw Error('crash')
+      }
+      await assert.rejects(f.reclaim(), /crash/)
+      delete f.deps.injectCustodyFault
+      const expected = rotated ? 'delivery-pending' : 'bearer-partial'
+      const before = phase === 'before-commit'
+      assert.equal(
+        (await f.coordinator.loadTransfer(transferId))!.deliveryState,
+        before ? 'reclaim-prepared' : expected,
+      )
+      const active = () =>
+        withDaemonStateSqliteTransaction(
+          f.directory,
+          (db) => db.prepare('SELECT count(*) n FROM custody_active_work').get()?.n,
+        )
+      assert.equal(await active(), Number(before))
+      if (before) await f.reclaim()
+      assert.equal(await active(), 0)
+      const released = await f.coordinator.loadTransfer(transferId)
+      assert.equal(released?.deliveryState, expected)
+      assert.deepEqual(released?.token?.unspentProofs, saved.proofs.slice(rotated ? 0 : 1))
+      f.control.beforeSwap = undefined
+      await f.reclaim()
+      const next = await f.coordinator.loadTransfer(transferId)
+      assert.equal(next?.deliveryState, 'reclaimed')
+      assert.notEqual(next?.reclaim?.reclaimId, saved.reclaimId)
+      assert.deepEqual(next?.reclaim?.proofs, released?.token?.unspentProofs)
+      assert.notDeepEqual(
+        next?.reclaim?.walletReceiveOperation.preview.keepOutputs,
+        saved.walletReceiveOperation.preview.keepOutputs,
+      )
+      await assertWalletUnlocked(f)
+    })
+
+test('lost reclaim reply survives partial restore and admits both proofs once', async (t) => {
+  const f = await fixture()
+  t.after(f.close)
+  f.control.failAfterMintEffect = true
+  await assert.rejects(f.reclaim(), /mint failure/)
+  f.control.failAfterMintEffect = false
+  f.control.state = CheckStateEnum.SPENT
+  f.control.restore = true
+  const restore = f.deps.restoreOutputGroups!
+  f.deps.restoreOutputGroups = async (m, g) => ({
+    send: [],
+    keep: (await restore(m, g)).keep.slice(0, 1),
+  })
+  await f.reclaim()
+  assert.equal(
+    (await f.coordinator.loadTransfer(f.transfer.transferId))?.deliveryState,
+    'reclaim-prepared',
+  )
+  f.deps.restoreOutputGroups = restore
+  await f.reclaim()
+  await f.reclaim()
+  assert.equal(await f.targetCount(), 2)
+  assert.equal(
+    (await f.coordinator.loadTransfer(f.transfer.transferId))?.deliveryState,
+    'reclaimed',
+  )
 })

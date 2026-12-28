@@ -133,7 +133,7 @@ export interface DurableOutgoingCashuReclaimCompletionEvidence {
 export interface DurableOutgoingCashuReclaimExecutionInput {
   readonly transfer: DurableOutgoingCashuTransfer
   /** The durable receive store must persist exact successors before it returns terminal state. */
-  readonly walletReceive: Omit<DurableWalletReceiveExecutionInput, 'mode' | 'allowPartlySpent'>
+  readonly walletReceive: Omit<DurableWalletReceiveExecutionInput, 'mode' | 'settle'>
   /** Return atomic custody evidence after admission and transfer completion have committed. */
   admitAndComplete(input: {
     readonly transfer: DurableOutgoingCashuTransfer
@@ -1128,7 +1128,7 @@ export async function runDurableOutgoingCashuReclaim(
   if (input.walletReceive.operationId !== transfer.reclaim.walletReceiveOperation.operationId) {
     throw new Error('durable outgoing Cashu reclaim operation conflicts')
   }
-  const receive = { ...input.walletReceive, mode: 'recover' as const, allowPartlySpent: false }
+  const receive = { ...input.walletReceive, mode: 'recover' as const, settle: undefined }
   const result = await runDurableWalletReceiveOperation(receive)
   if (result.state === 'recipient-spent') {
     const spent = markDurableOutgoingCashuReclaimRecipientSpent(transfer)
@@ -1146,6 +1146,7 @@ export async function runDurableOutgoingCashuReclaim(
     return persisted
   }
   switch (result.state) {
+    case 'keyset-changed':
     case 'partly-spent':
     case 'nonterminal':
       return transfer
@@ -1167,9 +1168,10 @@ export async function runDurableOutgoingCashuReclaim(
   })
 }
 
-/** Terminalize only the typed all-spent plus authenticated-empty recovery outcome. */
+/** Release the saved receive and retain only its still unspent bearer inputs. */
 export function markDurableOutgoingCashuReclaimRecipientSpent(
   input: DurableOutgoingCashuTransfer,
+  unspentProofs: readonly DurableWalletProof[] | null = null,
 ): DurableOutgoingCashuTransfer {
   const transfer = decodeDurableOutgoingCashuTransfer(input)
   if (
@@ -1181,8 +1183,14 @@ export function markDurableOutgoingCashuReclaimRecipientSpent(
   }
   return decodeDurableOutgoingCashuTransfer({
     ...transfer,
-    deliveryState: 'bearer-spent',
-    token: { ...transfer.token, unspentProofs: null },
+    deliveryState: !unspentProofs
+      ? 'bearer-spent'
+      : transfer.recipientRejection
+        ? 'recipient-rejected'
+        : unspentProofs.length < transfer.token.proofs.length
+          ? 'bearer-partial'
+          : 'delivery-pending',
+    token: { ...transfer.token, unspentProofs },
     reclaim: null,
     revision: transfer.revision + 1,
   })

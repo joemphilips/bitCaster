@@ -66,6 +66,8 @@ import {
 import {
   requireDurableWalletOperationFromCustody,
   hydrateDurableWalletProof,
+  isReceiveAbort,
+  type ReceiveAbortReason,
   runDurableWalletReceiveOperation,
   serializeDurableWalletProof,
   serializeDurableWalletSendOperation,
@@ -771,7 +773,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
             const result = transfer.recipientRejection
               ? await this.reclaim({ transferId: transfer.transferId, wallet })
               : await this.#runReclaim(transfer, wallet)
-            if (result.deliveryState === 'reclaimed' || result.deliveryState === 'bearer-spent') {
+            if (result.deliveryState !== 'reclaim-prepared') {
               recovered.push(transfer.transferId)
             } else {
               await this.#scheduleRetry(result, nowMs)
@@ -1271,6 +1273,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
     ])
     const result = await runDurableWalletReceiveOperation({
       mode: 'recover',
+      settle: 'reclaim',
       operationId: reclaim.walletReceiveOperation.operationId,
       wallet: {
         completeSwap: wallet.completeSwap.bind(wallet),
@@ -1292,7 +1295,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
         ).then((restored) => ({ receive: restored.keep })),
     })
     if (result.state === 'nonterminal') return expected
-    if (result.state === 'recipient-spent') return this.#markReclaimSpent(expected)
+    if (isReceiveAbort(result)) return this.#abortReclaim(expected, result)
     return this.#completeReclaim(expected, result.proofs)
   }
 
@@ -1508,12 +1511,16 @@ export class DaemonDurableOutgoingCashuCoordinator {
     })
   }
 
-  async #markReclaimSpent(
+  async #abortReclaim(
     expected: DurableOutgoingCashuTransfer,
+    result: {
+      state: ReceiveAbortReason
+      unspent?: NonNullable<DurableOutgoingCashuTransfer['reclaim']>['proofs']
+    },
   ): Promise<DurableOutgoingCashuTransfer> {
     const fence = this.#getFence()
     const nowMs = this.#now()
-    return withDurableCustodyUnitOfWork(this.#storage, fence, nowMs, (database) => {
+    const abort = (database: import('node:sqlite').DatabaseSync) => {
       const outgoing = new DurableOutgoingCashuSqliteStore(database)
       const stored = outgoing.get(fence.scopeId, expected.transferId)
       if (stored === null) throw new Error('durable outgoing Cashu transfer is missing')
@@ -1526,8 +1533,15 @@ export class DaemonDurableOutgoingCashuCoordinator {
         fence.scopeId,
         reclaim.walletReceiveOperation.operationId,
       )
-      abortSpentReceive(database, fence, nowMs, record)
-      const spent = markDurableOutgoingCashuReclaimRecipientSpent(stored.transfer)
+      abortSpentReceive(database, fence, nowMs, record, result.state)
+      const rest =
+        result.state === 'recipient-spent'
+          ? null
+          : result.state === 'keyset-changed'
+            ? reclaim.proofs
+            : result.unspent
+      if (rest === undefined) throw new Error('missing reclaim input states')
+      const spent = markDurableOutgoingCashuReclaimRecipientSpent(stored.transfer, rest)
       outgoing.put({
         scopeId: fence.scopeId,
         custodyOperationId: stored.custodyOperationId,
@@ -1535,6 +1549,9 @@ export class DaemonDurableOutgoingCashuCoordinator {
         nowMs,
       })
       return spent
+    }
+    return withDurableCustodyUnitOfWork(this.#storage, fence, nowMs, abort, {
+      injectFault: this.#deps.injectCustodyFault,
     })
   }
 

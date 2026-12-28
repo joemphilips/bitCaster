@@ -10,6 +10,7 @@ import { bytesToHex } from '@noble/curves/utils.js'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { nip19 } from 'nostr-tools'
 import {
+  getEncodedToken,
   Mint,
   Wallet,
   OutputData,
@@ -265,10 +266,12 @@ export async function serviceFixture(
     restoreOutputGroups: async (_mint, groups) => {
       counts.restores++
       return Object.fromEntries(
-        Object.entries(deserializeOutputGroups(groups)).map(([group, outputs]) => [
-          group,
-          control.restore ? outputs.map((output) => sign(output, largeId, largeKeys)) : [],
-        ]),
+        Object.entries(deserializeOutputGroups(groups))
+          .filter(([, outputs]) => !control.restore || outputs.length > 0)
+          .map(([group, outputs]) => [
+            group,
+            control.restore ? outputs.map((output) => sign(output, largeId, largeKeys)) : [],
+          ]),
       )
     },
   }
@@ -322,4 +325,38 @@ export async function serviceFixture(
       await rm(directory, { recursive: true, force: true })
     },
   }
+}
+
+export async function assertWalletUnlocked(
+  f: Awaited<ReturnType<typeof serviceFixture>>,
+  id = 'after-end',
+) {
+  const { dispatch } = await import('../src/server.ts')
+  f.control.beforeSwap = undefined
+  f.control.proofState = undefined
+  f.control.state = CheckStateEnum.UNSPENT
+  const { createCustodyReadinessTracker } = await import('../src/startupRecovery.ts')
+  const readiness = createCustodyReadinessTracker({
+    nonRetirementPending: true,
+    retryPending: false,
+    retirementPending: false,
+  })
+  const deps = {
+    ...f.deps,
+    createEngineClient: () => ({}) as import('../src/server.ts').EngineClientLike,
+    isCustodyReady: readiness.isReady,
+    onManualCustodyRecoveryStatus: readiness.updateManualRecovery,
+  }
+  const token = getEncodedToken({ mint: MINT, unit: 'msat', proofs: [f.mintProof(1, id)] })
+  const receive = () => dispatch({ method: 'wallet.receive', params: { token } }, deps)
+  const send = () =>
+    dispatch({ method: 'wallet.send', params: { amountMsat: 1, operationId: id } }, deps)
+  for (const command of [receive, send]) {
+    const blocked = await command()
+    assert.equal(!blocked.ok && blocked.code, 'custody-recovery-pending')
+  }
+  assert.equal((await dispatch({ method: 'wallet.recover', params: {} }, deps)).ok, true)
+  assert.equal(readiness.isReady(), true)
+  assert.equal((await receive()).ok, true)
+  assert.equal((await send()).ok, true)
 }

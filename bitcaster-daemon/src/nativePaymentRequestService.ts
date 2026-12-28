@@ -182,7 +182,7 @@ export class NativePaymentRequestService {
             const fingerprint = JSON.stringify(status)
             if (fingerprint === previous) continue
             previous = fingerprint
-            if (status.state === 'credited') close()
+            if (status.state === 'credited' || status.state === 'failed') close()
             return {
               done: false,
               value: { type: 'event', event: 'wallet-request-status', data: status },

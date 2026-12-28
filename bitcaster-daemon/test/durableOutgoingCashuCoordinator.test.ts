@@ -5006,6 +5006,7 @@ async function numericPayments(t: import('node:test').TestContext) {
   const behavior = {
     sendFault: '',
     reclaimFault: '',
+    rejectReclaim: '',
     mode: 'credit',
     ready: true,
     offline: false,
@@ -5129,6 +5130,13 @@ async function numericPayments(t: import('node:test').TestContext) {
             witness: null,
           })),
         completeSwap: async (preview: SwapPreview) => {
+          if (behavior.rejectReclaim) {
+            if (behavior.rejectReclaim === 'partial') spent.add(preview.inputs[0]!.secret)
+            throw new MintOperationError(
+              behavior.rejectReclaim === 'partial' ? 11001 : 12002,
+              'refused',
+            )
+          }
           swaps.push(preview.inputs.map((p) => p.secret))
           for (const p of preview.inputs) {
             assert.ok(!spent.has(p.secret))
@@ -5385,3 +5393,61 @@ test('RestartAfterRefusal: only exact consent reclaims a refused numeric payment
   assert.notEqual(posts.at(-1)?.token, posts[0].token)
   assert.equal((await f.transfer(firstPayment))?.deliveryState, 'reclaimed')
 })
+
+for (const rotated of [false, true])
+  test('saved reclaim ends on ' + (rotated ? 'inactive outputs' : 'mixed states'), async (t) => {
+    const f = await createFixture({ restoreOutputGroups: async () => ({ send: [], keep: [] }) })
+    t.after(f.close)
+    const transferId = 'end-reclaim'
+    await f.coordinator.execute({
+      transferId,
+      amountMsat: 5,
+      mintUrl: MINT_URL,
+      wallet: f.wallet(async () => ({ keep: f.keepProofs, send: f.sendProofs })),
+    })
+    const successorOutputs = [
+      OutputData.createSingleData(4, KEYSET_ID, 'end-four', 22n),
+      OutputData.createSingleData(1, KEYSET_ID, 'end-one', 23n),
+    ]
+    await f.advanceCounter(24)
+    const wallet = f.reclaimWallet({
+      successorOutputs,
+      successors: successorOutputs.map((o) => signedProof(o)),
+      proofState: () => CheckStateEnum.UNSPENT,
+    })
+    const states = wallet.checkProofsStates
+    let checks = 0
+    wallet.checkProofsStates = async (proofs) => {
+      const rows = await states(proofs)
+      if (++checks > 1 && !rotated) rows[0]!.state = CheckStateEnum.SPENT
+      return rows
+    }
+    wallet.completeSwap = async () => {
+      throw new MintOperationError(12002, 'inactive')
+    }
+    const result = await f.coordinator.reclaim({ transferId, wallet })
+    assert.equal(result.deliveryState, rotated ? 'delivery-pending' : 'bearer-partial')
+    assert.equal(result.token?.unspentProofs?.length, rotated ? 2 : 1)
+    assert.equal(result.reclaim, null)
+    assert.equal(await f.activeReclaimWorkCount(), 0)
+  })
+
+for (const reason of ['partial', 'keys'])
+  test('funding return releases saved reclaim on ' + reason, async (t) => {
+    const { f, behavior, fund, head, reclaim, restart, recover, swaps } = await numericPayments(t)
+    behavior.mode = 'reject'
+    await fund()
+    assert.equal((await head()).deliveryState, 'recipient-rejected')
+    behavior.rejectReclaim = reason
+    await reclaim(1)
+    assert.equal((await head()).deliveryState, 'recipient-rejected')
+    assert.equal(await f.activeReclaimWorkCount(), 0)
+    await restart()
+    behavior.rejectReclaim = ''
+    assert.equal((await recover()).hasBlockingPending, false)
+    const quote = await reclaim()
+    assert.equal(quote.deliveryState, 'reclaim-quote')
+    assert.equal(Number(quote.returnedAmount) < 9999999, reason === 'partial')
+    assert.equal((await reclaim(1)).deliveryState, 'reclaimed')
+    assert.equal(swaps.length, 2)
+  })

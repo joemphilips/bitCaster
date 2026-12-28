@@ -1,3 +1,10 @@
+import { amountToNumber } from '@bitcaster-market/client-sdk/proofSelection'
+import { WalletProofImportSqlite } from '../src/walletProofImportSqlite.ts'
+import { DatabaseSync } from 'node:sqlite'
+import { DAEMON_PROFILE_DATABASE } from '../src/profileSchema.ts'
+import { upgradeOpenProfileDatabase } from '../src/profileSchemaUpgrade.ts'
+import { predecessorProfile } from './support/predecessorProfile.ts'
+import { serviceFixture, assertWalletUnlocked } from './nativePaymentRequestServiceFixture.ts'
 import { readActivityRows } from './nativeActivityTestHelpers.ts'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, readFile } from 'node:fs/promises'
@@ -8,6 +15,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { bytesToHex } from '@noble/curves/utils.js'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import {
+  getEncodedToken,
   CheckStateEnum,
   OutputData,
   createBlindSignature,
@@ -28,7 +36,11 @@ import { dispatch, type EngineClientLike } from '../src/server.ts'
 
 const MINT = 'https://mint.example'
 const PRIVATE_KEY = Uint8Array.from([...new Uint8Array(31), 9])
-const KEYS = { '1': bytesToHex(secp256k1.getPublicKey(PRIVATE_KEY, true)) }
+const SECOND_KEY = Uint8Array.from([...new Uint8Array(31), 10])
+const KEYS = {
+  '1': bytesToHex(secp256k1.getPublicKey(PRIVATE_KEY, true)),
+  '2': bytesToHex(secp256k1.getPublicKey(SECOND_KEY, true)),
+}
 const ASSET = {
   kind: 'Outcome' as const,
   conditionId: 'ab'.repeat(32),
@@ -182,7 +194,6 @@ for (const later of ['spent', 'reserved', 'revised', 'retired'] as const) {
 
 for (const remaining of [
   'PENDING',
-  'SPENT',
   'missing',
   'invalid',
   'missing-link',
@@ -268,7 +279,7 @@ for (const remaining of [
   })
 }
 
-for (const commit of [1, 2, 3, 4, 5, 6, 7, 8]) {
+for (const commit of [1, 2, 3, 4]) {
   for (const phase of ['before-commit', 'after-commit'] as const) {
     test(`${phase} failure at transaction ${commit} retains exact recoverable source and no orphan page links`, async () => {
       const f = await fixture()
@@ -291,6 +302,13 @@ for (const commit of [1, 2, 3, 4, 5, 6, 7, 8]) {
               .get()!.count,
         )
         assert.equal(links, 0)
+        if (commit === 2)
+          assert.equal(
+            await f.query(
+              (db) => db.prepare('SELECT count(*) n FROM target_wallet_proofs').get()?.n,
+            ),
+            phase === 'before-commit' ? 0 : 32,
+          )
         const result = await f
           .coordinator()
           .recover({ checkProofsStates: async (_mint, _asset, proofs) => unspent(proofs) })
@@ -491,11 +509,12 @@ async function fixture() {
   const importAll = (
     coordinator: DurableWalletProofImportCoordinator,
     checkProofsStates = async (proofs: readonly Pick<Proof, 'id' | 'secret'>[]) => unspent(proofs),
+    proofs = PROOFS,
   ) =>
     coordinator.importOutcomeProofs({
       mintUrl: MINT,
       asset: ASSET,
-      proofs: PROOFS,
+      proofs,
       keysets: [KEYSET],
       checkProofsStates,
     })
@@ -511,7 +530,7 @@ async function fixture() {
       await assert.rejects(
         importAll(
           coordinator((phase) => {
-            if (phase === 'before-commit' && ++commit === 5) throw new Error('simulated crash')
+            if (phase === 'before-commit' && ++commit === 3) throw new Error('simulated crash')
           }),
         ),
         /simulated crash/,
@@ -533,19 +552,16 @@ function unspent(proofs: readonly Pick<Proof, 'id' | 'secret'>[]) {
   }))
 }
 
-function signedProof(index: number): Proof {
+function signedProof(index: number, amount = 1): Proof {
+  const key = amount === 1 ? PRIVATE_KEY : SECOND_KEY
   const output = OutputData.createSingleData(
-    1,
+    amount,
     KEYSET_ID,
     `conditional-proof-${index}`,
     BigInt(index + 1),
   )
-  const signature = createBlindSignature(
-    pointFromHex(output.blindedMessage.B_),
-    PRIVATE_KEY,
-    KEYSET_ID,
-  )
-  const dleq = createDLEQProof(pointFromHex(output.blindedMessage.B_), PRIVATE_KEY)
+  const signature = createBlindSignature(pointFromHex(output.blindedMessage.B_), key, KEYSET_ID)
+  const dleq = createDLEQProof(pointFromHex(output.blindedMessage.B_), key)
   return output.toProof(
     {
       id: KEYSET_ID,
@@ -556,3 +572,309 @@ function signedProof(index: number): Proof {
     { id: KEYSET_ID, keys: KEYS },
   )
 }
+
+for (const size of [1, 32])
+  test('spent page of ' + size + ' skips only that page', async (t) => {
+    const f = await fixture()
+    t.after(f.close)
+    const run = () =>
+      f.importAll(f.coordinator(), async (proofs) =>
+        unspent(proofs).map((row, i) => ({
+          ...row,
+          state: proofs.length === size && i === 0 ? CheckStateEnum.SPENT : CheckStateEnum.UNSPENT,
+        })),
+      )
+    for (let i = 0; i < 2; i++) {
+      await assert.rejects(run(), {
+        message:
+          'Part of the token was received. Another part was already spent. Keep the token. The rest can still be in it.',
+      })
+      assert.equal(
+        await f.query(
+          (db) => db.prepare('SELECT state FROM wallet_proof_import_roots').get()?.state,
+        ),
+        'aborted',
+      )
+      assert.equal(
+        (await f.coordinator().recover({ checkProofsStates: async () => assert.fail() }))
+          .pendingCount,
+        0,
+      )
+      assert.equal(
+        await f.query((db) => db.prepare('SELECT count(*) n FROM target_wallet_proofs').get()?.n),
+        33 - size,
+      )
+    }
+  })
+
+for (const version of [20, 21])
+  test('upgrade keeps all import bytes from ' + version, async (t) => {
+    const f = await fixture()
+    t.after(f.close)
+    await f.crashAfterFirstPage()
+    for (const i of [100, 101]) {
+      const call = f
+        .coordinator((phase) => {
+          if (i === 101 && phase === 'after-commit') throw Error('stop')
+        })
+        .importOutcomeProofs({
+          mintUrl: MINT,
+          asset: ASSET,
+          keysets: [KEYSET],
+          proofs: [signedProof(i)],
+          checkProofsStates: async (proofs) => unspent(proofs),
+        })
+      if (i === 101) await assert.rejects(call, /stop/)
+      else await call
+    }
+    predecessorProfile(f.directory, version)
+    const db = new DatabaseSync(join(f.directory, DAEMON_PROFILE_DATABASE))
+    t.after(() => db.close())
+    const roots = () =>
+      db
+        .prepare(
+          'SELECT root_id,scope_id,normalized_mint,unit,base_asset,condition_id,outcome_set_id,source_fingerprint,proof_count,page_count,source_body,state FROM wallet_proof_import_roots ORDER BY root_id',
+        )
+        .all()
+    const pages = () =>
+      db.prepare('SELECT * FROM wallet_proof_import_pages ORDER BY root_id,page_index').all()
+    const saved = [roots(), pages()]
+    assert.deepEqual(
+      roots()
+        .map((r) => r.state)
+        .sort(),
+      ['active', 'active', 'complete'],
+    )
+    assert.equal(pages().filter((r) => r.bound_operation_id).length, 2)
+    assert.equal(upgradeOpenProfileDatabase(db), 'upgraded')
+    assert.deepEqual([roots(), pages()], saved)
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
+    assert.equal(db.prepare('PRAGMA foreign_keys').get()?.foreign_keys, 1)
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 22)
+  })
+
+for (const phase of ['before-commit', 'after-commit'] as const)
+  test('import abort crash ' + phase, async (t) => {
+    const f = await fixture()
+    t.after(f.close)
+    await f.crashAfterFirstPage()
+    const checkProofsStates = async (
+      _mint: string,
+      _asset: unknown,
+      proofs: readonly Pick<Proof, 'id' | 'secret'>[],
+    ) => unspent(proofs).map((row) => ({ ...row, state: CheckStateEnum.SPENT }))
+    const result = await f
+      .coordinator((observed) => {
+        if (observed === phase) throw Error('stop')
+      })
+      .recover({ checkProofsStates })
+    assert.equal(result.pendingCount, Number(phase === 'before-commit'))
+    assert.equal((await readActivityRows(f.directory)).length, Number(phase === 'after-commit'))
+    assert.equal((await f.coordinator().recover({ checkProofsStates })).pendingCount, 0)
+    assert.deepEqual(
+      (await readActivityRows(f.directory)).map((r) => r.item.amountSubunits),
+      [32],
+    )
+  })
+
+test('random page histories conserve amounts and end iff no page remains actionable', async () => {
+  const token = Array.from({ length: 33 }, (_, i) => signedProof(i, 1 + (i % 2)))
+  const sum = (proofs: readonly Proof[]) => proofs.reduce((n, p) => n + amountToNumber(p.amount), 0)
+  let seed = 11903
+  const random = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return seed >>> 30
+  }
+  for (let trial = 0; trial < 16; trial++) {
+    const f = await fixture()
+    try {
+      const states = ['applied', 'unspent', 'mixed', 'pending']
+      const kinds = [states[random()], states[random()]]
+      // The second page can already be applied only if the first was applied or skipped.
+      if (kinds[1] === 'applied' && !['applied', 'mixed'].includes(kinds[0]!)) kinds[1] = 'unspent'
+      const check = async (proofs: readonly Pick<Proof, 'id' | 'secret'>[]) => {
+        if (proofs.length === 33) return unspent(proofs)
+        const kind = kinds[proofs.length === 32 ? 0 : 1]
+        return unspent(proofs).map((row, i) => ({
+          ...row,
+          state:
+            i === 0 && kind === 'mixed'
+              ? CheckStateEnum.SPENT
+              : kind === 'pending'
+                ? CheckStateEnum.PENDING
+                : CheckStateEnum.UNSPENT,
+        }))
+      }
+      let commits = 0
+      const stop = 1 + kinds.filter((k) => k === 'applied').length
+      await assert.rejects(
+        f.importAll(
+          f.coordinator((phase) => {
+            if (phase === 'after-commit' && ++commits === stop) throw Error('stop')
+          }),
+          check,
+          token,
+        ),
+        /stop/,
+      )
+      const end = await f.coordinator().recover({
+        checkProofsStates: async (_mint, _asset, p) => {
+          assert.notEqual(kinds[p.length === 32 ? 0 : 1], 'applied')
+          return check(p)
+        },
+      })
+      const { state, applied, amounts, remaining } = await f.query((db) => {
+        const root = db.prepare('SELECT state, root_id FROM wallet_proof_import_roots').get()!
+        const ordered = new WalletProofImportSqlite(db).load(
+          f.fence.scopeId,
+          String(root.root_id),
+        )!.proofs
+        const amounts = [sum(ordered.slice(0, 32)), sum(ordered.slice(32))]
+        const unapplied = db
+          .prepare(
+            "SELECT page_index FROM wallet_proof_import_pages p LEFT JOIN custody_operations o ON o.operation_id=p.bound_operation_id WHERE o.result_state IS NOT 'applied'",
+          )
+          .all()
+        return {
+          state: root.state,
+          amounts,
+          applied: Number(
+            db.prepare('SELECT coalesce(sum(amount),0) n FROM target_wallet_proofs').get()?.n,
+          ),
+          remaining: unapplied.reduce((n, r) => n + amounts[Number(r.page_index)]!, 0),
+        }
+      })
+      assert.equal(applied + remaining, sum(token))
+      assert.equal(
+        state,
+        kinds.includes('pending') ? 'active' : kinds.includes('mixed') ? 'aborted' : 'complete',
+      )
+      assert.equal(end.pendingCount, Number(kinds.includes('pending')))
+      if (!kinds.includes('pending'))
+        assert.equal(
+          applied,
+          (kinds[0] === 'mixed' ? 0 : amounts[0]!) + (kinds[1] === 'mixed' ? 0 : amounts[1]!),
+        )
+      const activity = await readActivityRows(f.directory)
+      assert.deepEqual(
+        activity.map((r) => r.item.amountSubunits),
+        state === 'active' || !applied ? [] : [applied],
+      )
+    } finally {
+      await f.close()
+    }
+  }
+})
+
+for (const all of [true, false])
+  test('outcome RPC spent replay ' + all, async (t) => {
+    const f = await serviceFixture({ defaultWallet: true })
+    t.after(f.close)
+    const token = getEncodedToken({ mint: MINT, unit: 'msat', proofs: PROOFS.slice(0, 2) })
+    const deps = {
+      ...f.deps,
+      resolveConditionKeysetIds: async () => [KEYSET_ID],
+      resolveDurableCustodyKeysets: async () => [KEYSET],
+      resolveTokenImportKeysets: async () => ({
+        canonicalMintUrl: MINT,
+        freshness: 'fresh' as const,
+        regularKeysets: [],
+        conditionalKeysets: [
+          { keysetId: KEYSET_ID, unit: 'msat' as const, active: true, ...KEYSET.identity },
+        ],
+      }),
+    }
+    const first = unspent(PROOFS)[0]!.Y
+    f.control.proofState = (y) =>
+      all || first === y ? CheckStateEnum.SPENT : CheckStateEnum.UNSPENT
+    const run = () =>
+      dispatch(
+        {
+          method: 'wallet.receive',
+          params: { token, conditionId: ASSET.conditionId, outcomeSetId: ASSET.outcomeSetId },
+        },
+        deps,
+      )
+    const result = await run()
+    assert.equal(result.ok, false)
+    if (result.ok) assert.fail()
+    assert.equal(result.mintError?.code, 11001)
+    assert.equal(
+      result.error,
+      all
+        ? 'The token was already spent, so nothing was received.'
+        : 'Part of the token was already spent, so nothing was received. Keep the token. The rest can still be in it.',
+    )
+    const reads = f.proofStateRequests.length
+    assert.deepEqual(await run(), result)
+    assert.equal(f.proofStateRequests.length, reads)
+    assert.deepEqual(await readActivityRows(f.directory), [])
+    await assertWalletUnlocked(f)
+  })
+
+test('one spent proof cannot override an uncertain or foreign proof state on the same page', async (t) => {
+  const f = await fixture()
+  t.after(f.close)
+  await assert.rejects(
+    f.importAll(
+      f.coordinator((phase) => {
+        if (phase === 'after-commit') throw Error('stop')
+      }),
+    ),
+    /stop/,
+  )
+  for (const other of ['offline', 'missing', 'duplicate', 'unknown', 'PENDING']) {
+    const result = await f.coordinator().recover({
+      checkProofsStates: async (_mint, _asset, proofs) => {
+        const rows = unspent(proofs)
+        rows[0]!.state = CheckStateEnum.SPENT
+        if (other === 'offline') throw Error('offline')
+        else if (other === 'missing') rows.pop()
+        else if (other === 'duplicate') rows[1] = rows[0]!
+        else rows[1]!.state = other as CheckStateEnum
+        return rows
+      },
+    })
+    assert.equal(result.pendingCount, 1)
+    assert.deepEqual(await readActivityRows(f.directory), [])
+  }
+})
+
+test('concurrent recovery cannot apply a stale unspent page after abort', async (t) => {
+  const f = await fixture()
+  t.after(f.close)
+  await f.crashAfterFirstPage()
+  const checked = Promise.withResolvers<void>(),
+    resume = Promise.withResolvers<void>()
+  const first = f.coordinator().recover({
+    checkProofsStates: async (_m, _a, p) => {
+      const answer = unspent(p)
+      checked.resolve()
+      await resume.promise
+      return answer
+    },
+  })
+  await checked.promise
+  try {
+    const second = await f.coordinator().recover({
+      checkProofsStates: async (_m, _a, p) =>
+        unspent(p).map((row) => ({ ...row, state: CheckStateEnum.SPENT })),
+    })
+    assert.equal(second.pendingCount, 0)
+  } finally {
+    resume.resolve()
+  }
+  await first
+  assert.equal(
+    await f.query((db) => db.prepare('SELECT state FROM wallet_proof_import_roots').get()?.state),
+    'aborted',
+  )
+  assert.equal(
+    await f.query((db) => db.prepare('SELECT count(*) n FROM target_wallet_proofs').get()?.n),
+    32,
+  )
+  assert.deepEqual(
+    (await readActivityRows(f.directory)).map((r) => r.item.amountSubunits),
+    [32],
+  )
+})

@@ -86,7 +86,16 @@ export class DurableOutgoingCashuSqliteStore {
         ) &&
         previous.deliveryState !== transfer.deliveryState) ||
       (previous?.deliveryState === 'reclaim-prepared' &&
-        transfer.deliveryState !== 'bearer-spent' &&
+        !(
+          ['delivery-pending', 'recipient-rejected', 'bearer-partial', 'bearer-spent'].includes(
+            transfer.deliveryState,
+          ) &&
+          this.#database
+            .prepare(
+              "SELECT 1 FROM custody_operations WHERE scope_id=? AND retained_operation_key=? AND operation_state='aborted'",
+            )
+            .get(input.scopeId, previous.reclaim!.reclaimId)
+        ) &&
         (!transfer.reclaim ||
           deriveDurableCustodyArtifactFingerprint(previous.reclaim) !==
             deriveDurableCustodyArtifactFingerprint({

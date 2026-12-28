@@ -175,19 +175,19 @@ export class NativePaymentRequestReceiptSqlite {
           (receipt.receipt_kind = 'regular' AND EXISTS (
             SELECT 1 FROM custody_operations operation
             WHERE operation.scope_id = receipt.scope_id AND operation.operation_id = receipt.regular_operation_id
-              AND operation.result_state = 'applied'
+              AND (operation.result_state = 'applied' OR operation.operation_state='aborted')
           )) OR (receipt.receipt_kind = 'conditional' AND receipt.group_count = (
             SELECT count(*) FROM native_payment_request_receipt_groups receipt_group
             JOIN wallet_proof_import_roots root ON root.scope_id = receipt_group.scope_id AND root.root_id = receipt_group.root_id
             WHERE receipt_group.scope_id = receipt.scope_id AND receipt_group.request_id = receipt.request_id
               AND root.normalized_mint = request.normalized_mint AND root.unit = request.unit
               AND root.proof_count = receipt_group.proof_count AND root.page_count = receipt_group.page_count
-              AND root.page_count = (
+              AND (root.state='aborted' OR (root.state='complete' AND root.page_count = (
                 SELECT count(*) FROM wallet_proof_import_pages page
                 JOIN custody_operations operation ON operation.scope_id = page.scope_id AND operation.operation_id = page.bound_operation_id
                 WHERE page.scope_id = root.scope_id AND page.root_id = root.root_id
                   AND page.bound_operation_id = page.expected_operation_id AND operation.result_state = 'applied'
-              )
+              )))
           ))
         )
       ) LIMIT 1

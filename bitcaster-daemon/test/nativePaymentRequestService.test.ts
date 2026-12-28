@@ -76,7 +76,11 @@ async function fixture() {
   const receiver: NativePaymentRequestReceiver = {
     nprofile: f.nprofile,
     subscribe: async (input) => {
-      assert.equal(await f.requestCount(), 1, 'request was not persisted before receiver I/O')
+      assert.equal(
+        await f.requestCount(),
+        subscribed + 1,
+        'request was not persisted before receiver I/O',
+      )
       subscribed++
       receive = input.onContent
       return {
@@ -465,4 +469,20 @@ test('restart resumes retained requests only after existing startup recovery cle
     await restarted?.stop()
     await f.close()
   }
+})
+
+test('watch ends with the failed receipt and permits a new request', async (t) => {
+  const f = await fixture()
+  t.after(f.close)
+  await f.service.create({ requestId: 'request' })
+  f.control.failAfterMintEffect = true
+  await f.receive()
+  f.control.state = CheckStateEnum.SPENT
+  await dispatch({ method: 'wallet.recover' }, f.deps)
+  const iterator = f.service.watch('request', new AbortController().signal)[Symbol.asyncIterator]()
+  assert.equal((await iterator.next()).value.data.state, 'failed')
+  assert.equal((await iterator.next()).done, true)
+  assert.equal(f.readiness.isReady(), true)
+  await f.service.create({ requestId: 'new' })
+  assert.equal((await f.service.status({ requestId: 'new' })).state, 'awaiting')
 })

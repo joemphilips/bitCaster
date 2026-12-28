@@ -2634,7 +2634,8 @@ function registerWalletRequestStatusAndRecovery(request: Command): void {
   const commands = [
     {
       operation: 'status',
-      description: 'Read one saved request: awaiting, pending, or credited with exact amountMsat.',
+      description:
+        'Read one saved request: awaiting, pending, failed, or credited with exact amountMsat.',
     },
     {
       operation: 'recover',
@@ -2698,7 +2699,7 @@ function registerWalletRequestWatch(request: Command): void {
   request
     .command('watch <requestId>')
     .description(
-      'Watch durable receipt progress as bounded JSON lines until credited or cancelled.',
+      'Watch durable receipt progress as bounded JSON lines until credited, failed, or cancelled.',
     )
     .addHelpText(
       'after',

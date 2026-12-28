@@ -229,15 +229,26 @@ for (const recovery of ['request', 'existing-funds-recovery'] as const) {
   })
 }
 
-test('empty authenticated restore remains a pending request with no credit', async () => {
+test('spent refusal before acceptance preserves the public sentence', async (t) => {
+  const f = await fixture()
+  t.after(f.close)
+  await f.create()
+  f.control.state = CheckStateEnum.SPENT
+  await assert.rejects(f.ops().receive(message(REGULAR)), {
+    message: 'The token was already spent, so nothing was received.',
+  })
+  assert.equal((await f.ops().status({ requestId: 'request' })).state, 'awaiting')
+})
+
+test('empty authenticated restore ends the request without credit', async () => {
   const f = await fixture()
   try {
     await f.create()
     f.control.failAfterMintEffect = true
     await assert.rejects(f.ops().receive(message(REGULAR)), /receive failed/)
     f.control.state = CheckStateEnum.SPENT
-    assert.equal((await f.ops().recover({ requestId: 'request' })).state, 'pending')
-    assert.equal(await f.ops().hasUncreditedRequests(), true)
+    assert.equal((await f.ops().recover({ requestId: 'request' })).state, 'failed')
+    assert.equal(await f.ops().hasUncreditedRequests(), false)
     assert.equal(await f.targetCount(), 0)
     assert.equal(f.counts.prepared, 1)
     assert.equal((await f.ops().list({ cursor: null })).rows[0]?.receiptAccepted, true)
@@ -254,7 +265,7 @@ test('existing conditional recovery composes with request status without registr
     await assert.rejects(
       f
         .ops((phase) => {
-          if (phase === 'before-commit' && ++commits === 5) throw new Error('page crash')
+          if (phase === 'before-commit' && ++commits === 3) throw new Error('page crash')
         })
         .receive(message(POSITIONS)),
       /receive failed/,
