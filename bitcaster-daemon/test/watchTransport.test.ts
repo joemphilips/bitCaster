@@ -7,11 +7,13 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { handleRequest } from '../src/server.ts'
+import { NumericMarketWatchError } from '../src/marketWatch.ts'
 import { streamDaemonWatch, type DaemonWatchProvider } from '../src/watchTransport.ts'
 import {
   DAEMON_WATCH_FRAME_BYTES_MAX,
   DAEMON_WATCH_MEDIA_TYPE,
   DAEMON_WATCH_REQUEST_BYTES_MAX,
+  decodeDaemonWatchFrame,
   type DaemonWatchEvent,
 } from '../src/protocol.ts'
 
@@ -273,6 +275,23 @@ test('unavailable and failed providers emit only redacted terminal frames', asyn
     assert.equal(res.lines[0]!.includes(secret), false)
     assert.equal(Buffer.byteLength(res.lines[0]!) < 256, true)
   }
+})
+
+test('the refusal of a numeric market keeps its own code and text', async () => {
+  const res = new MockResponse()
+  await streamDaemonWatch(mockRequest().request, res.asResponse(), command, () => {
+    throw new NumericMarketWatchError()
+  })
+  const frame = {
+    type: 'error',
+    code: 'watch-numeric-market',
+    error: 'A numeric market has no market watch. Use `order preview` to see its price.',
+  }
+  assert.deepEqual(
+    res.lines.map((line) => JSON.parse(line)),
+    [frame],
+  )
+  assert.deepEqual(decodeDaemonWatchFrame({ ...frame, error: 'fixture-private-error' }), frame)
 })
 
 test('provider resolved after disconnect still releases its iterator once', async () => {

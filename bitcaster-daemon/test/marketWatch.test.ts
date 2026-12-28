@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { BitcasterEngineClient } from '../../bitcaster-client-sdk/src/engineClient.ts'
-import { createMarketWatch } from '../src/marketWatch.ts'
+import {
+  NUMERIC_CONDITION_ID,
+  numericRegistration,
+} from '../../bitcaster-client-sdk/test/support/numericMarketFixture.ts'
+import { NumericMarketWatchError, createMarketWatch } from '../src/marketWatch.ts'
 
 const BINARY = 'ab'.repeat(32)
 const CATEGORY = 'cd'.repeat(32)
@@ -333,6 +337,25 @@ test('selection and unavailable registration fail before subscriptions or reads'
   }
   assert.equal(f.hub.joined.length, 0)
   assert.equal(f.calls.length, 0)
+})
+
+test('a numeric market that the user names is refused before subscriptions and reads', async () => {
+  const f = fixture()
+  const watch = createMarketWatch({
+    hub: f.hub,
+    engine: {
+      getMarket: f.engine.getMarket.bind(f.engine),
+      getOrderBook: f.engine.getOrderBook.bind(f.engine),
+      getMarketRegistration: async (conditionId, signal) =>
+        conditionId === NUMERIC_CONDITION_ID
+          ? (numericRegistration() as never)
+          : f.engine.getMarketRegistration(conditionId, signal),
+    },
+  })
+  for (const ids of [[NUMERIC_CONDITION_ID], [BINARY, NUMERIC_CONDITION_ID]])
+    await assert.rejects(watch.watch(ids, f.controller.signal).next(), NumericMarketWatchError)
+  assert.equal(f.hub.joined.length, 0)
+  assert.deepEqual(f.calls, [`/api/v1/markets/${BINARY}/registration`])
 })
 
 test('independent consumers retain their own selections after one unsubscribes', async () => {

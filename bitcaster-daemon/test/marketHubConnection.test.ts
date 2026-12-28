@@ -106,6 +106,79 @@ test('market subscriptions share membership and release the last owner only', as
   })
 })
 
+test('the held numeric markets stay out of the hub, and the other held markets join', async () => {
+  const numeric = 'cd'.repeat(32)
+  const unknown = 'ef'.repeat(32)
+  const later = '12'.repeat(32)
+  const named = '34'.repeat(32)
+  const reads: string[] = []
+  let available = false
+  await fixture(
+    async (hub, connections) => {
+      const held = [`${named}-LO`, `${numeric}-HI`, `${later}-HI`, `${unknown}-LO`, YES]
+      await hub.setManagedMarkets(held)
+      await hub.start()
+      const joins = () => connections[0]!.invocations.map(([method, id]) => `${method} ${id}`)
+      assert.deepEqual(joins(), [`JoinMarket ${named}-LO`, `JoinMarket ${YES}`])
+      assert.deepEqual(reads, [named, numeric, later, unknown])
+
+      // A failed read is read again. A numeric market is read once.
+      available = true
+      reads.length = 0
+      await hub.setManagedMarkets(held)
+      assert.deepEqual(reads, [named, later, unknown])
+      await hub.trackMarket(`${numeric}-LO`)
+      await hub.trackMarket(NO)
+      assert.deepEqual(joins().slice(2), [`JoinMarket ${later}-HI`, `JoinMarket ${NO}`])
+    },
+    {},
+    {
+      readRegistration: async (conditionId) => {
+        reads.push(conditionId)
+        switch (conditionId) {
+          case numeric:
+            return { numeric: { feed: 'usd1' } }
+          case named:
+            return { numeric: null }
+          case later:
+            if (!available) throw new Error('the engine does not answer')
+            return { numeric: null }
+          default:
+            return null
+        }
+      },
+    },
+  )
+})
+
+test('an older refresh of the held markets does not drop a newer market', async () => {
+  const read = deferred()
+  await fixture(
+    async (hub, connections) => {
+      const older = hub.setManagedMarkets([`${'cd'.repeat(32)}-HI`])
+      const newer = hub.trackMarket(YES)
+      await tick()
+      read.resolve()
+      await Promise.all([older, newer])
+      // A failure of one update does not stop the next one.
+      await assert.rejects(hub.setManagedMarkets(['no market']), /route identity/)
+      await hub.trackMarket(NO)
+      await hub.start()
+      assert.deepEqual(connections[0]!.invocations, [
+        ['JoinMarket', YES],
+        ['JoinMarket', NO],
+      ])
+    },
+    {},
+    {
+      readRegistration: async () => {
+        await read.promise
+        return { numeric: { feed: 'usd1' } }
+      },
+    },
+  )
+})
+
 test('stop cancels a starting connection and rejects its late completion', async () => {
   const start = deferred()
   await fixture(

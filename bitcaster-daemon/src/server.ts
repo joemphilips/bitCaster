@@ -112,6 +112,7 @@ import {
 } from '@bitcaster-market/client-sdk/orderValidation'
 import { checkOrderSettlementSupport } from '@bitcaster-market/client-sdk/settlementSupport'
 import {
+  buildNumericTradeTicket,
   buildProtectedTradeTicket,
   decodeOrderQuotePaymentBounds,
 } from '@bitcaster-market/client-sdk/tradeTicket'
@@ -128,11 +129,16 @@ import {
   type TradeNotePolicyResponse,
   type TradeNoteSkipReason,
 } from '@bitcaster-market/client-sdk/tradeNote'
-import type {
-  PreviewFokOrderRequest,
-  PreviewFokOrderResponse,
-  PreviewFokOrderCapacityRequest,
-  PreviewFokOrderCapacityResponse,
+import {
+  isNumericMarketRoute,
+  isNumericRegistration,
+} from '@bitcaster-market/client-sdk/ctfNumericCondition'
+import {
+  discoveryLimitPrice,
+  type PreviewFokOrderRequest,
+  type PreviewFokOrderResponse,
+  type PreviewFokOrderCapacityRequest,
+  type PreviewFokOrderCapacityResponse,
 } from '@bitcaster-market/client-sdk/fokOrderPreview'
 import {
   CTF_CONSOLIDATION_PAGE_INPUT_LIMIT,
@@ -254,6 +260,7 @@ import {
 } from './nativeConditionResolution.ts'
 import { previewDaemonPositionRemove, removeDaemonPosition } from './nativePositionRemove.ts'
 import { streamDaemonWatch, type DaemonWatchProvider } from './watchTransport.ts'
+import { loadEngineMarket } from './ctfRangeOrderCoordinator.ts'
 import {
   CtfRangeOrderInsufficientFundsError,
   CtfRangeOrderReleasedError,
@@ -269,6 +276,7 @@ import { CtfRangeOrderOutputCheckError } from '@bitcaster-market/client-sdk/ctfR
 import {
   DAEMON_WATCH_MEDIA_TYPE,
   DAEMON_WATCH_REQUEST_BYTES_MAX,
+  numericMarketNoBook,
   ORDER_PREPARATION_UNCERTAIN_CODE,
   ORDER_PREPARATION_UNCERTAIN_MESSAGE,
   ORDER_SUBMISSION_UNCERTAIN_CODE,
@@ -334,6 +342,7 @@ export interface EngineClientLike {
     submission: DurableRecipientDeliverySubmission,
   ): Promise<DurableRecipientDeliveryStatus>
   getMarket?(conditionId: string): Promise<unknown | null>
+  getMarketRegistration?: BitcasterEngineClient['getMarketRegistration']
   /** Read-only recovery lookup of an `order-requested` record. It never creates an order. */
   lookupOrderByClientOrderId?(
     conditionId: string,
@@ -349,6 +358,7 @@ export interface EngineClientLike {
     request: AcknowledgeSettlementCapabilityResultRequest,
   ): Promise<SettlementCapabilityResultResponse | null>
   previewFokOrder?(request: PreviewFokOrderRequest): Promise<PreviewFokOrderResponse>
+  previewNumericOrder?: BitcasterEngineClient['previewNumericOrder']
   previewFokOrderCapacity?(
     request: PreviewFokOrderCapacityRequest,
   ): Promise<PreviewFokOrderCapacityResponse>
@@ -1730,10 +1740,10 @@ async function dispatchCommand(
         baseUrl: profile.engineBaseUrl,
         nostrSecretKeyHex: secrets.nostrSecretKeyHex,
       })
-      return {
-        ok: true,
-        result: await client.getOrderBook(command.params.marketId),
-      }
+      const { marketId } = command.params
+      if (await isNumericMarketRoute(marketId, async (id) => client.getMarketRegistration?.(id)))
+        return numericMarketNoBook()
+      return { ok: true, result: await client.getOrderBook(marketId) }
     }
   }
 }
@@ -1957,7 +1967,7 @@ function decodeDaemonAssetsOptions(
 type ResolvedProtectedOrder = {
   request: ProtectedOrderConsentRequest
   conditionId: string
-  marketUnit: { baseAsset: MarketBaseAsset; divisibility: number }
+  marketUnit: Awaited<ReturnType<typeof loadMarketUnit>>
   profile: NonNullable<Awaited<ReturnType<typeof readProfile>>>
   secrets: NonNullable<Awaited<ReturnType<typeof readSecrets>>>
   client: EngineClientLike
@@ -1996,7 +2006,9 @@ async function resolveProtectedOrderDraft(
   const marketUnit = await loadMarketUnit(client, conditionId)
   const minimumFillAmountSubunits =
     draft.minimumFillAmountSubunits === undefined
-      ? marketUnit.divisibility
+      ? marketUnit.numeric
+        ? draft.amountSubunits
+        : marketUnit.divisibility
       : draft.minimumFillAmountSubunits
   if (
     !Number.isSafeInteger(minimumFillAmountSubunits) ||
@@ -2007,6 +2019,12 @@ async function resolveProtectedOrderDraft(
     return {
       ok: false,
       error: `Order rejected: minimum fill must be a positive multiple of ${marketUnit.divisibility} and no larger than the order amount`,
+    }
+  }
+  if (marketUnit.numeric && minimumFillAmountSubunits !== draft.amountSubunits) {
+    return {
+      ok: false,
+      error: 'Order rejected: an order of a numeric market has no partial minimum fill.',
     }
   }
   if (acceptedRequest !== undefined) {
@@ -2030,6 +2048,7 @@ async function resolveProtectedOrderDraft(
       timeInForce: draft.timeInForce,
     }
     const intent = validateOrderIntent({
+      ...draft,
       ...expected,
       baseAsset: marketUnit.baseAsset,
       divisibility: marketUnit.divisibility,
@@ -2054,7 +2073,9 @@ async function resolveProtectedOrderDraft(
       },
     }
   }
-  let limitPrice = draft.price
+  let limitPrice =
+    draft.price ??
+    (marketUnit.numeric ? discoveryLimitPrice(draft.side, marketUnit.divisibility) : undefined)
   if (limitPrice === undefined) {
     if (!client.previewFokOrderCapacity) {
       return { ok: false, error: 'daemon order capacity preview is unavailable' }
@@ -2076,7 +2097,8 @@ async function resolveProtectedOrderDraft(
     divisibility: marketUnit.divisibility,
   })
   if (!intent.valid) return { ok: false, error: intent.message }
-  if (!client.previewFokOrder) return { ok: false, error: 'daemon order preview is unavailable' }
+  const previewOrder = marketUnit.numeric ? client.previewNumericOrder : client.previewFokOrder
+  if (!previewOrder) return { ok: false, error: 'daemon order preview is unavailable' }
   const previewRequest: PreviewFokOrderRequest = {
     marketId: draft.marketId,
     side: draft.side,
@@ -2084,25 +2106,28 @@ async function resolveProtectedOrderDraft(
     price: limitPrice,
     faceAmountSubunits: draft.amountSubunits,
   }
-  const previewResponse = await client.previewFokOrder(previewRequest)
+  const previewResponse = await previewOrder.call(client, previewRequest)
   let protectedRequest: ReturnType<typeof buildProtectedTradeTicket>['request']
   try {
-    protectedRequest = buildProtectedTradeTicket({
-      ticket: {
-        marketId: draft.marketId,
-        request: {
-          outcomeId: draft.outcomeId,
-          tokenSide: draft.tokenSide,
-          side: draft.side,
-          price: limitPrice,
-          amountSubunits: draft.amountSubunits,
-          timeInForce: 'FOK',
-        },
-      },
-      previewRequest,
-      previewResponse,
-      priceOverride: draft.price ?? null,
-    }).request
+    const ticket = marketUnit.numeric
+      ? buildNumericTradeTicket({ previewRequest, previewResponse, limitPrice: draft.price })
+      : buildProtectedTradeTicket({
+          ticket: {
+            marketId: draft.marketId,
+            request: {
+              outcomeId: draft.outcomeId,
+              tokenSide: draft.tokenSide,
+              side: draft.side,
+              price: limitPrice,
+              amountSubunits: draft.amountSubunits,
+              timeInForce: 'FOK',
+            },
+          },
+          previewRequest,
+          previewResponse,
+          priceOverride: draft.price ?? null,
+        })
+    protectedRequest = ticket.request
     if (
       draft.maxQuotePaymentSubunits !== undefined ||
       draft.minQuotePaymentSubunits !== undefined
@@ -2442,6 +2467,7 @@ async function dispatchProtectedOrderSubmit(
             signal: deps.orderSubmissionSignal,
             quoteRefreshRetry: {
               authorizationExpiresAtUnixSeconds: prepared.authorizationExpiresAtUnixSeconds,
+              divisibility: marketUnit.divisibility,
               onWaiting: deps.onOrderQuotesRefreshing,
             },
           },
@@ -2520,7 +2546,12 @@ async function dispatchProtectedOrderSubmit(
         return recorded
       },
     )
-    await trackOwnedOrderBestEffort(deps.trackOwnedOrder, local.marketId, local.orderId)
+    await trackOwnedOrderBestEffort(
+      deps.trackOwnedOrder,
+      local.marketId,
+      local.orderId,
+      deps.triggerSettlementRecovery,
+    )
     return {
       ok: true,
       result: {
@@ -4204,9 +4235,9 @@ async function loadMarket(client: EngineClientLike, conditionId: string): Promis
 async function loadMarketUnit(
   client: EngineClientLike,
   conditionId: string,
-): Promise<{ baseAsset: MarketBaseAsset; divisibility: number }> {
+): Promise<{ baseAsset: MarketBaseAsset; divisibility: number; numeric: boolean }> {
   if (!client.getMarket) throw new Error('engine client does not support market unit lookup')
-  const market = await client.getMarket(conditionId)
+  const market = await loadEngineMarket(client, conditionId)
   if (!market || typeof market !== 'object') throw new Error('market unit metadata is unavailable')
   const record = market as {
     baseAsset?: unknown
@@ -4225,6 +4256,7 @@ async function loadMarketUnit(
       typeof record.divisibility === 'number' ? record.divisibility : undefined,
       'sat',
     ),
+    numeric: isNumericRegistration(market),
   }
 }
 
@@ -4252,6 +4284,8 @@ async function trackOwnedOrderBestEffort(
   trackOwnedOrder: DispatchDependencies['trackOwnedOrder'],
   marketId: string,
   orderId: string,
+  /** Without the events of the order, the recovery reads its result. */
+  triggerSettlementRecovery?: () => void,
 ): Promise<void> {
   if (!trackOwnedOrder) return
   try {
@@ -4259,6 +4293,7 @@ async function trackOwnedOrderBestEffort(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     process.stderr.write(`order lifecycle subscription failed for ${orderId}: ${message}\n`)
+    triggerSettlementRecovery?.()
   }
 }
 

@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs'
 import { verifyCtfEnumAnnouncement } from '../src/ctfConditionRegistration.ts'
 import {
   ctfNumericConditionId,
+  isNumericMarketRoute,
+  isNumericRegistration,
   requireNumericRange,
   verifyCtfNumericAnnouncement,
   verifyCtfNumericAttestation,
@@ -192,4 +194,32 @@ test('an announcement of one type is not accepted as the other type', () => {
   assert.throws(() => verifyCtfEnumAnnouncement(vectors.markets[0]!.announcement))
   const broken = vectors.markets[0]!.announcement.replace(/..$/, '00')
   assert.throws(() => verifyCtfNumericAnnouncement(broken))
+})
+
+test('the registration, not the name of an outcome, gives the kind of a market', async () => {
+  assert.equal(isNumericRegistration({ numeric: { loBound: 0 } }), true)
+  for (const other of [{ numeric: null }, {}, null, undefined, 'numeric', [{ numeric: {} }]])
+    assert.equal(isNumericRegistration(other), false)
+
+  const id = conditionIds[0]!
+  const reads: string[] = []
+  const kind = (registration: unknown) => async (conditionId: string) => {
+    reads.push(conditionId)
+    return registration
+  }
+  for (const outcome of ['HI', 'LO']) {
+    assert.equal(await isNumericMarketRoute(`${id}-${outcome}`, kind({ numeric: {} })), true)
+    assert.equal(await isNumericMarketRoute(`${id}-${outcome}`, kind({ numeric: null })), false)
+  }
+  assert.deepEqual(reads, [id, id, id, id])
+  // No numeric market has these routes, so the wallet asks nothing.
+  for (const route of [`${id}-YES`, `${id}-hi`, id, 'HI'])
+    assert.equal(await isNumericMarketRoute(route, kind({ numeric: {} })), false)
+  assert.equal(reads.length, 4)
+  await assert.rejects(
+    isNumericMarketRoute(`${id}-HI`, async () => {
+      throw new Error('no answer')
+    }),
+    /no answer/,
+  )
 })

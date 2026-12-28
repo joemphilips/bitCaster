@@ -42,12 +42,20 @@ import {
   reviewCashuPaymentRequest,
 } from '@bitcaster-market/client-sdk/paymentRequest'
 import { readOnchainPayments } from '@bitcaster-market/client-sdk/onchainDeposit'
-import { formatAmount, parseSatsToMsat } from '@bitcaster-market/client-sdk/marketUnits'
+import {
+  NUMERIC_MARKET_DIVISIBILITY,
+  formatAmount,
+  parseSatsToMsat,
+} from '@bitcaster-market/client-sdk/marketUnits'
 import {
   MarketFundingCapError,
   requireMarketFundingWithinCap,
 } from '@bitcaster-market/client-sdk/marketFundingDelivery'
-import { fokMinimumHintShares } from '@bitcaster-market/client-sdk/fokOrderPreview'
+import { isNumericMarketRoute } from '@bitcaster-market/client-sdk/ctfNumericCondition'
+import {
+  discoveryLimitPrice,
+  fokMinimumHintShares,
+} from '@bitcaster-market/client-sdk/fokOrderPreview'
 import { assertNewMarketCreationInput } from '@bitcaster-market/client-sdk/marketCreationLimits'
 import {
   DEFAULT_MARKET_TAGS,
@@ -132,6 +140,7 @@ import {
   DAEMON_ACTIVITY_PAGE_SIZE_MAX,
   DAEMON_MARKET_WATCH_CONDITIONS_MAX,
   ORDER_SUBMISSION_UNCERTAIN_CODE,
+  numericMarketNoBook,
   validateDaemonWatchCommand,
   validateWalletActivityParams,
   validateWalletActivitySyncParams,
@@ -195,6 +204,9 @@ const MARKET_COMMENTS_SORTS: Record<NonNullable<MarketSnapshotReadOptions['sort'
 }
 const THUMBNAIL_OPTION_HELP =
   'Image file: JPEG, PNG, or WebP, at most 5 MiB. A relative path starts at the current directory'
+const NUMERIC_PRICE_HELP =
+  'Numeric market: msat for one share of 1000000 msat; without a price, an order takes the preview price plus 5000 msat (Buy) or minus 5000 msat (Sell)'
+const NUMERIC_AMOUNT_HELP = 'Numeric market: one share is 1000000 msat'
 
 class DaemonCommandFailure extends Error {}
 
@@ -2953,12 +2965,12 @@ function registerOrderCommand(program: Command): void {
     .option('--token-side <side>', 'Token side: Outcome or Complement', parseTokenSide)
     .option(
       '--price <n>',
-      'Custom selected-token limit; omit to use the server Auto limit',
+      `Custom selected-token limit; omit to use the server Auto limit. ${NUMERIC_PRICE_HELP}`,
       parseSafeIntegerOption('price'),
     )
     .option(
       '--amount-msat <msat>',
-      'Order face amount in msat (sent as faceAmountSubunits)',
+      `Order face amount in msat (sent as faceAmountSubunits). ${NUMERIC_AMOUNT_HELP}`,
       parseSafeIntegerOption('amount msat'),
     )
     .addHelpText(
@@ -2969,6 +2981,11 @@ function registerOrderCommand(program: Command): void {
       const input = orderPreviewInput(options, command.args)
       const client = directEngineClient()
       await printPublicEngineResult(async () => {
+        if (await isNumericMarket(client, input.marketId)) {
+          const price = input.price ?? discoveryLimitPrice(input.side, NUMERIC_MARKET_DIVISIBILITY)
+          const request = { ...input, price }
+          return { request, preview: await client.previewNumericOrder(request) }
+        }
         const { faceAmountSubunits, ...route } = input
         let capacity =
           input.price === undefined ? await client.previewFokOrderCapacity(route) : null
@@ -3027,17 +3044,17 @@ function registerOrderCommand(program: Command): void {
     )
     .option(
       '--price <n>',
-      'Limit price; omit to use the server Auto limit',
+      `Limit price; omit to use the server Auto limit. ${NUMERIC_PRICE_HELP}`,
       parseSafeIntegerOption('price'),
     )
     .option(
       '--amount-msat <msat>',
-      'Order face amount in msat',
+      `Order face amount in msat. ${NUMERIC_AMOUNT_HELP}`,
       parseSafeIntegerOption('amount msat'),
     )
     .option(
       '--min-fill-msat <msat>',
-      'Minimum fill in msat (default: one whole share, 1000 msat)',
+      'Minimum fill in msat (default: one whole share, 1000 msat). Numeric market: always the whole order',
       parseSafeIntegerOption('minimum fill msat'),
     )
     .option('--token-side <side>', 'Token side: Outcome or Complement', parseTokenSide)
@@ -3070,17 +3087,17 @@ function registerOrderCommand(program: Command): void {
     )
     .option(
       '--price <n>',
-      'Limit price; omit to use the server Auto limit',
+      `Limit price; omit to use the server Auto limit. ${NUMERIC_PRICE_HELP}`,
       parseSafeIntegerOption('price'),
     )
     .option(
       '--amount-msat <msat>',
-      'Order face amount in msat',
+      `Order face amount in msat. ${NUMERIC_AMOUNT_HELP}`,
       parseSafeIntegerOption('amount msat'),
     )
     .option(
       '--min-fill-msat <msat>',
-      'Minimum fill in msat (default: one whole share, 1000 msat)',
+      'Minimum fill in msat (default: one whole share, 1000 msat). Numeric market: always the whole order',
       parseSafeIntegerOption('minimum fill msat'),
     )
     .option(
@@ -3106,7 +3123,7 @@ function registerOrderCommand(program: Command): void {
     )
     .addHelpText(
       'after',
-      '\nThe daemon sends one order request that carries the settlement capability. While you wait, it sends the same request again only when the engine answers that the order book changed or quotes are updating; it stops after 60 seconds or 30 attempts. If the answer is lost, recovery only reads the order and never sends it again. Reserved funds return after the authorization expires.\n\nExample:\n  bitcaster-cli order submit --market cond-YES --outcome YES --side Buy --price 420 --amount-msat 1000 --fee-consent-file fees.json\n  bitcaster-cli --dry-run order submit --market cond-YES --outcome YES --side Buy --amount-msat 1000',
+      '\nThe daemon sends one order request that carries the settlement capability. While you wait, it sends the same request again only when the engine answers that the order book changed, quotes are updating, the price of a numeric market is not available, or its flow limit is reached; it stops after 60 seconds or 30 attempts. If the answer is lost, recovery only reads the order and never sends it again. Reserved funds return after the authorization expires.\n\nExample:\n  bitcaster-cli order submit --market cond-YES --outcome YES --side Buy --price 420 --amount-msat 1000 --fee-consent-file fees.json\n  bitcaster-cli --dry-run order submit --market cond-YES --outcome YES --side Buy --amount-msat 1000',
     )
     .action(async (options: OrderSubmitOptions, command: Command) => {
       const draft = orderDraftParams(options, command.args)
@@ -3135,7 +3152,7 @@ function registerOrderCommand(program: Command): void {
               signal: controller.signal,
               onWaiting: () => {
                 process.stderr.write(
-                  'The order book changed or quotes are updating; sending the same order again. Press Ctrl-C to stop waiting.\n',
+                  'The engine cannot take the order yet; sending the same order again. Press Ctrl-C to stop waiting.\n',
                 )
               },
             },
@@ -3759,6 +3776,7 @@ async function printDirectEngineResultOrDaemon<T>(
   }
   try {
     const result = await engineCall()
+    if (isDaemonFailure(result)) return printFailure(result)
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
   } catch (err) {
     const cause = err instanceof EngineFetchError ? err.cause : err
@@ -3804,7 +3822,13 @@ async function fetchMarketShowFromEngine(conditionId: string): Promise<unknown> 
 }
 
 async function fetchOrderBookFromEngine(marketId: string): Promise<unknown> {
-  return directEngineClient().getOrderBook(marketId)
+  const client = directEngineClient()
+  if (await isNumericMarket(client, marketId)) return numericMarketNoBook()
+  return client.getOrderBook(marketId)
+}
+
+function isNumericMarket(client: BitcasterEngineClient, marketId: string): Promise<boolean> {
+  return isNumericMarketRoute(marketId, (id) => client.getMarketRegistration(id))
 }
 
 /** An engine client that signs with the selected signer, after the engine URL checks. */

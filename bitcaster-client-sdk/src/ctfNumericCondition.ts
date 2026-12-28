@@ -2,6 +2,7 @@ import { schnorr } from '@noble/curves/secp256k1.js'
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils.js'
 import { taggedHash, verifyDlcAnnouncement } from './dlcTlv.ts'
 import { NUMERIC_MARKET_DIVISIBILITY } from './marketUnits.ts'
+import { parseOrderRouteId } from './orderRoute.ts'
 import { canonicalizeTokenImportMintUrl } from './tokenImportValidation.ts'
 
 const utf8 = new TextEncoder()
@@ -133,6 +134,25 @@ export function verifyCtfNumericCondition(input: {
     loBound: range.loBound,
     hiBound: range.hiBound,
   })
+}
+
+/** The kind of a market. Its registration decides, never the names of its outcomes. */
+export function isNumericRegistration(registration: unknown): boolean {
+  return isRecord(registration) && registration.numeric != null
+}
+
+/**
+ * Whether a route belongs to a numeric market. A numeric market always has the
+ * outcomes HI and LO, so a route of another name needs no read.
+ */
+export async function isNumericMarketRoute(
+  marketId: string,
+  readRegistration: (conditionId: string) => Promise<unknown>,
+): Promise<boolean> {
+  const route = parseOrderRouteId(marketId)
+  if (route === null || !NUMERIC_OUTCOMES.some((outcome) => outcome === route.outcomeId))
+    return false
+  return isNumericRegistration(await readRegistration(route.conditionId))
 }
 
 /**

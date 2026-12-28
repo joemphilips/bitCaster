@@ -133,7 +133,7 @@ export type DaemonWatchFrame<T = unknown> =
   | { type: 'complete' }
   | {
       type: 'error'
-      code: 'watch-unavailable' | 'watch-failed'
+      code: 'watch-unavailable' | 'watch-failed' | 'watch-numeric-market'
       error: string
     }
 
@@ -202,6 +202,8 @@ export function decodeDaemonWatchFrame(value: unknown): DaemonWatchFrame {
           return { type: 'error', code: frame.code, error: 'daemon watch is unavailable' }
         case 'watch-failed':
           return { type: 'error', code: frame.code, error: 'daemon watch failed' }
+        case 'watch-numeric-market':
+          return { type: 'error', code: frame.code, error: NUMERIC_MARKET_NO_WATCH_MESSAGE }
       }
       break
     case 'event':
@@ -608,6 +610,14 @@ export const ORDER_SUBMISSION_UNCERTAIN_CODE = 'order-submission-unconfirmed'
 export const ORDER_PREPARATION_UNCERTAIN_MESSAGE =
   'Order preparation did not finish; no order was sent. Recovery returns the reserved funds'
 export const ORDER_PREPARATION_UNCERTAIN_CODE = 'order-preparation-incomplete'
+/** The answer of `order.book`. The CLI gives the same answer when it reads the engine. */
+export const numericMarketNoBook = () => ({
+  ok: false as const,
+  code: 'numeric-market-no-book',
+  error: 'A numeric market has no order book. Use `order preview` to see its price.',
+})
+export const NUMERIC_MARKET_NO_WATCH_MESSAGE =
+  'A numeric market has no market watch. Use `order preview` to see its price.'
 
 /** Mutating submission stream. Never reconnect or replay this RPC automatically. */
 export const DAEMON_ORDER_SUBMISSION_MEDIA_TYPE =

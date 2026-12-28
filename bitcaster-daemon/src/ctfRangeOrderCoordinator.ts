@@ -125,6 +125,7 @@ import {
   type CtfRangeMintMetadata as LoadedMintMetadata,
   type CtfRangeMintMetadataClient,
 } from '@bitcaster-market/client-sdk/ctfRangeMintMetadata'
+import { isNumericRegistration } from '@bitcaster-market/client-sdk/ctfNumericCondition'
 import { amountToNumber } from '@bitcaster-market/client-sdk/proofSelection'
 import { selectWalletProofs } from '@bitcaster-market/client-sdk/walletProofSelection'
 import {
@@ -2716,7 +2717,11 @@ function requireFokOrder(timeInForce: unknown): asserts timeInForce is 'FOK' {
   }
 }
 
-async function loadEngineMarket(client: EngineClientLike, conditionId: string): Promise<unknown> {
+/** The market list has no numeric market. The registration route gives its facts. */
+export async function loadEngineMarket(
+  client: EngineClientLike,
+  conditionId: string,
+): Promise<unknown> {
   const market =
     client.getMarket === undefined
       ? (
@@ -2727,8 +2732,10 @@ async function loadEngineMarket(client: EngineClientLike, conditionId: string): 
           })
         ).markets[0]
       : await client.getMarket(conditionId)
-  if (market === undefined || market === null) throw new Error('engine market is unavailable')
-  return market
+  if (market !== undefined && market !== null) return market
+  const registration = await client.getMarketRegistration?.(conditionId)
+  if (!isNumericRegistration(registration)) throw new Error('engine market is unavailable')
+  return registration
 }
 
 function persistedMintAuthority(

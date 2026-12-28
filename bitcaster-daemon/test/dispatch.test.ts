@@ -3297,6 +3297,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
     await t.test('order.submit tracks the order lifecycle after persistence', async () => {
       await writeState(backedDaemonState())
       let tracked: { marketId: string; orderId: string } | null = null
+      let recoveries = 0
       const engine: EngineClientLike = {
         ...scoreDisabledEngineMethods,
         async submitOrder(_marketId, request) {
@@ -3346,10 +3347,14 @@ test('daemon dispatch persists wallet and order state', async (t) => {
             tracked = { marketId, orderId }
             throw new Error('SignalR is unavailable')
           },
+          triggerSettlementRecovery() {
+            recoveries += 1
+          },
         },
       )
 
       assert.equal(response.ok, true)
+      assert.equal(recoveries, 1, 'the recovery reads the order that sends no event')
       const state = await readState()
       assert.equal(state?.orders['order-runtime-fail']?.status, 'resting')
       assert.deepEqual(tracked, { marketId: 'cond-YES', orderId: 'order-runtime-fail' })

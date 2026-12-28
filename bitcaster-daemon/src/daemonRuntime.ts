@@ -324,6 +324,8 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
   let marketWatch: ReturnType<typeof createMarketWatch> | undefined
   let walletWatch: ReturnType<typeof createWalletWatch> | undefined
   const marketHub = new SignalRMarketHubConnection({
+    readRegistration: (conditionId) =>
+      engineClient.getMarketRegistration(conditionId, AbortSignal.timeout(10_000)),
     engineBaseUrl: profile.engineBaseUrl,
     nostrSecretKeyHex: secrets.nostrSecretKeyHex,
     onMarketStatusChanged: async (status) => {

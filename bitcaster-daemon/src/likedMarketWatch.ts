@@ -46,7 +46,7 @@ export function createLikedMarketWatch(input: {
       if (ids.length === 0) return
       const selected = new Set(ids)
       const lastSeen = new Map<string, ObservedMarketState>()
-      for await (const frame of input.marketWatch.watch(ids, signal)) {
+      for await (const frame of input.marketWatch.watch(ids, signal, { leaveOutNumeric: true })) {
         let closedId: string | undefined
         if (frame.event === 'market.snapshot') {
           const observed = snapshotState(frame.data, selected)

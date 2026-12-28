@@ -2,6 +2,7 @@ import {
   awaitAbortable,
   type BitcasterEngineClient,
 } from '@bitcaster-market/client-sdk/engineClient'
+import { isNumericRegistration } from '@bitcaster-market/client-sdk/ctfNumericCondition'
 import type { DaemonWatchEvent } from './protocol.ts'
 import type { SignalRMarketHubConnection } from './marketHubConnection.ts'
 
@@ -13,6 +14,9 @@ type WatchEngine = Pick<
   BitcasterEngineClient,
   'getMarketRegistration' | 'getMarket' | 'getOrderBook'
 >
+
+/** A numeric market has no order book, and the market hub does not send its events. */
+export class NumericMarketWatchError extends Error {}
 
 interface Observer {
   readonly conditions: Set<string>
@@ -52,6 +56,7 @@ export function createMarketWatch(input: { hub: WatchHub; engine: WatchEngine })
     async *watch(
       conditionIds: readonly string[],
       signal: AbortSignal,
+      options: { readonly leaveOutNumeric?: boolean } = {},
     ): AsyncGenerator<DaemonWatchEvent, void> {
       const conditions = new Set(conditionIds)
       if (
@@ -63,6 +68,7 @@ export function createMarketWatch(input: { hub: WatchHub; engine: WatchEngine })
         throw new Error('invalid market watch selection')
       const observer: Observer = { conditions, dirty: new Set(conditions), wake: () => {} }
       const routes = new Map<string, string[]>()
+      const leftOut: string[] = []
       let seenConnectionRevision = -1
       observers.add(observer)
       try {
@@ -81,11 +87,25 @@ export function createMarketWatch(input: { hub: WatchHub; engine: WatchEngine })
             registration.outcomes.some((outcome) => !/^[a-zA-Z0-9]+$/.test(outcome))
           )
             throw new Error('market watch registration is unavailable')
+          if (isNumericRegistration(registration)) {
+            if (!options.leaveOutNumeric) throw new NumericMarketWatchError()
+            conditions.delete(conditionId)
+            observer.dirty.delete(conditionId)
+            leftOut.push(conditionId)
+            continue
+          }
           routes.set(
             conditionId,
             registration.outcomes.map((outcome) => `${conditionId}-${outcome}`),
           )
         }
+        if (leftOut.length > 0)
+          yield {
+            type: 'event',
+            event: 'market.liked.left-out',
+            data: { conditionIds: leftOut, warning: 'This watch does not follow numeric markets.' },
+          }
+        if (conditions.size === 0) return
         await awaitAbortable(input.hub.setMarkets(observer, [...routes.values()].flat()), signal)
         await awaitAbortable(input.hub.start(), signal)
         setConnected(input.hub.isConnected())

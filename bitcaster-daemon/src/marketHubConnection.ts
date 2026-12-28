@@ -1,4 +1,8 @@
 import { createRequire } from 'node:module'
+import {
+  NUMERIC_OUTCOMES,
+  isNumericRegistration,
+} from '@bitcaster-market/client-sdk/ctfNumericCondition'
 import { signNip98 } from './nostrAuth.ts'
 
 const require = createRequire(import.meta.url)
@@ -31,6 +35,8 @@ export interface SignalRMarketHubConnectionOptions {
   onMarketInvalidated?: (conditionId: string) => Promise<void>
   onDisconnected?: () => void
   onError?: (err: Error) => void
+  /** Read the registration that shows whether a held market is numeric. */
+  readRegistration: (conditionId: string) => Promise<unknown>
 }
 
 export interface MarketStatusChanged {
@@ -48,6 +54,8 @@ export class SignalRMarketHubConnection {
   private readonly owners = new Map<object, Set<string>>()
   private readonly valuationOwners = new Map<object, Set<string>>()
   private readonly managedOwner = {}
+  private readonly numericConditions = new Set<string>()
+  private managedUpdate: Promise<void> = Promise.resolve()
   private desiredMarkets = new Set<string>()
   private desiredValuations = new Set<string>()
   private desiredConditions = new Set<string>()
@@ -148,15 +156,44 @@ export class SignalRMarketHubConnection {
     await session?.connection.stop()
   }
 
-  async trackMarket(marketId: string): Promise<void> {
-    await this.setMarkets(this.managedOwner, [
-      ...(this.owners.get(this.managedOwner) ?? []),
-      marketId,
-    ])
+  trackMarket(marketId: string): Promise<void> {
+    return this.updateManagedMarkets(async () => {
+      if (await this.isNumeric(marketId)) return
+      await this.setMarkets(this.managedOwner, [
+        ...(this.owners.get(this.managedOwner) ?? []),
+        marketId,
+      ])
+    })
   }
 
   setManagedMarkets(marketIds: readonly string[]): Promise<void> {
-    return this.setMarkets(this.managedOwner, marketIds)
+    return this.updateManagedMarkets(async () => {
+      const joined: string[] = []
+      for (const id of marketIds) if (!(await this.isNumeric(id))) joined.push(id)
+      await this.setMarkets(this.managedOwner, joined)
+    })
+  }
+
+  /** One update after the other, so an older one cannot replace the markets of a newer one. */
+  private updateManagedMarkets(update: () => Promise<void>): Promise<void> {
+    const result = this.managedUpdate.then(update)
+    this.managedUpdate = result.catch(() => undefined)
+    return result
+  }
+
+  /**
+   * The hub refuses a numeric market, and one refusal stops the hub for all
+   * markets. A numeric market always has the outcomes HI and LO, so no other
+   * market needs the read. An unknown market of these names stays out too.
+   */
+  private async isNumeric(marketId: string): Promise<boolean> {
+    if (!NUMERIC_OUTCOMES.some((outcome) => marketId.slice(65) === outcome)) return false
+    const conditionId = marketId.slice(0, 64)
+    if (this.numericConditions.has(conditionId)) return true
+    const registration = await this.callbacks.readRegistration(conditionId).catch(() => null)
+    const numeric = isNumericRegistration(registration)
+    if (numeric) this.numericConditions.add(conditionId)
+    return numeric || registration == null
   }
 
   async setMarkets(owner: object, marketIds: readonly string[]): Promise<void> {
