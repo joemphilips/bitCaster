@@ -25,7 +25,8 @@ import {
   ensureParticipationScoreForNextMatch,
   reconcileParticipationScorePayment,
 } from "@/lib/participationScorePayment";
-import { useWalletStore } from "@/stores/wallet";
+import { mintHost } from "@/lib/mints";
+import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { InsufficientBalanceModal } from "@/components/shared/InsufficientBalanceModal";
 import { ParticipationScoreHelp } from "@/components/shared/ParticipationScoreHelp";
 import type { Comment } from "@/types/market-detail";
@@ -116,6 +117,9 @@ function waitForScoreTopUp(
   });
 }
 
+/** The engine takes a Score payment only in the ecash of the mint that all markets use. */
+class OtherMintSelected extends Error {}
+
 /**
  * Buy exactly the missing Score from wallet proofs, with the order form's
  * durable delivery. When the wallet cannot pay, the order form's Score
@@ -138,7 +142,7 @@ function useChatScorePurchase() {
       }
       let paymentStarted = false;
       try {
-        if (!mintUrl) throw new Error("Select an active mint before paying Participation Score.");
+        if (mintUrl !== DEFAULT_MINT_URL) throw new OtherMintSelected();
         for (;;) {
           const result = await ensureParticipationScoreForNextMatch({
             mintUrl,
@@ -203,6 +207,9 @@ function useChatScorePurchase() {
 
 function sendFailureMessage(error: unknown, t: TFunction): string {
   const cause = error instanceof MarketChatSendFailed ? error.cause : error;
+  if (cause instanceof MarketChatScoreNotPurchased && cause.cause instanceof OtherMintSelected) {
+    return t("wallet.otherMintSelected", { mint: mintHost(DEFAULT_MINT_URL) });
+  }
   if (cause instanceof ChatScorePurchaseFailed || cause instanceof MarketChatScoreNotPurchased) {
     return t("chat.scorePurchaseFailed");
   }

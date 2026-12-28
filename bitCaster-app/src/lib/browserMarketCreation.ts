@@ -159,16 +159,7 @@ function savedCreationDiscardable(
     case "registered":
       return neverListed && mismatch !== "creator";
     case "unpaid":
-      switch (mismatch) {
-        case null:
-        case "other-mint":
-        case "other":
-          return true;
-        case "creator":
-          return false;
-        default:
-          return assertNever(mismatch);
-      }
+      return mismatch !== "creator";
     default:
       return assertNever(payment);
   }
