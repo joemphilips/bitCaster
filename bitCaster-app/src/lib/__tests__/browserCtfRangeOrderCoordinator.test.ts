@@ -2995,37 +2995,40 @@ describe("browser CTF range order coordinator", () => {
   });
 
   it.each([
-    [409, "order-market-closed"],
-    [403, "numeric-market-ended"],
-  ])("keeps the code of a refusal without provider detail (%i %s)", async (status, refusal) => {
-    const database = createDatabase();
-    const preparation = persistedPreparation("range-coded-submission-rejection");
-    const engine = engineMock({
-      onSubmit: async () => {
-        throw new EngineClientError(
-          status,
-          "provider response contains a secret",
-          refusal,
-          "provider detail contains a secret",
-        );
-      },
-    });
-    const coordinator = createCoordinator(database, sourceWallet(), engine);
+    [409, "order-market-closed", "The engine rejected the order because the market closed."],
+    [403, "numeric-market-ended", "Trading in this market has ended."],
+    [409, "numeric-near-bound", "No new orders. The index is close to the end of this range."],
+    [409, "numeric-position-limit", "This amount is too large right now. Try a smaller amount."],
+    [409, "numeric-order-too-small", "This amount is too small. Try a larger amount."],
+  ])(
+    "keeps the reason of a refusal, not provider detail (%i %s)",
+    async (status, code, message) => {
+      const database = createDatabase();
+      const preparation = persistedPreparation("range-coded-submission-rejection");
+      const engine = engineMock({
+        onSubmit: async () => {
+          throw new EngineClientError(
+            status,
+            "provider response contains a secret",
+            code,
+            "provider detail contains a secret",
+          );
+        },
+      });
+      const coordinator = createCoordinator(database, sourceWallet(), engine);
 
-    const rejection = await coordinator
-      .prepareAndSubmit({
-        seed: SEED,
-        preparation,
-        candidates: [sourceProof(preparation.offerKeyset.id)],
-      })
-      .catch((error: unknown) => error);
-    expect(rejection).toMatchObject({
-      code: "order-market-closed",
-      message: "The engine rejected the order because the market closed.",
-    });
-    expect(String(rejection)).not.toContain("secret");
-    expect((rejection as { cause?: unknown }).cause).toBeUndefined();
-  });
+      const rejection = await coordinator
+        .prepareAndSubmit({
+          seed: SEED,
+          preparation,
+          candidates: [sourceProof(preparation.offerKeyset.id)],
+        })
+        .catch((error: unknown) => error);
+      expect(rejection).toMatchObject({ code, message });
+      expect(String(rejection)).not.toContain("secret");
+      expect((rejection as { cause?: unknown }).cause).toBeUndefined();
+    },
+  );
 
   it("does not classify a foreign submit response as a definitive rejection", async () => {
     const database = createDatabase();

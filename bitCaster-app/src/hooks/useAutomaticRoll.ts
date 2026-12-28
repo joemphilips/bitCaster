@@ -1,5 +1,4 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import { useTranslation } from "react-i18next";
 import { NUMERIC_OUTCOMES } from "@bitcaster/client-sdk/ctfNumericCondition";
 import { useConnectedSignerPubkey } from "@/hooks/useConnectedSignerPubkey";
 import { previewBrowserRoll } from "@/lib/browserNumericRoll";
@@ -10,8 +9,7 @@ import {
 import { hasNextMarket } from "@/lib/numericMarket";
 import { useAutomaticRollStore } from "@/stores/automaticRoll";
 import { useFuturesStore } from "@/stores/futures";
-import { rollDone, useRollsStore } from "@/stores/rolls";
-import { useToastStore } from "@/stores/toast";
+import { useRollsStore } from "@/stores/rolls";
 
 /** The positions that this tab tried to move. After a stop, only the user continues. */
 const tried = new Set<string>();
@@ -21,7 +19,6 @@ const tried = new Set<string>();
  * when the user turned it on. The next market opens four weeks before the end of the first one.
  */
 export function useAutomaticRoll(): void {
-  const { t } = useTranslation();
   const markets = useFuturesStore((s) => s.markets);
   const signer = useConnectedSignerPubkey();
   const scopeId = useSyncExternalStore(
@@ -53,9 +50,7 @@ export function useAutomaticRoll(): void {
             const { canContinue, orders } = preview.progress;
             if (!canContinue || orders.length > 0 || tried.has(key)) continue;
             tried.add(key);
-            const roll = await useRollsStore.getState().run(preview, off.current?.signal);
-            if (roll.status === "done")
-              useToastStore.getState().addToast({ type: "success", message: rollDone(roll, t) });
+            await useRollsStore.getState().run(preview, off.current?.signal);
           } catch {
             // The wallet has no such position, or no price now. The next read tries again.
           }
@@ -64,5 +59,5 @@ export function useAutomaticRoll(): void {
     return () => {
       active = false;
     };
-  }, [enabled, markets, scopeId, signer, t]);
+  }, [enabled, markets, scopeId, signer]);
 }

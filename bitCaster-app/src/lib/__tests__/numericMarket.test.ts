@@ -222,6 +222,7 @@ describe("the state of a numeric market now", () => {
     const outage = { reason: "outage", endedAt: new Date(2_500_000).toISOString(), print };
     expect(now({ numericStatus: { ...status, end: outage } })).toMatchObject({
       end: { early: false, time: 2_500_000, indexTime: 1_999_000 },
+      indexHistory: { asOf: new Date(1_999_000).toISOString() },
     });
   });
 });

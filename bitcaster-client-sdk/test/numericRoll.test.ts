@@ -290,12 +290,30 @@ test('a preview waits when the engine gets too many requests', async (t) => {
   assert.ok((await preview()).order)
   assert.equal(waits, 5)
   busy = 6
-  await assert.rejects(preview(), /price/)
+  assert.equal((await preview()).order, null)
   await new Promise(setImmediate)
   a.preview = async () => {
     throw new EngineClientError(503, '')
   }
   await assert.rejects(preview(), /price/)
+})
+
+test('no preview follows the end of an attempt that waits', { timeout: 5000 }, async (t) => {
+  const { a, preview } = wallet()
+  const p = await preview()
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 2e12 })
+  t.mock.method(performance, 'now', () => Date.now())
+  let previews = 0
+  a.preview = async () => {
+    // The attempt has 60 seconds. This wait of 2 seconds starts after 59 seconds.
+    setImmediate(() => t.mock.timers.tick(++previews === 1 ? 59_000 : 1_000))
+    throw new EngineClientError(429, '', 'rate_limited', undefined, 2)
+  }
+  assert.equal((await runRoll(a, p)).stopReason, 'interrupted')
+  const sent = previews
+  t.mock.timers.tick(5_000)
+  await new Promise(setImmediate)
+  assert.equal(previews, sent)
 })
 
 test('a prepared order can retry only once per later reading', async () => {

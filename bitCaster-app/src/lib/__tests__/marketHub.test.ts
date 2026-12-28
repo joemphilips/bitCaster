@@ -1013,6 +1013,29 @@ describe("numeric groups", () => {
     }
   });
 
+  it("asks the hub again when no price arrives, with one membership", async () => {
+    vi.stubGlobal("fetch", async () => Response.json(row));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const view = renderHook(() => useNumericMarket(conditionId, mintUrl));
+      await act(flushMicrotasks);
+      const join = ["JoinNumericMarket", conditionId];
+      const invoked = () => signalrMock.connection.invoke.mock.calls;
+      expect(invoked()).toEqual([join]);
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(view.result.current.live?.tick).toBeNull();
+      expect(invoked()).toEqual([join, join]);
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(invoked()).toEqual([join, join, join]);
+      view.unmount();
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(invoked()).toEqual([join, join, join, ["LeaveNumericMarket", conditionId]]);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("joins by registration, receives the numeric result and never opens a book", async () => {
     const fetch = vi.fn(async () => Response.json(row));
     vi.stubGlobal("fetch", fetch);

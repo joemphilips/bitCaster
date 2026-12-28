@@ -133,15 +133,46 @@ it("shows the first sale, the largest purchase and the new end, and closes when 
 it("says what is left when the sats did not pay every share", async () => {
   const done = { status: "done", canContinue: false, sold: 500, bought: 597, goal: 600 } as const;
   wallet.preview.mockResolvedValue(preview());
-  wallet.run.mockResolvedValue(progress({ ...done, cash: 1_497_000 }));
+  wallet.run.mockImplementation(async (_, onProgress) => {
+    onProgress(progress({ status: "running" }));
+    return progress({ ...done, cash: 1_497_999 });
+  });
   show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />);
   const button = await screen.findByRole("button", { name: "Move" });
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
   await waitFor(() => expect(useToastStore.getState().toasts).toHaveLength(1));
   expect(useToastStore.getState().toasts[0]?.message).toBe(
-    "497 of 500 shares moved, 1,497 sats left",
+    "597 of 600 shares bought (1,497 sats left)",
   );
+});
+
+it.each([
+  [999, "Your position is in the next market."],
+  [2_500, "Your position is in the next market. (2 sats left)"],
+])("reports a move once when its last order ends in the recovery (%i msat)", async (cash, text) => {
+  const recovering = progress({ status: "recovering", canContinue: false, sold: 500, goal: 600 });
+  useRollsStore.setState({ rolls: { [`${SOURCE}-HI`]: recovering } });
+  const onClose = vi.fn(() => unmount());
+  const { unmount } = show(<RollDialog marketId={`${SOURCE}-HI`} onClose={onClose} />);
+  const done = progress({ status: "done", canContinue: false, sold: 500, bought: 600, goal: 600 });
+  wallet.read.mockResolvedValue([{ ...done, cash }]);
+  await act(async () => useRollsStore.getState().load());
+  await act(async () => useRollsStore.getState().load());
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(wallet.preview).not.toHaveBeenCalled();
+  expect(useToastStore.getState().toasts.map(({ message }) => message)).toEqual([text]);
+});
+
+it("opens a position again after its move is complete", async () => {
+  const done = progress({ status: "done", canContinue: false });
+  useRollsStore.setState({ rolls: { [`${SOURCE}-HI`]: done } });
+  wallet.preview.mockResolvedValue(preview({ rollId: "next" }));
+  const onClose = vi.fn();
+  show(<RollDialog marketId={`${SOURCE}-HI`} onClose={onClose} />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Move" })).toBeEnabled());
+  expect(onClose).not.toHaveBeenCalled();
+  expect(useToastStore.getState().toasts).toEqual([]);
 });
 
 it("names all shares to sell when the first sale can take only a part", async () => {
@@ -278,7 +309,7 @@ it("shows the newest saved move of a position, and drops a run that failed", asy
 it.each([
   [
     { orders: [SALE], sold: 300, bought: 120, goal: 360, cash: 90_000_999 },
-    "US dollar 1x Long: 100 of 500 shares moved, 90,000 sats left",
+    "US dollar 1x Long: 100 of 500 shares moved (90,000 sats left)",
     true,
   ],
   [{ orders: [SALE] }, "US dollar 1x Long: 0 of 500 shares moved", true],
@@ -308,7 +339,10 @@ it("moves by itself only for the wallet that turned it on, and only from an old 
     if (id.endsWith("LO")) throw new RollError("funds");
     return preview();
   });
-  wallet.run.mockResolvedValue(progress({ status: "done", canContinue: false }));
+  wallet.run.mockImplementation(async (_, onProgress) => {
+    onProgress(progress({ status: "running" }));
+    return progress({ status: "done", canContinue: false });
+  });
   const { rerender, unmount } = renderHook(() => useAutomaticRoll());
   await act(async () => {});
   expect(wallet.preview).not.toHaveBeenCalled();

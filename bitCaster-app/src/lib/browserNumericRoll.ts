@@ -161,11 +161,12 @@ function adapter(
         if (e instanceof range.BrowserCtfRangeOrderError) {
           if (e.code === "settlement-capability-score-required") return "score";
           if (e.code === "insufficient-funds") return "funds";
-          if (e.code === "order-market-closed") return "market";
+          if (e.code === "order-market-closed" || e.code === "numeric-market-ended")
+            return "market";
           if (
             !e.stopCause &&
             e.code !== "order-submission-uncertain" &&
-            (e.code.startsWith("order-") || e.code.startsWith("settlement-capability-"))
+            /^(order|numeric|settlement-capability)-/.test(e.code)
           )
             return "refused";
         }

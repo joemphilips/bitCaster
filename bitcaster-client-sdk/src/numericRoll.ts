@@ -216,13 +216,19 @@ function progress({ row, totals, released, ended }: Snapshot, running = false) {
 export type RollProgress = ReturnType<typeof progress>
 
 /** The search for a size can send more previews than the engine accepts at once. */
-async function previewWithWait(a: RollAdapter, request: PreviewFokOrderRequest) {
+async function previewWithWait(
+  a: RollAdapter,
+  request: PreviewFokOrderRequest,
+  signal?: AbortSignal,
+) {
   for (let tries = 0; ; tries++) {
     try {
       return await a.preview(request)
     } catch (e) {
-      if (!(e instanceof EngineClientError) || e.status !== 429 || tries === 5) throw e
+      if (!(e instanceof EngineClientError) || e.status !== 429) throw new RollError('price')
+      if (tries === 5) throw new RollError('refused')
       await new Promise((done) => setTimeout(done, 1_000 * Math.min(e.retryAfterSeconds ?? 1, 5)))
+      signal?.throwIfAborted()
     }
   }
 }
@@ -235,6 +241,7 @@ async function quote(
   shares: number,
   cash: number,
   flow: Map<string, number>,
+  signal?: AbortSignal,
   estimate = false,
 ): Promise<RollOrder | null> {
   const side = sell ? 'Sell' : 'Buy'
@@ -247,9 +254,7 @@ async function quote(
     const price = discoveryLimitPrice(side, face),
       faceAmountSubunits = q * face
     const request = { marketId, side, tokenSide: 'Outcome', faceAmountSubunits, price } as const
-    const preview = await previewWithWait(a, request).catch(() => {
-      throw new RollError('price')
-    })
+    const preview = await previewWithWait(a, request, signal)
     const { refusal, maxFaceAmountSubunits: max, readingNumber: reading } = preview.numeric
     if (refusal === 'numeric-market-ended') throw new RollError('market')
     if (!refusal && reading !== null && reading <= (flow.get(marketId) ?? -1))
@@ -307,19 +312,25 @@ async function quote(
   return best
 }
 
-async function choose(a: RollAdapter, s: Snapshot, flow = new Map<string, number>()) {
+async function choose(
+  a: RollAdapter,
+  s: Snapshot,
+  flow = new Map<string, number>(),
+  signal?: AbortSignal,
+) {
   const { row, old, next, totals: t } = s
   if (s.ended) throw new RollError('market')
   if (t.recovering) throw new RollError('interrupted')
   const buy = rollSize(t.goal - t.bought, t.cash)
-  const purchase = await quote(a, row, next, false, buy, t.cash, flow)
+  const purchase = await quote(a, row, next, false, buy, t.cash, flow, signal)
   if (purchase) return purchase
   if (t.sold === row.shares) return null
   const sale = rollSize(row.shares - t.sold, await a.held(row.sourceConditionId, row.side))
-  const order = await quote(a, row, old, true, sale, 0, flow)
+  const order = await quote(a, row, old, true, sale, 0, flow, signal)
   if (!order) throw new RollError('funds')
   const goal = rollGoal(t.sold + order.ticket.request.amountSubunits / face, old, next)
-  if (goal <= t.bought || !(await quote(a, row, next, false, 1, t.cash + order.bound, flow, true)))
+  const cash = t.cash + order.bound
+  if (goal <= t.bought || !(await quote(a, row, next, false, 1, cash, flow, signal, true)))
     throw new RollError('too-small')
   return order
 }
@@ -405,7 +416,7 @@ export async function runRoll(
       const retry = (e: unknown) => e instanceof RollError && e.reason === 'refused'
       const authorizationExpiresAtUnixSeconds = Math.ceil(Date.now() / 1000) + 60
       const quoteRefreshRetry = { authorizationExpiresAtUnixSeconds, rollDeadline: deadline }
-      const order = await runOrderQuoteRefreshRetry(() => choose(a, s, flow), retry, {
+      const order = await runOrderQuoteRefreshRetry((signal) => choose(a, s, flow, signal), retry, {
         quoteRefreshRetry,
       })
       if (!order) return finish('done')

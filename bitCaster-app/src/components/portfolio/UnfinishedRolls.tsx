@@ -3,7 +3,7 @@ import { Loader2 } from "lucide-react";
 import { futuresTitle } from "@/lib/numericMarket";
 import { normalizeUrl } from "@/lib/url";
 import { useFuturesStore } from "@/stores/futures";
-import { rollSummary, useRollsStore } from "@/stores/rolls";
+import { rollSummary, rollWaits, useRollsStore } from "@/stores/rolls";
 import { useWalletStore } from "@/stores/wallet";
 
 /** The moves to a next market that did not finish. The sats of a move are in the wallet. */
@@ -13,7 +13,7 @@ export function UnfinishedRolls({ onContinue }: { onContinue: (marketId: string)
   const markets = useFuturesStore((s) => s.markets);
   const mint = useWalletStore((s) => normalizeUrl(s.activeMintUrl ?? ""));
   return Object.entries(rolls).map(([marketId, roll]) => {
-    const waiting = roll.status === "running" || roll.status === "recovering";
+    const waiting = rollWaits(roll);
     if (roll.mint !== mint || (!waiting && !(roll.canContinue && roll.orders.length > 0)))
       return null;
     const target = markets?.find(({ id }) => id === roll.targetConditionId);

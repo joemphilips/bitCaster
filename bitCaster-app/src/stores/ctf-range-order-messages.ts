@@ -205,6 +205,10 @@ function terminalJournalResolves(code: BrowserCtfRangeOrderErrorCode): boolean {
     case "order-capability-not-current":
     case "order-processing-conflict":
     case "order-market-closed":
+    case "numeric-market-ended":
+    case "numeric-near-bound":
+    case "numeric-position-limit":
+    case "numeric-order-too-small":
     case "order-submission-rejected":
       return false;
     default:
@@ -261,6 +265,10 @@ export function isOrderRequestRefusalCode(code: BrowserCtfRangeOrderErrorCode): 
     case "order-capability-not-current":
     case "order-processing-conflict":
     case "order-market-closed":
+    case "numeric-market-ended":
+    case "numeric-near-bound":
+    case "numeric-position-limit":
+    case "numeric-order-too-small":
     case "order-submission-rejected":
       return true;
     case "invalid-order-type":

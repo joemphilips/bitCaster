@@ -6,8 +6,14 @@ import { RollError, rollGoal, type RollStop } from "@bitcaster/client-sdk/numeri
 import { NativeDialog } from "@/components/shared/NativeDialog";
 import { previewBrowserRoll } from "@/lib/browserNumericRoll";
 import { useFuturesStore } from "@/stores/futures";
-import { movedShares, rollDone, rollSats, useRollsStore, type RollPreview } from "@/stores/rolls";
-import { useToastStore } from "@/stores/toast";
+import {
+  movedShares,
+  onRollDone,
+  rollSats,
+  rollWaits,
+  useRollsStore,
+  type RollPreview,
+} from "@/stores/rolls";
 
 /** Moves one position of a wide market to the next market of its asset. */
 export function RollDialog({ marketId, onClose }: { marketId: string; onClose: () => void }) {
@@ -18,7 +24,9 @@ export function RollDialog({ marketId, onClose }: { marketId: string; onClose: (
   const roll = useRollsStore((s) => s.rolls[marketId]);
   const run = useRollsStore((s) => s.run);
   const markets = useFuturesStore((s) => s.markets);
-  const running = roll?.status === "running" || roll?.status === "recovering";
+  const running = roll !== undefined && rollWaits(roll);
+
+  useEffect(() => onRollDone((done) => done === marketId && onClose()), [marketId, onClose]);
 
   useEffect(() => {
     if (running) return;
@@ -42,10 +50,7 @@ export function RollDialog({ marketId, onClose }: { marketId: string; onClose: (
     setStop(null);
     setPreview(null);
     const result = await run(preview).catch(() => null);
-    if (result?.status === "done") {
-      useToastStore.getState().addToast({ type: "success", message: rollDone(result, t) });
-      return onClose();
-    }
+    if (result?.status === "done") return;
     if (result?.status !== "recovering") setStop(result?.stopReason ?? "interrupted");
     setAttempt((current) => current + 1);
   };

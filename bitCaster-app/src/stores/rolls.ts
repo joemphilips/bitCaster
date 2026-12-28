@@ -1,4 +1,5 @@
 import type { TFunction } from "i18next";
+import i18n from "@/i18n";
 import { create } from "zustand";
 import type { RollProgress } from "@bitcaster/client-sdk/numericRoll";
 import { formatAmount } from "@/lib/formatAmount";
@@ -7,6 +8,7 @@ import {
   activeBrowserWalletActivation,
   type BrowserWalletActivation,
 } from "@/lib/browserWalletProfile";
+import { useToastStore } from "@/stores/toast";
 
 export type RollPreview = Awaited<ReturnType<typeof previewBrowserRoll>>;
 type Rolls = Readonly<Record<string, RollProgress>>;
@@ -26,20 +28,33 @@ export function movedShares({
 /** Whole sats, without the msats of the fees. */
 export const rollSats = (msat: number) => formatAmount(Math.floor(msat / 1000) * 1000, "sat");
 
-/** What a move did. The sats of the sale can be too few for the last share. */
+/** An order of the move is open. */
+export const rollWaits = ({ status }: RollProgress) =>
+  status === "running" || status === "recovering";
+
+const withRest = (text: string, { cash }: RollProgress, t: TFunction) =>
+  cash >= 1000 ? `${text} (${t("futures.roll.left", { amount: rollSats(cash) })})` : text;
+
 export function rollSummary(roll: RollProgress, t: TFunction) {
   const moved = t("futures.roll.moved", {
     moved: movedShares(roll).toLocaleString(),
     shares: roll.shares.toLocaleString(),
   });
-  return roll.cash > 0 && roll.status !== "running" && roll.status !== "recovering"
-    ? `${moved}, ${t("futures.roll.left", { amount: rollSats(roll.cash) })}`
-    : moved;
+  return rollWaits(roll) ? moved : withRest(moved, roll, t);
 }
 
-/** The report of a finished move. */
-export const rollDone = (roll: RollProgress, t: TFunction) =>
-  roll.bought === roll.goal ? t("futures.roll.done") : rollSummary(roll, t);
+/** The report of a complete move. The sats of the sale can be too few for the last shares. */
+const rollDone = (roll: RollProgress, t: TFunction) =>
+  withRest(
+    roll.bought < roll.goal
+      ? t("futures.roll.bought", {
+          bought: roll.bought.toLocaleString(),
+          goal: roll.goal.toLocaleString(),
+        })
+      : t("futures.roll.done"),
+    roll,
+    t,
+  );
 
 interface RollsState {
   wallet: BrowserWalletActivation | null;
@@ -93,3 +108,18 @@ export const useRollsStore = create<RollsState>()((set, get) => {
     },
   };
 });
+
+/** Calls the listener once when a move is complete, also when its last order ends in the recovery. */
+export function onRollDone(listener: (marketId: string, roll: RollProgress) => void) {
+  return useRollsStore.subscribe(({ rolls }, { rolls: before }) => {
+    for (const [marketId, roll] of Object.entries(rolls)) {
+      const old = before[marketId];
+      if (roll.status === "done" && old?.rollId === roll.rollId && old.status !== "done")
+        listener(marketId, roll);
+    }
+  });
+}
+
+onRollDone((_, roll) =>
+  useToastStore.getState().addToast({ type: "success", message: rollDone(roll, i18n.t) }),
+);

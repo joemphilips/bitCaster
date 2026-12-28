@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   tick: vi.fn(),
   status: vi.fn(),
   join: vi.fn(),
+  refresh: vi.fn(),
   registration: vi.fn(),
   holdings: vi.fn(),
   balance: vi.fn(),
@@ -58,6 +59,7 @@ vi.mock("@/lib/marketHub", async (original) => ({
     return () => undefined;
   },
   joinNumericMarket: mocks.join,
+  refreshMarketSnapshot: mocks.refresh,
   leaveNumericMarket: async () => undefined,
 }));
 vi.mock("@/lib/browserCtfRangeOrderSubmission", async (original) => ({
@@ -163,6 +165,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.ready.mockReturnValue(true);
   mocks.join.mockResolvedValue(undefined);
+  mocks.refresh.mockResolvedValue(undefined);
   mocks.registration.mockImplementation(async (id: string) => ({
     ...registration,
     numeric: [...open, ...all].find(({ conditionId }) => conditionId === id)?.numeric ?? facts,
@@ -541,18 +544,21 @@ it("asks for the state again when no price arrives, until the market has a resul
     show("/futures/usd");
     await screen.findByTestId("trade-outcome-hi");
     await waitFor(() => expect(mocks.join).toHaveBeenCalledTimes(1));
-    await act(async () => vi.advanceTimersByTime(8_000));
     tick();
-    await act(async () => vi.advanceTimersByTime(8_000));
-    expect(mocks.join).toHaveBeenCalledTimes(1);
-    await act(async () => vi.advanceTimersByTime(3_000));
-    expect(mocks.join).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTime(2_000));
+    tick();
+    await act(async () => vi.advanceTimersByTime(2_000));
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(1_500));
+    expect(mocks.refresh).toHaveBeenCalledTimes(1);
     await act(async () => vi.advanceTimersByTime(61_000));
-    expect(mocks.join).toHaveBeenCalledTimes(3);
+    expect(mocks.refresh).toHaveBeenCalledTimes(2);
     const numericStatus = { end: null, resultValue: 0, currentConditionId: null, index: null };
     act(() => mocks.status({ conditionId: ID, numericStatus }));
     await act(async () => vi.advanceTimersByTime(200_000));
-    expect(mocks.join).toHaveBeenCalledTimes(3);
+    expect(mocks.refresh.mock.calls).toEqual([[ID], [ID]]);
+    // Each join needs its own leave.
+    expect(mocks.join).toHaveBeenCalledTimes(1);
   } finally {
     vi.useRealTimers();
   }

@@ -523,6 +523,10 @@ const ENGINE_REFUSAL_MESSAGES = [
   "order-capability-not-current",
   "order-processing-conflict",
   "order-market-closed",
+  "numeric-market-ended",
+  "numeric-near-bound",
+  "numeric-position-limit",
+  "numeric-order-too-small",
 ] as const;
 
 export const BROWSER_CTF_RANGE_ORDER_ERROR_CODES = [
@@ -4430,7 +4434,6 @@ function immediateFokRemainingAmount(
 
 /** The user-visible code of a definitive refusal of the one-step order request. */
 function rejectedOrderErrorCode(code: string | null): BrowserCtfRangeOrderErrorCode {
-  if (code === "numeric-market-ended") return "order-market-closed";
   return ENGINE_REFUSAL_MESSAGES.find((known) => known === code) ?? "order-submission-rejected";
 }
 
@@ -4669,6 +4672,10 @@ export function browserCtfRangeOrderErrorMessage(code: BrowserCtfRangeOrderError
     "order-capability-not-current": "The settlement capability is not current for this order.",
     "order-processing-conflict": "The engine rejected the order because processing conflicted.",
     "order-market-closed": "The engine rejected the order because the market closed.",
+    "numeric-market-ended": i18n.t("walletRecovery.errors.numeric-market-ended"),
+    "numeric-near-bound": i18n.t("walletRecovery.errors.numeric-near-bound"),
+    "numeric-position-limit": i18n.t("walletRecovery.errors.numeric-position-limit"),
+    "numeric-order-too-small": i18n.t("walletRecovery.errors.numeric-order-too-small"),
     "order-submission-rejected": "The engine rejected the order. It will not retry.",
     "order-submission-uncertain": "The order acknowledgement is uncertain. It will not retry.",
     "recovery-pending": "The durable range operation still requires funds recovery.",

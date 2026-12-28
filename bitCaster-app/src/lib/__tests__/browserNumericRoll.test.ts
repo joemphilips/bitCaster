@@ -343,11 +343,14 @@ it.each([
   expect(sent).toHaveLength(1);
   expect(await execute()).toMatchObject(done);
 });
-it("stops for an engine Score refusal", async () => {
-  mock.submit.mockRejectedValueOnce(
-    new BrowserCtfRangeOrderError("settlement-capability-score-required", "Score"),
-  );
-  expect((await execute()).stopReason).toBe("score");
+it.each([
+  ["settlement-capability-score-required", "score"],
+  ["numeric-market-ended", "market"],
+  ["numeric-near-bound", "refused"],
+  ["order-submission-uncertain", "interrupted"],
+] as const)("stops for the refusal %s", async (code, reason) => {
+  mock.submit.mockRejectedValueOnce(new BrowserCtfRangeOrderError(code, "refusal"));
+  expect((await execute()).stopReason).toBe(reason);
 });
 it("stops for Score before a purchase", async () => {
   answers = ["filled", "score"];
