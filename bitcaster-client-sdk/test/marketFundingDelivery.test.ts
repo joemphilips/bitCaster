@@ -677,3 +677,78 @@ test('the store accepts a first rejection only from pending and cannot erase it'
   ] as const)
     assert.throws(() => assertMarketFundingOutcomeTransition(from, to), /integrity conflict/)
 })
+
+test('numeric minimum and increments are checked before fresh preparation', async () => {
+  const { ports } = fundingPorts({
+    prepareTransfer: async () => {
+      throw Error('prepared')
+    },
+  })
+  const begin = (divisibility: number, amount: number) =>
+    executeMarketFundingDelivery({
+      funding: { ...funding, divisibility },
+      ports,
+      attempt: {
+        kind: 'begin',
+        newAttemptId: input.deliveryId,
+        expectedPreviousTransferId: null,
+        requestedAmount: String(amount),
+      },
+    })
+  const prepared = /^Error: prepared$/
+  await assert.rejects(begin(1_000, 8_000), prepared)
+  for (let step = 1; step <= 14; step++) {
+    for (const offset of [-1, 0, 1]) {
+      await assert.rejects(
+        begin(1_000_000, step * 1_000_000 + offset),
+        step >= 10 && offset === 0 ? prepared : /invalid numeric funding amount/,
+      )
+    }
+  }
+})
+
+test('a saved numeric payment below the new minimum still resumes', async () => {
+  const numeric = { ...funding, divisibility: 1_000_000 }
+  const requestedAmount = '9000000'
+  const saved = fundingTransfer(input.deliveryId, null, requestedAmount)
+  const transfer = {
+    ...saved,
+    deliveryIntent: marketFundingDeliveryIntent({
+      accountSubject: input.accountSubject,
+      productBindingSha256: deriveMarketFundingProductBinding(numeric),
+      tokenBytesLimit: 61_440,
+    }),
+  }
+  let submits = 0
+  const { ports, calls } = fundingPorts({
+    readTransfer: async () => transfer,
+    findSuccessor: async () => transfer,
+    submitDurableRecipientDelivery: async (submission) => {
+      submits++
+      const { token: _, ...delivery } = submission
+      assert.equal(delivery.requestedAmount, requestedAmount)
+      return decodeDurableRecipientDeliveryStatus({
+        delivery,
+        tupleFingerprint: deriveDurableRecipientTupleFingerprint(delivery),
+        state: 'pending',
+        result: null,
+      })
+    },
+  })
+  for (const attempt of [
+    { kind: 'resume', transferId: input.deliveryId },
+    {
+      kind: 'begin',
+      expectedPreviousTransferId: null,
+      newAttemptId: input.deliveryId,
+      requestedAmount,
+    },
+  ] as const) {
+    assert.equal(
+      (await executeMarketFundingDelivery({ funding: numeric, ports, attempt })).progress,
+      'pending',
+    )
+  }
+  assert.equal(calls.prepared, 0)
+  assert.equal(submits, 2)
+})

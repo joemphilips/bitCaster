@@ -1540,10 +1540,16 @@ export class BitcasterEngineClient {
     conditionId: string,
     signal?: AbortSignal,
   ): Promise<components['schemas']['MarketRegistrationResponse'] | null> {
-    return this.getOptional(
+    const response = await this.request(
       `/api/v1/markets/${encodePathSegment(conditionId)}/registration`,
-      signal,
+      { signal },
+      undefined,
+      true,
     )
+    if (response.status === 404) return null
+    const registration = await response.json()
+    if (registration === null) throw new EngineResponseInvalidError('missing registration')
+    return registration
   }
 
   async getConditionAttestation(
