@@ -3721,6 +3721,162 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericAllocationAbsent
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericAllocationAbsent(string @conditionId, NumericAllocationAbsentState @state)
+        {
+            this.ConditionId = @conditionId;
+            this.State = @state;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("conditionId")]
+        public string ConditionId { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("state")]
+        [System.Text.Json.Serialization.JsonConverter(typeof(BitCaster.MatchingEngine.Contracts.Json.OpenApiJsonStringEnumConverter<NumericAllocationAbsentState>))]
+        public NumericAllocationAbsentState State { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericAllocationPending
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericAllocationPending(string @conditionId, long @paidMsat, NumericAllocationPendingState @state)
+        {
+            this.ConditionId = @conditionId;
+            this.State = @state;
+            this.PaidMsat = @paidMsat;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("conditionId")]
+        public string ConditionId { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("state")]
+        [System.Text.Json.Serialization.JsonConverter(typeof(BitCaster.MatchingEngine.Contracts.Json.OpenApiJsonStringEnumConverter<NumericAllocationPendingState>))]
+        public NumericAllocationPendingState State { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("paidMsat")]
+        public long PaidMsat { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericReturnPage
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericReturnPage(long @amountMsat, string @conditionId, int @page, long @paidMsat, NumericReturnPageState @state)
+        {
+            this.ConditionId = @conditionId;
+            this.State = @state;
+            this.PaidMsat = @paidMsat;
+            this.Page = @page;
+            this.AmountMsat = @amountMsat;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("conditionId")]
+        public string ConditionId { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("state")]
+        [System.Text.Json.Serialization.JsonConverter(typeof(BitCaster.MatchingEngine.Contracts.Json.OpenApiJsonStringEnumConverter<NumericReturnPageState>))]
+        public NumericReturnPageState State { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("paidMsat")]
+        public long PaidMsat { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("page")]
+        public int Page { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("amountMsat")]
+        public long AmountMsat { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericReturnStatement
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericReturnStatement(System.DateTimeOffset @completedAt, string @conditionId, long @creditedMsat, long @keptMsat, long @paidMsat, long @returnedMsat, NumericReturnStatementState @state)
+        {
+            this.ConditionId = @conditionId;
+            this.State = @state;
+            this.PaidMsat = @paidMsat;
+            this.CreditedMsat = @creditedMsat;
+            this.ReturnedMsat = @returnedMsat;
+            this.KeptMsat = @keptMsat;
+            this.CompletedAt = @completedAt;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("conditionId")]
+        public string ConditionId { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("state")]
+        [System.Text.Json.Serialization.JsonConverter(typeof(BitCaster.MatchingEngine.Contracts.Json.OpenApiJsonStringEnumConverter<NumericReturnStatementState>))]
+        public NumericReturnStatementState State { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("paidMsat")]
+        public long PaidMsat { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("creditedMsat")]
+        public long CreditedMsat { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("returnedMsat")]
+        public long ReturnedMsat { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("keptMsat")]
+        public long KeptMsat { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("completedAt")]
+        public System.DateTimeOffset CompletedAt { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericReturnRequest
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericReturnRequest(System.Collections.Generic.List<FunderShareBlindedOutput> @outputs, int @page)
+        {
+            this.Page = @page;
+            this.Outputs = @outputs;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("page")]
+        public int Page { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("outputs")]
+        public System.Collections.Generic.List<FunderShareBlindedOutput> Outputs { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericReturnReceipt
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericReturnReceipt(long @amountMsat, string @conditionId, System.Collections.Generic.List<FunderSharePaidOutput> @outputs, int @page)
+        {
+            this.ConditionId = @conditionId;
+            this.Page = @page;
+            this.AmountMsat = @amountMsat;
+            this.Outputs = @outputs;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("conditionId")]
+        public string ConditionId { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("page")]
+        public int Page { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("amountMsat")]
+        public long AmountMsat { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("outputs")]
+        public System.Collections.Generic.List<FunderSharePaidOutput> Outputs { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
     public partial class FunderShareBlindedOutput
     {
         [System.Text.Json.Serialization.JsonConstructor]
@@ -6470,6 +6626,48 @@ namespace BitCaster.MatchingEngine.Contracts
         _1000 = 1000,
 
         _1000000 = 1000000,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum NumericAllocationAbsentState
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"none")]
+        None = 0,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum NumericAllocationPendingState
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"receiving")]
+        Receiving = 0,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"live")]
+        Live = 1,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"closing")]
+        Closing = 2,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum NumericReturnPageState
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"returning")]
+        Returning = 0,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum NumericReturnStatementState
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"returned")]
+        Returned = 0,
 
     }
 

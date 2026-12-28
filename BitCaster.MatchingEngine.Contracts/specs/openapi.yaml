@@ -147,6 +147,96 @@ paths:
         '500':
           description: The registration authority could not be read
 
+  /api/v1/markets/{conditionId}/allocation:
+    get:
+      operationId: getNumericAllocation
+      summary: Read the allocation of a numeric market as the current lister
+      description: >
+        none means no allocation, including after a final refusal. An ended
+        market cannot take a new payment. receiving means the payment still
+        waits. live means credited. closing means the market ended and the
+        return is not ready. returning gives the next page. returned gives
+        the final statement. paidMsat is the gross payment. creditedMsat
+        excludes the receive fee. returnedMsat is the sum of paid pages.
+        keptMsat is the balance left after payments and page fees.
+      security: [{ nip98: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ConditionId'
+      responses:
+        '200':
+          description: The current state. This request does not collect a payment.
+          headers: { Cache-Control: { $ref: '#/components/headers/FunderShareNoStore' } }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/NumericAllocationAbsent'
+                  - $ref: '#/components/schemas/NumericAllocationPending'
+                  - $ref: '#/components/schemas/NumericReturnPage'
+                  - $ref: '#/components/schemas/NumericReturnStatement'
+        '400': { description: Invalid condition ID }
+        '401': { description: Missing or invalid authentication }
+        '403': { description: Only the current lister can read this allocation }
+        '404': { description: No numeric market with this ID }
+        '429': { description: Rate limit exceeded }
+        '503': { description: The allocation is unavailable. Try again later. }
+
+  /api/v1/markets/{conditionId}/allocation/return:
+    post:
+      operationId: returnNumericAllocation
+      summary: Collect one page or the final statement as the current lister
+      security: [{ nip98: [] }]
+      description: >
+        Sign the body with NIP-98. Start at page 1. For a positive amount,
+        store the output plan before sending it. Use distinct blinded points
+        of one active regular msat keyset. Their sum must equal amountMsat.
+        Keep every plan until payment. Match each returned B_ to its plan.
+        A repeat of a paid page returns the original signatures even after
+        the final statement. Send an empty array for the zero amount to
+        request or repeat that statement. For a closed market in receiving,
+        send page 1 with an empty array to check for a late payment.
+      parameters:
+        - $ref: '#/components/parameters/ConditionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NumericReturnRequest' }
+      responses:
+        '200':
+          description: The paid page, final statement or state after a late payment.
+          headers: { Cache-Control: { $ref: '#/components/headers/FunderShareNoStore' } }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/NumericReturnReceipt'
+                  - $ref: '#/components/schemas/NumericAllocationAbsent'
+                  - $ref: '#/components/schemas/NumericAllocationPending'
+                  - $ref: '#/components/schemas/NumericReturnPage'
+                  - $ref: '#/components/schemas/NumericReturnStatement'
+        '202':
+          description: The late payment still waits or the payment result is uncertain. Repeat the same request.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NumericAllocationPending' }
+        '400': { description: Invalid condition ID, page or outputs }
+        '401': { description: Missing or invalid authentication or body hash }
+        '403': { description: Only the current lister can collect a return }
+        '404': { description: No numeric market with this ID }
+        '409':
+          description: >
+            The code is allocation-none, allocation-not-final, allocation-wrong-page
+            or allocation-new-outputs-required. For a wrong page, allocation
+            contains the open page or the statement. For new outputs, store
+            a new plan and keep the previous one.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '413': { description: The request exceeds 65536 bytes }
+        '429': { description: Rate limit exceeded }
+        '503': { description: Payment is unavailable. Keep the plan and retry later. }
+
   /api/v1/markets/{conditionId}/funder-share:
     get:
       operationId: getMarketFunderShare
@@ -6574,6 +6664,67 @@ components:
         nextCursor:
           type: [string, 'null']
           description: Null on the last page.
+    NumericAllocationAbsent:
+      type: object
+      additionalProperties: false
+      required: [conditionId, state]
+      properties:
+        conditionId: { type: string, pattern: '^[0-9a-f]{64}$' }
+        state: { type: string, enum: [none] }
+    NumericAllocationPending:
+      type: object
+      additionalProperties: false
+      required: [conditionId, state, paidMsat]
+      properties:
+        conditionId: { type: string, pattern: '^[0-9a-f]{64}$' }
+        state: { type: string, enum: [receiving, live, closing] }
+        paidMsat: { type: integer, format: int64, minimum: 1 }
+    NumericReturnPage:
+      type: object
+      additionalProperties: false
+      required: [conditionId, state, paidMsat, page, amountMsat]
+      properties:
+        conditionId: { type: string, pattern: '^[0-9a-f]{64}$' }
+        state: { type: string, enum: [returning] }
+        paidMsat: { type: integer, format: int64, minimum: 1 }
+        page: { type: integer, format: int32, minimum: 1 }
+        amountMsat: { type: integer, format: int64, minimum: 0 }
+    NumericReturnStatement:
+      type: object
+      additionalProperties: false
+      required: [conditionId, state, paidMsat, creditedMsat, returnedMsat, keptMsat, completedAt]
+      properties:
+        conditionId: { type: string, pattern: '^[0-9a-f]{64}$' }
+        state: { type: string, enum: [returned] }
+        paidMsat: { type: integer, format: int64, minimum: 1 }
+        creditedMsat: { type: integer, format: int64, minimum: 1 }
+        returnedMsat: { type: integer, format: int64, minimum: 0 }
+        keptMsat: { type: integer, format: int64, minimum: 0 }
+        completedAt: { type: string, format: date-time }
+    NumericReturnRequest:
+      type: object
+      additionalProperties: false
+      required: [page, outputs]
+      properties:
+        page: { type: integer, format: int32, minimum: 1 }
+        outputs:
+          type: array
+          minItems: 0
+          maxItems: 256
+          items: { $ref: '#/components/schemas/FunderShareBlindedOutput' }
+    NumericReturnReceipt:
+      type: object
+      additionalProperties: false
+      required: [conditionId, page, amountMsat, outputs]
+      properties:
+        conditionId: { type: string, pattern: '^[0-9a-f]{64}$' }
+        page: { type: integer, format: int32, minimum: 1 }
+        amountMsat: { type: integer, format: int64, minimum: 1000 }
+        outputs:
+          type: array
+          minItems: 1
+          maxItems: 256
+          items: { $ref: '#/components/schemas/FunderSharePaidOutput' }
     FunderShareBlindedOutput:
       type: object
       additionalProperties: false

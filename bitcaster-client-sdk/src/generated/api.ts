@@ -64,6 +64,46 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/api/v1/markets/{conditionId}/allocation': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read the allocation of a numeric market as the current lister
+     * @description none means no allocation, including after a final refusal. An ended market cannot take a new payment. receiving means the payment still waits. live means credited. closing means the market ended and the return is not ready. returning gives the next page. returned gives the final statement. paidMsat is the gross payment. creditedMsat excludes the receive fee. returnedMsat is the sum of paid pages. keptMsat is the balance left after payments and page fees.
+     */
+    get: operations['getNumericAllocation']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/markets/{conditionId}/allocation/return': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Collect one page or the final statement as the current lister
+     * @description Sign the body with NIP-98. Start at page 1. For a positive amount, store the output plan before sending it. Use distinct blinded points of one active regular msat keyset. Their sum must equal amountMsat. Keep every plan until payment. Match each returned B_ to its plan. A repeat of a paid page returns the original signatures even after the final statement. Send an empty array for the zero amount to request or repeat that statement. For a closed market in receiving, send page 1 with an empty array to check for a late payment.
+     */
+    post: operations['returnNumericAllocation']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/v1/markets/{conditionId}/funder-share': {
     parameters: {
       query?: never
@@ -2515,6 +2555,57 @@ export interface components {
       /** @description Null on the last page. */
       nextCursor: string | null
     }
+    NumericAllocationAbsent: {
+      conditionId: string
+      /** @enum {string} */
+      state: 'none'
+    }
+    NumericAllocationPending: {
+      conditionId: string
+      /** @enum {string} */
+      state: 'receiving' | 'live' | 'closing'
+      /** Format: int64 */
+      paidMsat: number
+    }
+    NumericReturnPage: {
+      conditionId: string
+      /** @enum {string} */
+      state: 'returning'
+      /** Format: int64 */
+      paidMsat: number
+      /** Format: int32 */
+      page: number
+      /** Format: int64 */
+      amountMsat: number
+    }
+    NumericReturnStatement: {
+      conditionId: string
+      /** @enum {string} */
+      state: 'returned'
+      /** Format: int64 */
+      paidMsat: number
+      /** Format: int64 */
+      creditedMsat: number
+      /** Format: int64 */
+      returnedMsat: number
+      /** Format: int64 */
+      keptMsat: number
+      /** Format: date-time */
+      completedAt: string
+    }
+    NumericReturnRequest: {
+      /** Format: int32 */
+      page: number
+      outputs: components['schemas']['FunderShareBlindedOutput'][]
+    }
+    NumericReturnReceipt: {
+      conditionId: string
+      /** Format: int32 */
+      page: number
+      /** Format: int64 */
+      amountMsat: number
+      outputs: components['schemas']['FunderSharePaidOutput'][]
+    }
     FunderShareBlindedOutput: {
       /**
        * Format: int64
@@ -3709,6 +3800,176 @@ export interface operations {
       }
       /** @description The registration authority could not be read */
       500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
+  getNumericAllocation: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        /** @description The condition identifier (hex string derived from the oracle announcement). */
+        conditionId: components['parameters']['ConditionId']
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The current state. This request does not collect a payment. */
+      200: {
+        headers: {
+          'Cache-Control': components['headers']['FunderShareNoStore']
+          [name: string]: unknown
+        }
+        content: {
+          'application/json':
+            | components['schemas']['NumericAllocationAbsent']
+            | components['schemas']['NumericAllocationPending']
+            | components['schemas']['NumericReturnPage']
+            | components['schemas']['NumericReturnStatement']
+        }
+      }
+      /** @description Invalid condition ID */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Missing or invalid authentication */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Only the current lister can read this allocation */
+      403: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description No numeric market with this ID */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Rate limit exceeded */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description The allocation is unavailable. Try again later. */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
+  returnNumericAllocation: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        /** @description The condition identifier (hex string derived from the oracle announcement). */
+        conditionId: components['parameters']['ConditionId']
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['NumericReturnRequest']
+      }
+    }
+    responses: {
+      /** @description The paid page, final statement or state after a late payment. */
+      200: {
+        headers: {
+          'Cache-Control': components['headers']['FunderShareNoStore']
+          [name: string]: unknown
+        }
+        content: {
+          'application/json':
+            | components['schemas']['NumericReturnReceipt']
+            | components['schemas']['NumericAllocationAbsent']
+            | components['schemas']['NumericAllocationPending']
+            | components['schemas']['NumericReturnPage']
+            | components['schemas']['NumericReturnStatement']
+        }
+      }
+      /** @description The late payment still waits or the payment result is uncertain. Repeat the same request. */
+      202: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['NumericAllocationPending']
+        }
+      }
+      /** @description Invalid condition ID */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Missing or invalid authentication or body hash */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Only the current lister can collect a return */
+      403: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description No numeric market with this ID */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description The code is allocation-none, allocation-not-final, allocation-wrong-page or allocation-new-outputs-required. For a wrong page, allocation contains the open page or the statement. For new outputs, store a new plan and keep the previous one. */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
+      /** @description The request exceeds 65536 bytes */
+      413: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Rate limit exceeded */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Payment is unavailable. Keep the plan and retry later. */
+      503: {
         headers: {
           [name: string]: unknown
         }
