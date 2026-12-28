@@ -44,11 +44,11 @@ type Verified = ReturnType<typeof useNumericMarket>;
 type Quote = Awaited<ReturnType<typeof previewBrowserNumericOrder>>;
 type QuoteFacts = Quote["preview"]["numeric"];
 type QuoteRequest = { outcome: NumericOutcome; side: TradeSide; face: number };
-type Tick = NonNullable<NonNullable<Verified["live"]>["tick"]>;
+type Tick = NonNullable<Verified["live"]>["tick"];
 type Translate = (key: string, options?: Record<string, unknown>) => string;
 
-function tickPrice(tick: Tick | undefined, outcome: NumericOutcome, side: TradeSide) {
-  if (tick === undefined) return null;
+function tickPrice(tick: Tick, outcome: NumericOutcome, side: TradeSide) {
+  if (!tick) return null;
   if (outcome === "HI") return side === "Buy" ? tick.hiBuy : tick.hiSell;
   return side === "Buy" ? tick.loBuy : tick.loSell;
 }
@@ -103,6 +103,9 @@ export function useNumericTrade({
   const [notice, setNotice] = useState<
     (OrderFailureNotice & { settling?: SubmittedTradeOrder }) | null
   >(null);
+  const draftKey = `${outcome} ${side} ${shares}`;
+  const draft = useRef(draftKey);
+  draft.current = draftKey;
   const [submitted, setSubmitted] = useState<SubmittedTradeOrder | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
@@ -126,8 +129,9 @@ export function useNumericTrade({
     price: typeof price;
   }>({ round: 0, response: null, price: null });
 
+  const priced = live?.tick === undefined || live.tick?.index != null;
   const request =
-    preview !== null && outcome !== null && shares > 0 && !submitting
+    priced && preview !== null && outcome !== null && shares > 0 && !submitting
       ? { outcome, side, face: shares * NUMERIC_MARKET_DIVISIBILITY }
       : null;
   const quote = useFokPreviewRequest<QuoteRequest, Quote>({
@@ -163,13 +167,14 @@ export function useNumericTrade({
   const [cost, setCost] = useState<
     | (TradeCost & {
         key: string;
+        wake: typeof inventoryWake;
         scorePreview?: BrowserCtfRangeOrderScorePreview | null;
       })
     | null
   >(null);
   const costKey =
     ticket !== null && account.walletReady
-      ? JSON.stringify([ticket, scopeId, mintUrl, recovery.invalidationKey, inventoryWake, attempt])
+      ? JSON.stringify([ticket, scopeId, mintUrl, recovery.invalidationKey, attempt])
       : null;
   useEffect(() => {
     if (costKey === null || ticket === null || !market) return;
@@ -178,21 +183,21 @@ export function useNumericTrade({
       const order = { market, ticket, mintUrl };
       const result = await evaluateTradeCost(order, ticket.request.side);
       if (cancelled) return;
-      setCost({ key: costKey, ...result });
+      setCost({ key: costKey, wake: inventoryWake, ...result });
       if (result.feeFacts === null) return;
       const scorePreview = await previewBrowserCtfRangeOrderScore(order).catch(() => null);
-      if (!cancelled) setCost({ key: costKey, ...result, scorePreview });
+      if (!cancelled) setCost({ key: costKey, wake: inventoryWake, ...result, scorePreview });
     })();
     return () => {
       cancelled = true;
     };
-  }, [costKey, market, mintUrl, ticket]);
+  }, [costKey, inventoryWake, market, mintUrl, ticket]);
 
   const score = useParticipationScoreBalance(
     account.walletReady && outcome !== null && shares > 0,
     attempt,
   );
-  const currentCost = cost !== null && cost.key === costKey ? cost : null;
+  const currentCost = cost?.key === costKey && cost?.wake === inventoryWake ? cost : null;
   const costView = tradeCostView({
     ticket,
     divisibility: NUMERIC_MARKET_DIVISIBILITY,
@@ -262,7 +267,7 @@ export function useNumericTrade({
         requestedAmountSubunits: ticket.request.amountSubunits,
       });
       // The user can write the next order during the submission.
-      setShares((current) => (current === shares ? 0 : current));
+      if (draft.current === draftKey) setShares(0);
       // The settled status replaces this notice after the mint commit or a settlement failure.
       setNotice(
         settledOrderNotice(order.status, t) ?? {

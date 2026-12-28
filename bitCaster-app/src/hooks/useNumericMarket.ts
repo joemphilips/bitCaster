@@ -11,11 +11,11 @@ import {
 type Market = NonNullable<Awaited<ReturnType<typeof fetchNumericMarket>>>;
 /** A price that is older than this is not shown. The engine sends one each second. */
 const TICK_LIFE_MS = 10_000;
-const NO_PRICE = { index: null, hiBuy: null, hiSell: null, loBuy: null, loSell: null };
 
 export function useNumericMarket(conditionId: string, mintUrl: string) {
   const [market, setMarket] = useState<(Market & { mintUrl: string }) | null>();
   const [live, setLive] = useState<ReturnType<typeof mergeNumericMarket>>();
+  const [silent, setSilent] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let active = true;
@@ -23,7 +23,12 @@ export function useNumericMarket(conditionId: string, mintUrl: string) {
     let expiry: ReturnType<typeof setTimeout> | undefined;
     setMarket(undefined);
     setLive(undefined);
+    setSilent(false);
     setFailed(false);
+    const wait = () => {
+      clearTimeout(expiry);
+      expiry = setTimeout(() => setSilent(true), TICK_LIFE_MS);
+    };
     void fetchNumericMarket(conditionId)
       .then(async (value) => {
         if (!active) return;
@@ -37,16 +42,10 @@ export function useNumericMarket(conditionId: string, mintUrl: string) {
           setFailed(false);
           setLive((previous) => mergeNumericMarket(previous, message));
           if ("numericStatus" in message) return;
-          clearTimeout(expiry);
-          expiry = setTimeout(
-            () =>
-              setLive(
-                (previous) =>
-                  previous?.tick && { ...previous, tick: { ...previous.tick, ...NO_PRICE } },
-              ),
-            TICK_LIFE_MS,
-          );
+          setSilent(false);
+          wait();
         };
+        wait();
         const tick = hub.onNumericMarketTick(conditionId, merge);
         const status = hub.onNumericMarketStatusChanged(conditionId, merge);
         leave = () => {
@@ -72,9 +71,14 @@ export function useNumericMarket(conditionId: string, mintUrl: string) {
     () => (current ? previewBrowserNumericOrder.bind(null, current) : null),
     [current],
   );
+  // Null: no valid price arrives now. Undefined: the first price did not arrive yet.
+  const now = useMemo(() => {
+    const own = live?.conditionId === conditionId ? live : undefined;
+    return silent ? { ...own, tick: null } : own;
+  }, [conditionId, live, silent]);
   return {
     market: current,
-    live: live?.conditionId === conditionId ? live : undefined,
+    live: now,
     failed,
     preview,
   };

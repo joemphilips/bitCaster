@@ -56,11 +56,14 @@ function FuturesMarket({
   const now = useMemo(
     () => ({
       ...numericMarketNow(
-        { ...market, ...(terms && termsFields(terms)) },
+        {
+          ...market,
+          ...(terms && termsFields(terms)),
+          resolution: { ...market.resolution, criteria: t(`futures.criteria.${asset}`) },
+        },
         { live, points: history.points, timeframe, side: trade.side },
       ),
       title: name,
-      resolution: { ...market.resolution, criteria: t(`futures.criteria.${asset}`) },
       priceHistoryStatus: history.status,
     }),
     [asset, history, live, market, name, t, terms, timeframe, trade.side],

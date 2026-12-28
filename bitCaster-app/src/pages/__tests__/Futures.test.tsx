@@ -18,7 +18,9 @@ import { FuturesAssetPage } from "../FuturesAssetPage";
 import { MarketDetailPage } from "../MarketDetailPage";
 import { canonicalSellHoldingsIdentityKey } from "@/lib/canonicalSellHoldings";
 import { formatIndexValue } from "@/lib/numericMarket";
+import { normalizeUrl } from "@/lib/url";
 import { useFuturesStore } from "@/stores/futures";
+import { db } from "@/stores/proof-db";
 import { useNotificationsStore } from "@/stores/notifications";
 import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { useOrderSettlementObservations } from "@/stores/orderSettlementObservations";
@@ -324,8 +326,15 @@ it("shows no price and no index when the stream stops", async () => {
   tick({ readingNumber: 2 });
   act(() => vi.advanceTimersByTime(10_000));
   vi.useRealTimers();
+  const quotes = mocks.quote.mock.calls.length;
+  expect(confirm()).toHaveTextContent("Price unavailable");
   expect(within(long).getByLabelText("Price unavailable")).toBeInTheDocument();
   expect(screen.queryByText("2,200.00 sats")).not.toBeInTheDocument();
+  await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+  expect(confirm()).toBeDisabled();
+  expect(mocks.quote).toHaveBeenCalledTimes(quotes);
+  tick({ readingNumber: 3 });
+  await waitFor(() => expect(confirm()).toBeEnabled());
 });
 
 it("shows the terms that the mint confirms and not the terms of the list", async () => {
@@ -467,6 +476,18 @@ it("asks for the missing sats and checks the cost again after a deposit", async 
   expect(await screen.findByTestId("top-up")).toHaveTextContent("26012");
   fireEvent.click(screen.getByTestId("top-up"));
   await waitFor(() => expect(screen.queryByTestId("top-up")).not.toBeInTheDocument());
+  mocks.balance.mockResolvedValue(100_000_000);
+  await act(() =>
+    db.custodyProofs.put({
+      scopeId: "scope",
+      proofId: "deposit",
+      normalizedMint: normalizeUrl(DEFAULT_MINT_URL),
+      unit: "msat",
+      selectability: "selectable",
+    } as never),
+  );
+  await waitFor(() => expect(confirm()).toBeEnabled());
+  expect(confirm()).toHaveTextContent("Buy Long");
   expect(mocks.place).not.toHaveBeenCalled();
 });
 
@@ -510,6 +531,40 @@ it("keeps an ended market on its page and offers the market that took its place"
   fireEvent.click(within(banner).getByRole("button", { name: "Go to the current 10x market" }));
   await waitFor(() => expect(screen.getByTestId("address")).toHaveTextContent(NEXT_ID));
   expect(screen.queryByTestId("market-closed-banner")).not.toBeInTheDocument();
+});
+
+it("keeps the next draft when the engine accepts the order before it", async () => {
+  await draft(2);
+  await waitFor(() => expect(confirm()).toBeEnabled());
+  let accept: (value: object) => void = () => undefined;
+  mocks.place.mockReturnValue(new Promise((resolve) => (accept = resolve)));
+  fireEvent.click(confirm());
+  await waitFor(() => expect(mocks.place).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByTestId("trade-outcome-lo"));
+  await act(async () =>
+    accept({
+      preview: pricedNumericPreview(numericPreviewRequest(), 508_000),
+      order: { orderId: "order-1", status: "matched" },
+    }),
+  );
+  expect(await screen.findByTestId("trade-submit-status")).toBeInTheDocument();
+  expect(screen.getByTestId("trade-amount-input")).toHaveValue(2);
+});
+
+it("names the end of a market that has only a result", async () => {
+  open = [entry(NEXT_ID)];
+  const numericStatus = { end: null, resultValue: 0, currentConditionId: NEXT_ID, index: null };
+  all = [entry(ID, { state: "closed", numericStatus })];
+  show(`/futures/usd?market=${ID}`);
+  const banner = await screen.findByTestId("market-closed-banner");
+  expect(banner).toHaveTextContent("Ended");
+  expect(within(banner).getByRole("button")).toHaveTextContent("Go to the current 10x market");
+  expect(screen.getByText("Resolved: 0.00 sats")).toBeInTheDocument();
+  await waitFor(() => expect(mocks.status.getMockImplementation()).toBeDefined());
+  act(() =>
+    mocks.status({ conditionId: ID, numericStatus: { ...numericStatus, resultValue: null } }),
+  );
+  expect(screen.getByTestId("market-closed-banner")).toBeInTheDocument();
 });
 
 it("shows the result of a market that ended before the visit", async () => {

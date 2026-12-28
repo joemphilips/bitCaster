@@ -1,3 +1,4 @@
+import { readNumericMarketEntry } from "@bitcaster/client-sdk/numericMarket";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { marketCatalogueIdBatches } from "@bitcaster/client-sdk/marketCatalogueBatches";
 import type { ActivityItem, ActivityDisplayItem } from "@/types/portfolio";
@@ -35,7 +36,7 @@ async function loadActivityCatalogueBatch(
       markets.set(market.conditionId, {
         title: typeof market.title === "string" ? market.title : null,
         outcomes: market.outcomes,
-        numeric: market.numeric ?? undefined,
+        numeric: readNumericMarketEntry(market)?.numeric,
       });
     }
   }

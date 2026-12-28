@@ -1,10 +1,7 @@
 import { useEffect, useState } from "react";
 import type { ChartTimeframe } from "@/types/market-detail";
 import { fetchIndexHistory } from "@/lib/markets";
-import type { IndexPoint } from "@/lib/numericMarket";
-
-/** The engine stores one value of the index in five minutes. */
-const SAMPLE_MS = 300_000;
+import { SAMPLE_MS, type IndexPoint } from "@/lib/numericMarket";
 
 /**
  * The stored values of the index in the time before now, or before the end of the market.
@@ -15,7 +12,7 @@ export function useIndexHistory(
   seriesId: string,
   conditionId: string | null,
   timeframe: ChartTimeframe,
-  tick?: { readonly readingTime: number; readonly index: number | null },
+  tick?: { readonly readingTime: number; readonly index: number | null } | null,
 ) {
   const [history, setHistory] = useState<{
     key: string;

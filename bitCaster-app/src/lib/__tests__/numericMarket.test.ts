@@ -110,14 +110,13 @@ describe("the values of the index", () => {
 
   it("calculates the change of a day only from points that cover the day", () => {
     const day = 86_400_000;
-    const points = [
-      { time: 0, value: 500 },
-      { time: 10, value: 1_000 },
-      { time: 20, value: 2_000 },
-      { time: 15 + day, value: 1_100 },
-    ];
-    expect(dayChange(points)).toBeCloseTo(10);
-    expect(dayChange(points.slice(2))).toBeNull();
+    const last = { time: 10 * day, value: 1_100 };
+    const old = { time: 7 * day, value: 500 };
+    const recent = { time: 9.5 * day, value: 2_000 };
+    expect(dayChange([old, { time: 9 * day + 300_000, value: 1_000 }, recent, last])).toBeCloseTo(
+      10,
+    );
+    expect(dayChange([old, recent, last])).toBeNull();
     expect(dayChange([])).toBeNull();
   });
 

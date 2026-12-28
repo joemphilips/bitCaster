@@ -125,6 +125,14 @@ afterEach(() => {
 describe("usePortfolioState holdings reads", () => {
   it.each([
     { resultValue: 1, payout: 250_000, winner: true, loser: false, pending: false },
+    {
+      reason: "outage",
+      resultValue: 1,
+      payout: 250_000,
+      winner: true,
+      loser: false,
+      pending: false,
+    },
     { resultValue: 0, payout: 0, winner: false, loser: true, pending: false },
     { resultValue: null, payout: null, winner: false, loser: false, pending: true },
     // Before its result, the token has the value of the last index.
@@ -133,7 +141,7 @@ describe("usePortfolioState holdings reads", () => {
     { index: null, resultValue: null, payout: null, winner: false, loser: false, pending: false },
   ])(
     "shows a numeric HI holding at result $resultValue, end $end, and index $index",
-    async ({ index, end, resultValue, payout, winner, loser, pending }) => {
+    async ({ reason = "knock-out", index, end, resultValue, payout, winner, loser, pending }) => {
       const open = index !== undefined;
       const conditionId = "ab".repeat(32);
       mocks.readPositions.mockResolvedValue([
@@ -163,9 +171,7 @@ describe("usePortfolioState holdings reads", () => {
               numeric: { lower: 0, upper: 4, feed: "usd1", unit: "msats/USD", slot: "n10" },
               numericStatus: {
                 resultValue,
-                end: open
-                  ? null
-                  : { reason: "knock-out", print: end === undefined ? null : { index: end } },
+                end: open ? null : { reason, print: end === undefined ? null : { index: end } },
                 index: index == null ? null : { value: index },
               },
             },
@@ -177,7 +183,7 @@ describe("usePortfolioState holdings reads", () => {
       expect(mocks.catalogue).toHaveBeenCalledWith([conditionId], { includeNumeric: true });
       expect(view.result.current.positions[0]).toMatchObject({
         marketTitle: "US dollar 10x",
-        futures: { ended: open ? null : "early" },
+        futures: { ended: open ? null : reason === "knock-out" ? "early" : "on-time" },
         outcomeLabel: "HI",
         status: open ? "active" : "closed",
         currentValueMsat: payout ?? 0,

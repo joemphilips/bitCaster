@@ -220,8 +220,8 @@ function outcomeDisplayColor(
 }
 
 function numericEnd(status: MarketCatalogueEntry["numericStatus"]) {
-  if (!status?.end) return null;
-  return status.end.reason === "end-date" ? ("on-time" as const) : ("early" as const);
+  if (!status?.end && status?.resultValue == null) return null;
+  return status.end?.reason === "knock-out" ? ("early" as const) : ("on-time" as const);
 }
 
 export function enrichPositionWithCatalogue(

@@ -1291,6 +1291,7 @@ export function TradingPanel({
     ) {
       return t("trade.feesLoading");
     }
+    if (market.type === "numeric" && market.index === null) return t("trade.priceUnavailable");
     if (previewNeedsAttention && !buyNeedsTopUp && !previewRefused)
       return t("trade.previewLoading");
 

@@ -96,11 +96,14 @@ export interface IndexPoint {
 }
 
 const DAY_MS = 86_400_000;
+/** The engine stores one value of the index in five minutes. */
+export const SAMPLE_MS = 300_000;
 
 /** The change of the last 24 hours in percent. Null when the points do not cover them. */
 export function dayChange(points: readonly IndexPoint[]): number | null {
   const last = points[points.length - 1];
-  const before = last && points.filter(({ time }) => time <= last.time - DAY_MS).pop();
+  const before =
+    last && points.find(({ time }) => Math.abs(last.time - DAY_MS - time) <= 2 * SAMPLE_MS);
   return before && before.value > 0 ? (last.value / before.value - 1) * 100 : null;
 }
 
@@ -202,7 +205,8 @@ export function numericMarketDetail(
 export function numericMarketNow(
   market: NumericMarketDetail,
   view: {
-    live?: { numericStatus?: NumericStatus; tick?: Wire["NumericMarketTick"] };
+    /** A tick of null: no valid price arrives now. */
+    live?: { numericStatus?: NumericStatus; tick?: Wire["NumericMarketTick"] | null };
     points: readonly IndexPoint[];
     timeframe: ChartTimeframe;
     side: "Buy" | "Sell";
@@ -211,16 +215,18 @@ export function numericMarketNow(
   const { numericStatus, tick } = view.live ?? {};
   const now = { ...market, ...(numericStatus && statusFields(numericStatus)) };
   const end = now.end ?? market.end;
-  const open = end === null && now.result === null;
+  const result = now.result ?? market.result;
+  const open = end === null && result === null;
   const points = [...view.points];
   const latest = points[points.length - 1]?.time ?? 0;
-  const index = end ? end.index : tick ? tick.index : now.index;
+  const index = end ? end.index : tick === undefined ? now.index : (tick?.index ?? null);
   const time = end ? end.time : tick?.readingTime;
   if (index !== null && time !== undefined && time > latest) points.push({ time, value: index });
   const chartRange = indexChartRange(market.facts, points);
   return {
     ...now,
     end,
+    result,
     resolution: end
       ? { ...market.resolution, resolutionDate: new Date(end.time).toISOString() }
       : market.resolution,
