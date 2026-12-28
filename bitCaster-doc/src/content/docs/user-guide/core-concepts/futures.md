@@ -5,7 +5,7 @@ sidebar:
   order: 7
 ---
 
-**Futures** are markets on a price, such as the price of 1 US dollar in sats. Buy **Long** if you think the price will go up. Buy **Short** if you think it will go down. You can sell at any time while the market is open.
+**Futures** are markets on a price, such as the price of 1 US dollar in sats. Buy **Long** if you think the price will go up. Buy **Short** if you think it will go down. You can normally sell at any time while the market is open. Trading pauses close to an edge of the range, and in the last minute.
 
 You pay the whole price when you buy. There are no margin calls, and you can never lose more than you paid.
 

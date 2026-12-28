@@ -8,7 +8,7 @@ sidebar:
 
 ## Prices and market status
 
-Every market outcome has a corresponding token. A public market price comes
+Every market outcome has a corresponding token. For Futures, use `NumericMarketTick`. In Predictions, the public price comes
 from the latest confirmed trade. Before the first confirmed trade, the market
 has no price, so the app shows **No trades yet** or an em dash. Prices from
 confirmed trades are shown as probabilities with one decimal place, such as

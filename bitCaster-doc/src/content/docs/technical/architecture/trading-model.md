@@ -7,7 +7,7 @@ sidebar:
 
 # Trading Model
 
-bitCaster uses a central limit order book (CLOB). Liquidity-provider quotes
+This page covers markets with a central limit order book (CLOB). For direct fills, see [Numeric trading](/technical/reference/numeric-trading/). Liquidity-provider quotes
 rest on the book. Public orders take available liquidity within their price
 limit. Amounts use msat internally. The UI displays sats.
 

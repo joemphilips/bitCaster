@@ -48,7 +48,7 @@ OrderHub の Bearer またはクエリトークン認証では、`/negotiate` �
 
 独自の GUI や TUI、スクリプト、取引用 AI エージェントの操作用インターフェースとして
 CLI を利用できます。コマンドは、プログラムが読み取れる JSON の結果を返します。
-例えば、`bitcaster-cli order book <market-id>` は公開注文板を取得します。
+予測では `bitcaster-cli order book <market-id>` で公開注文板を取得します。先物の価格、履歴、購読、注文は[数値マーケットの取引](/ja/technical/reference/numeric-trading/)を参照してください。
 `bitcaster-cli config set --engine-url <url> --trust-engine-url` でエンジンの URL を設定し、
 信頼します。
 環境変数とオプションは [CLI の設定](#cli-の設定)を参照してください。
@@ -1098,7 +1098,7 @@ Portfolio の評価額を通常の API から再取得します。source positio
 [公開 FOK プレビュー](/ja/technical/architecture/trading-model/#公開-fok-プレビュー)
 を参照してください。
 
-初回リリースで公開サーバーが受け付ける注文は公開 FOK だけです。GUI と CLI は FOK を送信します。各公開試行は 1 件の one-shot capability を使用します。FOK は注文受付時の板の状態に基づきます。要求数量全体を確定するか、注文全体を取り消します。公開 FAK、GTC、GTD、継続、および残余注文の再認可は利用できません。
+初回リリースで公開サーバーが受け付ける注文は公開 FOK だけです。GUI と CLI は FOK を送信します。各公開試行は 1 件の one-shot capability を使用します。数値マーケットの FOK 注文にはオラクルの読み取りを使い、それ以外では注文受付時の板の状態を使います。要求数量全体を確定するか、注文全体を取り消します。公開 FAK、GTC、GTD、継続、および残余注文の再認可は利用できません。
 
 ## 決済グループ
 
@@ -1146,7 +1146,7 @@ Portfolio と履歴の読み取りでは、`429` の応答に `Retry-After` ヘ�
 
 決済が確定した後、owner-filtered の `SettlementGroupStateChanged` update はアクティブな portfolio を更新できます。このベストエフォートの表示 update は、カストディの証明や支出の承認には使用しません。
 
-価格と取引終了の更新を受け取るには、market hub の `SetPortfolioValuationSubscriptions` に購読するコンディションIDを渡します。その接続の購読対象を置き換えます。重複を含めて最大200件を受け付けます。APIが返す正確なコンディションIDを使ってください。空の配列で購読を解除できます。再接続後は購読対象を再送してください。
+先物には `JoinNumericMarket` を使います。予測で価格と取引終了の更新を受け取るには、market hub の `SetPortfolioValuationSubscriptions` に購読するコンディションIDを渡します。その接続の購読対象を置き換えます。重複を含めて最大200件を受け付けます。APIが返す正確なコンディションIDを使ってください。空の配列で購読を解除できます。再接続後は購読対象を再送してください。
 
 この購読では `ConfirmedTradeRecorded` と `MarketStatusChanged` を受け取ります。注文板のスナップショットや板の厚さの更新は受け取りません。購読、再接続、または対象の通知を受信した後に、Portfolioのレスポンスを再取得してください。更新要求をまとめ、`429` の応答に従ってください。通知を受け取っても、直後のPortfolio読み取りに反映されている保証はありません。
 

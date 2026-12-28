@@ -11,7 +11,7 @@ bitCaster uses NUT-CTF range settlement. It does not use a bilateral HTLC,
 peer ECDH, or adaptor-signature protocol.
 
 The first-release server accepts only public FOK orders. The GUI and CLI submit
-FOK orders. Each public attempt uses one one-shot capability. FOK uses the book
+FOK orders. Each public attempt uses one one-shot capability. Numeric FOK orders use an oracle reading. Other FOK orders use the book
 state at admission. It commits the full requested quantity or cancels the
 complete request. Public FAK, GTC, GTD, continuation, and residual
 reauthorization are not available.

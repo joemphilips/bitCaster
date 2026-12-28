@@ -50,7 +50,7 @@ See [Authentication](/technical/protocol/authentication/) for the signing flow.
 
 Use the CLI as an application interface for a custom GUI or TUI, scripts,
 and trading AI agents. Commands provide JSON results for programs to consume.
-For example, `bitcaster-cli order book <market-id>` reads the public order book.
+For Predictions, `bitcaster-cli order book <market-id>` reads the public order book. For Futures prices, history, subscriptions and orders, see [Numeric trading](/technical/reference/numeric-trading/).
 Set and trust the engine URL with
 `bitcaster-cli config set --engine-url <url> --trust-engine-url`.
 See [CLI settings](#cli-settings) for the environment variables and options.
@@ -1103,7 +1103,7 @@ See [Public FOK preview](/technical/architecture/trading-model/#public-fok-previ
 for read-only trade estimates, executable capacity, and separate fee calculation.
 
 The first-release server accepts only public FOK orders. The GUI and CLI submit
-FOK orders. Each public attempt uses one one-shot capability. FOK uses the book
+FOK orders. Each public attempt uses one one-shot capability. Numeric FOK orders use an oracle reading. Other FOK orders use the book
 state at admission. It commits the full requested quantity or cancels the
 complete request. Public FAK, GTC, GTD, continuation, and residual
 reauthorization are not available.
@@ -1175,7 +1175,7 @@ After a confirmed settlement, an owner-filtered
 `SettlementGroupStateChanged` update can refresh the active portfolio. This
 best-effort display update does not prove custody or authorize spending.
 
-For price and closure updates, invoke `SetPortfolioValuationSubscriptions`
+For Futures, use `JoinNumericMarket`. For price and closure updates in Predictions, invoke `SetPortfolioValuationSubscriptions`
 on the market hub with the desired condition IDs. This replaces the set for
 that connection. It accepts at most 200 entries, including duplicates.
 Use exact condition IDs from the API. An empty array removes the subscriptions.

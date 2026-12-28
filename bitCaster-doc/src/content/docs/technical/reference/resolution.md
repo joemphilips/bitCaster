@@ -24,7 +24,7 @@ submits the attestation through the matching engine, which sends it to the
 mint. The CLI submits it to the mint directly. Nostr relays carry messages;
 they do not decide which result is valid.
 
-After the mint accepts the result, winning tokens can be redeemed for their
+[Numeric markets](/technical/architecture/numeric-markets/) pay proportionally. Once the mint records a named outcome, it redeems winning tokens at their
 face value, subject to mint fees and the redemption period. Losing tokens do
 not receive the winning payout. In an ordinary YES/NO market, only tokens
 for the attested outcome win.

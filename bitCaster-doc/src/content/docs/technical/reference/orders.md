@@ -8,7 +8,7 @@ sidebar:
 
 ## Order rules
 
-Choose a market, an outcome, and how many shares to buy or sell.
+For Futures, see [Numeric trading](/technical/reference/numeric-trading/). For order book trades, choose a market, an outcome and a share count.
 Review the quoted cost or sale proceeds and the separate fees before confirming.
 The order cannot buy for more, or sell for less, than the trade value you accept.
 Equal or better execution is allowed. If the current orders give a worse deal,
