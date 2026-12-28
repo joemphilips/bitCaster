@@ -1,3 +1,4 @@
+import { deserializeCashuOutput } from './cashuProofAdmission.ts'
 import { reconstructCtfRangePreparation } from './ctfRangeOrderCounterPreparation.ts'
 import {
   OutputData,
@@ -704,7 +705,7 @@ function reconstructOutputGroup(input: {
     keyset: input.keyset,
     amounts: input.outputs.map(({ blindedMessage }) => amountToNumber(blindedMessage.amount)),
     plan: input.plan,
-  }).outputData
+  }).plan.outputs.map(deserializeCashuOutput)
 }
 
 function assertOutputPlan(

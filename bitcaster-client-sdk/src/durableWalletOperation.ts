@@ -1,3 +1,4 @@
+import { deserializeCashuOutput } from './cashuProofAdmission.ts'
 // Exact persisted wallet-operation contract re-authored from 7e1385c with
 // wallet-scope and fail-closed authority corrections from f1cb65b/b683120.
 import {
@@ -462,7 +463,7 @@ export function toDurableCustodyProofOperationInput(
       const receive =
         operation.kind === 'funder-share'
           ? operation.preview.plan.outputs.map((o) =>
-              toCustodyOutput(serializeOutput(OutputData.deserialize(o))),
+              toCustodyOutput(serializeOutput(deserializeCashuOutput(o))),
             )
           : operation.preview.outputData.map(toCustodyOutput)
       const outputs = { receive }

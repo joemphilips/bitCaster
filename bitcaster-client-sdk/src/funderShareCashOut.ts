@@ -8,7 +8,8 @@ import {
   type Proof,
 } from '@cashu/cashu-ts'
 import { hexToBytes } from '@noble/hashes/utils.js'
-import { requireValidCashuProofs } from './cashuProofAdmission.ts'
+import { checked, exactKey, remember } from './cashuVerificationCache.ts'
+import { deserializeCashuOutput, requireValidCashuProofs } from './cashuProofAdmission.ts'
 import { getActiveRegularKeyset, getVerifiedRegularKeyset, type RedeemWallet } from './ctfRedeem.ts'
 import {
   decodeCanonicalMintOrigin,
@@ -244,17 +245,20 @@ async function verifyPayment(
     // Another client of this seed can share some of the blinded messages with a stored plan.
     // The engine pays an account once, so valid signatures end the plans without a credit.
     for (const { amount, B_, C_, dleq } of outputs) {
-      const proof = { e: hexToBytes(dleq.e), s: hexToBytes(dleq.s) }
-      if (
-        !verifyDLEQProof(proof, pointFromHex(B_), pointFromHex(C_), pointFromHex(keys.keys[amount]))
-      )
+      const { e, s } = dleq
+      const mint = keys.keys[amount]
+      const key = exactKey('blind', id, String(amount), B_, C_, e, s, mint)
+      if (checked.has(key)) continue
+      const proof = { e: hexToBytes(e), s: hexToBytes(s) }
+      if (!verifyDLEQProof(proof, pointFromHex(B_), pointFromHex(C_), pointFromHex(mint)))
         throw new Error('Invalid foreign funder share DLEQ')
+      remember(key, true)
     }
     return { state: 'paid-elsewhere' }
   }
   const { plan } = winner.preview
   const proofs = plan.outputs.map((stored) => {
-    const output = OutputData.deserialize(stored)
+    const output = deserializeCashuOutput(stored)
     const signature = paid.get(output.blindedMessage.B_)!
     // toProof verifies the required DLEQ and binds both denomination and keyset.
     return output.toProof({ ...signature, amount: Amount.from(signature.amount) }, keys)

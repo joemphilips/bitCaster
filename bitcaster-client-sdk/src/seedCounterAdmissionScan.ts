@@ -1,5 +1,7 @@
+import { deserializeCashuOutput } from './cashuProofAdmission.ts'
 import {
   Amount,
+  OutputData,
   type HasKeysetKeys,
   type Proof,
   type SerializedBlindedMessage,
@@ -169,7 +171,7 @@ export async function scanSeedCountersForAdmission(input: {
     for (const { candidate, signature } of matches) {
       proofCounters.push(candidate.counter)
       proofs.push(
-        candidate.outputData.toProof(
+        deserializeCashuOutput(OutputData.serialize(candidate.outputData)).toProof(
           { ...signature, amount: Amount.from(signature.amount) },
           input.keyset,
         ),

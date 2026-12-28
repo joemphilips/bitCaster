@@ -48,7 +48,7 @@ vi.mock("@/lib/browserWalletStoragePersistence", () => ({
   requestBrowserWalletStoragePersistence: persistenceMocks.request,
 }));
 
-vi.mock("@cashu/cashu-ts", () => {
+vi.mock("@cashu/cashu-ts", async (importOriginal) => {
   class MockMint {
     constructor(public readonly url: string) {}
 
@@ -76,6 +76,7 @@ vi.mock("@cashu/cashu-ts", () => {
   });
 
   return {
+    ...(await importOriginal<typeof import("@cashu/cashu-ts")>()),
     Amount: { from: (value: number) => value },
     Mint: MockMint,
     Wallet: MockWallet,

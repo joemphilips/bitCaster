@@ -1,3 +1,4 @@
+import { deserializeCashuOutput } from "@bitcaster/client-sdk/cashuProofAdmission";
 import i18n from "@/i18n";
 import {
   createSpeculativeCounterTranscript,
@@ -4503,7 +4504,7 @@ function refundAuthorityFingerprint(row: ProofOperationRecord): string {
 function replacedRefundOutputs(refund: ProofOperationRecord): StoredOutputData[][] {
   return decodeReplacedCtfRangeRefundOutputPlans(refund.metadata).map((plan) =>
     plan.outputs.map((serialized) => {
-      const output = serializeDurableCustodyOutput(OutputData.deserialize(serialized));
+      const output = serializeDurableCustodyOutput(deserializeCashuOutput(serialized));
       return {
         blindedMessage: {
           amount: amountToNumber(output.blindedMessage.amount),

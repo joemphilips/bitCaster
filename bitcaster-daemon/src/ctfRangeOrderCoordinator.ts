@@ -1,3 +1,4 @@
+import { deserializeCashuOutput } from '@bitcaster-market/client-sdk/cashuProofAdmission'
 import { readRangePreparationHistoryByClientOrderId } from './ctfRangeOrderJournalSqlite.ts'
 import { reserveDaemonCtfPreparation } from './state.ts'
 import { deriveDurableCustodyProofId } from '@bitcaster-market/client-sdk/durableCustody'
@@ -2253,7 +2254,7 @@ export class DaemonCtfRangeOrderCoordinator {
                 inputs: prepared.request.inputs,
                 outputs: {
                   refund: serializeOutputDataArray(
-                    prepared.plan.outputs.map(OutputData.deserialize),
+                    prepared.plan.outputs.map(deserializeCashuOutput),
                   ),
                 },
                 metadata: {
@@ -2386,7 +2387,7 @@ export class DaemonCtfRangeOrderCoordinator {
                 inputs: prepared.request.inputs,
                 outputs: {
                   refund: serializeOutputDataArray(
-                    prepared.plan.outputs.map(OutputData.deserialize),
+                    prepared.plan.outputs.map(deserializeCashuOutput),
                   ),
                 },
                 metadata: {
@@ -4532,7 +4533,7 @@ function replacedRefundOutputGroups(
   refund: ProofOperationRecord,
 ): Array<Record<string, StoredOutputData[]>> {
   return decodeReplacedCtfRangeRefundOutputPlans(refund.metadata).map((plan) => ({
-    refund: serializeOutputDataArray(plan.outputs.map(OutputData.deserialize)),
+    refund: serializeOutputDataArray(plan.outputs.map(deserializeCashuOutput)),
   }))
 }
 

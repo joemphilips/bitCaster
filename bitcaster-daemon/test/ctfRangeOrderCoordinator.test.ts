@@ -93,6 +93,7 @@ import {
 } from '../src/ctfRangeRecoveryLoop.ts'
 import { bootstrapFreshDaemonProfile } from '../src/profileBootstrap.ts'
 import { dataDir } from '../src/dataDir.ts'
+import { checked } from '../../bitcaster-client-sdk/dist/cashuVerificationCache.js'
 import { withTestDataDir } from './dataDirTestSetup.ts'
 import { claimCustodyScopeLease, type CustodyScopeFence } from '../src/profileFencing.ts'
 import {
@@ -184,6 +185,9 @@ const MINT_URL = 'https://mint.example'
 const ORDER_ID = '00000000-0000-8000-8000-000000000001'
 const CAPABILITY_ARTIFACT_ID = '00000000-0000-4000-8000-000000000002'
 const SETTLEMENT_GROUP_ID = '00000000-0000-4000-8000-000000000004'
+
+// Run before the other orders reuse the deterministic seed and counters.
+for (const persistedStage of [false, true]) testMintRecovery(persistedStage)
 
 test('fresh preparation refuses foreign returned binding authority and lost owner', async (t) => {
   for (const mode of [
@@ -3232,9 +3236,11 @@ test('daemon applies a partial FOK result but keeps it pending and unacknowledge
   )
 })
 
-for (const persistedStage of [false, true])
-  test(`daemon applies exact mint recovery: persistedStage=${persistedStage}`, async () => {
+function testMintRecovery(persistedStage: boolean) {
+  test(`daemon applies exact mint recovery: persistedStage=${persistedStage}`, async (t) => {
     const sourceProof = signedProof(OutputData.createRandomData(Amount.from(8_192), mintKeys())[0]!)
+    checked.clear()
+    const deserialize = t.mock.method(OutputData, 'deserialize')
     await withDaemonProfile(
       {
         prefix: 'bitcaster-range-mint-recovery-',
@@ -3471,9 +3477,13 @@ for (const persistedStage of [false, true])
           .get() as { count: number }
         afterRetry.close()
         assert.equal(afterCount.count, spendableProofCount.count)
+        const outputs = deserialize.mock.calls.map((call) => call.arguments[0].blindedMessage.B_)
+        assert.ok(outputs.length >= loaded.operation.manifest.entries.length)
+        assert.equal(new Set(outputs).size, outputs.length)
       },
     )
   })
+}
 
 // ADR-037 reused-output exclusion, decision 13: the excluded participant gets no result
 // envelope. Another operation signed one of its manifest outputs, so the all-manifest

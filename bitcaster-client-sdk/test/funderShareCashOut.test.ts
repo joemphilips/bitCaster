@@ -1025,3 +1025,50 @@ test('a changed stored plan is refused before a request', async (t) => {
   )
   t.diagnostic(report)
 })
+
+for (const field of ['e', 's', 'key'] as const) {
+  test('foreign payment reads a single verification snapshot for ' + field, async () => {
+    const f = fixture('pending')
+    await f.run()
+    const outputs = planAt(300).map((o) => sign(o))
+    const { dleq } = outputs[0]
+    let reads = 0
+    if (field === 'key') {
+      // Keep the real key during keyset validation. Switch only when verifying the payment.
+      const keys = { ...first.keys }
+      const { e } = dleq
+      let challenges = 0
+      Object.defineProperty(dleq, 'e', {
+        get: () => {
+          challenges++
+          return e
+        },
+      })
+      Object.defineProperty(keys, 4, {
+        get: () => (challenges === 2 && ++reads === 1 ? second.keys[4] : first.keys[4]),
+      })
+      f.mint.getKeys = async () => ({ keysets: [{ ...first, active: true, keys }] })
+    } else {
+      const valid = dleq[field]
+      Object.defineProperty(dleq, field, { get: () => (++reads <= 2 ? '01'.repeat(32) : valid) })
+    }
+    const run = () =>
+      cashOutFunderShare({
+        ...f.input,
+        engine: {
+          requestFunderSharePayment: async () => ({
+            state: 'paid',
+            response: { conditionId, amountMsat: 6, outputs },
+          }),
+        },
+      })
+    await assert.rejects(run(), /Invalid foreign funder share DLEQ/)
+    if (field === 'key') assert.equal(reads, 1)
+    else {
+      assert.equal(reads, 2)
+      outputs[0].dleq = { ...dleq, [field]: '01'.repeat(32) }
+      await assert.rejects(run(), /Invalid foreign funder share DLEQ/)
+    }
+    assert.equal(f.plans.length, 1)
+  })
+}

@@ -1,3 +1,4 @@
+import { CheckedOutput } from './cashuProofAdmission.ts'
 import { collectCtfListing, CTF_LISTING_PAGE_SIZE } from './ctfListing.ts'
 import { classifyExactInputStates } from './exactInputStates.ts'
 import {
@@ -1602,7 +1603,7 @@ function deserializeCtfOutputGroups(
       group,
       outputs.map(
         (output) =>
-          new RegularOutputData(
+          new CheckedOutput(
             {
               ...output.blindedMessage,
               amount: Amount.from(output.blindedMessage.amount),
@@ -1623,7 +1624,7 @@ export function deserializeOutputGroups(
       group,
       outputs.map(
         (output) =>
-          new RegularOutputData(
+          new CheckedOutput(
             {
               ...output.blindedMessage,
               amount: Amount.from(output.blindedMessage.amount),
