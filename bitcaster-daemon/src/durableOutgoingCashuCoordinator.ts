@@ -1,3 +1,4 @@
+import { abortSpentReceive } from './durableWalletReceiveCoordinator.ts'
 import type { CounterSource } from '@cashu/cashu-ts'
 import { ApprovedWalletDebitExceededError } from './approvedWalletDebit.ts'
 import {
@@ -1525,33 +1526,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
         fence.scopeId,
         reclaim.walletReceiveOperation.operationId,
       )
-      if (record === null || record.operation.result.state !== 'none') {
-        throw new Error('durable outgoing Cashu reclaim receive operation is invalid')
-      }
-      if (record.operation.state === 'dispatch-intent') {
-        const authorization = owner(fence, nowMs)
-        const transaction = new DurableCustodyTransactionSqlite(database, fence.scopeId, nowMs, [
-          record,
-        ])
-        applyDurableCustodyTransaction(
-          transaction,
-          selection(record, authorization, record.revision),
-          (selected) =>
-            selected.transitionOperation({
-              operationId: record.operation.operationId,
-              expectedRevision: record.revision,
-              transition: { kind: 'abort', authorization, expectedRevision: record.revision },
-            }),
-        )
-        transaction.rebuildActiveWorkIndex({
-          scopeId: fence.scopeId,
-          operationRows: [
-            { operationId: record.operation.operationId, expectedRevision: record.revision + 1 },
-          ],
-        })
-      } else if (record.operation.state !== 'aborted') {
-        throw new Error('durable outgoing Cashu reclaim receive operation is not abortable')
-      }
+      abortSpentReceive(database, fence, nowMs, record)
       const spent = markDurableOutgoingCashuReclaimRecipientSpent(stored.transfer)
       outgoing.put({
         scopeId: fence.scopeId,

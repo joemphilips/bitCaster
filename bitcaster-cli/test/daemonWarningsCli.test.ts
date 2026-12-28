@@ -55,6 +55,22 @@ test('a daemon result keeps its warnings in the JSON and writes one stderr line 
   }
 })
 
+test('wallet receive preserves spent guidance and structured mint refusal on stdout', async (t) => {
+  const home = await profile()
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const file = join(home, 'token')
+  await writeFile(file, 'cashuBfixture', { mode: 0o600 })
+  const reply = {
+    ok: false,
+    error:
+      'Part of the token was already spent, so nothing was received. Keep the token. The rest can still be in it.',
+    mintError: { code: 11001, detail: 'Token already spent: …' },
+  }
+  const run = await runCli(home, ['wallet', 'receive', '--token-file', file], reply)
+  assert.equal(run.code, 1, run.stderr)
+  assert.deepEqual(JSON.parse(run.stdout), { ...reply, code: 'cli-error' })
+})
+
 async function profile(): Promise<string> {
   const home = await mkdtemp(join(tmpdir(), 'bitcaster-cli-warnings-'))
   await writeFile(
