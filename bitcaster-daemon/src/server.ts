@@ -70,6 +70,7 @@ import {
   classifyHeldPosition,
   type HeldPositionMarketFacts,
 } from '@bitcaster-market/client-sdk/heldPositionStatus'
+import { SpentTokenError } from './durableWalletReceiveCoordinator.ts'
 import { boundedMintAnswer } from './mintErrorText.ts'
 import {
   BitcasterEngineClient,
@@ -782,7 +783,10 @@ export async function dispatch(
   const unsupportedPublicOrder = rejectUnsupportedPublicOrder(command)
   if (unsupportedPublicOrder !== null) return unsupportedPublicOrder
   const warnings = carriesHeldKeysetWarnings(command.method) ? await readHeldKeysetWarnings() : []
-  const response = await dispatchCommand(command, deps)
+  const response = await dispatchCommand(command, deps).catch((error) => {
+    if (!(error instanceof SpentTokenError)) throw error
+    return { ...mintAnswerRpcError(error.cause), ok: false, error: error.message }
+  })
   return warnings.length === 0 ? response : { ...response, warnings }
 }
 

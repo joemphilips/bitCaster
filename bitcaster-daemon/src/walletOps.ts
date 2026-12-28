@@ -2985,7 +2985,7 @@ export function deserializeOutputGroups(
 export async function restoreOutputGroups(
   mintUrl: string,
   outputs: Record<string, StoredOutputData[]>,
-  reclaim = false,
+  allowEmpty = false,
 ): Promise<Record<string, Proof[]>> {
   const mint = new CashuMint(mintUrl)
   const rows = Object.entries(deserializeOutputGroups(outputs)).flatMap(([group, groupOutputs]) =>
@@ -2996,13 +2996,11 @@ export async function restoreOutputGroups(
   const response = await mint.restore({
     outputs: rows.map((row) => row.output.blindedMessage),
   })
-  if (response.signatures.length !== response.outputs.length) {
-    throw new Error('Mint restore response had mismatched output/signature counts')
-  }
-  // Mint.restore validates both arrays. Only reclaim uses an empty restore as evidence.
-  if (reclaim && mint.lastResponseMetadata?.status !== 200)
-    throw new Error('Mint reclaim restore response was incomplete')
-  if (reclaim && response.signatures.length === 0) return { keep: [] }
+  // Only receive and reclaim use a complete, empty restore as evidence.
+  if (allowEmpty && mint.lastResponseMetadata?.status !== 200)
+    throw new Error('Mint restore response was incomplete')
+  if (allowEmpty && response.signatures.length === 0)
+    return Object.fromEntries(Object.keys(outputs).map((group) => [group, []]))
   const signaturesByOutput = new Map<string, SerializedBlindedSignature>()
   response.outputs.forEach((output, index) => {
     signaturesByOutput.set(blindedMessageKey(output), response.signatures[index])

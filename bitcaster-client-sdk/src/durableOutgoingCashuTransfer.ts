@@ -133,7 +133,7 @@ export interface DurableOutgoingCashuReclaimCompletionEvidence {
 export interface DurableOutgoingCashuReclaimExecutionInput {
   readonly transfer: DurableOutgoingCashuTransfer
   /** The durable receive store must persist exact successors before it returns terminal state. */
-  readonly walletReceive: Omit<DurableWalletReceiveExecutionInput, 'mode'>
+  readonly walletReceive: Omit<DurableWalletReceiveExecutionInput, 'mode' | 'allowPartlySpent'>
   /** Return atomic custody evidence after admission and transfer completion have committed. */
   admitAndComplete(input: {
     readonly transfer: DurableOutgoingCashuTransfer
@@ -1128,8 +1128,8 @@ export async function runDurableOutgoingCashuReclaim(
   if (input.walletReceive.operationId !== transfer.reclaim.walletReceiveOperation.operationId) {
     throw new Error('durable outgoing Cashu reclaim operation conflicts')
   }
-  const result = await runDurableWalletReceiveOperation({ ...input.walletReceive, mode: 'recover' })
-  if (result.state === 'nonterminal') return transfer
+  const receive = { ...input.walletReceive, mode: 'recover' as const, allowPartlySpent: false }
+  const result = await runDurableWalletReceiveOperation(receive)
   if (result.state === 'recipient-spent') {
     const spent = markDurableOutgoingCashuReclaimRecipientSpent(transfer)
     const persisted = await input.abortAndMarkBearerSpent({
@@ -1144,6 +1144,16 @@ export async function runDurableOutgoingCashuReclaim(
       throw new Error('durable outgoing Cashu recipient-spent transition conflicts')
     }
     return persisted
+  }
+  switch (result.state) {
+    case 'partly-spent':
+    case 'nonterminal':
+      return transfer
+    case 'completed':
+    case 'external-applied':
+      break
+    default:
+      throw new Error(`unexpected reclaim result ${result satisfies never}`)
   }
   const evidence = await input.admitAndComplete({
     transfer,

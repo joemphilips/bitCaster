@@ -5,6 +5,7 @@ import { rejectMarketFundingDelivery } from '../src/marketFundingDelivery.ts'
 import { mapOutgoingCashuWithdrawalActivity } from '../src/outgoingCashuActivity.ts'
 import {
   Amount,
+  CheckStateEnum,
   getEncodedTokenV4,
   hashToCurve,
   MintOperationError,
@@ -505,7 +506,7 @@ test('redacted reclaim metadata shows the returned amount and receive fee withou
   assert.equal(JSON.stringify(metadata).includes(reclaim.token!.proofs[0]!.secret), false)
 })
 
-test('mixed bearer classification retains only the exact unspent subset for reclaim', () => {
+function twoProofBearer() {
   const transfer = createDurableOutgoingCashuTransfer({
     transferId: 'partial-1',
     walletScopeId: 'wallet-1',
@@ -526,6 +527,57 @@ test('mixed bearer classification retains only the exact unspent subset for recl
     custodyRevisions: custodyRevisions(transfer.walletSendOperation, [], proofs),
     dueAtMs: 10,
   })
+  return { admitted, proofs }
+}
+
+test('reclaim ignores a caller opting in to partly spent receive settlement', async () => {
+  const { admitted, proofs } = twoProofBearer()
+  const states = proofs.map((proof) => ({
+    Y: deriveDurableWalletProofY(proof),
+    state: 'UNSPENT' as const,
+  }))
+  const operation = reclaimOperation('reclaim-mixed', proofs)
+  const transfer = prepareDurableOutgoingCashuReclaim({
+    transfer: admitted,
+    reclaimId: operation.operationId,
+    states,
+    dueAtMs: 11,
+    walletReceiveOperation: operation,
+  })
+  let restores = 0
+  const walletReceive = {
+    operationId: operation.operationId,
+    allowPartlySpent: true,
+    store: {
+      loadOperation: async () => ({ operation, state: 'prepared' as const, result: null }),
+      persistCompletedResult: async () => assert.fail('unexpected persistence'),
+    },
+    wallet: {
+      checkProofsStates: async () =>
+        states.map(({ Y }, i) => ({
+          Y,
+          state: i === 0 ? CheckStateEnum.SPENT : CheckStateEnum.UNSPENT,
+          witness: null,
+        })),
+      completeSwap: async () => assert.fail('unexpected swap'),
+    },
+    restoreExactOutputs: async () => {
+      restores++
+      return { receive: [] }
+    },
+  }
+  const result = await runDurableOutgoingCashuReclaim({
+    transfer,
+    walletReceive,
+    admitAndComplete: async () => assert.fail('unexpected admission'),
+    abortAndMarkBearerSpent: async () => assert.fail('unexpected abort'),
+  })
+  assert.equal(restores, 0)
+  assert.deepEqual(result, transfer)
+})
+
+test('mixed bearer classification retains only the exact unspent subset for reclaim', () => {
+  const { admitted, proofs } = twoProofBearer()
   const states = [
     { Y: deriveDurableWalletProofY(proofs[0]!), state: 'SPENT' as const },
     { Y: deriveDurableWalletProofY(proofs[1]!), state: 'UNSPENT' as const },

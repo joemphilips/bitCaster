@@ -2,8 +2,15 @@ import { awaitAbortable } from '@bitcaster-market/client-sdk/engineClient'
 import { serializeDurableWalletReceiveOperation } from '@bitcaster-market/client-sdk/durableWalletOperation'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { hashToCurve, getEncodedToken } from '@cashu/cashu-ts'
-import { createWallet, prepareRegularWalletReceive } from '../src/walletOps.ts'
+import { CheckStateEnum, MintOperationError, hashToCurve, getEncodedToken } from '@cashu/cashu-ts'
+import { dispatch, type EngineClientLike } from '../src/server.ts'
+import { createCustodyReadinessTracker } from '../src/startupRecovery.ts'
+import {
+  recoverDurableWalletReceives,
+  restoreOutputGroups,
+  createWallet,
+  prepareRegularWalletReceive,
+} from '../src/walletOps.ts'
 import { DaemonDurableWalletReceiveCoordinator } from '../src/durableWalletReceiveCoordinator.ts'
 import { reserveDaemonKeysetCounter } from '../src/state.ts'
 import { withDaemonStateSqliteTransaction } from '../src/stateSqlite.ts'
@@ -501,3 +508,299 @@ test('default native receipt lost COMMIT reply retains one operation and exact r
     await f.close()
   }
 })
+
+const spentMessage = 'The token was already spent, so nothing was received.'
+const secrets = { walletSeedHex: SEED }
+const aborted = { state: 'aborted', active: 0, proofs: 0, counter: 2 }
+const pending = { state: 'dispatch-intent', active: 1, proofs: 0, counter: 2 }
+
+async function receiveState(directory: string) {
+  return withDaemonStateSqliteTransaction(directory, (db) => ({
+    state: db.prepare('SELECT operation_state FROM custody_operations').get()?.operation_state,
+    active: db.prepare('SELECT count(*) n FROM custody_active_work').get()!.n,
+    proofs: db.prepare('SELECT count(*) n FROM target_wallet_proofs').get()!.n,
+    counter: db.prepare('SELECT next_counter FROM target_keyset_counters').get()?.next_counter,
+  }))
+}
+
+const partlySpentMessage =
+  'Part of the token was already spent, so nothing was received. Keep the token. The rest can still be in it.'
+
+function partlySpentStates(other: CheckStateEnum) {
+  const spentY = hashToCurve(new TextEncoder().encode(PROOFS[0]!.secret)).toHex(true)
+  return (y: string) => (y === spentY ? CheckStateEnum.SPENT : other)
+}
+
+async function spentFixture(other = CheckStateEnum.SPENT) {
+  const f = await serviceFixture({ defaultWallet: true })
+  let attempts = 0
+  f.control.beforeSwap = async () => {
+    attempts++
+    throw new MintOperationError(11001, 'mint refused the swap')
+  }
+  f.control.proofState = partlySpentStates(other)
+  delete f.deps.restoreOutputGroups
+  let restores = 0
+  globalThis.fetch = async (url, init) => {
+    assert.ok(f.proofStateRequests.length > restores)
+    assert.equal(String(url), MINT + '/v1/restore')
+    assert.equal(JSON.parse(String(init?.body)).outputs.length, 2)
+    restores++
+    return Response.json({ outputs: [], signatures: [] })
+  }
+  const recover = () => recoverDurableWalletReceives(secrets, f.deps)
+  return { ...f, attempts: () => attempts, restores: () => restores, recover }
+}
+
+for (const other of [CheckStateEnum.SPENT, CheckStateEnum.UNSPENT, CheckStateEnum.PENDING])
+  test(`spent refusal with ${other} ends immediately and permits receive and send before and after restart`, async (t) => {
+    const f = await spentFixture(other)
+    t.after(f.close)
+    const token = getEncodedToken({ mint: MINT, unit: 'msat', proofs: PROOFS })
+    assert.deepEqual(await dispatch({ method: 'wallet.receive', params: { token } }, f.deps), {
+      ok: false,
+      mintError: { code: 11001, detail: 'mint refused the swap' },
+      error: other === CheckStateEnum.SPENT ? spentMessage : partlySpentMessage,
+    })
+    assert.deepEqual(await receiveState(f.directory), aborted)
+    assert.equal(f.attempts(), 1)
+    assert.equal(f.proofStateRequests.length, 1)
+    assert.equal(f.restores(), 1)
+    f.control.beforeSwap = undefined
+    f.control.proofState = undefined
+    for (const id of ['direct', 'restart']) {
+      if (id === 'restart') assert.equal((await f.recover()).pendingCount, 0)
+      const next = getEncodedToken({ mint: MINT, unit: 'msat', proofs: [f.mintProof(1, id)] })
+      assert.equal(
+        (await dispatch({ method: 'wallet.receive', params: { token: next } }, f.deps)).ok,
+        true,
+      )
+      assert.equal(
+        (
+          await dispatch(
+            { method: 'wallet.send', params: { amountMsat: 1, operationId: id } },
+            f.deps,
+          )
+        ).ok,
+        true,
+      )
+    }
+  })
+
+for (const other of [CheckStateEnum.SPENT, CheckStateEnum.UNSPENT])
+  test(`spent receive with ${other} left prepared on disk clears the readiness gate on restart`, async (t) => {
+    const f = await spentFixture(other)
+    t.after(f.close)
+    const prepared = await draft(f)
+    prepared.wallet.completeSwap = async () => {
+      throw new Error('stopped after preparation')
+    }
+    await assert.rejects(
+      new DaemonDurableWalletReceiveCoordinator(
+        f.directory,
+        () => f.fence,
+        restoreOutputGroups,
+      ).execute(prepared),
+      /stopped after preparation/,
+    )
+    assert.deepEqual(await receiveState(f.directory), pending)
+    const startup = await f.recover()
+    const readiness = createCustodyReadinessTracker({
+      nonRetirementPending: startup.pendingCount > 0 || startup.hasMore,
+      retryPending: false,
+      retirementPending: false,
+    })
+    const deps = {
+      ...f.deps,
+      createEngineClient: () => ({}) as EngineClientLike,
+      onManualCustodyRecoveryStatus: readiness.updateManualRecovery,
+      isCustodyReady: readiness.isReady,
+    }
+    const readyAtStart = readiness.isReady()
+    await dispatch({ method: 'wallet.recover', params: {} }, deps)
+    f.control.beforeSwap = undefined
+    const next = await dispatch(
+      {
+        method: 'wallet.receive',
+        params: {
+          token: getEncodedToken({ mint: MINT, unit: 'msat', proofs: [f.mintProof(1, 'next')] }),
+        },
+      },
+      deps,
+    )
+    assert.equal(startup.recoveredCount, 1)
+    assert.equal(startup.pendingCount, 0)
+    assert.equal(readyAtStart, true)
+    assert.equal(readiness.isReady(), true)
+    assert.equal(next.ok, true)
+    assert.equal(f.restores(), 1)
+  })
+
+for (const mode of ['execute', 'recover'])
+  test('spent verdict finishes custody on ' + mode, async (t) => {
+    const f = await serviceFixture({ defaultWallet: true })
+    t.after(f.close)
+    const prepared = await draft(f)
+    const coordinator = new DaemonDurableWalletReceiveCoordinator(
+      f.directory,
+      () => f.fence,
+      f.deps.restoreOutputGroups!,
+    )
+    f.control.beforeSwap = async () => {
+      throw new Error('interrupted')
+    }
+    await assert.rejects(coordinator.execute(prepared), /interrupted/)
+    f.control.state = CheckStateEnum.SPENT
+    if (mode === 'execute') {
+      await assert.rejects(coordinator.execute(prepared), { message: spentMessage })
+    } else {
+      const result = await coordinator.recover({ walletFor: async () => prepared.wallet })
+      assert.equal(result.recoveredCount, 1)
+      assert.equal(result.pendingCount, 0)
+    }
+    assert.deepEqual(await receiveState(f.directory), aborted)
+    await assert.rejects(coordinator.execute(prepared), { message: spentMessage })
+    assert.equal(f.proofStateRequests.length, 1)
+    assert.equal(f.counts.restores, 1)
+  })
+
+test('spent payment request releases custody without crediting the receipt', async (t) => {
+  const f = await spentFixture()
+  t.after(f.close)
+  const ops = f.createOps()
+  const request = { requestId: 'request' }
+  await ops.create({ ...request, nprofile: f.nprofile })
+  await assert.rejects(ops.receive(message()), /receive failed/)
+  const status = await f.createOps().recover(request)
+  const recovery = await f.recover()
+  assert.notEqual(status.state, 'credited')
+  assert.equal((await rows(f.directory)).receipts, 1)
+  assert.equal(f.restores(), 1)
+  assert.equal(recovery.pendingCount, 0)
+  assert.deepEqual(await receiveState(f.directory), aborted)
+})
+
+for (const other of [CheckStateEnum.SPENT, CheckStateEnum.PENDING])
+  for (const fault of ['before-commit', 'after-commit'] as const)
+    test(`spent receive with ${other} crash ${fault} of the abort`, async (t) => {
+      const f = await spentFixture(other)
+      t.after(f.close)
+      let commits = 0
+      const coordinator = new DaemonDurableWalletReceiveCoordinator(
+        f.directory,
+        () => f.fence,
+        restoreOutputGroups,
+        Date.now,
+        (phase) => {
+          if (phase === fault && ++commits === 2) throw new Error('simulated crash')
+        },
+      )
+      await assert.rejects(coordinator.execute(await draft(f)), /simulated crash/)
+      const before = fault === 'before-commit'
+      assert.deepEqual(await receiveState(f.directory), before ? pending : aborted)
+      const restarted = await f.recover()
+      assert.equal(restarted.recoveredCount, before ? 1 : 0)
+      assert.equal(restarted.pendingCount, 0)
+      assert.equal(f.restores(), before ? 2 : 1)
+      assert.deepEqual(await receiveState(f.directory), aborted)
+    })
+
+test('signed outputs after a lost swap reply are credited exactly once, even after a partial restore', async (t) => {
+  const f = await serviceFixture({ defaultWallet: true })
+  t.after(f.close)
+  const prepared = await draft(f)
+  const restore = f.deps.restoreOutputGroups!
+  const coordinator = new DaemonDurableWalletReceiveCoordinator(f.directory, () => f.fence, restore)
+  f.control.failAfterMintEffect = true
+  await assert.rejects(coordinator.execute(prepared), /mint failure/)
+  assert.equal(f.proofStateRequests.length, 0)
+  f.control.state = CheckStateEnum.SPENT
+  f.control.restore = true
+  f.deps.restoreOutputGroups = async (mint, groups) => ({
+    receive: (await restore(mint, groups)).receive.slice(0, 1),
+  })
+  const recover = () => recoverDurableWalletReceives(secrets, f.deps)
+  assert.equal((await recover()).pendingCount, 1)
+  assert.deepEqual(await receiveState(f.directory), pending)
+  f.deps.restoreOutputGroups = restore
+  assert.equal((await recover()).recoveredCount, 1)
+  assert.equal((await recover()).pendingCount, 0)
+  assert.equal(f.counts.swaps, 1)
+  assert.equal(f.counts.restores, 2)
+  assert.equal(await f.targetCount(), 2)
+})
+
+for (const other of [CheckStateEnum.SPENT, CheckStateEnum.UNSPENT])
+  test(`uncertain restore responses with ${other} retain the saved outputs after a refusal`, async (t) => {
+    const f = await spentFixture(other)
+    t.after(f.close)
+    const prepared = await draft(f)
+    const empty = { outputs: [], signatures: [] }
+    const good = globalThis.fetch
+    const responses = [
+      () => Response.json(empty, { status: 206 }),
+      () => Response.json(empty, { status: 400 }),
+      () => Response.json({ outputs: [] }),
+      () => Response.json({ signatures: [] }),
+      (init?: RequestInit) =>
+        Response.json({
+          outputs: JSON.parse(String(init?.body)).outputs.slice(0, 1),
+          signatures: [],
+        }),
+      () => new Response('{"outputs":[],"signatures":['),
+      () => {
+        throw new Error('offline')
+      },
+    ]
+    let calls = 0
+    for (const reply of responses) {
+      globalThis.fetch = async (_url, init) => {
+        calls++
+        return reply(init)
+      }
+      if (reply === responses[0]) {
+        await assert.rejects(
+          new DaemonDurableWalletReceiveCoordinator(
+            f.directory,
+            () => f.fence,
+            restoreOutputGroups,
+          ).execute(prepared),
+        )
+      } else assert.equal((await f.recover()).pendingCount, 1)
+      assert.deepEqual(await receiveState(f.directory), pending)
+    }
+    assert.equal(calls, responses.length)
+    const malformed: Record<string, never[]>[] = [{}, { receive: [], foreign: [] }]
+    for (const groups of malformed) {
+      f.deps.restoreOutputGroups = async () => groups
+      assert.equal((await f.recover()).pendingCount, 1)
+    }
+    delete f.deps.restoreOutputGroups
+    globalThis.fetch = good
+    assert.equal((await f.recover()).pendingCount, 0)
+  })
+
+for (const other of [CheckStateEnum.UNSPENT, CheckStateEnum.PENDING])
+  test(`partly spent with ${other} retains signed outputs until all spent`, async (t) => {
+    const f = await serviceFixture({ defaultWallet: true })
+    t.after(f.close)
+    const prepared = await draft(f)
+    const coordinator = new DaemonDurableWalletReceiveCoordinator(
+      f.directory,
+      () => f.fence,
+      f.deps.restoreOutputGroups!,
+    )
+    f.control.failAfterMintEffect = true
+    await assert.rejects(coordinator.execute(prepared), /mint failure/)
+    f.control.restore = true
+    f.control.proofState = partlySpentStates(other)
+    const recover = () => recoverDurableWalletReceives(secrets, f.deps)
+    assert.equal((await recover()).pendingCount, 1)
+    assert.equal(f.counts.restores, 1)
+    assert.deepEqual(await receiveState(f.directory), pending)
+    f.control.proofState = undefined
+    f.control.state = CheckStateEnum.SPENT
+    assert.equal((await recover()).pendingCount, 0)
+    assert.equal(await f.targetCount(), 2)
+    assert.equal(f.counts.swaps, 1)
+  })

@@ -1,3 +1,4 @@
+import { classifyCashuMintFailure } from '@bitcaster-market/client-sdk/mintRefusal'
 import {
   assertTranscriptRange,
   type PreparedDaemonWalletReceive,
@@ -25,6 +26,7 @@ import {
   requireDurableWalletOperationFromCustody,
   runDurableWalletReceiveOperation,
   toDurableCustodyProofOperationInput,
+  type DurableWalletReceiveExecutionInput,
   type DurableWalletReceiveOperation,
   type DurableWalletReceiveOperationSnapshot,
 } from '@bitcaster-market/client-sdk/durableWalletOperation'
@@ -57,7 +59,39 @@ export interface DaemonWalletReceiveResult {
   readonly operationId: string
 }
 
+const spentMessage = 'The token was already spent, so nothing was received.'
+
+export class SpentTokenError extends Error {}
 class ReceiveOperationAbsentError extends Error {}
+
+export function abortSpentReceive(
+  database: import('node:sqlite').DatabaseSync,
+  fence: CustodyScopeFence,
+  nowMs: number,
+  record: DurableCustodyRecord | null,
+): void {
+  if (record === null || record.operation.result.state !== 'none')
+    throw new Error('wallet receive operation is invalid')
+  if (record.operation.state === 'aborted') return
+  const authorization = owner(fence, nowMs)
+  const transaction = new DurableCustodyTransactionSqlite(database, fence.scopeId, nowMs, [record])
+  const { operationId } = record.operation
+  const expectedRevision = record.revision
+  applyDurableCustodyTransaction(
+    transaction,
+    selection(record, authorization, expectedRevision),
+    (selected) =>
+      selected.transitionOperation({
+        operationId,
+        expectedRevision,
+        transition: { kind: 'abort', authorization, expectedRevision },
+      }),
+  )
+  transaction.rebuildActiveWorkIndex({
+    scopeId: fence.scopeId,
+    operationRows: [{ operationId, expectedRevision: expectedRevision + 1 }],
+  })
+}
 
 /** Fenced SQLite coordinator for the SDK's ordinary-wallet receive state machine. */
 export class DaemonDurableWalletReceiveCoordinator {
@@ -68,6 +102,7 @@ export class DaemonDurableWalletReceiveCoordinator {
   readonly #restoreExactOutputs: (
     mintUrl: string,
     outputs: Record<string, StoredReceiveOutput[]>,
+    allowEmpty: boolean,
   ) => Promise<Record<string, Proof[]>>
 
   constructor(
@@ -76,6 +111,7 @@ export class DaemonDurableWalletReceiveCoordinator {
     restoreExactOutputs: (
       mintUrl: string,
       outputs: Record<string, StoredReceiveOutput[]>,
+      allowEmpty: boolean,
     ) => Promise<Record<string, Proof[]>>,
     now: () => number = Date.now,
     injectFault?: (phase: StateSqliteFaultPhase) => void,
@@ -136,6 +172,13 @@ export class DaemonDurableWalletReceiveCoordinator {
       bound.custodyOperationId,
       current.wallet,
     )
+    if (result.state === 'recipient-spent')
+      throw new SpentTokenError(spentMessage, { cause: result.cause })
+    if (result.state === 'partly-spent')
+      throw new SpentTokenError(
+        'Part of the token was already spent, so nothing was received. Keep the token. The rest can still be in it.',
+        { cause: result.cause },
+      )
     if (result.state === 'nonterminal')
       throw new Error('daemon wallet receive did not reach a terminal state')
     return { proofs: result.proofs, operationId: bound.operationId }
@@ -143,7 +186,8 @@ export class DaemonDurableWalletReceiveCoordinator {
 
   /** Resume the saved operation. Do not prepare another output range. */
   async resumePaymentRequest(requestId: string, wallet: CashuWalletLike): Promise<void> {
-    const { receipt, operation } = await this.#loadPaymentRequest(requestId)
+    const { receipt, operation, loaded } = await this.#loadPaymentRequest(requestId)
+    if (loaded.record.operation.state === 'aborted') return
     await this.#run('recover', operation.operationId, receipt.operationId, wallet)
   }
 
@@ -350,8 +394,9 @@ export class DaemonDurableWalletReceiveCoordinator {
     if (!wallet.completeSwap || !wallet.checkProofsStates) {
       throw new Error('cashu wallet does not support durable receive recovery')
     }
-    return runDurableWalletReceiveOperation({
+    const input: DurableWalletReceiveExecutionInput = {
       mode,
+      allowPartlySpent: true,
       operationId,
       wallet: {
         completeSwap: wallet.completeSwap.bind(wallet),
@@ -362,13 +407,45 @@ export class DaemonDurableWalletReceiveCoordinator {
         persistCompletedResult: ({ operation, result }) =>
           this.#persistResult(custodyOperationId, operation, result),
       },
-      restoreExactOutputs: async ({ mintUrl, outputs }) => {
-        const restore = await this.#restoreExactOutputs(mintUrl, {
-          receive: outputs.map(toLegacyStoredOutput),
-        })
-        return { receive: restore.receive ?? [] }
-      },
+      restoreExactOutputs: ({ mintUrl, outputs }) =>
+        this.#restoreExactOutputs(mintUrl, { receive: outputs.map(toLegacyStoredOutput) }, true),
+    }
+    let cause: unknown
+    const result = await runDurableWalletReceiveOperation(input).catch(async (error) => {
+      if (mode !== 'execute' || classifyCashuMintFailure(error).kind !== 'refusal') throw error
+      // Check the refused swap once. An UNSPENT reading must not submit it again.
+      const checked = await runDurableWalletReceiveOperation({
+        ...input,
+        mode: 'recover',
+        wallet: {
+          ...input.wallet,
+          completeSwap: async () => {
+            throw error
+          },
+        },
+      })
+      if (checked.state === 'nonterminal') throw error
+      cause = error
+      return checked
     })
+    if (result.state === 'recipient-spent' || result.state === 'partly-spent') {
+      const fence = this.#getFence()
+      const nowMs = this.#now()
+      await withDurableCustodyUnitOfWork(
+        this.#storage,
+        fence,
+        nowMs,
+        (database) =>
+          abortSpentReceive(
+            database,
+            fence,
+            nowMs,
+            new DurableCustodySqliteStore(database).getOperation(custodyOperationId),
+          ),
+        this.#transactionOptions(),
+      )
+    }
+    return { ...result, cause }
   }
 
   async #loadSnapshot(
@@ -377,6 +454,7 @@ export class DaemonDurableWalletReceiveCoordinator {
     const loaded = await this.#loadRecord(custodyOperationId)
     if (loaded === null) return null
     const operation = this.#operationFromRecord(loaded.record, loaded.exactAuthority)
+    if (loaded.record.operation.state === 'aborted') throw new SpentTokenError(spentMessage)
     switch (loaded.record.operation.result.state) {
       case 'none':
         return { operation, state: 'prepared' as const, result: null }

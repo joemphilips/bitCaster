@@ -214,6 +214,8 @@ export interface DurableWalletSendOperationStore {
 
 export interface DurableWalletReceiveExecutionInput {
   readonly mode: 'execute' | 'recover'
+  /** Ordinary imports can end when one spent input rules out the swap. Reclaims keep the rest. */
+  readonly allowPartlySpent?: boolean
   readonly operationId: string
   readonly store: DurableWalletReceiveOperationStore
   readonly wallet: {
@@ -278,6 +280,7 @@ export type DurableWalletReceiveExecutionResult =
   | { readonly state: 'completed' | 'external-applied'; readonly proofs: Proof[] }
   /** Every exact input was spent and authenticated recovery returned no planned output. */
   | { readonly state: 'recipient-spent'; readonly proofs: readonly [] }
+  | { readonly state: 'partly-spent'; readonly proofs: readonly [] }
   | { readonly state: 'nonterminal'; readonly proofs: readonly [] }
 
 export type DurableWalletMintExecutionResult =
@@ -1286,22 +1289,26 @@ export async function runDurableWalletReceiveOperation(
   const classification = classifyExactInputStates(inputs, states)
   switch (classification.kind) {
     case 'spent':
-      return recoverSpentReceive(input, snapshot.operation)
+      return recoverSpentReceive(input, snapshot.operation, 'recipient-spent')
     case 'unspent':
       return submitPersistedReceive(input, snapshot.operation)
     case 'mismatch':
       throw new Error('durable wallet receive proof-state response is foreign or incomplete')
     case 'mixed':
     case 'pending':
+      if (input.allowPartlySpent === true && states.some(({ state }) => state === 'SPENT'))
+        return recoverSpentReceive(input, snapshot.operation, 'partly-spent')
+      return { state: 'nonterminal', proofs: [] }
     case 'unknown-state':
       return { state: 'nonterminal', proofs: [] }
   }
 }
 
-/** Recover only exact signed outputs. Empty authenticated recovery proves another holder spent them. */
+/** An atomic swap cannot succeed after even one input was spent elsewhere. */
 async function recoverSpentReceive(
   input: DurableWalletReceiveExecutionInput,
   operation: DurableWalletReceiveOperation,
+  emptyState: 'recipient-spent' | 'partly-spent',
 ): Promise<DurableWalletReceiveExecutionResult> {
   let restored: Readonly<Record<string, readonly Proof[]>>
   let receive: Proof[]
@@ -1310,7 +1317,9 @@ async function recoverSpentReceive(
       mintUrl: operation.mintUrl,
       outputs: operation.preview.keepOutputs.map((output) => structuredClone(output)),
     })
-    if (isExactEmptyReceiveResult(restored)) return { state: 'recipient-spent', proofs: [] }
+    if (isExactEmptyReceiveResult(restored)) return { state: emptyState, proofs: [] }
+    // Signed outputs conflict with a partial spend. Wait for a consistent reading.
+    if (emptyState === 'partly-spent') return { state: 'nonterminal', proofs: [] }
     receive = verifyDurableWalletReceiveResult(operation, restored)
   } catch {
     // Transport, malformed, and partial restore evidence retain the operation for retry.
