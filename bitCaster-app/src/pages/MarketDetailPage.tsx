@@ -7,23 +7,25 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { useLiveQuery } from "dexie-react-hooks";
-import { readBrowserAccountState } from "@/lib/browserAccountState";
 import {
   activeBrowserWalletScopeId,
   browserWalletIdFromMnemonic,
-  browserWalletScopeIdFromMnemonic,
 } from "@/lib/browserWalletProfile";
 import {
-  canonicalSellHoldingsIdentityKey as buildCanonicalSellHoldingsIdentityKey,
-  readCanonicalMarketSellHoldings,
-  sellHoldingsForCurrentIdentity,
-  type CanonicalSellHoldingsIdentity,
-} from "@/lib/canonicalSellHoldings";
+  evaluateTradeCost,
+  orderFailureNotice,
+  settledOrderNotice,
+  tradeCostView,
+} from "@/lib/tradeOrder";
+import {
+  useParticipationScoreBalance,
+  useSellHoldings,
+  useSettledOrderNotice,
+  useTradeAccount,
+} from "@/hooks/useTradeWallet";
 import { getNostrSignerRevision, subscribeToNostrSignerRevision } from "@/lib/nostr";
 import { useParams, useNavigate, useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
-import { normalizeUrl } from "@/lib/url";
 import { MarketDetail } from "@/components/market-detail";
 import { rememberMarketTitle } from "@/hooks/useMarketTitles";
 import { InsufficientBalanceModal } from "@/components/shared/InsufficientBalanceModal";
@@ -32,7 +34,6 @@ import { TopUpOverlay } from "@/components/market-detail/TopUpOverlay";
 import { MarketChatPanel } from "@/components/market-detail/MarketChatPanel";
 import { superChatOutcomes } from "@/components/market-detail/commentTradePresentation";
 import { ParticipationScoreHelp } from "@/components/shared/ParticipationScoreHelp";
-import { db } from "@/stores/proof-db";
 import { useShareMarket } from "@/components/market-detail/useShareMarket";
 import {
   applyMarketComments,
@@ -41,7 +42,6 @@ import {
   MarketDetailUnavailableError,
   fetchOrderBook,
   createAuthenticatedBrowserEngineClient,
-  getParticipationScore,
   mapSnapshotToOrderBook,
   deriveCategoricalOdds,
   deriveYesNoOdds,
@@ -98,10 +98,6 @@ import { refreshOrderBook } from "@/lib/orderBookRefresh";
 import { getExactUnitBalance, useWalletStore } from "@/stores/wallet";
 import { useSettingsStore } from "@/stores/settings";
 import { usePendingTradesStore } from "@/stores/pendingTrades";
-import {
-  useOrderSettlementObservations,
-  type OrderSettlementObservation,
-} from "@/stores/orderSettlementObservations";
 import { useNotificationsStore } from "@/stores/notifications";
 import { takeTradeRetryRequest, useTradeRetryRequest } from "@/stores/tradeRetryRequest";
 import {
@@ -112,21 +108,14 @@ import {
 } from "@bitcaster/client-sdk/marketUnits";
 import {
   BrowserCtfRangeScoreTopUpCancelledError,
-  BrowserCtfRangeScoreTopUpRequiredError,
   previewBrowserCtfRangeOrderFees,
-  estimateBrowserCtfRangeOrderFees,
   previewBrowserCtfRangeOrderScore,
   submitBrowserCtfRangeOrder,
   type BrowserCtfRangeOrderScorePreview,
 } from "@/lib/browserCtfRangeOrderSubmission";
-import {
-  ParticipationScoreConsentChangedError,
-  planParticipationScoreTopUp,
-  type ParticipationScoreLike,
-} from "@bitcaster/client-sdk/participationScore";
+import { ParticipationScoreConsentChangedError } from "@bitcaster/client-sdk/participationScore";
 import { regularCtfRangeOrderFeeTotal } from "@bitcaster/client-sdk/ctfRangeOrderFeeComposition";
 import { BrowserCtfRangeOrderError } from "@/lib/browserCtfRangeOrderCoordinator";
-import { retryBrowserCtfRangeOrderRecovery } from "@/lib/browserCtfRangeRecoveryRetry";
 import type { BrowserCtfRangeOrderFeePreview } from "@/lib/browserCtfRangeOrderSubmission";
 import type {
   MarketDetail as MarketDetailType,
@@ -138,50 +127,12 @@ import type {
   Comment,
   RelatedMarket,
   Trade,
-  SellHoldingsState,
   TradeFeasibilityReason,
-  ParticipationScoreOrderCost,
 } from "@/types/market-detail";
 import { useFokOrderPreview } from "@/hooks/useFokOrderPreview";
 import { useFokOrderCapacityPreview } from "@/hooks/useFokOrderCapacityPreview";
 
 type TopUpStage = "closed" | "modal" | "overlay";
-
-/**
- * The order's Score charge and the Score that confirming it buys, from the
- * same SDK plan as the submission. Null when Score is off or the balance is
- * unknown.
- */
-function participationScoreOrderCostFor(
-  score: ParticipationScoreLike | null,
-  preview: BrowserCtfRangeOrderScorePreview,
-): ParticipationScoreOrderCost | null {
-  if (score === null) return null;
-  const plan = planParticipationScoreTopUp(score, preview.requiredScore);
-  switch (plan.kind) {
-    case "disabled":
-      return null;
-    case "sufficient":
-      return { chargeScore: plan.requiredScore, purchaseScore: null };
-    case "needs-top-up":
-      return { chargeScore: plan.requiredScore, purchaseScore: plan.topUpScore };
-    default:
-      return assertNever(plan);
-  }
-}
-
-function scoreTopUpRequiredMessageKey(
-  status: BrowserCtfRangeScoreTopUpRequiredError["recoveryStatus"],
-): string {
-  switch (status) {
-    case "insufficient":
-      return "trade.scoreTopUpRequired";
-    case "unavailable":
-      return "trade.scoreRecoveryUnavailable";
-    default:
-      return assertNever(status);
-  }
-}
 
 type TopUpReason =
   | { kind: "collateral"; required: number; baseAsset: string }
@@ -255,40 +206,6 @@ function isEngineMarketClosed(state: MarketDetailType["state"]): boolean {
     default:
       return assertNever(state);
   }
-}
-
-/**
- * Labels a fee-preview refusal from the typed source shortfall. Only the
- * offered asset differs by side: outcome tokens for Sell, sats for Buy.
- */
-function rangeFeePreviewRefusalReason(
-  error: unknown,
-  tradeSide: TradeSide,
-): TradeFeasibilityReason {
-  if (!(error instanceof BrowserCtfRangeOrderError)) return "unavailable";
-  if (error.code === "insufficient-funds") {
-    switch (error.shortfall) {
-      case "offered":
-        switch (tradeSide) {
-          case "Buy":
-            return "funds";
-          case "Sell":
-            return "outcome-tokens";
-          default:
-            return assertNever(tradeSide);
-        }
-      case "collateral":
-        return "preparation-fee-cash";
-      case "mint-limits":
-        return "mint-limits";
-      case null:
-        // An untyped shortfall cannot name the missing asset.
-        return "unavailable";
-      default:
-        return assertNever(error.shortfall);
-    }
-  }
-  return "unavailable";
 }
 
 function isClosedForTrading(market: MarketDetailType): boolean {
@@ -1437,28 +1354,15 @@ export function MarketDetailPage() {
     settlingOrder?: SubmittedTradeOrder;
   } | null>(null);
   const settlingOrder = tradeSubmitStatus?.settlingOrder ?? null;
-  useEffect(() => {
-    if (settlingOrder === null) return;
-    // The order status reader publishes these observations after each
-    // lifecycle or settlement notification. Replace the notice only with an
-    // observation for the same order, wallet, and route.
-    const settle = (observation: OrderSettlementObservation | undefined) => {
-      if (
-        observation?.walletId !== settlingOrder.walletId ||
-        observation.marketId !== settlingOrder.marketId
-      )
-        return;
-      const notice = settledOrderNotice(observation.status, t);
-      if (notice === null) return;
-      setTradeSubmitStatus((current) =>
-        current?.settlingOrder === settlingOrder ? notice : current,
-      );
-    };
-    settle(useOrderSettlementObservations.getState().byOrderId[settlingOrder.orderId]);
-    return useOrderSettlementObservations.subscribe((state) =>
-      settle(state.byOrderId[settlingOrder.orderId]),
-    );
-  }, [settlingOrder, t]);
+  useSettledOrderNotice(
+    settlingOrder,
+    t,
+    useCallback(
+      (order, notice) =>
+        setTradeSubmitStatus((current) => (current?.settlingOrder === order ? notice : current)),
+      [],
+    ),
+  );
   const clearCompletedTradeNotice = useCallback(() => {
     setTradeSubmitStatus((status) => {
       if (status === null) return null;
@@ -1475,9 +1379,7 @@ export function MarketDetailPage() {
   }, []);
   const [tradeFeasibilityResult, setTradeFeasibility] = useState<{
     key: string;
-    canBack: boolean;
-    reason?: TradeFeasibilityReason;
-    message?: string;
+    refusal: TradeFeasibilityReason | null;
   } | null>(null);
   const [isTradeSubmitting, setIsTradeSubmitting] = useState(false);
   const [quoteRefreshWait, setQuoteRefreshWait] = useState<"waiting" | "stopping" | null>(null);
@@ -1491,7 +1393,6 @@ export function MarketDetailPage() {
     balanceMsat?: number | null;
   } | null>(null);
   const [feeFactsRefreshGeneration, setFeeFactsRefreshGeneration] = useState(0);
-  const [participationScore, setParticipationScore] = useState<ParticipationScoreLike | null>();
   // Each order attempt can buy or consume Score, so it starts a new Score read.
   const [participationScoreGeneration, setParticipationScoreGeneration] = useState(0);
   const tradeSubmitInFlightRef = useRef(false);
@@ -1508,122 +1409,18 @@ export function MarketDetailPage() {
   const [pendingTopUpIntent, setPendingTopUpIntent] = useState<PendingTopUpOrderIntent | null>(
     null,
   );
-  const connection = useSettingsStore((s) => s.signerConnectionStatus);
   const signerPublicKey = useSettingsStore((s) => s.signerPublicKey);
-  const pairedPubkey = useWalletStore((s) => s.pairedPubkey);
-  const { walletReady, signerConnecting } = useMemo(
-    () => ({
-      walletReady: accountReady(),
-      signerConnecting:
-        connection === "connecting" && readBrowserAccountState(localStorage).kind === "account",
-    }),
-    [connection, signerPublicKey, signerRevision, walletMnemonic, pairedPubkey],
-  );
+  const { walletReady, signerConnecting } = useTradeAccount();
 
-  // Read Score only while the user drafts a trade, as the signed fee preview
-  // does. The displayed purchase limits what the submission can buy.
   const tradeDraftActive = tradeSelection !== null && tradeAmount > 0;
-  useEffect(() => {
-    setParticipationScore(undefined);
-    if (!walletReady || !tradeDraftActive) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const score = await getParticipationScore();
-        if (!cancelled) setParticipationScore({ enabled: score.enabled, balance: score.balance });
-      } catch {
-        if (!cancelled) setParticipationScore(null);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    walletReady,
-    tradeDraftActive,
-    nostrSignerMode,
-    nostrProfilePubkey,
+  const participationScore = useParticipationScoreBalance(
+    walletReady && tradeDraftActive,
     participationScoreGeneration,
-  ]);
-
-  const activeScopeId = activeBrowserWalletScopeId();
-  const mnemonicScopeId = browserWalletScopeIdFromMnemonic(walletMnemonic);
-  const canonicalSellHoldingsIdentity: CanonicalSellHoldingsIdentity | null =
-    currentRouteId !== null &&
-    market !== null &&
-    activeMintUrl !== null &&
-    mnemonicScopeId !== null &&
-    mnemonicScopeId === activeScopeId
-      ? {
-          routeId: currentRouteId,
-          conditionId: market.id,
-          scopeId: mnemonicScopeId,
-          mintUrl: activeMintUrl,
-        }
-      : null;
-  const canonicalSellHoldingsIdentityKey = canonicalSellHoldingsIdentity
-    ? buildCanonicalSellHoldingsIdentityKey(canonicalSellHoldingsIdentity)
-    : null;
-  const canonicalSellHoldingsResult = useLiveQuery(
-    async () => {
-      if (!canonicalSellHoldingsIdentity || canonicalSellHoldingsIdentityKey === null) return null;
-      try {
-        return await readCanonicalMarketSellHoldings(canonicalSellHoldingsIdentity);
-      } catch {
-        return {
-          identityKey: canonicalSellHoldingsIdentityKey,
-          status: "unavailable" as const,
-        };
-      }
-    },
-    [canonicalSellHoldingsIdentityKey, walletMnemonic, activeScopeId, activeMintUrl],
-    null,
   );
-  const sellHoldings: SellHoldingsState =
-    canonicalSellHoldingsIdentityKey === null
-      ? { status: "unavailable" }
-      : sellHoldingsForCurrentIdentity(
-          canonicalSellHoldingsResult,
-          canonicalSellHoldingsIdentityKey,
-        );
-  const selectableInventoryWakeIdentity =
-    activeScopeId !== null && mnemonicScopeId === activeScopeId && activeMintUrl !== null
-      ? { scopeId: activeScopeId, normalizedMint: normalizeUrl(activeMintUrl) }
-      : null;
-  const selectableInventoryWakeIdentityKey = selectableInventoryWakeIdentity
-    ? JSON.stringify([
-        selectableInventoryWakeIdentity.scopeId,
-        selectableInventoryWakeIdentity.normalizedMint,
-      ])
-    : null;
-  const selectableInventoryWakeResult = useLiveQuery(
-    async () => {
-      if (selectableInventoryWakeIdentity === null || selectableInventoryWakeIdentityKey === null) {
-        return null;
-      }
-      try {
-        await db.custodyProofs
-          .where("[scopeId+normalizedMint+unit+selectability]")
-          .equals([
-            selectableInventoryWakeIdentity.scopeId,
-            selectableInventoryWakeIdentity.normalizedMint,
-            "msat",
-            "selectable",
-          ])
-          .count();
-        return { identityKey: selectableInventoryWakeIdentityKey, wake: {} };
-      } catch {
-        return null;
-      }
-    },
-    [selectableInventoryWakeIdentityKey],
-    null,
+  const { sellHoldings, inventoryWake: selectableInventoryWake } = useSellHoldings(
+    currentRouteId,
+    market?.id ?? null,
   );
-  const selectableInventoryWake =
-    selectableInventoryWakeIdentityKey !== null &&
-    selectableInventoryWakeResult?.identityKey === selectableInventoryWakeIdentityKey
-      ? selectableInventoryWakeResult.wake
-      : null;
 
   const invalidateProtectedTradeAttempt = useCallback(() => {
     invalidatePreviewForMarket();
@@ -2353,46 +2150,25 @@ export function MarketDetailPage() {
       ? rangeFeePreview.feeFacts
       : null;
   const scorePreview = displayedTradeFeeFacts ? rangeFeePreview?.scorePreview : undefined;
-  const feeConsentCurrent =
-    displayedTradeFeeFacts !== null &&
-    participationScore !== undefined &&
-    (!participationScore?.enabled || scorePreview !== undefined);
-  const participationScoreOrderCost = scorePreview
-    ? participationScoreOrderCostFor(participationScore ?? null, scorePreview)
-    : null;
-  // The sats that a Buy sets aside: its worst price, the mint fees, and the first-trade fee.
-  const buyFeeMsat =
-    protectedTradeTicket?.request.side === "Buy" && displayedTradeFeeFacts !== null
-      ? Number(regularCtfRangeOrderFeeTotal(displayedTradeFeeFacts))
-      : undefined;
-  const buyCostMsat =
-    market && protectedTradeTicket && buyFeeMsat !== undefined
-      ? Math.ceil(
-          (protectedTradeTicket.request.price * protectedTradeTicket.request.amountSubunits) /
-            market.divisibility,
-        ) +
-        buyFeeMsat +
-        (participationScoreOrderCost?.purchaseScore ?? 0) * 1_000
-      : 0;
-  const buyBalanceMsat = displayedTradeFeeFacts ? (rangeFeePreview?.balanceMsat ?? null) : null;
-  const tradeFeasibility = useMemo(() => {
-    if (rangeFeePreviewKey === null || tradeFeasibilityResult?.key !== rangeFeePreviewKey)
-      return null;
-    const result =
-      tradeFeasibilityResult.canBack && buyBalanceMsat !== null && buyBalanceMsat < buyCostMsat
-        ? { key: rangeFeePreviewKey, canBack: false, reason: "funds" as const }
-        : tradeFeasibilityResult;
-    // A top-up starts from the full cost. Wait for the first-trade fee.
-    const costPending = buyFeeMsat !== undefined && !feeConsentCurrent;
-    return result.reason === "funds" && costPending ? null : result;
-  }, [
-    buyBalanceMsat,
-    buyCostMsat,
-    buyFeeMsat,
-    feeConsentCurrent,
-    rangeFeePreviewKey,
-    tradeFeasibilityResult,
-  ]);
+  const costView = tradeCostView({
+    ticket: protectedTradeTicket,
+    divisibility: marketDivisibility,
+    feeFacts: displayedTradeFeeFacts,
+    scorePreview,
+    score: participationScore,
+    balanceMsat: rangeFeePreview?.balanceMsat ?? null,
+  });
+  const {
+    consentCurrent: feeConsentCurrent,
+    scoreCost: participationScoreOrderCost,
+    feeMsat: buyFeeMsat,
+    costMsat: buyCostMsat,
+    balanceMsat: buyBalanceMsat,
+  } = costView;
+  const tradeFeasibility =
+    rangeFeePreviewKey === null || tradeFeasibilityResult?.key !== rangeFeePreviewKey
+      ? null
+      : costView.feasibility(tradeFeasibilityResult.refusal);
   const feeInputsRef = useRef({ market, protectedTradeTicket });
   feeInputsRef.current = { market, protectedTradeTicket };
   const hasTradeSelection = tradeSelection !== null;
@@ -2426,53 +2202,19 @@ export function MarketDetailPage() {
         selectedSellAvailableShares === null ||
         tradeAmount > selectedSellAvailableShares
       ) {
-        setTradeFeasibility({
-          key: rangeFeePreviewKey,
-          canBack: false,
-          reason: "outcome-tokens",
-          message: "Insufficient selectable outcome tokens",
-        });
+        setTradeFeasibility({ key: rangeFeePreviewKey, refusal: "outcome-tokens" });
         return;
       }
     }
     let cancelled = false;
     setTradeFeasibility(null);
     setRangeFeePreview(null);
-    const evaluate = async () => {
-      const order = { market, ticket: protectedTradeTicket, mintUrl: activeMintUrl };
-      const balanceMsat =
-        tradeSide === "Buy"
-          ? await getExactUnitBalance(activeMintUrl, "msat").catch(() => null)
-          : null;
-      try {
-        const feePreview = await previewBrowserCtfRangeOrderFees(order);
-        if (cancelled || !isCurrentRoute(routeId, generation)) return;
-        setRangeFeePreview({ key: rangeFeePreviewKey, feeFacts: feePreview, balanceMsat });
-        setTradeFeasibility({ key: rangeFeePreviewKey, canBack: true });
-      } catch (error) {
-        if (cancelled || !isCurrentRoute(routeId, generation)) return;
-        const reason = rangeFeePreviewRefusalReason(error, tradeSide);
-        // Show the full cost before the wallet has the funds, so that one deposit is enough.
-        const estimate =
-          reason === "funds"
-            ? await estimateBrowserCtfRangeOrderFees(order).catch(() => null)
-            : null;
-        if (cancelled || !isCurrentRoute(routeId, generation)) return;
-        if (estimate !== null)
-          setRangeFeePreview({ key: rangeFeePreviewKey, feeFacts: estimate, balanceMsat });
-        // The panel shows a coarse reason. Log the code for diagnosis, not the proof details.
-        console.warn(
-          "[MarketDetailPage] trade cost check refused:",
-          error instanceof BrowserCtfRangeOrderError ? error.code : (error as Error)?.name,
-        );
-        setTradeFeasibility({
-          key: rangeFeePreviewKey,
-          canBack: false,
-          reason,
-        });
-      }
-    };
-    void evaluate();
+    const order = { market, ticket: protectedTradeTicket, mintUrl: activeMintUrl };
+    void evaluateTradeCost(order, tradeSide).then(({ feeFacts, balanceMsat, refusal }) => {
+      if (cancelled || !isCurrentRoute(routeId, generation)) return;
+      if (feeFacts !== null) setRangeFeePreview({ key: rangeFeePreviewKey, feeFacts, balanceMsat });
+      setTradeFeasibility({ key: rangeFeePreviewKey, refusal });
+    });
     return () => {
       cancelled = true;
     };
@@ -2830,47 +2572,16 @@ export function MarketDetailPage() {
           setTradeAmount(0);
           setTradeComment("");
         }
-        switch (response.status) {
-          // The engine cancels a FOK only when it cannot fill within the consented total.
-          case "cancelled":
-            setTradeSubmitStatus({
-              kind: "info",
-              message: t("trade.fokCancelled"),
-              reviewedFeeFacts,
-              reviewedFeeIdentityKey: capturedPreviewIdentityKey,
-            });
-            break;
-          case "resting":
-          case "matched":
-          case "partially_filled":
-            // The order is reserved, not complete. The settled status replaces
-            // this notice after the mint commit or a settlement failure.
-            setTradeSubmitStatus({
-              kind: "info",
-              message: t("trade.orderSettling"),
-              settlingOrder: submittedOrder,
-            });
-            break;
-          case "failed":
-            setTradeSubmitStatus({ kind: "error", message: t("trade.tradeFailed") });
-            break;
-          // One term names an order that ended without a trade.
-          case "expired":
-          case "evicted_capacity":
-          case "rejected_capacity":
-            setTradeSubmitStatus({
-              kind: "info",
-              message: t("trade.tradeFailed"),
-              reviewedFeeFacts,
-              reviewedFeeIdentityKey: capturedPreviewIdentityKey,
-            });
-            break;
-          case "filled":
-            setTradeSubmitStatus({ kind: "success", message: t("trade.orderCompleted") });
-            break;
-          default:
-            assertNever(response.status);
-        }
+        const notice = settledOrderNotice(response.status, t);
+        // Without a final status the order is reserved, not complete. The settled status
+        // replaces this notice after the mint commit or a settlement failure.
+        setTradeSubmitStatus(
+          notice === null
+            ? { kind: "info", message: t("trade.orderSettling"), settlingOrder: submittedOrder }
+            : notice.kind === "info"
+              ? { ...notice, reviewedFeeFacts, reviewedFeeIdentityKey: capturedPreviewIdentityKey }
+              : notice,
+        );
         loadMarket({ showLoading: false, refreshBooks: tradeSelection });
       } catch (e) {
         if (
@@ -2894,40 +2605,6 @@ export function MarketDetailPage() {
           });
           return;
         }
-        if (e instanceof BrowserCtfRangeScoreTopUpRequiredError) {
-          setTradeSubmitStatus({
-            kind: "error",
-            message: t(scoreTopUpRequiredMessageKey(e.recoveryStatus)),
-            participationScoreHelp: true,
-            reviewedFeeFacts,
-            reviewedFeeIdentityKey: capturedPreviewIdentityKey,
-          });
-          return;
-        }
-        if (e instanceof BrowserCtfRangeOrderError && e.code === "source-preparation-failed") {
-          setRangeFeePreview(null);
-          setFeeFactsRefreshGeneration((current) => current + 1);
-          setTradeSubmitStatus({
-            kind: "error",
-            message: e.message,
-            reviewedFeeFacts,
-            reviewedFeeIdentityKey: capturedPreviewIdentityKey,
-          });
-          return;
-        }
-        if (e instanceof BrowserCtfRangeOrderError && e.code === "source-preparation-pending") {
-          const retry = e.retry;
-          setTradeSubmitStatus({
-            kind: "error",
-            message: e.message,
-            ...(retry === null
-              ? {}
-              : { onRetry: () => void retryBrowserCtfRangeOrderRecovery(retry) }),
-            reviewedFeeFacts,
-            reviewedFeeIdentityKey: capturedPreviewIdentityKey,
-          });
-          return;
-        }
         if (e instanceof Error && e.message.includes(NO_NOSTR_SIGNER_ERROR)) {
           openLogin();
           return;
@@ -2942,18 +2619,12 @@ export function MarketDetailPage() {
           e.code === "order-submission-rejected"
         )
           return;
+        if (e instanceof BrowserCtfRangeOrderError && e.code === "source-preparation-failed") {
+          setRangeFeePreview(null);
+          setFeeFactsRefreshGeneration((current) => current + 1);
+        }
         setTradeSubmitStatus({
-          kind: "error",
-          message:
-            e instanceof BrowserCtfRangeOrderError &&
-            (e.code === "order-invalid-note" ||
-              e.code === "score-top-up-required" ||
-              e.code === "score-top-up-cancelled" ||
-              e.code === "settlement-capability-score-required")
-              ? t(`walletRecovery.errors.${e.code}`)
-              : e instanceof Error
-                ? e.message
-                : "Failed to submit order.",
+          ...orderFailureNotice(e, t),
           reviewedFeeFacts,
           reviewedFeeIdentityKey: capturedPreviewIdentityKey,
         });
@@ -3538,31 +3209,4 @@ export function MarketDetailPage() {
       )}
     </>
   );
-}
-
-/** The final trade notice for a settled order, or null while it can still settle. */
-/** One term names an order that ended without a trade, here and in the failure notice. */
-function settledOrderNotice(
-  status: OrderSettlementObservation["status"],
-  t: (key: string) => string,
-): { kind: "info" | "success" | "error"; message: string } | null {
-  switch (status) {
-    case "resting":
-    case "matched":
-    case "partially_filled":
-      return null;
-    case "filled":
-      return { kind: "success", message: t("trade.orderCompleted") };
-    case "failed":
-      return { kind: "error", message: t("trade.tradeFailed") };
-    // The engine cancels a FOK only when it cannot fill within the consented total.
-    case "cancelled":
-      return { kind: "info", message: t("trade.fokCancelled") };
-    case "expired":
-    case "evicted_capacity":
-    case "rejected_capacity":
-      return { kind: "info", message: t("trade.tradeFailed") };
-    default:
-      return assertNever(status);
-  }
 }

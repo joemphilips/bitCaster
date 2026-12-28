@@ -7,7 +7,7 @@ import { mintDenominationKeys } from './mintDenominationKeys.ts'
 
 // The code of the oracle wrote this file. The mint accepts it in its own tests.
 const vectors = JSON.parse(
-  readFileSync(new URL('../../../test-vectors/numeric-oracle-v1.json', import.meta.url), 'utf8'),
+  readFileSync(`${import.meta.dirname}/../../../test-vectors/numeric-oracle-v1.json`, 'utf8'),
 ) as {
   readonly public_key: string
   readonly markets: readonly {
