@@ -55,6 +55,7 @@ const READ_DAEMON_METHODS = new Set([
   'order.status',
   'order.settlement-failure',
   'order.list',
+  'order.rolls',
   'order.book',
 ])
 
@@ -513,6 +514,10 @@ const SUPPORTED: Record<string, { args: Args; method: string }> = {
     args: (files) => ['score', 'buy', '--fee-consent-file', files.scoreQuote],
     method: 'score.buy',
   },
+  'order roll': {
+    args: () => ['order', 'roll', '--market', CONDITION + '-HI'],
+    method: 'order.roll',
+  },
   'order submit': {
     args: () => [
       'order',
@@ -593,6 +598,7 @@ const READ_ONLY: Record<string, Args> = {
   'score show': () => ['score', 'show'],
   'score history': () => ['score', 'history'],
   'score status': (files) => ['score', 'status', '--fee-consent-file', files.scoreQuote],
+  'order rolls': () => ['order', 'rolls'],
   'order preview': () => [
     'order',
     'preview',
@@ -721,6 +727,7 @@ test('every funds command refuses excess positional arguments', async () => {
     'wallet recover',
     'score quote',
     'score buy',
+    'order roll',
     'order submit',
     'order cancel',
     'order retry',

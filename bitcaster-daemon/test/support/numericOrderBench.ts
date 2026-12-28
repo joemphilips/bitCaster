@@ -1,3 +1,4 @@
+import type { Roll } from '@bitcaster-market/client-sdk/numericRoll'
 import { createHash } from 'node:crypto'
 import type { TestContext } from 'node:test'
 import {
@@ -508,12 +509,17 @@ async function openBench(
     preparationMs: 0,
     /** The time that passes in each wait before the next attempt of an order request. */
     waitMs: 2_000,
+    roll: undefined as Roll | undefined,
+    wait: (id: string, signal?: AbortSignal) => coordinator.waitForRollOrder(id, signal),
+    result: (row: Roll) => coordinator.rollResult(SEED_HEX, row, row.orders[0]!),
     send(command: DaemonCommand): Promise<DaemonResponse> {
       return dispatch(command, {
         createEngineClient: createAuthenticatedBitcasterEngineClient,
         getCustodyFence: () => fence,
         isCustodyReady: () => true,
-        prepareSettlementCapability: (...input) => coordinator.prepare(...input),
+        rollCoordinator: coordinator,
+        prepareSettlementCapability: (request, ...rest) =>
+          coordinator.prepare({ ...request, roll: bench.roll ?? request.roll }, ...rest),
         previewSettlementCapabilityFees: (...input) => coordinator.previewFeeFacts(...input),
         triggerSettlementRecovery: () => {
           bench.recoveryWakes += 1

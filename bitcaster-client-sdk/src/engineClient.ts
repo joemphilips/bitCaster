@@ -734,7 +734,7 @@ export class BitcasterEngineClient {
     const bodyText = JSON.stringify(request)
     // A plain comment lasts 60 seconds from signing. Reserve five seconds for delivery.
     const commentDeadlineMs = request.comment ? (request.comment.createdAt + 55) * 1_000 : undefined
-    const submit = async (signal?: AbortSignal) => {
+    const submit = async (signal?: AbortSignal, beforeSend?: () => void) => {
       const response = await this.request(
         `/api/v1/${encodePathSegment(marketId)}/orders`,
         {
@@ -747,6 +747,7 @@ export class BitcasterEngineClient {
         false,
         16 * 1024,
         commentDeadlineMs,
+        beforeSend,
       )
       return decodeSubmitOrderResponse(
         await readAllocationBoundedJsonResponse(response, SUBMIT_ORDER_RESPONSE_BYTES_MAX),
@@ -755,7 +756,12 @@ export class BitcasterEngineClient {
     if (options.quoteRefreshRetry !== undefined)
       return runOrderQuoteRefreshRetry(
         submit,
-        isOrderAdmissionResendableError,
+        options.quoteRefreshRetry.rollDeadline === undefined
+          ? isOrderAdmissionResendableError
+          : (error) =>
+              error instanceof EngineClientError &&
+              error.status === 409 &&
+              error.code === 'numeric-flow-limit',
         { ...options, quoteRefreshRetry: options.quoteRefreshRetry },
         commentDeadlineMs,
       )
@@ -1589,11 +1595,13 @@ export class BitcasterEngineClient {
     allowNotFound = false,
     errorResponseBytesMax?: number,
     sendBeforeMs?: number,
+    beforeSend?: () => void,
   ): Promise<Response> {
     init.signal?.throwIfAborted()
     const url = `${this.baseUrl}${path}`
     const headers = await this.authorizedHeaders(url, init, bodyText)
     init.signal?.throwIfAborted()
+    beforeSend?.()
     // Signing can finish after the deadline, before the timeout callback runs.
     if (sendBeforeMs !== undefined && Date.now() >= sendBeforeMs)
       throw new Error('Order request timed out')

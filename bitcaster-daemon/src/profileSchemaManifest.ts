@@ -19,10 +19,10 @@ export const FINAL_PROFILE_APPLICATION_ID = 0x4243444d
 // (release 10) adds the outgoing transfer state `refused` (ADR-036) and the
 // final failure answer of a wallet melt.
 // Version 21 admits rejected funding and its journaled reclaim.
-export const FINAL_PROFILE_SCHEMA_VERSION = 21
+export const FINAL_PROFILE_SCHEMA_VERSION = 22
 export const FINAL_PROFILE_SCHEMA_NAME = 'bitcaster-daemon-profile'
 export const FINAL_PROFILE_SCHEMA_MANIFEST_DIGEST =
-  'ac1c693f1254bc4c3257aef5d118756675ad78fd364469f63a4e7112e83a1ade'
+  '7c7eaa5047ce04f57cc6e7bf402c2cee2c2317ff21759e15dd2a2f8033a7a4b6'
 
 const artifactBytesMax = 16 * 1_024 * 1_024
 const recordBytesMax = 64 * 1_024
@@ -40,6 +40,19 @@ export function profileSchemaMarkerTableSql(schemaVersion: number): string {
     initialized_at_ms INTEGER NOT NULL CHECK (initialized_at_ms >= 0)
   ) STRICT`
 }
+
+export const ROLL_SCHEMA = `CREATE TABLE daemon_numeric_rolls (
+    rollId TEXT PRIMARY KEY NOT NULL,
+    mint TEXT NOT NULL,
+    sourceConditionId TEXT NOT NULL,
+    side TEXT NOT NULL CHECK (side IN ('HI','LO')),
+    targetConditionId TEXT NOT NULL CHECK (targetConditionId <> sourceConditionId),
+    shares INTEGER NOT NULL CHECK (shares > 0),
+    orders TEXT NOT NULL CHECK (json_type(orders) = 'array'),
+    stopReason TEXT CHECK (stopReason IN ('done','market','price','refused','failed','too-small','interrupted','funds')),
+    createdAtMs INTEGER NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision > 0)
+  ) STRICT`
 
 export const ONCHAIN_SCHEMA = [
   `CREATE TABLE daemon_onchain_mint_quotes (
@@ -69,6 +82,7 @@ export const MELT_FAILURE_ANSWER_SCHEMA = [
 
 export const FINAL_PROFILE_SCHEMA_SQL = [
   ...ONCHAIN_SCHEMA,
+  ROLL_SCHEMA,
   ...NATIVE_BOOKMARK_SCHEMA_SQL,
   ...NATIVE_ORACLE_SCHEMA_SQL,
   profileSchemaMarkerTableSql(FINAL_PROFILE_SCHEMA_VERSION),

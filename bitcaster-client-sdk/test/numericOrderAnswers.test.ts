@@ -131,7 +131,13 @@ const neverAnswers: Answer = (init, t) => {
 async function send(
   t: TestContext,
   answers: readonly Answer[],
-  options: { lifetimeSeconds?: number; divisibility?: number | null } = {},
+  options: {
+    retryReady?: () => Promise<boolean>
+    sign?: () => void
+    rollDeadline?: number
+    lifetimeSeconds?: number
+    divisibility?: number | null
+  } = {},
 ) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: START_MS })
   t.mock.method(performance, 'now', () => Date.now())
@@ -140,6 +146,12 @@ async function send(
   const startSeconds: number[] = []
   const client = new BitcasterEngineClient({
     baseUrl: 'https://engine.example',
+    authorization: options.sign
+      ? () => {
+          options.sign!()
+          return 'test'
+        }
+      : undefined,
     fetchImpl: async (input, init) => {
       assert.equal(String(input), ORDER_URL)
       assert.equal(init?.method, 'POST')
@@ -155,6 +167,8 @@ async function send(
   try {
     const response = await client.submitOrder(MARKET_ID, BODY, {
       quoteRefreshRetry: {
+        rollDeadline: options.rollDeadline,
+        retryReady: options.retryReady,
         authorizationExpiresAtUnixSeconds: START_MS / 1_000 + lifetimeSeconds,
         // Null: a caller of today, which does not name the kind of the market.
         ...(options.divisibility === null
@@ -743,3 +757,48 @@ test('the status of a found order says whether the funds can return', () => {
     assert.equal(publicOrderCanStillSettle({ status, activeSettlementGroup: group }), true)
   }
 })
+
+for (const [status, code, sends] of [
+  [409, 'numeric-flow-limit', 2],
+  [503, 'order-price-unavailable', 1],
+  [409, 'order-book-conflict', 1],
+  [503, 'numeric-flow-limit', 1],
+] as const) {
+  test(`roll only retries flow in the remaining budget: ${status} ${code}`, async (t) => {
+    const result = await send(t, [problem(status, code)], { rollDeadline: START_MS + 3000 })
+    assert.equal(result.sends, sends)
+  })
+}
+
+test('the retry loop skips a send on an unchanged roll reading', async (t) => {
+  let checks = 0
+  const result = await send(t, [problem(409, 'numeric-flow-limit'), accepted('matched')], {
+    rollDeadline: START_MS + 60000,
+    retryReady: async () => ++checks === 2,
+  })
+  assert.deepEqual(result.startSeconds, [0, 3])
+  assert.equal(result.journal, 'order-submitted')
+})
+
+for (const stop of ['deadline', 'market', 'signing']) {
+  test(`roll keeps the definitive refusal across a ${stop} stop`, async (t) => {
+    let late = false
+    let signatures = 0
+    const result = await send(t, [problem(409, 'numeric-flow-limit'), accepted('matched')], {
+      rollDeadline: START_MS + 60000,
+      retryReady: async () => {
+        if (stop === 'market') throw Error('market')
+        if (stop === 'deadline') late = true
+        t.mock.method(performance, 'now', () => (late ? START_MS + 60001 : Date.now()))
+        return true
+      },
+      sign: () => {
+        if (stop === 'signing' && ++signatures === 2) late = true
+      },
+    })
+    assert.deepEqual(result.startSeconds, [0])
+    assert.equal(result.journal, 'order-request-rejected')
+    if (stop === 'signing') assert.equal(signatures, 2)
+    if (stop === 'market') assert.equal(result.error.cause.message, 'market')
+  })
+}

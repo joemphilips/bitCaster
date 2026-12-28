@@ -135,7 +135,7 @@ test('the reconstructed version 16 schema equals the frozen release 5a manifest'
   // The digest check inside the getter proves an exact reconstruction.
   assert.equal(getRelease5aProfileSchemaManifest().userVersion, RELEASE_5A_PROFILE_SCHEMA_VERSION)
   assert.equal(getFinalProfileSchemaManifest().userVersion, FINAL_PROFILE_SCHEMA_VERSION)
-  assert.equal(FINAL_PROFILE_SCHEMA_VERSION, RELEASE_5A_PROFILE_SCHEMA_VERSION + 5)
+  assert.equal(FINAL_PROFILE_SCHEMA_VERSION, RELEASE_5A_PROFILE_SCHEMA_VERSION + 6)
 })
 
 test('version 17 upgrades to an empty on-chain quote store', (t) => {
@@ -267,4 +267,20 @@ test('version 20 upgrades once to support rejected funding', (t) => {
   assert.equal(upgradeOpenProfileDatabase(db), 'upgraded')
   validateOpenProfileDatabase(db, getFinalProfileSchemaManifest())
   assert.equal(upgradeOpenProfileDatabase(db), 'current')
+})
+
+test('version 21 keeps the order journal and starts with no rolls', (t) => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec(`PRAGMA application_id = ${FINAL_PROFILE_APPLICATION_ID}; PRAGMA user_version = 21;
+    ${release5aProfileSchemaSql(21).join(';')}`)
+  insertProfileAuthority(db, 21)
+  insertRelease4Record(db, 'range-old', 'order-requested', false)
+  assert.equal(upgradeOpenProfileDatabase(db), 'upgraded')
+  validateOpenProfileDatabase(db, getFinalProfileSchemaManifest())
+  assert.deepEqual(db.prepare('SELECT * FROM daemon_numeric_rolls').all(), [])
+  assert.equal(
+    db.prepare('SELECT lifecycle_state FROM daemon_ctf_range_preparations').get().lifecycle_state,
+    'order-requested',
+  )
 })

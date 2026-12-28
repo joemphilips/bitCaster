@@ -1,3 +1,5 @@
+import type { Roll } from '@bitcaster-market/client-sdk/numericRoll'
+import { updateRoll } from './numericRollSqlite.ts'
 import {
   createCounterCtfRangePreparation,
   planCounterCtfRangePreparation,
@@ -535,6 +537,7 @@ export async function reserveDaemonKeysetCounter(
  * intent returns its retained record.
  */
 export async function reserveDaemonCtfPreparation(input: {
+  roll?: Roll
   storage: DaemonStateSqliteSession
   mutation: FencedStateMutation
   intent: CtfRangePreparationIntent
@@ -597,10 +600,16 @@ export async function reserveDaemonCtfPreparation(input: {
         receiveStart + counts.receiveCount,
         input.mutation.observedAtMs,
       )
-      return insertRangePreparation(database, {
+      const record = insertRangePreparation(database, {
         ...counterCtfRangePreparationIdentity(preparation, input.mutation.observedAtMs),
         consolidateProofs: preparation.preparationIntent.consolidateProofs,
       })
+      if (input.roll)
+        updateRoll(database, input.roll, null, {
+          operationId: record.rangeOperationId,
+          kind: record.side === 'Sell' ? 'sale' : 'purchase',
+        })
+      return record
     },
   )
 }

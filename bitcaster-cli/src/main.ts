@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { createInterface } from 'node:readline/promises'
+import type { RollProgress, RollOrder } from '@bitcaster-market/client-sdk/numericRoll'
 import { createSeedRecoveryScanPolicy } from '@bitcaster-market/client-sdk/seedRecoveryScanPolicy'
 import { seedRecoveryMnemonicBytes } from '@bitcaster-market/client-sdk/seedRecoveryMnemonic'
 import { readOwnerPrivateRecoveryPhraseFile } from '@bitcaster-market/client-sdk/seedRecoveryPhraseFile'
@@ -2956,6 +2958,59 @@ function registerOrderCommand(program: Command): void {
       'after',
       '\nExamples:\n  bitcaster-cli order preview --market cond-YES --side Buy --price 420 --amount-msat 1000\n  bitcaster-cli order capacity --market cond-YES --side Buy\n  bitcaster-cli order fee-preview --market cond-YES --outcome YES --side Buy --price 420 --amount-msat 1000\n  bitcaster-cli order submit --market cond-YES --outcome YES --side Buy --price 420 --amount-msat 1000 --fee-consent-file fees.json\n  bitcaster-cli order wait <market-id> <order-id> --timeout-ms 30000\n  bitcaster-cli order book <market-id>',
     )
+
+  order
+    .command('rolls')
+    .description('List numeric rolls and their wallet results in msat.')
+    .action(async () => printDaemonResult(callDaemon({ method: 'order.rolls' })))
+
+  order
+    .command('roll')
+    .allowExcessArguments(false)
+    .description(
+      'Sell held shares and buy the same side in the current market. Continue a stopped roll.',
+    )
+    .requiredOption('--market <id>', 'Source market ending in -HI or -LO')
+    .option(
+      '--shares <n>',
+      'Whole shares. Defaults to the available position.',
+      parseSafeIntegerOption('shares'),
+    )
+    .option('--yes', 'Accept ordinary fees and Score charges for each order without a prompt')
+    .action(async ({ market: marketId, shares, yes }) => {
+      if (shares !== undefined && shares < 1) throwUsage('Shares must be positive.')
+      const params = { marketId, shares }
+      if (globalDryRun) return printDryRun('order.roll', params)
+      const preview = await callDaemon<
+        RollProgress & { consent: unknown; order: RollOrder | null }
+      >({
+        method: 'order.roll',
+        params,
+      })
+      const p = preview.result
+      if (!preview.ok || !p?.canContinue) return printDaemonResult(Promise.resolve(preview))
+      if (!p.consent) throw new Error('Missing roll preview')
+      writeDaemonWarnings(preview)
+      process.stderr.write(
+        `Roll ${p.shares} ${p.side} shares to ${p.targetConditionId}. Sold ${p.sold}, bought ${p.bought}, cash ${p.cash} msat.\n` +
+          (p.order
+            ? `Next ${p.order.ticket.request.side} limit ${p.order.ticket.request.price} msat per share. Net bound ${p.order.bound} msat.\n`
+            : 'Waiting for flow capacity.\n') +
+          'Each order pays ordinary fees and uses available Score. A sale can settle without a purchase.\n',
+      )
+      if (!yes) {
+        if (!process.stdin.isTTY) throwUsage('Use --yes to confirm a roll without a terminal.')
+        const prompt = createInterface({ input: process.stdin, output: process.stderr })
+        try {
+          if (!/^y(es)?$/i.test((await prompt.question('Continue? [y/N] ')).trim())) return
+        } finally {
+          prompt.close()
+        }
+      }
+      await printDaemonResult(
+        callDaemon({ method: 'order.roll', params: { ...params, confirm: p.consent } }),
+      )
+    })
 
   order
     .command('preview')

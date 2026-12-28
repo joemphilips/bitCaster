@@ -1,3 +1,15 @@
+import {
+  RollError,
+  previewRoll,
+  readRolls,
+  runRoll,
+  type Roll,
+  type RollAdapter,
+} from '@bitcaster-market/client-sdk/numericRoll'
+import { readNumericMarketEntry } from '@bitcaster-market/client-sdk/numericMarket'
+import { NUMERIC_MARKET_DIVISIBILITY } from '@bitcaster-market/client-sdk/marketUnits'
+import type { TradeTicket } from '@bitcaster-market/client-sdk/tradeTicket'
+import { rollStore } from './numericRollSqlite.ts'
 import { serveOrderSubmission } from './orderSubmissionTransport.ts'
 import { mintKnowsCondition, readMintCtfCondition } from './mintCtfCondition.ts'
 import { DAEMON_ORDER_SUBMISSION_MEDIA_TYPE } from './protocol.ts'
@@ -60,6 +72,7 @@ import { boundedMintAnswer } from './mintErrorText.ts'
 import {
   BitcasterEngineClient,
   classifyOrderSubmissionFailure,
+  OrderQuoteRefreshWaitStopped,
   type OrderBookSnapshot,
   type OrderLookupResponse,
   type OrderSettlementFailureResponse,
@@ -229,7 +242,7 @@ import {
   resolveMintKeysByKeyset,
   type WalletOpsDependencies,
 } from './walletOps.ts'
-import { readDaemonAvailableRegularMsatBalance } from './walletHoldings.ts'
+import { readDaemonAvailableRegularMsatBalance, readDaemonTokenHoldings } from './walletHoldings.ts'
 import {
   InsufficientParticipationScoreBackingError,
   participationScoreToMsat,
@@ -260,7 +273,11 @@ import {
 } from './nativeConditionResolution.ts'
 import { previewDaemonPositionRemove, removeDaemonPosition } from './nativePositionRemove.ts'
 import { streamDaemonWatch, type DaemonWatchProvider } from './watchTransport.ts'
-import { loadEngineMarket } from './ctfRangeOrderCoordinator.ts'
+import {
+  SALE_FEE_SHORTFALL,
+  loadEngineMarket,
+  type DaemonCtfRangeOrderCoordinator,
+} from './ctfRangeOrderCoordinator.ts'
 import {
   CtfRangeOrderInsufficientFundsError,
   CtfRangeOrderReleasedError,
@@ -294,6 +311,7 @@ export interface DaemonServerOptions {
   port?: number
   socketPath?: string
   trackOwnedOrder?: (marketId: string, orderId: string) => Promise<void>
+  rollCoordinator?: DispatchDependencies['rollCoordinator']
   prepareSettlementCapability?: PrepareSettlementCapability
   previewSettlementCapabilityFees?: PreviewSettlementCapabilityFees
   triggerSettlementRecovery?: () => void
@@ -365,6 +383,7 @@ export interface EngineClientLike {
 }
 
 export interface PrepareSettlementCapabilityInput {
+  roll?: Roll
   clientOrderId: string
   marketId: string
   conditionId: string
@@ -468,6 +487,10 @@ export interface DispatchDependencies extends WalletOpsDependencies {
   > & {
     recoverPage(): Promise<NativeWalletPaymentRecoveryScan>
   }
+  rollCoordinator?: Pick<
+    DaemonCtfRangeOrderCoordinator,
+    'rollFees' | 'rollResult' | 'waitForRollOrder'
+  >
   prepareSettlementCapability?: PrepareSettlementCapability
   previewSettlementCapabilityFees?: PreviewSettlementCapabilityFees
   trackOwnedOrder?: (marketId: string, orderId: string) => Promise<void>
@@ -509,6 +532,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       watch: options.watch,
       nativePaymentRequests: options.nativePaymentRequests,
       trackOwnedOrder: options.trackOwnedOrder,
+      rollCoordinator: options.rollCoordinator,
       prepareSettlementCapability: options.prepareSettlementCapability,
       previewSettlementCapabilityFees: options.previewSettlementCapabilityFees,
       triggerSettlementRecovery: options.triggerSettlementRecovery,
@@ -605,7 +629,7 @@ export async function handleRequest(
   }
   if (wantsSubmission && command.method !== 'order.submit')
     return writeJson(res, 400, { ok: false, error: 'Submission streaming requires order.submit' })
-  if (command.method === 'order.submit' && !wantsWatch) {
+  if ((command.method === 'order.submit' || command.method === 'order.roll') && !wantsWatch) {
     return serveOrderSubmission(req, res, wantsSubmission, (signal, onWaiting) =>
       dispatch(command, {
         ...deps,
@@ -762,6 +786,8 @@ function carriesHeldKeysetWarnings(method: DaemonCommand['method']): boolean {
     method === 'wallet.balance' ||
     method === 'wallet.positions' ||
     method === 'wallet.portfolio' ||
+    method === 'order.roll' ||
+    method === 'order.rolls' ||
     method === 'order.submit'
   )
 }
@@ -1592,6 +1618,9 @@ async function dispatchCommand(
     case 'score.buy':
     case 'score.status':
       return dispatchParticipationScore(command, deps)
+    case 'order.roll':
+    case 'order.rolls':
+      return dispatchRoll(command, deps)
     case 'order.fee-preview':
       return dispatchOrderFeePreview(command.params, deps)
     case 'order.submit':
@@ -2298,9 +2327,100 @@ function decodeOrderFeeConsent(value: unknown): OrderFeeConsent | null {
   }
 }
 
+async function dispatchRoll(
+  command: Extract<DaemonCommand, { method: 'order.roll' | 'order.rolls' }>,
+  deps: DispatchDependencies,
+): Promise<DaemonResponse> {
+  const profile = await readProfile(),
+    secrets = await readSecrets(),
+    coordinator = deps.rollCoordinator
+  if (!profile || !secrets || !coordinator) return { ok: false, error: 'Roll wallet unavailable' }
+  const client = await createEngineClient(deps, {
+    baseUrl: profile.engineBaseUrl,
+    nostrSecretKeyHex: secrets.nostrSecretKeyHex,
+  })
+  const signal = deps.orderSubmissionSignal
+  const store = rollStore(createDaemonStateSqliteSession(profileDir()))
+  const request = ({ marketId, request }: TradeTicket) =>
+    ({ ...request, marketId, consolidateProofs: false }) as ProtectedOrderConsentRequest
+  const adapter: RollAdapter = {
+    ...store,
+    mint: profile.mintUrl,
+    async market(id) {
+      const page = await client.queryMarkets({ ids: [id], includeNumeric: true, state: 'All' })
+      const entry = readNumericMarketEntry(page.markets[0])
+      if (!entry) throw new Error('Numeric market unavailable')
+      return entry
+    },
+    async held(conditionId, side) {
+      const h = await readDaemonTokenHoldings(profileDir(), {
+        mintUrl: profile.mintUrl,
+        conditionId,
+        baseAsset: 'sat',
+      })
+      return Math.floor((h.primitiveProofsByAtom[side] ?? 0) / NUMERIC_MARKET_DIVISIBILITY)
+    },
+    preview: (r) => client.previewNumericOrder!(r, signal),
+    result: (row, link) => coordinator.rollResult(secrets.walletSeedHex, row, link),
+    async fees(ticket, estimate, cash) {
+      const r = request(ticket)
+      const resolved = await resolveProtectedOrderDraft(r, deps, r)
+      if (!resolved.ok) throw new Error('Order unavailable')
+      try {
+        const input = preparationInput(resolved.value, randomUUID())
+        return await coordinator.rollFees(input, client, estimate)
+      } catch (error) {
+        if (error instanceof CtfRangeOrderInsufficientFundsError) {
+          if (error.requiredMsat > cash) return null
+          throw new RollError('funds')
+        }
+        if (error instanceof Error && error.message === SALE_FEE_SHORTFALL)
+          throw new RollError('funds')
+        throw error
+      }
+    },
+    async place(row, { ticket, fees, retryReady }, deadline) {
+      if (signal?.aborted) return 'interrupted'
+      const r = request(ticket)
+      const params = { ...r, feeConsent: { request: r, feeFacts: fees } }
+      const roll = { row, deadline, retryReady }
+      const answer = await dispatchProtectedOrderSubmit(params, deps, roll)
+      if (!answer.ok) {
+        const code = answer.code ?? ''
+        if (code === 'numeric-market-ended') return 'market'
+        if (['insufficient-funds', 'fee-consent-required', 'fee-consent-mismatch'].includes(code))
+          return 'funds'
+        return answer.error === 'Order submission was rejected' ? 'refused' : 'interrupted'
+      }
+      deps.triggerSettlementRecovery?.()
+      const { operationId } = answer.result as { operationId: string }
+      return (await coordinator.waitForRollOrder(operationId, signal)) ? null : 'interrupted'
+    },
+  }
+  try {
+    if (command.method === 'order.rolls') return { ok: true, result: await readRolls(adapter) }
+    const { marketId, shares, confirm } = command.params
+    const preview = await previewRoll(adapter, marketId, shares)
+    const { row, previous } = preview
+    const { mint, targetConditionId: target, revision } = row
+    const consent = { marketId, mint, target, shares: row.shares, previous, revision }
+    if (confirm === undefined)
+      return { ok: true, result: { ...preview.progress, order: preview.order, consent } }
+    if (!isDeepStrictEqual(confirm, consent)) {
+      if (row.rollId === previous?.rollId) return { ok: true, result: preview.progress }
+      return { ok: false, error: 'Roll changed. Check the preview again.' }
+    }
+    return { ok: true, result: await runRoll(adapter, preview) }
+  } catch (e) {
+    const error = e instanceof RollError ? e.message : 'Roll unavailable. Check order rolls.'
+    return { ok: false, error }
+  }
+}
+
 async function dispatchProtectedOrderSubmit(
   params: SubmitOrderParams,
   deps: DispatchDependencies,
+  roll?: { row: Roll; deadline: number; retryReady(): Promise<boolean> },
 ): Promise<DaemonResponse> {
   const feeConsent = decodeOrderFeeConsent(isRpcRecord(params) ? params.feeConsent : undefined)
   if (!feeConsent) {
@@ -2361,10 +2481,16 @@ async function dispatchProtectedOrderSubmit(
   let prepared: PreparedOrderAdmission
   try {
     prepared = await deps.prepareSettlementCapability(
-      preparationInput(resolved.value, clientOrderId),
+      { ...preparationInput(resolved.value, clientOrderId), ...(roll && { roll: roll.row }) },
       client,
       async (requiredScore) => {
         const score = await client.getParticipationScore()
+        if (roll) {
+          const plan = planParticipationScoreTopUp(score, requiredScore)
+          if (plan.kind === 'needs-top-up') throw new RollError('funds')
+          participationScore = { kind: plan.kind, score }
+          return
+        }
         const plan = await planOrderParticipationScoreTopUp({
           score,
           requiredScore,
@@ -2389,6 +2515,14 @@ async function dispatchProtectedOrderSubmit(
     if (!participationScore)
       throw new Error('daemon settlement capability coordinator skipped Score admission')
   } catch (error) {
+    if (
+      roll &&
+      (error instanceof RollError ||
+        (error instanceof Error && error.message === SALE_FEE_SHORTFALL))
+    ) {
+      deps.triggerSettlementRecovery?.()
+      return { ok: false, code: 'insufficient-funds', error: error.message }
+    }
     if (error instanceof InsufficientParticipationScoreBackingError) {
       return { ok: false, error: error.message, clientOrderId, operationId, orderId }
     }
@@ -2468,6 +2602,7 @@ async function dispatchProtectedOrderSubmit(
             quoteRefreshRetry: {
               authorizationExpiresAtUnixSeconds: prepared.authorizationExpiresAtUnixSeconds,
               divisibility: marketUnit.divisibility,
+              ...(roll && { rollDeadline: roll.deadline, retryReady: roll.retryReady }),
               onWaiting: deps.onOrderQuotesRefreshing,
             },
           },
@@ -2486,6 +2621,7 @@ async function dispatchProtectedOrderSubmit(
           // Recovery reconciles the record that the refusal could not move.
         }
         deps.triggerSettlementRecovery?.()
+        if (roll && error instanceof OrderQuoteRefreshWaitStopped && error.cause) throw error.cause
         return {
           ok: false,
           ...(failure.code === null ? {} : { code: failure.code }),
@@ -2765,6 +2901,8 @@ function requiresReadyCustody(method: DaemonCommand['method']): boolean {
     method === 'wallet.claimPosition' ||
     method === 'wallet.removePreview' ||
     method === 'wallet.removePosition' ||
+    method === 'order.roll' ||
+    method === 'order.rolls' ||
     method === 'order.submit' ||
     method === 'order.fee-preview'
   )
@@ -4318,6 +4456,8 @@ function requiresApplicationSigner(method: DaemonCommand['method']): boolean {
     case 'score.quote':
     case 'score.buy':
     case 'score.status':
+    case 'order.roll':
+    case 'order.rolls':
     case 'order.fee-preview':
     case 'order.submit':
     case 'order.status':

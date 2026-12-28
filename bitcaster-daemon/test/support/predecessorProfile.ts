@@ -22,6 +22,7 @@ export function predecessorProfile(directory: string, version: number) {
       ${version < 19 ? 'ALTER TABLE custody_operations DROP COLUMN melt_outpoint;' : ''}
       ${version < 19 ? 'ALTER TABLE custody_operations DROP COLUMN melt_pending_seen;' : ''}
       ${version < 18 ? 'DROP TABLE daemon_onchain_mint_quotes; DROP TABLE daemon_nut20_counters;' : ''}
+      DROP TABLE daemon_numeric_rolls;
       DROP TABLE profile_schema_marker;
       DROP TABLE daemon_ctf_range_preparations;
       ALTER TABLE daemon_outgoing_cashu_transfers RENAME TO outgoing_previous;

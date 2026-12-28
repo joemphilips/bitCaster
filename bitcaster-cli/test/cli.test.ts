@@ -7262,3 +7262,46 @@ test('wallet reclaim preserves every bearer response field', async () => {
   assert.deepEqual(JSON.parse(output.stdout), response)
   assert.equal(output.stderr, '')
 })
+
+test('order roll previews, binds confirmation and lists without sending another order', async () => {
+  const marketId = 'a'.repeat(64) + '-HI'
+  const params = { marketId, shares: 7 }
+  const consent = { revision: 5, shares: 7, target: 'target' }
+  const preview = { method: 'order.roll', params }
+  const result = {
+    ...consent,
+    consent,
+    canContinue: true,
+    side: 'HI',
+    targetConditionId: 'target',
+    sold: 2,
+    bought: 1,
+    cash: 120,
+    order: { ticket: { request: { side: 'Buy', price: 500000 } }, bound: 123 },
+  }
+  const first = { command: preview, response: { ok: true, result } }
+  const run = (args, steps) =>
+    runCliWithEnv(args, {
+      ...process.env,
+      BITCASTER_TEST_DAEMON_URL: 'http://daemon.test',
+      BITCASTER_TEST_FETCH_MODULE: daemonRpcFetchModule(steps),
+    })
+  const args = ['order', 'roll', '--market', marketId, '--shares', '7', '--yes']
+  const done = { ok: true, result: { status: 'done' } }
+  const sent = await run(args, [
+    first,
+    { command: { method: 'order.roll', params: { ...params, confirm: consent } }, response: done },
+  ])
+  assert.deepEqual(JSON.parse(sent.stdout), done)
+  assert.match(sent.stderr, /sale can settle without a purchase/)
+  assert.deepEqual(JSON.parse((await run(['--dry-run', ...args], [])).stdout), {
+    dryRun: true,
+    method: 'order.roll',
+    params,
+  })
+  const list = await run(
+    ['order', 'rolls'],
+    [{ command: { method: 'order.rolls' }, response: { ok: true, result: [] } }],
+  )
+  assert.deepEqual(JSON.parse(list.stdout).result, [])
+})

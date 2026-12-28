@@ -116,6 +116,8 @@ export const DRY_RUN_MODES: Readonly<Record<string, DryRunMode>> = {
   'order preview': 'read-only',
   'order capacity': 'read-only',
   'order fee-preview': 'read-only',
+  'order roll': 'supported',
+  'order rolls': 'read-only',
   'order submit': 'supported',
   'order status': 'read-only',
   'order settlement-failure': 'read-only',

@@ -842,6 +842,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
         await orderHub.trackOrder(marketId, orderId)
         await startHubsWhenReady()
       },
+      rollCoordinator: rangeOrderCoordinator,
       prepareSettlementCapability: (input, client, beforeCreateCapability, consentedFeeFacts) =>
         rangeOrderCoordinator.prepare(input, client, beforeCreateCapability, consentedFeeFacts),
       previewSettlementCapabilityFees: (input, client) =>

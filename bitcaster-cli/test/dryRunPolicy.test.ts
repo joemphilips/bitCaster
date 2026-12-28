@@ -51,6 +51,7 @@ const READ_ONLY_COMMANDS = [
   'order list',
   'order preview',
   'order recovery',
+  'order rolls',
   'order settlement-failure',
   'order status',
   'order wait',
