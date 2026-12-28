@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { RollError, type RollProgress } from "@bitcaster/client-sdk/numericRoll";
+import { RollError, type RollLink, type RollProgress } from "@bitcaster/client-sdk/numericRoll";
 import i18n from "@/i18n";
 import { useAutomaticRoll } from "@/hooks/useAutomaticRoll";
 import { useAutomaticRollStore } from "@/stores/automaticRoll";
@@ -17,6 +17,7 @@ import { useFuturesStore } from "@/stores/futures";
 import { useRollsStore, type RollPreview } from "@/stores/rolls";
 import { useSettingsStore } from "@/stores/settings";
 import { useToastStore } from "@/stores/toast";
+import { useWalletStore } from "@/stores/wallet";
 import type { NumericMarketDetail } from "@/types/market-detail";
 import { AutomaticRollSetting } from "@/components/settings/AutomaticRollSetting";
 import { RollDialog } from "../RollDialog";
@@ -53,6 +54,7 @@ const markets = [
   market(SOURCE, "2027-03-26T15:00:00Z", 2_000_000),
   market(TARGET, "2027-06-25T03:00:00Z", 2_400_000),
 ];
+const SALE: RollLink = { operationId: "sale", kind: "sale" };
 const progress = (change: Partial<RollProgress> = {}): RollProgress => ({
   rollId: "roll",
   mint: "https://mint.test",
@@ -78,7 +80,7 @@ const preview = (change: Partial<RollProgress> = {}, side = "Sell") =>
     progress: progress(change),
     order: {
       ticket: { request: { side, amountSubunits: 500_000_000 } },
-      bound: 249_000_000,
+      bound: 249_000_997,
     },
     previous: null,
     activation: wallet.activation,
@@ -95,6 +97,7 @@ beforeEach(() => {
   useRollsStore.setState({ wallet: wallet.activation, rolls: {} });
   useToastStore.setState({ toasts: [] });
   useAutomaticRollStore.setState({ scopeId: null });
+  useWalletStore.setState({ activeMintUrl: "https://mint.test/" });
   useSettingsStore.setState({ signerConnectionStatus: "connected", signerPublicKey: "c" });
 });
 afterEach(cleanup);
@@ -110,7 +113,7 @@ it("shows the first sale, the largest purchase and the new end, and closes when 
   show(<RollDialog marketId={`${SOURCE}-HI`} onClose={onClose} />);
   const button = await screen.findByRole("button", { name: "Move" });
   await waitFor(() => expect(button).toBeEnabled());
-  expect(screen.getByText(/500 shares, at least 249,000 sats/)).toBeInTheDocument();
+  expect(screen.getByText(/500 shares, about 249,000 sats/)).toBeInTheDocument();
   // The next range is 1.2 times as wide.
   expect(screen.getByText("up to 600 shares")).toBeInTheDocument();
   expect(screen.getByText("Jun 25, 2027")).toBeInTheDocument();
@@ -126,7 +129,7 @@ it("says why it stopped and continues from a new preview", async () => {
   const stopped = progress({ sold: 300, bought: 120, goal: 360, stopReason: "price" });
   wallet.preview.mockResolvedValueOnce(preview()).mockResolvedValue(preview(stopped, "Buy"));
   wallet.run.mockResolvedValue(stopped);
-  show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />, "ja");
+  const { unmount } = show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />, "ja");
   const button = await screen.findByRole("button", { name: "移す" });
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
@@ -134,9 +137,57 @@ it("says why it stopped and continues from a new preview", async () => {
   expect(screen.getByText("500枚のうち100枚を移しました")).toBeInTheDocument();
   await waitFor(() => expect(screen.getByRole("button", { name: "続ける" })).toBeEnabled());
   // The sale is complete for now: only the purchase is next.
-  expect(screen.queryByText(/以上/)).toBeNull();
+  expect(screen.queryByText(/約/)).toBeNull();
   expect(screen.getByText("最大480 枚")).toBeInTheDocument();
   expect(wallet.preview).toHaveBeenCalledTimes(2);
+  // The reason is still there when the user opens it again later.
+  unmount();
+  show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />, "ja");
+  expect(await screen.findByRole("alert")).toHaveTextContent("価格が変わりました");
+});
+
+it("waits while an order recovers, and then shows how the move continues", async () => {
+  const recovering = progress({ status: "recovering", canContinue: false, sold: 300, goal: 360 });
+  wallet.preview.mockResolvedValue(preview());
+  wallet.run.mockResolvedValue(recovering);
+  show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />);
+  const button = await screen.findByRole("button", { name: "Move" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  expect(await screen.findByText("0 of 500 shares moved")).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+  // The recovery ends: the store reads the saved move again.
+  const saved = progress({ sold: 300, bought: 360, goal: 360, stopReason: "failed" });
+  wallet.preview.mockResolvedValue(preview(saved));
+  wallet.read.mockResolvedValue([saved]);
+  await act(async () => useRollsStore.getState().load());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+  expect(screen.getByRole("alert")).toHaveTextContent("Trade failed");
+});
+
+it("keeps the reason of a stop before the first sale", async () => {
+  wallet.preview.mockResolvedValue(preview({ stopReason: "score" }));
+  show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("prepaid fees are too low");
+  expect(screen.getByRole("button", { name: "Move" })).toBeEnabled();
+  cleanup();
+  // A move that never started has no reason.
+  wallet.preview.mockResolvedValue(preview({ revision: 0 }));
+  show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Move" })).toBeEnabled());
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("cannot start without a quote, but can end after the last sale", async () => {
+  wallet.preview.mockResolvedValue({ ...preview({ revision: 0 }), order: null });
+  show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Try again in a few minutes");
+  expect(screen.getByRole("button", { name: "Move" })).toBeDisabled();
+  cleanup();
+  wallet.preview.mockResolvedValue({ ...preview({ sold: 500, bought: 599 }), order: null });
+  show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
 });
 
 it("gives the reason when no move is possible", async () => {
@@ -168,6 +219,16 @@ it("keeps a move that this tab runs when the saved moves are read again", async 
   expect(useRollsStore.getState().rolls).toEqual({});
 });
 
+it("keeps the newest read when an older one ends last", async () => {
+  let old!: (rolls: RollProgress[]) => void;
+  wallet.read.mockReturnValueOnce(new Promise((resolve) => (old = resolve)));
+  const first = useRollsStore.getState().load();
+  await useRollsStore.getState().load();
+  old([progress({ status: "recovering" })]);
+  await first;
+  expect(useRollsStore.getState().rolls).toEqual({});
+});
+
 it("shows the newest saved move of a position, and drops a run that failed", async () => {
   wallet.read.mockResolvedValue([progress({ sold: 2 }), progress({ sold: 1 })]);
   await useRollsStore.getState().load();
@@ -181,23 +242,32 @@ it("shows the newest saved move of a position, and drops a run that failed", asy
 });
 
 it.each([
-  [{ sold: 300, bought: 120, goal: 360 }, "US dollar 1x: 100 of 500 shares moved", true],
-  [{ status: "recovering", canContinue: false }, "US dollar 1x: 0 of 500 shares moved", false],
-  [{ sold: 0 }, null, false],
+  [
+    { orders: [SALE], sold: 300, bought: 120, goal: 360, cash: 90_000_999 },
+    "US dollar 1x Long: 100 of 500 shares moved, 90,000 sats left",
+    true,
+  ],
+  [{ orders: [SALE] }, "US dollar 1x Long: 0 of 500 shares moved", true],
+  [{ orders: [SALE], sold: 300, mint: "https://other.test" }, null, false],
+  [{ status: "recovering", canContinue: false }, "US dollar 1x Long: 0 of 500 shares moved", false],
+  [{ orders: [] }, null, false],
   [{ status: "done", canContinue: false, sold: 500 }, null, false],
   [{ stopReason: "market", canContinue: false, sold: 300 }, null, false],
-] as const)("shows an unfinished move above the portfolio (%o)", (change, text, canContinue) => {
-  useRollsStore.setState({ rolls: { [`${SOURCE}-HI`]: progress(change) } });
-  const onContinue = vi.fn();
-  show(<UnfinishedRolls onContinue={onContinue} />);
-  const line = screen.queryByRole("status");
-  if (text === null) return expect(line).toBeNull();
-  expect(line).toHaveTextContent(text);
-  const button = screen.queryByRole("button", { name: "Continue" });
-  if (!canContinue) return expect(button).toBeNull();
-  fireEvent.click(button!);
-  expect(onContinue).toHaveBeenCalledWith(`${SOURCE}-HI`);
-});
+] satisfies [Partial<RollProgress>, string | null, boolean][])(
+  "shows an unfinished move above the portfolio (%o)",
+  (change, text, canContinue) => {
+    useRollsStore.setState({ rolls: { [`${SOURCE}-HI`]: progress(change) } });
+    const onContinue = vi.fn();
+    show(<UnfinishedRolls onContinue={onContinue} />);
+    const line = screen.queryByRole("status");
+    if (text === null) return expect(line).toBeNull();
+    expect(line).toHaveTextContent(text);
+    const button = screen.queryByRole("button", { name: "Continue" });
+    if (!canContinue) return expect(button).toBeNull();
+    fireEvent.click(button!);
+    expect(onContinue).toHaveBeenCalledWith(`${SOURCE}-HI`);
+  },
+);
 
 it("moves by itself only for the wallet that turned it on, and only from an old wide market", async () => {
   wallet.preview.mockImplementation(async (id: string) => {
@@ -233,16 +303,54 @@ it("has one switch for the wallet, and only when a numeric market is open", () =
   expect(screen.queryByRole("switch")).toBeNull();
 });
 
-it("stops before the next move when another tab turned it off", async () => {
-  useAutomaticRollStore.getState().setScopeId("wallet-1");
+it("starts no move after another tab turned it off", async () => {
+  wallet.activation = { scopeId: "wallet-3", epoch: 1 };
+  useAutomaticRollStore.getState().setScopeId("wallet-3");
   wallet.preview.mockImplementation(async () => {
     localStorage.setItem(
       "bitcaster-automatic-roll",
       JSON.stringify({ state: { scopeId: null }, version: 0 }),
     );
-    throw new RollError("price");
+    return preview();
   });
   renderHook(() => useAutomaticRoll());
   await waitFor(() => expect(useAutomaticRollStore.getState().scopeId).toBeNull());
   expect(wallet.preview).toHaveBeenCalledOnce();
+  expect(wallet.run).not.toHaveBeenCalled();
+});
+
+it("starts no other order after the user turned it off", async () => {
+  wallet.activation = { scopeId: "wallet-5", epoch: 1 };
+  useAutomaticRollStore.getState().setScopeId("wallet-5");
+  wallet.preview.mockResolvedValue(preview());
+  wallet.run.mockReturnValue(new Promise(() => {}));
+  renderHook(() => useAutomaticRoll());
+  await waitFor(() => expect(wallet.run).toHaveBeenCalledOnce());
+  const signal = wallet.run.mock.calls[0][2] as AbortSignal;
+  // A new read of the markets leaves it alone.
+  act(() => useFuturesStore.setState({ markets: [...markets] }));
+  expect(signal.aborted).toBe(false);
+  act(() => useAutomaticRollStore.getState().setScopeId(null));
+  expect(signal.aborted).toBe(true);
+});
+
+it("tries a position once, and leaves a move with an order to the user", async () => {
+  wallet.activation = { scopeId: "wallet-4", epoch: 1 };
+  useAutomaticRollStore.getState().setScopeId("wallet-4");
+  wallet.preview.mockImplementation(async (id: string) =>
+    preview(id.endsWith("LO") ? { side: "LO", orders: [SALE] } : {}),
+  );
+  wallet.run.mockResolvedValue(progress({ stopReason: "refused" }));
+  renderHook(() => useAutomaticRoll());
+  await waitFor(() => expect(wallet.preview).toHaveBeenCalledTimes(2));
+  // The next read of the open markets.
+  act(() => useFuturesStore.setState({ markets: [...markets] }));
+  await waitFor(() => expect(wallet.preview).toHaveBeenCalledTimes(3));
+  await act(async () => {});
+  expect(wallet.preview.mock.calls.flat()).toEqual([
+    `${SOURCE}-HI`,
+    `${SOURCE}-LO`,
+    `${SOURCE}-LO`,
+  ]);
+  expect(wallet.run).toHaveBeenCalledOnce();
 });

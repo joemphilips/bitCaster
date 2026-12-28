@@ -12,6 +12,7 @@ import { useRefusedFundings } from "@/hooks/useRefusedFundings";
 import { useSettingsStore } from "@/stores/settings";
 import { useLoginDialogStore } from "@/stores/loginDialog";
 import { useRollsStore } from "@/stores/rolls";
+import { subscribeBrowserRolls } from "@/lib/browserNumericRoll";
 import { useActivityLogStore } from "@/stores/activity-log";
 import { useWalletStore } from "@/stores/wallet";
 import { assertNever } from "@/lib/enumDiscipline";
@@ -115,7 +116,12 @@ export function PortfolioPage() {
   const [actionDialog, setActionDialog] = useState<PositionActionDialog | null>(null);
   const activeScopeId = activeBrowserWalletScopeId();
   const [move, setMove] = useState<{ scopeId: string | null; marketId: string } | null>(null);
-  useEffect(() => void useRollsStore.getState().load(), [activeScopeId]);
+  const activeMint = useWalletStore((s) => s.activeMintUrl);
+  useEffect(() => {
+    const load = () => void useRollsStore.getState().load();
+    load();
+    return subscribeBrowserRolls(load);
+  }, [activeScopeId, activeMint]);
   const visibleDialog =
     actionDialog?.scopeId === activeScopeId && actionDialog.epoch === epoch.current
       ? actionDialog

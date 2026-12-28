@@ -81,10 +81,14 @@ describe("PositionsList resolution state", () => {
       const onMove = vi.fn();
       const position: Position = {
         ...pastDeadline,
-        marketTitle: "US dollar 10x",
+        marketTitle: "US dollar 1x",
         outcomeId,
         outcomeLabel: outcomeId,
-        futures: { facts: { feed: "usd1", unit: "msats/USD", slot: "n10" }, ended, next: !end },
+        futures: {
+          facts: { feed: "usd1", unit: "msats/USD", slot: "w202703261500" },
+          ended,
+          next: !end,
+        },
         currentValueMsat: 2_500_000,
         valueKnown: true,
         status: isWinner ? "closed" : "active",
@@ -106,7 +110,7 @@ describe("PositionsList resolution state", () => {
         </I18nextProvider>,
       );
       const row = screen
-        .getByRole("button", { name: "US dollar 10x" })
+        .getByRole("button", { name: "US dollar 1x" })
         .closest<HTMLElement>("[aria-busy]")!;
       expect(within(row).getByText(direction)).toBeInTheDocument();
       if (end) expect(within(row).getByText(end)).toBeInTheDocument();

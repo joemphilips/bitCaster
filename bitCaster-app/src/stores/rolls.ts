@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { RollProgress } from "@bitcaster/client-sdk/numericRoll";
+import { formatAmount } from "@/lib/formatAmount";
 import { previewBrowserRoll, readBrowserRolls, runBrowserRoll } from "@/lib/browserNumericRoll";
 import {
   activeBrowserWalletActivation,
@@ -21,16 +22,20 @@ export function movedShares({
   return goal > 0 ? Math.floor((sold * bought) / goal) : 0;
 }
 
+/** Whole sats, without the msats of the fees. */
+export const rollSats = (msat: number) => formatAmount(Math.floor(msat / 1000) * 1000, "sat");
+
 interface RollsState {
   wallet: BrowserWalletActivation | null;
   /** The newest roll of each position, by the market ID of the position. */
   rolls: Rolls;
   load: () => Promise<void>;
   /** It continues when its caller leaves the page. */
-  run: (preview: RollPreview) => Promise<RollProgress>;
+  run: (preview: RollPreview, signal?: AbortSignal) => Promise<RollProgress>;
 }
 
 export const useRollsStore = create<RollsState>()((set, get) => {
+  let reads = 0;
   const enter = (wallet: BrowserWalletActivation) => {
     if (get().wallet !== wallet) set({ wallet, rolls: {} });
   };
@@ -43,9 +48,10 @@ export const useRollsStore = create<RollsState>()((set, get) => {
     load: async () => {
       const wallet = activeBrowserWalletActivation();
       enter(wallet);
+      const read = ++reads;
       // No wallet, or no connection.
       const saved = await readBrowserRolls().catch(() => null);
-      if (saved === null) return;
+      if (saved === null || read !== reads) return;
       change(wallet, (rolls) => ({
         ...Object.fromEntries([...saved].reverse().map((roll) => [rollMarketId(roll), roll])),
         // Only this tab knows that a roll runs.
@@ -54,13 +60,13 @@ export const useRollsStore = create<RollsState>()((set, get) => {
         ),
       }));
     },
-    run: async (preview) => {
+    run: async (preview, signal) => {
       const wallet = preview.activation;
       enter(wallet);
       const show = (roll: RollProgress) =>
         change(wallet, (rolls) => ({ ...rolls, [rollMarketId(roll)]: roll }));
       try {
-        const roll = await runBrowserRoll(preview, show);
+        const roll = await runBrowserRoll(preview, show, signal);
         show(roll);
         return roll;
       } catch (error) {

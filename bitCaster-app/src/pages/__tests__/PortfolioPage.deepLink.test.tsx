@@ -64,10 +64,10 @@ vi.mock("@/stores/activity-log", () => ({
     selector({ addActivity: vi.fn() }),
 }));
 vi.mock("@/stores/wallet", () => ({
-  useWalletStore: {
+  useWalletStore: Object.assign((select: (s: object) => unknown) => select({}), {
     subscribe: () => () => {},
     getState: () => ({ mnemonic: null }),
-  },
+  }),
 }));
 vi.mock("@/lib/browserWalletProfile", () => {
   // The wallet recovery status reads the activation. No profile is active here.
@@ -84,6 +84,7 @@ vi.mock("@/lib/browserNumericRoll", () => ({
   previewBrowserRoll: controlled.previewRoll,
   runBrowserRoll: vi.fn(),
   readBrowserRolls: async () => [],
+  subscribeBrowserRolls: () => () => {},
 }));
 vi.mock("@/lib/browserPortfolioClaim", () => ({ claimPortfolioPosition: vi.fn() }));
 vi.mock("@/lib/browserPortfolioRemove", () => ({ removePortfolioPosition: vi.fn() }));

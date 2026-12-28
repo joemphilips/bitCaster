@@ -46,6 +46,10 @@ vi.mock("@/stores/activity-log", () => ({
 }));
 
 vi.mock("@/stores/proof-db", () => ({}));
+vi.mock("@/lib/browserNumericRoll", () => ({
+  readBrowserRolls: async () => [],
+  subscribeBrowserRolls: () => () => {},
+}));
 
 vi.mock("@/lib/browserPortfolioClaim", () => ({
   claimPortfolioPosition: vi
@@ -59,13 +63,13 @@ vi.mock("@/lib/browserPortfolioRemove", () => ({
 }));
 
 vi.mock("@/stores/wallet", () => ({
-  useWalletStore: {
+  useWalletStore: Object.assign((select: (s: object) => unknown) => select({}), {
     subscribe: () => () => {},
     getState: () => ({
       recoverFromMnemonic,
       walletBackupState: mockWalletBackupState,
     }),
-  },
+  }),
 }));
 
 vi.mock("@/hooks/useFunderShares", () => ({

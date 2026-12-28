@@ -55,6 +55,7 @@ vi.mock("@/stores/wallet", () => {
     setupComplete: true,
     mnemonic: "test mnemonic",
     mints: [{ url: MINT_URL }],
+    activeMintUrl: `${MINT_URL}/`,
   };
   return { useWalletStore: (selector: (value: typeof state) => unknown) => selector(state) };
 });
@@ -197,6 +198,54 @@ describe("usePortfolioState holdings reads", () => {
       view.unmount();
     },
   );
+
+  it("offers the next market only for a position at the active mint", async () => {
+    const conditionId = "ab".repeat(32);
+    const position = {
+      normalizedMint: MINT_URL,
+      conditionId,
+      unit: "msat",
+      assetKind: "conditional",
+      outcomeCollection: "HI",
+      baseAsset: "sat",
+      amount: 1_000_000,
+      receivedAtMs: 1,
+      selectability: "selectable",
+      claimRecoveryPending: false,
+    };
+    mocks.readPositions.mockResolvedValue([
+      position,
+      { ...position, normalizedMint: "https://other-mint.test" },
+    ]);
+    mocks.catalogue.mockResolvedValue(
+      new Map([
+        [
+          conditionId,
+          {
+            conditionId,
+            state: "open",
+            outcomes: ["HI", "LO"],
+            divisibility: 1_000_000,
+            numeric: { lower: 0, upper: 4, feed: "usd1", unit: "msats/USD", slot: "w202703261500" },
+            numericStatus: {
+              resultValue: null,
+              end: null,
+              index: null,
+              currentConditionId: "cd".repeat(32),
+            },
+          },
+        ],
+      ]),
+    );
+    const { result } = renderHook(() => usePortfolioState());
+    await waitFor(() => expect(result.current.positions).toHaveLength(2));
+    expect(result.current.positions.map((p) => [p.mintUrl, p.futures?.next])).toEqual(
+      expect.arrayContaining([
+        [MINT_URL, true],
+        ["https://other-mint.test", false],
+      ]),
+    );
+  });
 
   it("is unhydrated, not empty, before the first read completes", () => {
     mocks.readFunds.mockReturnValue(new Promise(() => {}));

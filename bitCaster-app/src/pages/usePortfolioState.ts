@@ -21,6 +21,7 @@ import { safeHostname } from "@/lib/url";
 import { canonicalizeOutcomeSet } from "@bitcaster/client-sdk/outcomeSets";
 import { ctfNumericPayout } from "@bitcaster/client-sdk/ctfNumericPayout";
 import { futuresTitle, hasNextMarket } from "@/lib/numericMarket";
+import { normalizeUrl } from "@/lib/url";
 import { createAuthenticatedBrowserEngineClient, type MarketCatalogueEntry } from "@/lib/markets";
 import {
   activeBrowserWalletScopeId,
@@ -669,6 +670,7 @@ export function usePortfolioState(): PortfolioState & {
   const storeMints = useWalletStore((s) => s.mints);
   const walletMnemonic = useWalletStore((s) => s.mnemonic);
   const walletAccount = useWalletStore((s) => s.pairedPubkey);
+  const activeMint = useWalletStore((s) => normalizeUrl(s.activeMintUrl ?? ""));
   const walletState: WalletState = walletMnemonic ? "ready" : "none";
   const walletId = useMemo(() => browserWalletIdFromMnemonic(walletMnemonic), [walletMnemonic]);
   const walletScopeId = useMemo(
@@ -1466,6 +1468,11 @@ export function usePortfolioState(): PortfolioState & {
         ? {
             ...position,
             marketTitle: futuresTitle(position.futures.facts, t) ?? position.marketTitle,
+            futures: {
+              ...position.futures,
+              // A move uses the mint that is active now.
+              next: position.futures.next && normalizeUrl(position.mintUrl ?? "") === activeMint,
+            },
           }
         : position,
     ),

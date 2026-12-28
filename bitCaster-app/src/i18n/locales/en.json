@@ -349,19 +349,21 @@
       "confirm": "Move",
       "continue": "Continue",
       "moved": "{{moved}} of {{shares}} shares moved",
-      "atLeast": "at least {{amount}}",
+      "left": "{{amount}} left",
+      "about": "about {{amount}}",
       "upTo": "up to {{shares}}",
       "newEnd": "New end date",
       "done": "Your position is in the next market.",
       "automatic": "Move 1x positions to the next market automatically",
       "stop": {
-        "market": "The first market has ended. Your sats are in your wallet.",
+        "market": "One of the two markets is no longer available. Your shares and sats are in your wallet.",
         "price": "The price moved. Check the new amounts and continue.",
         "refused": "The order was not accepted. Try again in a few minutes.",
         "failed": "Trade failed. Try again.",
         "too-small": "This position is too small to move.",
         "interrupted": "The move stopped. Check your connection and continue.",
-        "funds": "Not enough sats in your wallet. Make a deposit and continue."
+        "funds": "Not enough sats or shares are free in your wallet. Check your balance and continue.",
+        "score": "Your prepaid fees are too low. Make a trade to top them up, then continue."
       }
     },
     "assets": {

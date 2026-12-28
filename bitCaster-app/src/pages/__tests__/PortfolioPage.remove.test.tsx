@@ -77,7 +77,7 @@ vi.mock("@/stores/activity-log", () => ({
 }));
 
 vi.mock("@/stores/wallet", () => ({
-  useWalletStore: {
+  useWalletStore: Object.assign((select: (s: object) => unknown) => select({}), {
     getState: () => cashuMocks.walletState,
     subscribe: (
       listener: (current: { mnemonic: string }, previous: { mnemonic: string }) => void,
@@ -85,9 +85,13 @@ vi.mock("@/stores/wallet", () => ({
       cashuMocks.walletListeners.add(listener);
       return () => cashuMocks.walletListeners.delete(listener);
     },
-  },
+  }),
 }));
 
+vi.mock("@/lib/browserNumericRoll", () => ({
+  readBrowserRolls: async () => [],
+  subscribeBrowserRolls: () => () => {},
+}));
 vi.mock("@/lib/browserWalletProfile", () => {
   // The wallet recovery status reads the activation. No profile is active here.
   const noActivation = Object.freeze({ scopeId: null, epoch: 0 });
