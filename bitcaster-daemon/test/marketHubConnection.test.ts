@@ -106,7 +106,7 @@ test('market subscriptions share membership and release the last owner only', as
   })
 })
 
-test('the held numeric markets stay out of the hub, and the other held markets join', async () => {
+test('held numeric sides share one group and named routes keep their groups', async () => {
   const numeric = 'cd'.repeat(32)
   const unknown = 'ef'.repeat(32)
   const later = '12'.repeat(32)
@@ -119,7 +119,11 @@ test('the held numeric markets stay out of the hub, and the other held markets j
       await hub.setManagedMarkets(held)
       await hub.start()
       const joins = () => connections[0]!.invocations.map(([method, id]) => `${method} ${id}`)
-      assert.deepEqual(joins(), [`JoinMarket ${named}-LO`, `JoinMarket ${YES}`])
+      assert.deepEqual(joins(), [
+        `JoinMarket ${named}-LO`,
+        `JoinNumericMarket ${numeric}`,
+        `JoinMarket ${YES}`,
+      ])
       assert.deepEqual(reads, [named, numeric, later, unknown])
 
       // A failed read is read again. A numeric market is read once.
@@ -129,7 +133,7 @@ test('the held numeric markets stay out of the hub, and the other held markets j
       assert.deepEqual(reads, [named, later, unknown])
       await hub.trackMarket(`${numeric}-LO`)
       await hub.trackMarket(NO)
-      assert.deepEqual(joins().slice(2), [`JoinMarket ${later}-HI`, `JoinMarket ${NO}`])
+      assert.deepEqual(joins().slice(3), [`JoinMarket ${later}-HI`, `JoinMarket ${NO}`])
     },
     {},
     {
@@ -165,6 +169,7 @@ test('an older refresh of the held markets does not drop a newer market', async 
       await hub.trackMarket(NO)
       await hub.start()
       assert.deepEqual(connections[0]!.invocations, [
+        ['JoinNumericMarket', 'cd'.repeat(32)],
         ['JoinMarket', YES],
         ['JoinMarket', NO],
       ])
@@ -579,3 +584,102 @@ function deferred() {
 function tick() {
   return new Promise<void>((resolve) => setImmediate(resolve))
 }
+
+test('numeric status arrives during rejoin, ticks and stale messages do nothing', async () => {
+  const statuses: unknown[] = []
+  const message = {
+    conditionId: CONDITION,
+    numericStatus: { end: null, resultValue: 0, currentConditionId: null, index: null },
+  }
+  let send = () => {}
+  await fixture(
+    async (hub, connections) => {
+      await hub.trackMarket(CONDITION + '-HI')
+      await hub.start()
+      const socket = connections[0]!
+      send = () => socket.emit('NumericMarketStatusChanged', message)
+      await hub.setManagedMarkets([CONDITION + '-HI', CONDITION + '-LO'])
+      await hub.setManagedMarkets([CONDITION + '-LO'])
+      assert.deepEqual(socket.invocations, [['JoinNumericMarket', CONDITION]])
+      socket.emit('NumericMarketTick', {
+        conditionId: CONDITION,
+        readingNumber: 8990000123,
+        readingTime: 1798000024612,
+        index: 1012400,
+        hiBuy: 563000,
+        hiSell: 553000,
+        loBuy: 447000,
+        loSell: 437000,
+      })
+      socket.emit('NumericMarketStatusChanged', {
+        ...message,
+        numericStatus: { ...message.numericStatus, resultValue: '0' },
+      })
+      socket.emit('NumericMarketStatusChanged', { ...message, conditionId: 'aa'.repeat(32) })
+      socket.reconnecting?.()
+      send()
+      assert.deepEqual(statuses, [])
+      socket.reconnected?.()
+      await tick()
+      assert.deepEqual(statuses, [message])
+      await hub.setManagedMarkets([])
+      send()
+      assert.deepEqual(statuses, [message])
+      assert.deepEqual(socket.invocations.slice(1), [
+        ['JoinNumericMarket', CONDITION],
+        ['LeaveNumericMarket', CONDITION],
+      ])
+    },
+    {
+      invoke: async (method) => {
+        if (method === 'JoinNumericMarket') send()
+      },
+    },
+    {
+      readRegistration: async () => ({ numeric: {} }),
+      onNumericMarketStatusChanged: async (status) => {
+        statuses.push(status)
+      },
+      onMarketInvalidated: async (id) => {
+        statuses.push(id)
+      },
+    },
+  )
+})
+
+test('a refused numeric join leaves other markets live and retries after reconnect', async () => {
+  const errors: Error[] = []
+  const other = 'cd'.repeat(32)
+  let attempt = 0
+  await fixture(
+    async (hub, connections) => {
+      await hub.setManagedMarkets([CONDITION + '-HI', other + '-LO', 'ef'.repeat(32) + '-YES'])
+      await hub.start()
+      const socket = connections[0]!
+      const calls = [
+        ['JoinNumericMarket', CONDITION],
+        ['JoinNumericMarket', other],
+        ['JoinMarket', 'ef'.repeat(32) + '-YES'],
+      ]
+      assert.deepEqual(socket.invocations, calls)
+      assert.equal(hub.isConnected(), true)
+      assert.equal(errors.length, 1)
+      socket.reconnecting?.()
+      socket.reconnected?.()
+      await tick()
+      assert.deepEqual(socket.invocations, [...calls, ...calls])
+      await hub.setManagedMarkets([])
+      assert.deepEqual(socket.invocations.slice(-3), [
+        ['LeaveNumericMarket', CONDITION],
+        ['LeaveNumericMarket', other],
+        ['LeaveMarket', 'ef'.repeat(32) + '-YES'],
+      ])
+    },
+    {
+      invoke: async (method) => {
+        if (method === 'JoinNumericMarket' && !attempt++) throw new Error('refused')
+      },
+    },
+    { readRegistration: async () => ({ numeric: {} }), onError: (error) => errors.push(error) },
+  )
+})

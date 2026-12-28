@@ -20,6 +20,10 @@ import { resolveHubServerUrl } from "@/lib/hubUrl";
 import type { MarketFundingObservation } from "@/lib/marketFunding";
 import { refreshOrderBook } from "@/lib/orderBookRefresh";
 import { decodeMarketResyncRequired } from "@bitcaster/client-sdk/displayResync";
+import {
+  readNumericMarketStatusChanged,
+  readNumericMarketTick,
+} from "@bitcaster/client-sdk/numericMarket";
 import type { MarketChatHub } from "@bitcaster/client-sdk/marketChat";
 
 export type OrderBookSnapshot = components["schemas"]["OrderBookSnapshot"];
@@ -337,6 +341,37 @@ const _marketStatusHandlers = new Map<string, Set<MarketStatusHandler>>();
 const _anyMarketStatusHandlers = new Set<MarketStatusHandler>();
 const _reconnectedHandlers = new Set<() => void>();
 
+function numericListeners<T extends { conditionId: string }>(read: (value: unknown) => T | null) {
+  const handlers = new Map<string, Set<(message: T) => void>>();
+  return {
+    handlers,
+    listen(conditionId: string, handler: (message: T) => void) {
+      const set = handlers.get(conditionId) ?? new Set<(message: T) => void>();
+      handlers.set(conditionId, set);
+      set.add(handler);
+      return () => {
+        set.delete(handler);
+        if (!set.size && handlers.get(conditionId) === set) handlers.delete(conditionId);
+      };
+    },
+    receive(value: unknown) {
+      const message = read(value);
+      if (!message) return;
+      for (const handler of handlers.get(message.conditionId) ?? []) {
+        try {
+          handler(message);
+        } catch (error) {
+          console.warn("[marketHub] numeric handler threw", error);
+        }
+      }
+    },
+  };
+}
+const ticks = numericListeners(readNumericMarketTick);
+const statuses = numericListeners(readNumericMarketStatusChanged);
+export const onNumericMarketTick = ticks.listen;
+export const onNumericMarketStatusChanged = statuses.listen;
+
 function buildConnection(): HubConnection {
   // Order-book updates are public — no NIP-98 needed on this hub.
   const conn = new HubConnectionBuilder()
@@ -370,6 +405,8 @@ function buildConnection(): HubConnection {
     }
   });
 
+  conn.on("NumericMarketTick", ticks.receive);
+  conn.on("NumericMarketStatusChanged", statuses.receive);
   conn.on("MarketStatusChanged", (status: MarketStatusChanged) => {
     const handlers = [
       ...(_marketStatusHandlers.get(status.conditionId) ?? []),
@@ -519,6 +556,7 @@ function requestRecoveryRefresh(marketId: string): void {
         return;
       }
 
+      if (numericGroup.test(marketId)) return;
       void refreshOrderBook(marketId).catch((err) => {
         console.warn("[marketHub] reconnect order-book refresh failed:", err);
       });
@@ -686,6 +724,19 @@ function enqueuePortfolioValuationReplacement(): Promise<void> {
 // Public API
 // ---------------------------------------------------------------------------
 
+// A bare condition ID cannot collide with an outcome route. Both use the
+// same membership counts, snapshot requests and reconnect generation.
+const numericGroup = /^[0-9a-f]{64}$/;
+export function joinNumericMarket(conditionId: string) {
+  if (!numericGroup.test(conditionId)) throw new Error("Invalid numeric condition");
+  return joinMarket(conditionId);
+}
+export const leaveNumericMarket = leaveMarket;
+
+function membership(conn: HubConnection, action: "Join" | "Leave", id: string) {
+  return conn.invoke(action + (numericGroup.test(id) ? "NumericMarket" : "Market"), id);
+}
+
 export async function joinMarket(marketId: string): Promise<void> {
   _desiredMarketJoins.add(marketId);
   if (marketHubDisabledForE2E()) return;
@@ -705,7 +756,7 @@ function ensureMarketJoined(marketId: string): Promise<void> {
   request = (async () => {
     const conn = await ensureStarted();
     if (!_desiredMarketJoins.has(marketId) || generation !== _marketMembershipGeneration) return;
-    await conn.invoke("JoinMarket", marketId);
+    await membership(conn, "Join", marketId);
     if (
       _connection === conn &&
       generation === _marketMembershipGeneration &&
@@ -839,7 +890,7 @@ export function refreshMarketSnapshot(marketId: string): Promise<void> {
         return;
       refreshState.dirty = false;
       const generation = _marketMembershipGeneration;
-      await conn.invoke("JoinMarket", marketId);
+      await membership(conn, "Join", marketId);
       if (
         _connection === conn &&
         generation === _marketMembershipGeneration &&
@@ -883,7 +934,7 @@ export async function leaveMarket(marketId: string): Promise<void> {
   const conn = ensureConnection();
   if (conn.state !== HubConnectionState.Connected) return;
   try {
-    await conn.invoke("LeaveMarket", marketId);
+    await membership(conn, "Leave", marketId);
   } catch (err) {
     // Best-effort — a disconnected hub will throw but we don't want React
     // cleanup to crash.
@@ -1107,6 +1158,8 @@ export async function disconnect(): Promise<void> {
   _marketCommentsChangedHandlers.clear();
   _marketFundingUpdatedHandlers.clear();
   _marketStatusHandlers.clear();
+  ticks.handlers.clear();
+  statuses.handlers.clear();
   _marketRejoinedHandlers.clear();
   _marketSnapshotRequests.clear();
   _marketMembershipGeneration += 1;

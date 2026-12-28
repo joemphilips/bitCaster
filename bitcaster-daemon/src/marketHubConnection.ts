@@ -3,6 +3,7 @@ import {
   NUMERIC_OUTCOMES,
   isNumericRegistration,
 } from '@bitcaster-market/client-sdk/ctfNumericCondition'
+import { readNumericMarketStatusChanged } from '@bitcaster-market/client-sdk/numericMarket'
 import { signNip98 } from './nostrAuth.ts'
 
 const require = createRequire(import.meta.url)
@@ -31,6 +32,9 @@ export interface SignalRMarketHubConnectionOptions {
   engineBaseUrl: string
   nostrSecretKeyHex: string
   onMarketStatusChanged?: (status: MarketStatusChanged) => Promise<void>
+  onNumericMarketStatusChanged?: (
+    status: NonNullable<ReturnType<typeof readNumericMarketStatusChanged>>,
+  ) => Promise<void>
   onReconnected?: () => Promise<void>
   onMarketInvalidated?: (conditionId: string) => Promise<void>
   onDisconnected?: () => void
@@ -158,7 +162,7 @@ export class SignalRMarketHubConnection {
 
   trackMarket(marketId: string): Promise<void> {
     return this.updateManagedMarkets(async () => {
-      if (await this.isNumeric(marketId)) return
+      if (await this.unknownMarket(marketId)) return
       await this.setMarkets(this.managedOwner, [
         ...(this.owners.get(this.managedOwner) ?? []),
         marketId,
@@ -169,7 +173,7 @@ export class SignalRMarketHubConnection {
   setManagedMarkets(marketIds: readonly string[]): Promise<void> {
     return this.updateManagedMarkets(async () => {
       const joined: string[] = []
-      for (const id of marketIds) if (!(await this.isNumeric(id))) joined.push(id)
+      for (const id of marketIds) if (!(await this.unknownMarket(id))) joined.push(id)
       await this.setMarkets(this.managedOwner, joined)
     })
   }
@@ -181,19 +185,14 @@ export class SignalRMarketHubConnection {
     return result
   }
 
-  /**
-   * The hub refuses a numeric market, and one refusal stops the hub for all
-   * markets. A numeric market always has the outcomes HI and LO, so no other
-   * market needs the read. An unknown market of these names stays out too.
-   */
-  private async isNumeric(marketId: string): Promise<boolean> {
+  /** Only HI and LO need classification. Retry an unavailable registration on refresh. */
+  private async unknownMarket(marketId: string): Promise<boolean> {
     if (!NUMERIC_OUTCOMES.some((outcome) => marketId.slice(65) === outcome)) return false
     const conditionId = marketId.slice(0, 64)
-    if (this.numericConditions.has(conditionId)) return true
+    if (this.numericConditions.has(conditionId)) return false
     const registration = await this.callbacks.readRegistration(conditionId).catch(() => null)
-    const numeric = isNumericRegistration(registration)
-    if (numeric) this.numericConditions.add(conditionId)
-    return numeric || registration == null
+    if (isNumericRegistration(registration)) this.numericConditions.add(conditionId)
+    return registration == null
   }
 
   async setMarkets(owner: object, marketIds: readonly string[]): Promise<void> {
@@ -202,7 +201,14 @@ export class SignalRMarketHubConnection {
       throw new Error('market hub route identity is invalid')
     if (desired.size === 0) this.owners.delete(owner)
     else this.owners.set(owner, desired)
-    this.desiredMarkets = new Set([...this.owners.values()].flatMap((ids) => [...ids]))
+    // Numeric routes share one group keyed by the bare condition ID.
+    const routes = [...this.owners.values()].flatMap((ids) => [...ids])
+    this.desiredMarkets = new Set(
+      routes.map((route) => {
+        const condition = route.slice(0, 64)
+        return this.numericConditions.has(condition) ? condition : route
+      }),
+    )
     this.updateDesiredConditions()
     if (this.session !== null) await this.synchronize(this.session)
   }
@@ -262,9 +268,12 @@ export class SignalRMarketHubConnection {
       })
     const task = Promise.resolve()
       .then(async () => {
+        const refused = new Map<string, number>()
         while (this.session === session && session.ready) {
           const remove = [...session.joined].find((id) => !this.desiredMarkets.has(id))
-          const add = [...this.desiredMarkets].find((id) => !session.joined.has(id))
+          const add = [...this.desiredMarkets].find(
+            (id) => !session.joined.has(id) && refused.get(id) !== session.epoch,
+          )
           const marketId = remove ?? add
           const epoch = session.epoch
           if (marketId === undefined) {
@@ -277,10 +286,17 @@ export class SignalRMarketHubConnection {
             if (session.epoch === epoch) session.valuations = desired
             continue
           }
-          await session.connection.invoke(
-            remove === undefined ? 'JoinMarket' : 'LeaveMarket',
-            marketId,
-          )
+          const action = remove === undefined ? 'Join' : 'Leave'
+          if (this.numericConditions.has(marketId)) {
+            try {
+              await session.connection.invoke(action + 'NumericMarket', marketId)
+            } catch (error) {
+              this.report(error)
+              if (remove === undefined) refused.set(marketId, epoch)
+              else session.joined.delete(marketId)
+              continue
+            }
+          } else await session.connection.invoke(action + 'Market', marketId)
           if (session.epoch !== epoch) continue
           if (remove === undefined) session.joined.add(marketId)
           else session.joined.delete(marketId)
@@ -295,6 +311,14 @@ export class SignalRMarketHubConnection {
 
   private registerHandlers(session: MarketHubSession): void {
     const { connection } = session
+    connection.on('NumericMarketStatusChanged', (value) => {
+      if (this.session !== session || !session.ready) return
+      const status = readNumericMarketStatusChanged(value)
+      if (status && this.desiredMarkets.has(status.conditionId))
+        void this.callbacks
+          .onNumericMarketStatusChanged?.(status)
+          .catch((error) => this.report(error))
+    })
     connection.on('MarketStatusChanged', (value: unknown) => {
       if (this.session !== session || !session.ready) return
       const conditionId =

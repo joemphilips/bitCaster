@@ -35,6 +35,7 @@ import {
   conditionalKeyset,
   holdOutcomeProofs,
 } from './support/retirementWallet.ts'
+import { numericRegistration } from '../../bitcaster-client-sdk/test/support/numericMarketFixture.ts'
 import { readActivityRows } from './nativeActivityTestHelpers.ts'
 
 interface Market {
@@ -925,7 +926,25 @@ test('a position of a numeric market has no outcome text and waits for its resul
         {
           isAssetMonitoringEnabled: () => true,
           fetchPositionMarkets: async () =>
-            Response.json({ markets: [{ conditionId, state, finalOutcome: null }] }),
+            Response.json({
+              markets: [
+                { conditionId: '33'.repeat(32), state: 'open' },
+                {
+                  ...numericRegistration(),
+                  conditionId,
+                  state,
+                  closedAt: null,
+                  finalOutcome: null,
+                  latestConfirmedTrades: [],
+                  numericStatus: {
+                    end: null,
+                    resultValue: state === 'closed' ? 0 : null,
+                    index: null,
+                    currentConditionId: null,
+                  },
+                },
+              ],
+            }),
         },
       )
       assert.ok(answer.ok)

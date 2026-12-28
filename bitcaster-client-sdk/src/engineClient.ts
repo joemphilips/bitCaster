@@ -1,3 +1,4 @@
+import { readNumericMarketEntry, validReceiptMetadata } from './numericMarket.ts'
 import {
   OrderQuoteRefreshWaitStopped,
   requireOrderRequestTimeoutMs,
@@ -449,6 +450,7 @@ export type MarketTagsParams = Pick<
 >
 
 export interface QueryMarketsParams {
+  includeNumeric?: boolean
   state?: NonNullable<NonNullable<operations['queryMarkets']['parameters']['query']>['state']>
   sort?: 'Trending' | 'Popular' | 'New'
   tag?: NonNullable<NonNullable<operations['queryMarkets']['parameters']['query']>['tag']>
@@ -881,6 +883,18 @@ export class BitcasterEngineClient {
     )
   }
 
+  async getNumericOrderReceipt(marketId: string, orderId: string, signal?: AbortSignal) {
+    const receipt = await this.getOptional<components['schemas']['NumericOrderReceipt']>(
+      `/api/v1/${encodePathSegment(marketId)}/orders/${encodePathSegment(orderId)}/numeric-receipt`,
+      signal,
+    )
+    if (receipt !== null && (receipt.marketId !== marketId || receipt.orderId !== orderId))
+      throw new EngineResponseInvalidError('wrong receipt identity')
+    if (receipt && !validReceiptMetadata(receipt))
+      throw new EngineResponseInvalidError('invalid receipt metadata')
+    return receipt
+  }
+
   async getOrderStatus(
     marketId: string,
     orderId: string,
@@ -1006,7 +1020,16 @@ export class BitcasterEngineClient {
     const response = await this.request(`/api/v1/markets/query${buildMarketsQueryString(params)}`, {
       signal,
     })
-    return (await response.json()) as QueryMarketsResponse
+    const page = (await response.json()) as QueryMarketsResponse
+    page.markets = page.markets.filter(
+      (row) =>
+        !row ||
+        typeof row !== 'object' ||
+        ((!('numeric' in row) || row.numeric == null) &&
+          (!('numericStatus' in row) || row.numericStatus == null)) ||
+        readNumericMarketEntry(row) !== null,
+    )
+    return page
   }
 
   async getCreatorMarkets(
@@ -2699,6 +2722,7 @@ export async function listMyOrders(
 export function buildMarketsQueryString(params: QueryMarketsParams): string {
   const query = new URLSearchParams()
   if (params.state) query.set('state', params.state)
+  if (params.includeNumeric) query.set('includeNumeric', 'true')
   if (params.sort) query.set('sort', params.sort)
   for (const tag of params.tag ?? []) query.append('tag', tag)
   const creatorPubkey = params.creatorPubkey ?? params.creator

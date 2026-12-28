@@ -58,15 +58,13 @@ async function upgradeProfileUnderRunLock(
 
 export async function startOrderHubWhenReady(
   orderHub: import('./orderHubConnection.ts').SignalROrderLifecycleConnection,
-  state: Pick<typeof import('./state.ts'), 'ensureState' | 'listLocalOrders'>,
-) {
+  state: Pick<typeof import('./state.ts'), 'listLocalOrders'>,
+): Promise<void> {
   try {
-    const snapshot = await state.ensureState('recovery')
     for (const order of await state.listLocalOrders()) {
       await orderHub.trackOrder(order.marketId, order.orderId)
     }
     await orderHub.start()
-    return snapshot
   } catch (error) {
     orderHub.startFailed = true
     throw error
@@ -328,6 +326,15 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
       engineClient.getMarketRegistration(conditionId, AbortSignal.timeout(10_000)),
     engineBaseUrl: profile.engineBaseUrl,
     nostrSecretKeyHex: secrets.nostrSecretKeyHex,
+    onNumericMarketStatusChanged: async ({ conditionId, numericStatus }) => {
+      if (
+        !automaticRetirement ||
+        (numericStatus.end === null && numericStatus.resultValue === null)
+      )
+        return
+      closedConditionIds.add(conditionId)
+      await wakeManagedConditionRetirements()
+    },
     onMarketStatusChanged: async (status) => {
       if (status.state !== 'closed' || !nativeConfig.daemon.autoRetireResolvedConditionInventory) {
         return
@@ -638,18 +645,19 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
         `hasMore=${initialNonRetirementRecovery.hasMore} ` +
         `retirementPending=${pendingRetirements.length > 0}\n`,
     )
-    let orderHubStarted = false
+    let orderHubState: 'idle' | 'starting' | 'started' = 'idle'
     const startHubsWhenReady = async () => {
-      if (!signerEnabled || !readiness.isReady() || orderHubStarted) return
-      orderHubStarted = true
+      if (!signerEnabled || !readiness.isReady() || orderHubState !== 'idle') return
+      orderHubState = 'starting'
       try {
-        const state = await startOrderHubWhenReady(orderHub, { ensureState, listLocalOrders })
+        await startOrderHubWhenReady(orderHub, { listLocalOrders })
+        orderHubState = 'started'
         if (automaticRetirement && marketHub) {
-          await trackManagedConditionMarkets(marketHub, state)
+          await trackManagedConditionMarkets(marketHub, await ensureState('recovery'))
           await marketHub.start()
         }
       } catch (error) {
-        orderHubStarted = false
+        orderHubState = 'idle'
         throw error
       }
     }
@@ -729,7 +737,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
     // markets of the current holdings, so a close of that market wakes the scan.
     // The watch is only an optional hint, so a slow engine does not delay the scan.
     const refreshManagedConditionMarkets = () => {
-      if (!automaticRetirement || !orderHubStarted) return
+      if (!automaticRetirement || orderHubState !== 'started') return
       void ensureState('recovery')
         .then((state) => trackManagedConditionMarkets(marketHub, state))
         .catch((error: unknown) => {
@@ -745,6 +753,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
         for (const entry of scan.results) {
           if (entry.error === null) closedConditionIds.delete(entry.conditionId)
         }
+        if (scan.results.some((entry) => entry.error === null)) refreshManagedConditionMarkets()
         const pending = scan.results.filter((entry) => entry.error !== null)
         readiness.completeAutomaticRetirementScan(generation, pending.length > 0)
         // ADR-033 holds funds only until unfinished recovery completes. A failed

@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { refreshOrderBook } from "@/lib/orderBookRefresh";
+vi.mock("@/lib/orderBookRefresh", () => ({ refreshOrderBook: vi.fn(async () => undefined) }));
+
 const signalrMock = vi.hoisted(() => {
   const connection = {
     state: "Disconnected",
@@ -48,6 +51,10 @@ import {
   applyConfirmedTradeDelta,
   disconnect,
   joinMarket,
+  joinNumericMarket,
+  leaveNumericMarket,
+  onNumericMarketStatusChanged,
+  onNumericMarketTick,
   onConfirmedTradeRecorded,
   onMarketCommentsChanged,
   onMarketFundingUpdated,
@@ -912,4 +919,73 @@ it("repairs a subscribed portfolio with no conditional assets on global loss", a
   receive({ token: "4".repeat(32), conditionId: null });
   expect(repair).toHaveBeenCalledWith("4".repeat(32));
   observer.dispose();
+});
+
+describe("numeric groups", () => {
+  const conditionId = "3f".repeat(32);
+  it("rejoins without a handler and never requests an order book", async () => {
+    await joinNumericMarket(conditionId);
+    vi.mocked(refreshOrderBook).mockClear();
+    signalrMock.connection.reconnectedHandler?.();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(signalrMock.connection.invoke).toHaveBeenCalledTimes(2);
+    expect(refreshOrderBook).not.toHaveBeenCalled();
+    await leaveNumericMarket(conditionId);
+  });
+  it("shares numeric ownership, restores membership and refreshes the numeric snapshot", async () => {
+    await Promise.all([joinNumericMarket(conditionId), joinNumericMarket(conditionId)]);
+    await leaveNumericMarket(conditionId);
+    const refresh = vi.fn();
+    const remove = onMarketRejoined(conditionId, refresh);
+    signalrMock.connection.reconnectedHandler?.();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    remove();
+    await refreshMarketSnapshot(conditionId);
+    await leaveNumericMarket(conditionId);
+    signalrMock.connection.reconnectedHandler?.();
+    await flushTaskQueue();
+    expect(signalrMock.connection.invoke.mock.calls).toEqual([
+      ["JoinNumericMarket", conditionId],
+      ["JoinNumericMarket", conditionId],
+      ["JoinNumericMarket", conditionId],
+      ["LeaveNumericMarket", conditionId],
+    ]);
+  });
+  it("delivers valid numeric status and tick only to listeners of the condition", async () => {
+    const status = vi.fn(),
+      tick = vi.fn();
+    const stopStatus = onNumericMarketStatusChanged(conditionId, status);
+    const stopTick = onNumericMarketTick(conditionId, tick);
+    await joinNumericMarket(conditionId);
+    const changed = signalrMock.registeredHandlers.get("NumericMarketStatusChanged")!;
+    const price = signalrMock.registeredHandlers.get("NumericMarketTick")!;
+    const message = {
+      conditionId,
+      numericStatus: { end: null, resultValue: 0, currentConditionId: null, index: null },
+    };
+    const quote = {
+      conditionId,
+      readingNumber: 8990000123,
+      readingTime: 1798000024612,
+      index: 1012400,
+      hiBuy: 563000,
+      hiSell: 553000,
+      loBuy: 447000,
+      loSell: 437000,
+    };
+    changed({ ...message, conditionId: "ab".repeat(32) });
+    price({ ...quote, conditionId: "ab".repeat(32) });
+    changed({ ...message, numericStatus: {} });
+    price({ ...quote, loSell: "0" });
+    changed({ ...message, extra: true });
+    price({ ...quote, extra: true });
+    stopTick();
+    stopStatus();
+    changed(message);
+    price(quote);
+    expect(status.mock.calls).toEqual([[message]]);
+    expect(tick.mock.calls).toEqual([[quote]]);
+    await leaveNumericMarket(conditionId);
+  });
 });
