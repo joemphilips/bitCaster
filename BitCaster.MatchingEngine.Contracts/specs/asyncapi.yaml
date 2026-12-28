@@ -146,7 +146,8 @@ channels:
     description: >
       Server pushes a lifecycle-change notification (e.g. open -> closed) to
       every per-outcome market group of a condition and to clients with a
-      Portfolio valuation subscription for that condition.
+      Portfolio valuation subscription for that condition. A numeric market
+      sends NumericMarketStatusChanged to its own group instead.
 
   joinMarketChat:
     address: JoinMarketChat
@@ -170,6 +171,38 @@ channels:
     description: >
       Server pushes the chat changes of one room to its chat group, at most
       one batch each second. Outcome groups do not carry chat.
+
+  joinNumericMarket:
+    address: JoinNumericMarket
+    messages:
+      joinNumericMarketRequest:
+        $ref: '#/components/messages/JoinNumericMarketRequest'
+    description: Client joins the group of one numeric market.
+
+  leaveNumericMarket:
+    address: LeaveNumericMarket
+    messages:
+      leaveNumericMarketRequest:
+        $ref: '#/components/messages/LeaveNumericMarketRequest'
+    description: Client leaves the group of one numeric market.
+
+  numericMarketStatusChanged:
+    address: NumericMarketStatusChanged
+    messages:
+      numericMarketStatusChangedMessage:
+        $ref: '#/components/messages/NumericMarketStatusChangedMessage'
+    description: >
+      Server pushes the complete status of a numeric market to the group of
+      that market. No other group gets it.
+
+  numericMarketTick:
+    address: NumericMarketTick
+    messages:
+      numericMarketTickMessage:
+        $ref: '#/components/messages/NumericMarketTickMessage'
+    description: >
+      Server pushes the index and the prices of an open numeric market to the
+      group of that market about once each second. No other group gets it.
 
   joinOrder:
     address: JoinOrder
@@ -378,6 +411,57 @@ operations:
     messages:
       - $ref: '#/channels/marketChatBatch/messages/marketChatBatchMessage'
 
+  joinNumericMarket:
+    action: send
+    channel:
+      $ref: '#/channels/joinNumericMarket'
+    summary: Join the group of a numeric market
+    description: >
+      Client invokes JoinNumericMarket with a conditionId. The server adds the
+      connection to the group, and then sends to this connection
+      NumericMarketStatusChanged and, while the market is open and the last
+      second had a reading, NumericMarketTick. A second join sends both again.
+      The server refuses a condition that is no numeric market. JoinMarket
+      refuses a numeric market. The group counts for the limit of the market
+      groups of one connection. It does not survive a reconnect: join again.
+    messages:
+      - $ref: '#/channels/joinNumericMarket/messages/joinNumericMarketRequest'
+
+  leaveNumericMarket:
+    action: send
+    channel:
+      $ref: '#/channels/leaveNumericMarket'
+    summary: Leave the group of a numeric market
+    messages:
+      - $ref: '#/channels/leaveNumericMarket/messages/leaveNumericMarketRequest'
+
+  numericMarketStatusChanged:
+    action: receive
+    channel:
+      $ref: '#/channels/numericMarketStatusChanged'
+    summary: Receive the status of a numeric market
+    description: >
+      The message can repeat a status, and delivery is best effort. A client
+      keeps an end and a result that it has when a message has null for it. A
+      numeric market never sends MarketStatusChanged.
+    messages:
+      - $ref: '#/channels/numericMarketStatusChanged/messages/numericMarketStatusChangedMessage'
+
+  numericMarketTick:
+    action: receive
+    channel:
+      $ref: '#/channels/numericMarketTick'
+    summary: Receive the index and the prices of a numeric market
+    description: >
+      Ignore a tick whose readingNumber is lower than the last one. Delivery is
+      best effort, and the server never sends an old tick again. A tick is also
+      the sign that the market is open and that the connection works. After
+      three seconds without a tick, show no price. Then read the catalogue entry
+      of the market once, and after that once each minute, until a tick or an
+      end comes. An ended market sends no tick and needs no such read.
+    messages:
+      - $ref: '#/channels/numericMarketTick/messages/numericMarketTickMessage'
+
   joinOrder:
     action: send
     channel:
@@ -518,6 +602,22 @@ components:
     MarketChatBatchMessage:
       payload:
         $ref: '#/components/schemas/MarketChatBatch'
+
+    JoinNumericMarketRequest:
+      payload:
+        $ref: '#/components/schemas/NumericMarketGroupRequest'
+
+    LeaveNumericMarketRequest:
+      payload:
+        $ref: '#/components/schemas/NumericMarketGroupRequest'
+
+    NumericMarketStatusChangedMessage:
+      payload:
+        $ref: './openapi.yaml#/components/schemas/NumericMarketStatusChanged'
+
+    NumericMarketTickMessage:
+      payload:
+        $ref: './openapi.yaml#/components/schemas/NumericMarketTick'
 
     JoinOrderRequest:
       payload:
@@ -984,6 +1084,16 @@ components:
           type: string
         settlementGroup:
           $ref: '#/components/schemas/SettlementGroupSummary'
+
+    NumericMarketGroupRequest:
+      type: object
+      required:
+        - conditionId
+      properties:
+        conditionId:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: The condition ID of a numeric market.
 
     MarketChatGroupRequest:
       type: object

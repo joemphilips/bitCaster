@@ -323,6 +323,7 @@ paths:
         commits and are filtered to the requested timeframe. Compound
         outcome-set matches are projected only when settlement commits, and
         the response never uses compound outcome ids.
+        A numeric market has no price history here: `outcomes` is empty.
         The response is the latest applied history. The read does not wait for
         newer trades. The server sends `ConfirmedTradeRecorded` after this
         history includes the trade, or after a bounded wait. Read the history
@@ -1702,6 +1703,64 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/{marketId}/orders/{orderId}/numeric-receipt:
+    get:
+      operationId: getNumericOrderReceipt
+      summary: Read why an order of a numeric market got its price
+      security:
+        - nip98: []
+      description: >
+        Returns the facts that gave the price of an accepted order of a numeric
+        market: the times of the engine, the reading of the oracle with its
+        signed text, and each reading that the engine skipped. The receipt
+        exists for each accepted order, also for one that did not fill or
+        did not settle. It never changes. Only the owner of the order can read
+        it.
+
+
+        The receipt proves that the oracle signed the reading. The payment
+        follows from the price and the size. The price also contains a part
+        that depends on the other orders of the market, and the receipt does not
+        show this part. It also does not prove when the engine received the
+        order, or why the engine skipped a reading. Take the key of the oracle stream from the public
+        documents, and not from an answer of the engine.
+      parameters:
+        - $ref: '#/components/parameters/MarketId'
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: The order's unique identifier.
+      responses:
+        '200':
+          description: The receipt of the order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NumericOrderReceipt'
+        '400':
+          description: >
+            order-invalid-request. Application request validation failed.
+            Framework input validation can return a different body shape.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Missing or invalid NIP-98 authentication
+        '403':
+          description: The order belongs to another authenticated owner.
+        '404':
+          description: >
+            order-not-found. The market is not a numeric market, or it never
+            accepted this order on this route.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/{marketId}/orderbook:
     get:
       operationId: getOrderBook
@@ -2460,6 +2519,14 @@ paths:
         (`state`, `volume*`, and `createdAt`). A market
         missing either side of that public data is omitted from the catalogue
         until both are available.
+
+
+        Numeric markets are in the answer only with `includeNumeric=true`. The
+        entry of a numeric market has the two keys `numeric` and
+        `numericStatus`, and no other entry has them. A numeric market comes
+        into the lists when it can trade. Before that, only a request that names
+        it in `ids` gets it. It does not wait for the mint condition data. The
+        text search and `/api/v1/market-tags` have no numeric markets.
       security:
         - {}
         - nip98: []
@@ -2532,7 +2599,16 @@ paths:
             Full-text market search query. When present, results are ordered by
             relevance. The active `tag`, `state`, `creator_pubkey`, `oracle_pubkey`, and `ids`
             filters also constrain the search. Capped at 200 normalized
-            characters.
+            characters. The search finds no numeric market.
+        - name: includeNumeric
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: >
+            With `true`, the answer also has the numeric markets that match the
+            filters. A client that does not know numeric markets omits it.
         - name: sort
           in: query
           required: false
@@ -2578,7 +2654,8 @@ paths:
           description: >
             Invalid query parameters — typo'd `state`/`sort` value, malformed
             `creator_pubkey` or `oracle_pubkey`, `ids` over the 100-cap, `page_size` outside
-            `[1, 50]`, or a tampered/malformed `cursor`.
+            `[1, 50]`, an `includeNumeric` value other than `true` or `false`, or a
+            tampered/malformed `cursor`.
           content:
             application/problem+json:
               schema:
@@ -6162,7 +6239,8 @@ components:
         Lifecycle-change notification pushed over the market hub when a
         condition's market transitions state (e.g. open -> closed). Sent to
         every per-outcome market group of the condition. Carries only
-        wire-visible, public lifecycle data.
+        wire-visible, public lifecycle data. A numeric market sends
+        `NumericMarketStatusChanged` and never this message.
       required:
         - conditionId
         - state
@@ -6635,6 +6713,178 @@ components:
           pattern: '^[0-9a-f]{64}$'
         oracleEventId:
           type: string
+
+    NumericMarketStatus:
+      type: object
+      description: >
+        What changes in a numeric market. A client ignores a key that it does
+        not know.
+      required:
+        - end
+        - resultValue
+        - currentConditionId
+        - index
+      properties:
+        end:
+          x-nullable: true
+          oneOf:
+            - $ref: '#/components/schemas/NumericMarketEnd'
+            - type: 'null'
+          description: >
+            The end of the range, or null while the engine knows no end. It
+            never changes and never goes back to null: a client that has an end
+            keeps it.
+        resultValue:
+          type: [integer, 'null']
+          format: int64
+          description: >
+            The number that the oracle signed, in the unit of the bounds. It can
+            be outside the bounds, and zero is a result. Limit it to the bounds
+            for the payout. When it is set, HI and LO can be redeemed. It never
+            changes and never goes back to null: a client that has a result
+            keeps it.
+        currentConditionId:
+          type: [string, 'null']
+          pattern: '^[0-9a-f]{64}$'
+          description: >
+            The market that is open now in the series of this market, or null.
+            All markets of one feed with an end date in the slot are one
+            series. The slots `n10` and `n20` of a feed are two others. When
+            more than one market of the series is open, it is the one with the
+            latest end date. It can be this market.
+        index:
+          x-nullable: true
+          oneOf:
+            - $ref: '#/components/schemas/NumericMarketIndex'
+            - type: 'null'
+          description: >
+            The index of the feed at the time of the answer, also after the end
+            of this market. Null when the last second had no valid reading.
+
+    NumericMarketEnd:
+      type: object
+      required:
+        - reason
+        - endedAt
+        - print
+      properties:
+        reason:
+          type: string
+          enum: [knock-out, end-date, outage]
+          description: >
+            `knock-out`: the index was at a bound. `end-date`: the end date
+            came. `outage`: the end date came while the oracle had no index.
+        endedAt:
+          type: string
+          format: date-time
+          description: The time of the print, or the end date after an outage.
+        print:
+          $ref: '#/components/schemas/NumericMarketPrint'
+
+    NumericMarketPrint:
+      type: object
+      description: The reading of the oracle that gives the end value. After an outage it is older than the end.
+      required:
+        - number
+        - time
+        - index
+      properties:
+        number:
+          type: integer
+          format: int64
+        time:
+          type: integer
+          format: int64
+          description: Milliseconds of Unix time.
+        index:
+          type: integer
+          format: int64
+          description: The end value, in the unit of the bounds. It can be outside the bounds.
+
+    NumericMarketIndex:
+      type: object
+      required:
+        - value
+        - readingTime
+      properties:
+        value:
+          type: integer
+          format: int64
+          description: The index, in the unit of the bounds.
+        readingTime:
+          type: integer
+          format: int64
+          description: The time of the reading in milliseconds of Unix time.
+
+    NumericMarketStatusChanged:
+      type: object
+      description: >
+        The complete status of a numeric market, sent over the market hub. The
+        server sends it after a join, when the market ends, when it gets its
+        result, and when another market becomes the current one of its series. A
+        second copy changes nothing. `end` and `resultValue` never go back to
+        null, so a client keeps the value that it has.
+      required:
+        - conditionId
+        - numericStatus
+      properties:
+        conditionId:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        numericStatus:
+          $ref: '#/components/schemas/NumericMarketStatus'
+
+    NumericMarketTick:
+      type: object
+      description: >
+        The index and the prices of an open numeric market, sent over the market
+        hub about once each second. Each price is the one that the preview of an
+        order for one share gives at this moment, in msat for one share of
+        1000 sat. A price is null while the market takes no such order.
+        A client ignores a key that it does not know. It takes a tick when
+        `readingNumber` is equal to or higher than the one of its last tick,
+        because a trade changes the prices at the same reading.
+      required:
+        - conditionId
+        - readingNumber
+        - readingTime
+        - index
+        - hiBuy
+        - hiSell
+        - loBuy
+        - loSell
+      properties:
+        conditionId:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        readingNumber:
+          type: integer
+          format: int64
+          description: The number of the oracle reading.
+        readingTime:
+          type: integer
+          format: int64
+          description: The time of the reading in milliseconds of Unix time.
+        index:
+          type: [integer, 'null']
+          format: int64
+          description: The index, in the unit of the bounds. Null when the reading has none.
+        hiBuy:
+          type: [integer, 'null']
+          format: int32
+          description: What a buyer pays for one HI share.
+        hiSell:
+          type: [integer, 'null']
+          format: int32
+          description: What a seller gets for one HI share.
+        loBuy:
+          type: [integer, 'null']
+          format: int32
+          description: What a buyer pays for one LO share.
+        loSell:
+          type: [integer, 'null']
+          format: int32
+          description: What a seller gets for one LO share.
 
     MarketPriceHistoryPoint:
       type: object
@@ -7336,6 +7586,151 @@ components:
           description: The recorded settlement failure, or null when none is recorded.
 
 
+    NumericOrderReceipt:
+      type: object
+      description: >
+        Why an accepted order of a numeric market got its price. All times are
+        milliseconds of Unix time.
+      additionalProperties: false
+      required:
+        - orderId
+        - marketId
+        - side
+        - faceAmountSubunits
+        - price
+        - quotePaymentSubunits
+        - ruleVersion
+        - parameterRevision
+        - receivedAt
+        - waitMs
+        - maximumDelayMs
+        - reading
+        - skippedReadings
+        - message
+        - signature
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        marketId:
+          type: string
+          description: The route of the order, `{conditionId}-HI` or `{conditionId}-LO`.
+        side:
+          $ref: '#/components/schemas/OrderSide'
+        faceAmountSubunits:
+          type: integer
+          format: int64
+          minimum: 1000000
+          description: The size of the order. One share is 1000000.
+        price:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 999999
+          description: The price of one share of the ordered token in msat.
+        quotePaymentSubunits:
+          type: integer
+          format: int64
+          minimum: 1
+          description: >
+            The number of shares times `price`, in msat and without the fees of
+            the mint.
+        ruleVersion:
+          type: integer
+          format: int32
+          description: The version of the price rule.
+        parameterRevision:
+          type: integer
+          format: int32
+          description: The revision of the parameters of the price rule.
+        receivedAt:
+          type: integer
+          format: int64
+          description: The time when the engine received the order.
+        waitMs:
+          type: integer
+          format: int32
+          description: >
+            The price comes from a reading that is at least this much later
+            than `receivedAt`.
+        maximumDelayMs:
+          type: integer
+          format: int32
+          description: >
+            The highest `delay` of a reading that can price an order of a
+            narrow market.
+        reading:
+          $ref: '#/components/schemas/NumericReceiptReading'
+        skippedReadings:
+          type: array
+          items:
+            $ref: '#/components/schemas/NumericSkippedReading'
+          description: >
+            Each reading from `receivedAt` plus `waitMs` to the one that gave
+            the price.
+        message:
+          type: string
+          description: >
+            The text that the oracle signed for this reading, exactly as the
+            engine received it.
+        signature:
+          type: string
+          pattern: '^[0-9a-f]{128}$'
+          description: >
+            The BIP-340 signature of the oracle over the tagged hash of
+            `message` with the tag `bitcaster/oracle/stream/v1`.
+
+    NumericReceiptReading:
+      type: object
+      description: The reading of the oracle that gave the price.
+      additionalProperties: false
+      required:
+        - number
+        - time
+        - index
+        - move
+        - delay
+      properties:
+        number:
+          type: integer
+          format: int64
+          description: The number of the reading, `time` divided by 200 and rounded down.
+        time:
+          type: integer
+          format: int64
+        index:
+          type: integer
+          format: int64
+          description: The index value, in the unit of the bounds of the market.
+        move:
+          type: integer
+          format: int64
+          description: The recent move of the index that the oracle states for this reading.
+        delay:
+          type: [integer, 'null']
+          format: int64
+          description: The delay of the price sources in milliseconds, or null when the oracle states none.
+
+    NumericSkippedReading:
+      type: object
+      additionalProperties: false
+      required:
+        - number
+        - reason
+      properties:
+        number:
+          type: integer
+          format: int64
+        reason:
+          type: string
+          enum: [missing, invalid, clock, range, late, no-move]
+          description: >
+            `missing`: the engine did not receive the reading. `invalid`: it has
+            no valid index. `clock`: its time does not agree with the clock of
+            the engine. `range`: the market was not open at this reading. `late`:
+            its delay is above `maximumDelayMs`. `no-move`: the oracle states no
+            recent move.
+
     LatestConfirmedTrade:
       type: object
       description: >
@@ -7404,6 +7799,8 @@ components:
             outcome books use `marketId = "{conditionId}-{outcomeName}"`;
             the one-vs-rest complement is selected on order submission with
             `tokenSide = "Complement"` rather than a compound public market ID.
+            A numeric market always has `HI` and `LO`. It has no order book and
+            no complement.
           items:
             type: string
         outcomeDetails:
@@ -7458,7 +7855,8 @@ components:
           description: >
             Oracle attestation deadline carried from the mintd condition
             snapshot. The market auto-closes at this instant when the kind-89
-            attestation has not yet been observed.
+            attestation has not yet been observed. For a numeric market, it is
+            the end date, and the market can end earlier at a bound.
         closedAt:
           type: string
           format: date-time
@@ -7466,21 +7864,27 @@ components:
           description: >
             Engine-side close timestamp. Null while the market is open. Closed
             market detail pages use this value as the resolution date; deadline
-            remains the scheduled oracle maturity time.
+            remains the scheduled oracle maturity time. For a numeric market, it
+            is the same time as `numericStatus.end.endedAt`. It stays null for a
+            closed numeric market when the engine has the result and not the end.
         finalOutcome:
           type: string
           nullable: true
           description: >
             Winning outcome known to the engine after an oracle attestation
             close. Null for deadline-only closes or markets that have not yet
-            resolved.
+            resolved. Always null for a numeric market: its result is the number
+            in `numericStatus.resultValue`, and HI and LO share the payout.
         state:
           type: string
           enum: [open, closed]
           description: >
             Engine-side lifecycle state. `open` accepts new orders; `closed`
             does not. Source of truth is the matching engine's lifecycle state,
-            NOT mintd's attestation status.
+            NOT mintd's attestation status. A numeric market is `closed` when
+            `numericStatus.end` or `numericStatus.resultValue` is set. While it
+            is `open`, an order can still be refused: before the market has
+            liquidity, and after its end date.
         createdAt:
           type: string
           format: date-time
@@ -7563,7 +7967,9 @@ components:
             When the engine last successfully pulled the mintd condition
             snapshot used to populate this entry's mintd-sourced fields.
             Mirrored on every entry so callers can render staleness
-            indicators per market without an additional request.
+            indicators per market without an additional request. An entry of a
+            numeric market has no mintd-sourced field, so this time says nothing
+            about it.
         latestConfirmedTrades:
           type: array
           minItems: 0
@@ -7583,7 +7989,22 @@ components:
             During a short read-model catch-up, a request without `ids` can get
             the last array that the engine read for this market. That array
             can lag the latest confirmed trade. An empty array then means that
-            no confirmed trade existed at that read.
+            no confirmed trade existed at that read. A numeric market always has
+            an empty array. Its prices come with `NumericMarketTick`.
+        numeric:
+          x-nullable: true
+          oneOf:
+            - $ref: '#/components/schemas/NumericMarketFacts'
+            - type: 'null'
+          description: >
+            The facts of a numeric market. Absent for each other market.
+        numericStatus:
+          x-nullable: true
+          oneOf:
+            - $ref: '#/components/schemas/NumericMarketStatus'
+            - type: 'null'
+          description: >
+            The state of a numeric market. Absent for each other market.
 
     MarketCatalogueResponse:
       type: object

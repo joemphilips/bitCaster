@@ -3227,7 +3227,7 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     /// <summary>
-    /// Lifecycle-change notification pushed over the market hub when a condition's market transitions state (e.g. open -&gt; closed). Sent to every per-outcome market group of the condition. Carries only wire-visible, public lifecycle data.
+    /// Lifecycle-change notification pushed over the market hub when a condition's market transitions state (e.g. open -&gt; closed). Sent to every per-outcome market group of the condition. Carries only wire-visible, public lifecycle data. A numeric market sends `NumericMarketStatusChanged` and never this message.
     /// <br/>
     /// </summary>
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
@@ -4009,6 +4009,280 @@ namespace BitCaster.MatchingEngine.Contracts
 
         [System.Text.Json.Serialization.JsonPropertyName("oracleEventId")]
         public string OracleEventId { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    /// <summary>
+    /// What changes in a numeric market. A client ignores a key that it does not know.
+    /// <br/>
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericMarketStatus
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericMarketStatus(string? @currentConditionId, NumericMarketEnd? @end, NumericMarketIndex? @index, long? @resultValue)
+        {
+            this.End = @end;
+            this.ResultValue = @resultValue;
+            this.CurrentConditionId = @currentConditionId;
+            this.Index = @index;
+        }
+
+        /// <summary>
+        /// The end of the range, or null while the engine knows no end. It never changes and never goes back to null: a client that has an end keeps it.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("end")]
+        public NumericMarketEnd? End { get; }
+
+        /// <summary>
+        /// The number that the oracle signed, in the unit of the bounds. It can be outside the bounds, and zero is a result. Limit it to the bounds for the payout. When it is set, HI and LO can be redeemed. It never changes and never goes back to null: a client that has a result keeps it.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("resultValue")]
+        public long? ResultValue { get; }
+
+        /// <summary>
+        /// The market that is open now in the series of this market, or null. All markets of one feed with an end date in the slot are one series. The slots `n10` and `n20` of a feed are two others. When more than one market of the series is open, it is the one with the latest end date. It can be this market.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("currentConditionId")]
+        public string? CurrentConditionId { get; }
+
+        /// <summary>
+        /// The index of the feed at the time of the answer, also after the end of this market. Null when the last second had no valid reading.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("index")]
+        public NumericMarketIndex? Index { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericMarketEnd
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericMarketEnd(System.DateTimeOffset @endedAt, NumericMarketPrint @print, NumericMarketEndReason @reason)
+        {
+            this.Reason = @reason;
+            this.EndedAt = @endedAt;
+            this.Print = @print;
+        }
+
+        /// <summary>
+        /// `knock-out`: the index was at a bound. `end-date`: the end date came. `outage`: the end date came while the oracle had no index.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("reason")]
+        [System.Text.Json.Serialization.JsonConverter(typeof(BitCaster.MatchingEngine.Contracts.Json.OpenApiJsonStringEnumConverter<NumericMarketEndReason>))]
+        public NumericMarketEndReason Reason { get; }
+
+        /// <summary>
+        /// The time of the print, or the end date after an outage.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("endedAt")]
+        public System.DateTimeOffset EndedAt { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("print")]
+        public NumericMarketPrint Print { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    /// <summary>
+    /// The reading of the oracle that gives the end value. After an outage it is older than the end.
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericMarketPrint
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericMarketPrint(long @index, long @number, long @time)
+        {
+            this.Number = @number;
+            this.Time = @time;
+            this.Index = @index;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("number")]
+        public long Number { get; }
+
+        /// <summary>
+        /// Milliseconds of Unix time.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("time")]
+        public long Time { get; }
+
+        /// <summary>
+        /// The end value, in the unit of the bounds. It can be outside the bounds.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("index")]
+        public long Index { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericMarketIndex
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericMarketIndex(long @readingTime, long @value)
+        {
+            this.Value = @value;
+            this.ReadingTime = @readingTime;
+        }
+
+        /// <summary>
+        /// The index, in the unit of the bounds.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("value")]
+        public long Value { get; }
+
+        /// <summary>
+        /// The time of the reading in milliseconds of Unix time.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("readingTime")]
+        public long ReadingTime { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    /// <summary>
+    /// The complete status of a numeric market, sent over the market hub. The server sends it after a join, when the market ends, when it gets its result, and when another market becomes the current one of its series. A second copy changes nothing. `end` and `resultValue` never go back to null, so a client keeps the value that it has.
+    /// <br/>
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericMarketStatusChanged
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericMarketStatusChanged(string @conditionId, NumericMarketStatus @numericStatus)
+        {
+            this.ConditionId = @conditionId;
+            this.NumericStatus = @numericStatus;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("conditionId")]
+        public string ConditionId { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("numericStatus")]
+        public NumericMarketStatus NumericStatus { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    /// <summary>
+    /// The index and the prices of an open numeric market, sent over the market hub about once each second. Each price is the one that the preview of an order for one share gives at this moment, in msat for one share of 1000 sat. A price is null while the market takes no such order. A client ignores a key that it does not know. It takes a tick when `readingNumber` is equal to or higher than the one of its last tick, because a trade changes the prices at the same reading.
+    /// <br/>
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericMarketTick
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericMarketTick(string @conditionId, int? @hiBuy, int? @hiSell, long? @index, int? @loBuy, int? @loSell, long @readingNumber, long @readingTime)
+        {
+            this.ConditionId = @conditionId;
+            this.ReadingNumber = @readingNumber;
+            this.ReadingTime = @readingTime;
+            this.Index = @index;
+            this.HiBuy = @hiBuy;
+            this.HiSell = @hiSell;
+            this.LoBuy = @loBuy;
+            this.LoSell = @loSell;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("conditionId")]
+        public string ConditionId { get; }
+
+        /// <summary>
+        /// The number of the oracle reading.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("readingNumber")]
+        public long ReadingNumber { get; }
+
+        /// <summary>
+        /// The time of the reading in milliseconds of Unix time.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("readingTime")]
+        public long ReadingTime { get; }
+
+        /// <summary>
+        /// The index, in the unit of the bounds. Null when the reading has none.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("index")]
+        public long? Index { get; }
+
+        /// <summary>
+        /// What a buyer pays for one HI share.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("hiBuy")]
+        public int? HiBuy { get; }
+
+        /// <summary>
+        /// What a seller gets for one HI share.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("hiSell")]
+        public int? HiSell { get; }
+
+        /// <summary>
+        /// What a buyer pays for one LO share.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("loBuy")]
+        public int? LoBuy { get; }
+
+        /// <summary>
+        /// What a seller gets for one LO share.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("loSell")]
+        public int? LoSell { get; }
 
         private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
 
@@ -5135,6 +5409,191 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     /// <summary>
+    /// Why an accepted order of a numeric market got its price. All times are milliseconds of Unix time.
+    /// <br/>
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericOrderReceipt
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericOrderReceipt(long @faceAmountSubunits, string @marketId, int @maximumDelayMs, string @message, System.Guid @orderId, int @parameterRevision, int @price, long @quotePaymentSubunits, NumericReceiptReading @reading, long @receivedAt, int @ruleVersion, OrderSide @side, string @signature, System.Collections.Generic.List<NumericSkippedReading> @skippedReadings, int @waitMs)
+        {
+            this.OrderId = @orderId;
+            this.MarketId = @marketId;
+            this.Side = @side;
+            this.FaceAmountSubunits = @faceAmountSubunits;
+            this.Price = @price;
+            this.QuotePaymentSubunits = @quotePaymentSubunits;
+            this.RuleVersion = @ruleVersion;
+            this.ParameterRevision = @parameterRevision;
+            this.ReceivedAt = @receivedAt;
+            this.WaitMs = @waitMs;
+            this.MaximumDelayMs = @maximumDelayMs;
+            this.Reading = @reading;
+            this.SkippedReadings = @skippedReadings;
+            this.Message = @message;
+            this.Signature = @signature;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("orderId")]
+        public System.Guid OrderId { get; }
+
+        /// <summary>
+        /// The route of the order, `{conditionId}-HI` or `{conditionId}-LO`.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("marketId")]
+        public string MarketId { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("side")]
+        [System.Text.Json.Serialization.JsonConverter(typeof(BitCaster.MatchingEngine.Contracts.Json.OpenApiJsonStringEnumConverter<OrderSide>))]
+        public OrderSide Side { get; }
+
+        /// <summary>
+        /// The size of the order. One share is 1000000.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("faceAmountSubunits")]
+        public long FaceAmountSubunits { get; }
+
+        /// <summary>
+        /// The price of one share of the ordered token in msat.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("price")]
+        public int Price { get; }
+
+        /// <summary>
+        /// The number of shares times `price`, in msat and without the fees of the mint.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("quotePaymentSubunits")]
+        public long QuotePaymentSubunits { get; }
+
+        /// <summary>
+        /// The version of the price rule.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("ruleVersion")]
+        public int RuleVersion { get; }
+
+        /// <summary>
+        /// The revision of the parameters of the price rule.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("parameterRevision")]
+        public int ParameterRevision { get; }
+
+        /// <summary>
+        /// The time when the engine received the order.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("receivedAt")]
+        public long ReceivedAt { get; }
+
+        /// <summary>
+        /// The price comes from a reading that is at least this much later than `receivedAt`.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("waitMs")]
+        public int WaitMs { get; }
+
+        /// <summary>
+        /// The highest `delay` of a reading that can price an order of a narrow market.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("maximumDelayMs")]
+        public int MaximumDelayMs { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("reading")]
+        public NumericReceiptReading Reading { get; }
+
+        /// <summary>
+        /// Each reading from `receivedAt` plus `waitMs` to the one that gave the price.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("skippedReadings")]
+        public System.Collections.Generic.List<NumericSkippedReading> SkippedReadings { get; }
+
+        /// <summary>
+        /// The text that the oracle signed for this reading, exactly as the engine received it.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("message")]
+        public string Message { get; }
+
+        /// <summary>
+        /// The BIP-340 signature of the oracle over the tagged hash of `message` with the tag `bitcaster/oracle/stream/v1`.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("signature")]
+        public string Signature { get; }
+
+    }
+
+    /// <summary>
+    /// The reading of the oracle that gave the price.
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericReceiptReading
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericReceiptReading(long? @delay, long @index, long @move, long @number, long @time)
+        {
+            this.Number = @number;
+            this.Time = @time;
+            this.Index = @index;
+            this.Move = @move;
+            this.Delay = @delay;
+        }
+
+        /// <summary>
+        /// The number of the reading, `time` divided by 200 and rounded down.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("number")]
+        public long Number { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("time")]
+        public long Time { get; }
+
+        /// <summary>
+        /// The index value, in the unit of the bounds of the market.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("index")]
+        public long Index { get; }
+
+        /// <summary>
+        /// The recent move of the index that the oracle states for this reading.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("move")]
+        public long Move { get; }
+
+        /// <summary>
+        /// The delay of the price sources in milliseconds, or null when the oracle states none.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("delay")]
+        public long? Delay { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericSkippedReading
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericSkippedReading(long @number, NumericSkippedReadingReason @reason)
+        {
+            this.Number = @number;
+            this.Reason = @reason;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("number")]
+        public long Number { get; }
+
+        /// <summary>
+        /// `missing`: the engine did not receive the reading. `invalid`: it has no valid index. `clock`: its time does not agree with the clock of the engine. `range`: the market was not open at this reading. `late`: its delay is above `maximumDelayMs`. `no-move`: the oracle states no recent move.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("reason")]
+        [System.Text.Json.Serialization.JsonConverter(typeof(BitCaster.MatchingEngine.Contracts.Json.OpenApiJsonStringEnumConverter<NumericSkippedReadingReason>))]
+        public NumericSkippedReadingReason Reason { get; }
+
+    }
+
+    /// <summary>
     /// One settlement-confirmed execution used by the public market-price projection. It does not represent a quote, order insertion, funding payment, or registration-time value.
     /// <br/>
     /// </summary>
@@ -5189,7 +5648,7 @@ namespace BitCaster.MatchingEngine.Contracts
     public partial class MarketCatalogueEntry
     {
         [System.Text.Json.Serialization.JsonConstructor]
-        public MarketCatalogueEntry(long @ammBotBudgetSubunits, BaseAsset @baseAsset, string? @botFundingCapMsat, System.Collections.Generic.List<string> @categoryTags, System.DateTimeOffset? @closedAt, string @conditionId, System.DateTimeOffset @createdAt, string? @creatorPubkey, System.DateTimeOffset? @deadline, string? @description, MarketCatalogueEntryDivisibility @divisibility, string? @finalOutcome, string? @fundingRevision, System.DateTimeOffset @lastSuccessfulRefreshAt, System.Collections.Generic.List<LatestConfirmedTrade> @latestConfirmedTrades, long @liquiditySubunits, string? @oraclePubkey, System.Collections.Generic.List<MarketOutcomeDetails>? @outcomeDetails, System.Collections.Generic.List<string> @outcomes, MarketCatalogueEntryState @state, string? @thumbnailUrl, string? @title, long @volume24hSubunits, long @volume30dSubunits, long @volumeLifetimeSubunits)
+        public MarketCatalogueEntry(long @ammBotBudgetSubunits, BaseAsset @baseAsset, string? @botFundingCapMsat, System.Collections.Generic.List<string> @categoryTags, System.DateTimeOffset? @closedAt, string @conditionId, System.DateTimeOffset @createdAt, string? @creatorPubkey, System.DateTimeOffset? @deadline, string? @description, MarketCatalogueEntryDivisibility @divisibility, string? @finalOutcome, string? @fundingRevision, System.DateTimeOffset @lastSuccessfulRefreshAt, System.Collections.Generic.List<LatestConfirmedTrade> @latestConfirmedTrades, long @liquiditySubunits, NumericMarketFacts? @numeric, NumericMarketStatus? @numericStatus, string? @oraclePubkey, System.Collections.Generic.List<MarketOutcomeDetails>? @outcomeDetails, System.Collections.Generic.List<string> @outcomes, MarketCatalogueEntryState @state, string? @thumbnailUrl, string? @title, long @volume24hSubunits, long @volume30dSubunits, long @volumeLifetimeSubunits)
         {
             this.ConditionId = @conditionId;
             this.Outcomes = @outcomes;
@@ -5216,6 +5675,8 @@ namespace BitCaster.MatchingEngine.Contracts
             this.CategoryTags = @categoryTags;
             this.LastSuccessfulRefreshAt = @lastSuccessfulRefreshAt;
             this.LatestConfirmedTrades = @latestConfirmedTrades;
+            this.Numeric = @numeric;
+            this.NumericStatus = @numericStatus;
         }
 
         /// <summary>
@@ -5226,7 +5687,7 @@ namespace BitCaster.MatchingEngine.Contracts
         public string ConditionId { get; }
 
         /// <summary>
-        /// Outcome names sourced from the mintd condition snapshot. Singleton outcome books use `marketId = "{conditionId}-{outcomeName}"`; the one-vs-rest complement is selected on order submission with `tokenSide = "Complement"` rather than a compound public market ID.
+        /// Outcome names sourced from the mintd condition snapshot. Singleton outcome books use `marketId = "{conditionId}-{outcomeName}"`; the one-vs-rest complement is selected on order submission with `tokenSide = "Complement"` rather than a compound public market ID. A numeric market always has `HI` and `LO`. It has no order book and no complement.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("outcomes")]
@@ -5275,28 +5736,28 @@ namespace BitCaster.MatchingEngine.Contracts
         public string? OraclePubkey { get; }
 
         /// <summary>
-        /// Oracle attestation deadline carried from the mintd condition snapshot. The market auto-closes at this instant when the kind-89 attestation has not yet been observed.
+        /// Oracle attestation deadline carried from the mintd condition snapshot. The market auto-closes at this instant when the kind-89 attestation has not yet been observed. For a numeric market, it is the end date, and the market can end earlier at a bound.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("deadline")]
         public System.DateTimeOffset? Deadline { get; }
 
         /// <summary>
-        /// Engine-side close timestamp. Null while the market is open. Closed market detail pages use this value as the resolution date; deadline remains the scheduled oracle maturity time.
+        /// Engine-side close timestamp. Null while the market is open. Closed market detail pages use this value as the resolution date; deadline remains the scheduled oracle maturity time. For a numeric market, it is the same time as `numericStatus.end.endedAt`. It stays null for a closed numeric market when the engine has the result and not the end.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("closedAt")]
         public System.DateTimeOffset? ClosedAt { get; }
 
         /// <summary>
-        /// Winning outcome known to the engine after an oracle attestation close. Null for deadline-only closes or markets that have not yet resolved.
+        /// Winning outcome known to the engine after an oracle attestation close. Null for deadline-only closes or markets that have not yet resolved. Always null for a numeric market: its result is the number in `numericStatus.resultValue`, and HI and LO share the payout.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("finalOutcome")]
         public string? FinalOutcome { get; }
 
         /// <summary>
-        /// Engine-side lifecycle state. `open` accepts new orders; `closed` does not. Source of truth is the matching engine's lifecycle state, NOT mintd's attestation status.
+        /// Engine-side lifecycle state. `open` accepts new orders; `closed` does not. Source of truth is the matching engine's lifecycle state, NOT mintd's attestation status. A numeric market is `closed` when `numericStatus.end` or `numericStatus.resultValue` is set. While it is `open`, an order can still be refused: before the market has liquidity, and after its end date.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("state")]
@@ -5378,18 +5839,32 @@ namespace BitCaster.MatchingEngine.Contracts
         public System.Collections.Generic.List<string> CategoryTags { get; }
 
         /// <summary>
-        /// When the engine last successfully pulled the mintd condition snapshot used to populate this entry's mintd-sourced fields. Mirrored on every entry so callers can render staleness indicators per market without an additional request.
+        /// When the engine last successfully pulled the mintd condition snapshot used to populate this entry's mintd-sourced fields. Mirrored on every entry so callers can render staleness indicators per market without an additional request. An entry of a numeric market has no mintd-sourced field, so this time says nothing about it.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("lastSuccessfulRefreshAt")]
         public System.DateTimeOffset LastSuccessfulRefreshAt { get; }
 
         /// <summary>
-        /// Bounded latest confirmed execution per primitive outcome. This is the public market-price authority. The array is sorted by canonical primitive outcome ID. Missing outcomes are absent. An untraded market has an empty array and no public price; clients should show `No trades yet` or an em dash rather than inventing a price from registration, funding, a uniform default, or a quote midpoint. A midpoint is an order-entry reference only. For a yes/no market, derive the complementary display price from the same confirmed fill; do not combine trades from different executions. During a short read-model catch-up, a request without `ids` can get the last array that the engine read for this market. That array can lag the latest confirmed trade. An empty array then means that no confirmed trade existed at that read.
+        /// Bounded latest confirmed execution per primitive outcome. This is the public market-price authority. The array is sorted by canonical primitive outcome ID. Missing outcomes are absent. An untraded market has an empty array and no public price; clients should show `No trades yet` or an em dash rather than inventing a price from registration, funding, a uniform default, or a quote midpoint. A midpoint is an order-entry reference only. For a yes/no market, derive the complementary display price from the same confirmed fill; do not combine trades from different executions. During a short read-model catch-up, a request without `ids` can get the last array that the engine read for this market. That array can lag the latest confirmed trade. An empty array then means that no confirmed trade existed at that read. A numeric market always has an empty array. Its prices come with `NumericMarketTick`.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("latestConfirmedTrades")]
         public System.Collections.Generic.List<LatestConfirmedTrade> LatestConfirmedTrades { get; }
+
+        /// <summary>
+        /// The facts of a numeric market. Absent for each other market.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("numeric")]
+        public NumericMarketFacts? Numeric { get; }
+
+        /// <summary>
+        /// The state of a numeric market. Absent for each other market.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("numericStatus")]
+        public NumericMarketStatus? NumericStatus { get; }
 
         private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
 
@@ -5978,6 +6453,21 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum NumericMarketEndReason
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"knock-out")]
+        KnockOut = 0,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"end-date")]
+        EndDate = 1,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"outage")]
+        Outage = 2,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
     public enum MarketPriceHistoryPointSource
     {
 
@@ -6024,6 +6514,30 @@ namespace BitCaster.MatchingEngine.Contracts
 
         [System.Runtime.Serialization.EnumMember(Value = @"closed")]
         Closed = 1,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum NumericSkippedReadingReason
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"missing")]
+        Missing = 0,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"invalid")]
+        Invalid = 1,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"clock")]
+        Clock = 2,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"range")]
+        Range = 3,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"late")]
+        Late = 4,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"no-move")]
+        NoMove = 5,
 
     }
 
