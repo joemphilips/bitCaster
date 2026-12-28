@@ -3933,7 +3933,7 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     /// <summary>
-    /// The registered facts of a numeric market. A pair of one HI and one LO share pays 1000 sat. At the end value `v`, HI pays the part `(v - lower) / (upper - lower)` of it, from 0 to 1, and LO pays the rest.
+    /// The registered facts of a numeric market. A pair of one HI and one LO share pays 1000 sat. At the end value `v`, HI pays the part `(v - lower) / (upper - lower)` of it, from 0 to 1, and LO pays the rest. The mint rounds the payout of each redemption down to a whole msat.
     /// <br/>
     /// </summary>
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]

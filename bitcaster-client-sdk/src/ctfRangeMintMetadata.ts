@@ -4,6 +4,11 @@ import {
   decodeMintOutcomeCollection,
   type VerifiedCtfConditionRegistration,
 } from './ctfConditionRegistration.ts'
+import {
+  NUMERIC_OUTCOMES,
+  verifyCtfNumericCondition,
+  type VerifiedCtfNumericCondition,
+} from './ctfNumericCondition.ts'
 import type { PersistedRegisteredDlcConditionAuthority } from './managedConditionInventory.ts'
 import { CTF_LISTING_PAGE_SIZE, readCtfListingCursor } from './ctfListing.ts'
 import type { GetInfoResponse, MintKeys, MintKeyset } from '@cashu/cashu-ts'
@@ -20,7 +25,10 @@ import {
   DURABLE_ARTIFACT_BYTES_LIMIT_MAX,
   DURABLE_CUSTODY_BLINDED_OUTPUT_LIMIT_MAX,
 } from './durableCustody.ts'
-import type { CtfRangeReviewedMintFacts } from './ctfRangeOrderProtocol.ts'
+import type {
+  CtfRangeRegistrationFacts,
+  CtfRangeReviewedMintFacts,
+} from './ctfRangeOrderProtocol.ts'
 import type {
   DurableCtfRangeExpiryObservation,
   DurableCtfRangeMintKeyset,
@@ -103,13 +111,33 @@ export async function loadCtfRangeMintMetadata(input: {
   if (condition.condition_id !== input.conditionId) {
     throw new Error('mint returned a foreign CTF condition')
   }
-  const registration = verifyCtfConditionRegistration({
-    condition,
-    mintUrl: input.mintUrl,
-    conditionId: input.conditionId,
-    allowInsecureLoopbackHttp: input.allowInsecureLoopbackHttp,
-    expected: input.expectedRegistration,
-  })
+  const numeric =
+    condition.condition_type === 'numeric'
+      ? verifyCtfNumericCondition({
+          condition,
+          mintUrl: input.mintUrl,
+          conditionId: input.conditionId,
+          allowInsecureLoopbackHttp: input.allowInsecureLoopbackHttp,
+        })
+      : null
+  if (numeric !== null && input.expectedRegistration !== undefined)
+    throw new Error('expected CTF registration is not numeric')
+  const registration: CtfRangeRegistrationFacts =
+    numeric === null
+      ? verifyCtfConditionRegistration({
+          condition,
+          mintUrl: input.mintUrl,
+          conditionId: input.conditionId,
+          allowInsecureLoopbackHttp: input.allowInsecureLoopbackHttp,
+          expected: input.expectedRegistration,
+        })
+      : {
+          conditionId: numeric.conditionId,
+          normalizedMint: numeric.normalizedMint,
+          unit: numeric.unit,
+          canonicalParentCollectionId: null,
+          outcomes: NUMERIC_OUTCOMES,
+        }
   const conditionRegisteredAt = nonNegativeSafeInteger(
     condition.registered_at,
     'mint CTF condition registration time',
@@ -122,6 +150,9 @@ export async function loadCtfRangeMintMetadata(input: {
     throw new Error('mint condition keyset mapping is invalid')
   const conditionKeysetEntries = Object.entries(condition.keysets)
   assertCandidateCount(conditionKeysetEntries, 'mint CTF condition keyset')
+  // The checks below accept only the names of single sides and refuse one keyset for two names.
+  if (numeric !== null && conditionKeysetEntries.length !== NUMERIC_OUTCOMES.length)
+    throw new Error('mint numeric condition requires one keyset for each side')
   const conditionKeysetIds = conditionKeysetEntries
     .map(([collection, id]) => {
       decodeMintOutcomeCollection(registration.outcomes, collection)
@@ -164,6 +195,7 @@ export async function loadCtfRangeMintMetadata(input: {
       input.allowInsecureLoopbackHttp,
     ),
     registration,
+    numeric,
     regularResponse: regularKeysets,
     conditionEntries,
     conditionKeysetIds,
@@ -248,7 +280,8 @@ function nonNegativeSafeInteger(value: unknown, label: string): number {
 
 function buildLoadedMintMetadata(input: {
   readonly canonicalMintUrl: string
-  readonly registration: VerifiedCtfConditionRegistration
+  readonly registration: CtfRangeRegistrationFacts
+  readonly numeric: VerifiedCtfNumericCondition | null
   readonly regularResponse: MintKeyset[]
   readonly conditionEntries: CtfRangeConditionalKeysetMetadata[]
   readonly conditionKeysetIds: string[]
@@ -282,6 +315,7 @@ function buildLoadedMintMetadata(input: {
   }
   return {
     registration: input.registration,
+    numeric: input.numeric,
     regular,
     conditional,
     conditionKeysetIds: input.conditionKeysetIds,

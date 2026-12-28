@@ -28,7 +28,7 @@ export interface CreateMarketRequest {
   outcomes: CreateMarketOutcome[]
   /**
    * Use `yesno` or `categorical`. The `numeric` wire value is retained for
-   * compatibility, but numeric market creation and trading are unavailable.
+   * compatibility. Only the operator creates numeric markets.
    */
   outcomeType?: 'yesno' | 'categorical' | 'numeric'
   baseAsset: MarketBaseAsset

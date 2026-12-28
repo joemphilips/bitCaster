@@ -173,16 +173,7 @@ function ctfBasePreparation(request = ctfRequest(), idPrefix = 0) {
         conditionId: ctfConditionId,
         canonicalParentCollectionId: null,
         unit: "msat",
-        eventId: "counter-fixture-event",
         outcomes: [ctfOutcome, ctfComplement],
-        threshold: 1,
-        oracles: [
-          {
-            oraclePublicKey: "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
-            noncePoint: ctfCoordinatorPublicKey,
-            announcementIdentity: "aa".repeat(32),
-          },
-        ],
       },
       regular: [
         {

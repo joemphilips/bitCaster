@@ -13,6 +13,7 @@ import {
 import type { CtfRangeCapabilitySourcePlan } from './ctfRangeCapabilitySourcePlan.ts'
 import { type ActiveCtfRangeMintKeyset } from './ctfRangeOrderPreparation.ts'
 import type { PersistedCtfRangeOrderPreparation } from './ctfRangeOrderProtocol.ts'
+import { NUMERIC_MARKET_DIVISIBILITY } from './marketUnits.ts'
 import {
   decodeDurableCustodyProofOperationInput,
   deserializeDurableCustodyOutput,
@@ -106,6 +107,10 @@ export async function prepareCtfRangeCollateralSourceOperation(input: {
   const preparation = input.preparation
   if (preparation.side !== 'Sell') {
     throw new Error('collateral range source is only valid for a conditional sell')
+  }
+  // This source makes a new pair of tokens. A sale in a numeric market sells held tokens only.
+  if (preparation.divisibility === NUMERIC_MARKET_DIVISIBILITY) {
+    throw new Error('collateral range source is not valid for a numeric market')
   }
   const offered = conditionalKeyset(preparation.offerKeyset, 'offered')
   const complement = preparation.complementKeyset

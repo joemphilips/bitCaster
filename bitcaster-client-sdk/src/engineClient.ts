@@ -66,11 +66,13 @@ import {
   canonicalizePreviewFokOrderRequest,
   decodePreviewFokOrderCapacityResponse,
   decodePreviewFokOrderResponse,
+  decodePreviewNumericOrderResponse,
   FOK_PREVIEW_RESPONSE_BYTES_MAX,
   type PreviewFokOrderCapacityRequest,
   type PreviewFokOrderCapacityResponse,
   type PreviewFokOrderRequest,
   type PreviewFokOrderResponse,
+  type PreviewNumericOrderResponse,
 } from './fokOrderPreview.ts'
 import type { NostrNoteDeletion, NostrTradeNote, TradeNotePolicyResponse } from './tradeNote.ts'
 import {
@@ -825,6 +827,21 @@ export class BitcasterEngineClient {
     request: PreviewFokOrderRequest,
     signal?: AbortSignal,
   ): Promise<PreviewFokOrderResponse> {
+    return decodePreviewFokOrderResponse(await this.readOrderPreview(request, signal), request)
+  }
+
+  /** The preview of a numeric market: the same route and request, with its own answer. */
+  async previewNumericOrder(
+    request: PreviewFokOrderRequest,
+    signal?: AbortSignal,
+  ): Promise<PreviewNumericOrderResponse> {
+    return decodePreviewNumericOrderResponse(await this.readOrderPreview(request, signal), request)
+  }
+
+  private async readOrderPreview(
+    request: PreviewFokOrderRequest,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
     const bodyText = JSON.stringify(canonicalizePreviewFokOrderRequest(request))
     const response = await this.request(
       '/api/v1/orders/preview',
@@ -838,10 +855,7 @@ export class BitcasterEngineClient {
       false,
       FOK_PREVIEW_RESPONSE_BYTES_MAX,
     )
-    return decodePreviewFokOrderResponse(
-      await readAllocationBoundedJsonResponse(response, FOK_PREVIEW_RESPONSE_BYTES_MAX),
-      request,
-    )
+    return readAllocationBoundedJsonResponse(response, FOK_PREVIEW_RESPONSE_BYTES_MAX)
   }
 
   async previewFokOrderCapacity(
@@ -2760,7 +2774,7 @@ function engineHttpErrorClass(init: RequestInit): typeof EngineClientError {
  * amendment of 2026-11-13, decision 6). `rejected` is a documented refusal that
  * committed nothing: the journal records `order-request-rejected`. Every other
  * failure is `uncertain`: the record stays `order-requested`, and recovery only
- * reads the order. The resend loop consumes the two refusals that permit the
+ * reads the order. The resend loop consumes the refusals that permit the
  * in-flow resend; alone they are uncertain here. When the loop stops (budget,
  * expiry or a user cancel), the stop is a refusal only if every attempt got
  * one of those refusals; a stop that interrupts an attempt stays uncertain.
@@ -2775,14 +2789,27 @@ export type OrderSubmissionFailure =
 // `order-capability-route-mismatch` and 409 `order-capability-not-current`.
 // The client cannot tell such an answer from a refusal, so those four stay
 // uncertain: recovery reads the order instead of reporting that no order exists.
+//
+// A numeric market refuses an order before it stores an acceptance:
+// 403 `numeric-market-ended` and 409 `numeric-near-bound`,
+// `numeric-position-limit` and `numeric-order-too-small`. Such a refusal ends
+// this request only. The engine could still accept the same bytes later, so
+// `rejected` means that the wallet sends them no more. The loop sends one
+// attempt at a time, and an attempt without an answer is `uncertain`, so no
+// request is open after a refusal. The funds stay locked until the expiry of
+// the authorization, and the refund then reads the proof states at the mint
+// before it spends.
 const REJECTED_ORDER_SUBMISSION_CODES: Readonly<Record<number, readonly string[]>> = {
-  403: [],
+  403: ['numeric-market-ended'],
   404: ['order-market-not-found', 'settlement-capability-not-found'],
   409: [
     'order-processing-conflict',
     'order-market-closed',
     'settlement-capability-conflict',
     'settlement-capability-market-unavailable',
+    'numeric-near-bound',
+    'numeric-position-limit',
+    'numeric-order-too-small',
   ],
 }
 
@@ -2817,17 +2844,24 @@ export function classifyOrderSubmissionFailure(error: unknown): OrderSubmissionF
 }
 
 /**
- * In the active submit flow, these two refusals commit nothing and permit an
+ * In the active submit flow, these refusals commit nothing and permit an
  * exact resend of the identical bytes (ADR-037 amendment of 2026-11-13). The
- * loop of orderQuoteRefreshRetry bounds the resend.
+ * loop of orderQuoteRefreshRetry bounds the resend. A numeric market adds 503
+ * `order-price-unavailable` and 409 `numeric-flow-limit`. Each code counts
+ * only with its own status.
  */
 export function isOrderAdmissionResendableError(error: unknown): boolean {
-  return (
-    isQuotesRefreshingProblem(error) ||
-    (error instanceof EngineClientError &&
-      error.status === 409 &&
-      error.code === 'order-book-conflict')
-  )
+  if (isQuotesRefreshingProblem(error)) return true
+  if (!(error instanceof EngineClientError)) return false
+  switch (error.code) {
+    case 'order-book-conflict':
+    case 'numeric-flow-limit':
+      return error.status === 409
+    case 'order-price-unavailable':
+      return error.status === 503
+    default:
+      return false
+  }
 }
 
 function encodePathSegment(segment: string): string {

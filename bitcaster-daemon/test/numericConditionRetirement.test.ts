@@ -910,24 +910,22 @@ for (const emptyPage of ['first', 'last'] as const) {
   })
 }
 
-test('the positions of a numeric market are undecided by the outcome text of the catalogue', async () => {
+test('a position of a numeric market has no outcome text and waits for its result', async () => {
   const fixture = await createNumericFixture(0, 1)
   const { conditionId } = fixture
   try {
     await fixture.hold('HI', [4])
     await fixture.hold('LO', [4])
-    for (const [market, result] of [
-      // The catalogue cannot name the result of a numeric market: it is a number.
-      [{ outcomes: ['HI', 'LO'], state: 'closed', finalOutcome: '2222222' }, 'pending'],
-      [{ outcomes: ['LO', 'HI'], state: 'closed', finalOutcome: 'HI' }, 'pending'],
-      [{ outcomes: ['HI', 'LO'], state: 'open', finalOutcome: null }, 'active'],
+    for (const [state, result] of [
+      ['closed', 'pending'],
+      ['open', 'active'],
     ] as const) {
       const answer = await dispatch(
         { method: 'wallet.positions' },
         {
           isAssetMonitoringEnabled: () => true,
           fetchPositionMarkets: async () =>
-            Response.json({ markets: [{ conditionId, ...market }] }),
+            Response.json({ markets: [{ conditionId, state, finalOutcome: null }] }),
         },
       )
       assert.ok(answer.ok)
@@ -935,10 +933,10 @@ test('the positions of a numeric market are undecided by the outcome text of the
         positions: Array<{ outcomeSetId: string; market: unknown }>
       }
       assert.deepEqual(
-        positions.map(({ outcomeSetId, market: status }) => [outcomeSetId, status]),
+        positions.map(({ outcomeSetId, market }) => [outcomeSetId, market]),
         ['HI', 'LO'].map((side) => [
           side,
-          { closed: result === 'pending', result, claimableAmountMsat: 0 },
+          { closed: state === 'closed', result, claimableAmountMsat: 0 },
         ]),
       )
     }

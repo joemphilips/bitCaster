@@ -9,6 +9,10 @@ import {
   type VerifiedCtfConditionRegistration,
 } from './ctfConditionRegistration.ts'
 import {
+  requireNumericRegistrationOfMint,
+  type VerifiedCtfNumericCondition,
+} from './ctfNumericCondition.ts'
+import {
   SETTLEMENT_CAPABILITY_ARTIFACT_BYTES_MAX,
   SETTLEMENT_CAPABILITY_ARTIFACT_SCHEMA_VERSION,
   createPoolSettlementCapabilityArtifact,
@@ -48,7 +52,12 @@ import {
   type CreateSettlementCapabilityRequest,
   type SettlementCapabilityAdmissionPolicyResponse,
 } from './engineClient.ts'
-import { parseMarketDivisibility, type MarketDivisibility } from './marketUnits.ts'
+import {
+  NUMERIC_MARKET_DIVISIBILITY,
+  parseMarketDivisibility,
+  type MarketDivisibility,
+} from './marketUnits.ts'
+import { NUMERIC_ORDER_SEND_MARGIN_SECONDS } from './orderQuoteRefreshRetry.ts'
 import type { SettlementCapabilityScoreWorkFacts } from './participationScore.ts'
 
 const RANGE_REFUND_SAFETY_MARGIN_SECONDS = 300
@@ -155,8 +164,16 @@ export interface CtfRangeConditionalMintKeyset extends ActiveCtfRangeMintKeyset 
   readonly registeredAt: number
 }
 
+/** The facts of the mint record that a preparation uses. Each kind of condition has them. */
+export type CtfRangeRegistrationFacts = Pick<
+  VerifiedCtfConditionRegistration,
+  'conditionId' | 'normalizedMint' | 'unit' | 'canonicalParentCollectionId' | 'outcomes'
+>
+
 export interface CtfRangeReviewedMintFacts {
-  readonly registration: VerifiedCtfConditionRegistration
+  readonly registration: CtfRangeRegistrationFacts
+  /** The verified record of a numeric condition. Absent or null for each other condition. */
+  readonly numeric?: VerifiedCtfNumericCondition | null
   readonly regular: readonly ActiveCtfRangeMintKeyset[]
   readonly conditional: readonly CtfRangeConditionalMintKeyset[]
   readonly maxInputs: number
@@ -226,6 +243,11 @@ export function buildPersistedCtfRangeOrderPreparation(input: {
     registration.canonicalParentCollectionId !== null
   )
     throw new Error('range preparation registration authority is foreign')
+  const numeric = input.mintFacts.numeric ?? null
+  if ((request.divisibility === NUMERIC_MARKET_DIVISIBILITY) !== (numeric !== null))
+    throw new Error('range preparation market kind disagrees with the mint condition')
+  // For a numeric market, `market` is the registration that the engine shows.
+  if (numeric !== null) requireNumericRegistrationOfMint(input.market, numeric)
   const marketOutcomes = parseMarketOutcomes(input.market).map(({ label }) => label)
   if (
     marketOutcomes.length !== registration.outcomes.length ||
@@ -253,6 +275,12 @@ export function buildPersistedCtfRangeOrderPreparation(input: {
     nowUnixSeconds,
     input.authorizationLifetimeSeconds,
   )
+  // The mint horizon can shorten the lifetime. Such an order could never be sent.
+  if (numeric !== null && expiry - nowUnixSeconds <= NUMERIC_ORDER_SEND_MARGIN_SECONDS)
+    throw new Error('numeric range authorization is too short for the engine')
+  // The engine accepts at most 600 seconds. A longer lifetime would lock the proofs for nothing.
+  if (numeric !== null && expiry - nowUnixSeconds > 600)
+    throw new Error('numeric range authorization is too long for the engine')
   const operationId = requireText(input.randomId(), 'range preparation operation id')
   const preparation = decodePersistedCtfRangeOrderPreparationV2({
     version: 2,
@@ -598,13 +626,28 @@ export function decodeCtfRangeOrderRequest(value: unknown): CtfRangeOrderRequest
   ) {
     throw new Error('range preparation request fill amount is invalid')
   }
+  if (
+    divisibility === NUMERIC_MARKET_DIVISIBILITY &&
+    (minimumFillAmountSubunits !== amountSubunits || request.tokenSide !== 'Outcome')
+  ) {
+    throw new Error('numeric range order must fill completely on the route of its own side')
+  }
+  const side = requireClosed(request.side, ['Buy', 'Sell'], 'range preparation request side')
+  const bounds = decodeOrderQuotePaymentBounds(side, request)
+  // The mint policy comes from the price. The bound that the user confirmed must say the same.
+  if (
+    divisibility === NUMERIC_MARKET_DIVISIBILITY &&
+    (side === 'Buy' ? bounds.maxQuotePaymentSubunits : bounds.minQuotePaymentSubunits) !==
+      (amountSubunits / divisibility) * price
+  ) {
+    throw new Error('numeric range order payment bound is not its amount at the limit price')
+  }
   const timeInForce = requireExact(
     request.timeInForce,
     'FOK',
     'range preparation request time in force',
   )
   const expiresAt = decodeOrderExpiry(request.expiresAt)
-  const side = requireClosed(request.side, ['Buy', 'Sell'], 'range preparation request side')
   return {
     clientOrderId: requireText(request.clientOrderId, 'range preparation request client order id'),
     marketId,
@@ -616,7 +659,7 @@ export function decodeCtfRangeOrderRequest(value: unknown): CtfRangeOrderRequest
       'range preparation request token side',
     ),
     side,
-    ...decodeOrderQuotePaymentBounds(side, request),
+    ...bounds,
     price,
     amountSubunits,
     minimumFillAmountSubunits,

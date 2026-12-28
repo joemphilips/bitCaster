@@ -1,3 +1,11 @@
+import { NUMERIC_MARKET_DIVISIBILITY } from './marketUnits.ts'
+
+/**
+ * A numeric market accepts an order only while its authorization is valid for
+ * 60 more seconds at the receipt. 15 seconds are for the delivery and the clocks.
+ */
+export const NUMERIC_ORDER_SEND_MARGIN_SECONDS = 75
+
 /** This wait policy does not establish rejection or authorize custody release. */
 export interface OrderQuotesRefreshingProgress {
   attempt: number
@@ -5,7 +13,13 @@ export interface OrderQuotesRefreshingProgress {
 }
 
 export interface OrderQuoteRefreshRetryOptions {
+  /** The expiry of the prepared authorization, not the configured lifetime. */
   authorizationExpiresAtUnixSeconds: number
+  /**
+   * The divisibility of the market. With 1,000,000, a numeric market, no
+   * attempt starts in the last 75 seconds of the authorization.
+   */
+  divisibility?: number
   onWaiting?: (progress: OrderQuotesRefreshingProgress) => void
 }
 
@@ -72,6 +86,11 @@ export async function runOrderQuoteRefreshRetry<T>(
   if (!Number.isSafeInteger(authorizationMs) || authorizationMs <= 0)
     throw new Error('Order authorization expiry is invalid')
   const expiryMs = Math.min(authorizationMs, commentDeadlineMs)
+  // An attempt in flight can run until the expiry. No attempt starts after this time.
+  const lastStartMs =
+    options.quoteRefreshRetry.divisibility === NUMERIC_MARKET_DIVISIBILITY
+      ? Math.min(expiryMs, authorizationMs - NUMERIC_ORDER_SEND_MARGIN_SECONDS * 1_000)
+      : expiryMs
   const startedAt = performance.now()
   // Every stop below an attempt in flight follows only refusals that commit nothing.
   let lastRefusal: string | null = null
@@ -81,8 +100,8 @@ export async function runOrderQuoteRefreshRetry<T>(
   // Leave room for the delay before the wait, authorization and comment limits.
   const stop = (reservedMs: number) => {
     if (options.signal?.aborted) throw stopped('cancelled')
-    if (remaining() <= reservedMs)
-      throw stopped(expiryMs - Date.now() <= reservedMs ? 'expired' : 'budget')
+    if (lastStartMs - Date.now() <= reservedMs) throw stopped('expired')
+    if (remaining() <= reservedMs) throw stopped('budget')
   }
   for (let attempt = 1; attempt <= 30; attempt++) {
     stop(0)

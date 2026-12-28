@@ -1,6 +1,7 @@
 import { schnorr } from '@noble/curves/secp256k1.js'
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils.js'
 import { taggedHash, verifyDlcAnnouncement } from './dlcTlv.ts'
+import { NUMERIC_MARKET_DIVISIBILITY } from './marketUnits.ts'
 import { canonicalizeTokenImportMintUrl } from './tokenImportValidation.ts'
 
 const utf8 = new TextEncoder()
@@ -132,6 +133,37 @@ export function verifyCtfNumericCondition(input: {
     loBound: range.loBound,
     hiBound: range.hiBound,
   })
+}
+
+/**
+ * Refuse a registration of the engine that differs from the record that the
+ * wallet verified at the mint. Call it for each new order, also when the mint
+ * record comes from a cache: the mint record cannot change, the answer of the
+ * engine can.
+ */
+export function requireNumericRegistrationOfMint(
+  registration: unknown,
+  condition: VerifiedCtfNumericCondition,
+): void {
+  const market = isRecord(registration) ? registration : {}
+  const facts = isRecord(market.numeric) ? market.numeric : {}
+  if (
+    market.conditionId !== condition.conditionId ||
+    market.divisibility !== NUMERIC_MARKET_DIVISIBILITY ||
+    facts.lower !== condition.loBound ||
+    facts.upper !== condition.hiBound ||
+    facts.precision !== condition.precision ||
+    facts.oraclePubkey !== condition.oraclePublicKey ||
+    facts.oracleEventId !== condition.eventId ||
+    facts.unit !== condition.valueUnit ||
+    typeof facts.endsAt !== 'string' ||
+    Date.parse(facts.endsAt) !== condition.eventMaturityEpoch * 1_000
+  )
+    throw new Error('engine numeric market disagrees with the mint condition')
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 /**

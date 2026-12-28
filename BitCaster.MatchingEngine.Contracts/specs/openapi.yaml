@@ -6580,7 +6580,8 @@ components:
         The registered facts of a numeric market. A pair of one HI and one LO
         share pays 1000 sat. At the end value `v`, HI pays the part
         `(v - lower) / (upper - lower)` of it, from 0 to 1, and LO pays the
-        rest.
+        rest. The mint rounds the payout of each redemption down to a whole
+        msat.
       required:
         - feed
         - slot

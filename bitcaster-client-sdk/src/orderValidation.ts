@@ -1,4 +1,5 @@
 import {
+  NUMERIC_MARKET_DIVISIBILITY,
   parseMarketDivisibility,
   validatePriceNumerator,
   validateWholeShareFaceAmount,
@@ -18,6 +19,8 @@ export interface OrderIntentForValidation {
   baseAsset?: unknown
   divisibility?: unknown
   timeInForce?: unknown
+  comment?: unknown
+  nostrNote?: unknown
 }
 
 export type OrderIntentValidation = { valid: true } | { valid: false; message: string }
@@ -55,6 +58,21 @@ export function validateOrderIntent(request: unknown): OrderIntentValidation {
     return {
       valid: false,
       message: `Order rejected: amountSubunits must be a positive integer in ${shareFace} sub-unit increments.`,
+    }
+  }
+  if (divisibility === NUMERIC_MARKET_DIVISIBILITY) {
+    // The engine refuses these after the proofs are locked, so refuse them here.
+    if (intent.tokenSide !== 'Outcome') {
+      return {
+        valid: false,
+        message: 'Order rejected: a numeric market has a route for each side and no Complement.',
+      }
+    }
+    if (intent.comment != null || intent.nostrNote != null) {
+      return {
+        valid: false,
+        message: 'Order rejected: an order of a numeric market takes no comment and no note.',
+      }
     }
   }
 

@@ -56,7 +56,6 @@ import {
   classifyHeldPosition,
   type HeldPositionMarketFacts,
 } from '@bitcaster-market/client-sdk/heldPositionStatus'
-import { NUMERIC_OUTCOMES } from '@bitcaster-market/client-sdk/ctfNumericCondition'
 import { boundedMintAnswer } from './mintErrorText.ts'
 import {
   BitcasterEngineClient,
@@ -1841,22 +1840,13 @@ async function walletPositions(
         const page = await client.queryMarkets({ ids, state: 'All', pageSize: ids.length }, signal)
         for (const entry of page.markets) {
           const market = entry as HeldPositionMarketFacts & { conditionId: string }
-          const { outcomes } = entry as { outcomes?: unknown }
+          // A numeric market has no `finalOutcome`: its result is a number.
           if (
             ids.includes(market.conditionId) &&
             (market.state === 'closed' || market.state === 'open') &&
             (market.finalOutcome == null || typeof market.finalOutcome === 'string')
           )
-            // The catalogue does not name a numeric market. Its outcomes are exactly HI and LO,
-            // and its result is a number, so the outcome text of the catalogue decides nothing.
-            markets.set(
-              market.conditionId,
-              Array.isArray(outcomes) &&
-                outcomes.length === 2 &&
-                NUMERIC_OUTCOMES.every((side) => outcomes.includes(side))
-                ? { state: market.state, finalOutcome: null }
-                : market,
-            )
+            markets.set(market.conditionId, market)
         }
       } catch {
         // Keep local balances and any other pages that answered.

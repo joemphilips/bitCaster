@@ -1544,12 +1544,12 @@ export interface components {
       price: components['schemas']['Probability']
       /**
        * Format: int64
-       * @description Required nonnegative aggregate quote-payment maximum in msat for Buy FOK. Use the accepted preview payment. Absent or null for Sell. This bound does not include mint fees or replace the per-fill price.
+       * @description Required nonnegative aggregate quote-payment maximum in msat for Buy FOK. Use the accepted preview payment. In a numeric market, use the number of shares times `price`, because the order gets another price reading than the preview. Absent or null for Sell. This bound does not include mint fees or replace the per-fill price.
        */
       maxQuotePaymentSubunits?: number | null
       /**
        * Format: int64
-       * @description Required nonnegative aggregate quote-payment minimum in msat for Sell FOK. Use the accepted preview payment. Absent or null for Buy. This bound does not include mint fees or replace the per-fill price.
+       * @description Required nonnegative aggregate quote-payment minimum in msat for Sell FOK. Use the accepted preview payment. In a numeric market, use the number of shares times `price`, because the order gets another price reading than the preview. Absent or null for Buy. This bound does not include mint fees or replace the per-fill price.
        */
       minQuotePaymentSubunits?: number | null
       /** @description Conditional-token face amount in the market collateral sub-unit. */
@@ -1639,7 +1639,7 @@ export interface components {
      * @description Product collateral subunits in msat (1/1000 sat). Wire amount = collateral subunits. Request fields enforce minimum 1 at validation; response fields (remainingAmountSubunits, filledAmountSubunits) may be 0 for filled/cancelled orders.
      */
     CollateralSubunits: number
-    /** @description Market price numerator `k`. Valid range is `1 <= k <= D - 1`, where `D` is the market's immutable `divisibility`. Immutable price denominator D is per-market. Current yes/no and categorical markets use D=1000 (0.1% precision). Numeric markets use D=1000000 (0.0001% precision). Numeric trading is currently disabled. */
+    /** @description Market price numerator `k`. Valid range is `1 <= k <= D - 1`, where `D` is the market's immutable `divisibility`. Immutable price denominator D is per-market. Current yes/no and categorical markets use D=1000 (0.1% precision). Numeric markets use D=1000000 (0.0001% precision). */
     Probability: number
     /**
      * @description Product quote asset. The current product accepts only exact `sat`; product collateral is held in `msat`.
@@ -1799,6 +1799,76 @@ export interface components {
       /** @description A conservative hint that additional condition funding capacity may help. True only for `insufficient_liquidity` when fresh capacity might make the request executable; it never guarantees execution. */
       subsidyMayHelp: boolean
     }
+    /** @description The read-only preview of one order of a numeric market. The request is PreviewFokOrderRequest with `tokenSide` `Outcome`, a route of HI or LO and a whole number of shares of 1000000 subunits. The price is the price of one share of the requested token for the requested size, at one price reading of the oracle and one state of the market. An order can get another reading, so its price can differ. The preview reads the risk limits of the market only. A fill also needs funds of the market at the mint, so an order can still get numeric-position-limit or numeric-order-too-small. */
+    PreviewNumericOrderResponse: {
+      /** @description True only when `numeric.refusal` is null and the price is inside the request limit `price`: at most the limit for a Buy, at least the limit for a Sell. */
+      fullFillAvailable: boolean
+      /** @description `fillable` and `price_limit` have a price and no refusal. `insufficient_liquidity` goes with numeric-position-limit and numeric-flow-limit, `market_unavailable` with numeric-near-bound and numeric-market-ended, `temporarily_unavailable` with order-price-unavailable. `request_too_large` is not used. */
+      reason: components['schemas']['FokPreviewReason']
+      /** @description Opaque text that names the reading and the price parameters. Null when there is no usable reading. Display metadata only. */
+      previewRevision: string | null
+      /**
+       * Format: int64
+       * @description The number of shares times `worstPrice`. Null when there is no price. This excludes client-composed fees.
+       */
+      quotePaymentSubunits: number | null
+      /**
+       * Format: int32
+       * @description Equal to `worstPrice`.
+       */
+      averagePrice: number | null
+      /**
+       * Format: int32
+       * @description The price of one share of the requested token, in subunits. Null when `numeric.refusal` is not null.
+       */
+      worstPrice: number | null
+      /**
+       * Format: int32
+       * @description Always null for a numeric market.
+       */
+      currentLatestTradePrice: number | null
+      /**
+       * Format: int32
+       * @description Equal to `worstPrice`.
+       */
+      projectedFinalPrice: number | null
+      /**
+       * Format: int32
+       * @description The price denominator of each numeric market, 1000000.
+       */
+      priceDenominator: number
+      /** @description Always false for a numeric market. */
+      subsidyMayHelp: boolean
+      numeric: components['schemas']['NumericOrderPreviewFacts']
+    }
+    NumericOrderPreviewFacts: {
+      /**
+       * Format: int64
+       * @description The number of the price reading that gave the price. Null when there is no usable reading.
+       */
+      readingNumber: number | null
+      /**
+       * Format: int64
+       * @description The time of that reading in Unix milliseconds. Null exactly when `readingNumber` is null.
+       */
+      readingTime: number | null
+      /**
+       * Format: int64
+       * @description The largest face amount of this token and side that the risk limits of the market permit at this reading and state, a whole number of shares. 0 when no size is permitted. Near a bound of the market, this answer can be too small. Null when the server did not calculate it. With a price it is not null and not below the requested amount.
+       */
+      maxFaceAmountSubunits: number | null
+      /**
+       * @description Null, or the code that an order of this size would get now from the risk limits. numeric-position-limit means that the market cannot take the amount now. numeric-flow-limit means that the market took too much in this direction in the last seconds. numeric-near-bound means that the price is too near a bound. numeric-market-ended means that the market takes no more orders. order-price-unavailable means that the market has no price for the order now.
+       * @enum {string|null}
+       */
+      refusal:
+        | 'numeric-position-limit'
+        | 'numeric-flow-limit'
+        | 'numeric-near-bound'
+        | 'numeric-market-ended'
+        | 'order-price-unavailable'
+        | null
+    }
     /**
      * @description Order lifecycle for public FOK orders and internal GTC quotes. A public FOK order that reserves its complete amount is `matched`, and the submission response reports `matched`. Its order status becomes `filled` after its settlement group is `Confirmed`, or `failed` when the group ends in another terminal status. A public FOK order that cannot reserve its complete amount is `cancelled`. The engine also reports `failed` when it cannot process an accepted order. An internal GTC quote can rest or partially fill.
      * @enum {string}
@@ -1936,7 +2006,7 @@ export interface components {
       takerOrderId: string
       /**
        * Format: uuid
-       * @description The resting order that was matched against.
+       * @description The resting order that was matched against. In a numeric market an order has no resting partner, and this is the order itself.
        */
       makerOrderId: string
       /** @description Conditional-token face amount matched for settlement in market collateral subunits (msat). */
@@ -2319,7 +2389,7 @@ export interface components {
       /** @description The outcomes for the market (2 through 8). Outcome names must be unique when letter case is ignored: "Red" and "red" are the same outcome. A duplicate returns 400. */
       outcomes: components['schemas']['CreateMarketOutcome'][]
       /**
-       * @description Market outcome type. A `numeric` market pays by the place of a number between two bounds. Its outcomes are exactly `HI` and `LO`, in this order and without a color, and the mint condition gives the bounds. Only the operator of the exchange can register a numeric market. Numeric trading is currently disabled.
+       * @description Market outcome type. A `numeric` market pays by the place of a number between two bounds. Its outcomes are exactly `HI` and `LO`, in this order and without a color, and the mint condition gives the bounds. Only the operator of the exchange can register a numeric market.
        * @enum {string}
        */
       outcomeType?: 'yesno' | 'categorical' | 'numeric'
@@ -2463,7 +2533,7 @@ export interface components {
       /** @description The facts of a numeric market. Null for each other market. */
       numeric?: components['schemas']['NumericMarketFacts'] | null
     }
-    /** @description The registered facts of a numeric market. A pair of one HI and one LO share pays 1000 sat. At the end value `v`, HI pays the part `(v - lower) / (upper - lower)` of it, from 0 to 1, and LO pays the rest. */
+    /** @description The registered facts of a numeric market. A pair of one HI and one LO share pays 1000 sat. At the end value `v`, HI pays the part `(v - lower) / (upper - lower)` of it, from 0 to 1, and LO pays the rest. The mint rounds the payout of each redemption down to a whole msat. */
     NumericMarketFacts: {
       /** @description The price feed of the oracle, for example `usd1`. */
       feed: string
@@ -2504,7 +2574,7 @@ export interface components {
       eventOrder: string
       /** Format: date-time */
       timestamp: string
-      /** @description Market price numerator `k`. Valid range is `1 <= k <= D - 1`, where `D` is the market's immutable `divisibility`. Current yes/no and categorical markets use D=1000 (0.1% price precision). Numeric trading is currently disabled. */
+      /** @description Market price numerator `k`. Valid range is `1 <= k <= D - 1`, where `D` is the market's immutable `divisibility`. Current yes/no and categorical markets use D=1000 (0.1% price precision). Numeric markets use D=1000000. */
       price: number
       /**
        * Format: int64
@@ -4471,6 +4541,15 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
+      /** @description order-cancellation-conflict. The condition has a numeric market. An order there fills at once or not at all, so the server cancels no order of the batch. */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['ProblemDetails']
+        }
+      }
       /** @description order-batch-limited. The application item-weighted rate limit was reached. Framework rate limiting can return a different body. */
       429: {
         headers: {
@@ -4555,7 +4634,7 @@ export interface operations {
           'application/json': components['schemas']['SubmitOrderResponse']
         }
       }
-      /** @description Application validation failed with order-invalid-request, order-invalid-comment, or order-invalid-note. A body with both settlementCapability and settlementCapabilityAdmission, or with neither, gets order-invalid-request. A body with only one of nostrNote and nostrNoteDeletion, or with nostrNote and a comment, gets order-invalid-request. order-invalid-note means that nostrNote or nostrNoteDeletion fails a check of NostrTradeNote or NostrNoteDeletion; nothing is written and nothing is charged. settlement-capability-policy-rejected means the capability does not meet the admission policy, including an authorization that expires less than 15 seconds after the request, an authorization that does not permit every full fill within the price limit and the limit of the total quote payment, and inputs with a witness, with a secret above 1024 bytes, or with different refund keys; settlement-capability-invalid-artifact means the artifact is invalid or unsupported; settlement-capability-invalid-request means an invalid capability request field. Framework input validation can return a different body shape. */
+      /** @description Application validation failed with order-invalid-request, order-invalid-comment, or order-invalid-note. A body with both settlementCapability and settlementCapabilityAdmission, or with neither, gets order-invalid-request. A body with only one of nostrNote and nostrNoteDeletion, or with nostrNote and a comment, gets order-invalid-request. order-invalid-note means that nostrNote or nostrNoteDeletion fails a check of NostrTradeNote or NostrNoteDeletion; nothing is written and nothing is charged. A numeric market takes only an order for HI or LO that fills completely, with a pool authorization and without a comment or a note. Another order there gets order-invalid-request. The authorization of an order there must expire 60 to 600 seconds after the server receives the request; another one gets order-invalid-request. An amount that is not a whole number of shares gets settlement-capability-policy-rejected. settlement-capability-policy-rejected means the capability does not meet the admission policy, including an authorization that expires less than 15 seconds after the request, an authorization that does not permit every full fill within the price limit and the limit of the total quote payment, and inputs with a witness, with a secret above 1024 bytes, or with different refund keys; settlement-capability-invalid-artifact means the artifact is invalid or unsupported; settlement-capability-invalid-request means an invalid capability request field. Framework input validation can return a different body shape. */
       400: {
         headers: {
           [name: string]: unknown
@@ -4580,7 +4659,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
-      /** @description The application closed-market gate returns market-closed. Framework authorization failures can return a different body. */
+      /** @description The application closed-market gate returns market-closed. numeric-market-ended means that the numeric market reached a bound or its end, or that its end is at most 60 seconds away; nothing is written. Framework authorization failures can return a different body. */
       403: {
         headers: {
           [name: string]: unknown
@@ -4598,7 +4677,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
-      /** @description order-capability-route-mismatch means the route differs from the bound intent. order-capability-not-current means no current capability or matching accepted replay exists, for example because the capability expired unbound or the removed stage route bound it. An exact accepted replay returns its prior result. order-book-conflict permits an unchanged request retry. order-processing-conflict and order-market-closed are distinct, definitive submission failures. settlement-capability-conflict means that the stageIdempotencyKey, the clientOrderId or a proof is already used by another operation or route; nothing is written. settlement-capability-market-unavailable means the market does not accept the capability now. A submission failure alone does not authorize a refund. */
+      /** @description order-capability-route-mismatch means the route differs from the bound intent. order-capability-not-current means no current capability or matching accepted replay exists, for example because the capability expired unbound or the removed stage route bound it. An exact accepted replay returns its prior result. order-book-conflict permits an unchanged request retry. order-processing-conflict and order-market-closed are distinct, definitive submission failures. settlement-capability-conflict means that the stageIdempotencyKey, the clientOrderId or a proof is already used by another operation or route; nothing is written. settlement-capability-market-unavailable means the market does not accept the capability now. A numeric market can refuse an order before it stores anything. numeric-near-bound means that the price is too near a bound of the market. numeric-position-limit means that the market cannot take the amount now; a smaller order can succeed. numeric-flow-limit means that the market took too much in this direction in the last three seconds; a smaller order can succeed, and the same request may be sent again. numeric-order-too-small means that the mint fees are above the margin of the market on this order; a larger order can succeed. A submission failure alone does not authorize a refund. */
       409: {
         headers: {
           [name: string]: unknown
@@ -4634,7 +4713,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
-      /** @description order-quotes-refreshing with type /errors/order-quotes-refreshing and status 503 means this attempt was refused before acceptance. Clients may automatically retry only this exact problem with the identical serialized request, capability and signed comment. Authentication headers may be refreshed. Bound waiting to 60 seconds from first submission, at most 30 attempts and the original authorization expiry. Use a 1-second first delay and 2-second later delays. Each attempt is at most 30 seconds and ends no later than the wait and expiry limits; preserve shorter caller limits. Start an attempt only while time remains before both limits. Waiting can be stopped. Stopping or this refusal does not authorize custody release or prove that another copy cannot be accepted. order-admission-unavailable, order-processing-unavailable, settlement-capability-admission-unavailable (mint authority or durable capability authority unavailable), generic 503, timeout and malformed problems do not permit this automatic retry. Retain the original operation for reconciliation and recovery. */
+      /** @description order-quotes-refreshing with type /errors/order-quotes-refreshing and status 503 means this attempt was refused before acceptance. Clients may automatically retry only this exact problem with the identical serialized request, capability and signed comment. Authentication headers may be refreshed. Bound waiting to 60 seconds from first submission, at most 30 attempts and the original authorization expiry. Use a 1-second first delay and 2-second later delays. Each attempt is at most 30 seconds and ends no later than the wait and expiry limits; preserve shorter caller limits. Start an attempt only while time remains before both limits. Waiting can be stopped. Stopping or this refusal does not authorize custody release or prove that another copy cannot be accepted. order-price-unavailable means that a numeric market cannot price the order now, for example because it has no current price or because it has too many orders; nothing is written, and the same request may be sent again. order-admission-unavailable, order-processing-unavailable, settlement-capability-admission-unavailable (mint authority or durable capability authority unavailable), generic 503, timeout and malformed problems do not permit this automatic retry. Retain the original operation for reconciliation and recovery. */
       503: {
         headers: {
           [name: string]: unknown
@@ -4659,13 +4738,15 @@ export interface operations {
       }
     }
     responses: {
-      /** @description Read-only FOK preview result. */
+      /** @description Read-only FOK preview result. A numeric market answers with PreviewNumericOrderResponse. Each other market answers with PreviewFokOrderResponse. */
       200: {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['PreviewFokOrderResponse']
+          'application/json':
+            | components['schemas']['PreviewFokOrderResponse']
+            | components['schemas']['PreviewNumericOrderResponse']
         }
       }
       /** @description Invalid market route, price, face amount, or request shape. */
@@ -4891,7 +4972,7 @@ export interface operations {
           'application/problem+json': components['schemas']['ProblemDetails']
         }
       }
-      /** @description order-cancellation-conflict. Order state changed before cancellation could be committed. Retry the original request. */
+      /** @description order-cancellation-conflict. Order state changed before cancellation could be committed. Retry the original request. An order of a numeric market fills at once or not at all, and it always gets this answer. */
       409: {
         headers: {
           [name: string]: unknown
