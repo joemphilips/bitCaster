@@ -937,7 +937,7 @@ If the key changes, subscribe again. Register the new subscription with the old 
 | `GET /api/v1/account/push-registrations` | Returns active `registrations` with those three response fields, oldest first. |
 | `DELETE /api/v1/account/push-registrations/{registrationId}` | Ends only the matching active registration. An inactive ID changes nothing. |
 | `DELETE /api/v1/account/push-registrations` | Ends all registrations of this account older than the signed `created_at`. |
-| `GET /api/v1/account/notices` | Returns up to 100 `notices` from the last 30 days, newest first, without paging. |
+| `GET /api/v1/account/notices` | Returns up to 100 `notices` from the last 30 days, newest first, without paging. Set `numeric` to `exclude` (default), `include` or `only`. Notices of numeric markets have the kind `ended` or `successor` and carry `feed` and `slot`. `ended` also carries `reason`: `knock-out`, `end-date`, `outage` or null. |
 
 Use the canonical HTTPS URL of a supported push service on port 443 without user information.
 Encode the uncompressed P-256 key (`p256dh`) and the 16-byte secret (`auth`) in unpadded base64url.

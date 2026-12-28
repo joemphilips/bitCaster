@@ -939,7 +939,7 @@ VAPID 公開鍵の取得には署名が不要です。
 | `GET /api/v1/account/push-registrations` | 有効な登録の一覧 `registrations` を古い順に返します。各項目には上記 3 つのレスポンスフィールドが含まれます。 |
 | `DELETE /api/v1/account/push-registrations/{registrationId}` | ID が一致する有効な登録だけを終了します。無効な登録の ID では何も変更しません。 |
 | `DELETE /api/v1/account/push-registrations` | 署名した `created_at` より古い、このアカウントのすべての登録を終了します。 |
-| `GET /api/v1/account/notices` | 過去 30 日間の `notices` を新しい順に最大 100 件返します。ページ分割はありません。 |
+| `GET /api/v1/account/notices` | 過去 30 日間の `notices` を新しい順に最大 100 件返します。ページ分割はありません。`numeric` には `exclude`（既定）、`include`、`only` を指定できます。数値マーケットの通知の種類は `ended` か `successor` で、`feed` と `slot` を含みます。`ended` には `reason`（`knock-out`、`end-date`、`outage`、または null）も含まれます。 |
 
 対応するプッシュサービスの正規の HTTPS URL を使います。ポートは 443 です。ユーザー情報は含めません。
 非圧縮の P-256 公開鍵（`p256dh`）と 16 バイトの秘密値（`auth`）はパディングなしの base64url で符号化します。
