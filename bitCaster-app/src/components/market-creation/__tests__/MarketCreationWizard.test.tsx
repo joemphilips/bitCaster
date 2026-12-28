@@ -8,7 +8,7 @@ import { MarketCreationWizard } from "../MarketCreationWizard";
 import i18n from "@/i18n";
 import { useSettingsStore } from "@/stores/settings";
 import { useLoginDialogStore } from "@/stores/loginDialog";
-import { useWalletStore } from "@/stores/wallet";
+import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import type { MarketCreationWizardProps, WizardDraft } from "@/types/market-creation";
 
 const executeBrowserMarketFundingDelivery = vi.hoisted(() => vi.fn());
@@ -233,6 +233,53 @@ describe("MarketCreationWizard outcome-step rendering", () => {
       i18n.t("marketCreation.creationResumeUnavailable"),
     );
     expect(screen.queryByTestId("resume-market-creation")).not.toBeInTheDocument();
+  });
+
+  it("asks for the mint of the markets before any step, and one press selects it", async () => {
+    useWalletStore.setState({
+      activeMintUrl: "https://old-mint.example",
+      mints: [{ url: "https://old-mint.example" }, { url: DEFAULT_MINT_URL }],
+    });
+    const props = makeProps("yesno");
+    const saved = {
+      title: "Saved market",
+      mintConfirmed: true,
+      owner: { kind: "other" } as const,
+      discardable: false,
+    };
+    const { rerender } = render(<MarketCreationWizard {...props} />);
+    expect(screen.getByTestId("mint-switch")).toHaveTextContent(new URL(DEFAULT_MINT_URL).host);
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    // The selected mint is also the reason that this saved creation cannot continue.
+    rerender(<MarketCreationWizard {...props} retainedCreation={saved} />);
+    expect(screen.queryByTestId("market-creation-resume")).not.toBeInTheDocument();
+    rerender(<MarketCreationWizard {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("wallet.switchMint") }));
+    await waitFor(() => expect(screen.queryByTestId("mint-switch")).not.toBeInTheDocument());
+    expect(useWalletStore.getState().activeMintUrl).toBe(DEFAULT_MINT_URL);
+    expect(screen.getByRole("textbox")).toBeInTheDocument();
+  });
+
+  it("says that a market of another mint cannot be listed and offers only the discard", () => {
+    const onDiscardCreation = vi.fn();
+    render(
+      <MarketCreationWizard
+        {...makeProps("yesno")}
+        retainedCreation={{
+          title: "Market at the old mint",
+          mintConfirmed: true,
+          owner: { kind: "other-mint", mintUrl: "https://old-mint.example" },
+          discardable: true,
+        }}
+        submitError="The market could not be listed."
+        onDiscardCreation={onDiscardCreation}
+      />,
+    );
+    expect(screen.getByTestId("market-creation-owner")).toHaveTextContent("old-mint.example");
+    expect(screen.queryByTestId("resume-market-creation")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("marketCreation.discardCreation") }));
+    expect(onDiscardCreation).toHaveBeenCalledTimes(1);
   });
 
   it("offers resume and discard for an unpaid saved creation of the current ID", () => {

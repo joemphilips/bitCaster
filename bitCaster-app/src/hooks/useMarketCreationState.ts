@@ -6,6 +6,7 @@ import {
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import type {
   CreationStep,
   WizardDraft,
@@ -23,6 +24,7 @@ import { requestBrowserOracleBackup } from "@/lib/browserOracleBackupDelivery";
 import {
   MAX_MARKET_CREATION_OUTCOMES,
   MAX_MARKET_CREATION_MATURITY_EPOCH,
+  CreateMarketError,
   MarketCreationThumbnailMismatchError,
   assertMarketCreationMetadataSize,
   type MarketCreationRecord,
@@ -46,10 +48,10 @@ import {
   type BrowserMarketCreationPointer,
   type BrowserSavedCreationOwner,
 } from "@/lib/browserMarketCreation";
-import { detectMintCapabilities } from "@/lib/mints";
+import { detectMintCapabilities, mintHost } from "@/lib/mints";
 import { assertNever } from "@/lib/enumDiscipline";
 import { BrowserOracleMutationError } from "@/lib/kormir";
-import { useWalletStore } from "@/stores/wallet";
+import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { refreshMintInfoWithoutActivating } from "@/lib/walletOps";
 import {
   MAX_CONDITION_REGISTRATION_FEE_SUBUNITS,
@@ -224,11 +226,7 @@ function oracleKeyConflictMessage(error: unknown) {
   }
 }
 
-function rememberCreationFailure(
-  record: MarketCreationRecord | null,
-  code: NonNullable<BrowserMarketCreationPointer["failure"]>["code"],
-) {
-  let dismissed = false;
+function rememberCreationFailure(record: MarketCreationRecord | null, failure: CreationFailure) {
   useMarketDraftStore.getState().setDraft((previous) => {
     if (previous.creation === undefined) return previous;
     const progress =
@@ -239,31 +237,41 @@ function rememberCreationFailure(
           : record.mintConfirmed
             ? ("mint-confirmed" as const)
             : ("prepared" as const);
-    const old = previous.creation.failure;
-    dismissed = old?.code === code && old.progress === progress && old.dismissed;
     return {
       ...previous,
-      creation: {
-        ...previous.creation,
-        failure: { code, progress, dismissed },
-      },
+      creation: { ...previous.creation, failure: { ...failure, progress, dismissed: false } },
     };
   });
-  return dismissed;
 }
 
-function creationFailureMessage(
-  code: NonNullable<BrowserMarketCreationPointer["failure"]>["code"],
-) {
+type CreationFailure = Pick<
+  NonNullable<BrowserMarketCreationPointer["failure"]>,
+  "code" | "reason"
+>;
+
+/** Only a `refused` creation can never succeed with a new attempt. */
+function creationFailure(error: unknown): CreationFailure {
+  if (error instanceof MarketCreationThumbnailMismatchError)
+    return { code: "thumbnail-presence-mismatch" };
+  if (error instanceof MarketAnnouncementRelayError)
+    return { code: "announcement-relay-unavailable" };
+  if (error instanceof CreateMarketError && (error.status === 400 || error.status === 422))
+    return { code: "refused", reason: error.detail ?? error.message };
+  return { code: "incomplete" };
+}
+
+function creationFailureMessage(t: TFunction, { code, reason }: CreationFailure) {
   switch (code) {
     case "incomplete":
-      return "marketCreation.creationIncompleteError";
+      return t("marketCreation.creationIncompleteError");
+    case "refused":
+      return t("marketCreation.creationRefused", { reason });
     case "payment-pending":
-      return "marketCreation.creationPaymentPending";
+      return t("marketCreation.creationPaymentPending");
     case "thumbnail-presence-mismatch":
-      return "marketCreation.creationImageMismatch";
+      return t("marketCreation.creationImageMismatch");
     case "announcement-relay-unavailable":
-      return "marketCreation.creationAnnouncementRelayUnavailable";
+      return t("marketCreation.creationAnnouncementRelayUnavailable");
   }
 }
 
@@ -290,6 +298,8 @@ function retainedCreationOwner(
       return { kind: "current" };
     case "creator":
       return { kind: "creator", creatorId: pointer.binding.creatorId };
+    case "other-mint":
+      return { kind: "other-mint", mintUrl: pointer.binding.mintUrl };
     case "other":
       return { kind: "other" };
     default:
@@ -323,6 +333,7 @@ export function useMarketCreationState() {
   const navigate = useNavigate();
   const nostrSignerMode = useSettingsStore((s) => s.nostrSignerMode);
   const relays = useSettingsStore((s) => s.relays);
+  const activeMintUrl = useWalletStore((s) => s.activeMintUrl);
 
   // The draft store lives in localStorage so closing the wizard mid-flow
   // does not lose work. `setDraft` and `clearDraft` are stable zustand
@@ -384,7 +395,7 @@ export function useMarketCreationState() {
     const pointer = draft.creation;
     const failure = pointer.failure;
     if (failure !== undefined)
-      setSubmitError(failure.dismissed ? null : t(creationFailureMessage(failure.code)));
+      setSubmitError(failure.dismissed ? null : creationFailureMessage(t, failure));
     let cancelled = false;
     let started = false;
     const isCurrent = () => !cancelled && useMarketDraftStore.getState().draft.creation === pointer;
@@ -414,8 +425,9 @@ export function useMarketCreationState() {
           setRetainedRecord(
             (previous) => record ?? (previous?.creationId === pointer.creationId ? previous : null),
           );
-        // The discard action of an unpaid creation does not delay the resume screen.
-        void inspect().catch(() => {});
+        const inspection = inspect().catch(() => {});
+        // The discard action does not delay the resume screen, but a creation of another mint has no resume.
+        if (pointer.binding.mintUrl !== DEFAULT_MINT_URL) await inspection;
       } catch {
         if (isCurrent() && !failure?.dismissed)
           setSubmitError(t("marketCreation.creationResumeUnavailable"));
@@ -433,7 +445,7 @@ export function useMarketCreationState() {
       cancelled = true;
       unsubscribe?.();
     };
-  }, [draft.creation, t]);
+  }, [draft.creation, activeMintUrl, t]);
   const [registrationFeePrompt, setRegistrationFeePrompt] = useState<RegistrationFeePrompt | null>(
     null,
   );
@@ -786,6 +798,9 @@ export function useMarketCreationState() {
         if (record !== null && !options.resume)
           throw new Error(t("marketCreation.creationResumeRequired"));
         if (record === null) {
+          // The page asks for the switch first. Another tab can select a mint after that.
+          if (session.binding.mintUrl !== DEFAULT_MINT_URL)
+            throw new Error(t("wallet.otherMintSelected", { mint: mintHost(DEFAULT_MINT_URL) }));
           const market = wizardMarketInput(draft);
           const text = inspectNewMarketCreationText(market);
           const textError =
@@ -884,8 +899,8 @@ export function useMarketCreationState() {
         );
         switch (result.status) {
           case "payment-pending":
-            if (!rememberCreationFailure(record, "payment-pending"))
-              setSubmitError(t("marketCreation.creationPaymentPending"));
+            rememberCreationFailure(record, { code: "payment-pending" });
+            setSubmitError(t("marketCreation.creationPaymentPending"));
             return;
           case "created":
             break;
@@ -941,12 +956,7 @@ export function useMarketCreationState() {
             : oracleKeyError === null
               ? null
               : t(oracleKeyError);
-        const failureCode =
-          error instanceof MarketCreationThumbnailMismatchError
-            ? "thumbnail-presence-mismatch"
-            : error instanceof MarketAnnouncementRelayError
-              ? "announcement-relay-unavailable"
-              : "incomplete";
+        const failure = creationFailure(error);
         const pointer = useMarketDraftStore.getState().draft.creation;
         if (pointer !== undefined) {
           let retained: MarketCreationRecord | null = null;
@@ -963,23 +973,21 @@ export function useMarketCreationState() {
           // create without a saved creation of this ID in the way.
           const released = absent && oracleKeyError !== null;
           if (released) releaseCreationPointer(pointer.creationId);
-          let dismissed = false;
           if (!released && (retained !== null || pointer.failure !== undefined)) {
             try {
-              dismissed = rememberCreationFailure(retained, failureCode);
+              rememberCreationFailure(retained, failure);
             } catch {
               /* The retained creation still owns progress. */
             }
           }
-          if (!dismissed)
-            setSubmitError(
-              capacityError ??
-                (retained === null &&
-                error instanceof Error &&
-                /^(Market metadata|Market creation exceeds|Market thumbnail)/.test(error.message)
-                  ? error.message
-                  : t(creationFailureMessage(failureCode))),
-            );
+          setSubmitError(
+            capacityError ??
+              (retained === null &&
+              error instanceof Error &&
+              /^(Market metadata|Market creation exceeds|Market thumbnail)/.test(error.message)
+                ? error.message
+                : creationFailureMessage(t, failure)),
+          );
         } else
           setSubmitError(
             capacityError ??

@@ -113,7 +113,12 @@ that ID to resume it. This browser keeps the oracle data of that ID, so
 another ID cannot create a market here. With the original ID, you can discard
 the saved creation if no registration fee payment has started. Your draft
 stays, and you can create the market again. A creation with a fee payment
-cannot be discarded.
+cannot be discarded, unless bitCaster can never list it. These are the two cases:
+
+- The market was made for another mint. All markets use one mint. If your wallet
+  is set to another mint, the browser asks you to switch before you create a
+  market. The other mint does not return its fee.
+- The engine refused the market. The browser shows the reason.
 
 The client retains the original announcement, market details, thumbnail,
 and registration payment reference. Reloading does not require you to select

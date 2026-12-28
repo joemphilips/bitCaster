@@ -457,6 +457,10 @@ vi.mock("@/stores/wallet", () => {
     selector(mocks.walletState);
   useWalletStore.getState = () => mocks.walletState;
   return {
+    // Each test selects the mint of the markets.
+    get DEFAULT_MINT_URL() {
+      return mocks.walletState.activeMintUrl;
+    },
     getExactUnitBalance: mocks.getExactUnitBalance,
     useBalance: () => 1_000_000,
     useActiveMintInputFeePpk: () => 0,

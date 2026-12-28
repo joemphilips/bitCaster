@@ -76,6 +76,7 @@ export interface WizardDraft {
 export type RetainedCreationOwner =
   | { readonly kind: "current" }
   | { readonly kind: "creator"; readonly creatorId: string }
+  | { readonly kind: "other-mint"; readonly mintUrl: string }
   | { readonly kind: "other" };
 
 export interface MarketCreationWizardProps {
@@ -83,7 +84,7 @@ export interface MarketCreationWizardProps {
     title: string;
     mintConfirmed: boolean;
     owner: RetainedCreationOwner;
-    /** No fee payment can exist, so the saved creation can be discarded. */
+    /** No fee payment is open, or bitCaster never lists it. So the user can discard it. */
     discardable: boolean;
   } | null;
   isLoadingCreation?: boolean;
