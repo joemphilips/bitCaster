@@ -20,9 +20,10 @@ import {
   toDurableCustodyProofOperationInput,
   type DurableFunderShareOperation,
 } from '@bitcaster-market/client-sdk/durableWalletOperation'
-import type {
-  FunderShareScope,
-  FunderShareStore,
+import {
+  shareOutputs,
+  type FunderShareScope,
+  type FunderShareStore,
 } from '@bitcaster-market/client-sdk/funderShareCashOut'
 import { DurableCustodySqliteStore } from './durableCustodySqliteStore.ts'
 import { DurableCustodyTransactionSqlite } from './durableCustodyTransactionSqlite.ts'
@@ -51,8 +52,8 @@ function group(scope: FunderShareScope) {
 }
 
 function scopeOf({ preview, mintUrl }: DurableFunderShareOperation): FunderShareScope {
-  const { walletId, accountSubject, conditionId } = preview
-  return { walletId, accountSubject, mintUrl, conditionId }
+  const { amountMsat, plan, ...scope } = preview
+  return { ...scope, mintUrl }
 }
 
 function readAttempt(store: DurableCustodySqliteStore, id: string) {
@@ -80,6 +81,7 @@ function* readShares(db: DatabaseSync, scopeId: string, accountSubject?: string)
     .prepare(
       `SELECT operation_id, operation_state FROM custody_operations WHERE scope_id = ?
      AND retained_operation_key GLOB 'funder-share:*'
+     AND request_path NOT LIKE '%/allocation/return'
      AND operation_state IN ('dispatch-intent', 'transport-attempted', 'reconciled')`,
     )
     .iterate(scopeId)) {
@@ -122,6 +124,41 @@ function elsewhereReceipt(scopeId: string, operationId: string, expectedOperatio
     artifact,
     reference: createDurableCustodyArtifactReference(`artifact:${operationId}:result`, artifact),
   }
+}
+
+function returnPath(conditionId: string) {
+  return `/api/v1/markets/${conditionId}/allocation/return`
+}
+
+export function numericPages(db: DatabaseSync, scopeId: string, scope: FunderShareScope) {
+  if (scopeId !== 'custody:wallet:' + scope.walletId) throw new Error('Foreign wallet')
+  const plans: DurableFunderShareOperation[] = []
+  let paid: number | undefined
+  let openPage: { page: number; createdAtMs: number } | null = null
+  const unknownPages: number[] = []
+  const store = new DurableCustodySqliteStore(db)
+  for (const row of db
+    .prepare(
+      `SELECT operation_id, operation_state, revision, created_at_ms FROM custody_operations
+       WHERE scope_id = ? AND request_path = ? ORDER BY reservation_id`,
+    )
+    .iterate(scopeId, returnPath(scope.conditionId))) {
+    const id = String(row.operation_id)
+    const { plan } = readAttempt(store, id)
+    const { page } = plan.preview
+    if (page === undefined || !isDeepStrictEqual(scopeOf(plan), { ...scope, page }))
+      throw new Error('Foreign numeric page')
+    if (row.operation_state === 'aborted') {
+      if (store.getArtifact(elsewhereReceipt(scopeId, id, Number(row.revision))))
+        unknownPages.push(page)
+    } else if (row.operation_state === 'reconciled') {
+      if (page === scope.page) paid = plan.preview.amountMsat
+    } else {
+      if (page === scope.page) plans.push(plan)
+      openPage ??= { page, createdAtMs: Number(row.created_at_ms) }
+    }
+  }
+  return { openPage, unknownPages: unknownPages.sort((a, b) => a - b), plans, paid }
 }
 
 function attempts(db: DatabaseSync, scopeId: string, scope: FunderShareScope) {
@@ -195,6 +232,10 @@ export function createNativeFunderShareStore(
       const operation = toDurableCustodyProofOperationInput(plan)
       const authority = prepareDurableCustodyMintOperationAuthority({
         operation,
+        exactTransportRequest:
+          scope.page === undefined
+            ? undefined
+            : prepareDurableCustodyExactArtifact({ page: scope.page, outputs: shareOutputs(plan) }),
         keysets: [
           {
             canonicalMintUrl: scope.mintUrl,
@@ -213,7 +254,8 @@ export function createNativeFunderShareStore(
         if (
           saved.state !== 'open' ||
           (saved.open.at(-1)?.plan.operationId ?? null) !== previousId ||
-          saved.open.some((a) => a.plan.preview.amountMsat !== plan.preview.amountMsat)
+          (scope.page === undefined &&
+            saved.open.some((a) => a.plan.preview.amountMsat !== plan.preview.amountMsat))
         )
           throw new Error('Stale funder share plan')
         const artifacts = {
@@ -229,7 +271,10 @@ export function createNativeFunderShareStore(
           reservationId: saved.prefix + String(saved.ordinal).padStart(16, '0'),
           exactBoundary: {
             method: 'POST',
-            path: `/api/v1/markets/${scope.conditionId}/funder-share/payment`,
+            path:
+              scope.page !== undefined
+                ? returnPath(scope.conditionId)
+                : `/api/v1/markets/${scope.conditionId}/funder-share/payment`,
             idempotencyKey: plan.operationId,
             ...artifacts,
           },

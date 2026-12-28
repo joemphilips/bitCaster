@@ -30,6 +30,7 @@ export type MarketFundingProduct = Omit<
 >
 
 export interface MarketFundingHead {
+  readonly amountMsat: number
   readonly deliveryState: DurableOutgoingCashuTransfer['deliveryState']
   readonly createdAtMs: number
   readonly scopeId: string
@@ -192,7 +193,9 @@ export class DurableOutgoingCashuSqliteStore {
          FROM daemon_market_funding_heads AS h
          WHERE scope_id = ? AND recipient_binding = ?`,
       )
-      .get(input.scopeId, recipientBinding) as Omit<MarketFundingHead, 'deliveryState'> | undefined
+      .get(input.scopeId, recipientBinding) as
+      | Omit<MarketFundingHead, 'deliveryState' | 'amountMsat'>
+      | undefined
     if (row === undefined) return null
     const current = this.get(input.scopeId, row.transferId)?.transfer
     if (current === undefined) throw new Error('market funding head transfer is missing')
@@ -210,7 +213,10 @@ export class DurableOutgoingCashuSqliteStore {
     ) {
       throw new Error('market funding head authority conflicts')
     }
-    return { ...row, deliveryState: current.deliveryState }
+    const amountMsat = Number(current.requestedAmount)
+    if (!Number.isSafeInteger(amountMsat) || amountMsat < 1)
+      throw new Error('Invalid payment amount')
+    return { ...row, deliveryState: current.deliveryState, amountMsat }
   }
 
   /** Recover product metadata for a current or historical funding transfer. */

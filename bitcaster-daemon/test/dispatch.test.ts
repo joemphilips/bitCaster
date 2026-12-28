@@ -663,6 +663,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
 
         assert.equal(result.ok, true)
         assert.deepEqual(result.result, {
+          spendableMsat: 0,
           totalAvailableSats: 100,
           totalReservedSats: 50,
           totalLockedSats: 100,

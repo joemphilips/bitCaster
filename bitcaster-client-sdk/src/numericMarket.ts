@@ -13,6 +13,7 @@ type Receipt = Wire['NumericOrderReceipt']
 type Order = Wire['PreviewFokOrderRequest']
 const integer = (n: unknown): n is number => Number.isSafeInteger(n)
 const int32 = (n: unknown): n is number => integer(n) && (n | 0) === n
+export const isNumericPage = (n: unknown): n is number => int32(n) && n > 0
 const nullable = (n: unknown) => n === null || integer(n)
 const id = (s: unknown) => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s)
 const date = (s: unknown): s is string =>

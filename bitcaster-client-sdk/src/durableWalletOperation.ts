@@ -1,3 +1,4 @@
+import { isNumericPage } from './numericMarket.ts'
 import { deserializeCashuOutput } from './cashuProofAdmission.ts'
 // Exact persisted wallet-operation contract re-authored from 7e1385c with
 // wallet-scope and fail-closed authority corrections from f1cb65b/b683120.
@@ -111,6 +112,7 @@ export type DurableFunderShareOperation = DurableWalletCommon & {
   preview: {
     walletId: WalletId
     accountSubject: string
+    page?: number
     conditionId: string
     amountMsat: number
     plan: DurableSeedDerivedOutputPlan
@@ -363,7 +365,9 @@ function decodeFunderShareOperation(
   operation: Record<string, unknown>,
   preview: Record<string, unknown>,
 ): DurableFunderShareOperation {
-  exactKeys(preview, ['walletId', 'accountSubject', 'conditionId', 'amountMsat', 'plan'])
+  const fields = ['walletId', 'accountSubject', 'conditionId', 'amountMsat', 'plan']
+  if (isNumericPage(preview.page)) fields.push('page')
+  exactKeys(preview, fields)
   decodeDurableCustodyWalletId(preview.walletId)
   const { accountSubject, conditionId, amountMsat } = preview
   const plan = decodeDurableSeedDerivedOutputPlan(preview.plan)
@@ -396,6 +400,7 @@ function decodeFunderShareOperation(
     !/^[0-9a-f]{64}$/.test(accountSubject) ||
     typeof conditionId !== 'string' ||
     !/^[0-9a-f]{1,128}$/.test(conditionId) ||
+    (preview.page !== undefined && conditionId.length !== 64) ||
     !Number.isSafeInteger(amountMsat) ||
     amountMsat !== total ||
     operation.operationId !== funderShareOperationId(operation.mintUrl, preview)

@@ -270,6 +270,8 @@ export type DaemonCommand =
   | { method: 'market.resolution-status'; params: { conditionId: string } }
   | { method: 'markets.query'; params: QueryMarketsParams }
   | { method: 'markets.show'; params: { conditionId: string } }
+  | { method: 'numeric.market'; params: { conditionId: string } }
+  | { method: 'numeric.collect'; params: { conditionId: string; page: number } }
   | { method: 'funder-shares.list'; params?: undefined }
   | { method: 'funder-shares.cash-out'; params: { conditionId: string } }
   | { method: 'market.funding.quote'; params: { conditionId: string; requestedAmountMsat: number } }

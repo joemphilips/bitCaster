@@ -1,4 +1,4 @@
-import { readNumericMarketEntry, validReceiptMetadata } from './numericMarket.ts'
+import { isNumericPage, readNumericMarketEntry, validReceiptMetadata } from './numericMarket.ts'
 import {
   OrderQuoteRefreshWaitStopped,
   requireOrderRequestTimeoutMs,
@@ -111,6 +111,15 @@ export type FunderSharePaymentResponse = components['schemas']['FunderSharePayme
 export type FunderSharePaymentResult =
   | { state: 'paid'; response: FunderSharePaymentResponse }
   | { state: 'pending' }
+
+export type NumericAllocation =
+  operations['getNumericAllocation']['responses'][200]['content']['application/json']
+type NumericReturnConflict = components['schemas']['NumericReturnConflict']
+type NumericReturnResult =
+  | { state: 'paid'; response: components['schemas']['NumericReturnReceipt'] }
+  | { state: 'pending' }
+  | { state: 'allocation'; allocation: NumericAllocation }
+  | ({ state: 'conflict' } & NumericReturnConflict)
 
 const FUNDER_SHARE_RESPONSE_BYTES_MAX = 256 * 1024
 export const SETTLEMENT_CAPABILITY_RESULT_RESPONSE_BYTES_MAX = 384 * 1_024
@@ -1508,6 +1517,70 @@ export class BitcasterEngineClient {
     }
   }
 
+  async getNumericAllocation(
+    conditionId: string,
+    signal = AbortSignal.timeout(8000),
+  ): Promise<NumericAllocation | null> {
+    requireSha256(conditionId, 'condition')
+    const path = `/api/v1/markets/${conditionId}/allocation`
+    const limit = FUNDER_SHARE_RESPONSE_BYTES_MAX
+    const response = await this.request(path, { signal, redirect: 'error' }, undefined, true, limit)
+    if (response.status === 404) return null
+    if (response.status !== 200) throw new Error('Unexpected allocation status')
+    return readAllocation(await readAllocationBoundedJsonResponse(response, limit), conditionId)
+  }
+
+  async returnNumericAllocation(
+    conditionId: string,
+    request: components['schemas']['NumericReturnRequest'],
+    signal = AbortSignal.timeout(90_000),
+  ): Promise<NumericReturnResult> {
+    requireSha256(conditionId, 'condition')
+    exactEngineRecord(request, ['page', 'outputs'])
+    const { page, outputs } = request
+    if (!isNumericPage(page)) throw new Error('Invalid page')
+    if (!Array.isArray(outputs) || outputs.length) checkFunderShareOutputs(outputs, false)
+    const body = JSON.stringify(request)
+    let response: Response
+    try {
+      const path = `/api/v1/markets/${conditionId}/allocation/return`
+      const headers = { 'content-type': 'application/json' }
+      const init: RequestInit = { method: 'POST', headers, body, signal, redirect: 'error' }
+      response = await this.request(path, init, body, false, FUNDER_SHARE_RESPONSE_BYTES_MAX)
+    } catch (error) {
+      if (!(error instanceof EngineClientError && error.status === 409)) throw error
+      const { code, allocation }: NumericReturnConflict = JSON.parse(error.detail)
+      if (code === 'allocation-wrong-page') {
+        const current = readAllocation(allocation, conditionId)
+        if (current.state === 'returning' || current.state === 'returned')
+          return { state: 'conflict', code, allocation: current }
+      } else if (
+        allocation == null &&
+        (code === 'allocation-none' ||
+          code === 'allocation-not-final' ||
+          (outputs.length && code === 'allocation-new-outputs-required'))
+      )
+        return { state: 'conflict', code }
+      throw new Error('Invalid allocation conflict')
+    }
+    const text =
+      response.body === null
+        ? ''
+        : await readAllocationBoundedTextResponse(response, FUNDER_SHARE_RESPONSE_BYTES_MAX)
+    if (response.status === 202 && outputs.length && !text) return { state: 'pending' }
+    const value = JSON.parse(text)
+    if (response.status === 200 && value?.outputs !== undefined) {
+      assertFunderSharePayment(value, conditionId, page)
+      return { state: 'paid', response: value as components['schemas']['NumericReturnReceipt'] }
+    }
+    const allocation = readAllocation(value, conditionId)
+    const receiving: components['schemas']['NumericAllocationReceiving']['state'] = 'receiving'
+    const late = page === 1 && allocation.state === receiving
+    if (!outputs.length && (response.status === 200 || (response.status === 202 && late)))
+      return { state: 'allocation', allocation }
+    throw new Error('Unexpected return status')
+  }
+
   async requestFunderSharePayment(
     conditionId: string,
     request: FunderSharePaymentRequest,
@@ -2454,14 +2527,58 @@ function decodeConditionAttestationEvent(
   }
 }
 
+function readAllocation(value: unknown, conditionId: string): NumericAllocation {
+  const fields = ['conditionId', 'state']
+  if (!value || typeof value !== 'object') throw new Error('Invalid allocation')
+  const a = value as Record<string, unknown>
+  if (a.conditionId !== conditionId) throw new Error('Wrong allocation condition')
+  if (a.state !== 'none') {
+    fields.push('paidMsat')
+    requirePositiveSafeInteger(a.paidMsat, 'payment')
+    switch (a.state) {
+      case 'receiving':
+      case 'live':
+      case 'closing':
+        break
+      case 'returning':
+        fields.push('page', 'amountMsat')
+        if (!isNumericPage(a.page)) throw new Error('Invalid page')
+        requireNonnegativeSafeInteger(a.amountMsat, 'return')
+        if (a.amountMsat && a.amountMsat < 1000) throw new Error('Invalid page amount')
+        break
+      case 'returned':
+        fields.push('creditedMsat', 'returnedMsat', 'keptMsat', 'completedAt')
+        requirePositiveSafeInteger(a.creditedMsat, 'credit')
+        requireNonnegativeSafeInteger(a.returnedMsat, 'returned')
+        requireNonnegativeSafeInteger(a.keptMsat, 'kept')
+        requireIsoEngineTime(a.completedAt, 'completion')
+        if (
+          a.creditedMsat > a.paidMsat ||
+          new Date(a.completedAt.slice(0, 19) + 'Z').toISOString().slice(0, 19) !==
+            a.completedAt.slice(0, 19) ||
+          !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(a.completedAt)
+        )
+          throw new Error('Invalid statement')
+        break
+      default:
+        throw new Error('Invalid allocation state')
+    }
+  }
+  return exactEngineRecord(a, fields) as NumericAllocation
+}
+
 export function assertFunderSharePayment(
   value: unknown,
   conditionId: string,
+  page?: number,
 ): asserts value is FunderSharePaymentResponse {
-  const paid = exactEngineRecord(value, ['conditionId', 'amountMsat', 'outputs'])
+  const fields = ['conditionId', 'amountMsat', 'outputs']
+  if (page !== undefined) fields.push('page')
+  const paid = exactEngineRecord(value, fields)
   requirePositiveSafeInteger(paid.amountMsat, 'payment amount')
   if (
     paid.conditionId !== conditionId ||
+    (page !== undefined && (paid.page !== page || Number(paid.amountMsat) < 1000)) ||
     paid.amountMsat !== checkFunderShareOutputs(paid.outputs, true)
   )
     throw new Error('Invalid funder share payment')

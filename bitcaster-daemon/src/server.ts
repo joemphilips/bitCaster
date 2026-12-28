@@ -1,3 +1,4 @@
+import type { DatabaseSync } from 'node:sqlite'
 import {
   RollError,
   previewRoll,
@@ -6,7 +7,7 @@ import {
   type Roll,
   type RollAdapter,
 } from '@bitcaster-market/client-sdk/numericRoll'
-import { readNumericMarketEntry } from '@bitcaster-market/client-sdk/numericMarket'
+import { isNumericPage, readNumericMarketEntry } from '@bitcaster-market/client-sdk/numericMarket'
 import { NUMERIC_MARKET_DIVISIBILITY } from '@bitcaster-market/client-sdk/marketUnits'
 import type { TradeTicket } from '@bitcaster-market/client-sdk/tradeTicket'
 import { rollStore } from './numericRollSqlite.ts'
@@ -60,6 +61,7 @@ import { cashOutFunderShare } from '@bitcaster-market/client-sdk/funderShareCash
 import {
   createNativeFunderShareStore,
   funderShareMint,
+  numericPages,
   unfinishedFunderShares,
 } from './nativeFunderShareStore.ts'
 import { withDurableCustodyFencedRead } from './durableCustodyUnitOfWork.ts'
@@ -217,6 +219,7 @@ import {
   readScopeId,
   listLocalOrders,
   readSpendableMarketProofsFenced,
+  readSpendableWalletProofsFromDatabase,
   recordSubmittedOrder,
   recordOrderStatus,
   type CashuProofRecord,
@@ -250,7 +253,7 @@ import {
   participationScoreToMsat,
   planDaemonParticipationScoreTopUp,
 } from './participationScoreTopUp.ts'
-import { readDaemonWalletBalance } from './walletBalance.ts'
+import { readDaemonWalletBalance, readWalletBalanceFromDatabase } from './walletBalance.ts'
 import { NativeActivitySqlite } from './nativeActivitySqlite.ts'
 import { createDaemonStateSqliteSession } from './stateSqlite.ts'
 import { validateWalletActivityParams, validateWalletActivitySyncParams } from './protocol.ts'
@@ -334,6 +337,8 @@ export interface DaemonServerOptions {
 }
 
 export interface EngineClientLike {
+  getNumericAllocation: BitcasterEngineClient['getNumericAllocation']
+  returnNumericAllocation: BitcasterEngineClient['returnNumericAllocation']
   getOwnFunderShares?: BitcasterEngineClient['getOwnFunderShares']
   requestFunderSharePayment?: BitcasterEngineClient['requestFunderSharePayment']
   submitOrder(
@@ -1091,15 +1096,22 @@ async function dispatchCommand(
         }
       }
     }
-    case 'wallet.balance':
-      if (!(await readProfile())) {
+    case 'wallet.balance': {
+      const profile = await readProfile()
+      if (!profile) {
         return { ok: false, error: 'daemon profile is not initialized' }
       }
       await ensureState()
       return {
         ok: true,
-        result: await readDaemonWalletBalance(profileDir()),
+        result: await createDaemonStateSqliteSession(profileDir()).read((db) => {
+          const asset = { kind: 'sats', baseAsset: 'sat', unit: 'msat' } as const
+          const { proofs } = readSpendableWalletProofsFromDatabase(db, profile.mintUrl, asset)
+          const spendableMsat = sumProofs(proofs.map((p) => p.proof))
+          return { ...readWalletBalanceFromDatabase(db), spendableMsat }
+        }),
       }
+    }
     case 'wallet.backup.status':
       // The writer runs in the daemon process and reads no engine data here.
       return deps.readRecoveryIndexStatus === undefined
@@ -1608,6 +1620,8 @@ async function dispatchCommand(
         result: market,
       }
     }
+    case 'numeric.market':
+    case 'numeric.collect':
     case 'funder-shares.list':
     case 'funder-shares.cash-out':
       return dispatchFunderShares(command, deps)
@@ -2880,6 +2894,7 @@ function requiresReadyCustody(method: DaemonCommand['method']): boolean {
     method === 'market.create-native' ||
     method === 'market.creation-resume' ||
     method === 'market.creation-quote' ||
+    method === 'numeric.collect' ||
     method === 'funder-shares.list' ||
     method === 'funder-shares.cash-out' ||
     method === 'market.funding.quote' ||
@@ -3648,19 +3663,26 @@ async function ownShares(client: EngineClientLike) {
 }
 
 // Concurrent callers share this explicit action. No queued retry after a lost response.
-const cashOutCalls = new Map<string, Promise<DaemonResponse<FunderSharePaymentResult>>>()
+const cashOutCalls = new Map<string, Promise<DaemonResponse>>()
 
 async function dispatchFunderShares(
-  command: Extract<DaemonCommand, { method: 'funder-shares.list' | 'funder-shares.cash-out' }>,
+  command: Extract<
+    DaemonCommand,
+    {
+      method: 'numeric.market' | 'numeric.collect' | 'funder-shares.list' | 'funder-shares.cash-out'
+    }
+  >,
   deps: DispatchDependencies,
-): Promise<DaemonResponse<FunderSharesResult | FunderSharePaymentResult>> {
+): Promise<DaemonResponse> {
   const params = command.params
   if (
     command.method === 'funder-shares.list'
       ? params !== undefined
       : !isRpcRecord(params) ||
         !isCanonicalConditionId(params.conditionId) ||
-        Object.keys(params).length !== 1
+        (command.method === 'numeric.collect'
+          ? Object.keys(params).length !== 2 || !isNumericPage(command.params.page)
+          : Object.keys(params).length !== 1)
   )
     return { ok: false, code: 'invalid-funder-share', error: 'Invalid funder share request.' }
   try {
@@ -3700,20 +3722,78 @@ async function dispatchFunderShares(
       accountSubject,
       conditionId,
     }
-    const key = JSON.stringify([profileDir(), fence.fencingEpoch, scope])
+    const mintUrl = profile.mintUrl
+    const pages = (page?: number) => {
+      const read = (db: DatabaseSync) =>
+        numericPages(db, fence.scopeId, { ...scope, mintUrl, page })
+      return withDurableCustodyFencedRead(storage, fence, Date.now(), read, { snapshot: true })
+    }
+    const allocation = async () =>
+      (await client.getNumericAllocation(conditionId)) ?? { state: 'unregistered' as const }
+    if (command.method === 'numeric.market') {
+      const { openPage, unknownPages } = await pages()
+      const head = await (deps.marketFundingOps?.head ?? readMarketFundingHeadCashu)({
+        ...scope,
+        divisibility: NUMERIC_MARKET_DIVISIBILITY,
+        profile,
+        deps,
+      })
+      let payment = null
+      if (head) {
+        const { transferId, deliveryState, createdAtMs, amountMsat } = head
+        payment = { transferId, deliveryState, createdAtMs, amountMsat }
+      }
+      const result = { allocation: await allocation(), payment, openPage, unknownPages }
+      return { ok: true, result }
+    }
+    const page = command.method === 'numeric.collect' ? command.params.page : undefined
+    const key = JSON.stringify([profileDir(), fence.fencingEpoch, scope, mintUrl, page])
     const existing = cashOutCalls.get(key)
     if (existing) return await existing
     const answer = (amountMsat: number, state: FunderSharePaymentResult['state']) => ({
       ok: true as const,
       result: { conditionId, amountMsat, state },
     })
+    const store = createNativeFunderShareStore(storage, fence)
+    const collect = async (page: number): Promise<DaemonResponse> => {
+      const { openPage, unknownPages, plans, paid } = await pages(page)
+      const status = (result: number | 'pending' | 'paid-elsewhere') => ({
+        ok: true,
+        result:
+          typeof result === 'number'
+            ? { page, state: 'paid', amountMsat: result }
+            : { page, state: result },
+      })
+      if (paid !== undefined) return status(paid)
+      if (unknownPages.includes(page)) return status('paid-elsewhere')
+      let amountMsat = plans.at(-1)?.preview.amountMsat
+      if (amountMsat === undefined) {
+        const current = await allocation()
+        const show = (allocation: unknown) => ({
+          ok: true,
+          result: { state: 'allocation', allocation },
+        })
+        if (openPage) return show(current)
+        if (current.state === 'returning' && current.page === page) amountMsat = current.amountMsat
+        else if (current.state !== 'receiving' || page !== 1) return show(current)
+        if (!amountMsat) {
+          const reply = await client.returnNumericAllocation(conditionId, { page, outputs: [] })
+          return show(('allocation' in reply && reply.allocation) || (await allocation()))
+        }
+        const fetch = deps.fetchConsolidationCondition
+        if (!(await mintKnowsCondition({ mintUrl, conditionId, fetch })))
+          return { ok: false, code: 'market-not-found', error: 'Unknown market at this mint.' }
+      }
+      const mint = deps.createCashuMint?.(mintUrl) ?? new Mint(mintUrl)
+      const input = { ...scope, mintUrl, page, plans, seed, amountMsat, store, mint }
+      return status(await cashOutFunderShare({ ...input, engine: client }))
+    }
     const pay = async (): Promise<DaemonResponse<FunderSharePaymentResult>> => {
       // A change of the selected mint must not strand or hide an earlier payment.
       const earlierMint = await withDurableCustodyFencedRead(storage, fence, Date.now(), (db) =>
         funderShareMint(db, fence.scopeId, accountSubject, conditionId),
       )
       const mintUrl = earlierMint ?? profile.mintUrl
-      const store = createNativeFunderShareStore(storage, fence)
       const local = await store.load({ ...scope, mintUrl })
       if (local.state !== 'open') return answer(local.amountMsat, local.state)
       // A lost 200 may already show as paid or disappear from the account list.
@@ -3760,14 +3840,22 @@ async function dispatchFunderShares(
       })
       return answer(amountMsat, state)
     }
-    const payment = pay()
+    const payment = page === undefined ? pay() : collect(page)
     cashOutCalls.set(key, payment)
     try {
       return await payment
     } finally {
       cashOutCalls.delete(key)
     }
-  } catch {
+  } catch (error) {
+    if (command.method === 'numeric.market' || command.method === 'numeric.collect') {
+      const failure = {
+        ok: false,
+        code: 'allocation-unavailable',
+        error: 'Allocation unavailable.',
+      }
+      return walletRefusalResponse(error) ?? failure
+    }
     return {
       ok: false,
       code: 'funder-share-unavailable',
@@ -4461,6 +4549,8 @@ async function createEngineClient(
 function requiresApplicationSigner(method: DaemonCommand['method']): boolean {
   switch (method) {
     case 'funder-shares.list':
+    case 'numeric.collect':
+    case 'numeric.market':
     case 'funder-shares.cash-out':
     case 'market.create':
     case 'market.create-numeric':
