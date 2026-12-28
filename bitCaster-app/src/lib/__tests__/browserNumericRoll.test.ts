@@ -1,6 +1,12 @@
 // @vitest-environment node
 import "fake-indexeddb/auto";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { locks } from "node:worker_threads";
+import { deriveConditionalKeysetId } from "@cashu/cashu-ts";
+import { loadCtfRangeMintMetadata } from "@bitcaster/client-sdk/ctfRangeMintMetadata";
+import { buildPersistedCtfRangeOrderPreparation } from "@bitcaster/client-sdk/ctfRangeOrderProtocol";
+import { createCtfRangePreparationIntent } from "@bitcaster/client-sdk/ctfRangeOrderCounterPreparation";
+import { BrowserWalletCounterDexieStore } from "@/stores/browser-wallet-counter-db";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { ctfNumericConditionId } from "@bitcaster/client-sdk/ctfNumericCondition";
 import {
   encodeCtfRangeOrderPreparationArtifact,
@@ -10,6 +16,13 @@ import {
 import type { PreviewFokOrderRequest } from "@bitcaster/client-sdk/fokOrderPreview";
 import { ParticipationScoreConsentChangedError } from "@bitcaster/client-sdk/participationScore";
 import {
+  NUMERIC_ORACLE_KEY,
+  OTHER_NUMERIC_MARKET as wide,
+  OTHER_HI_KEYSET_ID,
+  NUMERIC_KEYSET_KEYS,
+  numericMint,
+  numericRegistration,
+  conditionalKeysetRecord,
   pricedNumericPreview,
   refusedNumericPreview,
 } from "../../../../bitcaster-client-sdk/test/support/numericMarketFixture";
@@ -53,7 +66,8 @@ vi.mock("../browserCtfRangeOrderSubmission", () => ({
   estimateBrowserCtfRangeOrderFees: mock.estimate,
   submitBrowserCtfRangeOrder: mock.submit,
 }));
-vi.mock("../browserCtfRangeOrderCoordinator", () => ({
+vi.mock("../browserCtfRangeOrderCoordinator", async (original) => ({
+  ...(await original<object>()),
   BrowserCtfRangeOrderError: class extends Error {
     constructor(
       readonly code: string,
@@ -68,24 +82,24 @@ vi.mock("../browserCtfRangeOrderCoordinator", () => ({
 const mint = "https://mint.example",
   face = 1_000_000;
 const markets = [1, 2].map((i) => {
-  const slot = "w209" + i + "03251500",
+  const slot = i === 1 ? "w202703261500" : "w209203251500",
     oracleEventId = "usd1-" + slot + "-000001",
-    oraclePubkey = "ab".repeat(32);
+    oraclePubkey = NUMERIC_ORACLE_KEY;
   const numeric = {
     feed: "usd1",
-    unit: "usd",
+    unit: wide.unit,
     slot,
     oracleEventId,
     oraclePubkey,
-    precision: 2,
+    precision: 0,
     lower: 0,
-    upper: 200,
+    upper: wide.hi_bound,
     generation: i,
-    endsAt: "209" + i + "-03-25T15:00:00Z",
+    endsAt: i === 1 ? new Date(wide.end * 1000).toISOString() : "2092-03-25T15:00:00Z",
   };
   const conditionId = ctfNumericConditionId(
     { eventId: oracleEventId, oraclePublicKey: oraclePubkey },
-    { loBound: 0, hiBound: 200, precision: 2 },
+    { loBound: 0, hiBound: wide.hi_bound, precision: 0 },
   );
   return {
     numeric,
@@ -166,6 +180,8 @@ async function submit(input: BrowserCtfRangeOrderSubmission) {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  vi.spyOn(Date, "now").mockReturnValue((wide.end - 1000) * 1000);
+  vi.stubGlobal("navigator", { locks });
   mock.wallet.activeMintUrl = mint + "/";
   setActiveBrowserWalletProfile(mock.wallet.mnemonic);
   scopeId = requireActiveBrowserWalletScopeId();
@@ -207,7 +223,7 @@ beforeEach(async () => {
       return p;
     }
     const p = pricedNumericPreview(r, 500000);
-    Object.assign(p.numeric, { readingIndex: 100, carryRatePpm: 0 });
+    Object.assign(p.numeric, { readingIndex: wide.hi_bound / 2, carryRatePpm: 0 });
     return p;
   });
   for (const fn of [mock.fees, mock.estimate])
@@ -232,6 +248,8 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   await db.delete();
 });
 
@@ -325,13 +343,19 @@ it.each([
   expect(sent).toHaveLength(1);
   expect(await execute()).toMatchObject(done);
 });
+it("stops for an engine Score refusal", async () => {
+  mock.submit.mockRejectedValueOnce(
+    new BrowserCtfRangeOrderError("settlement-capability-score-required", "Score"),
+  );
+  expect((await execute()).stopReason).toBe("score");
+});
 it("stops for Score before a purchase", async () => {
   answers = ["filled", "score"];
   expect(await execute()).toMatchObject({
     sold: 3,
     bought: 0,
     cash: 1499990,
-    stopReason: "funds",
+    stopReason: "score",
     canContinue: true,
   });
   expect(sent).toHaveLength(1);
@@ -566,3 +590,119 @@ it("conserves shares and cash across random stops, late answers and releases", a
     mock.submit.mock.calls.length,
   );
 }, 60000);
+
+it.each(["restart", "live tab"])("recovers a linked preparation after %s", async (mode) => {
+  const real = await vi.importActual<typeof import("../browserCtfRangeOrderCoordinator")>(
+    "../browserCtfRangeOrderCoordinator",
+  );
+  const { buildBrowserRangeOrderRequest } = await vi.importActual<
+    typeof import("../browserCtfRangeOrderSubmission")
+  >("../browserCtfRangeOrderSubmission");
+  const id = source.conditionId;
+  const seed = new Uint8Array(32).fill(1);
+  const lo = conditionalKeysetRecord("", id, "LO");
+  lo.id = deriveConditionalKeysetId({
+    ...lo,
+    keys: NUMERIC_KEYSET_KEYS,
+    conditionId: id,
+    outcomeCollectionId: lo.outcome_collection_id,
+  });
+  const mintFacts = await loadCtfRangeMintMetadata({
+    mint: numericMint({
+      condition: {
+        condition_id: id,
+        announcements: [wide.announcement],
+        lo_bound: 0,
+        hi_bound: wide.hi_bound,
+        keysets: { HI: OTHER_HI_KEYSET_ID, LO: lo.id },
+      },
+      keysets: (all) => [...all, lo],
+    }),
+    mintUrl: mint,
+    conditionId: id,
+    observedAt: 20,
+    allowInsecureLoopbackHttp: false,
+  });
+  const recover = async () => {
+    const database = new BitcasterDB(db.name);
+    try {
+      const coordinator = new real.BrowserCtfRangeOrderCoordinator({
+        database,
+        wallet: vi.fn<() => never>(),
+        engine: {} as never,
+        sourceOutputCheck: { mint: vi.fn(), skipSignedCounters: vi.fn() },
+      });
+      return await coordinator.recoverPage({ seed, limit: 8 });
+    } finally {
+      database.close();
+    }
+  };
+  let during;
+  mock.submit.mockImplementationOnce(async (input: BrowserCtfRangeOrderSubmission) => {
+    const request = buildBrowserRangeOrderRequest(input);
+    const preparation = buildPersistedCtfRangeOrderPreparation({
+      request,
+      market: { ...numericRegistration(), ...source },
+      mintFacts,
+      coordinatorPublicKey: NUMERIC_ORACLE_KEY,
+      authorizationLifetimeSeconds: 300,
+      nowUnixSeconds: 20,
+      randomId: () => crypto.randomUUID(),
+    });
+    const counter = new BrowserWalletCounterDexieStore({ database: db, scopeId });
+    const context = { mintUrl: mint, unit: "msat" as const };
+    for (const key of [preparation.offerKeyset, preparation.receiveKeyset])
+      await counter.restoreInContext(context, key.id, 0, false, () => undefined);
+    const feeConsentBytes = encodeCtfRangeOrderFeeConsentArtifact(fees);
+    const args = { scopeId, request, consolidateProofs: false, feeConsentBytes };
+    const { intent } = createCtfRangePreparationIntent(args);
+    const counterStarts = { offer: 0, receive: 0 };
+    const save = { context, preparation, intent, seed, createdAtMs: 1, counterStarts };
+    await reserveRollOrder(input.roll!.row, () => counter.reserveCtfPreparationInContext(save));
+    if (mode === "live tab") during = await recover();
+    db.close();
+    throw Error("tab closed");
+  });
+  await expect(execute()).rejects.toMatchObject({ name: "DatabaseClosedError" });
+  await db.open();
+  const [stopped] = await readBrowserRolls();
+  expect(stopped.status).toBe("recovering");
+  const operationId = stopped.orders[0].operationId;
+  if (mode === "live tab")
+    expect(during).toMatchObject({ pending: [{ operationId, code: "recovery-pending" }] });
+  expect((await recover()).recoveredOperationIds).toEqual([operationId]);
+  expect(await db.custodyReservations.count()).toBe(0);
+  expect(await db.custodyOperations.count()).toBe(0);
+  mock.result.mockImplementation(real.readBrowserRangeResult);
+  const resumed = await previewBrowserRoll(route);
+  expect(resumed.progress).toMatchObject({ rollId: stopped.rollId, canContinue: true, sold: 0 });
+  expect(resumed.order?.ticket.request.side).toBe("Sell");
+});
+
+it("observes only saved moves and linked preparations", async () => {
+  const { subscribeBrowserRolls } = await import("../browserNumericRoll");
+  answers = ["uncertain"];
+  await execute();
+  const second = new BitcasterDB(db.name);
+  onTestFinished(() => second.close());
+  const notify = vi.fn();
+  const stop = subscribeBrowserRolls(notify);
+  onTestFinished(stop);
+  const next = () => new Promise<void>((resolve) => notify.mockImplementationOnce(() => resolve()));
+  await next();
+  const [row] = await second.numericRolls.toArray();
+  const [record] = await db.ctfRangePreparations.toArray();
+  await Promise.all([next(), browserRollStore(second, mint).stop(row, "score")]);
+  const terminal = { lifecycleState: "terminal" as const };
+  await Promise.all([next(), second.ctfRangePreparations.update([scopeId, last()], terminal)]);
+  const flush = () => new Promise<void>((r) => onTestFinished(subscribeBrowserRolls(r)));
+  await second.ctfRangePreparations.add({ ...record, rangeOperationId: "other" });
+  await flush();
+  await second.ctfRangePreparations.update([scopeId, "other"], terminal);
+  await flush();
+  expect(notify).toHaveBeenCalledTimes(3);
+  stop();
+  await second.numericRolls.clear();
+  await flush();
+  expect(notify).toHaveBeenCalledTimes(3);
+});

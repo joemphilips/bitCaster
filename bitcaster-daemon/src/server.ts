@@ -2405,6 +2405,7 @@ async function dispatchRoll(
       if (!answer.ok) {
         const code = answer.code ?? ''
         if (code === 'numeric-market-ended') return 'market'
+        if (code === 'settlement-capability-score-required') return 'score'
         if (['insufficient-funds', 'fee-consent-required', 'fee-consent-mismatch'].includes(code))
           return 'funds'
         return answer.error === 'Order submission was rejected' ? 'refused' : 'interrupted'
@@ -2504,7 +2505,7 @@ async function dispatchProtectedOrderSubmit(
         const score = await client.getParticipationScore()
         if (roll) {
           const plan = planParticipationScoreTopUp(score, requiredScore)
-          if (plan.kind === 'needs-top-up') throw new RollError('funds')
+          if (plan.kind === 'needs-top-up') throw new RollError('score')
           participationScore = { kind: plan.kind, score }
           return
         }
@@ -2538,6 +2539,7 @@ async function dispatchProtectedOrderSubmit(
         (error instanceof Error && error.message === SALE_FEE_SHORTFALL))
     ) {
       deps.triggerSettlementRecovery?.()
+      if (error instanceof RollError) throw error
       return { ok: false, code: 'insufficient-funds', error: error.message }
     }
     if (error instanceof InsufficientParticipationScoreBackingError) {

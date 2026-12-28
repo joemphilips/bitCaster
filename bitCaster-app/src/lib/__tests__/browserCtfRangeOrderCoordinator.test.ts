@@ -8113,6 +8113,38 @@ async function reserveNumericBuy(
 }
 
 describe("numeric journal", () => {
+  it.each(["ordinary", "funded"])("keeps a prepared %s order pending", async (kind) => {
+    const draft = await numericPreparation("HI");
+    const proof = sourceProof(draft.offerKeyset.id, 8);
+    const database = createDatabase([storedSourceProof(proof)]);
+    const preparation = await reserveNumericBuy(database, draft);
+    const operationId = preparation.operationId;
+    const wallet = sourceWallet({ onComplete: vi.fn().mockRejectedValue(Error("lost reply")) });
+    const coordinator = createCoordinator(database, wallet, engineMock());
+    if (kind === "funded") {
+      await database.numericRolls.add({
+        rollId: "move",
+        mint: MINT_URL,
+        sourceConditionId: CONDITION_ID,
+        targetConditionId: NUMERIC_CONDITION_ID,
+        side: "HI",
+        shares: 1,
+        orders: [{ operationId, kind: "purchase" }],
+        revision: 2,
+        createdAtMs: 1,
+        stopReason: null,
+      });
+      const submit = coordinator.prepareAndSubmit({ seed: SEED, preparation, candidates: [proof] });
+      await expect(submit).rejects.toMatchObject({ code: "mint-source-uncertain" });
+      expect(await database.custodyReservations.count()).toBeGreaterThan(0);
+    }
+    const page = await coordinator.recoverPage({ seed: SEED, limit: 8 });
+    const code = kind === "ordinary" ? "recovery-pending" : "mint-source-uncertain";
+    expect(page.pending).toMatchObject([{ operationId, code }]);
+    const record = await readCtfRangePreparation(walletScopeId(), operationId, database);
+    expect(record?.lifecycleState).toBe("prepared");
+  });
+
   it("admits a two-share purchase with the full minimum in both intents", async () => {
     const draft = await numericPreparation("HI", 2);
     const proof = sourceProof(draft.offerKeyset.id, 8);

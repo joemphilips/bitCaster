@@ -22,7 +22,7 @@ export const FINAL_PROFILE_APPLICATION_ID = 0x4243444d
 export const FINAL_PROFILE_SCHEMA_VERSION = 22
 export const FINAL_PROFILE_SCHEMA_NAME = 'bitcaster-daemon-profile'
 export const FINAL_PROFILE_SCHEMA_MANIFEST_DIGEST =
-  '7c7eaa5047ce04f57cc6e7bf402c2cee2c2317ff21759e15dd2a2f8033a7a4b6'
+  'bc4f9f32d9d16cb95bbba48bd77a4442351f854fad8a9fae70ae5bcc03185fdc'
 
 const artifactBytesMax = 16 * 1_024 * 1_024
 const recordBytesMax = 64 * 1_024
@@ -49,7 +49,7 @@ export const ROLL_SCHEMA = `CREATE TABLE daemon_numeric_rolls (
     targetConditionId TEXT NOT NULL CHECK (targetConditionId <> sourceConditionId),
     shares INTEGER NOT NULL CHECK (shares > 0),
     orders TEXT NOT NULL CHECK (json_type(orders) = 'array'),
-    stopReason TEXT CHECK (stopReason IN ('done','market','price','refused','failed','too-small','interrupted','funds')),
+    stopReason TEXT CHECK (stopReason IN ('done','market','price','refused','failed','too-small','interrupted','funds','score')),
     createdAtMs INTEGER NOT NULL,
     revision INTEGER NOT NULL CHECK (revision > 0)
   ) STRICT`

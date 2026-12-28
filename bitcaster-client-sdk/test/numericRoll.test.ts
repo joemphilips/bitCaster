@@ -372,6 +372,13 @@ test('unexpected wallet failure interrupts a roll', async () => {
   assert.equal((await runRoll(a, plan)).stopReason, 'interrupted')
 })
 
+test('a Score stop survives a fresh preview and permits continuation', async () => {
+  const { a, run, preview } = wallet()
+  a.place = async () => 'score'
+  assert.equal((await run()).stopReason, 'score')
+  assert.equal((await preview()).progress.stopReason, 'score')
+})
+
 test('a missing sale fee is a funds stop', async () => {
   const { a, preview } = wallet()
   const plan = await preview()

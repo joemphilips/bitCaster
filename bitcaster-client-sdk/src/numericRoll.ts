@@ -20,6 +20,7 @@ export type RollStop =
   | 'too-small'
   | 'interrupted'
   | 'funds'
+  | 'score'
 export type RollLink = { operationId: string; kind: 'sale' | 'purchase' }
 export interface Roll {
   rollId: string

@@ -639,6 +639,10 @@ export function buildBrowserCtfRangeOrderPreparation(input: {
   });
 }
 
+// Source planning drops the profile lock. Hold this order's lock from before journal insertion.
+export const rollPreparationLock = (clientOrderId: string) =>
+  `bitcaster:roll-preparation:${clientOrderId}`;
+
 export class BrowserCtfRangeOrderCoordinator {
   readonly #walletForMint: (mintUrl: string) => Promise<BrowserCtfRangeWallet>;
   readonly #engine: BrowserCtfRangeEngine;
@@ -2351,7 +2355,24 @@ export class BrowserCtfRangeOrderCoordinator {
       journalRecord.rangeOperationId,
       this.#database,
     );
-    if (links.length === 0) throw rangeError("recovery-pending");
+    if (links.length === 0) {
+      const linked = await this.#database.numericRolls
+        .where("mint")
+        .equals(journalRecord.normalizedMint)
+        .filter((row) => row.orders.some((link) => link.operationId === preparation.operationId))
+        .first();
+      if (!linked) throw rangeError("recovery-pending");
+      // Never queue behind a preparer that may be waiting for our profile lock.
+      return (this.#lockManager ?? navigator.locks).request(
+        rollPreparationLock(journalRecord.clientOrderId),
+        { ifAvailable: true },
+        async (lock) => {
+          if (!lock || !(await this.#endUnfundedPreparation(scope, preparation)))
+            throw rangeError("recovery-pending");
+          return true;
+        },
+      );
+    }
     for (const link of links) {
       await this.#resumeConsolidation(preparation, seed, scope, owner, link.operationId);
     }
@@ -4158,14 +4179,14 @@ export class BrowserCtfRangeOrderCoordinator {
   async #endUnfundedPreparation(
     scope: DurableCustodyScope,
     preparation: PersistedCtfRangeOrderPreparation,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const journal = await readCtfRangePreparation(
       scope.scopeId,
       preparation.operationId,
       this.#database,
     );
-    if (journal === null || journal.lifecycleState !== "prepared") return;
-    if (await this.#holdsReservedFunds(scope, journal)) return;
+    if (journal === null || journal.lifecycleState !== "prepared") return false;
+    if (await this.#holdsReservedFunds(scope, journal)) return false;
     await transitionCtfRangePreparation(
       {
         scopeId: journal.scopeId,
@@ -4177,6 +4198,7 @@ export class BrowserCtfRangeOrderCoordinator {
       },
       this.#database,
     );
+    return true;
   }
 
   async #withScopeOwner<T>(

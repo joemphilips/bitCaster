@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { EngineClientError } from '@bitcaster-market/client-sdk/engineClient'
 import { ctfNumericConditionId } from '@bitcaster-market/client-sdk/ctfNumericCondition'
 import { previewRoll, runRoll, readRolls } from '@bitcaster-market/client-sdk/numericRoll'
 import { mulberry32 } from '../../bitcaster-client-sdk/test/support/changedSample.ts'
@@ -356,6 +357,9 @@ test('the roll RPC binds a continuation and refuses to buy Score', async () => {
       charges = 0
     const deps = {
       createEngineClient: () => ({
+        submitOrder: async () => {
+          throw new EngineClientError(402, 'Score', 'settlement-capability-score-required')
+        },
         queryMarkets: async (q) => ({
           markets: [q.ids[0] === source.conditionId ? source : target],
         }),
@@ -365,7 +369,7 @@ test('the roll RPC binds a continuation and refuses to buy Score', async () => {
           Object.assign(p.numeric, { readingIndex: 100, carryRatePpm: 0 })
           return p
         },
-        getParticipationScore: async () => ({ enabled: true, balance: 0 }),
+        getParticipationScore: async () => ({ enabled: true, balance: 1 }),
         getDurableRecipientDeliveryStatus: async () => {
           charges++
         },
@@ -457,13 +461,29 @@ test('the roll RPC binds a continuation and refuses to buy Score', async () => {
     )
     assert.equal(attempts, 0)
     const result = await dispatch({ method: 'order.roll', params: { ...params, confirm } }, deps)
-    assert.equal(result.result.stopReason, 'funds')
+    assert.equal(result.result.stopReason, 'score')
     assert.equal(attempts, 1)
     assert.equal(allowed + charges, 0)
     const list = await dispatch({ method: 'order.rolls' }, deps)
     assert.equal(list.result[0].cash, 999990)
     assert.equal(attempts, 1)
 
+    assert.equal(list.result[0].stopReason, 'score')
+    deps.prepareSettlementCapability = async ({ clientOrderId, marketId }, client, check) => {
+      await check(1)
+      return {
+        operationId: 'purchase',
+        admission: { clientOrderId, marketId },
+        consolidation: { feeSubunits: 0, operationIds: [] },
+        recordRejected: async () => {},
+      }
+    }
+    const retry = await dispatch({ method: 'order.roll', params }, deps)
+    const refused = await dispatch(
+      { method: 'order.roll', params: { ...params, confirm: retry.result.consent } },
+      deps,
+    )
+    assert.equal(refused.result.stopReason, 'score')
     deps.prepareSettlementCapability = async () => {
       throw Error('storage unavailable')
     }

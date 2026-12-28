@@ -140,23 +140,27 @@ function adapter(
       );
     },
     async place(row, { ticket, fees, retryReady }, rollDeadline) {
-      if (signal.aborted || !current()) return "interrupted";
       try {
-        await orders.submitBrowserCtfRangeOrder({
-          market: marketFor(ticket.marketId),
-          ticket,
-          clientOrderId: crypto.randomUUID(),
-          mintUrl: mint,
-          mnemonic,
-          consentedFeeFacts: fees,
-          signal,
-          roll: { row, rollDeadline, retryReady },
-        });
+        const clientOrderId = crypto.randomUUID();
+        const submit = () => {
+          if (signal.aborted || !current()) throw new sdk.RollError("interrupted");
+          return orders.submitBrowserCtfRangeOrder({
+            market: marketFor(ticket.marketId),
+            ticket,
+            clientOrderId,
+            mintUrl: mint,
+            mnemonic,
+            consentedFeeFacts: fees,
+            signal,
+            roll: { row, rollDeadline, retryReady },
+          });
+        };
+        await navigator.locks.request(range.rollPreparationLock(clientOrderId), submit);
       } catch (e) {
-        if (e instanceof ParticipationScoreConsentChangedError) return "funds";
+        if (e instanceof ParticipationScoreConsentChangedError) return "score";
         if (e instanceof range.BrowserCtfRangeOrderError) {
-          if (e.code === "insufficient-funds" || e.code === "settlement-capability-score-required")
-            return "funds";
+          if (e.code === "settlement-capability-score-required") return "score";
+          if (e.code === "insufficient-funds") return "funds";
           if (e.code === "order-market-closed") return "market";
           if (
             !e.stopCause &&
@@ -202,4 +206,21 @@ export async function runBrowserRoll(
 
 export async function readBrowserRolls() {
   return sdk.readRolls(adapter());
+}
+
+export function subscribeBrowserRolls(onChange: () => void): () => void {
+  const database = db;
+  const scopeId = profile.activeBrowserWalletScopeId();
+  if (!scopeId) return () => {};
+  const subscription = liveQuery(async () => {
+    const rows = await database.numericRolls.toArray();
+    const keys = rows.flatMap((row) =>
+      row.orders.map(({ operationId }): [string, string] => [scopeId, operationId]),
+    );
+    await database.ctfRangePreparations.bulkGet(keys);
+  }).subscribe({
+    next: onChange,
+    error: () => subscription.unsubscribe(),
+  });
+  return () => subscription.unsubscribe();
 }
