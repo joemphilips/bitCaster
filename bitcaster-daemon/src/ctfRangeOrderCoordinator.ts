@@ -862,8 +862,6 @@ export class DaemonCtfRangeOrderCoordinator {
     const released: DaemonCtfRangeReleasedOperation[] = []
     for (const preparation of page.preparations) {
       const preparationInput = preparationFromJournal(preparation)
-      // An order in preparation is not left behind. Recovery would end or refund it.
-      if (this.#preparing.has(preparationInput.request.clientOrderId)) continue
       const operationId = preparationInput.sourceOperationId
       // A halted operation stays visible on every pass without a mint request.
       const halted = this.#haltedRecovery(operationId)
@@ -1093,7 +1091,12 @@ export class DaemonCtfRangeOrderCoordinator {
         )
         return
       case 'prepared':
-        if (await this.#endUnfundedPreparation(preparationInput.operationId, true)) return
+        // An order that this process prepares now can still reserve its funds.
+        if (
+          !this.#preparing.has(preparationInput.request.clientOrderId) &&
+          (await this.#endUnfundedPreparation(preparationInput.operationId, true))
+        )
+          return
         break
       // A release 4 request with a lost stage reply waits for expiry and refund.
       case 'capability-requested':
