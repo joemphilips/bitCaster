@@ -3970,7 +3970,7 @@ export interface operations {
         }
         content?: never
       }
-      /** @description Only allocation-wrong-page includes allocation with the open page or statement. After allocation-new-outputs-required, read the allocation again. Make outputs for its amount and keep the previous plan. */
+      /** @description Only allocation-wrong-page includes allocation with the open page or statement. If no payment can finish and the outputs do not sum to the current page amount, including zero, the code is allocation-new-outputs-required. After allocation-new-outputs-required, read the allocation again. Make outputs for its amount and keep the previous plan. */
       409: {
         headers: {
           [name: string]: unknown
