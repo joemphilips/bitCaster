@@ -10,7 +10,7 @@ import {
 import { hasNextMarket } from "@/lib/numericMarket";
 import { useAutomaticRollStore } from "@/stores/automaticRoll";
 import { useFuturesStore } from "@/stores/futures";
-import { useRollsStore } from "@/stores/rolls";
+import { rollDone, useRollsStore } from "@/stores/rolls";
 import { useToastStore } from "@/stores/toast";
 
 /** The positions that this tab tried to move. After a stop, only the user continues. */
@@ -55,9 +55,7 @@ export function useAutomaticRoll(): void {
             tried.add(key);
             const roll = await useRollsStore.getState().run(preview, off.current?.signal);
             if (roll.status === "done")
-              useToastStore
-                .getState()
-                .addToast({ type: "success", message: t("futures.roll.done") });
+              useToastStore.getState().addToast({ type: "success", message: rollDone(roll, t) });
           } catch {
             // The wallet has no such position, or no price now. The next read tries again.
           }

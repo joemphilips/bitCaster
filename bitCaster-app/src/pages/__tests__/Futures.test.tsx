@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => ({
   openLogin: vi.fn(),
   tick: vi.fn(),
   status: vi.fn(),
+  join: vi.fn(),
   registration: vi.fn(),
   holdings: vi.fn(),
   balance: vi.fn(),
@@ -56,7 +57,7 @@ vi.mock("@/lib/marketHub", async (original) => ({
     mocks.status.mockImplementation(handler);
     return () => undefined;
   },
-  joinNumericMarket: async () => undefined,
+  joinNumericMarket: mocks.join,
   leaveNumericMarket: async () => undefined,
 }));
 vi.mock("@/lib/browserCtfRangeOrderSubmission", async (original) => ({
@@ -161,6 +162,7 @@ function tick(change: object = {}) {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.ready.mockReturnValue(true);
+  mocks.join.mockResolvedValue(undefined);
   mocks.registration.mockImplementation(async (id: string) => ({
     ...registration,
     numeric: [...open, ...all].find(({ conditionId }) => conditionId === id)?.numeric ?? facts,
@@ -455,7 +457,7 @@ it.each([
   ["insufficient_liquidity", "numeric-position-limit", 0, "No new orders on this side"],
   ["insufficient_liquidity", "numeric-flow-limit", 0, "Too many orders right now"],
   ["market_unavailable", "numeric-near-bound", 0, "close to the end of this range"],
-  ["market_unavailable", "numeric-market-ended", 0, "This market has ended."],
+  ["market_unavailable", "numeric-market-ended", 0, "Trading in this market has ended."],
   ["temporarily_unavailable", "order-price-unavailable", null, "No price right now"],
 ])("says why the market refuses an order now (%s, %s, %s)", async (reason, refusal, max, text) => {
   const preview = refusedNumericPreview(reason, refusal);
@@ -531,6 +533,29 @@ it("keeps an ended market on its page and offers the market that took its place"
   fireEvent.click(within(banner).getByRole("button", { name: "Go to the current 10x market" }));
   await waitFor(() => expect(screen.getByTestId("address")).toHaveTextContent(NEXT_ID));
   expect(screen.queryByTestId("market-closed-banner")).not.toBeInTheDocument();
+});
+
+it("asks for the state again when no price arrives, until the market has a result", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    show("/futures/usd");
+    await screen.findByTestId("trade-outcome-hi");
+    await waitFor(() => expect(mocks.join).toHaveBeenCalledTimes(1));
+    await act(async () => vi.advanceTimersByTime(8_000));
+    tick();
+    await act(async () => vi.advanceTimersByTime(8_000));
+    expect(mocks.join).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTime(3_000));
+    expect(mocks.join).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTime(61_000));
+    expect(mocks.join).toHaveBeenCalledTimes(3);
+    const numericStatus = { end: null, resultValue: 0, currentConditionId: null, index: null };
+    act(() => mocks.status({ conditionId: ID, numericStatus }));
+    await act(async () => vi.advanceTimersByTime(200_000));
+    expect(mocks.join).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("keeps the next draft when the engine accepts the order before it", async () => {

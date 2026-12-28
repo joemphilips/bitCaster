@@ -3,7 +3,7 @@ import { Loader2 } from "lucide-react";
 import { futuresTitle } from "@/lib/numericMarket";
 import { normalizeUrl } from "@/lib/url";
 import { useFuturesStore } from "@/stores/futures";
-import { movedShares, rollSats, useRollsStore } from "@/stores/rolls";
+import { rollSummary, useRollsStore } from "@/stores/rolls";
 import { useWalletStore } from "@/stores/wallet";
 
 /** The moves to a next market that did not finish. The sats of a move are in the wallet. */
@@ -30,13 +30,7 @@ export function UnfinishedRolls({ onContinue }: { onContinue: (marketId: string)
               :{" "}
             </b>
           )}
-          {t("futures.roll.moved", {
-            moved: movedShares(roll).toLocaleString(),
-            shares: roll.shares.toLocaleString(),
-          })}
-          {!waiting && roll.cash > 0 && (
-            <>, {t("futures.roll.left", { amount: rollSats(roll.cash) })}</>
-          )}
+          {rollSummary(roll, t)}
         </span>
         {waiting ? (
           <Loader2 aria-label={t("common.loading")} className="h-4 w-4 animate-spin" />

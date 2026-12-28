@@ -210,8 +210,7 @@ export function verifyNumericReceipt(
   if (
     !int32(receipt.maximumDelayMs) ||
     (registration.slot.startsWith('n') &&
-      reading.delay !== null &&
-      reading.delay > receipt.maximumDelayMs)
+      (reading.delay === null || reading.delay > receipt.maximumDelayMs))
   )
     throw new Error('invalid-delay')
   if (!integer(price) || price < 1 || price >= D) throw new Error('invalid-price')

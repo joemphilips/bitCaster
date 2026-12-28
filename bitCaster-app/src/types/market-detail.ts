@@ -235,7 +235,7 @@ export interface NumericMarketDetail extends BaseMarketDetail {
   /** The price of one share of each side in msat, or null without a price. */
   quote: { hi: number | null; lo: number | null };
   /** The end of the range. The result can come later. */
-  end: { early: boolean; index: number; time: number } | null;
+  end: { early: boolean; index: number; time: number; indexTime: number } | null;
   /** The number that the oracle signed. */
   result: number | null;
   /** The market that is open now in the series of this market. */

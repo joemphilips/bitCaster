@@ -249,7 +249,7 @@ export function MarketDetail({
                       <p>
                         {t("market.endIndex", {
                           index: formatIndex(market.end.index, market),
-                          time: new Date(market.end.time).toLocaleString(i18n.language, {
+                          time: new Date(market.end.indexTime).toLocaleString(i18n.language, {
                             dateStyle: "medium",
                             timeStyle: "short",
                           }),

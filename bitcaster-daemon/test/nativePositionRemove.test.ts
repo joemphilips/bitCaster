@@ -919,7 +919,8 @@ async function createFixture(
       importFault === undefined
         ? undefined
         : (phase) => {
-            if (phase === importFault && ++commits === 4)
+            // The second commit binds, stages and applies the page.
+            if (phase === importFault && ++commits === 2)
               throw new Error('injected import apply boundary')
           },
     )
@@ -936,23 +937,23 @@ async function createFixture(
       )
       const reopened = await openDaemonStateSqlite(directory)
       try {
-        const source = reopened
+        const sources = reopened
           .prepare(
             "SELECT operation_id FROM custody_operations WHERE semantic_kind = 'generic-receive'",
           )
-          .get()!
-        const record = new DurableCustodySqliteStore(reopened).getOperation(
-          String(source.operation_id),
-        )!
+          .all()
         const committed = importFault === 'after-commit'
-        assert.equal(record.operation.result.state, committed ? 'applied' : 'verified-staged')
-        assert.deepEqual(
-          record.operation.proofStorage.pinReasons,
-          committed ? [] : ['active-reservation'],
-        )
+        assert.equal(sources.length, committed ? 1 : 0)
+        for (const source of sources) {
+          const record = new DurableCustodySqliteStore(reopened).getOperation(
+            String(source.operation_id),
+          )!
+          assert.equal(record.operation.result.state, 'applied')
+          assert.deepEqual(record.operation.proofStorage.pinReasons, [])
+        }
         assert.equal(
           reopened.prepare('SELECT count(*) AS count FROM custody_active_work').get()!.count,
-          committed ? 0 : 1,
+          0,
         )
         assert.equal(
           reopened.prepare('SELECT count(*) AS count FROM custody_proofs').get()!.count,

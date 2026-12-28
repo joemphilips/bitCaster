@@ -552,7 +552,7 @@
       "full": "No new orders on this side now. Try again later.",
       "busy": "Too many orders right now. Try again in a minute.",
       "nearBound": "No new orders. The index is close to the end of this range.",
-      "ended": "This market has ended.",
+      "ended": "Trading in this market has ended.",
       "noPrice": "No price right now. Try again in a moment.",
       "moved": "The price moved before your order. Check the new price and try again."
     }

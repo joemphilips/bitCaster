@@ -293,10 +293,11 @@ test('receipt binds all five signed fields and the reading clock', () => {
     assert.throws(() => verify({ reading: { ...reading, move }, ...signed({ move }) }), /reading/)
 })
 
-test('receipt checks reported delay for narrow markets and accepts a missing source delay', () => {
+test('a narrow market needs a known delay up to the maximum', () => {
   assert.throws(() => verify({ maximumDelayMs: 34 }), /delay/)
   assert.equal(verify({ maximumDelayMs: 35 }), true)
-  assert.equal(verify({ reading: { ...reading, delay: null }, ...signed({ delay: null }) }), true)
+  const unknown = { reading: { ...reading, delay: null }, ...signed({ delay: null }) }
+  assert.throws(() => verify(unknown), /delay/)
   assert.equal(verify({ reading: { ...reading, delay: -1 }, ...signed({ delay: -1 }) }), true)
 })
 

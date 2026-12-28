@@ -208,7 +208,7 @@ describe("the state of a numeric market now", () => {
     expect(ended).toMatchObject({
       state: "closed",
       index: 1_100_500,
-      end: { early: true, index: 1_100_500, time: 1_999_000 },
+      end: { early: true, index: 1_100_500, time: 1_999_000, indexTime: 1_999_000 },
       result: null,
       currentConditionId: "next",
       quote: { hi: null, lo: null },
@@ -217,6 +217,11 @@ describe("the state of a numeric market now", () => {
     expect(now({ numericStatus: { ...status, end: late, resultValue: 0 } })).toMatchObject({
       end: { early: false },
       result: 0,
+    });
+    // After an outage, the last price is older than the end.
+    const outage = { reason: "outage", endedAt: new Date(2_500_000).toISOString(), print };
+    expect(now({ numericStatus: { ...status, end: outage } })).toMatchObject({
+      end: { early: false, time: 2_500_000, indexTime: 1_999_000 },
     });
   });
 });

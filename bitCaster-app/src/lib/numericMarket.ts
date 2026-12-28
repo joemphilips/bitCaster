@@ -194,6 +194,8 @@ function statusFields({
       early: end.reason === "knock-out",
       index: end.print.index,
       time: Date.parse(end.endedAt),
+      // After an outage, the last price is older than the end.
+      indexTime: end.reason === "outage" ? end.print.time : Date.parse(end.endedAt),
     },
     result: resultValue,
     currentConditionId,

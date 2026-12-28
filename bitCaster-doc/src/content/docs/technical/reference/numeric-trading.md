@@ -235,7 +235,7 @@ Every accepted numeric order has an immutable receipt, even without a fill or co
    Do not reserialize JSON.
 3. Match the signed feed and `reading` fields `number`, `time`, `index`, `move` and `delay`.
    Check `number = floor(time / 200)` and `time ≥ receivedAt + waitMs` in Unix ms.
-   For a narrow market, check timeliness separately. The receipt fails this check if `delay` is null or exceeds `maximumDelayMs`.
+   For a narrow market, `delay` must be a number up to `maximumDelayMs`.
 4. Inspect `ruleVersion`, `parameterRevision` and `skippedReadings`.
    Reasons are `missing` (no delivery), `invalid` (no index), `clock` (clock disagreement),
    `range` (market unavailable), `late` (delay) and `no-move` (missing movement).

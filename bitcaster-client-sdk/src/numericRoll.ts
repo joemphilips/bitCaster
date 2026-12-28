@@ -2,6 +2,7 @@ import {
   runOrderQuoteRefreshRetry,
   OrderQuoteRefreshWaitStopped,
 } from './orderQuoteRefreshRetry.ts'
+import { EngineClientError } from './engineClient.ts'
 import { ctfNumericConditionId, type NumericOutcome } from './ctfNumericCondition.ts'
 import type { CtfRangeOrderFeeFacts } from './ctfRangeOrderFeeComposition.ts'
 import type { PreviewFokOrderRequest, PreviewNumericOrderResponse } from './fokOrderPreview.ts'
@@ -214,6 +215,18 @@ function progress({ row, totals, released, ended }: Snapshot, running = false) {
 }
 export type RollProgress = ReturnType<typeof progress>
 
+/** The search for a size can send more previews than the engine accepts at once. */
+async function previewWithWait(a: RollAdapter, request: PreviewFokOrderRequest) {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await a.preview(request)
+    } catch (e) {
+      if (!(e instanceof EngineClientError) || e.status !== 429 || tries === 5) throw e
+      await new Promise((done) => setTimeout(done, 1_000 * Math.min(e.retryAfterSeconds ?? 1, 5)))
+    }
+  }
+}
+
 async function quote(
   a: RollAdapter,
   row: Roll,
@@ -234,7 +247,7 @@ async function quote(
     const price = discoveryLimitPrice(side, face),
       faceAmountSubunits = q * face
     const request = { marketId, side, tokenSide: 'Outcome', faceAmountSubunits, price } as const
-    const preview = await a.preview(request).catch(() => {
+    const preview = await previewWithWait(a, request).catch(() => {
       throw new RollError('price')
     })
     const { refusal, maxFaceAmountSubunits: max, readingNumber: reading } = preview.numeric
@@ -273,7 +286,7 @@ async function quote(
       count(Number(fees.consolidationFeeSubunits))
     let last = reading!
     const retryReady = async () => {
-      const fresh = await a.preview(request)
+      const fresh = await previewWithWait(a, request)
       if ((await inspect(a, row)).ended) throw new RollError('market')
       const n = fresh.numeric.readingNumber
       if (fresh.numeric.refusal === 'numeric-flow-limit' || (n !== null && n <= last)) return false

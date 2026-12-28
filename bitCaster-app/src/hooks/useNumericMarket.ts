@@ -11,6 +11,7 @@ import {
 type Market = NonNullable<Awaited<ReturnType<typeof fetchNumericMarket>>>;
 /** A price that is older than this is not shown. The engine sends one each second. */
 const TICK_LIFE_MS = 10_000;
+const REJOIN_MS = 60_000;
 
 export function useNumericMarket(conditionId: string, mintUrl: string) {
   const [market, setMarket] = useState<(Market & { mintUrl: string }) | null>();
@@ -25,9 +26,14 @@ export function useNumericMarket(conditionId: string, mintUrl: string) {
     setLive(undefined);
     setSilent(false);
     setFailed(false);
-    const wait = () => {
+    const wait = (ms = TICK_LIFE_MS) => {
       clearTimeout(expiry);
-      expiry = setTimeout(() => setSilent(true), TICK_LIFE_MS);
+      expiry = setTimeout(() => {
+        setSilent(true);
+        // An ended market sends no price, and the message of its end can get lost. A join sends the status again.
+        void hub.joinNumericMarket(conditionId).catch(() => undefined);
+        wait(REJOIN_MS);
+      }, ms);
     };
     void fetchNumericMarket(conditionId)
       .then(async (value) => {
@@ -41,7 +47,10 @@ export function useNumericMarket(conditionId: string, mintUrl: string) {
         const merge = (message: Parameters<typeof mergeNumericMarket>[1]) => {
           setFailed(false);
           setLive((previous) => mergeNumericMarket(previous, message));
-          if ("numericStatus" in message) return;
+          if ("numericStatus" in message) {
+            if (message.numericStatus.resultValue !== null) clearTimeout(expiry);
+            return;
+          }
           setSilent(false);
           wait();
         };

@@ -1147,7 +1147,7 @@ test('two funding acknowledgements accept only the identical receipt and preserv
   assert.deepEqual(await rows(f.directory), before)
 })
 
-test('a prepared funding reclaim retains its journal on mixed or unknown inputs before dispatch', async (t) => {
+test('a prepared funding reclaim waits on unknown inputs and ends without a swap on mixed ones', async (t) => {
   const f = await fundingFixture()
   t.after(f.close)
   await f.fund()
@@ -1161,18 +1161,26 @@ test('a prepared funding reclaim retains its journal on mixed or unknown inputs 
   const proofs = (await f.saved())!.token!.proofs
   const spentY = hashToCurve(new TextEncoder().encode(proofs[0]!.secret)).toHex(true)
   let checked = 0
-  f.control.proofState = (y) =>
+  // The input becomes spent after the reclaim is stored and before its swap.
+  const mixed = (y: string) =>
     ++checked > proofs.length && y === spentY ? CheckStateEnum.SPENT : CheckStateEnum.UNSPENT
-  assert.equal((await f.reclaim(1)).deliveryState, 'reclaim-prepared')
+  const pending: CheckStateEnum[] = ['UNKNOWN' as CheckStateEnum, CheckStateEnum.PENDING]
+  f.control.proofState = (y) => (++checked > proofs.length ? pending[0]! : CheckStateEnum.UNSPENT)
+  await f.reclaim(1)
   const before = await f.saved()
-  for (const state of ['mixed', 'mixed', 'UNKNOWN']) {
-    if (state === 'UNKNOWN') f.control.proofState = () => 'UNKNOWN' as CheckStateEnum
+  assert.equal(before?.deliveryState, 'reclaim-prepared')
+  for (const state of pending) {
+    f.control.proofState = () => state
     const result = await f.reclaim()
     assert.equal(result.deliveryState, 'reclaim-prepared')
     assert.equal(result.returnedAmount, null)
     assert.deepEqual(await f.saved(), before)
-    assert.equal(f.counts.swaps, swaps)
   }
+  // The mint can never accept this swap. The user can then take the rest back.
+  f.control.proofState = mixed
+  assert.equal((await f.reclaim()).deliveryState, 'recipient-rejected')
+  assert.equal((await f.saved())!.reclaim, null)
+  assert.equal(f.counts.swaps, swaps)
 })
 
 for (const funding of [true, false])

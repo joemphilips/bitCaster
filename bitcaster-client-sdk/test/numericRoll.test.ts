@@ -11,6 +11,7 @@ import {
   readRolls,
 } from '../src/numericRoll.ts'
 import { ctfNumericConditionId } from '../src/ctfNumericCondition.ts'
+import { EngineClientError } from '../src/engineClient.ts'
 import { pricedNumericPreview, refusedNumericPreview } from './support/numericMarketFixture.ts'
 import { mulberry32 } from './support/changedSample.ts'
 
@@ -269,6 +270,32 @@ test('both legs must meet the price rule before a sale', async () => {
     await assert.rejects(preview(), /price/)
     assert.equal(orders.length, 0)
   }
+})
+
+test('a preview waits when the engine gets too many requests', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { a, preview } = wallet()
+  const normal = a.preview
+  let busy = 0,
+    waits = 0
+  a.preview = async (r) => {
+    if (busy-- <= 0) return normal(r)
+    setImmediate(() => {
+      waits++
+      t.mock.timers.tick(2000)
+    })
+    throw new EngineClientError(429, '', 'rate_limited', undefined, 2)
+  }
+  busy = 5
+  assert.ok((await preview()).order)
+  assert.equal(waits, 5)
+  busy = 6
+  await assert.rejects(preview(), /price/)
+  await new Promise(setImmediate)
+  a.preview = async () => {
+    throw new EngineClientError(503, '')
+  }
+  await assert.rejects(preview(), /price/)
 })
 
 test('a prepared order can retry only once per later reading', async () => {

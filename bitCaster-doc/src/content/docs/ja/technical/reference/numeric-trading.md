@@ -233,7 +233,7 @@ bitcaster-cli order settlement-failure "${cid}-HI" "$oid"
    JSON を再シリアライズしてはいけません。
 3. 署名されたフィードと `reading` の `number`、`time`、`index`、`move`、`delay` を照合します。
    Unix 時刻のミリ秒値で `number = floor(time / 200)` と `time ≥ receivedAt + waitMs` を確認します。
-   10x と 5x では遅延を別途検証します。`delay` が null または `maximumDelayMs` を超える場合、価格決定の記録はこの検証に通りません。
+   10x と 5x では、`delay` は `maximumDelayMs` 以下の数値でなければなりません。
 4. `ruleVersion`、`parameterRevision`、`skippedReadings` を調べます。
    理由は `missing`（未着）、`invalid`（インデックスなし）、`clock`（時計のずれ）、
    `range`（取引不可）、`late`（遅延）、`no-move`（変動幅を算出できない）です。

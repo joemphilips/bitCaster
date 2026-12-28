@@ -2994,15 +2994,18 @@ describe("browser CTF range order coordinator", () => {
     ).toBe(true);
   });
 
-  it("keeps a curated definitive submission code without exposing provider detail", async () => {
+  it.each([
+    [409, "order-market-closed"],
+    [403, "numeric-market-ended"],
+  ])("keeps the code of a refusal without provider detail (%i %s)", async (status, refusal) => {
     const database = createDatabase();
     const preparation = persistedPreparation("range-coded-submission-rejection");
     const engine = engineMock({
       onSubmit: async () => {
         throw new EngineClientError(
-          409,
+          status,
           "provider response contains a secret",
-          "order-market-closed",
+          refusal,
           "provider detail contains a secret",
         );
       },

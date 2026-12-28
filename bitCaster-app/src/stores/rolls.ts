@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import { create } from "zustand";
 import type { RollProgress } from "@bitcaster/client-sdk/numericRoll";
 import { formatAmount } from "@/lib/formatAmount";
@@ -24,6 +25,21 @@ export function movedShares({
 
 /** Whole sats, without the msats of the fees. */
 export const rollSats = (msat: number) => formatAmount(Math.floor(msat / 1000) * 1000, "sat");
+
+/** What a move did. The sats of the sale can be too few for the last share. */
+export function rollSummary(roll: RollProgress, t: TFunction) {
+  const moved = t("futures.roll.moved", {
+    moved: movedShares(roll).toLocaleString(),
+    shares: roll.shares.toLocaleString(),
+  });
+  return roll.cash > 0 && roll.status !== "running" && roll.status !== "recovering"
+    ? `${moved}, ${t("futures.roll.left", { amount: rollSats(roll.cash) })}`
+    : moved;
+}
+
+/** The report of a finished move. */
+export const rollDone = (roll: RollProgress, t: TFunction) =>
+  roll.bought === roll.goal ? t("futures.roll.done") : rollSummary(roll, t);
 
 interface RollsState {
   wallet: BrowserWalletActivation | null;

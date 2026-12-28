@@ -130,6 +130,20 @@ it("shows the first sale, the largest purchase and the new end, and closes when 
   expect(useToastStore.getState().toasts).toHaveLength(1);
 });
 
+it("says what is left when the sats did not pay every share", async () => {
+  const done = { status: "done", canContinue: false, sold: 500, bought: 597, goal: 600 } as const;
+  wallet.preview.mockResolvedValue(preview());
+  wallet.run.mockResolvedValue(progress({ ...done, cash: 1_497_000 }));
+  show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />);
+  const button = await screen.findByRole("button", { name: "Move" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await waitFor(() => expect(useToastStore.getState().toasts).toHaveLength(1));
+  expect(useToastStore.getState().toasts[0]?.message).toBe(
+    "497 of 500 shares moved, 1,497 sats left",
+  );
+});
+
 it("names all shares to sell when the first sale can take only a part", async () => {
   wallet.preview.mockResolvedValue(
     preview({ sold: 50, bought: 60, goal: 60 }, "Sell", 100_000_000, 49_000_997),

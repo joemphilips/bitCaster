@@ -4430,6 +4430,7 @@ function immediateFokRemainingAmount(
 
 /** The user-visible code of a definitive refusal of the one-step order request. */
 function rejectedOrderErrorCode(code: string | null): BrowserCtfRangeOrderErrorCode {
+  if (code === "numeric-market-ended") return "order-market-closed";
   return ENGINE_REFUSAL_MESSAGES.find((known) => known === code) ?? "order-submission-rejected";
 }
 
