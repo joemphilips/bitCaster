@@ -8,7 +8,8 @@ sidebar:
 
 The market-making bot posts buy and sell orders so that people can trade.
 Funding gives the bot money to support those orders. Creating a market does
-not fund the bot. Any user can add funding, including after market creation.
+not fund the bot. In Predictions, any user can add funding, including after market creation.
+Futures take no funding from users.
 
 ## Before you pay
 

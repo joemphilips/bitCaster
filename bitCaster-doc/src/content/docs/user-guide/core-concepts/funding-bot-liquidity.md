@@ -21,7 +21,7 @@ Your share appears in your [Portfolio](https://bitcaster.market/portfolio) as a 
 
 ## How to fund
 
-Right after you create a market, the app offers to fund it, and you can skip that step. Later, anyone can fund any [open market](https://bitcaster.market/markets) from its **Liquidity** tab, as often as they like. Amounts are in sats.
+Right after you create a market, the app offers to fund it, and you can skip that step. Later, anyone can fund any [open market](https://bitcaster.market/markets) from its **Liquidity** tab, as often as they like. Amounts are in sats. You cannot fund [Futures](/user-guide/core-concepts/futures/).
 
 If the market ends before your payment is used, the payment can be refused. In that case, open the **Closed** tab of your [Portfolio](https://bitcaster.market/portfolio), find the **Refused funding** row, and choose **Take back**. The row shows the amount that returns to your balance and the mint fee, if there is one.
 
