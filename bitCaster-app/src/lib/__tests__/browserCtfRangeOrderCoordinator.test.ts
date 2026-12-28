@@ -3461,6 +3461,70 @@ describe("browser CTF range order coordinator", () => {
     },
   );
 
+  it("returns the outcome tokens of a cancelled sell after expiry", async () => {
+    const preparation = persistedPreparation("range-cancelled-sell", "FOK", { side: "Sell" });
+    const conditional = { conditionId: CONDITION_ID, outcomeCollection: "YES" };
+    const held = sourceProof(preparation.offerKeyset.id, 1_024);
+    const database = createDatabase([storedSourceProof(held, conditional)]);
+    let now = 20_000;
+    let refundSwaps = 0;
+    const coordinator = createCoordinator(
+      database,
+      answerInputStates(sourceWallet(), () => (refundSwaps > 0 ? "SPENT" : "UNSPENT")),
+      engineMock({
+        submitResponse: { status: "cancelled", remainingAmountSubunits: 1_000 },
+        orderStatus: {
+          ...discoveredOrderStatus(),
+          status: "cancelled",
+          side: "Sell",
+          maxQuotePaymentSubunits: null,
+          minQuotePaymentSubunits: 2,
+        },
+      }),
+      {
+        now: () => now,
+        createMintRecovery: refundableRecovery(preparation),
+        restoreRefundOutputs: restoreSignedRefundOutputs,
+        executeRefundSwap: async (_mintUrl, request) => {
+          refundSwaps += 1;
+          return { signatures: request.outputs.map(signBlindedMessage) };
+        },
+      },
+    );
+    await coordinator.prepareAndSubmit({ seed: SEED, preparation, candidates: [held] });
+
+    now = preparation.expiry * 1_000 + BROWSER_RANGE_REFUND_CLOCK_MARGIN_MS;
+    // The mint made the refund, but the browser could not store it. A later page load continues.
+    const store = vi
+      .spyOn(
+        BrowserDurableCustodyAdapter.prototype,
+        "retireAbortedInputsAndAdmitRefundsInCurrentTransaction",
+      )
+      .mockRejectedValueOnce(new Error("refund was not stored"));
+    await coordinator.recoverPage({ seed: SEED, limit: 8 }).catch(() => undefined);
+    store.mockRestore();
+    expect(await coordinator.recoverPage({ seed: SEED, limit: 8 })).toMatchObject({
+      recoveredOperationIds: [preparation.operationId],
+      pending: [],
+      attention: [],
+    });
+    expect(refundSwaps).toBe(1);
+
+    const tokens = await getBoundedCanonicalRangeProofsForKeyset(
+      MINT_URL,
+      {
+        scopeId: walletScopeId(),
+        unit: "msat",
+        keysetId: preparation.offerKeyset.id,
+        asset: { kind: "conditional", ...conditional },
+      },
+      database,
+    );
+    // The source swap and the refund swap each cost 1 msat.
+    expect(tokens.reduce((sum, proof) => sum + amountToNumber(proof.amount), 0)).toBe(1_022);
+    expect(await database.custodyReservations.count()).toBe(0);
+  });
+
   it("reports a cancelled FOK as awaiting authorization expiry, then refunds it", async () => {
     const database = createRefundDatabase();
     const preparation = persistedPreparation("range-cancelled-fok-wait");
