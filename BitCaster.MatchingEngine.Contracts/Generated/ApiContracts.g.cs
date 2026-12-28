@@ -1983,7 +1983,8 @@ namespace BitCaster.MatchingEngine.Contracts
         public System.Guid TakerOrderId { get; }
 
         /// <summary>
-        /// The resting order that was matched against.
+        /// The resting order that was matched against. In a numeric market an order has no resting partner, and this is the order itself.
+        /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("makerOrderId")]
         public System.Guid MakerOrderId { get; }
