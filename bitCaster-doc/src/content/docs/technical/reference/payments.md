@@ -277,6 +277,8 @@ bitcaster-cli wallet request watch <request-id>
 `awaiting` means that no receipt is saved.
 `pending` means that receipt processing is incomplete.
 Only `credited` confirms that the wallet applied the receipt.
+`failed` is final. The wallet could not take the ecash, or only a part of it. `error` gives the reason,
+and `amountMsat` can show the part that arrived. Create a new request for the next payment.
 The result's `amountMsat` field uses msat, not sats.
 A saved receipt or a delivered Nostr message alone is not a completed payment.
 

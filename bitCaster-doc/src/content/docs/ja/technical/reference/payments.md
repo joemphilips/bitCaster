@@ -237,6 +237,8 @@ bitcaster-cli wallet request watch <request-id>
 `awaiting` は、受取記録がまだ保存されていない状態です。
 `pending` は、受け取りの処理が完了していない状態です。
 `credited` の場合にだけ、ウォレットへの反映が確定しています。
+`failed` は確定した失敗です。ecash をまったく受け取れなかったか、一部しか受け取れませんでした。
+理由は `error` で確認できます。一部を受け取った場合は `amountMsat` がその額を示します。次の支払いには、新しいリクエストを作成してください。
 結果の `amountMsat` フィールドの単位は、sats ではなく msat です。
 受取記録の保存や Nostr メッセージの到着だけでは、支払いは完了していません。
 

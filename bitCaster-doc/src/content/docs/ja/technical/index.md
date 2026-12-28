@@ -606,7 +606,7 @@ Bitcoin アドレスまたは BIP21 の `bitcoin:` URI を使ってください�
 ウォレットシードに属します。署名鍵が切断中でも、リクエストのコマンドは利用できます。
 リレー経由の受け取りには、設定済みリレーと起動中のデーモンが必要です。
 `wallet request status <request-id>` または `wallet request watch <request-id>` で確認します。
-ウォレットへの反映が確定するのは `credited` の場合だけです。`pending` は完了ではありません。
+ウォレットへの反映が確定するのは `credited` の場合だけです。`pending` は完了ではありません。`failed` は確定した失敗です。
 未完了の受取記録には `wallet request recover <request-id>` を使います。
 監視を停止しても、リクエストや受信処理は取り消しません。
 受け取りの手順は[入金・出金・ミント手数料](/ja/technical/reference/payments/)を参照してください。

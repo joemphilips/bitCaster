@@ -602,7 +602,7 @@ Share the returned `encoded` value. The receive identity belongs to the wallet s
 not the login signer. Request commands remain available with a disconnected signer.
 Keep configured relays and the daemon available for relay delivery.
 Read `wallet request status <request-id>` or `wallet request watch <request-id>`.
-Only `credited` confirms wallet credit. `pending` does not.
+Only `credited` confirms wallet credit. `pending` does not. `failed` is final.
 Use `wallet request recover <request-id>` for the same incomplete receipt.
 Stopping the watch does not cancel the request or receiver.
 See [Deposits, withdrawals, and mint fees](/technical/reference/payments/) for the receive workflow.
