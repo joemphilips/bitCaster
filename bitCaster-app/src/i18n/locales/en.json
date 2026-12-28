@@ -552,7 +552,7 @@
       "largest_other": "At most {{formattedCount}} shares can be ordered now.",
       "full": "No new orders on this side now. Try again later.",
       "busy": "Too many orders right now. Try again in a minute.",
-      "nearBound": "No new orders. The index is close to the end of this range.",
+      "nearBound": "No new orders now, because the index is close to the end of this range. Try again later.",
       "ended": "Trading in this market has ended.",
       "noPrice": "No price right now. Try again in a moment.",
       "moved": "The price moved before your order. Check the new price and try again."
@@ -1464,7 +1464,7 @@
       "order-processing-conflict": "The engine rejected the order because processing conflicted.",
       "order-market-closed": "The engine rejected the order because the market closed.",
       "numeric-market-ended": "Trading in this market has ended.",
-      "numeric-near-bound": "No new orders. The index is close to the end of this range.",
+      "numeric-near-bound": "No new orders now, because the index is close to the end of this range. Try again later.",
       "numeric-position-limit": "This amount is too large right now. Try a smaller amount.",
       "numeric-order-too-small": "This amount is too small. Try a larger amount.",
       "order-submission-rejected": "The engine rejected the order. The wallet will not retry it.",

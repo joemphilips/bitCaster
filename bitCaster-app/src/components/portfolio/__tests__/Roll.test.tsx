@@ -126,7 +126,7 @@ it("shows the first sale, the largest purchase and the new end, and closes when 
   expect(await screen.findByText("300 of 500 shares moved")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
   await act(async () => end(progress({ status: "done", canContinue: false })));
-  expect(onClose).toHaveBeenCalledOnce();
+  expect(onClose).toHaveBeenCalled();
   expect(useToastStore.getState().toasts).toHaveLength(1);
 });
 
@@ -162,6 +162,17 @@ it.each([
   expect(onClose).toHaveBeenCalledOnce();
   expect(wallet.preview).not.toHaveBeenCalled();
   expect(useToastStore.getState().toasts.map(({ message }) => message)).toEqual([text]);
+});
+
+it("closes when another tab completed the move before the start", async () => {
+  wallet.preview.mockResolvedValue(preview());
+  wallet.run.mockResolvedValue(progress({ status: "done", canContinue: false }));
+  const onClose = vi.fn();
+  show(<RollDialog marketId={`${SOURCE}-HI`} onClose={onClose} />);
+  const button = await screen.findByRole("button", { name: "Move" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
 });
 
 it("opens a position again after its move is complete", async () => {

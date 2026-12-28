@@ -2997,7 +2997,11 @@ describe("browser CTF range order coordinator", () => {
   it.each([
     [409, "order-market-closed", "The engine rejected the order because the market closed."],
     [403, "numeric-market-ended", "Trading in this market has ended."],
-    [409, "numeric-near-bound", "No new orders. The index is close to the end of this range."],
+    [
+      409,
+      "numeric-near-bound",
+      "No new orders now, because the index is close to the end of this range. Try again later.",
+    ],
     [409, "numeric-position-limit", "This amount is too large right now. Try a smaller amount."],
     [409, "numeric-order-too-small", "This amount is too small. Try a larger amount."],
   ])(

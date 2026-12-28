@@ -50,7 +50,8 @@ export function RollDialog({ marketId, onClose }: { marketId: string; onClose: (
     setStop(null);
     setPreview(null);
     const result = await run(preview).catch(() => null);
-    if (result?.status === "done") return;
+    // Another tab can complete the move before this one starts.
+    if (result?.status === "done") return onClose();
     if (result?.status !== "recovering") setStop(result?.stopReason ?? "interrupted");
     setAttempt((current) => current + 1);
   };

@@ -305,8 +305,9 @@ test('no preview follows the end of an attempt that waits', { timeout: 5000 }, a
   t.mock.method(performance, 'now', () => Date.now())
   let previews = 0
   a.preview = async () => {
-    // The attempt has 60 seconds. This wait of 2 seconds starts after 59 seconds.
-    setImmediate(() => t.mock.timers.tick(++previews === 1 ? 59_000 : 1_000))
+    // An attempt has 30 seconds.
+    const time = ++previews === 1 ? 29_000 : 1_000
+    setImmediate(() => t.mock.timers.tick(time))
     throw new EngineClientError(429, '', 'rate_limited', undefined, 2)
   }
   assert.equal((await runRoll(a, p)).stopReason, 'interrupted')

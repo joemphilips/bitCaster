@@ -1889,6 +1889,7 @@ describe("submitBrowserCtfRangeOrder", () => {
 
   it.each([
     ["an engine refusal", false, "order-request-rejected", "order-submission-rejected"],
+    ["a refusal of a numeric market", false, "order-request-rejected", "numeric-near-bound"],
     ["a stop that interrupted an attempt", true, "order-requested", "order-submission-uncertain"],
   ] as const)("records the order alert after %s", async (_case, aborted, lifecycleState, code) => {
     const error = new BrowserCtfRangeOrderError(code, "message");

@@ -1389,11 +1389,7 @@ async function persistRangeMessages(input: {
 }
 
 function orderFailureCode(code: BrowserCtfRangeOrderErrorCode): boolean {
-  return (
-    code.startsWith("order-") ||
-    code.startsWith("settlement-capability-") ||
-    ORDER_FAILURE_CODES.has(code)
-  );
+  return /^(order|numeric|settlement-capability)-/.test(code) || ORDER_FAILURE_CODES.has(code);
 }
 
 function throwScorePreflightError(error: unknown): never {
