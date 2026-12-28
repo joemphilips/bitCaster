@@ -1433,11 +1433,16 @@ paths:
               $ref: '#/components/schemas/PreviewFokOrderRequest'
       responses:
         '200':
-          description: Read-only FOK preview result.
+          description: >
+            Read-only FOK preview result. A numeric market answers with
+            PreviewNumericOrderResponse. Each other market answers with
+            PreviewFokOrderResponse.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PreviewFokOrderResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/PreviewFokOrderResponse'
+                  - $ref: '#/components/schemas/PreviewNumericOrderResponse'
         '400':
           description: Invalid market route, price, face amount, or request shape.
           content:
@@ -4434,7 +4439,7 @@ components:
         `D` is the market's immutable `divisibility`. Immutable price
         denominator D is per-market. Current yes/no and categorical markets
         use D=1000 (0.1% precision). Numeric markets use D=1000000 (0.0001%
-        precision). Numeric trading is currently disabled.
+        precision).
 
     BaseAsset:
       type: string
@@ -4815,6 +4820,152 @@ components:
             A conservative hint that additional condition funding capacity may
             help. True only for `insufficient_liquidity` when fresh capacity
             might make the request executable; it never guarantees execution.
+
+    PreviewNumericOrderResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - fullFillAvailable
+        - reason
+        - previewRevision
+        - quotePaymentSubunits
+        - averagePrice
+        - worstPrice
+        - currentLatestTradePrice
+        - projectedFinalPrice
+        - priceDenominator
+        - subsidyMayHelp
+        - numeric
+      description: >
+        The read-only preview of one order of a numeric market. The request is
+        PreviewFokOrderRequest with `tokenSide` `Outcome`, a route of HI or LO
+        and a whole number of shares of 1000000 subunits. The price is the
+        price of one share of the requested token for the requested size, at
+        one price reading of the oracle and one state of the market. An order
+        can get another reading, so its price can differ. The preview reads
+        the risk limits of the market only. A fill also needs funds of the
+        market at the mint, so an order can still get numeric-position-limit
+        or numeric-order-too-small.
+      properties:
+        fullFillAvailable:
+          type: boolean
+          description: >
+            True only when `numeric.refusal` is null and the price is inside
+            the request limit `price`: at most the limit for a Buy, at least
+            the limit for a Sell.
+        reason:
+          $ref: '#/components/schemas/FokPreviewReason'
+          description: >
+            `fillable` and `price_limit` have a price and no refusal.
+            `insufficient_liquidity` goes with numeric-position-limit and
+            numeric-flow-limit, `market_unavailable` with numeric-near-bound
+            and numeric-market-ended, `temporarily_unavailable` with
+            order-price-unavailable. `request_too_large` is not used.
+        previewRevision:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 256
+          description: >
+            Opaque text that names the reading and the price parameters. Null
+            when there is no usable reading. Display metadata only.
+        quotePaymentSubunits:
+          type: [integer, 'null']
+          format: int64
+          minimum: 0
+          maximum: 100000000000000
+          description: >
+            The number of shares times `worstPrice`. Null when there is no
+            price. This excludes client-composed fees.
+        averagePrice:
+          type: [integer, 'null']
+          format: int32
+          minimum: 1
+          maximum: 999999
+          description: Equal to `worstPrice`.
+        worstPrice:
+          type: [integer, 'null']
+          format: int32
+          minimum: 1
+          maximum: 999999
+          description: >
+            The price of one share of the requested token, in subunits. Null
+            when `numeric.refusal` is not null.
+        currentLatestTradePrice:
+          type: [integer, 'null']
+          format: int32
+          minimum: 1
+          maximum: 999999
+          description: Always null for a numeric market.
+        projectedFinalPrice:
+          type: [integer, 'null']
+          format: int32
+          minimum: 1
+          maximum: 999999
+          description: Equal to `worstPrice`.
+        priceDenominator:
+          type: integer
+          format: int32
+          minimum: 1000000
+          maximum: 1000000
+          description: The price denominator of each numeric market, 1000000.
+        subsidyMayHelp:
+          type: boolean
+          description: Always false for a numeric market.
+        numeric:
+          $ref: '#/components/schemas/NumericOrderPreviewFacts'
+
+    NumericOrderPreviewFacts:
+      type: object
+      additionalProperties: false
+      required:
+        - readingNumber
+        - readingTime
+        - maxFaceAmountSubunits
+        - refusal
+      properties:
+        readingNumber:
+          type: [integer, 'null']
+          format: int64
+          minimum: 0
+          description: >
+            The number of the price reading that gave the price. Null when
+            there is no usable reading.
+        readingTime:
+          type: [integer, 'null']
+          format: int64
+          minimum: 0
+          description: >
+            The time of that reading in Unix milliseconds. Null exactly when
+            `readingNumber` is null.
+        maxFaceAmountSubunits:
+          type: [integer, 'null']
+          format: int64
+          minimum: 0
+          maximum: 100000000000000
+          description: >
+            The largest face amount of this token and side that the risk
+            limits of the market permit at this reading and state, a whole
+            number of shares. 0 when no size is permitted. Null when the
+            server did not calculate it. With a price it is not null and not
+            below the requested amount.
+        refusal:
+          type: [string, 'null']
+          enum:
+            - numeric-position-limit
+            - numeric-flow-limit
+            - numeric-near-bound
+            - numeric-market-ended
+            - order-price-unavailable
+            - null
+          description: >
+            Null, or the code that an order of this size would get now from
+            the risk limits. numeric-position-limit means that the market
+            cannot take the amount now. numeric-flow-limit means that the
+            market took too much in this direction in the last seconds.
+            numeric-near-bound means that the price is too near a bound.
+            numeric-market-ended means that the market takes no more orders.
+            order-price-unavailable means that the market has no price for
+            the order now.
 
     OrderLifecycleStatus:
       type: string
@@ -6110,7 +6261,7 @@ components:
             number between two bounds. Its outcomes are exactly `HI` and `LO`,
             in this order and without a color, and the mint condition gives the
             bounds. Only the operator of the exchange can register a numeric
-            market. Numeric trading is currently disabled.
+            market.
         baseAsset:
           $ref: '#/components/schemas/BaseAsset'
           description: >
@@ -6505,7 +6656,7 @@ components:
             Market price numerator `k`. Valid range is `1 <= k <= D - 1`,
             where `D` is the market's immutable `divisibility`. Current yes/no
             and categorical markets use D=1000 (0.1% price precision).
-            Numeric trading is currently disabled.
+            Numeric markets use D=1000000.
         volumeSubunits:
           type: integer
           format: int64

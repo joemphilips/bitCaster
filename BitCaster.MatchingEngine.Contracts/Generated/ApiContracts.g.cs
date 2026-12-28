@@ -1504,6 +1504,143 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     /// <summary>
+    /// The read-only preview of one order of a numeric market. The request is PreviewFokOrderRequest with `tokenSide` `Outcome`, a route of HI or LO and a whole number of shares of 1000000 subunits. The price is the price of one share of the requested token for the requested size, at one price reading of the oracle and one state of the market. An order can get another reading, so its price can differ. The preview reads the risk limits of the market only. A fill also needs funds of the market at the mint, so an order can still get numeric-position-limit or numeric-order-too-small.
+    /// <br/>
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class PreviewNumericOrderResponse
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public PreviewNumericOrderResponse(int? @averagePrice, int? @currentLatestTradePrice, bool @fullFillAvailable, NumericOrderPreviewFacts @numeric, string? @previewRevision, int @priceDenominator, int? @projectedFinalPrice, long? @quotePaymentSubunits, FokPreviewReason @reason, bool @subsidyMayHelp, int? @worstPrice)
+        {
+            this.FullFillAvailable = @fullFillAvailable;
+            this.Reason = @reason;
+            this.PreviewRevision = @previewRevision;
+            this.QuotePaymentSubunits = @quotePaymentSubunits;
+            this.AveragePrice = @averagePrice;
+            this.WorstPrice = @worstPrice;
+            this.CurrentLatestTradePrice = @currentLatestTradePrice;
+            this.ProjectedFinalPrice = @projectedFinalPrice;
+            this.PriceDenominator = @priceDenominator;
+            this.SubsidyMayHelp = @subsidyMayHelp;
+            this.Numeric = @numeric;
+        }
+
+        /// <summary>
+        /// True only when `numeric.refusal` is null and the price is inside the request limit `price`: at most the limit for a Buy, at least the limit for a Sell.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("fullFillAvailable")]
+        public bool FullFillAvailable { get; }
+
+        /// <summary>
+        /// `fillable` and `price_limit` have a price and no refusal. `insufficient_liquidity` goes with numeric-position-limit and numeric-flow-limit, `market_unavailable` with numeric-near-bound and numeric-market-ended, `temporarily_unavailable` with order-price-unavailable. `request_too_large` is not used.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("reason")]
+        [System.Text.Json.Serialization.JsonConverter(typeof(BitCaster.MatchingEngine.Contracts.Json.OpenApiJsonStringEnumConverter<FokPreviewReason>))]
+        public FokPreviewReason Reason { get; }
+
+        /// <summary>
+        /// Opaque text that names the reading and the price parameters. Null when there is no usable reading. Display metadata only.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("previewRevision")]
+        public string? PreviewRevision { get; }
+
+        /// <summary>
+        /// The number of shares times `worstPrice`. Null when there is no price. This excludes client-composed fees.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("quotePaymentSubunits")]
+        public long? QuotePaymentSubunits { get; }
+
+        /// <summary>
+        /// Equal to `worstPrice`.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("averagePrice")]
+        public int? AveragePrice { get; }
+
+        /// <summary>
+        /// The price of one share of the requested token, in subunits. Null when `numeric.refusal` is not null.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("worstPrice")]
+        public int? WorstPrice { get; }
+
+        /// <summary>
+        /// Always null for a numeric market.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("currentLatestTradePrice")]
+        public int? CurrentLatestTradePrice { get; }
+
+        /// <summary>
+        /// Equal to `worstPrice`.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("projectedFinalPrice")]
+        public int? ProjectedFinalPrice { get; }
+
+        /// <summary>
+        /// The price denominator of each numeric market, 1000000.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("priceDenominator")]
+        public int PriceDenominator { get; }
+
+        /// <summary>
+        /// Always false for a numeric market.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("subsidyMayHelp")]
+        public bool SubsidyMayHelp { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("numeric")]
+        public NumericOrderPreviewFacts Numeric { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class NumericOrderPreviewFacts
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public NumericOrderPreviewFacts(long? @maxFaceAmountSubunits, long? @readingNumber, long? @readingTime, NumericOrderPreviewFactsRefusal? @refusal)
+        {
+            this.ReadingNumber = @readingNumber;
+            this.ReadingTime = @readingTime;
+            this.MaxFaceAmountSubunits = @maxFaceAmountSubunits;
+            this.Refusal = @refusal;
+        }
+
+        /// <summary>
+        /// The number of the price reading that gave the price. Null when there is no usable reading.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("readingNumber")]
+        public long? ReadingNumber { get; }
+
+        /// <summary>
+        /// The time of that reading in Unix milliseconds. Null exactly when `readingNumber` is null.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("readingTime")]
+        public long? ReadingTime { get; }
+
+        /// <summary>
+        /// The largest face amount of this token and side that the risk limits of the market permit at this reading and state, a whole number of shares. 0 when no size is permitted. Null when the server did not calculate it. With a price it is not null and not below the requested amount.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("maxFaceAmountSubunits")]
+        public long? MaxFaceAmountSubunits { get; }
+
+        /// <summary>
+        /// Null, or the code that an order of this size would get now from the risk limits. numeric-position-limit means that the market cannot take the amount now. numeric-flow-limit means that the market took too much in this direction in the last seconds. numeric-near-bound means that the price is too near a bound. numeric-market-ended means that the market takes no more orders. order-price-unavailable means that the market has no price for the order now.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("refusal")]
+        [System.Text.Json.Serialization.JsonConverter(typeof(BitCaster.MatchingEngine.Contracts.Json.OpenApiJsonStringEnumConverter<NumericOrderPreviewFactsRefusal>))]
+        public NumericOrderPreviewFactsRefusal? Refusal { get; }
+
+    }
+
+    /// <summary>
     /// Order lifecycle for public FOK orders and internal GTC quotes. A public FOK order that reserves its complete amount is `matched`, and the submission response reports `matched`. Its order status becomes `filled` after its settlement group is `Confirmed`, or `failed` when the group ends in another terminal status. A public FOK order that cannot reserve its complete amount is `cancelled`. The engine also reports `failed` when it cannot process an accepted order. An internal GTC quote can rest or partially fill.
     /// <br/>
     /// </summary>
@@ -5635,6 +5772,27 @@ namespace BitCaster.MatchingEngine.Contracts
 
         [System.Runtime.Serialization.EnumMember(Value = @"ALL")]
         ALL = 3,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum NumericOrderPreviewFactsRefusal
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"numeric-position-limit")]
+        NumericPositionLimit = 0,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"numeric-flow-limit")]
+        NumericFlowLimit = 1,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"numeric-near-bound")]
+        NumericNearBound = 2,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"numeric-market-ended")]
+        NumericMarketEnded = 3,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"order-price-unavailable")]
+        OrderPriceUnavailable = 4,
 
     }
 

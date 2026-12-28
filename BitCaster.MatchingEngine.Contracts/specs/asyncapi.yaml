@@ -590,7 +590,7 @@ components:
         `D` is the market's immutable `divisibility`. Immutable price
         denominator D is per-market. Current yes/no and categorical markets
         use D=1000 (0.1% precision). Numeric markets use D=1000000 (0.0001%
-        precision). Numeric trading is currently disabled.
+        precision).
 
     OrderSide:
       type: string
