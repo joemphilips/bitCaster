@@ -107,6 +107,8 @@ import {
   marketCatalogueIdBatches,
   NUT20_QUOTE_KEY_COUNTER_MAX,
   parseMarketOutcomes,
+  requireNumericMarketRegistration,
+  requireNewFundingAmount,
   parseOutcomeSetId,
   validateMarketCreateEngineUrl,
   type CreateMarketOutcome,
@@ -862,6 +864,7 @@ async function dispatchCommand(
     case 'market.oracle-backup-retry':
     case 'market.announcement-republish':
       return dispatchNativeOracleAccess(command, deps.nativeOracleAccessPorts)
+    case 'market.create-numeric':
     case 'market.create-native':
     case 'market.creation-resume':
     case 'market.creation-status':
@@ -2873,6 +2876,7 @@ function custodyRecoveryPending(): DaemonResponse {
 function requiresReadyCustody(method: DaemonCommand['method']): boolean {
   return (
     method === 'market.create' ||
+    method === 'market.create-numeric' ||
     method === 'market.create-native' ||
     method === 'market.creation-resume' ||
     method === 'market.creation-quote' ||
@@ -3828,6 +3832,10 @@ async function dispatchMarketFunding(
   let market: unknown
   try {
     market = await loadMarket(client, conditionId)
+    if (market === null) {
+      const registration = await client.getMarketRegistration?.(conditionId)
+      if (isNumericRegistration(registration)) market = registration
+    }
   } catch {
     return {
       ok: false,
@@ -3851,6 +3859,8 @@ async function dispatchMarketFunding(
       throw new Error('market divisibility is invalid')
     }
     divisibility = normalizeMarketDivisibility(market.divisibility, 'sat')
+    if (isNumericRegistration(market) || divisibility === NUMERIC_MARKET_DIVISIBILITY)
+      requireNumericMarketRegistration(market, conditionId)
     outcomeCount = parseMarketOutcomes(market).length
   } catch {
     return { ok: false, code: 'invalid-market', error: 'market funding metadata is invalid' }
@@ -3866,10 +3876,9 @@ async function dispatchMarketFunding(
   if (command.method === 'market.funding.head') {
     try {
       const head = await (deps.marketFundingOps?.head ?? readMarketFundingHeadCashu)(product)
-      return {
-        ok: true,
-        result: head === null ? null : { transferId: head.transferId, revision: head.revision },
-      }
+      if (head === null) return { ok: true, result: null }
+      const { transferId, revision, deliveryState, createdAtMs } = head
+      return { ok: true, result: { transferId, revision, deliveryState, createdAtMs } }
     } catch {
       return {
         ok: false,
@@ -3880,6 +3889,7 @@ async function dispatchMarketFunding(
   }
   if (command.method === 'market.funding.quote') {
     try {
+      requireNewFundingAmount(command.params.requestedAmountMsat, divisibility)
       const quote = await (deps.marketFundingOps?.quote ?? quoteMarketFundingCashu)({
         requestedAmountMsat: params.requestedAmountMsat as number,
         outcomeCount,
@@ -3988,6 +3998,9 @@ function safeMarketFundingRefusal(error: unknown): string | null {
       return error.message
     if (error.message === 'market funding amount is too small after the receive fee')
       return error.message
+    if (error.message === 'market funding amount differs from the saved payment')
+      return error.message
+    if (error.message === 'invalid numeric funding amount') return error.message
     if (error.message === 'market funding head changed') return error.message
   }
   return null
@@ -4450,6 +4463,7 @@ function requiresApplicationSigner(method: DaemonCommand['method']): boolean {
     case 'funder-shares.list':
     case 'funder-shares.cash-out':
     case 'market.create':
+    case 'market.create-numeric':
     case 'market.create-native':
     case 'score.show':
     case 'score.history':

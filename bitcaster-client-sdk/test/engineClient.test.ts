@@ -169,6 +169,11 @@ test('BitcasterEngineClient.getMarketRegistration maps only 404 to absence', asy
     fetchImpl: async () => new Response('not found', { status: 404 }),
   })
   assert.equal(await missing.getMarketRegistration('missing-condition'), null)
+  const invalid = new BitcasterEngineClient({
+    baseUrl: 'https://engine.example',
+    fetchImpl: async () => Response.json(null),
+  })
+  await assert.rejects(invalid.getMarketRegistration('condition-1'), /missing registration/)
 
   const unavailable = new BitcasterEngineClient({
     baseUrl: 'https://engine.example',

@@ -4,6 +4,7 @@ import type {
   AssetMonitoringAssetsQuery,
   AssetMonitoringPortfolioQuery,
   MarketCreationInput,
+  NumericMarketCreationInput,
   OracleNostrEvent,
   QueryMarketsParams as EngineQueryMarketsParams,
 } from '@bitcaster-market/client-sdk'
@@ -232,6 +233,13 @@ export type DaemonCommand =
   | { method: 'health'; params?: undefined }
   | { method: 'daemon.status'; params?: undefined }
   | { method: 'market.create'; params: MarketCreateParams }
+  | {
+      method: 'market.create-numeric'
+      params: NumericMarketCreationInput & {
+        step: 'mint' | 'engine'
+        maxWalletDebitMsat: number
+      }
+    }
   | { method: 'market.create-native'; params: MarketCreateNativeParams }
   | { method: 'market.creation-resume'; params: MarketCreationResumeParams }
   | { method: 'market.creation-status'; params: { creationId: string } }

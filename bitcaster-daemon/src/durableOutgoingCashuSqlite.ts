@@ -30,6 +30,8 @@ export type MarketFundingProduct = Omit<
 >
 
 export interface MarketFundingHead {
+  readonly deliveryState: DurableOutgoingCashuTransfer['deliveryState']
+  readonly createdAtMs: number
   readonly scopeId: string
   readonly recipientBinding: string
   readonly transferId: string
@@ -184,11 +186,13 @@ export class DurableOutgoingCashuSqliteStore {
       .prepare(
         `SELECT scope_id AS scopeId, recipient_binding AS recipientBinding,
            transfer_id AS transferId, revision, account_subject AS accountSubject,
-           condition_id AS conditionId, divisibility, normalized_mint AS mintUrl, unit
-         FROM daemon_market_funding_heads
+           condition_id AS conditionId, divisibility, normalized_mint AS mintUrl, unit,
+           (SELECT created_at_ms FROM daemon_outgoing_cashu_transfers AS t
+            WHERE t.scope_id = h.scope_id AND t.transfer_id = h.transfer_id) AS createdAtMs
+         FROM daemon_market_funding_heads AS h
          WHERE scope_id = ? AND recipient_binding = ?`,
       )
-      .get(input.scopeId, recipientBinding) as MarketFundingHead | undefined
+      .get(input.scopeId, recipientBinding) as Omit<MarketFundingHead, 'deliveryState'> | undefined
     if (row === undefined) return null
     const current = this.get(input.scopeId, row.transferId)?.transfer
     if (current === undefined) throw new Error('market funding head transfer is missing')
@@ -206,7 +210,7 @@ export class DurableOutgoingCashuSqliteStore {
     ) {
       throw new Error('market funding head authority conflicts')
     }
-    return row
+    return { ...row, deliveryState: current.deliveryState }
   }
 
   /** Recover product metadata for a current or historical funding transfer. */
@@ -496,10 +500,7 @@ export class DurableOutgoingCashuSqliteStore {
              SELECT 1
              FROM daemon_outgoing_cashu_transfers
              WHERE scope_id = ?
-               AND (
-                 delivery_state IN ('prepared', 'reclaim-prepared')
-                 OR (delivery_state = 'delivery-pending' AND delivery_policy = 'durable-recipient-ack')
-               )
+               AND delivery_state IN ('prepared', 'reclaim-prepared')
            ) AS hasBlockingPending`,
       )
       .get(scopeId, scopeId) as { hasPending: number; hasBlockingPending: number }

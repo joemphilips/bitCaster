@@ -844,10 +844,10 @@ export async function readMarketFundingHeadCashu(input: {
   readonly divisibility: number
   readonly profile: DaemonProfile
   readonly deps?: WalletOpsDependencies
-}): Promise<{ transferId: string; revision: number } | null> {
+}) {
   const deps = input.deps ?? {}
   if (!deps.getCustodyFence) throw new Error('market funding requires custody authority')
-  const head = await new DaemonDurableOutgoingCashuCoordinator(
+  return new DaemonDurableOutgoingCashuCoordinator(
     profileDir(),
     deps.getCustodyFence,
     deps,
@@ -858,7 +858,6 @@ export async function readMarketFundingHeadCashu(input: {
     mintUrl: input.profile.mintUrl,
     unit: 'msat',
   })
-  return head === null ? null : { transferId: head.transferId, revision: head.revision }
 }
 
 /** Quote a fresh funding send without reserving proofs or creating a delivery. */
