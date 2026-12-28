@@ -237,6 +237,41 @@ test('rejects empty duplicate-output restore, then admits only the exact issued 
   }
 })
 
+test('recovers an issued invoice with the restore request of the running daemon', async (t) => {
+  const fixture = await createFixture()
+  t.after(fixture.close)
+  const fetchBefore = globalThis.fetch
+  t.after(() => {
+    globalThis.fetch = fetchBefore
+  })
+  globalThis.fetch = async (request, init) => {
+    const { pathname } = new URL(String(request))
+    if (pathname === `/v1/keys/${KEYSET_ID}`)
+      return Response.json({ keysets: [{ id: KEYSET_ID, unit: 'msat', active: true, keys: KEYS }] })
+    assert.equal(pathname, '/v1/restore')
+    const { outputs } = JSON.parse(String(init?.body)) as { outputs: { B_: string }[] }
+    return Response.json({
+      outputs,
+      signatures: outputs.map(({ B_ }) => ({ ...signOutput(B_), amount: 1 })),
+    })
+  }
+  const view = await fixture.coordinator().create({ mintUrl: MINT_URL, amountMsat: 1 })
+  fixture.setState(view.quoteId, 'ISSUED')
+  fixture.setDuplicateMint(true)
+
+  const page = await createNativeLightningOps({
+    directory: fixture.directory,
+    mintUrl: MINT_URL,
+    walletSeedHex: WALLET_SEED_HEX,
+    getCustodyFence: () => fixture.fence,
+    now: () => 1_000,
+    walletFor: async () => fixture.wallet as never,
+  }).recoverPage()
+
+  assert.deepEqual(page.recovery.recovered, [view.quoteRecordId])
+  assert.deepEqual(await fixture.counts(), { quotes: 1, operations: 1, active: 0, proofs: 1 })
+})
+
 test('rejects a foreign prepared quote or non-msat quote before mint I/O', async () => {
   for (const scenario of [
     { name: 'non-msat quote response', responseUnit: 'sat', preparedQuote: null, prepareCalls: 0 },
@@ -739,6 +774,7 @@ async function createFixture(realWallet = false) {
     },
     calls,
     coordinator,
+    wallet,
     setState: (quoteId: string, state: 'UNPAID' | 'PAID' | 'ISSUED') =>
       quoteStates.set(quoteId, state),
     setDuplicateMint: (value: boolean) => (duplicateMint = value),
@@ -907,21 +943,20 @@ async function insertUnjoinedGenericOperation(
 }
 
 function proofForOutput(output: OutputData): Proof {
-  const signature = createBlindSignature(
-    pointFromHex(output.blindedMessage.B_),
-    PRIVATE_KEY,
-    KEYSET_ID,
-  )
-  const dleq = createDLEQProof(pointFromHex(output.blindedMessage.B_), PRIVATE_KEY)
   return output.toProof(
-    {
-      id: KEYSET_ID,
-      amount: output.blindedMessage.amount,
-      C_: signature.C_.toHex(true),
-      dleq: { e: bytesToHex(dleq.e), s: bytesToHex(dleq.s) },
-    },
+    { ...signOutput(output.blindedMessage.B_), amount: output.blindedMessage.amount },
     { id: KEYSET_ID, keys: KEYS },
   )
+}
+
+function signOutput(blindedSecret: string) {
+  const point = pointFromHex(blindedSecret)
+  const dleq = createDLEQProof(point, PRIVATE_KEY)
+  return {
+    id: KEYSET_ID,
+    C_: createBlindSignature(point, PRIVATE_KEY, KEYSET_ID).C_.toHex(true),
+    dleq: { e: bytesToHex(dleq.e), s: bytesToHex(dleq.s) },
+  }
 }
 
 async function countScoped(directory: string, sql: string): Promise<number> {
