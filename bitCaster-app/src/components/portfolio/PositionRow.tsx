@@ -256,7 +256,7 @@ export function PositionRow({
           })}
         </p>
       )}
-      {position.claimRecoveryPending && (
+      {position.claimRecoveryPending && action !== "claim" && (
         <p
           role="status"
           className="w-full text-xs text-amber-700 dark:text-amber-300 max-w-xs sm:w-auto"
