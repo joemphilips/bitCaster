@@ -140,6 +140,8 @@ describe("readAccountNotices", () => {
     });
     const fake = engine({
       notices: [
+        notice("6", "successor", "n10"),
+        notice("5", "successor", "n20"),
         notice("4", "successor", "w202706251500"),
         notice("3", "ended", "n10", { reason: "knock-out" }),
         notice("2", "ended", "n20", { reason: "end-date" }),
@@ -152,6 +154,8 @@ describe("readAccountNotices", () => {
     await readAccountNotices(signer);
 
     expect(texts()).toEqual([
+      "The next US dollar 10x market opened",
+      "The next US dollar 5x market opened",
       "The next US dollar 1x market opened",
       "US dollar 10x ended early",
       "US dollar 5x ended",

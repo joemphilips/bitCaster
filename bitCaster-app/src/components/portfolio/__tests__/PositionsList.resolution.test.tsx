@@ -85,7 +85,12 @@ describe("PositionsList resolution state", () => {
         outcomeId,
         outcomeLabel: outcomeId,
         futures: {
-          facts: { feed: "usd1", unit: "msats/USD", slot: "w202703261500" },
+          facts: {
+            feed: "usd1",
+            unit: "msats/USD",
+            slot: "w202703261500",
+            endsAt: "2027-03-26T12:00:00Z",
+          },
           ended,
           next: !end,
         },
@@ -114,6 +119,9 @@ describe("PositionsList resolution state", () => {
         .closest<HTMLElement>("[aria-busy]")!;
       expect(within(row).getByText(direction)).toBeInTheDocument();
       if (end) expect(within(row).getByText(end)).toBeInTheDocument();
+      // Two markets of one range can be open at the same time.
+      const day = { en: "Mar 26, 2027", ja: "2027/03/26" }[language];
+      expect(within(row).queryAllByText(day)).toHaveLength(ended === "early" ? 0 : 1);
       const move = within(row).queryByRole("button", { name: /next market|次のマーケット/ });
       if (end) expect(move).toBeNull();
       else {

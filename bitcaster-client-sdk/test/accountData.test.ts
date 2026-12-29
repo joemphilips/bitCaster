@@ -160,6 +160,7 @@ test('numeric notices preserve all end reasons and the successor destination', a
   const notices = [
     ended,
     successor,
+    { ...successor, slot: 'n10' },
     { ...successor, slot: 'n20' },
     { ...ended, reason: 'knock-out' },
     { ...ended, slot: 'n20', reason: 'outage' },

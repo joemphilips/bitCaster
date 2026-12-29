@@ -2716,7 +2716,7 @@ export interface components {
       slot: string
       /**
        * Format: int32
-       * @description The number of the market in its slot. In `n10` and `n20`, the next market has the next number and can be open before this one ends. A wide market gets a successor with the next number only when it ends before its end date.
+       * @description The number of the market in its slot. In `n10` and `n20`, a new market has the next number. It ends on the first Friday at 15:00 UTC that is more than 24 hours after the price that sets its bounds. It opens when no open market has that end date, so it can be open before this one ends. A wide market gets a successor with the next number only when it ends before its end date.
        */
       generation: number
       /**
@@ -2742,6 +2742,7 @@ export interface components {
        */
       endsAt: string
       oraclePubkey: string
+      /** @description The feed, the slot and the generation with six digits, for example `usd1-n10-000042`. */
       oracleEventId: string
     }
     /** @description What changes in a numeric market. A client ignores a key that it does not know. */
@@ -2753,7 +2754,7 @@ export interface components {
        * @description The number that the oracle signed, in the unit of the bounds. It can be outside the bounds, and zero is a result. Limit it to the bounds for the payout. When it is set, HI and LO can be redeemed. It never changes and never goes back to null: a client that has a result keeps it.
        */
       resultValue: number | null
-      /** @description The market that is open now in the series of this market, or null. All markets of one feed with an end date in the slot are one series. The slots `n10` and `n20` of a feed are two others. When more than one market of the series is open, it is the one with the latest end date. It can be this market. */
+      /** @description The current market in the series of this market, or null. It is the open market with liquidity that has the latest end date. All markets of one feed with an end date in the slot are one series. The slots `n10` and `n20` of a feed are two others. It can be this market. */
       currentConditionId: string | null
       /** @description The index of the feed at the time of the answer, also after the end of this market. Null when the last second had no valid reading. */
       index: components['schemas']['NumericMarketIndex'] | null

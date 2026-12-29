@@ -4223,7 +4223,7 @@ namespace BitCaster.MatchingEngine.Contracts
         public string Slot { get; }
 
         /// <summary>
-        /// The number of the market in its slot. A market that ends before its end date gets a successor with the next number.
+        /// The number of the market in its slot. In `n10` and `n20`, a new market has the next number. It ends on the first Friday at 15:00 UTC that is more than 24 hours after the price that sets its bounds. It opens when no open market has that end date, so it can be open before this one ends. A wide market gets a successor with the next number only when it ends before its end date.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("generation")]
@@ -4262,6 +4262,10 @@ namespace BitCaster.MatchingEngine.Contracts
         [System.Text.Json.Serialization.JsonPropertyName("oraclePubkey")]
         public string OraclePubkey { get; }
 
+        /// <summary>
+        /// The feed, the slot and the generation with six digits, for example `usd1-n10-000042`.
+        /// <br/>
+        /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("oracleEventId")]
         public string OracleEventId { get; }
 
@@ -4307,7 +4311,7 @@ namespace BitCaster.MatchingEngine.Contracts
         public long? ResultValue { get; }
 
         /// <summary>
-        /// The market that is open now in the series of this market, or null. All markets of one feed with an end date in the slot are one series. The slots `n10` and `n20` of a feed are two others. When more than one market of the series is open, it is the one with the latest end date. It can be this market.
+        /// The current market in the series of this market, or null. It is the open market with liquidity that has the latest end date. All markets of one feed with an end date in the slot are one series. The slots `n10` and `n20` of a feed are two others. It can be this market.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("currentConditionId")]
@@ -5053,7 +5057,7 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     /// <summary>
-    /// `autoBookmark`: "Bookmark markets I trade in". `resolutionNotices`: the verified resolution, numeric end or wide successor of a bookmarked market. `creationNotices`: a new market of a followed creator.
+    /// `autoBookmark`: "Bookmark markets I trade in". `resolutionNotices`: the verified resolution, numeric end or successor of a bookmarked market. `creationNotices`: a new market of a followed creator.
     /// <br/>
     /// </summary>
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
@@ -5188,7 +5192,7 @@ namespace BitCaster.MatchingEngine.Contracts
     }
 
     /// <summary>
-    /// `resolved`: the verified resolution of a bookmarked market. `created`: a new market of a followed creator. `ended`: the first stop or result of a bookmarked numeric market. `successor`: a new current wide market replaces a bookmarked market in the same feed.
+    /// `resolved`: the verified resolution of a bookmarked market. `created`: a new market of a followed creator. `ended`: the first stop or result of a bookmarked numeric market. `successor`: a new current market replaces a bookmarked market in the same series.
     /// <br/>
     /// </summary>
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
@@ -5251,7 +5255,7 @@ namespace BitCaster.MatchingEngine.Contracts
         public string? Feed { get; }
 
         /// <summary>
-        /// Required for ended and successor only. A successor has a dated wide slot.
+        /// Required for ended and successor only.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("slot")]
         public string? Slot { get; }

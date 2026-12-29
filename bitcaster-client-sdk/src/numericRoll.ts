@@ -381,7 +381,10 @@ export async function previewRoll(a: RollAdapter, marketId: string, shares?: num
       const text = `The open roll has ${prior.shares} shares. Run without --shares to continue.`
       throw new RollError('interrupted', text)
     }
-    if (p.status === 'recovering') return { row: prior, progress: p, order: null, previous: null }
+    if (p.status === 'recovering') {
+      const { old: source, next: target } = s
+      return { row: prior, progress: p, order: null, previous: null, source, target }
+    }
     if (s.ended && prior.stopReason !== 'market' && p.status !== 'done') {
       prior = await a.stop(prior, 'market')
     }
@@ -411,7 +414,9 @@ export async function previewRoll(a: RollAdapter, marketId: string, shares?: num
     throw e
   })
   const previous = prior ? { rollId: prior.rollId, revision: prior.revision } : null
-  return { row, progress: progress(s, false, order ? await scoreToBuy(a) : 0), order, previous }
+  const { old: source, next: target } = s
+  const purchaseScore = order ? await scoreToBuy(a) : 0
+  return { row, progress: progress(s, false, purchaseScore), order, previous, source, target }
 }
 
 export async function runRoll(
@@ -441,8 +446,8 @@ export async function runRoll(
         quoteRefreshRetry,
       })
       if (!order) return finish('done')
-      if ((await inspect(a, row)).ended) throw new RollError('market')
       if (row === started && (await scoreToBuy(a))) throw new RollError('score')
+      if ((await inspect(a, row)).ended) throw new RollError('market')
       reason = await a.place(row, order, deadline)
     } catch (e) {
       reason = e instanceof OrderQuoteRefreshWaitStopped ? 'refused' : 'interrupted'

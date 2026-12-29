@@ -150,6 +150,16 @@ describe("push", () => {
     [{ ...ended, reason: "outage" }, "US dollar 10x ended", "米ドル 10xのマーケットが終了しました"],
     [{ ...ended, reason: null }, "US dollar 10x ended", "米ドル 10xのマーケットが終了しました"],
     [successor, "The next Gold 1x market is open", "次の金 1xのマーケットが始まりました"],
+    [
+      { ...successor, slot: "n10" },
+      "The next Gold 10x market is open",
+      "次の金 10xのマーケットが始まりました",
+    ],
+    [
+      { ...successor, slot: "n20" },
+      "The next Gold 5x market is open",
+      "次の金 5xのマーケットが始まりました",
+    ],
   ])("shows a Futures notice and opens its market: %j", async (notice, english, japanese) => {
     for (const [appLanguage, title] of [
       ["en", english],

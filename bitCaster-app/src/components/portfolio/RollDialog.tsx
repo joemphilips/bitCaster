@@ -5,7 +5,6 @@ import { NUMERIC_MARKET_DIVISIBILITY } from "@bitcaster/client-sdk/marketUnits";
 import { RollError, rollGoal, type RollStop } from "@bitcaster/client-sdk/numericRoll";
 import { NativeDialog } from "@/components/shared/NativeDialog";
 import { payRollFee, previewBrowserRoll } from "@/lib/browserNumericRoll";
-import { useFuturesStore } from "@/stores/futures";
 import {
   movedShares,
   onRollDone,
@@ -15,7 +14,7 @@ import {
   type RollPreview,
 } from "@/stores/rolls";
 
-/** Moves one position of a wide market to the next market of its asset. */
+/** Moves one position to the next market of its asset and leverage. */
 export function RollDialog({ marketId, onClose }: { marketId: string; onClose: () => void }) {
   const { t, i18n } = useTranslation();
   const [preview, setPreview] = useState<RollPreview | null>(null);
@@ -23,7 +22,6 @@ export function RollDialog({ marketId, onClose }: { marketId: string; onClose: (
   const [attempt, setAttempt] = useState(0);
   const roll = useRollsStore((s) => s.rolls[marketId]);
   const run = useRollsStore((s) => s.run);
-  const markets = useFuturesStore((s) => s.markets);
   const running = roll !== undefined && rollWaits(roll);
 
   useEffect(() => onRollDone((done) => done === marketId && onClose()), [marketId, onClose]);
@@ -76,18 +74,13 @@ export function RollDialog({ marketId, onClose }: { marketId: string; onClose: (
         ? progress.stopReason
         : null);
   const fee = preview?.progress.purchaseScore;
-  const facts = (id: string | undefined) => markets?.find((market) => market.id === id)?.facts;
-  const source = facts(preview?.row.sourceConditionId);
-  const target = facts(preview?.row.targetConditionId);
   const sale = preview?.order?.ticket.request.side === "Sell" ? preview.order : null;
   const count = (shares: number) =>
     t("trade.shareCount", { count: shares, formattedCount: shares.toLocaleString() });
   const unsold = preview ? preview.row.shares - preview.progress.sold : 0;
   const first = sale ? sale.ticket.request.amountSubunits / NUMERIC_MARKET_DIVISIBILITY : 0;
   const lines = !running &&
-    preview &&
-    source &&
-    target && [
+    preview && [
       // One sale can be too large for the market. The others follow without a new question.
       unsold > 0 && [
         t("trade.sell"),
@@ -101,13 +94,15 @@ export function RollDialog({ marketId, onClose }: { marketId: string; onClose: (
       [
         t("trade.buy"),
         t("futures.roll.upTo", {
-          shares: count(rollGoal(preview.row.shares, source, target) - preview.progress.bought),
+          shares: count(
+            rollGoal(preview.row.shares, preview.source, preview.target) - preview.progress.bought,
+          ),
         }),
       ],
       fee && [t("participationScore.name"), rollSats(fee * 1000)],
       [
         t("futures.roll.newEnd"),
-        new Date(target.endsAt).toLocaleDateString(i18n.language, { dateStyle: "medium" }),
+        new Date(preview.target.endsAt).toLocaleDateString(i18n.language, { dateStyle: "medium" }),
       ],
     ];
   return (

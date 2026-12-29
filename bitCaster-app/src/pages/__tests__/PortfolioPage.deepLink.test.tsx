@@ -250,7 +250,12 @@ describe("Portfolio move to the next market", () => {
       {
         ...position("HI", "active", "US dollar 1x"),
         futures: {
-          facts: { feed: "usd1", unit: "msats/USD", slot: "w202703261500" },
+          facts: {
+            feed: "usd1",
+            unit: "msats/USD",
+            slot: "w202703261500",
+            endsAt: "2027-03-26T15:00:00Z",
+          },
           ended: null,
           next: true,
         },

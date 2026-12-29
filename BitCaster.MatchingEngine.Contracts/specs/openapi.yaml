@@ -6948,10 +6948,12 @@ components:
           format: int32
           minimum: 1
           description: >
-            The number of the market in its slot. In `n10` and `n20`, the next
-            market has the next number and can be open before this one ends. A
-            wide market gets a successor with the next number only when it ends
-            before its end date.
+            The number of the market in its slot. In `n10` and `n20`, a new
+            market has the next number. It ends on the first Friday at 15:00
+            UTC that is more than 24 hours after the price that sets its
+            bounds. It opens when no open market has that end date, so it can
+            be open before this one ends. A wide market gets a successor with
+            the next number only when it ends before its end date.
         lower:
           type: integer
           format: int64
@@ -6977,6 +6979,9 @@ components:
           pattern: '^[0-9a-f]{64}$'
         oracleEventId:
           type: string
+          description: >
+            The feed, the slot and the generation with six digits, for example
+            `usd1-n10-000042`.
 
     NumericMarketStatus:
       type: object
@@ -7011,11 +7016,11 @@ components:
           type: [string, 'null']
           pattern: '^[0-9a-f]{64}$'
           description: >
-            The market that is open now in the series of this market, or null.
-            All markets of one feed with an end date in the slot are one
-            series. The slots `n10` and `n20` of a feed are two others. When
-            more than one market of the series is open, it is the one with the
-            latest end date. It can be this market.
+            The current market in the series of this market, or null. It is the
+            open market with liquidity that has the latest end date. All
+            markets of one feed with an end date in the slot are one series.
+            The slots `n10` and `n20` of a feed are two others. It can be this
+            market.
         index:
           x-nullable: true
           oneOf:

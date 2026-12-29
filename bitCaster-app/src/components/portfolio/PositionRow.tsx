@@ -68,7 +68,7 @@ export function PositionRow({
   onConfirmDiscard,
   onCancelDiscard,
 }: PositionRowProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const discardRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const wasConfirming = useRef(false);
@@ -186,6 +186,13 @@ export function PositionRow({
                 >
                   {positionLabel}
                 </span>
+                {futures.ended !== "early" && (
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    {new Date(futures.facts.endsAt).toLocaleDateString(i18n.language, {
+                      dateStyle: "medium",
+                    })}
+                  </span>
+                )}
               </>
             ) : isWinner ? (
               <span className="text-xs font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300">

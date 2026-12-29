@@ -42,8 +42,9 @@ Bounds are integers in the unit of the feed. The minimum width is 10,000 units.
 The oracle event ID is `<feed>-<slot>-<generation>`. A wide slot includes the UTC end date.
 The generation starts at `000001` and increases within the slot.
 For example, `usd1-n10-000042` is generation 42 in the 10x dollar series.
-A new narrow market takes the first Friday deadline more than 24 hours after its print.
-The next narrow market thus opens 24 hours before the current one ends. Both stay open until their own ends.
+At each valid print, each narrow slot needs an open market for the first Friday deadline more than 24 hours after that print.
+If it has none, a new market opens around the print. The next market thus normally opens 24 hours before the current one ends.
+Existing markets stay open until their own ends.
 A wide slot opens 28 days before the preceding slot ends.
 If the wide series starts during this overlap, it starts with the later slot.
 
@@ -52,17 +53,16 @@ If the wide series starts during this overlap, it starts with the later slot.
 A knock-out ends a market permanently. The same valid print can end a market and set the center of its successor.
 Use the actual index for the new center, even when the index jumped past the bound.
 
-- A narrow successor keeps the same slot and takes the next generation.
-  After a knock-out more than 24 hours before the deadline, a new market with the same deadline opens.
-  In the last 24 hours, the next market is already open and takes its place.
-  If it also ended, a new market with the next deadline opens.
+- A narrow successor keeps the same slot and takes the next generation. The rule above also applies after a knock-out.
+  More than 24 hours before the deadline, the new market has the same deadline.
+  In the last 24 hours, the market with the next deadline takes its place.
 - A wide successor keeps the same slot after a knock-out before the overlap.
   During the overlap, a knock-out of the earlier market finishes its slot.
   The later market takes its place. If both end on that print, only the later slot gets a replacement.
 - At a scheduled end, the wide series continues in the later slot.
   Creation waits for a valid print. After an outage, the series can continue before the old result is published.
 
-`currentConditionId` points to the open market with the latest deadline in the series.
+`currentConditionId` points to the open market with liquidity that has the latest deadline in the series.
 It can point to the same market or be null. It can change again.
 A successor has a separate condition. The holder must act to move a position.
 

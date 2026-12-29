@@ -45,7 +45,7 @@ To collect, open your [Portfolio](https://bitcaster.market/portfolio) and choose
 
 ## Keep a position for longer
 
-The next market opens before the current one ends: 24 hours before for 10x and 5x, and four weeks before for 1x. You can then choose **Move to the next market** in your portfolio. The app sells your shares, then tries to buy the next ones with the sats. If the second step fails, you keep the sats. In calm times this costs about 3 to 8 sats for each share, plus the mint's fees. It can cost more. For 1x, you can turn on the automatic move in Settings. The app then tries it for you while it is open.
+The next market normally opens before the scheduled end of the current one: 24 hours before for 10x and 5x, and four weeks before for 1x. While both are open, you can choose **Move to the next market** in your portfolio. The app sells your shares, then tries to buy the next ones with the sats. If the second step fails, you keep the sats. In calm times this costs about 3 to 8 sats for each share, plus the mint's fees. It can cost more. For 1x, you can turn on the automatic move in Settings. The app then tries it for you while it is open.
 
 After the end of a market, cash out and buy again in the new one.
 

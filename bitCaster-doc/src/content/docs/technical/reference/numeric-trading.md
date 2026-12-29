@@ -41,7 +41,7 @@ Use `numericStatus` for changing facts. Ignore unknown keys.
 
 | Field | Client action |
 | --- | --- |
-| `currentConditionId` | Follow the open market with the latest end date in this series. Check for null or the same ID. |
+| `currentConditionId` | Follow the open market with liquidity that has the latest end date in this series. Check for null or the same ID. |
 | `index` | Read `value` in the unit of the bounds and `readingTime` in Unix ms. Null means no valid reading in the last second. The feed can continue after this market ends. |
 | `end` | Keep the first non-null `reason`, `endedAt` and `print` together. Stop ordering. |
 | `resultValue` | Keep the first non-null integer, including zero. Verify it at the mint before redemption. |

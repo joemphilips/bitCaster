@@ -119,13 +119,15 @@ export function FuturesAssetPage() {
   const params = useParams();
   const asset = FUTURES_ASSETS.find((known) => known === params.asset);
   const requested = useSearchParams()[0].get("market");
-  const { markets, load } = useFuturesStore();
+  const { markets, failed, load } = useFuturesStore();
   const [timeframe, setTimeframe] = useState<ChartTimeframe>("7d");
   // Null: no numeric market has the requested ID.
   const [shown, setShown] = useState<{ id: string; market: NumericMarketDetail | null } | null>(
     null,
   );
-  useEffect(() => void load(), [load]);
+  // An older list can name a market that is no longer the current one of its range.
+  const [fresh, setFresh] = useState(false);
+  useEffect(() => void load().then(() => setFresh(true)), [load]);
 
   const open = useMemo(
     () => (markets && asset ? marketsOfAsset(markets, asset) : null),
@@ -151,7 +153,7 @@ export function FuturesAssetPage() {
   }, [missing]);
 
   if (!asset) return <Navigate replace to="/futures" />;
-  if (requested === null && open?.length)
+  if (requested === null && fresh && !failed && open?.length)
     return <Navigate replace to={futuresPath(asset, open[0]!.id)} />;
   const market = listed ?? (shown?.id === requested ? shown?.market : undefined);
   const itsAsset = market && futuresAsset(market.facts);
@@ -173,6 +175,6 @@ export function FuturesAssetPage() {
       {t("futures.notFound")}
     </p>
   ) : (
-    <FuturesListState loading={requested !== null} />
+    <FuturesListState loading={requested !== null || !fresh} />
   );
 }

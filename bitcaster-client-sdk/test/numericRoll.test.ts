@@ -219,6 +219,63 @@ for (const [from, to, moves] of [
     else await assert.rejects(f.run(), { reason: 'market' })
   })
 
+for (const [name, change] of [
+  ['feed', { feed: 'usd2', oracleEventId: 'usd2-n10-000009' }],
+  ['oracle key', { oraclePubkey: 'cd'.repeat(32) }],
+  ['unit', { unit: 'eur' }],
+  ['precision', { precision: 1 }],
+  ['end date', { endsAt: '2091-03-25T15:00:00Z' }],
+] as const)
+  test(`a position does not move to a market with another ${name}`, async () => {
+    const f = wallet(['n10-000008', 'n10-000009'])
+    const { next, old } = f
+    // The same end date is no later market.
+    Object.assign(next.numeric, change)
+    const { oracleEventId: eventId, oraclePubkey, precision } = next.numeric
+    next.conditionId = ctfNumericConditionId(
+      { eventId, oraclePublicKey: oraclePubkey },
+      { loBound: 0, hiBound: 200, precision },
+    )
+    for (const m of [old, next]) m.numericStatus.currentConditionId = next.conditionId
+    await assert.rejects(f.run(), { reason: 'market' })
+    assert.equal(f.orders.length, 0)
+  })
+
+test('a target that ends while the Score is read gets no sale', async () => {
+  const { a, preview, next, orders } = wallet()
+  const p = await preview()
+  const score = a.score
+  a.score = async () => {
+    next.numericStatus.end = { reason: 'knock-out' }
+    return score()
+  }
+  assert.equal((await runRoll(a, p)).stopReason, 'market')
+  assert.equal(orders.length, 0)
+})
+
+test('a move stops when its target ends after a sale', async () => {
+  const { a, preview, next, orders } = wallet()
+  const p = await preview()
+  const place = a.place
+  a.place = async (...order) => {
+    const stop = await place(...order)
+    next.numericStatus.end = { reason: 'knock-out' }
+    return stop
+  }
+  const stopped = await runRoll(a, p)
+  assert.deepEqual([stopped.stopReason, stopped.canContinue], ['market', false])
+  assert.deepEqual(
+    orders.map(([side]) => side),
+    ['Sell'],
+  )
+})
+
+test('a preview names both markets', async () => {
+  const { preview, old, next } = wallet()
+  const p = await preview()
+  assert.deepEqual([p.source, p.target], [old.numeric, next.numeric])
+})
+
 test('the target cannot change between preview and start', async () => {
   const { a, preview, old, orders } = wallet()
   const p = await preview()

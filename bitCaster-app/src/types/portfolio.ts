@@ -101,9 +101,9 @@ export interface Position {
   outcomeLabel?: string;
   /** Persisted accent for one primitive categorical outcome. */
   outcomeColor?: string;
-  /** Set for a token of a numeric market. It gives the title, the direction, and the badge. */
+  /** Set for a token of a numeric market. It gives the title, the direction, the badge, and the end date. */
   futures?: {
-    facts: Pick<NumericFacts, "feed" | "unit" | "slot">;
+    facts: Pick<NumericFacts, "feed" | "unit" | "slot" | "endsAt">;
     ended: "early" | "on-time" | null;
     /** The next market of the series is open. */
     next: boolean;

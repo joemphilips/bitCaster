@@ -541,6 +541,7 @@ it("keeps an ended market on its page and offers the market that took its place"
 it("offers only the current market of a range and keeps the page of an older one", async () => {
   const numericStatus = { ...entry(ID).numericStatus, currentConditionId: NEXT_ID };
   open = [entry(ID, { numericStatus }), entry(NEXT_ID)];
+  all = [];
   show(`/futures/usd?market=${ID}`);
   expect(await screen.findByTestId("trade-outcome-hi")).toBeInTheDocument();
   const range = screen.getByTestId("futures-range-n10");
@@ -548,6 +549,34 @@ it("offers only the current market of a range and keeps the page of an older one
   fireEvent.click(range);
   await waitFor(() => expect(screen.getByTestId("address")).toHaveTextContent(NEXT_ID));
   expect(await screen.findByTestId("futures-range-n10")).toHaveAttribute("aria-pressed", "true");
+});
+
+it("opens the current market when the list of an earlier page names an older one", async () => {
+  const { unmount } = show("/futures");
+  await screen.findByTestId("futures-asset-usd");
+  unmount();
+  const numericStatus = { ...entry(ID).numericStatus, currentConditionId: NEXT_ID };
+  open = [entry(ID, { numericStatus }), entry(NEXT_ID)];
+  show("/futures/usd");
+  await waitFor(() =>
+    expect(screen.getByTestId("address")).toHaveTextContent(`/futures/usd?market=${NEXT_ID}`),
+  );
+});
+
+it("selects no market from an earlier list when the new list does not load", async () => {
+  const { unmount } = show("/futures");
+  await screen.findByTestId("futures-asset-usd");
+  unmount();
+  listAnswer = () => new Response(null, { status: 503 });
+  show("/futures/usd");
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  expect(screen.getByTestId("address")).toHaveTextContent(/^\/futures\/usd$/);
+  open = [entry(NEXT_ID)];
+  listAnswer = () => Response.json({ markets: open });
+  fireEvent.click(retry);
+  await waitFor(() =>
+    expect(screen.getByTestId("address")).toHaveTextContent(`/futures/usd?market=${NEXT_ID}`),
+  );
 });
 
 it("asks for the state again when no price arrives, until the market has a result", async () => {

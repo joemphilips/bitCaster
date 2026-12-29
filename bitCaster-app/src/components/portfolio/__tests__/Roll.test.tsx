@@ -54,7 +54,7 @@ const market = (id: string, endsAt: string, upper: number) =>
   }) as NumericMarketDetail;
 const markets = [
   market(SOURCE, "2027-03-26T15:00:00Z", 2_000_000),
-  market(TARGET, "2027-06-25T03:00:00Z", 2_400_000),
+  market(TARGET, "2027-06-25T12:00:00Z", 2_400_000),
 ];
 const SALE: RollLink = { operationId: "sale", kind: "sale" };
 const progress = (change: Partial<RollProgress> = {}): RollProgress => ({
@@ -90,6 +90,8 @@ const preview = (
       bound,
     },
     previous: null,
+    source: markets[0]!.facts,
+    target: markets[1]!.facts,
     activation: wallet.activation,
   }) as unknown as RollPreview;
 
@@ -111,6 +113,8 @@ afterEach(cleanup);
 
 it("shows the first sale, the largest purchase and the new end, and closes when it is done", async () => {
   wallet.preview.mockResolvedValue(preview());
+  // The list of the view "Futures" can be older than the next market.
+  useFuturesStore.setState({ markets: [markets[0]!] });
   let end!: (roll: RollProgress) => void;
   wallet.run.mockImplementation((_, onProgress) => {
     onProgress(progress({ status: "running", sold: 300, bought: 360, goal: 360 }));
@@ -391,9 +395,11 @@ it("moves by itself only for the wallet that turned it on, and only from an old 
     onProgress(progress({ status: "running" }));
     return progress({ status: "done", canContinue: false });
   });
-  const narrow = market("c".repeat(64), "2027-03-26T15:00:00Z", 2_000_000);
-  narrow.facts.slot = "n10";
-  useFuturesStore.setState({ markets: [narrow, ...markets] });
+  const narrow = ["n10", "n20"].map((slot, i) => {
+    const old = market("cd"[i]!.repeat(64), "2027-03-26T15:00:00Z", 2_000_000);
+    return { ...old, facts: { ...old.facts, slot } };
+  });
+  useFuturesStore.setState({ markets: [...narrow, ...markets] });
   const { rerender, unmount } = renderHook(() => useAutomaticRoll());
   await act(async () => {});
   expect(wallet.preview).not.toHaveBeenCalled();
